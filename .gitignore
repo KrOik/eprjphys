@@ -1,0 +1,81 @@
+# ---------------------------------------------------------------------------
+# 1. Local Private Vault (STRICTLY NEVER COMMIT)
+#    All private boards, custom libraries, commercial EDA / license logs,
+#    external-tool comparison records, runtime outputs, and scratch scripts
+#    MUST live under .local/
+# ---------------------------------------------------------------------------
+.local/
+private/
+scratch/
+runs/
+reports/
+experiments/
+measurements/
+tmp/
+temp/
+
+# ---------------------------------------------------------------------------
+# 2. Private EDA Projects, Commercial Simulators & License Artifacts
+# ---------------------------------------------------------------------------
+*.lic
+*.license
+license.dat
+*.aedb/
+*.siw/
+*.siwresults/
+*.aedt
+*.aedtresults/
+*.ans
+*.odb
+*.odb++
+*.s1p
+*.s2p
+*.s3p
+*.s4p
+*.s6p
+*.s8p
+*.s10p
+*.s12p
+*.eprj
+*.eprj3
+*.epcb
+*.epcb2
+*.esch
+!tests/fixtures/public/**/*.eprj3
+!tests/fixtures/public/**/*.epcb2
+
+# ---------------------------------------------------------------------------
+# 3. Runtime Logs, Reports, Snapshots & Process Files
+# ---------------------------------------------------------------------------
+*.log
+*.tmp
+*.bak
+*.swp
+*.swo
+*~
+STATE.md
+NOTES*.md
+*.html
+!docs/static/*.html
+
+# ---------------------------------------------------------------------------
+# 4. Python / uv / Tooling Caches
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+.serena/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

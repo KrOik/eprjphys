@@ -1,0 +1,103 @@
+"""Fixed-point electro-thermal coupling with temperature-dependent copper resistivity."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from eprjphys.solvers.dc_ir import DcIrGridResult, solve_dc_ir_grid
+
+
+@dataclass(slots=True)
+class ElectroThermalResult:
+    converged: bool
+    iterations: int
+    ambient_temp_c: float
+    steady_temp_c: float
+    temp_rise_c: float
+    joule_power_w: float
+    total_power_w: float
+    final_ir_result: DcIrGridResult
+    thermal_runaway_risk: bool = False
+
+
+def solve_coupled_electro_thermal(
+    copper_mask: np.ndarray,
+    dx_m: float,
+    dy_m: float,
+    thickness_m: float,
+    source_mask: np.ndarray,
+    sink_mask: np.ndarray,
+    current_a: float,
+    r_theta_c_per_w: float,
+    device_power_w: float = 0.0,
+    ambient_temp_c: float = 25.0,
+    v_source: float = 3.3,
+    tol_c: float = 1.0e-3,
+    max_iter: int = 30,
+    max_safe_temp_c: float = 250.0,
+) -> ElectroThermalResult:
+    """Iterate DC IR-Drop and thermal balance until rho(T) and T converge."""
+    if r_theta_c_per_w < 0:
+        raise ValueError("Thermal resistance must be non-negative.")
+
+    temp_c = float(ambient_temp_c)
+    last_ir: DcIrGridResult | None = None
+
+    for step in range(1, max_iter + 1):
+        ir_res = solve_dc_ir_grid(
+            copper_mask=copper_mask,
+            dx_m=dx_m,
+            dy_m=dy_m,
+            thickness_m=thickness_m,
+            source_mask=source_mask,
+            sink_mask=sink_mask,
+            current_a=current_a,
+            temp_c=temp_c,
+            v_source=v_source,
+        )
+        last_ir = ir_res
+        total_p = ir_res.joule_power_w + max(device_power_w, 0.0)
+        next_temp = ambient_temp_c + r_theta_c_per_w * total_p
+
+        if next_temp > max_safe_temp_c:
+            return ElectroThermalResult(
+                converged=False,
+                iterations=step,
+                ambient_temp_c=ambient_temp_c,
+                steady_temp_c=next_temp,
+                temp_rise_c=next_temp - ambient_temp_c,
+                joule_power_w=ir_res.joule_power_w,
+                total_power_w=total_p,
+                final_ir_result=ir_res,
+                thermal_runaway_risk=True,
+            )
+
+        if abs(next_temp - temp_c) <= tol_c:
+            return ElectroThermalResult(
+                converged=True,
+                iterations=step,
+                ambient_temp_c=ambient_temp_c,
+                steady_temp_c=next_temp,
+                temp_rise_c=next_temp - ambient_temp_c,
+                joule_power_w=ir_res.joule_power_w,
+                total_power_w=total_p,
+                final_ir_result=ir_res,
+                thermal_runaway_risk=False,
+            )
+        temp_c = next_temp
+
+    assert last_ir is not None
+    total_p = last_ir.joule_power_w + max(device_power_w, 0.0)
+    return ElectroThermalResult(
+        converged=False,
+        iterations=max_iter,
+        ambient_temp_c=ambient_temp_c,
+        steady_temp_c=temp_c,
+        temp_rise_c=temp_c - ambient_temp_c,
+        joule_power_w=last_ir.joule_power_w,
+        total_power_w=total_p,
+        final_ir_result=last_ir,
+        thermal_runaway_risk=False,
+    )

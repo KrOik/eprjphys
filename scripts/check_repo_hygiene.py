@@ -1,0 +1,188 @@
+"""Repository hygiene & leak-prevention guard.
+
+Used both by `.git/hooks/pre-commit` (with `--staged`) and by CI (`--tracked`)
+to ensure private boards, commercial simulator / license records, local machine
+paths, runtime logs, and `.local/` files never enter Git history.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+MAX_FILE_BYTES = 2 * 1024 * 1024  # 2 MiB
+
+FORBIDDEN_DIR_PREFIXES = (
+    ".local/",
+    "private/",
+    "scratch/",
+    "runs/",
+    "reports/",
+    "experiments/",
+    "measurements/",
+    "tmp/",
+    "temp/",
+)
+
+FORBIDDEN_EXTENSIONS = {
+    ".lic",
+    ".license",
+    ".aedb",
+    ".siw",
+    ".aedt",
+    ".ans",
+    ".odb",
+    ".log",
+    ".bak",
+    ".tmp",
+    ".s1p",
+    ".s2p",
+    ".s3p",
+    ".s4p",
+    ".s6p",
+    ".s8p",
+    ".s10p",
+    ".s12p",
+}
+
+FORBIDDEN_EDA_EXTS = {".eprj", ".eprj3", ".epcb", ".epcb2", ".esch"}
+ALLOWED_PUBLIC_FIXTURE_PREFIX = "tests/fixtures/public/"
+
+# Patterns assembled from fragments to avoid self-matching this script.
+SENSITIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "FlexLM/Ansys license variable",
+        re.compile(r"ANSYS" + r"LMD|LM_LICENSE" + r"_FILE|FLEX" + r"LM_", re.I),
+    ),
+    ("Private key block", re.compile(r"BEGIN (?:RSA |EC |OPENSSH )?" + r"PRIVATE KEY")),
+    ("Local Windows user path", re.compile(r"[A-Za-z]:[/\\]Users[/\\][A-Za-z0-9._-]+[/\\]")),
+    ("Local macOS user path", re.compile(r"/Users/[A-Za-z0-9._-]+/")),
+    (
+        "Private workspace or remote host identifier",
+        re.compile(
+            r"\b(?:ans"
+            + r"eay|ec"
+            + r"pill|ehi"
+            + r"way|ADC"
+            + r"standalone|eda"
+            + r"server|eda"
+            + r"zt|eda"
+            + r"170|eda"
+            + r"hpc|zero"
+            + r"tier)\b",
+            re.I,
+        ),
+    ),
+)
+
+TEXT_EXTENSIONS = {
+    ".py",
+    ".md",
+    ".txt",
+    ".toml",
+    ".yaml",
+    ".yml",
+    ".json",
+    ".ini",
+    ".cfg",
+    ".sh",
+    ".ps1",
+}
+
+
+def _git_files(repo_root: Path, staged: bool) -> list[str]:
+    if staged:
+        cmd = ["git", "diff", "--cached", "--name-only", "--diff-filter=ACM"]
+    else:
+        cmd = ["git", "ls-files"]
+    proc = subprocess.run(
+        cmd,
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"git command failed: {proc.stderr.strip()}")
+    return [line.strip().replace("\\", "/") for line in proc.stdout.splitlines() if line.strip()]
+
+
+def check_paths(repo_root: Path, rel_paths: list[str]) -> list[str]:
+    """Validate candidate repository paths and return human-readable violations."""
+    violations: list[str] = []
+
+    for rel in rel_paths:
+        norm = rel.replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        low = norm.lower()
+
+        if any(low.startswith(prefix) for prefix in FORBIDDEN_DIR_PREFIXES):
+            violations.append(f"[FORBIDDEN_DIR] {norm} must stay untracked (use .local/)")
+            continue
+
+        path = repo_root / norm
+        suffix = path.suffix.lower()
+
+        if suffix in FORBIDDEN_EXTENSIONS or path.name.lower() in {"license.dat", "state.md"}:
+            violations.append(f"[FORBIDDEN_FILE] {norm} is a runtime/private/commercial artifact")
+            continue
+
+        if suffix in FORBIDDEN_EDA_EXTS and not low.startswith(ALLOWED_PUBLIC_FIXTURE_PREFIX):
+            violations.append(
+                f"[PRIVATE_EDA] {norm} outside {ALLOWED_PUBLIC_FIXTURE_PREFIX} cannot be committed"
+            )
+            continue
+
+        if not path.is_file():
+            continue
+
+        size = path.stat().st_size
+        if size > MAX_FILE_BYTES:
+            mib = size / (1024 * 1024)
+            violations.append(f"[FILE_TOO_LARGE] {norm} is {mib:.2f} MiB (> 2 MiB)")
+
+        if suffix in TEXT_EXTENSIONS:
+            try:
+                content = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            for label, pattern in SENSITIVE_PATTERNS:
+                if pattern.search(content):
+                    violations.append(f"[SENSITIVE_CONTENT] {norm} matched {label}")
+
+    return violations
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Verify repository hygiene before commit/push.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--staged", action="store_true", help="Inspect git staged files (pre-commit)."
+    )
+    mode.add_argument(
+        "--tracked", action="store_true", help="Inspect all git tracked files (CI)."
+    )
+    parser.add_argument("--repo", type=Path, default=Path.cwd(), help="Repository root path.")
+    args = parser.parse_args(argv)
+
+    repo_root = args.repo.resolve()
+    files = _git_files(repo_root, staged=args.staged)
+    violations = check_paths(repo_root, files)
+
+    if violations:
+        print("Repository hygiene check FAILED:", file=sys.stderr)
+        for item in violations:
+            print(f"  - {item}", file=sys.stderr)
+        return 1
+
+    scope = "staged" if args.staged else "tracked"
+    print(f"Repository hygiene check PASSED ({len(files)} {scope} files).")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
