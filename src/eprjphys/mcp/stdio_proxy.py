@@ -19,13 +19,21 @@ from __future__ import annotations
 
 import http.client
 import json
-import sys
 import threading
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import IO, Any
 
+from eprjphys.mcp.stdio_framing import (
+    ConcreteFraming,
+    FramedMessage,
+    FramingMode,
+    default_stdin_stream,
+    default_stdout_stream,
+    read_stdio_frame,
+    write_stdio_frame,
+)
 from eprjphys.server.daemon import (
     DEFAULT_DAEMON_HOST,
     DEFAULT_DAEMON_PORT,
@@ -67,6 +75,7 @@ class StdioProxyConfig:
     max_workers: int = 16
     agent_instructions: str | None = None
     daemon_config: DaemonConfig | None = None
+    framing: FramingMode = "auto"
 
     def resolved_daemon_config(self) -> DaemonConfig:
         if self.daemon_config is not None:
@@ -106,6 +115,7 @@ class StdioMcpProxy:
         request_timeout_s: float = 135.0,
         max_workers: int = 16,
         agent_instructions: str | None = None,
+        framing: FramingMode = "auto",
         ensure_daemon_fn: Callable[[DaemonConfig], Any] | None = None,
     ) -> None:
         if config is not None:
@@ -125,6 +135,7 @@ class StdioMcpProxy:
                 raw_tool_names=raw_set,
                 max_workers=max_workers,
                 agent_instructions=agent_instructions,
+                framing=framing,
             )
         self._ensure_daemon_fn = (
             ensure_daemon_fn if ensure_daemon_fn is not None else ensure_daemon
@@ -207,38 +218,61 @@ class StdioMcpProxy:
 
     def serve(
         self,
-        stdin: IO[str] | None = None,
-        stdout: IO[str] | None = None,
+        stdin: IO[bytes] | IO[str] | None = None,
+        stdout: IO[bytes] | IO[str] | None = None,
     ) -> int:
-        """Read line-delimited JSON-RPC from ``stdin`` and write responses to ``stdout``.
+        """Read NDJSON or Content-Length framed JSON-RPC from ``stdin`` and write to ``stdout``.
 
         Requests execute concurrently in a thread pool so slow ``tools/call``
         invocations do not stall ``ping`` or ``tools/list``. On ``stdin`` EOF,
         waits for in-flight requests to flush and exits cleanly WITHOUT
         stopping or killing the shared daemon.
         """
-        in_stream = sys.stdin if stdin is None else stdin
-        out_stream = sys.stdout if stdout is None else stdout
+        in_stream: IO[bytes] | IO[str] = (
+            default_stdin_stream() if stdin is None else stdin
+        )
+        out_stream: IO[bytes] | IO[str] = (
+            default_stdout_stream() if stdout is None else stdout
+        )
+        configured_framing = self._config.framing
 
         futures: list[Future[None]] = []
 
-        def _process_and_write(line: str) -> None:
-            resp = self.handle_line(line)
+        def _reply_framing(detected: ConcreteFraming) -> ConcreteFraming:
+            if configured_framing == "auto":
+                return detected
+            return configured_framing
+
+        def _process_and_write(frame: FramedMessage) -> None:
+            if frame.error_message is not None:
+                resp: dict[str, Any] | None = _jsonrpc_error(
+                    None,
+                    JSONRPC_PARSE_ERROR,
+                    frame.error_message,
+                    data={"executed": False, "forwarded": False},
+                )
+            elif frame.raw_text is None:
+                return
+            else:
+                resp = self.handle_line(frame.raw_text)
             if resp is None:
                 return
-            encoded = json.dumps(resp, ensure_ascii=False, separators=(",", ":")) + "\n"
             with self._write_lock:
-                out_stream.write(encoded)
-                out_stream.flush()
+                write_stdio_frame(
+                    out_stream,
+                    resp,
+                    framing=_reply_framing(frame.framing),
+                )
 
         with ThreadPoolExecutor(
             max_workers=max(1, int(self._config.max_workers)),
             thread_name_prefix="eprjphys-stdio-proxy",
         ) as pool:
-            for raw_line in in_stream:
-                if not raw_line or not raw_line.strip():
-                    continue
-                futures.append(pool.submit(_process_and_write, raw_line))
+            while True:
+                frame = read_stdio_frame(in_stream, mode=configured_framing)
+                if frame is None:
+                    break
+                futures.append(pool.submit(_process_and_write, frame))
 
             for fut in futures:
                 fut.result()

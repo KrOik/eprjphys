@@ -461,20 +461,43 @@ def test_lceda_cli_canonical_drc_sorting_quantization_and_compact_dicts(tmp_path
 def test_skill_md_is_concise_and_covers_all_surfaces() -> None:
     skill_path = Path(__file__).resolve().parents[1] / "skills" / "eprjphys" / "SKILL.md"
     text = skill_path.read_text(encoding="utf-8")
-    assert len(text) / 4.0 < 350.0
+    # Concise, high-signal agent skill reference (< 2500 approx tokens).
+    assert len(text) / 4.0 < 2500.0
     for token in (
         "version",
         "doctor",
         "bench",
         "validate",
         "draft-intent",
+        "scan-rails",
         "analyze",
         "patch",
+        "--dry-run",
+        "--apply",
         "report",
         "serve",
+        "daemon",
+        "eprjphys mcp",
+        "python -m eprjphys.mcp.server",
+        "plan run",
+        "timing-diff",
+        "eprjphys_scan_rails",
         "eprjphys_analyze",
+        "eprjphys_what_if",
         "eprjphys_propose_patch",
+        "eprjphys_compare",
+        "eprjphys_intent_get",
+        "eprjphys_intent_set",
+        "eprjphys_result_read",
+        "power-intent.yaml",
+        "source_refs",
+        "sink_currents",
+        "sink_weights",
+        "dissipation_w",
+        "include_loop_gnd",
+        "roi_zoom",
         "--top-n",
         "--pretty",
+        "PatchGate",
     ):
-        assert token in text
+        assert token in text, f"Missing expected token in SKILL.md: {token}"
