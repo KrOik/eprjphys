@@ -1,0 +1,939 @@
+"""Interactive offline single-file HTML heatmap & Before/After patch comparison report.
+
+Guarantees:
+- 100% offline: ZERO external CDN URLs, fonts, stylesheets, or scripts.
+- Exact IR Y-up (`origin='lower'`) coordinate mapping: row `r = 0` is `y_min_mm`
+  (bottom of board) and row `r = ny - 1` is `y_max_mm` (top of board), preventing
+  double Y-flip between solver grids, vector overlays, and hover readouts.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from eprjphys.patching.generator import DowngradedRecommendation
+
+DEFAULT_MODELING_DISCLAIMER: str = (
+    "Modeling Scope & Boundary Disclaimer: EprjPhys provides deterministic 2.5D DC IR-Drop, "
+    "steady-state anisotropic board electro-thermal screening, and geometric high-speed "
+    "return-path split pre-checks. Results represent pre-layout / pre-sign-off screening "
+    "trends (assuming uniform ambient convection/radiation and simplified barrel models) "
+    "and do NOT replace 3D full-wave EM, transient SI/PI, or CFD sign-off simulation."
+)
+
+
+@dataclass(slots=True)
+class LayerFieldMap:
+    """Per-layer 2D scalar fields indexed `[row, col]` with `origin='lower'` (Y-up)."""
+
+    layer: str
+    x_min_mm: float
+    x_max_mm: float
+    y_min_mm: float
+    y_max_mm: float
+    ir_drop_mv: np.ndarray | Sequence[Sequence[float | None]] | None = None
+    current_density_a_per_mm2: np.ndarray | Sequence[Sequence[float | None]] | None = None
+    temp_rise_c: np.ndarray | Sequence[Sequence[float | None]] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class HotspotEntry:
+    rank: int
+    category: str  # "IR-Drop" | "Current Density" | "Thermal" | "Return-Path"
+    net: str
+    layer: str
+    x_mm: float
+    y_mm: float
+    value: float
+    unit: str
+    note: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ViaTableRow:
+    net: str
+    x_mm: float
+    y_mm: float
+    start_layer: str
+    end_layer: str
+    current_a: float
+    utilization_ratio: float
+    temp_rise_c: float | None = None
+    status: str = "ok"  # "ok" | "warning" | "overloaded"
+    recommendation: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ReturnPathOverlay:
+    net: str
+    layer: str
+    ref_layer: str
+    kind: str
+    start_mm: tuple[float, float]
+    end_mm: tuple[float, float]
+    length_mm: float
+    suggested_stitching_via_mm: tuple[float, float]
+    severity_score: float = 0.0
+    note: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class PatchStatusEntry:
+    patch_id: str
+    kind: str
+    net: str
+    layer: str
+    status: str  # "applied" | "rolled_back" | "validation_failed" | "dry_run" | "cli_error"
+    new_drc_errors: int = 0
+    summary: str = ""
+
+
+@dataclass(slots=True)
+class BeforeAfterComparison:
+    before_max_ir_drop_mv: float
+    after_max_ir_drop_mv: float
+    before_peak_temp_c: float | None = None
+    after_peak_temp_c: float | None = None
+    before_peak_j_a_per_mm2: float | None = None
+    after_peak_j_a_per_mm2: float | None = None
+    before_return_crossings: int = 0
+    after_return_crossings: int = 0
+    patch_entries: list[PatchStatusEntry] = field(default_factory=list)
+    downgrade_advice: list[DowngradedRecommendation] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class HtmlReportData:
+    board_name: str
+    layers: list[LayerFieldMap] = field(default_factory=list)
+    hotspots: list[HotspotEntry] = field(default_factory=list)
+    overloaded_vias: list[ViaTableRow] = field(default_factory=list)
+    return_path_overlays: list[ReturnPathOverlay] = field(default_factory=list)
+    comparison: BeforeAfterComparison | None = None
+    ambient_temp_c: float = 25.0
+    modeling_disclaimer: str = DEFAULT_MODELING_DISCLAIMER
+
+
+def _sanitize_grid(
+    grid: np.ndarray | Sequence[Sequence[float | None]] | None,
+) -> list[list[float | None]] | None:
+    """Convert a 2D array into JSON-safe nested lists (`NaN`/`Inf` -> `None`)."""
+    if grid is None:
+        return None
+    if isinstance(grid, np.ndarray):
+        if grid.ndim != 2 or grid.size == 0:
+            return None
+        rows: list[list[float | None]] = []
+        for r in range(grid.shape[0]):
+            row_vals: list[float | None] = []
+            for c in range(grid.shape[1]):
+                val = float(grid[r, c])
+                row_vals.append(round(val, 4) if math.isfinite(val) else None)
+            rows.append(row_vals)
+        return rows
+
+    rows = []
+    for raw_row in grid:
+        row_vals = []
+        for item in raw_row:
+            if item is None:
+                row_vals.append(None)
+            else:
+                val = float(item)
+                row_vals.append(round(val, 4) if math.isfinite(val) else None)
+        rows.append(row_vals)
+    return rows if rows and rows[0] else None
+
+
+def _build_embedded_payload(data: HtmlReportData) -> dict[str, Any]:
+    layer_payloads: list[dict[str, Any]] = []
+    for lm in data.layers:
+        layer_payloads.append(
+            {
+                "layer": lm.layer,
+                "x_min_mm": float(lm.x_min_mm),
+                "x_max_mm": float(lm.x_max_mm),
+                "y_min_mm": float(lm.y_min_mm),
+                "y_max_mm": float(lm.y_max_mm),
+                "fields": {
+                    "ir_drop_mv": _sanitize_grid(lm.ir_drop_mv),
+                    "current_density_a_per_mm2": _sanitize_grid(lm.current_density_a_per_mm2),
+                    "temp_rise_c": _sanitize_grid(lm.temp_rise_c),
+                },
+            }
+        )
+
+    crossings_payload = [
+        {
+            "net": c.net,
+            "layer": c.layer,
+            "ref_layer": c.ref_layer,
+            "kind": c.kind,
+            "start_mm": [float(c.start_mm[0]), float(c.start_mm[1])],
+            "end_mm": [float(c.end_mm[0]), float(c.end_mm[1])],
+            "length_mm": round(float(c.length_mm), 3),
+            "stitch_mm": [
+                float(c.suggested_stitching_via_mm[0]),
+                float(c.suggested_stitching_via_mm[1]),
+            ],
+            "severity": round(float(c.severity_score), 3),
+            "note": c.note,
+        }
+        for c in data.return_path_overlays
+    ]
+
+    hotspots_payload = [
+        {
+            "rank": h.rank,
+            "category": h.category,
+            "net": h.net,
+            "layer": h.layer,
+            "x_mm": round(float(h.x_mm), 3),
+            "y_mm": round(float(h.y_mm), 3),
+            "value": round(float(h.value), 3),
+            "unit": h.unit,
+            "note": h.note,
+        }
+        for h in data.hotspots
+    ]
+
+    return {
+        "board_name": data.board_name,
+        "ambient_temp_c": float(data.ambient_temp_c),
+        "origin": "lower",
+        "layers": layer_payloads,
+        "crossings": crossings_payload,
+        "hotspots": hotspots_payload,
+    }
+
+
+def _render_delta_badge(before: float | None, after: float | None, unit: str) -> str:
+    if before is None or after is None:
+        return '<span class="badge muted">N/A</span>'
+    delta = after - before
+    pct = (delta / before * 100.0) if abs(before) > 1.0e-9 else 0.0
+    cls = "good" if delta < -1.0e-6 else ("bad" if delta > 1.0e-6 else "muted")
+    sign = "+" if delta > 0 else ""
+    return (
+        f'<span class="badge {cls}">'
+        f"{sign}{delta:.2f} {html.escape(unit)} ({sign}{pct:.1f}%)</span>"
+    )
+
+
+def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
+    if comp is None:
+        return (
+            '<section class="panel" id="before-after-panel">'
+            "<h2>Before vs After Patch Comparison</h2>"
+            '<p class="muted">No patch comparison run attached to this report.</p>'
+            "</section>"
+        )
+
+    before_t = (
+        f"{comp.before_peak_temp_c:.2f} &deg;C" if comp.before_peak_temp_c is not None else "N/A"
+    )
+    after_t = (
+        f"{comp.after_peak_temp_c:.2f} &deg;C" if comp.after_peak_temp_c is not None else "N/A"
+    )
+    before_j = (
+        f"{comp.before_peak_j_a_per_mm2:.2f} A/mm&sup2;"
+        if comp.before_peak_j_a_per_mm2 is not None
+        else "N/A"
+    )
+    after_j = (
+        f"{comp.after_peak_j_a_per_mm2:.2f} A/mm&sup2;"
+        if comp.after_peak_j_a_per_mm2 is not None
+        else "N/A"
+    )
+
+    ir_badge = _render_delta_badge(comp.before_max_ir_drop_mv, comp.after_max_ir_drop_mv, "mV")
+    temp_badge = _render_delta_badge(comp.before_peak_temp_c, comp.after_peak_temp_c, "C")
+    j_badge = _render_delta_badge(
+        comp.before_peak_j_a_per_mm2, comp.after_peak_j_a_per_mm2, "A/mm2"
+    )
+    rp_delta = comp.after_return_crossings - comp.before_return_crossings
+    rp_cls = "good" if rp_delta < 0 else ("bad" if rp_delta > 0 else "muted")
+    rp_sign = "+" if rp_delta > 0 else ""
+    rp_badge = f'<span class="badge {rp_cls}">{rp_sign}{rp_delta} crossings</span>'
+
+    applied_n = sum(1 for p in comp.patch_entries if p.status == "applied")
+    rolled_n = sum(1 for p in comp.patch_entries if p.status == "rolled_back")
+    downgraded_n = len(comp.downgrade_advice)
+
+    patch_rows = []
+    fail_statuses = {"rolled_back", "validation_failed", "cli_error"}
+    for p in comp.patch_entries:
+        st_cls = "good" if p.status == "applied" else (
+            "bad" if p.status in fail_statuses else "muted"
+        )
+        patch_rows.append(
+            "<tr>"
+            f"<td><code>{html.escape(p.patch_id)}</code></td>"
+            f"<td>{html.escape(p.kind)}</td>"
+            f"<td>{html.escape(p.net)}</td>"
+            f"<td>{html.escape(p.layer)}</td>"
+            f'<td><span class="badge {st_cls}">{html.escape(p.status)}</span></td>'
+            f"<td>{p.new_drc_errors}</td>"
+            f"<td>{html.escape(p.summary)}</td>"
+            "</tr>"
+        )
+    patch_tbody = (
+        "".join(patch_rows)
+        or '<tr><td colspan="7" class="muted">No patches executed.</td></tr>'
+    )
+
+    advice_items = []
+    for adv in comp.downgrade_advice:
+        hdr = (
+            f"[{html.escape(adv.kind.value)}] {html.escape(adv.net)} "
+            f"({html.escape(adv.layer)})"
+        )
+        advice_items.append(
+            "<li>"
+            f"<strong>{hdr}</strong> "
+            f"@ ({adv.x_mm:.2f}, {adv.y_mm:.2f}) mm &mdash; "
+            f"<code>{html.escape(adv.blocking_reason)}</code>: {html.escape(adv.advice)}"
+            "</li>"
+        )
+    advice_html = (
+        f'<ul class="advice-list">{"".join(advice_items)}</ul>'
+        if advice_items
+        else '<p class="muted">No candidates required downgrade to text advice.</p>'
+    )
+
+    return f"""<section class="panel" id="before-after-panel">
+  <h2>Before vs After Patch Comparison</h2>
+  <div class="kpi-grid">
+    <div class="kpi-card">
+      <div class="kpi-label">Max IR-Drop</div>
+      <div class="kpi-val">
+        {comp.before_max_ir_drop_mv:.2f} &rarr; {comp.after_max_ir_drop_mv:.2f} mV
+      </div>
+      <div>{ir_badge}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Peak Board Temp</div>
+      <div class="kpi-val">{before_t} &rarr; {after_t}</div>
+      <div>{temp_badge}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Peak Current Density |J|</div>
+      <div class="kpi-val">{before_j} &rarr; {after_j}</div>
+      <div>{j_badge}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Return-Path Splits</div>
+      <div class="kpi-val">{comp.before_return_crossings} &rarr; {comp.after_return_crossings}</div>
+      <div>{rp_badge}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Patch Gate Tally</div>
+      <div class="kpi-val">{applied_n} applied / {rolled_n} rolled back</div>
+      <div><span class="badge muted">{downgraded_n} downgraded advice</span></div>
+    </div>
+  </div>
+  <h3>Patch Execution Ledger</h3>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Patch ID</th><th>Kind</th><th>Net</th><th>Layer</th>
+          <th>Status</th><th>New DRC Errors</th><th>Summary</th>
+        </tr>
+      </thead>
+      <tbody>{patch_tbody}</tbody>
+    </table>
+  </div>
+  <h3>Downgraded Engineering Advice (Free-Space Blocked Candidates)</h3>
+  {advice_html}
+</section>"""
+
+
+def _render_hotspot_table(hotspots: Sequence[HotspotEntry]) -> str:
+    rows = []
+    for hs in hotspots:
+        rows.append(
+            "<tr>"
+            f"<td>#{hs.rank}</td>"
+            f"<td>{html.escape(hs.category)}</td>"
+            f"<td><code>{html.escape(hs.net)}</code></td>"
+            f"<td>{html.escape(hs.layer)}</td>"
+            f"<td>({hs.x_mm:.2f}, {hs.y_mm:.2f})</td>"
+            f"<td><strong>{hs.value:.3f}</strong> {html.escape(hs.unit)}</td>"
+            f"<td>{html.escape(hs.note)}</td>"
+            "</tr>"
+        )
+    body = "".join(rows) or '<tr><td colspan="7" class="muted">No hotspots reported.</td></tr>'
+    return f"""<section class="panel" id="hotspots-panel">
+  <h2>Top-N Electro-Thermal &amp; Return-Path Hotspots</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Rank</th><th>Category</th><th>Net</th><th>Layer</th>
+          <th>Coords (mm)</th><th>Peak Metric</th><th>Notes</th>
+        </tr>
+      </thead>
+      <tbody>{body}</tbody>
+    </table>
+  </div>
+</section>"""
+
+
+def _render_via_table(vias: Sequence[ViaTableRow]) -> str:
+    rows = []
+    for v in vias:
+        st_cls = (
+            "bad" if v.status == "overloaded" else ("warn" if v.status == "warning" else "good")
+        )
+        dt_str = f"{v.temp_rise_c:.1f} &deg;C" if v.temp_rise_c is not None else "N/A"
+        rows.append(
+            "<tr>"
+            f"<td><code>{html.escape(v.net)}</code></td>"
+            f"<td>({v.x_mm:.2f}, {v.y_mm:.2f})</td>"
+            f"<td>{html.escape(v.start_layer)} &rarr; {html.escape(v.end_layer)}</td>"
+            f"<td>{v.current_a:.3f} A</td>"
+            f"<td>{v.utilization_ratio * 100.0:.1f}%</td>"
+            f"<td>{dt_str}</td>"
+            f'<td><span class="badge {st_cls}">{html.escape(v.status)}</span></td>'
+            f"<td>{html.escape(v.recommendation)}</td>"
+            "</tr>"
+        )
+    body = (
+        "".join(rows)
+        or '<tr><td colspan="8" class="muted">No overloaded vias reported.</td></tr>'
+    )
+    return f"""<section class="panel" id="via-table-panel">
+  <h2>Overloaded Via Assessment</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Net</th><th>Coords (mm)</th><th>Span</th><th>Current</th>
+          <th>Utilization</th><th>Est. &Delta;T</th><th>Status</th><th>Recommendation</th>
+        </tr>
+      </thead>
+      <tbody>{body}</tbody>
+    </table>
+  </div>
+</section>"""
+
+
+def render_interactive_html_report(
+    data: HtmlReportData,
+    out_path: Path | None = None,
+) -> str:
+    """Render a self-contained offline interactive HTML heatmap report string.
+
+    If `out_path` is provided, writes the UTF-8 HTML document to disk as well.
+    """
+    payload_json = json.dumps(_build_embedded_payload(data), ensure_ascii=False).replace(
+        "</", "<\\/"
+    )
+    board_title = html.escape(data.board_name)
+    disclaimer_html = html.escape(data.modeling_disclaimer)
+    comparison_html = _render_comparison_section(data.comparison)
+    hotspots_html = _render_hotspot_table(data.hotspots)
+    vias_html = _render_via_table(data.overloaded_vias)
+
+    doc = f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>EprjPhys Interactive Report &mdash; {board_title}</title>
+  <style>
+    :root {{
+      --bg: #0f172a;
+      --surface: #111c34;
+      --card: #172542;
+      --border: #263659;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --good: #22c55e;
+      --warn: #f59e0b;
+      --bad: #ef4444;
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{
+      margin: 0;
+      padding: 20px 24px 40px;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }}
+    header {{
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 12px;
+      margin-bottom: 18px;
+    }}
+    h1 {{ margin: 0; font-size: 1.45rem; }}
+    h2 {{ margin: 0 0 12px; font-size: 1.12rem; color: #f8fafc; }}
+    h3 {{ margin: 16px 0 8px; font-size: 0.96rem; color: #cbd5e1; }}
+    .meta {{ font-size: 0.85rem; color: var(--muted); }}
+    .panel {{
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }}
+    .toolbar {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      margin-bottom: 12px;
+    }}
+    .tab-group {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }}
+    .tab-label {{
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      margin-right: 4px;
+    }}
+    button.tab-btn {{
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 11px;
+      font-size: 0.84rem;
+      cursor: pointer;
+    }}
+    button.tab-btn.active {{
+      background: #0284c7;
+      border-color: var(--accent);
+      color: #ffffff;
+      font-weight: 600;
+    }}
+    .canvas-stage {{
+      display: grid;
+      grid-template-columns: minmax(280px, 1fr) 240px;
+      gap: 16px;
+      align-items: start;
+    }}
+    @media (max-width: 820px) {{
+      .canvas-stage {{ grid-template-columns: 1fr; }}
+    }}
+    .canvas-wrap {{
+      position: relative;
+      background: #091020;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      overflow: auto;
+    }}
+    canvas#heatmap-canvas {{
+      display: block;
+      width: 100%;
+      max-width: 760px;
+      height: auto;
+      cursor: crosshair;
+      image-rendering: pixelated;
+    }}
+    .side-box {{
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 0.86rem;
+    }}
+    .readout-row {{
+      display: flex;
+      justify-content: space-between;
+      padding: 4px 0;
+      border-bottom: 1px dashed var(--border);
+    }}
+    .readout-row:last-child {{ border-bottom: none; }}
+    .colorbar {{
+      height: 14px;
+      border-radius: 4px;
+      margin: 10px 0 4px;
+      background: linear-gradient(90deg, #1e1b4b, #4c1d95, #be185d, #ea580c, #facc15, #fef08a);
+    }}
+    .cb-labels {{
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }}
+    .kpi-grid {{
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }}
+    .kpi-card {{
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }}
+    .kpi-label {{ font-size: 0.78rem; color: var(--muted); }}
+    .kpi-val {{ font-size: 1.05rem; font-weight: 700; margin: 4px 0 6px; }}
+    .badge {{
+      display: inline-block;
+      font-size: 0.76rem;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-weight: 600;
+    }}
+    .badge.good {{ background: rgba(34, 197, 94, 0.16); color: #86efac; }}
+    .badge.warn {{ background: rgba(245, 158, 11, 0.18); color: #fcd34d; }}
+    .badge.bad {{ background: rgba(239, 68, 68, 0.18); color: #fca5a5; }}
+    .badge.muted {{ background: rgba(148, 163, 184, 0.16); color: #cbd5e1; }}
+    .table-wrap {{ overflow-x: auto; }}
+    table {{
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+    }}
+    th, td {{
+      padding: 7px 9px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: top;
+    }}
+    th {{ color: var(--muted); font-weight: 600; background: var(--card); }}
+    code {{
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.82rem;
+      color: #7dd3fc;
+    }}
+    .advice-list {{ margin: 6px 0 0; padding-left: 18px; font-size: 0.86rem; }}
+    .advice-list li {{ margin-bottom: 6px; }}
+    .disclaimer {{
+      border-left: 3px solid var(--warn);
+      background: rgba(245, 158, 11, 0.08);
+      padding: 12px 14px;
+      border-radius: 6px;
+      font-size: 0.85rem;
+      color: #fde68a;
+    }}
+    .muted {{ color: var(--muted); }}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>EprjPhys Interactive Pre-Check Report: {board_title}</h1>
+    <div class="meta">
+      Offline Single-File Report &bull; Coordinate Convention: IR Y-Up
+      (origin=&apos;lower&apos;) &bull; Ambient {data.ambient_temp_c:.1f} &deg;C
+    </div>
+  </header>
+
+  <section class="panel" id="heatmap-panel">
+    <h2>Interactive Layer Heatmap &amp; Return-Path Inspector</h2>
+    <div class="toolbar">
+      <div class="tab-group" id="layer-tabs"><span class="tab-label">Copper Layer:</span></div>
+      <div class="tab-group" id="mode-tabs"><span class="tab-label">Map Mode:</span></div>
+    </div>
+    <div class="canvas-stage">
+      <div class="canvas-wrap">
+        <canvas id="heatmap-canvas" width="720" height="440"></canvas>
+      </div>
+      <aside class="side-box">
+        <div class="tab-label">Hover Readout</div>
+        <div class="readout-row"><span>Layer</span><strong id="ro-layer">-</strong></div>
+        <div class="readout-row"><span>Mode</span><strong id="ro-mode">-</strong></div>
+        <div class="readout-row"><span>X (mm)</span><strong id="ro-x">-</strong></div>
+        <div class="readout-row"><span>Y (mm)</span><strong id="ro-y">-</strong></div>
+        <div class="readout-row"><span>Value</span><strong id="ro-val">-</strong></div>
+        <div class="colorbar"></div>
+        <div class="cb-labels">
+          <span id="cb-min">0</span><span id="cb-unit">mV</span><span id="cb-max">1</span>
+        </div>
+        <p class="meta" id="ro-note" style="margin-top:10px;">
+          Move cursor over board canvas to inspect coordinates and field values.
+        </p>
+      </aside>
+    </div>
+  </section>
+
+  {comparison_html}
+  {hotspots_html}
+  {vias_html}
+
+  <section class="panel" id="modeling-boundary-disclaimer">
+    <h2>Modeling Boundary &amp; Scope Disclaimer</h2>
+    <div class="disclaimer">{disclaimer_html}</div>
+  </section>
+
+  <script id="eprjphys-data" type="application/json">{payload_json}</script>
+  <script>
+    (function () {{
+      "use strict";
+      const data = JSON.parse(document.getElementById("eprjphys-data").textContent);
+      const MODES = [
+        {{ key: "ir_drop_mv", label: "DC IR-Drop", unit: "mV" }},
+        {{ key: "current_density_a_per_mm2", label: "Current Density |J|", unit: "A/mm^2" }},
+        {{ key: "temp_rise_c", label: "Temp Rise dT", unit: "C" }},
+        {{ key: "return_path_splits", label: "Return-Path Splits", unit: "mm" }}
+      ];
+
+      let activeLayerIdx = 0;
+      let activeMode = "ir_drop_mv";
+      let cachedStats = {{ min: 0, max: 1 }};
+
+      const canvas = document.getElementById("heatmap-canvas");
+      const ctx = canvas.getContext("2d");
+      const layerTabsEl = document.getElementById("layer-tabs");
+      const modeTabsEl = document.getElementById("mode-tabs");
+
+      function colorRamp(t) {{
+        const c = Math.max(0, Math.min(1, t));
+        const stops = [
+          [0.00, [30, 27, 75]],
+          [0.25, [76, 29, 149]],
+          [0.50, [190, 24, 93]],
+          [0.75, [234, 88, 12]],
+          [0.92, [250, 204, 21]],
+          [1.00, [254, 240, 138]]
+        ];
+        for (let i = 0; i < stops.length - 1; i++) {{
+          const [t0, c0] = stops[i];
+          const [t1, c1] = stops[i + 1];
+          if (c <= t1) {{
+            const f = (c - t0) / Math.max(1e-9, t1 - t0);
+            return [
+              Math.round(c0[0] + f * (c1[0] - c0[0])),
+              Math.round(c0[1] + f * (c1[1] - c0[1])),
+              Math.round(c0[2] + f * (c1[2] - c0[2]))
+            ];
+          }}
+        }}
+        return [254, 240, 138];
+      }}
+
+      function activeLayerObj() {{
+        return data.layers[activeLayerIdx] || null;
+      }}
+
+      function worldToCanvas(layerObj, xMm, yMm) {{
+        const dx = Math.max(1e-9, layerObj.x_max_mm - layerObj.x_min_mm);
+        const dy = Math.max(1e-9, layerObj.y_max_mm - layerObj.y_min_mm);
+        const u = (xMm - layerObj.x_min_mm) / dx;
+        const v = (yMm - layerObj.y_min_mm) / dy;
+        return [u * canvas.width, (1.0 - v) * canvas.height];
+      }}
+
+      function canvasToWorld(layerObj, px, py) {{
+        const u = px / Math.max(1, canvas.width);
+        const v = 1.0 - (py / Math.max(1, canvas.height));
+        return [
+          layerObj.x_min_mm + u * (layerObj.x_max_mm - layerObj.x_min_mm),
+          layerObj.y_min_mm + v * (layerObj.y_max_mm - layerObj.y_min_mm)
+        ];
+      }}
+
+      function computeMinMax(grid) {{
+        let mn = Infinity, mx = -Infinity;
+        for (let r = 0; r < grid.length; r++) {{
+          const row = grid[r];
+          for (let c = 0; c < row.length; c++) {{
+            const v = row[c];
+            if (v !== null && Number.isFinite(v)) {{
+              if (v < mn) mn = v;
+              if (v > mx) mx = v;
+            }}
+          }}
+        }}
+        if (!Number.isFinite(mn)) return {{ min: 0, max: 1 }};
+        if (Math.abs(mx - mn) < 1e-9) return {{ min: mn, max: mn + 1e-6 }};
+        return {{ min: mn, max: mx }};
+      }}
+
+      function renderTabs() {{
+        layerTabsEl.querySelectorAll("button").forEach((b) => b.remove());
+        modeTabsEl.querySelectorAll("button").forEach((b) => b.remove());
+
+        data.layers.forEach((layer, idx) => {{
+          const btn = document.createElement("button");
+          btn.className = "tab-btn" + (idx === activeLayerIdx ? " active" : "");
+          btn.textContent = layer.layer;
+          btn.addEventListener("click", () => {{
+            activeLayerIdx = idx;
+            renderTabs();
+            draw();
+          }});
+          layerTabsEl.appendChild(btn);
+        }});
+
+        MODES.forEach((m) => {{
+          const btn = document.createElement("button");
+          btn.className = "tab-btn" + (m.key === activeMode ? " active" : "");
+          btn.textContent = m.label;
+          btn.addEventListener("click", () => {{
+            activeMode = m.key;
+            renderTabs();
+            draw();
+          }});
+          modeTabsEl.appendChild(btn);
+        }});
+      }}
+
+      function drawOverlays(layerObj) {{
+        const relevant = data.crossings.filter(
+          (c) =>
+            activeMode === "return_path_splits" ||
+            c.layer === layerObj.layer ||
+            c.ref_layer === layerObj.layer
+        );
+        relevant.forEach((cr) => {{
+          const [x0, y0] = worldToCanvas(layerObj, cr.start_mm[0], cr.start_mm[1]);
+          const [x1, y1] = worldToCanvas(layerObj, cr.end_mm[0], cr.end_mm[1]);
+          ctx.strokeStyle = "#f87171";
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.stroke();
+
+          const [sx, sy] = worldToCanvas(layerObj, cr.stitch_mm[0], cr.stitch_mm[1]);
+          ctx.fillStyle = "#38bdf8";
+          ctx.beginPath();
+          ctx.arc(sx, sy, 5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = "#0f172a";
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }});
+      }}
+
+      function draw() {{
+        const layerObj = activeLayerObj();
+        const modeMeta = MODES.find((m) => m.key === activeMode) || MODES[0];
+        ctx.fillStyle = "#091020";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        document.getElementById("ro-layer").textContent = layerObj ? layerObj.layer : "None";
+        document.getElementById("ro-mode").textContent = modeMeta.label;
+        document.getElementById("cb-unit").textContent = modeMeta.unit;
+
+        if (!layerObj) {{
+          ctx.fillStyle = "#94a3b8";
+          ctx.font = "14px sans-serif";
+          ctx.fillText("No copper layer field maps provided.", 24, 40);
+          return;
+        }}
+
+        const grid = activeMode === "return_path_splits" ? null : layerObj.fields[activeMode];
+        if (grid && grid.length > 0 && grid[0].length > 0) {{
+          const ny = grid.length;
+          const nx = grid[0].length;
+          cachedStats = computeMinMax(grid);
+          document.getElementById("cb-min").textContent = cachedStats.min.toFixed(2);
+          document.getElementById("cb-max").textContent = cachedStats.max.toFixed(2);
+
+          const cellW = canvas.width / nx;
+          const cellH = canvas.height / ny;
+          // IR Y-up (`origin='lower'`): row 0 is bottom (py = (ny - 1) * cellH).
+          for (let r = 0; r < ny; r++) {{
+            const py = (ny - 1 - r) * cellH;
+            for (let c = 0; c < nx; c++) {{
+              const val = grid[r][c];
+              if (val === null) continue;
+              const t = (val - cachedStats.min) / Math.max(1e-9, cachedStats.max - cachedStats.min);
+              const [R, G, B] = colorRamp(t);
+              ctx.fillStyle = "rgb(" + R + "," + G + "," + B + ")";
+              ctx.fillRect(c * cellW, py, Math.ceil(cellW), Math.ceil(cellH));
+            }}
+          }}
+        }} else {{
+          document.getElementById("cb-min").textContent = "0";
+          document.getElementById("cb-max").textContent = String(data.crossings.length);
+          ctx.strokeStyle = "#1e293b";
+          ctx.lineWidth = 1;
+          for (let i = 1; i < 8; i++) {{
+            ctx.beginPath();
+            ctx.moveTo((canvas.width * i) / 8, 0);
+            ctx.lineTo((canvas.width * i) / 8, canvas.height);
+            ctx.stroke();
+          }}
+          for (let j = 1; j < 5; j++) {{
+            ctx.beginPath();
+            ctx.moveTo(0, (canvas.height * j) / 5);
+            ctx.lineTo(canvas.width, (canvas.height * j) / 5);
+            ctx.stroke();
+          }}
+        }}
+
+        drawOverlays(layerObj);
+      }}
+
+      canvas.addEventListener("mousemove", (evt) => {{
+        const layerObj = activeLayerObj();
+        if (!layerObj) return;
+        const rect = canvas.getBoundingClientRect();
+        const px = ((evt.clientX - rect.left) / rect.width) * canvas.width;
+        const py = ((evt.clientY - rect.top) / rect.height) * canvas.height;
+        const [xMm, yMm] = canvasToWorld(layerObj, px, py);
+
+        document.getElementById("ro-x").textContent = xMm.toFixed(2);
+        document.getElementById("ro-y").textContent = yMm.toFixed(2);
+
+        const modeMeta = MODES.find((m) => m.key === activeMode) || MODES[0];
+        const grid = activeMode === "return_path_splits" ? null : layerObj.fields[activeMode];
+        if (grid && grid.length > 0 && grid[0].length > 0) {{
+          const ny = grid.length;
+          const nx = grid[0].length;
+          const col = Math.max(0, Math.min(nx - 1, Math.floor((px / canvas.width) * nx)));
+          const row = Math.max(0, Math.min(ny - 1, ny - 1 - Math.floor((py / canvas.height) * ny)));
+          const val = grid[row][col];
+          document.getElementById("ro-val").textContent =
+            val === null ? "No copper" : val.toFixed(3) + " " + modeMeta.unit;
+        }} else {{
+          let nearest = null;
+          let bestDist = 3.0;
+          data.crossings.forEach((cr) => {{
+            const d = Math.hypot(cr.stitch_mm[0] - xMm, cr.stitch_mm[1] - yMm);
+            if (d < bestDist) {{
+              bestDist = d;
+              nearest = cr;
+            }}
+          }});
+          document.getElementById("ro-val").textContent = nearest
+            ? nearest.net + " (" + nearest.kind + ", " + nearest.length_mm + " mm)"
+            : "No crossing near cursor";
+        }}
+      }});
+
+      renderTabs();
+      draw();
+    }})();
+  </script>
+</body>
+</html>
+"""
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(doc, encoding="utf-8", newline="\n")
+    return doc
+
+
+def write_interactive_html_report(data: HtmlReportData, out_path: Path) -> Path:
+    """Write the interactive offline HTML report to `out_path` and return the path."""
+    render_interactive_html_report(data, out_path=out_path)
+    return out_path

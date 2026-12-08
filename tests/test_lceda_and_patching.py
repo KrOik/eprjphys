@@ -1,0 +1,954 @@
+"""Unit tests for lceda-pro CLI adapter, full-board return-path scan, patching, and HTML report."""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from eprjphys.adapters.base import DrcIssue, DrcReport
+from eprjphys.adapters.lceda_cli import (
+    LCEDA_API_METHODS,
+    LCEDA_TESTED_VERSION,
+    LcedaCliAdapter,
+    LcedaCliClient,
+    LcedaCliCrashError,
+    LcedaCliTimeoutError,
+    capture_snapshot,
+    compute_sha256,
+    diff_drc_reports,
+    restore_snapshot,
+)
+from eprjphys.core.ir import (
+    BoardGeometry,
+    CopperPolygon,
+    KeepoutRegion,
+    NetInfo,
+    Pad,
+    StackupLayer,
+    TraceSegment,
+    Via,
+)
+from eprjphys.core.units import MIL_TO_MM
+from eprjphys.patching.generator import (
+    DowngradedRecommendation,
+    IrDropHotspot,
+    OverloadedViaSpec,
+    PatchConstraints,
+    ThermalHotspot,
+    generate_additive_patches,
+    snap_mm_to_mil_grid,
+    verify_patch_clearance,
+)
+from eprjphys.patching.models import AdditivePatch, PatchKind
+from eprjphys.report.html_report import (
+    BeforeAfterComparison,
+    HotspotEntry,
+    HtmlReportData,
+    LayerFieldMap,
+    PatchStatusEntry,
+    ReturnPathOverlay,
+    ViaTableRow,
+    render_interactive_html_report,
+)
+from eprjphys.solvers.return_path import (
+    ReturnPathIssueKind,
+    is_high_speed_net,
+    scan_board_return_paths,
+)
+
+
+def _proc(stdout: str, stderr: str = "", returncode: int = 0) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(
+        args=["lceda-pro"],
+        returncode=returncode,
+        stdout=stdout,
+        stderr=stderr,
+    )
+
+
+def _make_4layer_board() -> BoardGeometry:
+    """Create a deterministic 4-layer board with split plane, antipad hole, and keepout."""
+    stackup = [
+        StackupLayer(name="TopLayer", index=1, kind="copper", thickness_m=35.0e-6),
+        StackupLayer(
+            name="Dielectric1", index=2, kind="dielectric", thickness_m=200.0e-6, material="FR4"
+        ),
+        StackupLayer(name="Inner1_GND", index=3, kind="copper", thickness_m=17.5e-6),
+        StackupLayer(
+            name="Core", index=4, kind="dielectric", thickness_m=1000.0e-6, material="FR4"
+        ),
+        StackupLayer(name="Inner2_PWR", index=5, kind="copper", thickness_m=17.5e-6),
+        StackupLayer(
+            name="Dielectric2", index=6, kind="dielectric", thickness_m=200.0e-6, material="FR4"
+        ),
+        StackupLayer(name="BottomLayer", index=7, kind="copper", thickness_m=35.0e-6),
+    ]
+    return BoardGeometry(
+        name="demo_4l_board",
+        stackup=stackup,
+        nets={
+            "GND": NetInfo(name="GND", is_ground=True),
+            "VCC_3V3": NetInfo(name="VCC_3V3", is_power=True),
+            "MIPI_CLK_P": NetInfo(name="MIPI_CLK_P", is_high_speed=True),
+            "USB3_TX_N": NetInfo(name="USB3_TX_N"),
+            "LED_CTRL": NetInfo(name="LED_CTRL"),
+        },
+        polygons=[
+            # Split GND plane on Inner1_GND: gap at x=18..22 mm + antipad hole at x=30..34, y=8..12
+            CopperPolygon(
+                net="GND",
+                layer="Inner1_GND",
+                exterior_mm=((0.0, 0.0), (18.0, 0.0), (18.0, 30.0), (0.0, 30.0)),
+            ),
+            CopperPolygon(
+                net="GND",
+                layer="Inner1_GND",
+                exterior_mm=((22.0, 0.0), (50.0, 0.0), (50.0, 30.0), (22.0, 30.0)),
+                holes_mm=(((30.0, 8.0), (34.0, 8.0), (34.0, 12.0), (30.0, 12.0)),),
+            ),
+            # Solid power pour on Inner2_PWR
+            CopperPolygon(
+                net="VCC_3V3",
+                layer="Inner2_PWR",
+                exterior_mm=((0.0, 0.0), (50.0, 0.0), (50.0, 30.0), (0.0, 30.0)),
+            ),
+        ],
+        traces=[
+            # High-speed trace crossing BOTH the split (18..22) and the antipad hole (30..34)
+            TraceSegment(
+                net="MIPI_CLK_P",
+                layer="TopLayer",
+                start_mm=(5.0, 10.0),
+                end_mm=(45.0, 10.0),
+                width_mm=0.2,
+            ),
+            # Power trace on TopLayer with plenty of free space for widening
+            TraceSegment(
+                net="VCC_3V3",
+                layer="TopLayer",
+                start_mm=(5.0, 24.0),
+                end_mm=(25.0, 24.0),
+                width_mm=0.5,
+            ),
+            # Low-speed trace that should not be auto-scanned as high-speed
+            TraceSegment(
+                net="LED_CTRL",
+                layer="TopLayer",
+                start_mm=(5.0, 15.0),
+                end_mm=(45.0, 15.0),
+                width_mm=0.2,
+            ),
+        ],
+        vias=[
+            # High-speed layer transition without nearby GND stitching via
+            Via(
+                net="USB3_TX_N",
+                x_mm=10.0,
+                y_mm=5.0,
+                drill_mm=0.25,
+                pad_mm=0.5,
+                start_layer="TopLayer",
+                end_layer="BottomLayer",
+            ),
+            # Overloaded power via
+            Via(
+                net="VCC_3V3",
+                x_mm=25.0,
+                y_mm=24.0,
+                drill_mm=0.3,
+                pad_mm=0.6,
+                start_layer="TopLayer",
+                end_layer="Inner2_PWR",
+            ),
+        ],
+        pads=[
+            Pad(
+                refdes="U1",
+                pin="EP",
+                net="GND",
+                layer="TopLayer",
+                x_mm=40.0,
+                y_mm=22.0,
+                width_mm=3.0,
+                height_mm=3.0,
+            ),
+        ],
+        keepouts=[],
+    )
+
+
+# ---------------------------------------------------------------------------
+# 1. LcedaCliClient parsing, errors, DRC diff, and transactional rollback
+# ---------------------------------------------------------------------------
+
+
+def test_lceda_cli_client_validate_session_and_drc_parsing(tmp_path: Path) -> None:
+    epcb2 = tmp_path / "board.epcb2"
+    epcb2.write_text('{"type":"DOCHEAD"}||{}|\n', encoding="utf-8")
+    recorded_cmds: list[list[str]] = []
+
+    def fake_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        recorded_cmds.append(list(cmd))
+        sub = cmd[1:3]
+        if sub == ["format", "validate"]:
+            payload = {
+                "ok": True,
+                "value": {
+                    "ok": False,
+                    "summary": {"error": 1, "warning": 1, "info": 0},
+                    "problems": [
+                        {
+                            "severity": "error",
+                            "code": "COMPANION_MISSING",
+                            "message": "Missing META record",
+                            "fileLine": 1,
+                            "field": "META",
+                            "hint": "Add META row",
+                            "type": "DOCHEAD",
+                            "id": "",
+                        }
+                    ],
+                },
+                "logs": [],
+                "durationMs": 42,
+            }
+            return _proc(json.dumps(payload))
+        if cmd[1] == "open":
+            return _proc(json.dumps({"ok": True, "value": {"session": "sess-7"}, "logs": []}))
+        if sub == ["session", "close"]:
+            return _proc(json.dumps({"ok": True, "value": True, "logs": []}))
+        if cmd[1] == "invoke":
+            return _proc(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "value": {
+                            "state": "failed",
+                            "totalCount": 1,
+                            "failedItems": 0,
+                            "violations": [
+                                {
+                                    "ruleName": "Clearance",
+                                    "errorType": "track_to_pad",
+                                    "layerIds": [1],
+                                    "position": {"x": 1000.0, "y": 500.0},
+                                    "obj1": "e10",
+                                    "obj1Type": "LINE",
+                                    "obj2": "p2",
+                                    "obj2Type": "PAD",
+                                    "explanation": "Clearance < 6 mil",
+                                    "globalIndex": "g1",
+                                }
+                            ],
+                        },
+                        "logs": [],
+                    }
+                )
+            )
+        return _proc(json.dumps({"ok": True, "value": None, "logs": []}))
+
+    client = LcedaCliClient(runner=fake_runner, timeout_s=10.0)
+    val = client.validate_format(epcb2)
+    assert val.ok is False
+    assert val.error_count == 1
+    assert val.problems[0].code == "COMPANION_MISSING"
+    assert val.problems[0].file_line == 1
+
+    sid = client.open_session(tmp_path, headless=True)
+    assert sid == "sess-7"
+
+    drc = client.run_detailed_drc(sid)
+    assert drc.passed is False
+    assert drc.error_count == 1
+    assert math.isclose(drc.issues[0].x_mm or 0.0, 1000.0 * MIL_TO_MM, abs_tol=1e-6)
+    assert math.isclose(drc.issues[0].y_mm or 0.0, 500.0 * MIL_TO_MM, abs_tol=1e-6)
+    assert drc.issues[0].layer == "1"
+
+    assert client.close_session(sid, destroy=True) is True
+    assert any("--destroy" in cmd and "true" in cmd for cmd in recorded_cmds)
+    assert LCEDA_TESTED_VERSION == "4.1.126"
+    assert LCEDA_API_METHODS["pour_rebuild_all"] == "eda.pcb_PrimitivePour.rebuildAllCopperRegions"
+
+
+def test_lceda_cli_timeout_crash_and_incomplete_drc_rejected() -> None:
+    def timeout_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout", 1.0))
+
+    with pytest.raises(LcedaCliTimeoutError):
+        LcedaCliClient(runner=timeout_runner, timeout_s=1.0).doctor()
+
+    def corrupt_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return _proc("not-json-at-all", stderr="segfault", returncode=139)
+
+    with pytest.raises(LcedaCliCrashError):
+        LcedaCliClient(runner=corrupt_runner).doctor()
+
+    def incomplete_drc_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return _proc(
+            json.dumps(
+                {
+                    "ok": True,
+                    "value": {
+                        "state": "incomplete",
+                        "totalCount": 0,
+                        "failedItems": 2,
+                        "violations": [],
+                    },
+                }
+            )
+        )
+
+    rep = LcedaCliClient(runner=incomplete_drc_runner).run_detailed_drc("s1")
+    assert rep.passed is False
+    assert any(i.rule == "INCOMPLETE_RESULT" for i in rep.issues)
+
+
+def test_drc_diff_detects_new_issue_even_with_same_error_count() -> None:
+    base = DrcReport(
+        passed=False,
+        issues=[
+            DrcIssue(
+                rule="Clearance",
+                severity="error",
+                message="Old issue A",
+                x_mm=1.0,
+                y_mm=2.0,
+                layer="1",
+            )
+        ],
+    )
+    after = DrcReport(
+        passed=False,
+        issues=[
+            DrcIssue(
+                rule="Clearance",
+                severity="error",
+                message="New issue B",
+                x_mm=9.0,
+                y_mm=8.0,
+                layer="1",
+            )
+        ],
+    )
+    assert base.error_count == after.error_count == 1
+    new_issues = diff_drc_reports(base, after)
+    assert len(new_issues) == 1
+    assert new_issues[0].message == "New issue B"
+
+
+def test_transactional_adapter_rolls_back_snapshot_on_drc_and_validation_failure(
+    tmp_path: Path,
+) -> None:
+    epcb2 = tmp_path / "sample.epcb2"
+    original_text = '{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"u1"}|\n'
+    epcb2.write_text(original_text, encoding="utf-8", newline="\n")
+    orig_sha = compute_sha256(epcb2.read_bytes())
+
+    patch = AdditivePatch(
+        patch_id="p_via_01",
+        kind=PatchKind.ADD_STITCHING_VIA,
+        net="GND",
+        layer="Inner1_GND",
+        params={"x_mm": 17.5, "y_mm": 10.5, "drill_mm": 0.25, "pad_mm": 0.5},
+        fallback_advice="Revert stitching via and reroute signal.",
+    )
+
+    # Case A: DRC introduces a new clearance violation -> snapshot MUST be restored!
+    drc_calls = {"n": 0}
+    undo_called = {"flag": False}
+
+    def drc_fail_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[1:3] == ["format", "validate"]:
+            return _proc(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "value": {
+                            "ok": True,
+                            "summary": {"error": 0, "warning": 0, "info": 0},
+                            "problems": [],
+                        },
+                    }
+                )
+            )
+        if cmd[1] == "invoke":
+            code = cmd[cmd.index("--code") + 1] if "--code" in cmd else ""
+            if "checkDetailed" in code:
+                drc_calls["n"] += 1
+                if drc_calls["n"] == 1:
+                    return _proc(
+                        json.dumps(
+                            {
+                                "ok": True,
+                                "value": {
+                                    "state": "passed",
+                                    "totalCount": 0,
+                                    "failedItems": 0,
+                                    "violations": [],
+                                },
+                            }
+                        )
+                    )
+                return _proc(
+                    json.dumps(
+                        {
+                            "ok": True,
+                            "value": {
+                                "state": "failed",
+                                "totalCount": 1,
+                                "failedItems": 0,
+                                "violations": [
+                                    {
+                                        "ruleName": "ViaClearance",
+                                        "errorType": "clearance",
+                                        "layerIds": [1],
+                                        "position": {"x": 689.0, "y": 413.0},
+                                        "obj1": "v_new",
+                                        "obj1Type": "VIA",
+                                        "obj2": "t1",
+                                        "obj2Type": "LINE",
+                                        "explanation": "Via too close to trace",
+                                        "globalIndex": "g9",
+                                    }
+                                ],
+                            },
+                        }
+                    )
+                )
+            if "rebuildAllCopperRegions" in code:
+                return _proc(json.dumps({"ok": True, "value": {"count": 2}}))
+            if "undoLastCommandGroup" in code:
+                undo_called["flag"] = True
+                return _proc(json.dumps({"ok": True, "value": True}))
+            return _proc(json.dumps({"ok": True, "value": {"applied": True}}))
+        return _proc(json.dumps({"ok": True, "value": True}))
+
+    def mutate_disk(path: Path, _: AdditivePatch) -> None:
+        path.write_text(original_text + '{"type":"VIA","id":"v_new"}||{}|\n', encoding="utf-8")
+
+    adapter = LcedaCliAdapter(
+        LcedaCliClient(runner=drc_fail_runner),
+        epcb2_path=epcb2,
+        session_id="sess-99",
+    )
+    res = adapter.apply_patch_transactionally(patch, patch_writer=mutate_disk)
+    assert res.status == "rolled_back"
+    assert res.rollback_verified is True
+    assert res.repour_count == 2
+    assert len(res.new_drc_issues) == 1
+    assert compute_sha256(epcb2.read_bytes()) == orig_sha
+    assert epcb2.read_text(encoding="utf-8") == original_text
+
+    # Case B: format validate fails -> snapshot restored BEFORE repour/DRC
+    def validate_fail_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[1:3] == ["format", "validate"]:
+            return _proc(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "value": {
+                            "ok": False,
+                            "summary": {"error": 1, "warning": 0, "info": 0},
+                            "problems": [
+                                {"severity": "error", "code": "BAD_JSON", "message": "Corrupt line"}
+                            ],
+                        },
+                    }
+                )
+            )
+        return _proc(
+            json.dumps(
+                {
+                    "ok": True,
+                    "value": {
+                        "state": "passed",
+                        "totalCount": 0,
+                        "failedItems": 0,
+                        "violations": [],
+                    },
+                }
+            )
+        )
+
+    adapter_val = LcedaCliAdapter(
+        LcedaCliClient(runner=validate_fail_runner),
+        epcb2_path=epcb2,
+        session_id="sess-99",
+    )
+    res_val = adapter_val.apply_patch_transactionally(patch, patch_writer=mutate_disk)
+    assert res_val.status == "validation_failed"
+    assert res_val.validation_ok is False
+    assert res_val.rollback_verified is True
+    assert compute_sha256(epcb2.read_bytes()) == orig_sha
+
+    # Verify standalone capture/restore snapshot SHA-256 helper
+    snap = capture_snapshot(epcb2)
+    epcb2.write_text("CORRUPTED", encoding="utf-8")
+    assert restore_snapshot(snap) is True
+    assert epcb2.read_text(encoding="utf-8") == original_text
+
+
+# ---------------------------------------------------------------------------
+# 2. Full-board high-speed return-path scanner
+# ---------------------------------------------------------------------------
+
+
+def test_full_board_return_path_scan_detects_split_antipad_and_layer_transition() -> None:
+    board = _make_4layer_board()
+    assert is_high_speed_net("MIPI_CLK_P", board) is True
+    assert is_high_speed_net("USB3_TX_N", board) is True
+    assert is_high_speed_net("RGMII_RXD0") is True
+    assert is_high_speed_net("HDMI_DP0") is True
+    assert is_high_speed_net("DDR_DQS1") is True
+    assert is_high_speed_net("SDIO_CMD") is True
+    assert is_high_speed_net("VCC_3V3", board) is False
+    assert is_high_speed_net("GND", board) is False
+    assert is_high_speed_net("LED_CTRL", board) is False
+
+    report = scan_board_return_paths(board)
+    assert report.passed is False
+    assert "MIPI_CLK_P" in report.scanned_nets
+    assert "USB3_TX_N" in report.scanned_nets
+    assert "LED_CTRL" not in report.scanned_nets
+
+    # Stackup neighbor mapping: microstrip has 1 adjacent layer, stripline has 2
+    assert report.reference_layer_map["TopLayer"] == ("Inner1_GND",)
+    assert report.reference_layer_map["Inner1_GND"] == ("TopLayer", "Inner2_PWR")
+    assert report.reference_layer_map["BottomLayer"] == ("Inner2_PWR",)
+
+    kinds = {c.kind for c in report.crossings}
+    assert ReturnPathIssueKind.SPLIT_CROSSING in kinds
+    assert ReturnPathIssueKind.ANTIPAD_VOID in kinds
+    assert ReturnPathIssueKind.LAYER_TRANSITION in kinds
+
+    # Split-crossing stitching via must sit near split edge over copper, not void center (x=20)
+    split_cr = next(c for c in report.crossings if c.kind == ReturnPathIssueKind.SPLIT_CROSSING)
+    stitch_x = split_cr.suggested_stitching_via_mm[0]
+    assert stitch_x < 18.0 or stitch_x > 22.0
+    assert split_cr.stitching_net == "GND"
+
+    # Crossings must be ranked by descending severity_score
+    scores = [c.severity_score for c in report.crossings]
+    assert scores == sorted(scores, reverse=True)
+
+    # Adding a nearby GND stitching via resolves the LAYER_TRANSITION finding
+    board.vias.append(
+        Via(
+            net="GND",
+            x_mm=11.0,
+            y_mm=5.0,
+            drill_mm=0.25,
+            pad_mm=0.5,
+            start_layer="TopLayer",
+            end_layer="BottomLayer",
+        )
+    )
+    report_fixed = scan_board_return_paths(board)
+    assert report_fixed.layer_transitions == []
+
+
+def test_trace_footprint_width_catches_grazing_split_overhang() -> None:
+    """Trace centerline stays inside plane (x=17.95), but 0.4 mm width overhangs split at x=18.0."""
+    board = BoardGeometry(
+        name="grazing_check",
+        stackup=[
+            StackupLayer(name="TopLayer", index=1, kind="copper", thickness_m=35.0e-6),
+            StackupLayer(name="Inner1_GND", index=2, kind="copper", thickness_m=35.0e-6),
+        ],
+        polygons=[
+            CopperPolygon(
+                net="GND",
+                layer="Inner1_GND",
+                exterior_mm=((0.0, 0.0), (18.0, 0.0), (18.0, 20.0), (0.0, 20.0)),
+            )
+        ],
+        traces=[
+            TraceSegment(
+                net="PCIE_TX_P",
+                layer="TopLayer",
+                start_mm=(17.95, 2.0),
+                end_mm=(17.95, 18.0),
+                width_mm=0.4,
+            )
+        ],
+    )
+    report = scan_board_return_paths(board)
+    assert report.passed is False
+    assert len(report.crossings) == 1
+    assert report.crossings[0].net == "PCIE_TX_P"
+
+
+# ---------------------------------------------------------------------------
+# 3. Free-space additive patch generator & Shapely collision blocking
+# ---------------------------------------------------------------------------
+
+
+def test_patch_generator_produces_all_four_kinds_snapped_to_mil_grid() -> None:
+    board = _make_4layer_board()
+    rp_report = scan_board_return_paths(board)
+    # Remove Inner2_PWR pour only around the thermal/stitching via zones? No: GND stitching via
+    # shouldn't collide with foreign VCC_3V3 pour on Inner2_PWR; keep VCC_3V3 pour localized
+    # under the VCC_3V3 routing corridor so GND vias have open free space on Inner2_PWR!
+    board.polygons = [
+        p
+        for p in board.polygons
+        if p.layer != "Inner2_PWR"
+    ] + [
+        CopperPolygon(
+            net="VCC_3V3",
+            layer="Inner2_PWR",
+            exterior_mm=((2.0, 20.0), (30.0, 20.0), (30.0, 28.0), (2.0, 28.0)),
+        )
+    ]
+
+    result = generate_additive_patches(
+        board,
+        ir_hotspots=[
+            IrDropHotspot(
+                net="VCC_3V3",
+                layer="TopLayer",
+                x_mm=15.0,
+                y_mm=24.0,
+                current_density_a_per_mm2=42.5,
+                ir_drop_mv=68.0,
+            )
+        ],
+        thermal_hotspots=[
+            ThermalHotspot(
+                layer="TopLayer",
+                x_mm=40.0,
+                y_mm=22.0,
+                temp_c=92.0,
+                temp_rise_c=67.0,
+                refdes="U1",
+                net="GND",
+            )
+        ],
+        overloaded_vias=[
+            OverloadedViaSpec(
+                net="VCC_3V3",
+                x_mm=25.0,
+                y_mm=24.0,
+                start_layer="TopLayer",
+                end_layer="Inner2_PWR",
+                current_a=2.8,
+                utilization_ratio=1.45,
+            )
+        ],
+        return_path_crossings=rp_report.crossings,
+        constraints=PatchConstraints(grid_snap_mil=1.0),
+    )
+
+    kinds = {p.kind for p in result.patches}
+    assert kinds == {
+        PatchKind.WIDEN_TRACE,
+        PatchKind.ADD_THERMAL_VIA,
+        PatchKind.ADD_CURRENT_VIA,
+        PatchKind.ADD_STITCHING_VIA,
+    }
+
+    # Every generated patch must pass independent Shapely clearance verification & mil grid snap
+    for patch in result.patches:
+        ok, reason = verify_patch_clearance(board, patch)
+        assert ok is True, f"Patch {patch.patch_id} failed clearance: {reason}"
+        if "x_mm" in patch.params:
+            x_val = float(patch.params["x_mm"])
+            y_val = float(patch.params["y_mm"])
+            assert math.isclose(x_val, snap_mm_to_mil_grid(x_val, 1.0), abs_tol=1e-6)
+            assert math.isclose(y_val, snap_mm_to_mil_grid(y_val, 1.0), abs_tol=1e-6)
+
+
+def test_patch_generator_blocks_keepout_and_foreign_copper_with_downgrade_advice() -> None:
+    board = _make_4layer_board()
+    # Add a REGION keepout right over the VCC_3V3 trace AND a keepout over U1 thermal pad
+    board.keepouts.extend(
+        [
+            KeepoutRegion(
+                layer="TopLayer",
+                exterior_mm=((4.0, 23.0), (26.0, 23.0), (26.0, 25.0), (4.0, 25.0)),
+                reason="mechanical_keepout",
+            ),
+            KeepoutRegion(
+                layer="ALL",
+                exterior_mm=((35.0, 17.0), (45.0, 17.0), (45.0, 27.0), (35.0, 27.0)),
+                reason="antenna_keepout",
+            ),
+        ]
+    )
+    # Also surround the overloaded via at (25, 24) with foreign-net copper on TopLayer
+    board.polygons.append(
+        CopperPolygon(
+            net="FOREIGN_SIG",
+            layer="TopLayer",
+            exterior_mm=((21.0, 20.0), (29.0, 20.0), (29.0, 28.0), (21.0, 28.0)),
+        )
+    )
+
+    result = generate_additive_patches(
+        board,
+        ir_hotspots=[
+            IrDropHotspot(
+                net="VCC_3V3",
+                layer="TopLayer",
+                x_mm=15.0,
+                y_mm=24.0,
+                current_density_a_per_mm2=50.0,
+                ir_drop_mv=80.0,
+            )
+        ],
+        thermal_hotspots=[
+            ThermalHotspot(
+                layer="TopLayer",
+                x_mm=40.0,
+                y_mm=22.0,
+                temp_c=95.0,
+                refdes="U1",
+                net="GND",
+            )
+        ],
+        overloaded_vias=[
+            OverloadedViaSpec(
+                net="VCC_3V3",
+                x_mm=25.0,
+                y_mm=24.0,
+                start_layer="TopLayer",
+                end_layer="Inner2_PWR",
+                current_a=3.1,
+                utilization_ratio=1.6,
+            )
+        ],
+    )
+
+    assert result.patches == []
+    assert len(result.downgrade_advice) == 3
+    reasons = {d.kind: d.blocking_reason for d in result.downgrade_advice}
+    assert reasons[PatchKind.WIDEN_TRACE].startswith("keepout_region")
+    assert reasons[PatchKind.ADD_THERMAL_VIA].startswith("keepout_region")
+    assert (
+        "keepout_region" in reasons[PatchKind.ADD_CURRENT_VIA]
+        or "foreign_copper_clearance" in reasons[PatchKind.ADD_CURRENT_VIA]
+    )
+
+
+def test_inner_plane_antipad_protects_adjacent_high_speed_return_path() -> None:
+    """A foreign-net via whose inner-plane antipad cuts under a high-speed trace is blocked."""
+    board = _make_4layer_board()
+    bad_via_patch = AdditivePatch(
+        patch_id="p_bad_antipad",
+        kind=PatchKind.ADD_CURRENT_VIA,
+        net="VCC_3V3",
+        layer="TopLayer->Inner2_PWR",
+        params={
+            "x_mm": 12.0,
+            "y_mm": 10.2,
+            "drill_mm": 0.3,
+            "pad_mm": 0.6,
+            "start_layer": "TopLayer",
+            "end_layer": "Inner2_PWR",
+        },
+    )
+    ok, reason = verify_patch_clearance(board, bad_via_patch)
+    assert ok is False
+    assert "foreign_copper_clearance" in reason or "inner_plane_antipad_return_path" in reason
+
+    # Even if TopLayer trace is offset 0.5 mm away (clear on TopLayer), antipad on Inner1_GND
+    # still touches MIPI_CLK_P footprint on TopLayer -> rejected by antipad return-path guard!
+    antipad_only_patch = AdditivePatch(
+        patch_id="p_antipad_only",
+        kind=PatchKind.ADD_CURRENT_VIA,
+        net="VCC_3V3",
+        layer="Inner1_GND->Inner2_PWR",
+        params={
+            "x_mm": 12.0,
+            "y_mm": 10.4,
+            "drill_mm": 0.3,
+            "pad_mm": 0.6,
+            "start_layer": "Inner1_GND",
+            "end_layer": "Inner2_PWR",
+        },
+    )
+    ok2, reason2 = verify_patch_clearance(board, antipad_only_patch)
+    assert ok2 is False
+    assert reason2 == "inner_plane_antipad_return_path:Inner1_GND"
+
+
+# ---------------------------------------------------------------------------
+# 4. Interactive offline single-file HTML heatmap report
+# ---------------------------------------------------------------------------
+
+
+def test_interactive_html_report_is_fully_offline_and_renders_before_after(tmp_path: Path) -> None:
+    ir_grid = np.array(
+        [
+            [5.0, 12.0, 20.0, np.nan],
+            [8.0, 18.5, 42.0, 55.0],
+            [10.0, 25.0, 61.5, 72.0],
+        ],
+        dtype=float,
+    )
+    j_grid = np.array(
+        [
+            [4.0, 9.0, 15.0, np.nan],
+            [6.0, 14.0, 35.0, 48.0],
+            [8.0, 19.0, 52.0, 60.0],
+        ],
+        dtype=float,
+    )
+    dt_grid = np.array(
+        [
+            [4.0, 8.0, 14.0, 18.0],
+            [6.0, 15.0, 28.0, 35.0],
+            [7.0, 20.0, 38.0, 46.0],
+        ],
+        dtype=float,
+    )
+
+    report_data = HtmlReportData(
+        board_name="demo_4l_board",
+        layers=[
+            LayerFieldMap(
+                layer="TopLayer",
+                x_min_mm=0.0,
+                x_max_mm=50.0,
+                y_min_mm=0.0,
+                y_max_mm=30.0,
+                ir_drop_mv=ir_grid,
+                current_density_a_per_mm2=j_grid,
+                temp_rise_c=dt_grid,
+            ),
+            LayerFieldMap(
+                layer="Inner1_GND",
+                x_min_mm=0.0,
+                x_max_mm=50.0,
+                y_min_mm=0.0,
+                y_max_mm=30.0,
+                ir_drop_mv=ir_grid * 0.25,
+                current_density_a_per_mm2=j_grid * 0.2,
+                temp_rise_c=dt_grid * 0.85,
+            ),
+        ],
+        hotspots=[
+            HotspotEntry(
+                rank=1,
+                category="IR-Drop",
+                net="VCC_3V3",
+                layer="TopLayer",
+                x_mm=15.0,
+                y_mm=24.0,
+                value=72.0,
+                unit="mV",
+                note="Neckdown corridor near regulator output",
+            )
+        ],
+        overloaded_vias=[
+            ViaTableRow(
+                net="VCC_3V3",
+                x_mm=25.0,
+                y_mm=24.0,
+                start_layer="TopLayer",
+                end_layer="Inner2_PWR",
+                current_a=2.8,
+                utilization_ratio=1.45,
+                temp_rise_c=31.2,
+                status="overloaded",
+                recommendation="Add 1-2 parallel 0.3 mm vias",
+            )
+        ],
+        return_path_overlays=[
+            ReturnPathOverlay(
+                net="MIPI_CLK_P",
+                layer="TopLayer",
+                ref_layer="Inner1_GND",
+                kind="split_crossing",
+                start_mm=(18.0, 10.0),
+                end_mm=(22.0, 10.0),
+                length_mm=4.0,
+                suggested_stitching_via_mm=(17.6, 10.6),
+                severity_score=5.2,
+            )
+        ],
+        comparison=BeforeAfterComparison(
+            before_max_ir_drop_mv=72.0,
+            after_max_ir_drop_mv=41.5,
+            before_peak_temp_c=88.4,
+            after_peak_temp_c=74.1,
+            before_peak_j_a_per_mm2=60.0,
+            after_peak_j_a_per_mm2=34.0,
+            before_return_crossings=2,
+            after_return_crossings=0,
+            patch_entries=[
+                PatchStatusEntry(
+                    patch_id="p_widen_01",
+                    kind="widen_trace",
+                    net="VCC_3V3",
+                    layer="TopLayer",
+                    status="applied",
+                    new_drc_errors=0,
+                    summary="Widened trace 0.50 -> 0.75 mm",
+                ),
+                PatchStatusEntry(
+                    patch_id="p_tvia_01",
+                    kind="add_thermal_via",
+                    net="GND",
+                    layer="TopLayer",
+                    status="rolled_back",
+                    new_drc_errors=1,
+                    summary="Rolled back due to pad clearance DRC",
+                ),
+            ],
+            downgrade_advice=[
+                DowngradedRecommendation(
+                    candidate_id="cvia_01",
+                    kind=PatchKind.ADD_CURRENT_VIA,
+                    net="VCC_3V3",
+                    layer="TopLayer->Inner2_PWR",
+                    x_mm=25.0,
+                    y_mm=24.0,
+                    blocking_reason="keepout_region:TopLayer",
+                    advice="Use 2 oz copper or move transition away from keepout.",
+                )
+            ],
+        ),
+    )
+
+    out_html = tmp_path / "interactive_report.html"
+    html_text = render_interactive_html_report(report_data, out_path=out_html)
+    assert out_html.is_file()
+
+    # STRICT offline requirement: zero http:// or https:// CDN/external links!
+    assert "http://" not in html_text.lower()
+    assert "https://" not in html_text.lower()
+
+    # Interactive elements, tables, Before/After panel, Y-up origin, and disclaimer
+    assert 'id="heatmap-canvas"' in html_text
+    assert 'id="layer-tabs"' in html_text
+    assert 'id="mode-tabs"' in html_text
+    assert 'id="before-after-panel"' in html_text
+    assert "Before vs After Patch Comparison" in html_text
+    assert "72.00 &rarr; 41.50 mV" in html_text
+    assert "88.40 &deg;C &rarr; 74.10 &deg;C" in html_text
+    assert "p_widen_01" in html_text
+    assert "p_tvia_01" in html_text
+    assert "rolled_back" in html_text
+    assert "keepout_region:TopLayer" in html_text
+    assert "Modeling Boundary" in html_text
+    assert "not replace 3d full-wave em" in html_text.lower()
+
+    # Embedded JSON payload must parse cleanly with NaN converted to null
+    match = re.search(
+        r'<script id="eprjphys-data" type="application/json">(.*?)</script>',
+        html_text,
+        flags=re.S,
+    )
+    assert match is not None
+    embedded = json.loads(match.group(1))
+    assert embedded["origin"] == "lower"
+    assert len(embedded["layers"]) == 2
+    assert embedded["layers"][0]["fields"]["ir_drop_mv"][0][3] is None

@@ -1,0 +1,948 @@
+"""Real JLC EDA Pro (lceda-pro 4.1.126+) CLI client and transactional DRC-gated adapter.
+
+Empirically verified against JLCEDA Pro 4.1.126 (`lceda-pro.exe`).
+All CLI calls use `subprocess.run(..., capture_output=True, text=True)` directly
+so Windows PowerShell stdout-redirection quirks never drop JSON responses.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from collections import Counter
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from eprjphys.adapters.base import DrcIssue, DrcReport
+from eprjphys.core.ir import BoardGeometry
+from eprjphys.core.units import MIL_TO_MM
+from eprjphys.patching.models import AdditivePatch, PatchKind
+
+# Tested baseline version of JLC EDA Pro CLI.
+LCEDA_TESTED_VERSION: str = "4.1.126"
+
+# Empirically discovered real `eda.*` API methods in JLC EDA Pro 4.1.126
+# (verified via `lceda-pro doc api --class-name <Class> --method-name <Method>`).
+LCEDA_API_METHODS: dict[str, str] = {
+    "drc_check": "eda.pcb_Drc.check",
+    "drc_check_detailed": "eda.pcb_Drc.checkDetailed",
+    "drc_get_result": "eda.pcb_Drc.getDrcResult",
+    "pour_rebuild_all": "eda.pcb_PrimitivePour.rebuildAllCopperRegions",
+    "pour_rebuild_by_layer": "eda.pcb_PrimitivePour.rebuildCopperRegionsByLayer",
+    "via_create": "eda.pcb_PrimitiveVia.create",
+    "via_modify": "eda.pcb_PrimitiveVia.modify",
+    "via_delete": "eda.pcb_PrimitiveVia.delete",
+    "via_get_all": "eda.pcb_PrimitiveVia.getAll",
+    "line_create": "eda.pcb_PrimitiveLine.create",
+    "line_modify": "eda.pcb_PrimitiveLine.modify",
+    "line_get_all": "eda.pcb_PrimitiveLine.getAll",
+    "doc_begin_command_group": "eda.pcb_Document.beginCommandGroup",
+    "doc_commit_command_group": "eda.pcb_Document.commitCommandGroup",
+    "doc_rollback_command_group": "eda.pcb_Document.rollbackCommandGroup",
+    "doc_undo_last_command_group": "eda.pcb_Document.undoLastCommandGroup",
+    "doc_save": "eda.pcb_Document.save",
+}
+
+_HELP_VERSION_RE = re.compile(r"JLCEDA\s+Pro\s+([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9a-zA-Z]+)?)", re.I)
+_INLINE_CODE_MAX_CHARS = 8000
+
+CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
+
+
+class LcedaCliError(RuntimeError):
+    """Base exception for `lceda-pro` CLI errors."""
+
+
+class LcedaCliTimeoutError(LcedaCliError):
+    """Raised when an `lceda-pro` subprocess exceeds its hard timeout."""
+
+
+class LcedaCliCrashError(LcedaCliError):
+    """Raised when `lceda-pro` is missing, crashes, or emits invalid JSON."""
+
+
+class LcedaValidationError(LcedaCliError):
+    """Raised when `lceda-pro format validate` reports schema or syntax errors."""
+
+
+@dataclass(frozen=True, slots=True)
+class LcedaResponse:
+    ok: bool
+    value: Any = None
+    error_code: str | None = None
+    error_message: str | None = None
+    logs: list[str] = field(default_factory=list)
+    duration_ms: float | None = None
+    raw_stdout: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class FormatProblem:
+    severity: str
+    code: str
+    message: str
+    file_line: int | None = None
+    field: str | None = None
+    hint: str | None = None
+    record_type: str | None = None
+    record_id: str | None = None
+
+
+@dataclass(slots=True)
+class FormatValidationResult:
+    ok: bool
+    file_path: Path
+    error_count: int
+    warning_count: int
+    info_count: int = 0
+    problems: list[FormatProblem] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class SessionInfo:
+    session_id: str
+    origin: str = "cli"
+    project_path: str | None = None
+    title: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FileSnapshot:
+    """Whole-file snapshot with SHA-256 digest for verified rollback."""
+
+    path: Path
+    content: bytes
+    sha256: str
+
+
+@dataclass(slots=True)
+class TransactionalPatchResult:
+    patch_id: str
+    status: str  # "applied" | "rolled_back" | "validation_failed" | "cli_error" | "dry_run"
+    validation_ok: bool = True
+    repour_count: int = 0
+    baseline_drc_errors: int = 0
+    after_drc_errors: int = 0
+    new_drc_issues: list[DrcIssue] = field(default_factory=list)
+    rollback_verified: bool = False
+    message: str = ""
+
+
+def compute_sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def capture_snapshot(file_path: Path) -> FileSnapshot:
+    """Capture an in-memory whole-file snapshot and SHA-256 checksum."""
+    raw = file_path.read_bytes()
+    return FileSnapshot(path=file_path, content=raw, sha256=compute_sha256(raw))
+
+
+def restore_snapshot(snapshot: FileSnapshot) -> bool:
+    """Restore a captured snapshot atomically and verify the on-disk SHA-256 digest."""
+    target = snapshot.path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.",
+        suffix=".restore.tmp",
+        dir=str(target.parent),
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(tmp_fd, "wb") as handle:
+            handle.write(snapshot.content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    verified_digest = compute_sha256(target.read_bytes())
+    return verified_digest == snapshot.sha256
+
+
+def drc_issue_identity(issue: DrcIssue) -> tuple[Any, ...]:
+    """Stable identity key for a DRC issue (independent of list order)."""
+    rx = round(issue.x_mm, 2) if issue.x_mm is not None else None
+    ry = round(issue.y_mm, 2) if issue.y_mm is not None else None
+    return (
+        issue.rule.strip().lower(),
+        issue.severity.strip().lower(),
+        rx,
+        ry,
+        (issue.layer or "").strip().lower(),
+        issue.message.strip(),
+    )
+
+
+def diff_drc_reports(baseline: DrcReport, after: DrcReport) -> list[DrcIssue]:
+    """Return DRC issues present in `after` that were NOT present in `baseline`.
+
+    Compares issues by multiset identity rather than raw `error_count` so a
+    new violation is still detected even if an unrelated pre-existing issue
+    disappears during repour.
+    """
+    base_counts = Counter(drc_issue_identity(item) for item in baseline.issues)
+    new_issues: list[DrcIssue] = []
+    for item in after.issues:
+        ident = drc_issue_identity(item)
+        if base_counts[ident] > 0:
+            base_counts[ident] -= 1
+        else:
+            new_issues.append(item)
+    return new_issues
+
+
+def _mm_to_mil(value_mm: float) -> float:
+    return float(value_mm) / MIL_TO_MM
+
+
+def _parse_json_envelope(stdout: str, stderr: str, returncode: int) -> LcedaResponse:
+    """Parse the standard `lceda-pro` JSON envelope from stdout."""
+    text = stdout.strip()
+    if not text:
+        raise LcedaCliCrashError(
+            f"lceda-pro returned empty stdout (rc={returncode}): {stderr.strip()}"
+        )
+
+    decoder = json.JSONDecoder()
+    parsed: Any = None
+    # Scan from the last '{' or first '{' in case warnings precede the JSON payload.
+    for start_idx in (text.find("{"), text.rfind("\n{")):
+        if start_idx < 0:
+            continue
+        candidate = text[start_idx:].lstrip()
+        try:
+            obj, _ = decoder.raw_decode(candidate)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and "ok" in obj:
+            parsed = obj
+            break
+
+    if not isinstance(parsed, dict):
+        raise LcedaCliCrashError(
+            f"Unable to parse lceda-pro JSON envelope (rc={returncode}): {text[:240]}"
+        )
+
+    ok = bool(parsed.get("ok"))
+    err = parsed.get("error") if isinstance(parsed.get("error"), dict) else {}
+    logs_raw = parsed.get("logs")
+    logs = [str(item) for item in logs_raw] if isinstance(logs_raw, list) else []
+    duration_raw = parsed.get("durationMs")
+    duration_ms = float(duration_raw) if isinstance(duration_raw, (int, float)) else None
+
+    return LcedaResponse(
+        ok=ok,
+        value=parsed.get("value"),
+        error_code=str(err["code"]) if "code" in err else None,
+        error_message=str(err["message"]) if "message" in err else None,
+        logs=logs,
+        duration_ms=duration_ms,
+        raw_stdout=stdout,
+    )
+
+
+def _layer_id_from_name(layer: str) -> int:
+    """Map canonical or numeric layer labels to JLC EDA Pro copper layer IDs."""
+    low = layer.strip().lower()
+    if low.isdigit():
+        return int(low)
+    if low in {"top", "toplayer", "top_layer", "f.cu", "l1"}:
+        return 1
+    if low in {"bottom", "bottomlayer", "bottom_layer", "b.cu"}:
+        return 2
+    match = re.search(r"inner\s*(\d+)", low)
+    if match:
+        # JLC EDA Pro inner layers start at layerId 15 for Inner1.
+        return 14 + int(match.group(1))
+    return 1
+
+
+def _parse_drc_result_payload(payload: Any) -> DrcReport:
+    """Convert `IPCB_DrcResult` JSON from `eda.pcb_Drc.checkDetailed` to `DrcReport`."""
+    if not isinstance(payload, dict):
+        raise LcedaCliCrashError(f"Unexpected DRC payload type: {type(payload).__name__}")
+
+    state = str(payload.get("state", "failed")).lower()
+    failed_items = int(payload.get("failedItems", 0) or 0)
+    raw_violations = payload.get("violations")
+    violations = raw_violations if isinstance(raw_violations, list) else []
+
+    issues: list[DrcIssue] = []
+    for item in violations:
+        if not isinstance(item, dict):
+            continue
+        pos = item.get("position") if isinstance(item.get("position"), dict) else {}
+        x_mil = pos.get("x")
+        y_mil = pos.get("y")
+        x_mm = float(x_mil) * MIL_TO_MM if isinstance(x_mil, (int, float)) else None
+        y_mm = float(y_mil) * MIL_TO_MM if isinstance(y_mil, (int, float)) else None
+
+        layer_ids = item.get("layerIds")
+        layer_str: str | None = None
+        if isinstance(layer_ids, list) and layer_ids:
+            layer_str = ",".join(str(lid) for lid in layer_ids)
+
+        rule_name = str(item.get("ruleName") or item.get("errorType") or "drc_violation")
+        obj1 = str(item.get("obj1") or "")
+        obj2 = str(item.get("obj2") or "")
+        explanation = str(item.get("explanation") or item.get("errorType") or rule_name)
+        objs = f" [{obj1} <-> {obj2}]" if obj1 and obj2 else (f" [{obj1}]" if obj1 else "")
+        issues.append(
+            DrcIssue(
+                rule=rule_name,
+                severity="error",
+                message=f"{explanation}{objs}".strip(),
+                x_mm=x_mm,
+                y_mm=y_mm,
+                layer=layer_str,
+            )
+        )
+
+    # Per JLC EDA Pro 4.1.126 docs: `failedItems > 0` or `state == "incomplete"`
+    # must NEVER be treated as passed.
+    if failed_items > 0 or state == "incomplete":
+        issues.append(
+            DrcIssue(
+                rule="INCOMPLETE_RESULT",
+                severity="error",
+                message=(
+                    f"DRC result incomplete (state={state}, failedItems={failed_items}); "
+                    "refusing to accept patch."
+                ),
+            )
+        )
+
+    passed = (state == "passed") and failed_items == 0 and len(issues) == 0
+    return DrcReport(passed=passed, issues=issues)
+
+
+class LcedaCliClient:
+    """Thin, deterministic subprocess wrapper around `lceda-pro` (v4.1.126+)."""
+
+    def __init__(
+        self,
+        executable: str = "lceda-pro",
+        *,
+        timeout_s: float = 30.0,
+        runner: CommandRunner | None = None,
+    ) -> None:
+        self._executable = executable
+        self._timeout_s = float(timeout_s)
+        self._runner: CommandRunner = runner or subprocess.run
+
+    def _resolve_executable(self) -> str:
+        if self._runner is not subprocess.run:
+            return self._executable
+        resolved = shutil.which(self._executable)
+        if not resolved:
+            raise LcedaCliCrashError(f"Executable '{self._executable}' not found on PATH.")
+        return resolved
+
+    def _run_raw(
+        self,
+        args: Sequence[str],
+        *,
+        timeout_s: float | None = None,
+    ) -> tuple[int, str, str]:
+        exe = self._resolve_executable()
+        effective_timeout = self._timeout_s if timeout_s is None else float(timeout_s)
+        cmd = [exe, *args]
+        try:
+            proc = self._runner(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=effective_timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise LcedaCliTimeoutError(
+                f"lceda-pro timed out after {effective_timeout:.1f}s: {' '.join(args)}"
+            ) from exc
+        except OSError as exc:
+            raise LcedaCliCrashError(f"Failed to launch lceda-pro: {exc}") from exc
+        return proc.returncode, proc.stdout or "", proc.stderr or ""
+
+    def _run_json(self, args: Sequence[str], *, timeout_s: float | None = None) -> LcedaResponse:
+        rc, stdout, stderr = self._run_raw(args, timeout_s=timeout_s)
+        return _parse_json_envelope(stdout, stderr, rc)
+
+    def version_info(self) -> str | None:
+        """Query JLC EDA Pro CLI version via `--help` (4.1.126 rejects `--version`)."""
+        _, stdout, stderr = self._run_raw(["--help"], timeout_s=min(self._timeout_s, 15.0))
+        match = _HELP_VERSION_RE.search(stdout or stderr)
+        return match.group(1) if match else None
+
+    def doctor(self) -> LcedaResponse:
+        """Probe the local lceda-pro bridge endpoint."""
+        return self._run_json(["doctor"])
+
+    def list_sessions(self) -> list[SessionInfo]:
+        """Return currently registered CLI and GUI editor sessions."""
+        resp = self._run_json(["session", "list"])
+        if not resp.ok:
+            raise LcedaCliCrashError(
+                f"session list failed ({resp.error_code}): {resp.error_message}"
+            )
+        raw_items = resp.value if isinstance(resp.value, list) else []
+        sessions: list[SessionInfo] = []
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            sid = item.get("session") or item.get("sessionId") or item.get("id")
+            if sid is None:
+                continue
+            sessions.append(
+                SessionInfo(
+                    session_id=str(sid),
+                    origin=str(item.get("origin", "cli")),
+                    project_path=str(item["projectPath"]) if item.get("projectPath") else None,
+                    title=str(item["title"]) if item.get("title") else None,
+                )
+            )
+        return sessions
+
+    def validate_format(
+        self,
+        file_path: Path,
+        *,
+        lenient: bool = False,
+        no_schema: bool = False,
+        max_problems: int | None = None,
+    ) -> FormatValidationResult:
+        """Run `lceda-pro format validate --file <file_path>` and parse all problems."""
+        args: list[str] = ["format", "validate", "--file", str(file_path)]
+        if lenient:
+            args.extend(["--lenient", "true"])
+        if no_schema:
+            args.extend(["--no-schema", "true"])
+        if max_problems is not None:
+            args.extend(["--max-problems", str(int(max_problems))])
+
+        resp = self._run_json(args)
+        if not resp.ok:
+            raise LcedaCliCrashError(
+                f"format validate command failed ({resp.error_code}): {resp.error_message}"
+            )
+        val = resp.value if isinstance(resp.value, dict) else {}
+        summary = val.get("summary") if isinstance(val.get("summary"), dict) else {}
+        raw_problems = val.get("problems") if isinstance(val.get("problems"), list) else []
+
+        problems: list[FormatProblem] = []
+        for item in raw_problems:
+            if not isinstance(item, dict):
+                continue
+            line_raw = item.get("fileLine")
+            problems.append(
+                FormatProblem(
+                    severity=str(item.get("severity", "error")),
+                    code=str(item.get("code", "UNKNOWN")),
+                    message=str(item.get("message", "")),
+                    file_line=int(line_raw) if isinstance(line_raw, int) else None,
+                    field=str(item["field"]) if item.get("field") is not None else None,
+                    hint=str(item["hint"]) if item.get("hint") is not None else None,
+                    record_type=str(item["type"]) if item.get("type") is not None else None,
+                    record_id=str(item["id"]) if item.get("id") is not None else None,
+                )
+            )
+
+        err_count = int(summary.get("error", 0) or 0)
+        warn_count = int(summary.get("warning", 0) or 0)
+        info_count = int(summary.get("info", 0) or 0)
+        inner_ok = bool(val.get("ok", err_count == 0)) and err_count == 0
+        return FormatValidationResult(
+            ok=inner_ok,
+            file_path=file_path,
+            error_count=err_count,
+            warning_count=warn_count,
+            info_count=info_count,
+            problems=problems,
+        )
+
+    def open_session(self, project_path: Path | None = None, *, headless: bool = True) -> str:
+        """Open a project (or bare editor) and return its session identifier."""
+        args: list[str] = ["open"]
+        if project_path is not None:
+            args.extend(["--path", str(project_path)])
+        args.extend(["--headless", "true" if headless else "false"])
+
+        resp = self._run_json(args)
+        if not resp.ok:
+            raise LcedaCliCrashError(
+                f"open session failed ({resp.error_code}): {resp.error_message}"
+            )
+        val = resp.value
+        if isinstance(val, dict):
+            sid = val.get("session") or val.get("sessionId") or val.get("id")
+            if sid is not None:
+                return str(sid)
+        elif isinstance(val, (str, int)):
+            return str(val)
+        raise LcedaCliCrashError(f"open session succeeded without returning session id: {val!r}")
+
+    def close_session(self, session_id: str, *, destroy: bool = True) -> bool:
+        """Close an open session (`destroy=True` closes renderer windows in batch runs)."""
+        args = [
+            "session",
+            "close",
+            "--session",
+            str(session_id),
+            "--destroy",
+            "true" if destroy else "false",
+        ]
+        resp = self._run_json(args)
+        if not resp.ok:
+            raise LcedaCliCrashError(
+                f"close session failed ({resp.error_code}): {resp.error_message}"
+            )
+        return True
+
+    def abort_session(self, session_id: str) -> bool:
+        """Force-close a stuck session via `session abort`."""
+        resp = self._run_json(["session", "abort", "--session", str(session_id)])
+        if not resp.ok:
+            raise LcedaCliCrashError(
+                f"abort session failed ({resp.error_code}): {resp.error_message}"
+            )
+        return True
+
+    def invoke(
+        self,
+        session_id: str,
+        api_name: str,
+        args: dict[str, Any] | None = None,
+        *,
+        code: str | None = None,
+        timeout_ms: int = 60000,
+    ) -> LcedaResponse:
+        """Invoke a JLC EDA Pro editor API inside `session_id`.
+
+        When `code` is omitted, generates a concise async snippet calling
+        `eda.<api_name>(...)` (or exact `api_name` if prefixed with `eda.`)
+        passing `__CLI__.args`. Large snippets automatically spill to
+        `--code-file` to avoid the 32 KB Windows command-line length limit.
+        """
+        if args is not None and not isinstance(args, dict):
+            raise ValueError("lceda-pro invoke --args must be a JSON object (dict) or None.")
+
+        if code is None:
+            target = api_name if api_name.startswith("eda.") else f"eda.{api_name}"
+            if args is None:
+                js_code = f"return await {target}();"
+            elif "positional" in args and isinstance(args["positional"], list):
+                js_code = f"return await {target}(...(__CLI__.args.positional || []));"
+            else:
+                js_code = f"return await {target}(__CLI__.args);"
+        else:
+            js_code = code
+
+        cli_args: list[str] = [
+            "invoke",
+            "--session",
+            str(session_id),
+            "--timeout",
+            str(int(timeout_ms)),
+        ]
+        if args is not None:
+            cli_args.extend(["--args", json.dumps(args, ensure_ascii=False)])
+
+        tmp_code_path: Path | None = None
+        try:
+            if len(js_code) > _INLINE_CODE_MAX_CHARS:
+                fd, tmp_name = tempfile.mkstemp(prefix="lceda_invoke_", suffix=".js")
+                tmp_code_path = Path(tmp_name)
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(js_code)
+                cli_args.extend(["--code-file", str(tmp_code_path)])
+            else:
+                cli_args.extend(["--code", js_code])
+
+            timeout_s = max(self._timeout_s, (timeout_ms / 1000.0) + 5.0)
+            resp = self._run_json(cli_args, timeout_s=timeout_s)
+        finally:
+            if tmp_code_path is not None:
+                tmp_code_path.unlink(missing_ok=True)
+
+        if not resp.ok:
+            raise LcedaCliCrashError(
+                f"invoke '{api_name}' failed ({resp.error_code}): {resp.error_message}"
+            )
+        return resp
+
+    def rebuild_copper_pours(
+        self,
+        session_id: str,
+        layers: Sequence[int] | None = None,
+    ) -> int:
+        """Rebuild copper pours via `eda.pcb_PrimitivePour.rebuildAllCopperRegions`."""
+        if layers:
+            code = (
+                "const res = await eda.pcb_PrimitivePour.rebuildCopperRegionsByLayer("
+                "__CLI__.args.layers);\n"
+                "return { count: Array.isArray(res) ? res.length : 0 };"
+            )
+            resp = self.invoke(
+                session_id,
+                LCEDA_API_METHODS["pour_rebuild_by_layer"],
+                args={"layers": [int(lid) for lid in layers]},
+                code=code,
+            )
+        else:
+            code = (
+                "const res = await eda.pcb_PrimitivePour.rebuildAllCopperRegions();\n"
+                "return { count: Array.isArray(res) ? res.length : 0 };"
+            )
+            resp = self.invoke(
+                session_id,
+                LCEDA_API_METHODS["pour_rebuild_all"],
+                code=code,
+            )
+
+        if isinstance(resp.value, dict) and isinstance(resp.value.get("count"), int):
+            return int(resp.value["count"])
+        if isinstance(resp.value, list):
+            return len(resp.value)
+        return 0
+
+    def run_detailed_drc(self, session_id: str, *, include_groups: bool = True) -> DrcReport:
+        """Run native DRC via `eda.pcb_Drc.checkDetailed` and parse `IPCB_DrcResult`."""
+        code = (
+            "const res = await eda.pcb_Drc.checkDetailed({ "
+            "includeGroups: Boolean(__CLI__.args.includeGroups) });\n"
+            "return res;"
+        )
+        resp = self.invoke(
+            session_id,
+            LCEDA_API_METHODS["drc_check_detailed"],
+            args={"includeGroups": include_groups},
+            code=code,
+        )
+        return _parse_drc_result_payload(resp.value)
+
+    def save_document(self, session_id: str) -> bool:
+        """Persist active PCB edits via `eda.pcb_Document.save()`."""
+        resp = self.invoke(
+            session_id,
+            LCEDA_API_METHODS["doc_save"],
+            code="return Boolean(await eda.pcb_Document.save());",
+        )
+        return bool(resp.value)
+
+
+def _build_patch_invoke_script(patch: AdditivePatch) -> tuple[str, dict[str, Any]]:
+    """Build a command-group-wrapped JS snippet for a real `AdditivePatch`."""
+    if patch.kind == PatchKind.WIDEN_TRACE:
+        line_id = str(patch.params.get("primitive_id") or "")
+        target_w_mm = float(patch.params["target_width_mm"])
+        target_w_mil = round(_mm_to_mil(target_w_mm), 3)
+        if line_id:
+            code = (
+                "const { groupId } = await eda.pcb_Document.beginCommandGroup(__CLI__.args.label);"
+                "\ntry {\n"
+                "  await eda.pcb_PrimitiveLine.modify(__CLI__.args.primitiveId, "
+                "{ lineWidth: __CLI__.args.lineWidthMil });\n"
+                "  await eda.pcb_Document.commitCommandGroup(groupId);\n"
+                "  return { applied: true, kind: 'widen_trace', "
+                "primitiveId: __CLI__.args.primitiveId };\n"
+                "} catch (err) {\n"
+                "  await eda.pcb_Document.rollbackCommandGroup(groupId);\n"
+                "  throw err;\n"
+                "}"
+            )
+            return code, {
+                "label": f"eprjphys:{patch.patch_id}",
+                "primitiveId": line_id,
+                "lineWidthMil": target_w_mil,
+            }
+
+        start = patch.params.get("start_mm", (0.0, 0.0))
+        end = patch.params.get("end_mm", (0.0, 0.0))
+        layer_id = _layer_id_from_name(patch.layer)
+        code = (
+            "const { groupId } = await eda.pcb_Document.beginCommandGroup(__CLI__.args.label);\n"
+            "try {\n"
+            "  const allLines = await eda.pcb_PrimitiveLine.getAll(__CLI__.args.net, "
+            "__CLI__.args.layerId);\n"
+            "  const tol = 2.0;\n"
+            "  let target = null;\n"
+            "  for (const ln of (allLines || [])) {\n"
+            "    const sx = ln.getState_StartX(), sy = ln.getState_StartY();\n"
+            "    const ex = ln.getState_EndX(), ey = ln.getState_EndY();\n"
+            "    const fwd = Math.hypot(sx - __CLI__.args.sx, sy - __CLI__.args.sy) < tol && "
+            "Math.hypot(ex - __CLI__.args.ex, ey - __CLI__.args.ey) < tol;\n"
+            "    const rev = Math.hypot(sx - __CLI__.args.ex, sy - __CLI__.args.ey) < tol && "
+            "Math.hypot(ex - __CLI__.args.sx, ey - __CLI__.args.sy) < tol;\n"
+            "    if (fwd || rev) { target = ln.getState_PrimitiveId(); break; }\n"
+            "  }\n"
+            "  if (!target) throw new Error('Matching trace primitive not found');\n"
+            "  await eda.pcb_PrimitiveLine.modify(target, "
+            "{ lineWidth: __CLI__.args.lineWidthMil });\n"
+            "  await eda.pcb_Document.commitCommandGroup(groupId);\n"
+            "  return { applied: true, kind: 'widen_trace', primitiveId: target };\n"
+            "} catch (err) {\n"
+            "  await eda.pcb_Document.rollbackCommandGroup(groupId);\n"
+            "  throw err;\n"
+            "}"
+        )
+        return code, {
+            "label": f"eprjphys:{patch.patch_id}",
+            "net": patch.net,
+            "layerId": layer_id,
+            "sx": round(_mm_to_mil(float(start[0])), 3),
+            "sy": round(_mm_to_mil(float(start[1])), 3),
+            "ex": round(_mm_to_mil(float(end[0])), 3),
+            "ey": round(_mm_to_mil(float(end[1])), 3),
+            "lineWidthMil": target_w_mil,
+        }
+
+    # All via-adding patch kinds (ADD_THERMAL_VIA, ADD_CURRENT_VIA, ADD_STITCHING_VIA)
+    x_mil = round(_mm_to_mil(float(patch.params["x_mm"])), 3)
+    y_mil = round(_mm_to_mil(float(patch.params["y_mm"])), 3)
+    hole_mil = round(_mm_to_mil(float(patch.params.get("drill_mm", 0.3))), 3)
+    pad_mil = round(_mm_to_mil(float(patch.params.get("pad_mm", 0.6))), 3)
+    # EPCB_PrimitiveViaType: VIA=0, BLIND=1, SUTURE=2
+    via_type = 2 if patch.kind == PatchKind.ADD_STITCHING_VIA else 0
+    code = (
+        "const { groupId } = await eda.pcb_Document.beginCommandGroup(__CLI__.args.label);\n"
+        "try {\n"
+        "  const via = await eda.pcb_PrimitiveVia.create(\n"
+        "    __CLI__.args.net, __CLI__.args.x, __CLI__.args.y,\n"
+        "    __CLI__.args.holeDiameter, __CLI__.args.diameter,\n"
+        "    __CLI__.args.viaType, null, null, false\n"
+        "  );\n"
+        "  await eda.pcb_Document.commitCommandGroup(groupId);\n"
+        "  return { applied: true, kind: __CLI__.args.kind, "
+        "primitiveId: via ? via.getState_PrimitiveId() : null };\n"
+        "} catch (err) {\n"
+        "  await eda.pcb_Document.rollbackCommandGroup(groupId);\n"
+        "  throw err;\n"
+        "}"
+    )
+    return code, {
+        "label": f"eprjphys:{patch.patch_id}",
+        "kind": patch.kind.value,
+        "net": patch.net,
+        "x": x_mil,
+        "y": y_mil,
+        "holeDiameter": hole_mil,
+        "diameter": pad_mil,
+        "viaType": via_type,
+    }
+
+
+class LcedaCliAdapter:
+    """`BoardAdapter` backed by `lceda-pro 4.1.126+` with snapshot-verified rollback."""
+
+    def __init__(
+        self,
+        client: LcedaCliClient | None = None,
+        *,
+        project_path: Path | None = None,
+        epcb2_path: Path | None = None,
+        session_id: str | None = None,
+        headless: bool = True,
+        auto_repour: bool = True,
+    ) -> None:
+        self._client = client or LcedaCliClient()
+        self._project_path = project_path
+        self._epcb2_path = epcb2_path
+        self._session_id = session_id
+        self._headless = headless
+        self._auto_repour = auto_repour
+        self._owns_session = False
+        self._snapshots: dict[str, FileSnapshot] = {}
+
+    @property
+    def client(self) -> LcedaCliClient:
+        return self._client
+
+    @property
+    def session_id(self) -> str | None:
+        return self._session_id
+
+    def _ensure_session(self) -> str:
+        if self._session_id is not None:
+            return self._session_id
+        self._session_id = self._client.open_session(self._project_path, headless=self._headless)
+        self._owns_session = True
+        return self._session_id
+
+    def close(self, *, destroy: bool = True) -> None:
+        if self._session_id is not None and self._owns_session:
+            try:
+                self._client.close_session(self._session_id, destroy=destroy)
+            finally:
+                self._session_id = None
+                self._owns_session = False
+
+    def load_board(self, project_path: Path) -> BoardGeometry:
+        self._project_path = project_path
+        try:
+            from eprjphys.adapters import jlc_eprj3
+
+            loader = getattr(jlc_eprj3, "load_jlc_board", None)
+            if callable(loader):
+                return loader(project_path)
+        except Exception:
+            pass
+        return BoardGeometry(name=project_path.stem, source_eda="jlc-eprj3")
+
+    def apply_patch(self, patch: AdditivePatch) -> None:
+        if self._epcb2_path is not None and self._epcb2_path.is_file():
+            self._snapshots[patch.patch_id] = capture_snapshot(self._epcb2_path)
+
+        sid = self._ensure_session()
+        code, args = _build_patch_invoke_script(patch)
+        self._client.invoke(sid, f"patch:{patch.kind.value}", args=args, code=code)
+        if self._auto_repour:
+            self._client.rebuild_copper_pours(sid)
+        self._client.save_document(sid)
+
+        if self._epcb2_path is not None and self._epcb2_path.is_file():
+            validation = self._client.validate_format(self._epcb2_path)
+            if not validation.ok:
+                self.rollback_patch(patch)
+                first = validation.problems[0].message if validation.problems else "schema error"
+                raise LcedaValidationError(
+                    f"Post-patch format validate failed ({validation.error_count} errors): {first}"
+                )
+
+    def rollback_patch(self, patch: AdditivePatch) -> None:
+        snap = self._snapshots.pop(patch.patch_id, None)
+        if snap is not None:
+            verified = restore_snapshot(snap)
+            if not verified:
+                raise LcedaCliCrashError(
+                    f"SHA-256 verification failed while restoring snapshot for {snap.path}"
+                )
+        if self._session_id is not None:
+            try:
+                self._client.invoke(
+                    self._session_id,
+                    LCEDA_API_METHODS["doc_undo_last_command_group"],
+                    code="return await eda.pcb_Document.undoLastCommandGroup();",
+                )
+            except LcedaCliError:
+                # Disk snapshot rollback is authoritative if editor command undo fails.
+                if snap is None:
+                    raise
+
+    def run_drc(self) -> DrcReport:
+        sid = self._ensure_session()
+        return self._client.run_detailed_drc(sid)
+
+    def apply_patch_transactionally(
+        self,
+        patch: AdditivePatch,
+        *,
+        dry_run: bool = False,
+        patch_writer: Callable[[Path, AdditivePatch], None] | None = None,
+    ) -> TransactionalPatchResult:
+        """Full snapshot -> apply -> format validate -> repour -> native DRC -> rollback gate."""
+        if dry_run:
+            return TransactionalPatchResult(
+                patch_id=patch.patch_id,
+                status="dry_run",
+                message=f"Dry-run preview: {patch.kind.value} on {patch.net} ({patch.layer}).",
+            )
+
+        snapshot: FileSnapshot | None = None
+        if self._epcb2_path is not None and self._epcb2_path.is_file():
+            snapshot = capture_snapshot(self._epcb2_path)
+
+        def _restore_disk() -> bool:
+            if snapshot is None:
+                return False
+            return restore_snapshot(snapshot)
+
+        try:
+            sid = self._ensure_session()
+            baseline = self._client.run_detailed_drc(sid)
+
+            if patch_writer is not None:
+                if self._epcb2_path is None:
+                    raise ValueError("epcb2_path is required when patch_writer is supplied.")
+                patch_writer(self._epcb2_path, patch)
+            else:
+                code, args = _build_patch_invoke_script(patch)
+                self._client.invoke(sid, f"patch:{patch.kind.value}", args=args, code=code)
+                self._client.save_document(sid)
+
+            if self._epcb2_path is not None and self._epcb2_path.is_file():
+                val = self._client.validate_format(self._epcb2_path)
+                if not val.ok:
+                    restored = _restore_disk()
+                    first = val.problems[0].message if val.problems else "format validation error"
+                    return TransactionalPatchResult(
+                        patch_id=patch.patch_id,
+                        status="validation_failed",
+                        validation_ok=False,
+                        baseline_drc_errors=baseline.error_count,
+                        after_drc_errors=baseline.error_count,
+                        rollback_verified=restored,
+                        message=f"Format validation failed ({val.error_count} errors): {first}",
+                    )
+
+            repour_count = 0
+            if self._auto_repour:
+                repour_count = self._client.rebuild_copper_pours(sid)
+
+            after = self._client.run_detailed_drc(sid)
+            new_issues = diff_drc_reports(baseline, after)
+            new_errors = [item for item in new_issues if item.severity.lower() == "error"]
+
+            if new_errors or (baseline.passed and not after.passed):
+                restored = _restore_disk()
+                if patch_writer is None:
+                    with contextlib.suppress(LcedaCliError):
+                        self._client.invoke(
+                            sid,
+                            LCEDA_API_METHODS["doc_undo_last_command_group"],
+                            code="return await eda.pcb_Document.undoLastCommandGroup();",
+                        )
+                return TransactionalPatchResult(
+                    patch_id=patch.patch_id,
+                    status="rolled_back",
+                    validation_ok=True,
+                    repour_count=repour_count,
+                    baseline_drc_errors=baseline.error_count,
+                    after_drc_errors=after.error_count,
+                    new_drc_issues=new_errors or new_issues,
+                    rollback_verified=restored if snapshot is not None else True,
+                    message=patch.fallback_advice,
+                )
+
+            self._client.save_document(sid)
+            return TransactionalPatchResult(
+                patch_id=patch.patch_id,
+                status="applied",
+                validation_ok=True,
+                repour_count=repour_count,
+                baseline_drc_errors=baseline.error_count,
+                after_drc_errors=after.error_count,
+                new_drc_issues=[],
+                rollback_verified=False,
+                message=f"Applied {patch.kind.value} cleanly with 0 new DRC errors.",
+            )
+
+        except (LcedaCliTimeoutError, LcedaCliCrashError) as exc:
+            restored = _restore_disk()
+            return TransactionalPatchResult(
+                patch_id=patch.patch_id,
+                status="cli_error",
+                validation_ok=False,
+                rollback_verified=restored,
+                message=f"{type(exc).__name__}: {exc}",
+            )
