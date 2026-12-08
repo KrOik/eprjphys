@@ -20,6 +20,7 @@ import math
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 from shapely import STRtree, make_valid, prepare
 from shapely.geometry import LineString, Point, Polygon, box
@@ -32,6 +33,15 @@ from eprjphys.core.ir import (
     Point2D,
     TraceSegment,
     Via,
+)
+from eprjphys.core.payload import (
+    PREC_MM,
+    crossing_sort_key,
+    hotspot_sort_key,
+    quantize_float,
+    thermal_hotspot_sort_key,
+    truncate_top_n,
+    via_sort_key,
 )
 from eprjphys.core.units import MIL_TO_MM
 from eprjphys.patching.models import AdditivePatch, PatchKind
@@ -116,6 +126,21 @@ class DowngradedRecommendation:
     blocking_reason: str
     advice: str
 
+    def to_compact_dict(self, *, include_advice: bool = False) -> dict[str, Any]:
+        """Return a canonical, quantized compact dict omitting redundant prose by default."""
+        out: dict[str, Any] = {
+            "candidate_id": self.candidate_id,
+            "kind": self.kind.value,
+            "net": self.net,
+            "layer": self.layer,
+            "x_mm": quantize_float(self.x_mm, PREC_MM) or 0.0,
+            "y_mm": quantize_float(self.y_mm, PREC_MM) or 0.0,
+            "blocking_reason": self.blocking_reason,
+        }
+        if include_advice and self.advice:
+            out["advice"] = self.advice
+        return out
+
 
 @dataclass(slots=True)
 class PatchGenerationResult:
@@ -124,14 +149,42 @@ class PatchGenerationResult:
     patches: list[AdditivePatch] = field(default_factory=list)
     downgrade_advice: list[DowngradedRecommendation] = field(default_factory=list)
 
+    def to_compact_dict(
+        self,
+        *,
+        top_n: int | None = None,
+        include_prose: bool = False,
+    ) -> dict[str, Any]:
+        """Return bounded, canonical compact dict of patches and downgrade advice."""
+        kept_p, omitted_p = truncate_top_n(self.patches, top_n)
+        kept_d, omitted_d = truncate_top_n(self.downgrade_advice, top_n)
+        out: dict[str, Any] = {
+            "proposed_count": len(self.patches),
+            "patches": [
+                p.to_compact_dict(include_rationale=include_prose) for p in kept_p
+            ],
+        }
+        if omitted_p:
+            out["patches_omitted"] = omitted_p
+        if self.downgrade_advice:
+            out["downgrade_count"] = len(self.downgrade_advice)
+            out["downgrade_advice"] = [
+                d.to_compact_dict(include_advice=include_prose) for d in kept_d
+            ]
+        if omitted_d:
+            out["downgrade_omitted"] = omitted_d
+        return out
+
 
 def snap_mm_to_mil_grid(value_mm: float, grid_snap_mil: float = 1.0) -> float:
     """Round a millimeter coordinate or dimension onto the board mil snap grid."""
     if grid_snap_mil <= 0.0:
-        return float(value_mm)
+        val = float(value_mm)
+        return 0.0 if val == 0.0 else val
     mils = float(value_mm) / MIL_TO_MM
     snapped_mils = round(mils / grid_snap_mil) * grid_snap_mil
-    return round(snapped_mils * MIL_TO_MM, 6)
+    snapped = round(snapped_mils * MIL_TO_MM, 6)
+    return 0.0 if snapped == 0.0 else snapped
 
 
 def snap_point_to_mil_grid(point_mm: Point2D, grid_snap_mil: float = 1.0) -> Point2D:
@@ -575,13 +628,24 @@ class _BoardSpatialIndex:
             return None
         lines = self._tr_lines_by_net_layer[key]
         best: TraceSegment | None = None
-        best_dist = max_search_dist_mm
+        best_key: tuple[float, float, float, float, float, float] | None = None
         for idx in hits:
             i = int(idx)
             dist = float(lines[i].distance(pt))
-            if dist <= best_dist:
-                best_dist = dist
-                best = traces[i]
+            if dist > max_search_dist_mm:
+                continue
+            tr = traces[i]
+            cand_key = (
+                round(dist, 6),
+                round(tr.width_mm, 4),
+                round(tr.start_mm[0], 4),
+                round(tr.start_mm[1], 4),
+                round(tr.end_mm[0], 4),
+                round(tr.end_mm[1], 4),
+            )
+            if best_key is None or cand_key < best_key:
+                best_key = cand_key
+                best = tr
         return best
 
 
@@ -726,7 +790,14 @@ def _resolve_thermal_net(
         if ref_pads:
             nearest = min(
                 ref_pads,
-                key=lambda p: math.hypot(p.x_mm - hotspot.x_mm, p.y_mm - hotspot.y_mm),
+                key=lambda p: (
+                    round(math.hypot(p.x_mm - hotspot.x_mm, p.y_mm - hotspot.y_mm), 6),
+                    p.refdes,
+                    p.pin,
+                    p.net,
+                    round(p.x_mm, 4),
+                    round(p.y_mm, 4),
+                ),
             )
             return nearest.net
     return default_gnd
@@ -754,15 +825,12 @@ def generate_additive_patches(
         if pad.refdes and pad.net:
             pads_by_ref[pad.refdes].append(pad)
     default_gnd = next(
-        (net_name for net_name, info in board.nets.items() if info.is_ground),
+        (net_name for net_name, info in sorted(board.nets.items()) if info.is_ground),
         "GND",
     )
 
     # 1. WIDEN_TRACE from IR-Drop neckdown hotspots (ranked by |J| descending).
-    ranked_ir = sorted(
-        ir_hotspots,
-        key=lambda h: (-h.current_density_a_per_mm2, -h.ir_drop_mv),
-    )
+    ranked_ir = sorted(ir_hotspots, key=hotspot_sort_key)
     widen_count = 0
     for idx, hs in enumerate(ranked_ir, start=1):
         if widen_count >= cfg.max_patches_per_kind:
@@ -775,8 +843,8 @@ def generate_additive_patches(
                     kind=PatchKind.WIDEN_TRACE,
                     net=hs.net,
                     layer=hs.layer,
-                    x_mm=hs.x_mm,
-                    y_mm=hs.y_mm,
+                    x_mm=quantize_float(hs.x_mm, PREC_MM) or 0.0,
+                    y_mm=quantize_float(hs.y_mm, PREC_MM) or 0.0,
                     blocking_reason="no_matching_trace",
                     advice=(
                         f"No modifiable trace segment near ({hs.x_mm:.2f}, {hs.y_mm:.2f}) mm "
@@ -829,7 +897,7 @@ def generate_additive_patches(
                     params={
                         "start_mm": snapped_start,
                         "end_mm": snapped_end,
-                        "original_width_mm": trace.width_mm,
+                        "original_width_mm": quantize_float(trace.width_mm, PREC_MM) or 0.0,
                         "target_width_mm": accepted_width,
                     },
                     rationale=(
@@ -850,8 +918,8 @@ def generate_additive_patches(
                     kind=PatchKind.WIDEN_TRACE,
                     net=trace.net,
                     layer=trace.layer,
-                    x_mm=hs.x_mm,
-                    y_mm=hs.y_mm,
+                    x_mm=quantize_float(hs.x_mm, PREC_MM) or 0.0,
+                    y_mm=quantize_float(hs.y_mm, PREC_MM) or 0.0,
                     blocking_reason=last_reason,
                     advice=(
                         f"Cannot widen {trace.net} trace on {trace.layer} at "
@@ -862,7 +930,7 @@ def generate_additive_patches(
             )
 
     # 2. ADD_THERMAL_VIA from thermal hotspots (ranked by temp_c descending).
-    ranked_th = sorted(thermal_hotspots, key=lambda h: (-h.temp_c, -h.temp_rise_c))
+    ranked_th = sorted(thermal_hotspots, key=thermal_hotspot_sort_key)
     all_copper_layers = _copper_layer_span(index.ordered_layers)
     thermal_count = 0
     for idx, hs in enumerate(ranked_th, start=1):
@@ -896,21 +964,23 @@ def generate_additive_patches(
         if chosen is not None:
             thermal_count += 1
             placed_vias.append((chosen[0], chosen[1], cfg.thermal_via_pad_mm))
+            tvia_params: dict[str, Any] = {
+                "x_mm": chosen[0],
+                "y_mm": chosen[1],
+                "drill_mm": quantize_float(cfg.thermal_via_drill_mm, PREC_MM) or 0.0,
+                "pad_mm": quantize_float(cfg.thermal_via_pad_mm, PREC_MM) or 0.0,
+                "start_layer": all_copper_layers[0],
+                "end_layer": all_copper_layers[-1],
+            }
+            if hs.refdes:
+                tvia_params["refdes"] = hs.refdes
             patches.append(
                 AdditivePatch(
                     patch_id=f"p_tvia_{thermal_count:02d}",
                     kind=PatchKind.ADD_THERMAL_VIA,
                     net=net,
                     layer=hs.layer,
-                    params={
-                        "x_mm": chosen[0],
-                        "y_mm": chosen[1],
-                        "drill_mm": cfg.thermal_via_drill_mm,
-                        "pad_mm": cfg.thermal_via_pad_mm,
-                        "start_layer": all_copper_layers[0],
-                        "end_layer": all_copper_layers[-1],
-                        "refdes": hs.refdes,
-                    },
+                    params=tvia_params,
                     rationale=(
                         f"Add thermal via on {net} near hot spot ({hs.temp_c:.1f} C) "
                         f"at ({chosen[0]:.2f}, {chosen[1]:.2f}) mm to lower through-plane R_th."
@@ -928,8 +998,8 @@ def generate_additive_patches(
                     kind=PatchKind.ADD_THERMAL_VIA,
                     net=net,
                     layer=hs.layer,
-                    x_mm=hs.x_mm,
-                    y_mm=hs.y_mm,
+                    x_mm=quantize_float(hs.x_mm, PREC_MM) or 0.0,
+                    y_mm=quantize_float(hs.y_mm, PREC_MM) or 0.0,
                     blocking_reason=last_reason,
                     advice=(
                         f"No free via site around thermal hotspot "
@@ -940,10 +1010,7 @@ def generate_additive_patches(
             )
 
     # 3. ADD_CURRENT_VIA from overloaded vias (ranked by utilization descending).
-    ranked_vias = sorted(
-        overloaded_vias,
-        key=lambda v: (-v.utilization_ratio, -abs(v.current_a)),
-    )
+    ranked_vias = sorted(overloaded_vias, key=via_sort_key)
     current_via_count = 0
     for idx, ov in enumerate(ranked_vias, start=1):
         if current_via_count >= cfg.max_patches_per_kind:
@@ -998,8 +1065,8 @@ def generate_additive_patches(
                     params={
                         "x_mm": chosen[0],
                         "y_mm": chosen[1],
-                        "drill_mm": drill_mm,
-                        "pad_mm": pad_mm,
+                        "drill_mm": quantize_float(drill_mm, PREC_MM) or 0.0,
+                        "pad_mm": quantize_float(pad_mm, PREC_MM) or 0.0,
                         "start_layer": ov.start_layer,
                         "end_layer": ov.end_layer,
                     },
@@ -1021,8 +1088,8 @@ def generate_additive_patches(
                     kind=PatchKind.ADD_CURRENT_VIA,
                     net=ov.net,
                     layer=f"{ov.start_layer}->{ov.end_layer}",
-                    x_mm=ov.x_mm,
-                    y_mm=ov.y_mm,
+                    x_mm=quantize_float(ov.x_mm, PREC_MM) or 0.0,
+                    y_mm=quantize_float(ov.y_mm, PREC_MM) or 0.0,
                     blocking_reason=last_reason,
                     advice=(
                         f"Cannot place parallel current via for overloaded {ov.net} via at "
@@ -1033,7 +1100,7 @@ def generate_additive_patches(
             )
 
     # 4. ADD_STITCHING_VIA from return-path crossings (ranked by severity_score descending).
-    ranked_rp = sorted(return_path_crossings, key=lambda c: -c.severity_score)
+    ranked_rp = sorted(return_path_crossings, key=crossing_sort_key)
     stitch_count = 0
     for idx, cr in enumerate(ranked_rp, start=1):
         if stitch_count >= cfg.max_patches_per_kind:
@@ -1073,8 +1140,8 @@ def generate_additive_patches(
                     params={
                         "x_mm": chosen[0],
                         "y_mm": chosen[1],
-                        "drill_mm": cfg.stitching_via_drill_mm,
-                        "pad_mm": cfg.stitching_via_pad_mm,
+                        "drill_mm": quantize_float(cfg.stitching_via_drill_mm, PREC_MM) or 0.0,
+                        "pad_mm": quantize_float(cfg.stitching_via_pad_mm, PREC_MM) or 0.0,
                         "start_layer": all_copper_layers[0],
                         "end_layer": all_copper_layers[-1],
                         "signal_net": cr.net,
@@ -1097,8 +1164,8 @@ def generate_additive_patches(
                     kind=PatchKind.ADD_STITCHING_VIA,
                     net=stitch_net,
                     layer=cr.ref_layer,
-                    x_mm=base_pt[0],
-                    y_mm=base_pt[1],
+                    x_mm=quantize_float(base_pt[0], PREC_MM) or 0.0,
+                    y_mm=quantize_float(base_pt[1], PREC_MM) or 0.0,
                     blocking_reason=last_reason,
                     advice=(
                         f"Cannot place {stitch_net} stitching via for {cr.net} ({cr.kind.value}) "

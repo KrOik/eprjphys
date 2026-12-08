@@ -14,6 +14,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
 from eprjphys.core.ir import BoardGeometry, CopperPolygon, TraceSegment, Via
+from eprjphys.core.payload import crossing_sort_key
 
 Point2D = tuple[float, float]
 
@@ -786,8 +787,8 @@ def scan_board_return_paths(
         layer_transitions.append(crossing)
         all_crossings.append(crossing)
 
-    all_crossings.sort(key=lambda item: (-item.severity_score, item.net, item.layer))
-    layer_transitions.sort(key=lambda item: (-item.severity_score, item.net))
+    all_crossings.sort(key=crossing_sort_key)
+    layer_transitions.sort(key=crossing_sort_key)
 
     return BoardReturnPathReport(
         board_name=board.name,

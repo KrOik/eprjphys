@@ -66,11 +66,18 @@ def test_power_intent_draft_and_yaml_roundtrip(tmp_path: Path) -> None:
 
     yaml_path = tmp_path / "power-intent.yaml"
     dump_power_intent(intent, yaml_path)
+    yaml_text = yaml_path.read_text(encoding="utf-8")
+    assert "Auto-drafted" not in yaml_text
+    assert "devices:" not in yaml_text
+    assert ": null" not in yaml_text
+    assert "\r\n" not in yaml_text
+
     reloaded = load_power_intent(yaml_path)
 
     assert reloaded.ground_nets == ["GND"]
     assert len(reloaded.rails) == 2
     assert reloaded.rails[1].nominal_voltage_v == 3.3
+    assert all(not r.confirmed for r in reloaded.rails)
 
 
 def test_patch_gate_applies_clean_patch_and_rolls_back_drc_conflict() -> None:
@@ -93,6 +100,7 @@ def test_patch_gate_applies_clean_patch_and_rolls_back_drc_conflict() -> None:
     ok = clean_gate.execute(patch)
     assert ok.status == "applied"
     assert clean_adapter.applied == ["p_widen_01"]
+    assert ok.to_compact_dict() == {"patch_id": "p_widen_01", "status": "applied"}
 
     congested_adapter = _MockBoardAdapter(fail_on_patch=True)
     congested_gate = PatchGate(congested_adapter)
@@ -103,6 +111,9 @@ def test_patch_gate_applies_clean_patch_and_rolls_back_drc_conflict() -> None:
     assert congested_adapter.applied == []
     assert congested_adapter.rolled_back == ["p_widen_01"]
     assert rolled.advice is not None and "2 oz" in rolled.advice
+    rolled_compact = rolled.to_compact_dict()
+    assert rolled_compact["new_drc_errors"] == 1
+    assert len(rolled_compact["blocking_issues"]) == 1
 
 
 def test_patch_gate_rolls_back_on_swapped_drc_issue_and_drc_exception() -> None:

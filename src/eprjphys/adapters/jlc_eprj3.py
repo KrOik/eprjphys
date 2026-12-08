@@ -115,29 +115,45 @@ def inspect_lceda_cli(executable: str = "lceda-pro") -> LcedaCliStatus:
             executable=None,
             version_text=None,
             meets_minimum=False,
-            note="lceda-pro not found on PATH; offline solver & unit benchmarks remain usable.",
+            note="not_found",
         )
 
-    proc = subprocess.run(
-        [resolved, "--version"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    raw = (proc.stdout or proc.stderr).strip()
-    parsed = parse_version_tuple(raw)
+    # JLCEDA Pro 4.1.126+ prints version in `--help` and rejects `--version` with UNKNOWN_FLAG.
+    parsed: tuple[int, int, int] | None = None
+    for flag in ("--help", "--version"):
+        try:
+            proc = subprocess.run(
+                [resolved, flag],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        raw = (proc.stdout or proc.stderr or "").strip()
+        if not raw or raw.lstrip().startswith("{"):
+            # Never treat a JSON error envelope (e.g. UNKNOWN_FLAG) as version text.
+            continue
+        parsed = parse_version_tuple(raw)
+        if parsed is not None:
+            break
+
+    version_str = f"{parsed[0]}.{parsed[1]}.{parsed[2]}" if parsed is not None else None
     meets = parsed is not None and parsed >= MIN_LCEDA_VERSION
     min_str = ".".join(str(x) for x in MIN_LCEDA_VERSION)
-    note = (
-        f"CLI ready (>= {min_str})."
-        if meets
-        else f"Detected version '{raw or 'unknown'}'; recommended baseline is >= {min_str}."
-    )
+    if meets:
+        note = "ready"
+    elif version_str is not None:
+        note = f"below_min_{min_str}"
+    else:
+        note = "version_unknown"
     return LcedaCliStatus(
         available=True,
         executable=Path(resolved).name,
-        version_text=raw or None,
+        version_text=version_str,
         meets_minimum=meets,
         note=note,
     )

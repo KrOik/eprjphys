@@ -1,20 +1,29 @@
 ---
 name: eprjphys
-description: Run deterministic board-level DC IR-Drop, electro-thermal, and return-path pre-checks on JLC EDA Pro (.eprj3) projects via the eprjphys CLI.
+description: Deterministic PCB DC IR-Drop, via, thermal, and return-path pre-check kernel for JLC EDA Pro (.eprj3/.epro2/.epcb2) via CLI and MCP.
 ---
 
-# EprjPhys Skill
+# EprjPhys
 
-Use `eprjphys` as a deterministic local pre-check kernel before taping out multilayer PCBs.
+Local deterministic PCB pre-check kernel. CLI/MCP emit compact, key-sorted canonical JSON (`--pretty` for indented).
 
-## Commands
+## CLI
 
-- `eprjphys doctor` — Verify local Python solver stack and optional `lceda-pro` CLI availability.
-- `eprjphys bench` — Run the analytical 1 oz copper trace IR-Drop & electro-thermal self-check.
-- `eprjphys draft-intent <netlist.json> -o power-intent.yaml` — Draft an editable `power-intent.yaml` from a board netlist.
+- `eprjphys version` | `doctor` | `bench`
+- `eprjphys validate <board> [--with-cli]`
+- `eprjphys draft-intent <board|netlist.json> -o <out.yaml>`
+- `eprjphys analyze <board> [--net N] [--intent Y] [--source-refs S] [--sink-refs L] [--current A] [--dx-mm 0.5] [--coupled] [--skip-return-path] [--top-n 10] [--out-json F]`
+- `eprjphys patch <board> [flags] [--top-n 10] [--apply] [--out-json F]` (dry-run default)
+- `eprjphys report <board> -o <out.html> [flags] [--top-n 10]` (KPIs + offline HTML)
+- `eprjphys serve [--host 127.0.0.1] [--port 49620]`
+
+## MCP
+
+`eprjphys_doctor`, `eprjphys_self_benchmark`, `eprjphys_validate`, `eprjphys_draft_intent`, `eprjphys_analyze`, `eprjphys_propose_patch` (`dry_run=true`), `eprjphys_report`.
 
 ## Rules
 
-- Never guess electrical or thermal numbers when the solver can run.
-- Keep `power-intent.yaml` entries marked `confirmed: false` until verified by an engineer.
-- Never apply layout edits without passing `PatchGate` DRC verification; downgrade blocked edits to text advice.
+- Run the solver; never guess electrical/thermal numbers.
+- Use relative paths, `--top-n`, and `--skip-return-path` (power-only) for cache-stable outputs.
+- Keep `power-intent.yaml` `confirmed: false` until verified.
+- Never apply edits without `PatchGate` DRC pass; downgrade blocked edits to advice.

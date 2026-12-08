@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +24,29 @@ from eprjphys.core.intent import (
     load_power_intent,
 )
 from eprjphys.core.ir import BoardGeometry
+from eprjphys.core.payload import (
+    PREC_A,
+    PREC_J,
+    PREC_MM,
+    PREC_MOHM,
+    PREC_MV,
+    PREC_PCT,
+    PREC_RATIO,
+    PREC_TEMP_C,
+    PREC_V,
+    PREC_W,
+    compact_value,
+    crossing_sort_key,
+    dumps_canonical,
+    error_envelope,
+    hotspot_sort_key,
+    normalize_path_str,
+    quantize_float,
+    sanitize_error_text,
+    thermal_hotspot_sort_key,
+    truncate_top_n,
+    via_sort_key,
+)
 from eprjphys.core.units import mm_to_m, oz_to_m
 from eprjphys.patching.generator import (
     IrDropHotspot,
@@ -323,82 +347,141 @@ def _bundle_to_compact_dict(
     top_n: int = 10,
 ) -> dict[str, Any]:
     ir = bundle.ir_result
+    dx_q = quantize_float(ir.dx_mm, PREC_MM)
+    dy_q = quantize_float(ir.dy_mm, PREC_MM)
+
+    kept_hotspots, hotspots_omitted = truncate_top_n(
+        ir.hotspots,
+        top_n,
+        sort_key=hotspot_sort_key,
+    )
+    hotspot_items = [
+        {
+            "layer": h.layer,
+            "x_mm": quantize_float(h.x_mm, PREC_MM),
+            "y_mm": quantize_float(h.y_mm, PREC_MM),
+            "current_density_a_per_mm2": quantize_float(h.current_density_a_per_mm2, PREC_J),
+            "ir_drop_mv": quantize_float(h.ir_drop_mv, PREC_MV),
+        }
+        for h in kept_hotspots
+    ]
+
+    non_ok_vias = [v for v in bundle.via_report.top_overloaded if v.status != "OK"]
+    kept_vias, vias_omitted = truncate_top_n(
+        non_ok_vias,
+        top_n,
+        sort_key=via_sort_key,
+    )
+    via_items: list[dict[str, Any]] = []
+    for v in kept_vias:
+        v_item: dict[str, Any] = {
+            "via_id": v.via_id,
+            "x_mm": quantize_float(v.x_mm, PREC_MM),
+            "y_mm": quantize_float(v.y_mm, PREC_MM),
+            "current_a": quantize_float(v.abs_current_a, PREC_A),
+            "utilization": quantize_float(v.utilization, PREC_RATIO),
+            "status": v.status,
+        }
+        if v.recommended_additional_vias > 0:
+            v_item["add_vias"] = int(v.recommended_additional_vias)
+        via_items.append(v_item)
+
+    via_block: dict[str, Any] = {
+        "passed": bundle.via_report.passed,
+        "total_vias": bundle.via_report.total_vias,
+        "overloaded_count": bundle.via_report.overloaded_count,
+        "warning_count": bundle.via_report.warning_count,
+        "max_utilization": quantize_float(bundle.via_report.max_utilization, PREC_RATIO),
+        "top_overloaded": via_items,
+    }
+    if vias_omitted > 0:
+        via_block["top_overloaded_omitted"] = vias_omitted
+    via_compact = compact_value(
+        via_block,
+        omit_defaults={
+            "total_vias": 0,
+            "overloaded_count": 0,
+            "warning_count": 0,
+            "max_utilization": 0.0,
+        },
+        keep_keys=frozenset({"passed"}),
+    )
+
     data: dict[str, Any] = {
         "board_name": bundle.board.name,
         "target_net": bundle.target_net,
-        "source_refs": bundle.source_refs,
-        "sink_refs": bundle.sink_refs,
-        "voltage_v": round(bundle.voltage_v, 4),
-        "total_current_a": round(ir.total_current_a, 4),
-        "dx_mm": round(ir.dx_mm, 4),
-        "dy_mm": round(ir.dy_mm, 4),
+        "source_refs": sorted(bundle.source_refs),
+        "sink_refs": sorted(bundle.sink_refs),
+        "voltage_v": quantize_float(bundle.voltage_v, PREC_V),
+        "total_current_a": quantize_float(ir.total_current_a, PREC_A),
+        "dx_mm": dx_q,
         "solver_used": ir.solver_used,
-        "residual_norm": float(ir.residual_norm),
-        "max_ir_drop_mv": round(ir.max_ir_drop_v * 1e3, 4),
-        "sink_avg_ir_drop_mv": round(ir.sink_avg_ir_drop_v * 1e3, 4),
-        "effective_resistance_mohm": round(ir.effective_resistance_ohm * 1e3, 4),
-        "joule_power_w": round(ir.joule_power_w, 6),
-        "peak_current_density_a_per_mm2": round(ir.peak_current_density_a_per_mm2, 4),
+        "max_ir_drop_mv": quantize_float(ir.max_ir_drop_v * 1e3, PREC_MV),
+        "sink_avg_ir_drop_mv": quantize_float(ir.sink_avg_ir_drop_v * 1e3, PREC_MV),
+        "effective_resistance_mohm": quantize_float(ir.effective_resistance_ohm * 1e3, PREC_MOHM),
+        "joule_power_w": quantize_float(ir.joule_power_w, PREC_W),
+        "peak_current_density_a_per_mm2": quantize_float(
+            ir.peak_current_density_a_per_mm2, PREC_J
+        ),
         "active_cell_count": ir.active_cell_count,
         "island_count": ir.island_count,
         "island_cell_count": ir.island_cell_count,
-        "skipped_sinks": list(ir.skipped_sinks),
-        "top_hotspots": [
-            {
-                "rank": h.rank,
-                "layer": h.layer,
-                "x_mm": round(h.x_mm, 3),
-                "y_mm": round(h.y_mm, 3),
-                "current_density_a_per_mm2": round(h.current_density_a_per_mm2, 4),
-                "ir_drop_mv": round(h.ir_drop_mv, 4),
-            }
-            for h in ir.hotspots[:top_n]
-        ],
-        "via_check": {
-            "total_vias": bundle.via_report.total_vias,
-            "overloaded_count": bundle.via_report.overloaded_count,
-            "warning_count": bundle.via_report.warning_count,
-            "max_utilization": round(bundle.via_report.max_utilization, 4),
-            "passed": bundle.via_report.passed,
-            "top_overloaded": [
-                {
-                    "rank": v.rank,
-                    "via_id": v.via_id,
-                    "x_mm": round(v.x_mm, 3),
-                    "y_mm": round(v.y_mm, 3),
-                    "current_a": round(v.abs_current_a, 4),
-                    "utilization": round(v.utilization, 4),
-                    "status": v.status,
-                    "recommendation": v.recommendation,
-                }
-                for v in bundle.via_report.top_overloaded[:top_n]
-            ],
-        },
+        "skipped_sinks": sorted(ir.skipped_sinks),
+        "top_hotspots": hotspot_items,
+        "via_check": via_compact,
     }
+    if dy_q != dx_q:
+        data["dy_mm"] = dy_q
+    if hotspots_omitted > 0:
+        data["top_hotspots_omitted"] = hotspots_omitted
+
+    # Gate residual_norm to suppress BLAS/solver ULP jitter when nominally converged.
+    et_unconverged = bundle.coupled_result is not None and not bundle.coupled_result.converged
+    res_val = float(ir.residual_norm)
+    if et_unconverged or not math.isfinite(res_val) or abs(res_val) >= 1e-6:
+        data["residual_norm"] = quantize_float(res_val, 6)
+
     if bundle.coupled_result is not None:
         cr = bundle.coupled_result
-        data["electro_thermal"] = {
+        kept_th, th_omitted = truncate_top_n(
+            cr.thermal_result.hotspots,
+            top_n,
+            sort_key=thermal_hotspot_sort_key,
+        )
+        et_block: dict[str, Any] = {
             "converged": cr.converged,
             "thermal_runaway_risk": cr.thermal_runaway_risk,
             "iterations": cr.iterations,
-            "ambient_temp_c": cr.ambient_temp_c,
-            "peak_temp_c": round(cr.peak_temp_c, 3),
-            "peak_temp_rise_c": round(cr.peak_temp_rise_c, 3),
+            "ambient_temp_c": quantize_float(cr.ambient_temp_c, PREC_TEMP_C),
+            "peak_temp_c": quantize_float(cr.peak_temp_c, PREC_TEMP_C),
+            "peak_temp_rise_c": quantize_float(cr.peak_temp_rise_c, PREC_TEMP_C),
             "top_thermal_hotspots": [
                 {
-                    "rank": h.rank,
                     "layer": h.layer,
-                    "x_mm": round(h.x_mm, 3),
-                    "y_mm": round(h.y_mm, 3),
-                    "temperature_c": round(h.temperature_c, 3),
-                    "temp_rise_c": round(h.temp_rise_c, 3),
+                    "x_mm": quantize_float(h.x_mm, PREC_MM),
+                    "y_mm": quantize_float(h.y_mm, PREC_MM),
+                    "temperature_c": quantize_float(h.temperature_c, PREC_TEMP_C),
+                    "temp_rise_c": quantize_float(h.temp_rise_c, PREC_TEMP_C),
                 }
-                for h in cr.thermal_result.hotspots[:top_n]
+                for h in kept_th
             ],
         }
+        if th_omitted > 0:
+            et_block["top_thermal_hotspots_omitted"] = th_omitted
+        data["electro_thermal"] = compact_value(
+            et_block,
+            omit_defaults={"thermal_runaway_risk": False, "ambient_temp_c": 25.0},
+            keep_keys=frozenset({"converged", "iterations", "peak_temp_c", "peak_temp_rise_c"}),
+        )
+
     if bundle.return_path_report is not None:
         rp = bundle.return_path_report
-        data["return_path"] = {
+        kept_cr, cr_omitted = truncate_top_n(
+            rp.crossings,
+            top_n,
+            sort_key=crossing_sort_key,
+        )
+        rp_block: dict[str, Any] = {
             "scanned_nets": len(rp.scanned_nets),
             "total_crossings": len(rp.crossings),
             "passed": rp.passed,
@@ -408,16 +491,46 @@ def _bundle_to_compact_dict(
                     "layer": c.layer,
                     "ref_layer": c.ref_layer,
                     "kind": c.kind.value,
-                    "length_mm": round(c.length_mm, 3),
+                    "length_mm": quantize_float(c.length_mm, PREC_MM),
                     "suggested_stitching_via_mm": [
-                        round(c.suggested_stitching_via_mm[0], 3),
-                        round(c.suggested_stitching_via_mm[1], 3),
+                        quantize_float(c.suggested_stitching_via_mm[0], PREC_MM),
+                        quantize_float(c.suggested_stitching_via_mm[1], PREC_MM),
                     ],
                 }
-                for c in rp.crossings[:top_n]
+                for c in kept_cr
             ],
         }
-    return data
+        if cr_omitted > 0:
+            rp_block["top_crossings_omitted"] = cr_omitted
+        data["return_path"] = compact_value(
+            rp_block,
+            omit_defaults={"scanned_nets": 0},
+            keep_keys=frozenset({"passed", "total_crossings"}),
+        )
+
+    return compact_value(
+        data,
+        omit_defaults={"island_count": 0, "island_cell_count": 0},
+        keep_keys=frozenset(
+            {
+                "board_name",
+                "target_net",
+                "max_ir_drop_mv",
+                "sink_avg_ir_drop_mv",
+                "effective_resistance_mohm",
+                "joule_power_w",
+                "peak_current_density_a_per_mm2",
+                "active_cell_count",
+                "via_check",
+                "electro_thermal",
+                "return_path",
+                "passed",
+                "total_crossings",
+                "converged",
+            }
+        ),
+        float_decimals=6,
+    )
 
 
 def _build_html_report_data(
@@ -585,23 +698,27 @@ def _cmd_doctor() -> dict[str, Any]:
         for name in ("numpy", "scipy", "shapely", "yaml", *optional_pkgs)
     }
     cli = inspect_lceda_cli()
+    cli_block = compact_value(
+        {
+            "available": cli.available,
+            "version": cli.version_text,
+            "meets_minimum": cli.meets_minimum,
+            "status": cli.note,
+        },
+        keep_keys=frozenset({"available", "meets_minimum", "status"}),
+    )
     return {
         "version": __version__,
         "packages": {
             "numpy": installed["numpy"],
-            "scipy": installed["scipy"],
-            "shapely": installed["shapely"],
-            "pyyaml": installed["yaml"],
-            "scikit_fem": installed["skfem"] or installed["scikit_fem"],
             "pyamg": installed["pyamg"],
             "pyclipper": installed["pyclipper"],
+            "pyyaml": installed["yaml"],
+            "scikit_fem": installed["skfem"] or installed["scikit_fem"],
+            "scipy": installed["scipy"],
+            "shapely": installed["shapely"],
         },
-        "lceda_cli": {
-            "available": cli.available,
-            "version": cli.version_text,
-            "meets_minimum": cli.meets_minimum,
-            "note": cli.note,
-        },
+        "lceda_cli": cli_block,
     }
 
 
@@ -636,12 +753,12 @@ def _cmd_bench() -> dict[str, Any]:
     rel_err_pct = abs(fvm.sink_avg_ir_drop_v - exact.voltage_drop_v) / exact.voltage_drop_v * 100.0
     return {
         "benchmark": "1oz_straight_trace_50mm_x_2mm_3A",
-        "analytical_ir_drop_mv": round(exact.voltage_drop_v * 1e3, 4),
-        "fvm_ir_drop_mv": round(fvm.sink_avg_ir_drop_v * 1e3, 4),
-        "relative_error_pct": round(rel_err_pct, 6),
+        "analytical_ir_drop_mv": quantize_float(exact.voltage_drop_v * 1e3, PREC_MV),
+        "fvm_ir_drop_mv": quantize_float(fvm.sink_avg_ir_drop_v * 1e3, PREC_MV),
+        "relative_error_pct": quantize_float(rel_err_pct, PREC_PCT),
         "electro_thermal_converged": et.converged,
         "electro_thermal_iterations": et.iterations,
-        "steady_temp_c": round(et.steady_temp_c, 3),
+        "steady_temp_c": quantize_float(et.steady_temp_c, PREC_TEMP_C),
     }
 
 
@@ -658,13 +775,16 @@ def _cmd_draft_intent(input_path: Path, output_yaml: Path) -> dict[str, Any]:
         source_kind = "jlc_board"
 
     dump_power_intent(intent, output_yaml)
-    return {
-        "source_kind": source_kind,
-        "output": str(output_yaml),
-        "rails_drafted": len(intent.rails),
-        "ground_nets": intent.ground_nets,
-        "unconfirmed_count": intent.unconfirmed_count(),
-    }
+    return compact_value(
+        {
+            "source_kind": source_kind,
+            "output": normalize_path_str(output_yaml),
+            "rails_drafted": len(intent.rails),
+            "ground_nets": sorted(intent.ground_nets),
+            "unconfirmed_count": intent.unconfirmed_count(),
+        },
+        keep_keys=frozenset({"source_kind", "output", "rails_drafted", "unconfirmed_count"}),
+    )
 
 
 def _cmd_validate(board_path: Path, *, with_cli: bool = False) -> dict[str, Any]:
@@ -682,23 +802,44 @@ def _cmd_validate(board_path: Path, *, with_cli: bool = False) -> dict[str, Any]
         "pads": len(board.pads),
         "components": len(board.components),
         "keepouts": len(board.keepouts),
-        "bounding_box_mm": [round(v, 3) for v in bbox] if bbox is not None else None,
-        "cli_format_validation": None,
+        "bounding_box_mm": (
+            [quantize_float(v, PREC_MM) for v in bbox] if bbox is not None else None
+        ),
     }
     epcb2 = _resolve_epcb2_file(board_path)
     if with_cli and epcb2 is not None:
         client = LcedaCliClient()
         try:
-            fmt = client.validate_format(epcb2)
-            result["cli_format_validation"] = {
-                "valid": fmt.valid,
-                "error_count": fmt.error_count,
-                "warning_count": fmt.warning_count,
-                "file": str(epcb2),
-            }
+            fmt = client.validate_format(epcb2, max_problems=10)
+            result["cli_format_validation"] = fmt.to_compact_dict(top_n=10)
         except LcedaCliError as exc:
-            result["cli_format_validation"] = {"valid": False, "error": str(exc)}
-    return result
+            result["cli_format_validation"] = {
+                "ok": False,
+                "error": sanitize_error_text(str(exc)),
+            }
+    return compact_value(
+        result,
+        omit_defaults={
+            "traces": 0,
+            "vias": 0,
+            "polygons": 0,
+            "pads": 0,
+            "components": 0,
+            "keepouts": 0,
+        },
+        keep_keys=frozenset(
+            {
+                "board_name",
+                "valid_parse",
+                "copper_layers",
+                "total_stackup_layers",
+                "nets",
+                "cli_format_validation",
+                "ok",
+            }
+        ),
+        float_decimals=PREC_MM,
+    )
 
 
 def _cmd_analyze(
@@ -716,6 +857,7 @@ def _cmd_analyze(
     skip_return_path: bool = False,
     top_n: int = 10,
     out_json: Path | None = None,
+    pretty: bool = False,
 ) -> dict[str, Any]:
     bundle = _run_board_analysis(
         board_path,
@@ -734,8 +876,12 @@ def _cmd_analyze(
     summary = _bundle_to_compact_dict(bundle, top_n=top_n)
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
-        out_json.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
-        summary["out_json"] = str(out_json)
+        out_json.write_text(
+            dumps_canonical(summary, pretty=pretty) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        summary["out_json"] = normalize_path_str(out_json)
     return summary
 
 
@@ -776,11 +922,55 @@ def _cmd_report(
         ambient_temp_c=ambient_temp_c,
     )
     written = write_interactive_html_report(report_data, output_html)
-    compact = _bundle_to_compact_dict(bundle, top_n=min(top_n, 5))
-    compact["output_html"] = str(written)
-    compact["proposed_patches"] = len(patch_res.patches)
-    compact["downgrade_advice_count"] = len(patch_res.downgrade_advice)
-    return compact
+    ir = bundle.ir_result
+    compact: dict[str, Any] = {
+        "board_name": bundle.board.name,
+        "target_net": bundle.target_net,
+        "max_ir_drop_mv": quantize_float(ir.max_ir_drop_v * 1e3, PREC_MV),
+        "effective_resistance_mohm": quantize_float(ir.effective_resistance_ohm * 1e3, PREC_MOHM),
+        "peak_current_density_a_per_mm2": quantize_float(
+            ir.peak_current_density_a_per_mm2, PREC_J
+        ),
+        "active_cell_count": ir.active_cell_count,
+        "via_passed": bundle.via_report.passed,
+        "via_overloaded_count": bundle.via_report.overloaded_count,
+        "proposed_patches": len(patch_res.patches),
+        "downgrade_advice_count": len(patch_res.downgrade_advice),
+        "output_html": normalize_path_str(written),
+    }
+    if bundle.coupled_result is not None:
+        cr = bundle.coupled_result
+        compact["electro_thermal_converged"] = cr.converged
+        compact["peak_temp_c"] = quantize_float(cr.peak_temp_c, PREC_TEMP_C)
+        compact["peak_temp_rise_c"] = quantize_float(cr.peak_temp_rise_c, PREC_TEMP_C)
+    if bundle.return_path_report is not None:
+        rp = bundle.return_path_report
+        compact["return_path_passed"] = rp.passed
+        compact["return_path_crossings"] = len(rp.crossings)
+    return compact_value(
+        compact,
+        omit_defaults={
+            "via_overloaded_count": 0,
+            "downgrade_advice_count": 0,
+            "return_path_crossings": 0,
+        },
+        keep_keys=frozenset(
+            {
+                "board_name",
+                "target_net",
+                "max_ir_drop_mv",
+                "effective_resistance_mohm",
+                "peak_current_density_a_per_mm2",
+                "active_cell_count",
+                "via_passed",
+                "proposed_patches",
+                "output_html",
+                "electro_thermal_converged",
+                "return_path_passed",
+            }
+        ),
+        float_decimals=4,
+    )
 
 
 def _cmd_patch(
@@ -796,8 +986,10 @@ def _cmd_patch(
     coupled: bool = False,
     ambient_temp_c: float = 25.0,
     skip_return_path: bool = False,
+    top_n: int = 10,
     apply: bool = False,
     out_json: Path | None = None,
+    pretty: bool = False,
 ) -> dict[str, Any]:
     bundle = _run_board_analysis(
         board_path,
@@ -811,8 +1003,26 @@ def _cmd_patch(
         coupled=coupled,
         ambient_temp_c=ambient_temp_c,
         skip_return_path=skip_return_path,
+        top_n=top_n,
     )
     patch_res = _generate_patches_for_bundle(bundle)
+    kept_patches, patches_omitted = truncate_top_n(
+        patch_res.patches,
+        top_n,
+        sort_key=lambda p: (p.kind.value, p.net, p.layer, p.patch_id),
+    )
+    kept_downgrades, downgrades_omitted = truncate_top_n(
+        patch_res.downgrade_advice,
+        top_n,
+        sort_key=lambda d: (
+            d.kind.value,
+            d.net,
+            d.layer,
+            quantize_float(d.x_mm, PREC_MM) or 0.0,
+            quantize_float(d.y_mm, PREC_MM) or 0.0,
+            d.candidate_id,
+        ),
+    )
     result: dict[str, Any] = {
         "board_name": bundle.board.name,
         "target_net": bundle.target_net,
@@ -821,31 +1031,14 @@ def _cmd_patch(
         "apply_status": "dry_run_only" if not apply else "not_applied",
         "proposed_count": len(patch_res.patches),
         "downgrade_count": len(patch_res.downgrade_advice),
-        "patches": [
-            {
-                "patch_id": p.patch_id,
-                "kind": p.kind.value,
-                "net": p.net,
-                "layer": p.layer,
-                "params": dict(p.params),
-                "rationale": p.rationale,
-            }
-            for p in patch_res.patches
-        ],
-        "downgrade_advice": [
-            {
-                "candidate_id": d.candidate_id,
-                "kind": d.kind.value,
-                "net": d.net,
-                "layer": d.layer,
-                "x_mm": round(d.x_mm, 3),
-                "y_mm": round(d.y_mm, 3),
-                "blocking_reason": d.blocking_reason,
-                "advice": d.advice,
-            }
-            for d in patch_res.downgrade_advice
-        ],
+        "patches": [p.to_compact_dict() for p in kept_patches],
+        "downgrade_advice": [d.to_compact_dict() for d in kept_downgrades],
     }
+    if patches_omitted > 0:
+        result["patches_omitted"] = patches_omitted
+    if downgrades_omitted > 0:
+        result["downgrade_omitted"] = downgrades_omitted
+
     if apply:
         cli_status = inspect_lceda_cli()
         epcb2 = _resolve_epcb2_file(board_path)
@@ -855,21 +1048,37 @@ def _cmd_patch(
             result["apply_note"] = cli_status.note
         elif epcb2 is None:
             result["apply_status"] = "blocked_non_epcb2_input"
-            result["apply_note"] = (
-                "Transactional --apply requires an extracted .eprj3 directory or .epcb2 file."
-            )
+            result["apply_note"] = "requires_epcb2_input"
         else:
             result["apply_status"] = "not_applied_preview_only"
             result["apply_note"] = (
-                f"No files were modified. Verified lceda-pro {cli_status.version_text} on "
-                f"{epcb2.name}; call LcedaCliAdapter.apply_patch_transactionally() for live "
-                "transactional execution."
+                f"preview_only:lceda-pro {cli_status.version_text} on {epcb2.name}"
             )
+
+    result = compact_value(
+        result,
+        omit_defaults={"downgrade_count": 0},
+        keep_keys=frozenset(
+            {
+                "board_name",
+                "target_net",
+                "dry_run",
+                "applied",
+                "apply_status",
+                "proposed_count",
+            }
+        ),
+        float_decimals=PREC_MM,
+    )
 
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
-        out_json.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
-        result["out_json"] = str(out_json)
+        out_json.write_text(
+            dumps_canonical(result, pretty=pretty) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        result["out_json"] = normalize_path_str(out_json)
     return result
 
 
@@ -897,15 +1106,34 @@ def _add_analysis_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_pretty_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--pretty",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Pretty-print indented JSON output (compact single-line by default).",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="eprjphys",
         description="Deterministic board-level electro-thermal and return-path pre-check CLI.",
     )
+    parser.add_argument(
+        "--pretty",
+        action="store_true",
+        default=False,
+        help="Pretty-print indented JSON output (compact single-line by default).",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("version", help="Print package version.")
-    sub.add_parser("doctor", help="Inspect solver stack and lceda-pro CLI availability.")
-    sub.add_parser("bench", help="Run built-in analytical vs FVM self-check benchmark.")
+
+    doctor_p = sub.add_parser("doctor", help="Inspect solver stack and lceda-pro CLI availability.")
+    _add_pretty_arg(doctor_p)
+
+    bench_p = sub.add_parser("bench", help="Run built-in analytical vs FVM self-check benchmark.")
+    _add_pretty_arg(bench_p)
 
     draft = sub.add_parser(
         "draft-intent",
@@ -913,6 +1141,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     draft.add_argument("input_path", type=Path, help="Input netlist JSON or JLC board path.")
     draft.add_argument("-o", "--output", type=Path, required=True, help="Output YAML path.")
+    _add_pretty_arg(draft)
 
     validate_p = sub.add_parser(
         "validate",
@@ -924,6 +1153,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also run lceda-pro format validate on .epcb2 if installed.",
     )
+    _add_pretty_arg(validate_p)
 
     analyze_p = sub.add_parser(
         "analyze",
@@ -932,6 +1162,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_analysis_args(analyze_p)
     analyze_p.add_argument("--top-n", type=int, default=10, help="Top-N hotspots to report.")
     analyze_p.add_argument("--out-json", type=Path, default=None, help="Optional JSON output path.")
+    _add_pretty_arg(analyze_p)
 
     report_p = sub.add_parser(
         "report",
@@ -940,6 +1171,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_analysis_args(report_p)
     report_p.add_argument("-o", "--output", type=Path, required=True, help="Output HTML path.")
     report_p.add_argument("--top-n", type=int, default=10, help="Top-N hotspots to include.")
+    _add_pretty_arg(report_p)
 
     patch_p = sub.add_parser(
         "patch",
@@ -947,11 +1179,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_analysis_args(patch_p)
     patch_p.add_argument(
+        "--top-n",
+        type=int,
+        default=10,
+        help="Top-N patches and downgrade recommendations to include.",
+    )
+    patch_p.add_argument(
         "--apply",
         action="store_true",
         help="Check lceda-pro transactional apply readiness (dry-run when omitted).",
     )
     patch_p.add_argument("--out-json", type=Path, default=None, help="Optional JSON output path.")
+    _add_pretty_arg(patch_p)
 
     serve_p = sub.add_parser(
         "serve",
@@ -969,24 +1208,25 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    pretty = bool(getattr(args, "pretty", False))
 
     try:
         if args.command == "version":
             print(__version__)
             return 0
         if args.command == "doctor":
-            print(json.dumps(_cmd_doctor(), indent=2, ensure_ascii=False))
+            print(dumps_canonical(_cmd_doctor(), pretty=pretty))
             return 0
         if args.command == "bench":
-            print(json.dumps(_cmd_bench(), indent=2, ensure_ascii=False))
+            print(dumps_canonical(_cmd_bench(), pretty=pretty))
             return 0
         if args.command == "draft-intent":
             result = _cmd_draft_intent(args.input_path, args.output)
-            print(json.dumps(result, indent=2, ensure_ascii=False))
+            print(dumps_canonical(result, pretty=pretty))
             return 0
         if args.command == "validate":
             result = _cmd_validate(args.board, with_cli=args.with_cli)
-            print(json.dumps(result, indent=2, ensure_ascii=False))
+            print(dumps_canonical(result, pretty=pretty))
             return 0
         if args.command == "analyze":
             result = _cmd_analyze(
@@ -1003,8 +1243,9 @@ def main(argv: list[str] | None = None) -> int:
                 skip_return_path=args.skip_return_path,
                 top_n=args.top_n,
                 out_json=args.out_json,
+                pretty=pretty,
             )
-            print(json.dumps(result, indent=2, ensure_ascii=False))
+            print(dumps_canonical(result, pretty=pretty))
             return 0
         if args.command == "report":
             result = _cmd_report(
@@ -1022,7 +1263,7 @@ def main(argv: list[str] | None = None) -> int:
                 skip_return_path=args.skip_return_path,
                 top_n=args.top_n,
             )
-            print(json.dumps(result, indent=2, ensure_ascii=False))
+            print(dumps_canonical(result, pretty=pretty))
             return 0
         if args.command == "patch":
             result = _cmd_patch(
@@ -1037,10 +1278,12 @@ def main(argv: list[str] | None = None) -> int:
                 coupled=args.coupled,
                 ambient_temp_c=args.ambient_c,
                 skip_return_path=args.skip_return_path,
+                top_n=args.top_n,
                 apply=args.apply,
                 out_json=args.out_json,
+                pretty=pretty,
             )
-            print(json.dumps(result, indent=2, ensure_ascii=False))
+            print(dumps_canonical(result, pretty=pretty))
             return 0
         if args.command == "serve":
             from eprjphys.server.http_bridge import run_bridge_server
@@ -1048,10 +1291,6 @@ def main(argv: list[str] | None = None) -> int:
             return run_bridge_server(host=args.host, port=args.port)
         return 1
     except Exception as exc:
-        err_payload = {
-            "ok": False,
-            "error": str(exc),
-            "error_type": type(exc).__name__,
-        }
-        print(json.dumps(err_payload, indent=2, ensure_ascii=False), file=sys.stderr)
+        err_payload = error_envelope(exc)
+        print(dumps_canonical(err_payload, pretty=pretty), file=sys.stderr)
         return 1

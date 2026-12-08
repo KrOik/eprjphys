@@ -10,8 +10,6 @@ Guarantees:
 from __future__ import annotations
 
 import html
-import json
-import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,6 +17,17 @@ from typing import Any
 
 import numpy as np
 
+from eprjphys.core.payload import (
+    PREC_GRID,
+    PREC_MM,
+    PREC_TEMP_C,
+    crossing_sort_key,
+    dumps_canonical,
+    hotspot_sort_key,
+    quantize_float,
+    quantize_grid,
+    via_sort_key,
+)
 from eprjphys.patching.generator import DowngradedRecommendation
 
 DEFAULT_MODELING_DISCLAIMER: str = (
@@ -125,89 +134,94 @@ class HtmlReportData:
 def _sanitize_grid(
     grid: np.ndarray | Sequence[Sequence[float | None]] | None,
 ) -> list[list[float | None]] | None:
-    """Convert a 2D array into JSON-safe nested lists (`NaN`/`Inf` -> `None`)."""
-    if grid is None:
-        return None
-    if isinstance(grid, np.ndarray):
-        if grid.ndim != 2 or grid.size == 0:
-            return None
-        rows: list[list[float | None]] = []
-        for r in range(grid.shape[0]):
-            row_vals: list[float | None] = []
-            for c in range(grid.shape[1]):
-                val = float(grid[r, c])
-                row_vals.append(round(val, 4) if math.isfinite(val) else None)
-            rows.append(row_vals)
-        return rows
+    """Convert a 2D array into JSON-safe quantized nested lists (`NaN`/`Inf` -> `None`)."""
+    result = quantize_grid(grid, decimals=PREC_GRID, flatten=False)
+    return result  # type: ignore[return-value]
 
-    rows = []
-    for raw_row in grid:
-        row_vals = []
-        for item in raw_row:
-            if item is None:
-                row_vals.append(None)
-            else:
-                val = float(item)
-                row_vals.append(round(val, 4) if math.isfinite(val) else None)
-        rows.append(row_vals)
-    return rows if rows and rows[0] else None
+
+def _q0(val: float, decimals: int) -> float:
+    q = quantize_float(val, decimals)
+    return 0.0 if q is None else q
+
+
+def _sorted_hotspots(hotspots: Sequence[HotspotEntry]) -> list[HotspotEntry]:
+    return sorted(
+        hotspots,
+        key=lambda h: (h.category, h.rank, hotspot_sort_key(h)),
+    )
+
+
+def _sorted_vias(vias: Sequence[ViaTableRow]) -> list[ViaTableRow]:
+    return sorted(vias, key=via_sort_key)
+
+
+def _sorted_crossings(crossings: Sequence[ReturnPathOverlay]) -> list[ReturnPathOverlay]:
+    return sorted(crossings, key=crossing_sort_key)
 
 
 def _build_embedded_payload(data: HtmlReportData) -> dict[str, Any]:
     layer_payloads: list[dict[str, Any]] = []
     for lm in data.layers:
+        fields: dict[str, Any] = {}
+        ir_g = _sanitize_grid(lm.ir_drop_mv)
+        if ir_g is not None:
+            fields["ir_drop_mv"] = ir_g
+        j_g = _sanitize_grid(lm.current_density_a_per_mm2)
+        if j_g is not None:
+            fields["current_density_a_per_mm2"] = j_g
+        t_g = _sanitize_grid(lm.temp_rise_c)
+        if t_g is not None:
+            fields["temp_rise_c"] = t_g
         layer_payloads.append(
             {
                 "layer": lm.layer,
-                "x_min_mm": float(lm.x_min_mm),
-                "x_max_mm": float(lm.x_max_mm),
-                "y_min_mm": float(lm.y_min_mm),
-                "y_max_mm": float(lm.y_max_mm),
-                "fields": {
-                    "ir_drop_mv": _sanitize_grid(lm.ir_drop_mv),
-                    "current_density_a_per_mm2": _sanitize_grid(lm.current_density_a_per_mm2),
-                    "temp_rise_c": _sanitize_grid(lm.temp_rise_c),
-                },
+                "x_min_mm": _q0(lm.x_min_mm, PREC_MM),
+                "x_max_mm": _q0(lm.x_max_mm, PREC_MM),
+                "y_min_mm": _q0(lm.y_min_mm, PREC_MM),
+                "y_max_mm": _q0(lm.y_max_mm, PREC_MM),
+                "fields": fields,
             }
         )
 
-    crossings_payload = [
-        {
+    crossings_payload: list[dict[str, Any]] = []
+    for c in _sorted_crossings(data.return_path_overlays):
+        item: dict[str, Any] = {
             "net": c.net,
             "layer": c.layer,
             "ref_layer": c.ref_layer,
             "kind": c.kind,
-            "start_mm": [float(c.start_mm[0]), float(c.start_mm[1])],
-            "end_mm": [float(c.end_mm[0]), float(c.end_mm[1])],
-            "length_mm": round(float(c.length_mm), 3),
+            "start_mm": [_q0(c.start_mm[0], PREC_MM), _q0(c.start_mm[1], PREC_MM)],
+            "end_mm": [_q0(c.end_mm[0], PREC_MM), _q0(c.end_mm[1], PREC_MM)],
+            "length_mm": _q0(c.length_mm, PREC_MM),
             "stitch_mm": [
-                float(c.suggested_stitching_via_mm[0]),
-                float(c.suggested_stitching_via_mm[1]),
+                _q0(c.suggested_stitching_via_mm[0], PREC_MM),
+                _q0(c.suggested_stitching_via_mm[1], PREC_MM),
             ],
-            "severity": round(float(c.severity_score), 3),
-            "note": c.note,
+            "severity": _q0(c.severity_score, 3),
         }
-        for c in data.return_path_overlays
-    ]
+        if c.note:
+            item["note"] = c.note
+        crossings_payload.append(item)
 
-    hotspots_payload = [
-        {
+    hotspots_payload: list[dict[str, Any]] = []
+    for h in _sorted_hotspots(data.hotspots):
+        h_item: dict[str, Any] = {
             "rank": h.rank,
             "category": h.category,
             "net": h.net,
             "layer": h.layer,
-            "x_mm": round(float(h.x_mm), 3),
-            "y_mm": round(float(h.y_mm), 3),
-            "value": round(float(h.value), 3),
+            "x_mm": _q0(h.x_mm, PREC_MM),
+            "y_mm": _q0(h.y_mm, PREC_MM),
+            "value": _q0(h.value, 3),
             "unit": h.unit,
-            "note": h.note,
         }
-        for h in data.hotspots
-    ]
+        if h.note:
+            h_item["note"] = h.note
+        hotspots_payload.append(h_item)
 
     return {
         "board_name": data.board_name,
-        "ambient_temp_c": float(data.ambient_temp_c),
+        "ambient_temp_c": _q0(data.ambient_temp_c, PREC_TEMP_C),
         "origin": "lower",
         "layers": layer_payloads,
         "crossings": crossings_payload,
@@ -270,7 +284,11 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
 
     patch_rows = []
     fail_statuses = {"rolled_back", "validation_failed", "cli_error"}
-    for p in comp.patch_entries:
+    sorted_patches = sorted(
+        comp.patch_entries,
+        key=lambda p: (p.patch_id, p.kind, p.net, p.layer),
+    )
+    for p in sorted_patches:
         st_cls = "good" if p.status == "applied" else (
             "bad" if p.status in fail_statuses else "muted"
         )
@@ -291,7 +309,18 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
     )
 
     advice_items = []
-    for adv in comp.downgrade_advice:
+    sorted_advice = sorted(
+        comp.downgrade_advice,
+        key=lambda a: (
+            a.kind.value,
+            a.net,
+            a.layer,
+            _q0(a.x_mm, PREC_MM),
+            _q0(a.y_mm, PREC_MM),
+            a.candidate_id,
+        ),
+    )
+    for adv in sorted_advice:
         hdr = (
             f"[{html.escape(adv.kind.value)}] {html.escape(adv.net)} "
             f"({html.escape(adv.layer)})"
@@ -359,7 +388,7 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
 
 def _render_hotspot_table(hotspots: Sequence[HotspotEntry]) -> str:
     rows = []
-    for hs in hotspots:
+    for hs in _sorted_hotspots(hotspots):
         rows.append(
             "<tr>"
             f"<td>#{hs.rank}</td>"
@@ -390,7 +419,7 @@ def _render_hotspot_table(hotspots: Sequence[HotspotEntry]) -> str:
 
 def _render_via_table(vias: Sequence[ViaTableRow]) -> str:
     rows = []
-    for v in vias:
+    for v in _sorted_vias(vias):
         st_cls = (
             "bad" if v.status == "overloaded" else ("warn" if v.status == "warning" else "good")
         )
@@ -435,9 +464,7 @@ def render_interactive_html_report(
 
     If `out_path` is provided, writes the UTF-8 HTML document to disk as well.
     """
-    payload_json = json.dumps(_build_embedded_payload(data), ensure_ascii=False).replace(
-        "</", "<\\/"
-    )
+    payload_json = dumps_canonical(_build_embedded_payload(data)).replace("</", "<\\/")
     board_title = html.escape(data.board_name)
     disclaimer_html = html.escape(data.modeling_disclaimer)
     comparison_html = _render_comparison_section(data.comparison)

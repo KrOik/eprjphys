@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+from eprjphys.core.payload import via_sort_key
 from eprjphys.core.units import MIL_TO_METERS, mm_to_m
 from eprjphys.solvers.analytical import ipc2152_approx_current_a, via_barrel_resistance_ohm
 from eprjphys.solvers.dc_ir_25d import ViaCurrentResult
@@ -240,8 +241,8 @@ def check_via_currents(
             )
         )
 
-    # Sort descending by utilization, then by |I_via|.
-    raw_items.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
+    # Sort descending by utilization, then |I_via|, with deterministic total-order tie-breakers.
+    raw_items.sort(key=lambda entry: via_sort_key(entry[2]))
 
     assessments = [
         ViaAssessment(rank=idx + 1, **payload)  # type: ignore[arg-type]

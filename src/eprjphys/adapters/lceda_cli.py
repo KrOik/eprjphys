@@ -23,6 +23,16 @@ from typing import Any
 
 from eprjphys.adapters.base import DrcIssue, DrcReport
 from eprjphys.core.ir import BoardGeometry
+from eprjphys.core.payload import (
+    PREC_DRC_MM,
+    compact_value,
+    drc_issue_sort_key,
+    dumps_canonical,
+    normalize_path_str,
+    quantize_float,
+    sanitize_error_text,
+    truncate_top_n,
+)
 from eprjphys.core.units import MIL_TO_MM
 from eprjphys.patching.models import AdditivePatch, PatchKind
 
@@ -83,6 +93,37 @@ class LcedaResponse:
     duration_ms: float | None = None
     raw_stdout: str = ""
 
+    def to_compact_dict(
+        self,
+        *,
+        max_logs: int = 10,
+        base: Path | None = None,
+    ) -> dict[str, Any]:
+        """Return a KV-cache-safe projection excluding volatile `duration_ms` & `raw_stdout`."""
+        kept_logs, omitted_logs = truncate_top_n(
+            (sanitize_error_text(line, base=base) for line in self.logs),
+            max_logs,
+        )
+        raw: dict[str, Any] = {
+            "ok": self.ok,
+            "value": self.value,
+            "error_code": self.error_code,
+            "error_message": (
+                sanitize_error_text(self.error_message, base=base)
+                if self.error_message is not None
+                else None
+            ),
+            "logs": kept_logs,
+        }
+        if omitted_logs > 0:
+            raw["logs_omitted"] = omitted_logs
+        return compact_value(
+            raw,
+            keep_keys=frozenset({"ok"}),
+            strip_volatile=True,
+            path_base=base,
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class FormatProblem:
@@ -96,6 +137,19 @@ class FormatProblem:
     record_id: str | None = None
 
 
+def _format_problem_sort_key(p: FormatProblem) -> tuple[int, str, int, str, str, str]:
+    sev_order = {"error": 0, "warning": 1, "warn": 1, "info": 2}
+    sev = p.severity.strip().lower()
+    return (
+        sev_order.get(sev, 9),
+        p.code,
+        p.file_line if p.file_line is not None else 10**9,
+        p.field or "",
+        p.record_id or "",
+        p.message,
+    )
+
+
 @dataclass(slots=True)
 class FormatValidationResult:
     ok: bool
@@ -104,6 +158,50 @@ class FormatValidationResult:
     warning_count: int
     info_count: int = 0
     problems: list[FormatProblem] = field(default_factory=list)
+
+    def to_compact_dict(
+        self,
+        *,
+        top_n: int = 10,
+        base: Path | None = None,
+    ) -> dict[str, Any]:
+        """Return a bounded, canonical dict projection for CLI/MCP responses."""
+        kept, omitted = truncate_top_n(
+            self.problems,
+            top_n,
+            sort_key=_format_problem_sort_key,
+        )
+        raw: dict[str, Any] = {
+            "ok": self.ok,
+            "file": normalize_path_str(self.file_path, base=base),
+            "error_count": self.error_count,
+            "warning_count": self.warning_count,
+            "info_count": self.info_count,
+            "problems": [
+                compact_value(
+                    {
+                        "severity": p.severity,
+                        "code": p.code,
+                        "message": sanitize_error_text(p.message, base=base),
+                        "file_line": p.file_line,
+                        "field": p.field,
+                        "hint": p.hint,
+                        "record_type": p.record_type,
+                        "record_id": p.record_id,
+                    },
+                    path_base=base,
+                )
+                for p in kept
+            ],
+        }
+        if omitted > 0:
+            raw["problems_omitted"] = omitted
+        return compact_value(
+            raw,
+            omit_defaults={"error_count": 0, "warning_count": 0, "info_count": 0},
+            keep_keys=frozenset({"ok", "file"}),
+            path_base=base,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +232,62 @@ class TransactionalPatchResult:
     new_drc_issues: list[DrcIssue] = field(default_factory=list)
     rollback_verified: bool = False
     message: str = ""
+
+    def to_compact_dict(
+        self,
+        *,
+        top_n: int = 10,
+        base: Path | None = None,
+    ) -> dict[str, Any]:
+        """Return a bounded, canonical dict projection for CLI/MCP responses."""
+        kept, omitted = truncate_top_n(
+            self.new_drc_issues,
+            top_n,
+            sort_key=drc_issue_sort_key,
+        )
+        raw: dict[str, Any] = {
+            "patch_id": self.patch_id,
+            "status": self.status,
+            "validation_ok": self.validation_ok,
+            "repour_count": self.repour_count,
+            "baseline_drc_errors": self.baseline_drc_errors,
+            "after_drc_errors": self.after_drc_errors,
+            "rollback_verified": self.rollback_verified,
+            "new_drc_issues": [
+                compact_value(
+                    {
+                        "rule": iss.rule,
+                        "severity": iss.severity,
+                        "layer": iss.layer,
+                        "x_mm": quantize_float(iss.x_mm, PREC_DRC_MM),
+                        "y_mm": quantize_float(iss.y_mm, PREC_DRC_MM),
+                        "message": sanitize_error_text(iss.message, base=base),
+                    },
+                    float_decimals=PREC_DRC_MM,
+                    path_base=base,
+                )
+                for iss in kept
+            ],
+            "message": sanitize_error_text(self.message, base=base),
+        }
+        if omitted > 0:
+            raw["new_drc_issues_omitted"] = omitted
+        keep = {"patch_id", "status"}
+        if self.status in {"rolled_back", "validation_failed", "cli_error"}:
+            keep.add("rollback_verified")
+        return compact_value(
+            raw,
+            omit_defaults={
+                "validation_ok": True,
+                "repour_count": 0,
+                "baseline_drc_errors": 0,
+                "after_drc_errors": 0,
+                "rollback_verified": False,
+            },
+            keep_keys=frozenset(keep),
+            float_decimals=PREC_DRC_MM,
+            path_base=base,
+        )
 
 
 def compute_sha256(data: bytes) -> str:
@@ -198,6 +352,7 @@ def diff_drc_reports(baseline: DrcReport, after: DrcReport) -> list[DrcIssue]:
             base_counts[ident] -= 1
         else:
             new_issues.append(item)
+    new_issues.sort(key=drc_issue_sort_key)
     return new_issues
 
 
@@ -284,13 +439,27 @@ def _parse_drc_result_payload(payload: Any) -> DrcReport:
         pos = item.get("position") if isinstance(item.get("position"), dict) else {}
         x_mil = pos.get("x")
         y_mil = pos.get("y")
-        x_mm = float(x_mil) * MIL_TO_MM if isinstance(x_mil, (int, float)) else None
-        y_mm = float(y_mil) * MIL_TO_MM if isinstance(y_mil, (int, float)) else None
+        x_mm = (
+            quantize_float(float(x_mil) * MIL_TO_MM, PREC_DRC_MM)
+            if isinstance(x_mil, (int, float))
+            else None
+        )
+        y_mm = (
+            quantize_float(float(y_mil) * MIL_TO_MM, PREC_DRC_MM)
+            if isinstance(y_mil, (int, float))
+            else None
+        )
 
         layer_ids = item.get("layerIds")
         layer_str: str | None = None
         if isinstance(layer_ids, list) and layer_ids:
-            layer_str = ",".join(str(lid) for lid in layer_ids)
+            sorted_lids = sorted(
+                layer_ids,
+                key=lambda lid: (0, int(lid))
+                if isinstance(lid, int) and not isinstance(lid, bool)
+                else (1, str(lid)),
+            )
+            layer_str = ",".join(str(lid) for lid in sorted_lids)
 
         rule_name = str(item.get("ruleName") or item.get("errorType") or "drc_violation")
         obj1 = str(item.get("obj1") or "")
@@ -322,6 +491,7 @@ def _parse_drc_result_payload(payload: Any) -> DrcReport:
             )
         )
 
+    issues.sort(key=drc_issue_sort_key)
     passed = (state == "passed") and failed_items == 0 and len(issues) == 0
     return DrcReport(passed=passed, issues=issues)
 
@@ -368,11 +538,16 @@ class LcedaCliClient:
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:
+            safe_args = sanitize_error_text(" ".join(args))
+            if len(safe_args) > 160:
+                safe_args = safe_args[:157] + "..."
             raise LcedaCliTimeoutError(
-                f"lceda-pro timed out after {effective_timeout:.1f}s: {' '.join(args)}"
+                f"lceda-pro timed out after {effective_timeout:.1f}s: {safe_args}"
             ) from exc
         except OSError as exc:
-            raise LcedaCliCrashError(f"Failed to launch lceda-pro: {exc}") from exc
+            raise LcedaCliCrashError(
+                f"Failed to launch lceda-pro: {sanitize_error_text(str(exc))}"
+            ) from exc
         return proc.returncode, proc.stdout or "", proc.stderr or ""
 
     def _run_json(self, args: Sequence[str], *, timeout_s: float | None = None) -> LcedaResponse:
@@ -412,6 +587,7 @@ class LcedaCliClient:
                     title=str(item["title"]) if item.get("title") else None,
                 )
             )
+        sessions.sort(key=lambda s: (s.origin, s.session_id))
         return sessions
 
     def validate_format(
@@ -556,7 +732,7 @@ class LcedaCliClient:
             str(int(timeout_ms)),
         ]
         if args is not None:
-            cli_args.extend(["--args", json.dumps(args, ensure_ascii=False)])
+            cli_args.extend(["--args", dumps_canonical(args)])
 
         tmp_code_path: Path | None = None
         try:
@@ -995,5 +1171,8 @@ class LcedaCliAdapter:
                 status="cli_error",
                 validation_ok=False,
                 rollback_verified=restored,
-                message=_with_restore_note(f"{type(exc).__name__}: {exc}", restore_err),
+                message=_with_restore_note(
+                    f"{type(exc).__name__}: {sanitize_error_text(str(exc))}",
+                    sanitize_error_text(restore_err) if restore_err else None,
+                ),
             )

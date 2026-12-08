@@ -606,7 +606,9 @@ def _extract_top_hotspots(
 
     coords = np.argwhere(valid)
     vals = j_mag[valid]
-    order = np.argsort(vals)[::-1]
+    order = np.lexsort(
+        (coords[:, 2], coords[:, 1], coords[:, 0], -np.round(vals, 6))
+    )
     cell_area_mm2 = dx_mm * dy_mm
     sep_sq = min_separation_mm * min_separation_mm
 

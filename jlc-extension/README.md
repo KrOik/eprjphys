@@ -4,10 +4,11 @@ Native JLC EDA Pro 4.1+ (`.eext`) UI extension that connects over localhost (`ht
 
 ## Features
 
-- **One-click board import**: Reads the currently open PCB directly via `eda.sys_FileManager.getDocumentFile(..., 'epro2')` (with a local `.epro2`/`.epcb2`/`.epru` file picker fallback).
-- **2.5D physics pre-check**: Runs DC IR-Drop, current density `|J|`, optional coupled electro-thermal `ρ(T)` temperature rise, via current-carrying checks, high-speed return-path split scanning, and Shapely free-space additive via proposals.
-- **Interactive Canvas heatmap**: Per-layer / per-field (`drop_mv`, `j_a_mm2`, `temp_c`) offline heatmap with Y-up coordinates, hotspot/split overlays, hover `mm`/`mil` readout, and click-to-pan/zoom into the JLC EDA Pro PCB viewport.
-- **Transactional additive via patching**: Wraps candidate via creation (`eda.pcb_PrimitiveVia.create`), full copper repour (`eda.pcb_PrimitivePour.rebuildAllCopperRegions`), and native DRC diffing (`eda.pcb_Drc.checkDetailed`) inside `beginCommandGroup` / `commitCommandGroup` / `rollbackCommandGroup` — automatically rolling back if any new DRC error is introduced (and supporting single-step `Ctrl+Z` undo on commit).
+- **One-click board import & 5-minute onboarding**: Reads the currently open PCB directly via `eda.sys_FileManager.getDocumentFile(..., 'epro2')` (with a local `.epro2`/`.epcb2`/`.epru` file picker fallback), uses native EasyEDA Pro / PCB terminology, and guides first-time users in 3 steps with structured Chinese error diagnostics.
+- **2.5D physics pre-check & DRC-style overview**: Runs DC IR-Drop (graded by relative voltage drop percentage), current density `|J|`, optional coupled electro-thermal temperature rise, via current-carrying checks, high-speed return-path split scanning, and free-space via patching — summarized in an EasyEDA Pro DRC-style **问题总览** list with plain-language explanations and concrete fix suggestions.
+- **Interactive Canvas heatmap & clean highlight sync**: Per-layer / per-field (`drop_mv`, `j_a_mm2`, `temp_c`) offline heatmap with accurate `extent_mm` coordinate mapping, dark/light JLCEDA Pro theme support, active crosshair marker, and click-to-locate that automatically clears previous canvas highlights (`unhighlightAllNets` + fallback `unhighlightNet` / `clearSelected`) before focusing the new target (plus a manual **清除高亮** button).
+- **Two-tier result caching & force refresh**: In-memory client LRU cache paired with backend geometry-hash caching (`POST /api/v1/analyze`), cache-hit status indicator, **强制重算** (`force_refresh`) control, and automatic cache invalidation + dirty-board prompt after applying via patches.
+- **Transactional additive via patching**: Wraps candidate via creation (`eda.pcb_PrimitiveVia.create`), full copper repour (`eda.pcb_PrimitivePour.rebuildAllCopperRegions`), and native DRC error-fingerprint diffing (`eda.pcb_Drc.checkDetailed`) inside `beginCommandGroup` / `commitCommandGroup` / `rollbackCommandGroup` — automatically rolling back if any new DRC error is introduced (preventing duplicate via stacking and supporting single-step `Ctrl+Z` undo on commit).
 
 ## Build `.eext` Package
 

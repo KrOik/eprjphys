@@ -1,10 +1,12 @@
-"""Thin MCP tool definitions exposing only coarse Top-N summaries to upstream agents."""
+"""Thin MCP tool definitions exposing compact, canonical Top-N summaries."""
 
 from __future__ import annotations
 
 import os
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from eprjphys.cli.main import (
@@ -16,118 +18,135 @@ from eprjphys.cli.main import (
     _cmd_report,
     _cmd_validate,
 )
+from eprjphys.core.payload import dumps_canonical, error_envelope, sanitize_error_text
 
-TOOL_MANIFEST: tuple[dict[str, Any], ...] = (
+
+def _freeze(obj: Any) -> Any:
+    """Recursively freeze dicts/lists into immutable canonical mappings and tuples."""
+    if isinstance(obj, Mapping):
+        return MappingProxyType({k: _freeze(obj[k]) for k in sorted(obj.keys(), key=str)})
+    if isinstance(obj, (list, tuple)):
+        return tuple(_freeze(item) for item in obj)
+    return obj
+
+
+def _unfreeze(obj: Any) -> Any:
+    """Return a fresh plain JSON-native deep copy of a frozen manifest structure."""
+    if isinstance(obj, Mapping):
+        return {str(k): _unfreeze(obj[k]) for k in sorted(obj.keys(), key=str)}
+    if isinstance(obj, tuple):
+        return [_unfreeze(item) for item in obj]
+    return obj
+
+
+_COMMON_ANALYSIS_PROPS: dict[str, Any] = {
+    "board_path": {"type": "string"},
+    "coupled": {"default": False, "type": "boolean"},
+    "current_a": {"type": "number"},
+    "dx_mm": {"default": 0.5, "type": "number"},
+    "intent_path": {"type": "string"},
+    "net": {"type": "string"},
+    "sink_refs": {"items": {"type": "string"}, "type": "array"},
+    "skip_return_path": {"default": False, "type": "boolean"},
+    "source_refs": {"items": {"type": "string"}, "type": "array"},
+    "top_n": {"default": 10, "type": "integer"},
+    "voltage_v": {"type": "number"},
+}
+
+_RAW_TOOL_MANIFEST: tuple[dict[str, Any], ...] = (
     {
         "name": "eprjphys_doctor",
-        "description": "Inspect installed solver libraries and lceda-pro CLI version floor.",
-        "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "description": "Check solver stack and lceda-pro CLI floor.",
+        "input_schema": {
+            "additionalProperties": False,
+            "properties": {},
+            "type": "object",
+        },
     },
     {
         "name": "eprjphys_self_benchmark",
-        "description": "Run built-in 1 oz trace analytical vs FVM electro-thermal verification.",
-        "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "description": "Run 1 oz trace analytical vs FVM electro-thermal check.",
+        "input_schema": {
+            "additionalProperties": False,
+            "properties": {},
+            "type": "object",
+        },
     },
     {
         "name": "eprjphys_validate",
-        "description": "Parse and validate a JLC .eprj3/.epro2/.epcb2 board geometry and stackup.",
+        "description": "Validate JLC .eprj3/.epro2/.epcb2 geometry and stackup.",
         "input_schema": {
-            "type": "object",
+            "additionalProperties": False,
             "properties": {
                 "board_path": {"type": "string"},
-                "with_cli": {"type": "boolean", "default": False},
+                "with_cli": {"default": False, "type": "boolean"},
             },
             "required": ["board_path"],
-            "additionalProperties": False,
+            "type": "object",
         },
     },
     {
         "name": "eprjphys_draft_intent",
-        "description": "Draft an unconfirmed power-intent.yaml from a JLC board or netlist JSON.",
+        "description": "Draft unconfirmed power-intent.yaml from board or netlist JSON.",
         "input_schema": {
-            "type": "object",
+            "additionalProperties": False,
             "properties": {
                 "input_path": {"type": "string"},
                 "output_yaml": {"type": "string"},
             },
             "required": ["input_path", "output_yaml"],
-            "additionalProperties": False,
+            "type": "object",
         },
     },
     {
         "name": "eprjphys_analyze",
-        "description": (
-            "Run deterministic 2.5D DC IR-Drop, via current check, optional coupled thermal, "
-            "and high-speed return-path analysis; returns compact Top-N metrics only."
-        ),
+        "description": "Run 2.5D IR-Drop, via, thermal, and return-path scan (Top-N JSON).",
         "input_schema": {
-            "type": "object",
-            "properties": {
-                "board_path": {"type": "string"},
-                "net": {"type": "string"},
-                "intent_path": {"type": "string"},
-                "source_refs": {"type": "array", "items": {"type": "string"}},
-                "sink_refs": {"type": "array", "items": {"type": "string"}},
-                "voltage_v": {"type": "number"},
-                "current_a": {"type": "number"},
-                "dx_mm": {"type": "number", "default": 0.5},
-                "coupled": {"type": "boolean", "default": False},
-                "skip_return_path": {"type": "boolean", "default": False},
-                "top_n": {"type": "integer", "default": 10},
-            },
-            "required": ["board_path"],
             "additionalProperties": False,
+            "properties": dict(_COMMON_ANALYSIS_PROPS),
+            "required": ["board_path"],
+            "type": "object",
         },
     },
     {
         "name": "eprjphys_propose_patch",
-        "description": (
-            "Generate Shapely-verified free-space additive layout patches and downgrade advice "
-            "(dry_run=True by default)."
-        ),
+        "description": "Propose Shapely-verified additive patches (dry_run=true default).",
         "input_schema": {
-            "type": "object",
+            "additionalProperties": False,
             "properties": {
-                "board_path": {"type": "string"},
-                "net": {"type": "string"},
-                "intent_path": {"type": "string"},
-                "source_refs": {"type": "array", "items": {"type": "string"}},
-                "sink_refs": {"type": "array", "items": {"type": "string"}},
-                "voltage_v": {"type": "number"},
-                "current_a": {"type": "number"},
-                "dx_mm": {"type": "number", "default": 0.5},
-                "coupled": {"type": "boolean", "default": False},
-                "dry_run": {"type": "boolean", "default": True},
+                **_COMMON_ANALYSIS_PROPS,
+                "dry_run": {"default": True, "type": "boolean"},
             },
             "required": ["board_path"],
-            "additionalProperties": False,
+            "type": "object",
         },
     },
     {
         "name": "eprjphys_report",
-        "description": (
-            "Render an offline interactive single-file HTML heatmap report to disk and return "
-            "the file path with compact summary metrics."
-        ),
+        "description": "Render offline HTML heatmap report; return KPIs and path.",
         "input_schema": {
-            "type": "object",
+            "additionalProperties": False,
             "properties": {
-                "board_path": {"type": "string"},
+                **_COMMON_ANALYSIS_PROPS,
                 "output_html": {"type": "string"},
-                "net": {"type": "string"},
-                "intent_path": {"type": "string"},
-                "source_refs": {"type": "array", "items": {"type": "string"}},
-                "sink_refs": {"type": "array", "items": {"type": "string"}},
-                "voltage_v": {"type": "number"},
-                "current_a": {"type": "number"},
-                "dx_mm": {"type": "number", "default": 0.5},
-                "coupled": {"type": "boolean", "default": False},
             },
             "required": ["board_path", "output_html"],
-            "additionalProperties": False,
+            "type": "object",
         },
     },
 )
+
+TOOL_MANIFEST: tuple[Mapping[str, Any], ...] = _freeze(_RAW_TOOL_MANIFEST)
+
+
+def get_tool_manifest() -> list[dict[str, Any]]:
+    """Return a fresh, canonical JSON-native deep copy of `TOOL_MANIFEST`."""
+    return list(_unfreeze(TOOL_MANIFEST))
+
+
+def dumps_tool_manifest(*, pretty: bool = False) -> str:
+    """Serialize `TOOL_MANIFEST` to byte-stable canonical JSON for MCP `tools/list`."""
+    return dumps_canonical(TOOL_MANIFEST, pretty=pretty)
 
 
 def _validate_output_path(
@@ -140,16 +159,17 @@ def _validate_output_path(
     if not isinstance(raw_path, str) or not raw_path.strip():
         raise ValueError("Output path must be a non-empty string.")
     candidate = Path(raw_path)
+    safe_raw = sanitize_error_text(raw_path)
     if ".." in candidate.parts:
-        raise ValueError(f"Path traversal ('..') is forbidden in MCP output path: {raw_path!r}")
+        raise ValueError(f"Path traversal ('..') is forbidden in MCP output path: {safe_raw!r}")
 
     resolved = candidate.resolve()
     if resolved.suffix.lower() not in allowed_suffixes:
         raise ValueError(
-            f"MCP output path {raw_path!r} must have one of extensions {allowed_suffixes}."
+            f"MCP output path {safe_raw!r} must have one of extensions {allowed_suffixes}."
         )
     if ".git" in resolved.parts:
-        raise ValueError(f"Writing inside .git directory is forbidden: {raw_path!r}")
+        raise ValueError(f"Writing inside .git directory is forbidden: {safe_raw!r}")
 
     if allowed_roots is None:
         env_root = os.environ.get("EPRJPHYS_MCP_OUTPUT_ROOT")
@@ -161,10 +181,7 @@ def _validate_output_path(
         roots = tuple(r.resolve() for r in allowed_roots)
 
     if not any(resolved.is_relative_to(root) for root in roots):
-        raise ValueError(
-            f"MCP output path {str(resolved)!r} is outside allowed roots "
-            f"{[str(r) for r in roots]}."
-        )
+        raise ValueError("MCP output path is outside allowed output roots.")
     return resolved
 
 
@@ -235,6 +252,8 @@ def dispatch_tool(
                     current_a=args.get("current_a"),
                     dx_mm=float(args.get("dx_mm", 0.5)),
                     coupled=bool(args.get("coupled", False)),
+                    skip_return_path=bool(args.get("skip_return_path", False)),
+                    top_n=int(args.get("top_n", 10)),
                     apply=not dry_run,
                 ),
             }
@@ -258,16 +277,26 @@ def dispatch_tool(
                     current_a=args.get("current_a"),
                     dx_mm=float(args.get("dx_mm", 0.5)),
                     coupled=bool(args.get("coupled", False)),
+                    skip_return_path=bool(args.get("skip_return_path", False)),
+                    top_n=int(args.get("top_n", 10)),
                 ),
             }
-        return {
-            "ok": False,
-            "error": f"Unknown EprjPhys MCP tool: {name}",
-            "error_type": "KeyError",
-        }
+        return error_envelope(f"Unknown EprjPhys MCP tool: {name}", error_type="KeyError")
     except Exception as exc:
-        return {
-            "ok": False,
-            "error": str(exc),
-            "error_type": type(exc).__name__,
-        }
+        return error_envelope(exc)
+
+
+def dispatch_tool_json(
+    name: str,
+    arguments: dict[str, Any] | None = None,
+    *,
+    allowed_output_roots: tuple[Path, ...] | None = None,
+    pretty: bool = False,
+) -> str:
+    """Dispatch an MCP tool call and return canonical compact JSON."""
+    payload = dispatch_tool(
+        name,
+        arguments,
+        allowed_output_roots=allowed_output_roots,
+    )
+    return dumps_canonical(payload, pretty=pretty)

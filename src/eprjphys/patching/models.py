@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
+from eprjphys.core.payload import PREC_MM, compact_value
+
 
 class PatchKind(StrEnum):
     WIDEN_TRACE = "widen_trace"
@@ -25,3 +27,37 @@ class AdditivePatch:
     fallback_advice: str = (
         "Dense routing blocked automatic edit; consider thickening copper or adjusting stackup."
     )
+
+    def to_compact_dict(
+        self,
+        *,
+        include_rationale: bool = False,
+        include_fallback: bool = False,
+    ) -> dict[str, Any]:
+        """Return a canonical, quantized compact dict omitting redundant/null fields."""
+        raw_params = dict(self.params)
+        start_l = raw_params.get("start_layer")
+        end_l = raw_params.get("end_layer")
+        if start_l and end_l and self.layer == f"{start_l}->{end_l}":
+            raw_params.pop("start_layer", None)
+            raw_params.pop("end_layer", None)
+
+        compact_params = compact_value(
+            raw_params,
+            omit_none=True,
+            omit_empty=True,
+            float_decimals=PREC_MM,
+        )
+        out: dict[str, Any] = {
+            "patch_id": self.patch_id,
+            "kind": self.kind.value,
+            "net": self.net,
+            "layer": self.layer,
+        }
+        if compact_params:
+            out["params"] = compact_params
+        if include_rationale and self.rationale:
+            out["rationale"] = self.rationale
+        if include_fallback and self.fallback_advice:
+            out["fallback_advice"] = self.fallback_advice
+        return out

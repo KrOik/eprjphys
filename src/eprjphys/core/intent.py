@@ -3,11 +3,21 @@
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import yaml
+
+from eprjphys.core.payload import (
+    PREC_A,
+    PREC_MV,
+    PREC_TEMP_C,
+    PREC_V,
+    PREC_W,
+    dumps_canonical_yaml,
+    quantize_float,
+)
 
 if TYPE_CHECKING:
     from eprjphys.core.ir import BoardGeometry
@@ -37,6 +47,14 @@ _VOLT_V_FRAC_RE = re.compile(r"(?<![0-9])(\d+)V(\d+)(?![0-9])", re.I)
 _VOLT_DEC_V_RE = re.compile(r"(?<![0-9])(\d+\.\d+)V(?![A-Z0-9])", re.I)
 _VOLT_INT_V_RE = re.compile(r"(?<![0-9])(\d+)V(?![A-Z0-9])", re.I)
 
+_DEFAULT_RAIL_NOTE = "Auto-drafted from netlist; verify voltage, current, and source/load roles."
+_AUTO_DRAFT_RAIL_NOTE_RE = re.compile(
+    r"^Auto-drafted(?: \(\d+ decoupling cap\(s\) detected\)| from netlist); "
+    r"verify voltage, current, and source/load roles\.$"
+)
+_DEFAULT_DEVICE_NOTE = "Optional package dissipation for coupled electro-thermal estimation."
+_DEFAULT_MAX_IR_DROP_MV = 50.0
+
 
 @dataclass(slots=True)
 class PowerRailIntent:
@@ -45,10 +63,37 @@ class PowerRailIntent:
     max_current_a: float | None = None
     source_refs: list[str] = field(default_factory=list)
     load_refs: list[str] = field(default_factory=list)
-    max_ir_drop_mv: float = 50.0
+    max_ir_drop_mv: float = _DEFAULT_MAX_IR_DROP_MV
     confirmed: bool = False
-    note: str = "Auto-drafted from netlist; verify voltage, current, and source/load roles."
+    note: str = _DEFAULT_RAIL_NOTE
     decoupling_cap_refs: list[str] = field(default_factory=list)
+
+    def to_compact_dict(self, *, include_notes: bool = False) -> dict[str, Any]:
+        """Return a canonical, compact dict omitting null/empty/boilerplate defaults."""
+        out: dict[str, Any] = {"net": self.net}
+        if self.nominal_voltage_v is not None:
+            v = quantize_float(self.nominal_voltage_v, PREC_V)
+            if v is not None:
+                out["nominal_voltage_v"] = v
+        if self.max_current_a is not None:
+            i = quantize_float(self.max_current_a, PREC_A)
+            if i is not None:
+                out["max_current_a"] = i
+        if self.source_refs:
+            out["source_refs"] = sorted(dict.fromkeys(self.source_refs), key=_source_sort_key)
+        if self.load_refs:
+            out["load_refs"] = sorted(dict.fromkeys(self.load_refs))
+        if self.decoupling_cap_refs:
+            out["decoupling_cap_refs"] = sorted(dict.fromkeys(self.decoupling_cap_refs))
+        drop_q = quantize_float(self.max_ir_drop_mv, PREC_MV)
+        if drop_q is not None and drop_q != _DEFAULT_MAX_IR_DROP_MV:
+            out["max_ir_drop_mv"] = drop_q
+        if self.confirmed:
+            out["confirmed"] = True
+        note_clean = self.note.strip()
+        if note_clean and (include_notes or not _AUTO_DRAFT_RAIL_NOTE_RE.match(note_clean)):
+            out["note"] = note_clean
+        return out
 
 
 @dataclass(slots=True)
@@ -57,7 +102,25 @@ class DevicePowerIntent:
     dissipation_w: float | None = None
     theta_ja_c_per_w: float | None = None
     confirmed: bool = False
-    note: str = "Optional package dissipation for coupled electro-thermal estimation."
+    note: str = _DEFAULT_DEVICE_NOTE
+
+    def to_compact_dict(self, *, include_notes: bool = False) -> dict[str, Any]:
+        """Return a canonical, compact dict omitting null/empty/boilerplate defaults."""
+        out: dict[str, Any] = {"refdes": self.refdes}
+        if self.dissipation_w is not None:
+            p = quantize_float(self.dissipation_w, PREC_W)
+            if p is not None:
+                out["dissipation_w"] = p
+        if self.theta_ja_c_per_w is not None:
+            rth = quantize_float(self.theta_ja_c_per_w, PREC_TEMP_C)
+            if rth is not None:
+                out["theta_ja_c_per_w"] = rth
+        if self.confirmed:
+            out["confirmed"] = True
+        note_clean = self.note.strip()
+        if note_clean and (include_notes or note_clean != _DEFAULT_DEVICE_NOTE):
+            out["note"] = note_clean
+        return out
 
 
 @dataclass(slots=True)
@@ -72,6 +135,26 @@ class PowerIntent:
         return sum(1 for r in self.rails if not r.confirmed) + sum(
             1 for d in self.devices if not d.confirmed
         )
+
+    def to_compact_dict(self, *, include_notes: bool = False) -> dict[str, Any]:
+        """Return a deterministic, compact dict suitable for canonical YAML/JSON."""
+        out: dict[str, Any] = {
+            "schema_version": self.schema_version,
+            "ambient_temp_c": quantize_float(self.ambient_temp_c, PREC_TEMP_C) or 0.0,
+        }
+        if self.ground_nets:
+            out["ground_nets"] = sorted(dict.fromkeys(self.ground_nets))
+        if self.rails:
+            out["rails"] = [
+                r.to_compact_dict(include_notes=include_notes)
+                for r in sorted(self.rails, key=lambda item: item.net)
+            ]
+        if self.devices:
+            out["devices"] = [
+                d.to_compact_dict(include_notes=include_notes)
+                for d in sorted(self.devices, key=lambda item: item.refdes)
+            ]
+        return out
 
 
 def is_ground_net_name(net: str) -> bool:
@@ -214,13 +297,19 @@ def draft_power_intent_from_board(
     return intent
 
 
-def dump_power_intent(intent: PowerIntent, path: Path) -> None:
-    """Serialize PowerIntent to human-readable YAML."""
-    payload: dict[str, Any] = asdict(intent)
+def dump_power_intent(
+    intent: PowerIntent,
+    path: Path,
+    *,
+    include_notes: bool = False,
+) -> None:
+    """Serialize PowerIntent to compact, deterministic UTF-8 YAML (LF newlines)."""
+    payload: dict[str, Any] = intent.to_compact_dict(include_notes=include_notes)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        yaml.safe_dump(payload, sort_keys=False, allow_unicode=True),
+        dumps_canonical_yaml(payload),
         encoding="utf-8",
+        newline="\n",
     )
 
 

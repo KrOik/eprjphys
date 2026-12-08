@@ -3,23 +3,54 @@ var edaEsbuildExportName = (() => {
 
   const EXTENSION_VERSION = '0.1.0';
   const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:49620';
+  const BRIDGE_URL_STORAGE_KEY = 'eprjphys_bridge_url';
+  const LOCALHOST_URL_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/i;
+
+  function getSavedBridgeUrl() {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const saved = String(window.localStorage.getItem(BRIDGE_URL_STORAGE_KEY) || '').trim().replace(/\/+$/, '');
+        if (saved && LOCALHOST_URL_RE.test(saved)) {
+          return saved;
+        }
+      }
+    } catch (_e) {
+      // Ignore storage access errors in sandboxed host environments
+    }
+    return DEFAULT_BRIDGE_URL;
+  }
 
   async function parseResponseJson(resp) {
     if (!resp) {
-      throw new Error('空响应（请检查本地 eprjphys serve 是否运行）');
+      throw new Error('本地引擎返回空响应（请确认已启动 eprjphys serve）');
     }
     if (typeof resp === 'string') {
-      return JSON.parse(resp);
+      try {
+        return JSON.parse(resp);
+      } catch (_e) {
+        throw new Error('本地引擎返回非 JSON 内容: ' + resp.slice(0, 140));
+      }
+    }
+    if (typeof resp.text === 'function') {
+      const txt = await resp.text();
+      if (!txt || !txt.trim()) {
+        return null;
+      }
+      try {
+        return JSON.parse(txt);
+      } catch (_e) {
+        throw new Error('本地引擎返回非 JSON 内容 (HTTP ' + (resp.status || 'ERR') + '): ' + txt.slice(0, 140));
+      }
     }
     if (typeof resp.json === 'function') {
       return await resp.json();
     }
-    if (typeof resp.text === 'function') {
-      const txt = await resp.text();
-      return JSON.parse(txt);
-    }
     if (typeof resp.data === 'string') {
-      return JSON.parse(resp.data);
+      try {
+        return JSON.parse(resp.data);
+      } catch (_e) {
+        throw new Error('本地引擎返回非 JSON 内容: ' + resp.data.slice(0, 140));
+      }
     }
     if (resp.data && typeof resp.data === 'object') {
       return resp.data;
@@ -27,7 +58,7 @@ var edaEsbuildExportName = (() => {
     if (typeof resp === 'object') {
       return resp;
     }
-    throw new Error('无法解析本地服务返回内容');
+    throw new Error('无法解析本地引擎返回内容');
   }
 
   function showInfo(content, title) {
@@ -66,42 +97,47 @@ var edaEsbuildExportName = (() => {
   }
 
   async function checkBridge() {
-    const url = DEFAULT_BRIDGE_URL + '/health';
+    const baseUrl = getSavedBridgeUrl();
+    const url = baseUrl + '/health';
     try {
       if (typeof eda === 'undefined' || !eda.sys_ClientUrl || typeof eda.sys_ClientUrl.request !== 'function') {
         throw new Error('缺少 eda.sys_ClientUrl.request API');
       }
       const resp = await eda.sys_ClientUrl.request(url, 'GET');
-      if (resp && typeof resp.ok === 'boolean' && !resp.ok) {
-        throw new Error('HTTP ' + (resp.status || 'Error'));
-      }
       const data = await parseResponseJson(resp);
-      if (!data || data.ok !== true) {
-        throw new Error((data && data.error) || '服务健康检查返回异常');
+      const httpBad = resp && ((typeof resp.ok === 'boolean' && !resp.ok) || (typeof resp.status === 'number' && resp.status >= 400));
+      if (httpBad || !data || data.ok !== true) {
+        const msg = (data && (data.user_message || data.error)) || ('HTTP ' + ((resp && resp.status) || 'Error'));
+        const hints = data && Array.isArray(data.hints) && data.hints.length > 0
+          ? '\n\n建议操作:\n' + data.hints.map((h, i) => (i + 1) + '. ' + h).join('\n')
+          : '';
+        throw new Error(msg + hints);
       }
       const stack = Array.isArray(data.solver_stack)
         ? data.solver_stack.join(', ')
         : data.solver_stack && typeof data.solver_stack === 'object'
           ? Object.entries(data.solver_stack).map(([k, v]) => k + ':' + v).join(', ')
           : String(data.solver_stack || 'ready');
+      const cachedBoards = data.cached_boards != null ? data.cached_boards : 0;
+      const cachedAnalyses = data.cached_analyses != null ? data.cached_analyses : 0;
       const msg =
-        '已连接 EprjPhys 本地求解服务 (' + url + ')\n' +
+        '已连接 EprjPhys 本地引擎 (' + baseUrl + ')\n' +
         '版本: ' + (data.version || EXTENSION_VERSION) + '\n' +
-        '求解栈: ' + stack + '\n' +
-        '已缓存板卡数: ' + (data.cached_boards != null ? data.cached_boards : 0);
-      showToast('EprjPhys 本地服务连接成功 (v' + (data.version || EXTENSION_VERSION) + ')', 'success');
-      showInfo(msg, 'EprjPhys 本地求解服务状态');
+        '计算组件: ' + stack + '\n' +
+        '已缓存工程: ' + cachedBoards + ' 个 | 已缓存结果: ' + cachedAnalyses + ' 条';
+      showToast('EprjPhys 本地引擎连接成功 (v' + (data.version || EXTENSION_VERSION) + ')', 'success');
+      showInfo(msg, 'EprjPhys 本地引擎状态');
     } catch (err) {
       const detail = err && err.message ? err.message : String(err);
       const hint =
-        '未能连接 EprjPhys 本地求解服务 (' + url + ')。\n\n' +
-        '错误信息: ' + detail + '\n\n' +
+        '未能连接 EprjPhys 本地引擎 (' + baseUrl + ')。\n\n' +
+        '原因: ' + detail + '\n\n' +
         '排查步骤:\n' +
-        '1. 请先在本机终端启动桥接服务：\n' +
+        '1. 在本机终端启动本地引擎：\n' +
         '   eprjphys serve --host 127.0.0.1 --port 49620\n' +
-        '2. 在嘉立创 EDA 专业版「扩展管理器」中，为 EprjPhys 开启「外部交互权限」（允许访问本地回环地址与导出当前工程文件）。';
-      showToast('未能连接 EprjPhys 本地服务，请启动 eprjphys serve', 'error');
-      showInfo(hint, 'EprjPhys 本地求解服务未连接');
+        '2. 在嘉立创 EDA 专业版「设置 → 扩展管理器」中，为 EprjPhys 开启「外部交互权限」（用于访问本机端口与读取当前 PCB）。';
+      showToast('未能连接 EprjPhys 本地引擎，请先启动 eprjphys serve', 'error');
+      showInfo(hint, 'EprjPhys 本地引擎未连接');
     }
   }
 

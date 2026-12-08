@@ -36,7 +36,7 @@
           },
           {
             "id": "eprjphysCheckBridge",
-            "title": "检测本地求解服务 (Bridge)",
+            "title": "检测本地引擎服务",
             "registerFn": "checkBridge"
           },
           {
@@ -59,7 +59,7 @@
           },
           {
             "id": "eprjphysCheckBridge",
-            "title": "检测本地求解服务 (Bridge)",
+            "title": "检测本地引擎服务",
             "registerFn": "checkBridge"
           },
           {

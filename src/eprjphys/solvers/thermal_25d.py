@@ -199,7 +199,9 @@ def _extract_thermal_hotspots(
     if top_n <= 0:
         return []
     n_layers, ny, nx = temperature_c.shape
-    flat_order = np.argsort(temperature_c.ravel())[::-1]
+    t_flat = temperature_c.ravel()
+    t_key = np.where(np.isfinite(t_flat), -np.round(t_flat, 6), np.inf)
+    flat_order = np.lexsort((np.arange(t_flat.size), t_key))
     sep_sq = min_separation_mm * min_separation_mm
     cell_area_mm2 = dx_mm * dy_mm
 
