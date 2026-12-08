@@ -661,7 +661,10 @@ def test_mcp_runners_delegate_to_eprjphys_pipeline(
         _ToDictObj({"before": {}, "after": {}, "delta": {}}),
     )
 
+    import eprjphys
+
     monkeypatch.setitem(sys.modules, "eprjphys.pipeline", fake_pipeline)
+    monkeypatch.setattr(eprjphys, "pipeline", fake_pipeline, raising=False)
 
     assert run_doctor()["from"] == "pipeline"
     assert run_bench()["from"] == "pipeline"

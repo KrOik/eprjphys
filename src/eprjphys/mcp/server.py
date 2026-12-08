@@ -12,6 +12,7 @@ import argparse
 import contextlib
 import copy
 import dataclasses
+import importlib
 import importlib.util
 import inspect
 import json
@@ -154,10 +155,9 @@ _MCP_INSTRUCTIONS: str = (
 def _get_pipeline() -> Any | None:
     """Return ``eprjphys.pipeline`` when available, or None in standalone branch mode."""
     try:
-        import eprjphys.pipeline as pipeline_mod
+        return importlib.import_module("eprjphys.pipeline")
     except ImportError:
         return None
-    return pipeline_mod
 
 
 def _call_supported(fn: Any, *args: Any, **kwargs: Any) -> Any:
