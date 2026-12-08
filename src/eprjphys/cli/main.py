@@ -952,6 +952,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Check lceda-pro transactional apply readiness (dry-run when omitted).",
     )
     patch_p.add_argument("--out-json", type=Path, default=None, help="Optional JSON output path.")
+
+    serve_p = sub.add_parser(
+        "serve",
+        help="Start the local CORS/PNA HTTP bridge for the native JLC EDA Pro extension.",
+    )
+    serve_p.add_argument(
+        "--host", type=str, default="127.0.0.1", help="Bind host (default: 127.0.0.1)."
+    )
+    serve_p.add_argument(
+        "--port", type=int, default=49620, help="Bind TCP port (default: 49620)."
+    )
     return parser
 
 
@@ -1031,6 +1042,10 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps(result, indent=2, ensure_ascii=False))
             return 0
+        if args.command == "serve":
+            from eprjphys.server.http_bridge import run_bridge_server
+
+            return run_bridge_server(host=args.host, port=args.port)
         return 1
     except Exception as exc:
         err_payload = {

@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from shapely import make_valid
+from shapely import STRtree, make_valid, prepare
 from shapely.geometry import LineString, MultiLineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
@@ -278,55 +278,112 @@ def _build_layer_reference_geometry(
     return unary_union(geoms), exterior_shells, dominant_net
 
 
-def _build_foreign_obstacles_for_net(
-    board: BoardGeometry,
-    allowed_net: str,
-    layers: Sequence[str],
-    clearance_mm: float = 0.25,
-) -> BaseGeometry | None:
-    """Build union of foreign copper/pads/vias/keepouts on `layers` to avoid for stitching vias."""
-    layer_set = set(layers)
-    obstacles: list[BaseGeometry] = []
+class _ForeignObstacleIndex:
+    """Lazy per-layer STRtree index for fast stitching-via clearance checks."""
 
-    for ko in board.keepouts:
-        if ko.layer in layer_set or ko.layer.lower() in {"all", "*", "multilayer"}:
-            cleaned = _clean_polygon(ko.exterior_mm)
-            if cleaned is not None:
-                obstacles.append(cleaned.buffer(clearance_mm))
+    def __init__(self, board: BoardGeometry, clearance_mm: float = 0.25) -> None:
+        self._board = board
+        self._clearance_mm = clearance_mm
+        self._global_geoms: list[tuple[BaseGeometry, str | None]] | None = None
+        self._global_tree: STRtree | None = None
+        self._layer_entries: dict[str, list[tuple[BaseGeometry, str | None]]] = {}
+        self._layer_trees: dict[str, STRtree | None] = {}
 
-    for trace in board.traces:
-        if trace.layer in layer_set and trace.net != allowed_net:
-            seg = LineString([trace.start_mm, trace.end_mm])
-            if seg.length > 0:
-                obstacles.append(seg.buffer(trace.width_mm / 2.0 + clearance_mm))
-
-    for pad in board.pads:
-        if (pad.layer in layer_set or pad.layer.lower() == "multilayer") and pad.net != allowed_net:
-            hx = pad.width_mm / 2.0 + clearance_mm
-            hy = pad.height_mm / 2.0 + clearance_mm
-            obstacles.append(
-                Polygon(
-                    [
-                        (pad.x_mm - hx, pad.y_mm - hy),
-                        (pad.x_mm + hx, pad.y_mm - hy),
-                        (pad.x_mm + hx, pad.y_mm + hy),
-                        (pad.x_mm - hx, pad.y_mm + hy),
-                    ]
+    def _ensure_global(self) -> tuple[list[tuple[BaseGeometry, str | None]], STRtree | None]:
+        if self._global_geoms is not None:
+            return self._global_geoms, self._global_tree
+        entries: list[tuple[BaseGeometry, str | None]] = []
+        clr = self._clearance_mm
+        for ko in self._board.keepouts:
+            if ko.layer.lower() in {"all", "*", "multilayer"}:
+                cleaned = _clean_polygon(ko.exterior_mm)
+                if cleaned is not None:
+                    entries.append((cleaned.buffer(clr), None))
+        for pad in self._board.pads:
+            if pad.layer.lower() == "multilayer":
+                hx = pad.width_mm / 2.0 + clr
+                hy = pad.height_mm / 2.0 + clr
+                entries.append(
+                    (
+                        Polygon(
+                            [
+                                (pad.x_mm - hx, pad.y_mm - hy),
+                                (pad.x_mm + hx, pad.y_mm - hy),
+                                (pad.x_mm + hx, pad.y_mm + hy),
+                                (pad.x_mm - hx, pad.y_mm + hy),
+                            ]
+                        ),
+                        pad.net,
+                    )
                 )
-            )
+        for via in self._board.vias:
+            entries.append((Point(via.x_mm, via.y_mm).buffer(via.pad_mm / 2.0 + clr), via.net))
+        self._global_geoms = entries
+        self._global_tree = STRtree([g for g, _ in entries]) if entries else None
+        return entries, self._global_tree
 
-    for via in board.vias:
-        if via.net != allowed_net:
-            obstacles.append(Point(via.x_mm, via.y_mm).buffer(via.pad_mm / 2.0 + clearance_mm))
+    def _ensure_layer(
+        self, layer: str
+    ) -> tuple[list[tuple[BaseGeometry, str | None]], STRtree | None]:
+        if layer in self._layer_entries:
+            return self._layer_entries[layer], self._layer_trees[layer]
+        entries: list[tuple[BaseGeometry, str | None]] = []
+        clr = self._clearance_mm
+        for ko in self._board.keepouts:
+            if ko.layer == layer:
+                cleaned = _clean_polygon(ko.exterior_mm)
+                if cleaned is not None:
+                    entries.append((cleaned.buffer(clr), None))
+        for trace in self._board.traces:
+            if trace.layer == layer:
+                seg = LineString([trace.start_mm, trace.end_mm])
+                if seg.length > 0:
+                    entries.append((seg.buffer(trace.width_mm / 2.0 + clr), trace.net))
+        for pad in self._board.pads:
+            if pad.layer == layer:
+                hx = pad.width_mm / 2.0 + clr
+                hy = pad.height_mm / 2.0 + clr
+                entries.append(
+                    (
+                        Polygon(
+                            [
+                                (pad.x_mm - hx, pad.y_mm - hy),
+                                (pad.x_mm + hx, pad.y_mm - hy),
+                                (pad.x_mm + hx, pad.y_mm + hy),
+                                (pad.x_mm - hx, pad.y_mm + hy),
+                            ]
+                        ),
+                        pad.net,
+                    )
+                )
+        self._layer_entries[layer] = entries
+        self._layer_trees[layer] = STRtree([g for g, _ in entries]) if entries else None
+        return entries, self._layer_trees[layer]
 
-    return unary_union(obstacles) if obstacles else None
+    def blocks_point(self, pt: Point, allowed_net: str, layers: Sequence[str]) -> bool:
+        g_entries, g_tree = self._ensure_global()
+        if g_tree is not None:
+            for idx in g_tree.query(pt, predicate="intersects"):
+                _, net = g_entries[int(idx)]
+                if net is None or net != allowed_net:
+                    return True
+        for layer in layers:
+            l_entries, l_tree = self._ensure_layer(layer)
+            if l_tree is not None:
+                for idx in l_tree.query(pt, predicate="intersects"):
+                    _, net = l_entries[int(idx)]
+                    if net is None or net != allowed_net:
+                        return True
+        return False
 
 
 def _suggest_edge_stitching_via(
     seg: LineString,
     trace_width_mm: float,
     ref_copper: BaseGeometry | None,
-    obstacles: BaseGeometry | None,
+    obstacle_index: _ForeignObstacleIndex | None,
+    allowed_net: str,
+    layers: Sequence[str],
 ) -> Point2D:
     """Place a stitching-via candidate near the split edge over reference copper."""
     coords = list(seg.coords)
@@ -365,7 +422,10 @@ def _suggest_edge_stitching_via(
     if ref_copper is not None:
         for cx, cy in candidates:
             pt = Point(cx, cy)
-            if ref_copper.covers(pt) and (obstacles is None or not obstacles.intersects(pt)):
+            if ref_copper.covers(pt) and (
+                obstacle_index is None
+                or not obstacle_index.blocks_point(pt, allowed_net, layers)
+            ):
                 return (cx, cy)
         for cx, cy in candidates:
             pt = Point(cx, cy)
@@ -374,7 +434,7 @@ def _suggest_edge_stitching_via(
 
     for cx, cy in candidates:
         pt = Point(cx, cy)
-        if obstacles is None or not obstacles.intersects(pt):
+        if obstacle_index is None or not obstacle_index.blocks_point(pt, allowed_net, layers):
             return (cx, cy)
 
     return candidates[0] if candidates else p0
@@ -383,7 +443,9 @@ def _suggest_edge_stitching_via(
 def _suggest_transition_stitching_via(
     via: Via,
     ref_copper: BaseGeometry | None,
-    obstacles: BaseGeometry | None,
+    obstacle_index: _ForeignObstacleIndex | None,
+    allowed_net: str,
+    layers: Sequence[str],
 ) -> Point2D:
     """Place a return-path stitching via near a high-speed layer-transition signal via."""
     base_r = max(0.9, via.pad_mm + 0.45)
@@ -398,12 +460,15 @@ def _suggest_transition_stitching_via(
     if ref_copper is not None:
         for cx, cy in candidates:
             pt = Point(cx, cy)
-            if ref_copper.covers(pt) and (obstacles is None or not obstacles.intersects(pt)):
+            if ref_copper.covers(pt) and (
+                obstacle_index is None
+                or not obstacle_index.blocks_point(pt, allowed_net, layers)
+            ):
                 return (cx, cy)
 
     for cx, cy in candidates:
         pt = Point(cx, cy)
-        if obstacles is None or not obstacles.intersects(pt):
+        if obstacle_index is None or not obstacle_index.blocks_point(pt, allowed_net, layers):
             return (cx, cy)
 
     return candidates[0]
@@ -413,6 +478,7 @@ def _trace_uncovered_segments(
     trace: TraceSegment,
     ref_copper: BaseGeometry | None,
     min_gap_mm: float,
+    eroded_cache: dict[tuple[int, float], BaseGeometry] | None = None,
 ) -> tuple[float, list[LineString]]:
     """Check trace footprint `buffer(w/2)` against `ref_copper` and return uncovered spans."""
     line = LineString([trace.start_mm, trace.end_mm])
@@ -425,9 +491,22 @@ def _trace_uncovered_segments(
     half_w = max(0.0, float(trace.width_mm) / 2.0)
     if half_w > 1.0e-6:
         # Trace footprint is fully covered iff centerline stays inside ref_copper eroded by w/2.
-        eroded = ref_copper.buffer(-half_w)
+        # Cache eroded geometry by (id(ref_copper), quantized half_w) so large poured planes
+        # with thousands of antipad holes are eroded once per width instead of per segment.
+        cache_key = (id(ref_copper), round(half_w, 4))
+        if eroded_cache is not None and cache_key in eroded_cache:
+            eroded = eroded_cache[cache_key]
+        else:
+            eroded = ref_copper.buffer(-half_w)
+            prepare(eroded)
+            if eroded_cache is not None:
+                eroded_cache[cache_key] = eroded
+        if not eroded.is_empty and eroded.covers(line):
+            return total_len, []
         uncovered_geom = line if eroded.is_empty else line.difference(eroded)
     else:
+        if ref_copper.covers(line):
+            return total_len, []
         uncovered_geom = line.difference(ref_copper)
 
     segments = [seg for seg in _extract_lines(uncovered_geom) if float(seg.length) >= min_gap_mm]
@@ -482,9 +561,62 @@ def scan_board_return_paths(
     ref_net_by_layer: dict[str, str] = {}
     for layer in copper_layers:
         geom, shells, dom_net = _build_layer_reference_geometry(board, layer.name)
+        if geom is not None:
+            prepare(geom)
         ref_geom_by_layer[layer.name] = geom
         ref_shells_by_layer[layer.name] = shells
         ref_net_by_layer[layer.name] = dom_net
+
+    # Pre-build combined adjacent reference geometry, shells union, and stitching metadata ONCE per
+    # signal layer (instead of recomputing heavy unary_union/buffer inside the per-trace loop).
+    combined_ref_by_sig: dict[str, BaseGeometry | None] = {}
+    shells_union_by_sig: dict[str, BaseGeometry | None] = {}
+    primary_ref_by_sig: dict[str, tuple[str, str]] = {}
+    for layer in copper_layers:
+        adj_layers = adj_map.get(layer.name, ())
+        if not adj_layers:
+            continue
+        available_refs = [
+            (
+                rl,
+                ref_geom_by_layer.get(rl),
+                ref_shells_by_layer.get(rl, []),
+                ref_net_by_layer.get(rl, "GND"),
+            )
+            for rl in adj_layers
+        ]
+        non_empty_geoms = [g for _, g, _, _ in available_refs if g is not None]
+        if not non_empty_geoms:
+            combined: BaseGeometry | None = None
+        elif len(non_empty_geoms) == 1:
+            combined = non_empty_geoms[0]
+        elif not require_all_stripline_refs:
+            combined = unary_union(non_empty_geoms)
+            prepare(combined)
+        else:
+            combined = non_empty_geoms[0]
+            for extra in non_empty_geoms[1:]:
+                combined = combined.intersection(extra)
+            prepare(combined)
+        combined_ref_by_sig[layer.name] = combined
+
+        all_shells = [shell for _, _, shells, _ in available_refs for shell in shells]
+        sh_union = unary_union(all_shells) if all_shells else None
+        if sh_union is not None:
+            prepare(sh_union)
+        shells_union_by_sig[layer.name] = sh_union
+
+        primary_ref_layer = adj_layers[0]
+        stitching_net = ref_net_by_layer.get(primary_ref_layer, "GND")
+        for rl, geom, _, dom_net in available_refs:
+            if geom is not None and _is_ground_net(dom_net, board):
+                primary_ref_layer = rl
+                stitching_net = dom_net
+                break
+        primary_ref_by_sig[layer.name] = (primary_ref_layer, stitching_net)
+
+    obstacle_index = _ForeignObstacleIndex(board)
+    eroded_cache: dict[tuple[int, float], BaseGeometry] = {}
 
     trace_results: list[ReturnPathCheckResult] = []
     all_crossings: list[BoardReturnPathCrossing] = []
@@ -497,52 +629,20 @@ def scan_board_return_paths(
         if trace.net not in target_net_set:
             continue
         adj_layers = adj_map.get(trace.layer, ())
-        if not adj_layers:
+        if not adj_layers or trace.layer not in primary_ref_by_sig:
             continue
 
-        available_refs = [
-            (
-                rl,
-                ref_geom_by_layer.get(rl),
-                ref_shells_by_layer.get(rl, []),
-                ref_net_by_layer.get(rl, "GND"),
-            )
-            for rl in adj_layers
-        ]
-        non_empty_geoms = [g for _, g, _, _ in available_refs if g is not None]
+        combined_ref = combined_ref_by_sig[trace.layer]
+        shells_union = shells_union_by_sig[trace.layer]
+        primary_ref_layer, stitching_net = primary_ref_by_sig[trace.layer]
 
-        # Microstrip uses its single adjacent plane. Stripline checks both adjacent planes:
-        # by default, union of adjacent reference planes provides return continuity; if
-        # `require_all_stripline_refs=True`, intersection is required.
-        if not non_empty_geoms:
-            combined_ref: BaseGeometry | None = None
-        elif len(non_empty_geoms) == 1 or not require_all_stripline_refs:
-            combined_ref = unary_union(non_empty_geoms)
-        else:
-            combined_ref = non_empty_geoms[0]
-            for extra in non_empty_geoms[1:]:
-                combined_ref = combined_ref.intersection(extra)
-
-        primary_ref_layer = adj_layers[0]
-        stitching_net = ref_net_by_layer.get(primary_ref_layer, "GND")
-        for rl, geom, _, dom_net in available_refs:
-            if geom is not None and _is_ground_net(dom_net, board):
-                primary_ref_layer = rl
-                stitching_net = dom_net
-                break
-
-        total_len, uncovered_segs = _trace_uncovered_segments(trace, combined_ref, min_gap_mm)
+        total_len, uncovered_segs = _trace_uncovered_segments(
+            trace, combined_ref, min_gap_mm, eroded_cache=eroded_cache
+        )
         if total_len <= 0.0:
             continue
 
-        obstacles = _build_foreign_obstacles_for_net(
-            board,
-            allowed_net=stitching_net,
-            layers=[trace.layer, *adj_layers],
-        )
-        all_shells = [shell for _, _, shells, _ in available_refs for shell in shells]
-        shells_union = unary_union(all_shells) if all_shells else None
-
+        obs_layers = (trace.layer, *adj_layers)
         seg_crossings: list[SplitCrossing] = []
         uncovered_len = 0.0
         for seg in uncovered_segs:
@@ -559,7 +659,14 @@ def scan_board_return_paths(
                 if is_antipad
                 else ReturnPathIssueKind.SPLIT_CROSSING
             )
-            stitch_pt = _suggest_edge_stitching_via(seg, trace.width_mm, combined_ref, obstacles)
+            stitch_pt = _suggest_edge_stitching_via(
+                seg,
+                trace.width_mm,
+                combined_ref,
+                obstacle_index,
+                stitching_net,
+                obs_layers,
+            )
 
             seg_crossings.append(
                 SplitCrossing(
@@ -611,6 +718,8 @@ def scan_board_return_paths(
 
     # 2. Scan high-speed signal vias (layer transitions) for nearby return-path stitching vias.
     ref_vias = [v for v in board.vias if _is_reference_net(v.net, board)]
+    ref_via_spans = [_via_layer_span(rv, layer_order) for rv in ref_vias]
+    ref_via_tree = STRtree([Point(rv.x_mm, rv.y_mm) for rv in ref_vias]) if ref_vias else None
     for via in board.vias:
         if via.net not in target_net_set:
             continue
@@ -625,13 +734,16 @@ def scan_board_return_paths(
 
         needed_layers = set(start_refs) | set(end_refs)
         nearest_dist = float("inf")
-        for rv in ref_vias:
-            span = _via_layer_span(rv, layer_order)
-            if needed_layers and not (span & needed_layers):
-                continue
-            dist = math.hypot(rv.x_mm - via.x_mm, rv.y_mm - via.y_mm)
-            if dist < nearest_dist:
-                nearest_dist = dist
+        if ref_via_tree is not None:
+            via_pt = Point(via.x_mm, via.y_mm)
+            for idx in ref_via_tree.query(via_pt.buffer(max_transition_via_dist_mm)):
+                rv_idx = int(idx)
+                if needed_layers and not (ref_via_spans[rv_idx] & needed_layers):
+                    continue
+                rv = ref_vias[rv_idx]
+                dist = math.hypot(rv.x_mm - via.x_mm, rv.y_mm - via.y_mm)
+                if dist < nearest_dist:
+                    nearest_dist = dist
 
         if nearest_dist <= max_transition_via_dist_mm:
             continue
@@ -641,12 +753,13 @@ def scan_board_return_paths(
         )
         stitching_net = ref_net_by_layer.get(ref_layer_label, "GND")
         ref_copper = ref_geom_by_layer.get(ref_layer_label)
-        obstacles = _build_foreign_obstacles_for_net(
-            board,
-            allowed_net=stitching_net,
-            layers=[via.start_layer, via.end_layer, *needed_layers],
+        stitch_pt = _suggest_transition_stitching_via(
+            via,
+            ref_copper,
+            obstacle_index,
+            stitching_net,
+            (via.start_layer, via.end_layer, *needed_layers),
         )
-        stitch_pt = _suggest_transition_stitching_via(via, ref_copper, obstacles)
         effective_dist = (
             nearest_dist if math.isfinite(nearest_dist) else max_transition_via_dist_mm * 2.0
         )

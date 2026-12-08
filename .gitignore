@@ -57,6 +57,8 @@ STATE.md
 NOTES*.md
 *.html
 !docs/static/*.html
+!jlc-extension/iframe/*.html
+*.eext
 
 # ---------------------------------------------------------------------------
 # 4. Python / uv / Tooling Caches
@@ -72,6 +74,8 @@ venv/
 .coverage
 htmlcov/
 dist/
+!jlc-extension/dist/
+!jlc-extension/dist/index.js
 build/
 *.egg-info/
 .serena/
