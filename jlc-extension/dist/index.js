@@ -272,7 +272,7 @@ var edaEsbuildExportName = (() => {
       );
       return;
     }
-    await eda.sys_IFrame.openIFrame('/iframe/index.html', 980, 680, 'eprjphys_main_panel', {
+    await eda.sys_IFrame.openIFrame('/iframe/index.html', 1080, 720, 'eprjphys_main_panel', {
       title: 'EprjPhys 板级电热与回流预检',
       minimizeButton: true,
       maximizeButton: true,
@@ -350,11 +350,12 @@ var edaEsbuildExportName = (() => {
       'EprjPhys 电热与回流预检扩展 v' + EXTENSION_VERSION + ' (build: ' + BUILD_STAMP + ')\n' +
       '协议: MIT License (本地运行，零云端上传)\n\n' +
       '核心能力:\n' +
-      '• 2.5D 多层电源铜皮直流压降 (DC IR-Drop) 与电流密度 |J|\n' +
-      '• 过孔载流评估与 Top-N 过载过孔排序\n' +
-      '• 2.5D 各向异性电-热固定点耦合 (ρ(T) 温漂)\n' +
+      '• 2.5D 多层电源铜皮直流压降 (DC IR-Drop)、Power+GND 回路压降与热点 ROI 局部加密\n' +
+      '• 过孔载流评估、全板多电源轨一键体检与 Top-N 过载过孔排序\n' +
+      '• 2.5D 各向异性电-热固定点耦合 (ρ(T) 温漂与器件发热功耗)\n' +
       '• 高速信号参考平面跨分割与反焊盘空洞几何预检\n' +
-      '• Shapely 自由空间加法补孔 + 原生命令组/重铺铜/DRC 事务回滚门控\n' +
+      '• 虚拟试算 (What-If) → 原生 DRC 门控补孔 → 自动复检对比 → 离线 HTML 报告闭环\n' +
+      '• 可视化源/负载角色编辑器与 power-intent.yaml 读写管理\n' +
       '• 仅限回环地址的 OTA 任务模块热更新与回滚机制\n\n' +
       '建模边界声明:\n' +
       '本工具为确定性板级预检/筛查引擎（稳态直流 + 准静态回流几何 + 2.5D 自然对流/线性辐射热模型），' +

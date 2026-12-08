@@ -105,6 +105,21 @@ class PatchStatusEntry:
     summary: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class PatchViaOverlay:
+    """Candidate or applied via marker overlaid on the offline HTML report canvas."""
+
+    patch_id: str
+    net: str
+    x_mm: float
+    y_mm: float
+    drill_mm: float = 0.3
+    pad_mm: float = 0.6
+    status: str = "applied"  # "applied" | "candidate" | "rolled_back"
+    kind: str = "add_current_via"
+    note: str = ""
+
+
 @dataclass(slots=True)
 class BeforeAfterComparison:
     before_max_ir_drop_mv: float
@@ -117,6 +132,12 @@ class BeforeAfterComparison:
     after_return_crossings: int = 0
     patch_entries: list[PatchStatusEntry] = field(default_factory=list)
     downgrade_advice: list[DowngradedRecommendation] = field(default_factory=list)
+    before_overloaded_vias: int | None = None
+    after_overloaded_vias: int | None = None
+    before_loop_drop_mv: float | None = None
+    after_loop_drop_mv: float | None = None
+    net: str = ""
+    comparison_mode: str = "post_patch"  # "post_patch" | "what_if"
 
 
 @dataclass(slots=True)
@@ -129,6 +150,7 @@ class HtmlReportData:
     comparison: BeforeAfterComparison | None = None
     ambient_temp_c: float = 25.0
     modeling_disclaimer: str = DEFAULT_MODELING_DISCLAIMER
+    patch_vias: list[PatchViaOverlay] = field(default_factory=list)
 
 
 def _sanitize_grid(
@@ -219,7 +241,7 @@ def _build_embedded_payload(data: HtmlReportData) -> dict[str, Any]:
             h_item["note"] = h.note
         hotspots_payload.append(h_item)
 
-    return {
+    payload: dict[str, Any] = {
         "board_name": data.board_name,
         "ambient_temp_c": _q0(data.ambient_temp_c, PREC_TEMP_C),
         "origin": "lower",
@@ -227,6 +249,40 @@ def _build_embedded_payload(data: HtmlReportData) -> dict[str, Any]:
         "crossings": crossings_payload,
         "hotspots": hotspots_payload,
     }
+    if data.patch_vias:
+        sorted_pv = sorted(
+            data.patch_vias,
+            key=lambda p: (
+                p.patch_id,
+                p.net,
+                _q0(p.x_mm, PREC_MM),
+                _q0(p.y_mm, PREC_MM),
+            ),
+        )
+        payload["patch_vias"] = [
+            {
+                "patch_id": pv.patch_id,
+                "net": pv.net,
+                "x_mm": _q0(pv.x_mm, PREC_MM),
+                "y_mm": _q0(pv.y_mm, PREC_MM),
+                "drill_mm": _q0(pv.drill_mm, PREC_MM),
+                "pad_mm": _q0(pv.pad_mm, PREC_MM),
+                "status": pv.status,
+                "kind": pv.kind,
+                **({"note": pv.note} if pv.note else {}),
+            }
+            for pv in sorted_pv
+        ]
+    return payload
+
+
+def _render_int_delta_badge(before: int | None, after: int | None, unit: str) -> str:
+    if before is None or after is None:
+        return '<span class="badge muted">N/A</span>'
+    delta = after - before
+    cls = "good" if delta < 0 else ("bad" if delta > 0 else "muted")
+    sign = "+" if delta > 0 else ""
+    return f'<span class="badge {cls}">{sign}{delta} {html.escape(unit)}</span>'
 
 
 def _render_delta_badge(before: float | None, after: float | None, unit: str) -> str:
@@ -273,10 +329,58 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
     j_badge = _render_delta_badge(
         comp.before_peak_j_a_per_mm2, comp.after_peak_j_a_per_mm2, "A/mm2"
     )
-    rp_delta = comp.after_return_crossings - comp.before_return_crossings
-    rp_cls = "good" if rp_delta < 0 else ("bad" if rp_delta > 0 else "muted")
-    rp_sign = "+" if rp_delta > 0 else ""
-    rp_badge = f'<span class="badge {rp_cls}">{rp_sign}{rp_delta} crossings</span>'
+    rp_badge = _render_int_delta_badge(
+        comp.before_return_crossings, comp.after_return_crossings, "crossings"
+    )
+
+    extra_cards: list[str] = []
+    if comp.before_overloaded_vias is not None and comp.after_overloaded_vias is not None:
+        via_badge = _render_int_delta_badge(
+            comp.before_overloaded_vias, comp.after_overloaded_vias, "vias"
+        )
+        extra_cards.append(
+            '<div class="kpi-card">'
+            '<div class="kpi-label">Overloaded Vias</div>'
+            f'<div class="kpi-val">{comp.before_overloaded_vias} &rarr; '
+            f"{comp.after_overloaded_vias}</div>"
+            f"<div>{via_badge}</div>"
+            "</div>"
+        )
+    if comp.before_loop_drop_mv is not None and comp.after_loop_drop_mv is not None:
+        loop_badge = _render_delta_badge(
+            comp.before_loop_drop_mv, comp.after_loop_drop_mv, "mV"
+        )
+        extra_cards.append(
+            '<div class="kpi-card">'
+            '<div class="kpi-label">Loop IR-Drop (PWR+GND)</div>'
+            f'<div class="kpi-val">{comp.before_loop_drop_mv:.2f} &rarr; '
+            f"{comp.after_loop_drop_mv:.2f} mV</div>"
+            f"<div>{loop_badge}</div>"
+            "</div>"
+        )
+
+    ir_ratio_pct = 100.0
+    if comp.before_max_ir_drop_mv > 1.0e-9:
+        ir_ratio_pct = max(
+            0.0,
+            min(100.0, (comp.after_max_ir_drop_mv / comp.before_max_ir_drop_mv) * 100.0),
+        )
+    ir_bar_cls = (
+        "good"
+        if comp.after_max_ir_drop_mv < comp.before_max_ir_drop_mv - 1.0e-6
+        else ("bad" if comp.after_max_ir_drop_mv > comp.before_max_ir_drop_mv + 1.0e-6 else "muted")
+    )
+
+    header_badges: list[str] = []
+    if comp.net:
+        header_badges.append(f'<span class="badge muted">Net: {html.escape(comp.net)}</span>')
+    if comp.comparison_mode == "what_if":
+        header_badges.append('<span class="badge warn">What-If Virtual Pre-Check</span>')
+    elif comp.comparison_mode:
+        header_badges.append('<span class="badge good">Post-Patch Verified Re-Check</span>')
+    header_meta = (
+        f' <span class="comp-meta">{" ".join(header_badges)}</span>' if header_badges else ""
+    )
 
     applied_n = sum(1 for p in comp.patch_entries if p.status == "applied")
     rolled_n = sum(1 for p in comp.patch_entries if p.status == "rolled_back")
@@ -339,7 +443,7 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
     )
 
     return f"""<section class="panel" id="before-after-panel">
-  <h2>Before vs After Patch Comparison</h2>
+  <h2>Before vs After Patch Comparison{header_meta}</h2>
   <div class="kpi-grid">
     <div class="kpi-card">
       <div class="kpi-label">Max IR-Drop</div>
@@ -347,6 +451,9 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
         {comp.before_max_ir_drop_mv:.2f} &rarr; {comp.after_max_ir_drop_mv:.2f} mV
       </div>
       <div>{ir_badge}</div>
+      <div class="delta-bar" title="After / Before IR-Drop ratio">
+        <div class="delta-fill {ir_bar_cls}" style="width:{ir_ratio_pct:.1f}%"></div>
+      </div>
     </div>
     <div class="kpi-card">
       <div class="kpi-label">Peak Board Temp</div>
@@ -363,6 +470,7 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
       <div class="kpi-val">{comp.before_return_crossings} &rarr; {comp.after_return_crossings}</div>
       <div>{rp_badge}</div>
     </div>
+    {"".join(extra_cards)}
     <div class="kpi-card">
       <div class="kpi-label">Patch Gate Tally</div>
       <div class="kpi-val">{applied_n} applied / {rolled_n} rolled back</div>
@@ -631,6 +739,18 @@ def render_interactive_html_report(
     .badge.warn {{ background: rgba(245, 158, 11, 0.18); color: #fcd34d; }}
     .badge.bad {{ background: rgba(239, 68, 68, 0.18); color: #fca5a5; }}
     .badge.muted {{ background: rgba(148, 163, 184, 0.16); color: #cbd5e1; }}
+    .comp-meta {{ display: inline-flex; gap: 6px; margin-left: 8px; vertical-align: middle; }}
+    .delta-bar {{
+      margin-top: 7px;
+      height: 5px;
+      border-radius: 3px;
+      background: rgba(148, 163, 184, 0.2);
+      overflow: hidden;
+    }}
+    .delta-fill {{ height: 100%; border-radius: 3px; }}
+    .delta-fill.good {{ background: var(--good); }}
+    .delta-fill.bad {{ background: var(--bad); }}
+    .delta-fill.muted {{ background: var(--accent); }}
     .table-wrap {{ overflow-x: auto; }}
     table {{
       width: 100%;
@@ -847,6 +967,30 @@ def render_interactive_html_report(
           ctx.lineWidth = 1.5;
           ctx.stroke();
         }});
+
+        if (Array.isArray(data.patch_vias)) {{
+          data.patch_vias.forEach((pv, idx) => {{
+            const [vx, vy] = worldToCanvas(layerObj, pv.x_mm, pv.y_mm);
+            ctx.save();
+            ctx.beginPath();
+            ctx.setLineDash(pv.status === "applied" ? [] : [3, 2]);
+            ctx.arc(vx, vy, 7, 0, Math.PI * 2);
+            ctx.strokeStyle =
+              pv.status === "applied" ? "#22c55e" :
+              pv.status === "rolled_back" ? "#ef4444" : "#38bdf8";
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.fillStyle = "#0f172a";
+            ctx.beginPath();
+            ctx.arc(vx, vy, 3.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = "#f8fafc";
+            ctx.font = "bold 9px monospace";
+            ctx.fillText("P" + (idx + 1), vx + 8, vy - 5);
+            ctx.restore();
+          }});
+        }}
       }}
 
       function draw() {{
