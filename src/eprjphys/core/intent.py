@@ -37,21 +37,40 @@ _POWER_NET_RE = re.compile(
     r"|SYS_\d+V\w*)",
     re.I,
 )
-_SOURCE_REF_RE = re.compile(r"^(?:U|J|CN|CON|P|L|FB|Q)\d+", re.I)
+_CONNECTOR_REF_PREFIX = r"(?:J|CN|CON|P|USB|FPC|DC|PWR|BAT|BT|XT)"
+_INDUCTOR_FET_REF_PREFIX = r"(?:L|FB|Q)"
+_REGULATOR_IC_REF_PREFIX = r"(?:U|VR|REG|IC)"
+_SOURCE_REF_RE = re.compile(
+    rf"^(?:{_CONNECTOR_REF_PREFIX}|{_INDUCTOR_FET_REF_PREFIX}|{_REGULATOR_IC_REF_PREFIX})\d+",
+    re.I,
+)
 _CAP_REF_RE = re.compile(r"^C\d+", re.I)
+# Mechanical / test / fiducial / net-tie designators never carry a DC load.
+_MECHANICAL_OR_TEST_REF_RE = re.compile(r"^(?:TP|MH|FID|PAD|MP|NT)\d*$|^H\d+$", re.I)
 
 # Priority for ranking suspected power sources: connectors -> inductors/FETs -> regulators/ICs.
 _SOURCE_PRIORITY: tuple[tuple[re.Pattern[str], int], ...] = (
-    (re.compile(r"^(?:J|CN|CON|P)\d+", re.I), 0),
-    (re.compile(r"^(?:L|FB|Q)\d+", re.I), 1),
-    (re.compile(r"^U\d+", re.I), 2),
+    (re.compile(rf"^{_CONNECTOR_REF_PREFIX}\d+", re.I), 0),
+    (re.compile(rf"^{_INDUCTOR_FET_REF_PREFIX}\d+", re.I), 1),
+    (re.compile(rf"^{_REGULATOR_IC_REF_PREFIX}\d+", re.I), 2),
 )
 
 _VOLT_V_FRAC_RE = re.compile(r"(?<![0-9])(\d+)V(\d+)(?![0-9])", re.I)
 _VOLT_DEC_V_RE = re.compile(r"(?<![0-9])(\d+\.\d+)V(?![A-Z0-9])", re.I)
 _VOLT_INT_V_RE = re.compile(r"(?<![0-9])(\d+)V(?![A-Z0-9])", re.I)
 
+# Canonical named rails (consulted only when no explicit numeric voltage is present).
+_NAMED_RAIL_VOLTAGES: tuple[tuple[re.Pattern[str], float], ...] = (
+    (re.compile(r"(?<![A-Z0-9])VBUS(?![A-Z])", re.I), 5.0),
+    (re.compile(r"(?<![A-Z0-9])(?:V_?BATT?|BATT?)(?![A-Z])", re.I), 3.7),
+    (re.compile(r"(?<![A-Z0-9])V(?:CC|DD)_?IO(?![A-Z])", re.I), 3.3),
+)
+
 _DEFAULT_RAIL_NOTE = "Auto-drafted from netlist; verify voltage, current, and source/load roles."
+_NO_ACTIVE_LOAD_NOTE = (
+    "No active DC load ref found; load_refs fall back to passive/mechanical refs ({refs}). "
+    "Set load_refs/sink_currents explicitly before trusting IR-drop results."
+)
 _AUTO_DRAFT_RAIL_NOTE_RE = re.compile(
     r"^Auto-drafted(?: \(\d+ decoupling cap\(s\) detected\)| from netlist); "
     r"verify voltage, current, and source/load roles\.$"
@@ -247,7 +266,15 @@ def _guess_voltage_from_net_name(net: str) -> float | None:
             continue
         if 0.3 <= val <= 100.0:
             return val
+    for pattern, volts in _NAMED_RAIL_VOLTAGES:
+        if pattern.search(upper):
+            return volts
     return None
+
+
+def _is_passive_or_mechanical_ref(ref: str) -> bool:
+    """Return True for capacitors and mechanical/test pads that never act as DC loads."""
+    return bool(_CAP_REF_RE.match(ref) or _MECHANICAL_OR_TEST_REF_RE.match(ref))
 
 
 def _source_sort_key(ref: str) -> tuple[int, str]:
@@ -264,7 +291,11 @@ def draft_power_intent_from_netlist(
     """Draft an editable power-intent structure from a net-to-refdes mapping.
 
     Classifies ground nets, DC power rails, decoupling capacitors (`C*` bridged
-    to ground), and suspected source (`U`/`J`/`L`/`Q`) vs load designators.
+    to any ground net), and suspected sources ranked connectors
+    (`J`/`CN`/`USB`/`FPC`/`DC`/`PWR`/`BAT`/...) -> `L`/`FB`/`Q` -> `U`/`VR`/`REG`/`IC`.
+    Capacitors and mechanical/test pads (`TP`/`MH`/`FID`/`PAD`/`H`) are kept out
+    of `load_refs` whenever an active load ref exists on the rail; otherwise they
+    remain as a fallback with an explanatory note so the rail stays diagnosable.
     Every inferred rail stays `confirmed=False` until reviewed by an engineer.
     """
     ground_nets: list[str] = []
@@ -293,14 +324,23 @@ def draft_power_intent_from_netlist(
         )
         source_candidates = source_pool[:2]
         source_set = set(source_candidates)
-        load_candidates = [r for r in non_cap_refs if r not in source_set]
+        remaining = [r for r in non_cap_refs if r not in source_set]
+        active_loads = [r for r in remaining if not _is_passive_or_mechanical_ref(r)]
+        passive_loads = [r for r in remaining if _is_passive_or_mechanical_ref(r)]
 
-        note = "Auto-drafted from netlist; verify voltage, current, and source/load roles."
+        note = _DEFAULT_RAIL_NOTE
         if decoupling_caps:
             note = (
                 f"Auto-drafted ({len(decoupling_caps)} decoupling cap(s) detected); "
                 "verify voltage, current, and source/load roles."
             )
+        if active_loads:
+            load_candidates = active_loads
+        else:
+            # Keep passive/mechanical refs only as a diagnosable fallback.
+            load_candidates = passive_loads
+            if passive_loads:
+                note = _NO_ACTIVE_LOAD_NOTE.format(refs=", ".join(passive_loads))
 
         rails.append(
             PowerRailIntent(
