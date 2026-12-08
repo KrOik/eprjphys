@@ -9,7 +9,11 @@ from typing import Literal
 
 from eprjphys.core.payload import via_sort_key
 from eprjphys.core.units import MIL_TO_METERS, mm_to_m
-from eprjphys.solvers.analytical import ipc2152_approx_current_a, via_barrel_resistance_ohm
+from eprjphys.solvers.analytical import (
+    copper_resistivity,
+    ipc2152_approx_current_a,
+    via_barrel_resistance_ohm,
+)
 from eprjphys.solvers.dc_ir_25d import ViaCurrentResult
 
 ViaStatus = Literal["OK", "WARNING", "OVERLOAD"]
@@ -35,6 +39,29 @@ class ViaLoadSpec:
     end_layer: str = "BottomLayer"
     net: str = ""
     pad_mm: float = 0.0
+    # Barrel resistance (Ohm) referenced to the check's ambient temperature. When positive it
+    # replaces the textbook estimate from total `barrel_length_m` (e.g. a through-via whose
+    # solved connected span is shorter than the full stackup).
+    resistance_ohm: float | None = None
+
+    @classmethod
+    def from_via_current(cls, result: ViaCurrentResult) -> ViaLoadSpec:
+        """Convert a solved `ViaCurrentResult` into a load spec, keeping its solved resistance."""
+        r_ohm = float(result.resistance_ohm)
+        return cls(
+            via_id=result.via_id,
+            current_a=float(result.current_a),
+            drill_mm=float(result.drill_mm),
+            plating_m=float(result.plating_m),
+            barrel_length_m=float(result.barrel_length_m),
+            x_mm=float(result.x_mm),
+            y_mm=float(result.y_mm),
+            start_layer=result.start_layer,
+            end_layer=result.end_layer,
+            net=result.net,
+            pad_mm=float(result.pad_mm),
+            resistance_ohm=r_ohm if math.isfinite(r_ohm) and r_ohm > 0.0 else None,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,7 +187,12 @@ def check_via_currents(
     overloaded_count = 0
     warning_count = 0
 
-    for item in vias:
+    for raw_item in vias:
+        item = (
+            ViaLoadSpec.from_via_current(raw_item)
+            if isinstance(raw_item, ViaCurrentResult)
+            else raw_item
+        )
         drill_mm = float(item.drill_mm)
         plating_m = float(item.plating_m)
         barrel_len_m = float(item.barrel_length_m)
@@ -180,12 +212,19 @@ def check_via_currents(
 
         # Evaluate barrel resistance at estimated operating temperature (capped for sanity).
         op_temp_c = min(ambient_temp_c + est_dt, 300.0)
-        r_ohm = via_barrel_resistance_ohm(
-            drill_diam_m=mm_to_m(drill_mm),
-            plating_thickness_m=plating_m,
-            barrel_length_m=barrel_len_m,
-            temp_c=op_temp_c,
-        )
+        given_r = item.resistance_ohm
+        if given_r is not None and math.isfinite(given_r) and given_r > 0.0:
+            # Scale the supplied (ambient-referenced) resistance to the operating temperature.
+            r_ohm = float(given_r) * (
+                copper_resistivity(op_temp_c) / copper_resistivity(ambient_temp_c)
+            )
+        else:
+            r_ohm = via_barrel_resistance_ohm(
+                drill_diam_m=mm_to_m(drill_mm),
+                plating_thickness_m=plating_m,
+                barrel_length_m=barrel_len_m,
+                temp_c=op_temp_c,
+            )
         p_w = (abs_i * abs_i) * r_ohm
         total_joule += p_w
 

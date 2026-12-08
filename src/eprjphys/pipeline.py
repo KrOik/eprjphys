@@ -26,8 +26,9 @@ import numpy as np
 import yaml
 
 from eprjphys import __version__
+from eprjphys.adapters import load_board
 from eprjphys.adapters.base import BoardAdapter
-from eprjphys.adapters.jlc_eprj3 import inspect_lceda_cli, load_jlc_board
+from eprjphys.adapters.jlc_eprj3 import inspect_lceda_cli
 from eprjphys.adapters.lceda_cli import (
     LcedaCliAdapter,
     LcedaCliClient,
@@ -278,7 +279,7 @@ class BoardGeometryCache:
                     self._hits += 1
                     return cached[0]
 
-        board = load_jlc_board(path)
+        board = load_board(path)
         geom_hash = compute_geometry_hash(board)
         with self._lock:
             self._misses += 1
@@ -3031,6 +3032,8 @@ def run_validate(board_path: Path, *, with_cli: bool = False) -> dict[str, Any]:
             [quantize_float(v, PREC_MM) for v in bbox] if bbox is not None else None
         ),
     }
+    if board.parse_warnings:
+        result["parse_warnings"] = list(board.parse_warnings)
     epcb2 = resolve_epcb2_file(board_path)
     if with_cli and epcb2 is not None:
         client = LcedaCliClient()

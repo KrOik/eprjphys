@@ -32,6 +32,7 @@ from typing import IO, Any
 import numpy as np
 
 from eprjphys import __version__
+from eprjphys.adapters import load_board
 from eprjphys.adapters.jlc_eprj3 import inspect_lceda_cli, load_jlc_board
 from eprjphys.adapters.lceda_cli import LcedaCliClient, LcedaCliError
 from eprjphys.core.envelope import canonical_json_fingerprint, make_error_envelope
@@ -835,7 +836,7 @@ def run_board_analysis(
     board = (
         board_path
         if isinstance(board_path, BoardGeometry)
-        else load_jlc_board(board_path)
+        else load_board(board_path)
     )
     target_net, srcs, snks, v_src, i_tot = resolve_rail_inputs(
         board,
@@ -1476,7 +1477,7 @@ def run_draft_intent(input_path: Path, output_yaml: Path) -> dict[str, Any]:
         intent = draft_power_intent_from_netlist(net_map)
         source_kind = "netlist_json"
     else:
-        board = load_jlc_board(input_path)
+        board = load_board(input_path)
         intent = draft_power_intent_from_board(board)
         source_kind = "jlc_board"
 
@@ -1497,7 +1498,7 @@ def run_validate(board_path: Path, *, with_cli: bool = False) -> dict[str, Any]:
     pipe = _get_pipeline()
     if pipe is not None and hasattr(pipe, "run_validate"):
         return pipe.run_validate(board_path, with_cli=with_cli)
-    board = load_jlc_board(board_path)
+    board = load_board(board_path)
     bbox = board.bounding_box_mm()
     result: dict[str, Any] = {
         "board_name": board.name,
@@ -1515,6 +1516,8 @@ def run_validate(board_path: Path, *, with_cli: bool = False) -> dict[str, Any]:
             [quantize_float(v, PREC_MM) for v in bbox] if bbox is not None else None
         ),
     }
+    if board.parse_warnings:
+        result["parse_warnings"] = list(board.parse_warnings)
     epcb2 = resolve_epcb2_file(board_path)
     if with_cli and epcb2 is not None:
         client = LcedaCliClient()

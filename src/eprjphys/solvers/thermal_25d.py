@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import shapely
@@ -35,6 +35,22 @@ from eprjphys.solvers.via_check import ViaCheckReport, check_via_currents, via_b
 
 STEFAN_BOLTZMANN: float = 5.670374419e-8  # W / (m^2 * K^4)
 CELSIUS_TO_KELVIN: float = 273.15
+GRAVITY_M_PER_S2: float = 9.80665
+
+ConvectionOrientation = Literal["horizontal_up", "horizontal_down", "vertical"]
+_CONVECTION_ORIENTATIONS: frozenset[str] = frozenset(
+    {"horizontal_up", "horizontal_down", "vertical"}
+)
+
+# Dry air at 300 K, 1 atm (Incropera Table A.4) with power-law temperature scaling fits that
+# stay within ~2% of tabulated values over 250-450 K.
+_AIR_NU_300K: float = 15.89e-6  # m^2 / s
+_AIR_K_300K: float = 0.0263  # W / (m * K)
+_AIR_PR: float = 0.707
+_AIR_NU_EXP: float = 1.75
+_AIR_K_EXP: float = 0.85
+# Smallest temperature rise used when evaluating h so h(dT -> 0) stays finite and positive.
+_MIN_CONVECTION_RISE_C: float = 0.25
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +64,16 @@ class ThermalMaterialProps:
     h_conv_bottom_w_per_m2k: float = 8.0
     emissivity: float = 0.85
     include_radiation: bool = True
+    # Opt-in physically grounded free-air natural convection h(dT, L) evaluated per surface cell
+    # from the local temperature rise (see `ipc2152_natural_convection_h`). When disabled the
+    # constant `h_conv_*` coefficients above are used unchanged.
+    use_temp_dependent_convection: bool = False
+    # Characteristic length L (m) for the Rayleigh number. None -> plate area / perimeter of the
+    # solver grid extent for horizontal boards, or grid height for vertical boards.
+    convection_char_length_m: float | None = None
+    # "horizontal": top surface hot-side-up, bottom surface hot-side-down.
+    # "vertical": both surfaces use the vertical-plate correlation.
+    convection_orientation: str = "horizontal"
 
 
 @dataclass(slots=True)
@@ -168,6 +194,86 @@ def linearized_radiation_h(
     t_s_k = np.asarray(surface_temp_c, dtype=np.float64) + CELSIUS_TO_KELVIN
     t_a_k = float(ambient_temp_c) + CELSIUS_TO_KELVIN
     return emissivity * STEFAN_BOLTZMANN * (t_s_k + t_a_k) * (t_s_k * t_s_k + t_a_k * t_a_k)
+
+
+def ipc2152_natural_convection_h(
+    temp_rise_c: np.ndarray | float,
+    char_length_m: float,
+    orientation: ConvectionOrientation | str = "horizontal_up",
+    *,
+    ambient_temp_c: float = 25.0,
+) -> np.ndarray:
+    """Temperature-dependent free-air natural convection coefficient h (W/(m^2*K)).
+
+    Uses classic laminar/turbulent external free-convection correlations (Incropera &
+    DeWitt, 7th ed., Sec. 9.6) with dry-air properties evaluated at the film temperature
+    `T_f = T_amb + dT / 2`, matching the still-air conditions of IPC-2152 test boards:
+
+    * ``"horizontal_up"`` (hot surface facing up): ``Nu = max(0.54 Ra^1/4, 0.15 Ra^1/3)``
+    * ``"horizontal_down"`` (hot surface facing down): ``Nu = 0.52 Ra^1/5``
+    * ``"vertical"``: Churchill-Chu full-range ``Nu = (0.825 + 0.387 Ra^1/6 / psi)^2``
+
+    with ``Ra = g * beta * dT * L^3 / (nu * alpha)`` and ``beta = 1 / T_f``. For horizontal
+    plates ``L`` should be ``area / perimeter``; for vertical plates the plate height.
+    The rise is floored at a small positive value so ``h`` stays finite as ``dT -> 0``.
+    """
+    if char_length_m <= 0.0 or not math.isfinite(char_length_m):
+        raise ValueError("char_length_m must be a positive finite length in meters.")
+    if orientation not in _CONVECTION_ORIENTATIONS:
+        raise ValueError(
+            f"Unsupported convection orientation {orientation!r}; expected one of "
+            f"{sorted(_CONVECTION_ORIENTATIONS)}."
+        )
+
+    d_t = np.maximum(np.abs(np.asarray(temp_rise_c, dtype=np.float64)), _MIN_CONVECTION_RISE_C)
+    t_film_k = float(ambient_temp_c) + CELSIUS_TO_KELVIN + 0.5 * d_t
+    t_ratio = t_film_k / 300.0
+    nu = _AIR_NU_300K * t_ratio**_AIR_NU_EXP
+    k_air = _AIR_K_300K * t_ratio**_AIR_K_EXP
+    alpha = nu / _AIR_PR
+    rayleigh = GRAVITY_M_PER_S2 * (1.0 / t_film_k) * d_t * char_length_m**3 / (nu * alpha)
+
+    if orientation == "horizontal_up":
+        nusselt = np.maximum(0.54 * rayleigh**0.25, 0.15 * rayleigh ** (1.0 / 3.0))
+    elif orientation == "horizontal_down":
+        nusselt = 0.52 * rayleigh**0.2
+    else:
+        psi = (1.0 + (0.492 / _AIR_PR) ** (9.0 / 16.0)) ** (8.0 / 27.0)
+        nusselt = (0.825 + 0.387 * rayleigh ** (1.0 / 6.0) / psi) ** 2
+    return np.asarray(nusselt * k_air / char_length_m, dtype=np.float64)
+
+
+# IPC-2152 calibration preset: single external 1 oz trace on a 1.78 mm (0.070 in) bare
+# polyimide-class test board (k ~ 0.15 W/(m*K), no copper planes) in still air, both faces
+# convecting as a vertical plate with an effective boundary-layer length of 2 mm. With
+# `use_temp_dependent_convection=True` this reproduces the external IPC-2152 trace chart
+# (`ipc2152_approx_current_a`, internal=False) within +/-15% for 0.5-4 mm widths at
+# dT = 10-30 C (see tests/test_solver_v02.py).
+IPC2152_TEST_BOARD_THICKNESS_MM: float = 1.78
+IPC2152_TEST_BOARD_PROPS: ThermalMaterialProps = ThermalMaterialProps(
+    k_fr4_xy_w_per_mk=0.15,
+    k_fr4_z_w_per_mk=0.15,
+    emissivity=0.9,
+    include_radiation=True,
+    use_temp_dependent_convection=True,
+    convection_char_length_m=2.0e-3,
+    convection_orientation="vertical",
+)
+
+
+def _default_convection_char_length_m(
+    x_coords_mm: np.ndarray,
+    y_coords_mm: np.ndarray,
+    dx_mm: float,
+    dy_mm: float,
+    orientation: str,
+) -> float:
+    """Characteristic length from the solver grid extent (A/P horizontal, height vertical)."""
+    width_m = mm_to_m(len(x_coords_mm) * dx_mm)
+    height_m = mm_to_m(len(y_coords_mm) * dy_mm)
+    if orientation == "vertical":
+        return max(height_m, 1.0e-4)
+    return max((width_m * height_m) / (2.0 * (width_m + height_m)), 1.0e-4)
 
 
 def _coerce_thermal_via(item: ThermalViaSpec | ViaSpec | Via) -> ThermalViaSpec:
@@ -687,9 +793,34 @@ class CachedThermalModel:
 
         mats = self.materials
         n_rad_loops = rad_max_iter if mats.include_radiation else 1
+        temp_dep_conv = bool(mats.use_temp_dependent_convection)
+        top_orient, bot_orient = "horizontal_up", "horizontal_down"
+        conv_len_m = 1.0
+        if temp_dep_conv:
+            if mats.convection_orientation == "vertical":
+                top_orient, bot_orient = "vertical", "vertical"
+            elif mats.convection_orientation != "horizontal":
+                raise ValueError(
+                    f"Unsupported convection_orientation {mats.convection_orientation!r}; "
+                    "expected 'horizontal' or 'vertical'."
+                )
+            conv_len_m = (
+                float(mats.convection_char_length_m)
+                if mats.convection_char_length_m is not None
+                else _default_convection_char_length_m(
+                    self.x_coords_mm,
+                    self.y_coords_mm,
+                    self.dx_mm,
+                    self.dy_mm,
+                    mats.convection_orientation,
+                )
+            )
+            # Nonlinear h(dT) needs a fixed-point loop even without radiation (contraction ~1/4).
+            n_rad_loops = max(rad_max_iter, 30)
         solver_used = "spsolve"
         residual_norm = 0.0
         rad_iters = 0
+        nonlinear_bc = mats.include_radiation or temp_dep_conv
 
         for rad_step in range(1, n_rad_loops + 1):
             rad_iters = rad_step
@@ -704,8 +835,25 @@ class CachedThermalModel:
                 h_rad_top = np.zeros((self.ny, self.nx), dtype=np.float64)
                 h_rad_bot = np.zeros((self.ny, self.nx), dtype=np.float64)
 
-            h_top = (mats.h_conv_top_w_per_m2k + h_rad_top) * self.cell_area_m2
-            h_bot_surf = (mats.h_conv_bottom_w_per_m2k + h_rad_bot) * self.cell_area_m2
+            if temp_dep_conv:
+                h_conv_top: np.ndarray | float = ipc2152_natural_convection_h(
+                    temp_c[0] - self.ambient_temp_c,
+                    conv_len_m,
+                    top_orient,
+                    ambient_temp_c=self.ambient_temp_c,
+                )
+                h_conv_bot: np.ndarray | float = ipc2152_natural_convection_h(
+                    temp_c[-1] - self.ambient_temp_c,
+                    conv_len_m,
+                    bot_orient,
+                    ambient_temp_c=self.ambient_temp_c,
+                )
+            else:
+                h_conv_top = mats.h_conv_top_w_per_m2k
+                h_conv_bot = mats.h_conv_bottom_w_per_m2k
+
+            h_top = (h_conv_top + h_rad_top) * self.cell_area_m2
+            h_bot_surf = (h_conv_bot + h_rad_bot) * self.cell_area_m2
 
             if self.n_layers == 1:
                 t_sub = mm_to_m(self.default_board_thickness_mm)
@@ -734,7 +882,7 @@ class CachedThermalModel:
             )
             max_diff = float(np.max(np.abs(next_temp_c - temp_c)))
             temp_c = next_temp_c
-            if not mats.include_radiation or max_diff <= rad_tol_c:
+            if not nonlinear_bc or max_diff <= rad_tol_c:
                 break
 
         temp_rise_c = temp_c - self.ambient_temp_c

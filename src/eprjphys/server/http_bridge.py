@@ -47,6 +47,7 @@ import numpy as np
 
 from eprjphys import __version__
 from eprjphys.adapters.jlc_eprj3 import load_jlc_board
+from eprjphys.adapters.kicad_pcb import load_kicad_board
 from eprjphys.core.envelope import (
     EnvelopeError,
     canonical_json_fingerprint,
@@ -159,7 +160,7 @@ if TYPE_CHECKING:
 DEFAULT_HOST: str = "127.0.0.1"
 DEFAULT_PORT: int = 49620
 MAX_BODY_BYTES: int = 100 * 1024 * 1024  # 100 MiB
-ALLOWED_EXTENSIONS: frozenset[str] = frozenset({".epro2", ".epcb2", ".epru"})
+ALLOWED_EXTENSIONS: frozenset[str] = frozenset({".epro2", ".epcb2", ".epru", ".kicad_pcb"})
 MM_TO_MIL: float = 1.0 / MIL_TO_MM  # 39.37007874015748
 DEFAULT_ZOOM_HALF_SPAN_MIL: float = 120.0
 MAX_HEATMAP_DIM: int = 128
@@ -894,7 +895,11 @@ def _inspect_board_bytes(
             tmp_path = Path(tmpdir) / safe_name
             tmp_path.write_bytes(raw_bytes)
             try:
-                board = load_jlc_board(tmp_path)
+                board = (
+                    load_kicad_board(tmp_path)
+                    if tmp_path.suffix.lower() == ".kicad_pcb"
+                    else load_jlc_board(tmp_path)
+                )
             except (
                 zipfile.BadZipFile,
                 KeyError,

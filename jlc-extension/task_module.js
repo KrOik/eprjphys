@@ -77,24 +77,394 @@ var eprjphysTaskModule = (() => {
     return raw;
   }
 
+  const VIA_PATCH_KINDS = ['add_current_via', 'add_thermal_via', 'add_stitching_via'];
+  const WIDEN_TRACE_KIND = 'widen_trace';
+  const DEFAULT_TRACE_MATCH_TOL_MIL = 2.0;
+  const MAX_TRACE_WIDTH_MIL = 2000;
+  const DRC_COORD_ROUND_MIL = 1;
+  const MAX_NEW_ERROR_SAMPLES = 5;
+  const MAX_PATCHES_PER_GROUP = 256;
+
   function extractDrcErrorCount(drcResult) {
-    if (drcResult == null) return { count: 0, incomplete: false };
-    if (typeof drcResult === 'number') return { count: drcResult, incomplete: false };
-    if (Array.isArray(drcResult)) return { count: drcResult.length, incomplete: false };
+    const info = extractDrcInfo(drcResult);
+    return { count: info.count, incomplete: info.incomplete };
+  }
+
+  function firstDefined() {
+    for (let i = 0; i < arguments.length; i += 1) {
+      const v = arguments[i];
+      if (v !== undefined && v !== null && v !== '') return v;
+    }
+    return '';
+  }
+
+  function roundDrcCoord(raw) {
+    if (raw === undefined || raw === null || raw === '') return '';
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return '';
+    const r = Math.round(n / DRC_COORD_ROUND_MIL) * DRC_COORD_ROUND_MIL;
+    return String(Object.is(r, -0) ? 0 : r);
+  }
+
+  const VOLATILE_DRC_KEYS = {
+    id: true,
+    uuid: true,
+    primitiveId: true,
+    primitive_id: true,
+    objectId: true,
+    object_id: true,
+    timestamp: true,
+  };
+
+  function canonicalFallbackKey(obj) {
+    const keys = Object.keys(obj).sort();
+    const pairs = [];
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (VOLATILE_DRC_KEYS[k]) continue;
+      const val = obj[k];
+      if (val === undefined || val === null) continue;
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        pairs.push(k + ':' + roundDrcCoord(val));
+      } else if (typeof val === 'object') {
+        try {
+          pairs.push(k + ':' + JSON.stringify(val));
+        } catch (_e) {
+          pairs.push(k + ':' + String(val));
+        }
+      } else {
+        pairs.push(k + ':' + String(val));
+      }
+    }
+    return pairs.length > 0 ? 'raw|' + pairs.join('|') : 'raw|empty';
+  }
+
+  // Stable structural fingerprint for a single DRC error item. Volatile primitive
+  // IDs are intentionally excluded (pour rebuilds re-issue them). Unrecognized
+  // object schemas fall back to a sorted non-volatile key digest so distinct
+  // errors never collapse to an empty key.
+  function buildDrcFingerprint(item) {
+    if (item === null || item === undefined) return '';
+    if (typeof item !== 'object') return String(item);
+    const pos = item.position && typeof item.position === 'object' ? item.position : null;
+    const rule = firstDefined(
+      item.rule,
+      item.ruleName,
+      item.errorType,
+      item.errorCode,
+      item.code,
+      item.type,
+      item.category,
+    );
+    const msg = firstDefined(
+      item.message,
+      item.description,
+      item.detail,
+      item.desc,
+      item.title,
+      item.name,
+    );
+    const layer = firstDefined(item.layer, item.layerName, item.layerId);
+    const x = roundDrcCoord(firstDefined(item.x, item.centerX, pos ? pos.x : undefined));
+    const y = roundDrcCoord(firstDefined(item.y, item.centerY, pos ? pos.y : undefined));
+    if (rule === '' && msg === '' && layer === '' && x === '' && y === '') {
+      return canonicalFallbackKey(item);
+    }
+    return [String(rule), String(msg), String(layer), x, y].join('|');
+  }
+
+  function fingerprintMultiset(list) {
+    const fpMap = new Map();
+    for (let i = 0; i < list.length; i += 1) {
+      const fp = buildDrcFingerprint(list[i]);
+      fpMap.set(fp, (fpMap.get(fp) || 0) + 1);
+    }
+    return fpMap;
+  }
+
+  function extractDrcInfo(drcResult) {
+    if (drcResult === null || drcResult === undefined) {
+      return { count: 0, incomplete: false, fingerprints: null };
+    }
+    if (typeof drcResult === 'number') {
+      return { count: drcResult, incomplete: false, fingerprints: null };
+    }
+    if (Array.isArray(drcResult)) {
+      return {
+        count: drcResult.length,
+        incomplete: false,
+        fingerprints: fingerprintMultiset(drcResult),
+      };
+    }
     if (typeof drcResult === 'object') {
       const incomplete =
         drcResult.state === 'incomplete' || Number(drcResult.failedItems || 0) > 0;
-      if (Array.isArray(drcResult.errors)) return { count: drcResult.errors.length, incomplete };
-      if (Array.isArray(drcResult.items)) return { count: drcResult.items.length, incomplete };
-      if (Array.isArray(drcResult.list)) return { count: drcResult.list.length, incomplete };
-      if (typeof drcResult.errorCount === 'number') {
-        return { count: drcResult.errorCount, incomplete };
+      const list = Array.isArray(drcResult.errors)
+        ? drcResult.errors
+        : Array.isArray(drcResult.items)
+          ? drcResult.items
+          : Array.isArray(drcResult.list)
+            ? drcResult.list
+            : null;
+      if (list) {
+        return { count: list.length, incomplete, fingerprints: fingerprintMultiset(list) };
       }
-      if (typeof drcResult.count === 'number') return { count: drcResult.count, incomplete };
-      if (typeof drcResult.total === 'number') return { count: drcResult.total, incomplete };
-      if (drcResult.result) return extractDrcErrorCount(drcResult.result);
+      if (typeof drcResult.errorCount === 'number') {
+        return { count: drcResult.errorCount, incomplete, fingerprints: null };
+      }
+      if (typeof drcResult.count === 'number') {
+        return { count: drcResult.count, incomplete, fingerprints: null };
+      }
+      if (typeof drcResult.total === 'number') {
+        return { count: drcResult.total, incomplete, fingerprints: null };
+      }
+      if (drcResult.result) {
+        const inner = extractDrcInfo(drcResult.result);
+        return {
+          count: inner.count,
+          incomplete: incomplete || inner.incomplete,
+          fingerprints: inner.fingerprints,
+        };
+      }
     }
-    return { count: 0, incomplete: false };
+    return { count: 0, incomplete: false, fingerprints: null };
+  }
+
+  // Multiset diff: an error is "new" when its fingerprint occurs more often after
+  // patching than before. Fixing one error while introducing a different one
+  // therefore yields newErrors === 1 even though the total count is unchanged.
+  function diffDrcInfo(beforeInfo, afterInfo) {
+    if (beforeInfo && afterInfo && beforeInfo.fingerprints && afterInfo.fingerprints) {
+      let added = 0;
+      let resolved = 0;
+      const samples = [];
+      afterInfo.fingerprints.forEach((afterCnt, fp) => {
+        const beforeCnt = beforeInfo.fingerprints.get(fp) || 0;
+        if (afterCnt > beforeCnt) {
+          added += afterCnt - beforeCnt;
+          if (samples.length < MAX_NEW_ERROR_SAMPLES) samples.push(fp);
+        }
+      });
+      beforeInfo.fingerprints.forEach((beforeCnt, fp) => {
+        const afterCnt = afterInfo.fingerprints.get(fp) || 0;
+        if (beforeCnt > afterCnt) resolved += beforeCnt - afterCnt;
+      });
+      return { mode: 'fingerprint', newErrors: added, resolvedErrors: resolved, samples };
+    }
+    const b = beforeInfo ? Number(beforeInfo.count) || 0 : 0;
+    const a = afterInfo ? Number(afterInfo.count) || 0 : 0;
+    return {
+      mode: 'count',
+      newErrors: Math.max(0, a - b),
+      resolvedErrors: Math.max(0, b - a),
+      samples: [],
+    };
+  }
+
+  function normalizePatchKind(p) {
+    const raw = p && typeof p.kind === 'string' ? p.kind.trim().toLowerCase() : '';
+    return raw || 'add_current_via';
+  }
+
+  function isFiniteNum(v) {
+    return typeof v === 'number' && Number.isFinite(v);
+  }
+
+  function toFiniteNum(v) {
+    if (v === null || v === undefined || v === '' || typeof v === 'boolean') return NaN;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : NaN;
+  }
+
+  function readPoint(raw) {
+    if (Array.isArray(raw) && raw.length >= 2) {
+      const x = toFiniteNum(raw[0]);
+      const y = toFiniteNum(raw[1]);
+      return isFiniteNum(x) && isFiniteNum(y) ? { x, y } : null;
+    }
+    if (raw && typeof raw === 'object') {
+      const x = toFiniteNum(raw.x !== undefined ? raw.x : raw.x_mil);
+      const y = toFiniteNum(raw.y !== undefined ? raw.y : raw.y_mil);
+      return isFiniteNum(x) && isFiniteNum(y) ? { x, y } : null;
+    }
+    return null;
+  }
+
+  function resolveLayerId(p) {
+    const direct = toFiniteNum(p.layer_id !== undefined ? p.layer_id : p.layerId);
+    if (isFiniteNum(direct)) return direct;
+    const low = typeof p.layer === 'string' ? p.layer.trim().toLowerCase() : '';
+    if (!low) return undefined;
+    if (/^\d+$/.test(low)) return Number(low);
+    if (low === 'top' || low === 'toplayer' || low === 'top_layer' || low === 'f.cu') return 1;
+    if (low === 'bottom' || low === 'bottomlayer' || low === 'bottom_layer' || low === 'b.cu') {
+      return 2;
+    }
+    const m = /inner\s*_?(\d+)/.exec(low);
+    if (m) return 14 + Number(m[1]);
+    return undefined;
+  }
+
+  function callState(obj, getterName, plainKeys) {
+    if (!obj) return undefined;
+    if (typeof obj[getterName] === 'function') {
+      try {
+        return obj[getterName]();
+      } catch (_e) {
+        return undefined;
+      }
+    }
+    for (let i = 0; i < plainKeys.length; i += 1) {
+      if (obj[plainKeys[i]] !== undefined) return obj[plainKeys[i]];
+    }
+    return undefined;
+  }
+
+  function readLineGeometry(line) {
+    const sx = toFiniteNum(callState(line, 'getState_StartX', ['startX', 'start_x']));
+    const sy = toFiniteNum(callState(line, 'getState_StartY', ['startY', 'start_y']));
+    const ex = toFiniteNum(callState(line, 'getState_EndX', ['endX', 'end_x']));
+    const ey = toFiniteNum(callState(line, 'getState_EndY', ['endY', 'end_y']));
+    if (![sx, sy, ex, ey].every(isFiniteNum)) return null;
+    const id = callState(line, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+    if (id === undefined || id === null || id === '') return null;
+    const width = toFiniteNum(callState(line, 'getState_LineWidth', ['lineWidth', 'width']));
+    const layer = toFiniteNum(callState(line, 'getState_Layer', ['layer', 'layerId']));
+    const net = callState(line, 'getState_Net', ['net', 'netName']);
+    return { id, sx, sy, ex, ey, width, layer, net };
+  }
+
+  function pointSegmentDistance(px, py, g) {
+    const vx = g.ex - g.sx;
+    const vy = g.ey - g.sy;
+    const len2 = vx * vx + vy * vy;
+    let t = len2 > 0 ? ((px - g.sx) * vx + (py - g.sy) * vy) / len2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(px - (g.sx + t * vx), py - (g.sy + t * vy));
+  }
+
+  function findMatchingLine(lines, p, layerId) {
+    const tolRaw = toFiniteNum(p.match_tol_mil);
+    const tol = isFiniteNum(tolRaw) && tolRaw > 0 ? Math.min(tolRaw, 50) : DEFAULT_TRACE_MATCH_TOL_MIL;
+    const start = readPoint(p.start_mil);
+    const end = readPoint(p.end_mil);
+    const mid = readPoint({ x: p.x_mil, y: p.y_mil });
+    const net = typeof p.net === 'string' ? p.net : '';
+    let best = null;
+    let bestScore = Infinity;
+    for (let i = 0; i < lines.length; i += 1) {
+      const g = readLineGeometry(lines[i]);
+      if (!g) continue;
+      if (net && typeof g.net === 'string' && g.net && g.net !== net) continue;
+      if (layerId !== undefined && isFiniteNum(g.layer) && g.layer !== layerId) continue;
+      let score = Infinity;
+      if (start && end) {
+        const fwd = Math.max(Math.hypot(g.sx - start.x, g.sy - start.y), Math.hypot(g.ex - end.x, g.ey - end.y));
+        const rev = Math.max(Math.hypot(g.sx - end.x, g.sy - end.y), Math.hypot(g.ex - start.x, g.ey - start.y));
+        const d = Math.min(fwd, rev);
+        if (d <= tol) score = d;
+      } else if (mid) {
+        const halfW = isFiniteNum(g.width) ? g.width / 2 : 0;
+        const d = pointSegmentDistance(mid.x, mid.y, g);
+        if (d <= tol + halfW) score = d;
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        best = g;
+      }
+    }
+    return best;
+  }
+
+  function hasTraceApi() {
+    return Boolean(
+      typeof eda !== 'undefined' &&
+        eda &&
+        eda.pcb_PrimitiveLine &&
+        typeof eda.pcb_PrimitiveLine.getAll === 'function' &&
+        typeof eda.pcb_PrimitiveLine.modify === 'function',
+    );
+  }
+
+  async function applyViaPatch(p, kind) {
+    const x = toFiniteNum(p.x_mil);
+    const y = toFiniteNum(p.y_mil);
+    const hole = toFiniteNum(p.hole_mil);
+    const dia = toFiniteNum(p.diameter_mil);
+    if (
+      typeof p.net !== 'string' ||
+      !p.net ||
+      ![x, y, hole, dia].every(isFiniteNum) ||
+      hole <= 0 ||
+      dia <= hole
+    ) {
+      return { status: 'skipped', kind, reason: 'INVALID_VIA_PATCH' };
+    }
+    // Via creation errors propagate so the whole command group is rolled back
+    // (identical to the v0.1 contract).
+    await eda.pcb_PrimitiveVia.create(p.net, x, y, hole, dia);
+    return { status: 'applied', kind };
+  }
+
+  async function applyWidenTracePatch(p) {
+    const kind = WIDEN_TRACE_KIND;
+    if (!hasTraceApi()) {
+      return { status: 'skipped', kind, reason: 'PRIMITIVE_LINE_API_UNAVAILABLE' };
+    }
+    const targetW = toFiniteNum(
+      p.target_width_mil !== undefined ? p.target_width_mil : p.line_width_mil,
+    );
+    if (!isFiniteNum(targetW) || targetW <= 0 || targetW > MAX_TRACE_WIDTH_MIL) {
+      return { status: 'skipped', kind, reason: 'INVALID_TARGET_WIDTH' };
+    }
+    const hasEndpoints = readPoint(p.start_mil) && readPoint(p.end_mil);
+    const hasMid = readPoint({ x: p.x_mil, y: p.y_mil });
+    if (typeof p.net !== 'string' || !p.net || (!hasEndpoints && !hasMid)) {
+      return { status: 'skipped', kind, reason: 'INVALID_WIDEN_TRACE_PATCH' };
+    }
+    const layerId = resolveLayerId(p);
+    let lines;
+    try {
+      lines = await eda.pcb_PrimitiveLine.getAll(p.net, layerId);
+    } catch (err) {
+      return {
+        status: 'error',
+        kind,
+        reason: 'TRACE_LOOKUP_FAILED',
+        detail: err && err.message ? err.message : String(err),
+      };
+    }
+    const match = findMatchingLine(Array.isArray(lines) ? lines : [], p, layerId);
+    if (!match) {
+      return { status: 'skipped', kind, reason: 'TRACE_SEGMENT_NOT_FOUND' };
+    }
+    if (isFiniteNum(match.width) && targetW <= match.width + 1e-6) {
+      return {
+        status: 'skipped',
+        kind,
+        reason: 'NOT_A_WIDENING',
+        primitiveId: match.id,
+        currentWidthMil: match.width,
+      };
+    }
+    try {
+      await eda.pcb_PrimitiveLine.modify(match.id, { lineWidth: targetW });
+    } catch (err) {
+      return {
+        status: 'error',
+        kind,
+        reason: 'TRACE_MODIFY_FAILED',
+        primitiveId: match.id,
+        detail: err && err.message ? err.message : String(err),
+      };
+    }
+    return {
+      status: 'applied',
+      kind,
+      primitiveId: match.id,
+      fromWidthMil: isFiniteNum(match.width) ? match.width : null,
+      toWidthMil: targetW,
+    };
   }
 
   async function runGuarded(taskFn) {
@@ -264,12 +634,26 @@ var eprjphysTaskModule = (() => {
             false,
           );
         }
+        if (patches.length > MAX_PATCHES_PER_GROUP) {
+          return packEnvelope(
+            'eprjphysPatchJson',
+            {
+              ok: false,
+              committed: false,
+              error: 'TOO_MANY_PATCHES',
+              maxPatches: MAX_PATCHES_PER_GROUP,
+            },
+            false,
+          );
+        }
+        const kinds = patches.map((p) => normalizePatchKind(p));
+        const needsVia = kinds.some((k) => VIA_PATCH_KINDS.indexOf(k) >= 0);
         if (
           typeof eda === 'undefined' ||
           !eda ||
           !eda.pcb_Drc ||
           !eda.pcb_Document ||
-          !eda.pcb_PrimitiveVia ||
+          (needsVia && !eda.pcb_PrimitiveVia) ||
           !eda.pcb_PrimitivePour
         ) {
           return packEnvelope(
@@ -280,9 +664,10 @@ var eprjphysTaskModule = (() => {
         }
 
         let groupId = null;
+        const results = [];
         try {
           const beforeDrc = await eda.pcb_Drc.checkDetailed();
-          const beforeInfo = extractDrcErrorCount(beforeDrc);
+          const beforeInfo = extractDrcInfo(beforeDrc);
           if (beforeInfo.incomplete) {
             return packEnvelope(
               'eprjphysPatchJson',
@@ -296,18 +681,49 @@ var eprjphysTaskModule = (() => {
 
           for (let i = 0; i < patches.length; i += 1) {
             assertCanExecute();
-            const p = patches[i];
-            await eda.pcb_PrimitiveVia.create(p.net, p.x_mil, p.y_mil, p.hole_mil, p.diameter_mil);
+            const p = patches[i] && typeof patches[i] === 'object' ? patches[i] : {};
+            const kind = kinds[i];
+            let res;
+            if (VIA_PATCH_KINDS.indexOf(kind) >= 0) {
+              res = await applyViaPatch(p, kind);
+            } else if (kind === WIDEN_TRACE_KIND) {
+              res = await applyWidenTracePatch(p);
+            } else {
+              res = { status: 'skipped', kind, reason: 'UNSUPPORTED_PATCH_KIND' };
+            }
+            res.index = i;
+            if (typeof p.patch_id === 'string' && p.patch_id) res.patchId = p.patch_id;
+            results.push(res);
+          }
+
+          const appliedCount = results.filter((r) => r.status === 'applied').length;
+          const skippedCount = results.length - appliedCount;
+          if (appliedCount === 0) {
+            await eda.pcb_Document.rollbackCommandGroup(groupId);
+            groupId = null;
+            return packEnvelope(
+              'eprjphysPatchJson',
+              {
+                ok: false,
+                committed: false,
+                rolledBack: true,
+                error: 'NO_PATCHES_APPLIED',
+                appliedCount: 0,
+                skippedCount,
+                results,
+              },
+              false,
+            );
           }
 
           assertCanExecute();
           await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
           assertCanExecute();
           const afterDrc = await eda.pcb_Drc.checkDetailed();
-          const afterInfo = extractDrcErrorCount(afterDrc);
-          const newErrors = afterInfo.count - beforeInfo.count;
+          const afterInfo = extractDrcInfo(afterDrc);
+          const diff = diffDrcInfo(beforeInfo, afterInfo);
 
-          if (afterInfo.incomplete || newErrors > 0) {
+          if (afterInfo.incomplete || diff.newErrors > 0) {
             await eda.pcb_Document.rollbackCommandGroup(groupId);
             groupId = null;
             return packEnvelope(
@@ -318,7 +734,14 @@ var eprjphysTaskModule = (() => {
                 rolledBack: true,
                 beforeErrors: beforeInfo.count,
                 afterErrors: afterInfo.count,
+                newErrors: diff.newErrors,
+                resolvedErrors: diff.resolvedErrors,
+                drcDiffMode: diff.mode,
+                newErrorSamples: diff.samples,
                 drcIncomplete: afterInfo.incomplete,
+                appliedCount: 0,
+                skippedCount,
+                results,
               },
               false,
             );
@@ -331,9 +754,14 @@ var eprjphysTaskModule = (() => {
             {
               ok: true,
               committed: true,
-              appliedCount: patches.length,
+              appliedCount,
+              skippedCount,
               beforeErrors: beforeInfo.count,
               afterErrors: afterInfo.count,
+              newErrors: 0,
+              resolvedErrors: diff.resolvedErrors,
+              drcDiffMode: diff.mode,
+              results,
             },
             false,
           );
@@ -354,6 +782,7 @@ var eprjphysTaskModule = (() => {
               committed: false,
               rolledBack,
               error: err && err.message ? err.message : String(err),
+              results,
             },
             false,
           );
@@ -378,6 +807,10 @@ var eprjphysTaskModule = (() => {
     setExecutionDeadline,
     packEnvelope,
     unpackEnvelope,
+    extractDrcErrorCount,
+    extractDrcInfo,
+    diffDrcInfo,
+    buildDrcFingerprint,
     handlers,
   };
 })();
