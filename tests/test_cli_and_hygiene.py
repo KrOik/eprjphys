@@ -83,3 +83,222 @@ def test_hygiene_guard_blocks_private_and_license_leaks(tmp_path: Path) -> None:
     assert "[PRIVATE_EDA]" in joined
     assert "[SENSITIVE_CONTENT]" in joined
     assert "tests/fixtures/public/sample.eprj3" not in joined
+
+
+def _write_connected_eprj3(board_dir: Path) -> Path:
+    """Create a tiny connected 2-layer .eprj3 fixture for end-to-end CLI/MCP tests."""
+    pcb_dir = board_dir / "PCB"
+    fp_dir = board_dir / "FOOTPRINT"
+    pcb_dir.mkdir(parents=True, exist_ok=True)
+    fp_dir.mkdir(parents=True, exist_ok=True)
+
+    fp_lines = [
+        '{"type":"DOCHEAD","ticket":1}||{"docType":"FOOTPRINT","uuid":"fp_pad"}|',
+        '{"type":"PAD","ticket":2,"id":"p1"}||{"layerId":1,"num":"1","centerX":0,"centerY":0,'
+        '"defaultPad":{"padType":"RECT","width":40,"height":40},"hole":null,"plated":true}|',
+    ]
+    (fp_dir / "fp_pad.efoo2").write_text("\n".join(fp_lines) + "\n", encoding="utf-8")
+
+    # Board: 1200 x 600 mil (30.48 x 15.24 mm), 2 copper layers + 1 FR4 dielectric.
+    # Power net +3V3: J1 at (100, 300) -> 60 mil trace -> (1000, 300) U1.
+    # High-speed net USB_DP on TopLayer crossing a split GND plane on BottomLayer.
+    pcb_lines = [
+        '{"type":"DOCHEAD","ticket":10}||{"docType":"PCB","uuid":"pcb_e2e","editVersion":"4.1.126"}|',
+        '{"type":"META","ticket":11,"id":"META"}||{"title":"cli_e2e_board"}|',
+        '{"type":"LAYER","ticket":12,"id":"[\\"LAYER\\",1]"}||'
+        '{"layerId":1,"layerType":"TOP","layerName":"TopLayer","use":true}|',
+        '{"type":"LAYER","ticket":13,"id":"[\\"LAYER\\",2]"}||'
+        '{"layerId":2,"layerType":"BOTTOM","layerName":"BottomLayer","use":true}|',
+        '{"type":"LAYER","ticket":14,"id":"[\\"LAYER\\",11]"}||'
+        '{"layerId":11,"layerType":"OUTLINE","layerName":"BoardOutline","use":true}|',
+        '{"type":"LAYER_PHYS","ticket":20,"id":"[\\"LAYER_PHYS\\",1]"}||'
+        '{"thickness":1.378,"material":"","permittivity":0,"zIndex":1000}|',
+        '{"type":"LAYER_PHYS","ticket":21,"id":"[\\"LAYER_PHYS\\",361]"}||'
+        '{"thickness":60.0,"material":"FR4","permittivity":4.5,"zIndex":1001}|',
+        '{"type":"LAYER_PHYS","ticket":22,"id":"[\\"LAYER_PHYS\\",2]"}||'
+        '{"thickness":1.378,"material":"","permittivity":0,"zIndex":1002}|',
+        '{"type":"NET","ticket":30,"id":"[\\"NET\\",\\"+3V3\\"]"}||{}|',
+        '{"type":"NET","ticket":31,"id":"[\\"NET\\",\\"GND\\"]"}||{}|',
+        '{"type":"NET","ticket":32,"id":"[\\"NET\\",\\"USB_DP\\"]"}||{}|',
+        '{"type":"POLY","ticket":40,"id":"o1"}||'
+        '{"layerId":11,"width":10,"polyType":"BOARD_OUTLINE","path":["R",0,600,1200,600,0,0]}|',
+        '{"type":"COMPONENT","ticket":50,"id":"c_j1"}||{"layerId":1,"x":100,"y":300,"angle":0}|',
+        '{"type":"ATTR","ticket":51,"id":"a1"}||'
+        '{"parentId":"c_j1","key":"Designator","value":"J1"}|',
+        '{"type":"ATTR","ticket":52,"id":"a2"}||'
+        '{"parentId":"c_j1","key":"Footprint","value":"fp_pad"}|',
+        '{"type":"COMPONENT","ticket":53,"id":"c_u1"}||{"layerId":1,"x":1000,"y":300,"angle":0}|',
+        '{"type":"ATTR","ticket":54,"id":"a3"}||'
+        '{"parentId":"c_u1","key":"Designator","value":"U1"}|',
+        '{"type":"ATTR","ticket":55,"id":"a4"}||'
+        '{"parentId":"c_u1","key":"Footprint","value":"fp_pad"}|',
+        '{"type":"PAD_NET","ticket":60,"id":"[\\"PAD_NET\\",\\"c_j1\\",\\"1\\",\\"p1\\"]"}||'
+        '{"padNet":"+3V3"}|',
+        '{"type":"PAD_NET","ticket":61,"id":"[\\"PAD_NET\\",\\"c_u1\\",\\"1\\",\\"p1\\"]"}||'
+        '{"padNet":"+3V3"}|',
+        '{"type":"LINE","ticket":70,"id":"l1"}||'
+        '{"netName":"+3V3","layerId":1,"startX":100,"startY":300,'
+        '"endX":1000,"endY":300,"width":60}|',
+        '{"type":"LINE","ticket":71,"id":"l_hs"}||'
+        '{"netName":"USB_DP","layerId":1,"startX":100,"startY":150,'
+        '"endX":1000,"endY":150,"width":10}|',
+        '{"type":"FILL","ticket":80,"id":"f_gnd1"}||'
+        '{"netName":"GND","layerId":2,"fillStyle":"SOLID",'
+        '"path":[[0,0,"L",450,0,450,600,0,600,0,0]]}|',
+        '{"type":"FILL","ticket":81,"id":"f_gnd2"}||'
+        '{"netName":"GND","layerId":2,"fillStyle":"SOLID",'
+        '"path":[[650,0,"L",1200,0,1200,600,650,600,650,0]]}|',
+    ]
+    (pcb_dir / "board.epcb2").write_text("\n".join(pcb_lines) + "\n", encoding="utf-8")
+    return board_dir
+
+
+def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
+    tmp_path: Path, capsys: object
+) -> None:
+    pub_fixture = Path(__file__).resolve().parent / "fixtures" / "public" / "mini_4layer.eprj3"
+    assert pub_fixture.is_dir()
+
+    # 1. CLI validate on public 4-layer fixture
+    assert cli_main(["validate", str(pub_fixture)]) == 0
+    val_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert val_out["valid_parse"] is True
+    assert val_out["copper_layers"] == 4
+
+    # 2. CLI draft-intent directly from .eprj3 board
+    intent_yaml = tmp_path / "board-intent.yaml"
+    assert cli_main(["draft-intent", str(pub_fixture), "-o", str(intent_yaml)]) == 0
+    draft_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert draft_out["source_kind"] == "jlc_board"
+    assert draft_out["rails_drafted"] >= 1
+    assert intent_yaml.is_file()
+
+    # Build a tiny connected .eprj3 fixture for full physics + patch + HTML report E2E
+    fixture = _write_connected_eprj3(tmp_path / "connected.eprj3")
+
+    # 3. CLI analyze (coupled electro-thermal + return-path)
+    out_json = tmp_path / "analysis.json"
+    assert (
+        cli_main(
+            [
+                "analyze",
+                str(fixture),
+                "--net",
+                "+3V3",
+                "--source-refs",
+                "J1",
+                "--sink-refs",
+                "U1",
+                "--current",
+                "2.0",
+                "--dx-mm",
+                "0.5",
+                "--coupled",
+                "--out-json",
+                str(out_json),
+            ]
+        )
+        == 0
+    )
+    ana_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert ana_out["max_ir_drop_mv"] > 0.0
+    assert ana_out["electro_thermal"]["converged"] is True
+    assert ana_out["return_path"]["total_crossings"] >= 1
+    assert out_json.is_file()
+
+    # 4. CLI patch (dry-run default)
+    assert (
+        cli_main(
+            [
+                "patch",
+                str(fixture),
+                "--net",
+                "+3V3",
+                "--source-refs",
+                "J1",
+                "--sink-refs",
+                "U1",
+                "--current",
+                "2.0",
+                "--dx-mm",
+                "0.5",
+            ]
+        )
+        == 0
+    )
+    patch_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert patch_out["dry_run"] is True
+    assert patch_out["proposed_count"] >= 1
+
+    # 5. CLI report (interactive single-file offline HTML)
+    out_html = tmp_path / "interactive_report.html"
+    assert (
+        cli_main(
+            [
+                "report",
+                str(fixture),
+                "--net",
+                "+3V3",
+                "--source-refs",
+                "J1",
+                "--sink-refs",
+                "U1",
+                "--current",
+                "2.0",
+                "--dx-mm",
+                "0.5",
+                "--coupled",
+                "-o",
+                str(out_html),
+            ]
+        )
+        == 0
+    )
+    rep_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert Path(rep_out["output_html"]).is_file()
+    html_text = out_html.read_text(encoding="utf-8")
+    assert "http://" not in html_text
+    assert "https://" not in html_text
+
+    # 6. MCP coarse tool dispatch
+    assert len(TOOL_MANIFEST) == 7
+    mcp_val = dispatch_tool("eprjphys_validate", {"board_path": str(pub_fixture)})
+    assert mcp_val["copper_layers"] == 4
+    mcp_ana = dispatch_tool(
+        "eprjphys_analyze",
+        {
+            "board_path": str(fixture),
+            "net": "+3V3",
+            "source_refs": ["J1"],
+            "sink_refs": ["U1"],
+            "current_a": 2.0,
+            "dx_mm": 0.5,
+        },
+    )
+    assert mcp_ana["active_cell_count"] > 0
+    mcp_patch = dispatch_tool(
+        "eprjphys_propose_patch",
+        {
+            "board_path": str(fixture),
+            "net": "+3V3",
+            "source_refs": ["J1"],
+            "sink_refs": ["U1"],
+            "current_a": 2.0,
+            "dx_mm": 0.5,
+        },
+    )
+    assert mcp_patch["dry_run"] is True
+    mcp_rep_path = tmp_path / "mcp_report.html"
+    mcp_rep = dispatch_tool(
+        "eprjphys_report",
+        {
+            "board_path": str(fixture),
+            "output_html": str(mcp_rep_path),
+            "net": "+3V3",
+            "source_refs": ["J1"],
+            "sink_refs": ["U1"],
+            "current_a": 2.0,
+            "dx_mm": 0.5,
+        },
+    )
+    assert Path(mcp_rep["output_html"]).is_file()
