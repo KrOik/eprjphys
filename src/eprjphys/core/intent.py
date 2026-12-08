@@ -10,7 +10,9 @@ import yaml
 
 from eprjphys.core.payload import (
     PREC_A,
+    PREC_MM,
     PREC_MV,
+    PREC_RATIO,
     PREC_TEMP_C,
     PREC_V,
     PREC_W,
@@ -69,6 +71,9 @@ class PowerRailIntent:
     confirmed: bool = False
     note: str = _DEFAULT_RAIL_NOTE
     decoupling_cap_refs: list[str] = field(default_factory=list)
+    sink_currents: dict[str, float] = field(default_factory=dict)
+    sink_weights: dict[str, float] = field(default_factory=dict)
+    return_gnd_net: str | None = None
 
     def to_compact_dict(self, *, include_notes: bool = False) -> dict[str, Any]:
         """Return a canonical, compact dict omitting null/empty/boilerplate defaults."""
@@ -87,6 +92,24 @@ class PowerRailIntent:
             out["load_refs"] = sorted(dict.fromkeys(self.load_refs))
         if self.decoupling_cap_refs:
             out["decoupling_cap_refs"] = sorted(dict.fromkeys(self.decoupling_cap_refs))
+        if self.sink_currents:
+            sc: dict[str, float] = {}
+            for key in sorted(self.sink_currents):
+                val_q = quantize_float(self.sink_currents[key], PREC_A)
+                if val_q is not None:
+                    sc[str(key)] = val_q
+            if sc:
+                out["sink_currents"] = sc
+        if self.sink_weights:
+            sw: dict[str, float] = {}
+            for key in sorted(self.sink_weights):
+                val_q = quantize_float(self.sink_weights[key], PREC_RATIO)
+                if val_q is not None:
+                    sw[str(key)] = val_q
+            if sw:
+                out["sink_weights"] = sw
+        if self.return_gnd_net and self.return_gnd_net.strip():
+            out["return_gnd_net"] = self.return_gnd_net.strip()
         drop_q = quantize_float(self.max_ir_drop_mv, PREC_MV)
         if drop_q is not None and drop_q != _DEFAULT_MAX_IR_DROP_MV:
             out["max_ir_drop_mv"] = drop_q
@@ -105,6 +128,8 @@ class DevicePowerIntent:
     theta_ja_c_per_w: float | None = None
     confirmed: bool = False
     note: str = _DEFAULT_DEVICE_NOTE
+    layer: str | None = None
+    footprint_size_mm: tuple[float, float] | None = None
 
     def to_compact_dict(self, *, include_notes: bool = False) -> dict[str, Any]:
         """Return a canonical, compact dict omitting null/empty/boilerplate defaults."""
@@ -117,6 +142,13 @@ class DevicePowerIntent:
             rth = quantize_float(self.theta_ja_c_per_w, PREC_TEMP_C)
             if rth is not None:
                 out["theta_ja_c_per_w"] = rth
+        if self.layer and self.layer.strip():
+            out["layer"] = self.layer.strip()
+        if self.footprint_size_mm is not None and len(self.footprint_size_mm) == 2:
+            fw = quantize_float(self.footprint_size_mm[0], PREC_MM)
+            fh = quantize_float(self.footprint_size_mm[1], PREC_MM)
+            if fw is not None and fh is not None and fw > 0.0 and fh > 0.0:
+                out["footprint_size_mm"] = [fw, fh]
         if self.confirmed:
             out["confirmed"] = True
         note_clean = self.note.strip()
@@ -137,6 +169,30 @@ class PowerIntent:
         return sum(1 for r in self.rails if not r.confirmed) + sum(
             1 for d in self.devices if not d.confirmed
         )
+
+    def get_rail(self, net: str) -> PowerRailIntent | None:
+        """Return the PowerRailIntent matching *net*, or None if not found."""
+        for rail in self.rails:
+            if rail.net == net:
+                return rail
+        return None
+
+    def device_powers_dict(self) -> dict[str, float]:
+        """Return `{refdes: dissipation_w}` for all devices with positive dissipation."""
+        out: dict[str, float] = {}
+        for dev in self.devices:
+            if dev.dissipation_w is not None and float(dev.dissipation_w) > 0.0:
+                out[dev.refdes] = float(dev.dissipation_w)
+        return out
+
+    def primary_ground_net(self) -> str | None:
+        """Return the primary ground net name (preferring exact 'GND'), or None."""
+        if not self.ground_nets:
+            return None
+        for g in self.ground_nets:
+            if g.strip().upper() == "GND":
+                return g
+        return self.ground_nets[0]
 
     def to_compact_dict(self, *, include_notes: bool = False) -> dict[str, Any]:
         """Return a deterministic, compact dict suitable for canonical YAML/JSON."""
@@ -315,11 +371,52 @@ def dump_power_intent(
     )
 
 
+def _parse_rail_intent(item: dict[str, Any]) -> PowerRailIntent:
+    data = dict(item)
+    # Tolerate legacy/alias field names cleanly.
+    if "load_currents" in data and "sink_currents" not in data:
+        data["sink_currents"] = data.pop("load_currents")
+    else:
+        data.pop("load_currents", None)
+    if "load_weights" in data and "sink_weights" not in data:
+        data["sink_weights"] = data.pop("load_weights")
+    else:
+        data.pop("load_weights", None)
+    if "sink_refs" in data and "load_refs" not in data:
+        data["load_refs"] = data.pop("sink_refs")
+    else:
+        data.pop("sink_refs", None)
+
+    raw_sc = data.get("sink_currents")
+    if isinstance(raw_sc, dict):
+        data["sink_currents"] = {str(k): float(v) for k, v in raw_sc.items() if v is not None}
+    elif raw_sc is None:
+        data["sink_currents"] = {}
+
+    raw_sw = data.get("sink_weights")
+    if isinstance(raw_sw, dict):
+        data["sink_weights"] = {str(k): float(v) for k, v in raw_sw.items() if v is not None}
+    elif raw_sw is None:
+        data["sink_weights"] = {}
+
+    return PowerRailIntent(**data)
+
+
+def _parse_device_intent(item: dict[str, Any]) -> DevicePowerIntent:
+    data = dict(item)
+    raw_fp = data.get("footprint_size_mm")
+    if isinstance(raw_fp, (list, tuple)) and len(raw_fp) == 2:
+        data["footprint_size_mm"] = (float(raw_fp[0]), float(raw_fp[1]))
+    elif raw_fp is not None:
+        data["footprint_size_mm"] = None
+    return DevicePowerIntent(**data)
+
+
 def load_power_intent(path: Path) -> PowerIntent:
     """Load PowerIntent from a YAML file."""
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    rails = [PowerRailIntent(**item) for item in raw.get("rails", [])]
-    devices = [DevicePowerIntent(**item) for item in raw.get("devices", [])]
+    rails = [_parse_rail_intent(item) for item in raw.get("rails", [])]
+    devices = [_parse_device_intent(item) for item in raw.get("devices", [])]
     return PowerIntent(
         schema_version=str(raw.get("schema_version", "0.1")),
         ambient_temp_c=float(raw.get("ambient_temp_c", 25.0)),

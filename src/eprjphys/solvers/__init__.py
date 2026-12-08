@@ -12,18 +12,30 @@ from eprjphys.solvers.analytical import (
 )
 from eprjphys.solvers.dc_ir import DcIrGridResult, solve_dc_ir_grid
 from eprjphys.solvers.dc_ir_25d import (
+    CachedDCIRModel,
     CurrentHotspot,
     DcIr25DResult,
     LayerCopperSpec,
+    RoiBcMode,
+    RoiBox,
+    RoiRefinedIrResult,
+    RoiSubmodelResult,
     TerminalSpec,
     ViaCurrentResult,
     ViaSpec,
+    select_hotspot_rois,
     solve_dc_ir_25d,
     solve_dc_ir_from_board,
+    solve_roi_refined_ir,
 )
 from eprjphys.solvers.electro_thermal import (
     ElectroThermalResult,
     solve_coupled_electro_thermal,
+)
+from eprjphys.solvers.loop_ir import (
+    ComponentLoopDrop,
+    LoopIr25DResult,
+    solve_loop_ir_from_board,
 )
 from eprjphys.solvers.return_path import (
     BoardReturnPathCrossing,
@@ -37,6 +49,7 @@ from eprjphys.solvers.return_path import (
     scan_board_return_paths,
 )
 from eprjphys.solvers.thermal_25d import (
+    CachedThermalModel,
     CoupledElectroThermal25DResult,
     ElectroThermalIteration,
     HeatSourceSpec,
@@ -45,6 +58,7 @@ from eprjphys.solvers.thermal_25d import (
     ThermalLayerSpec,
     ThermalMaterialProps,
     ThermalViaSpec,
+    extract_device_heat_sources_from_board,
     linearized_radiation_h,
     solve_coupled_electro_thermal_25d,
     solve_coupled_electro_thermal_from_board,
@@ -63,6 +77,9 @@ from eprjphys.solvers.via_check import (
 __all__ = [
     "BoardReturnPathCrossing",
     "BoardReturnPathReport",
+    "CachedDCIRModel",
+    "CachedThermalModel",
+    "ComponentLoopDrop",
     "CoupledElectroThermal25DResult",
     "CurrentHotspot",
     "DcIr25DResult",
@@ -71,8 +88,13 @@ __all__ = [
     "ElectroThermalResult",
     "HeatSourceSpec",
     "LayerCopperSpec",
+    "LoopIr25DResult",
     "ReturnPathCheckResult",
     "ReturnPathIssueKind",
+    "RoiBcMode",
+    "RoiBox",
+    "RoiRefinedIrResult",
+    "RoiSubmodelResult",
     "SplitCrossing",
     "TerminalSpec",
     "Thermal25DResult",
@@ -91,16 +113,20 @@ __all__ = [
     "check_via_currents",
     "copper_resistivity",
     "estimate_via_temp_rise_c",
+    "extract_device_heat_sources_from_board",
     "ipc2152_approx_current_a",
     "is_high_speed_net",
     "linearized_radiation_h",
     "scan_board_return_paths",
+    "select_hotspot_rois",
     "solve_coupled_electro_thermal",
     "solve_coupled_electro_thermal_25d",
     "solve_coupled_electro_thermal_from_board",
     "solve_dc_ir_25d",
     "solve_dc_ir_from_board",
     "solve_dc_ir_grid",
+    "solve_loop_ir_from_board",
+    "solve_roi_refined_ir",
     "solve_thermal_25d",
     "trace_dc_resistance_ohm",
     "trace_ir_drop_and_power",
