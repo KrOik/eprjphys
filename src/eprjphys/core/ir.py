@@ -129,6 +129,8 @@ class BoardGeometry:
     outline: BoardOutline | None = None
     pours: list[PourRegion] = field(default_factory=list)
     layer_id_to_name: dict[int, str] = field(default_factory=dict)
+    # Non-fatal, deterministic parser diagnostics (e.g. ambiguous unit inference).
+    parse_warnings: list[str] = field(default_factory=list)
 
     def copper_layers(self) -> list[StackupLayer]:
         return sorted(

@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -406,19 +406,56 @@ def _parse_json_envelope(stdout: str, stderr: str, returncode: int) -> LcedaResp
     )
 
 
-def _layer_id_from_name(layer: str) -> int:
-    """Map canonical or numeric layer labels to JLC EDA Pro copper layer IDs."""
-    low = layer.strip().lower()
+def _normalize_layer_label(name: str) -> str:
+    return re.sub(r"[\s_\-.]+", "", name.strip().lower())
+
+
+_TOP_LAYER_ALIASES: frozenset[str] = frozenset({"top", "toplayer", "fcu", "l1"})
+_BOTTOM_LAYER_ALIASES: frozenset[str] = frozenset({"bottom", "bottomlayer", "bcu"})
+
+
+def _layer_id_from_name(
+    layer: str,
+    layer_id_to_name: Mapping[int, str] | None = None,
+) -> int:
+    """Map canonical, board-specific, or numeric layer labels to JLC EDA Pro layer IDs.
+
+    Resolution order: numeric label -> exact/normalized match in `layer_id_to_name` ->
+    well-known Top/Bottom aliases -> `InnerN` convention (layerId 14 + N).
+
+    Without an explicit map, unknown labels fall back to layer 1 (legacy behavior).
+    With a non-empty map, an unresolvable label raises `ValueError` instead of silently
+    targeting the top layer.
+    """
+    raw = layer.strip()
+    low = raw.lower()
     if low.isdigit():
         return int(low)
-    if low in {"top", "toplayer", "top_layer", "f.cu", "l1"}:
+
+    if layer_id_to_name:
+        for lid, name in sorted(layer_id_to_name.items()):
+            if name == raw:
+                return int(lid)
+        norm = _normalize_layer_label(raw)
+        for lid, name in sorted(layer_id_to_name.items()):
+            if _normalize_layer_label(name) == norm:
+                return int(lid)
+
+    norm = _normalize_layer_label(raw)
+    if norm in _TOP_LAYER_ALIASES:
         return 1
-    if low in {"bottom", "bottomlayer", "bottom_layer", "b.cu"}:
+    if norm in _BOTTOM_LAYER_ALIASES:
         return 2
-    match = re.search(r"inner\s*(\d+)", low)
+    match = re.search(r"inner\s*_?(\d+)", low) or re.fullmatch(r"in(\d+)\.cu", low)
     if match:
         # JLC EDA Pro inner layers start at layerId 15 for Inner1.
-        return 14 + int(match.group(1))
+        inner_id = 14 + int(match.group(1))
+        if not layer_id_to_name or inner_id in layer_id_to_name:
+            return inner_id
+
+    if layer_id_to_name:
+        known = ", ".join(repr(n) for _, n in sorted(layer_id_to_name.items()))
+        raise ValueError(f"Unknown layer name {layer!r}; board layers are: {known}")
     return 1
 
 
@@ -817,7 +854,10 @@ class LcedaCliClient:
         return bool(resp.value)
 
 
-def _build_patch_invoke_script(patch: AdditivePatch) -> tuple[str, dict[str, Any]]:
+def _build_patch_invoke_script(
+    patch: AdditivePatch,
+    layer_id_to_name: Mapping[int, str] | None = None,
+) -> tuple[str, dict[str, Any]]:
     """Build a command-group-wrapped JS snippet for a real `AdditivePatch`."""
     if patch.kind == PatchKind.WIDEN_TRACE:
         line_id = str(patch.params.get("primitive_id") or "")
@@ -845,7 +885,7 @@ def _build_patch_invoke_script(patch: AdditivePatch) -> tuple[str, dict[str, Any
 
         start = patch.params.get("start_mm", (0.0, 0.0))
         end = patch.params.get("end_mm", (0.0, 0.0))
-        layer_id = _layer_id_from_name(patch.layer)
+        layer_id = _layer_id_from_name(patch.layer, layer_id_to_name)
         code = (
             "const { groupId } = await eda.pcb_Document.beginCommandGroup(__CLI__.args.label);\n"
             "try {\n"
@@ -930,6 +970,7 @@ class LcedaCliAdapter:
         session_id: str | None = None,
         headless: bool = True,
         auto_repour: bool = True,
+        layer_id_to_name: Mapping[int, str] | None = None,
     ) -> None:
         self._client = client or LcedaCliClient()
         self._project_path = project_path
@@ -939,6 +980,11 @@ class LcedaCliAdapter:
         self._auto_repour = auto_repour
         self._owns_session = False
         self._snapshots: dict[str, FileSnapshot] = {}
+        # Board-specific layer map used to resolve patch layer names -> JLC layer IDs.
+        # Populated explicitly or from the last successful `load_board()`.
+        self._layer_id_to_name: dict[int, str] | None = (
+            dict(layer_id_to_name) if layer_id_to_name else None
+        )
 
     @property
     def client(self) -> LcedaCliClient:
@@ -947,6 +993,10 @@ class LcedaCliAdapter:
     @property
     def session_id(self) -> str | None:
         return self._session_id
+
+    @property
+    def layer_id_to_name(self) -> dict[int, str] | None:
+        return dict(self._layer_id_to_name) if self._layer_id_to_name else None
 
     def _ensure_session(self) -> str:
         if self._session_id is not None:
@@ -968,10 +1018,12 @@ class LcedaCliAdapter:
         try:
             from eprjphys.adapters.jlc_eprj3 import load_jlc_board
 
-            return load_jlc_board(project_path)
+            board = load_jlc_board(project_path)
         except Exception:
-            pass
-        return BoardGeometry(name=project_path.stem, source_eda="jlc-eprj3")
+            return BoardGeometry(name=project_path.stem, source_eda="jlc-eprj3")
+        if board.layer_id_to_name:
+            self._layer_id_to_name = dict(board.layer_id_to_name)
+        return board
 
     def apply_patch(self, patch: AdditivePatch) -> None:
         snap: FileSnapshot | None = None
@@ -982,7 +1034,7 @@ class LcedaCliAdapter:
         invoked = False
         try:
             sid = self._ensure_session()
-            code, args = _build_patch_invoke_script(patch)
+            code, args = _build_patch_invoke_script(patch, self._layer_id_to_name)
             self._client.invoke(sid, f"patch:{patch.kind.value}", args=args, code=code)
             invoked = True
             if self._auto_repour:
@@ -1101,7 +1153,7 @@ class LcedaCliAdapter:
                     raise ValueError("epcb2_path is required when patch_writer is supplied.")
                 patch_writer(self._epcb2_path, patch)
             else:
-                code, args = _build_patch_invoke_script(patch)
+                code, args = _build_patch_invoke_script(patch, self._layer_id_to_name)
                 self._client.invoke(sid, f"patch:{patch.kind.value}", args=args, code=code)
                 invoked_editor = True
                 self._client.save_document(sid)

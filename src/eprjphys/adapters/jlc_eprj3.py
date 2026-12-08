@@ -40,6 +40,18 @@ from eprjphys.core.units import (
 )
 
 MIN_LCEDA_VERSION: tuple[int, int, int] = (4, 1, 105)
+
+# Zip-bomb guards for streamed `.epro2` / `.zip` archives (checked on metadata AND real bytes).
+MAX_ZIP_MEMBER_BYTES: int = 128 * 1024 * 1024
+MAX_ZIP_TOTAL_BYTES: int = 256 * 1024 * 1024
+MAX_ZIP_COMPRESSION_RATIO: float = 100.0
+# Ratio check only applies once a compressed member inflates beyond 64 KiB, so tiny
+# highly-repetitive records cannot trigger false positives.
+_ZIP_RATIO_MIN_BYTES: int = 64 * 1024
+
+# POURED unit inference: below this fraction of the parent POUR span, a fill that fits
+# both 1-mil and 10-mil interpretations is considered ambiguous.
+_POURED_SPAN_CONFIDENCE: float = 0.25
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
 _PCB_RECORD_TYPES: frozenset[str] = frozenset(
@@ -157,6 +169,102 @@ def inspect_lceda_cli(executable: str = "lceda-pro") -> LcedaCliStatus:
         meets_minimum=meets,
         note=note,
     )
+
+
+def _check_zip_member_metadata(info: zipfile.ZipInfo) -> None:
+    """Reject a member whose declared size or compression ratio looks like a zip bomb."""
+    if info.file_size > MAX_ZIP_MEMBER_BYTES:
+        raise ValueError(
+            f"Zip-bomb guard: archive member {info.filename!r} declares {info.file_size} bytes "
+            f"(size cap {MAX_ZIP_MEMBER_BYTES} bytes)."
+        )
+    if (
+        info.compress_type != zipfile.ZIP_STORED
+        and info.file_size > _ZIP_RATIO_MIN_BYTES
+        and info.file_size > MAX_ZIP_COMPRESSION_RATIO * max(info.compress_size, 1)
+    ):
+        ratio = info.file_size / max(info.compress_size, 1)
+        raise ValueError(
+            f"Zip-bomb guard: archive member {info.filename!r} compression ratio {ratio:.1f} "
+            f"exceeds {MAX_ZIP_COMPRESSION_RATIO:.0f}."
+        )
+
+
+def _check_zip_archive_metadata(members: Iterable[zipfile.ZipInfo]) -> None:
+    """Pre-flight check of the members we will actually stream (declared sizes only)."""
+    total = 0
+    for info in members:
+        _check_zip_member_metadata(info)
+        total += info.file_size
+    if total > MAX_ZIP_TOTAL_BYTES:
+        raise ValueError(
+            f"Zip-bomb guard: selected archive members declare {total} bytes in total "
+            f"(size cap {MAX_ZIP_TOTAL_BYTES} bytes)."
+        )
+
+
+class _ZipByteBudget:
+    """Running total of decompressed bytes across every streamed archive member."""
+
+    __slots__ = ("total",)
+
+    def __init__(self) -> None:
+        self.total = 0
+
+
+def _iter_guarded_zip_lines(
+    zf: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    budget: _ZipByteBudget,
+    *,
+    chunk_size: int = 1 << 20,
+) -> Iterator[bytes]:
+    """Stream `info` as newline-delimited byte lines, enforcing caps on *actual* bytes.
+
+    ZipInfo metadata is attacker-controlled, so the member cap, archive-wide total cap
+    and compression ratio are re-checked against bytes really produced by the decompressor.
+    Even a member with no newline at all therefore buffers at most `MAX_ZIP_MEMBER_BYTES`.
+    """
+    _check_zip_member_metadata(info)
+    member_bytes = 0
+    pending: list[bytes] = []
+    with zf.open(info, "r") as fh:
+        while True:
+            chunk = fh.read(chunk_size)
+            if not chunk:
+                break
+            member_bytes += len(chunk)
+            budget.total += len(chunk)
+            if member_bytes > MAX_ZIP_MEMBER_BYTES:
+                raise ValueError(
+                    f"Zip-bomb guard: archive member {info.filename!r} exceeded the "
+                    f"{MAX_ZIP_MEMBER_BYTES}-byte size cap while streaming."
+                )
+            if budget.total > MAX_ZIP_TOTAL_BYTES:
+                raise ValueError(
+                    f"Zip-bomb guard: archive exceeded the {MAX_ZIP_TOTAL_BYTES}-byte total "
+                    "decompressed size cap while streaming."
+                )
+            if (
+                info.compress_type != zipfile.ZIP_STORED
+                and member_bytes > _ZIP_RATIO_MIN_BYTES
+                and member_bytes > MAX_ZIP_COMPRESSION_RATIO * max(info.compress_size, 1)
+            ):
+                raise ValueError(
+                    f"Zip-bomb guard: archive member {info.filename!r} exceeded compression "
+                    f"ratio {MAX_ZIP_COMPRESSION_RATIO:.0f} while streaming."
+                )
+            # Split only the new chunk so very long single-line records stay linear-time.
+            parts = chunk.split(b"\n")
+            if len(parts) == 1:
+                pending.append(chunk)
+                continue
+            pending.append(parts[0])
+            yield b"".join(pending)
+            yield from parts[1:-1]
+            pending = [parts[-1]] if parts[-1] else []
+    if pending:
+        yield b"".join(pending)
 
 
 def _validate_zip_member(name: str) -> None:
@@ -547,15 +655,19 @@ def _rings_to_copper_polygons(
 def _infer_poured_unit_mil(
     pour_exterior_mm: tuple[Point2D, ...] | None,
     poured_items: list[dict[str, Any]],
-) -> float:
-    """Detect whether POURED coordinates are 10-mil (JLC EDA 4.1) or 1-mil (synthetic)."""
+) -> tuple[float, str | None]:
+    """Detect whether POURED coordinates are 10-mil (JLC EDA 4.1) or 1-mil (synthetic).
+
+    Returns `(unit_mil, reason)`; `reason` is `None` when inference was confident and a
+    short deterministic explanation when the parser fell back to / guessed the default.
+    """
     if not pour_exterior_mm:
-        return EPCB2_POURED_UNIT_MIL
+        return EPCB2_POURED_UNIT_MIL, "parent POUR has no outline"
 
     pour_bbox = _ring_bbox(pour_exterior_mm)
     pour_span = max(pour_bbox[2] - pour_bbox[0], pour_bbox[3] - pour_bbox[1])
     if pour_span <= 1.0e-6:
-        return EPCB2_POURED_UNIT_MIL
+        return EPCB2_POURED_UNIT_MIL, "parent POUR outline is degenerate"
 
     xs: list[float] = []
     ys: list[float] = []
@@ -586,7 +698,7 @@ def _infer_poured_unit_mil(
             break
 
     if not xs:
-        return EPCB2_POURED_UNIT_MIL
+        return EPCB2_POURED_UNIT_MIL, "fill paths contain no coordinates"
 
     tol = max(1.0, 0.15 * pour_span)
     raw_min_x, raw_max_x = min(xs), max(xs)
@@ -607,8 +719,17 @@ def _infer_poured_unit_mil(
     fits_10 = _bbox_contains(pour_bbox, b10, tol=tol)
     fits_1 = _bbox_contains(pour_bbox, b1, tol=tol)
     if fits_1 and not fits_10:
-        return EPCB2_UNIT_MIL
-    return EPCB2_POURED_UNIT_MIL
+        return EPCB2_UNIT_MIL, None
+    if fits_10 and not fits_1:
+        return EPCB2_POURED_UNIT_MIL, None
+    if not fits_10:
+        return EPCB2_POURED_UNIT_MIL, "fill extents fit neither 1-mil nor 10-mil scale"
+    # Both fit: a 1-mil reading is always a 10x-smaller box, so only trust 10-mil when it
+    # actually spans a meaningful fraction of the parent pour.
+    span_10 = max(b10[2] - b10[0], b10[3] - b10[1])
+    if span_10 >= _POURED_SPAN_CONFIDENCE * pour_span:
+        return EPCB2_POURED_UNIT_MIL, None
+    return EPCB2_POURED_UNIT_MIL, "fill extents fit both 1-mil and 10-mil scales"
 
 
 def _iter_record_lines(stream: Iterable[bytes]) -> Iterator[tuple[str, str]]:
@@ -927,6 +1048,7 @@ def _assemble_board(
     components: list[Component] = []
     pours: list[PourRegion] = []
     outline: BoardOutline | None = None
+    parse_warnings: list[str] = []
 
     # LINE -> TraceSegment
     for pl in state.records["LINE"].values():
@@ -1037,7 +1159,13 @@ def _assemble_board(
         if not isinstance(pour_fills, list) or not pour_fills:
             continue
 
-        unit_mil = _infer_poured_unit_mil(parent_pour.exterior_mm, pour_fills)
+        unit_mil, unit_reason = _infer_poured_unit_mil(parent_pour.exterior_mm, pour_fills)
+        if unit_reason is not None:
+            parse_warnings.append(
+                f"POURED {pour_id!r} (net={parent_pour.net!r}, layer={parent_pour.layer!r}): "
+                f"poured-copper unit inference ambiguous ({unit_reason}); "
+                f"assumed default {unit_mil:g}-mil units."
+            )
         scale_mm = unit_mil * MIL_TO_MM
 
         for item in pour_fills:
@@ -1326,6 +1454,7 @@ def _assemble_board(
         outline=outline,
         pours=pours,
         layer_id_to_name=layer_id_to_name,
+        parse_warnings=parse_warnings,
     )
 
 
@@ -1378,27 +1507,31 @@ def load_jlc_board(
 
             epru_members = [i for i in infos if i.filename.lower().endswith(".epru")]
             epcb_members = [i for i in infos if i.filename.lower().endswith(".epcb2")]
+            efoo_members = [i for i in infos if i.filename.lower().endswith(".efoo2")]
+            budget = _ZipByteBudget()
             if epru_members:
                 primary = max(epru_members, key=lambda i: i.file_size)
-                with zf.open(primary, "r") as fh:
-                    state.ingest_stream(fh, default_doc_type=None)
+                _check_zip_archive_metadata([primary])
+                state.ingest_stream(
+                    _iter_guarded_zip_lines(zf, primary, budget), default_doc_type=None
+                )
                 if not state.seen_pcb_dochead:
                     raise ValueError(
                         f"No PCB document section found in archive {target.name} "
                         "(schematic-only export?)."
                     )
             elif epcb_members:
-                for info in infos:
-                    if info.filename.lower().endswith(".efoo2"):
-                        with zf.open(info, "r") as fh:
-                            state.ingest_stream(
-                                fh,
-                                default_doc_type="FOOTPRINT",
-                                default_fp_uuid=PurePosixPath(info.filename).stem,
-                            )
                 primary = max(epcb_members, key=lambda i: i.file_size)
-                with zf.open(primary, "r") as fh:
-                    state.ingest_stream(fh, default_doc_type="PCB")
+                _check_zip_archive_metadata([*efoo_members, primary])
+                for info in efoo_members:
+                    state.ingest_stream(
+                        _iter_guarded_zip_lines(zf, info, budget),
+                        default_doc_type="FOOTPRINT",
+                        default_fp_uuid=PurePosixPath(info.filename).stem,
+                    )
+                state.ingest_stream(
+                    _iter_guarded_zip_lines(zf, primary, budget), default_doc_type="PCB"
+                )
             else:
                 raise ValueError(
                     f"Archive {target.name} contains neither .epru nor .epcb2 board files."

@@ -16,6 +16,7 @@ from eprjphys.patching.generator import (
     verify_patch_clearance,
 )
 from eprjphys.patching.models import AdditivePatch, PatchKind
+from eprjphys.patching.virtual_apply import VirtualPatchSummary, apply_patches_to_geometry
 
 __all__ = [
     "AdditivePatch",
@@ -28,6 +29,8 @@ __all__ = [
     "PatchGenerationResult",
     "PatchKind",
     "ThermalHotspot",
+    "VirtualPatchSummary",
+    "apply_patches_to_geometry",
     "generate_additive_patches",
     "snap_mm_to_mil_grid",
     "snap_point_to_mil_grid",

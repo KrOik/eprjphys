@@ -1,0 +1,851 @@
+"""Read-only KiCad 6/7/8 `.kicad_pcb` adapter (pure-Python S-expression parser).
+
+KiCad stores board coordinates in millimeters with a Y-down screen convention. All
+primitives are normalized here to EprjPhys canonical right-handed Y-up millimeters via
+`y_ir = -y_kicad`. Visual counter-clockwise rotation is preserved by that flip, so KiCad
+angles carry over unchanged.
+
+Footprint pad positions are stored in footprint-local coordinates (already mirrored for
+bottom-side footprints) and are transformed by the footprint position and rotation.
+Pad `(at ...)` angles in the file are absolute board orientations.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Callable, Iterable, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from shapely.geometry import LineString
+from shapely.ops import polygonize, unary_union
+
+from eprjphys.adapters.base import DrcReport
+from eprjphys.adapters.jlc_eprj3 import (
+    _classify_net,
+    _rings_to_copper_polygons,
+    _tessellate_arc_mm,
+    _tessellate_circle_mm,
+)
+from eprjphys.core.ir import (
+    BoardGeometry,
+    BoardOutline,
+    Component,
+    CopperPolygon,
+    KeepoutRegion,
+    NetInfo,
+    Pad,
+    Point2D,
+    PourRegion,
+    StackupLayer,
+    TraceSegment,
+    Via,
+)
+from eprjphys.core.units import mm_to_m, oz_to_m
+
+if TYPE_CHECKING:
+    from eprjphys.patching.models import AdditivePatch
+
+SExpr = str | list["SExpr"]
+NetRecorder = Callable[[str], str]
+
+DEFAULT_BOARD_THICKNESS_MM = 1.6
+DEFAULT_COPPER_THICKNESS_M = oz_to_m(1.0)
+DEFAULT_DIELECTRIC_MATERIAL = "FR4"
+DEFAULT_DIELECTRIC_EPS_R = 4.5
+_MIN_DIELECTRIC_MM = 0.05
+_ARC_CHORD_ERROR_MM = 0.05
+
+_TOKEN_RE = re.compile(r'\s+|\(|\)|"(?:[^"\\]|\\.)*"?|[^\s()"]+')
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\"}
+_INNER_CU_RE = re.compile(r"^In(\d+)\.Cu$")
+_DIELECTRIC_TYPES = ("core", "prepreg", "dielectric")
+
+
+# --------------------------------------------------------------------------------------
+# S-expression tokenizer / parser
+# --------------------------------------------------------------------------------------
+
+
+def _unescape(quoted: str) -> str:
+    body = quoted[1:-1]
+    if "\\" not in body:
+        return body
+    out: list[str] = []
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if ch == "\\" and i + 1 < len(body):
+            nxt = body[i + 1]
+            out.append(_ESCAPES.get(nxt, nxt))
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def parse_sexpr(text: str) -> list[SExpr]:
+    """Parse S-expression `text` into nested lists of strings (iterative, no recursion).
+
+    Quoted and bare atoms are both returned as `str`; numbers are converted lazily.
+    Raises `ValueError` on unbalanced parentheses or unterminated strings.
+    """
+    stack: list[list[SExpr]] = [[]]
+    for match in _TOKEN_RE.finditer(text):
+        tok = match.group(0)
+        first = tok[0]
+        if first.isspace():
+            continue
+        if tok == "(":
+            child: list[SExpr] = []
+            stack[-1].append(child)
+            stack.append(child)
+        elif tok == ")":
+            if len(stack) == 1:
+                raise ValueError(f"Unbalanced ')' at offset {match.start()}")
+            stack.pop()
+        elif first == '"':
+            if len(tok) < 2 or not tok.endswith('"') or _odd_trailing(tok):
+                raise ValueError(f"Unterminated string at offset {match.start()}")
+            stack[-1].append(_unescape(tok))
+        else:
+            stack[-1].append(tok)
+    if len(stack) != 1:
+        raise ValueError("Unbalanced '(' : S-expression ended before closing all lists")
+    return stack[0]
+
+
+def _odd_trailing(tok: str) -> bool:
+    """True if the closing quote of `tok` is itself escaped (odd run of backslashes)."""
+    run = 0
+    for ch in reversed(tok[:-1]):
+        if ch != "\\":
+            break
+        run += 1
+    return run % 2 == 1
+
+
+def _head(node: SExpr) -> str | None:
+    if isinstance(node, list) and node and isinstance(node[0], str):
+        return node[0]
+    return None
+
+
+def _children(node: SExpr, name: str) -> list[list[SExpr]]:
+    if not isinstance(node, list):
+        return []
+    return [c for c in node[1:] if isinstance(c, list) and c and c[0] == name]
+
+
+def _child(node: SExpr, name: str) -> list[SExpr] | None:
+    if not isinstance(node, list):
+        return None
+    for c in node[1:]:
+        if isinstance(c, list) and c and c[0] == name:
+            return c
+    return None
+
+
+def _atoms(node: SExpr | None) -> list[str]:
+    if not isinstance(node, list):
+        return []
+    return [a for a in node[1:] if isinstance(a, str)]
+
+
+def _to_float(value: str | None) -> float | None:
+    if value is None:
+        return None
+    try:
+        out = float(value)
+    except ValueError:
+        return None
+    return out if math.isfinite(out) else None
+
+
+def _numbers(node: SExpr | None) -> list[float]:
+    return [v for v in (_to_float(a) for a in _atoms(node)) if v is not None]
+
+
+def _first_number(node: SExpr | None, default: float | None = None) -> float | None:
+    nums = _numbers(node)
+    return nums[0] if nums else default
+
+
+def _child_str(node: SExpr, name: str) -> str | None:
+    atoms = _atoms(_child(node, name))
+    return atoms[0] if atoms else None
+
+
+# --------------------------------------------------------------------------------------
+# Coordinate helpers (KiCad Y-down -> canonical Y-up)
+# --------------------------------------------------------------------------------------
+
+
+def _flip_y(y_kicad: float) -> float:
+    return 0.0 - y_kicad  # `0.0 - y` avoids emitting -0.0 for y == 0
+
+
+def _xy(node: SExpr | None) -> Point2D | None:
+    nums = _numbers(node)
+    if len(nums) < 2:
+        return None
+    return (nums[0], _flip_y(nums[1]))
+
+
+def _arc_points(start: Point2D, mid: Point2D, end: Point2D) -> list[Point2D]:
+    """Tessellate a 3-point arc (Y-up coords), returning points from `start` to `end`."""
+    ax, ay = start
+    bx, by = mid
+    cx, cy = end
+    d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if abs(d) < 1.0e-12:
+        return [start, end]
+    a2 = ax * ax + ay * ay
+    b2 = bx * bx + by * by
+    c2 = cx * cx + cy * cy
+    ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d
+    uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d
+    a_s = math.atan2(ay - uy, ax - ux)
+    two_pi = 2.0 * math.pi
+    d_m = (math.atan2(by - uy, bx - ux) - a_s) % two_pi
+    d_e = (math.atan2(cy - uy, cx - ux) - a_s) % two_pi
+    sweep = d_e if d_m <= d_e else d_e - two_pi
+    return [start, *_tessellate_arc_mm(start, end, math.degrees(sweep), _ARC_CHORD_ERROR_MM)]
+
+
+def _pts_ring(node: SExpr | None) -> list[Point2D]:
+    """Decode `(pts (xy x y) ... (arc (start ..) (mid ..) (end ..)))` into Y-up points."""
+    pts_node = _child(node, "pts") if node is not None else None
+    if pts_node is None:
+        return []
+    out: list[Point2D] = []
+    for item in pts_node[1:]:
+        head = _head(item)
+        if head == "xy":
+            pt = _xy(item)
+            if pt is not None:
+                out.append(pt)
+        elif head == "arc":
+            s, m, e = (_xy(_child(item, k)) for k in ("start", "mid", "end"))
+            if s is not None and m is not None and e is not None:
+                arc = _arc_points(s, m, e)
+                if out and math.dist(out[-1], arc[0]) < 1.0e-9:
+                    arc = arc[1:]
+                out.extend(arc)
+    return out
+
+
+def _close(ring: Sequence[Point2D]) -> tuple[Point2D, ...]:
+    if ring and ring[0] != ring[-1]:
+        return (*ring, ring[0])
+    return tuple(ring)
+
+
+def _rotate_local(lx: float, ly_kicad: float, angle_deg: float) -> tuple[float, float]:
+    """Rotate a KiCad (Y-down) local offset by a screen-CCW angle; returns Y-down offset."""
+    rad = math.radians(angle_deg)
+    ca = math.cos(rad)
+    sa = math.sin(rad)
+    return (lx * ca + ly_kicad * sa, -lx * sa + ly_kicad * ca)
+
+
+# --------------------------------------------------------------------------------------
+# Layers & stackup
+# --------------------------------------------------------------------------------------
+
+
+def _copper_sort_key(name: str) -> tuple[int, int]:
+    if name == "F.Cu":
+        return (0, 0)
+    if name == "B.Cu":
+        return (2, 0)
+    match = _INNER_CU_RE.match(name)
+    return (1, int(match.group(1)) if match else 0)
+
+
+def _parse_layer_table(root: list[SExpr]) -> tuple[dict[int, str], list[str]]:
+    layer_id_to_name: dict[int, str] = {}
+    copper: list[str] = []
+    for entry in (_child(root, "layers") or [])[1:]:
+        if not isinstance(entry, list) or len(entry) < 2:
+            continue
+        lid = _to_float(entry[0]) if isinstance(entry[0], str) else None
+        name = entry[1] if isinstance(entry[1], str) else None
+        if lid is None or not name:
+            continue
+        layer_id_to_name[int(lid)] = name
+        if name.endswith(".Cu"):
+            copper.append(name)
+    copper.sort(key=_copper_sort_key)
+    return layer_id_to_name, copper
+
+
+def _expand_layers(names: Iterable[str], copper: Sequence[str]) -> list[str]:
+    """Expand KiCad layer wildcards (`*.Cu`, `F&B.Cu`) into ordered unique copper names."""
+    out: list[str] = []
+    for name in names:
+        if name == "*.Cu":
+            out.extend(copper)
+        elif name == "F&B.Cu":
+            out.extend(list(copper[:1]) + list(copper[-1:]))
+        elif name in copper:
+            out.append(name)
+    return list(dict.fromkeys(out))
+
+
+def _default_stackup(
+    copper: Sequence[str],
+    layer_ids: dict[str, int],
+    board_thickness_mm: float,
+) -> list[StackupLayer]:
+    n = len(copper)
+    cu_mm = DEFAULT_COPPER_THICKNESS_M * 1.0e3
+    diel_mm = max((board_thickness_mm - n * cu_mm) / (n - 1), _MIN_DIELECTRIC_MM) if n > 1 else 0.0
+    stackup: list[StackupLayer] = []
+    index = 1
+    for i, name in enumerate(copper):
+        stackup.append(
+            StackupLayer(
+                name=name,
+                index=index,
+                kind="copper",
+                thickness_m=DEFAULT_COPPER_THICKNESS_M,
+                layer_id=layer_ids.get(name),
+            )
+        )
+        index += 1
+        if i + 1 < n:
+            stackup.append(
+                StackupLayer(
+                    name=f"{DEFAULT_DIELECTRIC_MATERIAL}_{i + 1}",
+                    index=index,
+                    kind="dielectric",
+                    thickness_m=mm_to_m(diel_mm),
+                    material=DEFAULT_DIELECTRIC_MATERIAL,
+                    permittivity=DEFAULT_DIELECTRIC_EPS_R,
+                )
+            )
+            index += 1
+    return stackup
+
+
+def _build_stackup(
+    root: list[SExpr],
+    copper: Sequence[str],
+    layer_ids: dict[str, int],
+    board_thickness_mm: float,
+    warnings: list[str],
+) -> list[StackupLayer]:
+    stack_node = _child(_child(root, "setup") or [], "stackup")
+    entries = _children(stack_node, "layer") if stack_node is not None else []
+    if not entries:
+        return _default_stackup(copper, layer_ids, board_thickness_mm)
+
+    stack_cu = [e[1] for e in entries if isinstance(e[1], str) and e[1] in copper]
+    if sorted(stack_cu) != sorted(copper):
+        warnings.append(
+            "KiCad stackup copper layers do not match the board layer table; "
+            "using default 1 oz copper / FR4 stackup."
+        )
+        return _default_stackup(copper, layer_ids, board_thickness_mm)
+
+    n = len(copper)
+    n_diel = sum(
+        1 for e in entries if (_child_str(e, "type") or "").lower().startswith(_DIELECTRIC_TYPES)
+    )
+    cu_mm = DEFAULT_COPPER_THICKNESS_M * 1.0e3
+    default_diel_mm = max((board_thickness_mm - n * cu_mm) / max(n_diel, 1), _MIN_DIELECTRIC_MM)
+
+    stackup: list[StackupLayer] = []
+    index = 1
+    seen_cu = 0
+    diel_count = 0
+    for entry in entries:
+        name = entry[1] if isinstance(entry[1], str) else ""
+        ltype = (_child_str(entry, "type") or "").lower()
+        thick_mm = sum(_first_number(t, 0.0) or 0.0 for t in _children(entry, "thickness"))
+        if name in copper:
+            seen_cu += 1
+            stackup.append(
+                StackupLayer(
+                    name=name,
+                    index=index,
+                    kind="copper",
+                    thickness_m=mm_to_m(thick_mm) if thick_mm > 0.0 else DEFAULT_COPPER_THICKNESS_M,
+                    layer_id=layer_ids.get(name),
+                )
+            )
+            index += 1
+        elif ltype.startswith(_DIELECTRIC_TYPES) and 0 < seen_cu < n:
+            diel_count += 1
+            material = _child_str(entry, "material") or DEFAULT_DIELECTRIC_MATERIAL
+            eps = _first_number(_child(entry, "epsilon_r"))
+            stackup.append(
+                StackupLayer(
+                    name=f"{material}_{diel_count}",
+                    index=index,
+                    kind="dielectric",
+                    thickness_m=mm_to_m(thick_mm if thick_mm > 0.0 else default_diel_mm),
+                    material=material,
+                    permittivity=eps if eps and eps > 0.0 else DEFAULT_DIELECTRIC_EPS_R,
+                )
+            )
+            index += 1
+    return stackup
+
+
+# --------------------------------------------------------------------------------------
+# Nets
+# --------------------------------------------------------------------------------------
+
+
+def _classify_kicad_net(name: str) -> NetInfo:
+    # Hierarchical KiCad nets look like "/power/VCC_3V3"; classify on the leaf name.
+    leaf = name.rsplit("/", 1)[-1] or name
+    info = _classify_net(leaf)
+    return NetInfo(
+        name=name,
+        is_power=info.is_power,
+        is_ground=info.is_ground,
+        is_high_speed=info.is_high_speed,
+    )
+
+
+def _net_name(node: SExpr | None, net_table: dict[str, str]) -> str:
+    """Resolve `(net <id>)`, `(net <id> "<name>")` or KiCad 9+ `(net "<name>")`."""
+    atoms = _atoms(node)
+    if not atoms:
+        return ""
+    if len(atoms) >= 2:
+        return atoms[1]
+    token = atoms[0]
+    if token in net_table:
+        return net_table[token]
+    return "" if _to_float(token) is not None else token
+
+
+# --------------------------------------------------------------------------------------
+# Outline
+# --------------------------------------------------------------------------------------
+
+
+def _edge_cut_lines(root: list[SExpr], warnings: list[str]) -> list[list[Point2D]]:
+    lines: list[list[Point2D]] = []
+    for item in root[1:]:
+        head = _head(item)
+        if head not in ("gr_line", "gr_rect", "gr_poly", "gr_arc", "gr_circle"):
+            continue
+        layer = _child_str(item, "layer")
+        if layer != "Edge.Cuts":
+            continue
+        start = _xy(_child(item, "start"))
+        end = _xy(_child(item, "end"))
+        if head == "gr_line" and start and end:
+            lines.append([start, end])
+        elif head == "gr_rect" and start and end:
+            (x0, y0), (x1, y1) = start, end
+            lines.append([(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)])
+        elif head == "gr_poly":
+            ring = _pts_ring(item)
+            if len(ring) >= 3:
+                lines.append(list(_close(ring)))
+        elif head == "gr_arc":
+            mid = _xy(_child(item, "mid"))
+            if start and mid and end:
+                lines.append(_arc_points(start, mid, end))
+            else:
+                warnings.append("Skipped legacy (pre-KiCad 6) Edge.Cuts gr_arc without 'mid'.")
+        elif head == "gr_circle":
+            center = _xy(_child(item, "center"))
+            if center and end:
+                ring = _tessellate_circle_mm(
+                    center[0], center[1], math.dist(center, end), _ARC_CHORD_ERROR_MM
+                )
+                if ring:
+                    lines.append(list(ring))
+    return lines
+
+
+def _round_pt(pt: Point2D) -> Point2D:
+    return (round(pt[0], 6), round(pt[1], 6))
+
+
+def _build_outline(root: list[SExpr], warnings: list[str]) -> BoardOutline | None:
+    lines = _edge_cut_lines(root, warnings)
+    if not lines:
+        return None
+    strings = [LineString([_round_pt(p) for p in ln]) for ln in lines if len(ln) >= 2]
+    faces = list(polygonize(unary_union(strings)))
+    if not faces:
+        warnings.append("Edge.Cuts graphics do not form a closed board outline.")
+        return None
+    outer = max(faces, key=lambda f: f.area)
+    exterior = tuple((float(x), float(y)) for x, y in outer.exterior.coords)
+    cutouts = tuple(tuple((float(x), float(y)) for x, y in ring.coords) for ring in outer.interiors)
+    return BoardOutline(exterior_mm=exterior, cutouts_mm=cutouts)
+
+
+# --------------------------------------------------------------------------------------
+# Board assembly
+# --------------------------------------------------------------------------------------
+
+
+def _resolve_source_path(path: Path) -> Path:
+    if path.is_dir():
+        candidates = sorted(path.glob("*.kicad_pcb"))
+        if not candidates:
+            raise FileNotFoundError(f"No .kicad_pcb board file found inside directory: {path}")
+        return max(candidates, key=lambda p: (p.stat().st_size, p.name))
+    if path.suffix.lower() == ".kicad_pro":
+        sibling = path.with_suffix(".kicad_pcb")
+        if not sibling.is_file():
+            raise FileNotFoundError(f"No board file {sibling.name} next to project {path.name}")
+        return sibling
+    return path
+
+
+def load_kicad_board(path: Path | str) -> BoardGeometry:
+    """Load a KiCad 6/7/8 `.kicad_pcb` (or `.kicad_pro` / project dir) as `BoardGeometry`."""
+    target = Path(path)
+    if not target.exists():
+        raise FileNotFoundError(f"KiCad board path does not exist: {target}")
+    source = _resolve_source_path(target)
+    text = source.read_text(encoding="utf-8", errors="replace")
+    parsed = parse_sexpr(text)
+    root = next((n for n in parsed if _head(n) == "kicad_pcb"), None)
+    if not isinstance(root, list):
+        raise ValueError(f"{source.name} is not a KiCad board: missing (kicad_pcb ...) root")
+    return _assemble_kicad_board(root, name=source.stem)
+
+
+def _assemble_kicad_board(root: list[SExpr], *, name: str) -> BoardGeometry:
+    warnings: list[str] = []
+    layer_id_to_name, copper = _parse_layer_table(root)
+    if not copper:
+        copper = ["F.Cu", "B.Cu"]
+        warnings.append("KiCad layer table missing copper layers; assuming F.Cu/B.Cu.")
+    layer_ids = {n: lid for lid, n in layer_id_to_name.items()}
+    copper_set = set(copper)
+    top_cu, bot_cu = copper[0], copper[-1]
+
+    thickness = _first_number(_child(_child(root, "general") or [], "thickness"))
+    board_thickness_mm = thickness if thickness and thickness > 0.0 else DEFAULT_BOARD_THICKNESS_MM
+    stackup = _build_stackup(root, copper, layer_ids, board_thickness_mm, warnings)
+
+    net_table: dict[str, str] = {}
+    net_names: set[str] = set()
+    for net_node in _children(root, "net"):
+        atoms = _atoms(net_node)
+        if len(atoms) >= 2:
+            net_table[atoms[0]] = atoms[1]
+            if atoms[1]:
+                net_names.add(atoms[1])
+
+    def note_net(n: str) -> str:
+        if n:
+            net_names.add(n)
+        return n
+
+    traces: list[TraceSegment] = []
+    vias: list[Via] = []
+    pads: list[Pad] = []
+    components: list[Component] = []
+    polygons: list[CopperPolygon] = []
+    pours: list[PourRegion] = []
+    keepouts: list[KeepoutRegion] = []
+
+    for item in root[1:]:
+        if not isinstance(item, list):
+            continue
+        head = _head(item)
+        if head in ("segment", "arc"):
+            layer = _child_str(item, "layer")
+            if layer is None or layer not in copper_set:
+                continue
+            width = _first_number(_child(item, "width"), 0.0) or 0.0
+            net = note_net(_net_name(_child(item, "net"), net_table))
+            start = _xy(_child(item, "start"))
+            end = _xy(_child(item, "end"))
+            if start is None or end is None:
+                continue
+            if head == "arc":
+                mid = _xy(_child(item, "mid"))
+                pts = _arc_points(start, mid, end) if mid is not None else [start, end]
+            else:
+                pts = [start, end]
+            for a, b in zip(pts, pts[1:], strict=False):
+                if math.dist(a, b) > 1.0e-9:
+                    traces.append(
+                        TraceSegment(
+                            net=net,
+                            layer=layer,
+                            start_mm=a,
+                            end_mm=b,
+                            width_mm=max(width, 1.0e-4),
+                        )
+                    )
+        elif head == "via":
+            at = _xy(_child(item, "at"))
+            if at is None:
+                continue
+            pad_mm = _first_number(_child(item, "size"), 0.6) or 0.6
+            drill_mm = _first_number(_child(item, "drill"), 0.3) or 0.3
+            via_layers = [n for n in _atoms(_child(item, "layers")) if n in copper_set]
+            start_layer = via_layers[0] if via_layers else top_cu
+            end_layer = via_layers[-1] if len(via_layers) >= 2 else bot_cu
+            vias.append(
+                Via(
+                    net=note_net(_net_name(_child(item, "net"), net_table)),
+                    x_mm=at[0],
+                    y_mm=at[1],
+                    drill_mm=max(drill_mm, 1.0e-3),
+                    pad_mm=max(pad_mm, drill_mm),
+                    start_layer=start_layer,
+                    end_layer=end_layer,
+                )
+            )
+        elif head in ("footprint", "module"):
+            _parse_footprint(
+                item,
+                copper=copper,
+                net_table=net_table,
+                note_net=note_net,
+                components=components,
+                pads=pads,
+                vias=vias,
+                index=len(components),
+            )
+        elif head == "zone":
+            _parse_zone(
+                item,
+                copper=copper,
+                net_table=net_table,
+                note_net=note_net,
+                polygons=polygons,
+                pours=pours,
+                keepouts=keepouts,
+                index=len(pours) + len(keepouts),
+                warnings=warnings,
+            )
+
+    outline = _build_outline(root, warnings)
+    nets = {n: _classify_kicad_net(n) for n in sorted(net_names)}
+
+    return BoardGeometry(
+        name=name,
+        source_eda="kicad",
+        stackup=stackup,
+        nets=nets,
+        polygons=polygons,
+        traces=traces,
+        vias=vias,
+        pads=pads,
+        keepouts=keepouts,
+        components=components,
+        outline=outline,
+        pours=pours,
+        layer_id_to_name=layer_id_to_name,
+        parse_warnings=warnings,
+    )
+
+
+def _footprint_text(fp: list[SExpr], kind: str) -> str:
+    """Return the Reference/Value from KiCad 8 `property` or KiCad 6/7 `fp_text`."""
+    prop_key = "Reference" if kind == "reference" else "Value"
+    for prop in _children(fp, "property"):
+        atoms = _atoms(prop)
+        if len(atoms) >= 2 and atoms[0] == prop_key:
+            return atoms[1]
+    for text in _children(fp, "fp_text"):
+        atoms = _atoms(text)
+        if len(atoms) >= 2 and atoms[0] == kind:
+            return atoms[1]
+    return ""
+
+
+def _parse_footprint(
+    fp: list[SExpr],
+    *,
+    copper: Sequence[str],
+    net_table: dict[str, str],
+    note_net: NetRecorder,
+    components: list[Component],
+    pads: list[Pad],
+    vias: list[Via],
+    index: int,
+) -> None:
+    at_nums = _numbers(_child(fp, "at"))
+    fx = at_nums[0] if len(at_nums) >= 1 else 0.0
+    fy_kicad = at_nums[1] if len(at_nums) >= 2 else 0.0
+    f_rot = at_nums[2] if len(at_nums) >= 3 else 0.0
+    fp_layer = _child_str(fp, "layer") or copper[0]
+    on_bottom = fp_layer.startswith("B.")
+    side_cu = copper[-1] if on_bottom else copper[0]
+
+    lib_id = fp[1] if len(fp) > 1 and isinstance(fp[1], str) else ""
+    refdes = _footprint_text(fp, "reference") or f"FP{index + 1}"
+    uuid = _child_str(fp, "uuid") or _child_str(fp, "tstamp") or f"fp_{index}"
+    components.append(
+        Component(
+            refdes=refdes,
+            component_id=uuid,
+            layer=side_cu,
+            x_mm=fx,
+            y_mm=_flip_y(fy_kicad),
+            angle_deg=f_rot,
+            footprint=lib_id,
+            value=_footprint_text(fp, "value"),
+        )
+    )
+
+    for pad_node in _children(fp, "pad"):
+        atoms = _atoms(pad_node)
+        pin = atoms[0] if atoms else ""
+        pad_type = atoms[1] if len(atoms) >= 2 else "smd"
+        p_at = _numbers(_child(pad_node, "at"))
+        px = p_at[0] if len(p_at) >= 1 else 0.0
+        py = p_at[1] if len(p_at) >= 2 else 0.0
+        # KiCad 6-8 write the pad's *absolute* board orientation (footprint rotation
+        # included) and omit it when zero.
+        p_rot = p_at[2] if len(p_at) >= 3 else 0.0
+        dx, dy = _rotate_local(px, py, f_rot)
+        x_mm = fx + dx
+        y_mm = _flip_y(fy_kicad + dy)
+
+        size = _numbers(_child(pad_node, "size"))
+        w = size[0] if size else 0.0
+        h = size[1] if len(size) >= 2 else w
+        rad = math.radians(p_rot)
+        bw = abs(w * math.cos(rad)) + abs(h * math.sin(rad))
+        bh = abs(w * math.sin(rad)) + abs(h * math.cos(rad))
+
+        drill_nums = _numbers(_child(pad_node, "drill"))
+        drill_mm = min(drill_nums[:2]) if drill_nums else 0.0
+        pad_cu = _expand_layers(_atoms(_child(pad_node, "layers")), copper)
+        plated = pad_type != "np_thru_hole"
+        if pad_type == "thru_hole" or len(pad_cu) > 1:
+            layer = side_cu
+        elif pad_cu:
+            layer = pad_cu[0]
+        else:
+            layer = side_cu
+        net = note_net(_net_name(_child(pad_node, "net"), net_table))
+
+        pads.append(
+            Pad(
+                refdes=refdes,
+                pin=pin,
+                net=net,
+                layer=layer,
+                x_mm=x_mm,
+                y_mm=y_mm,
+                width_mm=max(bw, 1.0e-3),
+                height_mm=max(bh, 1.0e-3),
+                drill_mm=drill_mm,
+                plated=plated,
+            )
+        )
+        if pad_type == "thru_hole" and plated and net and len(copper) >= 2:
+            eff_drill = max(drill_mm, 0.2)
+            vias.append(
+                Via(
+                    net=net,
+                    x_mm=x_mm,
+                    y_mm=y_mm,
+                    drill_mm=eff_drill,
+                    pad_mm=max(bw, bh, eff_drill + 0.2),
+                    start_layer=copper[0],
+                    end_layer=copper[-1],
+                    is_tht_pad=True,
+                )
+            )
+
+
+def _zone_layers(zone: list[SExpr], copper: Sequence[str]) -> list[str]:
+    names = _atoms(_child(zone, "layers")) or _atoms(_child(zone, "layer"))
+    return _expand_layers(names, copper)
+
+
+def _parse_zone(
+    zone: list[SExpr],
+    *,
+    copper: Sequence[str],
+    net_table: dict[str, str],
+    note_net: NetRecorder,
+    polygons: list[CopperPolygon],
+    pours: list[PourRegion],
+    keepouts: list[KeepoutRegion],
+    index: int,
+    warnings: list[str],
+) -> None:
+    layers = _zone_layers(zone, copper)
+    outline = _pts_ring(_child(zone, "polygon"))
+    zone_name = _child_str(zone, "name") or ""
+    keepout = _child(zone, "keepout")
+
+    if keepout is not None:
+        prohibit = tuple(
+            str(rule[0]).upper()
+            for rule in keepout[1:]
+            if isinstance(rule, list) and len(rule) >= 2 and rule[1] == "not_allowed"
+        )
+        if len(outline) >= 3:
+            for layer in layers:
+                keepouts.append(
+                    KeepoutRegion(
+                        layer=layer,
+                        exterior_mm=_close(outline),
+                        reason=f"keepout:{zone_name}" if zone_name else "keepout",
+                        prohibit_types=prohibit,
+                    )
+                )
+        return
+
+    net = _child_str(zone, "net_name") or _net_name(_child(zone, "net"), net_table)
+    note_net(net)
+    zone_id = _child_str(zone, "uuid") or _child_str(zone, "tstamp") or f"zone_{index}"
+    priority = int(_first_number(_child(zone, "priority"), 0.0) or 0)
+    if len(outline) >= 3:
+        for layer in layers:
+            pours.append(
+                PourRegion(
+                    pour_id=zone_id if len(layers) == 1 else f"{zone_id}:{layer}",
+                    net=net,
+                    layer=layer,
+                    exterior_mm=_close(outline),
+                    name=zone_name,
+                    order=priority,
+                )
+            )
+
+    fills = _children(zone, "filled_polygon")
+    if not fills and layers:
+        warnings.append(
+            f"Zone {zone_id!r} (net={net!r}) has no filled_polygon; treated as unfilled "
+            "(re-run zone fill in KiCad for copper-accurate results)."
+        )
+    for fill in fills:
+        fill_layer = _child_str(fill, "layer") or (layers[0] if layers else "")
+        if fill_layer not in copper:
+            continue
+        ring = _pts_ring(fill)
+        if len(ring) >= 3:
+            polygons.extend(_rings_to_copper_polygons([_close(ring)], net=net, layer=fill_layer))
+
+
+class KicadBoardAdapter:
+    """Read-only `BoardAdapter` for KiCad `.kicad_pcb` boards."""
+
+    def load_board(self, project_path: Path) -> BoardGeometry:
+        return load_kicad_board(project_path)
+
+    def apply_patch(self, patch: AdditivePatch) -> None:
+        raise NotImplementedError("KicadBoardAdapter is read-only")
+
+    def rollback_patch(self, patch: AdditivePatch) -> None:
+        raise NotImplementedError("KicadBoardAdapter is read-only")
+
+    def run_drc(self) -> DrcReport:
+        raise NotImplementedError("KicadBoardAdapter is read-only")
