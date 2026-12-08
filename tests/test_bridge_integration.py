@@ -1,0 +1,847 @@
+"""Wave 2 integration tests for BridgeServer daemon, lease, OTA, MCP, envelope & worker."""
+
+from __future__ import annotations
+
+import base64
+import http.client
+import inspect
+import json
+import threading
+import time
+import urllib.error
+import urllib.request
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any
+
+import eprjphys.server as server_pkg
+from eprjphys.core.envelope import pack_envelope, unpack_envelope
+from eprjphys.server.broker_lease import BrokerLeaseManager
+from eprjphys.server.coordinator import RequestCoordinator
+from eprjphys.server.daemon import (
+    CONTROL_STOP_HEADER,
+    CONTROL_STOP_VALUE,
+    DAEMON_SERVICE_NAME,
+    DaemonConfig,
+)
+from eprjphys.server.daemon import status as daemon_status
+from eprjphys.server.daemon import stop as daemon_stop
+from eprjphys.server.http_bridge import BridgeServer
+from eprjphys.server.ota import OtaBundleStore
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from pathlib import Path
+
+
+@contextmanager
+def _serve(server: BridgeServer) -> Iterator[tuple[BridgeServer, str]]:
+    host, port = server.server_address[:2]
+
+    def _run() -> None:
+        try:
+            server.serve_forever(poll_interval=0.05)
+        finally:
+            server.server_close()
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
+    try:
+        yield server, f"http://{host}:{port}"
+    finally:
+        server.shutdown()
+        thread.join(timeout=5.0)
+
+
+def _http(
+    url: str,
+    *,
+    method: str = "GET",
+    data: bytes | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=20.0) as resp:
+            hdrs = {k.lower(): v for k, v in resp.headers.items()}
+            return resp.status, hdrs, resp.read()
+    except urllib.error.HTTPError as err:
+        hdrs = {k.lower(): v for k, v in err.headers.items()}
+        return err.code, hdrs, err.read()
+
+
+def _make_connected_epcb2_bytes() -> bytes:
+    """Minimal valid 2-layer .epcb2 with connected VCC_3V3 rail and split GND crossing."""
+    records = [
+        ({"type": "DOCHEAD", "ticket": 1}, {"docType": "FOOTPRINT", "uuid": "fp1"}),
+        (
+            {"type": "PAD", "ticket": 2, "id": "p1"},
+            {
+                "layerId": 1,
+                "num": "1",
+                "centerX": 0,
+                "centerY": 0,
+                "defaultPad": {"padType": "RECT", "width": 40, "height": 40},
+                "hole": None,
+                "plated": True,
+            },
+        ),
+        (
+            {"type": "DOCHEAD", "ticket": 10},
+            {"docType": "PCB", "uuid": "pcb_wave2_test", "editVersion": "4.1.126"},
+        ),
+        ({"type": "META", "ticket": 11, "id": "META"}, {"title": "wave2_test"}),
+        (
+            {"type": "LAYER", "ticket": 12, "id": '["LAYER",1]'},
+            {"layerId": 1, "layerType": "TOP", "layerName": "TopLayer", "use": True},
+        ),
+        (
+            {"type": "LAYER", "ticket": 13, "id": '["LAYER",2]'},
+            {"layerId": 2, "layerType": "BOTTOM", "layerName": "BottomLayer", "use": True},
+        ),
+        (
+            {"type": "LAYER_PHYS", "ticket": 14, "id": '["LAYER_PHYS",1]'},
+            {"zIndex": 1000, "thickness": 1.378, "material": "", "permittivity": 0},
+        ),
+        (
+            {"type": "LAYER_PHYS", "ticket": 15, "id": '["LAYER_PHYS",361]'},
+            {"zIndex": 1001, "thickness": 60.0, "material": "FR4", "permittivity": 4.5},
+        ),
+        (
+            {"type": "LAYER_PHYS", "ticket": 16, "id": '["LAYER_PHYS",2]'},
+            {"zIndex": 1002, "thickness": 1.378, "material": "", "permittivity": 0},
+        ),
+        ({"type": "NET", "ticket": 20, "id": '["NET","VCC_3V3"]'}, {}),
+        ({"type": "NET", "ticket": 21, "id": '["NET","GND"]'}, {}),
+        ({"type": "NET", "ticket": 22, "id": '["NET","MIPI_CLK_P"]'}, {}),
+        (
+            {"type": "LINE", "ticket": 30, "id": "l_pwr_1"},
+            {
+                "layerId": 1,
+                "netName": "VCC_3V3",
+                "startX": 200,
+                "startY": 400,
+                "endX": 600,
+                "endY": 400,
+                "width": 20,
+            },
+        ),
+        (
+            {"type": "VIA", "ticket": 31, "id": "v_pwr_1"},
+            {
+                "netName": "VCC_3V3",
+                "centerX": 600,
+                "centerY": 400,
+                "holeDiameter": 12,
+                "viaDiameter": 24,
+                "viaType": "NORMAL",
+            },
+        ),
+        (
+            {"type": "LINE", "ticket": 32, "id": "l_pwr_2"},
+            {
+                "layerId": 2,
+                "netName": "VCC_3V3",
+                "startX": 600,
+                "startY": 400,
+                "endX": 1000,
+                "endY": 400,
+                "width": 20,
+            },
+        ),
+        (
+            {"type": "LINE", "ticket": 33, "id": "l_hs_1"},
+            {
+                "layerId": 1,
+                "netName": "MIPI_CLK_P",
+                "startX": 200,
+                "startY": 900,
+                "endX": 1000,
+                "endY": 900,
+                "width": 8,
+            },
+        ),
+        (
+            {"type": "FILL", "ticket": 34, "id": "f_gnd_left"},
+            {
+                "layerId": 2,
+                "netName": "GND",
+                "fillStyle": "SOLID",
+                "path": [[100, 700, "L", 500, 700, 500, 1100, 100, 1100, 100, 700]],
+            },
+        ),
+        (
+            {"type": "FILL", "ticket": 35, "id": "f_gnd_right"},
+            {
+                "layerId": 2,
+                "netName": "GND",
+                "fillStyle": "SOLID",
+                "path": [[700, 700, "L", 1100, 700, 1100, 1100, 700, 1100, 700, 700]],
+            },
+        ),
+        ({"type": "COMPONENT", "ticket": 40, "id": "c_u1"}, {"layerId": 1, "x": 200, "y": 400}),
+        (
+            {"type": "ATTR", "ticket": 41, "id": "a_u1_d"},
+            {"parentId": "c_u1", "key": "Designator", "value": "U1"},
+        ),
+        (
+            {"type": "ATTR", "ticket": 42, "id": "a_u1_f"},
+            {"parentId": "c_u1", "key": "Footprint", "value": "fp1"},
+        ),
+        (
+            {"type": "PAD_NET", "ticket": 43, "id": '["PAD_NET","c_u1","1","p1"]'},
+            {"padNet": "VCC_3V3"},
+        ),
+        ({"type": "COMPONENT", "ticket": 44, "id": "c_u2"}, {"layerId": 2, "x": 1000, "y": 400}),
+        (
+            {"type": "ATTR", "ticket": 45, "id": "a_u2_d"},
+            {"parentId": "c_u2", "key": "Designator", "value": "U2"},
+        ),
+        (
+            {"type": "ATTR", "ticket": 46, "id": "a_u2_f"},
+            {"parentId": "c_u2", "key": "Footprint", "value": "fp1"},
+        ),
+        (
+            {"type": "PAD_NET", "ticket": 47, "id": '["PAD_NET","c_u2","1","p1"]'},
+            {"padNet": "VCC_3V3"},
+        ),
+    ]
+    lines = [
+        f"{json.dumps(hdr, separators=(',', ':'))}||{json.dumps(pay, separators=(',', ':'))}|"
+        for hdr, pay in records
+    ]
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def test_bridge_server_signature_contract_and_exports() -> None:
+    sig = inspect.signature(BridgeServer.__init__)
+    params = sig.parameters
+    expected = (
+        "host",
+        "port",
+        "max_cached_boards",
+        "mcp_handler",
+        "ota_root",
+        "coordinator",
+        "lease_manager",
+        "execution_history",
+        "solver_runner",
+        "enable_worker_isolation",
+    )
+    for name in expected:
+        assert name in params, f"Missing required BridgeServer parameter: {name}"
+
+    for sym in (
+        "BridgeServer",
+        "BrokerLeaseManager",
+        "OtaBundleStore",
+        "RequestCoordinator",
+        "build_status_payload",
+        "get_build_info",
+        "validate_stop_request",
+    ):
+        assert hasattr(server_pkg, sym)
+
+    # Verify both new (host, port) and legacy ((host, port),) constructor styles work.
+    s1 = BridgeServer("127.0.0.1", 0, quiet=True)
+    try:
+        assert s1.port > 0
+    finally:
+        s1.server_close()
+
+    s2 = BridgeServer(("127.0.0.1", 0), quiet=True)
+    try:
+        assert s2.port > 0
+    finally:
+        s2.server_close()
+
+
+def test_health_status_and_csrf_protected_stop_lifecycle() -> None:
+    server = BridgeServer("127.0.0.1", 0, quiet=True)
+    with _serve(server) as (srv, base_url):
+        # 1. GET /health includes legacy + Wave 2 keys
+        st, _, body = _http(f"{base_url}/health")
+        assert st == 200
+        health = json.loads(body.decode("utf-8"))
+        assert health["ok"] is True
+        assert health["service"] == "eprjphys"
+        assert "solver_stack" in health
+        assert health["cached_boards"] == 0
+        assert isinstance(health["build_stamp"], str) and health["build_stamp"]
+        assert isinstance(health["git_commit"], str) and health["git_commit"]
+        assert isinstance(health["lease"], dict)
+        assert health["ota_enabled"] is False
+
+        # 2. GET /status works with daemon.status()
+        st, _, body = _http(f"{base_url}/status")
+        assert st == 200
+        status_json = json.loads(body.decode("utf-8"))
+        assert status_json["service"] == DAEMON_SERVICE_NAME
+        assert status_json["host"] == "127.0.0.1"
+        assert status_json["port"] == srv.port
+        assert status_json["active_plans"] == 0
+        assert status_json["pending_requests"] == 0
+        assert status_json["has_uncertain"] is False
+        assert status_json["peer_count"] == 0
+        assert status_json["peers"] == []
+        assert status_json["build_stamp"] == health["build_stamp"]
+
+        probe = daemon_status(host="127.0.0.1", port=srv.port)
+        assert probe.state == "running"
+        assert probe.ok is True
+        assert probe.service == DAEMON_SERVICE_NAME
+
+        # 3. POST /control/stop CSRF checks -> 403
+        st_no_hdr, _, body_no_hdr = _http(
+            f"{base_url}/control/stop",
+            method="POST",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_no_hdr == 403
+        assert json.loads(body_no_hdr.decode("utf-8"))["error_code"] == "CSRF_FORBIDDEN"
+
+        st_origin, _, body_origin = _http(
+            f"{base_url}/control/stop",
+            method="POST",
+            data=b"{}",
+            headers={
+                "Content-Type": "application/json",
+                "Origin": "https://evil.example",
+                CONTROL_STOP_HEADER: CONTROL_STOP_VALUE,
+            },
+        )
+        assert st_origin == 403
+        assert json.loads(body_origin.decode("utf-8"))["error_code"] == "CSRF_FORBIDDEN"
+
+        # 4. Busy state -> 409
+        srv.active_plans = 1
+        st_busy, _, body_busy = _http(
+            f"{base_url}/control/stop",
+            method="POST",
+            data=b"{}",
+            headers={
+                "Content-Type": "application/json",
+                CONTROL_STOP_HEADER: CONTROL_STOP_VALUE,
+            },
+        )
+        assert st_busy == 409
+        assert json.loads(body_busy.decode("utf-8"))["error_code"] == "DAEMON_BUSY"
+        srv.active_plans = 0
+
+        # 5. Valid stop via daemon.stop() triggers clean shutdown and offline confirmation
+        stop_res = daemon_stop(
+            DaemonConfig(host="127.0.0.1", port=srv.port, stop_timeout_s=3.0, poll_interval_s=0.05),
+            wait_offline=True,
+        )
+        assert stop_res["ok"] is True
+        assert stop_res["stopped"] is True
+        assert stop_res["offline_confirmed"] is True
+
+
+def test_mcp_endpoint_missing_handler_expose_raw_and_notification() -> None:
+    # 1. Without mcp_handler -> HTTP 501 / JSON-RPC -32601
+    srv_no_mcp = BridgeServer("127.0.0.1", 0, quiet=True)
+    with _serve(srv_no_mcp) as (_, base_url):
+        st, _, body = _http(
+            f"{base_url}/mcp",
+            method="POST",
+            data=json.dumps({"jsonrpc": "2.0", "id": 7, "method": "ping"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st == 501
+        resp = json.loads(body.decode("utf-8"))
+        assert resp["jsonrpc"] == "2.0"
+        assert resp["id"] == 7
+        assert resp["error"]["code"] == -32601
+
+    # 2. With mcp_handler -> verifies expose_raw via header & query, plus notification 204
+    seen_calls: list[tuple[dict[str, Any], bool]] = []
+
+    def fake_mcp(message: dict[str, Any], expose_raw: bool = False) -> dict[str, Any] | None:
+        seen_calls.append((message, expose_raw))
+        if message.get("method") == "notifications/initialized":
+            return None
+        return {
+            "jsonrpc": "2.0",
+            "id": message.get("id"),
+            "result": {"method": message.get("method"), "expose_raw": expose_raw},
+        }
+
+    srv_mcp = BridgeServer("127.0.0.1", 0, mcp_handler=fake_mcp, quiet=True)
+    with _serve(srv_mcp) as (_, base_url):
+        # Default expose_raw=False
+        st1, _, b1 = _http(
+            f"{base_url}/mcp",
+            method="POST",
+            data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st1 == 200
+        assert json.loads(b1.decode("utf-8"))["result"]["expose_raw"] is False
+
+        # Header X-EprjPhys-Expose-Raw: 1 -> expose_raw=True
+        st2, _, b2 = _http(
+            f"{base_url}/mcp",
+            method="POST",
+            data=json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-EprjPhys-Expose-Raw": "1"},
+        )
+        assert st2 == 200
+        assert json.loads(b2.decode("utf-8"))["result"]["expose_raw"] is True
+
+        # Query ?expose_raw=1 -> expose_raw=True
+        st3, _, b3 = _http(
+            f"{base_url}/mcp?expose_raw=1",
+            method="POST",
+            data=json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st3 == 200
+        assert json.loads(b3.decode("utf-8"))["result"]["expose_raw"] is True
+
+        # Notification -> 204 No Content
+        st4, _, b4 = _http(
+            f"{base_url}/mcp",
+            method="POST",
+            data=json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode(
+                "utf-8"
+            ),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st4 == 204
+        assert b4 == b""
+
+        # Invalid JSON -> 400 with -32700
+        st5, _, b5 = _http(
+            f"{base_url}/mcp",
+            method="POST",
+            data=b"{bad json",
+            headers={"Content-Type": "application/json"},
+        )
+        assert st5 == 400
+        assert json.loads(b5.decode("utf-8"))["error"]["code"] == -32700
+
+    assert len(seen_calls) == 4
+
+
+def test_multipage_sessions_lease_routing_and_fencing() -> None:
+    mgr = BrokerLeaseManager()
+    srv = BridgeServer("127.0.0.1", 0, lease_manager=mgr, quiet=True)
+
+    with _serve(srv) as (_, base_url):
+        # Register peer 1 -> active
+        st, _, body = _http(
+            f"{base_url}/api/v1/sessions/register",
+            method="POST",
+            data=json.dumps(
+                {
+                    "client_id": "win-1",
+                    "document_uuid": "doc-alpha",
+                    "build_stamp": "0.1.0+abc+202601010000",
+                    "client_version": "0.1.0",
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st == 200
+        reg1 = json.loads(body.decode("utf-8"))
+        assert reg1["role"] == "active"
+        assert reg1["peer"]["build_stamp"] == "0.1.0+abc+202601010000"
+        assert reg1["peer"]["client_version"] == "0.1.0"
+
+        # Register peer 2 -> standby
+        st, _, body = _http(
+            f"{base_url}/api/v1/sessions/register",
+            method="POST",
+            data=json.dumps(
+                {
+                    "client_id": "win-2",
+                    "document_uuid": "doc-beta",
+                    "build_stamp": "0.1.0+abc+202601010000",
+                    "client_version": "0.1.0",
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st == 200
+        reg2 = json.loads(body.decode("utf-8"))
+        assert reg2["role"] == "standby"
+
+        # Heartbeat + context update
+        st, _, body = _http(
+            f"{base_url}/api/v1/sessions/heartbeat",
+            method="POST",
+            data=json.dumps({"client_id": "win-2", "pong": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st == 200
+
+        st, _, body = _http(
+            f"{base_url}/api/v1/sessions/context",
+            method="POST",
+            data=json.dumps({"client_id": "win-2", "document_type": "PCB"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st == 200
+        assert json.loads(body.decode("utf-8"))["peer"]["document_type"] == "PCB"
+
+        # GET /api/v1/sessions lists both peers
+        st, _, body = _http(f"{base_url}/api/v1/sessions")
+        assert st == 200
+        sess = json.loads(body.decode("utf-8"))
+        assert sess["peer_count"] == 2
+        assert sess["active_client_id"] == "win-1"
+
+        # Multi-page dispatch without explicit target -> 409 TARGET_CLIENT_REQUIRED
+        st_req, _, b_req = _http(
+            f"{base_url}/api/v1/sessions/dispatch",
+            method="POST",
+            data=json.dumps({}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_req == 409
+        assert json.loads(b_req.decode("utf-8"))["error_code"] == "TARGET_CLIENT_REQUIRED"
+
+        # Mismatched document UUID -> 409 TARGET_DOCUMENT_MISMATCH
+        st_mis, _, b_mis = _http(
+            f"{base_url}/api/v1/sessions/dispatch",
+            method="POST",
+            data=json.dumps(
+                {"target_client_id": "win-2", "target_document_uuid": "doc-wrong"}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_mis == 409
+        assert json.loads(b_mis.decode("utf-8"))["error_code"] == "TARGET_DOCUMENT_MISMATCH"
+
+        # Valid explicit target with hold_lease=True -> promotes win-2, enforces fencing
+        st_ok, _, b_ok = _http(
+            f"{base_url}/api/v1/sessions/dispatch",
+            method="POST",
+            data=json.dumps(
+                {
+                    "request_id": "req-hold-1",
+                    "target_client_id": "win-2",
+                    "target_document_uuid": "doc-beta",
+                    "hold_lease": True,
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_ok == 200
+        disp = json.loads(b_ok.decode("utf-8"))
+        assert disp["client_id"] == "win-2"
+        assert disp["promoted"] is True
+        assert disp["lease_term"] == 2
+
+        # While pending, /control/stop refuses with 409 DAEMON_BUSY
+        st_stop, _, _ = _http(
+            f"{base_url}/control/stop",
+            method="POST",
+            data=b"{}",
+            headers={"Content-Type": "application/json", CONTROL_STOP_HEADER: CONTROL_STOP_VALUE},
+        )
+        assert st_stop == 409
+
+        # Stale lease_term completion -> 409
+        st_stale, _, b_stale = _http(
+            f"{base_url}/api/v1/sessions/complete",
+            method="POST",
+            data=json.dumps(
+                {"request_id": "req-hold-1", "client_id": "win-2", "lease_term": 1}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_stale == 409
+        assert json.loads(b_stale.decode("utf-8"))["reason"] == "STALE_LEASE_FENCE"
+
+        # Exact fence completion -> 200
+        st_done, _, b_done = _http(
+            f"{base_url}/api/v1/sessions/complete",
+            method="POST",
+            data=json.dumps(
+                {"request_id": "req-hold-1", "client_id": "win-2", "lease_term": 2}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_done == 200
+        assert json.loads(b_done.decode("utf-8"))["accepted"] is True
+
+        # Disconnect peer 2 -> peer 1 re-elected active
+        st_disc, _, b_disc = _http(
+            f"{base_url}/api/v1/sessions/disconnect",
+            method="POST",
+            data=json.dumps({"client_id": "win-2"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_disc == 200
+        assert json.loads(b_disc.decode("utf-8"))["status"]["active_client_id"] == "win-1"
+
+
+def test_ota_endpoints_loopback_headers_and_tamper_detection(tmp_path: Path) -> None:
+    store = OtaBundleStore(tmp_path)
+    bundle_code = b"// eprjphys ota test bundle\nvar x = 42;\n"
+    published = store.publish_bundle(bundle_code, version="0.1.0", build_stamp="0.1.0+test+2026")
+    sha = published["sha256"]
+
+    srv = BridgeServer("127.0.0.1", 0, ota_root=tmp_path, quiet=True)
+    with _serve(srv) as (_, base_url):
+        # Health confirms ota_enabled=True
+        _, _, h_body = _http(f"{base_url}/health")
+        assert json.loads(h_body.decode("utf-8"))["ota_enabled"] is True
+
+        # GET /ota/manifest
+        st_m, hdrs_m, body_m = _http(f"{base_url}/ota/manifest")
+        assert st_m == 200
+        assert hdrs_m.get("cache-control") == "no-store"
+        assert hdrs_m.get("x-content-type-options") == "nosniff"
+        manifest = json.loads(body_m.decode("utf-8"))
+        assert manifest["sha256"] == sha
+
+        # GET /ota/bundles/<64-hex>.js
+        st_b, hdrs_b, body_b = _http(f"{base_url}/ota/bundles/{sha}.js")
+        assert st_b == 200
+        assert hdrs_b.get("cache-control") == "no-store"
+        assert hdrs_b.get("x-content-type-options") == "nosniff"
+        assert body_b == bundle_code
+
+        # POST /ota/manifest -> 405 Method Not Allowed
+        st_post, hdrs_post, _ = _http(f"{base_url}/ota/manifest", method="POST", data=b"{}")
+        assert st_post == 405
+        assert hdrs_post.get("allow") == "GET"
+
+        # Non-loopback Host header -> 403
+        conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=5.0)
+        try:
+            conn.putrequest("GET", "/ota/manifest", skip_host=True)
+            conn.putheader("Host", "evil.example:49620")
+            conn.endheaders()
+            resp = conn.getresponse()
+            resp.read()
+            assert resp.status == 403
+            assert resp.getheader("Cache-Control") == "no-store"
+            assert resp.getheader("X-Content-Type-Options") == "nosniff"
+        finally:
+            conn.close()
+
+        # Tamper bundle on disk -> live SHA-256 check returns 404
+        (tmp_path / "bundles" / f"{sha}.js").write_bytes(b"// tampered!\n")
+        st_tamper, _, _ = _http(f"{base_url}/ota/bundles/{sha}.js")
+        assert st_tamper == 404
+
+
+def test_envelope_diagnostics_coordinator_and_worker_isolation() -> None:
+    srv = BridgeServer("127.0.0.1", 0, quiet=True)
+    raw_epcb2 = _make_connected_epcb2_bytes()
+    b64_board = base64.b64encode(raw_epcb2).decode("ascii")
+
+    with _serve(srv) as (_, base_url):
+        # 1. Inspect using transparent JSON string envelope + response envelope packing
+        inspect_inner = {
+            "filename": "connected_wave2.epcb2",
+            "content_base64": b64_board,
+        }
+        st_in, _, body_in = _http(
+            f"{base_url}/api/v1/inspect",
+            method="POST",
+            data=json.dumps(pack_envelope(inspect_inner)).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "X-EprjPhys-Envelope": "1",
+                "X-EprjPhys-Client-Id": "diag-session-1",
+            },
+        )
+        assert st_in == 200
+        wrapped_resp = json.loads(body_in.decode("utf-8"))
+        assert "envelope_json" in wrapped_resp
+        insp = unpack_envelope(wrapped_resp)
+        assert insp["ok"] is True
+        board_token = insp["board_token"]
+
+        # 2. Malformed envelope_json -> 400 BRIDGE_RESPONSE_ENVELOPE_INVALID (no secret leak)
+        st_bad, _, body_bad = _http(
+            f"{base_url}/api/v1/analyze",
+            method="POST",
+            data=json.dumps({"envelope_json": "{not-json SECRET_PAYLOAD_TOKEN"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_bad == 400
+        bad_text = body_bad.decode("utf-8")
+        assert "SECRET_PAYLOAD_TOKEN" not in bad_text
+        assert json.loads(bad_text)["error_code"] == "BRIDGE_RESPONSE_ENVELOPE_INVALID"
+
+        # 3. Analyze with use_worker=True routes through TerminableSolverRunner
+        analyze_req = {
+            "board_token": board_token,
+            "net": "VCC_3V3",
+            "source_refs": ["U1"],
+            "sink_refs": ["U2"],
+            "voltage_v": 3.3,
+            "current_a": 2.0,
+            "dx_mm": 0.5,
+            "coupled": False,
+            "skip_return_path": False,
+            "top_n": 5,
+            "use_worker": True,
+            "use_cache": True,
+            "coalesce": True,
+        }
+        st_w, _, body_w = _http(
+            f"{base_url}/api/v1/analyze",
+            method="POST",
+            data=json.dumps(pack_envelope(analyze_req)).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "X-EprjPhys-Client-Id": "diag-session-1",
+            },
+        )
+        assert st_w == 200, body_w.decode("utf-8", errors="replace")
+        worker_res = json.loads(body_w.decode("utf-8"))
+        assert worker_res["ok"] is True
+        assert worker_res["summary"]["worker_isolated"] is True
+        assert worker_res["summary"]["max_drop_mv"] > 0.0
+        assert worker_res["summary"]["overloaded_vias_count"] >= 1
+        assert worker_res["summary"]["split_crossings_count"] >= 1
+        assert len(worker_res["patches"]) >= 1
+        assert len(worker_res["heatmaps"]) >= 1
+
+        # Second identical call hits coordinator cache
+        st_c, _, body_c = _http(
+            f"{base_url}/api/v1/analyze",
+            method="POST",
+            data=json.dumps(analyze_req).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_c == 200
+        cached_res = json.loads(body_c.decode("utf-8"))
+        assert cached_res["summary"]["max_drop_mv"] == worker_res["summary"]["max_drop_mv"]
+        assert srv.coordinator.cache_size >= 1
+
+        # 4. GET /api/v1/diagnostics exposes zero-PII history and sealed timing records
+        st_d, _, body_d = _http(f"{base_url}/api/v1/diagnostics?session_id=diag-session-1")
+        assert st_d == 200
+        diag_text = body_d.decode("utf-8")
+        # Ensure zero board payload / base64 leakage
+        assert b64_board[:24] not in diag_text
+        assert "SECRET_PAYLOAD_TOKEN" not in diag_text
+        diag = json.loads(diag_text)
+        assert diag["ok"] is True
+        assert len(diag["history"]) >= 2
+        assert len(diag["timings"]) >= 2
+        assert diag["timings"][0]["schema_version"] == 1
+        assert diag["coordinator"]["cache_size"] >= 1
+        assert diag["worker"]["active_workers"] == 0
+
+
+def test_bridge_server_coordinator_rate_limit_and_coalescing() -> None:
+    calls = {"n": 0}
+    coord = RequestCoordinator(interval_ms=0)
+    srv = BridgeServer("127.0.0.1", 0, coordinator=coord, quiet=True)
+    try:
+
+        def _work() -> dict[str, Any]:
+            calls["n"] += 1
+            time.sleep(0.05)
+            return {"ok": True, "count": calls["n"]}
+
+        results: list[dict[str, Any]] = []
+
+        def _worker() -> None:
+            results.append(srv.execute_coordinated("shared-key", _work, use_cache=True))
+
+        t1 = threading.Thread(target=_worker)
+        t2 = threading.Thread(target=_worker)
+        t1.start()
+        t2.start()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+
+        assert calls["n"] == 1
+        assert len(results) == 2
+        assert results[0] == {"ok": True, "count": 1}
+        assert results[1] == {"ok": True, "count": 1}
+        # Deep-copy isolation: mutating one does not affect cached/other result
+        results[0]["mutated"] = True
+        assert "mutated" not in results[1]
+    finally:
+        srv.server_close()
+
+
+def test_multipage_routing_on_analyze_and_coupled_worker() -> None:
+    mgr = BrokerLeaseManager()
+    srv = BridgeServer("127.0.0.1", 0, lease_manager=mgr, quiet=True)
+    raw_epcb2 = _make_connected_epcb2_bytes()
+
+    with _serve(srv) as (_, base_url):
+        # Inspect board first (0 peers -> allowed cleanly)
+        st_in, _, body_in = _http(
+            f"{base_url}/api/v1/inspect",
+            method="POST",
+            data=raw_epcb2,
+            headers={
+                "Content-Type": "application/octet-stream",
+                "X-Filename": "multi_route.epcb2",
+            },
+        )
+        assert st_in == 200
+        token = json.loads(body_in.decode("utf-8"))["board_token"]
+
+        # Register 2 peers
+        for cid, doc in (("page-a", "doc-a"), ("page-b", "doc-b")):
+            st, _, _ = _http(
+                f"{base_url}/api/v1/sessions/register",
+                method="POST",
+                data=json.dumps({"client_id": cid, "document_uuid": doc}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            assert st == 200
+
+        # Analyze with partial routing params (missing target_document_uuid) -> 409
+        st_part, _, body_part = _http(
+            f"{base_url}/api/v1/analyze",
+            method="POST",
+            data=json.dumps(
+                {
+                    "board_token": token,
+                    "net": "VCC_3V3",
+                    "source_refs": ["U1"],
+                    "sink_refs": ["U2"],
+                    "target_client_id": "page-b",
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_part == 409
+        assert json.loads(body_part.decode("utf-8"))["error_code"] == "TARGET_CLIENT_REQUIRED"
+
+        # Analyze with valid routing params + coupled + use_worker=True -> 200 & promotes page-b
+        st_ok, _, body_ok = _http(
+            f"{base_url}/api/v1/analyze",
+            method="POST",
+            data=json.dumps(
+                {
+                    "board_token": token,
+                    "net": "VCC_3V3",
+                    "source_refs": ["U1"],
+                    "sink_refs": ["U2"],
+                    "voltage_v": 3.3,
+                    "current_a": 2.0,
+                    "dx_mm": 0.5,
+                    "coupled": True,
+                    "skip_return_path": True,
+                    "use_worker": True,
+                    "target_client_id": "page-b",
+                    "target_document_uuid": "doc-b",
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_ok == 200, body_ok.decode("utf-8", errors="replace")
+        res = json.loads(body_ok.decode("utf-8"))
+        assert res["ok"] is True
+        assert res["summary"]["worker_isolated"] is True
+        assert res["summary"]["peak_temp_c"] is not None
+        assert res["summary"]["peak_temp_c"] >= 25.0
+        assert mgr.active_client_id == "page-b"
+

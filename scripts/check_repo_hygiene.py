@@ -80,6 +80,10 @@ SENSITIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 TEXT_EXTENSIONS = {
     ".py",
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".html",
     ".md",
     ".txt",
     ".toml",

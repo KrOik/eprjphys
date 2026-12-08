@@ -275,6 +275,7 @@ def test_antipad_neckdown_dirty_polygon_and_floating_island() -> None:
 
 
 def test_pyamg_matches_spsolve_and_memory_guard() -> None:
+    pytest.importorskip("pyamg")
     thickness_m = oz_to_m(1.0)
     layers = [
         LayerCopperSpec("TopLayer", thickness_m, polygons=[box(0.0, 0.0, 20.0, 8.0)], z_mm=0.0),

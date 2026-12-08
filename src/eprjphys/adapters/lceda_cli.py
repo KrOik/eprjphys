@@ -966,11 +966,9 @@ class LcedaCliAdapter:
     def load_board(self, project_path: Path) -> BoardGeometry:
         self._project_path = project_path
         try:
-            from eprjphys.adapters import jlc_eprj3
+            from eprjphys.adapters.jlc_eprj3 import load_jlc_board
 
-            loader = getattr(jlc_eprj3, "load_jlc_board", None)
-            if callable(loader):
-                return loader(project_path)
+            return load_jlc_board(project_path)
         except Exception:
             pass
         return BoardGeometry(name=project_path.stem, source_eda="jlc-eprj3")

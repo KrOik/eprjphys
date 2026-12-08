@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import yaml
@@ -20,6 +19,9 @@ from eprjphys.core.payload import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from pathlib import Path
+
     from eprjphys.core.ir import BoardGeometry
 
 _GND_NET_RE = re.compile(
@@ -324,4 +326,53 @@ def load_power_intent(path: Path) -> PowerIntent:
         ground_nets=list(raw.get("ground_nets", [])),
         rails=rails,
         devices=devices,
+    )
+
+
+def pick_default_rail(
+    board: BoardGeometry,
+    intent: PowerIntent | Sequence[PowerRailIntent] | None = None,
+) -> tuple[str, list[str], list[str], float, float]:
+    """Select the best analyzable power rail with both copper geometry and >=2 unique pad refs.
+
+    Pure shared helper matching `cli.main._pick_default_rail` so both CLI and
+    HTTP/MCP layers can select the default rail without cross-layer imports.
+    """
+    if intent is None:
+        rails: Sequence[PowerRailIntent] = draft_power_intent_from_board(board).rails
+    elif isinstance(intent, PowerIntent):
+        rails = intent.rails
+    else:
+        rails = intent
+
+    copper_nets = {p.net for p in board.polygons if p.net} | {t.net for t in board.traces if t.net}
+
+    for rail in rails:
+        if rail.net not in copper_nets:
+            continue
+        pad_refs = list(dict.fromkeys(p.refdes for p in board.pads_on_net(rail.net) if p.refdes))
+        if len(pad_refs) < 2:
+            continue
+        sources = [r for r in rail.source_refs if r in pad_refs] or [pad_refs[0]]
+        sinks = [r for r in rail.load_refs if r in pad_refs and r not in sources]
+        if not sinks:
+            sinks = [r for r in pad_refs if r not in sources]
+        if sources and sinks:
+            return (
+                rail.net,
+                sources,
+                sinks,
+                float(rail.nominal_voltage_v if rail.nominal_voltage_v is not None else 3.3),
+                float(rail.max_current_a if rail.max_current_a is not None else 1.0),
+            )
+
+    # Fallback: any net with copper and >=2 unique pad refs
+    for net_name in sorted(copper_nets):
+        pad_refs = list(dict.fromkeys(p.refdes for p in board.pads_on_net(net_name) if p.refdes))
+        if len(pad_refs) >= 2:
+            return net_name, [pad_refs[0]], pad_refs[1:], 3.3, 1.0
+
+    raise ValueError(
+        "Could not auto-select a power net with copper geometry and at least two pad references. "
+        "Pass --net, --source-refs, and --sink-refs explicitly."
     )

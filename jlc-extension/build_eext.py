@@ -1,17 +1,25 @@
 """Validate and package the native JLC EDA Pro 4.1+ (.eext) extension.
 
-Uses Python stdlib only (`argparse`, `json`, `re`, `zipfile`).
-Default output goes to `../.local/runs/eprjphys.eext` (git-ignored) so binary
-extension archives are never committed to Git.
+Uses Python stdlib only (`argparse`, `datetime`, `json`, `re`, `subprocess`,
+`sys`, `zipfile`). Default output goes to `../.local/runs/eprjphys.eext`
+(git-ignored) so binary extension archives are never committed to Git.
+
+Supports deterministic `buildStamp` embedding (replacing
+`__EPRJPHYS_BUILD_STAMP__` in packaged `dist/index.js` and `iframe/index.html`
+without mutating tracked source files) and `--precheck` sandbox validation of
+`task_module.js` via Node 22 (`precheck_task_module.mjs`).
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
 import zipfile
+from datetime import UTC, datetime
 from pathlib import Path
 
 UUID_32_HEX_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -22,10 +30,94 @@ ES_EXPORT_RE = re.compile(
 URL_RE = re.compile(r"https?://[^\s\"'<>()]+", re.IGNORECASE)
 LOCALHOST_URL_RE = re.compile(r"^https?://(?:127\.0\.0\.1|localhost)(?::\d+)?(?:/.*)?$", re.I)
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+BUILD_STAMP_PLACEHOLDER = "__EPRJPHYS_BUILD_STAMP__"
+
+
+def _compute_stamp(
+    version: str,
+    repo_root: Path,
+    now_utc: datetime | None = None,
+) -> str:
+    """Compute `<version>+<gitShortHash|nogit>+<YYYYMMDDHHmm>` UTC buildStamp."""
+    src_dir = repo_root / "src"
+    if src_dir.is_dir() and str(src_dir) not in sys.path:
+        sys.path.insert(0, str(src_dir))
+    try:
+        from eprjphys.server.build_info import compute_build_stamp
+
+        return compute_build_stamp(version, repo_root=repo_root, now_utc=now_utc)
+    except Exception:
+        # Pure stdlib fallback if package source is unavailable.
+        env_override = os.environ.get("EPRJPHYS_BUILD_STAMP", "").strip()
+        if env_override:
+            return env_override
+        clean_version = (version or "").strip()
+        if not clean_version:
+            return "source"
+        git_short = "nogit"
+        try:
+            proc = subprocess.run(
+                ["git", "rev-parse", "--short", "HEAD"],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
+            if proc.returncode == 0 and re.match(r"^[0-9a-fA-F]{4,40}$", proc.stdout.strip()):
+                git_short = proc.stdout.strip().lower()
+        except (OSError, subprocess.SubprocessError):
+            git_short = "nogit"
+        dt = now_utc.astimezone(UTC) if now_utc else datetime.now(UTC)
+        return f"{clean_version}+{git_short}+{dt.strftime('%Y%m%d%H%M')}"
+
+
+def run_task_module_precheck(
+    ext_dir: Path,
+    *,
+    timeout_ms: int = 5000,
+    node_bin: str = "node",
+) -> dict[str, object]:
+    """Run Node 22 sandbox precheck on `jlc-extension/task_module.js`."""
+    ext_dir = ext_dir.resolve()
+    script_path = ext_dir / "precheck_task_module.mjs"
+    task_module_path = ext_dir / "task_module.js"
+    if not script_path.is_file():
+        raise ValueError(f"Missing Node precheck script: {script_path}")
+    if not task_module_path.is_file():
+        raise ValueError(f"Missing task module: {task_module_path}")
+
+    proc = subprocess.run(
+        [
+            node_bin,
+            str(script_path),
+            str(task_module_path),
+            "--timeout",
+            str(int(timeout_ms)),
+            "--json",
+        ],
+        cwd=str(ext_dir.parent),
+        capture_output=True,
+        text=True,
+        timeout=max(5.0, (timeout_ms / 1000.0) + 5.0),
+        check=False,
+    )
+    output_text = (proc.stdout or proc.stderr or "").strip()
+    if proc.returncode != 0:
+        raise ValueError(
+            f"Task module sandbox precheck FAILED (exit {proc.returncode}): {output_text}"
+        )
+    try:
+        parsed = json.loads(output_text.splitlines()[-1])
+    except (IndexError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Unexpected precheck JSON output: {output_text!r}") from exc
+    if not isinstance(parsed, dict) or parsed.get("ok") is not True:
+        raise ValueError(f"Task module sandbox precheck rejected bundle: {parsed}")
+    return parsed
 
 
 def validate_extension_dir(ext_dir: Path) -> dict[str, object]:
-    """Validate manifest, entry JS, offline iframe HTML, and logo PNG."""
+    """Validate manifest, entry JS, offline iframe HTML, OTA scripts, and logo PNG."""
     ext_dir = ext_dir.resolve()
     manifest_path = ext_dir / "extension.json"
     entry_js_path = ext_dir / "dist" / "index.js"
@@ -84,6 +176,15 @@ def validate_extension_dir(ext_dir: Path) -> dict[str, object]:
         if "window.parent.eda" in html_text:
             errors.append("iframe/index.html must use global `eda`, never `window.parent.eda`")
 
+    for aux_name in ("task_module.js", "hot_update.js"):
+        aux_path = ext_dir / aux_name
+        if aux_path.is_file():
+            aux_text = aux_path.read_text(encoding="utf-8")
+            if ES_EXPORT_RE.search(aux_text):
+                errors.append(f"{aux_name} must NOT contain ES module `export` syntax")
+            if "window.parent.eda" in aux_text:
+                errors.append(f"{aux_name} must never access `window.parent.eda`")
+
     if not logo_path.is_file():
         errors.append(f"Missing logo image: {logo_path}")
     else:
@@ -97,27 +198,49 @@ def validate_extension_dir(ext_dir: Path) -> dict[str, object]:
     return manifest
 
 
-def build_eext(ext_dir: Path, output_path: Path) -> Path:
+def build_eext(
+    ext_dir: Path,
+    output_path: Path,
+    *,
+    build_stamp: str | None = None,
+    precheck: bool = False,
+) -> Path:
     """Validate extension sources and package them into a `.eext` ZIP archive."""
     ext_dir = ext_dir.resolve()
-    validate_extension_dir(ext_dir)
+    manifest = validate_extension_dir(ext_dir)
+    if precheck:
+        run_task_module_precheck(ext_dir)
 
     repo_root = ext_dir.parent
-    files_to_pack: list[tuple[Path, str]] = [
+    version = str(manifest.get("version") or "0.1.0")
+    stamp = (build_stamp or "").strip() or _compute_stamp(version, repo_root=repo_root)
+
+    stamped_files: dict[str, Path] = {
+        "dist/index.js": ext_dir / "dist" / "index.js",
+        "iframe/index.html": ext_dir / "iframe" / "index.html",
+    }
+    raw_files: list[tuple[Path, str]] = [
         (ext_dir / "extension.json", "extension.json"),
-        (ext_dir / "dist" / "index.js", "dist/index.js"),
-        (ext_dir / "iframe" / "index.html", "iframe/index.html"),
         (ext_dir / "images" / "logo.png", "images/logo.png"),
     ]
+    for opt_name in ("task_module.js", "hot_update.js"):
+        opt_path = ext_dir / opt_name
+        if opt_path.is_file():
+            raw_files.append((opt_path, opt_name))
+
     license_path = repo_root / "LICENSE"
     if license_path.is_file():
-        files_to_pack.append((license_path, "LICENSE"))
+        raw_files.append((license_path, "LICENSE"))
 
     output_path = output_path.resolve()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for src_path, arcname in files_to_pack:
+        for src_path, arcname in raw_files:
             zf.write(src_path, arcname=arcname)
+        for arcname, src_path in stamped_files.items():
+            text = src_path.read_text(encoding="utf-8")
+            rendered = text.replace(BUILD_STAMP_PLACEHOLDER, stamp)
+            zf.writestr(arcname, rendered.encode("utf-8"))
 
     return output_path
 
@@ -138,18 +261,41 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Only validate extension sources without writing a .eext archive.",
     )
+    parser.add_argument(
+        "--precheck",
+        action="store_true",
+        help="Run Node 22 isolated sandbox precheck on jlc-extension/task_module.js.",
+    )
+    parser.add_argument(
+        "--build-stamp",
+        type=str,
+        default=None,
+        help="Optional explicit buildStamp override embedded into packaged JS/HTML.",
+    )
     args = parser.parse_args(argv)
 
     try:
         manifest = validate_extension_dir(ext_dir)
+        precheck_info = ""
+        if args.precheck:
+            pre = run_task_module_precheck(ext_dir)
+            precheck_info = (
+                f" [precheck OK: abi={pre.get('abi')}, handlers={pre.get('handlerCount')}]"
+            )
         if args.check_only:
             print(
-                f"Extension validation PASSED: {manifest['name']} v{manifest.get('version', '?')}"
+                f"Extension validation PASSED: {manifest['name']} "
+                f"v{manifest.get('version', '?')}{precheck_info}"
             )
             return 0
-        out = build_eext(ext_dir, args.output)
+        out = build_eext(
+            ext_dir,
+            args.output,
+            build_stamp=args.build_stamp,
+            precheck=False,  # already executed above when args.precheck is True
+        )
         size_kb = out.stat().st_size / 1024.0
-        print(f"Built {out} ({size_kb:.1f} KiB) successfully.")
+        print(f"Built {out} ({size_kb:.1f} KiB){precheck_info} successfully.")
         return 0
     except Exception as exc:  # noqa: BLE001
         print(f"ERROR: {exc}", file=sys.stderr)

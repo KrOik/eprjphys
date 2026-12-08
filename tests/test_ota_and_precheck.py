@@ -1,0 +1,645 @@
+"""Tests for build_info, loopback OtaBundleStore, Node 22 sandbox precheck, and hot_update.js."""
+
+from __future__ import annotations
+
+import hashlib
+import http.server
+import json
+import re
+import subprocess
+import sys
+import threading
+import time
+import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from eprjphys.server import build_info
+from eprjphys.server.build_info import (
+    BUILD_STAMP_ENV,
+    BUILD_STAMP_FALLBACK,
+    compute_build_stamp,
+    get_build_info,
+)
+from eprjphys.server.ota import (
+    MAX_BUNDLE_BYTES,
+    OtaBundleStore,
+    OtaError,
+    is_loopback_host,
+    run_node_precheck,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+EXT_DIR = REPO_ROOT / "jlc-extension"
+PRECHECK_SCRIPT = EXT_DIR / "precheck_task_module.mjs"
+TASK_MODULE_JS = EXT_DIR / "task_module.js"
+HOT_UPDATE_JS = EXT_DIR / "hot_update.js"
+DIST_INDEX_JS = EXT_DIR / "dist" / "index.js"
+BUILD_EEXT_PY = EXT_DIR / "build_eext.py"
+
+
+def _make_valid_task_module(tag: str = "v1", extra_handler: str | None = None) -> str:
+    extra = ""
+    if extra_handler:
+        extra = (
+            f"\n    '/bridge/eprjphys/{extra_handler}': async function() "
+            f"{{ return {{ ok: true, tag: {json.dumps(tag)} }}; }},"
+        )
+    return (
+        "var eprjphysTaskModule = (() => {\n"
+        "  'use strict';\n"
+        "  let busyCount = 0;\n"
+        "  let guard = null;\n"
+        "  let deadline = null;\n"
+        "  return {\n"
+        "    abi: 1,\n"
+        "    tag: " + json.dumps(tag) + ",\n"
+        "    isIdle: () => busyCount === 0,\n"
+        "    setOwnershipGuard: (fn) => { guard = fn || null; },\n"
+        "    setExecutionDeadline: (ts) => { deadline = ts == null ? null : ts; },\n"
+        "    handlers: {\n"
+        "      '/bridge/eprjphys/ping': async function() {\n"
+        "        return { ok: true, tag: "
+        + json.dumps(tag)
+        + ", hasGuard: Boolean(guard), deadline };\n"
+        "      }," + extra + "\n"
+        "    },\n"
+        "  };\n"
+        "})();\n"
+    )
+
+
+def _run_node_precheck_cli(
+    code: str | None = None,
+    *,
+    file_path: Path | None = None,
+    timeout_ms: int | None = None,
+) -> tuple[int, dict[str, Any]]:
+    cmd = ["node", str(PRECHECK_SCRIPT)]
+    stdin_data: str | None = None
+    if file_path is not None:
+        cmd.append(str(file_path))
+    else:
+        cmd.append("--stdin")
+        stdin_data = code if code is not None else ""
+    if timeout_ms is not None:
+        cmd.extend(["--timeout", str(timeout_ms)])
+    cmd.append("--json")
+
+    proc = subprocess.run(
+        cmd,
+        cwd=str(REPO_ROOT),
+        input=stdin_data,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    raw = (proc.stdout if proc.returncode == 0 else proc.stderr).strip()
+    assert raw, f"Empty output from precheck CLI (rc={proc.returncode})"
+    parsed = json.loads(raw.splitlines()[-1])
+    return proc.returncode, parsed
+
+
+@contextmanager
+def _ota_http_server(store: OtaBundleStore) -> Iterator[str]:
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def _dispatch(self, method: str) -> None:
+            resp = store.handle_http_request(
+                method,
+                self.path,
+                client_host=self.client_address[0],
+                host_header=self.headers.get("Host"),
+            )
+            self.send_response(resp.status)
+            self.send_header("Content-Type", resp.content_type)
+            self.send_header("Content-Length", str(len(resp.body)))
+            for k, v in resp.headers.items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(resp.body)
+
+        def do_GET(self) -> None:  # noqa: N802
+            self._dispatch("GET")
+
+        def do_POST(self) -> None:  # noqa: N802
+            self._dispatch("POST")
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    host, port = server.server_address[:2]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://{host}:{port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3.0)
+
+
+# ---------------------------------------------------------------------------
+# 1. build_info.py tests
+# ---------------------------------------------------------------------------
+
+
+def test_build_info_compute_format_and_nogit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(BUILD_STAMP_ENV, raising=False)
+    monkeypatch.delenv(build_info.GIT_COMMIT_ENV, raising=False)
+    monkeypatch.setattr(build_info, "DEFAULT_BUILD_STAMP", None)
+
+    fixed_utc = datetime(2026, 12, 8, 15, 30, 45, tzinfo=UTC)
+
+    # Non-git directory -> 'nogit'
+    stamp_nogit = compute_build_stamp("0.1.0", repo_root=tmp_path, now_utc=fixed_utc)
+    assert stamp_nogit == "0.1.0+nogit+202612081530"
+
+    # Real repo root -> <version>+<shortHash|nogit>+<YYYYMMDDHHmm>
+    stamp_repo = compute_build_stamp("0.1.0", repo_root=REPO_ROOT, now_utc=fixed_utc)
+    assert re.fullmatch(r"0\.1\.0\+(?:[0-9a-f]{4,12}|nogit)\+202612081530", stamp_repo)
+
+    # Empty version -> 'source' fallback
+    assert compute_build_stamp("", repo_root=tmp_path, now_utc=fixed_utc) == BUILD_STAMP_FALLBACK
+    assert compute_build_stamp(None, repo_root=tmp_path, now_utc=fixed_utc) == BUILD_STAMP_FALLBACK
+
+
+def test_build_info_overrides_and_dict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(build_info, "DEFAULT_BUILD_STAMP", None)
+    monkeypatch.setenv(BUILD_STAMP_ENV, "0.1.0+envabc1+202612081500")
+    assert compute_build_stamp("0.1.0", repo_root=tmp_path) == "0.1.0+envabc1+202612081500"
+
+    info = get_build_info(repo_root=REPO_ROOT)
+    assert set(info.keys()) == {"version", "build_stamp", "git_commit"}
+    assert info["build_stamp"] == "0.1.0+envabc1+202612081500"
+
+    # Module constant override wins over env var
+    monkeypatch.setattr(build_info, "DEFAULT_BUILD_STAMP", "0.1.0+const99+202612081505")
+    assert compute_build_stamp("0.1.0", repo_root=tmp_path) == "0.1.0+const99+202612081505"
+
+
+# ---------------------------------------------------------------------------
+# 2. OtaBundleStore & loopback guard tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("127.0.0.1", True),
+        ("127.0.0.1:49620", True),
+        ("::1", True),
+        ("[::1]", True),
+        ("[::1]:49620", True),
+        ("localhost", True),
+        ("LOCALHOST:49620", True),
+        ("0.0.0.0", False),
+        ("127.0.0.2", False),
+        ("192.168.1.5", False),
+        ("localhost.evil.com", False),
+        ("example.com", False),
+        ("http://127.0.0.1:49620", False),
+        ("127.0.0.1:99999", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_is_loopback_host(host: str | None, expected: bool) -> None:
+    assert is_loopback_host(host) is expected
+
+
+def test_ota_store_publish_serve_tamper_and_rollback(tmp_path: Path) -> None:
+    store = OtaBundleStore(tmp_path / "ota")
+    assert store.get_manifest() is None
+
+    # Publish v1 with Node precheck callback
+    code_v1 = _make_valid_task_module("v1")
+    manifest_v1 = store.publish_bundle(
+        code_v1,
+        abi=1,
+        version="0.1.1",
+        build_stamp="0.1.1+abc1234+202612081500",
+        precheck=lambda raw: run_node_precheck(raw, script_path=PRECHECK_SCRIPT),
+    )
+    sha_v1 = hashlib.sha256(code_v1.encode("utf-8")).hexdigest()
+    assert manifest_v1["sha256"] == sha_v1
+    assert manifest_v1["abi"] == 1
+    assert manifest_v1["bytes"] == len(code_v1.encode("utf-8"))
+    assert store.get_manifest()["sha256"] == sha_v1
+    assert store.get_bundle(sha_v1) == code_v1.encode("utf-8")
+
+    # HTTP serving checks: headers, loopback enforcement, GET-only
+    resp_m = store.handle_http_request(
+        "GET", "/ota/manifest", client_host="127.0.0.1", host_header="127.0.0.1:49620"
+    )
+    assert resp_m.status == 200
+    assert resp_m.headers["Cache-Control"] == "no-store"
+    assert resp_m.headers["X-Content-Type-Options"] == "nosniff"
+    assert json.loads(resp_m.body.decode("utf-8"))["sha256"] == sha_v1
+
+    resp_b = store.handle_http_request(
+        "GET", f"/ota/bundles/{sha_v1}.js", client_host="::1", host_header="localhost:49620"
+    )
+    assert resp_b.status == 200
+    assert resp_b.body == code_v1.encode("utf-8")
+    assert resp_b.headers["Cache-Control"] == "no-store"
+    assert resp_b.headers["X-Content-Type-Options"] == "nosniff"
+
+    # Non-loopback client or Host header -> 403
+    assert (
+        store.handle_http_request("GET", "/ota/manifest", client_host="192.168.1.20").status
+        == 403
+    )
+    assert (
+        store.handle_http_request(
+            "GET", "/ota/manifest", client_host="127.0.0.1", host_header="evil.com:49620"
+        ).status
+        == 403
+    )
+
+    # Non-GET -> 405
+    resp_post = store.handle_http_request("POST", "/ota/manifest", client_host="127.0.0.1")
+    assert resp_post.status == 405
+    assert resp_post.headers["Allow"] == "GET"
+
+    # Reject ABI != 1 and oversized bundle
+    with pytest.raises(OtaError) as abi_exc:
+        store.publish_bundle(code_v1, abi=2)
+    assert abi_exc.value.code == "OTA_ABI_MISMATCH"
+
+    with pytest.raises(OtaError) as size_exc:
+        store.publish_bundle(b"a" * (MAX_BUNDLE_BYTES + 1), abi=1)
+    assert size_exc.value.code == "INVALID_TASK_MODULE_SIZE"
+
+    # Publish v2, then rollback to v1 (verifying precheck runs again)
+    code_v2 = _make_valid_task_module("v2", extra_handler="extra")
+    manifest_v2 = store.publish_bundle(code_v2, abi=1, version="0.1.2")
+    sha_v2 = manifest_v2["sha256"]
+    assert sha_v2 != sha_v1
+    assert store.get_manifest()["sha256"] == sha_v2
+
+    precheck_calls: list[bytes] = []
+
+    def _record_precheck(raw: bytes) -> dict[str, Any]:
+        precheck_calls.append(raw)
+        return run_node_precheck(raw, script_path=PRECHECK_SCRIPT)
+
+    rolled = store.rollback_bundle(sha_v1, version="0.1.1", precheck=_record_precheck)
+    assert rolled["sha256"] == sha_v1
+    assert rolled["rolled_back"] is True
+    assert len(precheck_calls) == 1
+    assert store.get_manifest()["sha256"] == sha_v1
+
+    # Live tamper detection: mutate v1 bundle -> store and HTTP return None / 404
+    bundle_file = store.bundles_dir / f"{sha_v1}.js"
+    bundle_file.write_bytes(code_v1.encode("utf-8") + b"\n// tampered")
+    assert store.get_bundle(sha_v1) is None
+    assert store.get_manifest() is None
+    assert store.handle_http_request("GET", "/ota/manifest", client_host="127.0.0.1").status == 404
+    assert (
+        store.handle_http_request(
+            "GET", f"/ota/bundles/{sha_v1}.js", client_host="127.0.0.1"
+        ).status
+        == 404
+    )
+
+    # Rollback to tampered bundle fails with OTA_HASH_MISMATCH
+    with pytest.raises(OtaError) as tamper_exc:
+        store.rollback_bundle(sha_v1)
+    assert tamper_exc.value.code == "OTA_HASH_MISMATCH"
+
+
+# ---------------------------------------------------------------------------
+# 3. Node 22 sandbox precheck_task_module.mjs tests
+# ---------------------------------------------------------------------------
+
+
+def test_node_precheck_accepts_repo_task_module() -> None:
+    rc, res = _run_node_precheck_cli(file_path=TASK_MODULE_JS)
+    assert rc == 0, res
+    assert res["ok"] is True
+    assert res["abi"] == 1
+    assert res["sideEffects"] == 0
+    assert res["handlerCount"] >= 1
+    assert all(h.startswith("/bridge/eprjphys/") for h in res["handlers"])
+
+
+@pytest.mark.parametrize(
+    ("label", "snippet"),
+    [
+        ("eda_get", "const x = eda.pcb_Document;"),
+        ("eda_set", "eda.foo = 1;"),
+        ("setTimeout", "setTimeout(() => {}, 10);"),
+        ("setInterval", "setInterval(() => {}, 10);"),
+        ("fetch", "fetch('http://127.0.0.1:49620/health');"),
+    ],
+)
+def test_node_precheck_rejects_top_level_side_effects(label: str, snippet: str) -> None:
+    bad_code = snippet + "\n" + _make_valid_task_module(label)
+    rc, res = _run_node_precheck_cli(bad_code)
+    assert rc == 1
+    assert res["ok"] is False
+    assert res["code"] == "TOP_LEVEL_SIDE_EFFECT_FORBIDDEN"
+
+
+def test_node_precheck_rejects_abi_and_handler_violations() -> None:
+    # ABI mismatch
+    bad_abi = _make_valid_task_module("bad").replace("abi: 1,", "abi: 2,", 1)
+    rc_abi, res_abi = _run_node_precheck_cli(bad_abi)
+    assert rc_abi == 1
+    assert res_abi["code"] == "TASK_MODULE_ABI_MISMATCH"
+
+    # Bad handler prefix
+    bad_prefix = _make_valid_task_module("bad").replace(
+        "'/bridge/eprjphys/ping'", "'/bridge/evil/ping'"
+    )
+    rc_pfx, res_pfx = _run_node_precheck_cli(bad_prefix)
+    assert rc_pfx == 1
+    assert res_pfx["code"] == "TASK_MODULE_HANDLER_INVALID"
+
+    # Invalid timeout
+    rc_to, res_to = _run_node_precheck_cli(_make_valid_task_module("ok"), timeout_ms=50)
+    assert rc_to == 1
+    assert res_to["code"] == "INVALID_PRECHECK_TIMEOUT"
+
+
+def test_node_precheck_kills_infinite_loop_worker_on_timeout() -> None:
+    t0 = time.monotonic()
+    rc, res = _run_node_precheck_cli("while (true) {}", timeout_ms=300)
+    elapsed = time.monotonic() - t0
+    assert rc == 1
+    assert res["ok"] is False
+    assert res["code"] == "TASK_MODULE_PRECHECK_TIMEOUT"
+    assert elapsed < 5.0
+
+
+# ---------------------------------------------------------------------------
+# 4. hot_update.js state machine tests (live loopback HTTP + Node WebCrypto)
+# ---------------------------------------------------------------------------
+
+
+def test_hot_update_state_machine_in_node(tmp_path: Path) -> None:
+    store = OtaBundleStore(tmp_path / "ota_live")
+    code_v2 = _make_valid_task_module("v2", extra_handler="v2check")
+    manifest_v2 = store.publish_bundle(code_v2, abi=1, version="0.2.0")
+
+    with _ota_http_server(store) as base_url:
+        harness = f"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const hotUpdateCode = fs.readFileSync({json.dumps(str(HOT_UPDATE_JS))}, 'utf8');
+const hotUpdate = new Function(hotUpdateCode + '\\nreturn eprjphysHotUpdate;')();
+
+async function main() {{
+  // 1. Reject non-loopback origins strictly
+  for (const bad of [
+    'https://example.com',
+    'http://192.168.1.50:49620',
+    'ws://127.0.0.1:49620',
+    'http://localhost.evil.com:49620',
+    'http://0.0.0.0:49620',
+  ]) {{
+    assert.throws(
+      () => hotUpdate.validateLoopbackOtaOrigin(bad),
+      (err) => err && err.code === 'OTA_ORIGIN_NOT_LOOPBACK',
+      'Expected rejection for ' + bad
+    );
+  }}
+  assert.equal(hotUpdate.validateLoopbackOtaOrigin('http://127.0.0.1:49620/'), 'http://127.0.0.1:49620');
+  assert.equal(hotUpdate.validateLoopbackOtaOrigin('http://localhost:49620'), 'http://localhost:49620');
+
+  const bundled = {{
+    abi: 1,
+    tag: 'bundled',
+    isIdle: () => true,
+    setOwnershipGuard: () => {{}},
+    setExecutionDeadline: () => {{}},
+    handlers: {{
+      '/bridge/eprjphys/ping': async () => ({{ ok: true, tag: 'bundled' }}),
+    }},
+  }};
+
+  // 2. Graceful unsupported fallback when Function or crypto.subtle.digest is unavailable
+  const unsupportedNoFn = hotUpdate.createOtaManager({{
+    origin: {json.dumps(base_url)},
+    bundledModule: bundled,
+    FunctionCtor: null,
+  }});
+  assert.equal(unsupportedNoFn.getStatus().state, 'unsupported');
+  const uRes = await unsupportedNoFn.check();
+  assert.equal(uRes.ok, false);
+  assert.equal(uRes.state, 'unsupported');
+  assert.equal(unsupportedNoFn.getModule().tag, 'bundled');
+
+  const unsupportedNoCrypto = hotUpdate.createOtaManager({{
+    origin: {json.dumps(base_url)},
+    bundledModule: bundled,
+    crypto: {{}},
+  }});
+  assert.equal(unsupportedNoCrypto.getStatus().state, 'unsupported');
+
+  // 3. Idle-only swap barrier (busy -> deferred)
+  let isBusy = true;
+  const mgr = hotUpdate.createOtaManager({{
+    origin: {json.dumps(base_url)},
+    bundledModule: bundled,
+    busy: () => isBusy,
+  }});
+  assert.equal(mgr.getStatus().state, 'bundled');
+  const busyRes = await mgr.check();
+  assert.equal(busyRes.ok, false);
+  assert.equal(busyRes.deferred, true);
+  assert.equal(busyRes.code, 'TASK_MODULE_BUSY');
+  assert.equal(mgr.getModule().tag, 'bundled');
+
+  // 4. bundled -> probation -> confirmed
+  isBusy = false;
+  const swapRes = await mgr.check();
+  assert.equal(swapRes.ok, true);
+  assert.equal(swapRes.swapped, true);
+  assert.equal(swapRes.revision, {json.dumps(manifest_v2["sha256"])});
+  assert.equal(mgr.getStatus().state, 'probation');
+  assert.equal(mgr.getModule().tag, 'v2');
+  const pingRes = await mgr.getHandlers()['/bridge/eprjphys/ping']();
+  assert.equal(pingRes.tag, 'v2');
+
+  mgr.confirmTask();
+  assert.equal(mgr.getStatus().state, 'confirmed');
+  assert.equal(mgr.getStatus().confirmedTasks, 1);
+
+  // 5. rollback() -> rolled-back + adds bad sha256 to rejected Set -> subsequent check skips it
+  const rbStatus = mgr.rollback();
+  assert.equal(rbStatus.state, 'rolled-back');
+  assert.equal(mgr.getModule().tag, 'bundled');
+  assert.equal(mgr.isRejected({json.dumps(manifest_v2["sha256"])}), true);
+
+  const recheck = await mgr.check();
+  assert.equal(recheck.ok, true);
+  assert.equal(recheck.skipped, true);
+  assert.equal(recheck.reason, 'REVISION_REJECTED');
+  assert.equal(mgr.getModule().tag, 'bundled');
+
+  // 6. Live SHA-256 mismatch detection via tampered fetch keeps current module intact
+  const fakeSha = 'a'.repeat(64);
+  const badHashMgr = hotUpdate.createOtaManager({{
+    origin: 'http://127.0.0.1:49620',
+    bundledModule: bundled,
+    fetch: async (url) => {{
+      if (url.endsWith('/ota/manifest')) {{
+        return {{
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({{ abi: 1, sha256: fakeSha, bytes: 5 }}),
+        }};
+      }}
+      return {{ ok: true, status: 200, text: async () => '12345' }};
+    }},
+  }});
+  const badHashRes = await badHashMgr.check();
+  assert.equal(badHashRes.ok, false);
+  assert.equal(badHashRes.code, 'OTA_HASH_MISMATCH');
+  assert.equal(badHashMgr.getStatus().state, 'failed');
+  assert.equal(badHashMgr.getModule().tag, 'bundled');
+
+  // 7. Handler superset violation rejected cleanly
+  const badSupersetCode =
+    'var eprjphysTaskModule = {{ abi: 1, isIdle: () => true, ' +
+    'setOwnershipGuard: () => {{}}, setExecutionDeadline: () => {{}}, ' +
+    'handlers: {{ "/bridge/eprjphys/other": async () => ({{ ok: true }}) }} }};';
+  const cryptoMod = require('node:crypto');
+  const badSupersetBytes = Buffer.from(badSupersetCode, 'utf8');
+  const badSupersetSha = cryptoMod.createHash('sha256').update(badSupersetBytes).digest('hex');
+  const badSupersetMgr = hotUpdate.createOtaManager({{
+    origin: 'http://127.0.0.1:49620',
+    bundledModule: bundled,
+    fetch: async (url) => {{
+      if (url.endsWith('/ota/manifest')) {{
+        return {{
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({{
+            abi: 1,
+            sha256: badSupersetSha,
+            bytes: badSupersetBytes.byteLength,
+          }}),
+        }};
+      }}
+      return {{ ok: true, status: 200, text: async () => badSupersetCode }};
+    }},
+  }});
+  const badSupRes = await badSupersetMgr.check();
+  assert.equal(badSupRes.ok, false);
+  assert.equal(badSupRes.code, 'TASK_MODULE_HANDLER_SUPERSET_VIOLATION');
+  assert.equal(badSupersetMgr.getModule().tag, 'bundled');
+
+  console.log(JSON.stringify({{ ok: true }}));
+}}
+
+main().catch((err) => {{
+  console.error(err);
+  process.exit(1);
+}});
+"""
+        proc = subprocess.run(
+            ["node", "-e", harness],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        assert proc.returncode == 0, (
+            f"Node harness failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+        )
+        assert json.loads(proc.stdout.strip().splitlines()[-1])["ok"] is True
+
+
+# ---------------------------------------------------------------------------
+# 5. build_eext.py --precheck & buildStamp embedding tests
+# ---------------------------------------------------------------------------
+
+
+def test_build_eext_precheck_and_deterministic_build_stamp(tmp_path: Path) -> None:
+    # 1. --check-only --precheck passes
+    chk = subprocess.run(
+        [sys.executable, str(BUILD_EEXT_PY), "--check-only", "--precheck"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert chk.returncode == 0, (
+        f"build_eext --check-only --precheck failed:\n{chk.stdout}\n{chk.stderr}"
+    )
+    assert "precheck OK" in chk.stdout
+
+    # 2. Unbundled dist/index.js falls back to 'source'
+    node_check = subprocess.run(
+        [
+            "node",
+            "-e",
+            (
+                "const fs = require('node:fs');"
+                f"const code = fs.readFileSync({json.dumps(str(DIST_INDEX_JS))}, 'utf8');"
+                "const ext = new Function(code + '; return edaEsbuildExportName;')();"
+                "const info = ext.getBuildInfo();"
+                "if (info.buildStamp !== 'source') "
+                "throw new Error('Expected source, got ' + info.buildStamp);"
+                "const packed = ext.packJsonEnvelope('k', { a: 1 }, false);"
+                "const unpacked = ext.unpackJsonEnvelope(packed, 'k');"
+                "if (unpacked.a !== 1) throw new Error('Envelope roundtrip failed');"
+                "console.log(JSON.stringify(info));"
+            ),
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert node_check.returncode == 0, node_check.stderr
+    assert json.loads(node_check.stdout.strip())["buildStamp"] == "source"
+
+    # 3. Packaged .eext embeds explicit deterministic buildStamp without mutating source files
+    stamp = "0.1.0+deadbee+202612081530"
+    out_eext = tmp_path / "stamped.eext"
+    pkg = subprocess.run(
+        [
+            sys.executable,
+            str(BUILD_EEXT_PY),
+            "--output",
+            str(out_eext),
+            "--precheck",
+            "--build-stamp",
+            stamp,
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert pkg.returncode == 0, f"build_eext packaging failed:\n{pkg.stdout}\n{pkg.stderr}"
+    with zipfile.ZipFile(out_eext, "r") as zf:
+        dist_js = zf.read("dist/index.js").decode("utf-8")
+        iframe_html = zf.read("iframe/index.html").decode("utf-8")
+        assert stamp in dist_js
+        assert "__EPRJPHYS_BUILD_STAMP__" not in dist_js
+        assert stamp in iframe_html
+        assert "__EPRJPHYS_BUILD_STAMP__" not in iframe_html
+        assert "task_module.js" in zf.namelist()
+        assert "hot_update.js" in zf.namelist()
+
+    # Source file still retains placeholder token (not mutated on disk)
+    assert "__EPRJPHYS_BUILD_STAMP__" in DIST_INDEX_JS.read_text(encoding="utf-8")

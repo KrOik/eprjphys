@@ -4,7 +4,16 @@ Binds by default to `127.0.0.1:49620` using Python stdlib `ThreadingHTTPServer`,
 caches parsed `BoardGeometry` instances by SHA-256 `board_token` (plus canonical
 `geometry_hash` independent of ZIP timestamps), caches per-board return-path scans
 and solver analysis results across memory LRU + optional atomic JSON disk cache,
-and exposes `/health`, `/api/v1/inspect`, `/api/v1/analyze`, and `/api/v1/cache/clear`.
+and integrates:
+- Core analysis endpoints (`/health`, `/api/v1/inspect`, `/api/v1/analyze`,
+  `/api/v1/cache/clear`).
+- Daemon lifecycle endpoints (`GET /status`, `POST /control/stop`, `GET /health`).
+- Multi-page broker lease & session endpoints (`/api/v1/sessions*`).
+- Loopback-only OTA bundle distribution (`/ota/manifest`, `/ota/bundles/<sha>.js`).
+- Optional JSON-RPC 2.0 MCP endpoint (`POST /mcp`) via injected `mcp_handler`.
+- Transparent `envelope_json` framing, zero-PII `ExecutionHistory` & `TimingCollector`
+  diagnostics (`GET /api/v1/diagnostics`), `RequestCoordinator`, and optional
+  terminable solver worker isolation (`TerminableSolverRunner`).
 """
 
 from __future__ import annotations
@@ -20,23 +29,42 @@ import os
 import tempfile
 import threading
 import time
+import uuid
 import weakref
 import zipfile
-from collections import OrderedDict
-from dataclasses import dataclass
+from collections import OrderedDict, deque
+from collections.abc import Mapping
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
-from urllib.parse import urlparse
+from typing import TYPE_CHECKING, Any
+from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
 from eprjphys import __version__
 from eprjphys.adapters.jlc_eprj3 import load_jlc_board
-from eprjphys.core.intent import PowerIntent, draft_power_intent_from_board
-from eprjphys.core.ir import BoardGeometry
+from eprjphys.core.envelope import (
+    EnvelopeError,
+    canonical_json_fingerprint,
+    make_error_envelope,
+    pack_envelope,
+    unpack_envelope,
+)
+from eprjphys.core.intent import (
+    PowerIntent,
+    draft_power_intent_from_board,
+    pick_default_rail,
+)
+from eprjphys.core.observability import (
+    ExecutionHistory,
+    TimingCollector,
+    activate_timing_collector,
+    reset_timing_collector,
+)
 from eprjphys.core.payload import (
     PREC_A,
     PREC_GRID,
@@ -73,13 +101,45 @@ from eprjphys.report.summary import (
     make_finding_id,
     translate_bridge_error,
 )
-from eprjphys.solvers.dc_ir_25d import DcIr25DResult, solve_dc_ir_from_board
-from eprjphys.solvers.return_path import BoardReturnPathReport, scan_board_return_paths
+from eprjphys.server.broker_lease import (
+    BrokerLeaseManager,
+    LeaseRoutingError,
+    routing_context,
+)
+from eprjphys.server.build_info import get_build_info
+from eprjphys.server.coordinator import CoordinatorError, RequestCoordinator
+from eprjphys.server.daemon import (
+    build_status_payload,
+    validate_stop_request,
+)
+from eprjphys.server.ota import (
+    OTA_RESPONSE_HEADERS,
+    OtaBundleStore,
+    is_loopback_host,
+)
+from eprjphys.solvers.dc_ir_25d import (
+    DcIr25DResult,
+    ViaCurrentResult,
+    solve_dc_ir_from_board,
+)
+from eprjphys.solvers.plugin_contract import board_geometry_to_dict
+from eprjphys.solvers.return_path import (
+    BoardReturnPathCrossing,
+    BoardReturnPathReport,
+    ReturnPathIssueKind,
+    scan_board_return_paths,
+)
 from eprjphys.solvers.thermal_25d import (
     CoupledElectroThermal25DResult,
     solve_coupled_electro_thermal_from_board,
 )
 from eprjphys.solvers.via_check import check_via_currents
+from eprjphys.solvers.worker_runner import SolverWorkerError, TerminableSolverRunner
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+    from eprjphys.core.ir import BoardGeometry
 
 DEFAULT_HOST: str = "127.0.0.1"
 DEFAULT_PORT: int = 49620
@@ -88,6 +148,18 @@ ALLOWED_EXTENSIONS: frozenset[str] = frozenset({".epro2", ".epcb2", ".epru"})
 MM_TO_MIL: float = 1.0 / MIL_TO_MM  # 39.37007874015748
 DEFAULT_ZOOM_HALF_SPAN_MIL: float = 120.0
 MAX_HEATMAP_DIM: int = 128
+MAX_RECENT_TIMINGS: int = 64
+
+OTA_ROOT_ENV: str = "EPRJPHYS_OTA_ROOT"
+
+_CORS_ALLOW_HEADERS: str = (
+    "Content-Type, X-Filename, X-Force-Refresh, X-EprjPhys-Client-Id, X-EprjPhys-Build-Stamp, "
+    "X-EprjPhys-Document-Uuid, X-EprjPhys-Expose-Raw, X-EprjPhys-Envelope, "
+    "X-EprjPhys-Target-Client-Id, X-EprjPhys-Target-Document-Uuid, X-Request-Id"
+)
+_CORS_EXPOSE_HEADERS: str = (
+    "X-EprjPhys-Elapsed-Ms, X-EprjPhys-Compute-Ms, X-EprjPhys-Cache-Age-S"
+)
 
 MIN_DX_MM: float = 0.05
 MAX_DX_MM: float = 5.0
@@ -647,8 +719,6 @@ def _build_rails_payload(
     intent: PowerIntent,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Build rail choices with `analyzable`, default flags, and best default rail net."""
-    from eprjphys.cli.main import _pick_default_rail
-
     copper_nets = {p.net for p in board.polygons if p.net} | {t.net for t in board.traces if t.net}
     rails_out: list[dict[str, Any]] = []
     seen_nets: set[str] = set()
@@ -715,7 +785,7 @@ def _build_rails_payload(
 
     default_rail: str | None = None
     try:
-        picked_net, *_ = _pick_default_rail(board, intent)
+        picked_net, *_ = pick_default_rail(board, intent)
         default_rail = picked_net
     except ValueError:
         first_ok = next((r["net"] for r in rails_out if r["analyzable"]), None)
@@ -768,6 +838,11 @@ def _downsample_grid_2d(
 def _flatten_grid_rounded(grid: np.ndarray) -> list[float | None]:
     result = quantize_grid(grid, decimals=PREC_GRID, flatten=True)
     return result if isinstance(result, list) else []
+
+
+def _json_grid_to_ndarray(raw: Any) -> np.ndarray:
+    """Convert a JSON nested list (with None for NaN) to a float64 ndarray."""
+    return np.asarray(raw, dtype=np.float64)
 
 
 def _build_heatmaps_payload(
@@ -832,6 +907,65 @@ def _build_heatmaps_payload(
                 "j_a_mm2": _flatten_grid_rounded(j_ds),
                 "temp_c": temp_flat,
                 "temp_c_null_reason": temp_null_reason,
+            }
+        )
+    return heatmaps
+
+
+def _build_heatmaps_payload_from_dicts(
+    ir_dict: Mapping[str, Any],
+    thermal_dict: Mapping[str, Any] | None,
+) -> list[dict[str, Any]]:
+    x_coords = ir_dict.get("x_coords_mm")
+    y_coords = ir_dict.get("y_coords_mm")
+    voltage_raw = ir_dict.get("voltage_v")
+    j_raw = ir_dict.get("current_density_a_per_mm2")
+    if not x_coords or not y_coords or voltage_raw is None or j_raw is None:
+        return []
+
+    dx_mm = float(ir_dict["dx_mm"])
+    dy_mm = float(ir_dict["dy_mm"])
+    ref_v = float(ir_dict["reference_voltage_v"])
+    x0 = float(x_coords[0]) - 0.5 * dx_mm
+    y0 = float(y_coords[0]) - 0.5 * dy_mm
+
+    voltage_arr = _json_grid_to_ndarray(voltage_raw)
+    j_arr = _json_grid_to_ndarray(j_raw)
+
+    thermal_by_layer: dict[str, np.ndarray] = {}
+    if thermal_dict is not None and thermal_dict.get("temperature_c") is not None:
+        temp_arr = _json_grid_to_ndarray(thermal_dict["temperature_c"])
+        for idx, lname in enumerate(thermal_dict.get("layer_names", ())):
+            thermal_by_layer[str(lname)] = temp_arr[idx]
+
+    heatmaps: list[dict[str, Any]] = []
+    for idx, lname in enumerate(ir_dict.get("layer_names", ())):
+        lname_str = str(lname)
+        v_map = voltage_arr[idx]
+        drop_mv = (ref_v - v_map) * 1.0e3
+        j_map = j_arr[idx]
+
+        drop_ds, dx_ds, dy_ds, _, _ = _downsample_grid_2d(drop_mv, dx_mm, dy_mm)
+        j_ds, _, _, _, _ = _downsample_grid_2d(j_map, dx_mm, dy_mm)
+        ny_ds, nx_ds = drop_ds.shape
+
+        temp_flat: list[float | None] | None = None
+        if lname_str in thermal_by_layer:
+            t_ds, _, _, _, _ = _downsample_grid_2d(thermal_by_layer[lname_str], dx_mm, dy_mm)
+            if t_ds.shape == (ny_ds, nx_ds):
+                temp_flat = _flatten_grid_rounded(t_ds)
+
+        heatmaps.append(
+            {
+                "layer": lname_str,
+                "nx": int(nx_ds),
+                "ny": int(ny_ds),
+                "origin_mm": [round(x0, 3), round(y0, 3)],
+                "dx_mm": round(float(dx_ds), 4),
+                "dy_mm": round(float(dy_ds), 4),
+                "drop_mv": _flatten_grid_rounded(drop_ds),
+                "j_a_mm2": _flatten_grid_rounded(j_ds),
+                "temp_c": temp_flat,
             }
         )
     return heatmaps
@@ -916,8 +1050,6 @@ def _resolve_cached_rail_inputs(
     entry: CachedBoardEntry,
     req: dict[str, Any],
 ) -> tuple[str, list[str], list[str], float, float]:
-    from eprjphys.cli.main import _pick_default_rail
-
     board = entry.board
     intent = entry.intent
     net_raw = req.get("net")
@@ -926,7 +1058,7 @@ def _resolve_cached_rail_inputs(
     net_str = net_raw.strip() if isinstance(net_raw, str) and net_raw.strip() else None
 
     if net_str is None:
-        target_net, auto_src, auto_snk, auto_v, auto_i = _pick_default_rail(board, intent)
+        target_net, auto_src, auto_snk, auto_v, auto_i = pick_default_rail(board, intent)
     else:
         target_net = net_str
         matching = next((r for r in intent.rails if r.net == net_str), None)
@@ -940,8 +1072,11 @@ def _resolve_cached_rail_inputs(
             else []
         ) or [r for r in pad_refs if r not in auto_src]
         if not auto_snk and len(auto_src) >= 2:
-            auto_snk = auto_src[1:]
-            auto_src = auto_src[:1]
+            primary_src = auto_src[:1]
+            auto_snk = list(
+                dict.fromkeys([*auto_src[1:], *(r for r in pad_refs if r not in primary_src)])
+            )
+            auto_src = primary_src
         auto_v = (
             float(matching.nominal_voltage_v)
             if (matching and matching.nominal_voltage_v is not None)
@@ -1035,6 +1170,95 @@ def _resolve_cached_rail_inputs(
         else float(auto_i)
     )
     return target_net, final_src, final_snk, voltage_v, current_a
+
+
+def _format_patches_payload(patch_res: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    patches_payload = []
+    for p in patch_res.patches:
+        native_ok = p.kind in _NATIVE_VIA_PATCH_KINDS
+        if native_ok:
+            px_mm = float(p.params["x_mm"])
+            py_mm = float(p.params["y_mm"])
+            drill_mm = float(p.params.get("drill_mm", 0.3))
+            pad_mm = float(p.params.get("pad_mm", max(drill_mm * 2.0, 0.5)))
+            hole_mil = max(round(drill_mm * MM_TO_MIL, 2), 4.0)
+            diameter_mil = max(round(pad_mm * MM_TO_MIL, 2), round(hole_mil + 4.0, 2))
+            if diameter_mil <= hole_mil:
+                diameter_mil = round(hole_mil + 4.0, 2)
+        else:
+            start = p.params.get("start_mm", (0.0, 0.0))
+            end = p.params.get("end_mm", (0.0, 0.0))
+            px_mm = 0.5 * (float(start[0]) + float(end[0]))
+            py_mm = 0.5 * (float(start[1]) + float(end[1]))
+            hole_mil = None
+            diameter_mil = None
+
+        pdesc = describe_patch(
+            kind=p.kind.value,
+            net=p.net,
+            layer=p.layer,
+            x_mm=px_mm,
+            y_mm=py_mm,
+            native_supported=native_ok,
+            params=dict(p.params),
+        )
+        patches_payload.append(
+            {
+                "patch_id": p.patch_id,
+                "kind": p.kind.value,
+                "kind_label": pdesc["kind_label"],
+                "net": p.net,
+                "layer": p.layer,
+                "layer_display": pdesc["layer_display"],
+                "start_layer": p.params.get("start_layer"),
+                "end_layer": p.params.get("end_layer"),
+                "description": p.rationale or f"{p.kind.value} on {p.net} ({p.layer})",
+                "title": pdesc["title"],
+                "explanation": pdesc["explanation"],
+                "fix_suggestion": pdesc["fix_suggestion"],
+                "x_mm": _q0(px_mm, PREC_MM),
+                "y_mm": _q0(py_mm, PREC_MM),
+                "x_mil": _mm_to_mil(px_mm),
+                "y_mil": _mm_to_mil(py_mm),
+                "hole_mil": hole_mil,
+                "diameter_mil": diameter_mil,
+                "zoom_box_mil": _zoom_box_mil(px_mm, py_mm),
+                "native_supported": native_ok,
+            }
+        )
+
+    downgraded_payload = []
+    for d in patch_res.downgrade_advice:
+        ddesc = describe_downgraded(
+            kind=d.kind.value,
+            net=d.net,
+            layer=d.layer,
+            x_mm=float(d.x_mm),
+            y_mm=float(d.y_mm),
+            blocking_reason=d.blocking_reason,
+        )
+        downgraded_payload.append(
+            {
+                "candidate_id": d.candidate_id,
+                "kind": d.kind.value,
+                "kind_label": ddesc["kind_label"],
+                "net": d.net,
+                "layer": d.layer,
+                "layer_display": ddesc["layer_display"],
+                "x_mm": _q0(d.x_mm, PREC_MM),
+                "y_mm": _q0(d.y_mm, PREC_MM),
+                "x_mil": _mm_to_mil(d.x_mm),
+                "y_mil": _mm_to_mil(d.y_mm),
+                "zoom_box_mil": _zoom_box_mil(d.x_mm, d.y_mm),
+                "blocking_reason": d.blocking_reason,
+                "blocking_reason_label": ddesc["blocking_reason_label"],
+                "advice": d.advice,
+                "title": ddesc["title"],
+                "explanation": ddesc["explanation"],
+                "fix_suggestion": ddesc["fix_suggestion"],
+            }
+        )
+    return patches_payload, downgraded_payload
 
 
 def _build_analysis_cache_key(
@@ -1481,91 +1705,7 @@ def _compute_full_analysis_payload(
                 }
             )
 
-    patches_payload = []
-    for p in patch_res.patches:
-        native_ok = p.kind in _NATIVE_VIA_PATCH_KINDS
-        if native_ok:
-            px_mm = float(p.params["x_mm"])
-            py_mm = float(p.params["y_mm"])
-            drill_mm = float(p.params.get("drill_mm", 0.3))
-            pad_mm = float(p.params.get("pad_mm", max(drill_mm * 2.0, 0.5)))
-            hole_mil = max(round(drill_mm * MM_TO_MIL, 2), 4.0)
-            diameter_mil = max(round(pad_mm * MM_TO_MIL, 2), round(hole_mil + 4.0, 2))
-            if diameter_mil <= hole_mil:
-                diameter_mil = round(hole_mil + 4.0, 2)
-        else:
-            start = p.params.get("start_mm", (0.0, 0.0))
-            end = p.params.get("end_mm", (0.0, 0.0))
-            px_mm = 0.5 * (float(start[0]) + float(end[0]))
-            py_mm = 0.5 * (float(start[1]) + float(end[1]))
-            hole_mil = None
-            diameter_mil = None
-
-        pdesc = describe_patch(
-            kind=p.kind.value,
-            net=p.net,
-            layer=p.layer,
-            x_mm=px_mm,
-            y_mm=py_mm,
-            native_supported=native_ok,
-            params=dict(p.params),
-        )
-        patches_payload.append(
-            {
-                "patch_id": p.patch_id,
-                "kind": p.kind.value,
-                "kind_label": pdesc["kind_label"],
-                "net": p.net,
-                "layer": p.layer,
-                "layer_display": pdesc["layer_display"],
-                "start_layer": p.params.get("start_layer"),
-                "end_layer": p.params.get("end_layer"),
-                "description": p.rationale or f"{p.kind.value} on {p.net} ({p.layer})",
-                "title": pdesc["title"],
-                "explanation": pdesc["explanation"],
-                "fix_suggestion": pdesc["fix_suggestion"],
-                "x_mm": _q0(px_mm, PREC_MM),
-                "y_mm": _q0(py_mm, PREC_MM),
-                "x_mil": _mm_to_mil(px_mm),
-                "y_mil": _mm_to_mil(py_mm),
-                "hole_mil": hole_mil,
-                "diameter_mil": diameter_mil,
-                "zoom_box_mil": _zoom_box_mil(px_mm, py_mm),
-                "native_supported": native_ok,
-            }
-        )
-
-    downgraded_payload = []
-    for d in patch_res.downgrade_advice:
-        ddesc = describe_downgraded(
-            kind=d.kind.value,
-            net=d.net,
-            layer=d.layer,
-            x_mm=float(d.x_mm),
-            y_mm=float(d.y_mm),
-            blocking_reason=d.blocking_reason,
-        )
-        downgraded_payload.append(
-            {
-                "candidate_id": d.candidate_id,
-                "kind": d.kind.value,
-                "kind_label": ddesc["kind_label"],
-                "net": d.net,
-                "layer": d.layer,
-                "layer_display": ddesc["layer_display"],
-                "x_mm": _q0(d.x_mm, PREC_MM),
-                "y_mm": _q0(d.y_mm, PREC_MM),
-                "x_mil": _mm_to_mil(d.x_mm),
-                "y_mil": _mm_to_mil(d.y_mm),
-                "zoom_box_mil": _zoom_box_mil(d.x_mm, d.y_mm),
-                "blocking_reason": d.blocking_reason,
-                "blocking_reason_label": ddesc["blocking_reason_label"],
-                "advice": d.advice,
-                "title": ddesc["title"],
-                "explanation": ddesc["explanation"],
-                "fix_suggestion": ddesc["fix_suggestion"],
-            }
-        )
+    patches_payload, downgraded_payload = _format_patches_payload(patch_res)
 
     max_drop_mv = float(ir_res.max_ir_drop_v) * 1.0e3
     min_voltage_v = float(ir_res.reference_voltage_v - ir_res.max_ir_drop_v)
@@ -1648,6 +1788,7 @@ def _compute_full_analysis_payload(
             "proposed_patches_count": len(patches_payload),
             "skipped_sinks": sorted(ir_res.skipped_sinks),
             "cache_hit": False,
+            "worker_isolated": False,
         },
         "bbox_mm": _board_bbox_list(board),
         "layers": [layer.name for layer in board.copper_layers()],
@@ -1893,23 +2034,406 @@ def _analyze_cached_board(
     return payload
 
 
+def _reconstruct_via_currents(raw_vias: list[dict[str, Any]]) -> list[ViaCurrentResult]:
+    out: list[ViaCurrentResult] = []
+    for item in raw_vias:
+        seg_raw = item.get("segment_currents_a") or {}
+        seg_map: dict[tuple[str, str], float] = {}
+        if isinstance(seg_raw, dict):
+            for key, val in seg_raw.items():
+                if "->" in str(key):
+                    left, right = str(key).split("->", 1)
+                else:
+                    left = right = str(key)
+                seg_map[(left, right)] = float(val)
+        out.append(
+            ViaCurrentResult(
+                via_id=str(item["via_id"]),
+                net=str(item["net"]),
+                x_mm=float(item["x_mm"]),
+                y_mm=float(item["y_mm"]),
+                start_layer=str(item["start_layer"]),
+                end_layer=str(item["end_layer"]),
+                drill_mm=float(item["drill_mm"]),
+                pad_mm=float(item["pad_mm"]),
+                plating_m=float(item["plating_m"]),
+                barrel_length_m=float(item["barrel_length_m"]),
+                resistance_ohm=float(item["resistance_ohm"]),
+                current_a=float(item["current_a"]),
+                joule_power_w=float(item["joule_power_w"]),
+                connected=bool(item.get("connected", True)),
+                segment_currents_a=seg_map,
+            )
+        )
+    return out
+
+
+def _reconstruct_return_path_crossings(
+    raw_crossings: list[dict[str, Any]],
+) -> list[BoardReturnPathCrossing]:
+    out: list[BoardReturnPathCrossing] = []
+    for cr in raw_crossings:
+        kind_raw = str(cr.get("kind", ReturnPathIssueKind.SPLIT_CROSSING.value))
+        try:
+            kind = ReturnPathIssueKind(kind_raw)
+        except ValueError:
+            kind = ReturnPathIssueKind.SPLIT_CROSSING
+        start = cr["start_mm"]
+        end = cr["end_mm"]
+        stitch = cr.get("suggested_stitching_via_mm") or [
+            0.5 * (float(start[0]) + float(end[0])),
+            0.5 * (float(start[1]) + float(end[1])),
+        ]
+        out.append(
+            BoardReturnPathCrossing(
+                net=str(cr["net"]),
+                layer=str(cr["layer"]),
+                ref_layer=str(cr["ref_layer"]),
+                kind=kind,
+                start_mm=(float(start[0]), float(start[1])),
+                end_mm=(float(end[0]), float(end[1])),
+                length_mm=float(cr.get("length_mm", 0.0)),
+                trace_width_mm=float(cr.get("trace_width_mm", 0.0)),
+                severity_score=float(cr.get("severity_score", 0.0)),
+                suggested_stitching_via_mm=(float(stitch[0]), float(stitch[1])),
+                stitching_net=str(cr.get("stitching_net", "GND")),
+                reference_layers_checked=tuple(
+                    str(layer) for layer in cr.get("reference_layers_checked", ())
+                ),
+                note=str(cr.get("note", "")),
+            )
+        )
+    return out
+
+
+def _analyze_cached_board_via_worker(
+    cache: BoardCache,
+    req: dict[str, Any],
+    *,
+    solver_runner: TerminableSolverRunner,
+) -> dict[str, Any]:
+    """Run `/api/v1/analyze` through the isolated `TerminableSolverRunner`."""
+    t0 = time.perf_counter()
+    token = str(req.get("board_token") or "").strip()
+    if not token:
+        raise ValueError("Missing required field 'board_token'.")
+    entry = cache.get(token)
+    if entry is None:
+        raise BoardTokenNotFoundError(
+            f"Unknown or evicted board_token '{token}'. Re-run /api/v1/inspect."
+        )
+
+    target_net, srcs, snks, voltage_v, current_a = _resolve_cached_rail_inputs(entry, req)
+    dx_mm = float(req.get("dx_mm", 0.5))
+    if dx_mm <= 0.0:
+        raise ValueError("dx_mm must be positive.")
+    coupled = bool(req.get("coupled", False))
+    skip_return_path = bool(req.get("skip_return_path", False))
+    top_n = max(1, int(req.get("top_n", 10)))
+    ambient_temp_c = float(req.get("ambient_temp_c", 25.0))
+    explicit_sinks = isinstance(req.get("sink_refs"), list) and len(req["sink_refs"]) > 0
+    worker_timeout_raw = req.get("worker_timeout_ms")
+    worker_timeout_ms = None if worker_timeout_raw is None else worker_timeout_raw
+
+    board = entry.board
+    board_dict = board_geometry_to_dict(board)
+
+    solver_payload: dict[str, Any] = {
+        "board": board_dict,
+        "net": target_net,
+        "source_refs": srcs,
+        "sink_refs": snks,
+        "v_source": voltage_v,
+        "total_current_a": current_a,
+        "dx_mm": dx_mm,
+        "dy_mm": dx_mm,
+        "top_n_hotspots": top_n,
+        "auto_coarsen": True,
+        "ignore_disconnected_sinks": not explicit_sinks,
+    }
+
+    thermal_dict: dict[str, Any] | None = None
+    if coupled:
+        solver_payload["ambient_temp_c"] = ambient_temp_c
+        coupled_dict = solver_runner.run(
+            "thermal_25d",
+            "solve_coupled_from_board",
+            solver_payload,
+            timeout_ms=worker_timeout_ms,
+            include_fields=True,
+        )
+        ir_dict = coupled_dict["final_ir_result"]
+        thermal_dict = coupled_dict["thermal_result"]
+        via_rep_dict = coupled_dict["via_check"]
+        via_top_overloaded = list(via_rep_dict.get("top_overloaded", ()))
+        overloaded_vias_count = int(via_rep_dict.get("overloaded_count", 0))
+        peak_temp_c = (
+            round(float(thermal_dict["peak_temp_c"]), 3)
+            if thermal_dict.get("peak_temp_c") is not None
+            else None
+        )
+    else:
+        solver_payload["temp_c"] = ambient_temp_c
+        ir_dict = solver_runner.run(
+            "dc_ir_25d",
+            "solve_from_board",
+            solver_payload,
+            timeout_ms=worker_timeout_ms,
+            include_fields=True,
+        )
+        via_objs = _reconstruct_via_currents(list(ir_dict.get("via_currents", ())))
+        via_rep = check_via_currents(via_objs, ambient_temp_c=ambient_temp_c, top_n=top_n)
+        via_top_overloaded = [asdict(v) for v in via_rep.top_overloaded]
+        overloaded_vias_count = int(via_rep.overloaded_count)
+        peak_temp_c = None
+
+    rp_dict: dict[str, Any] | None = None
+    rp_crossings_objs: list[BoardReturnPathCrossing] = []
+    if not skip_return_path:
+        rp_dict = solver_runner.run(
+            "return_path",
+            "scan_board",
+            {"board": board_dict},
+            timeout_ms=worker_timeout_ms,
+        )
+        rp_crossings_objs = _reconstruct_return_path_crossings(
+            list(rp_dict.get("crossings", ()))[:top_n]
+        )
+
+    ir_hs = [
+        IrDropHotspot(
+            net=target_net,
+            layer=str(h["layer"]),
+            x_mm=float(h["x_mm"]),
+            y_mm=float(h["y_mm"]),
+            current_density_a_per_mm2=float(h["current_density_a_per_mm2"]),
+            ir_drop_mv=float(h["ir_drop_mv"]),
+        )
+        for h in ir_dict.get("hotspots", ())
+    ]
+    th_hs = (
+        [
+            PatchThermalHotspot(
+                layer=str(h["layer"]),
+                x_mm=float(h["x_mm"]),
+                y_mm=float(h["y_mm"]),
+                temp_c=float(h["temperature_c"]),
+                temp_rise_c=float(h["temp_rise_c"]),
+                net=target_net,
+            )
+            for h in thermal_dict.get("hotspots", ())
+        ]
+        if thermal_dict is not None
+        else []
+    )
+    via_pad_lookup = {
+        (round(float(v["x_mm"]), 3), round(float(v["y_mm"]), 3)): float(v["pad_mm"])
+        for v in ir_dict.get("via_currents", ())
+    }
+    ov_specs = [
+        OverloadedViaSpec(
+            net=str(v.get("net") or target_net),
+            x_mm=float(v["x_mm"]),
+            y_mm=float(v["y_mm"]),
+            start_layer=str(v["start_layer"]),
+            end_layer=str(v["end_layer"]),
+            current_a=float(v["abs_current_a"]),
+            utilization_ratio=float(v["utilization"]),
+            drill_mm=float(v["drill_mm"]),
+            pad_mm=max(
+                via_pad_lookup.get(
+                    (round(float(v["x_mm"]), 3), round(float(v["y_mm"]), 3)),
+                    float(v["drill_mm"]) * 2.0,
+                ),
+                float(v["drill_mm"]) + 0.25,
+            ),
+        )
+        for v in via_top_overloaded
+        if v.get("status") in {"WARNING", "OVERLOAD"}
+    ]
+    patch_res = generate_additive_patches(
+        board,
+        ir_hotspots=ir_hs,
+        thermal_hotspots=th_hs,
+        overloaded_vias=ov_specs,
+        return_path_crossings=rp_crossings_objs,
+    )
+
+    hotspots_payload = [
+        {
+            "rank": int(h["rank"]),
+            "layer": str(h["layer"]),
+            "x_mm": round(float(h["x_mm"]), 3),
+            "y_mm": round(float(h["y_mm"]), 3),
+            "x_mil": _mm_to_mil(float(h["x_mm"])),
+            "y_mil": _mm_to_mil(float(h["y_mm"])),
+            "zoom_box_mil": _zoom_box_mil(float(h["x_mm"]), float(h["y_mm"])),
+            "current_density_a_mm2": round(float(h["current_density_a_per_mm2"]), 3),
+            "drop_mv": round(float(h["ir_drop_mv"]), 3),
+            "reason": (
+                f"Peak |J|={float(h['current_density_a_per_mm2']):.1f} A/mm^2, "
+                f"IR drop={float(h['ir_drop_mv']):.2f} mV on {h['layer']}"
+            ),
+        }
+        for h in list(ir_dict.get("hotspots", ()))[:top_n]
+    ]
+
+    vias_payload = []
+    for v in via_top_overloaded[:top_n]:
+        vx, vy = float(v["x_mm"]), float(v["y_mm"])
+        drill_mm = float(v["drill_mm"])
+        pad_mm = via_pad_lookup.get((round(vx, 3), round(vy, 3)), drill_mm * 2.0)
+        vias_payload.append(
+            {
+                "via_id": str(v["via_id"]),
+                "net": str(v.get("net") or target_net),
+                "x_mm": round(vx, 3),
+                "y_mm": round(vy, 3),
+                "x_mil": _mm_to_mil(vx),
+                "y_mil": _mm_to_mil(vy),
+                "zoom_box_mil": _zoom_box_mil(vx, vy),
+                "current_a": round(float(v["abs_current_a"]), 4),
+                "max_current_a": round(float(v["rated_current_a"]), 4),
+                "utilization": round(float(v["utilization"]), 3),
+                "drill_mm": round(drill_mm, 3),
+                "pad_mm": round(pad_mm, 3),
+            }
+        )
+
+    rp_payload = []
+    for cr in rp_crossings_objs[:top_n]:
+        mx = 0.5 * (cr.start_mm[0] + cr.end_mm[0])
+        my = 0.5 * (cr.start_mm[1] + cr.end_mm[1])
+        stitch_pt = cr.suggested_stitching_via_mm
+        rp_payload.append(
+            {
+                "net": cr.net,
+                "layer": cr.layer,
+                "ref_layer": cr.ref_layer,
+                "kind": cr.kind.value,
+                "severity": round(float(cr.severity_score), 3),
+                "x_mm": round(float(mx), 3),
+                "y_mm": round(float(my), 3),
+                "x_mil": _mm_to_mil(mx),
+                "y_mil": _mm_to_mil(my),
+                "zoom_box_mil": _zoom_box_mil(mx, my),
+                "stitch_via_mil": (
+                    {
+                        "x_mil": _mm_to_mil(stitch_pt[0]),
+                        "y_mil": _mm_to_mil(stitch_pt[1]),
+                    }
+                    if stitch_pt is not None
+                    else None
+                ),
+                "message": cr.note,
+            }
+        )
+
+    patches_payload, downgraded_payload = _format_patches_payload(patch_res)
+
+    max_ir_drop_v = float(ir_dict.get("max_ir_drop_v") or 0.0)
+    ref_v = float(ir_dict.get("reference_voltage_v") or voltage_v)
+    max_drop_mv = max_ir_drop_v * 1.0e3
+    min_voltage_v = ref_v - max_ir_drop_v
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+    return {
+        "ok": True,
+        "summary": {
+            "net": target_net,
+            "voltage_v": round(voltage_v, 4),
+            "current_a": round(current_a, 4),
+            "max_drop_mv": round(max_drop_mv, 3),
+            "min_voltage_v": round(min_voltage_v, 5),
+            "peak_j_a_per_mm2": round(
+                float(ir_dict.get("peak_current_density_a_per_mm2") or 0.0), 3
+            ),
+            "peak_temp_c": peak_temp_c,
+            "solver_backend": str(ir_dict.get("solver_used") or "worker"),
+            "overloaded_vias_count": overloaded_vias_count,
+            "split_crossings_count": int(rp_dict.get("total_crossings", 0)) if rp_dict else 0,
+            "proposed_patches_count": len(patches_payload),
+            "skipped_sinks": list(ir_dict.get("skipped_sinks", ())),
+            "elapsed_ms": elapsed_ms,
+            "worker_isolated": True,
+        },
+        "bbox_mm": _board_bbox_list(board),
+        "layers": [layer.name for layer in board.copper_layers()],
+        "hotspots": hotspots_payload,
+        "overloaded_vias": vias_payload,
+        "return_path_violations": rp_payload,
+        "patches": patches_payload,
+        "downgraded": downgraded_payload,
+        "heatmaps": _build_heatmaps_payload_from_dicts(ir_dict, thermal_dict),
+    }
+
+
+def _lease_error_http_status(code: str) -> int:
+    if code == "BRIDGE_OFFLINE":
+        return int(HTTPStatus.SERVICE_UNAVAILABLE)
+    if code == "TARGET_CLIENT_NOT_FOUND":
+        return int(HTTPStatus.NOT_FOUND)
+    return int(HTTPStatus.CONFLICT)
+
+
+def _worker_error_http_status(code: str) -> int:
+    if code == "SOLVER_WORKER_TIMEOUT":
+        return int(HTTPStatus.GATEWAY_TIMEOUT)
+    if code == "SOLVER_WORKER_BUSY":
+        return int(HTTPStatus.SERVICE_UNAVAILABLE)
+    if code in {"INVALID_WORKER_TIMEOUT", "SOLVER_WORKER_INVALID_INPUT"}:
+        return int(HTTPStatus.BAD_REQUEST)
+    if code in {"SOLVER_INPUT_SIZE_LIMIT", "SOLVER_RESULT_SIZE_LIMIT"}:
+        return int(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+    return int(HTTPStatus.INTERNAL_SERVER_ERROR)
+
+
+def _coordinator_error_http_status(code: str) -> int:
+    if code in {"RATE_LIMITED", "QUEUE_FULL"}:
+        return int(HTTPStatus.TOO_MANY_REQUESTS)
+    return int(HTTPStatus.SERVICE_UNAVAILABLE)
+
+
+def _augment_peer_dict(peer_dict: dict[str, Any]) -> dict[str, Any]:
+    out = dict(peer_dict)
+    out.setdefault("client_version", peer_dict.get("bridge_version"))
+    return out
+
+
 class BridgeServer(ThreadingHTTPServer):
-    """Multi-threaded HTTP server carrying shared board, return-path, and analysis caches."""
+    """Multi-threaded HTTP bridge integrating caches, daemon, lease, OTA, MCP, and observability."""
 
     allow_reuse_address = True
     daemon_threads = True
 
     def __init__(
         self,
-        server_address: tuple[str, int],
+        host: str | tuple[str, int] = DEFAULT_HOST,
+        port: int = DEFAULT_PORT,
         *,
+        max_cached_boards: int = 8,
+        mcp_handler: Callable[[dict[str, Any], bool], dict[str, Any] | None] | None = None,
+        ota_root: Path | str | None = None,
+        coordinator: RequestCoordinator | None = None,
+        lease_manager: BrokerLeaseManager | None = None,
+        execution_history: ExecutionHistory | None = None,
+        solver_runner: TerminableSolverRunner | None = None,
+        enable_worker_isolation: bool = False,
         cache: BoardCache | None = None,
         analysis_cache: AnalysisCache | None = None,
         cache_dir: Path | str | None = None,
         max_body_bytes: int = MAX_BODY_BYTES,
         quiet: bool = False,
+        ota_store: OtaBundleStore | None = None,
     ) -> None:
-        self.board_cache: BoardCache = cache if cache is not None else BoardCache(max_entries=8)
+        if isinstance(host, tuple):
+            server_address = (str(host[0]), int(host[1]))
+        else:
+            server_address = (str(host), int(port))
+
+        self.board_cache: BoardCache = (
+            cache if cache is not None else BoardCache(max_entries=max_cached_boards)
+        )
         self.analysis_cache: AnalysisCache = (
             analysis_cache
             if analysis_cache is not None
@@ -1922,7 +2446,40 @@ class BridgeServer(ThreadingHTTPServer):
             weakref.WeakValueDictionary()
         )
         self.max_body_bytes: int = int(max_body_bytes)
-        self.quiet: bool = quiet
+        self.quiet: bool = bool(quiet)
+        self.mcp_handler = mcp_handler
+        self.build_info: dict[str, str] = get_build_info()
+
+        resolved_ota_store: OtaBundleStore | None = ota_store
+        if resolved_ota_store is None:
+            if ota_root is not None:
+                resolved_ota_store = OtaBundleStore(ota_root)
+            else:
+                env_ota = os.environ.get(OTA_ROOT_ENV, "").strip()
+                if env_ota:
+                    resolved_ota_store = OtaBundleStore(env_ota)
+        self.ota_store: OtaBundleStore | None = resolved_ota_store
+
+        self.coordinator: RequestCoordinator = (
+            coordinator if coordinator is not None else RequestCoordinator(interval_ms=0)
+        )
+        self.lease_manager: BrokerLeaseManager = (
+            lease_manager if lease_manager is not None else BrokerLeaseManager()
+        )
+        self.execution_history: ExecutionHistory = (
+            execution_history if execution_history is not None else ExecutionHistory()
+        )
+        self.solver_runner: TerminableSolverRunner = (
+            solver_runner if solver_runner is not None else TerminableSolverRunner()
+        )
+        self.enable_worker_isolation: bool = bool(enable_worker_isolation)
+
+        self._state_lock = threading.Lock()
+        self._active_plans: int = 0
+        self._active_requests: int = 0
+        self._shutdown_scheduled: bool = False
+        self._recent_timings: deque[dict[str, Any]] = deque(maxlen=MAX_RECENT_TIMINGS)
+
         super().__init__(server_address, _BridgeRequestHandler)
 
     def get_key_lock(self, cache_key: str) -> threading.Lock:
@@ -1932,6 +2489,85 @@ class BridgeServer(ThreadingHTTPServer):
                 wrapper = _KeyLock()
                 self._key_locks[cache_key] = wrapper
             return wrapper.lock
+
+    @property
+    def host(self) -> str:
+        return str(self.server_address[0])
+
+    @property
+    def port(self) -> int:
+        return int(self.server_address[1])
+
+    @property
+    def active_plans(self) -> int:
+        with self._state_lock:
+            return self._active_plans
+
+    @active_plans.setter
+    def active_plans(self, value: int) -> None:
+        with self._state_lock:
+            self._active_plans = max(0, int(value))
+
+    def pending_requests_count(self) -> int:
+        with self._state_lock:
+            active_http = self._active_requests
+        return active_http + self.lease_manager.pending_count()
+
+    def has_uncertain_state(self) -> bool:
+        return self.lease_manager.has_uncertain_peers()
+
+    @contextmanager
+    def track_active_request(self) -> Iterator[None]:
+        with self._state_lock:
+            self._active_requests += 1
+        try:
+            yield
+        finally:
+            with self._state_lock:
+                self._active_requests = max(0, self._active_requests - 1)
+
+    def record_timing(self, record: dict[str, Any]) -> None:
+        with self._state_lock:
+            self._recent_timings.append(record)
+
+    def recent_timings(self) -> list[dict[str, Any]]:
+        with self._state_lock:
+            items = list(self._recent_timings)
+        items.reverse()
+        return items
+
+    def schedule_shutdown(self, delay_s: float = 0.1) -> bool:
+        """Schedule asynchronous `self.shutdown()` on a daemon timer thread."""
+        with self._state_lock:
+            if self._shutdown_scheduled:
+                return False
+            self._shutdown_scheduled = True
+        timer = threading.Timer(max(0.0, float(delay_s)), self.shutdown)
+        timer.daemon = True
+        timer.start()
+        return True
+
+    def execute_coordinated(
+        self,
+        key: str | None,
+        fn: Callable[[], Any],
+        *,
+        use_cache: bool = True,
+        ttl_ms: int | None = None,
+        interval_ms: int | None = None,
+        completion_to_start: bool | None = None,
+        queue_timeout_ms: int | None = None,
+    ) -> Any:
+        """Delegate a callable through the server's `RequestCoordinator`."""
+        return self.coordinator.execute(
+            key,
+            fn,
+            use_cache=use_cache,
+            ttl_ms=ttl_ms,
+            interval_ms=interval_ms,
+            completion_to_start=completion_to_start,
+            queue_timeout_ms=queue_timeout_ms,
+        )
 
 
 class _BridgeRequestHandler(BaseHTTPRequestHandler):
@@ -1944,31 +2580,42 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
     def _send_cors_headers(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header(
-            "Access-Control-Allow-Headers",
-            "Content-Type, X-Filename, X-Force-Refresh",
-        )
-        self.send_header(
-            "Access-Control-Expose-Headers",
-            "X-EprjPhys-Elapsed-Ms, X-EprjPhys-Compute-Ms, X-EprjPhys-Cache-Age-S",
-        )
+        self.send_header("Access-Control-Allow-Headers", _CORS_ALLOW_HEADERS)
+        self.send_header("Access-Control-Expose-Headers", _CORS_EXPOSE_HEADERS)
         self.send_header("Access-Control-Allow-Private-Network", "true")
         self.send_header("Access-Control-Max-Age", "600")
+
+    def _wants_envelope_response(self) -> bool:
+        return (self.headers.get("X-EprjPhys-Envelope") or "").strip() == "1"
+
+    def _request_session_id(self) -> str:
+        raw = (self.headers.get("X-EprjPhys-Client-Id") or "").strip()
+        return raw if raw else "default"
+
+    def _request_id(self) -> str:
+        raw = (self.headers.get("X-Request-Id") or "").strip()
+        return raw if raw else uuid.uuid4().hex[:16]
 
     def _send_json(
         self,
         status: int,
         payload: dict[str, Any],
         *,
-        extra_headers: dict[str, str] | None = None,
+        extra_headers: Mapping[str, str] | None = None,
+        allow_envelope: bool = True,
     ) -> None:
-        body = dumps_canonical(payload).encode("utf-8")
+        out_payload = (
+            pack_envelope(payload)
+            if (allow_envelope and self._wants_envelope_response())
+            else payload
+        )
+        body = dumps_canonical(out_payload).encode("utf-8")
         try:
             self.send_response(status)
             self._send_cors_headers()
             if extra_headers:
-                for hdr_k, hdr_v in extra_headers.items():
-                    self.send_header(hdr_k, hdr_v)
+                for key, val in extra_headers.items():
+                    self.send_header(key, val)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -2013,7 +2660,6 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             if chunk_size < 0:
                 raise BridgeValidationError("Negative chunk size in chunked request body.")
             if chunk_size == 0:
-                # Drain optional trailers until blank line.
                 while True:
                     trailer = self.rfile.readline(65536)
                     if not trailer or trailer in (b"\r\n", b"\n"):
@@ -2052,6 +2698,79 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             )
         return self.rfile.read(length) if length > 0 else b""
 
+    def _decode_json_object(self, body: bytes, *, allow_empty: bool = False) -> dict[str, Any]:
+        if not body:
+            if allow_empty:
+                return {}
+            raise BridgeValidationError("Missing JSON request body.")
+        decoded = json.loads(body.decode("utf-8"))
+        unpacked = unpack_envelope(decoded)
+        if not isinstance(unpacked, dict):
+            raise BridgeValidationError("Request body must decode to a JSON object.")
+        return unpacked
+
+    def _extract_routing_params(
+        self,
+        data: Mapping[str, Any] | None = None,
+    ) -> tuple[str | None, str | None]:
+        raw_cid = (
+            data.get("target_client_id") if isinstance(data, Mapping) else None
+        ) or self.headers.get("X-EprjPhys-Target-Client-Id")
+        raw_doc = (
+            data.get("target_document_uuid") if isinstance(data, Mapping) else None
+        ) or self.headers.get("X-EprjPhys-Target-Document-Uuid")
+        cid = str(raw_cid).strip() if raw_cid is not None and str(raw_cid).strip() else None
+        doc = str(raw_doc).strip() if raw_doc is not None and str(raw_doc).strip() else None
+        return cid, doc
+
+    @contextmanager
+    def _maybe_enforce_session_routing(
+        self,
+        data: Mapping[str, Any] | None = None,
+        *,
+        force: bool = False,
+    ) -> Iterator[tuple[str | None, int | None]]:
+        target_cid, target_doc = self._extract_routing_params(data)
+        has_routing_params = target_cid is not None or target_doc is not None
+        if not force and not has_routing_params:
+            yield None, None
+            return
+
+        peer, lease_term, _ = self.server.lease_manager.resolve_target(
+            target_client_id=target_cid,
+            target_document_uuid=target_doc,
+        )
+        with routing_context(
+            target_client_id=peer.client_id,
+            target_document_uuid=peer.document_uuid,
+        ):
+            yield peer.client_id, lease_term
+
+    def _record_observability(
+        self,
+        operation: str,
+        *,
+        req_id: str,
+        session_id: str,
+        args_summary: Mapping[str, Any] | None,
+        collector: TimingCollector,
+        status: str = "completed",
+        result: Any = None,
+        error: BaseException | None = None,
+        error_code: str | None = None,
+    ) -> None:
+        timing_record = collector.seal(status=status)
+        self.server.record_timing(timing_record)
+        self.server.execution_history.finish(
+            req_id,
+            session_id=session_id,
+            state=status,
+            result=result,
+            error=error,
+            error_code=error_code,
+        )
+        _ = operation, args_summary
+
     def do_OPTIONS(self) -> None:  # noqa: N802
         try:
             self.send_response(HTTPStatus.NO_CONTENT)
@@ -2062,41 +2781,232 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self) -> None:  # noqa: N802
-        path = urlparse(self.path).path.rstrip("/") or "/"
-        if path == "/health":
-            self._send_json(
-                HTTPStatus.OK,
-                {
-                    "ok": True,
-                    "service": "eprjphys",
-                    "version": __version__,
-                    "solver_stack": _solver_stack_status(),
-                    "cached_boards": len(self.server.board_cache),
-                    "cached_analyses": len(self.server.analysis_cache),
-                    "cache_stats": self.server.analysis_cache.stats(),
-                },
-            )
-            return
-        self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown endpoint: {path}", "NotFound")
-
-    def do_POST(self) -> None:  # noqa: N802
-        path = urlparse(self.path).path.rstrip("/") or "/"
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        query = parse_qs(parsed.query)
+        req_id = self._request_id()
+        session_id = self._request_session_id()
+        collector = TimingCollector(request_id=req_id, path=f"GET {path}")
+        token = activate_timing_collector(collector)
+        self.server.execution_history.start(
+            f"GET {path}",
+            request_id=req_id,
+            session_id=session_id,
+            args={"query_keys": sorted(query.keys())} if query else None,
+        )
+        obs_status = "completed"
+        obs_result: Any = None
+        obs_error: BaseException | None = None
+        obs_error_code: str | None = None
         try:
-            body = self._read_body()
-            if path == "/api/v1/inspect":
-                self._handle_inspect(body)
+            if path == "/health":
+                payload = self._build_health_payload()
+                obs_result = {"ok": True}
+                self._send_json(HTTPStatus.OK, payload)
                 return
+
+            if path == "/status":
+                payload = self._build_daemon_status_payload()
+                obs_result = {"ok": True}
+                self._send_json(HTTPStatus.OK, payload)
+                return
+
+            if path == "/api/v1/sessions":
+                self.server.lease_manager.evict_expired()
+                lease_snap = self._sessions_status_payload()
+                obs_result = {"ok": True, "peer_count": lease_snap["peer_count"]}
+                self._send_json(HTTPStatus.OK, lease_snap)
+                return
+
+            if path == "/api/v1/diagnostics":
+                req_sid = query.get("session_id", [None])[0]
+                payload = self._build_diagnostics_payload(session_id=req_sid)
+                obs_result = {"ok": True}
+                self._send_json(HTTPStatus.OK, payload)
+                return
+
+            if path == "/ota/manifest" or path.startswith("/ota/"):
+                ota_status = self._handle_ota("GET")
+                if ota_status >= 400:
+                    obs_status = "failed"
+                    obs_error_code = f"HTTP_{ota_status}"
+                else:
+                    obs_result = {"ok": True}
+                return
+
+            obs_status = "failed"
+            obs_error_code = "NOT_FOUND"
+            self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown endpoint: {path}", "NotFound")
+        except Exception as exc:
+            obs_status = "failed"
+            obs_error = exc
+            self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, exc)
+        finally:
+            self._record_observability(
+                f"GET {path}",
+                req_id=req_id,
+                session_id=session_id,
+                args_summary=None,
+                collector=collector,
+                status=obs_status,
+                result=obs_result,
+                error=obs_error,
+                error_code=obs_error_code,
+            )
+            reset_timing_collector(token)
+
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        query = parse_qs(parsed.query)
+        req_id = self._request_id()
+        session_id = self._request_session_id()
+        collector = TimingCollector(request_id=req_id, path=f"POST {path}")
+        token = activate_timing_collector(collector)
+        self.server.execution_history.start(
+            f"POST {path}",
+            request_id=req_id,
+            session_id=session_id,
+            args={"content_type": (self.headers.get("Content-Type") or "").split(";")[0].strip()},
+        )
+        obs_status = "completed"
+        obs_result: Any = None
+        obs_error: BaseException | None = None
+        obs_error_code: str | None = None
+        try:
+            if path == "/ota/manifest" or path.startswith("/ota/"):
+                ota_status = self._handle_ota("POST")
+                if ota_status >= 400:
+                    obs_status = "failed"
+                    obs_error_code = f"HTTP_{ota_status}"
+                return
+
+            if path == "/control/stop":
+                self._read_body()
+                status_code, payload = validate_stop_request(
+                    self.headers,
+                    active_plans=self.server.active_plans,
+                    pending_requests=self.server.pending_requests_count(),
+                    has_uncertain=self.server.has_uncertain_state(),
+                )
+                obs_result = payload
+                if status_code >= 400:
+                    obs_status = "failed"
+                    obs_error_code = str(payload.get("error_code") or f"HTTP_{status_code}")
+                self._send_json(status_code, payload)
+                if status_code == int(HTTPStatus.OK):
+                    self.server.schedule_shutdown(delay_s=0.1)
+                return
+
+            body = self._read_body()
+
+            if path == "/mcp":
+                with self.server.track_active_request():
+                    obs_status, obs_result, obs_error_code = self._handle_mcp(body, query)
+                return
+
+            if path == "/api/v1/inspect":
+                with self.server.track_active_request(), collector.span("inspect_board"):
+                    payload = self._handle_inspect(body)
+                    obs_result = {
+                        "ok": True,
+                        "board_token_prefix": str(payload.get("board_token", ""))[:12],
+                    }
+                return
+
             if path == "/api/v1/analyze":
-                self._handle_analyze(body)
+                with self.server.track_active_request(), collector.span("analyze_board"):
+                    payload = self._handle_analyze(body)
+                    obs_result = {
+                        "ok": True,
+                        "net": payload.get("summary", {}).get("net"),
+                        "worker_isolated": payload.get("summary", {}).get("worker_isolated"),
+                    }
                 return
             if path == "/api/v1/cache/clear":
-                self._handle_cache_clear(body)
+                obs_result = self._handle_cache_clear(body)
                 return
+
+            if path == "/api/v1/sessions/register":
+                obs_result = self._handle_session_register(body)
+                return
+
+            if path == "/api/v1/sessions/heartbeat":
+                obs_result = self._handle_session_heartbeat(body)
+                return
+
+            if path == "/api/v1/sessions/context":
+                obs_result = self._handle_session_context(body)
+                return
+
+            if path == "/api/v1/sessions/disconnect":
+                obs_result = self._handle_session_disconnect(body)
+                return
+
+            if path == "/api/v1/sessions/dispatch":
+                obs_result = self._handle_session_dispatch(body)
+                return
+
+            if path == "/api/v1/sessions/complete":
+                obs_result = self._handle_session_complete(body)
+                return
+
+            obs_status = "failed"
+            obs_error_code = "NOT_FOUND"
             self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown endpoint: {path}", "NotFound")
         except OverflowError as exc:
+            obs_status = "failed"
+            obs_error = exc
+            obs_error_code = "PAYLOAD_TOO_LARGE"
             self._send_error_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, exc)
         except BoardTokenNotFoundError as exc:
+            obs_status = "failed"
+            obs_error = exc
+            obs_error_code = "BOARD_TOKEN_NOT_FOUND"
             self._send_error_json(HTTPStatus.NOT_FOUND, exc)
+        except EnvelopeError as exc:
+            obs_status = "failed"
+            obs_error = exc
+            obs_error_code = exc.error_code
+            env = make_error_envelope(
+                exc.error_code,
+                exc.detail_message,
+                retry_safe=False,
+                phase="request_decode",
+                next_action="Send valid JSON inside envelope_json or send a plain JSON object.",
+            )
+            env["error_type"] = "EnvelopeError"
+            self._send_json(HTTPStatus.BAD_REQUEST, env)
+        except LeaseRoutingError as exc:
+            obs_status = "failed"
+            obs_error = exc
+            obs_error_code = exc.code
+            payload = exc.to_dict()
+            payload["error_type"] = "LeaseRoutingError"
+            self._send_json(_lease_error_http_status(exc.code), payload)
+        except CoordinatorError as exc:
+            obs_status = "failed"
+            obs_error = exc
+            obs_error_code = exc.error_code
+            payload = exc.to_envelope()
+            payload["error_type"] = "CoordinatorError"
+            self._send_json(_coordinator_error_http_status(exc.error_code), payload)
+        except SolverWorkerError as exc:
+            obs_status = "failed"
+            obs_error = exc
+            obs_error_code = exc.error_code
+            env = make_error_envelope(
+                exc.error_code,
+                str(exc),
+                retry_safe=exc.error_code in {"SOLVER_WORKER_BUSY", "SOLVER_WORKER_TIMEOUT"},
+                phase="solver_worker",
+                next_action=(
+                    "Reduce grid resolution (increase dx_mm) or increase worker_timeout_ms."
+                ),
+                details=exc.details or None,
+            )
+            env["error_type"] = "SolverWorkerError"
+            self._send_json(_worker_error_http_status(exc.error_code), env)
         except (
             BridgeValidationError,
             ValueError,
@@ -2105,24 +3015,467 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             binascii.Error,
             zipfile.BadZipFile,
         ) as exc:
+            obs_status = "failed"
+            obs_error = exc
+            obs_error_code = "BAD_REQUEST"
             self._send_error_json(HTTPStatus.BAD_REQUEST, exc)
         except Exception as exc:
+            obs_status = "failed"
+            obs_error = exc
+            obs_error_code = "INTERNAL_SERVER_ERROR"
             self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, exc)
+        finally:
+            self._record_observability(
+                f"POST {path}",
+                req_id=req_id,
+                session_id=session_id,
+                args_summary=None,
+                collector=collector,
+                status=obs_status,
+                result=obs_result,
+                error=obs_error,
+                error_code=obs_error_code,
+            )
+            reset_timing_collector(token)
 
-    def _handle_inspect(self, body: bytes) -> None:
+    def _build_health_payload(self) -> dict[str, Any]:
+        build = self.server.build_info
+        return {
+            "ok": True,
+            "service": "eprjphys",
+            "version": __version__,
+            "build_stamp": build["build_stamp"],
+            "git_commit": build["git_commit"],
+            "solver_stack": _solver_stack_status(),
+            "cached_boards": len(self.server.board_cache),
+            "cached_analyses": len(self.server.analysis_cache),
+            "cache_stats": self.server.analysis_cache.stats(),
+            "lease": self.server.lease_manager.status(),
+            "ota_enabled": self.server.ota_store is not None,
+        }
+
+    def _build_daemon_status_payload(self) -> dict[str, Any]:
+        build = self.server.build_info
+        lease_status = self.server.lease_manager.status()
+        peers = [_augment_peer_dict(p) for p in lease_status["peers"]]
+        return build_status_payload(
+            host=self.server.host,
+            port=self.server.port,
+            version=build["version"],
+            extra={
+                "build_stamp": build["build_stamp"],
+                "git_commit": build["git_commit"],
+                "active_plans": self.server.active_plans,
+                "pending_requests": self.server.pending_requests_count(),
+                "has_uncertain": self.server.has_uncertain_state(),
+                "peer_count": lease_status["peer_count"],
+                "active_client_id": lease_status["active_client_id"],
+                "lease_term": lease_status["lease_term"],
+                "peers": peers,
+                "ota_enabled": self.server.ota_store is not None,
+                "mcp_enabled": self.server.mcp_handler is not None,
+            },
+        )
+
+    def _sessions_status_payload(self) -> dict[str, Any]:
+        snap = self.server.lease_manager.status()
+        snap["peers"] = [_augment_peer_dict(p) for p in snap["peers"]]
+        return {"ok": True, **snap}
+
+    def _build_diagnostics_payload(self, *, session_id: str | None = None) -> dict[str, Any]:
+        build = self.server.build_info
+        hist = self.server.execution_history
+        sessions = hist.sessions()
+        if session_id:
+            history = hist.snapshot(session_id)
+            history_by_session = {session_id: history}
+        else:
+            history_by_session = {sid: hist.snapshot(sid) for sid in sessions}
+            merged: list[dict[str, Any]] = []
+            for sid in reversed(sessions):
+                merged.extend(history_by_session[sid])
+            history = merged[:50]
+
+        return {
+            "ok": True,
+            "service": "eprjphys",
+            "version": __version__,
+            "build_stamp": build["build_stamp"],
+            "git_commit": build["git_commit"],
+            "cached_boards": len(self.server.board_cache),
+            "sessions": sessions,
+            "history": history,
+            "history_by_session": history_by_session,
+            "timings": self.server.recent_timings(),
+            "lease": self.server.lease_manager.status(),
+            "coordinator": {
+                "pending_count": self.server.coordinator.pending_count,
+                "cache_size": self.server.coordinator.cache_size,
+                "cooldown_remaining_ms": self.server.coordinator.cooldown_remaining_ms(),
+            },
+            "worker": {
+                "enabled_by_default": self.server.enable_worker_isolation,
+                "active_workers": self.server.solver_runner.active_workers,
+                "max_workers": self.server.solver_runner.max_workers,
+            },
+        }
+
+    def _handle_ota(self, method: str) -> int:
+        client_host = self.client_address[0] if self.client_address else None
+        host_header = self.headers.get("Host")
+        store = self.server.ota_store
+        if store is not None:
+            resp = store.handle_http_request(
+                method,
+                self.path,
+                client_host=client_host,
+                host_header=host_header,
+            )
+            self.send_response(resp.status)
+            self._send_cors_headers()
+            for key, val in resp.headers.items():
+                self.send_header(key, val)
+            self.send_header("Content-Type", resp.content_type)
+            self.send_header("Content-Length", str(len(resp.body)))
+            self.end_headers()
+            self.wfile.write(resp.body)
+            return resp.status
+
+        if (client_host is not None and not is_loopback_host(client_host)) or (
+            host_header is not None and not is_loopback_host(host_header)
+        ):
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {
+                    "ok": False,
+                    "error": "OTA endpoints are restricted to loopback clients.",
+                    "error_type": "OtaLoopbackRequiredError",
+                },
+                extra_headers=OTA_RESPONSE_HEADERS,
+                allow_envelope=False,
+            )
+            return int(HTTPStatus.FORBIDDEN)
+
+        if method.upper() != "GET":
+            headers = dict(OTA_RESPONSE_HEADERS)
+            headers["Allow"] = "GET"
+            self._send_json(
+                HTTPStatus.METHOD_NOT_ALLOWED,
+                {
+                    "ok": False,
+                    "error": "Method not allowed; OTA endpoints accept GET only.",
+                    "error_type": "MethodNotAllowedError",
+                },
+                extra_headers=headers,
+                allow_envelope=False,
+            )
+            return int(HTTPStatus.METHOD_NOT_ALLOWED)
+
+        self._send_json(
+            HTTPStatus.NOT_FOUND,
+            {
+                "ok": False,
+                "error": "OTA bundle store is not configured on this bridge server.",
+                "error_type": "OtaNotConfiguredError",
+            },
+            extra_headers=OTA_RESPONSE_HEADERS,
+            allow_envelope=False,
+        )
+        return int(HTTPStatus.NOT_FOUND)
+
+    def _handle_mcp(
+        self,
+        body: bytes,
+        query: dict[str, list[str]],
+    ) -> tuple[str, Any, str | None]:
+        if not body:
+            err = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {
+                    "code": -32700,
+                    "message": "Parse error: empty JSON-RPC request body.",
+                },
+            }
+            self._send_json(HTTPStatus.BAD_REQUEST, err)
+            return "failed", err, "JSONRPC_PARSE_ERROR"
+
+        try:
+            decoded = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            err = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": f"Parse error: {exc}"},
+            }
+            self._send_json(HTTPStatus.BAD_REQUEST, err)
+            return "failed", err, "JSONRPC_PARSE_ERROR"
+
+        payload = unpack_envelope(decoded)
+        if not isinstance(payload, dict):
+            err = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {
+                    "code": -32600,
+                    "message": "Invalid Request: JSON-RPC payload must be an object.",
+                },
+            }
+            self._send_json(HTTPStatus.BAD_REQUEST, err)
+            return "failed", err, "JSONRPC_INVALID_REQUEST"
+
+        req_id = payload.get("id")
+        expose_raw_hdr = (self.headers.get("X-EprjPhys-Expose-Raw") or "").strip() == "1"
+        expose_raw_qs = "1" in query.get("expose_raw", [])
+        expose_raw = expose_raw_hdr or expose_raw_qs
+
+        handler = self.server.mcp_handler
+        if handler is None:
+            err = {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {
+                    "code": -32601,
+                    "message": "MCP handler is not configured on this bridge server.",
+                    "data": {
+                        "error_code": "MCP_HANDLER_NOT_CONFIGURED",
+                        "executed": False,
+                    },
+                },
+            }
+            self._send_json(HTTPStatus.NOT_IMPLEMENTED, err)
+            return "failed", err, "MCP_HANDLER_NOT_CONFIGURED"
+
+        params = payload.get("params")
+        routing_source: Mapping[str, Any] | None = None
+        if isinstance(params, Mapping):
+            arguments = params.get("arguments")
+            routing_source = arguments if isinstance(arguments, Mapping) else params
+
+        with self._maybe_enforce_session_routing(routing_source):
+            response = handler(payload, expose_raw)
+
+        if response is None:
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self._send_cors_headers()
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return "completed", {"ok": True, "notification": True}, None
+
+        self._send_json(HTTPStatus.OK, response)
+        if isinstance(response, Mapping) and "error" in response:
+            return "failed", {"ok": False, "method": payload.get("method")}, "JSONRPC_ERROR"
+        return "completed", {"ok": True, "method": payload.get("method")}, None
+
+    def _handle_session_register(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body, allow_empty=True)
+        client_id = str(
+            data.get("client_id") or self.headers.get("X-EprjPhys-Client-Id") or ""
+        ).strip()
+        if not client_id:
+            raise ValueError("Missing required field 'client_id'.")
+
+        doc_uuid = data.get("document_uuid")
+        if doc_uuid is None:
+            doc_uuid = self.headers.get("X-EprjPhys-Document-Uuid")
+        doc_type = data.get("document_type")
+        build_stamp = data.get("build_stamp")
+        if build_stamp is None:
+            build_stamp = self.headers.get("X-EprjPhys-Build-Stamp")
+        client_version = data.get("client_version") or data.get("bridge_version")
+        is_ready = bool(data.get("is_ready", True))
+        metadata = data.get("metadata")
+        meta_dict = dict(metadata) if isinstance(metadata, Mapping) else {}
+        if client_version is not None:
+            meta_dict["client_version"] = str(client_version)
+
+        peer, broadcast = self.server.lease_manager.register_peer(
+            client_id,
+            document_uuid=str(doc_uuid) if doc_uuid is not None else None,
+            document_type=str(doc_type) if doc_type is not None else None,
+            is_ready=is_ready,
+            build_stamp=str(build_stamp) if build_stamp is not None else None,
+            bridge_version=str(client_version) if client_version is not None else None,
+            metadata=meta_dict or None,
+        )
+        payload = {
+            "ok": True,
+            "peer": _augment_peer_dict(peer.to_dict()),
+            "role": peer.role,
+            "lease_term": self.server.lease_manager.lease_term,
+            "active_client_id": self.server.lease_manager.active_client_id,
+            "broadcast": asdict(broadcast) if broadcast is not None else None,
+            "status": self.server.lease_manager.status(),
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "client_id": peer.client_id, "role": peer.role}
+
+    def _handle_session_heartbeat(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body, allow_empty=True)
+        client_id = str(
+            data.get("client_id") or self.headers.get("X-EprjPhys-Client-Id") or ""
+        ).strip()
+        if not client_id:
+            raise ValueError("Missing required field 'client_id'.")
+
+        doc_uuid = data.get("document_uuid")
+        doc_type = data.get("document_type")
+        is_ready = data.get("is_ready")
+        peer = self.server.lease_manager.heartbeat(
+            client_id,
+            document_uuid=str(doc_uuid) if doc_uuid is not None else None,
+            document_type=str(doc_type) if doc_type is not None else None,
+            is_ready=bool(is_ready) if is_ready is not None else None,
+        )
+        if data.get("pong"):
+            peer = self.server.lease_manager.record_pong(client_id)
+
+        payload = {
+            "ok": True,
+            "peer": _augment_peer_dict(peer.to_dict()),
+            "lease_term": self.server.lease_manager.lease_term,
+            "active_client_id": self.server.lease_manager.active_client_id,
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "client_id": peer.client_id}
+
+    def _handle_session_context(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body, allow_empty=True)
+        client_id = str(
+            data.get("client_id") or self.headers.get("X-EprjPhys-Client-Id") or ""
+        ).strip()
+        if not client_id:
+            raise ValueError("Missing required field 'client_id'.")
+
+        peer = self.server.lease_manager.update_peer_context(
+            client_id,
+            document_uuid=(
+                str(data["document_uuid"]) if data.get("document_uuid") is not None else None
+            ),
+            document_type=(
+                str(data["document_type"]) if data.get("document_type") is not None else None
+            ),
+            is_ready=bool(data["is_ready"]) if data.get("is_ready") is not None else None,
+            background_job=(
+                str(data["background_job"]) if data.get("background_job") is not None else None
+            ),
+            clear_background_job=bool(data.get("clear_background_job", False)),
+        )
+        payload = {
+            "ok": True,
+            "peer": _augment_peer_dict(peer.to_dict()),
+            "lease_term": self.server.lease_manager.lease_term,
+            "active_client_id": self.server.lease_manager.active_client_id,
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "client_id": peer.client_id}
+
+    def _handle_session_disconnect(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body, allow_empty=True)
+        client_id = str(
+            data.get("client_id") or self.headers.get("X-EprjPhys-Client-Id") or ""
+        ).strip()
+        if not client_id:
+            raise ValueError("Missing required field 'client_id'.")
+
+        reason = str(data.get("reason") or "peer_disconnected")
+        cancelled, broadcast = self.server.lease_manager.disconnect_peer(client_id, reason=reason)
+        payload = {
+            "ok": True,
+            "disconnected": client_id,
+            "cancelled_requests": [req.request_id for req in cancelled],
+            "broadcast": asdict(broadcast) if broadcast is not None else None,
+            "status": self.server.lease_manager.status(),
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "disconnected": client_id}
+
+    def _handle_session_dispatch(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body, allow_empty=True)
+        request_id = str(data.get("request_id") or f"disp-{uuid.uuid4().hex[:12]}").strip()
+        target_cid, target_doc = self._extract_routing_params(data)
+        require_ready = bool(data.get("require_ready", True))
+        allow_concurrent = bool(data.get("allow_concurrent", False))
+        hold_lease = bool(data.get("hold_lease", False))
+
+        dispatch = self.server.lease_manager.begin_request(
+            request_id,
+            target_client_id=target_cid,
+            target_document_uuid=target_doc,
+            require_ready=require_ready,
+            allow_concurrent=allow_concurrent,
+        )
+        if not hold_lease:
+            self.server.lease_manager.complete_request(
+                dispatch.request_id,
+                client_id=dispatch.client_id,
+                lease_term=dispatch.lease_term,
+                result={"dispatched": True},
+            )
+
+        payload = {
+            "ok": True,
+            "request_id": dispatch.request_id,
+            "client_id": dispatch.client_id,
+            "lease_term": dispatch.lease_term,
+            "role": dispatch.role,
+            "document_uuid": dispatch.document_uuid,
+            "promoted": dispatch.promoted,
+            "pending": hold_lease,
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "client_id": dispatch.client_id, "lease_term": dispatch.lease_term}
+
+    def _handle_session_complete(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        request_id = str(data.get("request_id") or "").strip()
+        if not request_id:
+            raise ValueError("Missing required field 'request_id'.")
+
+        if data.get("mark_uncertain"):
+            marked = self.server.lease_manager.mark_uncertain(request_id)
+            payload = {"ok": True, "request_id": request_id, "marked_uncertain": marked}
+            self._send_json(HTTPStatus.OK, payload)
+            return payload
+
+        client_id = str(
+            data.get("client_id") or self.headers.get("X-EprjPhys-Client-Id") or ""
+        ).strip()
+        if not client_id:
+            raise ValueError("Missing required field 'client_id'.")
+        if "lease_term" not in data:
+            raise ValueError("Missing required field 'lease_term'.")
+        lease_term = int(data["lease_term"])
+
+        outcome = self.server.lease_manager.complete_request(
+            request_id,
+            client_id=client_id,
+            lease_term=lease_term,
+            result=data.get("result"),
+        )
+        payload = {
+            "ok": outcome.accepted,
+            "accepted": outcome.accepted,
+            "request_id": outcome.request_id,
+            "client_id": outcome.client_id,
+            "lease_term": outcome.lease_term,
+            "reason": outcome.reason,
+            "cleared_uncertain": outcome.cleared_uncertain,
+        }
+        self._send_json(HTTPStatus.OK if outcome.accepted else HTTPStatus.CONFLICT, payload)
+        return payload
+
+    def _handle_inspect(self, body: bytes) -> dict[str, Any]:
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         header_refresh = (self.headers.get("X-Force-Refresh") or "").strip().lower() in {
             "1",
             "true",
             "yes",
         }
+        routing_data: Mapping[str, Any] | None = None
         if ctype == "application/json":
-            data = json.loads(body.decode("utf-8"))
-            if not isinstance(data, dict):
-                raise BridgeValidationError(
-                    "JSON body must be an object with filename and content_base64.",
-                    error_code="INVALID_FILE",
-                )
+            data = self._decode_json_object(body)
+            routing_data = data
             raw_b64 = data.get("content_base64")
             if not isinstance(raw_b64, str) or not raw_b64.strip():
                 raise BridgeValidationError(
@@ -2142,38 +3495,66 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             filename = self.headers.get("X-Filename") or "board.epro2"
             force_refresh = header_refresh
 
-        payload = _inspect_board_bytes(
-            self.server.board_cache,
-            raw_bytes,
-            filename,
-            force_refresh=force_refresh,
-            return_path_cache=self.server.return_path_cache,
-        )
+        with self._maybe_enforce_session_routing(routing_data):
+            payload = _inspect_board_bytes(
+                self.server.board_cache,
+                raw_bytes,
+                filename,
+                force_refresh=force_refresh,
+                return_path_cache=self.server.return_path_cache,
+            )
         self._send_json(HTTPStatus.OK, payload)
+        return payload
 
-    def _handle_analyze(self, body: bytes) -> None:
+    def _handle_analyze(self, body: bytes) -> dict[str, Any]:
         if not body:
             raise BridgeValidationError("Missing JSON request body for /api/v1/analyze.")
-        data = json.loads(body.decode("utf-8"))
-        if not isinstance(data, dict):
-            raise BridgeValidationError("Analyze payload must be a JSON object.")
-        payload, timing_headers = _analyze_cached_board_with_headers(
-            self.server.board_cache,
-            data,
-            analysis_cache=self.server.analysis_cache,
-            return_path_cache=self.server.return_path_cache,
-            solve_semaphore=self.server.solve_semaphore,
-            key_lock_getter=self.server.get_key_lock,
-        )
-        self._send_json(HTTPStatus.OK, payload, extra_headers=timing_headers)
+        data = self._decode_json_object(body)
+        use_worker = bool(data.get("use_worker", self.server.enable_worker_isolation))
+        coalesce = bool(data.get("coalesce", False))
+        use_cache = bool(data.get("use_cache", False))
 
-    def _handle_cache_clear(self, body: bytes) -> None:
-        data: dict[str, Any] = {}
-        if body:
-            parsed = json.loads(body.decode("utf-8"))
-            if not isinstance(parsed, dict):
-                raise BridgeValidationError("Cache clear payload must be a JSON object.")
-            data = parsed
+        def _run_analysis() -> tuple[dict[str, Any], dict[str, str]]:
+            if use_worker:
+                return (
+                    _analyze_cached_board_via_worker(
+                        self.server.board_cache,
+                        data,
+                        solver_runner=self.server.solver_runner,
+                    ),
+                    {},
+                )
+            return _analyze_cached_board_with_headers(
+                self.server.board_cache,
+                data,
+                analysis_cache=self.server.analysis_cache,
+                return_path_cache=self.server.return_path_cache,
+                solve_semaphore=self.server.solve_semaphore,
+                key_lock_getter=self.server.get_key_lock,
+            )
+
+        coord_key: str | None = None
+        if coalesce or use_cache:
+            key_spec = {
+                k: v
+                for k, v in data.items()
+                if k not in {"coalesce", "use_cache", "target_client_id", "target_document_uuid"}
+            }
+            key_spec["use_worker"] = use_worker
+            coord_key = f"analyze:{canonical_json_fingerprint(key_spec)}"
+
+        with self._maybe_enforce_session_routing(data):
+            payload, timing_headers = self.server.coordinator.execute(
+                coord_key,
+                _run_analysis,
+                use_cache=use_cache,
+            )
+
+        self._send_json(HTTPStatus.OK, payload, extra_headers=timing_headers or None)
+        return payload
+
+    def _handle_cache_clear(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body, allow_empty=True)
 
         board_token = data.get("board_token")
         geometry_hash = data.get("geometry_hash")
@@ -2218,30 +3599,46 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 geometry_hash=gh_clean,
             )
 
-        self._send_json(
-            HTTPStatus.OK,
-            {
-                "ok": True,
-                "cleared_analyses": cleared_analyses,
-                "cleared_boards": cleared_boards,
-                "cleared_return_paths": cleared_rp,
-            },
-        )
+        payload = {
+            "ok": True,
+            "cleared_analyses": cleared_analyses,
+            "cleared_boards": cleared_boards,
+            "cleared_return_paths": cleared_rp,
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return payload
 
 
 def create_bridge_server(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
     *,
+    max_cached_boards: int = 8,
     cache: BoardCache | None = None,
     analysis_cache: AnalysisCache | None = None,
     cache_dir: Path | str | None = None,
     max_body_bytes: int = MAX_BODY_BYTES,
     quiet: bool = False,
+    mcp_handler: Callable[[dict[str, Any], bool], dict[str, Any] | None] | None = None,
+    ota_root: Path | str | None = None,
+    coordinator: RequestCoordinator | None = None,
+    lease_manager: BrokerLeaseManager | None = None,
+    execution_history: ExecutionHistory | None = None,
+    solver_runner: TerminableSolverRunner | None = None,
+    enable_worker_isolation: bool = False,
 ) -> BridgeServer:
     """Instantiate a configured `BridgeServer` (pass `port=0` for an ephemeral test port)."""
     return BridgeServer(
-        (host, int(port)),
+        host,
+        int(port),
+        max_cached_boards=max_cached_boards,
+        mcp_handler=mcp_handler,
+        ota_root=ota_root,
+        coordinator=coordinator,
+        lease_manager=lease_manager,
+        execution_history=execution_history,
+        solver_runner=solver_runner,
+        enable_worker_isolation=enable_worker_isolation,
         cache=cache,
         analysis_cache=analysis_cache,
         cache_dir=cache_dir,
@@ -2256,14 +3653,30 @@ def run_bridge_server(
     *,
     quiet: bool = False,
     cache_dir: Path | str | None = None,
+    max_cached_boards: int = 8,
+    mcp_handler: Callable[[dict[str, Any], bool], dict[str, Any] | None] | None = None,
+    ota_root: Path | str | None = None,
+    coordinator: RequestCoordinator | None = None,
+    lease_manager: BrokerLeaseManager | None = None,
+    execution_history: ExecutionHistory | None = None,
+    solver_runner: TerminableSolverRunner | None = None,
+    enable_worker_isolation: bool = False,
 ) -> int:
     """Start the local HTTP bridge server and block until interrupted (Ctrl+C)."""
     resolved_cache_dir = _default_disk_cache_dir() if cache_dir is None else Path(cache_dir)
     server = create_bridge_server(
         host=host,
         port=port,
-        cache_dir=resolved_cache_dir,
         quiet=quiet,
+        cache_dir=resolved_cache_dir,
+        max_cached_boards=max_cached_boards,
+        mcp_handler=mcp_handler,
+        ota_root=ota_root,
+        coordinator=coordinator,
+        lease_manager=lease_manager,
+        execution_history=execution_history,
+        solver_runner=solver_runner,
+        enable_worker_isolation=enable_worker_isolation,
     )
     bound_host, bound_port = server.server_address[:2]
     print(
@@ -2272,8 +3685,11 @@ def run_bridge_server(
                 "ok": True,
                 "service": "eprjphys",
                 "version": __version__,
+                "build_stamp": server.build_info["build_stamp"],
+                "git_commit": server.build_info["git_commit"],
                 "url": f"http://{bound_host}:{bound_port}",
                 "health": f"http://{bound_host}:{bound_port}/health",
+                "status": f"http://{bound_host}:{bound_port}/status",
                 "cache_dir": str(resolved_cache_dir),
             }
         ),
