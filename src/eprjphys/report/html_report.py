@@ -120,6 +120,44 @@ class PatchViaOverlay:
     note: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class ImpedanceTableRow:
+    """Single-ended controlled-impedance pre-check row (Z0 vs target, length & delay)."""
+
+    net: str
+    layer: str
+    topology: str  # e.g. "microstrip" | "stripline" | "cpwg"
+    width_mm: float
+    z0_ohm: float
+    target_z0_ohm: float
+    deviation_pct: float
+    length_mm: float
+    delay_ps: float
+    passed: bool
+    max_step_ohm: float = 0.0
+    note: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class DiffPairTableRow:
+    """Differential-pair Zdiff vs target and intra-pair length / delay skew row."""
+
+    pair_name: str
+    pos_net: str
+    neg_net: str
+    layer: str
+    width_mm: float
+    gap_mm: float
+    z_diff_ohm: float
+    target_z_diff_ohm: float
+    deviation_pct: float
+    length_skew_mm: float
+    delay_skew_ps: float
+    max_skew_ps: float = 15.0
+    passed: bool = True
+    note: str = ""
+
+
 @dataclass(slots=True)
 class BeforeAfterComparison:
     before_max_ir_drop_mv: float
@@ -151,6 +189,9 @@ class HtmlReportData:
     ambient_temp_c: float = 25.0
     modeling_disclaimer: str = DEFAULT_MODELING_DISCLAIMER
     patch_vias: list[PatchViaOverlay] = field(default_factory=list)
+    impedance_rows: list[ImpedanceTableRow] = field(default_factory=list)
+    diff_pair_rows: list[DiffPairTableRow] = field(default_factory=list)
+    parse_warnings: list[str] = field(default_factory=list)
 
 
 def _sanitize_grid(
@@ -564,6 +605,176 @@ def _render_via_table(vias: Sequence[ViaTableRow]) -> str:
 </section>"""
 
 
+def _fmt_finite(val: float | None, digits: int, signed: bool = False) -> str:
+    """Format a float for HTML display; non-finite / missing values render as `N/A`."""
+    if val is None:
+        return "N/A"
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return "N/A"
+    if not np.isfinite(f):
+        return "N/A"
+    q = _q0(f, digits)
+    return f"{q:+.{digits}f}" if signed else f"{q:.{digits}f}"
+
+
+def _sort_attr(val: float | None) -> str:
+    """Deterministic numeric sort key attribute for client-side table sorting."""
+    if val is None:
+        return ""
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return ""
+    return "" if not np.isfinite(f) else repr(_q0(f, 4))
+
+
+def _render_parse_warnings_banner(warnings: Sequence[str]) -> str:
+    items = [str(w) for w in warnings if str(w).strip()]
+    if not items:
+        return ""
+    lis = "".join(f"<li>{html.escape(w)}</li>" for w in items)
+    return (
+        '<section class="panel parse-warnings" id="parse-warnings-panel">'
+        '<details open>'
+        "<summary><strong>解析告警 (Parse Warnings)</strong> "
+        f'<span class="badge warn">{len(items)}</span> '
+        '<span class="muted">Board import produced warnings &mdash; review before trusting '
+        "results (e.g. poured-copper unit ambiguity, unfilled KiCad zones).</span>"
+        "</summary>"
+        f'<ul class="warn-list">{lis}</ul>'
+        "</details>"
+        "</section>"
+    )
+
+
+def _deviation_badge(deviation_pct: float, passed: bool) -> str:
+    cls = "good" if passed else "bad"
+    label = "PASS" if passed else "FAIL"
+    return (
+        f'<span class="badge {cls}">{_fmt_finite(deviation_pct, 1, signed=True)}%</span> '
+        f'<span class="badge {cls}">{label}</span>'
+    )
+
+
+def _render_si_section(
+    impedance_rows: Sequence[ImpedanceTableRow],
+    diff_pair_rows: Sequence[DiffPairTableRow],
+) -> str:
+    if not impedance_rows and not diff_pair_rows:
+        return ""
+
+    se_sorted = sorted(
+        impedance_rows,
+        key=lambda r: (r.passed, r.net, r.layer, r.topology, _q0(r.width_mm, PREC_MM)),
+    )
+    dp_sorted = sorted(
+        diff_pair_rows,
+        key=lambda r: (r.passed, r.pair_name, r.pos_net, r.neg_net, r.layer),
+    )
+    se_fail = sum(1 for r in impedance_rows if not r.passed)
+    dp_fail = sum(1 for r in diff_pair_rows if not r.passed)
+
+    se_rows_html = []
+    for r in se_sorted:
+        se_rows_html.append(
+            f'<tr class="{"row-pass" if r.passed else "row-fail"}">'
+            f"<td><code>{html.escape(r.net)}</code></td>"
+            f"<td>{html.escape(r.layer)}</td>"
+            f"<td>{html.escape(r.topology)}</td>"
+            f'<td data-sort-value="{_sort_attr(r.width_mm)}">{_fmt_finite(r.width_mm, 3)}</td>'
+            f'<td data-sort-value="{_sort_attr(r.z0_ohm)}">'
+            f"<strong>{_fmt_finite(r.z0_ohm, 1)}</strong> / "
+            f"{_fmt_finite(r.target_z0_ohm, 1)} &Omega;"
+            "</td>"
+            f'<td data-sort-value="{_sort_attr(abs(r.deviation_pct))}">'
+            f"{_deviation_badge(r.deviation_pct, r.passed)}</td>"
+            f'<td data-sort-value="{_sort_attr(r.max_step_ohm)}">'
+            f"{_fmt_finite(r.max_step_ohm, 1)} &Omega;</td>"
+            f'<td data-sort-value="{_sort_attr(r.length_mm)}">{_fmt_finite(r.length_mm, 2)} mm</td>'
+            f'<td data-sort-value="{_sort_attr(r.delay_ps)}">{_fmt_finite(r.delay_ps, 1)} ps</td>'
+            f"<td>{html.escape(r.note)}</td>"
+            "</tr>"
+        )
+    se_body = "".join(se_rows_html) or (
+        '<tr><td colspan="10" class="muted">No single-ended controlled-impedance nets.</td></tr>'
+    )
+
+    dp_rows_html = []
+    for r in dp_sorted:
+        skew_ok = abs(r.delay_skew_ps) <= abs(r.max_skew_ps) + 1.0e-9
+        skew_cls = "good" if skew_ok else "bad"
+        dp_rows_html.append(
+            f'<tr class="{"row-pass" if r.passed else "row-fail"}">'
+            f"<td><strong>{html.escape(r.pair_name)}</strong></td>"
+            f"<td><code>{html.escape(r.pos_net)}</code> / "
+            f"<code>{html.escape(r.neg_net)}</code></td>"
+            f"<td>{html.escape(r.layer)}</td>"
+            f'<td data-sort-value="{_sort_attr(r.width_mm)}">'
+            f"{_fmt_finite(r.width_mm, 3)} / {_fmt_finite(r.gap_mm, 3)}</td>"
+            f'<td data-sort-value="{_sort_attr(r.z_diff_ohm)}">'
+            f"<strong>{_fmt_finite(r.z_diff_ohm, 1)}</strong> / "
+            f"{_fmt_finite(r.target_z_diff_ohm, 1)} &Omega;</td>"
+            f'<td data-sort-value="{_sort_attr(abs(r.deviation_pct))}">'
+            f"{_deviation_badge(r.deviation_pct, r.passed)}</td>"
+            f'<td data-sort-value="{_sort_attr(abs(r.length_skew_mm))}">'
+            f"{_fmt_finite(r.length_skew_mm, 3)} mm</td>"
+            f'<td data-sort-value="{_sort_attr(abs(r.delay_skew_ps))}">'
+            f'<span class="badge {skew_cls}">{_fmt_finite(r.delay_skew_ps, 1)} ps</span>'
+            f' <span class="muted">/ &le;{_fmt_finite(r.max_skew_ps, 1)} ps</span></td>'
+            f"<td>{html.escape(r.note)}</td>"
+            "</tr>"
+        )
+    dp_body = "".join(dp_rows_html) or (
+        '<tr><td colspan="9" class="muted">No differential pairs detected.</td></tr>'
+    )
+
+    se_tally_cls = "bad" if se_fail else "good"
+    dp_tally_cls = "bad" if dp_fail else "good"
+    se_n = len(impedance_rows)
+    dp_n = len(diff_pair_rows)
+    return f"""<section class="panel" id="si-impedance-panel">
+  <h2>高速阻抗与差分等长预检 (SI Impedance &amp; Diff-Pair Skew)</h2>
+  <p class="meta">
+    Closed-form 2D cross-section estimates (microstrip / stripline) for pre-layout screening;
+    click any column header to sort.
+    <span class="badge {se_tally_cls}">Single-ended: {se_n - se_fail}/{se_n} pass</span>
+    <span class="badge {dp_tally_cls}">Diff pairs: {dp_n - dp_fail}/{dp_n} pass</span>
+  </p>
+  <h3>单端阻抗 (Single-Ended Z0)</h3>
+  <div class="table-wrap">
+    <table class="si-sortable" id="si-impedance-table">
+      <thead>
+        <tr>
+          <th data-sort="text">Net</th><th data-sort="text">Layer</th>
+          <th data-sort="text">Topology</th><th data-sort="num">Width (mm)</th>
+          <th data-sort="num">Z0 / Target</th><th data-sort="num">Deviation</th>
+          <th data-sort="num">Max Step</th><th data-sort="num">Length</th>
+          <th data-sort="num">Delay</th><th data-sort="text">Notes</th>
+        </tr>
+      </thead>
+      <tbody>{se_body}</tbody>
+    </table>
+  </div>
+  <h3>差分对 (Differential Pairs Zdiff &amp; Skew)</h3>
+  <div class="table-wrap">
+    <table class="si-sortable" id="si-diffpair-table">
+      <thead>
+        <tr>
+          <th data-sort="text">Pair</th><th data-sort="text">P / N Nets</th>
+          <th data-sort="text">Layer</th><th data-sort="num">W / Gap (mm)</th>
+          <th data-sort="num">Zdiff / Target</th><th data-sort="num">Deviation</th>
+          <th data-sort="num">Length Skew</th><th data-sort="num">Delay Skew</th>
+          <th data-sort="text">Notes</th>
+        </tr>
+      </thead>
+      <tbody>{dp_body}</tbody>
+    </table>
+  </div>
+</section>"""
+
+
 def render_interactive_html_report(
     data: HtmlReportData,
     out_path: Path | None = None,
@@ -578,6 +789,8 @@ def render_interactive_html_report(
     comparison_html = _render_comparison_section(data.comparison)
     hotspots_html = _render_hotspot_table(data.hotspots)
     vias_html = _render_via_table(data.overloaded_vias)
+    parse_warnings_html = _render_parse_warnings_banner(data.parse_warnings)
+    si_html = _render_si_section(data.impedance_rows, data.diff_pair_rows)
 
     doc = f"""<!doctype html>
 <html lang="en">
@@ -780,6 +993,17 @@ def render_interactive_html_report(
       color: #fde68a;
     }}
     .muted {{ color: var(--muted); }}
+    .parse-warnings {{
+      border-color: rgba(245, 158, 11, 0.55);
+      background: rgba(245, 158, 11, 0.08);
+    }}
+    .parse-warnings summary {{ cursor: pointer; color: #fde68a; }}
+    .warn-list {{ margin: 8px 0 0; padding-left: 18px; font-size: 0.85rem; color: #fde68a; }}
+    .warn-list li {{ margin-bottom: 4px; word-break: break-word; }}
+    table.si-sortable th[data-sort] {{ cursor: pointer; user-select: none; }}
+    table.si-sortable th[data-sort]::after {{ content: " \\2195"; color: var(--muted); }}
+    tr.row-fail td:first-child {{ box-shadow: inset 3px 0 0 var(--bad); }}
+    tr.row-pass td:first-child {{ box-shadow: inset 3px 0 0 var(--good); }}
   </style>
 </head>
 <body>
@@ -790,6 +1014,8 @@ def render_interactive_html_report(
       (origin=&apos;lower&apos;) &bull; Ambient {data.ambient_temp_c:.1f} &deg;C
     </div>
   </header>
+
+  {parse_warnings_html}
 
   <section class="panel" id="heatmap-panel">
     <h2>Interactive Layer Heatmap &amp; Return-Path Inspector</h2>
@@ -822,6 +1048,7 @@ def render_interactive_html_report(
   {comparison_html}
   {hotspots_html}
   {vias_html}
+  {si_html}
 
   <section class="panel" id="modeling-boundary-disclaimer">
     <h2>Modeling Boundary &amp; Scope Disclaimer</h2>
@@ -1093,6 +1320,38 @@ def render_interactive_html_report(
 
       renderTabs();
       draw();
+
+      // Click-to-sort for SI impedance / diff-pair tables (no-op when absent).
+      document.querySelectorAll("table.si-sortable").forEach((table) => {{
+        const headers = table.querySelectorAll("th[data-sort]");
+        headers.forEach((th, colIdx) => {{
+          th.addEventListener("click", () => {{
+            const tbody = table.tBodies[0];
+            if (!tbody) return;
+            const rows = Array.from(tbody.rows).filter((r) => r.cells.length > 1);
+            const numeric = th.getAttribute("data-sort") === "num";
+            const dir = th.getAttribute("data-dir") === "asc" ? "desc" : "asc";
+            headers.forEach((h) => h.removeAttribute("data-dir"));
+            th.setAttribute("data-dir", dir);
+            const keyOf = (row) => {{
+              const cell = row.cells[colIdx];
+              if (!cell) return numeric ? -Infinity : "";
+              if (numeric) {{
+                const v = parseFloat(cell.getAttribute("data-sort-value") || "");
+                return Number.isFinite(v) ? v : -Infinity;
+              }}
+              return (cell.textContent || "").trim().toLowerCase();
+            }};
+            rows.sort((a, b) => {{
+              const ka = keyOf(a);
+              const kb = keyOf(b);
+              const cmp = ka < kb ? -1 : (ka > kb ? 1 : 0);
+              return dir === "asc" ? cmp : -cmp;
+            }});
+            rows.forEach((r) => tbody.appendChild(r));
+          }});
+        }});
+      }});
     }})();
   </script>
 </body>
