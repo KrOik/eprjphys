@@ -6,6 +6,7 @@ import json
 import math
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -777,6 +778,112 @@ def test_inner_plane_antipad_protects_adjacent_high_speed_return_path() -> None:
     ok2, reason2 = verify_patch_clearance(board, antipad_only_patch)
     assert ok2 is False
     assert reason2 == "inner_plane_antipad_return_path:Inner1_GND"
+
+
+def test_patch_generator_strtree_scales_fast_on_dense_board() -> None:
+    """STRtree spatial index must keep patch generation sub-second on dense boards."""
+    traces = [
+        TraceSegment(
+            net=f"SIG_{i % 60}",
+            layer="TopLayer" if i % 2 == 0 else "BottomLayer",
+            start_mm=(float(i % 100), float((i // 100) * 1.5)),
+            end_mm=(float(i % 100) + 0.8, float((i // 100) * 1.5)),
+            width_mm=0.15,
+        )
+        for i in range(4000)
+    ]
+    traces.append(
+        TraceSegment(
+            net="VCC_3V3",
+            layer="TopLayer",
+            start_mm=(120.0, 20.0),
+            end_mm=(135.0, 20.0),
+            width_mm=0.4,
+        )
+    )
+    pads = [
+        Pad(
+            refdes=f"R{i}",
+            pin="1",
+            net=f"SIG_{i % 60}",
+            layer="TopLayer",
+            x_mm=float(i % 80),
+            y_mm=float((i // 80) * 2.0),
+            width_mm=0.6,
+            height_mm=0.6,
+        )
+        for i in range(1000)
+    ]
+    vias = [
+        Via(
+            net=f"SIG_{i % 60}",
+            x_mm=float(i % 50) * 1.8,
+            y_mm=float((i // 50) * 2.0),
+            drill_mm=0.25,
+            pad_mm=0.5,
+            start_layer="TopLayer",
+            end_layer="BottomLayer",
+        )
+        for i in range(500)
+    ]
+    board = BoardGeometry(
+        name="dense_perf_board",
+        stackup=[
+            StackupLayer(name="TopLayer", index=1, kind="copper", thickness_m=35.0e-6),
+            StackupLayer(name="Inner1_GND", index=2, kind="copper", thickness_m=17.5e-6),
+            StackupLayer(name="Inner2_PWR", index=3, kind="copper", thickness_m=17.5e-6),
+            StackupLayer(name="BottomLayer", index=4, kind="copper", thickness_m=35.0e-6),
+        ],
+        nets={
+            "GND": NetInfo(name="GND", is_ground=True),
+            "VCC_3V3": NetInfo(name="VCC_3V3", is_power=True),
+        },
+        polygons=[
+            CopperPolygon(
+                net="GND",
+                layer="Inner1_GND",
+                exterior_mm=((0.0, 0.0), (150.0, 0.0), (150.0, 80.0), (0.0, 80.0)),
+            )
+        ],
+        traces=traces,
+        pads=pads,
+        vias=vias,
+    )
+
+    t0 = time.perf_counter()
+    res = generate_additive_patches(
+        board,
+        ir_hotspots=[
+            IrDropHotspot(
+                net="VCC_3V3",
+                layer="TopLayer",
+                x_mm=125.0,
+                y_mm=20.0,
+                current_density_a_per_mm2=45.0,
+            )
+        ],
+        thermal_hotspots=[
+            ThermalHotspot(
+                layer="TopLayer", x_mm=130.0, y_mm=50.0 + i * 2.5, temp_c=85.0, net="GND"
+            )
+            for i in range(10)
+        ],
+        overloaded_vias=[
+            OverloadedViaSpec(
+                net="VCC_3V3",
+                x_mm=120.0 + i * 2.5,
+                y_mm=35.0,
+                start_layer="TopLayer",
+                end_layer="Inner2_PWR",
+                current_a=2.5,
+                utilization_ratio=1.3,
+            )
+            for i in range(5)
+        ],
+    )
+    elapsed_s = time.perf_counter() - t0
+    assert elapsed_s < 1.5, f"STRtree patch generation too slow: {elapsed_s:.3f}s"
+    assert len(res.patches) >= 10
 
 
 # ---------------------------------------------------------------------------

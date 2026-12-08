@@ -133,6 +133,7 @@ class DcIr25DResult:
     solver_used: str
     residual_norm: float
     reference_voltage_v: float
+    skipped_sinks: tuple[str, ...] = ()
 
     def layer_voltage(self, layer: str) -> np.ndarray:
         return self.voltage_v[self.layer_names.index(layer)]
@@ -287,6 +288,152 @@ def _resolve_layer_z_mm(
     return tuple(i * step for i in range(n))
 
 
+def _iter_geom_parts(geom: BaseGeometry) -> list[BaseGeometry]:
+    """Flatten MultiPolygon / GeometryCollection into leaf geometries."""
+    if geom.is_empty:
+        return []
+    if hasattr(geom, "geoms"):
+        parts: list[BaseGeometry] = []
+        for sub in geom.geoms:  # type: ignore[attr-defined]
+            parts.extend(_iter_geom_parts(sub))
+        return parts
+    return [geom]
+
+
+def _rasterize_part_boxes(
+    part: BaseGeometry,
+    mask: np.ndarray,
+    x_coords_mm: np.ndarray,
+    y_coords_mm: np.ndarray,
+    dx_mm: float,
+    dy_mm: float,
+    *,
+    fallback_nearest: bool = False,
+) -> None:
+    """Mark cells whose interior overlaps a small/narrow or zero-area geometry."""
+    ny, nx = mask.shape
+    minx, miny, maxx, maxy = part.bounds
+    x_origin = float(x_coords_mm[0]) - 0.5 * dx_mm
+    y_origin = float(y_coords_mm[0]) - 0.5 * dy_mm
+    c0 = max(0, int(math.floor((minx - x_origin) / dx_mm)) - 1)
+    c1 = min(nx, int(math.ceil((maxx - x_origin) / dx_mm)) + 1)
+    r0 = max(0, int(math.floor((miny - y_origin) / dy_mm)) - 1)
+    r1 = min(ny, int(math.ceil((maxy - y_origin) / dy_mm)) + 1)
+    if c0 >= c1 or r0 >= r1:
+        return
+
+    xs_sub = x_coords_mm[c0:c1]
+    ys_sub = y_coords_mm[r0:r1]
+    xx, yy = np.meshgrid(xs_sub, ys_sub)
+
+    if part.area > 0.0:
+        # Shrink cell boxes slightly so touching neighbor cells are never bloated.
+        shrink = min(dx_mm, dy_mm) * 1.0e-4
+        cell_boxes = shapely.box(
+            xx - 0.5 * dx_mm + shrink,
+            yy - 0.5 * dy_mm + shrink,
+            xx + 0.5 * dx_mm - shrink,
+            yy + 0.5 * dy_mm - shrink,
+        )
+        sub_mask = shapely.intersects(part, cell_boxes)
+        if np.any(sub_mask):
+            mask[r0:r1, c0:c1] |= sub_mask
+            return
+
+    eps = 1.0e-9
+    cell_boxes = shapely.box(
+        xx - 0.5 * dx_mm - eps,
+        yy - 0.5 * dy_mm - eps,
+        xx + 0.5 * dx_mm + eps,
+        yy + 0.5 * dy_mm + eps,
+    )
+    sub_mask = shapely.intersects(part, cell_boxes)
+    if np.any(sub_mask):
+        mask[r0:r1, c0:c1] |= sub_mask
+        return
+
+    if fallback_nearest or part.area > 0.0:
+        pt = part.representative_point()
+        c_near = int(np.clip(np.argmin(np.abs(x_coords_mm - pt.x)), 0, nx - 1))
+        r_near = int(np.clip(np.argmin(np.abs(y_coords_mm - pt.y)), 0, ny - 1))
+        mask[r_near, c_near] = True
+
+
+def _rasterize_trace_supercover(
+    item: Any,
+    mask: np.ndarray,
+    x_coords_mm: np.ndarray,
+    y_coords_mm: np.ndarray,
+    dx_mm: float,
+    dy_mm: float,
+) -> None:
+    """4-connected Amanatides-Woo DDA rasterization of a trace centerline.
+
+    Guarantees thin horizontal, vertical, and diagonal (e.g. 45-degree) traces
+    never sever on coarse grids while adding zero width bloat to wide traces.
+    """
+    if isinstance(item, TraceSegment):
+        coords: list[Point2D] = [item.start_mm, item.end_mm]
+    elif isinstance(item, tuple) and len(item) == 3:
+        coords = [(float(item[0][0]), float(item[0][1])), (float(item[1][0]), float(item[1][1]))]
+    elif isinstance(item, LineString):
+        coords = [(float(x), float(y)) for x, y in item.coords]
+    else:
+        return
+
+    ny, nx = mask.shape
+    x_origin = float(x_coords_mm[0]) - 0.5 * dx_mm
+    y_origin = float(y_coords_mm[0]) - 0.5 * dy_mm
+
+    for (x0, y0), (x1, y1) in zip(coords[:-1], coords[1:], strict=True):
+        fx0 = (float(x0) - x_origin) / dx_mm
+        fy0 = (float(y0) - y_origin) / dy_mm
+        fx1 = (float(x1) - x_origin) / dx_mm
+        fy1 = (float(y1) - y_origin) / dy_mm
+
+        c = int(np.clip(math.floor(fx0), 0, nx - 1))
+        r = int(np.clip(math.floor(fy0), 0, ny - 1))
+        c1 = int(np.clip(math.floor(fx1), 0, nx - 1))
+        r1 = int(np.clip(math.floor(fy1), 0, ny - 1))
+
+        mask[r, c] = True
+        if c == c1 and r == r1:
+            continue
+
+        dfx = fx1 - fx0
+        dfy = fy1 - fy0
+        step_c = 1 if c1 > c else (-1 if c1 < c else 0)
+        step_r = 1 if r1 > r else (-1 if r1 < r else 0)
+
+        if step_c != 0 and abs(dfx) > 1.0e-12:
+            next_x = float(c + 1) if step_c > 0 else float(c)
+            t_max_x = abs((next_x - fx0) / dfx)
+            t_delta_x = abs(1.0 / dfx)
+        else:
+            t_max_x = math.inf
+            t_delta_x = math.inf
+
+        if step_r != 0 and abs(dfy) > 1.0e-12:
+            next_y = float(r + 1) if step_r > 0 else float(r)
+            t_max_y = abs((next_y - fy0) / dfy)
+            t_delta_y = abs(1.0 / dfy)
+        else:
+            t_max_y = math.inf
+            t_delta_y = math.inf
+
+        max_steps = abs(c1 - c) + abs(r1 - r)
+        for _ in range(max_steps):
+            if c != c1 and (r == r1 or t_max_x <= t_max_y):
+                c += step_c
+                t_max_x += t_delta_x
+            elif r != r1:
+                r += step_r
+                t_max_y += t_delta_y
+            else:
+                break
+            mask[r, c] = True
+
+
 def _rasterize_geometry(
     geom: BaseGeometry,
     x_coords_mm: np.ndarray,
@@ -295,7 +442,7 @@ def _rasterize_geometry(
     dy_mm: float,
     fallback_nearest: bool = False,
 ) -> np.ndarray:
-    """Fast vectorized rasterization of a Shapely geometry onto cell centers."""
+    """Fast vectorized rasterization preserving both large pours and sub-cell features."""
     ny = len(y_coords_mm)
     nx = len(x_coords_mm)
     mask = np.zeros((ny, nx), dtype=bool)
@@ -304,10 +451,12 @@ def _rasterize_geometry(
 
     minx, miny, maxx, maxy = geom.bounds
     eps = 1.0e-9
-    c0 = max(0, int(math.floor((minx - (x_coords_mm[0] - 0.5 * dx_mm)) / dx_mm)) - 1)
-    c1 = min(nx, int(math.ceil((maxx - (x_coords_mm[0] - 0.5 * dx_mm)) / dx_mm)) + 1)
-    r0 = max(0, int(math.floor((miny - (y_coords_mm[0] - 0.5 * dy_mm)) / dy_mm)) - 1)
-    r1 = min(ny, int(math.ceil((maxy - (y_coords_mm[0] - 0.5 * dy_mm)) / dy_mm)) + 1)
+    x_origin = float(x_coords_mm[0]) - 0.5 * dx_mm
+    y_origin = float(y_coords_mm[0]) - 0.5 * dy_mm
+    c0 = max(0, int(math.floor((minx - x_origin) / dx_mm)) - 1)
+    c1 = min(nx, int(math.ceil((maxx - x_origin) / dx_mm)) + 1)
+    r0 = max(0, int(math.floor((miny - y_origin) / dy_mm)) - 1)
+    r1 = min(ny, int(math.ceil((maxy - y_origin) / dy_mm)) + 1)
     if c0 >= c1 or r0 >= r1:
         return mask
 
@@ -317,27 +466,34 @@ def _rasterize_geometry(
 
     if geom.area > 0.0:
         buffered = geom.buffer(eps)
-        sub_mask = shapely.contains_xy(buffered, xx, yy)
-        if np.any(sub_mask):
-            mask[r0:r1, c0:c1] = sub_mask
-            return mask
+        mask[r0:r1, c0:c1] |= shapely.contains_xy(buffered, xx, yy)
 
-    # Zero-area geometry (Point/LineString) or sub-cell polygon: check exact cell-box intersection.
-    cell_boxes = shapely.box(
-        xx - 0.5 * dx_mm - eps,
-        yy - 0.5 * dy_mm - eps,
-        xx + 0.5 * dx_mm + eps,
-        yy + 0.5 * dy_mm + eps,
-    )
-    sub_mask = shapely.intersects(geom, cell_boxes)
-    if np.any(sub_mask):
-        mask[r0:r1, c0:c1] = sub_mask
-        return mask
+    # Ensure every sub-cell, narrow, or zero-area component (e.g. 0402 pads, thin strips)
+    # is preserved even when mixed with large copper pours in the same MultiPolygon.
+    small_x = 2.0 * dx_mm
+    small_y = 2.0 * dy_mm
+    for part in _iter_geom_parts(geom):
+        p_minx, p_miny, p_maxx, p_maxy = part.bounds
+        is_narrow_or_small = (
+            part.area == 0.0
+            or (p_maxx - p_minx) < small_x
+            or (p_maxy - p_miny) < small_y
+        )
+        if is_narrow_or_small:
+            _rasterize_part_boxes(
+                part,
+                mask,
+                x_coords_mm,
+                y_coords_mm,
+                dx_mm,
+                dy_mm,
+                fallback_nearest=fallback_nearest,
+            )
 
-    if fallback_nearest:
-        centroid = geom.centroid
-        c_near = int(np.clip(np.argmin(np.abs(x_coords_mm - centroid.x)), 0, nx - 1))
-        r_near = int(np.clip(np.argmin(np.abs(y_coords_mm - centroid.y)), 0, ny - 1))
+    if not np.any(mask) and fallback_nearest:
+        pt = geom.representative_point()
+        c_near = int(np.clip(np.argmin(np.abs(x_coords_mm - pt.x)), 0, nx - 1))
+        r_near = int(np.clip(np.argmin(np.abs(y_coords_mm - pt.y)), 0, ny - 1))
         mask[r_near, c_near] = True
     return mask
 
@@ -508,6 +664,7 @@ def solve_dc_ir_25d(
     solver: str = "auto",
     amg_threshold: int = 4_000,
     trace_cap_style: str = "round",
+    ignore_disconnected_sinks: bool = False,
 ) -> DcIr25DResult:
     """Solve coupled multi-layer 2.5D DC conduction with via barrels and island exclusion."""
     if not layers:
@@ -540,25 +697,35 @@ def solve_dc_ir_25d(
     # Build cleaned Shapely copper geometry per layer (unless direct masks were provided).
     has_direct_masks = all(spec.copper_mask is not None for spec in layer_specs)
     layer_geoms: list[BaseGeometry] = []
+    layer_antipad_geoms: list[BaseGeometry] = []
+    layer_small_polys: list[list[BaseGeometry]] = []
     if not has_direct_masks:
         for spec in layer_specs:
             parts: list[BaseGeometry] = []
+            poly_geoms: list[BaseGeometry] = []
             for p in spec.polygons:
                 g = _to_polygon_geom(p)
                 if not g.is_empty:
                     parts.append(g)
+                    poly_geoms.append(g)
             for t in spec.traces:
                 g = _trace_to_polygon(t, cap_style=trace_cap_style)
                 if not g.is_empty:
                     parts.append(g)
             copper_geom = _extract_polygonal(unary_union(parts)) if parts else Polygon()
 
-            if not copper_geom.is_empty and spec.antipads:
+            antipad_union: BaseGeometry = Polygon()
+            if spec.antipads:
                 voids = [_to_polygon_geom(ap) for ap in spec.antipads]
                 voids = [v for v in voids if not v.is_empty]
                 if voids:
-                    copper_geom = _extract_polygonal(copper_geom.difference(unary_union(voids)))
+                    antipad_union = _extract_polygonal(unary_union(voids))
+                    if not copper_geom.is_empty and not antipad_union.is_empty:
+                        copper_geom = _extract_polygonal(copper_geom.difference(antipad_union))
+
             layer_geoms.append(copper_geom)
+            layer_antipad_geoms.append(antipad_union)
+            layer_small_polys.append(poly_geoms)
 
     # Determine grid dimensions and enforce memory guard.
     if has_direct_masks:
@@ -617,11 +784,47 @@ def solve_dc_ir_25d(
         x_coords_mm = xmin + (np.arange(nx, dtype=np.float64) + 0.5) * dx_mm
         y_coords_mm = ymin + (np.arange(ny, dtype=np.float64) + 0.5) * dy_mm
         copper_mask = np.zeros((n_layers, ny, nx), dtype=bool)
-        for l_idx, geom in enumerate(layer_geoms):
+        small_x = 2.0 * dx_mm
+        small_y = 2.0 * dy_mm
+        for l_idx, (spec, geom, ap_geom, raw_polys) in enumerate(
+            zip(
+                layer_specs,
+                layer_geoms,
+                layer_antipad_geoms,
+                layer_small_polys,
+                strict=True,
+            )
+        ):
             if not geom.is_empty:
                 copper_mask[l_idx] = _rasterize_geometry(
                     geom, x_coords_mm, y_coords_mm, dx_mm, dy_mm
                 )
+            # Preserve sub-cell pads/peninsulas even if unioned into a larger polygon.
+            for p_geom in raw_polys:
+                p_minx, p_miny, p_maxx, p_maxy = p_geom.bounds
+                if (p_maxx - p_minx) < small_x or (p_maxy - p_miny) < small_y:
+                    p_eff = (
+                        _extract_polygonal(p_geom.difference(ap_geom))
+                        if not ap_geom.is_empty and p_geom.intersects(ap_geom)
+                        else p_geom
+                    )
+                    if not p_eff.is_empty:
+                        _rasterize_part_boxes(
+                            p_eff, copper_mask[l_idx], x_coords_mm, y_coords_mm, dx_mm, dy_mm
+                        )
+            # Preserve 4-connected continuity of thin/diagonal traces on coarse grids.
+            if spec.traces:
+                trace_mask = np.zeros((ny, nx), dtype=bool)
+                for tr in spec.traces:
+                    _rasterize_trace_supercover(
+                        tr, trace_mask, x_coords_mm, y_coords_mm, dx_mm, dy_mm
+                    )
+                if not ap_geom.is_empty:
+                    ap_mask = _rasterize_geometry(
+                        ap_geom, x_coords_mm, y_coords_mm, dx_mm, dy_mm
+                    )
+                    trace_mask &= ~ap_mask
+                copper_mask[l_idx] |= trace_mask
 
     if not np.any(copper_mask):
         raise ValueError("Rasterized copper mask is empty on all layers.")
@@ -866,18 +1069,36 @@ def solve_dc_ir_25d(
     # Verify sinks are electrically reachable and assemble injected current per copper cell.
     cell_current_inj = np.zeros(n_copper, dtype=np.float64)
     active_sink_entries: list[tuple[TerminalSpec, int, np.ndarray]] = []
+    skipped_sinks: list[str] = []
+    requested_sink_current = sum(float(term.current_a) for term, _, _ in sink_entries)
+
     for term, l_idx, overlap in sink_entries:
         act_overlap = overlap & active_mask[l_idx]
         n_sink_cells = int(np.count_nonzero(act_overlap))
         if n_sink_cells == 0:
+            if ignore_disconnected_sinks:
+                skipped_sinks.append(term.name)
+                continue
             raise ValueError(
                 f"Sink terminal {term.name!r} on layer {term.layer!r} is electrically "
                 "disconnected from all voltage sources."
             )
         active_sink_entries.append((term, l_idx, act_overlap))
+
+    if not active_sink_entries:
+        raise ValueError("All sink terminals are electrically disconnected from voltage sources.")
+
+    connected_sink_current = sum(float(term.current_a) for term, _, _ in active_sink_entries)
+    if skipped_sinks and abs(connected_sink_current) > 0.0:
+        current_scale = requested_sink_current / connected_sink_current
+    else:
+        current_scale = 1.0
+
+    for term, l_idx, act_overlap in active_sink_entries:
+        n_sink_cells = int(np.count_nonzero(act_overlap))
         sink_cids = cell_id[l_idx, act_overlap]
         # Positive sink current_a extracts current from the net (negative injection).
-        cell_current_inj[sink_cids] -= float(term.current_a) / float(n_sink_cells)
+        cell_current_inj[sink_cids] -= (float(term.current_a) * current_scale) / float(n_sink_cells)
 
     # Build strictly SPD linear system on unknown (active non-source) nodes via Dirichlet elim.
     is_dirichlet_cell = np.zeros(n_copper, dtype=bool)
@@ -1113,10 +1334,12 @@ def solve_dc_ir_25d(
     ir_drops = v_ref - voltage_v[active_mask]
     max_ir_drop_v = float(np.max(ir_drops))
 
-    total_sink_current = sum(float(term.current_a) for term, _, _ in active_sink_entries)
+    total_sink_current = sum(
+        float(term.current_a) * current_scale for term, _, _ in active_sink_entries
+    )
     if abs(total_sink_current) > 0.0:
         weighted_sink_v = sum(
-            float(term.current_a) * float(np.mean(voltage_v[l_idx, act_overlap]))
+            (float(term.current_a) * current_scale) * float(np.mean(voltage_v[l_idx, act_overlap]))
             for term, l_idx, act_overlap in active_sink_entries
         ) / total_sink_current
         sink_avg_ir_drop_v = float(v_ref - weighted_sink_v)
@@ -1173,6 +1396,7 @@ def solve_dc_ir_25d(
         solver_used=solver_used,
         residual_norm=residual_norm,
         reference_voltage_v=v_ref,
+        skipped_sinks=tuple(skipped_sinks),
     )
 
 
@@ -1224,6 +1448,7 @@ def solve_dc_ir_from_board(
     max_grid_cells: int = 500_000,
     auto_coarsen: bool = False,
     solver: str = "auto",
+    ignore_disconnected_sinks: bool = False,
 ) -> DcIr25DResult:
     """Build multi-layer specs from a BoardGeometry for a target net and run 2.5D DC IR-Drop."""
     copper_layers = board.copper_layers()
@@ -1240,7 +1465,42 @@ def solve_dc_ir_from_board(
 
     layer_specs: list[LayerCopperSpec] = []
     for l_i, layer in enumerate(copper_layers):
-        polys: list[Any] = list(board.polygons_on_layer(layer.name, net=net))
+        # Carve foreign-net via antipads into raw pours only (not same-net pads/traces),
+        # pre-filtered by pour bounding box for fast scaling on dense BGA boards.
+        raw_pours = list(board.polygons_on_layer(layer.name, net=net))
+        polys: list[Any] = []
+        if subtract_foreign_via_antipads and raw_pours:
+            pour_geoms = [_to_polygon_geom(p) for p in raw_pours]
+            pour_geoms = [g for g in pour_geoms if not g.is_empty]
+            if pour_geoms:
+                p_minx = min(g.bounds[0] for g in pour_geoms)
+                p_miny = min(g.bounds[1] for g in pour_geoms)
+                p_maxx = max(g.bounds[2] for g in pour_geoms)
+                p_maxy = max(g.bounds[3] for g in pour_geoms)
+                layer_voids: list[BaseGeometry] = []
+                for fvia in foreign_vias:
+                    if fvia.start_layer in layer_idx_map and fvia.end_layer in layer_idx_map:
+                        lo = min(layer_idx_map[fvia.start_layer], layer_idx_map[fvia.end_layer])
+                        hi = max(layer_idx_map[fvia.start_layer], layer_idx_map[fvia.end_layer])
+                        if lo <= l_i <= hi:
+                            r_ap = (
+                                max(0.5 * fvia.pad_mm, 0.5 * fvia.drill_mm) + antipad_clearance_mm
+                            )
+                            if (
+                                p_minx - r_ap <= fvia.x_mm <= p_maxx + r_ap
+                                and p_miny - r_ap <= fvia.y_mm <= p_maxy + r_ap
+                            ):
+                                layer_voids.append(Point(fvia.x_mm, fvia.y_mm).buffer(r_ap, 12))
+                merged_pour = _extract_polygonal(unary_union(pour_geoms))
+                if layer_voids and not merged_pour.is_empty:
+                    merged_pour = _extract_polygonal(
+                        merged_pour.difference(unary_union(layer_voids))
+                    )
+                if not merged_pour.is_empty:
+                    polys.append(merged_pour)
+        else:
+            polys.extend(raw_pours)
+
         traces = [t for t in board.traces if t.net == net and t.layer == layer.name]
         # Include same-net pads and same-net via pads as copper on this layer.
         for pad in board.pads:
@@ -1254,23 +1514,13 @@ def solve_dc_ir_from_board(
                     # Add via pad on start/end layers so traces/pours attach cleanly.
                     polys.append((via.x_mm, via.y_mm, 0.5 * via.pad_mm))
 
-        antipads: list[Any] = []
-        if subtract_foreign_via_antipads:
-            for fvia in foreign_vias:
-                if fvia.start_layer in layer_idx_map and fvia.end_layer in layer_idx_map:
-                    lo = min(layer_idx_map[fvia.start_layer], layer_idx_map[fvia.end_layer])
-                    hi = max(layer_idx_map[fvia.start_layer], layer_idx_map[fvia.end_layer])
-                    if lo <= l_i <= hi:
-                        r_ap = max(0.5 * fvia.pad_mm, 0.5 * fvia.drill_mm) + antipad_clearance_mm
-                        antipads.append((fvia.x_mm, fvia.y_mm, r_ap))
-
         layer_specs.append(
             LayerCopperSpec(
                 name=layer.name,
                 thickness_m=layer.thickness_m,
                 polygons=polys,
                 traces=traces,
-                antipads=antipads,
+                antipads=(),
                 z_mm=z_map.get(layer.name),
             )
         )
@@ -1323,4 +1573,5 @@ def solve_dc_ir_from_board(
         max_grid_cells=max_grid_cells,
         auto_coarsen=auto_coarsen,
         solver=solver,
+        ignore_disconnected_sinks=ignore_disconnected_sinks,
     )

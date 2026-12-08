@@ -8,22 +8,31 @@ Generates non-destructive `AdditivePatch` proposals for all four `PatchKind`s:
 
 Every candidate coordinate and width is snapped to the board mil grid BEFORE
 Shapely collision verification against `KeepoutRegion`s (`REGION`), foreign-net
-copper/pads/vias, and inner-plane antipad clearances. Blocked candidates are
+copper/pads/vias, and inner-plane antipad clearances. Uses per-layer
+`shapely.STRtree` indices and prepared geometries (`shapely.prepare`) for fast
+local bounding-box queries on dense multi-layer boards. Blocked candidates are
 downgraded into non-destructive engineering advice (`DowngradedRecommendation`).
 """
 
 from __future__ import annotations
 
 import math
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from shapely import make_valid
-from shapely.geometry import LineString, Point, Polygon
+from shapely import STRtree, make_valid, prepare
+from shapely.geometry import LineString, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
-from shapely.ops import unary_union
 
-from eprjphys.core.ir import BoardGeometry, Pad, Point2D, TraceSegment, Via
+from eprjphys.core.ir import (
+    BoardGeometry,
+    CopperPolygon,
+    Pad,
+    Point2D,
+    TraceSegment,
+    Via,
+)
 from eprjphys.core.units import MIL_TO_MM
 from eprjphys.patching.models import AdditivePatch, PatchKind
 from eprjphys.solvers.return_path import (
@@ -142,130 +151,442 @@ def _clean_poly(
     poly = Polygon(exterior_mm, valid_holes)
     if poly.is_empty:
         return None
-    cleaned = make_valid(poly)
-    return None if cleaned.is_empty else cleaned
+    cleaned = poly if poly.is_valid else make_valid(poly)
+    if cleaned.is_empty:
+        return None
+    prepare(cleaned)
+    return cleaned
+
+
+def _exterior_bbox(exterior_mm: Sequence[Point2D]) -> BaseGeometry | None:
+    if len(exterior_mm) < 3:
+        return None
+    xs = [pt[0] for pt in exterior_mm]
+    ys = [pt[1] for pt in exterior_mm]
+    return box(min(xs), min(ys), max(xs), max(ys))
 
 
 def _pad_box(pad: Pad) -> Polygon:
     hx = max(pad.width_mm / 2.0, 1.0e-4)
     hy = max(pad.height_mm / 2.0, 1.0e-4)
-    return Polygon(
-        [
-            (pad.x_mm - hx, pad.y_mm - hy),
-            (pad.x_mm + hx, pad.y_mm - hy),
-            (pad.x_mm + hx, pad.y_mm + hy),
-            (pad.x_mm - hx, pad.y_mm + hy),
-        ]
-    )
+    return box(pad.x_mm - hx, pad.y_mm - hy, pad.x_mm + hx, pad.y_mm + hy)
 
 
-def _layer_matches(item_layer: str, target_layer: str) -> bool:
-    low = item_layer.strip().lower()
-    return item_layer == target_layer or low in {"all", "*", "multilayer"}
+def _is_global_layer(layer: str) -> bool:
+    return layer.strip().lower() in {"all", "*", "multilayer"}
 
 
 def _copper_layer_span(
-    board: BoardGeometry,
+    ordered_layers: list[str],
     start_layer: str | None = None,
     end_layer: str | None = None,
 ) -> list[str]:
-    ordered = [layer.name for layer in board.copper_layers()]
-    if not ordered:
+    if not ordered_layers:
         layers = [name for name in (start_layer, end_layer) if name]
         return list(dict.fromkeys(layers)) or ["TopLayer"]
     if start_layer is None or end_layer is None:
-        return ordered
-    if start_layer in ordered and end_layer in ordered:
-        i0, i1 = ordered.index(start_layer), ordered.index(end_layer)
+        return ordered_layers
+    if start_layer in ordered_layers and end_layer in ordered_layers:
+        i0, i1 = ordered_layers.index(start_layer), ordered_layers.index(end_layer)
         lo, hi = (i0, i1) if i0 <= i1 else (i1, i0)
-        return ordered[lo : hi + 1]
-    return ordered
+        return ordered_layers[lo : hi + 1]
+    return ordered_layers
 
 
-def _via_spans_layer(via: Via, layer: str, ordered_layers: list[str]) -> bool:
-    if via.start_layer == layer or via.end_layer == layer:
-        return True
-    if (
-        via.start_layer in ordered_layers
-        and via.end_layer in ordered_layers
-        and layer in ordered_layers
-    ):
-        i0 = ordered_layers.index(via.start_layer)
-        i1 = ordered_layers.index(via.end_layer)
-        idx = ordered_layers.index(layer)
-        lo, hi = (i0, i1) if i0 <= i1 else (i1, i0)
-        return lo <= idx <= hi
-    return True
+def _via_layer_range(via: Via, layer_idx: dict[str, int]) -> tuple[int, int] | None:
+    i0 = layer_idx.get(via.start_layer)
+    i1 = layer_idx.get(via.end_layer)
+    if i0 is None or i1 is None:
+        return None
+    return (i0, i1) if i0 <= i1 else (i1, i0)
 
 
-def _keepout_obstacles(board: BoardGeometry, layer: str) -> BaseGeometry | None:
-    geoms: list[BaseGeometry] = []
-    for ko in board.keepouts:
-        if _layer_matches(ko.layer, layer):
+class _BoardSpatialIndex:
+    """Per-layer `shapely.STRtree` index built once for O(log N) clearance checks."""
+
+    def __init__(self, board: BoardGeometry) -> None:
+        self.board = board
+        self.ordered_layers: list[str] = [layer.name for layer in board.copper_layers()]
+        self.layer_idx: dict[str, int] = {
+            name: idx for idx, name in enumerate(self.ordered_layers)
+        }
+        self.outer_layers: set[str] = (
+            {self.ordered_layers[0], self.ordered_layers[-1]}
+            if len(self.ordered_layers) >= 2
+            else set(self.ordered_layers)
+        )
+        self.adj_layers_map: dict[str, tuple[str, ...]] = adjacent_copper_layers(board)
+
+        # Global via spatial index (point tree + exact Euclidean radius lookup).
+        self._vias: list[Via] = list(board.vias)
+        self._via_ranges: list[tuple[int, int] | None] = [
+            _via_layer_range(v, self.layer_idx) for v in self._vias
+        ]
+        self._max_via_half_pad: float = max(
+            (max(v.pad_mm / 2.0, 1.0e-4) for v in self._vias),
+            default=0.0,
+        )
+        self._via_tree: STRtree | None = (
+            STRtree([Point(v.x_mm, v.y_mm) for v in self._vias]) if self._vias else None
+        )
+
+        # Keepouts indexed per layer (plus a shared global-layer keepout tree).
+        ko_by_layer: dict[str, list[BaseGeometry]] = defaultdict(list)
+        ko_global: list[BaseGeometry] = []
+        for ko in board.keepouts:
             cleaned = _clean_poly(ko.exterior_mm)
-            if cleaned is not None:
-                geoms.append(cleaned)
-    return unary_union(geoms) if geoms else None
+            if cleaned is None:
+                continue
+            if _is_global_layer(ko.layer):
+                ko_global.append(cleaned)
+            else:
+                ko_by_layer[ko.layer].append(cleaned)
+        self._ko_global_geoms: list[BaseGeometry] = ko_global
+        self._ko_global_tree: STRtree | None = STRtree(ko_global) if ko_global else None
+        self._ko_layer_geoms: dict[str, list[BaseGeometry]] = dict(ko_by_layer)
+        self._ko_layer_trees: dict[str, STRtree] = {
+            layer: STRtree(geoms) for layer, geoms in ko_by_layer.items()
+        }
 
+        # Traces indexed per layer as raw 2-point LineStrings (no eager .buffer()!).
+        tr_lines: dict[str, list[LineString]] = defaultdict(list)
+        tr_nets: dict[str, list[str]] = defaultdict(list)
+        tr_half_w: dict[str, list[float]] = defaultdict(list)
+        tr_max_hw: dict[str, float] = defaultdict(float)
 
-def _foreign_obstacles(
-    board: BoardGeometry,
-    target_net: str,
-    layer: str,
-    ordered_layers: list[str],
-    *,
-    include_polygons: bool = True,
-) -> BaseGeometry | None:
-    geoms: list[BaseGeometry] = []
+        hs_lines: dict[str, list[LineString]] = defaultdict(list)
+        hs_half_w: dict[str, list[float]] = defaultdict(list)
+        hs_max_hw: dict[str, float] = defaultdict(float)
 
-    for trace in board.traces:
-        if trace.layer == layer and trace.net != target_net:
-            seg = LineString([trace.start_mm, trace.end_mm])
-            if seg.length > 1.0e-6:
-                geoms.append(seg.buffer(max(trace.width_mm / 2.0, 1.0e-4)))
+        tr_by_net_layer: dict[tuple[str, str], list[TraceSegment]] = defaultdict(list)
+        tr_lines_by_net_layer: dict[tuple[str, str], list[LineString]] = defaultdict(list)
 
-    if include_polygons:
+        hs_net_cache: dict[str, bool] = {}
+        for tr in board.traces:
+            if (
+                abs(tr.start_mm[0] - tr.end_mm[0]) <= 1.0e-7
+                and abs(tr.start_mm[1] - tr.end_mm[1]) <= 1.0e-7
+            ):
+                continue
+            line = LineString([tr.start_mm, tr.end_mm])
+            hw = max(tr.width_mm / 2.0, 1.0e-4)
+            layer = tr.layer
+            tr_lines[layer].append(line)
+            tr_nets[layer].append(tr.net)
+            tr_half_w[layer].append(hw)
+            if hw > tr_max_hw[layer]:
+                tr_max_hw[layer] = hw
+
+            key = (tr.net, layer)
+            tr_by_net_layer[key].append(tr)
+            tr_lines_by_net_layer[key].append(line)
+
+            is_hs = hs_net_cache.get(tr.net)
+            if is_hs is None:
+                is_hs = is_high_speed_net(tr.net, board)
+                hs_net_cache[tr.net] = is_hs
+            if is_hs:
+                hs_lines[layer].append(line)
+                hs_half_w[layer].append(hw)
+                if hw > hs_max_hw[layer]:
+                    hs_max_hw[layer] = hw
+
+        self._tr_lines: dict[str, list[LineString]] = dict(tr_lines)
+        self._tr_nets: dict[str, list[str]] = dict(tr_nets)
+        self._tr_half_w: dict[str, list[float]] = dict(tr_half_w)
+        self._tr_max_hw: dict[str, float] = dict(tr_max_hw)
+        self._tr_trees: dict[str, STRtree] = {
+            layer: STRtree(lines) for layer, lines in tr_lines.items()
+        }
+
+        self._hs_lines: dict[str, list[LineString]] = dict(hs_lines)
+        self._hs_half_w: dict[str, list[float]] = dict(hs_half_w)
+        self._hs_max_hw: dict[str, float] = dict(hs_max_hw)
+        self._hs_trees: dict[str, STRtree] = {
+            layer: STRtree(lines) for layer, lines in hs_lines.items()
+        }
+
+        self._tr_by_net_layer: dict[tuple[str, str], list[TraceSegment]] = dict(tr_by_net_layer)
+        self._tr_lines_by_net_layer: dict[tuple[str, str], list[LineString]] = dict(
+            tr_lines_by_net_layer
+        )
+        self._tr_trees_by_net_layer: dict[tuple[str, str], STRtree] = {}
+
+        # Pads indexed per layer + shared multilayer pads.
+        pad_boxes: dict[str, list[Polygon]] = defaultdict(list)
+        pad_nets: dict[str, list[str]] = defaultdict(list)
+        pad_global_boxes: list[Polygon] = []
+        pad_global_nets: list[str] = []
+        self._same_net_layers: set[tuple[str, str]] = set(tr_by_net_layer.keys())
+
+        for pad in board.pads:
+            pbox = _pad_box(pad)
+            if _is_global_layer(pad.layer):
+                pad_global_boxes.append(pbox)
+                pad_global_nets.append(pad.net)
+                for lname in self.ordered_layers:
+                    self._same_net_layers.add((pad.net, lname))
+            else:
+                pad_boxes[pad.layer].append(pbox)
+                pad_nets[pad.layer].append(pad.net)
+                self._same_net_layers.add((pad.net, pad.layer))
+
+        self._pad_boxes: dict[str, list[Polygon]] = dict(pad_boxes)
+        self._pad_nets: dict[str, list[str]] = dict(pad_nets)
+        self._pad_trees: dict[str, STRtree] = {
+            layer: STRtree(boxes) for layer, boxes in pad_boxes.items()
+        }
+        self._pad_global_boxes: list[Polygon] = pad_global_boxes
+        self._pad_global_nets: list[str] = pad_global_nets
+        self._pad_global_tree: STRtree | None = (
+            STRtree(pad_global_boxes) if pad_global_boxes else None
+        )
+
+        # Copper polygons indexed by bounding box; full Polygon + prepare() computed lazily!
+        poly_raw: dict[str, list[CopperPolygon]] = defaultdict(list)
+        poly_bboxes: dict[str, list[BaseGeometry]] = defaultdict(list)
         for poly in board.polygons:
-            if poly.layer == layer and poly.net != target_net:
-                cleaned = _clean_poly(poly.exterior_mm, poly.holes_mm)
-                if cleaned is not None:
-                    geoms.append(cleaned)
+            bbox = _exterior_bbox(poly.exterior_mm)
+            if bbox is None:
+                continue
+            poly_raw[poly.layer].append(poly)
+            poly_bboxes[poly.layer].append(bbox)
+            self._same_net_layers.add((poly.net, poly.layer))
 
-    for pad in board.pads:
-        if _layer_matches(pad.layer, layer) and pad.net != target_net:
-            geoms.append(_pad_box(pad))
+        self._poly_raw: dict[str, list[CopperPolygon]] = dict(poly_raw)
+        self._poly_cache: dict[str, list[BaseGeometry | None | bool]] = {
+            layer: [False] * len(items) for layer, items in poly_raw.items()
+        }
+        self._poly_trees: dict[str, STRtree] = {
+            layer: STRtree(bboxes) for layer, bboxes in poly_bboxes.items()
+        }
 
-    for via in board.vias:
-        if via.net != target_net and _via_spans_layer(via, layer, ordered_layers):
-            geoms.append(Point(via.x_mm, via.y_mm).buffer(max(via.pad_mm / 2.0, 1.0e-4)))
+    def _get_poly_geom(self, layer: str, idx: int) -> BaseGeometry | None:
+        cache = self._poly_cache[layer]
+        cached = cache[idx]
+        if cached is not False:
+            return cached  # type: ignore[return-value]
+        raw = self._poly_raw[layer][idx]
+        geom = _clean_poly(raw.exterior_mm, raw.holes_mm)
+        cache[idx] = geom
+        return geom
 
-    return unary_union(geoms) if geoms else None
+    def _via_spans(self, via_idx: int, layer: str) -> bool:
+        via = self._vias[via_idx]
+        if via.start_layer == layer or via.end_layer == layer:
+            return True
+        span = self._via_ranges[via_idx]
+        l_idx = self.layer_idx.get(layer)
+        if span is not None and l_idx is not None:
+            return span[0] <= l_idx <= span[1]
+        return True
 
+    def intersects_keepout(self, layer: str, geom: BaseGeometry) -> bool:
+        if self._ko_global_tree is not None and len(
+            self._ko_global_tree.query(geom, predicate="intersects")
+        ) > 0:
+            return True
+        tree = self._ko_layer_trees.get(layer)
+        return tree is not None and len(tree.query(geom, predicate="intersects")) > 0
 
-def _same_net_copper_on_layer(
-    board: BoardGeometry,
-    target_net: str,
-    layer: str,
-) -> BaseGeometry | None:
-    geoms: list[BaseGeometry] = []
-    for poly in board.polygons:
-        if poly.layer == layer and poly.net == target_net:
-            cleaned = _clean_poly(poly.exterior_mm, poly.holes_mm)
-            if cleaned is not None:
-                geoms.append(cleaned)
-    for trace in board.traces:
-        if trace.layer == layer and trace.net == target_net:
-            seg = LineString([trace.start_mm, trace.end_mm])
-            if seg.length > 1.0e-6:
-                geoms.append(seg.buffer(max(trace.width_mm / 2.0, 1.0e-4)))
-    for pad in board.pads:
-        if _layer_matches(pad.layer, layer) and pad.net == target_net:
-            geoms.append(_pad_box(pad))
-    return unary_union(geoms) if geoms else None
+    def intersects_foreign_non_poly(
+        self,
+        layer: str,
+        target_net: str,
+        geom: BaseGeometry,
+        *,
+        skip_vias: bool = False,
+    ) -> bool:
+        # 1. Foreign traces on `layer` (exact distance to unbuffered LineString).
+        tr_tree = self._tr_trees.get(layer)
+        if tr_tree is not None:
+            max_hw = self._tr_max_hw[layer]
+            search = geom.buffer(max_hw) if max_hw > 0.0 else geom
+            hits = tr_tree.query(search)
+            if len(hits) > 0:
+                lines = self._tr_lines[layer]
+                nets = self._tr_nets[layer]
+                hws = self._tr_half_w[layer]
+                for idx in hits:
+                    i = int(idx)
+                    if nets[i] == target_net:
+                        continue
+                    if geom.distance(lines[i]) <= hws[i] + 1.0e-9:
+                        return True
+
+        # 2. Foreign pads on `layer` or multilayer.
+        pad_tree = self._pad_trees.get(layer)
+        if pad_tree is not None:
+            hits = pad_tree.query(geom, predicate="intersects")
+            if len(hits) > 0:
+                nets = self._pad_nets[layer]
+                for idx in hits:
+                    if nets[int(idx)] != target_net:
+                        return True
+
+        if self._pad_global_tree is not None:
+            hits = self._pad_global_tree.query(geom, predicate="intersects")
+            if len(hits) > 0:
+                for idx in hits:
+                    if self._pad_global_nets[int(idx)] != target_net:
+                        return True
+
+        # 3. Foreign vias spanning `layer`.
+        if not skip_vias and self._via_tree is not None:
+            search = geom.buffer(self._max_via_half_pad)
+            hits = self._via_tree.query(search)
+            if len(hits) > 0:
+                for idx in hits:
+                    i = int(idx)
+                    via = self._vias[i]
+                    if via.net == target_net or not self._via_spans(i, layer):
+                        continue
+                    half_pad = max(via.pad_mm / 2.0, 1.0e-4)
+                    if geom.distance(Point(via.x_mm, via.y_mm)) <= half_pad + 1.0e-9:
+                        return True
+
+        return False
+
+    def intersects_foreign_polygon(self, layer: str, target_net: str, geom: BaseGeometry) -> bool:
+        poly_tree = self._poly_trees.get(layer)
+        if poly_tree is None:
+            return False
+        hits = poly_tree.query(geom)
+        if len(hits) == 0:
+            return False
+        raw_polys = self._poly_raw[layer]
+        for idx in hits:
+            i = int(idx)
+            if raw_polys[i].net == target_net:
+                continue
+            poly_geom = self._get_poly_geom(layer, i)
+            if poly_geom is not None and poly_geom.intersects(geom):
+                return True
+        return False
+
+    def intersects_adjacent_hs_trace(self, inner_layer: str, antipad_geom: BaseGeometry) -> bool:
+        for adj_layer in self.adj_layers_map.get(inner_layer, ()):
+            hs_tree = self._hs_trees.get(adj_layer)
+            if hs_tree is None:
+                continue
+            max_hw = self._hs_max_hw[adj_layer]
+            search = antipad_geom.buffer(max_hw) if max_hw > 0.0 else antipad_geom
+            hits = hs_tree.query(search)
+            if len(hits) == 0:
+                continue
+            lines = self._hs_lines[adj_layer]
+            hws = self._hs_half_w[adj_layer]
+            for idx in hits:
+                i = int(idx)
+                if antipad_geom.distance(lines[i]) <= hws[i] + 1.0e-9:
+                    return True
+        return False
+
+    def check_existing_via_spacing(
+        self,
+        x_mm: float,
+        y_mm: float,
+        net: str,
+        pad_mm: float,
+        clearance_mm: float,
+    ) -> tuple[bool, str]:
+        if self._via_tree is None:
+            return True, "ok"
+        max_r = self._max_via_half_pad + pad_mm / 2.0 + clearance_mm + 1.0e-4
+        search = box(x_mm - max_r, y_mm - max_r, x_mm + max_r, y_mm + max_r)
+        hits = self._via_tree.query(search)
+        for idx in hits:
+            existing = self._vias[int(idx)]
+            min_center_dist = (existing.pad_mm + pad_mm) / 2.0 + clearance_mm
+            if math.hypot(existing.x_mm - x_mm, existing.y_mm - y_mm) < min_center_dist - 1.0e-6:
+                reason = (
+                    "foreign_via_clearance"
+                    if existing.net != net
+                    else "existing_same_net_via_overlap"
+                )
+                return False, reason
+        return True, "ok"
+
+    def point_on_same_net_copper(self, net: str, layer: str, pt: Point) -> bool:
+        if (net, layer) not in self._same_net_layers:
+            return True  # No same-net copper modeled on this layer -> do not penalize.
+
+        poly_tree = self._poly_trees.get(layer)
+        if poly_tree is not None:
+            raw_polys = self._poly_raw[layer]
+            for idx in poly_tree.query(pt):
+                i = int(idx)
+                if raw_polys[i].net != net:
+                    continue
+                poly_geom = self._get_poly_geom(layer, i)
+                if poly_geom is not None and poly_geom.covers(pt):
+                    return True
+
+        tr_tree = self._tr_trees.get(layer)
+        if tr_tree is not None:
+            search = pt.buffer(self._tr_max_hw[layer])
+            lines = self._tr_lines[layer]
+            nets = self._tr_nets[layer]
+            hws = self._tr_half_w[layer]
+            for idx in tr_tree.query(search):
+                i = int(idx)
+                if nets[i] == net and pt.distance(lines[i]) <= hws[i] + 1.0e-9:
+                    return True
+
+        pad_tree = self._pad_trees.get(layer)
+        if pad_tree is not None:
+            nets = self._pad_nets[layer]
+            for idx in pad_tree.query(pt, predicate="intersects"):
+                if nets[int(idx)] == net:
+                    return True
+
+        if self._pad_global_tree is not None:
+            for idx in self._pad_global_tree.query(pt, predicate="intersects"):
+                if self._pad_global_nets[int(idx)] == net:
+                    return True
+
+        return False
+
+    def find_nearest_trace(
+        self,
+        net: str,
+        layer: str,
+        x_mm: float,
+        y_mm: float,
+        max_search_dist_mm: float = 5.0,
+    ) -> TraceSegment | None:
+        key = (net, layer)
+        traces = self._tr_by_net_layer.get(key)
+        if not traces:
+            return None
+        tree = self._tr_trees_by_net_layer.get(key)
+        if tree is None:
+            tree = STRtree(self._tr_lines_by_net_layer[key])
+            self._tr_trees_by_net_layer[key] = tree
+        pt = Point(x_mm, y_mm)
+        search = box(
+            x_mm - max_search_dist_mm,
+            y_mm - max_search_dist_mm,
+            x_mm + max_search_dist_mm,
+            y_mm + max_search_dist_mm,
+        )
+        hits = tree.query(search)
+        if len(hits) == 0:
+            return None
+        lines = self._tr_lines_by_net_layer[key]
+        best: TraceSegment | None = None
+        best_dist = max_search_dist_mm
+        for idx in hits:
+            i = int(idx)
+            dist = float(lines[i].distance(pt))
+            if dist <= best_dist:
+                best_dist = dist
+                best = traces[i]
+        return best
 
 
 def _check_via_free_space(
-    board: BoardGeometry,
+    index: _BoardSpatialIndex,
     *,
     x_mm: float,
     y_mm: float,
@@ -276,42 +597,30 @@ def _check_via_free_space(
     placed_vias: Sequence[tuple[float, float, float]] = (),
 ) -> tuple[bool, str]:
     """Verify snapped via against keepouts, foreign copper, inner antipads, and via spacing."""
-    ordered_layers = [layer.name for layer in board.copper_layers()]
-    outer_layers = (
-        {ordered_layers[0], ordered_layers[-1]} if len(ordered_layers) >= 2 else set(layers)
+    outer_layers = index.outer_layers if len(index.ordered_layers) >= 2 else set(layers)
+
+    ok_v, via_reason = index.check_existing_via_spacing(
+        x_mm, y_mm, net, pad_mm, constraints.clearance_mm
     )
-    adj_layers_map = adjacent_copper_layers(board)
+    if not ok_v:
+        return False, via_reason
 
-    pt = Point(x_mm, y_mm)
-    annular_clearance_geom = pt.buffer(pad_mm / 2.0 + constraints.clearance_mm)
-    antipad_geom = pt.buffer(pad_mm / 2.0 + constraints.antipad_clearance_mm)
-
-    # Check spacing against existing board vias (both same-net and foreign-net).
-    for existing in board.vias:
-        min_center_dist = (existing.pad_mm + pad_mm) / 2.0 + constraints.clearance_mm
-        if math.hypot(existing.x_mm - x_mm, existing.y_mm - y_mm) < min_center_dist - 1.0e-6:
-            reason = (
-                "foreign_via_clearance" if existing.net != net else "existing_same_net_via_overlap"
-            )
-            return False, reason
-
-    # Check spacing against already-accepted candidate vias in this batch.
     for px, py, p_pad in placed_vias:
         min_center_dist = (p_pad + pad_mm) / 2.0 + constraints.clearance_mm
         if math.hypot(px - x_mm, py - y_mm) < min_center_dist - 1.0e-6:
             return False, "candidate_via_overlap"
 
+    pt = Point(x_mm, y_mm)
+    annular_clearance_geom = pt.buffer(pad_mm / 2.0 + constraints.clearance_mm)
+    antipad_geom = pt.buffer(pad_mm / 2.0 + constraints.antipad_clearance_mm)
+
     for layer in layers:
-        ko_geom = _keepout_obstacles(board, layer)
-        if ko_geom is not None and ko_geom.intersects(annular_clearance_geom):
+        if index.intersects_keepout(layer, annular_clearance_geom):
             return False, f"keepout_region:{layer}"
 
         is_inner = layer not in outer_layers
-        foreign_non_poly = _foreign_obstacles(
-            board, net, layer, ordered_layers, include_polygons=False
-        )
         check_geom = antipad_geom if is_inner else annular_clearance_geom
-        if foreign_non_poly is not None and foreign_non_poly.intersects(check_geom):
+        if index.intersects_foreign_non_poly(layer, net, check_geom):
             return False, (
                 f"inner_plane_antipad_conflict:{layer}"
                 if is_inner
@@ -319,60 +628,37 @@ def _check_via_free_space(
             )
 
         if is_inner and constraints.allow_inner_plane_antipad:
-            # An inner foreign pour receives an automatic antipad during repour,
-            # provided that antipad does not punch a void under an adjacent high-speed trace.
-            foreign_polys = [
-                g
-                for poly in board.polygons
-                if poly.layer == layer and poly.net != net
-                and (g := _clean_poly(poly.exterior_mm, poly.holes_mm)) is not None
-            ]
-            if foreign_polys and unary_union(foreign_polys).intersects(antipad_geom):
-                adj_sig_layers = set(adj_layers_map.get(layer, ()))
-                for tr in board.traces:
-                    if tr.layer not in adj_sig_layers or not is_high_speed_net(tr.net, board):
-                        continue
-                    seg = LineString([tr.start_mm, tr.end_mm])
-                    if seg.length > 1.0e-6 and seg.buffer(tr.width_mm / 2.0).intersects(
-                        antipad_geom
-                    ):
-                        return False, f"inner_plane_antipad_return_path:{layer}"
-        else:
-            foreign_all = _foreign_obstacles(
-                board, net, layer, ordered_layers, include_polygons=True
-            )
-            if foreign_all is not None and foreign_all.intersects(annular_clearance_geom):
-                return False, f"foreign_copper_clearance:{layer}"
+            if (
+                index.intersects_foreign_polygon(layer, net, antipad_geom)
+                and index.intersects_adjacent_hs_trace(layer, antipad_geom)
+            ):
+                return False, f"inner_plane_antipad_return_path:{layer}"
+        elif index.intersects_foreign_polygon(layer, net, annular_clearance_geom):
+            return False, f"foreign_copper_clearance:{layer}"
 
     return True, "ok"
 
 
 def _check_widen_trace_free_space(
-    board: BoardGeometry,
+    index: _BoardSpatialIndex,
     trace: TraceSegment,
     new_width_mm: float,
     constraints: PatchConstraints,
 ) -> tuple[bool, str]:
     """Verify full swept widened trace `buffer(w'/2)` on both sides against obstacles."""
-    ordered_layers = [layer.name for layer in board.copper_layers()]
     seg = LineString([trace.start_mm, trace.end_mm])
     if seg.length <= 1.0e-6:
         return False, "degenerate_trace"
 
     swept = seg.buffer(new_width_mm / 2.0 + constraints.clearance_mm, cap_style="round")
 
-    ko_geom = _keepout_obstacles(board, trace.layer)
-    if ko_geom is not None and ko_geom.intersects(swept):
+    if index.intersects_keepout(trace.layer, swept):
         return False, f"keepout_region:{trace.layer}"
 
-    foreign_geom = _foreign_obstacles(
-        board,
-        trace.net,
-        trace.layer,
-        ordered_layers,
-        include_polygons=True,
-    )
-    if foreign_geom is not None and foreign_geom.intersects(swept):
+    if index.intersects_foreign_non_poly(trace.layer, trace.net, swept):
+        return False, f"foreign_copper_clearance:{trace.layer}"
+
+    if index.intersects_foreign_polygon(trace.layer, trace.net, swept):
         return False, f"foreign_copper_clearance:{trace.layer}"
 
     return True, "ok"
@@ -385,6 +671,7 @@ def verify_patch_clearance(
 ) -> tuple[bool, str]:
     """Independently verify whether `patch` satisfies Shapely free-space clearance rules."""
     cfg = constraints or PatchConstraints()
+    index = _BoardSpatialIndex(board)
     if patch.kind == PatchKind.WIDEN_TRACE:
         start = tuple(patch.params["start_mm"])
         end = tuple(patch.params["end_mm"])
@@ -396,18 +683,18 @@ def verify_patch_clearance(
             end_mm=(float(end[0]), float(end[1])),
             width_mm=float(patch.params.get("original_width_mm", target_w)),
         )
-        return _check_widen_trace_free_space(board, pseudo, target_w, cfg)
+        return _check_widen_trace_free_space(index, pseudo, target_w, cfg)
 
     x_mm = float(patch.params["x_mm"])
     y_mm = float(patch.params["y_mm"])
     pad_mm = float(patch.params.get("pad_mm", cfg.thermal_via_pad_mm))
     layers = _copper_layer_span(
-        board,
+        index.ordered_layers,
         start_layer=patch.params.get("start_layer"),
         end_layer=patch.params.get("end_layer"),
     )
     return _check_via_free_space(
-        board,
+        index,
         x_mm=x_mm,
         y_mm=y_mm,
         net=patch.net,
@@ -415,25 +702,6 @@ def verify_patch_clearance(
         layers=layers,
         constraints=cfg,
     )
-
-
-def _find_nearest_trace(
-    board: BoardGeometry,
-    hotspot: IrDropHotspot,
-    max_search_dist_mm: float = 5.0,
-) -> TraceSegment | None:
-    pt = Point(hotspot.x_mm, hotspot.y_mm)
-    best: TraceSegment | None = None
-    best_dist = max_search_dist_mm
-    for trace in board.traces:
-        if trace.net != hotspot.net or trace.layer != hotspot.layer:
-            continue
-        seg = LineString([trace.start_mm, trace.end_mm])
-        dist = float(seg.distance(pt))
-        if dist <= best_dist:
-            best_dist = dist
-            best = trace
-    return best
 
 
 def _ring_candidates(center: Point2D, radii_mm: Sequence[float]) -> list[Point2D]:
@@ -445,21 +713,23 @@ def _ring_candidates(center: Point2D, radii_mm: Sequence[float]) -> list[Point2D
     return pts
 
 
-def _resolve_thermal_net(board: BoardGeometry, hotspot: ThermalHotspot) -> str:
+def _resolve_thermal_net(
+    board: BoardGeometry,
+    hotspot: ThermalHotspot,
+    pads_by_ref: dict[str, list[Pad]],
+    default_gnd: str,
+) -> str:
     if hotspot.net:
         return hotspot.net
     if hotspot.refdes:
-        ref_pads = [p for p in board.pads if p.refdes == hotspot.refdes and p.net]
+        ref_pads = pads_by_ref.get(hotspot.refdes)
         if ref_pads:
             nearest = min(
                 ref_pads,
                 key=lambda p: math.hypot(p.x_mm - hotspot.x_mm, p.y_mm - hotspot.y_mm),
             )
             return nearest.net
-    for net_name, info in board.nets.items():
-        if info.is_ground:
-            return net_name
-    return "GND"
+    return default_gnd
 
 
 def generate_additive_patches(
@@ -473,10 +743,20 @@ def generate_additive_patches(
 ) -> PatchGenerationResult:
     """Generate Shapely-verified additive patches across all 4 kinds with downgrade advice."""
     cfg = constraints or PatchConstraints()
+    index = _BoardSpatialIndex(board)
     patches: list[AdditivePatch] = []
     downgrades: list[DowngradedRecommendation] = []
     placed_vias: list[tuple[float, float, float]] = []
     widened_traces: set[tuple[str, str, Point2D, Point2D]] = set()
+
+    pads_by_ref: dict[str, list[Pad]] = defaultdict(list)
+    for pad in board.pads:
+        if pad.refdes and pad.net:
+            pads_by_ref[pad.refdes].append(pad)
+    default_gnd = next(
+        (net_name for net_name, info in board.nets.items() if info.is_ground),
+        "GND",
+    )
 
     # 1. WIDEN_TRACE from IR-Drop neckdown hotspots (ranked by |J| descending).
     ranked_ir = sorted(
@@ -487,7 +767,7 @@ def generate_additive_patches(
     for idx, hs in enumerate(ranked_ir, start=1):
         if widen_count >= cfg.max_patches_per_kind:
             break
-        trace = _find_nearest_trace(board, hs)
+        trace = index.find_nearest_trace(hs.net, hs.layer, hs.x_mm, hs.y_mm)
         if trace is None:
             downgrades.append(
                 DowngradedRecommendation(
@@ -515,14 +795,12 @@ def generate_additive_patches(
             if hs.suggested_width_mm is not None
             else min(trace.width_mm * cfg.widen_factor, cfg.max_trace_width_mm)
         )
-        # Try full desired width, then progressive smaller widths (all snapped to mil grid).
         span_w = desired - trace.width_mm
         trial_widths = [
             snap_mm_to_mil_grid(desired, cfg.grid_snap_mil),
             snap_mm_to_mil_grid(trace.width_mm + 0.65 * span_w, cfg.grid_snap_mil),
             snap_mm_to_mil_grid(trace.width_mm + 0.35 * span_w, cfg.grid_snap_mil),
         ]
-        # Deduplicate while preserving descending order.
         unique_widths: list[float] = []
         for w in trial_widths:
             if w >= trace.width_mm + cfg.min_trace_widen_delta_mm and w not in unique_widths:
@@ -531,7 +809,7 @@ def generate_additive_patches(
         accepted_width: float | None = None
         last_reason = "insufficient_widen_delta"
         for cand_w in unique_widths:
-            ok, reason = _check_widen_trace_free_space(board, trace, cand_w, cfg)
+            ok, reason = _check_widen_trace_free_space(index, trace, cand_w, cfg)
             if ok:
                 accepted_width = cand_w
                 break
@@ -585,12 +863,12 @@ def generate_additive_patches(
 
     # 2. ADD_THERMAL_VIA from thermal hotspots (ranked by temp_c descending).
     ranked_th = sorted(thermal_hotspots, key=lambda h: (-h.temp_c, -h.temp_rise_c))
-    all_copper_layers = _copper_layer_span(board)
+    all_copper_layers = _copper_layer_span(index.ordered_layers)
     thermal_count = 0
     for idx, hs in enumerate(ranked_th, start=1):
         if thermal_count >= cfg.max_patches_per_kind:
             break
-        net = _resolve_thermal_net(board, hs)
+        net = _resolve_thermal_net(board, hs, pads_by_ref, default_gnd)
         candidates = [
             (hs.x_mm, hs.y_mm),
             *_ring_candidates((hs.x_mm, hs.y_mm), (0.8, 1.2, 1.6, 2.0)),
@@ -601,7 +879,7 @@ def generate_additive_patches(
         for raw_pt in candidates:
             sx, sy = snap_point_to_mil_grid(raw_pt, cfg.grid_snap_mil)
             ok, reason = _check_via_free_space(
-                board,
+                index,
                 x_mm=sx,
                 y_mm=sy,
                 net=net,
@@ -670,7 +948,7 @@ def generate_additive_patches(
     for idx, ov in enumerate(ranked_vias, start=1):
         if current_via_count >= cfg.max_patches_per_kind:
             break
-        span_layers = _copper_layer_span(board, ov.start_layer, ov.end_layer)
+        span_layers = _copper_layer_span(index.ordered_layers, ov.start_layer, ov.end_layer)
         pad_mm = max(cfg.current_via_pad_mm, ov.pad_mm)
         drill_mm = max(cfg.current_via_drill_mm, ov.drill_mm)
         min_r = pad_mm + cfg.clearance_mm + 0.15
@@ -679,9 +957,6 @@ def generate_additive_patches(
             (min_r, min_r + 0.4, min_r + 0.8, min_r + 1.2),
         )
 
-        start_cu = _same_net_copper_on_layer(board, ov.net, ov.start_layer)
-        end_cu = _same_net_copper_on_layer(board, ov.net, ov.end_layer)
-
         best_on_copper: Point2D | None = None
         best_any: Point2D | None = None
         last_reason = "no_free_space"
@@ -689,7 +964,7 @@ def generate_additive_patches(
         for raw_pt in candidates:
             sx, sy = snap_point_to_mil_grid(raw_pt, cfg.grid_snap_mil)
             ok, reason = _check_via_free_space(
-                board,
+                index,
                 x_mm=sx,
                 y_mm=sy,
                 net=ov.net,
@@ -702,8 +977,8 @@ def generate_additive_patches(
                 last_reason = reason
                 continue
             pt = Point(sx, sy)
-            on_start = start_cu is None or start_cu.covers(pt)
-            on_end = end_cu is None or end_cu.covers(pt)
+            on_start = index.point_on_same_net_copper(ov.net, ov.start_layer, pt)
+            on_end = index.point_on_same_net_copper(ov.net, ov.end_layer, pt)
             if on_start and on_end:
                 best_on_copper = (sx, sy)
                 break
@@ -772,7 +1047,7 @@ def generate_additive_patches(
         for raw_pt in candidates:
             sx, sy = snap_point_to_mil_grid(raw_pt, cfg.grid_snap_mil)
             ok, reason = _check_via_free_space(
-                board,
+                index,
                 x_mm=sx,
                 y_mm=sy,
                 net=stitch_net,

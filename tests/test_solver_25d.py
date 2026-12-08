@@ -608,3 +608,82 @@ def test_solve_dc_ir_and_coupled_from_board_geometry() -> None:
     assert coupled.converged is True
     assert coupled.peak_temp_c > 35.0
     assert coupled.final_ir_result.max_ir_drop_v > ir_res.max_ir_drop_v
+
+
+def test_subcell_smd_pad_and_thin_diagonal_trace_alongside_large_pour() -> None:
+    """Regression: sub-cell 0402 pads and thin 45-deg traces survive at dx=1.0 mm with a pour."""
+    board = BoardGeometry(
+        name="subcell_pad_and_thin_trace",
+        stackup=[
+            StackupLayer("TopLayer", 1, "copper", oz_to_m(1.0)),
+            StackupLayer("Core", 2, "dielectric", mm_to_m(1.6), "FR4"),
+            StackupLayer("BottomLayer", 3, "copper", oz_to_m(1.0)),
+        ],
+        polygons=[
+            # Large copper pour covering x=[0..10], y=[0..10] on TopLayer.
+            CopperPolygon(
+                net="VDD_1V8",
+                layer="TopLayer",
+                exterior_mm=((0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)),
+            ),
+        ],
+        traces=[
+            # Thin 0.15 mm horizontal + 45-degree trace escaping from pour to a 0402 pad.
+            TraceSegment("VDD_1V8", "TopLayer", (10.0, 5.05), (15.0, 5.05), width_mm=0.15),
+            TraceSegment("VDD_1V8", "TopLayer", (15.0, 5.05), (20.05, 10.1), width_mm=0.15),
+        ],
+        pads=[
+            # Large VRM pad on the pour.
+            Pad("U1", "1", "VDD_1V8", "TopLayer", 2.0, 5.0, 2.0, 2.0),
+            # Sub-cell 0402 pad (0.4 x 0.4 mm) intentionally offset away from cell centers (dx=1).
+            Pad("U2", "1", "VDD_1V8", "TopLayer", 20.05, 10.1, 0.4, 0.4),
+            # Isolated DNP pad (unrouted) for ignore_disconnected_sinks testing.
+            Pad("U3", "1", "VDD_1V8", "TopLayer", 24.0, 2.0, 0.4, 0.4),
+        ],
+    )
+
+    # Connected sub-cell pad + thin 45-deg trace must solve cleanly at coarse dx=dy=1.0 mm.
+    res = solve_dc_ir_from_board(
+        board,
+        net="VDD_1V8",
+        source_refs=["U1"],
+        sink_refs=["U2"],
+        v_source=1.8,
+        total_current_a=0.5,
+        dx_mm=1.0,
+        dy_mm=1.0,
+    )
+    assert math.isclose(res.source_current_a, 0.5, rel_tol=1e-7)
+    assert math.isclose(res.total_current_a, 0.5, rel_tol=1e-7)
+    assert res.max_ir_drop_v > 0.0
+
+    # Strict mode raises when disconnected DNP pad U3 is included in sink_refs.
+    with pytest.raises(ValueError, match="disconnected"):
+        solve_dc_ir_from_board(
+            board,
+            net="VDD_1V8",
+            source_refs=["U1"],
+            sink_refs=["U2", "U3"],
+            v_source=1.8,
+            total_current_a=0.5,
+            dx_mm=1.0,
+            dy_mm=1.0,
+            ignore_disconnected_sinks=False,
+        )
+
+    # Permissive mode skips U3 cleanly and conserves full 0.5 A on connected U2.
+    res_skip = solve_dc_ir_from_board(
+        board,
+        net="VDD_1V8",
+        source_refs=["U1"],
+        sink_refs=["U2", "U3"],
+        v_source=1.8,
+        total_current_a=0.5,
+        dx_mm=1.0,
+        dy_mm=1.0,
+        ignore_disconnected_sinks=True,
+    )
+    assert res_skip.skipped_sinks == ("U3.1",)
+    assert math.isclose(res_skip.source_current_a, 0.5, rel_tol=1e-7)
+    assert math.isclose(res_skip.total_current_a, 0.5, rel_tol=1e-7)
+

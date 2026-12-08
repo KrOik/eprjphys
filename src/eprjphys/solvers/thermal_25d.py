@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
+import shapely
 from scipy.sparse import coo_matrix
 from shapely.ops import unary_union
 
@@ -20,11 +21,10 @@ from eprjphys.solvers.dc_ir_25d import (
     ViaSpec,
     _board_layer_z_positions_mm,
     _extract_polygonal,
-    _rasterize_geometry,
+    _rasterize_trace_supercover,
     _solve_spd_system,
     _terminal_to_mask,
     _to_polygon_geom,
-    _trace_to_polygon,
     solve_dc_ir_25d,
     solve_dc_ir_from_board,
 )
@@ -564,6 +564,7 @@ def solve_coupled_electro_thermal_25d(
     max_grid_cells: int = 500_000,
     auto_coarsen: bool = False,
     solver: str = "auto",
+    ignore_disconnected_sinks: bool = False,
 ) -> CoupledElectroThermal25DResult:
     """Bidirectionally couple 2.5D DC IR-Drop Joule heating and 2.5D anisotropic thermal FVM."""
     if not (0.0 < damping <= 1.0):
@@ -602,6 +603,7 @@ def solve_coupled_electro_thermal_25d(
             max_grid_cells=max_grid_cells,
             auto_coarsen=auto_coarsen if step == 1 else False,
             solver=solver,
+            ignore_disconnected_sinks=ignore_disconnected_sinks,
         )
         # Lock grid parameters after first pass (in case auto_coarsen adjusted dx/dy).
         if step == 1:
@@ -749,34 +751,53 @@ def _rasterize_board_copper_fill(
     dx_mm: float,
     dy_mm: float,
 ) -> np.ndarray:
-    """Rasterize ALL nets' copper on each layer to estimate board-wide thermal copper fill."""
+    """Fast rasterization of ALL nets' copper per layer for board-wide thermal fill."""
     n_layers = len(layer_names)
     ny = len(y_coords_mm)
     nx = len(x_coords_mm)
     fill = np.zeros((n_layers, ny, nx), dtype=np.float64)
+    layer_idx = {name: i for i, name in enumerate(layer_names)}
 
-    for l_i, layer_name in enumerate(layer_names):
-        parts = []
-        for poly in board.polygons_on_layer(layer_name):
+    polys_by_layer: list[list[Any]] = [[] for _ in range(n_layers)]
+    for poly in board.polygons:
+        l_i = layer_idx.get(poly.layer)
+        if l_i is not None:
             g = _to_polygon_geom(poly)
             if not g.is_empty:
-                parts.append(g)
-        for tr in board.traces:
-            if tr.layer == layer_name:
-                g = _trace_to_polygon(tr)
-                if not g.is_empty:
-                    parts.append(g)
-        for pad in board.pads:
-            if pad.layer == layer_name:
-                g = _to_polygon_geom((pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm))
-                if not g.is_empty:
-                    parts.append(g)
-        if not parts:
+                polys_by_layer[l_i].append(g)
+
+    x_origin = float(x_coords_mm[0]) - 0.5 * dx_mm
+    y_origin = float(y_coords_mm[0]) - 0.5 * dy_mm
+    xx, yy = np.meshgrid(x_coords_mm, y_coords_mm)
+
+    masks = np.zeros((n_layers, ny, nx), dtype=bool)
+    for l_i, geoms in enumerate(polys_by_layer):
+        if geoms:
+            merged = _extract_polygonal(unary_union(geoms))
+            if not merged.is_empty:
+                masks[l_i] |= shapely.contains_xy(merged.buffer(1.0e-9), xx, yy)
+
+    # Rasterize traces via fast integer supercover DDA (avoids buffering tens of thousands
+    # of traces into Shapely polygons on dense multi-layer boards).
+    for tr in board.traces:
+        l_i = layer_idx.get(tr.layer)
+        if l_i is not None:
+            _rasterize_trace_supercover(tr, masks[l_i], x_coords_mm, y_coords_mm, dx_mm, dy_mm)
+
+    # Direct index-slice rasterization for pads.
+    for pad in board.pads:
+        l_i = layer_idx.get(pad.layer)
+        if l_i is None:
             continue
-        merged = _extract_polygonal(unary_union(parts))
-        if not merged.is_empty:
-            mask = _rasterize_geometry(merged, x_coords_mm, y_coords_mm, dx_mm, dy_mm)
-            fill[l_i] = mask.astype(np.float64)
+        hw = 0.5 * max(pad.width_mm, 0.0)
+        hh = 0.5 * max(pad.height_mm, 0.0)
+        c0 = int(np.clip(math.floor((pad.x_mm - hw - x_origin) / dx_mm), 0, nx - 1))
+        c1 = int(np.clip(math.floor((pad.x_mm + hw - x_origin) / dx_mm), 0, nx - 1))
+        r0 = int(np.clip(math.floor((pad.y_mm - hh - y_origin) / dy_mm), 0, ny - 1))
+        r1 = int(np.clip(math.floor((pad.y_mm + hh - y_origin) / dy_mm), 0, ny - 1))
+        masks[l_i, r0 : r1 + 1, c0 : c1 + 1] = True
+
+    fill[:] = masks.astype(np.float64)
     return fill
 
 
@@ -806,6 +827,7 @@ def solve_coupled_electro_thermal_from_board(
     max_grid_cells: int = 500_000,
     auto_coarsen: bool = False,
     solver: str = "auto",
+    ignore_disconnected_sinks: bool = False,
 ) -> CoupledElectroThermal25DResult:
     """Run bidirectionally coupled 2.5D electro-thermal solve directly on a BoardGeometry."""
     # Run initial cold DC IR solve to establish canonical grid & target-net masks.
@@ -827,6 +849,7 @@ def solve_coupled_electro_thermal_from_board(
         max_grid_cells=max_grid_cells,
         auto_coarsen=auto_coarsen,
         solver=solver,
+        ignore_disconnected_sinks=ignore_disconnected_sinks,
     )
 
     grid_bounds = (
@@ -884,6 +907,7 @@ def solve_coupled_electro_thermal_from_board(
                 max_grid_cells=max_grid_cells,
                 auto_coarsen=False,
                 solver=solver,
+                ignore_disconnected_sinks=ignore_disconnected_sinks,
             )
         )
 
