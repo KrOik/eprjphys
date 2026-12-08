@@ -1,0 +1,410 @@
+"""Quasi-static SI impedance, edge-coupled diff-pair and board-level skew scanner tests."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import pytest
+
+from eprjphys.adapters.jlc_eprj3 import load_jlc_board
+from eprjphys.core.ir import BoardGeometry, NetInfo, StackupLayer, TraceSegment
+from eprjphys.core.payload import dumps_canonical
+from eprjphys.solvers import (
+    BoardImpedanceReport,
+    detect_differential_pairs,
+    edge_coupled_diff_impedance,
+    infer_target_diff_impedance_ohm,
+    microstrip_z0_ohm,
+    propagation_delay_ps,
+    scan_board_impedance,
+    stripline_z0_ohm,
+)
+from eprjphys.solvers.impedance import _resolve_layer_transmission_geometry
+
+MINI_EPRJ3 = Path(__file__).parent / "fixtures" / "public" / "mini_4layer.eprj3"
+C0 = 299_792_458.0
+T_1OZ = 0.035
+
+
+# ---------------------------------------------------------------------------
+# Analytical primitives
+# ---------------------------------------------------------------------------
+def test_microstrip_50_ohm_reference() -> None:
+    z0, eps_eff = microstrip_z0_ohm(0.36, 0.2, T_1OZ, 4.2)
+    assert 46.0 <= z0 <= 54.0
+    assert 2.9 < eps_eff < 3.5  # (er + 1) / 2 < eps_eff < er
+    assert (4.2 + 1.0) / 2.0 < eps_eff < 4.2
+
+
+def test_microstrip_monotonic_in_w_h_er() -> None:
+    zs_w = [microstrip_z0_ohm(w, 0.2, T_1OZ, 4.2)[0] for w in (0.1, 0.2, 0.36, 0.6, 1.0)]
+    assert all(a > b for a, b in zip(zs_w, zs_w[1:], strict=False))
+    zs_h = [microstrip_z0_ohm(0.36, h, T_1OZ, 4.2)[0] for h in (0.1, 0.2, 0.4, 0.8)]
+    assert all(a < b for a, b in zip(zs_h, zs_h[1:], strict=False))
+    zs_er = [microstrip_z0_ohm(0.36, 0.2, T_1OZ, er)[0] for er in (3.0, 3.5, 4.2, 4.8)]
+    assert all(a > b for a, b in zip(zs_er, zs_er[1:], strict=False))
+    # Thicker copper widens the effective width -> lower impedance.
+    assert microstrip_z0_ohm(0.2, 0.2, 0.07, 4.2)[0] < microstrip_z0_ohm(0.2, 0.2, 0.0, 4.2)[0]
+
+
+def test_microstrip_invalid_inputs() -> None:
+    with pytest.raises(ValueError):
+        microstrip_z0_ohm(0.0, 0.2, T_1OZ)
+    with pytest.raises(ValueError):
+        microstrip_z0_ohm(0.2, -0.1, T_1OZ)
+    with pytest.raises(ValueError):
+        microstrip_z0_ohm(0.2, 0.2, -0.01)
+
+
+def test_symmetric_stripline_reference_and_monotonicity() -> None:
+    # w = 0.15 mm, 0.2 mm dielectric each side, 1 oz -> ~50 ohm (Wadell / IPC-2141).
+    b = 2 * 0.2 + T_1OZ
+    z0, eps_eff = stripline_z0_ohm(0.15, b, T_1OZ, 4.2)
+    assert 45.0 <= z0 <= 55.0
+    assert eps_eff == pytest.approx(4.2)
+
+    zs_w = [stripline_z0_ohm(w, b, T_1OZ, 4.2)[0] for w in (0.08, 0.12, 0.15, 0.25)]
+    assert all(a > b_ for a, b_ in zip(zs_w, zs_w[1:], strict=False))
+    zs_b = [stripline_z0_ohm(0.15, bb, T_1OZ, 4.2)[0] for bb in (0.3, 0.435, 0.6, 1.0)]
+    assert all(a < b_ for a, b_ in zip(zs_b, zs_b[1:], strict=False))
+    zs_er = [stripline_z0_ohm(0.15, b, T_1OZ, er)[0] for er in (3.0, 4.2, 4.8)]
+    assert all(a > b_ for a, b_ in zip(zs_er, zs_er[1:], strict=False))
+    # Homogeneous: Z0 scales exactly with 1/sqrt(er).
+    assert zs_er[0] / zs_er[1] == pytest.approx(math.sqrt(4.2 / 3.0), rel=1e-9)
+
+
+def test_asymmetric_stripline_offset() -> None:
+    t = T_1OZ
+    # Centered offset reduces exactly to symmetric stripline.
+    b_sym = 0.4 + t
+    assert stripline_z0_ohm(0.15, b_sym, t, 4.2, h1_mm=0.2)[0] == pytest.approx(
+        stripline_z0_ohm(0.15, b_sym, t, 4.2)[0], rel=1e-12
+    )
+    # Pushing the far plane away raises Z0 but stays below the microstrip-like limit.
+    z_near = stripline_z0_ohm(0.15, 0.2 + 0.2 + t, t, 4.2, h1_mm=0.2)[0]
+    z_off = stripline_z0_ohm(0.15, 0.2 + 0.6 + t, t, 4.2, h1_mm=0.2)[0]
+    z_sym_far = stripline_z0_ohm(0.15, 2 * 0.6 + t, t, 4.2)[0]
+    assert z_near < z_off < z_sym_far
+    with pytest.raises(ValueError):
+        stripline_z0_ohm(0.15, 0.4, t, 4.2, h1_mm=0.4)
+
+
+def test_propagation_delay_exact() -> None:
+    assert propagation_delay_ps(100.0, 1.0) == pytest.approx(0.1 / C0 * 1e12, rel=1e-12)
+    assert propagation_delay_ps(50.0, 4.0) == pytest.approx(0.05 * 2.0 / C0 * 1e12, rel=1e-12)
+    # ~ 6.1 ps/mm on FR4 microstrip, ~6.8 ps/mm stripline.
+    _, eps_ms = microstrip_z0_ohm(0.36, 0.2, T_1OZ, 4.2)
+    assert 5.5 < propagation_delay_ps(1.0, eps_ms) < 6.5
+    assert propagation_delay_ps(1.0, 4.2) == pytest.approx(6.836, abs=1e-3)
+
+
+# ---------------------------------------------------------------------------
+# Edge-coupled differential impedance
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("topology", ["microstrip", "stripline"])
+def test_edge_coupled_bounds_and_convergence(topology: str) -> None:
+    w, h, t = 0.15, 0.2, T_1OZ
+    if topology == "microstrip":
+        z0, _ = microstrip_z0_ohm(w, h, t, 4.2)
+    else:
+        z0, _ = stripline_z0_ohm(w, 2 * h + t, t, 4.2)
+
+    prev_diff = 0.0
+    for s in (0.08, 0.1, 0.15, 0.2, 0.3, 0.5, 1.0, 2.0):
+        z_even, z_odd, z_diff, _ = edge_coupled_diff_impedance(
+            w, s, h, t, 4.2, topology=topology
+        )
+        assert z_odd < z0 < z_even
+        assert z_diff == pytest.approx(2.0 * z_odd)
+        assert z_diff < 2.0 * z0
+        assert z_diff > prev_diff  # monotonic approach from below
+        prev_diff = z_diff
+    _, _, z_far, _ = edge_coupled_diff_impedance(w, 20.0, h, t, 4.2, topology=topology)
+    assert z_far == pytest.approx(2.0 * z0, rel=1e-6)
+
+
+def test_edge_coupled_asymmetric_stripline_and_bad_topology() -> None:
+    z_even, z_odd, z_diff, eps = edge_coupled_diff_impedance(
+        0.12, 0.15, 0.15, 0.0175, 4.0,
+        topology="asymmetric_stripline", b_mm=0.15 + 0.4 + 0.0175, h1_mm=0.15,
+    )
+    assert z_odd < z_even and z_diff == pytest.approx(2 * z_odd) and eps == 4.0
+    with pytest.raises(ValueError):
+        edge_coupled_diff_impedance(0.1, 0.1, 0.1, 0.035, topology="coplanar")
+
+
+def test_usb_90_and_pcie_100_ohm_geometries() -> None:
+    # 1 oz outer layer over 0.2 mm FR4 prepreg.
+    _, _, z_usb, _ = edge_coupled_diff_impedance(0.2, 0.1, 0.2, T_1OZ, 4.2)
+    _, _, z_pcie, _ = edge_coupled_diff_impedance(0.2, 0.15, 0.2, T_1OZ, 4.2)
+    assert abs(z_usb - 90.0) / 90.0 < 0.10
+    assert abs(z_pcie - 100.0) / 100.0 < 0.10
+    assert infer_target_diff_impedance_ohm("USB") == 90.0
+    assert infer_target_diff_impedance_ohm("USB3_SSTX") == 90.0
+    assert infer_target_diff_impedance_ohm("D") == 90.0
+    assert infer_target_diff_impedance_ohm("DP/DM") == 90.0
+    for name in ("PCIE_TX0", "ETH_TX", "HDMI_D0", "MIPI_CSI_D0", "LVDS_CLK", "DDR_CK", "XYZ"):
+        assert infer_target_diff_impedance_ohm(name) == 100.0
+
+
+# ---------------------------------------------------------------------------
+# Differential pair naming
+# ---------------------------------------------------------------------------
+def test_detect_differential_pairs_families() -> None:
+    nets = [
+        "USB_DM", "USB_DP", "PCIE_TX0_N", "PCIE_TX0_P", "LVDS_CLK+", "LVDS_CLK-",
+        "D+", "D-", "ETH_TXP", "ETH_TXN", "eth_rxp", "eth_rxn", "MIPI_DP", "MIPI_DN",
+        "CLKP", "CLKN", "GND", "PGND", "+3V3", "VCC_P", "VCC_N", "VDD+", "VDD-",
+        "UNPAIRED_P", "SPI_MOSI",
+    ]
+    pairs = detect_differential_pairs(nets)
+    by_name = {name: (p, n) for name, p, n in pairs}
+    assert by_name["USB"] == ("USB_DP", "USB_DM")
+    assert by_name["PCIE_TX0"] == ("PCIE_TX0_P", "PCIE_TX0_N")
+    assert by_name["LVDS_CLK"] == ("LVDS_CLK+", "LVDS_CLK-")
+    assert by_name["D"] == ("D+", "D-")
+    assert by_name["ETH_TX"] == ("ETH_TXP", "ETH_TXN")
+    assert by_name["eth_rx"] == ("eth_rxp", "eth_rxn")
+    assert by_name["MIPI"] == ("MIPI_DP", "MIPI_DN")
+    assert by_name["CLK"] == ("CLKP", "CLKN")
+
+    members = [n for _, p, q in pairs for n in (p, q)]
+    assert len(members) == len(set(members))  # never double-matched
+    for rejected in ("GND", "PGND", "+3V3", "VCC_P", "VCC_N", "VDD+", "VDD-", "UNPAIRED_P"):
+        assert rejected not in members
+    # Deterministic regardless of input order.
+    assert detect_differential_pairs(list(reversed(nets))) == pairs
+
+
+# ---------------------------------------------------------------------------
+# Stackup extraction
+# ---------------------------------------------------------------------------
+def _stackup_4layer(er: float = 4.2) -> list[StackupLayer]:
+    return [
+        StackupLayer("TopLayer", 1, "copper", 35e-6),
+        StackupLayer("PP1", 2, "dielectric", 0.2e-3, "PP", permittivity=er),
+        StackupLayer("Inner1_GND", 3, "copper", 35e-6),
+        StackupLayer("Core", 4, "dielectric", 1.0e-3, "FR4", permittivity=er),
+        StackupLayer("Inner2_PWR", 5, "copper", 35e-6),
+        StackupLayer("PP2", 6, "dielectric", 0.2e-3, "PP", permittivity=er),
+        StackupLayer("BottomLayer", 7, "copper", 35e-6),
+    ]
+
+
+def test_resolve_layer_geometry_4layer() -> None:
+    board = BoardGeometry(name="b4", stackup=_stackup_4layer(4.3))
+    top = _resolve_layer_transmission_geometry(board, "TopLayer")
+    assert top.topology == "microstrip"
+    assert top.h_mm == pytest.approx(0.2) and top.t_mm == pytest.approx(0.035)
+    assert top.er == pytest.approx(4.3) and top.reference_layers == ("Inner1_GND",)
+
+    inner = _resolve_layer_transmission_geometry(board, "Inner1_GND")
+    assert inner.topology == "asymmetric_stripline"
+    assert inner.h1_mm == pytest.approx(0.2) and inner.h2_mm == pytest.approx(1.0)
+    assert inner.b_mm == pytest.approx(1.235)
+
+
+def test_resolve_layer_geometry_without_dielectrics() -> None:
+    two = BoardGeometry(
+        name="b2",
+        stackup=[
+            StackupLayer("TopLayer", 1, "copper", 35e-6),
+            StackupLayer("BottomLayer", 2, "copper", 35e-6),
+        ],
+    )
+    g2 = _resolve_layer_transmission_geometry(two, "TopLayer", default_er=4.5)
+    assert g2.topology == "microstrip" and g2.inferred
+    assert g2.h_mm == pytest.approx(1.6 - 0.07) and g2.er == 4.5
+
+    six = BoardGeometry(
+        name="b6",
+        stackup=[StackupLayer(f"L{i}", i, "copper", 35e-6) for i in range(1, 7)],
+    )
+    g_top = _resolve_layer_transmission_geometry(six, "L1")
+    g_in = _resolve_layer_transmission_geometry(six, "L3")
+    assert g_top.topology == "microstrip" and g_top.h_mm == pytest.approx(0.2)
+    assert g_in.topology == "stripline" and g_in.b_mm is not None and g_in.inferred
+    # Unknown layer falls back gracefully.
+    assert _resolve_layer_transmission_geometry(six, "Nope").topology == "microstrip"
+
+
+# ---------------------------------------------------------------------------
+# Synthetic 4-layer board scan
+# ---------------------------------------------------------------------------
+def _seg(net: str, a: tuple[float, float], b: tuple[float, float], w: float,
+         layer: str = "TopLayer") -> TraceSegment:
+    return TraceSegment(net=net, layer=layer, start_mm=a, end_mm=b, width_mm=w)
+
+
+def _synthetic_board() -> BoardGeometry:
+    traces = [
+        # (good) 50 ohm single-ended clock.
+        _seg("SYS_CLK", (0.0, 0.0), (30.0, 0.0), 0.36),
+        # (a) wrong width -> ~75 ohm.
+        _seg("SPI_CLK", (0.0, 10.0), (30.0, 10.0), 0.12),
+        # (b) mid-net width change -> impedance step at (15, 20).
+        _seg("SDIO_CLK", (0.0, 20.0), (15.0, 20.0), 0.36),
+        _seg("SDIO_CLK", (15.0, 20.0), (30.0, 20.0), 0.12),
+        # (c) PCIe pair, 100 ohm geometry (w=0.2, gap=0.15) but N is 10 mm longer.
+        _seg("PCIE_TX0_P", (0.0, 30.0), (30.0, 30.0), 0.2),
+        _seg("PCIE_TX0_N", (0.0, 30.35), (40.0, 30.35), 0.2),
+        # (d) USB pair coupled for 10 mm, then splits far apart for 30 mm (equal length).
+        _seg("USB_DP", (0.0, 40.0), (10.0, 40.0), 0.2),
+        _seg("USB_DP", (10.0, 40.0), (40.0, 40.0), 0.2),
+        _seg("USB_DM", (0.0, 40.3), (10.0, 40.3), 0.2),
+        _seg("USB_DM", (10.0, 40.3), (40.0, 46.3), 0.2),
+        # (good) Ethernet pair, matched, 100 ohm geometry.
+        _seg("ETH_TXP", (0.0, 60.0), (25.0, 60.0), 0.2),
+        _seg("ETH_TXN", (0.0, 60.35), (25.0, 60.35), 0.2),
+        # Non high-speed and power nets are ignored.
+        _seg("GPIO1", (0.0, 70.0), (20.0, 70.0), 0.1),
+        _seg("+3V3", (0.0, 80.0), (20.0, 80.0), 1.0),
+    ]
+    # Rebalance USB lengths: DM's diverging leg is longer; trim DP tail to match exactly.
+    dm_len = 10.0 + math.hypot(30.0, 6.0)
+    traces[7] = _seg("USB_DP", (10.0, 40.0), (dm_len, 40.0), 0.2)
+    return BoardGeometry(
+        name="synthetic_4layer",
+        stackup=_stackup_4layer(4.2),
+        nets={"+3V3": NetInfo("+3V3", is_power=True)},
+        traces=traces,
+    )
+
+
+def _scan(board: BoardGeometry, **kw: object) -> BoardImpedanceReport:
+    return scan_board_impedance(board, **kw)  # type: ignore[arg-type]
+
+
+def test_scan_synthetic_board_catches_all_violations() -> None:
+    report = _scan(_synthetic_board())
+    se = {c.net: c for c in report.single_ended_checks}
+    dp = {c.pair_name: c for c in report.diff_pair_checks}
+
+    assert "GPIO1" not in report.scanned_nets and "+3V3" not in report.scanned_nets
+    assert set(dp) == {"PCIE_TX0", "USB", "ETH_TX"}
+
+    # Good SE clock.
+    assert se["SYS_CLK"].passed and abs(se["SYS_CLK"].deviation_pct) < 10.0
+    assert se["SYS_CLK"].topology == "microstrip"
+    assert se["SYS_CLK"].delay_ps == pytest.approx(
+        propagation_delay_ps(30.0, se["SYS_CLK"].eps_eff), rel=1e-9
+    )
+
+    # (a) impedance violation from wrong width.
+    spi = se["SPI_CLK"]
+    assert not spi.passed and spi.z0_ohm > 55.0 and spi.deviation_pct > 10.0
+
+    # (b) mid-net impedance step.
+    sdio = se["SDIO_CLK"]
+    assert not sdio.passed and sdio.max_step_ohm > 15.0
+    assert sdio.worst_point_mm == pytest.approx((15.0, 20.0))
+    assert "step" in sdio.note
+
+    # (c) PCIe skew violation.
+    pcie = dp["PCIE_TX0"]
+    assert pcie.target_z_diff_ohm == 100.0
+    assert pcie.gap_mm == pytest.approx(0.15, abs=1e-6)
+    assert abs(pcie.deviation_pct) < 10.0
+    assert pcie.z_odd_ohm < pcie.z_even_ohm
+    assert pcie.length_skew_mm == pytest.approx(10.0)
+    assert pcie.delay_skew_ps > pcie.max_skew_ps == 15.0
+    assert pcie.coupled_ratio == pytest.approx(1.0)
+    assert not pcie.passed and "skew" in pcie.note
+
+    # (d) USB gap widening / uncoupled violation (lengths matched).
+    usb = dp["USB"]
+    assert usb.target_z_diff_ohm == 90.0
+    assert usb.length_skew_mm == pytest.approx(0.0, abs=1e-9)
+    assert usb.delay_skew_ps < 1.0
+    assert usb.coupled_ratio < 0.5
+    # Mean gap over coupled samples: 0.1 mm parallel run plus the flare inside the window.
+    assert usb.gap_mm is not None and 0.1 <= usb.gap_mm < 0.6
+    assert usb.z_diff_ohm > usb.target_z_diff_ohm * 1.1
+    assert not usb.passed and "coupled" in usb.note
+
+    # Good ETH pair.
+    eth = dp["ETH_TX"]
+    assert eth.passed and eth.delay_skew_ps == pytest.approx(0.0, abs=1e-9)
+
+    # Diff-pair members are judged differentially, not against 50 ohm.
+    assert se["ETH_TXP"].passed
+
+    assert report.violations_count == 4
+    assert not report.passed
+
+    # Worst-first ordering: failures before passes.
+    flags = [c.passed for c in report.diff_pair_checks]
+    assert flags == sorted(flags)
+    flags_se = [c.passed for c in report.single_ended_checks]
+    assert flags_se == sorted(flags_se)
+
+
+def test_scan_explicit_nets_and_top_n() -> None:
+    board = _synthetic_board()
+    report = _scan(board, nets=["SPI_CLK", "GPIO1"])
+    assert report.scanned_nets == ["GPIO1", "SPI_CLK"]
+    assert report.diff_pair_checks == []
+
+    tight = _scan(board, top_n=1)
+    assert len(tight.single_ended_checks) == 1 and len(tight.diff_pair_checks) == 1
+    assert tight.violations_count == 4
+    assert "omitted" in tight.note
+
+    relaxed = _scan(board, max_skew_ps=100.0, nets=["PCIE_TX0_P", "PCIE_TX0_N"])
+    assert relaxed.diff_pair_checks[0].passed
+
+
+def test_compact_dict_canonical_and_deterministic() -> None:
+    board = _synthetic_board()
+    d1 = _scan(board).to_compact_dict(top_n=2)
+    d2 = _scan(_synthetic_board()).to_compact_dict(top_n=2)
+    assert dumps_canonical(d1) == dumps_canonical(d2)
+    assert list(d1) == sorted(d1)
+    assert d1["board"] == "synthetic_4layer"
+    assert d1["passed"] is False and d1["violations_count"] == 4
+    assert len(d1["single_ended"]) == 2 and d1["single_ended_omitted"] > 0
+    assert len(d1["diff_pairs"]) == 2 and d1["diff_pairs_omitted"] == 1
+    first_dp = d1["diff_pairs"][0]
+    assert first_dp["passed"] is False
+    for key in ("z_diff_ohm", "delay_skew_ps", "coupled_ratio", "worst_point_mm"):
+        assert key in first_dp
+    # Quantized floats (no long float tails).
+    assert round(first_dp["z_diff_ohm"], 3) == first_dp["z_diff_ohm"]
+
+
+def test_scan_empty_board() -> None:
+    report = _scan(BoardGeometry(name="empty", stackup=_stackup_4layer()))
+    assert report.passed and report.violations_count == 0
+    assert report.scanned_nets == []
+    payload = report.to_compact_dict()
+    assert payload["single_ended"] == [] and payload["diff_pairs"] == []
+
+
+# ---------------------------------------------------------------------------
+# Public fixture
+# ---------------------------------------------------------------------------
+def test_scan_public_mini_4layer_fixture() -> None:
+    board = load_jlc_board(MINI_EPRJ3)
+    report = scan_board_impedance(board)
+    assert report.board_name == "mini_4layer_board"
+    assert report.scanned_nets == ["USB_DP"]  # USB_DM is not routed in the fixture
+    assert report.diff_pair_checks == []
+    assert report.stackup_inferred_er == pytest.approx(4.5)
+
+    (usb,) = report.single_ended_checks
+    assert usb.layer == "TopLayer" and usb.topology == "microstrip"
+    assert usb.er == pytest.approx(4.5)
+    assert usb.dielectric_h_mm == pytest.approx(0.1016, rel=1e-4)
+    assert usb.width_mm == pytest.approx(0.254)
+    assert 35.0 < usb.z0_ohm < 65.0
+    assert usb.max_step_ohm == pytest.approx(0.0, abs=1e-9)
+    assert usb.delay_ps == pytest.approx(propagation_delay_ps(usb.length_mm, usb.eps_eff))
+
+    inner = _resolve_layer_transmission_geometry(board, "Inner10_GND")
+    assert inner.topology == "asymmetric_stripline"
+    assert inner.reference_layers == ("TopLayer", "Inner2_PWR")
+
+    assert dumps_canonical(report.to_compact_dict()) == dumps_canonical(
+        scan_board_impedance(load_jlc_board(MINI_EPRJ3)).to_compact_dict()
+    )
