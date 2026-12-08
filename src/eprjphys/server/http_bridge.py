@@ -35,7 +35,7 @@ import zipfile
 from collections import OrderedDict, deque
 from collections.abc import Mapping
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -88,6 +88,24 @@ from eprjphys.patching.generator import (
     ThermalHotspot as PatchThermalHotspot,
 )
 from eprjphys.patching.models import PatchKind
+from eprjphys.pipeline import (
+    BoardAnalysisBundle,
+    _bundle_metrics_dict,
+    _extract_loop_drop_mv,
+    _safe_load_power_intent,
+    _serialize_optional_solver_result,
+    compute_geometry_hash,
+    generate_patches_for_bundle,
+    inspect_rail_roles,
+    intent_from_dict,
+    intent_to_dict,
+    render_comparison_html,
+    run_board_analysis,
+    run_recheck,
+    run_what_if,
+    save_intent,
+    scan_all_rails,
+)
 from eprjphys.report.summary import (
     SEVERITY_RANK,
     build_overall_assessment,
@@ -120,18 +138,15 @@ from eprjphys.server.ota import (
 from eprjphys.solvers.dc_ir_25d import (
     DcIr25DResult,
     ViaCurrentResult,
-    solve_dc_ir_from_board,
 )
 from eprjphys.solvers.plugin_contract import board_geometry_to_dict
 from eprjphys.solvers.return_path import (
     BoardReturnPathCrossing,
     BoardReturnPathReport,
     ReturnPathIssueKind,
-    scan_board_return_paths,
 )
 from eprjphys.solvers.thermal_25d import (
     CoupledElectroThermal25DResult,
-    solve_coupled_electro_thermal_from_board,
 )
 from eprjphys.solvers.via_check import check_via_currents
 from eprjphys.solvers.worker_runner import SolverWorkerError, TerminableSolverRunner
@@ -157,9 +172,7 @@ _CORS_ALLOW_HEADERS: str = (
     "X-EprjPhys-Document-Uuid, X-EprjPhys-Expose-Raw, X-EprjPhys-Envelope, "
     "X-EprjPhys-Target-Client-Id, X-EprjPhys-Target-Document-Uuid, X-Request-Id"
 )
-_CORS_EXPOSE_HEADERS: str = (
-    "X-EprjPhys-Elapsed-Ms, X-EprjPhys-Compute-Ms, X-EprjPhys-Cache-Age-S"
-)
+_CORS_EXPOSE_HEADERS: str = "X-EprjPhys-Elapsed-Ms, X-EprjPhys-Compute-Ms, X-EprjPhys-Cache-Age-S"
 
 MIN_DX_MM: float = 0.05
 MAX_DX_MM: float = 5.0
@@ -223,6 +236,10 @@ class CachedBoardEntry:
     board: BoardGeometry
     intent: PowerIntent
     geometry_hash: str = ""
+    extra_rail_fields: dict[str, dict[str, Any]] = field(default_factory=dict)
+    intent_path: str | None = None
+    last_bundles: dict[str, BoardAnalysisBundle] = field(default_factory=dict)
+    last_patches: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
 
 def _q0(val: float, decimals: int) -> float:
@@ -232,108 +249,6 @@ def _q0(val: float, decimals: int) -> float:
 
 def _round_pt(pt: tuple[float, float]) -> list[float]:
     return [_q0(pt[0], 5), _q0(pt[1], 5)]
-
-
-def compute_geometry_hash(board: BoardGeometry) -> str:
-    """Compute a deterministic SHA-256 hash of solver-relevant `BoardGeometry`.
-
-    Independent of ZIP timestamps, export metadata, or upload filename so
-    re-reading an unchanged PCB from EasyEDA Pro hits the solver cache.
-    """
-    stackup = [
-        [
-            layer.name,
-            int(layer.index),
-            layer.kind,
-            round(float(layer.thickness_m), 9),
-            layer.material,
-        ]
-        for layer in sorted(board.stackup, key=lambda item: (item.index, item.name))
-    ]
-    nets = [
-        [name, bool(info.is_power), bool(info.is_ground), bool(info.is_high_speed)]
-        for name, info in sorted(board.nets.items())
-    ]
-    polygons = sorted(
-        [
-            p.layer,
-            p.net,
-            [_round_pt(pt) for pt in p.exterior_mm],
-            sorted([_round_pt(pt) for pt in hole] for hole in p.holes_mm),
-        ]
-        for p in board.polygons
-    )
-    traces = sorted(
-        [
-            t.layer,
-            t.net,
-            min(_round_pt(t.start_mm), _round_pt(t.end_mm)),
-            max(_round_pt(t.start_mm), _round_pt(t.end_mm)),
-            round(float(t.width_mm), 5),
-        ]
-        for t in board.traces
-    )
-    vias = sorted(
-        [
-            v.net,
-            round(float(v.x_mm), 5),
-            round(float(v.y_mm), 5),
-            round(float(v.drill_mm), 5),
-            round(float(v.pad_mm), 5),
-            v.start_layer,
-            v.end_layer,
-            round(float(v.plating_m), 9),
-            bool(v.is_tht_pad),
-        ]
-        for v in board.vias
-    )
-    pads = sorted(
-        [
-            p.refdes,
-            p.pin,
-            p.net,
-            p.layer,
-            round(float(p.x_mm), 5),
-            round(float(p.y_mm), 5),
-            round(float(p.width_mm), 5),
-            round(float(p.height_mm), 5),
-            round(float(p.drill_mm), 5),
-            bool(p.plated),
-        ]
-        for p in board.pads
-    )
-    keepouts = sorted(
-        [
-            k.layer,
-            k.reason,
-            sorted(k.prohibit_types),
-            [_round_pt(pt) for pt in k.exterior_mm],
-        ]
-        for k in board.keepouts
-    )
-    outline = (
-        {
-            "exterior": [_round_pt(pt) for pt in board.outline.exterior_mm],
-            "cutouts": sorted([_round_pt(pt) for pt in c] for c in board.outline.cutouts_mm),
-        }
-        if board.outline is not None
-        else None
-    )
-
-    canonical = {
-        "stackup": stackup,
-        "nets": nets,
-        "polygons": polygons,
-        "traces": traces,
-        "vias": vias,
-        "pads": pads,
-        "keepouts": keepouts,
-        "outline": outline,
-    }
-    blob = json.dumps(canonical, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(
-        "utf-8"
-    )
-    return hashlib.sha256(blob).hexdigest()
 
 
 class BoardCache:
@@ -468,9 +383,7 @@ class AnalysisCache:
         except OSError:
             pass
 
-    def get(
-        self, cache_key: str, *, record_miss: bool = True
-    ) -> tuple[dict[str, Any] | None, str]:
+    def get(self, cache_key: str, *, record_miss: bool = True) -> tuple[dict[str, Any] | None, str]:
         with self._lock:
             entry = self._entries.get(cache_key)
             if entry is not None:
@@ -513,9 +426,7 @@ class AnalysisCache:
 
             disk_path = self._disk_path(cache_key)
             if disk_path is not None:
-                tmp_path = disk_path.with_suffix(
-                    f".tmp.{os.getpid()}.{threading.get_ident()}"
-                )
+                tmp_path = disk_path.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
                 try:
                     data = dumps_canonical(entry)
                     tmp_path.write_text(data, encoding="utf-8", newline="\n")
@@ -563,8 +474,7 @@ class AnalysisCache:
                         if not isinstance(item, dict):
                             continue
                         if (
-                            geometry_hash is not None
-                            and item.get("geometry_hash") == geometry_hash
+                            geometry_hash is not None and item.get("geometry_hash") == geometry_hash
                         ) or (board_token is not None and item.get("board_token") == board_token):
                             fp.unlink(missing_ok=True)
                             cleared_keys.add(fp.stem)
@@ -653,9 +563,7 @@ def _parse_bounded_int(raw: Any, name: str, *, min_val: int, max_val: int) -> in
     except (TypeError, ValueError) as exc:
         raise BridgeValidationError(f"Parameter '{name}' must be an integer.") from exc
     if val < min_val or val > max_val:
-        raise BridgeValidationError(
-            f"Parameter '{name}' must be between {min_val} and {max_val}."
-        )
+        raise BridgeValidationError(f"Parameter '{name}' must be between {min_val} and {max_val}.")
     return val
 
 
@@ -678,9 +586,7 @@ def _sanitize_upload_filename(raw_name: Any) -> str:
             error_code="INVALID_FILE",
         )
     # Allow only safe ASCII/word/dot/dash/space characters inside temp directory.
-    safe_stem = "".join(
-        ch if (ch.isalnum() or ch in "._- ") else "_" for ch in Path(basename).stem
-    )
+    safe_stem = "".join(ch if (ch.isalnum() or ch in "._- ") else "_" for ch in Path(basename).stem)
     safe_stem = safe_stem.strip() or "board"
     return f"{safe_stem}{suffix}"
 
@@ -729,9 +635,8 @@ def _build_rails_payload(
         pad_refs = sorted(dict.fromkeys(p.refdes for p in net_pads if p.refdes))
         has_copper = rail.net in copper_nets
         analyzable = has_copper and (len(pad_refs) >= 2)
-        src_refs = (
-            [r for r in rail.source_refs if r in pad_refs]
-            or (pad_refs[:1] if pad_refs else [])
+        src_refs = [r for r in rail.source_refs if r in pad_refs] or (
+            pad_refs[:1] if pad_refs else []
         )
         load_refs = [r for r in rail.load_refs if r in pad_refs and r not in src_refs]
         if not load_refs:
@@ -749,9 +654,7 @@ def _build_rails_payload(
                 "nominal_voltage_v": (
                     _q0(rail.nominal_voltage_v, PREC_V) if not v_is_default else 3.3
                 ),
-                "max_current_a": (
-                    _q0(rail.max_current_a, PREC_A) if not i_is_default else 1.0
-                ),
+                "max_current_a": (_q0(rail.max_current_a, PREC_A) if not i_is_default else 1.0),
                 "voltage_is_default": v_is_default,
                 "current_is_default": i_is_default,
                 "pad_count": len(net_pads),
@@ -1261,6 +1164,103 @@ def _format_patches_payload(patch_res: Any) -> tuple[list[dict[str, Any]], list[
     return patches_payload, downgraded_payload
 
 
+def _parse_optional_float_map(raw: Any, name: str) -> dict[str, float] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise BridgeValidationError(
+            f"Parameter '{name}' must be an object mapping refdes to float."
+        )
+    out: dict[str, float] = {}
+    for key, val in raw.items():
+        ref = str(key).strip()
+        if not ref or val is None:
+            continue
+        fv = _parse_finite_float(val, f"{name}.{ref}", min_val=0.0)
+        out[ref] = fv
+    return out
+
+
+def _parse_device_powers_from_req(req: Mapping[str, Any]) -> dict[str, float] | None:
+    raw_map = req.get("device_powers_w")
+    raw_list = req.get("devices")
+    if raw_map is None and raw_list is None:
+        return None
+    powers: dict[str, float] = {}
+    if raw_map is not None:
+        parsed = _parse_optional_float_map(raw_map, "device_powers_w")
+        if parsed:
+            powers.update(parsed)
+    if raw_list is not None:
+        if not isinstance(raw_list, list):
+            raise BridgeValidationError("Parameter 'devices' must be a list of device objects.")
+        for item in raw_list:
+            if not isinstance(item, Mapping):
+                continue
+            ref = str(item.get("refdes") or "").strip()
+            p_raw = item.get("dissipation_w")
+            if p_raw is None:
+                p_raw = item.get("power_w")
+            if ref and p_raw is not None:
+                powers[ref] = _parse_finite_float(p_raw, f"devices.{ref}", min_val=0.0)
+    return powers
+
+
+def _extract_phase3_request_options(
+    entry: CachedBoardEntry,
+    req: Mapping[str, Any],
+    target_net: str,
+) -> dict[str, Any]:
+    """Extract & merge optional per-load currents/weights, device powers, loop GND, and ROI."""
+    req_sc = _parse_optional_float_map(req.get("sink_currents"), "sink_currents")
+    raw_sw = (
+        req.get("sink_weights") if req.get("sink_weights") is not None else req.get("load_weights")
+    )
+    req_sw = _parse_optional_float_map(raw_sw, "sink_weights")
+    req_dev = _parse_device_powers_from_req(req)
+
+    # Merge cached per-board intent extras when request did not override them.
+    extra = entry.extra_rail_fields.get(target_net) or {}
+    if req_sc is None and extra.get("sink_currents"):
+        req_sc = dict(extra["sink_currents"])
+    if req_sw is None and extra.get("sink_weights"):
+        req_sw = dict(extra["sink_weights"])
+
+    if req_dev is None and entry.intent.devices:
+        intent_devs = {
+            d.refdes: float(d.dissipation_w)
+            for d in entry.intent.devices
+            if d.refdes and d.dissipation_w is not None and d.dissipation_w > 0.0
+        }
+        if intent_devs:
+            req_dev = intent_devs
+
+    include_loop_gnd = bool(req.get("include_loop_gnd", False))
+    gnd_raw = req.get("gnd_net")
+    if gnd_raw is not None and not isinstance(gnd_raw, str):
+        raise BridgeValidationError("Parameter 'gnd_net' must be a string.")
+    gnd_net = gnd_raw.strip() if isinstance(gnd_raw, str) and gnd_raw.strip() else None
+    if gnd_net is None and extra.get("return_gnd_net"):
+        gnd_net = str(extra["return_gnd_net"])
+
+    roi_zoom = bool(req.get("roi_zoom", False))
+    roi_dx_raw = req.get("roi_dx_mm")
+    roi_dx_mm = (
+        _parse_finite_float(roi_dx_raw, "roi_dx_mm", min_val=0.01, max_val=MAX_DX_MM)
+        if roi_dx_raw is not None
+        else None
+    )
+    return {
+        "sink_currents": req_sc or None,
+        "sink_weights": req_sw or None,
+        "device_powers_w": req_dev or None,
+        "include_loop_gnd": include_loop_gnd,
+        "gnd_net": gnd_net,
+        "roi_zoom": roi_zoom,
+        "roi_dx_mm": roi_dx_mm,
+    }
+
+
 def _build_analysis_cache_key(
     *,
     geometry_hash: str,
@@ -1274,9 +1274,16 @@ def _build_analysis_cache_key(
     coupled: bool,
     skip_return_path: bool,
     ambient_temp_c: float,
+    sink_currents: Mapping[str, float] | None = None,
+    sink_weights: Mapping[str, float] | None = None,
+    device_powers_w: Mapping[str, float] | None = None,
+    include_loop_gnd: bool = False,
+    gnd_net: str | None = None,
+    roi_zoom: bool = False,
+    roi_dx_mm: float | None = None,
 ) -> str:
     """Canonical SHA-256 cache key for `/api/v1/analyze` (intentionally excludes `top_n`)."""
-    canonical = {
+    canonical: dict[str, Any] = {
         "schema": CACHE_SCHEMA_VERSION,
         "geometry_hash": geometry_hash,
         "net": target_net,
@@ -1290,6 +1297,24 @@ def _build_analysis_cache_key(
         "skip_return_path": bool(skip_return_path),
         "ambient_temp_c": round(float(ambient_temp_c), 4),
     }
+    if sink_currents:
+        canonical["sink_currents"] = {
+            k: round(float(v), 6) for k, v in sorted(sink_currents.items())
+        }
+    if sink_weights:
+        canonical["sink_weights"] = {k: round(float(v), 6) for k, v in sorted(sink_weights.items())}
+    if device_powers_w:
+        canonical["device_powers_w"] = {
+            k: round(float(v), 6) for k, v in sorted(device_powers_w.items())
+        }
+    if include_loop_gnd:
+        canonical["include_loop_gnd"] = True
+        if gnd_net:
+            canonical["gnd_net"] = gnd_net
+    if roi_zoom:
+        canonical["roi_zoom"] = True
+        if roi_dx_mm is not None:
+            canonical["roi_dx_mm"] = round(float(roi_dx_mm), 6)
     blob = json.dumps(canonical, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(
         "utf-8"
     )
@@ -1467,116 +1492,60 @@ def _compute_full_analysis_payload(
     explicit_sinks: bool,
     force_refresh: bool,
     return_path_cache: _ReturnPathCache | None,
+    sink_currents: Mapping[str, float] | None = None,
+    sink_weights: Mapping[str, float] | None = None,
+    device_powers_w: Mapping[str, float] | None = None,
+    include_loop_gnd: bool = False,
+    gnd_net: str | None = None,
+    roi_zoom: bool = False,
+    roi_dx_mm: float | None = None,
 ) -> tuple[dict[str, Any], float]:
-    """Run 2.5D solvers and build the full cached payload (up to CACHE_ITEM_CAP)."""
+    """Run 2.5D solvers via `eprjphys.pipeline` and build the full cached payload."""
     t0 = time.perf_counter()
     board = entry.board
     geometry_hash = entry.geometry_hash or compute_geometry_hash(board)
     entry.geometry_hash = geometry_hash
 
-    coupled_res: CoupledElectroThermal25DResult | None = None
-    if coupled:
-        coupled_res = solve_coupled_electro_thermal_from_board(
-            board,
-            target_net,
-            source_refs=srcs,
-            sink_refs=snks,
-            v_source=voltage_v,
-            total_current_a=current_a,
-            dx_mm=dx_mm,
-            dy_mm=dx_mm,
-            ambient_temp_c=ambient_temp_c,
-            top_n_hotspots=CACHE_ITEM_CAP,
-            auto_coarsen=True,
-            ignore_disconnected_sinks=not explicit_sinks,
-        )
-        ir_res = coupled_res.final_ir_result
-        via_rep = coupled_res.via_check
-    else:
-        ir_res = solve_dc_ir_from_board(
-            board,
-            target_net,
-            source_refs=srcs,
-            sink_refs=snks,
-            v_source=voltage_v,
-            total_current_a=current_a,
-            dx_mm=dx_mm,
-            dy_mm=dx_mm,
-            temp_c=ambient_temp_c,
-            top_n_hotspots=CACHE_ITEM_CAP,
-            auto_coarsen=True,
-            ignore_disconnected_sinks=not explicit_sinks,
-        )
-        via_rep = check_via_currents(
-            ir_res.via_currents,
-            ambient_temp_c=ambient_temp_c,
-            top_n=CACHE_ITEM_CAP,
-        )
+    rp_cached: BoardReturnPathReport | None = None
+    if not skip_return_path and return_path_cache is not None and not force_refresh:
+        rp_cached = return_path_cache.get(geometry_hash)
 
-    rp_rep: BoardReturnPathReport | None = None
-    if not skip_return_path:
-        if return_path_cache is not None and not force_refresh:
-            rp_rep = return_path_cache.get(geometry_hash)
-        if rp_rep is None:
-            rp_rep = scan_board_return_paths(board)
-            if return_path_cache is not None:
-                return_path_cache.put(geometry_hash, rp_rep)
-
-    # Generate Shapely-verified additive patches from solver outputs.
-    ir_hs = [
-        IrDropHotspot(
-            net=target_net,
-            layer=h.layer,
-            x_mm=h.x_mm,
-            y_mm=h.y_mm,
-            current_density_a_per_mm2=h.current_density_a_per_mm2,
-            ir_drop_mv=h.ir_drop_mv,
-        )
-        for h in ir_res.hotspots[:20]
-    ]
-    th_hs = (
-        [
-            PatchThermalHotspot(
-                layer=h.layer,
-                x_mm=h.x_mm,
-                y_mm=h.y_mm,
-                temp_c=h.temperature_c,
-                temp_rise_c=h.temp_rise_c,
-                net=target_net,
-            )
-            for h in coupled_res.thermal_result.hotspots[:20]
-        ]
-        if coupled_res is not None
-        else []
-    )
-    via_pad_lookup = {
-        (round(v.x_mm, 3), round(v.y_mm, 3)): v.pad_mm for v in ir_res.via_currents
-    }
-    flagged_vias = [v for v in via_rep.assessments if v.status in {"WARNING", "OVERLOAD"}]
-    ov_specs = [
-        OverloadedViaSpec(
-            net=v.net or target_net,
-            x_mm=v.x_mm,
-            y_mm=v.y_mm,
-            start_layer=v.start_layer,
-            end_layer=v.end_layer,
-            current_a=v.abs_current_a,
-            utilization_ratio=v.utilization,
-            drill_mm=v.drill_mm,
-            pad_mm=max(
-                via_pad_lookup.get((round(v.x_mm, 3), round(v.y_mm, 3)), v.drill_mm * 2.0),
-                v.drill_mm + 0.25,
-            ),
-        )
-        for v in flagged_vias[:20]
-    ]
-    patch_res = generate_additive_patches(
+    bundle = run_board_analysis(
         board,
-        ir_hotspots=ir_hs,
-        thermal_hotspots=th_hs,
-        overloaded_vias=ov_specs,
-        return_path_crossings=rp_rep.crossings[:20] if rp_rep is not None else (),
+        net=target_net,
+        intent=entry.intent,
+        source_refs=srcs,
+        sink_refs=snks if explicit_sinks else None,
+        voltage_v=voltage_v,
+        current_a=current_a,
+        sink_currents=sink_currents,
+        sink_weights=sink_weights,
+        device_powers_w=device_powers_w,
+        dx_mm=dx_mm,
+        coupled=coupled,
+        ambient_temp_c=ambient_temp_c,
+        skip_return_path=bool(skip_return_path or rp_cached is not None),
+        top_n=CACHE_ITEM_CAP,
+        include_loop_gnd=include_loop_gnd,
+        gnd_net=gnd_net,
+        roi_zoom=roi_zoom,
+        roi_dx_mm=roi_dx_mm,
     )
+    if not skip_return_path:
+        if rp_cached is not None:
+            bundle.return_path_report = rp_cached
+        elif bundle.return_path_report is not None and return_path_cache is not None:
+            return_path_cache.put(geometry_hash, bundle.return_path_report)
+
+    ir_res = bundle.ir_result
+    coupled_res = bundle.coupled_result
+    via_rep = bundle.via_report
+    rp_rep = bundle.return_path_report
+
+    # Generate Shapely-verified additive patches from solver outputs via pipeline.
+    via_pad_lookup = {(round(v.x_mm, 3), round(v.y_mm, 3)): v.pad_mm for v in ir_res.via_currents}
+    flagged_vias = [v for v in via_rep.assessments if v.status in {"WARNING", "OVERLOAD"}]
+    patch_res = generate_patches_for_bundle(bundle)
 
     hotspots_payload = []
     for h in ir_res.hotspots[:CACHE_ITEM_CAP]:
@@ -1755,41 +1724,65 @@ def _compute_full_analysis_payload(
     )
 
     compute_elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    loop_ir_payload = _serialize_optional_solver_result(bundle.loop_ir_result)
+    roi_payload = _serialize_optional_solver_result(bundle.roi_result)
+    roles_payload = inspect_rail_roles(
+        board,
+        net=target_net,
+        intent=entry.intent,
+        extra_rail_fields=entry.extra_rail_fields,
+    )
+    summary_dict: dict[str, Any] = {
+        "net": target_net,
+        "source_refs": sorted(srcs),
+        "sink_refs": sorted(snks),
+        "voltage_v": _q0(voltage_v, PREC_V),
+        "current_a": _q0(current_a, PREC_A),
+        "max_drop_mv": _q0(max_drop_mv, PREC_MV),
+        "voltage_drop_pct": overall["voltage_drop_pct"],
+        "min_voltage_v": _q0(min_voltage_v, 5),
+        "peak_j_a_per_mm2": _q0(ir_res.peak_current_density_a_per_mm2, PREC_J),
+        "ambient_temp_c": _q0(ambient_temp_c, PREC_TEMP_C),
+        "peak_temp_c": peak_temp_c,
+        "peak_temp_rise_c": peak_temp_rise_c,
+        "actual_dx_mm": actual_dx_mm,
+        "auto_coarsened": auto_coarsened,
+        "island_count": int(ir_res.island_count),
+        "thermal_runaway_risk": thermal_runaway_risk,
+        "coupled_converged": coupled_converged,
+        "health_level": overall["health_level"],
+        "overall_summary": overall["overall_summary"],
+        "top_actions": overall["top_actions"],
+        "solver_backend": ir_res.solver_used,
+        "overloaded_vias_count": int(via_rep.overloaded_count),
+        "warning_vias_count": int(via_rep.warning_count),
+        "total_vias_count": int(via_rep.total_vias),
+        "split_crossings_count": split_total,
+        "proposed_patches_count": len(patches_payload),
+        "skipped_sinks": sorted(ir_res.skipped_sinks),
+        "cache_hit": False,
+        "worker_isolated": False,
+    }
+    if loop_ir_payload is not None:
+        loop_mv = _extract_loop_drop_mv(loop_ir_payload)
+        if loop_mv is not None:
+            summary_dict["loop_drop_mv"] = _q0(loop_mv, PREC_MV)
+        if loop_ir_payload.get("gnd_bounce_mv") is not None:
+            summary_dict["gnd_bounce_mv"] = _q0(float(loop_ir_payload["gnd_bounce_mv"]), PREC_MV)
+        if loop_ir_payload.get("power_drop_mv") is not None:
+            summary_dict["power_drop_mv"] = _q0(float(loop_ir_payload["power_drop_mv"]), PREC_MV)
+
+    entry.last_bundles[target_net] = bundle
+    entry.last_patches[target_net] = patches_payload
+
     full_payload = {
         "ok": True,
         "board_token": entry.board_token,
         "geometry_hash": geometry_hash,
-        "summary": {
-            "net": target_net,
-            "source_refs": sorted(srcs),
-            "sink_refs": sorted(snks),
-            "voltage_v": _q0(voltage_v, PREC_V),
-            "current_a": _q0(current_a, PREC_A),
-            "max_drop_mv": _q0(max_drop_mv, PREC_MV),
-            "voltage_drop_pct": overall["voltage_drop_pct"],
-            "min_voltage_v": _q0(min_voltage_v, 5),
-            "peak_j_a_per_mm2": _q0(ir_res.peak_current_density_a_per_mm2, PREC_J),
-            "ambient_temp_c": _q0(ambient_temp_c, PREC_TEMP_C),
-            "peak_temp_c": peak_temp_c,
-            "peak_temp_rise_c": peak_temp_rise_c,
-            "actual_dx_mm": actual_dx_mm,
-            "auto_coarsened": auto_coarsened,
-            "island_count": int(ir_res.island_count),
-            "thermal_runaway_risk": thermal_runaway_risk,
-            "coupled_converged": coupled_converged,
-            "health_level": overall["health_level"],
-            "overall_summary": overall["overall_summary"],
-            "top_actions": overall["top_actions"],
-            "solver_backend": ir_res.solver_used,
-            "overloaded_vias_count": int(via_rep.overloaded_count),
-            "warning_vias_count": int(via_rep.warning_count),
-            "total_vias_count": int(via_rep.total_vias),
-            "split_crossings_count": split_total,
-            "proposed_patches_count": len(patches_payload),
-            "skipped_sinks": sorted(ir_res.skipped_sinks),
-            "cache_hit": False,
-            "worker_isolated": False,
-        },
+        "summary": summary_dict,
+        "roles": roles_payload,
+        "loop_ir": loop_ir_payload,
+        "roi_refinement": roi_payload,
         "bbox_mm": _board_bbox_list(board),
         "layers": [layer.name for layer in board.copper_layers()],
         "hotspots": hotspots_payload,
@@ -1862,6 +1855,9 @@ def _materialize_analysis_response(
         "geometry_hash": full["geometry_hash"],
         "cache": cache_meta,
         "summary": summary,
+        "roles": full.get("roles"),
+        "loop_ir": full.get("loop_ir"),
+        "roi_refinement": full.get("roi_refinement"),
         "bbox_mm": full["bbox_mm"],
         "layers": full["layers"],
         "hotspots": hotspots,
@@ -1921,6 +1917,7 @@ def _analyze_cached_board_with_headers(
     force_refresh = bool(req.get("force_refresh", False))
     include_timing = bool(req.get("include_timing", False))
     explicit_sinks = isinstance(req.get("sink_refs"), list) and len(req["sink_refs"]) > 0
+    p3 = _extract_phase3_request_options(entry, req, target_net)
 
     geometry_hash = entry.geometry_hash or compute_geometry_hash(entry.board)
     entry.geometry_hash = geometry_hash
@@ -1937,6 +1934,13 @@ def _analyze_cached_board_with_headers(
         coupled=coupled,
         skip_return_path=skip_return_path,
         ambient_temp_c=ambient_temp_c,
+        sink_currents=p3["sink_currents"],
+        sink_weights=p3["sink_weights"],
+        device_powers_w=p3["device_powers_w"],
+        include_loop_gnd=p3["include_loop_gnd"],
+        gnd_net=p3["gnd_net"],
+        roi_zoom=p3["roi_zoom"],
+        roi_dx_mm=p3["roi_dx_mm"],
     )
 
     if analysis_cache is not None and not force_refresh:
@@ -1984,6 +1988,13 @@ def _analyze_cached_board_with_headers(
                 explicit_sinks=explicit_sinks,
                 force_refresh=force_refresh,
                 return_path_cache=return_path_cache,
+                sink_currents=p3["sink_currents"],
+                sink_weights=p3["sink_weights"],
+                device_powers_w=p3["device_powers_w"],
+                include_loop_gnd=p3["include_loop_gnd"],
+                gnd_net=p3["gnd_net"],
+                roi_zoom=p3["roi_zoom"],
+                roi_dx_mm=p3["roi_dx_mm"],
             )
         finally:
             if solve_semaphore is not None:
@@ -2442,9 +2453,7 @@ class BridgeServer(ThreadingHTTPServer):
         self.return_path_cache: _ReturnPathCache = _ReturnPathCache(max_entries=16)
         self.solve_semaphore: threading.Semaphore = threading.Semaphore(MAX_CONCURRENT_SOLVES)
         self._key_locks_guard = threading.Lock()
-        self._key_locks: weakref.WeakValueDictionary[str, _KeyLock] = (
-            weakref.WeakValueDictionary()
-        )
+        self._key_locks: weakref.WeakValueDictionary[str, _KeyLock] = weakref.WeakValueDictionary()
         self.max_body_bytes: int = int(max_body_bytes)
         self.quiet: bool = bool(quiet)
         self.mcp_handler = mcp_handler
@@ -2617,6 +2626,33 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 for key, val in extra_headers.items():
                     self.send_header(key, val)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _send_html(
+        self,
+        status: int,
+        html_text: str,
+        *,
+        filename: str = "eprjphys_comparison.html",
+        extra_headers: Mapping[str, str] | None = None,
+    ) -> None:
+        body = html_text.encode("utf-8")
+        safe_fname = (
+            "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in filename)
+            or "eprjphys_comparison.html"
+        )
+        try:
+            self.send_response(status)
+            self._send_cors_headers()
+            if extra_headers:
+                for key, val in extra_headers.items():
+                    self.send_header(key, val)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Disposition", f'attachment; filename="{safe_fname}"')
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -2825,6 +2861,10 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, payload)
                 return
 
+            if path in {"/api/v1/intent", "/api/intent"}:
+                obs_result = self._handle_intent_get(query)
+                return
+
             if path == "/ota/manifest" or path.startswith("/ota/"):
                 ota_status = self._handle_ota("GET")
                 if ota_status >= 400:
@@ -2837,6 +2877,16 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             obs_status = "failed"
             obs_error_code = "NOT_FOUND"
             self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown endpoint: {path}", "NotFound")
+        except BoardTokenNotFoundError as exc:
+            obs_status = "failed"
+            obs_error = exc
+            obs_error_code = "BOARD_TOKEN_NOT_FOUND"
+            self._send_error_json(HTTPStatus.NOT_FOUND, exc)
+        except (BridgeValidationError, ValueError) as exc:
+            obs_status = "failed"
+            obs_error = exc
+            obs_error_code = "BAD_REQUEST"
+            self._send_error_json(HTTPStatus.BAD_REQUEST, exc)
         except Exception as exc:
             obs_status = "failed"
             obs_error = exc
@@ -2923,6 +2973,44 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                         "worker_isolated": payload.get("summary", {}).get("worker_isolated"),
                     }
                 return
+
+            if path in {"/api/v1/what-if", "/api/what-if"}:
+                with self.server.track_active_request(), collector.span("what_if"):
+                    payload = self._handle_what_if(body)
+                    obs_result = {
+                        "ok": True,
+                        "net": payload.get("net"),
+                        "injected_vias_count": payload.get("injected_vias_count"),
+                    }
+                return
+
+            if path in {"/api/v1/recheck", "/api/recheck"}:
+                with self.server.track_active_request(), collector.span("recheck_board"):
+                    payload = self._handle_recheck(body)
+                    obs_result = {
+                        "ok": True,
+                        "board_token_prefix": str(payload.get("board_token", ""))[:12],
+                    }
+                return
+
+            if path in {"/api/v1/report/comparison", "/api/report/comparison"}:
+                with self.server.track_active_request(), collector.span("comparison_report"):
+                    obs_result = self._handle_report_comparison(body)
+                return
+
+            if path in {"/api/v1/scan-rails", "/api/scan-rails"}:
+                with self.server.track_active_request(), collector.span("scan_rails"):
+                    payload = self._handle_scan_rails(body)
+                    obs_result = {
+                        "ok": True,
+                        "scanned_count": payload.get("scanned_count"),
+                    }
+                return
+
+            if path in {"/api/v1/intent", "/api/intent"}:
+                obs_result = self._handle_intent_post(body)
+                return
+
             if path == "/api/v1/cache/clear":
                 obs_result = self._handle_cache_clear(body)
                 return
@@ -3566,9 +3654,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             raise BridgeValidationError("Parameter 'geometry_hash' must be a string.")
 
         tok_clean = (
-            board_token.strip()
-            if isinstance(board_token, str) and board_token.strip()
-            else None
+            board_token.strip() if isinstance(board_token, str) and board_token.strip() else None
         )
         gh_clean = (
             geometry_hash.strip()
@@ -3607,6 +3693,497 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         }
         self._send_json(HTTPStatus.OK, payload)
         return payload
+
+    def _require_cached_entry(
+        self, token_raw: Any, *, field_name: str = "board_token"
+    ) -> CachedBoardEntry:
+        if token_raw is not None and not isinstance(token_raw, str):
+            raise BridgeValidationError(f"Parameter '{field_name}' must be a string.")
+        token = (token_raw or "").strip()
+        if not token:
+            raise BridgeValidationError(f"Missing required field '{field_name}'.")
+        entry = self.server.board_cache.get(token)
+        if entry is None:
+            raise BoardTokenNotFoundError(
+                f"Unknown or evicted {field_name} '{token}'. Re-run /api/v1/inspect."
+            )
+        return entry
+
+    def _decode_base64_board_entry(self, data: Mapping[str, Any]) -> CachedBoardEntry:
+        raw_b64 = data.get("content_base64")
+        if not isinstance(raw_b64, str) or not raw_b64.strip():
+            raise BridgeValidationError(
+                "Missing required 'board_token' or 'content_base64'.",
+                error_code="INVALID_FILE",
+            )
+        if "," in raw_b64[:80] and raw_b64.lstrip().lower().startswith("data:"):
+            raw_b64 = raw_b64.split(",", 1)[1]
+        raw_bytes = base64.b64decode("".join(raw_b64.split()), validate=True)
+        filename = data.get("filename") or self.headers.get("X-Filename") or "board.epro2"
+        inspected = _inspect_board_bytes(
+            self.server.board_cache,
+            raw_bytes,
+            filename,
+            force_refresh=True,
+            return_path_cache=self.server.return_path_cache,
+        )
+        return self._require_cached_entry(inspected["board_token"])
+
+    def _handle_what_if(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        target_net, srcs, snks, voltage_v, current_a = _resolve_cached_rail_inputs(entry, data)
+        dx_mm = _parse_finite_float(
+            data.get("dx_mm", 0.5), "dx_mm", min_val=MIN_DX_MM, max_val=MAX_DX_MM
+        )
+        coupled = bool(data.get("coupled", False))
+        ambient_temp_c = _parse_finite_float(
+            data.get("ambient_temp_c", 25.0),
+            "ambient_temp_c",
+            min_val=MIN_AMBIENT_TEMP_C,
+            max_val=MAX_AMBIENT_TEMP_C,
+        )
+        top_n = _parse_bounded_int(
+            data.get("top_n", 10), "top_n", min_val=MIN_TOP_N, max_val=MAX_TOP_N
+        )
+        p3 = _extract_phase3_request_options(entry, data, target_net)
+
+        candidate_vias: list[dict[str, Any]] = []
+        seen_patch_ids: set[str] = set()
+        raw_vias = data.get("candidate_vias")
+        if raw_vias is not None:
+            if not isinstance(raw_vias, list):
+                raise BridgeValidationError("Parameter 'candidate_vias' must be a list.")
+            for item in raw_vias:
+                if isinstance(item, Mapping):
+                    pid = str(item.get("patch_id") or "").strip()
+                    if pid:
+                        if pid in seen_patch_ids:
+                            continue
+                        seen_patch_ids.add(pid)
+                    candidate_vias.append(dict(item))
+                else:
+                    raise BridgeValidationError("Each entry in 'candidate_vias' must be an object.")
+
+        raw_patch_ids = data.get("patch_ids")
+        if raw_patch_ids is not None:
+            if not isinstance(raw_patch_ids, list):
+                raise BridgeValidationError("Parameter 'patch_ids' must be a list of strings.")
+            wanted_ids = {
+                str(pid).strip()
+                for pid in raw_patch_ids
+                if str(pid).strip() and str(pid).strip() not in seen_patch_ids
+            }
+            known_patches = entry.last_patches.get(target_net) or []
+            for p_item in known_patches:
+                pid = str(p_item.get("patch_id") or "").strip()
+                if (
+                    pid in wanted_ids
+                    and pid not in seen_patch_ids
+                    and p_item.get("native_supported")
+                ):
+                    seen_patch_ids.add(pid)
+                    candidate_vias.append(dict(p_item))
+
+        with self._maybe_enforce_session_routing(data), self.server.solve_semaphore:
+            wf = run_what_if(
+                entry.board,
+                candidate_vias,
+                net=target_net,
+                intent=entry.intent,
+                source_refs=srcs,
+                sink_refs=snks,
+                voltage_v=voltage_v,
+                current_a=current_a,
+                sink_currents=p3["sink_currents"],
+                sink_weights=p3["sink_weights"],
+                device_powers_w=p3["device_powers_w"],
+                dx_mm=dx_mm,
+                coupled=coupled,
+                ambient_temp_c=ambient_temp_c,
+                skip_return_path=True,
+                top_n=top_n,
+                include_loop_gnd=p3["include_loop_gnd"],
+                gnd_net=p3["gnd_net"],
+                roi_zoom=p3["roi_zoom"],
+                roi_dx_mm=p3["roi_dx_mm"],
+            )
+
+        after_patch_res = generate_patches_for_bundle(wf.after_bundle)
+        after_patches, _ = _format_patches_payload(after_patch_res)
+
+        payload: dict[str, Any] = {
+            "ok": True,
+            "board_token": entry.board_token,
+            **wf.to_dict(),
+            "patches": after_patches,
+        }
+        if bool(data.get("include_heatmaps", False)):
+            payload["heatmaps"] = _build_heatmaps_payload(
+                wf.after_bundle.ir_result,
+                wf.after_bundle.coupled_result,
+                coupled_requested=coupled,
+            )
+        self._send_json(HTTPStatus.OK, payload)
+        return payload
+
+    def _handle_recheck(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        if data.get("content_base64"):
+            after_entry = self._decode_base64_board_entry(data)
+        else:
+            after_entry = self._require_cached_entry(data.get("board_token"))
+
+        target_net, srcs, snks, voltage_v, current_a = _resolve_cached_rail_inputs(
+            after_entry, data
+        )
+        dx_mm = _parse_finite_float(
+            data.get("dx_mm", 0.5), "dx_mm", min_val=MIN_DX_MM, max_val=MAX_DX_MM
+        )
+        coupled = bool(data.get("coupled", False))
+        skip_return_path = bool(data.get("skip_return_path", False))
+        top_n = _parse_bounded_int(
+            data.get("top_n", 10), "top_n", min_val=MIN_TOP_N, max_val=MAX_TOP_N
+        )
+        ambient_temp_c = _parse_finite_float(
+            data.get("ambient_temp_c", 25.0),
+            "ambient_temp_c",
+            min_val=MIN_AMBIENT_TEMP_C,
+            max_val=MAX_AMBIENT_TEMP_C,
+        )
+        p3 = _extract_phase3_request_options(after_entry, data, target_net)
+
+        before_obj: BoardAnalysisBundle | Mapping[str, Any] | None = None
+        before_tok = data.get("before_board_token")
+        if isinstance(before_tok, str) and before_tok.strip():
+            before_entry = self._require_cached_entry(before_tok, field_name="before_board_token")
+            before_obj = before_entry.last_bundles.get(target_net)
+            if before_obj is None:
+                before_obj = run_board_analysis(
+                    before_entry.board,
+                    net=target_net,
+                    intent=before_entry.intent,
+                    source_refs=srcs,
+                    sink_refs=snks,
+                    voltage_v=voltage_v,
+                    current_a=current_a,
+                    sink_currents=p3["sink_currents"],
+                    sink_weights=p3["sink_weights"],
+                    device_powers_w=p3["device_powers_w"],
+                    dx_mm=dx_mm,
+                    coupled=coupled,
+                    ambient_temp_c=ambient_temp_c,
+                    skip_return_path=skip_return_path,
+                    top_n=top_n,
+                    include_loop_gnd=p3["include_loop_gnd"],
+                    gnd_net=p3["gnd_net"],
+                    roi_zoom=p3["roi_zoom"],
+                    roi_dx_mm=p3["roi_dx_mm"],
+                )
+        elif isinstance(data.get("before_summary"), Mapping):
+            before_obj = data["before_summary"]
+        else:
+            prev_bundle = after_entry.last_bundles.get(target_net)
+            if prev_bundle is not None:
+                before_obj = prev_bundle
+
+        applied_patches = data.get("applied_patches") or []
+        if not isinstance(applied_patches, list):
+            raise BridgeValidationError("Parameter 'applied_patches' must be a list.")
+
+        # Clear stale analysis cache for the updated board token so re-check always recomputes.
+        self.server.analysis_cache.clear(
+            geometry_hash=after_entry.geometry_hash,
+            board_token=after_entry.board_token,
+        )
+        analyze_req = dict(data)
+        analyze_req["board_token"] = after_entry.board_token
+        analyze_req["force_refresh"] = True
+
+        with self._maybe_enforce_session_routing(data):
+            analysis_payload, timing_headers = _analyze_cached_board_with_headers(
+                self.server.board_cache,
+                analyze_req,
+                analysis_cache=self.server.analysis_cache,
+                return_path_cache=self.server.return_path_cache,
+                solve_semaphore=self.server.solve_semaphore,
+                key_lock_getter=self.server.get_key_lock,
+            )
+
+        after_bundle = after_entry.last_bundles.get(target_net)
+        if after_bundle is None:
+            raise BridgeValidationError("Failed to compute updated analysis bundle.")
+        if before_obj is None:
+            before_obj = after_bundle
+
+        recheck = run_recheck(
+            before_obj,
+            after_bundle.board,
+            after_bundle=after_bundle,
+            patch_entries=applied_patches,
+        )
+
+        payload = {
+            "ok": True,
+            "board_token": after_entry.board_token,
+            "geometry_hash": after_entry.geometry_hash,
+            **recheck.to_dict(),
+            "analysis": analysis_payload,
+        }
+        self._send_json(HTTPStatus.OK, payload, extra_headers=timing_headers or None)
+        return payload
+
+    def _handle_report_comparison(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        after_tok = data.get("after_board_token") or data.get("board_token")
+        after_entry = self._require_cached_entry(after_tok, field_name="board_token")
+        target_net, srcs, snks, voltage_v, current_a = _resolve_cached_rail_inputs(
+            after_entry, data
+        )
+        dx_mm = _parse_finite_float(
+            data.get("dx_mm", 0.5), "dx_mm", min_val=MIN_DX_MM, max_val=MAX_DX_MM
+        )
+        coupled = bool(data.get("coupled", False))
+        ambient_temp_c = _parse_finite_float(
+            data.get("ambient_temp_c", 25.0),
+            "ambient_temp_c",
+            min_val=MIN_AMBIENT_TEMP_C,
+            max_val=MAX_AMBIENT_TEMP_C,
+        )
+        p3 = _extract_phase3_request_options(after_entry, data, target_net)
+        applied_patches = data.get("applied_patches") or []
+        comparison_mode = str(data.get("comparison_mode") or "post_patch")
+        fmt = str(data.get("format") or "html").strip().lower()
+
+        after_bundle = after_entry.last_bundles.get(target_net)
+        if after_bundle is None or bool(data.get("force_refresh", False)):
+            after_bundle = run_board_analysis(
+                after_entry.board,
+                net=target_net,
+                intent=after_entry.intent,
+                source_refs=srcs,
+                sink_refs=snks,
+                voltage_v=voltage_v,
+                current_a=current_a,
+                sink_currents=p3["sink_currents"],
+                sink_weights=p3["sink_weights"],
+                device_powers_w=p3["device_powers_w"],
+                dx_mm=dx_mm,
+                coupled=coupled,
+                ambient_temp_c=ambient_temp_c,
+                skip_return_path=bool(data.get("skip_return_path", False)),
+                include_loop_gnd=p3["include_loop_gnd"],
+                gnd_net=p3["gnd_net"],
+                roi_zoom=p3["roi_zoom"],
+                roi_dx_mm=p3["roi_dx_mm"],
+            )
+            after_entry.last_bundles[target_net] = after_bundle
+
+        before_obj: BoardAnalysisBundle | Mapping[str, Any]
+        before_tok = data.get("before_board_token")
+        if isinstance(before_tok, str) and before_tok.strip():
+            before_entry = self._require_cached_entry(before_tok, field_name="before_board_token")
+            found_b = before_entry.last_bundles.get(target_net)
+            if found_b is None:
+                found_b = run_board_analysis(
+                    before_entry.board,
+                    net=target_net,
+                    intent=before_entry.intent,
+                    source_refs=srcs,
+                    sink_refs=snks,
+                    voltage_v=voltage_v,
+                    current_a=current_a,
+                    sink_currents=p3["sink_currents"],
+                    sink_weights=p3["sink_weights"],
+                    device_powers_w=p3["device_powers_w"],
+                    dx_mm=dx_mm,
+                    coupled=coupled,
+                    ambient_temp_c=ambient_temp_c,
+                    skip_return_path=bool(data.get("skip_return_path", False)),
+                    include_loop_gnd=p3["include_loop_gnd"],
+                    gnd_net=p3["gnd_net"],
+                    roi_zoom=p3["roi_zoom"],
+                    roi_dx_mm=p3["roi_dx_mm"],
+                )
+            before_obj = found_b
+        elif isinstance(data.get("before_summary"), Mapping):
+            before_obj = data["before_summary"]
+        else:
+            before_obj = _bundle_metrics_dict(after_bundle)
+
+        patch_res = generate_patches_for_bundle(after_bundle)
+        html_doc = render_comparison_html(
+            before_obj,
+            after_bundle,
+            patch_result=patch_res,
+            patch_entries=applied_patches,
+            ambient_temp_c=ambient_temp_c,
+            comparison_mode=comparison_mode,
+        )
+        safe_net = (
+            "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in target_net) or "rail"
+        )
+        filename = f"eprjphys_comparison_{safe_net}.html"
+
+        if fmt == "json":
+            payload = {"ok": True, "filename": filename, "html": html_doc}
+            self._send_json(HTTPStatus.OK, payload)
+            return {"ok": True, "filename": filename, "format": "json"}
+
+        self._send_html(HTTPStatus.OK, html_doc, filename=filename)
+        return {"ok": True, "filename": filename, "format": "html"}
+
+    def _handle_scan_rails(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        dx_mm = _parse_finite_float(
+            data.get("dx_mm", 0.5), "dx_mm", min_val=MIN_DX_MM, max_val=MAX_DX_MM
+        )
+        coupled = bool(data.get("coupled", False))
+        ambient_temp_c = _parse_finite_float(
+            data.get("ambient_temp_c", 25.0),
+            "ambient_temp_c",
+            min_val=MIN_AMBIENT_TEMP_C,
+            max_val=MAX_AMBIENT_TEMP_C,
+        )
+        include_loop_gnd = bool(data.get("include_loop_gnd", False))
+        max_rails = _parse_bounded_int(
+            data.get("max_rails", 20), "max_rails", min_val=1, max_val=100
+        )
+        intent_path_raw = data.get("intent_path")
+        intent_path = (
+            Path(intent_path_raw)
+            if isinstance(intent_path_raw, str) and intent_path_raw.strip()
+            else None
+        )
+
+        with self._maybe_enforce_session_routing(data), self.server.solve_semaphore:
+            scan_rep = scan_all_rails(
+                entry.board,
+                intent=None if intent_path is not None else entry.intent,
+                intent_path=intent_path,
+                dx_mm=dx_mm,
+                coupled=coupled,
+                ambient_temp_c=ambient_temp_c,
+                include_loop_gnd=include_loop_gnd,
+                max_rails=max_rails,
+            )
+
+        payload = {
+            "ok": True,
+            "board_token": entry.board_token,
+            **scan_rep.to_dict(),
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return payload
+
+    def _handle_intent_get(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        token = (query.get("board_token", [""])[0] or "").strip()
+        net = (query.get("net", [""])[0] or "").strip() or None
+        raw_path = (query.get("intent_path", [""])[0] or "").strip() or None
+
+        entry = self._require_cached_entry(token) if token else None
+        intent_path = (
+            Path(raw_path)
+            if raw_path
+            else (Path(entry.intent_path) if (entry is not None and entry.intent_path) else None)
+        )
+
+        extra_fields: dict[str, dict[str, Any]] = {}
+        if intent_path is not None and intent_path.is_file():
+            intent_obj, extra_fields = _safe_load_power_intent(intent_path)
+            source = "file"
+            if entry is not None:
+                entry.intent = intent_obj
+                entry.extra_rail_fields = extra_fields
+                entry.intent_path = str(intent_path)
+        elif entry is not None:
+            intent_obj = entry.intent
+            extra_fields = entry.extra_rail_fields
+            source = "memory" if entry.intent_path or extra_fields else "draft"
+        else:
+            intent_obj = PowerIntent()
+            source = "empty"
+
+        roles = (
+            inspect_rail_roles(
+                entry.board,
+                net=net,
+                intent=intent_obj,
+                extra_rail_fields=extra_fields,
+            )
+            if entry is not None
+            else None
+        )
+        payload = {
+            "ok": True,
+            "source": source,
+            "intent_path": str(intent_path) if intent_path is not None else None,
+            "intent": intent_to_dict(intent_obj, extra_rail_fields=extra_fields),
+            "active_rail_roles": roles,
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "source": source}
+
+    def _handle_intent_post(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        raw_tok = data.get("board_token")
+        entry = self._require_cached_entry(raw_tok) if raw_tok else None
+        net = data.get("net")
+        net_str = net.strip() if isinstance(net, str) and net.strip() else None
+
+        intent_data = data.get("intent")
+        if not isinstance(intent_data, Mapping):
+            raise BridgeValidationError("Missing required JSON object field 'intent'.")
+
+        raw_path = data.get("intent_path")
+        if raw_path is not None and not isinstance(raw_path, str):
+            raise BridgeValidationError("Parameter 'intent_path' must be a string.")
+        path_str = raw_path.strip() if isinstance(raw_path, str) and raw_path.strip() else None
+        save_to_disk = bool(data.get("save_to_disk", path_str is not None))
+
+        base_intent = entry.intent if entry is not None else None
+        new_intent, extra_fields = intent_from_dict(intent_data, base_intent=base_intent)
+
+        saved_path: str | None = None
+        if save_to_disk and path_str:
+            target_path = Path(path_str)
+            save_intent(
+                intent_data,
+                target_path,
+                board=entry.board if entry is not None else None,
+            )
+            saved_path = str(target_path)
+
+        if entry is not None:
+            entry.intent = new_intent
+            entry.extra_rail_fields = extra_fields
+            if saved_path is not None:
+                entry.intent_path = saved_path
+            # Invalidate cached analyses so updated roles/currents/powers take effect.
+            self.server.analysis_cache.clear(
+                geometry_hash=entry.geometry_hash,
+                board_token=entry.board_token,
+            )
+
+        roles = (
+            inspect_rail_roles(
+                entry.board,
+                net=net_str,
+                intent=new_intent,
+                extra_rail_fields=extra_fields,
+            )
+            if entry is not None
+            else None
+        )
+        payload = {
+            "ok": True,
+            "saved_path": saved_path,
+            "intent": intent_to_dict(new_intent, extra_rail_fields=extra_fields),
+            "active_rail_roles": roles,
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "saved_path": saved_path}
 
 
 def create_bridge_server(

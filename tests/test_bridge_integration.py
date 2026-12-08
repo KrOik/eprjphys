@@ -845,3 +845,292 @@ def test_multipage_routing_on_analyze_and_coupled_worker() -> None:
         assert res["summary"]["peak_temp_c"] >= 25.0
         assert mgr.active_client_id == "page-b"
 
+
+def _make_patched_epcb2_bytes() -> bytes:
+    """Same connected board as `_make_connected_epcb2_bytes` plus 2 extra parallel VCC_3V3 vias."""
+    base = _make_connected_epcb2_bytes().decode("utf-8")
+    extra_records = [
+        (
+            {"type": "VIA", "ticket": 90, "id": "v_pwr_extra_1"},
+            {
+                "netName": "VCC_3V3",
+                "centerX": 580,
+                "centerY": 400,
+                "holeDiameter": 12,
+                "viaDiameter": 24,
+                "viaType": "NORMAL",
+            },
+        ),
+        (
+            {"type": "VIA", "ticket": 91, "id": "v_pwr_extra_2"},
+            {
+                "netName": "VCC_3V3",
+                "centerX": 620,
+                "centerY": 400,
+                "holeDiameter": 12,
+                "viaDiameter": 24,
+                "viaType": "NORMAL",
+            },
+        ),
+    ]
+    extra_lines = "\n".join(
+        f"{json.dumps(hdr, separators=(',', ':'))}||{json.dumps(pay, separators=(',', ':'))}|"
+        for hdr, pay in extra_records
+    )
+    return (base + extra_lines + "\n").encode("utf-8")
+
+
+def test_phase2_http_bridge_what_if_recheck_report_scan_and_intent(tmp_path: Path) -> None:
+    server = BridgeServer("127.0.0.1", 0, quiet=True)
+    with _serve(server) as (_, base_url):
+        # 1. Inspect baseline board
+        raw_before = _make_connected_epcb2_bytes()
+        st, _, body = _http(
+            f"{base_url}/api/v1/inspect",
+            method="POST",
+            data=raw_before,
+            headers={"Content-Type": "application/octet-stream", "X-Filename": "demo.epcb2"},
+        )
+        assert st == 200
+        tok_before = json.loads(body.decode("utf-8"))["board_token"]
+
+        # 2. Extended /api/v1/analyze with per-load weights, device power, loop GND & ROI flags
+        st_ana, _, body_ana = _http(
+            f"{base_url}/api/v1/analyze",
+            method="POST",
+            data=json.dumps(
+                {
+                    "board_token": tok_before,
+                    "net": "VCC_3V3",
+                    "source_refs": ["U1"],
+                    "sink_refs": ["U2"],
+                    "voltage_v": 3.3,
+                    "current_a": 2.0,
+                    "dx_mm": 0.5,
+                    "coupled": True,
+                    "device_powers_w": {"U2": 1.5},
+                    "include_loop_gnd": True,
+                    "roi_zoom": True,
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_ana == 200, body_ana.decode("utf-8", errors="replace")
+        ana = json.loads(body_ana.decode("utf-8"))
+        assert ana["ok"] is True
+        assert ana["roles"]["net"] == "VCC_3V3"
+        assert ana["loop_ir"] is not None
+        assert "loop_drop_mv" in ana["summary"]
+        assert ana["summary"]["peak_temp_c"] > 25.0
+
+        # 3. POST /api/v1/what-if and alias /api/what-if (in-memory virtual vias, no disk touch)
+        for route in ("/api/v1/what-if", "/api/what-if"):
+            st_wf, _, body_wf = _http(
+                f"{base_url}{route}",
+                method="POST",
+                data=json.dumps(
+                    {
+                        "board_token": tok_before,
+                        "net": "VCC_3V3",
+                        "source_refs": ["U1"],
+                        "sink_refs": ["U2"],
+                        "voltage_v": 3.3,
+                        "current_a": 2.0,
+                        "dx_mm": 0.5,
+                        "candidate_vias": [
+                            {"x_mil": 580, "y_mil": 400, "hole_mil": 12, "diameter_mil": 24},
+                            {"x_mil": 620, "y_mil": 400, "hole_mil": 12, "diameter_mil": 24},
+                        ],
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            assert st_wf == 200, body_wf.decode("utf-8", errors="replace")
+            wf = json.loads(body_wf.decode("utf-8"))
+            assert wf["ok"] is True
+            assert wf["injected_vias_count"] == 2
+            assert wf["after"]["max_drop_mv"] <= wf["before"]["max_drop_mv"]
+            assert "delta" in wf
+
+        # Regression: sending BOTH candidate_vias (with patch_id) AND matching patch_ids
+        # must deduplicate by patch_id and NOT inject each via twice.
+        native_patches = [p for p in ana.get("patches", []) if p.get("native_supported")]
+        assert native_patches, "Expected at least one native via patch for dedup regression test"
+        sample_patch = native_patches[0]
+        st_dedup, _, body_dedup = _http(
+            f"{base_url}/api/v1/what-if",
+            method="POST",
+            data=json.dumps(
+                {
+                    "board_token": tok_before,
+                    "net": "VCC_3V3",
+                    "source_refs": ["U1"],
+                    "sink_refs": ["U2"],
+                    "voltage_v": 3.3,
+                    "current_a": 2.0,
+                    "dx_mm": 0.5,
+                    "candidate_vias": [sample_patch],
+                    "patch_ids": [sample_patch["patch_id"]],
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_dedup == 200, body_dedup.decode("utf-8", errors="replace")
+        dedup_wf = json.loads(body_dedup.decode("utf-8"))
+        assert dedup_wf["injected_vias_count"] == 1
+
+        # 4. POST /api/v1/recheck with updated base64 board
+        patched_b64 = base64.b64encode(_make_patched_epcb2_bytes()).decode("ascii")
+        st_rc, _, body_rc = _http(
+            f"{base_url}/api/v1/recheck",
+            method="POST",
+            data=json.dumps(
+                {
+                    "before_board_token": tok_before,
+                    "content_base64": patched_b64,
+                    "filename": "demo_patched.epcb2",
+                    "net": "VCC_3V3",
+                    "source_refs": ["U1"],
+                    "sink_refs": ["U2"],
+                    "voltage_v": 3.3,
+                    "current_a": 2.0,
+                    "dx_mm": 0.5,
+                    "applied_patches": [
+                        {
+                            "patch_id": "p_stitch_1",
+                            "kind": "add_current_via",
+                            "net": "VCC_3V3",
+                            "layer": "TopLayer",
+                            "status": "applied",
+                            "new_drc_errors": 0,
+                            "summary": "Added 2 parallel vias",
+                        }
+                    ],
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_rc == 200, body_rc.decode("utf-8", errors="replace")
+        rc_data = json.loads(body_rc.decode("utf-8"))
+        assert rc_data["ok"] is True
+        tok_after = rc_data["board_token"]
+        assert tok_after != tok_before
+        assert rc_data["comparison"]["patch_entries"][0]["patch_id"] == "p_stitch_1"
+        assert rc_data["analysis"]["ok"] is True
+
+        # 5. POST /api/v1/report/comparison (HTML download + JSON format)
+        st_html, hdrs_html, body_html = _http(
+            f"{base_url}/api/v1/report/comparison",
+            method="POST",
+            data=json.dumps(
+                {
+                    "before_board_token": tok_before,
+                    "after_board_token": tok_after,
+                    "net": "VCC_3V3",
+                    "source_refs": ["U1"],
+                    "sink_refs": ["U2"],
+                    "voltage_v": 3.3,
+                    "current_a": 2.0,
+                    "format": "html",
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_html == 200
+        assert "text/html" in hdrs_html.get("content-type", "")
+        assert "attachment" in hdrs_html.get("content-disposition", "")
+        html_str = body_html.decode("utf-8")
+        assert "Before vs After Patch Comparison" in html_str
+        assert "http://" not in html_str and "https://" not in html_str
+
+        st_rjson, _, body_rjson = _http(
+            f"{base_url}/api/report/comparison",
+            method="POST",
+            data=json.dumps(
+                {
+                    "before_board_token": tok_before,
+                    "board_token": tok_after,
+                    "net": "VCC_3V3",
+                    "format": "json",
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_rjson == 200
+        rjson = json.loads(body_rjson.decode("utf-8"))
+        assert rjson["ok"] is True
+        assert rjson["filename"].endswith(".html")
+        assert "<!doctype html>" in rjson["html"].lower()
+
+        # 6. POST /api/v1/scan-rails (and alias /api/scan-rails)
+        st_scan, _, body_scan = _http(
+            f"{base_url}/api/v1/scan-rails",
+            method="POST",
+            data=json.dumps({"board_token": tok_before, "dx_mm": 0.5}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_scan == 200
+        scan = json.loads(body_scan.decode("utf-8"))
+        assert scan["ok"] is True
+        assert scan["scanned_count"] >= 1
+        assert scan["rails"][0]["net"] == "VCC_3V3"
+
+        # 7. GET & POST /api/v1/intent (read roles, update + save power-intent.yaml, reload)
+        st_ig, _, body_ig = _http(
+            f"{base_url}/api/v1/intent?board_token={tok_before}&net=VCC_3V3",
+            method="GET",
+        )
+        assert st_ig == 200
+        ig = json.loads(body_ig.decode("utf-8"))
+        assert ig["ok"] is True
+        assert ig["active_rail_roles"]["net"] == "VCC_3V3"
+
+        intent_file = tmp_path / "power-intent.yaml"
+        st_ip, _, body_ip = _http(
+            f"{base_url}/api/v1/intent",
+            method="POST",
+            data=json.dumps(
+                {
+                    "board_token": tok_before,
+                    "net": "VCC_3V3",
+                    "intent_path": str(intent_file),
+                    "save_to_disk": True,
+                    "intent": {
+                        "schema_version": "0.1",
+                        "ambient_temp_c": 30.0,
+                        "ground_nets": ["GND"],
+                        "rails": [
+                            {
+                                "net": "VCC_3V3",
+                                "nominal_voltage_v": 3.3,
+                                "max_current_a": 2.5,
+                                "source_refs": ["U1"],
+                                "sink_refs": ["U2"],
+                                "sink_currents": {"U2": 2.5},
+                                "confirmed": True,
+                            }
+                        ],
+                        "devices": [
+                            {"refdes": "U2", "dissipation_w": 1.8, "confirmed": True},
+                        ],
+                    },
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_ip == 200, body_ip.decode("utf-8", errors="replace")
+        ip_resp = json.loads(body_ip.decode("utf-8"))
+        assert ip_resp["ok"] is True
+        assert intent_file.is_file()
+        assert ip_resp["intent"]["devices"][0]["dissipation_w"] == 1.8
+
+        # Reload from saved file via alias GET /api/intent
+        st_ig2, _, body_ig2 = _http(
+            f"{base_url}/api/intent?board_token={tok_before}&net=VCC_3V3&intent_path={intent_file}",
+            method="GET",
+        )
+        assert st_ig2 == 200
+        ig2 = json.loads(body_ig2.decode("utf-8"))
+        assert ig2["source"] == "file"
+        assert ig2["intent"]["devices"][0]["refdes"] == "U2"
+        assert ig2["intent"]["rails"][0]["sink_currents"] == {"U2": 2.5}

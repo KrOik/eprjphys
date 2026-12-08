@@ -335,3 +335,96 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     assert rc == 1
     err_json = json.loads(capsys.readouterr().err)  # type: ignore[attr-defined]
     assert err_json["ok"] is False
+
+
+def test_cli_mcp_scan_rails_and_patch_apply_boundaries(
+    tmp_path: Path, capsys: object, monkeypatch: object
+) -> None:
+    import io
+    import sys
+
+    from eprjphys.mcp import server as mcp_server_mod
+
+    fixture = _write_connected_eprj3(tmp_path / "cli_phase1.eprj3")
+
+    # 1. `eprjphys scan-rails` returns ranked rail health summary.
+    assert cli_main(["scan-rails", str(fixture), "--dx-mm", "0.5"]) == 0
+    scan_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert scan_out["scanned_count"] >= 1
+    assert scan_out["rails"][0]["rank"] == 1
+    assert scan_out["rails"][0]["net"] == "+3V3"
+
+    # 2. `eprjphys patch --dry-run` explicitly previews without applying.
+    assert (
+        cli_main(
+            [
+                "patch",
+                str(fixture),
+                "--net",
+                "+3V3",
+                "--source-refs",
+                "J1",
+                "--sink-refs",
+                "U1",
+                "--current",
+                "2.0",
+                "--dry-run",
+            ]
+        )
+        == 0
+    )
+    dry_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert dry_out["dry_run"] is True
+    assert dry_out["apply_status"] == "dry_run_only"
+
+    # 3. `eprjphys patch --apply` never returns `not_applied_preview_only`.
+    assert (
+        cli_main(
+            [
+                "patch",
+                str(fixture),
+                "--net",
+                "+3V3",
+                "--source-refs",
+                "J1",
+                "--sink-refs",
+                "U1",
+                "--current",
+                "2.0",
+                "--apply",
+            ]
+        )
+        == 0
+    )
+    apply_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert apply_out["dry_run"] is False
+    assert apply_out["apply_status"] != "not_applied_preview_only"
+
+    # 4. Bare `eprjphys mcp` dispatches to run_stdio_server when present.
+    called: list[dict[str, object]] = []
+
+    def _fake_stdio_server(*, expose_raw: bool = False, framing: str = "auto") -> int:
+        called.append({"expose_raw": expose_raw, "framing": framing})
+        return 0
+
+    monkeypatch.setattr(mcp_server_mod, "run_stdio_server", _fake_stdio_server, raising=False)  # type: ignore[attr-defined]
+    assert cli_main(["mcp", "--expose-raw", "--framing", "ndjson"]) == 0
+    assert called == [{"expose_raw": True, "framing": "ndjson"}]
+
+    # 5. Bare `eprjphys mcp` fallback JSON-RPC stdio round-trip when run_stdio_server absent.
+    monkeypatch.delattr(mcp_server_mod, "run_stdio_server", raising=False)  # type: ignore[attr-defined]
+    req_lines = "\n".join(
+        [
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
+            json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
+        ]
+    )
+    monkeypatch.setattr(sys, "stdin", io.StringIO(req_lines + "\n"))  # type: ignore[attr-defined]
+    assert cli_main(["mcp"]) == 0
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]  # type: ignore[attr-defined]
+    assert len(lines) == 3
+    init_resp, ping_resp, list_resp = [json.loads(ln) for ln in lines]
+    assert init_resp["id"] == 1 and "serverInfo" in init_resp["result"]
+    assert ping_resp["id"] == 2 and ping_resp["result"] == {}
+    assert list_resp["id"] == 3 and len(list_resp["result"]["tools"]) >= 7

@@ -1,0 +1,3399 @@
+"""Unified orchestration and service layer for EprjPhys (CLI, HTTP Bridge, and MCP).
+
+Clean-architecture dependency rule:
+- Imports ONLY lower domain layers: `core`, `adapters`, `solvers`, `patching`, `report`.
+- NEVER imports `eprjphys.server`, `eprjphys.mcp`, or `eprjphys.cli`.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import hashlib
+import importlib
+import importlib.util
+import inspect
+import json
+import math
+import threading
+from collections import OrderedDict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import yaml
+
+from eprjphys import __version__
+from eprjphys.adapters.base import BoardAdapter
+from eprjphys.adapters.jlc_eprj3 import inspect_lceda_cli, load_jlc_board
+from eprjphys.adapters.lceda_cli import (
+    LcedaCliAdapter,
+    LcedaCliClient,
+    LcedaCliError,
+    TransactionalPatchResult,
+)
+from eprjphys.core.intent import (
+    DevicePowerIntent,
+    PowerIntent,
+    PowerRailIntent,
+    draft_power_intent_from_board,
+    draft_power_intent_from_netlist,
+    dump_power_intent,
+    is_ground_net_name,
+    load_power_intent,
+    pick_default_rail,
+)
+from eprjphys.core.ir import BoardGeometry, Via
+from eprjphys.core.payload import (
+    PREC_A,
+    PREC_J,
+    PREC_MM,
+    PREC_MOHM,
+    PREC_MV,
+    PREC_PCT,
+    PREC_RATIO,
+    PREC_TEMP_C,
+    PREC_V,
+    PREC_W,
+    compact_value,
+    crossing_sort_key,
+    dumps_canonical,
+    dumps_canonical_yaml,
+    hotspot_sort_key,
+    normalize_path_str,
+    quantize_float,
+    sanitize_error_text,
+    thermal_hotspot_sort_key,
+    truncate_top_n,
+    via_sort_key,
+)
+from eprjphys.core.units import MIL_TO_MM, mm_to_m, oz_to_m
+from eprjphys.patching.gate import GateOutcome, PatchGate
+from eprjphys.patching.generator import (
+    DowngradedRecommendation,
+    IrDropHotspot,
+    OverloadedViaSpec,
+    PatchGenerationResult,
+    generate_additive_patches,
+)
+from eprjphys.patching.generator import (
+    ThermalHotspot as PatchThermalHotspot,
+)
+from eprjphys.patching.models import AdditivePatch, PatchKind
+from eprjphys.report.html_report import (
+    BeforeAfterComparison,
+    HotspotEntry,
+    HtmlReportData,
+    LayerFieldMap,
+    PatchStatusEntry,
+    ReturnPathOverlay,
+    ViaTableRow,
+    render_interactive_html_report,
+    write_interactive_html_report,
+)
+from eprjphys.solvers.analytical import trace_ir_drop_and_power
+from eprjphys.solvers.dc_ir import solve_dc_ir_grid
+from eprjphys.solvers.dc_ir_25d import (
+    DcIr25DResult,
+    TerminalSpec,
+    solve_dc_ir_from_board,
+)
+from eprjphys.solvers.electro_thermal import solve_coupled_electro_thermal
+from eprjphys.solvers.return_path import BoardReturnPathReport, scan_board_return_paths
+from eprjphys.solvers.thermal_25d import (
+    CoupledElectroThermal25DResult,
+    HeatSourceSpec,
+    solve_coupled_electro_thermal_from_board,
+)
+from eprjphys.solvers.via_check import ViaCheckReport, check_via_currents
+
+DEFAULT_MAX_IR_DROP_MV: float = 50.0
+
+
+def _q0(val: float, decimals: int) -> float:
+    q = quantize_float(val, decimals)
+    return 0.0 if q is None else q
+
+
+def _round_pt(pt: tuple[float, float]) -> list[float]:
+    return [_q0(pt[0], 5), _q0(pt[1], 5)]
+
+
+# ---------------------------------------------------------------------------
+# 1. Geometry hashing & path/mtime-keyed BoardGeometry caching
+# ---------------------------------------------------------------------------
+
+
+def compute_geometry_hash(board: BoardGeometry) -> str:
+    """Compute a deterministic SHA-256 hash of solver-relevant `BoardGeometry`."""
+    stackup = [
+        [
+            layer.name,
+            int(layer.index),
+            layer.kind,
+            round(float(layer.thickness_m), 9),
+            layer.material,
+        ]
+        for layer in sorted(board.stackup, key=lambda item: (item.index, item.name))
+    ]
+    nets = [
+        [name, bool(info.is_power), bool(info.is_ground), bool(info.is_high_speed)]
+        for name, info in sorted(board.nets.items())
+    ]
+    polygons = sorted(
+        [
+            p.layer,
+            p.net,
+            [_round_pt(pt) for pt in p.exterior_mm],
+            sorted([_round_pt(pt) for pt in hole] for hole in p.holes_mm),
+        ]
+        for p in board.polygons
+    )
+    traces = sorted(
+        [
+            t.layer,
+            t.net,
+            min(_round_pt(t.start_mm), _round_pt(t.end_mm)),
+            max(_round_pt(t.start_mm), _round_pt(t.end_mm)),
+            round(float(t.width_mm), 5),
+        ]
+        for t in board.traces
+    )
+    vias = sorted(
+        [
+            v.net,
+            round(float(v.x_mm), 5),
+            round(float(v.y_mm), 5),
+            round(float(v.drill_mm), 5),
+            round(float(v.pad_mm), 5),
+            v.start_layer,
+            v.end_layer,
+            round(float(v.plating_m), 9),
+            bool(v.is_tht_pad),
+        ]
+        for v in board.vias
+    )
+    pads = sorted(
+        [
+            p.refdes,
+            p.pin,
+            p.net,
+            p.layer,
+            round(float(p.x_mm), 5),
+            round(float(p.y_mm), 5),
+            round(float(p.width_mm), 5),
+            round(float(p.height_mm), 5),
+            round(float(p.drill_mm), 5),
+            bool(p.plated),
+        ]
+        for p in board.pads
+    )
+    keepouts = sorted(
+        [
+            k.layer,
+            k.reason,
+            sorted(k.prohibit_types),
+            [_round_pt(pt) for pt in k.exterior_mm],
+        ]
+        for k in board.keepouts
+    )
+    outline = (
+        {
+            "exterior": [_round_pt(pt) for pt in board.outline.exterior_mm],
+            "cutouts": sorted([_round_pt(pt) for pt in c] for c in board.outline.cutouts_mm),
+        }
+        if board.outline is not None
+        else None
+    )
+
+    canonical = {
+        "stackup": stackup,
+        "nets": nets,
+        "polygons": polygons,
+        "traces": traces,
+        "vias": vias,
+        "pads": pads,
+        "keepouts": keepouts,
+        "outline": outline,
+    }
+    blob = json.dumps(canonical, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(
+        "utf-8"
+    )
+    return hashlib.sha256(blob).hexdigest()
+
+
+def _path_signature(board_path: Path) -> tuple[str, int, int, int]:
+    """Return `(resolved_path, max_mtime_ns, total_size, file_count)` for cache invalidation."""
+    resolved = board_path.resolve()
+    if resolved.is_file():
+        st = resolved.stat()
+        return (str(resolved), int(st.st_mtime_ns), int(st.st_size), 1)
+    if resolved.is_dir():
+        max_mtime = int(resolved.stat().st_mtime_ns)
+        total_size = 0
+        count = 0
+        for fp in sorted(resolved.rglob("*")):
+            if fp.is_file():
+                try:
+                    st = fp.stat()
+                except OSError:
+                    continue
+                count += 1
+                total_size += int(st.st_size)
+                if int(st.st_mtime_ns) > max_mtime:
+                    max_mtime = int(st.st_mtime_ns)
+        return (str(resolved), max_mtime, total_size, count)
+    raise FileNotFoundError(f"Board path not found: {board_path}")
+
+
+class BoardGeometryCache:
+    """Thread-safe LRU cache of parsed `BoardGeometry` keyed by path + mtime/size signature."""
+
+    def __init__(self, max_entries: int = 16) -> None:
+        if max_entries <= 0:
+            raise ValueError("max_entries must be positive.")
+        self._max_entries = int(max_entries)
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[tuple[str, int, int, int], tuple[BoardGeometry, str]] = (
+            OrderedDict()
+        )
+        self._hits = 0
+        self._misses = 0
+
+    def get_or_load(
+        self,
+        board_path: Path | str,
+        *,
+        force_refresh: bool = False,
+    ) -> BoardGeometry:
+        path = Path(board_path)
+        sig = _path_signature(path)
+        if not force_refresh:
+            with self._lock:
+                cached = self._entries.get(sig)
+                if cached is not None:
+                    self._entries.move_to_end(sig)
+                    self._hits += 1
+                    return cached[0]
+
+        board = load_jlc_board(path)
+        geom_hash = compute_geometry_hash(board)
+        with self._lock:
+            self._misses += 1
+            # Evict stale signatures for the same resolved path.
+            resolved_str = sig[0]
+            for old_key in [k for k in self._entries if k[0] == resolved_str and k != sig]:
+                del self._entries[old_key]
+            self._entries[sig] = (board, geom_hash)
+            self._entries.move_to_end(sig)
+            while len(self._entries) > self._max_entries:
+                self._entries.popitem(last=False)
+        return board
+
+    def invalidate(self, board_path: Path | str | None = None) -> int:
+        with self._lock:
+            if board_path is None:
+                n = len(self._entries)
+                self._entries.clear()
+                return n
+            target = str(Path(board_path).resolve())
+            removed = 0
+            for key in [k for k in self._entries if k[0] == target]:
+                del self._entries[key]
+                removed += 1
+            return removed
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "entries": len(self._entries),
+                "max_entries": self._max_entries,
+                "hits": self._hits,
+                "misses": self._misses,
+            }
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+
+_BOARD_GEOMETRY_CACHE = BoardGeometryCache(max_entries=16)
+
+
+def get_board_cache() -> BoardGeometryCache:
+    return _BOARD_GEOMETRY_CACHE
+
+
+def load_board_cached(
+    board_path: Path | str,
+    *,
+    force_refresh: bool = False,
+) -> BoardGeometry:
+    """Load `BoardGeometry` using the process-wide path/mtime-keyed cache."""
+    return _BOARD_GEOMETRY_CACHE.get_or_load(board_path, force_refresh=force_refresh)
+
+
+def invalidate_board_cache(board_path: Path | str | None = None) -> int:
+    """Invalidate one path or all entries in the process-wide `BoardGeometry` cache."""
+    return _BOARD_GEOMETRY_CACHE.invalidate(board_path)
+
+
+def _ensure_board(
+    board_or_path: BoardGeometry | Path | str,
+    *,
+    force_refresh: bool = False,
+) -> BoardGeometry:
+    if isinstance(board_or_path, BoardGeometry):
+        return board_or_path
+    return load_board_cached(board_or_path, force_refresh=force_refresh)
+
+
+def resolve_epcb2_file(board_path: Path) -> Path | None:
+    if board_path.is_file() and board_path.suffix.lower() == ".epcb2":
+        return board_path
+    if board_path.is_dir():
+        matches = sorted(board_path.rglob("*.epcb2"))
+        if matches:
+            return matches[0]
+    return None
+
+
+# ---------------------------------------------------------------------------
+# 2. Power-intent load/save, rail resolution, and role inspection
+# ---------------------------------------------------------------------------
+
+
+def _rail_field_names() -> set[str]:
+    return {f.name for f in dataclasses.fields(PowerRailIntent)}
+
+
+def _device_field_names() -> set[str]:
+    return {f.name for f in dataclasses.fields(DevicePowerIntent)}
+
+
+def _clean_float_map(raw: Any) -> dict[str, float]:
+    if not isinstance(raw, Mapping):
+        return {}
+    out: dict[str, float] = {}
+    for k, v in raw.items():
+        key = str(k).strip()
+        if not key or v is None or isinstance(v, bool):
+            continue
+        try:
+            fv = float(v)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(fv) and fv >= 0.0:
+            out[key] = fv
+    return out
+
+
+def _safe_load_power_intent(path: Path) -> tuple[PowerIntent, dict[str, dict[str, Any]]]:
+    """Load `power-intent.yaml`, preserving Phase 3 per-load fields even pre-merge."""
+    try:
+        loaded = load_power_intent(path)
+        return loaded, _read_yaml_extra_rail_fields(path)
+    except TypeError as exc:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Expected YAML mapping in {path}") from exc
+        return intent_from_dict(raw)
+
+
+def load_or_draft_intent(
+    board: BoardGeometry | None = None,
+    *,
+    board_path: Path | str | None = None,
+    intent_path: Path | str | None = None,
+) -> tuple[PowerIntent, str]:
+    """Load `power-intent.yaml` if present, otherwise draft from board."""
+    if intent_path is not None:
+        ip = Path(intent_path)
+        if ip.is_file():
+            loaded, _ = _safe_load_power_intent(ip)
+            return loaded, "file"
+    if board is None and board_path is not None:
+        board = load_board_cached(board_path)
+    if board is None:
+        return PowerIntent(), "empty"
+    return draft_power_intent_from_board(board), "draft"
+
+
+def intent_to_dict(
+    intent: PowerIntent,
+    *,
+    include_notes: bool = False,
+    extra_rail_fields: Mapping[str, Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Serialize `PowerIntent` to a rich UI/API dictionary preserving per-load fields."""
+    rails_list: list[dict[str, Any]] = []
+    for r in sorted(intent.rails, key=lambda item: item.net):
+        item: dict[str, Any] = {
+            "net": r.net,
+            "nominal_voltage_v": (
+                quantize_float(r.nominal_voltage_v, PREC_V)
+                if r.nominal_voltage_v is not None
+                else None
+            ),
+            "max_current_a": (
+                quantize_float(r.max_current_a, PREC_A) if r.max_current_a is not None else None
+            ),
+            "max_ir_drop_mv": _q0(r.max_ir_drop_mv, PREC_MV),
+            "source_refs": list(dict.fromkeys(r.source_refs)),
+            "load_refs": list(dict.fromkeys(r.load_refs)),
+            "sink_refs": list(dict.fromkeys(r.load_refs)),
+            "decoupling_cap_refs": list(dict.fromkeys(r.decoupling_cap_refs)),
+            "confirmed": bool(r.confirmed),
+        }
+        if include_notes and r.note:
+            item["note"] = r.note
+
+        # Forward per-load currents/weights from PowerRailIntent if @solver added them,
+        # or from extra_rail_fields sidecar.
+        sc = _clean_float_map(getattr(r, "sink_currents", None))
+        sw = _clean_float_map(getattr(r, "sink_weights", None))
+        ret_gnd = getattr(r, "return_gnd_net", None)
+        if extra_rail_fields and r.net in extra_rail_fields:
+            ext = extra_rail_fields[r.net]
+            if not sc:
+                sc = _clean_float_map(ext.get("sink_currents"))
+            if not sw:
+                sw = _clean_float_map(ext.get("sink_weights") or ext.get("load_weights"))
+            if not ret_gnd and ext.get("return_gnd_net"):
+                ret_gnd = str(ext["return_gnd_net"])
+        item["sink_currents"] = {k: _q0(v, PREC_A) for k, v in sorted(sc.items())}
+        item["sink_weights"] = {k: _q0(v, 4) for k, v in sorted(sw.items())}
+        if ret_gnd:
+            item["return_gnd_net"] = str(ret_gnd)
+        rails_list.append(item)
+
+    devices_list: list[dict[str, Any]] = []
+    for d in sorted(intent.devices, key=lambda item: item.refdes):
+        d_item: dict[str, Any] = {
+            "refdes": d.refdes,
+            "dissipation_w": (
+                quantize_float(d.dissipation_w, PREC_W) if d.dissipation_w is not None else None
+            ),
+            "theta_ja_c_per_w": (
+                quantize_float(d.theta_ja_c_per_w, PREC_TEMP_C)
+                if d.theta_ja_c_per_w is not None
+                else None
+            ),
+            "confirmed": bool(d.confirmed),
+            "note": d.note if include_notes else "",
+        }
+        devices_list.append(d_item)
+
+    return {
+        "schema_version": intent.schema_version,
+        "ambient_temp_c": _q0(intent.ambient_temp_c, PREC_TEMP_C),
+        "ground_nets": sorted(dict.fromkeys(intent.ground_nets)),
+        "rails": rails_list,
+        "devices": devices_list,
+    }
+
+
+def intent_from_dict(
+    data: Mapping[str, Any],
+    *,
+    base_intent: PowerIntent | None = None,
+) -> tuple[PowerIntent, dict[str, dict[str, Any]]]:
+    """Parse a JSON/YAML mapping into `(PowerIntent, extra_rail_fields)` cleanly."""
+    rail_fields = _rail_field_names()
+    dev_fields = _device_field_names()
+    extra_rail_fields: dict[str, dict[str, Any]] = {}
+
+    schema_version = str(
+        data.get("schema_version", base_intent.schema_version if base_intent else "0.1")
+    )
+    ambient_raw = data.get("ambient_temp_c", base_intent.ambient_temp_c if base_intent else 25.0)
+    ambient_temp_c = float(ambient_raw) if ambient_raw is not None else 25.0
+    ground_nets = [
+        str(g).strip()
+        for g in (
+            data.get("ground_nets")
+            if data.get("ground_nets") is not None
+            else (base_intent.ground_nets if base_intent else [])
+        )
+        if str(g).strip()
+    ]
+
+    rails_in = data.get("rails")
+    rails_out: list[PowerRailIntent] = []
+    if isinstance(rails_in, Sequence) and not isinstance(rails_in, (str, bytes)):
+        for raw_r in rails_in:
+            if not isinstance(raw_r, Mapping):
+                continue
+            net_name = str(raw_r.get("net") or "").strip()
+            if not net_name:
+                continue
+            src_refs = [str(x).strip() for x in (raw_r.get("source_refs") or []) if str(x).strip()]
+            raw_loads = (
+                raw_r.get("load_refs")
+                if raw_r.get("load_refs") is not None
+                else raw_r.get("sink_refs")
+            )
+            load_refs = [str(x).strip() for x in (raw_loads or []) if str(x).strip()]
+            cap_refs = [
+                str(x).strip() for x in (raw_r.get("decoupling_cap_refs") or []) if str(x).strip()
+            ]
+            v_raw = raw_r.get("nominal_voltage_v")
+            i_raw = raw_r.get("max_current_a")
+            drop_raw = raw_r.get("max_ir_drop_mv", DEFAULT_MAX_IR_DROP_MV)
+            kwargs: dict[str, Any] = {
+                "net": net_name,
+                "nominal_voltage_v": float(v_raw) if v_raw is not None else None,
+                "max_current_a": float(i_raw) if i_raw is not None else None,
+                "source_refs": list(dict.fromkeys(src_refs)),
+                "load_refs": list(dict.fromkeys(load_refs)),
+                "max_ir_drop_mv": (
+                    float(drop_raw) if drop_raw is not None else DEFAULT_MAX_IR_DROP_MV
+                ),
+                "confirmed": bool(raw_r.get("confirmed", False)),
+                "decoupling_cap_refs": list(dict.fromkeys(cap_refs)),
+            }
+            if raw_r.get("note"):
+                kwargs["note"] = str(raw_r["note"])
+
+            sc = _clean_float_map(raw_r.get("sink_currents"))
+            sw = _clean_float_map(raw_r.get("sink_weights") or raw_r.get("load_weights"))
+            ret_gnd = raw_r.get("return_gnd_net")
+            ret_gnd_clean = (
+                str(ret_gnd).strip() if isinstance(ret_gnd, str) and ret_gnd.strip() else None
+            )
+            if sc or sw or ret_gnd_clean:
+                extra_rail_fields[net_name] = {
+                    "sink_currents": sc,
+                    "sink_weights": sw,
+                    **({"return_gnd_net": ret_gnd_clean} if ret_gnd_clean else {}),
+                }
+            if "sink_currents" in rail_fields:
+                kwargs["sink_currents"] = sc
+            if "sink_weights" in rail_fields:
+                kwargs["sink_weights"] = sw
+            if "return_gnd_net" in rail_fields and ret_gnd_clean is not None:
+                kwargs["return_gnd_net"] = ret_gnd_clean
+            rails_out.append(PowerRailIntent(**kwargs))
+    elif base_intent is not None:
+        rails_out = list(base_intent.rails)
+
+    devices_in = data.get("devices")
+    devices_out: list[DevicePowerIntent] = []
+    if isinstance(devices_in, Sequence) and not isinstance(devices_in, (str, bytes)):
+        for raw_d in devices_in:
+            if not isinstance(raw_d, Mapping):
+                continue
+            ref = str(raw_d.get("refdes") or "").strip()
+            if not ref:
+                continue
+            p_raw = raw_d.get("dissipation_w")
+            if p_raw is None:
+                p_raw = raw_d.get("power_w")
+            rth_raw = raw_d.get("theta_ja_c_per_w")
+            dkw: dict[str, Any] = {
+                "refdes": ref,
+                "dissipation_w": float(p_raw) if p_raw is not None else None,
+                "theta_ja_c_per_w": float(rth_raw) if rth_raw is not None else None,
+                "confirmed": bool(raw_d.get("confirmed", False)),
+            }
+            if raw_d.get("note"):
+                dkw["note"] = str(raw_d["note"])
+            # Filter to accepted fields for forward/backward compatibility.
+            dkw = {k: v for k, v in dkw.items() if k in dev_fields}
+            devices_out.append(DevicePowerIntent(**dkw))
+    elif base_intent is not None:
+        devices_out = list(base_intent.devices)
+
+    intent = PowerIntent(
+        schema_version=schema_version,
+        ambient_temp_c=ambient_temp_c,
+        ground_nets=list(dict.fromkeys(ground_nets)),
+        rails=rails_out,
+        devices=devices_out,
+    )
+    return intent, extra_rail_fields
+
+
+def _read_yaml_extra_rail_fields(
+    intent_path: Path | None,
+) -> dict[str, dict[str, dict[str, float]]]:
+    """Read `sink_currents`/`sink_weights` directly from YAML when not yet on `PowerRailIntent`."""
+    if intent_path is None or not intent_path.is_file():
+        return {}
+    try:
+        raw = yaml.safe_load(intent_path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+    extras: dict[str, dict[str, dict[str, float]]] = {}
+    for item in raw.get("rails", []) or []:
+        if not isinstance(item, Mapping):
+            continue
+        net = str(item.get("net") or "").strip()
+        if not net:
+            continue
+        sc = _clean_float_map(item.get("sink_currents"))
+        sw = _clean_float_map(item.get("sink_weights") or item.get("load_weights"))
+        if sc or sw:
+            extras[net] = {"sink_currents": sc, "sink_weights": sw}
+    return extras
+
+
+def save_intent(
+    intent_data: PowerIntent | Mapping[str, Any],
+    intent_path: Path | str,
+    *,
+    board: BoardGeometry | None = None,
+    include_notes: bool = False,
+) -> PowerIntent:
+    """Save `PowerIntent` (or dict payload) cleanly to `power-intent.yaml`."""
+    out_path = Path(intent_path)
+    base_intent = draft_power_intent_from_board(board) if board is not None else None
+    if isinstance(intent_data, PowerIntent):
+        intent = intent_data
+        extra_fields: dict[str, dict[str, Any]] = {}
+    else:
+        intent, extra_fields = intent_from_dict(intent_data, base_intent=base_intent)
+
+    payload = intent.to_compact_dict(include_notes=include_notes)
+    # Preserve per-load sink_currents / sink_weights / return_gnd_net in YAML even if
+    # PowerRailIntent does not yet serialize them natively.
+    if extra_fields and isinstance(payload.get("rails"), list):
+        for r_dict in payload["rails"]:
+            net = r_dict.get("net")
+            if net in extra_fields:
+                sc = extra_fields[net].get("sink_currents") or {}
+                sw = extra_fields[net].get("sink_weights") or {}
+                ret_gnd = extra_fields[net].get("return_gnd_net")
+                if sc and "sink_currents" not in r_dict:
+                    r_dict["sink_currents"] = {k: _q0(v, PREC_A) for k, v in sorted(sc.items())}
+                if sw and "sink_weights" not in r_dict:
+                    r_dict["sink_weights"] = {k: _q0(v, 4) for k, v in sorted(sw.items())}
+                if ret_gnd and "return_gnd_net" not in r_dict:
+                    r_dict["return_gnd_net"] = str(ret_gnd)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(dumps_canonical_yaml(payload), encoding="utf-8", newline="\n")
+    return intent
+
+
+def resolve_rail_inputs(
+    board: BoardGeometry,
+    *,
+    net: str | None = None,
+    intent: PowerIntent | None = None,
+    intent_path: Path | None = None,
+    source_refs: list[str] | None = None,
+    sink_refs: list[str] | None = None,
+    voltage_v: float | None = None,
+    current_a: float | None = None,
+) -> tuple[str, list[str], list[str], float, float]:
+    """Resolve `(target_net, source_refs, sink_refs, voltage_v, current_a)` deterministically."""
+    if intent is None:
+        if intent_path is not None:
+            intent, _ = _safe_load_power_intent(intent_path)
+        else:
+            intent = draft_power_intent_from_board(board)
+
+    if net is None:
+        target_net, auto_src, auto_snk, auto_v, auto_i = pick_default_rail(board, intent)
+    else:
+        target_net = net
+        matching = next((r for r in intent.rails if r.net == net), None)
+        pad_refs = list(dict.fromkeys(p.refdes for p in board.pads_on_net(net) if p.refdes))
+        auto_src = (
+            [r for r in matching.source_refs if r in pad_refs] if matching is not None else []
+        ) or (pad_refs[:1] if pad_refs else [])
+        auto_snk = (
+            [r for r in matching.load_refs if r in pad_refs and r not in auto_src]
+            if matching is not None
+            else []
+        ) or [r for r in pad_refs if r not in auto_src]
+        if not auto_snk and len(auto_src) >= 2:
+            primary_src = auto_src[:1]
+            auto_snk = list(
+                dict.fromkeys([*auto_src[1:], *(r for r in pad_refs if r not in primary_src)])
+            )
+            auto_src = primary_src
+        auto_v = (
+            float(matching.nominal_voltage_v)
+            if (matching and matching.nominal_voltage_v is not None)
+            else 3.3
+        )
+        auto_i = (
+            float(matching.max_current_a)
+            if (matching and matching.max_current_a is not None)
+            else 1.0
+        )
+
+    final_src = source_refs if source_refs else auto_src
+    final_snk = sink_refs if sink_refs else auto_snk
+    if not final_src or not final_snk:
+        raise ValueError(
+            f"Net '{target_net}' requires non-empty source_refs and sink_refs "
+            f"(resolved sources={final_src}, sinks={final_snk})."
+        )
+    return (
+        target_net,
+        list(final_src),
+        list(final_snk),
+        float(voltage_v if voltage_v is not None else auto_v),
+        float(current_a if current_a is not None else auto_i),
+    )
+
+
+def _extract_intent_extras(
+    intent: PowerIntent | None,
+    target_net: str,
+    *,
+    intent_path: Path | None = None,
+    extra_rail_fields: Mapping[str, Mapping[str, Any]] | None = None,
+) -> tuple[dict[str, float], dict[str, float], dict[str, float], float]:
+    """Extract `(sink_currents, sink_weights, device_powers_w, max_ir_drop_mv)` from intent."""
+    sink_currents: dict[str, float] = {}
+    sink_weights: dict[str, float] = {}
+    device_powers_w: dict[str, float] = {}
+    max_ir_drop_mv: float = DEFAULT_MAX_IR_DROP_MV
+
+    if intent is not None:
+        matching = next((r for r in intent.rails if r.net == target_net), None)
+        if matching is not None:
+            max_ir_drop_mv = float(matching.max_ir_drop_mv or DEFAULT_MAX_IR_DROP_MV)
+            sink_currents.update(_clean_float_map(getattr(matching, "sink_currents", None)))
+            sink_weights.update(_clean_float_map(getattr(matching, "sink_weights", None)))
+        for dev in intent.devices:
+            if dev.refdes and dev.dissipation_w is not None and dev.dissipation_w > 0.0:
+                device_powers_w[dev.refdes] = float(dev.dissipation_w)
+
+    if intent_path is not None:
+        file_extras = _read_yaml_extra_rail_fields(intent_path)
+        if target_net in file_extras:
+            if not sink_currents:
+                sink_currents.update(file_extras[target_net].get("sink_currents") or {})
+            if not sink_weights:
+                sink_weights.update(file_extras[target_net].get("sink_weights") or {})
+
+    if extra_rail_fields and target_net in extra_rail_fields:
+        ext = extra_rail_fields[target_net]
+        if not sink_currents:
+            sink_currents.update(_clean_float_map(ext.get("sink_currents")))
+        if not sink_weights:
+            sink_weights.update(
+                _clean_float_map(ext.get("sink_weights") or ext.get("load_weights"))
+            )
+
+    return sink_currents, sink_weights, device_powers_w, max_ir_drop_mv
+
+
+def inspect_rail_roles(
+    board: BoardGeometry,
+    *,
+    net: str | None = None,
+    intent: PowerIntent | None = None,
+    intent_path: Path | None = None,
+    extra_rail_fields: Mapping[str, Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Return auto-detected or intent-configured component roles for a rail."""
+    if intent is None:
+        intent, _ = load_or_draft_intent(board, intent_path=intent_path)
+
+    target_net = net
+    if not target_net:
+        try:
+            target_net, *_ = pick_default_rail(board, intent)
+        except ValueError:
+            target_net = intent.rails[0].net if intent.rails else ""
+
+    if not target_net:
+        return {
+            "net": "",
+            "source_refs": [],
+            "sink_refs": [],
+            "decoupling_cap_refs": [],
+            "all_refs": [],
+            "nominal_voltage_v": 3.3,
+            "max_current_a": 1.0,
+            "max_ir_drop_mv": DEFAULT_MAX_IR_DROP_MV,
+            "sink_currents": {},
+            "sink_weights": {},
+            "components": [],
+        }
+
+    net_pads = board.pads_on_net(target_net)
+    pad_counts: dict[str, int] = {}
+    for pad in net_pads:
+        if pad.refdes:
+            pad_counts[pad.refdes] = pad_counts.get(pad.refdes, 0) + 1
+    all_refs = sorted(pad_counts.keys())
+
+    matching = next((r for r in intent.rails if r.net == target_net), None)
+    cap_refs = (
+        sorted(r for r in matching.decoupling_cap_refs if r in pad_counts)
+        if matching is not None
+        else []
+    )
+    cap_set = set(cap_refs)
+
+    try:
+        _, src_refs, snk_refs, nom_v, max_i = resolve_rail_inputs(
+            board,
+            net=target_net,
+            intent=intent,
+        )
+    except ValueError:
+        src_refs = (
+            [r for r in matching.source_refs if r in pad_counts] if matching is not None else []
+        )
+        snk_refs = (
+            [r for r in matching.load_refs if r in pad_counts and r not in src_refs]
+            if matching is not None
+            else []
+        )
+        nom_v = (
+            float(matching.nominal_voltage_v)
+            if (matching and matching.nominal_voltage_v is not None)
+            else 3.3
+        )
+        max_i = (
+            float(matching.max_current_a)
+            if (matching and matching.max_current_a is not None)
+            else 1.0
+        )
+
+    src_set = set(src_refs)
+    snk_set = set(snk_refs)
+    sc, sw, dev_powers, max_drop_mv = _extract_intent_extras(
+        intent,
+        target_net,
+        intent_path=intent_path,
+        extra_rail_fields=extra_rail_fields,
+    )
+
+    components: list[dict[str, Any]] = []
+    for ref in all_refs:
+        if ref in src_set:
+            role = "source"
+        elif ref in snk_set:
+            role = "sink"
+        elif ref in cap_set:
+            role = "decoupling"
+        else:
+            role = "ignore"
+        components.append(
+            {
+                "refdes": ref,
+                "role": role,
+                "pad_count": pad_counts[ref],
+                "current_a": quantize_float(sc[ref], PREC_A) if ref in sc else None,
+                "weight": quantize_float(sw[ref], 4) if ref in sw else None,
+                "dissipation_w": (
+                    quantize_float(dev_powers[ref], PREC_W) if ref in dev_powers else None
+                ),
+            }
+        )
+
+    return {
+        "net": target_net,
+        "source_refs": sorted(dict.fromkeys(src_refs)),
+        "sink_refs": sorted(dict.fromkeys(snk_refs)),
+        "decoupling_cap_refs": cap_refs,
+        "all_refs": all_refs,
+        "nominal_voltage_v": _q0(nom_v, PREC_V),
+        "max_current_a": _q0(max_i, PREC_A),
+        "max_ir_drop_mv": _q0(max_drop_mv, PREC_MV),
+        "sink_currents": {k: _q0(v, PREC_A) for k, v in sorted(sc.items())},
+        "sink_weights": {k: _q0(v, 4) for k, v in sorted(sw.items())},
+        "components": components,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 3. Core analysis bundle & joint solver orchestration
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class BoardAnalysisBundle:
+    """Combined deterministic physics outputs for one board & target rail."""
+
+    board: BoardGeometry
+    target_net: str
+    source_refs: list[str]
+    sink_refs: list[str]
+    voltage_v: float
+    current_a: float
+    ir_result: DcIr25DResult
+    coupled_result: CoupledElectroThermal25DResult | None
+    via_report: ViaCheckReport
+    return_path_report: BoardReturnPathReport | None
+    sink_currents: dict[str, float] | None = None
+    sink_weights: dict[str, float] | None = None
+    device_powers_w: dict[str, float] | None = None
+    loop_ir_result: Any | None = None
+    roi_result: Any | None = None
+
+
+def _build_device_heat_sources(
+    board: BoardGeometry,
+    device_powers_w: Mapping[str, float] | None,
+) -> list[HeatSourceSpec]:
+    """Map `{refdes: watts}` into `HeatSourceSpec` regions over component pads/footprints."""
+    if not device_powers_w:
+        return []
+    copper_layers = board.copper_layers()
+    default_layer = copper_layers[0].name if copper_layers else "TopLayer"
+    comp_map = {c.refdes: c for c in board.components if c.refdes}
+
+    sources: list[HeatSourceSpec] = []
+    for refdes, raw_w in sorted(device_powers_w.items()):
+        power_w = float(raw_w)
+        if not math.isfinite(power_w) or power_w <= 0.0:
+            continue
+        pads = [p for p in board.pads if p.refdes == refdes]
+        if pads:
+            xs = [p.x_mm - 0.5 * p.width_mm for p in pads] + [
+                p.x_mm + 0.5 * p.width_mm for p in pads
+            ]
+            ys = [p.y_mm - 0.5 * p.height_mm for p in pads] + [
+                p.y_mm + 0.5 * p.height_mm for p in pads
+            ]
+            cx = 0.5 * (min(xs) + max(xs))
+            cy = 0.5 * (min(ys) + max(ys))
+            w = max(max(xs) - min(xs), 1.0)
+            h = max(max(ys) - min(ys), 1.0)
+            layer = pads[0].layer or default_layer
+            sources.append(
+                HeatSourceSpec(name=refdes, layer=layer, region=(cx, cy, w, h), power_w=power_w)
+            )
+        elif refdes in comp_map:
+            comp = comp_map[refdes]
+            layer = (
+                comp.layer
+                if any(lyr.name == comp.layer for lyr in copper_layers)
+                else default_layer
+            )
+            sources.append(
+                HeatSourceSpec(
+                    name=refdes,
+                    layer=layer,
+                    region=(comp.x_mm, comp.y_mm, 3.0, 3.0),
+                    power_w=power_w,
+                )
+            )
+    return sources
+
+
+def _build_weighted_sink_terminals(
+    board: BoardGeometry,
+    net: str,
+    sink_refs: Sequence[str],
+    total_current_a: float,
+    *,
+    sink_currents: Mapping[str, float] | None = None,
+    sink_weights: Mapping[str, float] | None = None,
+) -> list[TerminalSpec] | None:
+    """Build per-pad `TerminalSpec`s honoring per-component `sink_currents` / `sink_weights`."""
+    if not sink_currents and not sink_weights:
+        return None
+
+    pads_by_ref: dict[str, list[Any]] = {}
+    for pad in board.pads:
+        if pad.net == net and pad.refdes in set(sink_refs):
+            pads_by_ref.setdefault(pad.refdes, []).append(pad)
+    if not pads_by_ref:
+        return None
+
+    ref_currents: dict[str, float] = {}
+    if sink_currents:
+        assigned_sum = 0.0
+        unassigned: list[str] = []
+        for ref in sorted(pads_by_ref):
+            if ref in sink_currents and float(sink_currents[ref]) > 0.0:
+                val = float(sink_currents[ref])
+                ref_currents[ref] = val
+                assigned_sum += val
+            else:
+                unassigned.append(ref)
+        if unassigned:
+            rem = max(0.0, float(total_current_a) - assigned_sum)
+            if rem > 0.0:
+                weights = {r: max(float((sink_weights or {}).get(r, 1.0)), 0.0) for r in unassigned}
+                w_tot = sum(weights.values()) or float(len(unassigned))
+                for r in unassigned:
+                    w = weights[r] if sum(weights.values()) > 0.0 else 1.0
+                    ref_currents[r] = rem * (w / w_tot)
+            else:
+                # Explicit currents already cover total_current_a; assign tiny positive or skip.
+                for r in unassigned:
+                    ref_currents[r] = 0.0
+    else:
+        assert sink_weights is not None
+        weights = {r: max(float(sink_weights.get(r, 1.0)), 0.0) for r in sorted(pads_by_ref)}
+        w_tot = sum(weights.values())
+        if w_tot <= 0.0:
+            return None
+        for r, w in weights.items():
+            ref_currents[r] = float(total_current_a) * (w / w_tot)
+
+    terminals: list[TerminalSpec] = []
+    for ref, ref_pads in sorted(pads_by_ref.items()):
+        i_ref = ref_currents.get(ref, 0.0)
+        if i_ref <= 0.0:
+            continue
+        per_pad = i_ref / float(len(ref_pads))
+        for pad in ref_pads:
+            terminals.append(
+                TerminalSpec(
+                    name=f"{pad.refdes}.{pad.pin}",
+                    layer=pad.layer,
+                    region=(pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm),
+                    current_a=per_pad,
+                )
+            )
+    return terminals or None
+
+
+def _detect_ground_net(board: BoardGeometry, intent: PowerIntent | None = None) -> str | None:
+    copper_nets = {p.net for p in board.polygons if p.net} | {t.net for t in board.traces if t.net}
+    if intent is not None:
+        for g in intent.ground_nets:
+            if g in copper_nets:
+                return g
+    for net_name in sorted(copper_nets):
+        if is_ground_net_name(net_name):
+            return net_name
+    return None
+
+
+def _find_optional_solver_fn(module_candidates: Sequence[str], fn_name: str) -> Any | None:
+    for mod_name in module_candidates:
+        try:
+            mod = importlib.import_module(mod_name)
+        except ImportError:
+            continue
+        fn = getattr(mod, fn_name, None)
+        if callable(fn):
+            return fn
+    return None
+
+
+def _call_with_supported_kwargs(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    sig = inspect.signature(fn)
+    params = sig.parameters
+    accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if accepts_var_kw:
+        return fn(*args, **kwargs)
+    filtered = {k: v for k, v in kwargs.items() if k in params}
+    return fn(*args, **filtered)
+
+
+def _serialize_optional_solver_result(obj: Any) -> dict[str, Any] | None:
+    """Convert optional Loop IR / ROI solver dataclasses or dicts to JSON-safe summary dicts."""
+    if obj is None:
+        return None
+    if isinstance(obj, Mapping):
+        return dict(obj)
+    to_summary = getattr(obj, "to_summary_dict", None)
+    if callable(to_summary):
+        summary = to_summary()
+        if isinstance(summary, Mapping):
+            return dict(summary)
+    out: dict[str, Any] = {}
+    for attr in (
+        "power_net",
+        "gnd_net",
+        "power_drop_mv",
+        "gnd_bounce_mv",
+        "loop_drop_mv",
+        "max_power_drop_mv",
+        "max_gnd_bounce_mv",
+        "max_loop_drop_mv",
+        "worst_loop_drop_mv",
+        "effective_v_min_v",
+        "min_effective_voltage_v",
+        "per_component_v_eff",
+        "component_voltages",
+        "roi_count",
+        "dx_fine_mm",
+        "coarse_max_drop_mv",
+        "refined_max_drop_mv",
+        "coarse_peak_j_a_per_mm2",
+        "refined_peak_j_a_per_mm2",
+        "correction_mv",
+        "hotspots",
+        "regions",
+    ):
+        val = getattr(obj, attr, None)
+        if val is None:
+            continue
+        if isinstance(val, (int, float)):
+            if math.isfinite(float(val)):
+                out[attr] = _q0(float(val), 4)
+        elif isinstance(val, (str, bool)):
+            out[attr] = val
+        elif isinstance(val, Mapping):
+            clean_map: dict[str, Any] = {}
+            for mk, mv in val.items():
+                if isinstance(mv, (int, float)) and math.isfinite(float(mv)):
+                    clean_map[str(mk)] = _q0(float(mv), 4)
+                elif isinstance(mv, (str, bool)):
+                    clean_map[str(mk)] = mv
+                elif dataclasses.is_dataclass(mv):
+                    clean_map[str(mk)] = dataclasses.asdict(mv)
+            out[attr] = clean_map
+        elif isinstance(val, (list, tuple)):
+            items: list[Any] = []
+            for el in val[:20]:
+                if isinstance(el, Mapping):
+                    items.append(dict(el))
+                elif dataclasses.is_dataclass(el):
+                    items.append(dataclasses.asdict(el))
+                elif isinstance(el, (str, int, float, bool)):
+                    items.append(el)
+            out[attr] = items
+    return out or None
+
+
+def _extract_loop_drop_mv(loop_ir_result: Any) -> float | None:
+    if loop_ir_result is None:
+        return None
+    if isinstance(loop_ir_result, Mapping):
+        for key in ("loop_drop_mv", "max_loop_drop_mv", "worst_loop_drop_mv"):
+            if loop_ir_result.get(key) is not None:
+                return float(loop_ir_result[key])
+        return None
+    for attr in ("loop_drop_mv", "max_loop_drop_mv", "worst_loop_drop_mv"):
+        val = getattr(loop_ir_result, attr, None)
+        if val is not None:
+            return float(val)
+    return None
+
+
+def _run_loop_ir_if_requested(
+    board: BoardGeometry,
+    target_net: str,
+    *,
+    ir_res: DcIr25DResult,
+    source_refs: list[str],
+    sink_refs: list[str],
+    voltage_v: float,
+    current_a: float,
+    dx_mm: float,
+    ambient_temp_c: float,
+    gnd_net: str | None = None,
+    intent: PowerIntent | None = None,
+    sink_currents: dict[str, float] | None = None,
+    sink_weights: dict[str, float] | None = None,
+    max_grid_cells: int = 500_000,
+) -> Any | None:
+    """Invoke `@solver`'s `solve_loop_ir_from_board` if present, else compute a clean fallback."""
+    loop_fn = _find_optional_solver_fn(
+        ("eprjphys.solvers", "eprjphys.solvers.loop_ir", "eprjphys.solvers.dc_ir_25d"),
+        "solve_loop_ir_from_board",
+    )
+    resolved_gnd = gnd_net or _detect_ground_net(board, intent)
+    if loop_fn is not None:
+        try:
+            return _call_with_supported_kwargs(
+                loop_fn,
+                board,
+                target_net,
+                gnd_net=resolved_gnd,
+                source_refs=source_refs,
+                sink_refs=sink_refs,
+                v_source=voltage_v,
+                total_current_a=current_a,
+                sink_currents=sink_currents,
+                sink_weights=sink_weights,
+                dx_mm=dx_mm,
+                dy_mm=dx_mm,
+                temp_c=ambient_temp_c,
+                max_grid_cells=max_grid_cells,
+                auto_coarsen=True,
+                ignore_disconnected_sinks=True,
+            )
+        except Exception:
+            pass
+
+    # Clean fallback before @solver's solve_loop_ir_from_board merges:
+    # solve GND return plane from source_refs' GND pads (0V) to sink_refs' GND pads.
+    power_drop_mv = float(ir_res.max_ir_drop_v) * 1.0e3
+    if not resolved_gnd:
+        return {
+            "power_net": target_net,
+            "gnd_net": None,
+            "power_drop_mv": _q0(power_drop_mv, PREC_MV),
+            "gnd_bounce_mv": 0.0,
+            "loop_drop_mv": _q0(power_drop_mv, PREC_MV),
+            "min_effective_voltage_v": _q0(voltage_v - power_drop_mv * 1e-3, 5),
+        }
+
+    gnd_pad_refs = {p.refdes for p in board.pads_on_net(resolved_gnd) if p.refdes}
+    gnd_src = [r for r in source_refs if r in gnd_pad_refs]
+    gnd_snk = [r for r in sink_refs if r in gnd_pad_refs and r not in gnd_src]
+    if not gnd_src or not gnd_snk:
+        return {
+            "power_net": target_net,
+            "gnd_net": resolved_gnd,
+            "power_drop_mv": _q0(power_drop_mv, PREC_MV),
+            "gnd_bounce_mv": 0.0,
+            "loop_drop_mv": _q0(power_drop_mv, PREC_MV),
+            "min_effective_voltage_v": _q0(voltage_v - power_drop_mv * 1e-3, 5),
+        }
+
+    try:
+        gnd_ir = solve_dc_ir_from_board(
+            board,
+            resolved_gnd,
+            source_refs=gnd_src,
+            sink_refs=gnd_snk,
+            v_source=0.0,
+            total_current_a=current_a,
+            dx_mm=dx_mm,
+            dy_mm=dx_mm,
+            temp_c=ambient_temp_c,
+            top_n_hotspots=10,
+            max_grid_cells=max_grid_cells,
+            auto_coarsen=True,
+            ignore_disconnected_sinks=True,
+        )
+        gnd_bounce_mv = float(gnd_ir.max_ir_drop_v) * 1.0e3
+    except Exception:
+        gnd_bounce_mv = 0.0
+
+    loop_drop_mv = power_drop_mv + gnd_bounce_mv
+    return {
+        "power_net": target_net,
+        "gnd_net": resolved_gnd,
+        "power_drop_mv": _q0(power_drop_mv, PREC_MV),
+        "gnd_bounce_mv": _q0(gnd_bounce_mv, PREC_MV),
+        "loop_drop_mv": _q0(loop_drop_mv, PREC_MV),
+        "min_effective_voltage_v": _q0(voltage_v - loop_drop_mv * 1e-3, 5),
+    }
+
+
+def _run_roi_refinement_if_requested(
+    board: BoardGeometry,
+    target_net: str,
+    *,
+    ir_res: DcIr25DResult,
+    source_refs: list[str],
+    sink_refs: list[str],
+    voltage_v: float,
+    current_a: float,
+    roi_dx_mm: float | None = None,
+    ambient_temp_c: float = 25.0,
+) -> Any | None:
+    roi_fn = _find_optional_solver_fn(
+        (
+            "eprjphys.solvers",
+            "eprjphys.solvers.roi_zoom",
+            "eprjphys.solvers.dc_ir_25d",
+            "eprjphys.solvers.roi_refinement",
+        ),
+        "solve_roi_refined_ir",
+    )
+    if roi_fn is None:
+        return None
+    try:
+        return _call_with_supported_kwargs(
+            roi_fn,
+            board,
+            target_net,
+            coarse_result=ir_res,
+            source_refs=source_refs,
+            sink_refs=sink_refs,
+            v_source=voltage_v,
+            total_current_a=current_a,
+            dx_fine_mm=roi_dx_mm,
+            roi_dx_mm=roi_dx_mm,
+            temp_c=ambient_temp_c,
+        )
+    except Exception:
+        return None
+
+
+def run_board_analysis(
+    board_or_path: BoardGeometry | Path | str,
+    *,
+    net: str | None = None,
+    intent: PowerIntent | None = None,
+    intent_path: Path | None = None,
+    source_refs: list[str] | None = None,
+    sink_refs: list[str] | None = None,
+    voltage_v: float | None = None,
+    current_a: float | None = None,
+    sink_currents: Mapping[str, float] | None = None,
+    sink_weights: Mapping[str, float] | None = None,
+    device_powers_w: Mapping[str, float] | None = None,
+    dx_mm: float = 0.5,
+    coupled: bool = False,
+    ambient_temp_c: float = 25.0,
+    skip_return_path: bool = False,
+    top_n: int = 10,
+    max_grid_cells: int = 500_000,
+    include_loop_gnd: bool = False,
+    gnd_net: str | None = None,
+    roi_zoom: bool = False,
+    roi_dx_mm: float | None = None,
+    force_refresh: bool = False,
+) -> BoardAnalysisBundle:
+    """Run deterministic 2.5D DC IR + Via + optional Thermal / Return-Path / Loop / ROI analysis."""
+    board = _ensure_board(board_or_path, force_refresh=force_refresh)
+    resolved_intent = intent
+    if resolved_intent is None:
+        if intent_path is not None:
+            resolved_intent, _ = _safe_load_power_intent(intent_path)
+        else:
+            resolved_intent = draft_power_intent_from_board(board)
+
+    target_net, srcs, snks, v_src, i_tot = resolve_rail_inputs(
+        board,
+        net=net,
+        intent=resolved_intent,
+        source_refs=source_refs,
+        sink_refs=sink_refs,
+        voltage_v=voltage_v,
+        current_a=current_a,
+    )
+
+    intent_sc, intent_sw, intent_dev_w, _ = _extract_intent_extras(
+        resolved_intent,
+        target_net,
+        intent_path=intent_path,
+    )
+    eff_sink_currents = _clean_float_map(sink_currents) if sink_currents is not None else intent_sc
+    eff_sink_weights = _clean_float_map(sink_weights) if sink_weights is not None else intent_sw
+    eff_dev_powers = dict(intent_dev_w)
+    if device_powers_w:
+        eff_dev_powers.update(_clean_float_map(device_powers_w))
+
+    # Align total current with explicit sink_currents sum when current_a was omitted.
+    if eff_sink_currents and current_a is None:
+        assigned = sum(eff_sink_currents.get(r, 0.0) for r in snks)
+        if assigned > 0.0:
+            i_tot = assigned
+
+    dc_sig = inspect.signature(solve_dc_ir_from_board).parameters
+    th_sig = inspect.signature(solve_coupled_electro_thermal_from_board).parameters
+    solver_handles_weights = "sink_currents" in dc_sig or "sink_weights" in dc_sig
+
+    weighted_sinks: list[TerminalSpec] | None = None
+    if (eff_sink_currents or eff_sink_weights) and not solver_handles_weights:
+        weighted_sinks = _build_weighted_sink_terminals(
+            board,
+            target_net,
+            snks,
+            i_tot,
+            sink_currents=eff_sink_currents or None,
+            sink_weights=eff_sink_weights or None,
+        )
+
+    coupled_res: CoupledElectroThermal25DResult | None = None
+    auto_ignore_disconnected = not bool(sink_refs)
+
+    if coupled:
+        solver_handles_dev_powers = "device_powers" in th_sig
+        heat_sources = (
+            () if solver_handles_dev_powers else _build_device_heat_sources(board, eff_dev_powers)
+        )
+        th_kwargs: dict[str, Any] = {
+            "source_refs": srcs,
+            "sink_refs": [] if weighted_sinks is not None else snks,
+            "sinks": weighted_sinks,
+            "v_source": v_src,
+            "total_current_a": i_tot,
+            "dx_mm": dx_mm,
+            "dy_mm": dx_mm,
+            "ambient_temp_c": ambient_temp_c,
+            "heat_sources": heat_sources,
+            "top_n_hotspots": top_n,
+            "max_grid_cells": max_grid_cells,
+            "auto_coarsen": True,
+            "ignore_disconnected_sinks": auto_ignore_disconnected,
+        }
+        if eff_sink_currents and "sink_currents" in th_sig:
+            th_kwargs["sink_currents"] = eff_sink_currents
+        if eff_sink_weights and "sink_weights" in th_sig:
+            th_kwargs["sink_weights"] = eff_sink_weights
+        if eff_dev_powers and solver_handles_dev_powers:
+            th_kwargs["device_powers"] = eff_dev_powers
+        elif resolved_intent is not None and "intent" in th_sig and not heat_sources:
+            th_kwargs["intent"] = resolved_intent
+        if roi_zoom and "refine_hotspots" in th_sig:
+            th_kwargs["refine_hotspots"] = True
+        if roi_dx_mm is not None and "roi_dx_mm" in th_sig:
+            th_kwargs["roi_dx_mm"] = float(roi_dx_mm)
+
+        coupled_res = _call_with_supported_kwargs(
+            solve_coupled_electro_thermal_from_board,
+            board,
+            target_net,
+            **th_kwargs,
+        )
+        ir_res = coupled_res.final_ir_result
+        via_rep = coupled_res.via_check
+    else:
+        dc_kwargs: dict[str, Any] = {
+            "source_refs": srcs,
+            "sink_refs": [] if weighted_sinks is not None else snks,
+            "sinks": weighted_sinks,
+            "v_source": v_src,
+            "total_current_a": i_tot,
+            "dx_mm": dx_mm,
+            "dy_mm": dx_mm,
+            "temp_c": ambient_temp_c,
+            "top_n_hotspots": top_n,
+            "max_grid_cells": max_grid_cells,
+            "auto_coarsen": True,
+            "ignore_disconnected_sinks": auto_ignore_disconnected,
+        }
+        if eff_sink_currents and "sink_currents" in dc_sig:
+            dc_kwargs["sink_currents"] = eff_sink_currents
+        if eff_sink_weights and "sink_weights" in dc_sig:
+            dc_kwargs["sink_weights"] = eff_sink_weights
+        if roi_zoom and "refine_hotspots" in dc_sig:
+            dc_kwargs["refine_hotspots"] = True
+        if roi_dx_mm is not None and "roi_dx_mm" in dc_sig:
+            dc_kwargs["roi_dx_mm"] = float(roi_dx_mm)
+
+        ir_res = _call_with_supported_kwargs(
+            solve_dc_ir_from_board,
+            board,
+            target_net,
+            **dc_kwargs,
+        )
+        via_rep = check_via_currents(
+            ir_res.via_currents,
+            ambient_temp_c=ambient_temp_c,
+            top_n=top_n,
+        )
+
+    rp_rep = None if skip_return_path else scan_board_return_paths(board)
+
+    loop_res = None
+    if include_loop_gnd:
+        loop_res = _run_loop_ir_if_requested(
+            board,
+            target_net,
+            ir_res=ir_res,
+            source_refs=srcs,
+            sink_refs=snks,
+            voltage_v=v_src,
+            current_a=i_tot,
+            dx_mm=dx_mm,
+            ambient_temp_c=ambient_temp_c,
+            gnd_net=gnd_net,
+            intent=resolved_intent,
+            sink_currents=eff_sink_currents or None,
+            sink_weights=eff_sink_weights or None,
+            max_grid_cells=max_grid_cells,
+        )
+
+    roi_res = None
+    if roi_zoom:
+        roi_res = getattr(ir_res, "roi_refinement", None)
+        if roi_res is None:
+            roi_res = _run_roi_refinement_if_requested(
+                board,
+                target_net,
+                ir_res=ir_res,
+                source_refs=srcs,
+                sink_refs=snks,
+                voltage_v=v_src,
+                current_a=i_tot,
+                roi_dx_mm=roi_dx_mm,
+                ambient_temp_c=ambient_temp_c,
+            )
+
+    return BoardAnalysisBundle(
+        board=board,
+        target_net=target_net,
+        source_refs=srcs,
+        sink_refs=snks,
+        voltage_v=v_src,
+        current_a=i_tot,
+        ir_result=ir_res,
+        coupled_result=coupled_res,
+        via_report=via_rep,
+        return_path_report=rp_rep,
+        sink_currents=eff_sink_currents or None,
+        sink_weights=eff_sink_weights or None,
+        device_powers_w=eff_dev_powers or None,
+        loop_ir_result=loop_res,
+        roi_result=roi_res,
+    )
+
+
+analyze_board = run_board_analysis
+
+
+# ---------------------------------------------------------------------------
+# 4. What-If virtual via injection (in-memory only, zero disk mutation)
+# ---------------------------------------------------------------------------
+
+
+def _default_via_span(board: BoardGeometry) -> tuple[str, str]:
+    layers = board.copper_layers()
+    if len(layers) >= 2:
+        return layers[0].name, layers[-1].name
+    if len(layers) == 1:
+        return layers[0].name, layers[0].name
+    return "TopLayer", "BottomLayer"
+
+
+def inject_virtual_vias(
+    board: BoardGeometry,
+    candidate_vias: Sequence[Mapping[str, Any] | AdditivePatch | Via],
+    *,
+    default_net: str | None = None,
+) -> tuple[BoardGeometry, list[Via]]:
+    """Return an in-memory copy of `board` with `candidate_vias` appended (no disk mutation)."""
+    default_start, default_end = _default_via_span(board)
+    injected: list[Via] = []
+
+    for item in candidate_vias:
+        if isinstance(item, Via):
+            injected.append(item)
+            continue
+        if isinstance(item, AdditivePatch):
+            if item.kind not in {
+                PatchKind.ADD_CURRENT_VIA,
+                PatchKind.ADD_THERMAL_VIA,
+                PatchKind.ADD_STITCHING_VIA,
+            }:
+                continue
+            p = item.params
+            drill = float(p.get("drill_mm", 0.3))
+            pad = float(p.get("pad_mm", max(drill * 2.0, 0.5)))
+            injected.append(
+                Via(
+                    net=item.net or default_net or "",
+                    x_mm=float(p["x_mm"]),
+                    y_mm=float(p["y_mm"]),
+                    drill_mm=drill,
+                    pad_mm=pad,
+                    start_layer=str(p.get("start_layer") or default_start),
+                    end_layer=str(p.get("end_layer") or default_end),
+                )
+            )
+            continue
+        if isinstance(item, Mapping):
+            if item.get("x_mm") is not None and item.get("y_mm") is not None:
+                x_mm = float(item["x_mm"])
+                y_mm = float(item["y_mm"])
+            elif item.get("x_mil") is not None and item.get("y_mil") is not None:
+                x_mm = float(item["x_mil"]) * MIL_TO_MM
+                y_mm = float(item["y_mil"]) * MIL_TO_MM
+            else:
+                raise ValueError(
+                    "Each candidate via must provide either (x_mm, y_mm) or (x_mil, y_mil)."
+                )
+            if item.get("drill_mm") is not None:
+                drill_mm = float(item["drill_mm"])
+            elif item.get("hole_mil") is not None:
+                drill_mm = float(item["hole_mil"]) * MIL_TO_MM
+            else:
+                drill_mm = 0.3
+            if item.get("pad_mm") is not None:
+                pad_mm = float(item["pad_mm"])
+            elif item.get("diameter_mil") is not None:
+                pad_mm = float(item["diameter_mil"]) * MIL_TO_MM
+            else:
+                pad_mm = max(drill_mm * 2.0, 0.5)
+            net_name = str(item.get("net") or default_net or "").strip()
+            start_layer = str(item.get("start_layer") or default_start)
+            end_layer = str(item.get("end_layer") or default_end)
+            injected.append(
+                Via(
+                    net=net_name,
+                    x_mm=x_mm,
+                    y_mm=y_mm,
+                    drill_mm=drill_mm,
+                    pad_mm=pad_mm,
+                    start_layer=start_layer,
+                    end_layer=end_layer,
+                )
+            )
+            continue
+        raise TypeError(f"Unsupported candidate via spec: {type(item)!r}")
+
+    cloned = BoardGeometry(
+        name=board.name,
+        source_eda=board.source_eda,
+        stackup=list(board.stackup),
+        nets=dict(board.nets),
+        polygons=list(board.polygons),
+        traces=list(board.traces),
+        vias=[*board.vias, *injected],
+        pads=list(board.pads),
+        keepouts=list(board.keepouts),
+        components=list(board.components),
+        outline=board.outline,
+        pours=list(board.pours),
+        layer_id_to_name=dict(board.layer_id_to_name),
+    )
+    return cloned, injected
+
+
+def _bundle_metrics_dict(bundle: BoardAnalysisBundle) -> dict[str, Any]:
+    ir = bundle.ir_result
+    max_drop_mv = float(ir.max_ir_drop_v) * 1.0e3
+    min_v = float(ir.reference_voltage_v - ir.max_ir_drop_v)
+    peak_t = (
+        quantize_float(bundle.coupled_result.peak_temp_c, PREC_TEMP_C)
+        if bundle.coupled_result is not None
+        else None
+    )
+    peak_tr = (
+        quantize_float(bundle.coupled_result.peak_temp_rise_c, PREC_TEMP_C)
+        if bundle.coupled_result is not None
+        else None
+    )
+    loop_mv = _extract_loop_drop_mv(bundle.loop_ir_result)
+    out: dict[str, Any] = {
+        "max_drop_mv": _q0(max_drop_mv, PREC_MV),
+        "min_voltage_v": _q0(min_v, 5),
+        "peak_j_a_per_mm2": _q0(ir.peak_current_density_a_per_mm2, PREC_J),
+        "peak_temp_c": peak_t,
+        "peak_temp_rise_c": peak_tr,
+        "overloaded_vias_count": int(bundle.via_report.overloaded_count),
+        "warning_vias_count": int(bundle.via_report.warning_count),
+        "via_max_utilization": _q0(bundle.via_report.max_utilization, PREC_RATIO),
+        "split_crossings_count": (
+            len(bundle.return_path_report.crossings) if bundle.return_path_report is not None else 0
+        ),
+    }
+    if loop_mv is not None:
+        out["loop_drop_mv"] = _q0(loop_mv, PREC_MV)
+    return out
+
+
+def _compute_delta_metrics(
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+) -> dict[str, Any]:
+    b_drop = float(before.get("max_drop_mv", 0.0) or 0.0)
+    a_drop = float(after.get("max_drop_mv", 0.0) or 0.0)
+    d_drop = a_drop - b_drop
+    d_drop_pct = (d_drop / b_drop * 100.0) if abs(b_drop) > 1e-9 else 0.0
+
+    b_j = float(before.get("peak_j_a_per_mm2", 0.0) or 0.0)
+    a_j = float(after.get("peak_j_a_per_mm2", 0.0) or 0.0)
+    d_j = a_j - b_j
+
+    b_ov = int(before.get("overloaded_vias_count", 0) or 0)
+    a_ov = int(after.get("overloaded_vias_count", 0) or 0)
+
+    b_rp = int(before.get("split_crossings_count", 0) or 0)
+    a_rp = int(after.get("split_crossings_count", 0) or 0)
+
+    delta: dict[str, Any] = {
+        "max_drop_mv": _q0(d_drop, PREC_MV),
+        "max_drop_pct": _q0(d_drop_pct, PREC_PCT),
+        "peak_j_a_per_mm2": _q0(d_j, PREC_J),
+        "overloaded_vias_count": a_ov - b_ov,
+        "split_crossings_count": a_rp - b_rp,
+    }
+    if before.get("peak_temp_c") is not None and after.get("peak_temp_c") is not None:
+        delta["peak_temp_c"] = _q0(
+            float(after["peak_temp_c"]) - float(before["peak_temp_c"]), PREC_TEMP_C
+        )
+    if before.get("loop_drop_mv") is not None and after.get("loop_drop_mv") is not None:
+        delta["loop_drop_mv"] = _q0(
+            float(after["loop_drop_mv"]) - float(before["loop_drop_mv"]), PREC_MV
+        )
+    return delta
+
+
+@dataclass(slots=True)
+class WhatIfResult:
+    before_bundle: BoardAnalysisBundle
+    after_bundle: BoardAnalysisBundle
+    injected_vias: list[Via]
+    before_metrics: dict[str, Any]
+    after_metrics: dict[str, Any]
+    delta_metrics: dict[str, Any]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "board_name": self.before_bundle.board.name,
+            "net": self.before_bundle.target_net,
+            "injected_vias_count": len(self.injected_vias),
+            "injected_vias": [
+                {
+                    "net": v.net,
+                    "x_mm": _q0(v.x_mm, PREC_MM),
+                    "y_mm": _q0(v.y_mm, PREC_MM),
+                    "drill_mm": _q0(v.drill_mm, PREC_MM),
+                    "pad_mm": _q0(v.pad_mm, PREC_MM),
+                    "start_layer": v.start_layer,
+                    "end_layer": v.end_layer,
+                }
+                for v in self.injected_vias
+            ],
+            "before": dict(self.before_metrics),
+            "after": dict(self.after_metrics),
+            "delta": dict(self.delta_metrics),
+        }
+
+
+def run_what_if(
+    board_or_path: BoardGeometry | Path | str,
+    candidate_vias: Sequence[Mapping[str, Any] | AdditivePatch | Via],
+    *,
+    baseline_bundle: BoardAnalysisBundle | None = None,
+    net: str | None = None,
+    intent: PowerIntent | None = None,
+    intent_path: Path | None = None,
+    source_refs: list[str] | None = None,
+    sink_refs: list[str] | None = None,
+    voltage_v: float | None = None,
+    current_a: float | None = None,
+    sink_currents: Mapping[str, float] | None = None,
+    sink_weights: Mapping[str, float] | None = None,
+    device_powers_w: Mapping[str, float] | None = None,
+    dx_mm: float = 0.5,
+    coupled: bool = False,
+    ambient_temp_c: float = 25.0,
+    skip_return_path: bool = True,
+    top_n: int = 10,
+    max_grid_cells: int = 500_000,
+    include_loop_gnd: bool = False,
+    gnd_net: str | None = None,
+    roi_zoom: bool = False,
+    roi_dx_mm: float | None = None,
+) -> WhatIfResult:
+    """Inject candidate vias into an in-memory copy of `BoardGeometry` and compare before/after."""
+    board = _ensure_board(board_or_path)
+    if baseline_bundle is None:
+        before_bundle = run_board_analysis(
+            board,
+            net=net,
+            intent=intent,
+            intent_path=intent_path,
+            source_refs=source_refs,
+            sink_refs=sink_refs,
+            voltage_v=voltage_v,
+            current_a=current_a,
+            sink_currents=sink_currents,
+            sink_weights=sink_weights,
+            device_powers_w=device_powers_w,
+            dx_mm=dx_mm,
+            coupled=coupled,
+            ambient_temp_c=ambient_temp_c,
+            skip_return_path=skip_return_path,
+            top_n=top_n,
+            max_grid_cells=max_grid_cells,
+            include_loop_gnd=include_loop_gnd,
+            gnd_net=gnd_net,
+            roi_zoom=roi_zoom,
+            roi_dx_mm=roi_dx_mm,
+        )
+    else:
+        before_bundle = baseline_bundle
+
+    virtual_board, injected = inject_virtual_vias(
+        before_bundle.board,
+        candidate_vias,
+        default_net=before_bundle.target_net,
+    )
+    after_bundle = run_board_analysis(
+        virtual_board,
+        net=before_bundle.target_net,
+        intent=intent,
+        intent_path=intent_path,
+        source_refs=before_bundle.source_refs,
+        sink_refs=before_bundle.sink_refs,
+        voltage_v=before_bundle.voltage_v,
+        current_a=before_bundle.current_a,
+        sink_currents=before_bundle.sink_currents,
+        sink_weights=before_bundle.sink_weights,
+        device_powers_w=before_bundle.device_powers_w,
+        dx_mm=dx_mm,
+        coupled=coupled,
+        ambient_temp_c=ambient_temp_c,
+        skip_return_path=skip_return_path,
+        top_n=top_n,
+        max_grid_cells=max_grid_cells,
+        include_loop_gnd=include_loop_gnd,
+        gnd_net=gnd_net,
+        roi_zoom=roi_zoom,
+        roi_dx_mm=roi_dx_mm,
+    )
+
+    before_m = _bundle_metrics_dict(before_bundle)
+    after_m = _bundle_metrics_dict(after_bundle)
+    delta_m = _compute_delta_metrics(before_m, after_m)
+    return WhatIfResult(
+        before_bundle=before_bundle,
+        after_bundle=after_bundle,
+        injected_vias=injected,
+        before_metrics=before_m,
+        after_metrics=after_m,
+        delta_metrics=delta_m,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 5. Post-patch re-check, BeforeAfterComparison, and HTML comparison report
+# ---------------------------------------------------------------------------
+
+
+def _coerce_patch_status_entries(
+    raw_entries: Sequence[PatchStatusEntry | Mapping[str, Any]] | None,
+) -> list[PatchStatusEntry]:
+    if not raw_entries:
+        return []
+    out: list[PatchStatusEntry] = []
+    for item in raw_entries:
+        if isinstance(item, PatchStatusEntry):
+            out.append(item)
+        elif isinstance(item, Mapping):
+            out.append(
+                PatchStatusEntry(
+                    patch_id=str(item.get("patch_id") or "patch"),
+                    kind=str(item.get("kind") or "add_current_via"),
+                    net=str(item.get("net") or ""),
+                    layer=str(item.get("layer") or "TopLayer"),
+                    status=str(item.get("status") or "applied"),
+                    new_drc_errors=int(item.get("new_drc_errors", 0) or 0),
+                    summary=str(item.get("summary") or item.get("description") or ""),
+                )
+            )
+    return out
+
+
+def build_before_after_comparison(
+    before: BoardAnalysisBundle | Mapping[str, Any],
+    after_bundle: BoardAnalysisBundle,
+    *,
+    patch_entries: Sequence[PatchStatusEntry | Mapping[str, Any]] = (),
+    downgrade_advice: Sequence[DowngradedRecommendation] = (),
+    comparison_mode: str = "post_patch",
+) -> BeforeAfterComparison:
+    """Build `BeforeAfterComparison`, populating optional Phase 2 fields when supported."""
+    b_m = _bundle_metrics_dict(before) if isinstance(before, BoardAnalysisBundle) else dict(before)
+    a_m = _bundle_metrics_dict(after_bundle)
+
+    entries = _coerce_patch_status_entries(patch_entries)
+    kwargs: dict[str, Any] = {
+        "before_max_ir_drop_mv": float(b_m.get("max_drop_mv", 0.0) or 0.0),
+        "after_max_ir_drop_mv": float(a_m.get("max_drop_mv", 0.0) or 0.0),
+        "before_peak_temp_c": b_m.get("peak_temp_c"),
+        "after_peak_temp_c": a_m.get("peak_temp_c"),
+        "before_peak_j_a_per_mm2": b_m.get("peak_j_a_per_mm2"),
+        "after_peak_j_a_per_mm2": a_m.get("peak_j_a_per_mm2"),
+        "before_return_crossings": int(b_m.get("split_crossings_count", 0) or 0),
+        "after_return_crossings": int(a_m.get("split_crossings_count", 0) or 0),
+        "patch_entries": entries,
+        "downgrade_advice": list(downgrade_advice),
+    }
+
+    # Feature-detect optional Phase 2 fields added by @ux-panel on BeforeAfterComparison.
+    comp_fields = {f.name for f in dataclasses.fields(BeforeAfterComparison)}
+    optional_values: dict[str, Any] = {
+        "net": after_bundle.target_net,
+        "comparison_mode": comparison_mode,
+        "before_overloaded_vias": int(b_m.get("overloaded_vias_count", 0) or 0),
+        "after_overloaded_vias": int(a_m.get("overloaded_vias_count", 0) or 0),
+        "before_loop_drop_mv": b_m.get("loop_drop_mv"),
+        "after_loop_drop_mv": a_m.get("loop_drop_mv"),
+    }
+    for k, v in optional_values.items():
+        if k in comp_fields:
+            kwargs[k] = v
+
+    return BeforeAfterComparison(**kwargs)
+
+
+def comparison_to_dict(
+    comparison: BeforeAfterComparison,
+    *,
+    before_metrics: Mapping[str, Any] | None = None,
+    after_metrics: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Serialize `BeforeAfterComparison` to canonical JSON dict for HTTP/MCP responses."""
+    b_ov = getattr(comparison, "before_overloaded_vias", None)
+    if b_ov is None and before_metrics is not None:
+        b_ov = int(before_metrics.get("overloaded_vias_count", 0) or 0)
+    a_ov = getattr(comparison, "after_overloaded_vias", None)
+    if a_ov is None and after_metrics is not None:
+        a_ov = int(after_metrics.get("overloaded_vias_count", 0) or 0)
+
+    b_loop = getattr(comparison, "before_loop_drop_mv", None)
+    if b_loop is None and before_metrics is not None:
+        b_loop = before_metrics.get("loop_drop_mv")
+    a_loop = getattr(comparison, "after_loop_drop_mv", None)
+    if a_loop is None and after_metrics is not None:
+        a_loop = after_metrics.get("loop_drop_mv")
+
+    out: dict[str, Any] = {
+        "before_max_ir_drop_mv": _q0(comparison.before_max_ir_drop_mv, PREC_MV),
+        "after_max_ir_drop_mv": _q0(comparison.after_max_ir_drop_mv, PREC_MV),
+        "before_peak_temp_c": (
+            quantize_float(comparison.before_peak_temp_c, PREC_TEMP_C)
+            if comparison.before_peak_temp_c is not None
+            else None
+        ),
+        "after_peak_temp_c": (
+            quantize_float(comparison.after_peak_temp_c, PREC_TEMP_C)
+            if comparison.after_peak_temp_c is not None
+            else None
+        ),
+        "before_peak_j_a_per_mm2": (
+            quantize_float(comparison.before_peak_j_a_per_mm2, PREC_J)
+            if comparison.before_peak_j_a_per_mm2 is not None
+            else None
+        ),
+        "after_peak_j_a_per_mm2": (
+            quantize_float(comparison.after_peak_j_a_per_mm2, PREC_J)
+            if comparison.after_peak_j_a_per_mm2 is not None
+            else None
+        ),
+        "before_overloaded_vias": b_ov,
+        "after_overloaded_vias": a_ov,
+        "before_return_crossings": int(comparison.before_return_crossings),
+        "after_return_crossings": int(comparison.after_return_crossings),
+        "patch_entries": [
+            {
+                "patch_id": p.patch_id,
+                "kind": p.kind,
+                "net": p.net,
+                "layer": p.layer,
+                "status": p.status,
+                "new_drc_errors": int(p.new_drc_errors),
+                "summary": p.summary,
+            }
+            for p in comparison.patch_entries
+        ],
+    }
+    if b_loop is not None or a_loop is not None:
+        out["before_loop_drop_mv"] = (
+            quantize_float(float(b_loop), PREC_MV) if b_loop is not None else None
+        )
+        out["after_loop_drop_mv"] = (
+            quantize_float(float(a_loop), PREC_MV) if a_loop is not None else None
+        )
+    return out
+
+
+@dataclass(slots=True)
+class RecheckResult:
+    after_bundle: BoardAnalysisBundle
+    before_metrics: dict[str, Any]
+    after_metrics: dict[str, Any]
+    delta_metrics: dict[str, Any]
+    comparison: BeforeAfterComparison
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "board_name": self.after_bundle.board.name,
+            "net": self.after_bundle.target_net,
+            "before": dict(self.before_metrics),
+            "after": dict(self.after_metrics),
+            "delta": dict(self.delta_metrics),
+            "comparison": comparison_to_dict(
+                self.comparison,
+                before_metrics=self.before_metrics,
+                after_metrics=self.after_metrics,
+            ),
+        }
+
+
+def run_recheck(
+    before_bundle_or_summary: BoardAnalysisBundle | Mapping[str, Any],
+    updated_board_or_path: BoardGeometry | Path | str,
+    *,
+    after_bundle: BoardAnalysisBundle | None = None,
+    patch_entries: Sequence[PatchStatusEntry | Mapping[str, Any]] = (),
+    downgrade_advice: Sequence[DowngradedRecommendation] = (),
+    net: str | None = None,
+    intent: PowerIntent | None = None,
+    intent_path: Path | None = None,
+    source_refs: list[str] | None = None,
+    sink_refs: list[str] | None = None,
+    voltage_v: float | None = None,
+    current_a: float | None = None,
+    sink_currents: Mapping[str, float] | None = None,
+    sink_weights: Mapping[str, float] | None = None,
+    device_powers_w: Mapping[str, float] | None = None,
+    dx_mm: float = 0.5,
+    coupled: bool = False,
+    ambient_temp_c: float = 25.0,
+    skip_return_path: bool = False,
+    top_n: int = 10,
+    max_grid_cells: int = 500_000,
+    include_loop_gnd: bool = False,
+    gnd_net: str | None = None,
+    roi_zoom: bool = False,
+    roi_dx_mm: float | None = None,
+) -> RecheckResult:
+    """Re-read an updated board (bypassing stale cache), re-solve, and assemble Before/After."""
+    if isinstance(before_bundle_or_summary, BoardAnalysisBundle):
+        before_m = _bundle_metrics_dict(before_bundle_or_summary)
+        net = net or before_bundle_or_summary.target_net
+        source_refs = source_refs or before_bundle_or_summary.source_refs
+        sink_refs = sink_refs or before_bundle_or_summary.sink_refs
+        voltage_v = voltage_v if voltage_v is not None else before_bundle_or_summary.voltage_v
+        current_a = current_a if current_a is not None else before_bundle_or_summary.current_a
+        sink_currents = (
+            sink_currents if sink_currents is not None else before_bundle_or_summary.sink_currents
+        )
+        sink_weights = (
+            sink_weights if sink_weights is not None else before_bundle_or_summary.sink_weights
+        )
+        device_powers_w = (
+            device_powers_w
+            if device_powers_w is not None
+            else before_bundle_or_summary.device_powers_w
+        )
+    else:
+        raw_b = dict(before_bundle_or_summary)
+        before_m = {
+            "max_drop_mv": float(raw_b.get("max_drop_mv", raw_b.get("max_ir_drop_mv", 0.0)) or 0.0),
+            "min_voltage_v": raw_b.get("min_voltage_v"),
+            "peak_j_a_per_mm2": raw_b.get(
+                "peak_j_a_per_mm2", raw_b.get("peak_current_density_a_per_mm2")
+            ),
+            "peak_temp_c": raw_b.get("peak_temp_c"),
+            "peak_temp_rise_c": raw_b.get("peak_temp_rise_c"),
+            "overloaded_vias_count": int(
+                raw_b.get("overloaded_vias_count", raw_b.get("via_overloaded_count", 0)) or 0
+            ),
+            "warning_vias_count": int(raw_b.get("warning_vias_count", 0) or 0),
+            "split_crossings_count": int(
+                raw_b.get("split_crossings_count", raw_b.get("return_path_crossings", 0)) or 0
+            ),
+        }
+        if raw_b.get("loop_drop_mv") is not None:
+            before_m["loop_drop_mv"] = float(raw_b["loop_drop_mv"])
+
+    if after_bundle is None:
+        after_bundle = run_board_analysis(
+            updated_board_or_path,
+            net=net,
+            intent=intent,
+            intent_path=intent_path,
+            source_refs=source_refs,
+            sink_refs=sink_refs,
+            voltage_v=voltage_v,
+            current_a=current_a,
+            sink_currents=sink_currents,
+            sink_weights=sink_weights,
+            device_powers_w=device_powers_w,
+            dx_mm=dx_mm,
+            coupled=coupled,
+            ambient_temp_c=ambient_temp_c,
+            skip_return_path=skip_return_path,
+            top_n=top_n,
+            max_grid_cells=max_grid_cells,
+            include_loop_gnd=include_loop_gnd,
+            gnd_net=gnd_net,
+            roi_zoom=roi_zoom,
+            roi_dx_mm=roi_dx_mm,
+            force_refresh=True,
+        )
+    after_m = _bundle_metrics_dict(after_bundle)
+    delta_m = _compute_delta_metrics(before_m, after_m)
+    comparison = build_before_after_comparison(
+        before_m,
+        after_bundle,
+        patch_entries=patch_entries,
+        downgrade_advice=downgrade_advice,
+        comparison_mode="post_patch",
+    )
+    return RecheckResult(
+        after_bundle=after_bundle,
+        before_metrics=before_m,
+        after_metrics=after_m,
+        delta_metrics=delta_m,
+        comparison=comparison,
+    )
+
+
+def render_comparison_html(
+    before: BoardAnalysisBundle | Mapping[str, Any],
+    after_bundle: BoardAnalysisBundle,
+    *,
+    patch_result: PatchGenerationResult | None = None,
+    patch_entries: Sequence[PatchStatusEntry | Mapping[str, Any]] = (),
+    downgrade_advice: Sequence[DowngradedRecommendation] = (),
+    ambient_temp_c: float = 25.0,
+    comparison_mode: str = "post_patch",
+    out_path: Path | None = None,
+) -> str:
+    """Render a standalone offline HTML Before/After comparison report."""
+    downgrades = list(downgrade_advice)
+    if not downgrades and patch_result is not None:
+        downgrades = list(patch_result.downgrade_advice)
+
+    entries = _coerce_patch_status_entries(patch_entries)
+    if not entries and patch_result is not None:
+        entries = [
+            PatchStatusEntry(
+                patch_id=p.patch_id,
+                kind=p.kind.value,
+                net=p.net,
+                layer=p.layer,
+                status="applied",
+                new_drc_errors=0,
+                summary=p.rationale,
+            )
+            for p in patch_result.patches
+        ]
+
+    comparison = build_before_after_comparison(
+        before,
+        after_bundle,
+        patch_entries=entries,
+        downgrade_advice=downgrades,
+        comparison_mode=comparison_mode,
+    )
+    report_data = build_html_report_data(
+        after_bundle,
+        patch_result=patch_result,
+        comparison=comparison,
+        ambient_temp_c=ambient_temp_c,
+    )
+    return render_interactive_html_report(report_data, out_path=out_path)
+
+
+# ---------------------------------------------------------------------------
+# 6. Full-board multi-rail health scan
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class RailScanItem:
+    rank: int
+    net: str
+    health_level: str  # "error" | "warn" | "ok"
+    severity_score: float
+    nominal_voltage_v: float
+    current_a: float
+    max_drop_mv: float
+    max_drop_limit_mv: float
+    ir_drop_ratio: float
+    voltage_drop_pct: float
+    peak_temp_c: float | None
+    peak_temp_rise_c: float | None
+    via_max_utilization: float
+    overloaded_vias_count: int
+    source_refs: list[str]
+    sink_refs: list[str]
+    loop_drop_mv: float | None = None
+    error: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "rank": self.rank,
+            "net": self.net,
+            "health_level": self.health_level,
+            "severity_score": _q0(self.severity_score, 3),
+            "nominal_voltage_v": _q0(self.nominal_voltage_v, PREC_V),
+            "current_a": _q0(self.current_a, PREC_A),
+            "max_drop_mv": _q0(self.max_drop_mv, PREC_MV),
+            "max_drop_limit_mv": _q0(self.max_drop_limit_mv, PREC_MV),
+            "ir_drop_ratio": _q0(self.ir_drop_ratio, PREC_RATIO),
+            "voltage_drop_pct": _q0(self.voltage_drop_pct, PREC_PCT),
+            "peak_temp_c": (
+                quantize_float(self.peak_temp_c, PREC_TEMP_C)
+                if self.peak_temp_c is not None
+                else None
+            ),
+            "peak_temp_rise_c": (
+                quantize_float(self.peak_temp_rise_c, PREC_TEMP_C)
+                if self.peak_temp_rise_c is not None
+                else None
+            ),
+            "via_max_utilization": _q0(self.via_max_utilization, PREC_RATIO),
+            "overloaded_vias_count": int(self.overloaded_vias_count),
+            "source_refs": list(self.source_refs),
+            "sink_refs": list(self.sink_refs),
+        }
+        if self.loop_drop_mv is not None:
+            out["loop_drop_mv"] = _q0(self.loop_drop_mv, PREC_MV)
+        if self.error:
+            out["error"] = self.error
+        return out
+
+
+@dataclass(slots=True)
+class RailScanReport:
+    board_name: str
+    rails: list[RailScanItem] = field(default_factory=list)
+    skipped_rails: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "board_name": self.board_name,
+            "scanned_count": len(self.rails),
+            "skipped_rails": list(self.skipped_rails),
+            "rails": [r.to_dict() for r in self.rails],
+        }
+
+
+def scan_all_rails(
+    board_or_path: BoardGeometry | Path | str,
+    *,
+    intent: PowerIntent | None = None,
+    intent_path: Path | None = None,
+    dx_mm: float = 0.5,
+    coupled: bool = False,
+    ambient_temp_c: float = 25.0,
+    max_grid_cells: int = 200_000,
+    include_loop_gnd: bool = False,
+    max_rails: int = 20,
+) -> RailScanReport:
+    """Scan all analyzable power rails on a board and rank them worst-first by severity."""
+    board = _ensure_board(board_or_path)
+    if intent is None:
+        intent, _ = load_or_draft_intent(board, intent_path=intent_path)
+
+    copper_nets = {p.net for p in board.polygons if p.net} | {t.net for t in board.traces if t.net}
+    candidate_nets: list[str] = []
+    seen: set[str] = set()
+
+    for rail in sorted(intent.rails, key=lambda item: item.net):
+        if rail.net in copper_nets and rail.net not in seen:
+            pad_refs = sorted(
+                dict.fromkeys(p.refdes for p in board.pads_on_net(rail.net) if p.refdes)
+            )
+            if len(pad_refs) >= 2:
+                candidate_nets.append(rail.net)
+                seen.add(rail.net)
+
+    # Fallback if no power-named nets were analyzable: include non-ground copper nets with >=2 refs.
+    if not candidate_nets:
+        for net_name in sorted(copper_nets):
+            if net_name in seen or is_ground_net_name(net_name):
+                continue
+            pad_refs = sorted(
+                dict.fromkeys(p.refdes for p in board.pads_on_net(net_name) if p.refdes)
+            )
+            if len(pad_refs) >= 2:
+                candidate_nets.append(net_name)
+                seen.add(net_name)
+
+    items: list[RailScanItem] = []
+    skipped: list[str] = []
+
+    for net_name in candidate_nets[: max(1, int(max_rails))]:
+        matching = next((r for r in intent.rails if r.net == net_name), None)
+        limit_mv = (
+            float(matching.max_ir_drop_mv)
+            if (matching is not None and matching.max_ir_drop_mv > 0.0)
+            else DEFAULT_MAX_IR_DROP_MV
+        )
+        try:
+            bundle = run_board_analysis(
+                board,
+                net=net_name,
+                intent=intent,
+                intent_path=intent_path,
+                dx_mm=dx_mm,
+                coupled=coupled,
+                ambient_temp_c=ambient_temp_c,
+                skip_return_path=True,
+                top_n=5,
+                max_grid_cells=max_grid_cells,
+                include_loop_gnd=include_loop_gnd,
+            )
+        except Exception:
+            skipped.append(net_name)
+            continue
+
+        max_drop_mv = float(bundle.ir_result.max_ir_drop_v) * 1.0e3
+        ir_ratio = max_drop_mv / max(limit_mv, 1e-6)
+        v_drop_pct = (max_drop_mv / max(bundle.voltage_v * 1e3, 1e-6)) * 100.0
+        peak_t = (
+            float(bundle.coupled_result.peak_temp_c) if bundle.coupled_result is not None else None
+        )
+        peak_tr = (
+            float(bundle.coupled_result.peak_temp_rise_c)
+            if bundle.coupled_result is not None
+            else None
+        )
+        via_util = float(bundle.via_report.max_utilization)
+        ov_count = int(bundle.via_report.overloaded_count)
+        loop_mv = _extract_loop_drop_mv(bundle.loop_ir_result)
+
+        # Severity scoring: IR-drop violation ratio + temp rise + via overload/utilization.
+        temp_term = max(0.0, (peak_tr or 0.0) / 30.0)
+        via_term = via_util + 0.5 * ov_count
+        severity = ir_ratio * 2.0 + temp_term * 1.5 + via_term
+
+        if ir_ratio >= 1.0 or ov_count > 0 or (peak_tr is not None and peak_tr >= 40.0):
+            health = "error"
+        elif ir_ratio >= 0.6 or via_util >= 0.8 or (peak_tr is not None and peak_tr >= 20.0):
+            health = "warn"
+        else:
+            health = "ok"
+
+        items.append(
+            RailScanItem(
+                rank=0,
+                net=net_name,
+                health_level=health,
+                severity_score=severity,
+                nominal_voltage_v=bundle.voltage_v,
+                current_a=bundle.current_a,
+                max_drop_mv=max_drop_mv,
+                max_drop_limit_mv=limit_mv,
+                ir_drop_ratio=ir_ratio,
+                voltage_drop_pct=v_drop_pct,
+                peak_temp_c=peak_t,
+                peak_temp_rise_c=peak_tr,
+                via_max_utilization=via_util,
+                overloaded_vias_count=ov_count,
+                source_refs=sorted(bundle.source_refs),
+                sink_refs=sorted(bundle.sink_refs),
+                loop_drop_mv=loop_mv,
+            )
+        )
+
+    health_rank = {"error": 0, "warn": 1, "ok": 2}
+    items.sort(
+        key=lambda r: (
+            health_rank.get(r.health_level, 2),
+            -round(r.severity_score, 4),
+            -round(r.max_drop_mv, 4),
+            r.net,
+        )
+    )
+    for idx, item in enumerate(items, start=1):
+        item.rank = idx
+
+    return RailScanReport(board_name=board.name, rails=items, skipped_rails=skipped)
+
+
+# ---------------------------------------------------------------------------
+# 7. Patch generation, transactional apply, and compact serializers
+# ---------------------------------------------------------------------------
+
+
+def generate_patches_for_bundle(bundle: BoardAnalysisBundle) -> PatchGenerationResult:
+    ir_hs = [
+        IrDropHotspot(
+            net=bundle.target_net,
+            layer=h.layer,
+            x_mm=h.x_mm,
+            y_mm=h.y_mm,
+            current_density_a_per_mm2=h.current_density_a_per_mm2,
+            ir_drop_mv=h.ir_drop_mv,
+        )
+        for h in bundle.ir_result.hotspots
+    ]
+    th_hs = (
+        [
+            PatchThermalHotspot(
+                layer=h.layer,
+                x_mm=h.x_mm,
+                y_mm=h.y_mm,
+                temp_c=h.temperature_c,
+                temp_rise_c=h.temp_rise_c,
+                net=bundle.target_net,
+            )
+            for h in bundle.coupled_result.thermal_result.hotspots
+        ]
+        if bundle.coupled_result is not None
+        else []
+    )
+    via_pad_lookup = {
+        (round(v.x_mm, 3), round(v.y_mm, 3)): v.pad_mm for v in bundle.ir_result.via_currents
+    }
+    ov_vias = [
+        OverloadedViaSpec(
+            net=v.net or bundle.target_net,
+            x_mm=v.x_mm,
+            y_mm=v.y_mm,
+            start_layer=v.start_layer,
+            end_layer=v.end_layer,
+            current_a=v.abs_current_a,
+            utilization_ratio=v.utilization,
+            drill_mm=v.drill_mm,
+            pad_mm=max(
+                via_pad_lookup.get((round(v.x_mm, 3), round(v.y_mm, 3)), v.drill_mm * 2.0),
+                v.drill_mm + 0.25,
+            ),
+        )
+        for v in bundle.via_report.top_overloaded
+        if v.status in {"WARNING", "OVERLOAD"}
+    ]
+    rp_crossings = (
+        bundle.return_path_report.crossings if bundle.return_path_report is not None else ()
+    )
+    return generate_additive_patches(
+        bundle.board,
+        ir_hotspots=ir_hs,
+        thermal_hotspots=th_hs,
+        overloaded_vias=ov_vias,
+        return_path_crossings=rp_crossings,
+    )
+
+
+def apply_patches_transactionally(
+    board_path: Path,
+    patches: Sequence[AdditivePatch],
+    *,
+    apply: bool = False,
+    top_n: int = 10,
+    adapter: BoardAdapter | LcedaCliAdapter | None = None,
+    client: LcedaCliClient | None = None,
+    patch_writer: Any | None = None,
+    target_id: str | None = None,
+) -> dict[str, Any]:
+    """Execute additive patches through `LcedaCliAdapter` / `PatchGate` with verified rollback."""
+    if not apply:
+        return {
+            "dry_run": True,
+            "applied": False,
+            "apply_status": "dry_run_only",
+            "applied_count": 0,
+            "rolled_back_count": 0,
+            "failed_count": 0,
+        }
+
+    if not patches:
+        return {
+            "dry_run": False,
+            "applied": False,
+            "apply_status": "no_patches",
+            "applied_count": 0,
+            "rolled_back_count": 0,
+            "failed_count": 0,
+            "apply_note": "No candidate patches generated for this rail.",
+        }
+
+    # Case 1: Caller injected an explicit BoardAdapter (e.g. LcedaCliAdapter or test adapter).
+    if adapter is not None:
+        outcomes_dicts: list[dict[str, Any]] = []
+        applied_n = 0
+        rolled_n = 0
+        failed_n = 0
+
+        if isinstance(adapter, LcedaCliAdapter):
+            try:
+                for patch in patches:
+                    tx_res: TransactionalPatchResult = adapter.apply_patch_transactionally(
+                        patch,
+                        dry_run=False,
+                        patch_writer=patch_writer,
+                    )
+                    outcomes_dicts.append(tx_res.to_compact_dict(top_n=top_n))
+                    if tx_res.status == "applied":
+                        applied_n += 1
+                    elif tx_res.status == "rolled_back":
+                        rolled_n += 1
+                    else:
+                        failed_n += 1
+            finally:
+                with contextlib.suppress(Exception):
+                    adapter.close()
+        else:
+            gate = PatchGate(adapter, target_id=target_id or board_path.name)
+            for patch in patches:
+                g_out: GateOutcome = gate.execute(
+                    patch,
+                    dry_run=False,
+                    drc_scope="full",
+                    geometric_passed=True,
+                )
+                entry = g_out.to_compact_dict(top_n=top_n)
+                entry["evidence"] = g_out.evidence.to_dict()
+                outcomes_dicts.append(entry)
+                if g_out.status == "applied":
+                    applied_n += 1
+                elif g_out.status == "rolled_back":
+                    rolled_n += 1
+                else:
+                    failed_n += 1
+
+        if applied_n > 0:
+            invalidate_board_cache(board_path)
+        if applied_n == len(patches):
+            status = "applied"
+        elif applied_n > 0:
+            status = "partial_applied"
+        elif rolled_n > 0 and failed_n == 0:
+            status = "rolled_back"
+        else:
+            status = "apply_failed"
+
+        return {
+            "dry_run": False,
+            "applied": applied_n > 0,
+            "apply_status": status,
+            "applied_count": applied_n,
+            "rolled_back_count": rolled_n,
+            "failed_count": failed_n,
+            "patch_results": outcomes_dicts[:top_n],
+        }
+
+    # Case 2: Standard real CLI transactional apply path via lceda-pro.
+    epcb2 = resolve_epcb2_file(board_path)
+    if epcb2 is None:
+        return {
+            "dry_run": False,
+            "applied": False,
+            "apply_status": "blocked_non_epcb2_input",
+            "applied_count": 0,
+            "rolled_back_count": 0,
+            "failed_count": 0,
+            "apply_note": "requires_epcb2_input",
+        }
+
+    if client is None:
+        cli_status = inspect_lceda_cli()
+        if not cli_status.available or not cli_status.meets_minimum:
+            return {
+                "dry_run": False,
+                "applied": False,
+                "apply_status": "blocked_cli_unavailable",
+                "applied_count": 0,
+                "rolled_back_count": 0,
+                "failed_count": 0,
+                "apply_note": cli_status.note,
+            }
+        client = LcedaCliClient()
+
+    lceda_adapter = LcedaCliAdapter(
+        client=client,
+        project_path=board_path,
+        epcb2_path=epcb2,
+        headless=True,
+        auto_repour=True,
+    )
+    return apply_patches_transactionally(
+        board_path,
+        patches,
+        apply=True,
+        top_n=top_n,
+        adapter=lceda_adapter,
+        patch_writer=patch_writer,
+        target_id=target_id,
+    )
+
+
+def bundle_to_compact_dict(
+    bundle: BoardAnalysisBundle,
+    *,
+    top_n: int = 10,
+) -> dict[str, Any]:
+    ir = bundle.ir_result
+    dx_q = quantize_float(ir.dx_mm, PREC_MM)
+    dy_q = quantize_float(ir.dy_mm, PREC_MM)
+
+    kept_hotspots, hotspots_omitted = truncate_top_n(
+        ir.hotspots,
+        top_n,
+        sort_key=hotspot_sort_key,
+    )
+    hotspot_items = [
+        {
+            "layer": h.layer,
+            "x_mm": quantize_float(h.x_mm, PREC_MM),
+            "y_mm": quantize_float(h.y_mm, PREC_MM),
+            "current_density_a_per_mm2": quantize_float(h.current_density_a_per_mm2, PREC_J),
+            "ir_drop_mv": quantize_float(h.ir_drop_mv, PREC_MV),
+        }
+        for h in kept_hotspots
+    ]
+
+    non_ok_vias = [v for v in bundle.via_report.top_overloaded if v.status != "OK"]
+    kept_vias, vias_omitted = truncate_top_n(
+        non_ok_vias,
+        top_n,
+        sort_key=via_sort_key,
+    )
+    via_items: list[dict[str, Any]] = []
+    for v in kept_vias:
+        v_item: dict[str, Any] = {
+            "via_id": v.via_id,
+            "x_mm": quantize_float(v.x_mm, PREC_MM),
+            "y_mm": quantize_float(v.y_mm, PREC_MM),
+            "current_a": quantize_float(v.abs_current_a, PREC_A),
+            "utilization": quantize_float(v.utilization, PREC_RATIO),
+            "status": v.status,
+        }
+        if v.recommended_additional_vias > 0:
+            v_item["add_vias"] = int(v.recommended_additional_vias)
+        via_items.append(v_item)
+
+    via_block: dict[str, Any] = {
+        "passed": bundle.via_report.passed,
+        "total_vias": bundle.via_report.total_vias,
+        "overloaded_count": bundle.via_report.overloaded_count,
+        "warning_count": bundle.via_report.warning_count,
+        "max_utilization": quantize_float(bundle.via_report.max_utilization, PREC_RATIO),
+        "top_overloaded": via_items,
+    }
+    if vias_omitted > 0:
+        via_block["top_overloaded_omitted"] = vias_omitted
+    via_compact = compact_value(
+        via_block,
+        omit_defaults={
+            "total_vias": 0,
+            "overloaded_count": 0,
+            "warning_count": 0,
+            "max_utilization": 0.0,
+        },
+        keep_keys=frozenset({"passed"}),
+    )
+
+    data: dict[str, Any] = {
+        "board_name": bundle.board.name,
+        "target_net": bundle.target_net,
+        "source_refs": sorted(bundle.source_refs),
+        "sink_refs": sorted(bundle.sink_refs),
+        "voltage_v": quantize_float(bundle.voltage_v, PREC_V),
+        "total_current_a": quantize_float(ir.total_current_a, PREC_A),
+        "dx_mm": dx_q,
+        "solver_used": ir.solver_used,
+        "max_ir_drop_mv": quantize_float(ir.max_ir_drop_v * 1e3, PREC_MV),
+        "sink_avg_ir_drop_mv": quantize_float(ir.sink_avg_ir_drop_v * 1e3, PREC_MV),
+        "effective_resistance_mohm": quantize_float(ir.effective_resistance_ohm * 1e3, PREC_MOHM),
+        "joule_power_w": quantize_float(ir.joule_power_w, PREC_W),
+        "peak_current_density_a_per_mm2": quantize_float(ir.peak_current_density_a_per_mm2, PREC_J),
+        "active_cell_count": ir.active_cell_count,
+        "island_count": ir.island_count,
+        "island_cell_count": ir.island_cell_count,
+        "skipped_sinks": sorted(ir.skipped_sinks),
+        "top_hotspots": hotspot_items,
+        "via_check": via_compact,
+    }
+    if dy_q != dx_q:
+        data["dy_mm"] = dy_q
+    if hotspots_omitted > 0:
+        data["top_hotspots_omitted"] = hotspots_omitted
+
+    et_unconverged = bundle.coupled_result is not None and not bundle.coupled_result.converged
+    res_val = float(ir.residual_norm)
+    if et_unconverged or not math.isfinite(res_val) or abs(res_val) >= 1e-6:
+        data["residual_norm"] = quantize_float(res_val, 6)
+
+    if bundle.coupled_result is not None:
+        cr = bundle.coupled_result
+        kept_th, th_omitted = truncate_top_n(
+            cr.thermal_result.hotspots,
+            top_n,
+            sort_key=thermal_hotspot_sort_key,
+        )
+        et_block: dict[str, Any] = {
+            "converged": cr.converged,
+            "thermal_runaway_risk": cr.thermal_runaway_risk,
+            "iterations": cr.iterations,
+            "ambient_temp_c": quantize_float(cr.ambient_temp_c, PREC_TEMP_C),
+            "peak_temp_c": quantize_float(cr.peak_temp_c, PREC_TEMP_C),
+            "peak_temp_rise_c": quantize_float(cr.peak_temp_rise_c, PREC_TEMP_C),
+            "top_thermal_hotspots": [
+                {
+                    "layer": h.layer,
+                    "x_mm": quantize_float(h.x_mm, PREC_MM),
+                    "y_mm": quantize_float(h.y_mm, PREC_MM),
+                    "temperature_c": quantize_float(h.temperature_c, PREC_TEMP_C),
+                    "temp_rise_c": quantize_float(h.temp_rise_c, PREC_TEMP_C),
+                }
+                for h in kept_th
+            ],
+        }
+        if th_omitted > 0:
+            et_block["top_thermal_hotspots_omitted"] = th_omitted
+        data["electro_thermal"] = compact_value(
+            et_block,
+            omit_defaults={"thermal_runaway_risk": False, "ambient_temp_c": 25.0},
+            keep_keys=frozenset({"converged", "iterations", "peak_temp_c", "peak_temp_rise_c"}),
+        )
+
+    if bundle.return_path_report is not None:
+        rp = bundle.return_path_report
+        kept_cr, cr_omitted = truncate_top_n(
+            rp.crossings,
+            top_n,
+            sort_key=crossing_sort_key,
+        )
+        rp_block: dict[str, Any] = {
+            "scanned_nets": len(rp.scanned_nets),
+            "total_crossings": len(rp.crossings),
+            "passed": rp.passed,
+            "top_crossings": [
+                {
+                    "net": c.net,
+                    "layer": c.layer,
+                    "ref_layer": c.ref_layer,
+                    "kind": c.kind.value,
+                    "length_mm": quantize_float(c.length_mm, PREC_MM),
+                    "suggested_stitching_via_mm": [
+                        quantize_float(c.suggested_stitching_via_mm[0], PREC_MM),
+                        quantize_float(c.suggested_stitching_via_mm[1], PREC_MM),
+                    ],
+                }
+                for c in kept_cr
+            ],
+        }
+        if cr_omitted > 0:
+            rp_block["top_crossings_omitted"] = cr_omitted
+        data["return_path"] = compact_value(
+            rp_block,
+            omit_defaults={"scanned_nets": 0},
+            keep_keys=frozenset({"passed", "total_crossings"}),
+        )
+
+    loop_dict = _serialize_optional_solver_result(bundle.loop_ir_result)
+    if loop_dict is not None:
+        data["loop_ir"] = loop_dict
+
+    roi_dict = _serialize_optional_solver_result(bundle.roi_result)
+    if roi_dict is not None:
+        data["roi_refinement"] = roi_dict
+
+    return compact_value(
+        data,
+        omit_defaults={"island_count": 0, "island_cell_count": 0},
+        keep_keys=frozenset(
+            {
+                "board_name",
+                "target_net",
+                "max_ir_drop_mv",
+                "sink_avg_ir_drop_mv",
+                "effective_resistance_mohm",
+                "joule_power_w",
+                "peak_current_density_a_per_mm2",
+                "active_cell_count",
+                "via_check",
+                "electro_thermal",
+                "return_path",
+                "loop_ir",
+                "roi_refinement",
+                "passed",
+                "total_crossings",
+                "converged",
+            }
+        ),
+        float_decimals=6,
+    )
+
+
+def build_html_report_data(
+    bundle: BoardAnalysisBundle,
+    patch_result: PatchGenerationResult | None = None,
+    *,
+    after_bundle: BoardAnalysisBundle | None = None,
+    comparison: BeforeAfterComparison | None = None,
+    ambient_temp_c: float = 25.0,
+) -> HtmlReportData:
+    ir = bundle.ir_result
+    x_min = float(ir.x_coords_mm[0] - 0.5 * ir.dx_mm)
+    x_max = float(ir.x_coords_mm[-1] + 0.5 * ir.dx_mm)
+    y_min = float(ir.y_coords_mm[0] - 0.5 * ir.dy_mm)
+    y_max = float(ir.y_coords_mm[-1] + 0.5 * ir.dy_mm)
+
+    layers: list[LayerFieldMap] = []
+    for idx, layer_name in enumerate(ir.layer_names):
+        mask = ir.active_mask[idx]
+        ir_drop_mv = np.where(mask, (ir.reference_voltage_v - ir.voltage_v[idx]) * 1e3, np.nan)
+        j_map = np.where(mask, ir.current_density_a_per_mm2[idx], np.nan)
+        t_rise = (
+            bundle.coupled_result.thermal_result.temp_rise_c[idx]
+            if bundle.coupled_result is not None
+            else None
+        )
+        layers.append(
+            LayerFieldMap(
+                layer=layer_name,
+                x_min_mm=x_min,
+                x_max_mm=x_max,
+                y_min_mm=y_min,
+                y_max_mm=y_max,
+                ir_drop_mv=ir_drop_mv,
+                current_density_a_per_mm2=j_map,
+                temp_rise_c=t_rise,
+            )
+        )
+
+    hotspots: list[HotspotEntry] = [
+        HotspotEntry(
+            rank=h.rank,
+            category="Current Density",
+            net=bundle.target_net,
+            layer=h.layer,
+            x_mm=h.x_mm,
+            y_mm=h.y_mm,
+            value=h.current_density_a_per_mm2,
+            unit="A/mm^2",
+            note=f"IR drop {h.ir_drop_mv:.2f} mV",
+        )
+        for h in ir.hotspots
+    ]
+    if bundle.coupled_result is not None:
+        for th in bundle.coupled_result.thermal_result.hotspots:
+            hotspots.append(
+                HotspotEntry(
+                    rank=th.rank,
+                    category="Thermal",
+                    net=bundle.target_net,
+                    layer=th.layer,
+                    x_mm=th.x_mm,
+                    y_mm=th.y_mm,
+                    value=th.temp_rise_c,
+                    unit="C",
+                    note=f"Peak {th.temperature_c:.1f} C",
+                )
+            )
+
+    via_rows = [
+        ViaTableRow(
+            net=v.net or bundle.target_net,
+            x_mm=v.x_mm,
+            y_mm=v.y_mm,
+            start_layer=v.start_layer,
+            end_layer=v.end_layer,
+            current_a=v.abs_current_a,
+            utilization_ratio=v.utilization,
+            temp_rise_c=v.estimated_temp_rise_c,
+            status="overloaded" if v.status == "OVERLOAD" else v.status.lower(),
+            recommendation=v.recommendation,
+        )
+        for v in bundle.via_report.top_overloaded
+    ]
+
+    rp_overlays = (
+        [
+            ReturnPathOverlay(
+                net=c.net,
+                layer=c.layer,
+                ref_layer=c.ref_layer,
+                kind=c.kind.value,
+                start_mm=c.start_mm,
+                end_mm=c.end_mm,
+                length_mm=c.length_mm,
+                suggested_stitching_via_mm=c.suggested_stitching_via_mm,
+                severity_score=c.severity_score,
+                note=c.note,
+            )
+            for c in bundle.return_path_report.crossings[:50]
+        ]
+        if bundle.return_path_report is not None
+        else []
+    )
+
+    resolved_comp = comparison
+    if resolved_comp is None and patch_result is not None and after_bundle is not None:
+        patch_entries = [
+            PatchStatusEntry(
+                patch_id=p.patch_id,
+                kind=p.kind.value,
+                net=p.net,
+                layer=p.layer,
+                status="applied",
+                new_drc_errors=0,
+                summary=p.rationale,
+            )
+            for p in patch_result.patches
+        ]
+        resolved_comp = build_before_after_comparison(
+            bundle,
+            after_bundle,
+            patch_entries=patch_entries,
+            downgrade_advice=list(patch_result.downgrade_advice),
+        )
+
+    return HtmlReportData(
+        board_name=bundle.board.name,
+        layers=layers,
+        hotspots=hotspots,
+        overloaded_vias=via_rows,
+        return_path_overlays=rp_overlays,
+        comparison=resolved_comp,
+        ambient_temp_c=ambient_temp_c,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 8. High-level CLI / MCP command runners (single source of truth)
+# ---------------------------------------------------------------------------
+
+
+def run_doctor() -> dict[str, Any]:
+    optional_pkgs = ("scikit_fem", "skfem", "pyamg", "pyclipper")
+    installed = {
+        name: importlib.util.find_spec(name) is not None
+        for name in ("numpy", "scipy", "shapely", "yaml", *optional_pkgs)
+    }
+    cli = inspect_lceda_cli()
+    cli_block = compact_value(
+        {
+            "available": cli.available,
+            "version": cli.version_text,
+            "meets_minimum": cli.meets_minimum,
+            "status": cli.note,
+        },
+        keep_keys=frozenset({"available", "meets_minimum", "status"}),
+    )
+    return {
+        "version": __version__,
+        "packages": {
+            "numpy": installed["numpy"],
+            "pyamg": installed["pyamg"],
+            "pyclipper": installed["pyclipper"],
+            "pyyaml": installed["yaml"],
+            "scikit_fem": installed["skfem"] or installed["scikit_fem"],
+            "scipy": installed["scipy"],
+            "shapely": installed["shapely"],
+        },
+        "lceda_cli": cli_block,
+    }
+
+
+def run_bench() -> dict[str, Any]:
+    """Run the 1 oz straight copper trace analytical vs FVM benchmark."""
+    nx, ny = 51, 5
+    length_mm, width_mm, current_a = 50.0, 2.0, 3.0
+    dx_m = mm_to_m(length_mm) / (nx - 1)
+    dy_m = mm_to_m(width_mm) / ny
+    thickness_m = oz_to_m(1.0)
+
+    copper = np.ones((ny, nx), dtype=bool)
+    src = np.zeros_like(copper)
+    snk = np.zeros_like(copper)
+    src[:, 0] = True
+    snk[:, -1] = True
+
+    exact = trace_ir_drop_and_power(mm_to_m(length_mm), mm_to_m(width_mm), thickness_m, current_a)
+    fvm = solve_dc_ir_grid(copper, dx_m, dy_m, thickness_m, src, snk, current_a, temp_c=25.0)
+    et = solve_coupled_electro_thermal(
+        copper,
+        dx_m,
+        dy_m,
+        thickness_m,
+        src,
+        snk,
+        current_a,
+        r_theta_c_per_w=25.0,
+        ambient_temp_c=25.0,
+    )
+
+    rel_err_pct = abs(fvm.sink_avg_ir_drop_v - exact.voltage_drop_v) / exact.voltage_drop_v * 100.0
+    return {
+        "benchmark": "1oz_straight_trace_50mm_x_2mm_3A",
+        "analytical_ir_drop_mv": quantize_float(exact.voltage_drop_v * 1e3, PREC_MV),
+        "fvm_ir_drop_mv": quantize_float(fvm.sink_avg_ir_drop_v * 1e3, PREC_MV),
+        "relative_error_pct": quantize_float(rel_err_pct, PREC_PCT),
+        "electro_thermal_converged": et.converged,
+        "electro_thermal_iterations": et.iterations,
+        "steady_temp_c": quantize_float(et.steady_temp_c, PREC_TEMP_C),
+    }
+
+
+def run_draft_intent(input_path: Path, output_yaml: Path) -> dict[str, Any]:
+    if input_path.is_file() and input_path.suffix.lower() == ".json":
+        net_map = json.loads(input_path.read_text(encoding="utf-8"))
+        if not isinstance(net_map, dict):
+            raise ValueError("Netlist JSON must map net names to lists of component designators.")
+        intent = draft_power_intent_from_netlist(net_map)
+        source_kind = "netlist_json"
+    else:
+        board = load_board_cached(input_path)
+        intent = draft_power_intent_from_board(board)
+        source_kind = "jlc_board"
+
+    dump_power_intent(intent, output_yaml)
+    return compact_value(
+        {
+            "source_kind": source_kind,
+            "output": normalize_path_str(output_yaml),
+            "rails_drafted": len(intent.rails),
+            "ground_nets": sorted(intent.ground_nets),
+            "unconfirmed_count": intent.unconfirmed_count(),
+        },
+        keep_keys=frozenset({"source_kind", "output", "rails_drafted", "unconfirmed_count"}),
+    )
+
+
+def run_validate(board_path: Path, *, with_cli: bool = False) -> dict[str, Any]:
+    board = load_board_cached(board_path)
+    bbox = board.bounding_box_mm()
+    result: dict[str, Any] = {
+        "board_name": board.name,
+        "valid_parse": True,
+        "copper_layers": len(board.copper_layers()),
+        "total_stackup_layers": len(board.stackup),
+        "nets": len(board.nets),
+        "traces": len(board.traces),
+        "vias": len(board.vias),
+        "polygons": len(board.polygons),
+        "pads": len(board.pads),
+        "components": len(board.components),
+        "keepouts": len(board.keepouts),
+        "bounding_box_mm": (
+            [quantize_float(v, PREC_MM) for v in bbox] if bbox is not None else None
+        ),
+    }
+    epcb2 = resolve_epcb2_file(board_path)
+    if with_cli and epcb2 is not None:
+        client = LcedaCliClient()
+        try:
+            fmt = client.validate_format(epcb2, max_problems=10)
+            result["cli_format_validation"] = fmt.to_compact_dict(top_n=10)
+        except LcedaCliError as exc:
+            result["cli_format_validation"] = {
+                "ok": False,
+                "error": sanitize_error_text(str(exc)),
+            }
+    return compact_value(
+        result,
+        omit_defaults={
+            "traces": 0,
+            "vias": 0,
+            "polygons": 0,
+            "pads": 0,
+            "components": 0,
+            "keepouts": 0,
+        },
+        keep_keys=frozenset(
+            {
+                "board_name",
+                "valid_parse",
+                "copper_layers",
+                "total_stackup_layers",
+                "nets",
+                "cli_format_validation",
+                "ok",
+            }
+        ),
+        float_decimals=PREC_MM,
+    )
+
+
+def run_analyze(
+    board_path: Path,
+    *,
+    net: str | None = None,
+    intent_path: Path | None = None,
+    source_refs: list[str] | None = None,
+    sink_refs: list[str] | None = None,
+    voltage_v: float | None = None,
+    current_a: float | None = None,
+    sink_currents: Mapping[str, float] | None = None,
+    sink_weights: Mapping[str, float] | None = None,
+    device_powers_w: Mapping[str, float] | None = None,
+    dx_mm: float = 0.5,
+    coupled: bool = False,
+    ambient_temp_c: float = 25.0,
+    skip_return_path: bool = False,
+    include_loop_gnd: bool = False,
+    gnd_net: str | None = None,
+    roi_zoom: bool = False,
+    roi_dx_mm: float | None = None,
+    top_n: int = 10,
+    out_json: Path | None = None,
+    pretty: bool = False,
+) -> dict[str, Any]:
+    bundle = run_board_analysis(
+        board_path,
+        net=net,
+        intent_path=intent_path,
+        source_refs=source_refs,
+        sink_refs=sink_refs,
+        voltage_v=voltage_v,
+        current_a=current_a,
+        sink_currents=sink_currents,
+        sink_weights=sink_weights,
+        device_powers_w=device_powers_w,
+        dx_mm=dx_mm,
+        coupled=coupled,
+        ambient_temp_c=ambient_temp_c,
+        skip_return_path=skip_return_path,
+        include_loop_gnd=include_loop_gnd,
+        gnd_net=gnd_net,
+        roi_zoom=roi_zoom,
+        roi_dx_mm=roi_dx_mm,
+        top_n=top_n,
+    )
+    summary = bundle_to_compact_dict(bundle, top_n=top_n)
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(
+            dumps_canonical(summary, pretty=pretty) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        summary["out_json"] = normalize_path_str(out_json)
+    return summary
+
+
+def run_report(
+    board_path: Path,
+    output_html: Path,
+    *,
+    net: str | None = None,
+    intent_path: Path | None = None,
+    source_refs: list[str] | None = None,
+    sink_refs: list[str] | None = None,
+    voltage_v: float | None = None,
+    current_a: float | None = None,
+    sink_currents: Mapping[str, float] | None = None,
+    sink_weights: Mapping[str, float] | None = None,
+    device_powers_w: Mapping[str, float] | None = None,
+    dx_mm: float = 0.5,
+    coupled: bool = False,
+    ambient_temp_c: float = 25.0,
+    skip_return_path: bool = False,
+    include_loop_gnd: bool = False,
+    gnd_net: str | None = None,
+    roi_zoom: bool = False,
+    roi_dx_mm: float | None = None,
+    top_n: int = 10,
+) -> dict[str, Any]:
+    bundle = run_board_analysis(
+        board_path,
+        net=net,
+        intent_path=intent_path,
+        source_refs=source_refs,
+        sink_refs=sink_refs,
+        voltage_v=voltage_v,
+        current_a=current_a,
+        sink_currents=sink_currents,
+        sink_weights=sink_weights,
+        device_powers_w=device_powers_w,
+        dx_mm=dx_mm,
+        coupled=coupled,
+        ambient_temp_c=ambient_temp_c,
+        skip_return_path=skip_return_path,
+        include_loop_gnd=include_loop_gnd,
+        gnd_net=gnd_net,
+        roi_zoom=roi_zoom,
+        roi_dx_mm=roi_dx_mm,
+        top_n=top_n,
+    )
+    patch_res = generate_patches_for_bundle(bundle)
+    report_data = build_html_report_data(
+        bundle,
+        patch_result=patch_res,
+        ambient_temp_c=ambient_temp_c,
+    )
+    written = write_interactive_html_report(report_data, output_html)
+    ir = bundle.ir_result
+    compact: dict[str, Any] = {
+        "board_name": bundle.board.name,
+        "target_net": bundle.target_net,
+        "max_ir_drop_mv": quantize_float(ir.max_ir_drop_v * 1e3, PREC_MV),
+        "effective_resistance_mohm": quantize_float(ir.effective_resistance_ohm * 1e3, PREC_MOHM),
+        "peak_current_density_a_per_mm2": quantize_float(ir.peak_current_density_a_per_mm2, PREC_J),
+        "active_cell_count": ir.active_cell_count,
+        "via_passed": bundle.via_report.passed,
+        "via_overloaded_count": bundle.via_report.overloaded_count,
+        "proposed_patches": len(patch_res.patches),
+        "downgrade_advice_count": len(patch_res.downgrade_advice),
+        "output_html": normalize_path_str(written),
+    }
+    if bundle.coupled_result is not None:
+        cr = bundle.coupled_result
+        compact["electro_thermal_converged"] = cr.converged
+        compact["peak_temp_c"] = quantize_float(cr.peak_temp_c, PREC_TEMP_C)
+        compact["peak_temp_rise_c"] = quantize_float(cr.peak_temp_rise_c, PREC_TEMP_C)
+    if bundle.return_path_report is not None:
+        rp = bundle.return_path_report
+        compact["return_path_passed"] = rp.passed
+        compact["return_path_crossings"] = len(rp.crossings)
+    return compact_value(
+        compact,
+        omit_defaults={
+            "via_overloaded_count": 0,
+            "downgrade_advice_count": 0,
+            "return_path_crossings": 0,
+        },
+        keep_keys=frozenset(
+            {
+                "board_name",
+                "target_net",
+                "max_ir_drop_mv",
+                "effective_resistance_mohm",
+                "peak_current_density_a_per_mm2",
+                "active_cell_count",
+                "via_passed",
+                "proposed_patches",
+                "output_html",
+                "electro_thermal_converged",
+                "return_path_passed",
+            }
+        ),
+        float_decimals=4,
+    )
+
+
+def run_patch(
+    board_path: Path,
+    *,
+    net: str | None = None,
+    intent_path: Path | None = None,
+    source_refs: list[str] | None = None,
+    sink_refs: list[str] | None = None,
+    voltage_v: float | None = None,
+    current_a: float | None = None,
+    sink_currents: Mapping[str, float] | None = None,
+    sink_weights: Mapping[str, float] | None = None,
+    device_powers_w: Mapping[str, float] | None = None,
+    dx_mm: float = 0.5,
+    coupled: bool = False,
+    ambient_temp_c: float = 25.0,
+    skip_return_path: bool = False,
+    include_loop_gnd: bool = False,
+    gnd_net: str | None = None,
+    roi_zoom: bool = False,
+    roi_dx_mm: float | None = None,
+    top_n: int = 10,
+    apply: bool = False,
+    dry_run: bool | None = None,
+    out_json: Path | None = None,
+    pretty: bool = False,
+    adapter: BoardAdapter | LcedaCliAdapter | None = None,
+    client: LcedaCliClient | None = None,
+    patch_writer: Any | None = None,
+) -> dict[str, Any]:
+    effective_apply = (not dry_run) if dry_run is not None else bool(apply)
+    bundle = run_board_analysis(
+        board_path,
+        net=net,
+        intent_path=intent_path,
+        source_refs=source_refs,
+        sink_refs=sink_refs,
+        voltage_v=voltage_v,
+        current_a=current_a,
+        sink_currents=sink_currents,
+        sink_weights=sink_weights,
+        device_powers_w=device_powers_w,
+        dx_mm=dx_mm,
+        coupled=coupled,
+        ambient_temp_c=ambient_temp_c,
+        skip_return_path=skip_return_path,
+        include_loop_gnd=include_loop_gnd,
+        gnd_net=gnd_net,
+        roi_zoom=roi_zoom,
+        roi_dx_mm=roi_dx_mm,
+        top_n=top_n,
+    )
+    patch_res = generate_patches_for_bundle(bundle)
+    kept_patches, patches_omitted = truncate_top_n(
+        patch_res.patches,
+        top_n,
+        sort_key=lambda p: (p.kind.value, p.net, p.layer, p.patch_id),
+    )
+    kept_downgrades, downgrades_omitted = truncate_top_n(
+        patch_res.downgrade_advice,
+        top_n,
+        sort_key=lambda d: (
+            d.kind.value,
+            d.net,
+            d.layer,
+            quantize_float(d.x_mm, PREC_MM) or 0.0,
+            quantize_float(d.y_mm, PREC_MM) or 0.0,
+            d.candidate_id,
+        ),
+    )
+
+    tx_summary = apply_patches_transactionally(
+        board_path,
+        kept_patches,
+        apply=effective_apply,
+        top_n=top_n,
+        adapter=adapter,
+        client=client,
+        patch_writer=patch_writer,
+    )
+
+    result: dict[str, Any] = {
+        "board_name": bundle.board.name,
+        "target_net": bundle.target_net,
+        "dry_run": tx_summary["dry_run"],
+        "applied": tx_summary["applied"],
+        "apply_status": tx_summary["apply_status"],
+        "proposed_count": len(patch_res.patches),
+        "downgrade_count": len(patch_res.downgrade_advice),
+        "patches": [p.to_compact_dict() for p in kept_patches],
+        "downgrade_advice": [d.to_compact_dict() for d in kept_downgrades],
+    }
+    if effective_apply:
+        result["applied_count"] = tx_summary.get("applied_count", 0)
+        result["rolled_back_count"] = tx_summary.get("rolled_back_count", 0)
+        result["failed_count"] = tx_summary.get("failed_count", 0)
+        if tx_summary.get("patch_results"):
+            result["patch_results"] = tx_summary["patch_results"]
+        if tx_summary.get("apply_note"):
+            result["apply_note"] = tx_summary["apply_note"]
+    if patches_omitted > 0:
+        result["patches_omitted"] = patches_omitted
+    if downgrades_omitted > 0:
+        result["downgrade_omitted"] = downgrades_omitted
+
+    result = compact_value(
+        result,
+        omit_defaults={"downgrade_count": 0},
+        keep_keys=frozenset(
+            {
+                "board_name",
+                "target_net",
+                "dry_run",
+                "applied",
+                "apply_status",
+                "proposed_count",
+                "applied_count",
+                "rolled_back_count",
+                "failed_count",
+            }
+        ),
+        float_decimals=PREC_MM,
+    )
+
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(
+            dumps_canonical(result, pretty=pretty) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        result["out_json"] = normalize_path_str(out_json)
+    return result
+
+
+__all__ = [
+    "BoardAnalysisBundle",
+    "BoardGeometryCache",
+    "RailScanItem",
+    "RailScanReport",
+    "RecheckResult",
+    "WhatIfResult",
+    "analyze_board",
+    "apply_patches_transactionally",
+    "build_before_after_comparison",
+    "build_html_report_data",
+    "bundle_to_compact_dict",
+    "comparison_to_dict",
+    "compute_geometry_hash",
+    "generate_patches_for_bundle",
+    "get_board_cache",
+    "inject_virtual_vias",
+    "inspect_rail_roles",
+    "intent_from_dict",
+    "intent_to_dict",
+    "invalidate_board_cache",
+    "load_board_cached",
+    "load_or_draft_intent",
+    "render_comparison_html",
+    "resolve_epcb2_file",
+    "resolve_rail_inputs",
+    "run_analyze",
+    "run_bench",
+    "run_board_analysis",
+    "run_doctor",
+    "run_draft_intent",
+    "run_patch",
+    "run_recheck",
+    "run_report",
+    "run_validate",
+    "run_what_if",
+    "save_intent",
+    "scan_all_rails",
+]

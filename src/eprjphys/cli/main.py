@@ -14,17 +14,21 @@ import yaml
 from eprjphys import __version__
 from eprjphys.core.intent import pick_default_rail
 from eprjphys.core.payload import dumps_canonical, error_envelope
+from eprjphys.mcp import server as mcp_server_mod
 from eprjphys.mcp.design_plan import DesignPlanError
 from eprjphys.mcp.server import (
-    BoardAnalysisBundle,
-    build_html_report_data,
-    bundle_to_compact_dict,
     dispatch_tool,
-    generate_patches_for_bundle,
     get_plan_runner,
     get_tool_registry,
     handle_jsonrpc_request,
     plan_run_state_to_dict,
+)
+from eprjphys.mcp.stdio_proxy import DEFAULT_RAW_TOOL_NAMES, StdioMcpProxy, StdioProxyConfig
+from eprjphys.pipeline import (
+    BoardAnalysisBundle,
+    build_html_report_data,
+    bundle_to_compact_dict,
+    generate_patches_for_bundle,
     resolve_epcb2_file,
     resolve_rail_inputs,
     run_analyze,
@@ -35,12 +39,12 @@ from eprjphys.mcp.server import (
     run_patch,
     run_report,
     run_validate,
+    scan_all_rails,
 )
-from eprjphys.mcp.stdio_proxy import DEFAULT_RAW_TOOL_NAMES, StdioMcpProxy, StdioProxyConfig
 from eprjphys.report import timing_diff
 from eprjphys.server import daemon as daemon_mod
 
-# Backward-compatible internal aliases (no runtime logic duplicated in cli).
+# Backward-compatible internal aliases (single source of truth lives in eprjphys.pipeline).
 _BoardAnalysisBundle = BoardAnalysisBundle
 _pick_default_rail = pick_default_rail
 _resolve_epcb2_file = resolve_epcb2_file
@@ -210,6 +214,64 @@ def _cmd_mcp_stdio(
     return proxy.serve()
 
 
+def _fallback_mcp_stdio_loop(*, expose_raw: bool = False) -> int:
+    """Minimal JSON-RPC 2.0 NDJSON stdio fallback when `run_stdio_server` is unavailable."""
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError as exc:
+            err = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": f"Parse error: {exc}"},
+            }
+            sys.stdout.write(dumps_canonical(err) + "\n")
+            sys.stdout.flush()
+            continue
+        response = handle_jsonrpc_request(message, expose_raw=expose_raw)
+        if response is not None:
+            sys.stdout.write(dumps_canonical(response) + "\n")
+            sys.stdout.flush()
+    return 0
+
+
+def _cmd_mcp_server(*, expose_raw: bool = False, framing: str = "auto") -> int:
+    """Launch the standard direct JSON-RPC 2.0 / MCP stdio server."""
+    runner = getattr(mcp_server_mod, "run_stdio_server", None)
+    if callable(runner):
+        sig = inspect.signature(runner).parameters
+        kwargs: dict[str, Any] = {"expose_raw": expose_raw}
+        if "framing" in sig:
+            kwargs["framing"] = framing
+        return int(runner(**kwargs))
+    return _fallback_mcp_stdio_loop(expose_raw=expose_raw)
+
+
+def _cmd_scan_rails(
+    board_path: Path,
+    *,
+    intent_path: Path | None = None,
+    dx_mm: float = 0.5,
+    coupled: bool = False,
+    ambient_temp_c: float = 25.0,
+    include_loop_gnd: bool = False,
+    max_rails: int = 20,
+) -> dict[str, Any]:
+    report = scan_all_rails(
+        board_path,
+        intent_path=intent_path,
+        dx_mm=dx_mm,
+        coupled=coupled,
+        ambient_temp_c=ambient_temp_c,
+        include_loop_gnd=include_loop_gnd,
+        max_rails=max_rails,
+    )
+    return report.to_dict()
+
+
 def _cmd_timing_diff(
     files: list[Path],
     *,
@@ -249,6 +311,28 @@ def _add_analysis_args(parser: argparse.ArgumentParser) -> None:
         "--skip-return-path",
         action="store_true",
         help="Skip full-board high-speed return-path scanning.",
+    )
+    parser.add_argument(
+        "--include-loop-gnd",
+        action="store_true",
+        help="Include joint Power + GND return loop IR-drop analysis.",
+    )
+    parser.add_argument(
+        "--gnd-net",
+        type=str,
+        default=None,
+        help="Explicit return ground net for Loop IR-Drop analysis.",
+    )
+    parser.add_argument(
+        "--roi-zoom",
+        action="store_true",
+        help="Enable hotspot ROI local fine-grid zoom-in refinement.",
+    )
+    parser.add_argument(
+        "--roi-dx-mm",
+        type=float,
+        default=None,
+        help="Optional fine grid spacing (mm) for hotspot ROI zoom-in refinement.",
     )
 
 
@@ -325,6 +409,32 @@ def build_parser() -> argparse.ArgumentParser:
     analyze_p.add_argument("--out-json", type=Path, default=None, help="Optional JSON output path.")
     _add_pretty_arg(analyze_p)
 
+    scan_p = sub.add_parser(
+        "scan-rails",
+        help="Scan all analyzable power rails on a board and rank by severity.",
+    )
+    scan_p.add_argument("board", type=Path, help="Input .eprj3 directory, .epro2 ZIP, or .epcb2.")
+    scan_p.add_argument("--intent", type=Path, default=None, help="Optional power-intent.yaml.")
+    scan_p.add_argument("--dx-mm", type=float, default=0.5, help="FVM grid spacing in mm.")
+    scan_p.add_argument(
+        "--coupled",
+        action="store_true",
+        help="Run bidirectional 2.5D electro-thermal coupling for each rail.",
+    )
+    scan_p.add_argument("--ambient-c", type=float, default=25.0, help="Ambient temperature (C).")
+    scan_p.add_argument(
+        "--include-loop-gnd",
+        action="store_true",
+        help="Include Power+GND loop IR-drop during rail scan.",
+    )
+    scan_p.add_argument(
+        "--max-rails",
+        type=int,
+        default=20,
+        help="Maximum number of candidate power rails to scan.",
+    )
+    _add_pretty_arg(scan_p)
+
     report_p = sub.add_parser(
         "report",
         help="Generate interactive single-file offline HTML heatmap report.",
@@ -336,7 +446,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     patch_p = sub.add_parser(
         "patch",
-        help="Generate Shapely-verified free-space additive layout patches (dry-run by default).",
+        help="Generate and optionally apply Shapely-verified DRC-gated layout patches.",
     )
     _add_analysis_args(patch_p)
     patch_p.add_argument(
@@ -345,10 +455,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=10,
         help="Top-N patches and downgrade recommendations to include.",
     )
-    patch_p.add_argument(
+    patch_mode = patch_p.add_mutually_exclusive_group()
+    patch_mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Preview candidate patches without modifying board files (default).",
+    )
+    patch_mode.add_argument(
         "--apply",
         action="store_true",
-        help="Check lceda-pro transactional apply readiness (dry-run when omitted).",
+        default=False,
+        help="Apply patches transactionally via lceda-pro with DRC gate and verified rollback.",
     )
     patch_p.add_argument("--out-json", type=Path, default=None, help="Optional JSON output path.")
     _add_pretty_arg(patch_p)
@@ -385,9 +503,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     mcp_p = sub.add_parser(
         "mcp",
-        help="MCP transport commands (stdio proxy forwarding to the shared local daemon).",
+        help="Run the standard JSON-RPC 2.0 MCP stdio server (or `mcp stdio` daemon proxy).",
     )
-    mcp_sub = mcp_p.add_subparsers(dest="mcp_command", required=True)
+    mcp_p.add_argument(
+        "--expose-raw",
+        action="store_true",
+        help="Expose opt-in raw escape-hatch tools (hidden by default).",
+    )
+    mcp_p.add_argument(
+        "--framing",
+        choices=("auto", "ndjson", "content-length"),
+        default="auto",
+        help="Stdio JSON-RPC framing mode (default: auto).",
+    )
+    mcp_sub = mcp_p.add_subparsers(dest="mcp_command", required=False)
     stdio_p = mcp_sub.add_parser(
         "stdio",
         help="Run the non-blocking JSON-RPC 2.0 stdio proxy forwarding to the local daemon.",
@@ -499,9 +628,25 @@ def main(argv: list[str] | None = None) -> int:
                 coupled=args.coupled,
                 ambient_temp_c=args.ambient_c,
                 skip_return_path=args.skip_return_path,
+                include_loop_gnd=args.include_loop_gnd,
+                gnd_net=args.gnd_net,
+                roi_zoom=args.roi_zoom,
+                roi_dx_mm=args.roi_dx_mm,
                 top_n=args.top_n,
                 out_json=args.out_json,
                 pretty=pretty,
+            )
+            print(dumps_canonical(result, pretty=pretty))
+            return 0
+        if args.command == "scan-rails":
+            result = _cmd_scan_rails(
+                args.board,
+                intent_path=args.intent,
+                dx_mm=args.dx_mm,
+                coupled=args.coupled,
+                ambient_temp_c=args.ambient_c,
+                include_loop_gnd=args.include_loop_gnd,
+                max_rails=args.max_rails,
             )
             print(dumps_canonical(result, pretty=pretty))
             return 0
@@ -519,6 +664,10 @@ def main(argv: list[str] | None = None) -> int:
                 coupled=args.coupled,
                 ambient_temp_c=args.ambient_c,
                 skip_return_path=args.skip_return_path,
+                include_loop_gnd=args.include_loop_gnd,
+                gnd_net=args.gnd_net,
+                roi_zoom=args.roi_zoom,
+                roi_dx_mm=args.roi_dx_mm,
                 top_n=args.top_n,
             )
             print(dumps_canonical(result, pretty=pretty))
@@ -536,8 +685,13 @@ def main(argv: list[str] | None = None) -> int:
                 coupled=args.coupled,
                 ambient_temp_c=args.ambient_c,
                 skip_return_path=args.skip_return_path,
+                include_loop_gnd=args.include_loop_gnd,
+                gnd_net=args.gnd_net,
+                roi_zoom=args.roi_zoom,
+                roi_dx_mm=args.roi_dx_mm,
                 top_n=args.top_n,
-                apply=args.apply,
+                apply=bool(args.apply),
+                dry_run=not bool(args.apply),
                 out_json=args.out_json,
                 pretty=pretty,
             )
@@ -562,7 +716,10 @@ def main(argv: list[str] | None = None) -> int:
                     expose_raw=args.expose_raw,
                     auto_start=not args.no_auto_start,
                 )
-            return 1
+            return _cmd_mcp_server(
+                expose_raw=bool(getattr(args, "expose_raw", False)),
+                framing=str(getattr(args, "framing", "auto")),
+            )
         if args.command == "timing-diff":
             return _cmd_timing_diff(
                 args.files,

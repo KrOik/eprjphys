@@ -32,9 +32,7 @@ def _write_files(root: Path, files: dict[str, str]) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_runtime_dep_guard_clean_dag_and_ignores_type_checking(
-    tmp_path: Path, capsys: Any
-) -> None:
+def test_runtime_dep_guard_clean_dag_and_ignores_type_checking(tmp_path: Path, capsys: Any) -> None:
     dep_mod = _load_script("check_runtime_dependencies.py")
     _write_files(
         tmp_path,
@@ -85,15 +83,13 @@ def test_runtime_dep_guard_clean_dag_and_ignores_type_checking(
             "src/eprjphys/report/html.py": "from eprjphys.patching.models import Patch\n",
             "src/eprjphys/server/__init__.py": "",
             "src/eprjphys/server/bridge.py": (
-                "from eprjphys.solvers.dc import Board\n"
-                "class Server: pass\n"
+                "from eprjphys.solvers.dc import Board\nclass Server: pass\n"
             ),
             "src/eprjphys/mcp/__init__.py": "",
             "src/eprjphys/mcp/tools.py": "from eprjphys.server.bridge import Server\n",
             "src/eprjphys/cli/__init__.py": "",
             "src/eprjphys/cli/main.py": (
-                "from eprjphys.mcp.tools import Server\n"
-                "class CliApp: pass\n"
+                "from eprjphys.mcp.tools import Server\nclass CliApp: pass\n"
             ),
         },
     )
@@ -121,14 +117,11 @@ def test_runtime_dep_guard_detects_cycles_and_intrapackage_cycle(
             "src/eprjphys/core/b.py": "from eprjphys.core.c import C\nclass B: pass\n",
             "src/eprjphys/core/c.py": "from eprjphys.core.a import A\nclass C: pass\n",
             "src/eprjphys/adapters/__init__.py": (
-                "from eprjphys.adapters.lceda import run\n"
-                "from eprjphys.adapters.jlc import load\n"
+                "from eprjphys.adapters.lceda import run\nfrom eprjphys.adapters.jlc import load\n"
             ),
             "src/eprjphys/adapters/jlc.py": "def load(): pass\n",
             "src/eprjphys/adapters/lceda.py": (
-                "def run():\n"
-                "    from eprjphys.adapters import jlc\n"
-                "    return jlc.load()\n"
+                "def run():\n    from eprjphys.adapters import jlc\n    return jlc.load()\n"
             ),
         },
     )
@@ -164,10 +157,7 @@ def test_runtime_dep_guard_catches_reverse_layer_and_not_type_checking(
                 "    from eprjphys.adapters.a import X\n"
             ),
             "src/eprjphys/adapters/__init__.py": "",
-            "src/eprjphys/adapters/a.py": (
-                "from eprjphys.solvers.s import Y\n"
-                "X = 1\n"
-            ),
+            "src/eprjphys/adapters/a.py": ("from eprjphys.solvers.s import Y\nX = 1\n"),
             "src/eprjphys/solvers/__init__.py": "",
             "src/eprjphys/solvers/s.py": (
                 "from typing import TYPE_CHECKING\n"
@@ -182,10 +172,7 @@ def test_runtime_dep_guard_catches_reverse_layer_and_not_type_checking(
             "src/eprjphys/report/__init__.py": "",
             "src/eprjphys/report/r.py": "from eprjphys.server.srv import S\nR = 3\n",
             "src/eprjphys/server/__init__.py": "",
-            "src/eprjphys/server/srv.py": (
-                "from eprjphys.mcp.m import M\n"
-                "S = 4\n"
-            ),
+            "src/eprjphys/server/srv.py": ("from eprjphys.mcp.m import M\nS = 4\n"),
             "src/eprjphys/mcp/__init__.py": "",
             "src/eprjphys/mcp/m.py": "from eprjphys.cli.c import C\nM = 5\n",
             "src/eprjphys/cli/__init__.py": "",
@@ -214,9 +201,47 @@ def test_runtime_dep_guard_live_repo_has_no_adapters_cycle() -> None:
     assert report["scope"] == "src/eprjphys"
     assert report["files"] >= 25
     assert report["edges"] > 0
+    assert report["cycles"] == [], f"Unexpected runtime import cycles: {report['cycles']}"
+    assert report["reverseLayerImports"] == [], (
+        f"Unexpected reverse-layer imports: {report['reverseLayerImports']}"
+    )
     for cycle in report["cycles"]:
         assert "src/eprjphys/adapters/__init__.py" not in cycle
         assert "src/eprjphys/adapters/lceda_cli.py" not in cycle
+
+
+def _collect_all_imported_modules(py_path: Path) -> set[str]:
+    import ast
+
+    tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.add(alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+    return imported
+
+
+def test_http_bridge_never_imports_cli() -> None:
+    bridge_path = REPO_ROOT / "src" / "eprjphys" / "server" / "http_bridge.py"
+    imported = _collect_all_imported_modules(bridge_path)
+    bad = [m for m in imported if m == "eprjphys.cli" or m.startswith("eprjphys.cli.")]
+    assert bad == [], f"http_bridge.py must NEVER import eprjphys.cli: found {bad}"
+
+
+def test_pipeline_never_imports_upper_layers() -> None:
+    pipeline_path = REPO_ROOT / "src" / "eprjphys" / "pipeline.py"
+    assert pipeline_path.is_file()
+    imported = _collect_all_imported_modules(pipeline_path)
+    forbidden_prefixes = ("eprjphys.server", "eprjphys.mcp", "eprjphys.cli")
+    bad = [
+        m
+        for m in imported
+        if any(m == pref or m.startswith(pref + ".") for pref in forbidden_prefixes)
+    ]
+    assert bad == [], f"pipeline.py must NEVER import server/mcp/cli: found {bad}"
 
 
 # ---------------------------------------------------------------------------
@@ -300,9 +325,7 @@ def test_layout_guard_anti_pollution_ast_and_allow_comment(tmp_path: Path) -> No
     assert polluted_codes.count("POLLUTED_PATH_LITERAL") == 3
 
 
-def test_layout_guard_git_index_ignored_and_untracked_modes(
-    tmp_path: Path, capsys: Any
-) -> None:
+def test_layout_guard_git_index_ignored_and_untracked_modes(tmp_path: Path, capsys: Any) -> None:
     layout_mod = _load_script("check_layout.py")
 
     def _git(*args: str) -> None:
@@ -376,9 +399,7 @@ def test_repo_hygiene_scans_mjs_files(tmp_path: Path) -> None:
         tmp_path,
         {
             "jlc-extension/precheck_clean.mjs": "export const ok = true;\n",
-            "jlc-extension/precheck_leak.mjs": (
-                "// " + "C:" + "/Users/" + "alice/project\n"
-            ),
+            "jlc-extension/precheck_leak.mjs": ("// " + "C:" + "/Users/" + "alice/project\n"),
         },
     )
     violations = hygiene_mod.check_paths(
