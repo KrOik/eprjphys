@@ -496,6 +496,166 @@ def test_transactional_adapter_rolls_back_snapshot_on_drc_and_validation_failure
     assert epcb2.read_text(encoding="utf-8") == original_text
 
 
+def test_transactional_rollback_handles_exceptions_locks_no_snapshot_and_apply_leak(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    epcb2 = tmp_path / "locked.epcb2"
+    original_text = '{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"u2"}|\n'
+    epcb2.write_text(original_text, encoding="utf-8", newline="\n")
+    orig_sha = compute_sha256(epcb2.read_bytes())
+
+    patch = AdditivePatch(
+        patch_id="p_safe_01",
+        kind=PatchKind.ADD_STITCHING_VIA,
+        net="GND",
+        layer="Inner1_GND",
+        params={"x_mm": 10.0, "y_mm": 10.0, "drill_mm": 0.25, "pad_mm": 0.5},
+        fallback_advice="Fallback advice text.",
+    )
+
+    def ok_drc_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[1] == "invoke":
+            code = cmd[cmd.index("--code") + 1] if "--code" in cmd else ""
+            if "checkDetailed" in code:
+                return _proc(
+                    json.dumps(
+                        {
+                            "ok": True,
+                            "value": {
+                                "state": "passed",
+                                "totalCount": 0,
+                                "failedItems": 0,
+                                "violations": [],
+                            },
+                        }
+                    )
+                )
+        return _proc(json.dumps({"ok": True, "value": True}))
+
+    # 1a. patch_writer mutates disk then raises ValueError -> caught & disk restored!
+    def bad_writer(path: Path, _: AdditivePatch) -> None:
+        path.write_text("PARTIAL_CORRUPT_WRITE", encoding="utf-8")
+        raise ValueError("Invalid record payload")
+
+    adapter1 = LcedaCliAdapter(
+        LcedaCliClient(runner=ok_drc_runner),
+        epcb2_path=epcb2,
+        session_id="sess-1",
+    )
+    res_err = adapter1.apply_patch_transactionally(patch, patch_writer=bad_writer)
+    assert res_err.status == "cli_error"
+    assert res_err.rollback_verified is True
+    assert "ValueError" in res_err.message
+    assert compute_sha256(epcb2.read_bytes()) == orig_sha
+
+    # 1b. Malformed patch params (KeyError) -> caught cleanly as cli_error, no crash
+    bad_patch = AdditivePatch(
+        patch_id="p_bad_params",
+        kind=PatchKind.WIDEN_TRACE,
+        net="VCC",
+        layer="TopLayer",
+        params={},
+    )
+    res_key = adapter1.apply_patch_transactionally(bad_patch)
+    assert res_key.status == "cli_error"
+    assert "KeyError" in res_key.message
+
+    # 2 & 3. DRC fail without snapshot -> rollback_verified MUST be False (never over-claim)
+    drc_calls = {"n": 0}
+
+    def drc_regresses_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[1] == "invoke":
+            code = cmd[cmd.index("--code") + 1] if "--code" in cmd else ""
+            if "checkDetailed" in code:
+                drc_calls["n"] += 1
+                if drc_calls["n"] == 1:
+                    return _proc(
+                        json.dumps(
+                            {
+                                "ok": True,
+                                "value": {
+                                    "state": "passed",
+                                    "totalCount": 0,
+                                    "failedItems": 0,
+                                    "violations": [],
+                                },
+                            }
+                        )
+                    )
+                return _proc(
+                    json.dumps(
+                        {
+                            "ok": True,
+                            "value": {
+                                "state": "failed",
+                                "totalCount": 1,
+                                "failedItems": 0,
+                                "violations": [
+                                    {
+                                        "ruleName": "Clearance",
+                                        "errorType": "clearance",
+                                        "layerIds": [1],
+                                        "position": {"x": 100.0, "y": 100.0},
+                                        "obj1": "v1",
+                                        "obj1Type": "VIA",
+                                        "explanation": "New violation",
+                                        "globalIndex": "g1",
+                                    }
+                                ],
+                            },
+                        }
+                    )
+                )
+            if "rebuildAllCopperRegions" in code:
+                return _proc(json.dumps({"ok": True, "value": {"count": 1}}))
+        return _proc(json.dumps({"ok": True, "value": True}))
+
+    adapter_nosnap = LcedaCliAdapter(
+        LcedaCliClient(runner=drc_regresses_runner),
+        epcb2_path=None,
+        session_id="sess-2",
+    )
+    res_nosnap = adapter_nosnap.apply_patch_transactionally(patch)
+    assert res_nosnap.status == "rolled_back"
+    assert res_nosnap.rollback_verified is False
+
+    # 2b. Windows PermissionError on os.replace during rollback -> no crash, rollback_verified=False
+    drc_calls["n"] = 0
+    adapter_locked = LcedaCliAdapter(
+        LcedaCliClient(runner=drc_regresses_runner),
+        epcb2_path=epcb2,
+        session_id="sess-3",
+    )
+
+    def _raise_perm(src: Any, dst: Any) -> None:
+        raise PermissionError("File locked by editor process")
+
+    monkeypatch.setattr("eprjphys.adapters.lceda_cli.os.replace", _raise_perm)
+    res_locked = adapter_locked.apply_patch_transactionally(patch)
+    assert res_locked.status == "rolled_back"
+    assert res_locked.rollback_verified is False
+    assert "PermissionError" in res_locked.message
+    monkeypatch.undo()
+
+    # 4. apply_patch failing mid-flight pops _snapshots (no leak) & restores mutated disk
+    def invoke_fail_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[1] == "invoke":
+            epcb2.write_text("MUTATED_BEFORE_CRASH", encoding="utf-8")
+            return _proc("", stderr="editor crashed", returncode=1)
+        return _proc(json.dumps({"ok": True, "value": True}))
+
+    adapter_leak = LcedaCliAdapter(
+        LcedaCliClient(runner=invoke_fail_runner),
+        epcb2_path=epcb2,
+        session_id="sess-4",
+    )
+    with pytest.raises(LcedaCliCrashError):
+        adapter_leak.apply_patch(patch)
+    assert patch.patch_id not in adapter_leak._snapshots
+    assert compute_sha256(epcb2.read_bytes()) == orig_sha
+
+
 # ---------------------------------------------------------------------------
 # 2. Full-board high-speed return-path scanner
 # ---------------------------------------------------------------------------

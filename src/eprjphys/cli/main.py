@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -423,6 +424,7 @@ def _build_html_report_data(
     bundle: _BoardAnalysisBundle,
     patch_result: PatchGenerationResult | None = None,
     *,
+    after_bundle: _BoardAnalysisBundle | None = None,
     ambient_temp_c: float = 25.0,
 ) -> HtmlReportData:
     ir = bundle.ir_result
@@ -521,36 +523,46 @@ def _build_html_report_data(
     )
 
     comparison: BeforeAfterComparison | None = None
-    if patch_result is not None:
+    if patch_result is not None and after_bundle is not None:
         patch_entries = [
             PatchStatusEntry(
                 patch_id=p.patch_id,
                 kind=p.kind.value,
                 net=p.net,
                 layer=p.layer,
-                status="dry_run",
+                status="applied",
                 new_drc_errors=0,
                 summary=p.rationale,
             )
             for p in patch_result.patches
         ]
-        peak_t = (
+        before_peak_t = (
             bundle.coupled_result.peak_temp_c if bundle.coupled_result is not None else None
         )
-        rp_cnt = (
+        after_peak_t = (
+            after_bundle.coupled_result.peak_temp_c
+            if after_bundle.coupled_result is not None
+            else None
+        )
+        before_rp_cnt = (
             len(bundle.return_path_report.crossings)
             if bundle.return_path_report is not None
             else 0
         )
+        after_rp_cnt = (
+            len(after_bundle.return_path_report.crossings)
+            if after_bundle.return_path_report is not None
+            else 0
+        )
         comparison = BeforeAfterComparison(
             before_max_ir_drop_mv=ir.max_ir_drop_v * 1e3,
-            after_max_ir_drop_mv=ir.max_ir_drop_v * 1e3,
-            before_peak_temp_c=peak_t,
-            after_peak_temp_c=peak_t,
+            after_max_ir_drop_mv=after_bundle.ir_result.max_ir_drop_v * 1e3,
+            before_peak_temp_c=before_peak_t,
+            after_peak_temp_c=after_peak_t,
             before_peak_j_a_per_mm2=ir.peak_current_density_a_per_mm2,
-            after_peak_j_a_per_mm2=ir.peak_current_density_a_per_mm2,
-            before_return_crossings=rp_cnt,
-            after_return_crossings=rp_cnt,
+            after_peak_j_a_per_mm2=after_bundle.ir_result.peak_current_density_a_per_mm2,
+            before_return_crossings=before_rp_cnt,
+            after_return_crossings=after_rp_cnt,
             patch_entries=patch_entries,
             downgrade_advice=list(patch_result.downgrade_advice),
         )
@@ -805,6 +817,8 @@ def _cmd_patch(
         "board_name": bundle.board.name,
         "target_net": bundle.target_net,
         "dry_run": not apply,
+        "applied": False,
+        "apply_status": "dry_run_only" if not apply else "not_applied",
         "proposed_count": len(patch_res.patches),
         "downgrade_count": len(patch_res.downgrade_advice),
         "patches": [
@@ -835,6 +849,7 @@ def _cmd_patch(
     if apply:
         cli_status = inspect_lceda_cli()
         epcb2 = _resolve_epcb2_file(board_path)
+        result["applied"] = False
         if not cli_status.available or not cli_status.meets_minimum:
             result["apply_status"] = "blocked_cli_unavailable"
             result["apply_note"] = cli_status.note
@@ -844,10 +859,11 @@ def _cmd_patch(
                 "Transactional --apply requires an extracted .eprj3 directory or .epcb2 file."
             )
         else:
-            result["apply_status"] = "ready_for_transactional_gate"
+            result["apply_status"] = "not_applied_preview_only"
             result["apply_note"] = (
-                f"Verified lceda-pro {cli_status.version_text} on {epcb2.name}; "
-                "use LcedaCliAdapter.apply_patch_transactionally() for live session execution."
+                f"No files were modified. Verified lceda-pro {cli_status.version_text} on "
+                f"{epcb2.name}; call LcedaCliAdapter.apply_patch_transactionally() for live "
+                "transactional execution."
             )
 
     if out_json is not None:
@@ -943,75 +959,84 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.command == "version":
-        print(__version__)
-        return 0
-    if args.command == "doctor":
-        print(json.dumps(_cmd_doctor(), indent=2, ensure_ascii=False))
-        return 0
-    if args.command == "bench":
-        print(json.dumps(_cmd_bench(), indent=2, ensure_ascii=False))
-        return 0
-    if args.command == "draft-intent":
-        result = _cmd_draft_intent(args.input_path, args.output)
-        print(json.dumps(result, indent=2, ensure_ascii=False))
-        return 0
-    if args.command == "validate":
-        result = _cmd_validate(args.board, with_cli=args.with_cli)
-        print(json.dumps(result, indent=2, ensure_ascii=False))
-        return 0
-    if args.command == "analyze":
-        result = _cmd_analyze(
-            args.board,
-            net=args.net,
-            intent_path=args.intent,
-            source_refs=_parse_csv_refs(args.source_refs),
-            sink_refs=_parse_csv_refs(args.sink_refs),
-            voltage_v=args.voltage,
-            current_a=args.current,
-            dx_mm=args.dx_mm,
-            coupled=args.coupled,
-            ambient_temp_c=args.ambient_c,
-            skip_return_path=args.skip_return_path,
-            top_n=args.top_n,
-            out_json=args.out_json,
-        )
-        print(json.dumps(result, indent=2, ensure_ascii=False))
-        return 0
-    if args.command == "report":
-        result = _cmd_report(
-            args.board,
-            args.output,
-            net=args.net,
-            intent_path=args.intent,
-            source_refs=_parse_csv_refs(args.source_refs),
-            sink_refs=_parse_csv_refs(args.sink_refs),
-            voltage_v=args.voltage,
-            current_a=args.current,
-            dx_mm=args.dx_mm,
-            coupled=args.coupled,
-            ambient_temp_c=args.ambient_c,
-            skip_return_path=args.skip_return_path,
-            top_n=args.top_n,
-        )
-        print(json.dumps(result, indent=2, ensure_ascii=False))
-        return 0
-    if args.command == "patch":
-        result = _cmd_patch(
-            args.board,
-            net=args.net,
-            intent_path=args.intent,
-            source_refs=_parse_csv_refs(args.source_refs),
-            sink_refs=_parse_csv_refs(args.sink_refs),
-            voltage_v=args.voltage,
-            current_a=args.current,
-            dx_mm=args.dx_mm,
-            coupled=args.coupled,
-            ambient_temp_c=args.ambient_c,
-            skip_return_path=args.skip_return_path,
-            apply=args.apply,
-            out_json=args.out_json,
-        )
-        print(json.dumps(result, indent=2, ensure_ascii=False))
-        return 0
-    return 1
+    try:
+        if args.command == "version":
+            print(__version__)
+            return 0
+        if args.command == "doctor":
+            print(json.dumps(_cmd_doctor(), indent=2, ensure_ascii=False))
+            return 0
+        if args.command == "bench":
+            print(json.dumps(_cmd_bench(), indent=2, ensure_ascii=False))
+            return 0
+        if args.command == "draft-intent":
+            result = _cmd_draft_intent(args.input_path, args.output)
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 0
+        if args.command == "validate":
+            result = _cmd_validate(args.board, with_cli=args.with_cli)
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 0
+        if args.command == "analyze":
+            result = _cmd_analyze(
+                args.board,
+                net=args.net,
+                intent_path=args.intent,
+                source_refs=_parse_csv_refs(args.source_refs),
+                sink_refs=_parse_csv_refs(args.sink_refs),
+                voltage_v=args.voltage,
+                current_a=args.current,
+                dx_mm=args.dx_mm,
+                coupled=args.coupled,
+                ambient_temp_c=args.ambient_c,
+                skip_return_path=args.skip_return_path,
+                top_n=args.top_n,
+                out_json=args.out_json,
+            )
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 0
+        if args.command == "report":
+            result = _cmd_report(
+                args.board,
+                args.output,
+                net=args.net,
+                intent_path=args.intent,
+                source_refs=_parse_csv_refs(args.source_refs),
+                sink_refs=_parse_csv_refs(args.sink_refs),
+                voltage_v=args.voltage,
+                current_a=args.current,
+                dx_mm=args.dx_mm,
+                coupled=args.coupled,
+                ambient_temp_c=args.ambient_c,
+                skip_return_path=args.skip_return_path,
+                top_n=args.top_n,
+            )
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 0
+        if args.command == "patch":
+            result = _cmd_patch(
+                args.board,
+                net=args.net,
+                intent_path=args.intent,
+                source_refs=_parse_csv_refs(args.source_refs),
+                sink_refs=_parse_csv_refs(args.sink_refs),
+                voltage_v=args.voltage,
+                current_a=args.current,
+                dx_mm=args.dx_mm,
+                coupled=args.coupled,
+                ambient_temp_c=args.ambient_c,
+                skip_return_path=args.skip_return_path,
+                apply=args.apply,
+                out_json=args.out_json,
+            )
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 0
+        return 1
+    except Exception as exc:
+        err_payload = {
+            "ok": False,
+            "error": str(exc),
+            "error_type": type(exc).__name__,
+        }
+        print(json.dumps(err_payload, indent=2, ensure_ascii=False), file=sys.stderr)
+        return 1

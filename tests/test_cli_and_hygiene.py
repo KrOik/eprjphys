@@ -228,9 +228,11 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     )
     patch_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
     assert patch_out["dry_run"] is True
+    assert patch_out["applied"] is False
+    assert patch_out["apply_status"] == "dry_run_only"
     assert patch_out["proposed_count"] >= 1
 
-    # 5. CLI report (interactive single-file offline HTML)
+    # 5. CLI report (interactive single-file offline HTML; must not fabricate after=before delta)
     out_html = tmp_path / "interactive_report.html"
     assert (
         cli_main(
@@ -259,10 +261,12 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     html_text = out_html.read_text(encoding="utf-8")
     assert "http://" not in html_text
     assert "https://" not in html_text
+    assert "No patch comparison run attached to this report." in html_text
 
-    # 6. MCP coarse tool dispatch
+    # 6. MCP coarse tool dispatch + security/error envelopes
     assert len(TOOL_MANIFEST) == 7
     mcp_val = dispatch_tool("eprjphys_validate", {"board_path": str(pub_fixture)})
+    assert mcp_val["ok"] is True
     assert mcp_val["copper_layers"] == 4
     mcp_ana = dispatch_tool(
         "eprjphys_analyze",
@@ -275,6 +279,7 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
             "dx_mm": 0.5,
         },
     )
+    assert mcp_ana["ok"] is True
     assert mcp_ana["active_cell_count"] > 0
     mcp_patch = dispatch_tool(
         "eprjphys_propose_patch",
@@ -287,7 +292,9 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
             "dx_mm": 0.5,
         },
     )
+    assert mcp_patch["ok"] is True
     assert mcp_patch["dry_run"] is True
+    assert mcp_patch["applied"] is False
     mcp_rep_path = tmp_path / "mcp_report.html"
     mcp_rep = dispatch_tool(
         "eprjphys_report",
@@ -301,4 +308,30 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
             "dx_mm": 0.5,
         },
     )
+    assert mcp_rep["ok"] is True
     assert Path(mcp_rep["output_html"]).is_file()
+
+    # MCP security & structured error envelopes
+    bad_trav = dispatch_tool(
+        "eprjphys_report",
+        {"board_path": str(fixture), "output_html": str(tmp_path / ".." / "escape.html")},
+    )
+    assert bad_trav["ok"] is False
+    assert bad_trav["error_type"] == "ValueError"
+
+    bad_ext = dispatch_tool(
+        "eprjphys_draft_intent",
+        {"input_path": str(fixture), "output_yaml": str(tmp_path / "evil.py")},
+    )
+    assert bad_ext["ok"] is False
+    assert bad_ext["error_type"] == "ValueError"
+
+    bad_tool = dispatch_tool("eprjphys_nonexistent")
+    assert bad_tool["ok"] is False
+    assert bad_tool["error_type"] == "KeyError"
+
+    # CLI clean error envelope (non-zero exit, structured stderr JSON, no raw traceback)
+    rc = cli_main(["validate", str(tmp_path / "does_not_exist.eprj3")])
+    assert rc == 1
+    err_json = json.loads(capsys.readouterr().err)  # type: ignore[attr-defined]
+    assert err_json["ok"] is False

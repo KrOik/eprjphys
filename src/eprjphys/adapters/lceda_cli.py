@@ -800,24 +800,44 @@ class LcedaCliAdapter:
         return BoardGeometry(name=project_path.stem, source_eda="jlc-eprj3")
 
     def apply_patch(self, patch: AdditivePatch) -> None:
+        snap: FileSnapshot | None = None
         if self._epcb2_path is not None and self._epcb2_path.is_file():
-            self._snapshots[patch.patch_id] = capture_snapshot(self._epcb2_path)
+            snap = capture_snapshot(self._epcb2_path)
+            self._snapshots[patch.patch_id] = snap
 
-        sid = self._ensure_session()
-        code, args = _build_patch_invoke_script(patch)
-        self._client.invoke(sid, f"patch:{patch.kind.value}", args=args, code=code)
-        if self._auto_repour:
-            self._client.rebuild_copper_pours(sid)
-        self._client.save_document(sid)
+        invoked = False
+        try:
+            sid = self._ensure_session()
+            code, args = _build_patch_invoke_script(patch)
+            self._client.invoke(sid, f"patch:{patch.kind.value}", args=args, code=code)
+            invoked = True
+            if self._auto_repour:
+                self._client.rebuild_copper_pours(sid)
+            self._client.save_document(sid)
 
-        if self._epcb2_path is not None and self._epcb2_path.is_file():
-            validation = self._client.validate_format(self._epcb2_path)
-            if not validation.ok:
-                self.rollback_patch(patch)
-                first = validation.problems[0].message if validation.problems else "schema error"
-                raise LcedaValidationError(
-                    f"Post-patch format validate failed ({validation.error_count} errors): {first}"
-                )
+            if self._epcb2_path is not None and self._epcb2_path.is_file():
+                validation = self._client.validate_format(self._epcb2_path)
+                if not validation.ok:
+                    first = (
+                        validation.problems[0].message if validation.problems else "schema error"
+                    )
+                    raise LcedaValidationError(
+                        f"Post-patch format validate failed ({validation.error_count} errors): "
+                        f"{first}"
+                    )
+        except Exception:
+            popped = self._snapshots.pop(patch.patch_id, None) or snap
+            if popped is not None:
+                with contextlib.suppress(OSError):
+                    restore_snapshot(popped)
+            if invoked and self._session_id is not None:
+                with contextlib.suppress(LcedaCliError):
+                    self._client.invoke(
+                        self._session_id,
+                        LCEDA_API_METHODS["doc_undo_last_command_group"],
+                        code="return await eda.pcb_Document.undoLastCommandGroup();",
+                    )
+            raise
 
     def rollback_patch(self, patch: AdditivePatch) -> None:
         snap = self._snapshots.pop(patch.patch_id, None)
@@ -859,15 +879,46 @@ class LcedaCliAdapter:
             )
 
         snapshot: FileSnapshot | None = None
-        if self._epcb2_path is not None and self._epcb2_path.is_file():
-            snapshot = capture_snapshot(self._epcb2_path)
+        sid: str | None = None
+        invoked_editor = False
 
-        def _restore_disk() -> bool:
+        def _restore_disk() -> tuple[bool, str | None]:
             if snapshot is None:
-                return False
-            return restore_snapshot(snapshot)
+                return False, None
+            try:
+                verified = restore_snapshot(snapshot)
+            except OSError as restore_exc:
+                return (
+                    False,
+                    f"Disk snapshot restore failed ({type(restore_exc).__name__}): {restore_exc}",
+                )
+            if not verified:
+                return False, "Disk snapshot SHA-256 verification mismatch after restore."
+            return True, None
+
+        def _best_effort_undo_or_abort(abort_session: bool = False) -> None:
+            if sid is None:
+                return
+            if invoked_editor and patch_writer is None:
+                with contextlib.suppress(LcedaCliError):
+                    self._client.invoke(
+                        sid,
+                        LCEDA_API_METHODS["doc_undo_last_command_group"],
+                        code="return await eda.pcb_Document.undoLastCommandGroup();",
+                    )
+            if abort_session and self._owns_session:
+                with contextlib.suppress(LcedaCliError):
+                    self._client.abort_session(sid)
+                self._session_id = None
+                self._owns_session = False
+
+        def _with_restore_note(base_msg: str, restore_err: str | None) -> str:
+            return f"{base_msg} [{restore_err}]" if restore_err else base_msg
 
         try:
+            if self._epcb2_path is not None and self._epcb2_path.is_file():
+                snapshot = capture_snapshot(self._epcb2_path)
+
             sid = self._ensure_session()
             baseline = self._client.run_detailed_drc(sid)
 
@@ -878,12 +929,14 @@ class LcedaCliAdapter:
             else:
                 code, args = _build_patch_invoke_script(patch)
                 self._client.invoke(sid, f"patch:{patch.kind.value}", args=args, code=code)
+                invoked_editor = True
                 self._client.save_document(sid)
 
             if self._epcb2_path is not None and self._epcb2_path.is_file():
                 val = self._client.validate_format(self._epcb2_path)
                 if not val.ok:
-                    restored = _restore_disk()
+                    _best_effort_undo_or_abort()
+                    restored, restore_err = _restore_disk()
                     first = val.problems[0].message if val.problems else "format validation error"
                     return TransactionalPatchResult(
                         patch_id=patch.patch_id,
@@ -892,7 +945,10 @@ class LcedaCliAdapter:
                         baseline_drc_errors=baseline.error_count,
                         after_drc_errors=baseline.error_count,
                         rollback_verified=restored,
-                        message=f"Format validation failed ({val.error_count} errors): {first}",
+                        message=_with_restore_note(
+                            f"Format validation failed ({val.error_count} errors): {first}",
+                            restore_err,
+                        ),
                     )
 
             repour_count = 0
@@ -904,14 +960,8 @@ class LcedaCliAdapter:
             new_errors = [item for item in new_issues if item.severity.lower() == "error"]
 
             if new_errors or (baseline.passed and not after.passed):
-                restored = _restore_disk()
-                if patch_writer is None:
-                    with contextlib.suppress(LcedaCliError):
-                        self._client.invoke(
-                            sid,
-                            LCEDA_API_METHODS["doc_undo_last_command_group"],
-                            code="return await eda.pcb_Document.undoLastCommandGroup();",
-                        )
+                _best_effort_undo_or_abort()
+                restored, restore_err = _restore_disk()
                 return TransactionalPatchResult(
                     patch_id=patch.patch_id,
                     status="rolled_back",
@@ -920,8 +970,8 @@ class LcedaCliAdapter:
                     baseline_drc_errors=baseline.error_count,
                     after_drc_errors=after.error_count,
                     new_drc_issues=new_errors or new_issues,
-                    rollback_verified=restored if snapshot is not None else True,
-                    message=patch.fallback_advice,
+                    rollback_verified=restored,
+                    message=_with_restore_note(patch.fallback_advice, restore_err),
                 )
 
             self._client.save_document(sid)
@@ -937,12 +987,13 @@ class LcedaCliAdapter:
                 message=f"Applied {patch.kind.value} cleanly with 0 new DRC errors.",
             )
 
-        except (LcedaCliTimeoutError, LcedaCliCrashError) as exc:
-            restored = _restore_disk()
+        except Exception as exc:
+            _best_effort_undo_or_abort(abort_session=isinstance(exc, LcedaCliTimeoutError))
+            restored, restore_err = _restore_disk()
             return TransactionalPatchResult(
                 patch_id=patch.patch_id,
                 status="cli_error",
                 validation_ok=False,
                 rollback_verified=restored,
-                message=f"{type(exc).__name__}: {exc}",
+                message=_with_restore_note(f"{type(exc).__name__}: {exc}", restore_err),
             )

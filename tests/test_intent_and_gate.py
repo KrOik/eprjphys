@@ -103,3 +103,48 @@ def test_patch_gate_applies_clean_patch_and_rolls_back_drc_conflict() -> None:
     assert congested_adapter.applied == []
     assert congested_adapter.rolled_back == ["p_widen_01"]
     assert rolled.advice is not None and "2 oz" in rolled.advice
+
+
+def test_patch_gate_rolls_back_on_swapped_drc_issue_and_drc_exception() -> None:
+    patch = AdditivePatch(
+        patch_id="p_via_02",
+        kind=PatchKind.ADD_STITCHING_VIA,
+        net="GND",
+        layer="Top",
+        params={"x_mm": 5.0, "y_mm": 5.0},
+        fallback_advice="Route around keepout.",
+    )
+
+    class _SwappedIssueAdapter(_MockBoardAdapter):
+        def run_drc(self) -> DrcReport:
+            if not self.applied:
+                return DrcReport(
+                    passed=False,
+                    issues=[
+                        DrcIssue(rule="silk", severity="error", message="A", x_mm=1.0, y_mm=1.0)
+                    ],
+                )
+            return DrcReport(
+                passed=False,
+                issues=[
+                    DrcIssue(rule="clearance", severity="error", message="B", x_mm=5.0, y_mm=5.0)
+                ],
+            )
+
+    swapped = _SwappedIssueAdapter(fail_on_patch=False)
+    out = PatchGate(swapped).execute(patch)
+    assert out.status == "rolled_back"
+    assert out.new_drc_errors == 1
+    assert swapped.rolled_back == ["p_via_02"]
+
+    class _CrashingDrcAdapter(_MockBoardAdapter):
+        def run_drc(self) -> DrcReport:
+            if self.applied:
+                raise RuntimeError("DRC process crashed")
+            return DrcReport(passed=True, issues=[])
+
+    crashing = _CrashingDrcAdapter(fail_on_patch=False)
+    out2 = PatchGate(crashing).execute(patch)
+    assert out2.status == "rolled_back"
+    assert crashing.rolled_back == ["p_via_02"]
+    assert out2.advice is not None and "DRC process crashed" in out2.advice
