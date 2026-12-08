@@ -1,0 +1,4 @@
+{"type":"DOCHEAD","ticket":1}||{"docType":"FOOTPRINT","uuid":"fp_ic"}|
+{"type":"PAD","ticket":2,"id":"p1"}||{"layerId":1,"num":"1","centerX":100,"centerY":50,"defaultPad":{"padType":"RECT","width":40,"height":40},"hole":null,"plated":true}|
+{"type":"PAD","ticket":3,"id":"p2"}||{"layerId":12,"num":"2","centerX":-100,"centerY":50,"defaultPad":{"padType":"ROUND","width":60,"height":60},"hole":{"holeType":"ROUND","width":32,"height":32},"plated":true}|
+{"type":"PAD","ticket":4,"id":"p3"}||{"layerId":12,"num":"3","centerX":0,"centerY":-80,"defaultPad":{"padType":"ROUND","width":80,"height":80},"hole":{"holeType":"ROUND","width":60,"height":60},"plated":false}|

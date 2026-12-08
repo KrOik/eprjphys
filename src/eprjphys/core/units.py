@@ -36,6 +36,19 @@ def oz_to_m(weight_oz: float) -> float:
     return float(weight_oz) * OZ_TO_METERS
 
 
-def epcb2_units_to_mm(value_raw: float, unit_mil: float = 10.0) -> float:
-    """Convert raw .epcb2 coordinate units (default 10 mil) to millimeters."""
+# JLC EDA Pro on-disk PCB coordinates use 1 mil (0.0254 mm), whereas cached
+# POURED copper fill contours use editor internal 10 mil (0.254 mm) units.
+EPCB2_UNIT_MIL: float = 1.0
+EPCB2_POURED_UNIT_MIL: float = 10.0
+
+
+def epcb2_units_to_mm(value_raw: float, unit_mil: float = EPCB2_UNIT_MIL) -> float:
+    """Convert raw .epcb2 / .epru PCB coordinate units (default 1 mil) to millimeters."""
+    return float(value_raw) * unit_mil * MIL_TO_MM
+
+
+def epcb2_poured_units_to_mm(
+    value_raw: float, unit_mil: float = EPCB2_POURED_UNIT_MIL
+) -> float:
+    """Convert cached POURED contour coordinates (default 10 mil) to millimeters."""
     return float(value_raw) * unit_mil * MIL_TO_MM
