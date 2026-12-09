@@ -21,7 +21,7 @@ This fetches and verifies both the local Windows engine and `eprjphys.eext`.
 ### Option 2: Manual Download from GitHub Releases
 
 1. Download `eprjphys.eext` from:
-   `https://github.com/KrOik/eprjphys/releases/download/v0.1.0/eprjphys.eext`
+   `https://github.com/KrOik/eprjphys/releases/download/v0.1.1/eprjphys.eext`
 2. Verify its SHA-256 digest against `release-manifest.json`.
 3. Open **JLC EDA Pro 4.1+** -> **扩展 (Extensions)** -> **扩展管理器 (Extension Manager)**
    -> **导入扩展 (Import Extension)** and select `eprjphys.eext`.

@@ -3,7 +3,7 @@
   "uuid": "e7a4c910f2b84d3ea6158c3b90d72f14",
   "displayName": "EprjPhys 电热与回流预检",
   "description": "本地确定性 2.5D 板级直流压降、过孔载流、电热耦合与高速跨分割预检插件（含自由空间补孔与原生 DRC 事务门控）",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "EprjPhys",
   "engines": {
     "eda": "^4.1.0"

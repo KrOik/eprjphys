@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-FACADE_VERSION = "0.1.0"
+FACADE_VERSION = "0.1.1"
 ENGINE_ARTIFACT_KEY = "windows_engine"
 DEFAULT_ENGINE_FILENAME = "eprjphys-engine-win-x64.zip"
 DEFAULT_ENGINE_EXE = "eprjphys.exe"
