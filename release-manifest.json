@@ -2,22 +2,22 @@
   "schema_version": 1,
   "version": "0.1.0",
   "tag": "v0.1.0",
-  "profile": "balanced",
+  "profile": "hardened",
   "release_base_url": "https://github.com/KrOik/eprjphys/releases/download",
-  "generated_at": "2026-12-09T11:17:24.265187Z",
+  "generated_at": "2026-12-09T11:57:25.277954Z",
   "artifacts": {
     "windows_engine": {
       "filename": "eprjphys-engine-win-x64.zip",
       "url": "https://github.com/KrOik/eprjphys/releases/download/v0.1.0/eprjphys-engine-win-x64.zip",
-      "sha256": "90af4faa50719b74ef1e7e2b5fb5dadf24c12c4e366b79d7f0747e55eedb6bdc",
-      "size_bytes": 42840141,
+      "sha256": "c856d91cdb7ca58f86555ba48fa81164a4202be4f5ae977d6e11d77ff547a858",
+      "size_bytes": 39392667,
       "entrypoint": "eprjphys.exe"
     },
     "jlc_extension": {
       "filename": "eprjphys.eext",
       "url": "https://github.com/KrOik/eprjphys/releases/download/v0.1.0/eprjphys.eext",
-      "sha256": "b180686625958b2050674c2af009d93e79bcd865894e6b591ea56baec340651c",
-      "size_bytes": 417020
+      "sha256": "05c9ab5e68b841db4c44669fe19aca5295534ab34a6fdc4e8661a28cad9de7dd",
+      "size_bytes": 582704
     }
   }
 }
