@@ -516,6 +516,7 @@ canvas { display: block; width: 100%; height: 100%; }
   justify-content: space-between; pointer-events: none; z-index: 6;
 }
 .swipe-tags.visible { display: flex; }
+.swipe-tags .pane-tag { position: static; }
 .hover-hud {
   display: none; position: absolute; pointer-events: none; z-index: 20;
   background: rgba(15,23,42,0.95); border: 1px solid var(--accent);

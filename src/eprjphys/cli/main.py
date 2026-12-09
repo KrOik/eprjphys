@@ -1317,7 +1317,7 @@ def build_parser() -> argparse.ArgumentParser:
     vcs_diff_p.add_argument("--intent", type=Path, default=None, help="Optional power-intent.yaml.")
     vcs_diff_p.add_argument("--top-k", type=int, default=20, help="Top-K ECN items in summary.")
     vcs_diff_p.add_argument(
-        "--out-html", type=Path, default=None, help="Write 100% offline 2D visual diff HTML."
+        "--out-html", type=Path, default=None, help="Write 100%% offline 2D visual diff HTML."
     )
     vcs_diff_p.add_argument(
         "--out-md", type=Path, default=None, help="Write ECN Markdown summary report."
@@ -1417,7 +1417,7 @@ def build_parser() -> argparse.ArgumentParser:
     ci_run_p.add_argument(
         "--visual-diff",
         action="store_true",
-        help="Also generate 100% offline visual-diff.html inside --out-dir.",
+        help="Also generate 100%% offline visual-diff.html inside --out-dir.",
     )
     ci_run_p.add_argument(
         "--sarif", type=Path, default=None, help="Explicit output path for SARIF 2.1.0 JSON."

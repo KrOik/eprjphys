@@ -745,3 +745,174 @@ def test_vcs_ci_security_loopback_and_envelope_framing(tmp_path: Path) -> None:
         unpacked = unpack_envelope(raw_env)
         assert unpacked["ok"] is True
         assert ".woodpecker.yml" in unpacked["workflows"]
+
+
+def test_vcs_diff_and_ci_run_auto_discover_manifest_and_intent(tmp_path: Path) -> None:
+    repo_root = tmp_path / "auto_manifest_repo"
+    repo_root.mkdir()
+    board_file = repo_root / "board.kicad_pcb"
+    board_file.write_text(KICAD_BASE_BOARD, encoding="utf-8")
+
+    (repo_root / "power-intent.yaml").write_text(
+        "\n".join(
+            [
+                'schema_version: "0.1"',
+                "ambient_temp_c: 25.0",
+                "ground_nets:",
+                "  - GND",
+                "rails:",
+                '  - net: "VDD_3V3"',
+                "    nominal_voltage_v: 3.3",
+                "    max_current_a: 2.0",
+                "    source_refs: [U1]",
+                "    load_refs: [U2]",
+                "    confirmed: true",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    (repo_root / "eprjphys.yaml").write_text(
+        "\n".join(
+            [
+                "schema_version: eprjphys/manifest/v1",
+                "project:",
+                "  name: auto-discovered-project",
+                "  board: board.kicad_pcb",
+                "  intent: power-intent.yaml",
+                "targets:",
+                "  physics-full:",
+                "    stages: [integrity, bom_netlist, semantic_diff, physics, constraints]",
+                "    dx_mm: 0.5",
+                "    coupled: true",
+                "    include_return_path: true",
+                "    include_impedance: true",
+                "gates:",
+                "  max_ir_drop_mv: 500.0",
+                "  max_temp_rise_c: 200.0",
+                "constraints: {}",
+                "waivers: []",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    override_manifest = tmp_path / "override_manifest.yaml"
+    override_manifest.write_text(
+        "\n".join(
+            [
+                "schema_version: eprjphys/manifest/v1",
+                "project:",
+                "  name: explicit-override-project",
+                "  board: board.kicad_pcb",
+                "targets:",
+                "  physics-full:",
+                "    stages: [integrity, bom_netlist, semantic_diff, physics, constraints]",
+                "    dx_mm: 0.5",
+                "    coupled: false",
+                "gates:",
+                "  max_ir_drop_mv: 500.0",
+                "constraints: {}",
+                "waivers: []",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    with _running_bridge(tmp_path) as base_url:
+        st, _, _ = _post_json(base_url, "/api/v1/vcs/init", {"repo_root": str(repo_root)})
+        assert st == 200
+        st, _, c1 = _post_json(
+            base_url,
+            "/api/v1/vcs/commit",
+            {
+                "repo_root": str(repo_root),
+                "board_path": "board.kicad_pcb",
+                "message": "rev1",
+                "author": "alice",
+            },
+        )
+        assert st == 200
+        c1_id = c1["commit"]["commit_id"]
+
+        board_file.write_text(KICAD_HEAD_BOARD, encoding="utf-8")
+        st, _, c2 = _post_json(
+            base_url,
+            "/api/v1/vcs/commit",
+            {
+                "repo_root": str(repo_root),
+                "board_path": "board.kicad_pcb",
+                "message": "rev2",
+                "author": "alice",
+            },
+        )
+        assert st == 200
+        c2_id = c2["commit"]["commit_id"]
+
+        # 1) POST /api/v1/ci/run auto-discovers eprjphys.yaml + power-intent.yaml
+        st, _, ci_auto = _post_json(
+            base_url,
+            "/api/v1/ci/run",
+            {
+                "board_path": "board.kicad_pcb",
+                "repo_root": str(repo_root),
+                "target": "physics-full",
+                "base_ref": c1_id,
+                "commit_id": c2_id,
+            },
+        )
+        assert st == 200
+        report = ci_auto["report"]
+        assert report["project"] == "auto-discovered-project"
+        assert report["metrics"].get("worst_temp_rise_c") is not None
+
+        # 2) Explicit manifest_path override still takes precedence
+        st, _, ci_override = _post_json(
+            base_url,
+            "/api/v1/ci/run",
+            {
+                "board_path": "board.kicad_pcb",
+                "repo_root": str(repo_root),
+                "manifest_path": str(override_manifest),
+                "target": "physics-full",
+            },
+        )
+        assert st == 200
+        assert ci_override["report"]["project"] == "explicit-override-project"
+        assert ci_override["report"]["metrics"].get("worst_temp_rise_c") is None
+
+        # 3) POST /api/v1/vcs/diff without manifest_path/intent/coupled auto-discovers coupled=True
+        st, _, diff_auto = _post_json(
+            base_url,
+            "/api/v1/vcs/diff",
+            {
+                "repo_root": str(repo_root),
+                "base_ref": c1_id,
+                "head_ref": c2_id,
+                "include_physics": True,
+            },
+        )
+        assert st == 200
+        metrics_auto = {item["metric"] for item in diff_auto["physics_attribution"]}
+        assert "ir_drop_mv" in metrics_auto
+        assert "peak_temp_c" in metrics_auto
+
+        # 4) Explicit coupled=False override is respected on /api/v1/vcs/diff
+        st, _, diff_override = _post_json(
+            base_url,
+            "/api/v1/vcs/diff",
+            {
+                "repo_root": str(repo_root),
+                "base_ref": c1_id,
+                "head_ref": c2_id,
+                "include_physics": True,
+                "coupled": False,
+            },
+        )
+        assert st == 200
+        metrics_override = {item["metric"] for item in diff_override["physics_attribution"]}
+        assert "ir_drop_mv" in metrics_override
+        assert "peak_temp_c" not in metrics_override

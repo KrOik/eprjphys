@@ -173,8 +173,10 @@ from eprjphys.vcs.ci_runner import (
     run_ci_pipeline,
 )
 from eprjphys.vcs.manifest import (
+    default_manifest,
     generate_ci_workflow_templates,
     generate_starter_manifest,
+    load_manifest,
 )
 from eprjphys.vcs.semantic_diff import (
     attach_physics_diff,
@@ -5600,6 +5602,11 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         board_path_raw = _vcs_require_str(data, "board_path")
         repo_root = _vcs_opt_str(data, "repo_root")
         manifest_path_raw = _vcs_opt_str(data, "manifest_path")
+        intent_raw = (
+            _vcs_opt_str(data, "intent")
+            or _vcs_opt_str(data, "power_intent")
+            or _vcs_opt_str(data, "intent_path")
+        )
         target = _vcs_opt_str(data, "target", "pr-fast") or "pr-fast"
         base_board_raw = _vcs_opt_str(data, "base_board")
         base_ref = _vcs_opt_str(data, "base_ref")
@@ -5610,11 +5617,30 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
         base_root = Path(repo_root).resolve() if repo_root is not None else None
         board_p = _vcs_resolve_path(board_path_raw, base_root)
-        manifest_p = (
-            _vcs_resolve_path(manifest_path_raw, base_root)
-            if manifest_path_raw is not None
-            else None
-        )
+        manifest_p = _vcs_discover_manifest_path(manifest_path_raw, base_root)
+        manifest_obj = None
+        if intent_raw is not None:
+            resolved_intent = _vcs_resolve_path(intent_raw, base_root)
+            if manifest_p is not None and manifest_p.is_file():
+                with contextlib.suppress(Exception):
+                    manifest_obj = load_manifest(manifest_p)
+                    manifest_obj.project.intent = str(resolved_intent)
+            elif manifest_p is None:
+                manifest_obj = default_manifest(board_path=board_p.name)
+                manifest_obj.project.intent = str(resolved_intent)
+        elif base_root is not None:
+            fallback_intent = base_root / "power-intent.yaml"
+            if fallback_intent.is_file():
+                if manifest_p is None:
+                    manifest_obj = default_manifest(board_path=board_p.name)
+                    manifest_obj.project.intent = str(fallback_intent)
+                elif manifest_p.is_file():
+                    with contextlib.suppress(Exception):
+                        loaded_m = load_manifest(manifest_p)
+                        if not loaded_m.project.intent:
+                            loaded_m.project.intent = str(fallback_intent)
+                            manifest_obj = loaded_m
+
         base_p = (
             _vcs_resolve_path(base_board_raw, base_root) if base_board_raw is not None else None
         )
@@ -5628,6 +5654,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             report = run_ci_pipeline(
                 board_p,
                 manifest_path=manifest_p,
+                manifest=manifest_obj,
                 target=target,
                 base_board=base_p,
                 repo_root=repo_root,
@@ -5738,6 +5765,49 @@ def _vcs_resolve_path(raw_path: str, repo_root: Path | None = None) -> Path:
     return candidate
 
 
+def _vcs_discover_manifest_path(
+    manifest_path_raw: str | None,
+    repo_root: Path | None,
+) -> Path | None:
+    if manifest_path_raw is not None:
+        return _vcs_resolve_path(manifest_path_raw, repo_root)
+    if repo_root is not None:
+        candidate = repo_root / "eprjphys.yaml"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _vcs_discover_intent_path(
+    intent_raw: str | None,
+    *,
+    manifest_path: Path | None,
+    manifest_intent: str | None,
+    repo_root: Path | None,
+) -> Path | None:
+    if intent_raw is not None:
+        return _vcs_resolve_path(intent_raw, repo_root)
+    if manifest_intent:
+        raw = Path(manifest_intent)
+        if raw.is_absolute():
+            if raw.is_file():
+                return raw
+        else:
+            if manifest_path is not None:
+                cand = manifest_path.parent / raw
+                if cand.is_file():
+                    return cand
+            if repo_root is not None:
+                cand = repo_root / raw
+                if cand.is_file():
+                    return cand
+    if repo_root is not None:
+        cand = repo_root / "power-intent.yaml"
+        if cand.is_file():
+            return cand
+    return None
+
+
 def _vcs_safe_checkout_name(relpath: Any, *, fallback: str) -> str:
     raw = str(relpath or "").strip().replace("\\", "/")
     name = Path(raw).name if raw else ""
@@ -5793,13 +5863,75 @@ def _vcs_compute_diff_bundle(
     diff_result = compute_semantic_diff(base_snapshot, head_snapshot)
 
     if include_physics:
-        dx_mm = (
-            _parse_finite_float(
+        manifest_path_raw = _vcs_opt_str(data, "manifest_path")
+        intent_raw = (
+            _vcs_opt_str(data, "intent")
+            or _vcs_opt_str(data, "power_intent")
+            or _vcs_opt_str(data, "intent_path")
+        )
+        manifest_p = _vcs_discover_manifest_path(manifest_path_raw, repo_base)
+        discovered_manifest = None
+        if manifest_p is not None:
+            if manifest_path_raw is not None:
+                discovered_manifest = load_manifest(manifest_p)
+            else:
+                with contextlib.suppress(Exception):
+                    discovered_manifest = load_manifest(manifest_p)
+
+        target_cfg = None
+        if discovered_manifest is not None:
+            requested_target = _vcs_opt_str(data, "target")
+            if requested_target and requested_target in discovered_manifest.targets:
+                target_cfg = discovered_manifest.targets[requested_target]
+            elif "physics-full" in discovered_manifest.targets:
+                target_cfg = discovered_manifest.targets["physics-full"]
+            elif "tapeout-signoff" in discovered_manifest.targets:
+                target_cfg = discovered_manifest.targets["tapeout-signoff"]
+            else:
+                for cfg in discovered_manifest.targets.values():
+                    if "physics" in cfg.stages:
+                        target_cfg = cfg
+                        break
+
+        if data.get("dx_mm") is not None:
+            dx_mm = _parse_finite_float(
                 data["dx_mm"], "dx_mm", min_val=MIN_DX_MM, max_val=MAX_DX_MM
             )
-            if data.get("dx_mm") is not None
-            else 0.5
+        elif target_cfg is not None:
+            dx_mm = float(target_cfg.dx_mm)
+        else:
+            dx_mm = 0.5
+
+        if data.get("coupled") is not None:
+            coupled = bool(data["coupled"])
+        elif target_cfg is not None:
+            coupled = bool(target_cfg.coupled)
+        else:
+            coupled = False
+
+        if data.get("include_return_path") is not None:
+            include_return_path = bool(data["include_return_path"])
+        elif target_cfg is not None:
+            include_return_path = bool(target_cfg.include_return_path)
+        else:
+            include_return_path = True
+
+        if data.get("include_impedance") is not None:
+            include_impedance = bool(data["include_impedance"])
+        elif target_cfg is not None:
+            include_impedance = bool(target_cfg.include_impedance)
+        else:
+            include_impedance = True
+
+        intent_p = _vcs_discover_intent_path(
+            intent_raw,
+            manifest_path=manifest_p,
+            manifest_intent=(
+                discovered_manifest.project.intent if discovered_manifest is not None else None
+            ),
+            repo_root=repo_base,
         )
+
         with tempfile.TemporaryDirectory(prefix="eprjphys_bridge_diff_") as tmpdir:
             tmp_root = Path(tmpdir)
             phys_base: Path | None = None
@@ -5835,9 +5967,25 @@ def _vcs_compute_diff_bundle(
             ):
                 if solve_semaphore is not None:
                     with solve_semaphore:
-                        physics_diff = run_board_diff(phys_base, phys_head, dx_mm=dx_mm)
+                        physics_diff = run_board_diff(
+                            phys_base,
+                            phys_head,
+                            intent_path=intent_p,
+                            dx_mm=dx_mm,
+                            coupled=coupled,
+                            include_return_path=include_return_path,
+                            include_impedance=include_impedance,
+                        )
                 else:
-                    physics_diff = run_board_diff(phys_base, phys_head, dx_mm=dx_mm)
+                    physics_diff = run_board_diff(
+                        phys_base,
+                        phys_head,
+                        intent_path=intent_p,
+                        dx_mm=dx_mm,
+                        coupled=coupled,
+                        include_return_path=include_return_path,
+                        include_impedance=include_impedance,
+                    )
                 diff_result = attach_physics_diff(diff_result, physics_diff)
 
     history_ledger: list[dict[str, Any]] | None = None
