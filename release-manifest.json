@@ -4,7 +4,7 @@
   "tag": "v0.1.1",
   "profile": "hardened",
   "release_base_url": "https://github.com/KrOik/eprjphys/releases/download",
-  "generated_at": "2026-12-09T13:37:45.895359Z",
+  "generated_at": "2026-12-09T14:04:08.477229Z",
   "artifacts": {
     "windows_engine": {
       "filename": "eprjphys-engine-win-x64.zip",
@@ -16,8 +16,8 @@
     "jlc_extension": {
       "filename": "eprjphys.eext",
       "url": "https://github.com/KrOik/eprjphys/releases/download/v0.1.1/eprjphys.eext",
-      "sha256": "aff2e80fcc29af1518f32207185055d37fd82ef1cbf9cb401406e123c601b055",
-      "size_bytes": 940956
+      "sha256": "1f9000ce01a1847689f66cd2196df9562ba7225d1dd296647e766b1d78e07539",
+      "size_bytes": 911788
     }
   }
 }
