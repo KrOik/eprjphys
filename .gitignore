@@ -1,0 +1,21 @@
+# Python caches and virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Downloaded release binaries
+*.eext
+*.zip
+
+# OS / editor metadata
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
