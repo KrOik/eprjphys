@@ -529,6 +529,17 @@ def _format_ci_human(action: str, payload: dict[str, Any]) -> str:
             f"  - {st.get('id')}: {str(st.get('status') or '').upper()} "
             f"(findings={st.get('finding_count', 0)}, {st.get('duration_ms', 0)} ms)"
         )
+    signoff = payload.get("signoff")
+    if isinstance(signoff, dict) and signoff.get("level"):
+        skipped_bits = [f"{s} (optional)" for s in signoff.get("optional_skipped") or []]
+        skipped_bits += [f"{s} (REQUIRED)" for s in signoff.get("required_skipped") or []]
+        lines.append(
+            f"Sign-off: {str(signoff['level']).upper()} "
+            f"({signoff.get('stages_executed')}/{signoff.get('stages_total')} stages executed"
+            + (f"; skipped: {', '.join(skipped_bits)}" if skipped_bits else "")
+            + f"; waived={signoff.get('waived_count', 0)}; "
+            f"policy {signoff.get('blocking_policy')})"
+        )
     findings = payload.get("findings") or []
     if findings:
         lines.append(f"Findings ({len(findings)} active):")
@@ -729,6 +740,7 @@ def _cmd_ci_run(args: argparse.Namespace, *, pretty: bool) -> int:
         out_dir=args.out_dir,
         write_visual_diff=bool(args.visual_diff),
         commit_id=args.commit_id,
+        require_full_signoff=bool(getattr(args, "require_full_signoff", False)),
     )
 
     artifacts = dict(result.get("artifacts") or {})
@@ -1463,6 +1475,14 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Explicit output path for sticky GFM PR comment Markdown.",
+    )
+    ci_run_p.add_argument(
+        "--require-full-signoff",
+        action="store_true",
+        help=(
+            "Exit 1 unless every stage executed: a 'conditional' sign-off (e.g. S5 native "
+            "DRC skipped) or a skipped required stage fails the run (default: off)."
+        ),
     )
     _add_json_arg(ci_run_p)
 

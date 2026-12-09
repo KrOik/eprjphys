@@ -1,0 +1,448 @@
+  // ===== EDS Reusable Components (docs/design/ui-spec.md section 12) =====
+  // Pure renderers using ONLY EDS token variables (zero raw hex, >=11px floor).
+  const EDS = (() => {
+    const VERDICT_META = {
+      full: { icon: '✓', label: '完整签核通过', cls: 'lvl-full' },
+      pass: { icon: '✓', label: '通过', cls: 'lvl-pass' },
+      conditional: { icon: '✓', label: '有条件通过', cls: 'lvl-conditional' },
+      waived: { icon: '⚑', label: '豁免通过', cls: 'lvl-waived' },
+      warn: { icon: '!', label: '带警告通过', cls: 'lvl-warn' },
+      fail: { icon: '✕', label: '签核失败', cls: 'lvl-fail' },
+      error: { icon: '✕', label: '执行错误', cls: 'lvl-error' },
+      skipped: { icon: '⊘', label: '未执行', cls: 'lvl-skipped' },
+    };
+
+    const CHANGE_META = {
+      added: { sym: '+', label: '新增', cls: 'kind-added' },
+      removed: { sym: '−', label: '删除', cls: 'kind-removed' },
+      modified: { sym: '~', label: '修改', cls: 'kind-modified' },
+      unchanged: { sym: '·', label: '未变', cls: 'kind-unchanged' },
+    };
+
+    function formatDuration(sec) {
+      const s = Math.max(0, Math.floor(Number(sec) || 0));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const r = s % 60;
+      if (h > 0) return h + ' 小时 ' + m + ' 分';
+      if (m > 0) return m + ' 分 ' + r + ' 秒';
+      return r + ' 秒';
+    }
+
+    function formatRelativeTime(isoStr) {
+      if (!isoStr) return '';
+      const t = Date.parse(isoStr);
+      if (!Number.isFinite(t)) return '';
+      const diffS = Math.max(0, Math.floor((Date.now() - t) / 1000));
+      if (diffS < 60) return diffS + ' s 前';
+      const diffM = Math.floor(diffS / 60);
+      if (diffM < 60) return diffM + ' 分钟前';
+      const diffH = Math.floor(diffM / 60);
+      if (diffH < 24) return diffH + ' 小时前';
+      return Math.floor(diffH / 24) + ' 天前';
+    }
+
+    function formatOwnerShort(owner) {
+      const s = String(owner || '').trim();
+      if (!s) return '未知';
+      return s.replace(/^(?:human|agent|bot):/i, '');
+    }
+
+    function formatSourceChip(source, computedAt) {
+      const age = formatRelativeTime(computedAt);
+      const suffix = age ? ' · ' + age : '';
+      if (source === 'solved' || source === 'computed') return '实时求解' + suffix;
+      if (source === 'cache_memory' || source === 'client' || source === 'server_memory') return '缓存(内存)' + suffix;
+      if (source === 'cache_disk' || source === 'server_disk') return '缓存(磁盘)' + suffix;
+      if (source === 'ledger') return '历史账本' + suffix;
+      return age ? ('计算于 ' + age) : '未计算';
+    }
+
+    function formatRevisionChip(rev) {
+      if (!rev) return '工作区';
+      if (rev.tag) return String(rev.tag);
+      if (rev.kind === 'commit' && rev.sha) return String(rev.sha).slice(0, 7);
+      const base = rev.sha ? ('工作区 @' + String(rev.sha).slice(0, 7)) : '工作区';
+      return rev.dirty ? (base + ' ●') : base;
+    }
+
+    function formatConditionsChip(cond) {
+      if (!cond || typeof cond !== 'object') return '';
+      const parts = [];
+      if (cond.current_a != null && Number.isFinite(Number(cond.current_a))) {
+        parts.push(Number(cond.current_a).toFixed(1) + ' A');
+      }
+      if (cond.voltage_v != null && Number.isFinite(Number(cond.voltage_v))) {
+        parts.push(Number(cond.voltage_v).toFixed(1) + ' V');
+      }
+      if (cond.ambient_c != null && Number.isFinite(Number(cond.ambient_c))) {
+        parts.push(Number(cond.ambient_c).toFixed(0) + ' °C');
+      }
+      if (cond.dx_mm != null && Number.isFinite(Number(cond.dx_mm))) {
+        parts.push(Number(cond.dx_mm) + ' mm');
+      }
+      return parts.join(' · ');
+    }
+
+    function VerdictBadge(level, opts) {
+      const cfg = opts && typeof opts === 'object' ? opts : {};
+      const key = String(level || 'skipped').toLowerCase();
+      const meta = VERDICT_META[key] || VERDICT_META.skipped;
+      const text = cfg.label != null ? String(cfg.label) : meta.label;
+      const sizeCls = cfg.size === 'display' ? ' size-display' : '';
+      const titleAttr = cfg.title ? ' title="' + escapeHtml(cfg.title) + '"' : '';
+      return '<span class="eds-verdict ' + meta.cls + sizeCls + '"' + titleAttr + '>' +
+        '<span class="eds-verdict-icon" aria-hidden="true">' + meta.icon + '</span>' +
+        '<span>' + escapeHtml(text) + '</span>' +
+        '</span>';
+    }
+
+    function ChangeChip(kind, label) {
+      const k = String(kind || 'unchanged').toLowerCase();
+      const meta = CHANGE_META[k] || CHANGE_META.unchanged;
+      const txt = label != null ? String(label) : meta.label;
+      return '<span class="eds-change-chip ' + meta.cls + '">' +
+        '<span aria-hidden="true">' + meta.sym + '</span>' +
+        '<span>' + escapeHtml(txt) + '</span>' +
+        '</span>';
+    }
+
+    function RoleBadge(role, text) {
+      const isB = String(role || 'A').toUpperCase() === 'B';
+      const lbl = text != null ? String(text) : (isB ? 'B' : 'A');
+      return '<span class="eds-role-badge ' + (isB ? 'role-b' : 'role-a') + '">' + escapeHtml(lbl) + '</span>';
+    }
+
+    function QualityDelta(metricKey, delta, unit, digits) {
+      const n = edsNum(delta);
+      if (n == null) return '<span class="eds-quality dir-neutral">—</span>';
+      const spec = AppStore.getMetricSpec(metricKey);
+      const u = unit != null ? unit : (spec ? spec.unit : '');
+      const d = digits != null ? digits : (spec && spec.digits != null ? spec.digits : 2);
+      const dir = AppStore.qualityDirection(metricKey, n);
+      const arrow = n > 0 ? '▲' : (n < 0 ? '▼' : '·');
+      const sign = n > 0 ? '+' : '';
+      return '<span class="eds-quality dir-' + dir + '" title="方向判定: ' + escapeHtml(dir) + '">' +
+        '<span aria-hidden="true">' + arrow + '</span>' +
+        '<span>' + escapeHtml(sign + n.toFixed(d) + (u ? (' ' + u) : '')) + '</span>' +
+        '</span>';
+    }
+
+    // MetricAtom: every physics number renders with scope, revision, conditions, source chips + stale badge.
+    function MetricAtom(opts) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const spec = o.metricKey ? AppStore.getMetricSpec(o.metricKey) : null;
+      const label = o.label || (spec ? spec.label_zh : (o.metricKey || '指标'));
+      const unit = o.unit != null ? o.unit : (spec ? spec.unit : '');
+      const digits = o.digits != null ? o.digits : (spec && spec.digits != null ? spec.digits : 1);
+      const isDelta = o.kind === 'delta' || (spec && spec.kind === 'delta');
+      const valNum = edsNum(o.value);
+      let valText = '—';
+      if (o.displayValue != null) {
+        valText = String(o.displayValue);
+      } else if (valNum != null) {
+        const prefix = isDelta && valNum > 0 ? '+' : '';
+        valText = prefix + valNum.toFixed(digits);
+      }
+      const sevCls = o.severity ? (' sev-' + o.severity) : (valNum == null && o.displayValue == null ? ' sev-muted' : '');
+      const prov = o.provenance || {};
+      const scopeChip = o.scopeLabel || (
+        prov.scope === 'board'
+          ? (prov.railCount ? ('全板 ' + prov.railCount + ' 网络') : '全板')
+          : (prov.net ? String(prov.net) : '')
+      );
+      const revChip = o.revisionLabel || (prov.revision ? formatRevisionChip(prov.revision) : '');
+      const condChip = o.conditionsLabel != null ? o.conditionsLabel : formatConditionsChip(prov.conditions);
+      const srcChip = o.sourceLabel != null
+        ? o.sourceLabel
+        : (prov.source || prov.computed_at ? formatSourceChip(prov.source, prov.computed_at) : '');
+      const staleMsg = o.stale || prov.stale || null;
+      const compact = Boolean(o.compact);
+
+      const tooltipParts = [];
+      if (o.title) tooltipParts.push(o.title);
+      if (scopeChip) tooltipParts.push('范围: ' + scopeChip);
+      if (revChip) tooltipParts.push('版本: ' + revChip);
+      if (condChip) tooltipParts.push('工况: ' + condChip);
+      if (srcChip) tooltipParts.push('来源: ' + srcChip);
+      if (staleMsg) tooltipParts.push('警告: ' + staleMsg);
+      if (valNum == null && o.missingReason) tooltipParts.push('缺失原因: ' + o.missingReason);
+
+      const chips = [];
+      if (staleMsg) {
+        chips.push('<span class="eds-ma-chip chip-stale" title="' + escapeHtml(staleMsg) + '">⚠ 已过期</span>');
+      }
+      if (o.incomparable) {
+        chips.push('<span class="eds-ma-chip chip-incomparable" title="范围、版本或工况不一致">不可直接比较</span>');
+      }
+      if (scopeChip) chips.push('<span class="eds-ma-chip" title="计算范围">' + escapeHtml(scopeChip) + '</span>');
+      if (!compact && revChip) chips.push('<span class="eds-ma-chip" title="修订版本">' + escapeHtml(revChip) + '</span>');
+      if (!compact && condChip) chips.push('<span class="eds-ma-chip" title="求解工况">' + escapeHtml(condChip) + '</span>');
+      if (srcChip) chips.push('<span class="eds-ma-chip" title="结果来源">' + escapeHtml(srcChip) + '</span>');
+
+      let deltaHtml = '';
+      if (o.baseline != null && valNum != null && edsNum(o.baseline) != null) {
+        deltaHtml = QualityDelta(o.metricKey, valNum - Number(o.baseline), unit, digits);
+      }
+
+      const cls = 'eds-metric-atom' + (compact ? ' compact' : '') + (staleMsg ? ' is-stale' : '');
+      const idAttr = o.id ? ' id="' + escapeHtml(o.id) + '"' : '';
+      return '<div' + idAttr + ' class="' + cls + '" title="' + escapeHtml(tooltipParts.join(' | ')) + '">' +
+        '<div class="eds-ma-head">' +
+          '<span class="eds-ma-label">' + escapeHtml(label) + '</span>' +
+          deltaHtml +
+        '</div>' +
+        '<div class="eds-ma-value-row">' +
+          '<span class="eds-ma-value' + sevCls + '">' + escapeHtml(valText) + '</span>' +
+          (unit && valText !== '—' && valText !== '未开启' && valText !== '未生成'
+            ? '<span class="eds-ma-unit">' + escapeHtml(unit) + '</span>'
+            : '') +
+        '</div>' +
+        (o.subtext ? '<div class="eds-ma-sub">' + escapeHtml(o.subtext) + '</div>' : '') +
+        (chips.length > 0 ? '<div class="eds-ma-chips">' + chips.join('') + '</div>' : '') +
+      '</div>';
+    }
+
+    // StageCard: CI stage with required/optional tag, VerdictBadge, duration, finding count.
+    function StageCard(stage, opts) {
+      const s = stage || {};
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const executed = s.executed !== undefined ? Boolean(s.executed) : String(s.status || '').toLowerCase() !== 'skipped';
+      const required = s.required !== undefined ? Boolean(s.required) : true;
+      const rawStatus = String(s.status || (executed ? 'pass' : 'skipped')).toLowerCase();
+      const verdictLvl = !executed ? 'skipped' : (rawStatus === 'pass' ? 'pass' : rawStatus);
+      const durMs = edsNum(s.duration_ms != null ? s.duration_ms : s.elapsed_ms);
+      const durTxt = durMs != null
+        ? (durMs >= 1000 ? (durMs / 1000).toFixed(2) + ' s' : Math.round(durMs) + ' ms')
+        : (executed ? '—' : '未执行');
+      const fCnt = edsNum(s.findings_count != null ? s.findings_count : (Array.isArray(s.findings) ? s.findings.length : 0));
+      const sid = String(s.stage_id || s.id || s.name || '');
+      const selectedCls = o.selected ? ' selected' : '';
+      return '<div class="eds-stage-card' + selectedCls + '" data-stage-id="' + escapeHtml(sid) + '" tabindex="0" role="button">' +
+        '<div class="eds-stage-top">' +
+          '<span class="eds-stage-id">' + escapeHtml(sid) + '</span>' +
+          '<span class="eds-stage-req' + (required ? ' is-required' : '') + '">' + (required ? '必选' : '可选') + '</span>' +
+        '</div>' +
+        '<div class="eds-stage-name">' + escapeHtml(s.label_zh || s.title || s.name || sid) + '</div>' +
+        '<div class="eds-stage-meta">' +
+          VerdictBadge(verdictLvl, { label: !executed ? '未执行' : undefined }) +
+          '<span>' + escapeHtml(durTxt + (fCnt > 0 ? (' · ' + fCnt + ' 发现') : '')) + '</span>' +
+        '</div>' +
+      '</div>';
+    }
+
+    // TrendChart: inline SVG with Y axis + unit, threshold line, X revision labels, HEAD marker,
+    // line breaks on conditions_hash change ("工况变更"), polarity-aware color (neutral = grey).
+    function TrendChart(opts) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const spec = o.metricKey ? AppStore.getMetricSpec(o.metricKey) : null;
+      const title = o.title || (spec ? spec.label_zh : (o.metricKey || '趋势'));
+      const unit = o.unit != null ? o.unit : (spec ? spec.unit : '');
+      const digits = o.digits != null ? o.digits : (spec && spec.digits != null ? spec.digits : 2);
+      const rawSeries = Array.isArray(o.series) ? o.series : [];
+      const points = rawSeries.filter((p) => p && edsNum(p.value) != null);
+      const threshold = edsNum(o.threshold);
+      const headSha = o.headSha ? String(o.headSha) : null;
+
+      if (points.length < 2) {
+        return '<div class="eds-trend-card">' +
+          '<div class="eds-trend-head"><span class="eds-trend-title">' + escapeHtml(title) + '</span></div>' +
+          EmptyState({
+            title: '暂无可绘制趋势',
+            description: '账本中少于 2 个可比版本，运行签核后将自动累积趋势数据。',
+          }) +
+        '</div>';
+      }
+
+      const w = edsNum(o.width) || 460;
+      const h = edsNum(o.height) || 156;
+      const padL = 52;
+      const padR = 16;
+      const padT = 18;
+      const padB = 30;
+      const plotW = Math.max(80, w - padL - padR);
+      const plotH = Math.max(48, h - padT - padB);
+
+      const vals = points.map((p) => Number(p.value));
+      if (threshold != null) vals.push(threshold);
+      let yMin = Math.min.apply(null, vals);
+      let yMax = Math.max.apply(null, vals);
+      if (yMax - yMin < 1e-6) {
+        const span = Math.abs(yMax) > 1 ? Math.abs(yMax) * 0.2 : 1;
+        yMin = Math.max(0, yMin - span);
+        yMax = yMax + span;
+      } else {
+        const margin = (yMax - yMin) * 0.12;
+        yMin = yMin >= 0 ? Math.max(0, yMin - margin) : (yMin - margin);
+        yMax = yMax + margin;
+      }
+
+      const xAt = (i) => padL + (points.length === 1 ? plotW / 2 : (i / (points.length - 1)) * plotW);
+      const yAt = (v) => padT + plotH - ((v - yMin) / (yMax - yMin)) * plotH;
+
+      const latest = points[points.length - 1];
+      const prev = points[points.length - 2];
+      const overallDelta = Number(latest.value) - Number(prev.value);
+      const latestSameCond = !latest.conditions_hash || !prev.conditions_hash || latest.conditions_hash === prev.conditions_hash;
+      const dir = latestSameCond ? AppStore.qualityDirection(o.metricKey, overallDelta) : 'neutral';
+
+      // Build line segments, breaking whenever conditions_hash changes between adjacent points.
+      const segments = [];
+      const breaks = [];
+      let curSeg = [];
+      for (let i = 0; i < points.length; i += 1) {
+        const p = points[i];
+        const prevP = i > 0 ? points[i - 1] : null;
+        if (prevP && prevP.conditions_hash && p.conditions_hash && prevP.conditions_hash !== p.conditions_hash) {
+          if (curSeg.length > 0) segments.push(curSeg);
+          curSeg = [i];
+          breaks.push((xAt(i - 1) + xAt(i)) / 2);
+        } else {
+          curSeg.push(i);
+        }
+      }
+      if (curSeg.length > 0) segments.push(curSeg);
+
+      const gridTicks = [yMin, (yMin + yMax) / 2, yMax];
+      const gridSvg = gridTicks.map((tv) => {
+        const y = yAt(tv).toFixed(1);
+        return '<line class="eds-trend-grid" x1="' + padL + '" y1="' + y + '" x2="' + (w - padR) + '" y2="' + y + '"/>' +
+          '<text class="eds-trend-tick" x="' + (padL - 6) + '" y="' + (Number(y) + 4).toFixed(1) + '" text-anchor="end">' +
+          escapeHtml(tv.toFixed(digits)) + '</text>';
+      }).join('');
+
+      let thresholdSvg = '';
+      if (threshold != null) {
+        const ty = yAt(threshold).toFixed(1);
+        const thLbl = (o.thresholdLabel || '阈值') + ' ' + threshold.toFixed(digits) + (unit ? (' ' + unit) : '');
+        thresholdSvg =
+          '<line class="eds-trend-threshold" x1="' + padL + '" y1="' + ty + '" x2="' + (w - padR) + '" y2="' + ty + '"/>' +
+          '<text class="eds-trend-threshold-lbl" x="' + (w - padR - 2) + '" y="' + (Number(ty) - 4).toFixed(1) + '" text-anchor="end">' +
+          escapeHtml(thLbl) + '</text>';
+      }
+
+      const breakSvg = breaks.map((bx) =>
+        '<line class="eds-trend-break" x1="' + bx.toFixed(1) + '" y1="' + padT + '" x2="' + bx.toFixed(1) + '" y2="' + (padT + plotH) + '"/>' +
+        '<text class="eds-trend-break-lbl" x="' + bx.toFixed(1) + '" y="' + (padT - 4) + '" text-anchor="middle">工况变更</text>'
+      ).join('');
+
+      const linesSvg = segments.map((seg) => {
+        if (seg.length < 2) return '';
+        const d = seg.map((idx, j) => (j === 0 ? 'M' : 'L') + xAt(idx).toFixed(1) + ' ' + yAt(Number(points[idx].value)).toFixed(1)).join(' ');
+        return '<path class="eds-trend-line dir-' + dir + '" d="' + d + '"/>';
+      }).join('');
+
+      const dotsAndXSvg = points.map((p, i) => {
+        const cx = xAt(i).toFixed(1);
+        const cy = yAt(Number(p.value)).toFixed(1);
+        const isHead = Boolean(p.isHead) || (headSha && p.sha && String(p.sha).startsWith(headSha.slice(0, 7)));
+        const lbl = p.label || p.tag || (p.sha ? String(p.sha).slice(0, 7) : ('#' + (i + 1)));
+        const headLbl = isHead
+          ? '<text class="eds-trend-head-lbl" x="' + cx + '" y="' + Math.max(11, Number(cy) - 8).toFixed(1) + '" text-anchor="middle">HEAD</text>'
+          : '';
+        return '<circle class="eds-trend-dot dir-' + dir + (isHead ? ' is-head' : '') + '" cx="' + cx + '" cy="' + cy + '" r="' + (isHead ? '4.5' : '3.5') + '">' +
+          '<title>' + escapeHtml(lbl + ': ' + Number(p.value).toFixed(digits) + (unit ? (' ' + unit) : '')) + '</title></circle>' +
+          headLbl +
+          '<text class="eds-trend-tick" x="' + cx + '" y="' + (h - 8) + '" text-anchor="middle">' + escapeHtml(lbl) + '</text>';
+      }).join('');
+
+      const unitSvg = unit
+        ? '<text class="eds-trend-tick" x="' + padL + '" y="' + (padT - 5) + '" text-anchor="start">' + escapeHtml(unit) + '</text>'
+        : '';
+
+      const latestHtml = '<span class="eds-trend-latest">' +
+        '<span>' + escapeHtml(Number(latest.value).toFixed(digits) + (unit ? (' ' + unit) : '')) + '</span>' +
+        (latestSameCond
+          ? QualityDelta(o.metricKey, overallDelta, unit, digits)
+          : '<span class="eds-ma-chip chip-incomparable">工况变更</span>') +
+      '</span>';
+
+      return '<div class="eds-trend-card">' +
+        '<div class="eds-trend-head">' +
+          '<span class="eds-trend-title">' + escapeHtml(title) + '</span>' +
+          latestHtml +
+        '</div>' +
+        '<svg class="eds-trend-svg" viewBox="0 0 ' + w + ' ' + h + '" role="img" aria-label="' + escapeHtml(title + ' 趋势图') + '">' +
+          gridSvg +
+          '<line class="eds-trend-axis" x1="' + padL + '" y1="' + padT + '" x2="' + padL + '" y2="' + (padT + plotH) + '"/>' +
+          '<line class="eds-trend-axis" x1="' + padL + '" y1="' + (padT + plotH) + '" x2="' + (w - padR) + '" y2="' + (padT + plotH) + '"/>' +
+          unitSvg +
+          thresholdSvg +
+          breakSvg +
+          linesSvg +
+          dotsAndXSvg +
+        '</svg>' +
+      '</div>';
+    }
+
+    function EmptyState(opts) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const actionHtml = o.actionHtml ? '<div class="eds-empty-actions">' + o.actionHtml + '</div>' : '';
+      return '<div class="eds-empty">' +
+        (o.title ? '<div class="eds-empty-title">' + escapeHtml(o.title) + '</div>' : '') +
+        (o.description ? '<div class="eds-empty-desc">' + escapeHtml(o.description) + '</div>' : '') +
+        actionHtml +
+      '</div>';
+    }
+
+    function TechDetails(title, entries) {
+      const rows = Array.isArray(entries) ? entries.filter((r) => r && r.value != null && r.value !== '') : [];
+      if (rows.length === 0) return '';
+      return '<details class="eds-tech-details" data-eds-tech>' +
+        '<summary>' + escapeHtml(title || '技术详情') + '</summary>' +
+        '<div class="eds-tech-details-body">' +
+        rows.map((r) => '<div><strong>' + escapeHtml(r.label) + ':</strong> ' + escapeHtml(r.value) + '</div>').join('') +
+        '</div></details>';
+    }
+
+    function InspectorSection(title, bodyHtml) {
+      return '<section class="eds-ins-section">' +
+        (title ? '<h3 class="eds-ins-section-title">' + escapeHtml(title) + '</h3>' : '') +
+        bodyHtml +
+      '</section>';
+    }
+
+    function mountPrimaryAction(slot, cfg) {
+      if (!slot) return;
+      slot.innerHTML = '';
+      if (!cfg || !cfg.label) return;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-primary';
+      btn.id = cfg.id || 'edsPrimaryActionBtn';
+      btn.textContent = cfg.busy && cfg.busyLabel ? cfg.busyLabel : cfg.label;
+      btn.disabled = Boolean(cfg.disabled || cfg.busy);
+      if (cfg.disabledReason && btn.disabled) {
+        btn.title = cfg.disabledReason;
+      } else if (cfg.title) {
+        btn.title = cfg.title;
+      }
+      if (typeof cfg.onClick === 'function') {
+        btn.addEventListener('click', cfg.onClick);
+      }
+      slot.appendChild(btn);
+    }
+
+    return {
+      MetricAtom,
+      VerdictBadge,
+      StageCard,
+      TrendChart,
+      ChangeChip,
+      RoleBadge,
+      QualityDelta,
+      EmptyState,
+      TechDetails,
+      InspectorSection,
+      mountPrimaryAction,
+      formatDuration,
+      formatRelativeTime,
+      formatOwnerShort,
+      formatSourceChip,
+      formatRevisionChip,
+      formatConditionsChip,
+      openConnectWizard: () => {
+        if (typeof openConnectDrawer === 'function') openConnectDrawer();
+      },
+    };
+  })();

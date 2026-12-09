@@ -1,0 +1,610 @@
+/* ===== Versions Workspace (ws_versions.css — EDS tokens only, >=11px floor) ===== */
+
+.wsv-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--bg-dialog);
+}
+
+/* Conflict / Gate Alert Banner */
+.wsv-alert {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--verdict-fail-bg);
+  border-bottom: 1px solid var(--verdict-fail-border);
+  border-left: 3px solid var(--verdict-fail);
+  color: var(--verdict-fail-fg);
+  font-size: var(--fs-body);
+  flex-shrink: 0;
+}
+
+.wsv-alert-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.wsv-alert-meta {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}
+
+/* Lock Status Card (top bar, speaks human) */
+.wsv-lock-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--bg-recessed);
+  border-bottom: 1px solid var(--border-seam);
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color var(--dur-fast), border-color var(--dur-fast);
+}
+
+.wsv-lock-card:hover {
+  background: var(--int-hover-bg);
+}
+
+.wsv-lock-card.selected {
+  background: var(--int-selected-bg);
+}
+
+.wsv-lock-card.state-mine {
+  border-left: 3px solid var(--verdict-pass);
+}
+
+.wsv-lock-card.state-conflict {
+  background: var(--verdict-fail-bg);
+  border-left: 3px solid var(--verdict-fail);
+}
+
+.wsv-lock-card.state-unlocked {
+  border-left: 3px solid var(--border-control-hi);
+}
+
+.wsv-lock-main {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.wsv-lock-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius);
+  background: var(--bg-header);
+  border: 1px solid var(--border-control);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.wsv-lock-card.state-mine .wsv-lock-icon {
+  background: var(--verdict-pass-bg);
+  border-color: var(--verdict-pass-border);
+  color: var(--verdict-pass-fg);
+}
+
+.wsv-lock-card.state-conflict .wsv-lock-icon {
+  background: var(--verdict-fail-bg);
+  border-color: var(--verdict-fail-border);
+  color: var(--verdict-fail-fg);
+}
+
+.wsv-lock-icon svg {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.wsv-lock-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wsv-lock-primary {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wsv-lock-card.state-conflict .wsv-lock-primary {
+  color: var(--verdict-fail-fg);
+}
+
+.wsv-lock-sub {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wsv-lock-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-shrink: 0;
+}
+
+/* Inline Composer Bar (Commit Snapshot / Release Tag / New Branch) */
+.wsv-composer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-seam);
+  flex-shrink: 0;
+}
+
+.wsv-composer-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.wsv-composer-title {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.wsv-composer-input {
+  flex: 1 1 180px;
+  min-width: 140px;
+}
+
+/* Main 2-Column Split: Left Branches/Tags + Centre Lane Commit Graph */
+.wsv-split {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* Left Sidebar: Branches & Tags */
+.wsv-sidebar {
+  width: 184px;
+  flex: 0 0 184px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-dialog);
+  border-right: 1px solid var(--border-seam);
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--sp-2);
+  gap: var(--sp-3);
+}
+
+@media (min-width: 1440px) {
+  .wsv-sidebar {
+    width: 212px;
+    flex: 0 0 212px;
+  }
+}
+
+@media (max-width: 760px) {
+  .wsv-sidebar {
+    width: 152px;
+    flex: 0 0 152px;
+  }
+}
+
+.wsv-side-sec {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.wsv-side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1);
+  padding: 0 var(--sp-1);
+}
+
+.wsv-side-title {
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.wsv-side-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wsv-ref-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: var(--row-h-compact);
+  padding: 2px var(--sp-1);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+  cursor: pointer;
+  min-width: 0;
+  transition: background-color var(--dur-fast), border-color var(--dur-fast);
+}
+
+.wsv-ref-item:hover {
+  background: var(--int-hover-bg);
+}
+
+.wsv-ref-item.is-current {
+  background: var(--int-selected-bg);
+  border-color: var(--border-control);
+  font-weight: var(--fw-strong);
+}
+
+.wsv-ref-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.wsv-ref-dot.lane-0 { background: var(--accent); }
+.wsv-ref-dot.lane-1 { background: var(--verdict-pass); }
+.wsv-ref-dot.lane-2 { background: var(--verdict-waived); }
+.wsv-ref-dot.lane-3 { background: var(--verdict-warn); }
+
+.wsv-ref-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+}
+
+.wsv-ref-tag-icon {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.wsv-ref-tag-icon.verified {
+  color: var(--verdict-pass-fg);
+}
+
+.wsv-ref-tag-icon.waived {
+  color: var(--verdict-waived-fg);
+}
+
+.wsv-ref-switch {
+  height: 20px;
+  padding: 0 var(--sp-1);
+  font-size: var(--fs-meta);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-control);
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.wsv-ref-switch:hover {
+  background: var(--bg-control-hover);
+  color: var(--text-primary);
+  border-color: var(--border-control-hi);
+}
+
+.wsv-side-empty {
+  padding: var(--sp-1);
+  font-size: var(--fs-meta);
+  color: var(--text-muted);
+}
+
+/* Centre: Lane Commit Graph */
+.wsv-graph-pane {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-recessed);
+  overflow: hidden;
+}
+
+.wsv-graph-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-3);
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.wsv-graph-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  position: relative;
+}
+
+.wsv-graph-canvas {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.wsv-graph-svg {
+  flex-shrink: 0;
+  display: block;
+  pointer-events: none;
+  user-select: none;
+}
+
+.wsv-graph-rows {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.wsv-row {
+  height: 62px;
+  padding: var(--sp-1) var(--sp-3) var(--sp-1) var(--sp-1);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  border-bottom: 1px solid var(--border-subtle);
+  cursor: pointer;
+  min-width: 0;
+  transition: background-color var(--dur-fast);
+}
+
+.wsv-row:hover {
+  background: var(--int-hover-bg);
+}
+
+.wsv-row.selected {
+  background: var(--int-selected-bg);
+  box-shadow: inset 2px 0 0 var(--int-selected);
+}
+
+.wsv-row.is-workdir {
+  background: var(--bg-dialog);
+}
+
+.wsv-row.is-workdir.is-dirty {
+  background: var(--verdict-warn-bg);
+}
+
+.wsv-row.is-workdir.selected {
+  background: var(--int-selected-bg);
+}
+
+.wsv-row-top {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.wsv-row-msg {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-regular);
+  line-height: 1.3;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wsv-row.is-head .wsv-row-msg,
+.wsv-row.is-workdir .wsv-row-msg {
+  font-weight: var(--fw-strong);
+}
+
+.wsv-row-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-meta);
+  line-height: 1.2;
+  color: var(--text-muted);
+  font-variant-numeric: var(--num-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wsv-sha {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  background: var(--bg-header);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  padding: 0 var(--sp-1);
+  line-height: 18px;
+  flex-shrink: 0;
+}
+
+.wsv-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 18px;
+  padding: 0 var(--sp-1);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid var(--border-control);
+  background: var(--bg-header);
+  color: var(--text-primary);
+}
+
+.wsv-pill.pill-head {
+  background: var(--accent);
+  color: var(--accent-on);
+  border-color: var(--accent-active);
+}
+
+.wsv-pill.pill-branch {
+  background: var(--accent-subtle);
+  color: var(--accent-fg);
+  border-color: var(--int-selected);
+}
+
+.wsv-pill.pill-branch.lane-1 {
+  background: var(--verdict-pass-bg);
+  color: var(--verdict-pass-fg);
+  border-color: var(--verdict-pass-border);
+}
+
+.wsv-pill.pill-branch.lane-2 {
+  background: var(--verdict-waived-bg);
+  color: var(--verdict-waived-fg);
+  border-color: var(--verdict-waived-border);
+}
+
+.wsv-pill.pill-tag {
+  background: var(--verdict-pass-bg);
+  color: var(--verdict-pass-fg);
+  border-color: var(--verdict-pass-border);
+}
+
+.wsv-pill.pill-tag.unverified {
+  background: var(--verdict-warn-bg);
+  color: var(--verdict-warn-fg);
+  border-color: var(--verdict-warn-border);
+}
+
+.wsv-pill.pill-dirty {
+  background: var(--verdict-warn);
+  color: var(--verdict-warn-on);
+  border-color: var(--verdict-warn-border);
+}
+
+/* SVG lane stroke & node classes */
+.wsv-edge {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.wsv-edge.lane-0 { stroke: var(--accent); }
+.wsv-edge.lane-1 { stroke: var(--verdict-pass); }
+.wsv-edge.lane-2 { stroke: var(--verdict-waived); }
+.wsv-edge.lane-3 { stroke: var(--verdict-warn); }
+.wsv-edge.edge-workdir {
+  stroke: var(--border-control-hi);
+  stroke-dasharray: 4 3;
+}
+.wsv-edge.edge-workdir.is-dirty {
+  stroke: var(--verdict-warn);
+}
+
+.wsv-node {
+  stroke: var(--bg-recessed);
+  stroke-width: 2;
+}
+
+.wsv-node.lane-0 { fill: var(--accent); }
+.wsv-node.lane-1 { fill: var(--verdict-pass); }
+.wsv-node.lane-2 { fill: var(--verdict-waived); }
+.wsv-node.lane-3 { fill: var(--verdict-warn); }
+
+.wsv-node-head-ring {
+  fill: none;
+  stroke: var(--int-selected);
+  stroke-width: 2;
+}
+
+.wsv-node-workdir {
+  fill: var(--bg-recessed);
+  stroke: var(--border-control-hi);
+  stroke-width: 2;
+  stroke-dasharray: 3 2;
+}
+
+.wsv-node-workdir.is-dirty {
+  fill: var(--verdict-warn-bg);
+  stroke: var(--verdict-warn);
+}
+
+/* Inspector helpers for Versions */
+.wsv-ins-msg {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+  line-height: var(--lh-body);
+  word-break: break-word;
+}
+
+.wsv-ins-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.wsv-ins-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+.wsv-ins-compare-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.wsv-ins-compare-row select {
+  flex: 1 1 auto;
+  min-width: 0;
+}

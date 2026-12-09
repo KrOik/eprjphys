@@ -35,7 +35,7 @@ import uuid
 import weakref
 import zipfile
 from collections import OrderedDict, deque
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -178,6 +178,7 @@ from eprjphys.vcs.manifest import (
     generate_starter_manifest,
     load_manifest,
 )
+from eprjphys.vcs.metric_catalog import catalog_as_dict, conditions_hash
 from eprjphys.vcs.semantic_diff import (
     attach_physics_diff,
     compute_semantic_diff,
@@ -215,7 +216,9 @@ _CORS_ALLOW_HEADERS: str = (
     "X-EprjPhys-Document-Uuid, X-EprjPhys-Expose-Raw, X-EprjPhys-Envelope, "
     "X-EprjPhys-Target-Client-Id, X-EprjPhys-Target-Document-Uuid, X-Request-Id"
 )
-_CORS_EXPOSE_HEADERS: str = "X-EprjPhys-Elapsed-Ms, X-EprjPhys-Compute-Ms, X-EprjPhys-Cache-Age-S"
+_CORS_EXPOSE_HEADERS: str = (
+    "X-EprjPhys-Elapsed-Ms, X-EprjPhys-Compute-Ms, X-EprjPhys-Cache-Age-S, X-EprjPhys-Computed-At"
+)
 
 MIN_DX_MM: float = 0.05
 MAX_DX_MM: float = 5.0
@@ -2082,6 +2085,115 @@ def _compute_full_analysis_payload(
     return full_payload, compute_elapsed_ms
 
 
+def _provenance_source(cache_source: str) -> str:
+    """Map an `AnalysisCache.get()` status to the public provenance `source` vocabulary."""
+    return {"memory": "cache_memory", "disk": "cache_disk"}.get(str(cache_source), "solved")
+
+
+def _build_provenance(
+    *,
+    scope: str,
+    net: str | None,
+    revision: Mapping[str, Any] | None,
+    conditions: Mapping[str, Any],
+    geometry_hash: str | None,
+    computed_at: str | None,
+    source: str,
+    include_computed_at: bool = True,
+    **extra: Any,
+) -> dict[str, Any]:
+    """Uniform provenance block so every physics number can show scope/rev/conditions/source."""
+    rev = dict(revision) if revision else {"kind": "working", "sha": None, "dirty": None}
+    cond = {str(k): v for k, v in conditions.items() if v is not None}
+    ts: str | None = (
+        (computed_at or datetime.now(UTC).isoformat()) if include_computed_at else None
+    )
+    prov: dict[str, Any] = {
+        "scope": scope,
+        "net": net,
+        "revision": rev,
+        "conditions": cond,
+        "conditions_hash": conditions_hash(cond),
+        "geometry_hash": geometry_hash or None,
+        "computed_at": ts,
+        "source": source,
+    }
+    prov.update(extra)
+    return prov
+
+
+def _working_revision(
+    repo_root: str | None,
+    board_path: str | None,
+    *,
+    canonical_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Best-effort `{kind: working, sha: HEAD, dirty}` for a working-copy board.
+
+    Never raises; unknown fields stay ``None`` (e.g. a live board without a repo).
+    """
+    rev: dict[str, Any] = {"kind": "working", "sha": None, "dirty": None}
+    if not repo_root:
+        return rev
+    with contextlib.suppress(Exception):
+        repo = HardwareRepo(repo_root)
+        if not repo.is_initialized():
+            return rev
+        head: dict[str, Any] | None = None
+        with contextlib.suppress(RefNotFoundError):
+            head = repo.get_commit("HEAD")
+        if head is None:
+            rev["dirty"] = True
+            return rev
+        rev["sha"] = head.get("commit_id") or repo.resolve_ref("HEAD")
+        if canonical_sha256:
+            rev["dirty"] = canonical_sha256 != head.get("canonical_sha256")
+        elif board_path:
+            board_p = _vcs_resolve_path(board_path, repo.root_dir)
+            if board_p.exists():
+                rev["dirty"] = repo.status(board_p).get("state") != "clean"
+    return rev
+
+
+def _analysis_conditions(
+    *,
+    current_a: float,
+    voltage_v: float,
+    ambient_c: float,
+    dx_mm: float,
+    coupled: bool,
+    skip_return_path: bool,
+    srcs: Sequence[str] | None = None,
+    snks: Sequence[str] | None = None,
+    extra: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    cond: dict[str, Any] = {
+        "current_a": round(float(current_a), 6),
+        "voltage_v": round(float(voltage_v), 6),
+        "ambient_c": round(float(ambient_c), 4),
+        "dx_mm": round(float(dx_mm), 6),
+        "coupled": bool(coupled),
+        "skip_return_path": bool(skip_return_path),
+    }
+    if srcs:
+        cond["sources"] = sorted(str(s) for s in srcs)
+    if snks:
+        cond["sinks"] = sorted(str(s) for s in snks)
+    for k, v in (extra or {}).items():
+        if v is not None and v != {} and v != []:
+            cond[str(k)] = v
+    return cond
+
+
+def _analysis_revision(req: Mapping[str, Any]) -> dict[str, Any]:
+    repo_root = req.get("repo_root")
+    board_path = req.get("board_path")
+    return _working_revision(
+        repo_root if isinstance(repo_root, str) else None,
+        board_path if isinstance(board_path, str) else None,
+    )
+
+
 def _materialize_analysis_response(
     cache_entry: dict[str, Any],
     *,
@@ -2245,25 +2357,51 @@ def _analyze_cached_board_with_headers(
         roi_dx_mm=p3["roi_dx_mm"],
     )
 
+    prov_conditions = _analysis_conditions(
+        current_a=current_a,
+        voltage_v=voltage_v,
+        ambient_c=ambient_temp_c,
+        dx_mm=dx_mm,
+        coupled=coupled,
+        skip_return_path=skip_return_path,
+        srcs=srcs,
+        snks=snks,
+        extra={
+            "sink_currents": p3["sink_currents"],
+            "sink_weights": p3["sink_weights"],
+            "device_powers_w": p3["device_powers_w"],
+            "include_loop_gnd": p3["include_loop_gnd"] or None,
+            "roi_zoom": p3["roi_zoom"] or None,
+            "roi_dx_mm": p3["roi_dx_mm"],
+        },
+    )
+    prov_revision = _analysis_revision(req)
+
+    def _with_provenance(
+        result: tuple[dict[str, Any], dict[str, str]],
+        record: Mapping[str, Any],
+        cache_source: str,
+    ) -> tuple[dict[str, Any], dict[str, str]]:
+        payload_out, headers_out = result
+        computed_iso = str(record.get("cached_at") or "") or datetime.now(UTC).isoformat()
+        headers_out["X-EprjPhys-Computed-At"] = computed_iso
+        payload_out["provenance"] = _build_provenance(
+            scope="net",
+            net=target_net,
+            revision=prov_revision,
+            conditions=prov_conditions,
+            geometry_hash=geometry_hash,
+            computed_at=computed_iso,
+            source=_provenance_source(cache_source),
+            include_computed_at=include_timing,
+        )
+        return payload_out, headers_out
+
     if analysis_cache is not None and not force_refresh:
         cached_entry, source = analysis_cache.get(cache_key, record_miss=False)
         if cached_entry is not None:
-            return _materialize_analysis_response(
-                cached_entry,
-                top_n=top_n,
-                request_t0=t0,
-                cache_hit=True,
-                cache_source=source,
-                board_token=entry.board_token,
-                include_timing=include_timing,
-            )
-
-    key_lock = key_lock_getter(cache_key) if key_lock_getter is not None else threading.Lock()
-    with key_lock:
-        if analysis_cache is not None and not force_refresh:
-            cached_entry, source = analysis_cache.get(cache_key)
-            if cached_entry is not None:
-                return _materialize_analysis_response(
+            return _with_provenance(
+                _materialize_analysis_response(
                     cached_entry,
                     top_n=top_n,
                     request_t0=t0,
@@ -2271,6 +2409,28 @@ def _analyze_cached_board_with_headers(
                     cache_source=source,
                     board_token=entry.board_token,
                     include_timing=include_timing,
+                ),
+                cached_entry,
+                source,
+            )
+
+    key_lock = key_lock_getter(cache_key) if key_lock_getter is not None else threading.Lock()
+    with key_lock:
+        if analysis_cache is not None and not force_refresh:
+            cached_entry, source = analysis_cache.get(cache_key)
+            if cached_entry is not None:
+                return _with_provenance(
+                    _materialize_analysis_response(
+                        cached_entry,
+                        top_n=top_n,
+                        request_t0=t0,
+                        cache_hit=True,
+                        cache_source=source,
+                        board_token=entry.board_token,
+                        include_timing=include_timing,
+                    ),
+                    cached_entry,
+                    source,
                 )
 
         if solve_semaphore is not None:
@@ -2317,14 +2477,18 @@ def _analyze_cached_board_with_headers(
         if analysis_cache is not None:
             analysis_cache.put(cache_key, cache_record)
 
-    return _materialize_analysis_response(
+    return _with_provenance(
+        _materialize_analysis_response(
+            cache_record,
+            top_n=top_n,
+            request_t0=t0,
+            cache_hit=False,
+            cache_source="computed",
+            board_token=entry.board_token,
+            include_timing=include_timing,
+        ),
         cache_record,
-        top_n=top_n,
-        request_t0=t0,
-        cache_hit=False,
-        cache_source="computed",
-        board_token=entry.board_token,
-        include_timing=include_timing,
+        "computed",
     )
 
 
@@ -2696,6 +2860,24 @@ def _analyze_cached_board_via_worker(
         "patches": patches_payload,
         "downgraded": downgraded_payload,
         "heatmaps": _build_heatmaps_payload_from_dicts(ir_dict, thermal_dict),
+        "provenance": _build_provenance(
+            scope="net",
+            net=target_net,
+            revision=_analysis_revision(req),
+            conditions=_analysis_conditions(
+                current_a=current_a,
+                voltage_v=voltage_v,
+                ambient_c=ambient_temp_c,
+                dx_mm=dx_mm,
+                coupled=coupled,
+                skip_return_path=skip_return_path,
+                srcs=srcs,
+                snks=snks,
+            ),
+            geometry_hash=entry.geometry_hash or compute_geometry_hash(board),
+            computed_at=None,
+            source="solved",
+        ),
     }
 
 
@@ -3412,6 +3594,12 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if path in {"/api/v1/intent", "/api/intent"}:
                 obs_result = self._handle_intent_get(query)
+                return
+
+            if path == "/api/v1/metrics/catalog":
+                catalog_payload: dict[str, Any] = {"ok": True, **catalog_as_dict()}
+                obs_result = {"ok": True, "count": len(catalog_payload["metrics"])}
+                self._send_json(HTTPStatus.OK, catalog_payload)
                 return
 
             if path == "/ota/manifest" or path.startswith("/ota/"):
@@ -5440,9 +5628,11 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         if data.get("top_k") is not None:
             top_k = _parse_bounded_int(data["top_k"], "top_k", min_val=1, max_val=5000)
 
+        diff_conditions: dict[str, Any] = {}
         diff_result, _ = _vcs_compute_diff_bundle(
             data,
             solve_semaphore=self.server.solve_semaphore,
+            conditions_out=diff_conditions,
         )
 
         ecn_items = list(diff_result.get("ecn_items") or [])
@@ -5469,6 +5659,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         if include_geometry:
             payload["base_geometry"] = diff_result["base_geometry"]
             payload["head_geometry"] = diff_result["head_geometry"]
+        payload["provenance"] = _vcs_diff_provenance(data, diff_result, diff_conditions)
 
         self._send_json(HTTPStatus.OK, payload)
         return {
@@ -5485,9 +5676,11 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         base_path = _vcs_opt_str(data, "base_path")
         head_path = _vcs_opt_str(data, "head_path")
 
+        vdiff_conditions: dict[str, Any] = {}
         diff_result, history_ledger = _vcs_compute_diff_bundle(
             data,
             solve_semaphore=self.server.solve_semaphore,
+            conditions_out=vdiff_conditions,
         )
 
         base_label = (
@@ -5534,6 +5727,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             "summary": diff_result["summary"],
             "out_path": written_out_path,
             "html_bytes": html_bytes,
+            "provenance": _vcs_diff_provenance(data, diff_result, vdiff_conditions),
         }
         if return_html:
             payload["html"] = html_text
@@ -5614,6 +5808,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         out_dir_raw = _vcs_opt_str(data, "out_dir")
         write_visual_diff = bool(data.get("write_visual_diff", False))
         include_emitters = bool(data.get("include_emitters", False))
+        require_full_signoff = bool(data.get("require_full_signoff", False))
 
         base_root = Path(repo_root).resolve() if repo_root is not None else None
         board_p = _vcs_resolve_path(board_path_raw, base_root)
@@ -5662,11 +5857,26 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 out_dir=out_p,
                 write_visual_diff=write_visual_diff,
                 commit_id=commit_id,
+                require_full_signoff=require_full_signoff,
             )
 
+        if commit_id is not None:
+            ci_revision: dict[str, Any] = {"kind": "commit", "sha": commit_id, "dirty": None}
+        else:
+            ci_revision = _working_revision(repo_root, str(board_p))
         payload: dict[str, Any] = {
             "ok": True,
             "report": report,
+            "provenance": _build_provenance(
+                scope="board",
+                net=None,
+                revision=ci_revision,
+                conditions=dict(report.get("conditions") or {}),
+                geometry_hash=str(report.get("source_sha256") or "") or None,
+                computed_at=None,
+                source="solved",
+                geometry_hash_kind="source_sha256",
+            ),
         }
         if include_emitters:
             payload["emitters"] = {
@@ -5820,6 +6030,7 @@ def _vcs_compute_diff_bundle(
     data: Mapping[str, Any],
     *,
     solve_semaphore: threading.Semaphore | None = None,
+    conditions_out: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]] | None]:
     repo_root = _vcs_opt_str(data, "repo_root")
     base_ref = _vcs_opt_str(data, "base_ref")
@@ -5923,6 +6134,17 @@ def _vcs_compute_diff_bundle(
         else:
             include_impedance = True
 
+        if conditions_out is not None:
+            conditions_out.update(
+                {
+                    "include_physics": True,
+                    "dx_mm": float(dx_mm),
+                    "coupled": bool(coupled),
+                    "include_return_path": bool(include_return_path),
+                    "include_impedance": bool(include_impedance),
+                }
+            )
+
         intent_p = _vcs_discover_intent_path(
             intent_raw,
             manifest_path=manifest_p,
@@ -5994,6 +6216,54 @@ def _vcs_compute_diff_bundle(
             history_ledger = repo.read_ledger(limit=50)
 
     return diff_result, history_ledger
+
+
+def _vcs_ref_revision(repo_root: str | None, ref: str) -> dict[str, Any]:
+    sha: str | None = None
+    if repo_root:
+        with contextlib.suppress(Exception):
+            sha = HardwareRepo(repo_root).resolve_ref(ref)
+    return {"kind": "commit", "sha": sha or ref, "dirty": False, "ref": ref}
+
+
+def _vcs_diff_provenance(
+    data: Mapping[str, Any],
+    diff_result: Mapping[str, Any],
+    conditions: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Provenance for board-scope semantic / visual diffs (always freshly solved)."""
+    repo_root = _vcs_opt_str(data, "repo_root")
+    head_ref = _vcs_opt_str(data, "head_ref")
+    base_ref = _vcs_opt_str(data, "base_ref")
+    head_meta = diff_result.get("head_meta") or {}
+    base_meta = diff_result.get("base_meta") or {}
+    head_canon = head_meta.get("canonical_sha256") if isinstance(head_meta, Mapping) else None
+    base_canon = base_meta.get("canonical_sha256") if isinstance(base_meta, Mapping) else None
+    if head_ref is not None:
+        revision = _vcs_ref_revision(repo_root, head_ref)
+    else:
+        revision = _working_revision(
+            repo_root,
+            _vcs_opt_str(data, "head_path"),
+            canonical_sha256=head_canon,
+        )
+    if base_ref is not None:
+        base_revision = _vcs_ref_revision(repo_root, base_ref)
+    else:
+        base_revision = {"kind": "working", "sha": None, "dirty": None}
+    cond = dict(conditions) if conditions else {"include_physics": False}
+    return _build_provenance(
+        scope="board",
+        net=None,
+        revision=revision,
+        conditions=cond,
+        geometry_hash=head_canon or None,
+        computed_at=None,
+        source="solved",
+        geometry_hash_kind="canonical_sha256",
+        base_revision=base_revision,
+        base_geometry_hash=base_canon or None,
+    )
 
 
 def create_bridge_server(

@@ -1,0 +1,234 @@
+
+  const MIL_PER_MM = 39.37007874;
+  const ZOOM_HALF_MIL = 120;
+  const THEME_STORAGE_KEY = 'eprjphys_ui_theme';
+  const BRIDGE_URL_STORAGE_KEY = 'eprjphys_bridge_url';
+  const VCS_REPO_STORAGE_KEY = 'eprjphys_vcs_repo_root';
+  const VCS_BOARD_STORAGE_KEY = 'eprjphys_vcs_board_path';
+  const VCS_OWNER_STORAGE_KEY = 'eprjphys_vcs_owner';
+  const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:49620';
+  const SERVE_START_CMD = 'eprjphys engine foreground --host 127.0.0.1 --port 49620';
+  const LOCALHOST_URL_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/i;
+  const ANALYSIS_CACHE_MAX = 24;
+  const DEFAULT_TOP_N = 10;
+  const BUILD_STAMP_TOKEN = '__EPRJPHYS_BUILD_STAMP__';
+  const BUILD_STAMP =
+    BUILD_STAMP_TOKEN.indexOf('__EPRJPHYS_') === 0 ? 'source' : BUILD_STAMP_TOKEN;
+  const OTA_LOOPBACK_RE = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::([0-9]{1,5}))?\/?$/i;
+  const OTA_SHA256_RE = /^[a-f0-9]{64}$/;
+  const OTA_MAX_BYTES = 8_000_000;
+  const OTA_BUDGET_MS = 10_000;
+
+  function makeClientId() {
+    let hex = '';
+    try {
+      if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+        const bytes = new Uint8Array(6);
+        crypto.getRandomValues(bytes);
+        for (let i = 0; i < bytes.length; i += 1) {
+          hex += bytes[i].toString(16).padStart(2, '0');
+        }
+      }
+    } catch (_e) {
+      hex = '';
+    }
+    if (!hex) {
+      hex = Math.floor(Math.random() * 0xffffffffffff).toString(16).padStart(12, '0');
+    }
+    return 'eprjphys-ui-' + hex;
+  }
+
+  const CLIENT_ID = makeClientId();
+
+  const state = {
+    connected: false,
+    boardToken: null,
+    geometryHash: null,
+    filename: '',
+    lastUpload: null, // { filename, base64 } for transparent recovery on BOARD_TOKEN_NOT_FOUND
+    documentUuid: null,
+    activeBusyTasks: 0,
+    rails: [],
+    boardSummary: null,
+    analysis: null,
+    lastCacheOrigin: null, // 'client' | 'server_memory' | 'server_disk' | 'computed'
+    activeLayer: null,
+    activeMode: 'drop_mv', // 'drop_mv' | 'j_a_mm2' | 'temp_c'
+    activeRightTab: 'overview', // 'overview' | 'rails' | 'hotspots' | 'vias' | 'splits' | 'impedance' | 'patches' | 'vcs'
+    inspectParseWarnings: [], // parse_warnings from /api/v1/inspect
+    analyzeParseWarnings: [], // parse_warnings from /api/v1/analyze
+    parseWarningsDismissedSig: '',
+    parseWarningsExpanded: false,
+    activeTarget: null, // { id, net, layer, xMm, yMm, xMil, yMil, label }
+    highlightedNets: new Set(),
+    selectedPatchIds: new Set(),
+    appliedPatchIds: new Set(),
+    lastDrcReport: null,
+    boardDirty: false,
+    txRunning: false,
+    advOpen: false,
+    intentOpen: false,
+    intentDirty: false,
+    intentSource: 'draft', // 'draft' | 'memory' | 'file'
+    intentPath: '',
+    intentData: null,
+    railRolesByNet: {}, // { [net]: [{ refdes, role: 'source'|'sink'|'ignore', pad_count, current_a, weight }] }
+    devicePowers: [], // [{ refdes, dissipation_w, theta_ja_c_per_w, note }]
+    whatIfRunning: false,
+    whatIfResult: null,
+    whatIfStale: false,
+    comparisonResult: null,
+    lastBeforeSnapshot: null,
+    railScanRunning: false,
+    railScanReport: null,
+    railScanSort: { key: 'rank', dir: 'asc' },
+    showPatchOverlay: true,
+    canvasPatchHitboxes: [],
+    hoveredPatchId: null,
+    exportingReport: false,
+    requestGen: 0,
+    analysisCache: new Map(), // LRU Map<cacheKey, { data, cachedAt }>
+    plotRect: null, // {x, y, w, h, originX, originY, widthMm, heightMm, hm, unit}
+    rafHeatmapId: null,
+    vcs: {
+      repoRoot: '',
+      boardPath: '',
+      owner: 'human:engineer',
+      lockReason: '',
+      initialized: false,
+      branch: null,
+      headCommit: null,
+      boardStatus: null,
+      locks: [],
+      branches: [],
+      tags: [],
+      commits: [],
+      ledger: [],
+      activeLockToken: '',
+      conflictAlert: null, // { title, message, owner, reason, expiresAt, kind }
+      subSection: 'all', // 'all' | 'repo' | 'timeline' | 'diff' | 'ci'
+      secOpen: { repo: true, timeline: true, diff: true, ci: true },
+      newBranchOpen: false,
+      newBranchName: '',
+      tagOpen: false,
+      tagName: '',
+      tagRequireChecks: true,
+      tagUseWaiver: false,
+      tagWaiverBy: '',
+      tagWaiverReason: '',
+      commitMsg: '',
+      statusBusy: false,
+      commitBusy: false,
+      lockBusy: false,
+      diffBaseRef: 'HEAD',
+      diffHeadRef: '__WORKDIR__',
+      diffData: null,
+      diffBusy: false,
+      diffExportBusy: false,
+      diffMode: 'overlay', // 'overlay' | 'swipe' | 'blink'
+      swipeFrac: 0.5,
+      blinkHz: 1.5,
+      blinkPlaying: true,
+      blinkShowHead: true,
+      diffOnly: false,
+      diffExpanded: false,
+      filters: { top: true, bottom: true, inner: true, vias: true, pads: true, outline: true },
+      ecnSevFilter: 'all',
+      diffCam: { scale: 6, ox: 20, oy: 20 },
+      diffTargetCam: null,
+      diffFocusBox: null,
+      diffFocusUntil: 0,
+      diffBoardBbox: [0, 0, 100, 100],
+      diffCursorWorld: null,
+      diffCanvasBound: false,
+      diffRafId: null,
+      ciTarget: 'pr-fast',
+      ciBusy: false,
+      ciReport: null,
+      ciEmitters: null,
+      ciTemplates: null,
+      ciTplOpen: false,
+      ciTplBusy: false,
+      lastBlinkTick: 0,
+      ttlTimerId: null,
+    },
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function hasEda() {
+    return typeof eda !== 'undefined' && eda !== null;
+  }
+
+  function escapeHtml(val) {
+    return String(val == null ? '' : val)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function fmtNum(v, digits) {
+    if (v == null || v === '' || !Number.isFinite(Number(v))) return '--';
+    return Number(v).toFixed(digits != null ? digits : 2);
+  }
+
+  function formatLayerDisplay(layerName, providedDisplay) {
+    if (providedDisplay && String(providedDisplay).trim()) return String(providedDisplay).trim();
+    const raw = String(layerName || '').trim();
+    if (!raw) return '-';
+    const low = raw.toLowerCase();
+    if (low === 'toplayer' || low === 'top' || low === 'f.cu' || low === 'l1') return '顶层 (' + raw + ')';
+    if (low === 'bottomlayer' || low === 'bottom' || low === 'b.cu') return '底层 (' + raw + ')';
+    const m = /^(?:inner|in|signal|plane|mid|l)[\s_-]?(\d+)$/i.exec(raw);
+    if (m) return '内层 ' + m[1] + ' (' + raw + ')';
+    return raw;
+  }
+
+  function translateSplitKind(kind) {
+    const k = String(kind || '').toLowerCase();
+    if (k === 'split_crossing' || k === 'plane_split_crossing') return '跨越铜皮缝隙';
+    if (k === 'antipad_void') return '经过过孔挖空区';
+    if (k === 'layer_transition') return '换层缺回流地孔';
+    return kind || '参考平面不连续';
+  }
+
+  function translatePatchKind(kind) {
+    const k = String(kind || '').toLowerCase();
+    if (k === 'add_current_via' || k === 'add_via') return '并联载流过孔';
+    if (k === 'add_thermal_via') return '散热过孔';
+    if (k === 'add_stitching_via') return '地回流缝合孔';
+    if (k === 'widen_trace') return '加宽走线';
+    return kind || '补孔建议';
+  }
+
+  function translateBlockingReason(reason) {
+    const r = String(reason || '').toLowerCase();
+    if (r === 'no_matching_trace') return '附近未找到可连接铜皮或走线';
+    if (r === 'no_free_space' || r === 'clearance_conflict') return '周围布线密集，无满足安全间距的空位';
+    if (r === 'keepout_conflict') return '位置落在禁止布线/禁布区内';
+    if (r === 'unsupported_via_type') return '当前过孔类型暂不支持自动放置';
+    return reason || '周围空间不足，需手动调整';
+  }
+
+  function normalizeSeverity(level, fallbackScore) {
+    const s = String(level || '').toLowerCase();
+    if (s === 'error' || s === 'err' || s === 'high' || s === 'overload' || s === 'critical') return 'error';
+    if (s === 'warn' || s === 'warning' || s === 'medium') return 'warn';
+    if (s === 'ok' || s === 'low' || s === 'pass' || s === 'info') return 'ok';
+    if (fallbackScore != null && Number.isFinite(Number(fallbackScore))) {
+      const n = Number(fallbackScore);
+      if (n >= 3.0) return 'error';
+      if (n > 0) return 'warn';
+    }
+    return 'warn';
+  }
+
+  function severityBadgeHtml(sevLevel, customLabel) {
+    const sev = normalizeSeverity(sevLevel);
+    const cls = sev === 'error' ? 'err' : sev === 'warn' ? 'warn' : 'ok';
+    const label = customLabel || (sev === 'error' ? '严重' : sev === 'warn' ? '警告' : '通过');
+    return '<span class="badge ' + cls + '">' + escapeHtml(label) + '</span>';
+  }
+

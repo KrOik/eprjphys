@@ -1,0 +1,547 @@
+  // ===== Native widen_trace support (mirrors task_module.js applyWidenTracePatch) =====
+  const WIDEN_TRACE_KIND = 'widen_trace';
+  const DEFAULT_TRACE_MATCH_TOL_MIL = 2.0;
+  const MAX_TRACE_WIDTH_MIL = 2000;
+
+  function isWidenPatch(p) {
+    return Boolean(p) && String(p.kind || '').toLowerCase() === WIDEN_TRACE_KIND;
+  }
+
+  function hasTraceApi() {
+    return Boolean(
+      hasEda() &&
+        eda.pcb_PrimitiveLine &&
+        typeof eda.pcb_PrimitiveLine.getAll === 'function' &&
+        typeof eda.pcb_PrimitiveLine.modify === 'function'
+    );
+  }
+
+  /** A patch can be ticked for the native transaction: vias (server-flagged) or widen_trace when the host exposes pcb_PrimitiveLine. */
+  function isPatchSelectable(p) {
+    return Boolean(p) && (Boolean(p.native_supported) || (isWidenPatch(p) && hasTraceApi()));
+  }
+
+  function wtNum(v) {
+    if (v === null || v === undefined || v === '' || typeof v === 'boolean') return NaN;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : NaN;
+  }
+
+  function wtPoint(raw, scale) {
+    const k = scale || 1;
+    if (Array.isArray(raw) && raw.length >= 2) {
+      const x = wtNum(raw[0]);
+      const y = wtNum(raw[1]);
+      return Number.isFinite(x) && Number.isFinite(y) ? { x: x * k, y: y * k } : null;
+    }
+    if (raw && typeof raw === 'object') {
+      const x = wtNum(raw.x !== undefined ? raw.x : raw.x_mil);
+      const y = wtNum(raw.y !== undefined ? raw.y : raw.y_mil);
+      return Number.isFinite(x) && Number.isFinite(y) ? { x: x * k, y: y * k } : null;
+    }
+    return null;
+  }
+
+  function wtLayerId(p) {
+    const direct = wtNum(p.layer_id !== undefined ? p.layer_id : p.layerId);
+    if (Number.isFinite(direct)) return direct;
+    const low = typeof p.layer === 'string' ? p.layer.trim().toLowerCase() : '';
+    if (!low) return undefined;
+    if (/^\d+$/.test(low)) return Number(low);
+    if (low === 'top' || low === 'toplayer' || low === 'top_layer' || low === 'f.cu') return 1;
+    if (low === 'bottom' || low === 'bottomlayer' || low === 'bottom_layer' || low === 'b.cu') return 2;
+    const m = /inner\s*_?(\d+)/.exec(low);
+    if (m) return 14 + Number(m[1]);
+    return undefined;
+  }
+
+  function wtState(obj, getterName, plainKeys) {
+    if (!obj) return undefined;
+    if (typeof obj[getterName] === 'function') {
+      try {
+        return obj[getterName]();
+      } catch (_e) {
+        return undefined;
+      }
+    }
+    for (let i = 0; i < plainKeys.length; i += 1) {
+      if (obj[plainKeys[i]] !== undefined) return obj[plainKeys[i]];
+    }
+    return undefined;
+  }
+
+  function wtLineGeometry(line) {
+    const sx = wtNum(wtState(line, 'getState_StartX', ['startX', 'start_x']));
+    const sy = wtNum(wtState(line, 'getState_StartY', ['startY', 'start_y']));
+    const ex = wtNum(wtState(line, 'getState_EndX', ['endX', 'end_x']));
+    const ey = wtNum(wtState(line, 'getState_EndY', ['endY', 'end_y']));
+    if (![sx, sy, ex, ey].every(Number.isFinite)) return null;
+    const id = wtState(line, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+    if (id === undefined || id === null || id === '') return null;
+    const width = wtNum(wtState(line, 'getState_LineWidth', ['lineWidth', 'width']));
+    const layer = wtNum(wtState(line, 'getState_Layer', ['layer', 'layerId']));
+    const net = wtState(line, 'getState_Net', ['net', 'netName']);
+    return { id, sx, sy, ex, ey, width, layer, net };
+  }
+
+  function wtPointSegDist(px, py, g) {
+    const vx = g.ex - g.sx;
+    const vy = g.ey - g.sy;
+    const len2 = vx * vx + vy * vy;
+    let t = len2 > 0 ? ((px - g.sx) * vx + (py - g.sy) * vy) / len2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(px - (g.sx + t * vx), py - (g.sy + t * vy));
+  }
+
+  /** Resolve widen_trace geometry (mil) from either *_mil or *_mm patch fields. */
+  function resolveWidenGeometry(p) {
+    const start = wtPoint(p.start_mil) || wtPoint(p.start_mm, MIL_PER_MM);
+    const end = wtPoint(p.end_mil) || wtPoint(p.end_mm, MIL_PER_MM);
+    const mid = wtPoint({ x: p.x_mil, y: p.y_mil }) ||
+      wtPoint({ x: p.x_mm, y: p.y_mm }, MIL_PER_MM);
+    let targetW = wtNum(p.target_width_mil !== undefined ? p.target_width_mil : p.line_width_mil);
+    if (!Number.isFinite(targetW)) {
+      const wMm = wtNum(p.target_width_mm !== undefined ? p.target_width_mm : (p.params && p.params.target_width_mm));
+      if (Number.isFinite(wMm)) targetW = wMm * MIL_PER_MM;
+    }
+    return { start, end, mid, targetW };
+  }
+
+  function findMatchingTraceLine(lines, p, geom, layerId) {
+    const tolRaw = wtNum(p.match_tol_mil);
+    const tol = Number.isFinite(tolRaw) && tolRaw > 0 ? Math.min(tolRaw, 50) : DEFAULT_TRACE_MATCH_TOL_MIL;
+    const net = typeof p.net === 'string' ? p.net : '';
+    let best = null;
+    let bestScore = Infinity;
+    for (let i = 0; i < lines.length; i += 1) {
+      const g = wtLineGeometry(lines[i]);
+      if (!g) continue;
+      if (net && typeof g.net === 'string' && g.net && g.net !== net) continue;
+      if (layerId !== undefined && Number.isFinite(g.layer) && g.layer !== layerId) continue;
+      let score = Infinity;
+      if (geom.start && geom.end) {
+        const s = geom.start;
+        const e = geom.end;
+        const fwd = Math.max(Math.hypot(g.sx - s.x, g.sy - s.y), Math.hypot(g.ex - e.x, g.ey - e.y));
+        const rev = Math.max(Math.hypot(g.sx - e.x, g.sy - e.y), Math.hypot(g.ex - s.x, g.ey - s.y));
+        const d = Math.min(fwd, rev);
+        if (d <= tol) score = d;
+      } else if (geom.mid) {
+        const halfW = Number.isFinite(g.width) ? g.width / 2 : 0;
+        const d = wtPointSegDist(geom.mid.x, geom.mid.y, g);
+        if (d <= tol + halfW) score = d;
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        best = g;
+      }
+    }
+    return best;
+  }
+
+  const WIDEN_SKIP_REASON_LABELS = {
+    PRIMITIVE_LINE_API_UNAVAILABLE: '宿主缺少 pcb_PrimitiveLine 接口',
+    INVALID_TARGET_WIDTH: '缺少有效目标线宽',
+    INVALID_WIDEN_TRACE_PATCH: '缺少走线坐标或网络',
+    TRACE_LOOKUP_FAILED: '读取走线失败',
+    TRACE_SEGMENT_NOT_FOUND: '未在画布上匹配到对应走线段',
+    NOT_A_WIDENING: '当前线宽已不小于目标线宽',
+    TRACE_MODIFY_FAILED: '修改线宽失败',
+  };
+
+  /** Apply one widen_trace patch inside the caller's open command group. Never throws. */
+  async function applyWidenTracePatchNative(p) {
+    const kind = WIDEN_TRACE_KIND;
+    if (!hasTraceApi()) {
+      return { status: 'skipped', kind, reason: 'PRIMITIVE_LINE_API_UNAVAILABLE' };
+    }
+    const geom = resolveWidenGeometry(p);
+    if (!Number.isFinite(geom.targetW) || geom.targetW <= 0 || geom.targetW > MAX_TRACE_WIDTH_MIL) {
+      return { status: 'skipped', kind, reason: 'INVALID_TARGET_WIDTH' };
+    }
+    if (typeof p.net !== 'string' || !p.net || (!(geom.start && geom.end) && !geom.mid)) {
+      return { status: 'skipped', kind, reason: 'INVALID_WIDEN_TRACE_PATCH' };
+    }
+    const layerId = wtLayerId(p);
+    let lines;
+    try {
+      lines = await eda.pcb_PrimitiveLine.getAll(p.net, layerId);
+    } catch (err) {
+      return { status: 'error', kind, reason: 'TRACE_LOOKUP_FAILED', detail: err && err.message ? err.message : String(err) };
+    }
+    const match = findMatchingTraceLine(Array.isArray(lines) ? lines : [], p, geom, layerId);
+    if (!match) {
+      return { status: 'skipped', kind, reason: 'TRACE_SEGMENT_NOT_FOUND' };
+    }
+    if (Number.isFinite(match.width) && geom.targetW <= match.width + 1e-6) {
+      return { status: 'skipped', kind, reason: 'NOT_A_WIDENING', primitiveId: match.id, currentWidthMil: match.width };
+    }
+    try {
+      await eda.pcb_PrimitiveLine.modify(match.id, { lineWidth: geom.targetW });
+    } catch (err) {
+      return {
+        status: 'error',
+        kind,
+        reason: 'TRACE_MODIFY_FAILED',
+        primitiveId: match.id,
+        detail: err && err.message ? err.message : String(err),
+      };
+    }
+    return {
+      status: 'applied',
+      kind,
+      primitiveId: match.id,
+      fromWidthMil: Number.isFinite(match.width) ? match.width : null,
+      toWidthMil: geom.targetW,
+    };
+  }
+
+  async function handleScanAllRails() {
+    if (state.txRunning || state.railScanRunning) return;
+    if (!state.boardToken) {
+      showBanner('请先读取 PCB 或打开本地工程文件后再扫描全部电源轨。', 'warn');
+      return;
+    }
+    const dxMm = parseFloat($('dxSelect').value) || 0.5;
+    const coupled = Boolean($('chkCoupled').checked);
+    const includeLoopGnd = Boolean($('chkLoopGnd') && $('chkLoopGnd').checked);
+    const pathInput = $('intentPathInput') ? $('intentPathInput').value.trim() : '';
+
+    state.railScanRunning = true;
+    state.activeBusyTasks += 1;
+    if ($('btnScanRails')) $('btnScanRails').disabled = true;
+    showBanner('正在一键扫描全板电源轨（按压降超标 / 温升 / 过孔负载排序）...', 'info');
+    try {
+      const req = {
+        board_token: state.boardToken,
+        dx_mm: dxMm,
+        coupled,
+        include_loop_gnd: includeLoopGnd,
+      };
+      if (pathInput) req.intent_path = pathInput;
+      const data = await bridgeRequest('/api/v1/scan-rails', 'POST', req);
+      state.railScanReport = data;
+      state.railScanSort = { key: 'rank', dir: 'asc' };
+      updateRailsTabBadge();
+      switchRightTab('rails');
+      const railsList = Array.isArray(data.rails) ? data.rails : [];
+      const errCnt = railsList.filter((r) => normalizeSeverity(r.health_level) === 'error').length;
+      const warnCnt = railsList.filter((r) => normalizeSeverity(r.health_level) === 'warn').length;
+      showBanner(
+        '全板电源体检完成：共扫描 ' + railsList.length + ' 路电源（高风险 ' + errCnt + ' · 待优化 ' + warnCnt + '），点击任意行可立即分析该电源轨。',
+        errCnt > 0 ? 'warn' : 'ok'
+      );
+      otaController.confirmTask();
+    } catch (err) {
+      showErrorBanner(err, '全板电源扫描失败');
+    } finally {
+      state.railScanRunning = false;
+      state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
+      if (!state.txRunning && $('btnScanRails')) {
+        $('btnScanRails').disabled = !state.boardToken || state.rails.length === 0;
+      }
+    }
+  }
+
+  function renderComparisonCardHtml(compObj, mode) {
+    if (!compObj) return '';
+    const isWhatIf = mode === 'what_if';
+    const before = compObj.before || {};
+    const after = compObj.after || {};
+    const delta = compObj.delta || {};
+
+    const fmtDelta = (bVal, aVal, unit, dOverride, pctOverride) => {
+      if (bVal == null || aVal == null || !Number.isFinite(Number(bVal)) || !Number.isFinite(Number(aVal))) {
+        return { text: '--', cls: 'muted' };
+      }
+      const d = dOverride != null && Number.isFinite(Number(dOverride)) ? Number(dOverride) : (Number(aVal) - Number(bVal));
+      const pct = pctOverride != null && Number.isFinite(Number(pctOverride))
+        ? Number(pctOverride)
+        : (Math.abs(Number(bVal)) > 1e-9 ? (d / Number(bVal)) * 100.0 : 0.0);
+      const cls = d < -1e-6 ? 'good' : (d > 1e-6 ? 'bad' : 'muted');
+      const sign = d > 0 ? '+' : '';
+      const pctStr = unit === '个' ? '' : (' (' + sign + pct.toFixed(1) + '%)');
+      const digits = unit === '个' ? 0 : 1;
+      return { text: sign + d.toFixed(digits) + ' ' + unit + pctStr, cls };
+    };
+
+    const cards = [];
+    const irD = fmtDelta(before.max_drop_mv, after.max_drop_mv, 'mV', delta.max_drop_mv, delta.max_drop_pct);
+    cards.push(
+      '<div class="compare-metric">' +
+        '<div class="compare-metric-label">最大压降 ΔV</div>' +
+        '<div class="compare-metric-val">' + fmtNum(before.max_drop_mv, 1) + ' → ' + fmtNum(after.max_drop_mv, 1) + ' mV</div>' +
+        '<div class="compare-delta ' + irD.cls + '">' + escapeHtml(irD.text) + '</div>' +
+      '</div>'
+    );
+
+    if (before.overloaded_vias_count != null && after.overloaded_vias_count != null) {
+      const vD = fmtDelta(before.overloaded_vias_count, after.overloaded_vias_count, '个', delta.overloaded_vias_count, null);
+      cards.push(
+        '<div class="compare-metric">' +
+          '<div class="compare-metric-label">过载过孔</div>' +
+          '<div class="compare-metric-val">' + before.overloaded_vias_count + ' → ' + after.overloaded_vias_count + ' 个</div>' +
+          '<div class="compare-delta ' + vD.cls + '">' + escapeHtml(vD.text) + '</div>' +
+        '</div>'
+      );
+    }
+
+    if (before.peak_temp_c != null && after.peak_temp_c != null) {
+      const tD = fmtDelta(before.peak_temp_c, after.peak_temp_c, '°C', delta.peak_temp_c, null);
+      cards.push(
+        '<div class="compare-metric">' +
+          '<div class="compare-metric-label">峰值温度</div>' +
+          '<div class="compare-metric-val">' + fmtNum(before.peak_temp_c, 1) + ' → ' + fmtNum(after.peak_temp_c, 1) + ' °C</div>' +
+          '<div class="compare-delta ' + tD.cls + '">' + escapeHtml(tD.text) + '</div>' +
+        '</div>'
+      );
+    }
+
+    if (before.peak_j_a_per_mm2 != null && after.peak_j_a_per_mm2 != null) {
+      const jD = fmtDelta(before.peak_j_a_per_mm2, after.peak_j_a_per_mm2, 'A/mm²', delta.peak_j_a_per_mm2, null);
+      cards.push(
+        '<div class="compare-metric">' +
+          '<div class="compare-metric-label">峰值电流密度 |J|</div>' +
+          '<div class="compare-metric-val">' + fmtNum(before.peak_j_a_per_mm2, 1) + ' → ' + fmtNum(after.peak_j_a_per_mm2, 1) + '</div>' +
+          '<div class="compare-delta ' + jD.cls + '">' + escapeHtml(jD.text) + '</div>' +
+        '</div>'
+      );
+    }
+
+    if (before.loop_drop_mv != null && after.loop_drop_mv != null) {
+      const lD = fmtDelta(before.loop_drop_mv, after.loop_drop_mv, 'mV', delta.loop_drop_mv, null);
+      cards.push(
+        '<div class="compare-metric">' +
+          '<div class="compare-metric-label">回路总压降 (PWR+GND)</div>' +
+          '<div class="compare-metric-val">' + fmtNum(before.loop_drop_mv, 1) + ' → ' + fmtNum(after.loop_drop_mv, 1) + ' mV</div>' +
+          '<div class="compare-delta ' + lD.cls + '">' + escapeHtml(lD.text) + '</div>' +
+        '</div>'
+      );
+    }
+
+    const titleBadge = isWhatIf
+      ? '<span class="badge info">虚拟试算 (What-If)</span>'
+      : '<span class="badge ok">改板实测对比</span>';
+    const titleExtra = isWhatIf
+      ? ('模拟注入 ' + (compObj.injected_vias_count || 0) + ' 个过孔（不修改 PCB）' + (state.whatIfStale ? ' · 勾选已变化，建议重新试算' : ''))
+      : ('网络 ' + escapeHtml(compObj.net || '') + ' · DRC 通过并已自动复检');
+    const actionBtn = isWhatIf
+      ? '<button type="button" class="btn btn-xs btn-ghost btn-clear-whatif">关闭预览</button>'
+      : '<button type="button" id="btnExportComparisonHtml" class="btn btn-xs btn-primary btn-export-html"' + (state.exportingReport ? ' disabled' : '') + '>导出离线对比报告 (HTML)</button>';
+
+    return '<div class="compare-card' + (isWhatIf ? ' whatif' : '') + '">' +
+      '<div class="compare-card-head">' +
+        '<span class="compare-card-title">' + titleBadge + '<span>' + titleExtra + '</span></span>' +
+        actionBtn +
+      '</div>' +
+      '<div class="compare-metrics">' + cards.join('') + '</div>' +
+      '</div>';
+  }
+
+  async function handleApplySelectedPatches() {
+    if (state.txRunning) return;
+    const selected = getSelectedCandidatePatches();
+    if (selected.length === 0) {
+      showBanner('请至少勾选 1 个尚未应用的推荐补孔或加宽走线建议。', 'warn');
+      return;
+    }
+    const viaPatches = selected.filter((p) => !isWidenPatch(p));
+    const widenPatches = selected.filter((p) => isWidenPatch(p));
+    if (
+      !hasEda() ||
+      !eda.pcb_Drc ||
+      !eda.pcb_Document ||
+      (viaPatches.length > 0 && !eda.pcb_PrimitiveVia) ||
+      !eda.pcb_PrimitivePour
+    ) {
+      showBanner('当前环境缺少嘉立创 EDA 原生改板接口（仅在嘉立创 EDA 专业版 PCB 窗口中可执行一键补孔）。', 'warn');
+      return;
+    }
+    if (widenPatches.length > 0 && viaPatches.length === 0 && !hasTraceApi()) {
+      showBanner('当前嘉立创 EDA 版本未提供 pcb_PrimitiveLine 走线接口，无法自动加宽走线，请按建议手动修改线宽。', 'warn');
+      return;
+    }
+    const patches = viaPatches;
+
+    const activeNet = (state.analysis && state.analysis.summary && state.analysis.summary.net) || $('railSelect').value;
+    const beforeSnap = {
+      boardToken: state.boardToken,
+      summary: state.analysis && state.analysis.summary ? Object.assign({}, state.analysis.summary) : null,
+      net: activeNet,
+      voltageV: parseFloat($('inputVoltage').value) || 3.3,
+      currentA: parseFloat($('inputCurrent').value) || 1.0,
+      dxMm: parseFloat($('dxSelect').value) || 0.5,
+      coupled: Boolean($('chkCoupled').checked),
+      includeLoopGnd: Boolean($('chkLoopGnd') && $('chkLoopGnd').checked),
+      roiZoom: Boolean($('chkRoiZoom') && $('chkRoiZoom').checked),
+      overrides: getActiveBoundaryOverrides(activeNet),
+    };
+
+    state.txRunning = true;
+    setControlsLocked(true);
+    const btn = $('btnApplyTransaction');
+    if (btn) btn.disabled = true;
+    const btnWi = $('btnWhatIf');
+    if (btnWi) btnWi.disabled = true;
+    document.querySelectorAll('.chk-patch').forEach((c) => { c.disabled = true; });
+    state.activeBusyTasks += 1;
+    let groupId = null;
+    try {
+      showBanner('步骤 1/5：正在运行改板前 DRC 基线检查...', 'info');
+      const beforeDrc = await eda.pcb_Drc.checkDetailed();
+      const beforeInfo = extractDrcInfo(beforeDrc);
+      if (beforeInfo.incomplete) {
+        throw new Error('改板前 DRC 检查未完整完成，出于安全考虑已取消修改。');
+      }
+
+      showBanner(
+        '步骤 2/5：正在放置 ' + patches.length + ' 个推荐过孔' +
+          (widenPatches.length > 0 ? '、加宽 ' + widenPatches.length + ' 段走线' : '') +
+          '（支持整组撤销）...',
+        'info'
+      );
+      const groupRes = await eda.pcb_Document.beginCommandGroup('EprjPhys 一键补过孔');
+      groupId = groupRes && typeof groupRes === 'object' ? groupRes.groupId : groupRes;
+
+      for (const p of patches) {
+        await eda.pcb_PrimitiveVia.create(p.net, p.x_mil, p.y_mil, p.hole_mil, p.diameter_mil);
+      }
+
+      // widen_trace: same command group / DRC gate; unmatched segments are skipped, not fatal.
+      const appliedWiden = [];
+      const skippedWiden = [];
+      for (const p of widenPatches) {
+        const res = await applyWidenTracePatchNative(p);
+        if (res.status === 'applied') {
+          appliedWiden.push({ patch: p, res });
+        } else {
+          skippedWiden.push({ patch: p, res });
+        }
+      }
+      const skippedNote = skippedWiden.length > 0
+        ? ' 已跳过 ' + skippedWiden.length + ' 条加宽走线（' +
+          skippedWiden.map((s) => (s.patch.patch_id || '?') + ': ' + (WIDEN_SKIP_REASON_LABELS[s.res.reason] || s.res.reason)).join('；') +
+          '），请按建议手动修改线宽。'
+        : '';
+
+      if (patches.length === 0 && appliedWiden.length === 0) {
+        await eda.pcb_Document.rollbackCommandGroup(groupId);
+        groupId = null;
+        state.lastDrcReport = {
+          passed: false,
+          message: '未能自动加宽任何走线，PCB 未做修改。' + skippedNote,
+        };
+        showBanner(state.lastDrcReport.message, 'warn', { title: '加宽走线已跳过' });
+        return;
+      }
+
+      showBanner('步骤 3/5：正在重建全板铺铜...', 'info');
+      await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
+
+      showBanner('步骤 4/5：正在运行改板后 DRC 复核...', 'info');
+      const afterDrc = await eda.pcb_Drc.checkDetailed();
+      const afterInfo = extractDrcInfo(afterDrc);
+      const newErrors = countNewlyIntroducedDrcErrors(beforeInfo, afterInfo);
+
+      if (afterInfo.incomplete || newErrors > 0) {
+        await eda.pcb_Document.rollbackCommandGroup(groupId);
+        groupId = null;
+        state.lastDrcReport = {
+          passed: false,
+          message:
+            '已自动撤销本次补孔！改板前 DRC 错误 ' + beforeInfo.count +
+            ' 项，改板后 ' + afterInfo.count + ' 项' +
+            (afterInfo.incomplete ? '（DRC 检查未完整完成）' : '（检测到新增 ' + newErrors + ' 项 DRC 错误）') +
+            '。PCB 已完整恢复至改板前状态。',
+        };
+        showBanner(state.lastDrcReport.message, 'err', { title: 'DRC 校验未通过，已安全回滚' });
+      } else {
+        await eda.pcb_Document.commitCommandGroup(groupId);
+        groupId = null;
+        const appliedEntries = patches.map((p) => ({
+          patch_id: p.patch_id,
+          kind: p.kind || 'add_current_via',
+          net: p.net || activeNet,
+          layer: p.layer || 'MultiLayer',
+          status: 'applied',
+          new_drc_errors: 0,
+          summary: p.explanation || p.description || ('已放置过孔 @ (' + fmtNum(p.x_mm, 2) + ', ' + fmtNum(p.y_mm, 2) + ') mm'),
+        }));
+        for (const w of appliedWiden) {
+          const p = w.patch;
+          appliedEntries.push({
+            patch_id: p.patch_id,
+            kind: WIDEN_TRACE_KIND,
+            net: p.net || activeNet,
+            layer: p.layer || '',
+            status: 'applied',
+            new_drc_errors: 0,
+            summary: '走线加宽 ' + (w.res.fromWidthMil != null ? fmtNum(w.res.fromWidthMil, 1) : '?') +
+              ' → ' + fmtNum(w.res.toWidthMil, 1) + ' mil' + (p.description ? '：' + p.description : ''),
+          });
+        }
+        for (const p of patches.concat(appliedWiden.map((w) => w.patch))) {
+          state.appliedPatchIds.add(p.patch_id);
+          state.selectedPatchIds.delete(p.patch_id);
+        }
+        invalidateBoardClientCache(state.geometryHash || state.boardToken);
+        state.boardDirty = true;
+        state.lastBeforeSnapshot = Object.assign({}, beforeSnap, { appliedPatches: appliedEntries });
+        updateDirtyUi();
+        updateCachePill(null);
+
+        state.lastDrcReport = {
+          passed: true,
+          message:
+            'DRC 校验通过！已成功添加 ' + patches.length + ' 个过孔' +
+            (appliedWiden.length > 0 ? '、加宽 ' + appliedWiden.length + ' 段走线' : '') +
+            '并重铺铜（改板前/后 DRC 错误：' +
+            beforeInfo.count + ' → ' + afterInfo.count + '，0 新增错误）。支持按 Ctrl+Z 一键整组撤销。' + skippedNote,
+        };
+
+        // Step 5/5: Automatic post-patch PCB re-read & /api/v1/recheck closed loop
+        try {
+          await runPostPatchAutoRecheck(beforeSnap, appliedEntries);
+        } catch (recheckErr) {
+          showBanner(
+            state.lastDrcReport.message + ' 自动复检未能完成（' + (recheckErr && recheckErr.message ? recheckErr.message : recheckErr) + '），请点击右侧按钮重新读取并复检。',
+            'warn',
+            {
+              title: '补孔已应用，等待复检',
+              actionLabel: '重新读取并复检',
+              onAction: async () => {
+                try {
+                  await runPostPatchAutoRecheck(state.lastBeforeSnapshot, appliedEntries);
+                } catch (e2) {
+                  showErrorBanner(e2, '改板复检失败');
+                }
+              },
+            }
+          );
+        }
+        otaController.confirmTask();
+      }
+    } catch (err) {
+      let rollbackNote = '';
+      if (groupId != null) {
+        try {
+          await eda.pcb_Document.rollbackCommandGroup(groupId);
+          rollbackNote = '（已自动撤销未完成的修改）';
+        } catch (rbErr) {
+          rollbackNote = '（注意：自动撤销异常，请手动按 Ctrl+Z 确认：' + (rbErr.message || rbErr) + '）';
+        }
+      }
+      state.lastDrcReport = {
+        passed: false,
+        message: '补孔流程中止' + rollbackNote + '：' + (err.message || err),
+      };
+      showErrorBanner(err, '一键补孔失败');
+    } finally {
+      state.txRunning = false;
+      state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
+      setControlsLocked(false);
+      renderRightPane();
+      scheduleHeatmapRender();
+    }
+  }
+

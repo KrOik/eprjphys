@@ -1,0 +1,334 @@
+/* ===== Analytics Workspace (ws_analytics.css — EDS tokens only, >=11px floor) ===== */
+
+.wsa-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--bg-dialog);
+}
+
+/* Filter & Context Strip (32px compact bar) */
+.wsa-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-height: var(--toolbar-h);
+  padding: var(--sp-1) var(--sp-3);
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-seam);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.wsa-filter-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg-header);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+}
+
+.wsa-filter-btn {
+  height: 22px;
+  padding: 0 var(--sp-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--dur-fast), color var(--dur-fast);
+}
+
+.wsa-filter-btn:hover {
+  background: var(--int-hover-bg);
+  color: var(--text-primary);
+}
+
+.wsa-filter-btn.active {
+  background: var(--bg-control);
+  border-color: var(--border-control);
+  color: var(--accent-fg);
+  font-weight: var(--fw-strong);
+}
+
+.wsa-bar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}
+
+/* Single Scroll Container for Charts + Regression Comparison Table */
+.wsa-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: var(--sp-2) var(--sp-3) var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.wsa-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.wsa-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.wsa-sec-title {
+  margin: 0;
+  font-size: var(--fs-section);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.wsa-sec-meta {
+  font-size: var(--fs-meta);
+  color: var(--text-muted);
+}
+
+/* TrendChart Grid (2 columns on 1080x720, 3 columns on >=1440px) */
+.wsa-chart-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+@media (min-width: 1440px) {
+  .wsa-chart-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .wsa-chart-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.wsa-chart-wrap {
+  position: relative;
+  cursor: pointer;
+  border-radius: var(--radius);
+  min-width: 0;
+}
+
+.wsa-chart-wrap .eds-trend-card {
+  padding: var(--sp-2) var(--sp-3);
+  transition: border-color var(--dur-fast), background-color var(--dur-fast);
+}
+
+.wsa-chart-wrap .eds-trend-threshold-lbl {
+  transform: translateX(-44px);
+}
+
+.wsa-chart-wrap:hover .eds-trend-card {
+  border-color: var(--border-control-hi);
+  background: var(--int-hover-bg);
+}
+
+.wsa-chart-wrap.selected .eds-trend-card {
+  border-color: var(--int-selected);
+  box-shadow: inset 2px 0 0 var(--int-selected);
+}
+
+.wsa-chart-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin-top: 2px;
+  font-size: var(--fs-meta);
+  color: var(--text-muted);
+  font-variant-numeric: var(--num-variant);
+}
+
+.wsa-polarity-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--sp-1);
+  height: 18px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-header);
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+}
+
+.wsa-polarity-tag.is-neutral {
+  color: var(--quality-neutral);
+}
+
+/* Regression Comparison Panel */
+.wsa-cmp-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.wsa-cmp-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
+.wsa-cmp-pickers {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.wsa-cmp-pickers select {
+  max-width: 200px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+}
+
+.wsa-cmp-arrow {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-body);
+}
+
+.wsa-cmp-warn {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--verdict-warn-bg);
+  border-bottom: 1px solid var(--verdict-warn-border);
+  color: var(--verdict-warn-fg);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+}
+
+.wsa-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.wsa-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-body);
+  font-variant-numeric: var(--num-variant);
+}
+
+.wsa-table th {
+  text-align: left;
+  height: var(--row-h-compact);
+  padding: 0 var(--sp-2);
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  white-space: nowrap;
+}
+
+.wsa-table th.col-num,
+.wsa-table td.col-num {
+  text-align: right;
+}
+
+.wsa-table td {
+  height: var(--row-h-compact);
+  padding: 2px var(--sp-2);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.wsa-table tbody tr {
+  cursor: pointer;
+  transition: background-color var(--dur-fast);
+}
+
+.wsa-table tbody tr:hover {
+  background: var(--int-hover-bg);
+}
+
+.wsa-table tbody tr.selected {
+  background: var(--int-selected-bg);
+}
+
+.wsa-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.wsa-metric-name {
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+}
+
+/* Inspector Revision History List */
+.wsa-ins-rev-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.wsa-ins-rev-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-height: var(--row-h-compact);
+  padding: 2px var(--sp-2);
+  background: var(--bg-dialog);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  font-size: var(--fs-meta);
+  font-variant-numeric: var(--num-variant);
+}
+
+.wsa-ins-rev-row.is-head {
+  border-color: var(--int-selected);
+  background: var(--int-selected-bg);
+}
+
+.wsa-ins-break {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px var(--sp-2);
+  background: var(--verdict-warn-bg);
+  border: 1px dashed var(--verdict-warn-border);
+  border-radius: var(--radius);
+  color: var(--verdict-warn-fg);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+}

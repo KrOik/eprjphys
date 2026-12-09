@@ -49,9 +49,11 @@ from eprjphys.vcs.manifest import (
     WaiverEntry,
     default_manifest,
     load_manifest,
+    normalize_stage_ref,
     parse_manifest_dict,
     validate_manifest,
 )
+from eprjphys.vcs.metric_catalog import conditions_hash as _conditions_hash
 
 CI_REPORT_SCHEMA_VERSION: str = "eprjphys/ci-report/v1"
 PR_COMMENT_MARKER: str = "<!-- eprjphys-ci-report -->"
@@ -65,6 +67,19 @@ STAGE_IDS: dict[str, str] = {
     "constraints": "S4:constraints",
     "native_drc": "S5:native_drc",
 }
+
+#: Stages whose skipping fails sign-off unless `gates.required_stages` overrides it.
+#: S5 native DRC is optional because the lceda-pro CLI is often absent in headless CI.
+DEFAULT_REQUIRED_STAGES: tuple[str, ...] = (
+    "integrity",
+    "bom_netlist",
+    "semantic_diff",
+    "physics",
+    "constraints",
+)
+
+SIGNOFF_LEVELS: tuple[str, ...] = ("full", "conditional", "waived", "warn", "fail", "error")
+SIGNOFF_BLOCKING_POLICY: str = "severity>=error"
 
 _RULE_DESCRIPTIONS: dict[str, str] = {
     "CI_CONFIG_ERROR": "Invalid CI configuration, manifest schema, target, or missing board path.",
@@ -874,6 +889,92 @@ def _compact_semantic_summary(diff_result: Mapping[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # 2. Multi-Stage Signoff CI/CD Runner
 # ---------------------------------------------------------------------------
+def _resolve_required_stages(gates: GatesConfig) -> frozenset[str]:
+    """Stage names whose skipping fails sign-off (manifest override or default)."""
+    refs = getattr(gates, "required_stages", None)
+    if refs is None:
+        return frozenset(DEFAULT_REQUIRED_STAGES)
+    names = {normalize_stage_ref(ref) for ref in refs}
+    return frozenset(n for n in names if n is not None)
+
+
+def _annotate_blocking(
+    findings: list[dict[str, Any]],
+    *,
+    waived: bool,
+) -> list[dict[str, Any]]:
+    """Stamp each finding with *why* it does or does not block sign-off (in place)."""
+    for f in findings:
+        if waived:
+            f["blocks_signoff"] = False
+            f["blocking_reason"] = "waived"
+        elif str(f.get("severity") or "").lower() == "error":
+            f["blocks_signoff"] = True
+            f["blocking_reason"] = "severity_error"
+        else:
+            f["blocks_signoff"] = False
+            f["blocking_reason"] = "severity_below_error"
+    return findings
+
+
+def _build_signoff(
+    *,
+    overall_status: str,
+    stage_records: list[dict[str, Any]],
+    active_findings: list[dict[str, Any]],
+    waived_findings: list[dict[str, Any]],
+    require_full_signoff: bool = False,
+) -> dict[str, Any]:
+    """Derive the graded sign-off verdict (full/conditional/waived/warn/fail/error).
+
+    Precedence: ``error`` > ``fail`` (unwaived error finding or a skipped *required*
+    stage) > ``waived`` (passes only thanks to waivers) > ``warn`` > ``conditional``
+    (an optional stage such as S5 native DRC did not execute) > ``full``.
+    """
+    executed = [r for r in stage_records if r.get("status") != "skipped"]
+    skipped = [r for r in stage_records if r.get("status") == "skipped"]
+    required_skipped = [str(r.get("id")) for r in skipped if r.get("required")]
+    optional_skipped = [str(r.get("id")) for r in skipped if not r.get("required")]
+    blocking_count = sum(1 for f in active_findings if f.get("blocks_signoff"))
+
+    if overall_status == "error":
+        level = "error"
+    elif overall_status == "fail" or required_skipped:
+        level = "fail"
+    elif waived_findings:
+        level = "waived"
+    elif overall_status == "warn":
+        level = "warn"
+    elif optional_skipped:
+        level = "conditional"
+    else:
+        level = "full"
+
+    return {
+        "level": level,
+        "stages_executed": len(executed),
+        "stages_total": len(stage_records),
+        "required_stages": [str(r.get("id")) for r in stage_records if r.get("required")],
+        "optional_skipped": optional_skipped,
+        "required_skipped": required_skipped,
+        "waived_count": len(waived_findings),
+        "blocking_count": blocking_count,
+        "blocking_policy": SIGNOFF_BLOCKING_POLICY,
+        "require_full_signoff": bool(require_full_signoff),
+    }
+
+
+def _ci_conditions(target_cfg: TargetConfig) -> dict[str, Any]:
+    """Operating conditions of a CI target (feeds ledger `conditions_hash`)."""
+    return {
+        "target": target_cfg.name,
+        "dx_mm": float(target_cfg.dx_mm),
+        "coupled": bool(target_cfg.coupled),
+        "include_return_path": bool(target_cfg.include_return_path),
+        "include_impedance": bool(target_cfg.include_impedance),
+    }
+
+
 def _config_error_report(
     *,
     board_path: str | Path,
@@ -901,11 +1002,17 @@ def _config_error_report(
         "source_sha256": "",
         "source_integrity_verified": False,
         "stages": [],
-        "findings": findings,
+        "findings": _annotate_blocking(findings, waived=False),
         "waived_findings": [],
         "metrics": {},
         "physics_diff": None,
         "semantic_diff_summary": None,
+        "signoff": _build_signoff(
+            overall_status="error",
+            stage_records=[],
+            active_findings=findings,
+            waived_findings=[],
+        ),
         "artifacts": {},
         "duration_ms": _q((time.perf_counter() - started_at) * 1000.0, 2) or 0.0,
     }
@@ -1109,6 +1216,7 @@ def run_ci_pipeline(
     write_visual_diff: bool = False,
     commit_id: str | None = None,
     now_date: str | None = None,
+    require_full_signoff: bool = False,
 ) -> dict[str, Any]:
     """Execute the multi-stage read-only hardware CI/CD signoff pipeline.
 
@@ -1116,6 +1224,9 @@ def run_ci_pipeline(
     - `0`: pass or warn (no unwaived error gates failed)
     - `1`: one or more unwaived quality/regression/constraint gates failed
     - `2`: configuration, manifest validation, environment, or source-integrity error
+
+    With ``require_full_signoff=True`` an otherwise-passing run whose graded
+    ``signoff.level`` is ``conditional`` or ``fail`` (a stage did not execute) exits 1.
     """
     started_at = time.perf_counter()
     board_p = Path(board_path)
@@ -1182,6 +1293,7 @@ def run_ci_pipeline(
 
     target_cfg: TargetConfig = active_manifest.targets[target]
     gates: GatesConfig = active_manifest.gates
+    required_stage_names = _resolve_required_stages(gates)
 
     # Strictly read-only pre-run SHA-256
     source_sha256_before = _compute_path_sha256(board_p)
@@ -1623,6 +1735,8 @@ def run_ci_pipeline(
                     "id": stage_id,
                     "name": stage_name,
                     "status": stage_status,
+                    "required": stage_name in required_stage_names,
+                    "executed": stage_status != "skipped",
                     "duration_ms": _q((time.perf_counter() - st_start) * 1000.0, 2) or 0.0,
                     "finding_count": len(stage_findings),
                     "metrics": stage_metrics,
@@ -1688,6 +1802,22 @@ def run_ci_pipeline(
             overall_status = "pass"
             exit_code = 0
 
+        _annotate_blocking(active_findings, waived=False)
+        _annotate_blocking(waived_findings, waived=True)
+        signoff = _build_signoff(
+            overall_status=overall_status,
+            stage_records=stage_records,
+            active_findings=active_findings,
+            waived_findings=waived_findings,
+            require_full_signoff=require_full_signoff,
+        )
+        if require_full_signoff and exit_code == 0 and (
+            signoff["optional_skipped"] or signoff["required_skipped"]
+        ):
+            exit_code = 1
+            signoff["exit_promoted"] = True
+        ci_conditions = _ci_conditions(target_cfg)
+
         artifacts: dict[str, str] = {}
         result: dict[str, Any] = {
             "schema_version": CI_REPORT_SCHEMA_VERSION,
@@ -1704,6 +1834,9 @@ def run_ci_pipeline(
             "metrics": metrics,
             "physics_diff": physics_diff,
             "semantic_diff_summary": semantic_diff_summary,
+            "signoff": signoff,
+            "conditions": ci_conditions,
+            "conditions_hash": _conditions_hash(ci_conditions),
             "artifacts": artifacts,
             "duration_ms": _q((time.perf_counter() - started_at) * 1000.0, 2) or 0.0,
         }
@@ -1776,6 +1909,9 @@ def run_ci_pipeline(
                         "exit_code": exit_code,
                         "source_sha256": source_sha256_before,
                         "metrics": metrics,
+                        "scope": "board",
+                        "conditions_hash": _conditions_hash(ci_conditions),
+                        "signoff_level": signoff["level"],
                     }
                 )
 
@@ -2152,8 +2288,11 @@ def emit_pr_comment_markdown(result: Mapping[str, Any]) -> str:
 
 __all__ = [
     "CI_REPORT_SCHEMA_VERSION",
+    "DEFAULT_REQUIRED_STAGES",
     "PR_COMMENT_MARKER",
     "SARIF_SCHEMA_URL",
+    "SIGNOFF_BLOCKING_POLICY",
+    "SIGNOFF_LEVELS",
     "STAGE_IDS",
     "emit_ci_json",
     "emit_junit_xml",

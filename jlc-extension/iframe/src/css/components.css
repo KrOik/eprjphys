@@ -1,0 +1,517 @@
+/* ===== EDS Reusable Components (zero raw hex, >=11px floor, 4 semantic channels) ===== */
+
+/* --- 1. VerdictBadge (Verdict channel: solid fill + icon, conditional = outlined) --- */
+.eds-verdict {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: 20px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--radius);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  line-height: var(--lh-tight);
+  white-space: nowrap;
+  border: 1px solid transparent;
+  vertical-align: middle;
+}
+
+.eds-verdict.size-display {
+  height: 28px;
+  padding: 0 var(--sp-3);
+  font-size: var(--fs-section);
+}
+
+.eds-verdict-icon {
+  font-family: var(--font-mono);
+  font-weight: var(--fw-strong);
+  line-height: 1;
+}
+
+.eds-verdict.lvl-full,
+.eds-verdict.lvl-pass {
+  background: var(--verdict-pass);
+  color: var(--verdict-pass-on);
+}
+
+.eds-verdict.lvl-conditional {
+  background: var(--verdict-pass-bg);
+  color: var(--verdict-pass-fg);
+  border-color: var(--verdict-pass);
+}
+
+.eds-verdict.lvl-waived {
+  background: var(--verdict-waived);
+  color: var(--verdict-waived-on);
+}
+
+.eds-verdict.lvl-warn {
+  background: var(--verdict-warn);
+  color: var(--verdict-warn-on);
+}
+
+.eds-verdict.lvl-fail,
+.eds-verdict.lvl-error {
+  background: var(--verdict-fail);
+  color: var(--verdict-fail-on);
+}
+
+.eds-verdict.lvl-skipped {
+  background: var(--verdict-skipped-bg);
+  color: var(--verdict-skipped-fg);
+  border-color: var(--verdict-skipped-border);
+}
+
+/* Soft badge for inline legacy-compatible status chips */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px var(--sp-1);
+  border-radius: var(--radius);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  line-height: var(--lh-tight);
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.badge.ok { background: var(--verdict-pass-bg); color: var(--verdict-pass-fg); border-color: var(--verdict-pass-border); }
+.badge.warn { background: var(--verdict-warn-bg); color: var(--verdict-warn-fg); border-color: var(--verdict-warn-border); }
+.badge.err { background: var(--verdict-fail-bg); color: var(--verdict-fail-fg); border-color: var(--verdict-fail-border); }
+.badge.info { background: var(--accent-subtle); color: var(--accent-fg); border-color: var(--border-control); }
+.badge.waived { background: var(--verdict-waived-bg); color: var(--verdict-waived-fg); border-color: var(--verdict-waived-border); }
+.badge.skipped { background: var(--verdict-skipped-bg); color: var(--verdict-skipped-fg); border-color: var(--verdict-skipped-border); }
+
+/* --- 2. ChangeChip (Change channel: outline / dashed + symbol, NEVER solid fill) --- */
+.eds-change-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: 20px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--radius);
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.eds-change-chip.kind-added {
+  color: var(--change-added-fg);
+  border: var(--change-stroke-w) solid var(--change-added);
+}
+
+.eds-change-chip.kind-removed {
+  color: var(--change-removed-fg);
+  border: var(--change-stroke-w) dashed var(--change-removed);
+}
+
+.eds-change-chip.kind-modified {
+  color: var(--change-modified-fg);
+  border: var(--change-stroke-w) solid var(--change-modified);
+}
+
+.eds-change-chip.kind-unchanged {
+  color: var(--change-unchanged-fg);
+  border: 1px solid var(--border-control);
+}
+
+/* --- 3. Version Role Badge (neutral A / B) --- */
+.eds-role-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 var(--sp-1);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  line-height: 1;
+}
+
+.eds-role-badge.role-a {
+  background: var(--role-a-bg);
+  color: var(--role-a-fg);
+  border: 1px solid var(--role-a-border);
+}
+
+.eds-role-badge.role-b {
+  background: var(--role-b-bg);
+  color: var(--role-b-fg);
+  border: 1px solid var(--role-b-border);
+}
+
+/* --- 4. Quality Delta (Quality channel: arrows + polarity-aware colour) --- */
+.eds-quality {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  font-variant-numeric: var(--num-variant);
+  font-weight: var(--fw-strong);
+  white-space: nowrap;
+}
+
+.eds-quality.dir-improved { color: var(--quality-improved); }
+.eds-quality.dir-degraded { color: var(--quality-degraded); }
+.eds-quality.dir-neutral { color: var(--quality-neutral); }
+
+/* --- 5. MetricAtom (value + unit + scope/revision/conditions/source chips + stale badge) --- */
+.eds-metric-atom {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2);
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+
+.eds-metric-atom.compact {
+  padding: var(--sp-1) var(--sp-2);
+  gap: 2px;
+}
+
+.eds-metric-atom.is-stale {
+  border-color: var(--verdict-warn-border);
+}
+
+.eds-ma-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.eds-ma-label {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.eds-ma-value-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-1);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.eds-ma-value {
+  font-family: var(--font-mono);
+  font-variant-numeric: var(--num-variant);
+  font-size: var(--fs-display);
+  font-weight: var(--fw-strong);
+  line-height: var(--lh-tight);
+  color: var(--text-primary);
+}
+
+.eds-metric-atom.compact .eds-ma-value {
+  font-size: var(--fs-title);
+}
+
+.eds-ma-value.sev-pass { color: var(--verdict-pass-fg); }
+.eds-ma-value.sev-warn { color: var(--verdict-warn-fg); }
+.eds-ma-value.sev-fail { color: var(--verdict-fail-fg); }
+.eds-ma-value.sev-muted { color: var(--text-muted); }
+
+.eds-ma-unit {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}
+
+.eds-ma-sub {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.eds-ma-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.eds-ma-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 var(--sp-1);
+  height: 18px;
+  border-radius: var(--radius);
+  background: var(--bg-header);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  font-variant-numeric: var(--num-variant);
+  line-height: 1;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.eds-ma-chip.chip-stale {
+  background: var(--verdict-warn-bg);
+  color: var(--verdict-warn-fg);
+  border-color: var(--verdict-warn-border);
+  font-weight: var(--fw-strong);
+}
+
+.eds-ma-chip.chip-incomparable {
+  background: var(--verdict-warn-bg);
+  color: var(--verdict-warn-fg);
+  border-color: var(--verdict-warn-border);
+}
+
+/* --- 6. StageCard (CI pipeline stage with required/optional + VerdictBadge) --- */
+.eds-stage-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2);
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color var(--dur-fast), background-color var(--dur-fast);
+}
+
+.eds-stage-card:hover {
+  background: var(--int-hover-bg);
+  border-color: var(--border-control-hi);
+}
+
+.eds-stage-card.selected {
+  background: var(--int-selected-bg);
+  border-color: var(--int-selected);
+}
+
+.eds-stage-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1);
+}
+
+.eds-stage-id {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+}
+
+.eds-stage-req {
+  font-size: var(--fs-meta);
+  padding: 0 var(--sp-1);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  background: var(--bg-header);
+  color: var(--text-secondary);
+}
+
+.eds-stage-req.is-required {
+  color: var(--text-primary);
+  font-weight: var(--fw-strong);
+}
+
+.eds-stage-name {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.eds-stage-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  font-variant-numeric: var(--num-variant);
+}
+
+/* --- 7. TrendChart (SVG with Y axis, threshold line, X revision labels, HEAD marker, break on conditions_hash) --- */
+.eds-trend-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2);
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+}
+
+.eds-trend-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.eds-trend-title {
+  font-size: var(--fs-section);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+}
+
+.eds-trend-latest {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-family: var(--font-mono);
+  font-variant-numeric: var(--num-variant);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+}
+
+.eds-trend-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+
+.eds-trend-grid { stroke: var(--border-subtle); stroke-width: 1; }
+.eds-trend-axis { stroke: var(--border-control); stroke-width: 1; }
+.eds-trend-tick { fill: var(--text-muted); font-family: var(--font-mono); font-size: var(--fs-meta); }
+.eds-trend-threshold { stroke: var(--verdict-warn); stroke-width: 1.25; stroke-dasharray: 4 3; }
+.eds-trend-threshold-lbl { fill: var(--verdict-warn-fg); font-size: var(--fs-meta); font-weight: var(--fw-strong); }
+.eds-trend-break { stroke: var(--verdict-warn-border); stroke-width: 1; stroke-dasharray: 2 2; }
+.eds-trend-break-lbl { fill: var(--verdict-warn-fg); font-size: var(--fs-meta); }
+.eds-trend-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.eds-trend-line.dir-improved { stroke: var(--quality-improved); }
+.eds-trend-line.dir-degraded { stroke: var(--quality-degraded); }
+.eds-trend-line.dir-neutral { stroke: var(--text-secondary); }
+.eds-trend-dot { stroke: var(--bg-recessed); stroke-width: 1.5; }
+.eds-trend-dot.dir-improved { fill: var(--quality-improved); }
+.eds-trend-dot.dir-degraded { fill: var(--quality-degraded); }
+.eds-trend-dot.dir-neutral { fill: var(--text-secondary); }
+.eds-trend-dot.is-head { fill: var(--int-selected); stroke: var(--bg-recessed); stroke-width: 2; }
+.eds-trend-head-lbl { fill: var(--accent-fg); font-family: var(--font-mono); font-size: var(--fs-meta); font-weight: var(--fw-strong); }
+
+/* --- 8. Inspector Sections & Tech Details --- */
+.eds-ins-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding-bottom: var(--sp-3);
+  margin-bottom: var(--sp-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.eds-ins-section:last-child {
+  border-bottom: none;
+  margin-bottom: 0;
+  padding-bottom: 0;
+}
+
+.eds-ins-section-title {
+  font-size: var(--fs-section);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+  margin: 0;
+}
+
+.eds-ins-kv {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--sp-1) var(--sp-2);
+  font-size: var(--fs-body);
+}
+
+.eds-ins-kv dt {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.eds-ins-kv dd {
+  margin: 0;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.eds-ins-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.eds-tech-details {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--bg-header);
+  font-size: var(--fs-meta);
+}
+
+.eds-tech-details summary {
+  padding: var(--sp-1) var(--sp-2);
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-weight: var(--fw-strong);
+  user-select: none;
+}
+
+.eds-tech-details-body {
+  padding: var(--sp-2);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-recessed);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  word-break: break-all;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+/* --- 9. Empty State --- */
+.eds-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: var(--sp-2);
+  padding: var(--sp-6) var(--sp-4);
+  color: var(--text-secondary);
+  min-height: 160px;
+}
+
+.eds-empty-title {
+  font-size: var(--fs-section);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+}
+
+.eds-empty-desc {
+  max-width: 420px;
+  font-size: var(--fs-body);
+  color: var(--text-secondary);
+}
+
+.eds-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-1);
+}

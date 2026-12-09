@@ -111,9 +111,12 @@ class GatesConfig:
     max_temp_rise_c: float | None = None
     fail_on_parse_warnings: bool = False
     fail_on_expired_waivers: bool = True
+    # Stage names (or ids such as ``S5:native_drc``) whose skipping fails sign-off.
+    # ``None`` keeps the default policy (S0-S4 required, S5 native DRC optional).
+    required_stages: list[str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "max_critical_ecn": self.max_critical_ecn,
             "max_high_ecn": self.max_high_ecn,
             "max_ir_drop_mv": self.max_ir_drop_mv,
@@ -125,6 +128,9 @@ class GatesConfig:
             "fail_on_parse_warnings": bool(self.fail_on_parse_warnings),
             "fail_on_expired_waivers": bool(self.fail_on_expired_waivers),
         }
+        if self.required_stages is not None:
+            out["required_stages"] = list(self.required_stages)
+        return out
 
 
 @dataclass(slots=True)
@@ -260,6 +266,25 @@ def _as_str_list(value: Any, default: list[str], field_name: str) -> list[str]:
     if not isinstance(value, list):
         raise ValueError(f"Manifest field '{field_name}' must be a list of strings.")
     return [str(item) for item in value]
+
+
+def normalize_stage_ref(ref: str) -> str | None:
+    """Map a stage reference (``native_drc``, ``S5:native_drc`` or ``S5``) to its name.
+
+    Stage ordinals follow `VALID_STAGES` order (S0 integrity ... S5 native_drc).
+    Returns ``None`` for unknown references.
+    """
+    text = str(ref).strip()
+    if text in VALID_STAGES:
+        return text
+    head, _, tail = text.partition(":")
+    if tail:
+        return tail if tail in VALID_STAGES else None
+    if len(head) >= 2 and head[0] in "sS" and head[1:].isdigit():
+        idx = int(head[1:])
+        if 0 <= idx < len(VALID_STAGES):
+            return VALID_STAGES[idx]
+    return None
 
 
 def default_manifest(
@@ -424,6 +449,11 @@ def parse_manifest_dict(raw: Mapping[str, Any]) -> ProjectManifest:
             g_map.get("fail_on_expired_waivers"),
             default_gates.fail_on_expired_waivers,
             "gates.fail_on_expired_waivers",
+        ),
+        required_stages=(
+            _as_str_list(g_map.get("required_stages"), [], "gates.required_stages")
+            if g_map.get("required_stages") is not None
+            else None
         ),
     )
 
@@ -596,6 +626,13 @@ def validate_manifest(manifest: ProjectManifest) -> list[str]:
     for field_name, val in non_neg_gates:
         if val is not None and val < 0:
             errors.append(f"{field_name} must be >= 0 (got {val}).")
+
+    for ref in manifest.gates.required_stages or []:
+        if normalize_stage_ref(ref) is None:
+            errors.append(
+                f"gates.required_stages references unknown stage '{ref}' "
+                f"(valid: {VALID_STAGES} or ids S0..S{len(VALID_STAGES) - 1})."
+            )
 
     size = manifest.constraints.board_size_max_mm
     if size.width is not None and size.width <= 0.0:
@@ -915,6 +952,7 @@ __all__ = [
     "generate_ci_workflow_templates",
     "generate_starter_manifest",
     "load_manifest",
+    "normalize_stage_ref",
     "parse_manifest_dict",
     "validate_manifest",
 ]

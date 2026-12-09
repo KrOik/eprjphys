@@ -504,6 +504,52 @@ var eprjphysTaskModule = (() => {
     return null;
   }
 
+  function normalizeHostTheme(raw) {
+    if (raw == null) {
+      return null;
+    }
+    const text = String(raw).trim().toLowerCase();
+    if (!text) {
+      return null;
+    }
+    if (text === 'dark' || text.indexOf('dark') >= 0 || text.indexOf('night') >= 0 || text === 'black') {
+      return 'dark';
+    }
+    if (text === 'light' || text.indexOf('light') >= 0 || text.indexOf('day') >= 0 || text === 'white') {
+      return 'light';
+    }
+    return null;
+  }
+
+  async function readHostThemeSafe() {
+    if (typeof eda === 'undefined' || !eda) {
+      return null;
+    }
+    try {
+      if (eda.sys_Window && typeof eda.sys_Window.getCurrentTheme === 'function') {
+        const res = await eda.sys_Window.getCurrentTheme();
+        const norm = normalizeHostTheme(res);
+        if (norm) {
+          return norm;
+        }
+      }
+    } catch (_e) {
+      // Ignore host API unavailability.
+    }
+    try {
+      if (eda.sys_Environment && typeof eda.sys_Environment.getTheme === 'function') {
+        const res = await eda.sys_Environment.getTheme();
+        const norm = normalizeHostTheme(res);
+        if (norm) {
+          return norm;
+        }
+      }
+    } catch (_e2) {
+      // Ignore host API unavailability.
+    }
+    return null;
+  }
+
   const handlers = {
     '/bridge/eprjphys/ping': async function handlePing(params) {
       return await runGuarded(async () => {
@@ -522,8 +568,14 @@ var eprjphysTaskModule = (() => {
       return await runGuarded(async () => {
         const hasEdaHost = typeof eda !== 'undefined' && eda !== null;
         const documentUuid = hasEdaHost ? await readDocumentUuidSafe() : null;
+        const hostTheme = hasEdaHost ? await readHostThemeSafe() : null;
         const capabilities = {
           hasEda: hasEdaHost,
+          canReadTheme: Boolean(
+            hasEdaHost &&
+              ((eda.sys_Window && typeof eda.sys_Window.getCurrentTheme === 'function') ||
+                (eda.sys_Environment && typeof eda.sys_Environment.getTheme === 'function')),
+          ),
           canExportDocument: Boolean(
             hasEdaHost &&
               eda.sys_FileManager &&
@@ -544,7 +596,7 @@ var eprjphysTaskModule = (() => {
         };
         return packEnvelope(
           'eprjphysContextJson',
-          { ok: true, abi: ABI_VERSION, documentUuid, capabilities },
+          { ok: true, abi: ABI_VERSION, documentUuid, hostTheme, capabilities },
           false,
         );
       });

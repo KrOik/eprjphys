@@ -1,0 +1,154 @@
+<div class="ws-phy-root">
+  <!-- Compact 1-Row Solver Parameter Bar (keeps canonical IDs for handlers & tests) -->
+  <div class="ws-phy-params">
+    <button id="btnReadPcb" class="btn btn-xs" type="button" title="直接读取当前嘉立创 EDA 打开的 PCB 设计">读板</button>
+    <button id="btnLocalFile" class="btn btn-xs" type="button" title="从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 工程文件">打开…</button>
+    <input id="fileInput" class="hidden-file" type="file" accept=".epro2,.epcb2,.epru,.eprj3" />
+    <span id="dirtyTag" class="dirty-tag" title="画布已补过孔，请重新读取 PCB 后再复检">
+      <span>已改</span>
+      <button id="btnReloadDirty" class="btn btn-xs" type="button">重读</button>
+    </span>
+    <span class="v-sep v-sep-sm" aria-hidden="true"></span>
+    <span class="field-group">
+      <span class="field-label">网络</span>
+      <select id="railSelect" class="rail-select" disabled>
+        <option value="">请先读取 PCB</option>
+      </select>
+    </span>
+    <span id="railHint" class="rail-hint sr-only" title=""></span>
+    <span class="field-group">
+      <input id="inputVoltage" class="num-input" type="number" step="0.1" min="0.1" value="3.3" title="额定工作电压 (V)" aria-label="电压" />
+      <span class="unit-label">V</span>
+    </span>
+    <span class="field-group">
+      <input id="inputCurrent" class="num-input" type="number" step="0.1" min="0.01" value="2.0" title="最大工作负载电流 (A)" aria-label="电流" />
+      <span class="unit-label">A</span>
+    </span>
+    <button id="btnAdvToggle" class="btn btn-xs" type="button" title="检查精度、温升、回路压降与 ROI 局部加密选项">高级 ▾</button>
+    <button id="btnIntentToggle" class="btn btn-xs" type="button" title="源/负载角色与器件功耗编辑器">边界 ▾</button>
+    <span class="spacer"></span>
+    <span id="cachePill" class="cache-pill sr-only" title="当前结果缓存来源"></span>
+    <button id="btnScanRails" class="btn btn-xs" type="button" disabled title="一键扫描全板全部电源轨">全板扫描</button>
+    <button id="btnAnalyze" class="btn btn-xs sr-only" type="button" disabled>检查</button>
+    <button id="btnForceRefresh" class="btn btn-xs" type="button" disabled title="忽略缓存重新计算">重算</button>
+  </div>
+
+  <!-- Collapsible Advanced Options -->
+  <div id="advBar" class="adv-bar">
+    <span class="field-group" title="网格越细越精确但耗时略长；日常排查推荐「标准 (0.5 mm)」">
+      <span class="field-label">检查精度</span>
+      <select id="dxSelect" class="dx-select">
+        <option value="1.0">快速 (1.0 mm)</option>
+        <option value="0.5" selected>标准 (0.5 mm 推荐)</option>
+        <option value="0.25">精细 (0.25 mm)</option>
+      </select>
+    </span>
+    <label class="check-wrap" title="勾选后会同时估算铜皮和过孔的发热温度及温升（按室温 25 °C 自然散热估算），耗时略长">
+      <input id="chkCoupled" type="checkbox" />
+      <span>同时评估温升</span>
+    </label>
+    <label class="check-wrap" title="同时求解电源轨与参考地 (GND) 的联合回路压降与地弹 (Power+GND Loop IR-Drop)">
+      <input id="chkLoopGnd" type="checkbox" />
+      <span>Power+GND 回路压降</span>
+    </label>
+    <label class="check-wrap" title="在电流密度/压降热点区域自动执行局部细网格放大加密重算 (Hotspot ROI Refinement)">
+      <input id="chkRoiZoom" type="checkbox" />
+      <span>热点 ROI 局部加密</span>
+    </label>
+    <span class="adv-tip">大电流/高热板建议勾选「同时评估温升」或「Power+GND 回路压降」。</span>
+  </div>
+
+  <!-- Collapsible Visual Boundary Condition & Power Intent Editor -->
+  <div id="intentDrawer" class="intent-drawer">
+    <div class="intent-toolbar">
+      <span id="intentSourcePill" class="badge info">自动识别</span>
+      <span id="intentDirtyTag" class="badge warn" style="display:none">未保存修改</span>
+      <span class="field-group">
+        <span class="field-label">意图文件</span>
+        <input id="intentPathInput" class="intent-path-input" type="text" placeholder="power-intent.yaml（留空默认）" spellcheck="false" />
+      </span>
+      <button id="btnLoadIntent" class="btn btn-xs" type="button" disabled title="从服务端加载 power-intent.yaml 及当前网络自动识别角色">加载 power-intent.yaml</button>
+      <button id="btnSaveIntent" class="btn btn-xs btn-primary" type="button" disabled title="保存当前源/负载角色、负载电流与器件发热功耗到 power-intent.yaml">保存 power-intent.yaml</button>
+      <button id="btnResetIntent" class="btn btn-xs" type="button" disabled title="恢复为当前 PCB 自动识别的源/负载角色">恢复自动识别</button>
+    </div>
+    <div class="intent-grid">
+      <details id="secRoleEditor" class="intent-sec" open>
+        <summary>
+          <span>源 / 负载角色编辑器（当前网络）</span>
+          <span id="roleEditorBadge" class="field-label">点击切换 源/载/略</span>
+        </summary>
+        <div class="intent-sec-body">
+          <div id="roleEditorSummary" class="role-summary-line">请先读取 PCB 并选择电源网络</div>
+          <div id="roleEditorBody"></div>
+        </div>
+      </details>
+      <details id="secDevicePower" class="intent-sec" open>
+        <summary>
+          <span>器件发热功耗列表 (W)</span>
+          <button id="btnAddDeviceRow" class="btn btn-xs" type="button">+ 添加器件</button>
+        </summary>
+        <div class="intent-sec-body">
+          <div id="devicePowerBody"></div>
+        </div>
+      </details>
+    </div>
+  </div>
+
+  <!-- Single-Row MetricAtom KPI Strip (Tmax & ΔT separated; rendered via EDS.MetricAtom) -->
+  <div class="ws-phy-kpis" id="phyKpiStrip">
+    <div id="kpiCardDrop" class="eds-metric-atom compact"></div>
+    <div id="kpiCardJ" class="eds-metric-atom compact"></div>
+    <div id="kpiCardTmax" class="eds-metric-atom compact"></div>
+    <div id="kpiCardDeltaT" class="eds-metric-atom compact"></div>
+  </div>
+
+  <!-- Hero Heatmap Viewport + Issue Sub-Nav (old 版本与CI tab removed) -->
+  <div class="ws-phy-split">
+    <div class="ws-phy-hero">
+      <div class="pane-head">
+        <div id="layerTabs" class="tabs tabs-flush">
+          <span class="tab-placeholder">运行检查后显示铜层</span>
+        </div>
+        <div class="pane-head-actions">
+          <label class="check-wrap" title="在热图画布上直接叠加显示推荐补孔位置、选中高亮与悬停提示">
+            <input id="chkShowPatchOverlay" type="checkbox" checked />
+            <span>补孔叠加</span>
+          </label>
+          <div id="modeTabs" class="tabs tabs-seg">
+            <button class="tab active" data-mode="drop_mv" type="button" title="查看电源铜皮各处压降分布">压降</button>
+            <button class="tab" data-mode="j_a_mm2" type="button" title="查看电流集中与瓶颈位置">电流密度</button>
+            <button class="tab" data-mode="temp_c" type="button" title="查看板面温度分布（需在高级选项中勾选同时评估温升）">温度</button>
+          </div>
+          <button id="btnClearHighlight" class="btn btn-xs" type="button" title="清除嘉立创 EDA 画布上所有网络高亮及当前选中标记">清除高亮</button>
+        </div>
+      </div>
+      <div class="canvas-wrap">
+        <canvas id="heatmapCanvas"></canvas>
+        <div id="canvasTooltip" class="canvas-tooltip"></div>
+      </div>
+      <div class="canvas-foot">
+        <span id="hoverReadout">悬停查看坐标与数值；点击画布可直接定位并高亮嘉立创 EDA 视图</span>
+        <span class="legend-bar">
+          <span id="legendMin">0</span>
+          <span class="legend-grad"></span>
+          <span id="legendMax">0</span>
+        </span>
+      </div>
+    </div>
+
+    <div class="ws-phy-issues">
+      <div class="pane-head pane-head-right">
+        <div id="rightTabs" class="tabs tabs-flush">
+          <button class="tab active" data-rtab="overview" type="button">问题总览<span id="tabCntOverview" class="tab-count" style="display:none">0</span></button>
+          <button class="tab" data-rtab="rails" type="button">全板电源<span id="tabCntRails" class="tab-count" style="display:none">0</span></button>
+          <button class="tab" data-rtab="hotspots" type="button">压降与载流</button>
+          <button class="tab" data-rtab="vias" type="button">过孔载流<span id="tabCntVias" class="tab-count" style="display:none">0</span></button>
+          <button class="tab" data-rtab="splits" type="button">地平面跨分割<span id="tabCntSplits" class="tab-count" style="display:none">0</span></button>
+          <button class="tab" data-rtab="impedance" type="button">阻抗与差分<span id="tabCntImpedance" class="tab-count" style="display:none">0</span></button>
+          <button class="tab" data-rtab="patches" type="button">一键补过孔<span id="tabCntPatches" class="tab-count" style="display:none">0</span></button>
+        </div>
+      </div>
+      <div id="rightBody" class="scroll-body eds-table-wrap"></div>
+    </div>
+  </div>
+</div>

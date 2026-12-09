@@ -1,0 +1,235 @@
+  // ===== Physics Workspace (Hero Heatmap + MetricAtoms + Issue Sub-Nav + Inspector) =====
+  (() => {
+    function countApplicablePatches() {
+      const patches = (state.analysis && state.analysis.patches) || [];
+      return patches.filter(
+        (p) => isPatchSelectable(p) && state.selectedPatchIds.has(p.patch_id) && !state.appliedPatchIds.has(p.patch_id)
+      ).length;
+    }
+
+    function renderPhysicsInspector(sel, ctx) {
+      if (!sel || !sel.item) {
+        const prov = buildActiveProvenance('net');
+        if (!state.analysis) {
+          return EDS.EmptyState({
+            title: '未选中物理对象',
+            description: '读取 PCB 并运行检查后，点击热图或下方问题列表中的任意条目，在此查看详细指标凭据与改板建议。',
+          });
+        }
+        const s = state.analysis.summary || {};
+        const amb = edsNum(s.ambient_temp_c) != null ? Number(s.ambient_temp_c) : 25;
+        const tmax = edsNum(s.peak_temp_c);
+        const dt = edsNum(s.peak_temp_rise_c) != null ? Number(s.peak_temp_rise_c) : (tmax != null ? tmax - amb : null);
+        return EDS.InspectorSection('当前网络摘要', [
+          EDS.MetricAtom({ metricKey: 'max_drop_mv', label: '最大压降', unit: 'mV', digits: 1, value: s.max_drop_mv, provenance: prov }),
+          EDS.MetricAtom({ metricKey: 'peak_j_a_per_mm2', label: '峰值电流密度', unit: 'A/mm²', digits: 1, value: s.peak_j_a_per_mm2, provenance: prov }),
+          EDS.MetricAtom({ metricKey: 'peak_temp_c', label: '最高温度 Tmax', unit: '°C', digits: 1, value: tmax, missingReason: '未开启温升评估', provenance: prov }),
+          EDS.MetricAtom({ metricKey: 'peak_temp_rise_c', label: '最大温升 ΔT', unit: 'K', kind: 'delta', digits: 1, value: dt, subtext: '环境 ' + amb.toFixed(0) + ' °C', missingReason: '未开启温升评估', provenance: prov }),
+        ].join('')) +
+        EDS.EmptyState({
+          title: '选择一个具体问题',
+          description: '点击列表中的压降热点、过载过孔、跨分割或补孔建议以查看定位坐标与改板建议。',
+        }) +
+        EDS.TechDetails('技术详情', [
+          { label: 'geometry_hash', value: (ctx.provenance && ctx.provenance.geometry_hash) || state.geometryHash || '' },
+          { label: 'conditions_hash', value: (ctx.provenance && ctx.provenance.conditions_hash) || '' },
+          { label: 'source', value: ctx.freshness.source || '' },
+          { label: 'computed_at', value: ctx.freshness.computedAt || '' },
+        ]);
+      }
+
+      const item = sel.item;
+      const prov = buildActiveProvenance('net');
+      const net = item.net || ctx.freshness.net || '';
+      const layer = item.layer ? formatLayerDisplay(item.layer, item.layer_display) : '';
+      const coord = (edsNum(item.x_mm) != null && edsNum(item.y_mm) != null)
+        ? '(' + Number(item.x_mm).toFixed(2) + ', ' + Number(item.y_mm).toFixed(2) + ') mm'
+        : '—';
+
+      const sev = normalizeSeverity(item.severity_level || item.status, item.severity);
+      const verdictLvl = sev === 'error' ? 'fail' : (sev === 'warn' ? 'warn' : 'pass');
+      const headHtml =
+        '<div style="display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap;">' +
+          EDS.VerdictBadge(verdictLvl, { label: sev === 'error' ? '严重' : (sev === 'warn' ? '警告' : '通过') }) +
+          '<strong style="font-size:var(--fs-section);">' + escapeHtml(sel.label || item.title || item.rule || '选中对象') + '</strong>' +
+        '</div>' +
+        '<dl class="eds-ins-kv">' +
+          '<dt>网络</dt><dd class="mono">' + escapeHtml(net || '—') + '</dd>' +
+          (layer ? '<dt>铜层</dt><dd>' + escapeHtml(layer) + '</dd>' : '') +
+          '<dt>坐标</dt><dd class="mono">' + escapeHtml(coord) + '</dd>' +
+        '</dl>';
+
+      const metrics = [];
+      if (edsNum(item.drop_mv) != null) {
+        metrics.push(EDS.MetricAtom({ metricKey: 'max_drop_mv', label: '局部压降', unit: 'mV', digits: 2, value: item.drop_mv, provenance: prov }));
+      }
+      if (edsNum(item.current_density_a_mm2) != null) {
+        metrics.push(EDS.MetricAtom({ metricKey: 'peak_j_a_per_mm2', label: '电流密度', unit: 'A/mm²', digits: 1, value: item.current_density_a_mm2, provenance: prov }));
+      }
+      if (edsNum(item.current_a) != null) {
+        metrics.push(EDS.MetricAtom({
+          label: '过孔电流',
+          unit: 'A',
+          digits: 2,
+          value: item.current_a,
+          subtext: edsNum(item.max_current_a) != null ? ('额定上限 ' + Number(item.max_current_a).toFixed(2) + ' A') : '',
+          provenance: prov,
+        }));
+      }
+      if (edsNum(item.estimated_temp_rise_c) != null) {
+        metrics.push(EDS.MetricAtom({ metricKey: 'peak_temp_rise_c', label: '估算温升 ΔT', unit: 'K', kind: 'delta', digits: 1, value: item.estimated_temp_rise_c, provenance: prov }));
+      }
+      if (edsNum(item.length_mm) != null) {
+        metrics.push(EDS.MetricAtom({ label: '跨分割长度', unit: 'mm', digits: 2, value: item.length_mm, provenance: buildActiveProvenance('board') }));
+      }
+      // For overview findings whose values live in item.metrics or analysis.summary, still show full MetricAtoms
+      if (metrics.length === 0 && state.analysis && state.analysis.summary) {
+        const sum = state.analysis.summary;
+        const cat = String(item.category || '').toLowerCase();
+        const mObj = (item.metrics && typeof item.metrics === 'object') ? item.metrics : {};
+        if (cat === 'thermal') {
+          const amb = edsNum(sum.ambient_temp_c) != null ? Number(sum.ambient_temp_c) : 25;
+          const tm = edsNum(mObj.peak_temp_c != null ? mObj.peak_temp_c : sum.peak_temp_c);
+          const dt = edsNum(mObj.temp_rise_c != null ? mObj.temp_rise_c : sum.peak_temp_rise_c);
+          if (tm != null) metrics.push(EDS.MetricAtom({ metricKey: 'peak_temp_c', label: '最高温度 Tmax', unit: '°C', digits: 1, value: tm, provenance: prov }));
+          if (dt != null) metrics.push(EDS.MetricAtom({ metricKey: 'peak_temp_rise_c', label: '最大温升 ΔT', unit: 'K', kind: 'delta', digits: 1, value: dt, subtext: '环境 ' + amb.toFixed(0) + ' °C', provenance: prov }));
+        } else {
+          const dVal = edsNum(mObj.drop_mv != null ? mObj.drop_mv : sum.max_drop_mv);
+          const jVal = edsNum(mObj.current_density_a_mm2 != null ? mObj.current_density_a_mm2 : sum.peak_j_a_per_mm2);
+          if (dVal != null) metrics.push(EDS.MetricAtom({ metricKey: 'max_drop_mv', label: '最大压降', unit: 'mV', digits: 2, value: dVal, provenance: prov }));
+          if (jVal != null) metrics.push(EDS.MetricAtom({ metricKey: 'peak_j_a_per_mm2', label: '峰值电流密度', unit: 'A/mm²', digits: 1, value: jVal, provenance: prov }));
+        }
+      }
+
+      const explanation = item.explanation || item.description || item.message || '';
+      const fix = item.fix_suggestion || item.advice || (
+        item.recommended_additional_vias > 0 ? ('建议并联 +' + item.recommended_additional_vias + ' 个同规格过孔') : ''
+      );
+
+      const explainHtml = (explanation || fix)
+        ? EDS.InspectorSection('物理说明与改板建议',
+            (explanation ? '<div style="color:var(--text-primary);">' + escapeHtml(explanation) + '</div>' : '') +
+            (fix ? '<div class="cell-fix">建议：' + escapeHtml(fix) + '</div>' : '')
+          )
+        : '';
+
+      const actionsHtml = EDS.InspectorSection('对象操作',
+        '<div class="eds-ins-actions">' +
+          '<button type="button" class="btn btn-xs" id="btnInsPhyLocate">在画布中定位高亮</button>' +
+          (sel.kind === 'patch' ? '<button type="button" class="btn btn-xs" id="btnInsPhyGoPatches">打开补孔列表</button>' : '') +
+        '</div>'
+      );
+
+      const techHtml = EDS.TechDetails('技术详情', [
+        { label: 'kind', value: sel.kind || '' },
+        { label: 'id', value: sel.id || item.id || item.patch_id || item.via_id || '' },
+        { label: 'rule', value: item.rule || item.category || '' },
+        { label: 'layer_raw', value: item.layer || '' },
+        { label: 'geometry_hash', value: (ctx.provenance && ctx.provenance.geometry_hash) || state.geometryHash || '' },
+        { label: 'conditions_hash', value: (ctx.provenance && ctx.provenance.conditions_hash) || '' },
+      ]);
+
+      return EDS.InspectorSection('对象概要', headHtml) +
+        (metrics.length > 0 ? EDS.InspectorSection('指标凭据', metrics.join('')) : '') +
+        explainHtml +
+        actionsHtml +
+        techHtml;
+    }
+
+    Router.register('physics', {
+      title: '物理预检',
+      getSubtitle(ctx) {
+        if (!ctx.board.loaded) return '读取 PCB 并运行电热与回流预检';
+        const net = ctx.freshness.net;
+        return net ? ('当前网络 ' + net) : '已加载板卡，可运行检查';
+      },
+      getPrimaryAction(ctx) {
+        if (!ctx.board.loaded) {
+          return {
+            label: '读取 PCB',
+            title: hasEda() ? '读取当前嘉立创 EDA 打开的 PCB 设计' : '选择本地 .epro2 / .epcb2 / .epru / .eprj3 文件',
+            onClick: () => {
+              if (hasEda()) handleReadCurrentPcb();
+              else if ($('fileInput')) $('fileInput').click();
+            },
+          };
+        }
+        if (state.txRunning) {
+          return { label: '应用补孔中…', busy: true };
+        }
+        if (state.activeBusyTasks > 0) {
+          return { label: '求解中…', busy: true };
+        }
+        if (!state.analysis || state.boardDirty) {
+          return {
+            label: state.boardDirty ? '重新运行检查' : '运行检查',
+            disabled: !state.rails || state.rails.length === 0,
+            disabledReason: '当前工程未识别到可分析电源网络',
+            onClick: () => handleAnalyze({ forceRefresh: Boolean(state.boardDirty) }),
+          };
+        }
+        const patchCount = countApplicablePatches();
+        if (patchCount > 0) {
+          return {
+            label: '应用 ' + patchCount + ' 个补孔',
+            title: '对已勾选的可自动补孔执行 DRC 门控事务与自动复检',
+            onClick: () => {
+              switchRightTab('patches');
+              handleApplySelectedPatches();
+            },
+          };
+        }
+        return {
+          label: '运行检查',
+          onClick: () => handleAnalyze({ forceRefresh: false }),
+        };
+      },
+      getBadge() {
+        if (!state.analysis) return null;
+        const netName = (state.analysis.summary && state.analysis.summary.net) || ($('railSelect') && $('railSelect').value) || '';
+        const findings = Array.isArray(state.analysis.findings)
+          ? state.analysis.findings
+          : buildFallbackFindings(state.analysis, netName);
+        const errCnt = findings.filter((f) => normalizeSeverity(f.severity_level) === 'error').length;
+        const warnCnt = findings.filter((f) => normalizeSeverity(f.severity_level) === 'warn').length;
+        if (errCnt > 0) return { text: String(errCnt), level: 'fail' };
+        if (warnCnt > 0) return { text: String(warnCnt), level: 'warn' };
+        return { text: '✓', level: 'pass' };
+      },
+      render(panel, ctx, opts) {
+        if (opts && opts.tab) {
+          switchRightTab(opts.tab);
+        }
+        if (opts && opts.net && $('railSelect')) {
+          const sel = $('railSelect');
+          const match = Array.from(sel.options).find((o) => o.value === opts.net);
+          if (match && sel.value !== opts.net) {
+            sel.value = opts.net;
+            syncRailInputs();
+            handleAnalyze({ forceRefresh: false });
+          }
+        }
+        scheduleHeatmapRender();
+      },
+      renderInspector: renderPhysicsInspector,
+      bindInspector(body, sel, ctx) {
+        const btnLoc = body.querySelector('#btnInsPhyLocate');
+        if (btnLoc && sel && sel.item) {
+          btnLoc.addEventListener('click', () => {
+            const it = sel.item;
+            locateInEda(it.net || ctx.freshness.net || '', it.zoom_box_mil, it.x_mil, it.y_mil, {
+              targetId: sel.id,
+              layer: it.layer,
+              xMm: it.x_mm,
+              yMm: it.y_mm,
+              label: sel.label,
+            });
+          });
+        }
+        const btnPatch = body.querySelector('#btnInsPhyGoPatches');
+        if (btnPatch) {
+          btnPatch.addEventListener('click', () => switchRightTab('patches'));
+        }
+      },
+    });
+  })();

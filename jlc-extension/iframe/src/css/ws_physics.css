@@ -1,0 +1,493 @@
+/* ===== Physics Workspace (Hero Heatmap Canvas + MetricAtom KPIs + Issue Sub-Nav) ===== */
+
+.ws-phy-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--bg-dialog);
+}
+
+/* Compact 1-Row Solver Parameter Strip */
+.ws-phy-params {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: var(--sp-1);
+  height: 32px;
+  padding: 0 var(--sp-2);
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-seam);
+  flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ws-phy-params::-webkit-scrollbar { display: none; }
+
+.ws-phy-params .rail-select {
+  min-width: 100px;
+  max-width: 136px;
+  font-family: var(--font-mono);
+}
+
+.ws-phy-params .num-input {
+  width: 48px;
+  padding: 0 var(--sp-1);
+  font-family: var(--font-mono);
+  font-variant-numeric: var(--num-variant);
+  text-align: right;
+}
+
+.rail-hint {
+  display: none;
+}
+
+.dirty-tag {
+  display: none;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: 0 var(--sp-2);
+  height: var(--row-h-compact);
+  background: var(--verdict-warn-bg);
+  border: 1px solid var(--verdict-warn-border);
+  border-radius: var(--radius);
+  color: var(--verdict-warn-fg);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+}
+.dirty-tag.show { display: inline-flex; }
+
+.cache-pill,
+.cache-pill.show {
+  display: none;
+}
+.cache-pill.hit {
+  background: var(--accent-subtle);
+  border-color: var(--border-control-hi);
+  color: var(--accent-fg);
+}
+.cache-pill.fresh {
+  background: var(--verdict-pass-bg);
+  border-color: var(--verdict-pass-border);
+  color: var(--verdict-pass-fg);
+}
+
+/* Collapsible Advanced Options Bar */
+.adv-bar {
+  display: none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-3);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-seam);
+  flex-shrink: 0;
+}
+.adv-bar.show { display: flex; }
+.adv-tip { font-size: var(--fs-meta); color: var(--text-muted); }
+
+/* Collapsible Boundary Condition & Power Intent Drawer */
+.intent-drawer {
+  display: none;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-seam);
+  max-height: 240px;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+.intent-drawer.show { display: flex; }
+.intent-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1); }
+.intent-path-input { width: 180px; font-family: var(--font-mono); }
+.intent-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
+.intent-sec {
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.intent-sec summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--bg-toolbar);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  cursor: pointer;
+}
+.intent-sec-body { padding: var(--sp-2); font-size: var(--fs-meta); }
+.role-summary-line { color: var(--text-secondary); margin-bottom: var(--sp-1); }
+.role-chip-group { display: inline-flex; gap: 2px; }
+.role-btn {
+  height: 20px;
+  padding: 0 var(--sp-1);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-control);
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+.role-btn.active-source { background: var(--verdict-pass-bg); color: var(--verdict-pass-fg); border-color: var(--verdict-pass-border); font-weight: var(--fw-strong); }
+.role-btn.active-sink { background: var(--accent-subtle); color: var(--accent-fg); border-color: var(--int-selected); font-weight: var(--fw-strong); }
+.role-btn.active-ignore { background: var(--verdict-skipped-bg); color: var(--verdict-skipped-fg); border-color: var(--verdict-skipped-border); }
+.mini-num-input { width: 64px; height: 22px; font-family: var(--font-mono); }
+.mini-text-input { width: 88px; height: 22px; font-family: var(--font-mono); }
+
+/* Single-Row MetricAtom KPI Strip (Tmax & dT separated) */
+.ws-phy-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--border-seam);
+  border-bottom: 1px solid var(--border-seam);
+  flex-shrink: 0;
+}
+
+.ws-phy-kpis .eds-metric-atom {
+  border: none;
+  border-radius: 0;
+  padding: var(--sp-1) var(--sp-2);
+}
+
+.ws-phy-kpis .eds-ma-chips {
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+/* Main Physics Vertical Split: Hero Heatmap Canvas + Issue Sub-Nav Drawer */
+.ws-phy-split {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  background: var(--border-seam);
+  overflow: hidden;
+}
+
+.ws-phy-hero {
+  flex: 1.55 1 0;
+  min-height: 250px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-recessed);
+  overflow: hidden;
+}
+
+.ws-phy-issues {
+  flex: 0.95 1 0;
+  min-height: 168px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-recessed);
+  overflow: hidden;
+}
+
+.pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1);
+  height: 28px;
+  padding: 0 var(--sp-2) 0 0;
+  border-bottom: 1px solid var(--border-seam);
+  background: var(--bg-toolbar);
+  flex-shrink: 0;
+}
+
+.pane-head-right { padding: 0; }
+.pane-head-actions { display: inline-flex; align-items: center; gap: var(--sp-1); flex-shrink: 0; }
+
+/* Flush Tabs (Layer Tabs & Issue Sub-Nav) */
+.tabs { display: flex; align-items: center; }
+.tabs-flush {
+  height: 28px;
+  align-items: stretch;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tabs-flush::-webkit-scrollbar { display: none; }
+.tabs-flush .tab {
+  height: 28px;
+  padding: 0 var(--sp-2);
+  background: transparent;
+  color: var(--text-secondary);
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-right: 1px solid var(--border-seam);
+  font-family: var(--font-ui);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.tabs-flush .tab:hover { color: var(--text-primary); background: var(--int-hover-bg); }
+.tabs-flush .tab.active {
+  color: var(--text-primary);
+  background: var(--bg-recessed);
+  border-bottom-color: var(--accent);
+  font-weight: var(--fw-strong);
+}
+
+.tab-placeholder {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-meta);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 var(--sp-1);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  font-variant-numeric: var(--num-variant);
+  font-weight: var(--fw-strong);
+  background: var(--bg-control);
+  color: var(--text-secondary);
+}
+.tab-count.err { background: var(--verdict-fail-bg); color: var(--verdict-fail-fg); }
+.tab-count.warn { background: var(--verdict-warn-bg); color: var(--verdict-warn-fg); }
+.tab-count.ok { background: var(--verdict-pass-bg); color: var(--verdict-pass-fg); }
+
+/* Segmented Field Switch */
+.tabs-seg {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-control);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.tabs-seg .tab {
+  height: 20px;
+  padding: 0 var(--sp-2);
+  background: transparent;
+  color: var(--text-secondary);
+  border: none;
+  border-right: 1px solid var(--border-control);
+  font-family: var(--font-ui);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tabs-seg .tab:last-child { border-right: none; }
+.tabs-seg .tab:hover:not(.active) { color: var(--text-primary); background: var(--bg-control-hover); }
+.tabs-seg .tab.active { background: var(--accent); color: var(--accent-on); font-weight: var(--fw-strong); }
+
+/* Hero PCB Heatmap Canvas (ALWAYS dark per EDS EDA convention) */
+.canvas-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  background: var(--pcb-bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.canvas-wrap canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: crosshair;
+}
+
+.canvas-tooltip {
+  display: none;
+  position: absolute;
+  pointer-events: none;
+  z-index: 12;
+  max-width: 240px;
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--bg-dialog);
+  color: var(--text-primary);
+  border: 1px solid var(--border-control-hi);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-body);
+}
+.canvas-tooltip.show { display: block; }
+.canvas-tooltip-title { font-weight: var(--fw-strong); margin-bottom: 2px; }
+.canvas-tooltip-meta { color: var(--text-secondary); font-family: var(--font-mono); }
+
+.canvas-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  height: 24px;
+  padding: 0 var(--sp-2);
+  border-top: 1px solid var(--border-seam);
+  background: var(--bg-header);
+  font-family: var(--font-mono);
+  font-variant-numeric: var(--num-variant);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+#hoverReadout {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.legend-bar { display: inline-flex; align-items: center; gap: var(--sp-1); flex-shrink: 0; }
+.legend-grad {
+  width: 96px;
+  height: 8px;
+  border-radius: var(--radius);
+  background: var(--heat-gradient);
+  border: 1px solid var(--border-control-hi);
+}
+
+/* Issue List Scroll Body */
+.scroll-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--bg-recessed);
+}
+
+.overview-head {
+  padding: var(--sp-2);
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-seam);
+}
+.overview-head-row { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.overview-actions { margin: var(--sp-1) 0 0; padding-left: var(--sp-4); font-size: var(--fs-meta); color: var(--text-secondary); }
+
+.list-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}
+
+.patch-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-seam);
+}
+
+.drc-box {
+  display: none;
+  margin: var(--sp-2);
+  padding: var(--sp-2);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  font-size: var(--fs-body);
+}
+.drc-box.show { display: block; }
+.drc-box.ok { background: var(--verdict-pass-bg); border-color: var(--verdict-pass-border); color: var(--verdict-pass-fg); }
+.drc-box.err { background: var(--verdict-fail-bg); border-color: var(--verdict-fail-border); color: var(--verdict-fail-fg); }
+
+.comp-card {
+  margin: var(--sp-2);
+  padding: var(--sp-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-header);
+}
+.comp-card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); }
+.comp-card-title { display: inline-flex; align-items: center; gap: var(--sp-1); font-weight: var(--fw-strong); }
+.comp-card-actions { display: inline-flex; align-items: center; gap: var(--sp-1); }
+.comp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--sp-1); }
+.comp-metric {
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+}
+.comp-metric-lbl { font-size: var(--fs-meta); color: var(--text-secondary); }
+.comp-metric-val { font-family: var(--font-mono); font-size: var(--fs-body); font-weight: var(--fw-strong); }
+.comp-metric-delta { font-family: var(--font-mono); font-size: var(--fs-meta); }
+.comp-metric-delta.improved { color: var(--quality-improved); }
+.comp-metric-delta.degraded { color: var(--quality-degraded); }
+.comp-metric-delta.neutral { color: var(--quality-neutral); }
+
+.section-box {
+  margin: var(--sp-2);
+  padding: var(--sp-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--bg-header);
+}
+.section-title { font-size: var(--fs-section); font-weight: var(--fw-strong); margin-bottom: var(--sp-1); }
+.advice-item { font-size: var(--fs-body); color: var(--text-secondary); margin-bottom: var(--sp-1); }
+.disclaimer {
+  margin: var(--sp-2);
+  padding: var(--sp-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--bg-header);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}
+
+.empty {
+  padding: var(--sp-4);
+  color: var(--text-secondary);
+  text-align: center;
+}
+.empty-steps {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-1);
+  text-align: left;
+  margin-top: var(--sp-2);
+}
+.step-num { font-family: var(--font-mono); font-weight: var(--fw-strong); margin-right: var(--sp-1); color: var(--accent-fg); }
+.cmd-copy-box {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--bg-header);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+}
+
+.th-sort { cursor: pointer; user-select: none; }
+.th-sort:hover { color: var(--text-primary); }
+
+@media (max-width: 720px) {
+  .ws-phy-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

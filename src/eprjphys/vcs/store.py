@@ -1185,6 +1185,8 @@ class HardwareRepo:
         record.setdefault("timestamp_utc", _utc_iso())
         record.setdefault("branch", self.current_branch())
         record.setdefault("commit_id", self._try_resolve_head())
+        record.setdefault("scope", "board")
+        record.setdefault("conditions_hash", None)
         line = canonical_json(record) + "\n"
         with self.ledger_file.open("a", encoding="utf-8") as fh:
             fh.write(line)
@@ -1198,7 +1200,12 @@ class HardwareRepo:
         commit_id: str | None = None,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
-        """Read QoR metric entries from `.eprjphys/ledger.jsonl` with optional filters."""
+        """Read QoR metric entries from `.eprjphys/ledger.jsonl` with optional filters.
+
+        Rows written before `scope` / `conditions_hash` existed are returned with
+        ``scope="board"`` and ``conditions_hash=None`` so trend charts can treat them
+        as an unknown-conditions segment.
+        """
         self._require_initialized()
         if not self.ledger_file.is_file():
             return []
@@ -1223,6 +1230,8 @@ class HardwareRepo:
                     continue
                 if resolved_commit is not None and item.get("commit_id") != resolved_commit:
                     continue
+                item.setdefault("scope", "board")
+                item.setdefault("conditions_hash", None)
                 matched.append(item)
 
         if limit > 0 and len(matched) > limit:

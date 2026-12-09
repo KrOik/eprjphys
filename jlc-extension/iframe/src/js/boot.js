@@ -1,0 +1,285 @@
+  // ===== Event Bindings & EDS Shell Boot =====
+  $('btnParseWarningsToggle').addEventListener('click', () => {
+    state.parseWarningsExpanded = !state.parseWarningsExpanded;
+    renderParseWarningsBar();
+  });
+  $('btnParseWarningsDismiss').addEventListener('click', () => {
+    state.parseWarningsDismissedSig = collectParseWarnings().join('\n');
+    renderParseWarningsBar();
+  });
+  $('btnCheck').addEventListener('click', handleCheckBridge);
+  $('btnOtaCheck').addEventListener('click', async () => {
+    const res = await otaController.check();
+    if (res.swapped) {
+      showBanner('OTA 热更新已切换到新版本 ' + res.revision.slice(0, 12) + '（试用期 probation，完成一次任务后自动确认）。', 'ok');
+    } else if (res.unchanged) {
+      showBanner('当前任务模块已是最新版本。', 'info');
+    } else if (res.skipped) {
+      showBanner('已跳过曾回滚的异常版本 (' + res.reason + ')。', 'warn');
+    } else if (res.deferred) {
+      showBanner('当前有任务运行中，热更新已延后到空闲时切换。', 'warn');
+    } else {
+      showBanner('OTA 检查未更新: ' + (res.error || res.state || 'unknown'), res.state === 'unsupported' ? 'warn' : 'err');
+    }
+  });
+  $('btnOtaRollback').addEventListener('click', () => {
+    try {
+      const st = otaController.rollback();
+      showBanner('已回滚任务模块至上一版本，原异常哈希已加入本次会话拒绝列表。状态: ' + st.state, 'warn');
+    } catch (err) {
+      showBanner('OTA 回滚失败: ' + (err.message || err), 'err');
+    }
+  });
+  $('btnReadPcb').addEventListener('click', handleReadCurrentPcb);
+  $('btnReloadDirty').addEventListener('click', async () => {
+    if (state.boardDirty && state.lastBeforeSnapshot && hasEda()) {
+      try {
+        await runPostPatchAutoRecheck(state.lastBeforeSnapshot, state.lastBeforeSnapshot.appliedPatches || []);
+        return;
+      } catch (err) {
+        showErrorBanner(err, '改板后自动复检失败');
+      }
+    }
+    handleReadCurrentPcb();
+  });
+  $('btnLocalFile').addEventListener('click', () => $('fileInput').click());
+  $('fileInput').addEventListener('change', handleLocalFileChange);
+  $('railSelect').addEventListener('change', syncRailInputs);
+  $('inputVoltage').addEventListener('change', () => AppStore.refresh());
+  $('inputCurrent').addEventListener('change', () => AppStore.refresh());
+  $('btnScanRails').addEventListener('click', handleScanAllRails);
+  $('btnAnalyze').addEventListener('click', () => handleAnalyze({ forceRefresh: false }));
+  $('btnForceRefresh').addEventListener('click', () => handleAnalyze({ forceRefresh: true }));
+  $('btnClearHighlight').addEventListener('click', handleClearHighlightClick);
+  $('btnCloseBanner').addEventListener('click', hideBanner);
+
+  $('btnAdvToggle').addEventListener('click', () => {
+    state.advOpen = !state.advOpen;
+    $('advBar').classList.toggle('show', state.advOpen);
+    updateAdvButtonLabel();
+    scheduleHeatmapRender();
+  });
+  $('dxSelect').addEventListener('change', () => { updateAdvButtonLabel(); AppStore.refresh(); });
+  $('chkCoupled').addEventListener('change', () => { updateAdvButtonLabel(); AppStore.refresh(); });
+  $('chkLoopGnd').addEventListener('change', () => { updateAdvButtonLabel(); AppStore.refresh(); });
+  $('chkRoiZoom').addEventListener('change', () => { updateAdvButtonLabel(); AppStore.refresh(); });
+
+  $('btnIntentToggle').addEventListener('click', () => {
+    state.intentOpen = !state.intentOpen;
+    $('intentDrawer').classList.toggle('show', state.intentOpen);
+    updateIntentToggleLabel();
+    if (state.intentOpen) renderIntentDrawer();
+    scheduleHeatmapRender();
+  });
+  $('btnLoadIntent').addEventListener('click', () => loadIntentFromBridge({ silent: false }));
+  $('btnSaveIntent').addEventListener('click', saveIntentToBridge);
+  $('btnResetIntent').addEventListener('click', () => {
+    state.railRolesByNet = seedRailRolesFromRails(state.rails);
+    state.devicePowers = [];
+    state.intentDirty = false;
+    state.intentSource = 'draft';
+    if ($('intentPathInput')) $('intentPathInput').value = '';
+    renderIntentDrawer();
+    showBanner('已恢复为当前工程自动识别的源/负载角色与默认功耗。', 'info');
+  });
+  $('btnAddDeviceRow').addEventListener('click', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    state.devicePowers.push({ refdes: '', dissipation_w: '1.0', theta_ja_c_per_w: null, note: '' });
+    state.intentDirty = true;
+    updateIntentToggleLabel();
+    renderDevicePowerEditor();
+    const sec = $('secDevicePower');
+    if (sec) sec.open = true;
+  });
+  $('chkShowPatchOverlay').addEventListener('change', (ev) => {
+    state.showPatchOverlay = Boolean(ev.target.checked);
+    if (!state.showPatchOverlay) {
+      state.hoveredPatchId = null;
+      hideCanvasTooltip();
+    }
+    scheduleHeatmapRender();
+  });
+
+  $('bridgeUrl').addEventListener('change', () => {
+    try {
+      getValidatedBridgeBase();
+    } catch (err) {
+      showErrorBanner(err, '引擎地址校验失败');
+    }
+  });
+
+  $('btnThemeToggle').addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+    applyTheme(cur === 'dark' ? 'light' : 'dark', 'manual');
+  });
+
+  $('modeTabs').querySelectorAll('.tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.activeMode = btn.getAttribute('data-mode');
+      syncModeTabs();
+      renderHeatmap();
+    });
+  });
+
+  $('rightTabs').querySelectorAll('.tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.activeRightTab = btn.getAttribute('data-rtab');
+      $('rightTabs').querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === btn));
+      renderRightPane();
+    });
+  });
+
+  const canvas = $('heatmapCanvas');
+  canvas.addEventListener('mousemove', (ev) => {
+    const pt = canvasEventToCoords(ev);
+    if (!pt) {
+      if (state.hoveredPatchId != null) {
+        state.hoveredPatchId = null;
+        scheduleHeatmapRender();
+      }
+      hideCanvasTooltip();
+      canvas.style.cursor = 'crosshair';
+      $('hoverReadout').textContent = '悬停查看坐标与数值；点击画布可直接定位并高亮嘉立创 EDA 视图';
+      return;
+    }
+    const hit = state.showPatchOverlay ? hitTestCanvasPatch(pt.px, pt.py) : null;
+    if (hit) {
+      canvas.style.cursor = 'pointer';
+      if (state.hoveredPatchId !== hit.patch.patch_id) {
+        state.hoveredPatchId = hit.patch.patch_id;
+        scheduleHeatmapRender();
+      }
+      showCanvasPatchTooltip(hit, pt.px, pt.py);
+      const kindLabel = hit.patch.kind_label || translatePatchKind(hit.patch.kind);
+      $('hoverReadout').textContent =
+        '候选补孔 P' + (hit.idx + 1) + ' (' + kindLabel + ') | ' + (hit.patch.net || '') +
+        ' @ (' + hit.xMm.toFixed(2) + ', ' + hit.yMm.toFixed(2) + ') mm | 点击聚焦补孔列表';
+      return;
+    }
+    if (state.hoveredPatchId != null) {
+      state.hoveredPatchId = null;
+      scheduleHeatmapRender();
+    }
+    hideCanvasTooltip();
+    canvas.style.cursor = 'crosshair';
+    const valStr = pt.val !== null && pt.val !== undefined && Number.isFinite(pt.val)
+      ? pt.val.toFixed(2) + ' ' + pt.unit
+      : '无铜区';
+    $('hoverReadout').textContent =
+      '(' + pt.xMm.toFixed(2) + ', ' + pt.yMm.toFixed(2) + ') mm | (' +
+      pt.xMil.toFixed(1) + ', ' + pt.yMil.toFixed(1) + ') mil | 当前值: ' + valStr;
+  });
+
+  canvas.addEventListener('mouseleave', () => {
+    if (state.hoveredPatchId != null) {
+      state.hoveredPatchId = null;
+      scheduleHeatmapRender();
+    }
+    hideCanvasTooltip();
+  });
+
+  canvas.addEventListener('click', (ev) => {
+    const pt = canvasEventToCoords(ev);
+    if (!pt) return;
+    const hit = state.showPatchOverlay ? hitTestCanvasPatch(pt.px, pt.py) : null;
+    if (hit) {
+      const p = hit.patch;
+      const targetId = 'patch_' + (p.patch_id || hit.idx);
+      switchRightTab('patches');
+      locateInEda(p.net, p.zoom_box_mil, p.x_mil, p.y_mil, {
+        targetId,
+        xMm: hit.xMm,
+        yMm: hit.yMm,
+        label: '候选补孔 P' + (hit.idx + 1) + ' · ' + (p.kind_label || translatePatchKind(p.kind)),
+      });
+      AppStore.select({ ws: 'physics', kind: 'patch', id: targetId, item: p, label: 'P' + (hit.idx + 1) + ' ' + (p.kind_label || translatePatchKind(p.kind)) });
+      const row = $('rightBody') && $('rightBody').querySelector('tr[data-target-id="' + targetId.replace(/"/g, '\\"') + '"]');
+      if (row && typeof row.scrollIntoView === 'function') {
+        row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+      return;
+    }
+    const netName = (state.analysis && state.analysis.summary && state.analysis.summary.net) || $('railSelect').value;
+    locateInEda(netName, null, pt.xMil, pt.yMil, {
+      targetId: 'canvas_click',
+      layer: state.activeLayer,
+      xMm: pt.xMm,
+      yMm: pt.yMm,
+      label: '画布点击位置',
+    });
+  });
+
+  window.addEventListener('resize', () => {
+    scheduleHeatmapRender();
+  });
+  window.addEventListener('beforeunload', () => {
+    clearEdaHighlights();
+    if (state.vcs && state.vcs.ttlTimerId != null) {
+      clearInterval(state.vcs.ttlTimerId);
+      state.vcs.ttlTimerId = null;
+    }
+  });
+
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(scheduleHeatmapRender);
+    ro.observe(canvas.parentElement);
+  }
+
+  if (typeof MutationObserver !== 'undefined') {
+    const mo = new MutationObserver(() => {
+      syncThemeButtonLabel();
+      scheduleHeatmapRender();
+    });
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  }
+
+  // Expose minimal EDS hook on window for workspace modules and headless verification
+  window.__EPRJPHYS_EDS__ = {
+    router: Router,
+    store: AppStore,
+    bus: Bus,
+    eds: EDS,
+    setTheme: (t) => applyTheme(t, false),
+  };
+
+  // Initial theme, persisted bridge URL, build badge, OTA status, shell mount + silent health check
+  initTheme();
+  initBridgeUrl();
+  initVcsStateFromStorage();
+  bindShellChrome();
+  updateAdvButtonLabel();
+  updateIntentToggleLabel();
+  renderIntentDrawer();
+  renderKpis();
+  const stampEl = $('buildStampBadge');
+  if (stampEl) {
+    stampEl.textContent = '[' + BUILD_STAMP + ']';
+  }
+  renderOtaStatus();
+
+  let initialWs = 'physics';
+  try {
+    const qsWs = new URLSearchParams(window.location.search || '').get('ws');
+    if (qsWs && WS_ORDER.includes(qsWs)) initialWs = qsWs;
+  } catch (_e) { /* ignore */ }
+  Router.navigate(initialWs);
+  renderHeatmap();
+  renderRightPane();
+  renderContextBar(AppStore.get());
+
+  bridgeRequest('/health', 'GET', null, { timeoutMs: 6000 })
+    .then((data) => {
+      const buildSuffix = data.build_stamp ? ' · ' + data.build_stamp : '';
+      setConnStatus(true, '已连接 v' + (data.version || '0.1.0') + buildSuffix, data);
+      bridgeRequest('/api/v1/metrics/catalog', 'GET', null, { timeoutMs: 6000 })
+        .then((cat) => AppStore.setMetricCatalog(cat))
+        .catch(() => { /* keep built-in fallback catalog */ });
+      if (state.vcs && state.vcs.repoRoot) {
+        vcsRefreshAll({ silent: true });
+      }
+    })
+    .catch(() => {
+      setConnStatus(false, '未连接');
+    });
+})();

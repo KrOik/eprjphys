@@ -837,6 +837,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                 "write_sarif": {"type": "boolean", "default": False},
                 "write_junit": {"type": "boolean", "default": False},
                 "write_pr_comment": {"type": "boolean", "default": False},
+                "require_full_signoff": {"type": "boolean", "default": False},
                 "top_n": {"type": "integer", "default": 20, "minimum": 1, "maximum": 200},
             },
             "additionalProperties": False,
@@ -3498,6 +3499,7 @@ def run_ci_signoff(
     write_sarif: bool = False,
     write_junit: bool = False,
     write_pr_comment: bool = False,
+    require_full_signoff: bool = False,
     top_n: int = 20,
 ) -> dict[str, Any]:
     """Run declarative multi-stage Hardware CI/CD signoff and return compact MCP summary."""
@@ -3527,6 +3529,7 @@ def run_ci_signoff(
         out_dir=out_dir,
         write_visual_diff=write_visual_diff,
         commit_id=commit_id,
+        require_full_signoff=require_full_signoff,
     )
 
     findings = list(raw_report.get("findings") or [])
@@ -3552,6 +3555,7 @@ def run_ci_signoff(
         "top_findings": findings[: max(1, int(top_n))],
         "metrics": dict(raw_report.get("metrics") or {}),
         "semantic_diff_summary": raw_report.get("semantic_diff_summary"),
+        "signoff": raw_report.get("signoff"),
         "artifacts": artifacts_out,
         "duration_ms": raw_report.get("duration_ms"),
     }
@@ -4491,6 +4495,7 @@ def _execute_validated_tool(
             write_sarif=bool(validated_args.get("write_sarif", False)),
             write_junit=bool(validated_args.get("write_junit", False)),
             write_pr_comment=bool(validated_args.get("write_pr_comment", False)),
+            require_full_signoff=bool(validated_args.get("require_full_signoff", False)),
             top_n=int(validated_args.get("top_n", 20)),
         )
         return {"ok": True, **out}

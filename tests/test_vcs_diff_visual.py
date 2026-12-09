@@ -513,3 +513,100 @@ def test_visual_diff_html_offline_zero_urls_modes_and_sparklines() -> None:
     assert "<polyline " in spark_svg
     assert "http://" not in spark_svg.lower()
     assert render_qor_sparklines_svg([]) == ""
+
+
+def test_visual_diff_eds_tokens_layout_and_trend_polarity() -> None:
+    from eprjphys.report.design_tokens import EDS_TOKENS_CSS, extract_token_block
+
+    base = _make_base_snapshot()
+    head = copy.deepcopy(base)
+    head["bom"][0]["value"] = "22uF"
+    head["geometry"]["traces"][0]["width_mm"] = 0.35
+    diff = compute_semantic_diff(base, head)
+
+    ledger = [
+        {
+            "commit_id": "3a3ba4f0",
+            "tag": "v1.0.0",
+            "conditions_hash": "aaaa1111bbbb2222",
+            "scope": "board",
+            "metrics": {
+                "worst_ir_drop_mv": 18.245,
+                "worst_temp_rise_c": 43.7,
+                "peak_temp_c": 68.7,
+                "components": 4,
+            },
+        },
+        {
+            "commit_id": "ef8ec1a4",
+            "conditions_hash": "aaaa1111bbbb2222",
+            "scope": "board",
+            "metrics": {
+                "worst_ir_drop_mv": 40.735,
+                "worst_temp_rise_c": 46.0,
+                "peak_temp_c": 71.0,
+                "components": 4,
+            },
+        },
+        {
+            "commit_id": "9f2ea7f5",
+            "conditions_hash": "cccc3333dddd4444",
+            "scope": "board",
+            "metrics": {
+                "worst_ir_drop_mv": 15.776,
+                "worst_temp_rise_c": 29.03,
+                "peak_temp_c": 54.03,
+                "components": 5,
+            },
+        },
+    ]
+    gates = {"max_ir_drop_mv": 60.0, "max_temp_rise_c": 50.0}
+
+    html_doc = render_visual_diff_html(
+        diff,
+        title="EDS Review",
+        base_label="v1.0.0",
+        head_label="HEAD",
+        history_ledger=ledger,
+        gates=gates,
+    )
+
+    # Exact EDS token block embedded, light theme default, no slate dark-navy tokens
+    assert extract_token_block(html_doc) == EDS_TOKENS_CSS
+    assert 'data-theme="light"' in html_doc
+    assert 'id="btn-theme"' in html_doc
+    assert "--bg-deep" not in html_doc
+    assert "#0b1120" not in html_doc.lower()
+    assert "#38bdf8" not in html_doc.lower()
+
+    # EDS layout structure: left object tree, centre hero, right inspector, bottom ECN drawer
+    for marker in (
+        'id="object-tree"',
+        'id="inspector-panel"',
+        'id="bottom-drawer"',
+        'class="role-badge role-a"',
+        'class="role-badge role-b"',
+        "change-added",
+        "change-removed",
+        "change-modified",
+    ):
+        assert marker in html_doc
+
+    # TrendChart semantics via metric_catalog.quality_direction
+    svg_html = render_qor_sparklines_svg(ledger, gates=gates)
+    assert 'data-metric="components" data-direction="neutral"' in svg_html
+    assert 'data-metric="worst_ir_drop_mv" data-direction="improved"' in svg_html
+    assert 'data-metric="worst_temp_rise_c" data-direction="improved"' in svg_html
+    assert "最大温升 ΔT" in svg_html
+    assert "(K)" in svg_html
+    assert "Tmax" in svg_html
+    assert "(°C)" in svg_html
+    assert "阈值 60 mV" in svg_html
+    assert "阈值 50 K" in svg_html
+    assert "工况变更" in svg_html
+    assert "HEAD" in svg_html
+    assert "v1.0.0" in svg_html
+    assert "9f2ea7f5" in svg_html
+    # Two polylines per chart because conditions_hash changed before the 3rd point
+    assert svg_html.count("<polyline ") >= 8
+

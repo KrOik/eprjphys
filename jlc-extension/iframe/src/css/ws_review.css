@@ -1,0 +1,515 @@
+/* ===== Design Review Workspace (ws_review) — EDS v1, 1080x720 first ===== */
+
+.ws-rev-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--bg-dialog);
+}
+
+/* Top Revision & Mode Bar (32px) */
+.ws-rev-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  height: var(--toolbar-h);
+  padding: 0 var(--sp-2);
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-seam);
+  flex: 0 0 var(--toolbar-h);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ws-rev-bar::-webkit-scrollbar { display: none; }
+
+.ws-rev-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-shrink: 0;
+}
+
+.ws-rev-select {
+  height: var(--row-h-compact);
+  min-width: 108px;
+  max-width: 156px;
+  padding: 0 var(--sp-1);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  background: var(--bg-recessed);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+}
+.ws-rev-select:focus {
+  outline: none;
+  border-color: var(--int-focus);
+  box-shadow: var(--int-focus-ring);
+}
+
+.ws-rev-arrow {
+  color: var(--text-muted);
+  font-weight: var(--fw-strong);
+  font-size: var(--fs-meta);
+}
+
+.ws-rev-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px;
+  gap: 2px;
+  border-radius: var(--radius);
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-control);
+}
+
+.ws-rev-mode-btn {
+  height: 20px;
+  padding: 0 var(--sp-2);
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ws-rev-mode-btn:hover {
+  background: var(--int-hover-bg);
+  color: var(--text-primary);
+}
+.ws-rev-mode-btn.active {
+  background: var(--accent);
+  color: var(--accent-on);
+  font-weight: var(--fw-strong);
+}
+
+.ws-rev-blink {
+  display: none;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: 0 var(--sp-1);
+  height: var(--row-h-compact);
+  border-radius: var(--radius);
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-control);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}
+.ws-rev-blink.show { display: inline-flex; }
+.ws-rev-blink input[type="range"] {
+  width: 56px;
+  accent-color: var(--accent);
+}
+
+/* Compact Layer Filter & Legend Strip (26px) */
+.ws-rev-filters {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-height: 26px;
+  padding: 2px var(--sp-2);
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-seam);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.ws-rev-chk-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.ws-rev-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ws-rev-chk input {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.ws-rev-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius);
+  display: inline-block;
+  border: 1px solid var(--border-control);
+}
+.ws-rev-swatch.sw-top { background: var(--pcb-layer-top); }
+.ws-rev-swatch.sw-bottom { background: var(--pcb-layer-bottom); }
+.ws-rev-swatch.sw-inner { background: var(--pcb-layer-inner); }
+.ws-rev-swatch.sw-multi { background: var(--pcb-layer-multi); }
+.ws-rev-swatch.sw-outline { background: var(--pcb-layer-outline); }
+
+.ws-rev-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+/* Hero Dark PCB Diff Canvas Stage */
+.ws-rev-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 180px;
+  background: var(--pcb-bg);
+  overflow: hidden;
+  cursor: grab;
+  user-select: none;
+}
+.ws-rev-stage.dragging { cursor: grabbing; }
+
+.ws-rev-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.ws-rev-stage-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-4);
+  background: var(--bg-dialog);
+  cursor: default;
+}
+
+.ws-rev-swipe-tags {
+  display: none;
+  position: absolute;
+  top: var(--sp-2);
+  left: var(--sp-2);
+  right: var(--sp-2);
+  justify-content: space-between;
+  pointer-events: none;
+  z-index: 5;
+}
+.ws-rev-swipe-tags.show { display: flex; }
+
+.ws-rev-pane-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: 2px var(--sp-2);
+  border-radius: var(--radius);
+  background: var(--bg-header);
+  color: var(--text-primary);
+  border: 1px solid var(--border-control);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+}
+
+.ws-rev-swipe-handle {
+  display: none;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--int-selected);
+  z-index: 8;
+  cursor: ew-resize;
+}
+.ws-rev-swipe-handle.show { display: block; }
+
+.ws-rev-swipe-knob {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 22px;
+  height: 32px;
+  border-radius: var(--radius);
+  background: var(--bg-header);
+  border: 1px solid var(--int-selected);
+  color: var(--accent-fg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  box-shadow: var(--shadow-pop);
+}
+
+.ws-rev-hud {
+  display: none;
+  position: absolute;
+  pointer-events: none;
+  z-index: 10;
+  max-width: 260px;
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--radius);
+  background: var(--bg-header);
+  border: 1px solid var(--int-selected);
+  color: var(--text-primary);
+  font-size: var(--fs-meta);
+  box-shadow: var(--shadow-pop);
+}
+.ws-rev-hud.show { display: block; }
+.ws-rev-hud-sub {
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.ws-rev-canvas-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  height: 22px;
+  padding: 0 var(--sp-2);
+  background: var(--bg-header);
+  border-top: 1px solid var(--border-seam);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+/* Collapsible Bottom ECN / Physics / BOM Drawer */
+.ws-rev-drawer {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  background: var(--bg-dialog);
+  border-top: 1px solid var(--border-seam);
+}
+
+.ws-rev-drawer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  height: var(--row-h);
+  padding: 0 var(--sp-2);
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-seam);
+  flex-shrink: 0;
+}
+.ws-rev-drawer.collapsed .ws-rev-drawer-bar { border-bottom: none; }
+
+.ws-rev-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: 100%;
+}
+
+.ws-rev-tab {
+  height: 100%;
+  padding: 0 var(--sp-2);
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-body);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ws-rev-tab:hover { color: var(--text-primary); }
+.ws-rev-tab.active {
+  color: var(--accent-fg);
+  border-bottom-color: var(--accent);
+  font-weight: var(--fw-strong);
+  background: var(--bg-dialog);
+}
+
+.ws-rev-drawer-right {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.ws-rev-drawer-body {
+  height: 204px;
+  overflow-y: auto;
+  padding: var(--sp-2);
+  background: var(--bg-dialog);
+}
+.ws-rev-drawer.collapsed .ws-rev-drawer-body { display: none; }
+
+.ws-rev-filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.ws-rev-search {
+  height: var(--row-h-compact);
+  min-width: 160px;
+  max-width: 240px;
+  flex: 1 1 160px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  background: var(--bg-recessed);
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+}
+
+.ws-rev-chip-row {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-wrap: wrap;
+}
+
+.ws-rev-chip {
+  height: var(--row-h-compact);
+  padding: 0 var(--sp-2);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  background: var(--bg-control);
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+.ws-rev-chip:hover { background: var(--bg-control-hover); color: var(--text-primary); }
+.ws-rev-chip.active {
+  background: var(--int-selected-bg);
+  border-color: var(--int-selected);
+  color: var(--accent-fg);
+  font-weight: var(--fw-strong);
+}
+
+.ws-rev-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-body);
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-subtle);
+}
+.ws-rev-table th {
+  text-align: left;
+  height: var(--row-h-compact);
+  padding: 0 var(--sp-2);
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-seam);
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+.ws-rev-table td {
+  height: var(--row-h-compact);
+  padding: 2px var(--sp-2);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  vertical-align: middle;
+}
+.ws-rev-table tr.clickable { cursor: pointer; }
+.ws-rev-table tr.clickable:hover td { background: var(--int-hover-bg); }
+.ws-rev-table tr.selected td { background: var(--int-selected-bg); }
+.ws-rev-mono { font-family: var(--font-mono); font-size: var(--fs-meta); }
+
+/* Physics Attribution Grid */
+.ws-rev-attr-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
+  gap: var(--sp-2);
+}
+
+.ws-rev-attr-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.ws-rev-attr-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1);
+  flex-wrap: wrap;
+}
+
+.ws-rev-cause-list {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-wrap: wrap;
+}
+
+.ws-rev-cause-btn {
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  background: var(--bg-control);
+  color: var(--accent-fg);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+.ws-rev-cause-btn:hover {
+  border-color: var(--accent);
+  background: var(--int-selected-bg);
+}
+
+/* Inspector helpers scoped to review */
+.ws-rev-ins-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-wrap: wrap;
+  margin-bottom: var(--sp-1);
+}
+.ws-rev-ins-title {
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
+  line-height: var(--lh-tight);
+  color: var(--text-primary);
+  word-break: break-word;
+}
+.ws-rev-ins-desc {
+  font-size: var(--fs-body);
+  color: var(--text-secondary);
+  margin-top: var(--sp-1);
+}
+.ws-rev-ab-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-meta);
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-subtle);
+}
+.ws-rev-ab-table th,
+.ws-rev-ab-table td {
+  padding: var(--sp-1) var(--sp-2);
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  vertical-align: top;
+}
+.ws-rev-ab-table th {
+  background: var(--bg-toolbar);
+  color: var(--text-secondary);
+  font-weight: var(--fw-strong);
+}
+.ws-rev-ab-table td {
+  font-family: var(--font-mono);
+  word-break: break-word;
+}
+
+@media (min-width: 1440px) {
+  .ws-rev-drawer-body { height: 248px; }
+}

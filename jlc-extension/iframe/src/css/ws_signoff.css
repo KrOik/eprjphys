@@ -1,0 +1,583 @@
+/* ===== Sign-off Workspace (EDS v1: zero raw hex, >=11px floor, 1080x720 first) ===== */
+
+.so-root {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  padding: var(--sp-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  background: var(--bg-dialog);
+}
+
+/* --- Verdict Banner (4.4 vocabulary, never a bare PASS) --- */
+.so-verdict-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-3);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  border-left-width: 4px;
+  background: var(--bg-recessed);
+}
+
+.so-verdict-banner.lvl-full,
+.so-verdict-banner.lvl-pass {
+  background: var(--verdict-pass-bg);
+  border-color: var(--verdict-pass-border);
+  border-left-color: var(--verdict-pass);
+}
+
+.so-verdict-banner.lvl-conditional {
+  background: var(--bg-recessed);
+  border-color: var(--verdict-pass-border);
+  border-left-color: var(--verdict-pass);
+}
+
+.so-verdict-banner.lvl-waived {
+  background: var(--verdict-waived-bg);
+  border-color: var(--verdict-waived-border);
+  border-left-color: var(--verdict-waived);
+}
+
+.so-verdict-banner.lvl-warn {
+  background: var(--verdict-warn-bg);
+  border-color: var(--verdict-warn-border);
+  border-left-color: var(--verdict-warn);
+}
+
+.so-verdict-banner.lvl-fail,
+.so-verdict-banner.lvl-error {
+  background: var(--verdict-fail-bg);
+  border-color: var(--verdict-fail-border);
+  border-left-color: var(--verdict-fail);
+}
+
+.so-verdict-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.so-verdict-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.so-verdict-detail {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+  line-height: var(--lh-body);
+}
+
+.so-verdict-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  font-variant-numeric: var(--num-variant);
+}
+
+.so-verdict-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: 20px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--radius);
+  background: var(--bg-header);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+}
+
+.so-verdict-chip.is-ok {
+  background: var(--verdict-pass-bg);
+  border-color: var(--verdict-pass-border);
+  color: var(--verdict-pass-fg);
+}
+
+.so-verdict-chip.is-warn {
+  background: var(--verdict-warn-bg);
+  border-color: var(--verdict-warn-border);
+  color: var(--verdict-warn-fg);
+}
+
+.so-verdict-chip.is-fail {
+  background: var(--verdict-fail-bg);
+  border-color: var(--verdict-fail-border);
+  color: var(--verdict-fail-fg);
+}
+
+.so-waiver-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin-top: var(--sp-1);
+  padding: var(--sp-2);
+  border-radius: var(--radius);
+  background: var(--bg-recessed);
+  border: 1px solid var(--verdict-waived-border);
+}
+
+.so-waiver-item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  font-size: var(--fs-meta);
+  color: var(--text-primary);
+}
+
+.so-waiver-exp {
+  color: var(--verdict-waived-fg);
+  font-family: var(--font-mono);
+  font-variant-numeric: var(--num-variant);
+}
+
+/* --- Section Headers --- */
+.so-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.so-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.so-section-title {
+  margin: 0;
+  font-size: var(--fs-section);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.so-section-sub {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  font-variant-numeric: var(--num-variant);
+  white-space: nowrap;
+}
+
+/* --- Pipeline StageCard Grid (S0-S5, 3x2 at 1080x720, 6x1 on wide) --- */
+.so-stage-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+@media (min-width: 1440px) {
+  .so-stage-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+.so-stage-grid .eds-stage-card {
+  gap: var(--sp-1);
+}
+
+.so-stage-grid .eds-stage-card.is-skipped {
+  border-style: dashed;
+  border-color: var(--verdict-skipped-border);
+}
+
+.so-stage-grid .eds-stage-card.is-fail {
+  border-color: var(--verdict-fail-border);
+}
+
+.so-stage-grid .eds-stage-card.is-warn {
+  border-color: var(--verdict-warn-border);
+}
+
+.so-stage-grid .eds-stage-card.selected {
+  border-style: solid;
+  border-color: var(--int-selected);
+  background: var(--int-selected-bg);
+}
+
+/* --- Key Metrics Strip (compact MetricAtoms from CI report) --- */
+.so-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+.so-kpi-grid .eds-ma-value {
+  font-size: var(--fs-title);
+}
+
+@media (max-width: 1120px) {
+  .so-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* --- Findings Lists (Blockers first, then Non-blocking / Waived) --- */
+.so-findings-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.so-filter-pill {
+  height: var(--row-h-compact);
+  padding: 0 var(--sp-2);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  background: var(--bg-control);
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  transition: background-color var(--dur-fast), border-color var(--dur-fast), color var(--dur-fast);
+}
+
+.so-filter-pill:hover {
+  background: var(--bg-control-hover);
+  color: var(--text-primary);
+}
+
+.so-filter-pill.active {
+  background: var(--int-selected-bg);
+  border-color: var(--int-selected);
+  color: var(--accent-fg);
+  font-weight: var(--fw-strong);
+}
+
+.so-finding-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.so-group-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--radius);
+  background: var(--bg-header);
+  border: 1px solid var(--border-subtle);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+}
+
+.so-group-label.is-blocking {
+  background: var(--verdict-fail-bg);
+  border-color: var(--verdict-fail-border);
+  color: var(--verdict-fail-fg);
+}
+
+.so-group-label.is-nonblocking {
+  background: var(--bg-header);
+  border-color: var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.so-finding-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.so-finding-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  border-left-width: 3px;
+  background: var(--bg-recessed);
+  cursor: pointer;
+  transition: background-color var(--dur-fast), border-color var(--dur-fast);
+}
+
+.so-finding-row.is-blocker {
+  border-left-color: var(--verdict-fail);
+}
+
+.so-finding-row.is-warn {
+  border-left-color: var(--verdict-warn);
+}
+
+.so-finding-row.is-waived {
+  border-left-color: var(--verdict-waived);
+}
+
+.so-finding-row:hover {
+  background: var(--int-hover-bg);
+  border-color: var(--border-control-hi);
+}
+
+.so-finding-row.selected {
+  background: var(--int-selected-bg);
+  border-color: var(--int-selected);
+}
+
+.so-finding-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.so-finding-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.so-finding-rule {
+  font-family: var(--font-mono);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.so-finding-reason {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.so-finding-reason.is-blocking {
+  color: var(--verdict-fail-fg);
+  font-weight: var(--fw-strong);
+}
+
+.so-finding-msg {
+  font-size: var(--fs-body);
+  color: var(--text-primary);
+  line-height: var(--lh-body);
+  word-break: break-word;
+}
+
+.so-finding-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.so-finding-meta {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  font-variant-numeric: var(--num-variant);
+  color: var(--text-secondary);
+}
+
+.so-finding-links {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-shrink: 0;
+}
+
+.so-pass-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--radius);
+  border: 1px solid var(--verdict-pass-border);
+  background: var(--verdict-pass-bg);
+  color: var(--verdict-pass-fg);
+  font-size: var(--fs-body);
+}
+
+/* --- Secondary Toolbar Controls & Dropdown Menu --- */
+.so-target-select {
+  min-width: 148px;
+  max-width: 190px;
+  font-size: var(--fs-meta);
+}
+
+.so-menu-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.so-menu-pop {
+  position: absolute;
+  top: calc(100% + var(--sp-1));
+  right: 0;
+  min-width: 210px;
+  padding: var(--sp-1);
+  border-radius: var(--radius);
+  background: var(--bg-dialog);
+  border: 1px solid var(--border-control-hi);
+  box-shadow: var(--shadow-pop);
+  z-index: 40;
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.so-menu-pop.open {
+  display: flex;
+}
+
+.so-menu-item {
+  width: 100%;
+  height: var(--row-h);
+  padding: 0 var(--sp-2);
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.so-menu-item:hover:not(:disabled) {
+  background: var(--int-hover-bg);
+}
+
+.so-menu-item:disabled {
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+
+.so-menu-sep {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: var(--sp-1) 0;
+}
+
+.so-menu-heading {
+  padding: var(--sp-1) var(--sp-2);
+  font-size: var(--fs-meta);
+  color: var(--text-muted);
+  font-weight: var(--fw-strong);
+}
+
+/* --- CI Templates Inline Drawer (triggered from secondary menu) --- */
+.so-tpl-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  background: var(--bg-recessed);
+}
+
+.so-tpl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.so-tpl-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.so-tpl-pre {
+  margin: 0;
+  padding: var(--sp-2);
+  max-height: 180px;
+  overflow: auto;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-header);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-body);
+  white-space: pre;
+}
+
+/* --- Loading Skeleton (Section 10) --- */
+.so-skeleton-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+.so-skeleton-card {
+  height: 76px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-header);
+}
+
+.so-skeleton-row {
+  height: var(--row-h);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-header);
+}
+
+/* --- Inspector helpers specific to Sign-off --- */
+.so-ins-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+.so-ins-reason-box {
+  padding: var(--sp-2);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-header);
+  font-size: var(--fs-body);
+  color: var(--text-primary);
+}
+
+.so-ins-reason-box.is-blocking {
+  background: var(--verdict-fail-bg);
+  border-color: var(--verdict-fail-border);
+  color: var(--verdict-fail-fg);
+}
+
+.so-ins-reason-box.is-waived {
+  background: var(--verdict-waived-bg);
+  border-color: var(--verdict-waived-border);
+  color: var(--verdict-waived-fg);
+}

@@ -7,7 +7,9 @@ Uses Python stdlib only (`argparse`, `datetime`, `json`, `re`, `subprocess`,
 Supports deterministic `buildStamp` embedding (replacing
 `__EPRJPHYS_BUILD_STAMP__` in packaged `dist/index.js` and `iframe/index.html`
 without mutating tracked source files) and `--precheck` sandbox validation of
-`task_module.js` via Node 22 (`precheck_task_module.mjs`).
+`task_module.js` via Node 22 (`precheck_task_module.mjs`). `--precheck` also
+verifies that `iframe/index.html` is up to date with `iframe/src/`
+(`build_iframe.py --check`).
 """
 
 from __future__ import annotations
@@ -116,6 +118,30 @@ def run_task_module_precheck(
     return parsed
 
 
+def run_iframe_build_check(ext_dir: Path) -> int:
+    """Verify `iframe/index.html` is byte-identical to the assembly of `iframe/src/`.
+
+    Returns the number of partials checked (0 when the extension has no `iframe/src/`,
+    e.g. a minimal copied fixture). Raises `ValueError` when the generated file is stale.
+    """
+    ext_dir = ext_dir.resolve()
+    src_dir = ext_dir / "iframe" / "src"
+    builder_path = ext_dir / "build_iframe.py"
+    if not src_dir.is_dir() or not builder_path.is_file():
+        return 0
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_eprjphys_build_iframe", builder_path)
+    if spec is None or spec.loader is None:
+        raise ValueError(f"Cannot load {builder_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    problems = module.check(ext_dir / "iframe" / "index.html", src_dir)
+    if problems:
+        raise ValueError("; ".join(problems))
+    return len(module.list_partials(src_dir))
+
+
 def validate_extension_dir(ext_dir: Path) -> dict[str, object]:
     """Validate manifest, entry JS, offline iframe HTML, OTA scripts, and logo PNG."""
     ext_dir = ext_dir.resolve()
@@ -209,6 +235,7 @@ def build_eext(
     ext_dir = ext_dir.resolve()
     manifest = validate_extension_dir(ext_dir)
     if precheck:
+        run_iframe_build_check(ext_dir)
         run_task_module_precheck(ext_dir)
 
     repo_root = ext_dir.parent
@@ -278,9 +305,11 @@ def main(argv: list[str] | None = None) -> int:
         manifest = validate_extension_dir(ext_dir)
         precheck_info = ""
         if args.precheck:
+            partials = run_iframe_build_check(ext_dir)
             pre = run_task_module_precheck(ext_dir)
             precheck_info = (
-                f" [precheck OK: abi={pre.get('abi')}, handlers={pre.get('handlerCount')}]"
+                f" [precheck OK: abi={pre.get('abi')}, handlers={pre.get('handlerCount')}"
+                f", iframe partials={partials}]"
             )
         if args.check_only:
             print(

@@ -1,0 +1,273 @@
+  // ===== Bug 3: Client-side LRU Cache + Force Refresh + Auto-Recovery =====
+  function buildClientCacheKey(geomKey, net, voltageV, currentA, dxMm, coupled, loopGnd, roiZoom, overrides) {
+    let ovSig = '';
+    if (overrides && Object.keys(overrides).length > 0) {
+      try {
+        ovSig = JSON.stringify(overrides);
+      } catch (_e) {
+        ovSig = '';
+      }
+    }
+    return [
+      String(geomKey || ''),
+      String(net || ''),
+      Number(voltageV).toFixed(6),
+      Number(currentA).toFixed(6),
+      Number(dxMm).toFixed(6),
+      coupled ? '1' : '0',
+      loopGnd ? '1' : '0',
+      roiZoom ? '1' : '0',
+      String(DEFAULT_TOP_N),
+      ovSig,
+    ].join('|');
+  }
+
+  function cacheGet(key) {
+    if (!state.analysisCache.has(key)) return null;
+    const entry = state.analysisCache.get(key);
+    // Refresh LRU order
+    state.analysisCache.delete(key);
+    state.analysisCache.set(key, entry);
+    return entry;
+  }
+
+  function cachePut(key, data) {
+    if (state.analysisCache.has(key)) {
+      state.analysisCache.delete(key);
+    }
+    state.analysisCache.set(key, { data, cachedAt: Date.now() });
+    while (state.analysisCache.size > ANALYSIS_CACHE_MAX) {
+      const oldestKey = state.analysisCache.keys().next().value;
+      state.analysisCache.delete(oldestKey);
+    }
+  }
+
+  function invalidateBoardClientCache(geomKey) {
+    if (!geomKey) return;
+    const prefix = String(geomKey) + '|';
+    for (const k of Array.from(state.analysisCache.keys())) {
+      if (k.startsWith(prefix)) {
+        state.analysisCache.delete(k);
+      }
+    }
+  }
+
+  function applyAnalysisResult(data, origin, net, coupled, opts) {
+    const o = opts || {};
+    if (data && typeof data === 'object' && !data.__edsReceivedAt) {
+      data.__edsReceivedAt = new Date().toISOString();
+    }
+    state.analysis = data;
+    state.lastCacheOrigin = origin;
+    setParseWarnings('analyze', data && data.parse_warnings);
+    if (!o.keepDrc) state.lastDrcReport = null;
+    state.activeTarget = null;
+    if (!o.keepApplied) state.appliedPatchIds = new Set();
+    state.whatIfResult = null;
+    state.whatIfStale = false;
+    state.hoveredPatchId = null;
+    hideCanvasTooltip();
+
+    if (data.roles && typeof data.roles === 'object' && !state.intentDirty && !state.railRolesByNet[net]) {
+      const seeded = seedRailRolesFromRails([Object.assign({ net }, data.roles)]);
+      if (seeded[net] && seeded[net].length > 0) {
+        state.railRolesByNet[net] = seeded[net];
+        renderRoleEditor();
+      }
+    }
+
+    const layers = Array.isArray(data.layers) && data.layers.length > 0
+      ? data.layers
+      : (Array.isArray(data.heatmaps) ? data.heatmaps.map((h) => h.layer) : []);
+    if (!state.activeLayer || !layers.includes(state.activeLayer)) {
+      state.activeLayer = layers.length > 0 ? layers[0] : null;
+    }
+    if (!coupled && state.activeMode === 'temp_c') {
+      state.activeMode = 'drop_mv';
+      syncModeTabs();
+    }
+    state.selectedPatchIds = new Set();
+    for (const p of (data.patches || [])) {
+      if (p.native_supported && !state.appliedPatchIds.has(p.patch_id)) {
+        state.selectedPatchIds.add(p.patch_id);
+      }
+    }
+
+    renderKpis();
+    renderLayerTabs();
+    renderHeatmap();
+    renderRightPane();
+    AppStore.refresh();
+
+    const s = data.summary || {};
+    const cacheMeta = data.cache || {};
+    updateCachePill(origin, {
+      age_s: cacheMeta.age_s,
+      elapsed_ms: s.elapsed_ms != null ? s.elapsed_ms : cacheMeta.compute_elapsed_ms,
+    });
+
+    if (o.silentBanner) return;
+
+    const skipNote = Array.isArray(s.skipped_sinks) && s.skipped_sinks.length > 0
+      ? '（已自动跳过 ' + s.skipped_sinks.length + ' 个未连通测试点/悬空焊盘）'
+      : '';
+    const coarsenNote = s.auto_coarsened && s.actual_dx_mm
+      ? '（板面较大，精度已自动调整为 ' + fmtNum(s.actual_dx_mm, 2) + ' mm）'
+      : '';
+    const loopNote = s.loop_drop_mv != null && Number.isFinite(Number(s.loop_drop_mv))
+      ? ' · 回路总压降 ' + fmtNum(s.loop_drop_mv, 1) + ' mV'
+      : '';
+    const roiNote = data.roi_refinement ? ' · 已完成热点 ROI 加密' : '';
+    const sourceTag = origin === 'client'
+      ? '本地缓存命中'
+      : (origin === 'server_memory' || origin === 'server_disk')
+        ? '服务端缓存命中'
+        : (s.elapsed_ms != null && Number.isFinite(Number(s.elapsed_ms))
+            ? ('计算完成 · ' + fmtNum(s.elapsed_ms, 0) + ' ms')
+            : '计算完成');
+    const vPct = computeDropPct(s);
+    const pctStr = vPct != null ? ' (' + vPct.toFixed(1) + '%)' : '';
+    const level = s.health_level === 'error' ? 'warn' : 'ok';
+    showBanner(
+      sourceTag + '：' + net + ' 最大压降 ' + fmtNum(s.max_drop_mv, 1) + ' mV' + pctStr + loopNote + roiNote + skipNote + coarsenNote,
+      level
+    );
+  }
+
+  async function handleAnalyze(opts) {
+    const forceRefresh = Boolean(opts && opts.forceRefresh);
+    if (state.txRunning) return;
+    if (!state.boardToken) {
+      showBanner('请先点击左上角「读取当前 PCB」或「打开本地文件...」导入工程。', 'warn');
+      return;
+    }
+    const net = $('railSelect').value;
+    if (!net) {
+      showBanner('请先选择一个需要检查的电源网络。', 'warn');
+      return;
+    }
+    const voltageV = parseFloat($('inputVoltage').value);
+    const currentA = parseFloat($('inputCurrent').value);
+    const dxMm = parseFloat($('dxSelect').value);
+    const coupled = Boolean($('chkCoupled').checked);
+    const includeLoopGnd = Boolean($('chkLoopGnd') && $('chkLoopGnd').checked);
+    const roiZoom = Boolean($('chkRoiZoom') && $('chkRoiZoom').checked);
+    const overrides = getActiveBoundaryOverrides(net);
+
+    if (!Number.isFinite(voltageV) || voltageV <= 0) {
+      showBanner('请填写大于 0 的电源电压（例如 3.3 或 5.0 V）。', 'warn', { title: '参数检查未通过' });
+      $('inputVoltage').focus();
+      return;
+    }
+    if (!Number.isFinite(currentA) || currentA <= 0) {
+      showBanner('请填写大于 0 的负载电流（例如 1.0 或 2.0 A）。', 'warn', { title: '参数检查未通过' });
+      $('inputCurrent').focus();
+      return;
+    }
+    if (!Number.isFinite(dxMm) || dxMm < 0.05 || dxMm > 5.0) {
+      showBanner('检查精度应在 0.05 ~ 5.0 mm 之间。', 'warn', { title: '参数检查未通过' });
+      return;
+    }
+
+    const geomKey = state.geometryHash || state.boardToken;
+    const cacheKey = buildClientCacheKey(geomKey, net, voltageV, currentA, dxMm, coupled, includeLoopGnd, roiZoom, overrides);
+
+    // 1. Check client-side LRU cache first (unless forceRefresh or boardDirty)
+    if (!forceRefresh && !state.boardDirty) {
+      const cached = cacheGet(cacheKey);
+      if (cached && cached.data) {
+        applyAnalysisResult(cached.data, 'client', net, coupled);
+        return;
+      }
+    }
+
+    const reqGen = ++state.requestGen;
+    $('btnAnalyze').disabled = true;
+    $('btnForceRefresh').disabled = true;
+    state.activeBusyTasks += 1;
+    const modeTags = [];
+    if (coupled) modeTags.push('含温升');
+    if (includeLoopGnd) modeTags.push('回路压降');
+    if (roiZoom) modeTags.push('ROI加密');
+    showBanner(
+      (forceRefresh ? '正在强制重新计算' : '正在检查') + '「' + net + '」' +
+      (modeTags.length ? '（' + modeTags.join(' + ') + '）' : '') + '，请稍候...',
+      'info'
+    );
+
+    const runRequest = async () => {
+      const payload = Object.assign(
+        {
+          board_token: state.boardToken,
+          net,
+          voltage_v: voltageV,
+          current_a: currentA,
+          dx_mm: dxMm,
+          coupled,
+          include_loop_gnd: includeLoopGnd,
+          roi_zoom: roiZoom,
+          skip_return_path: false,
+          top_n: DEFAULT_TOP_N,
+          force_refresh: forceRefresh,
+          include_timing: true,
+        },
+        overrides
+      );
+      return await bridgeRequest('/api/v1/analyze', 'POST', payload);
+    };
+
+    try {
+      let data;
+      try {
+        data = await runRequest();
+      } catch (firstErr) {
+        // Transparently auto-recover once if bridge restarted and lost board_token
+        const isMissingToken = firstErr && (
+          firstErr.error_code === 'BOARD_TOKEN_NOT_FOUND' ||
+          firstErr.error_type === 'BoardTokenNotFoundError' ||
+          firstErr.httpStatus === 404
+        );
+        if (isMissingToken && state.lastUpload && state.lastUpload.base64) {
+          showBanner('检测到本地引擎已重启，正在自动重新同步当前 PCB 工程...', 'info');
+          await inspectBoardBase64(state.lastUpload.filename, state.lastUpload.base64, {
+            silent: true,
+            keepAnalysis: true,
+            keepGen: true,
+          });
+          data = await runRequest();
+        } else {
+          throw firstErr;
+        }
+      }
+      if (reqGen !== state.requestGen) {
+        return; // Stale response from an earlier board/request
+      }
+
+      if (data.geometry_hash) {
+        state.geometryHash = data.geometry_hash;
+      }
+      const finalGeomKey = state.geometryHash || state.boardToken;
+      const finalCacheKey = buildClientCacheKey(finalGeomKey, net, voltageV, currentA, dxMm, coupled, includeLoopGnd, roiZoom, overrides);
+      cachePut(finalCacheKey, data);
+
+      const cacheInfo = data.cache || {};
+      const origin = cacheInfo.hit
+        ? (cacheInfo.source === 'disk' ? 'server_disk' : 'server_memory')
+        : 'computed';
+      applyAnalysisResult(data, origin, net, coupled);
+      otaController.confirmTask();
+    } catch (err) {
+      if (reqGen !== state.requestGen) return;
+      const extraOpts = (err && (err.error_code === 'BOARD_TOKEN_NOT_FOUND' || err.httpStatus === 404))
+        ? { actionLabel: '重新读取 PCB', onAction: handleReadCurrentPcb }
+        : {};
+      showErrorBanner(err, '检查未能完成', extraOpts);
+    } finally {
+      state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
+      if (!state.txRunning && reqGen === state.requestGen) {
+        $('btnAnalyze').disabled = !state.boardToken || state.rails.length === 0;
+        $('btnForceRefresh').disabled = !state.boardToken || state.rails.length === 0;
+      }
+    }
+  }
+
