@@ -57,6 +57,8 @@ DEFAULT_RAW_TOOL_NAMES: frozenset[str] = frozenset(
         "eprjphys_api_invoke",
         "eprjphys_raw_solver_invoke",
         "eprjphys_raw_api_invoke",
+        "eprjphys_unsafe_kernel",
+        "eprjphys_unsafe_edaapi",
     }
 )
 

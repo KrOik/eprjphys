@@ -548,8 +548,8 @@ def test_daemon_real_start_stop_and_stdio_autostart_lifecycle(tmp_path: Path) ->
                 daemon_config=cfg,
             )
         )
-        assert "eprjphys_raw_api_invoke" in DEFAULT_RAW_TOOL_NAMES
-        assert "eprjphys_raw_solver_invoke" in DEFAULT_RAW_TOOL_NAMES
+        assert "eprjphys_unsafe_edaapi" in DEFAULT_RAW_TOOL_NAMES
+        assert "eprjphys_unsafe_kernel" in DEFAULT_RAW_TOOL_NAMES
         pong = proxy.handle_message({"jsonrpc": "2.0", "id": 1, "method": "ping"})
         assert pong == {"jsonrpc": "2.0", "id": 1, "result": {}}
     finally:
@@ -577,7 +577,7 @@ def test_response_store_slicing_pagination_search_proto_block_and_ttl() -> None:
         ],
         "notes": "Thermal hotspot near U1 regulator on TopLayer.",
     }
-    ref = store.save(payload, tool_name="eprjphys_analyze")
+    ref = store.save(payload, tool_name="eprjphys_power_solve")
     assert ref is not None
     assert re.match(r"^res_[0-9a-f]{10}$", ref)
 
@@ -717,7 +717,7 @@ def test_tool_registry_progressive_exposure_and_validation() -> None:
     reg = ToolDefinitionRegistry(
         [
             ToolDefinition(
-                name="eprjphys_analyze",
+                name="eprjphys_power_solve",
                 description="Run electro-thermal analysis",
                 input_schema={
                     "type": "object",
@@ -731,7 +731,7 @@ def test_tool_registry_progressive_exposure_and_validation() -> None:
                 read_only=True,
             ),
             ToolDefinition(
-                name="eprjphys_result_read",
+                name="eprjphys_xref_slice",
                 description="Read stored result reference",
                 input_schema={
                     "type": "object",
@@ -757,7 +757,7 @@ def test_tool_registry_progressive_exposure_and_validation() -> None:
 
     # Default exposure hides raw tools
     default_tools = reg.list_tools(expose_raw=False)
-    assert [t["name"] for t in default_tools] == ["eprjphys_analyze", "eprjphys_result_read"]
+    assert [t["name"] for t in default_tools] == ["eprjphys_power_solve", "eprjphys_xref_slice"]
     assert reg.raw_tool_names() == frozenset({"eprjphys_api_invoke"})
 
     # Common parameters injected automatically (response_detail skipped on result_read)
@@ -771,7 +771,7 @@ def test_tool_registry_progressive_exposure_and_validation() -> None:
     assert "target_client_id" in read_props
 
     # Validation succeeds & applies defaults
-    valid = reg.validate_arguments("eprjphys_analyze", {"board_path": "board.epro2"})
+    valid = reg.validate_arguments("eprjphys_power_solve", {"board_path": "board.epro2"})
     assert valid["response_detail"] == "compact"
     assert valid["top_n"] == 10
 
@@ -784,8 +784,8 @@ def test_tool_registry_progressive_exposure_and_validation() -> None:
     # With expose_raw=True, raw tool is listed and validates
     all_tools = reg.list_tools(expose_raw=True)
     assert [t["name"] for t in all_tools] == [
-        "eprjphys_analyze",
-        "eprjphys_result_read",
+        "eprjphys_power_solve",
+        "eprjphys_xref_slice",
         "eprjphys_api_invoke",
     ]
     assert reg.validate_arguments(
@@ -793,16 +793,16 @@ def test_tool_registry_progressive_exposure_and_validation() -> None:
     )["api_path"] == "eda.ping"
 
     with pytest.raises(ToolArgumentError):
-        reg.validate_arguments("eprjphys_analyze", {"board_path": "a.epro2", "top_n": True})
+        reg.validate_arguments("eprjphys_power_solve", {"board_path": "a.epro2", "top_n": True})
 
     with pytest.raises(ToolArgumentError):
         reg.validate_arguments(
-            "eprjphys_analyze", {"board_path": "a.epro2", "response_detail": "verbose"}
+            "eprjphys_power_solve", {"board_path": "a.epro2", "response_detail": "verbose"}
         )
 
     with pytest.raises(ToolArgumentError):
         reg.validate_arguments(
-            "eprjphys_analyze", {"board_path": "a.epro2", "target_client_id": "   "}
+            "eprjphys_power_solve", {"board_path": "a.epro2", "target_client_id": "   "}
         )
 
 
@@ -813,7 +813,7 @@ def test_api_invoke_policy_blocks_geometry_allows_metadata() -> None:
     with pytest.raises(PolicyViolationError) as exc_via:
         policy.enforce("eda.pcb_primitiveVia.create", args=["VCC", 10, 20])
     assert exc_via.value.code == "PROTECTED_COPPER_API"
-    assert exc_via.value.recommended_tool == "eprjphys_propose_patch"
+    assert exc_via.value.recommended_tool == "eprjphys_remedy_propose"
     assert exc_via.value.executed is False
 
     # Raw modify mutating geometry/copper fields blocked
@@ -900,7 +900,7 @@ def test_stdio_proxy_concurrent_dispatch_policy_filter_and_eof_non_kill() -> Non
                     "id": req_id,
                     "result": {
                         "tools": [
-                            {"name": "eprjphys_analyze", "description": "semantic"},
+                            {"name": "eprjphys_power_solve", "description": "semantic"},
                             {"name": "eprjphys_api_invoke", "description": "raw"},
                         ]
                     },
@@ -970,7 +970,7 @@ def test_stdio_proxy_concurrent_dispatch_policy_filter_and_eof_non_kill() -> Non
         assert by_id[2]["result"] == {"pong": True}
 
         # tools/list filtered out raw tool locally
-        assert [t["name"] for t in by_id[3]["result"]["tools"]] == ["eprjphys_analyze"]
+        assert [t["name"] for t in by_id[3]["result"]["tools"]] == ["eprjphys_power_solve"]
 
         # Raw tools/call blocked locally without forwarding (-32602, executed=False).
         raw_err = by_id[4]["error"]

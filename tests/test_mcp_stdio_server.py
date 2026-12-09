@@ -194,7 +194,7 @@ def test_subprocess_mcp_stdio_ndjson_full_workflow_and_errors(tmp_path: Path) ->
         assert init_resp["result"]["protocolVersion"] == "2024-11-05"
         assert init_resp["result"]["serverInfo"]["name"] == "eprjphys"
         assert init_resp["result"]["capabilities"]["tools"]["listChanged"] is False
-        assert "eprjphys_what_if" in init_resp["result"]["instructions"]
+        assert "eprjphys_remedy_whatif" in init_resp["result"]["instructions"]
 
         # 2. notifications/initialized (no response expected) + ping
         _send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -207,49 +207,49 @@ def test_subprocess_mcp_stdio_ndjson_full_workflow_and_errors(tmp_path: Path) ->
         list_resp = _recv()
         tool_names = {t["name"] for t in list_resp["result"]["tools"]}
         expected_semantic = {
-            "eprjphys_doctor",
-            "eprjphys_self_benchmark",
-            "eprjphys_validate",
-            "eprjphys_draft_intent",
-            "eprjphys_analyze",
-            "eprjphys_propose_patch",
-            "eprjphys_report",
-            "eprjphys_scan_rails",
-            "eprjphys_what_if",
-            "eprjphys_compare",
-            "eprjphys_intent_get",
-            "eprjphys_intent_set",
-            "eprjphys_result_read",
-            "eprjphys_handle_resolve",
-            "eprjphys_plan_run",
-            "eprjphys_plan_resume",
-            "eprjphys_diagnostics",
+            "eprjphys_kit_preflight",
+            "eprjphys_kit_calibrate",
+            "eprjphys_board_sanity",
+            "eprjphys_intent_draft",
+            "eprjphys_power_solve",
+            "eprjphys_remedy_propose",
+            "eprjphys_power_heatmap",
+            "eprjphys_power_triage",
+            "eprjphys_remedy_whatif",
+            "eprjphys_remedy_outcome",
+            "eprjphys_intent_glance",
+            "eprjphys_intent_amend",
+            "eprjphys_xref_slice",
+            "eprjphys_xref_decode",
+            "eprjphys_macro_launch",
+            "eprjphys_macro_recover",
+            "eprjphys_engine_metrics",
         }
         assert expected_semantic.issubset(tool_names)
-        assert "eprjphys_raw_api_invoke" not in tool_names
-        assert "eprjphys_raw_solver_invoke" not in tool_names
+        assert "eprjphys_unsafe_edaapi" not in tool_names
+        assert "eprjphys_unsafe_kernel" not in tool_names
 
-        # 4. tools/call: eprjphys_doctor
+        # 4. tools/call: eprjphys_kit_preflight
         _send(
             {
                 "jsonrpc": "2.0",
                 "id": 4,
                 "method": "tools/call",
-                "params": {"name": "eprjphys_doctor", "arguments": {}},
+                "params": {"name": "eprjphys_kit_preflight", "arguments": {}},
             }
         )
         doc_resp = _recv()
         assert doc_resp["result"]["isError"] is False
         assert doc_resp["result"]["structuredContent"]["ok"] is True
 
-        # 5. tools/call: eprjphys_scan_rails on connected two-rail board
+        # 5. tools/call: eprjphys_power_triage on connected two-rail board
         _send(
             {
                 "jsonrpc": "2.0",
                 "id": 5,
                 "method": "tools/call",
                 "params": {
-                    "name": "eprjphys_scan_rails",
+                    "name": "eprjphys_power_triage",
                     "arguments": {"board_path": str(board_dir), "dx_mm": 0.5},
                 },
             }
@@ -263,14 +263,14 @@ def test_subprocess_mcp_stdio_ndjson_full_workflow_and_errors(tmp_path: Path) ->
         board_ref = scan_sc["board_ref"]
         assert board_ref.startswith("c_")
 
-        # 6. tools/call: eprjphys_propose_patch using board_ref handle
+        # 6. tools/call: eprjphys_remedy_propose using board_ref handle
         _send(
             {
                 "jsonrpc": "2.0",
                 "id": 6,
                 "method": "tools/call",
                 "params": {
-                    "name": "eprjphys_propose_patch",
+                    "name": "eprjphys_remedy_propose",
                     "arguments": {
                         "board_ref": board_ref,
                         "net": "+3V3",
@@ -285,14 +285,14 @@ def test_subprocess_mcp_stdio_ndjson_full_workflow_and_errors(tmp_path: Path) ->
         assert patch_sc["ok"] is True
         assert patch_sc["dry_run"] is True
 
-        # 7. tools/call: eprjphys_what_if injecting a parallel via near load U1 reduces drop
+        # 7. tools/call: eprjphys_remedy_whatif injecting a parallel via near load U1 reduces drop
         _send(
             {
                 "jsonrpc": "2.0",
                 "id": 7,
                 "method": "tools/call",
                 "params": {
-                    "name": "eprjphys_what_if",
+                    "name": "eprjphys_remedy_whatif",
                     "arguments": {
                         "board_ref": board_ref,
                         "net": "+3V3",
@@ -309,14 +309,14 @@ def test_subprocess_mcp_stdio_ndjson_full_workflow_and_errors(tmp_path: Path) ->
         assert wi_sc["after"]["max_drop_mv"] < wi_sc["before"]["max_drop_mv"]
         assert wi_sc["delta"]["max_drop_mv"] < 0.0
 
-        # 8. tools/call: eprjphys_intent_get -> eprjphys_intent_set -> read back
+        # 8. tools/call: eprjphys_intent_glance -> eprjphys_intent_amend -> read back
         _send(
             {
                 "jsonrpc": "2.0",
                 "id": 8,
                 "method": "tools/call",
                 "params": {
-                    "name": "eprjphys_intent_get",
+                    "name": "eprjphys_intent_glance",
                     "arguments": {"board_ref": board_ref},
                 },
             }
@@ -335,7 +335,7 @@ def test_subprocess_mcp_stdio_ndjson_full_workflow_and_errors(tmp_path: Path) ->
                 "id": 9,
                 "method": "tools/call",
                 "params": {
-                    "name": "eprjphys_intent_set",
+                    "name": "eprjphys_intent_amend",
                     "arguments": {
                         "output_yaml": str(out_intent),
                         "intent": intent_payload,
@@ -349,14 +349,14 @@ def test_subprocess_mcp_stdio_ndjson_full_workflow_and_errors(tmp_path: Path) ->
         assert out_intent.is_file()
         assert is_sc["devices_count"] == 1
 
-        # 9. tools/call: eprjphys_compare + offline HTML comparison report
+        # 9. tools/call: eprjphys_remedy_outcome + offline HTML comparison report
         _send(
             {
                 "jsonrpc": "2.0",
                 "id": 10,
                 "method": "tools/call",
                 "params": {
-                    "name": "eprjphys_compare",
+                    "name": "eprjphys_remedy_outcome",
                     "arguments": {
                         "before_board_path": str(board_dir),
                         "after_board_path": str(board_dir),
@@ -394,7 +394,7 @@ def test_subprocess_mcp_stdio_ndjson_full_workflow_and_errors(tmp_path: Path) ->
                 "jsonrpc": "2.0",
                 "id": 13,
                 "method": "tools/call",
-                "params": {"name": "eprjphys_raw_api_invoke", "arguments": {"api_path": "eda.x"}},
+                "params": {"name": "eprjphys_unsafe_edaapi", "arguments": {"api_path": "eda.x"}},
             }
         )
         err_raw = _recv()
@@ -447,7 +447,7 @@ def test_subprocess_mcp_stdio_content_length_framing() -> None:
                     "jsonrpc": "2.0",
                     "id": 4,
                     "method": "tools/call",
-                    "params": {"name": "eprjphys_doctor", "arguments": {}},
+                    "params": {"name": "eprjphys_kit_preflight", "arguments": {}},
                 }
             ),
         ]
@@ -469,7 +469,7 @@ def test_subprocess_mcp_stdio_content_length_framing() -> None:
     by_id = {r["id"]: r for r in responses}
     assert by_id["init-cl"]["result"]["serverInfo"]["name"] == "eprjphys"
     assert by_id[2]["result"] == {}
-    assert any(t["name"] == "eprjphys_analyze" for t in by_id[3]["result"]["tools"])
+    assert any(t["name"] == "eprjphys_power_solve" for t in by_id[3]["result"]["tools"])
     assert by_id[4]["result"]["structuredContent"]["ok"] is True
 
 
@@ -489,7 +489,7 @@ def test_run_stdio_server_concurrent_non_blocking_and_expose_raw(
     original_dispatch = server_mod.dispatch_tool
 
     def _patched_dispatch(name: str, arguments: dict[str, Any] | None = None, **kw: Any) -> Any:
-        if name == "eprjphys_doctor":
+        if name == "eprjphys_kit_preflight":
             slow_entered.set()
             release_slow.wait(timeout=3.0)
         return original_dispatch(name, arguments, **kw)
@@ -513,7 +513,7 @@ def test_run_stdio_server_concurrent_non_blocking_and_expose_raw(
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "tools/call",
-                "params": {"name": "eprjphys_doctor", "arguments": {}},
+                "params": {"name": "eprjphys_kit_preflight", "arguments": {}},
             }
         )
         + "\n"
@@ -536,7 +536,7 @@ def test_run_stdio_server_concurrent_non_blocking_and_expose_raw(
     assert replies[1]["result"]["structuredContent"]["ok"] is True
     assert replies[2]["result"] == {}
     tool_names = {t["name"] for t in replies[3]["result"]["tools"]}
-    assert "eprjphys_raw_api_invoke" in tool_names
+    assert "eprjphys_unsafe_edaapi" in tool_names
 
 
 def test_run_stdio_server_malformed_content_length_returns_parse_error() -> None:
@@ -589,7 +589,7 @@ def test_stdio_proxy_supports_content_length_framing() -> None:
         frames = _read_all_content_length_frames(out_bytes.getvalue())
         by_id = {f["id"]: f for f in frames}
         assert by_id[1]["result"] == {}
-        assert any(t["name"] == "eprjphys_scan_rails" for t in by_id[2]["result"]["tools"])
+        assert any(t["name"] == "eprjphys_power_triage" for t in by_id[2]["result"]["tools"])
     finally:
         srv.shutdown()
         srv.server_close()
@@ -690,7 +690,7 @@ def test_mcp_runners_delegate_to_eprjphys_pipeline(
 
     # Also verify dispatch_tool forwards Phase 3 kwargs into pipeline.run_analyze
     res = dispatch_tool(
-        "eprjphys_analyze",
+        "eprjphys_power_solve",
         {
             "board_path": str(tmp_path / "b.eprj3"),
             "include_loop_gnd": True,

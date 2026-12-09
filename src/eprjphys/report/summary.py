@@ -661,7 +661,7 @@ def translate_bridge_error(
             "本地引擎接口不匹配",
             "当前插件请求的接口在本地引擎中不存在，可能是引擎版本过旧。",
             [
-                "请更新并重启本地 EprjPhys 服务（eprjphys serve）",
+                "请更新并重启本地 EprjPhys 服务（eprjphys engine foreground）",
             ],
             False,
         ),

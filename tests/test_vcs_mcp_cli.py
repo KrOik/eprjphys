@@ -158,15 +158,17 @@ def test_mcp_tools_registered_and_legacy_manifest_preserved() -> None:
     assert listed is not None
     names = [t["name"] for t in listed["result"]["tools"]]
     for required_tool in (
-        "eprjphys_vcs_status",
-        "eprjphys_vcs_commit",
-        "eprjphys_vcs_log",
-        "eprjphys_vcs_diff",
-        "eprjphys_vcs_lock",
-        "eprjphys_ci_run",
+        "eprjphys_chronicle_overview",
+        "eprjphys_chronicle_snapshot",
+        "eprjphys_chronicle_timeline",
+        "eprjphys_chronicle_divergence",
+        "eprjphys_chronicle_claim",
+        "eprjphys_chronicle_vacate",
+        "eprjphys_chronicle_holders",
+        "eprjphys_gate_verdict",
     ):
         assert required_tool in names
-    assert "eprjphys_raw_api_invoke" not in names
+    assert "eprjphys_unsafe_edaapi" not in names
 
 
 def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
@@ -176,14 +178,14 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
     board = _write_board(repo_dir / "board.kicad_pcb", _KICAD_BASE)
 
     # 1. Status before init
-    st0 = dispatch_tool("eprjphys_vcs_status", {"repo_root": str(repo_dir)})
+    st0 = dispatch_tool("eprjphys_chronicle_overview", {"repo_root": str(repo_dir)})
     assert st0["ok"] is True
     assert st0["initialized"] is False
     assert st0["state"] == "uninitialized"
 
     # 2. First commit with auto_init=True
     c1 = dispatch_tool(
-        "eprjphys_vcs_commit",
+        "eprjphys_chronicle_snapshot",
         {
             "repo_root": str(repo_dir),
             "board_path": str(board),
@@ -199,9 +201,8 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
 
     # 3. Acquire SVN-style lock as agent-a
     lk = dispatch_tool(
-        "eprjphys_vcs_lock",
+        "eprjphys_chronicle_claim",
         {
-            "action": "acquire",
             "repo_root": str(repo_dir),
             "target": "board.kicad_pcb",
             "owner": "agent-a",
@@ -214,9 +215,8 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
 
     # Another owner is blocked on acquire & commit
     lk_conflict = dispatch_tool(
-        "eprjphys_vcs_lock",
+        "eprjphys_chronicle_claim",
         {
-            "action": "acquire",
             "repo_root": str(repo_dir),
             "target": "board.kicad_pcb",
             "owner": "agent-b",
@@ -228,7 +228,7 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
     # Modify board and commit with lock_token
     _write_board(board, _KICAD_HEAD)
     st_mod = dispatch_tool(
-        "eprjphys_vcs_status",
+        "eprjphys_chronicle_overview",
         {"repo_root": str(repo_dir), "board_path": str(board)},
     )
     assert st_mod["ok"] is True
@@ -236,7 +236,7 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
     assert len(st_mod["active_locks"]) == 1
 
     c2_blocked = dispatch_tool(
-        "eprjphys_vcs_commit",
+        "eprjphys_chronicle_snapshot",
         {
             "repo_root": str(repo_dir),
             "board_path": str(board),
@@ -248,7 +248,7 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
     assert c2_blocked["error_code"] == "VCS_LOCK_CONFLICT"
 
     c2 = dispatch_tool(
-        "eprjphys_vcs_commit",
+        "eprjphys_chronicle_snapshot",
         {
             "repo_root": str(repo_dir),
             "board_path": str(board),
@@ -264,9 +264,8 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
 
     # Release lock
     rel = dispatch_tool(
-        "eprjphys_vcs_lock",
+        "eprjphys_chronicle_vacate",
         {
-            "action": "release",
             "repo_root": str(repo_dir),
             "target": "board.kicad_pcb",
             "owner": "agent-a",
@@ -281,7 +280,7 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
     out_md = tmp_path / "ecn.md"
     out_csv = tmp_path / "ecn.csv"
     diff_res = dispatch_tool(
-        "eprjphys_vcs_diff",
+        "eprjphys_chronicle_divergence",
         {
             "base": "HEAD~1",
             "head": "HEAD",
@@ -326,7 +325,7 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
             "id": 9,
             "method": "tools/call",
             "params": {
-                "name": "eprjphys_ci_run",
+                "name": "eprjphys_gate_verdict",
                 "arguments": {
                     "manifest_path": str(strict_manifest),
                     "target": "pr-fast",
@@ -358,7 +357,7 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
 
     # 6. Log with CI badges and ledger tail
     log_res = dispatch_tool(
-        "eprjphys_vcs_log",
+        "eprjphys_chronicle_timeline",
         {"repo_root": str(repo_dir), "include_ledger": True, "limit": 10},
     )
     assert log_res["ok"] is True
@@ -375,7 +374,8 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     orig_sha = _sha256(board)
 
     # init (human + json)
-    assert cli_main(["vcs", "init", "--repo", str(repo_dir), "--branch", "main", "--json"]) == 0
+    genesis_argv = ["chronicle", "genesis", "--repo", str(repo_dir), "--branch", "main", "--json"]
+    assert cli_main(genesis_argv) == 0
     init_data = json.loads(capsys.readouterr().out)
     assert init_data["initialized"] is True
     assert init_data["branch"] == "main"
@@ -384,8 +384,7 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert (
         cli_main(
             [
-                "vcs",
-                "lock",
+                "chronicle", "claim",
                 "mini.epro2",
                 "--owner",
                 "alice",
@@ -403,15 +402,14 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     lock_data = json.loads(capsys.readouterr().out)
     lock_id = lock_data["lock_id"]
 
-    assert cli_main(["vcs", "locks", "--repo", str(repo_dir), "--json"]) == 0
+    assert cli_main(["chronicle", "holders", "--repo", str(repo_dir), "--json"]) == 0
     locks_data = json.loads(capsys.readouterr().out)
     assert locks_data["count"] == 1
 
     assert (
         cli_main(
             [
-                "vcs",
-                "commit",
+                "chronicle", "snapshot",
                 str(board),
                 "-m",
                 "initial jlc mini board",
@@ -435,8 +433,7 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert (
         cli_main(
             [
-                "vcs",
-                "unlock",
+                "chronicle", "vacate",
                 "mini.epro2",
                 "--owner",
                 "alice",
@@ -453,18 +450,21 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert unlock_data["released"] is True
 
     # status (human readable)
-    assert cli_main(["vcs", "status", str(board), "--repo", str(repo_dir)]) == 0
+    assert cli_main(["chronicle", "overview", str(board), "--repo", str(repo_dir)]) == 0
     status_human = capsys.readouterr().out
     assert "State:  clean" in status_human
 
     # branch create + switch + list
     assert (
-        cli_main(["vcs", "branch", "exp/pdn", "--switch", "--repo", str(repo_dir), "--json"]) == 0
+        cli_main(
+            ["chronicle", "lineage", "exp/pdn", "--switch", "--repo", str(repo_dir), "--json"]
+        )
+        == 0
     )
     br_sw = json.loads(capsys.readouterr().out)
     assert br_sw["branch"] == "exp/pdn"
 
-    assert cli_main(["vcs", "branch", "--repo", str(repo_dir), "--json"]) == 0
+    assert cli_main(["chronicle", "lineage", "--repo", str(repo_dir), "--json"]) == 0
     br_list = json.loads(capsys.readouterr().out)
     assert {b["name"] for b in br_list["branches"]} == {"main", "exp/pdn"}
 
@@ -472,8 +472,7 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert (
         cli_main(
             [
-                "vcs",
-                "tag",
+                "chronicle", "milestone",
                 "v0.1.0",
                 "--require-checks",
                 "--repo",
@@ -489,8 +488,7 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert (
         cli_main(
             [
-                "vcs",
-                "tag",
+                "chronicle", "milestone",
                 "v0.1.0",
                 "--require-checks",
                 "--waiver-reason",
@@ -509,7 +507,8 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert tag_data["waiver"]["approved_by"] == "lead-ee"
 
     # log + checkout byte-exact verification
-    assert cli_main(["vcs", "log", "--repo", str(repo_dir), "--limit", "5", "--json"]) == 0
+    timeline_argv = ["chronicle", "timeline", "--repo", str(repo_dir), "--limit", "5", "--json"]
+    assert cli_main(timeline_argv) == 0
     log_data = json.loads(capsys.readouterr().out)
     assert log_data["total_returned"] == 1
     assert "v0.1.0" in log_data["commits"][0]["tags"]
@@ -518,8 +517,7 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert (
         cli_main(
             [
-                "vcs",
-                "checkout",
+                "chronicle", "retrieve",
                 "v0.1.0",
                 "--out",
                 str(restored),
@@ -541,8 +539,7 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert (
         cli_main(
             [
-                "vcs",
-                "diff",
+                "chronicle", "divergence",
                 str(board),
                 str(restored),
                 "--repo",
@@ -565,7 +562,7 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert out_csv.is_file()
 
     # ledger
-    assert cli_main(["vcs", "ledger", "--repo", str(repo_dir), "--json"]) == 0
+    assert cli_main(["chronicle", "journal", "--repo", str(repo_dir), "--json"]) == 0
     ledger_data = json.loads(capsys.readouterr().out)
     assert ledger_data["count"] == 0
 
@@ -582,8 +579,7 @@ def test_cli_ci_init_and_run_exit_codes(
     assert (
         cli_main(
             [
-                "ci",
-                "init",
+                "gate", "bootstrap",
                 "--board",
                 "board.kicad_pcb",
                 "--name",
@@ -610,8 +606,7 @@ def test_cli_ci_init_and_run_exit_codes(
     assert (
         cli_main(
             [
-                "ci",
-                "init",
+                "gate", "bootstrap",
                 "--board",
                 "board.kicad_pcb",
                 "--provider",
@@ -647,8 +642,7 @@ def test_cli_ci_init_and_run_exit_codes(
 
     rc_pass = cli_main(
         [
-            "ci",
-            "run",
+            "gate", "verdict",
             "--manifest",
             str(pass_manifest),
             "--target",
@@ -692,7 +686,15 @@ def test_cli_ci_init_and_run_exit_codes(
         encoding="utf-8",
     )
     rc_fail = cli_main(
-        ["ci", "run", str(head_board), "--manifest", str(fail_manifest), "--target", "pr-fast"]
+        [
+            "gate",
+            "verdict",
+            str(head_board),
+            "--manifest",
+            str(fail_manifest),
+            "--target",
+            "pr-fast",
+        ]
     )
     human_fail = capsys.readouterr().out
     assert rc_fail == 1
@@ -702,8 +704,7 @@ def test_cli_ci_init_and_run_exit_codes(
     # 4. Configuration error (unknown target -> exit code 2)
     rc_err = cli_main(
         [
-            "ci",
-            "run",
+            "gate", "verdict",
             str(head_board),
             "--manifest",
             str(pass_manifest),

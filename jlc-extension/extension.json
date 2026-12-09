@@ -30,19 +30,19 @@
         "title": "EprjPhys",
         "menuItems": [
           {
-            "id": "eprjphysOpenPanel",
+            "id": "eprjphysWorkbenchReveal",
             "title": "打开电热与回流预检面板",
-            "registerFn": "openPanel"
+            "registerFn": "eprjphysWorkbenchReveal"
           },
           {
-            "id": "eprjphysCheckBridge",
+            "id": "eprjphysEngineVitals",
             "title": "检测本地引擎服务",
-            "registerFn": "checkBridge"
+            "registerFn": "eprjphysEngineVitals"
           },
           {
-            "id": "eprjphysAbout",
+            "id": "eprjphysKitAbout",
             "title": "关于 EprjPhys",
-            "registerFn": "about"
+            "registerFn": "eprjphysKitAbout"
           }
         ]
       }
@@ -53,19 +53,19 @@
         "title": "EprjPhys",
         "menuItems": [
           {
-            "id": "eprjphysOpenPanel",
+            "id": "eprjphysWorkbenchReveal",
             "title": "打开电热与回流预检面板",
-            "registerFn": "openPanel"
+            "registerFn": "eprjphysWorkbenchReveal"
           },
           {
-            "id": "eprjphysCheckBridge",
+            "id": "eprjphysEngineVitals",
             "title": "检测本地引擎服务",
-            "registerFn": "checkBridge"
+            "registerFn": "eprjphysEngineVitals"
           },
           {
-            "id": "eprjphysAbout",
+            "id": "eprjphysKitAbout",
             "title": "关于 EprjPhys",
-            "registerFn": "about"
+            "registerFn": "eprjphysKitAbout"
           }
         ]
       }

@@ -127,7 +127,7 @@ def test_jsonrpc_lifecycle_progressive_exposure_and_policy_guard() -> None:
     )
     assert init is not None
     assert init["result"]["serverInfo"]["name"] == "eprjphys"
-    assert "eprjphys_result_read" in init["result"]["instructions"]
+    assert "eprjphys_xref_slice" in init["result"]["instructions"]
 
     assert (
         handle_jsonrpc_request({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
@@ -140,13 +140,13 @@ def test_jsonrpc_lifecycle_progressive_exposure_and_policy_guard() -> None:
     listed_default = handle_jsonrpc_request({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
     assert listed_default is not None
     names_default = {t["name"] for t in listed_default["result"]["tools"]}
-    assert "eprjphys_result_read" in names_default
-    assert "eprjphys_handle_resolve" in names_default
-    assert "eprjphys_plan_run" in names_default
-    assert "eprjphys_plan_resume" in names_default
-    assert "eprjphys_diagnostics" in names_default
-    assert "eprjphys_raw_api_invoke" not in names_default
-    assert "eprjphys_raw_solver_invoke" not in names_default
+    assert "eprjphys_xref_slice" in names_default
+    assert "eprjphys_xref_decode" in names_default
+    assert "eprjphys_macro_launch" in names_default
+    assert "eprjphys_macro_recover" in names_default
+    assert "eprjphys_engine_metrics" in names_default
+    assert "eprjphys_unsafe_edaapi" not in names_default
+    assert "eprjphys_unsafe_kernel" not in names_default
 
     # Hidden raw tool rejected before execution with JSON-RPC -32602.
     blocked_raw = handle_jsonrpc_request(
@@ -155,7 +155,7 @@ def test_jsonrpc_lifecycle_progressive_exposure_and_policy_guard() -> None:
             "id": 4,
             "method": "tools/call",
             "params": {
-                "name": "eprjphys_raw_api_invoke",
+                "name": "eprjphys_unsafe_edaapi",
                 "arguments": {"api_path": "eda.pcb_document.getInfo"},
             },
         },
@@ -172,8 +172,8 @@ def test_jsonrpc_lifecycle_progressive_exposure_and_policy_guard() -> None:
     )
     assert listed_raw is not None
     names_raw = {t["name"] for t in listed_raw["result"]["tools"]}
-    assert "eprjphys_raw_api_invoke" in names_raw
-    assert "eprjphys_raw_solver_invoke" in names_raw
+    assert "eprjphys_unsafe_edaapi" in names_raw
+    assert "eprjphys_unsafe_kernel" in names_raw
 
     # Policy blocks direct copper creation.
     denied_call = handle_jsonrpc_request(
@@ -182,7 +182,7 @@ def test_jsonrpc_lifecycle_progressive_exposure_and_policy_guard() -> None:
             "id": 6,
             "method": "tools/call",
             "params": {
-                "name": "eprjphys_raw_api_invoke",
+                "name": "eprjphys_unsafe_edaapi",
                 "arguments": {"api_path": "eda.pcb_primitivevia.create", "kwargs": {"x": 10}},
             },
         },
@@ -195,11 +195,11 @@ def test_jsonrpc_lifecycle_progressive_exposure_and_policy_guard() -> None:
     assert sc["error_code"] == "PROTECTED_COPPER_API"
     assert sc["retry_safe"] is False
     assert sc["executed"] is False
-    assert sc["recommended_tool"] == "eprjphys_propose_patch"
+    assert sc["recommended_tool"] == "eprjphys_remedy_propose"
 
     # Policy blocks geometry key mutation on raw modify, allows metadata-only modify.
     denied_geom = dispatch_tool(
-        "eprjphys_raw_api_invoke",
+        "eprjphys_unsafe_edaapi",
         {"api_path": "eda.pcb_primitivecomponent.modify", "kwargs": {"x": 20.0}},
         expose_raw=True,
     )
@@ -207,7 +207,7 @@ def test_jsonrpc_lifecycle_progressive_exposure_and_policy_guard() -> None:
     assert denied_geom["error_code"] == "PROTECTED_GEOMETRY_MUTATION"
 
     allowed_meta = dispatch_tool(
-        "eprjphys_raw_api_invoke",
+        "eprjphys_unsafe_edaapi",
         {"api_path": "eda.pcb_primitivecomponent.modify", "kwargs": {"designator": "R1"}},
         expose_raw=True,
     )
@@ -216,7 +216,7 @@ def test_jsonrpc_lifecycle_progressive_exposure_and_policy_guard() -> None:
 
     # Raw solver plugin invoke works when expose_raw=True.
     solver_raw = dispatch_tool(
-        "eprjphys_raw_solver_invoke",
+        "eprjphys_unsafe_kernel",
         {
             "plugin_id": "return_path",
             "action": "scan_board",
@@ -245,7 +245,7 @@ def test_response_store_compaction_short_handles_and_diagnostics(tmp_path: Path)
 
     # 1. Analyze mints a short c_<10hex> board_ref handle; low threshold triggers ResponseStore.
     compact = dispatch_tool(
-        "eprjphys_analyze",
+        "eprjphys_power_solve",
         {
             "board_path": str(fixture),
             "net": "+3V3",
@@ -260,18 +260,18 @@ def test_response_store_compaction_short_handles_and_diagnostics(tmp_path: Path)
     assert compact["truncated"] is True
     assert compact["result_ref"].startswith("res_")
     assert compact["board_ref"].startswith("c_")
-    assert "eprjphys_result_read" in compact["next_action"]
+    assert "eprjphys_xref_slice" in compact["next_action"]
 
-    # 2. Read stored payload via eprjphys_result_read (path + search).
+    # 2. Read stored payload via eprjphys_xref_slice (path + search).
     read_net = dispatch_tool(
-        "eprjphys_result_read",
+        "eprjphys_xref_slice",
         {"result_ref": compact["result_ref"], "path": "target_net"},
     )
     assert read_net["ok"] is True
     assert read_net["value"] == "+3V3"
 
     search_res = dispatch_tool(
-        "eprjphys_result_read",
+        "eprjphys_xref_slice",
         {"result_ref": compact["result_ref"], "search": "USB_DP"},
     )
     assert search_res["ok"] is True
@@ -279,7 +279,7 @@ def test_response_store_compaction_short_handles_and_diagnostics(tmp_path: Path)
 
     # 3. Full detail bypasses compaction.
     full = dispatch_tool(
-        "eprjphys_analyze",
+        "eprjphys_power_solve",
         {
             "board_ref": compact["board_ref"],
             "source_refs": ["J1"],
@@ -296,7 +296,7 @@ def test_response_store_compaction_short_handles_and_diagnostics(tmp_path: Path)
 
     # 4. Propose patch via board_ref mints short p_<10hex> patch_ref handles.
     patched = dispatch_tool(
-        "eprjphys_propose_patch",
+        "eprjphys_remedy_propose",
         {
             "board_ref": compact["board_ref"],
             "source_refs": ["J1"],
@@ -309,14 +309,14 @@ def test_response_store_compaction_short_handles_and_diagnostics(tmp_path: Path)
     assert patched["proposed_count"] >= 1
     assert patched["patch_ref"].startswith("p_")
 
-    resolved_patch = dispatch_tool("eprjphys_handle_resolve", {"handle": patched["patch_ref"]})
+    resolved_patch = dispatch_tool("eprjphys_xref_decode", {"handle": patched["patch_ref"]})
     assert resolved_patch["ok"] is True
     assert resolved_patch["prefix"] == "p"
     assert resolved_patch["metadata"]["patch_id"]
 
     # 5. Conflicting explicit net with board_ref raises structured HANDLE_CONFLICT envelope.
     conflict = dispatch_tool(
-        "eprjphys_analyze",
+        "eprjphys_power_solve",
         {"board_ref": compact["board_ref"], "net": "GND"},
     )
     assert conflict["ok"] is False
@@ -326,7 +326,7 @@ def test_response_store_compaction_short_handles_and_diagnostics(tmp_path: Path)
     assert conflict["next_action"]
 
     # 6. Zero-PII diagnostics exposes redacted ExecutionHistory + TimingCollector aggregate.
-    diag = dispatch_tool("eprjphys_diagnostics", {"limit": 10})
+    diag = dispatch_tool("eprjphys_engine_metrics", {"limit": 10})
     assert diag["ok"] is True
     assert len(diag["history"]) >= 4
     assert diag["timing_summary"]["schema_version"] == 1
@@ -344,12 +344,12 @@ def test_mcp_and_cli_dag_plan_run_and_resume(tmp_path: Path, capsys: Any) -> Non
         "steps": [
             {
                 "id": "val",
-                "tool": "eprjphys_validate",
+                "tool": "eprjphys_board_sanity",
                 "arguments": {"board_path": str(fixture)},
             },
             {
                 "id": "ana",
-                "tool": "eprjphys_analyze",
+                "tool": "eprjphys_power_solve",
                 "arguments": {
                     "board_ref": "${steps.val.board_ref}",
                     "net": "+3V3",
@@ -364,7 +364,7 @@ def test_mcp_and_cli_dag_plan_run_and_resume(tmp_path: Path, capsys: Any) -> Non
 
     log_mcp = tmp_path / "mcp_plan.jsonl"
     mcp_res = dispatch_tool(
-        "eprjphys_plan_run",
+        "eprjphys_macro_launch",
         {"plan": plan_spec, "log_path": str(log_mcp)},
         allowed_output_roots=(tmp_path,),
     )
@@ -377,7 +377,7 @@ def test_mcp_and_cli_dag_plan_run_and_resume(tmp_path: Path, capsys: Any) -> Non
     plan_file = tmp_path / "plan.json"
     plan_file.write_text(json.dumps(plan_spec), encoding="utf-8")
     log_cli = tmp_path / "cli_plan.jsonl"
-    assert cli_main(["plan", "run", str(plan_file), "--log", str(log_cli)]) == 0
+    assert cli_main(["macro", "launch", str(plan_file), "--log", str(log_cli)]) == 0
     cli_out = json.loads(capsys.readouterr().out)
     assert cli_out["status"] == "completed"
     assert log_cli.is_file()
@@ -387,10 +387,10 @@ def test_mcp_and_cli_dag_plan_run_and_resume(tmp_path: Path, capsys: Any) -> Non
     non_retryable_plan = {
         "plan_id": "non_retryable_demo",
         "steps": [
-            {"id": "doc", "tool": "eprjphys_doctor", "arguments": {}},
+            {"id": "doc", "tool": "eprjphys_kit_preflight", "arguments": {}},
             {
                 "id": "val",
-                "tool": "eprjphys_validate",
+                "tool": "eprjphys_board_sanity",
                 "arguments": {"board_path": str(missing_board)},
                 "depends_on": ["doc"],
             },
@@ -399,14 +399,14 @@ def test_mcp_and_cli_dag_plan_run_and_resume(tmp_path: Path, capsys: Any) -> Non
     nr_file = tmp_path / "non_retryable.json"
     nr_file.write_text(json.dumps(non_retryable_plan), encoding="utf-8")
     nr_log = tmp_path / "non_retryable.jsonl"
-    assert cli_main(["plan", "run", str(nr_file), "--log", str(nr_log)]) == 1
+    assert cli_main(["macro", "launch", str(nr_file), "--log", str(nr_log)]) == 1
     first_run = json.loads(capsys.readouterr().out)
     assert first_run["status"] == "failed"
     assert first_run["steps"]["doc"]["status"] == "succeeded"
     assert first_run["steps"]["val"]["status"] == "failed"
     assert first_run["steps"]["val"]["retry_safe"] is False
 
-    refused = dispatch_tool("eprjphys_plan_resume", {"log_path": str(nr_log)})
+    refused = dispatch_tool("eprjphys_macro_recover", {"log_path": str(nr_log)})
     assert refused["ok"] is False
     assert refused["error_code"] == "PLAN_RECONCILE_REQUIRED"
 
@@ -422,10 +422,15 @@ def test_mcp_and_cli_dag_plan_run_and_resume(tmp_path: Path, capsys: Any) -> Non
             "plan": {
                 "plan_id": "retry_demo",
                 "steps": [
-                    {"id": "doc", "tool": "eprjphys_doctor", "arguments": {}, "read_only": True},
+                    {
+                        "id": "doc",
+                        "tool": "eprjphys_kit_preflight",
+                        "arguments": {},
+                        "read_only": True,
+                    },
                     {
                         "id": "val",
-                        "tool": "eprjphys_validate",
+                        "tool": "eprjphys_board_sanity",
                         "arguments": {"board_path": str(fixture)},
                         "depends_on": ["doc"],
                         "read_only": True,
@@ -470,7 +475,7 @@ def test_mcp_and_cli_dag_plan_run_and_resume(tmp_path: Path, capsys: Any) -> Non
         "\n".join(json.dumps(ev, separators=(",", ":")) for ev in retry_events) + "\n",
         encoding="utf-8",
     )
-    assert cli_main(["plan", "resume", str(retry_log)]) == 0
+    assert cli_main(["macro", "recover", str(retry_log)]) == 0
     resumed = json.loads(capsys.readouterr().out)
     assert resumed["status"] == "completed"
     assert resumed["steps"]["doc"]["result"] == {"ok": True, "cached": True}
@@ -484,7 +489,7 @@ def test_cli_daemon_stdio_proxy_timing_diff_and_bridge_hook(
 ) -> None:
     # 1. `eprjphys daemon status` against an unbound loopback port reports offline.
     free_port = _free_loopback_port()
-    assert cli_main(["daemon", "status", "--host", "127.0.0.1", "--port", str(free_port)]) == 0
+    assert cli_main(["engine", "vitals", "--host", "127.0.0.1", "--port", str(free_port)]) == 0
     st = json.loads(capsys.readouterr().out)
     assert st["state"] == "offline"
     assert st["port"] == free_port
@@ -492,21 +497,22 @@ def test_cli_daemon_stdio_proxy_timing_diff_and_bridge_hook(
     # 2. `eprjphys timing-diff` aggregate + `--compare --table`.
     base_file = tmp_path / "base.jsonl"
     curr_file = tmp_path / "curr.jsonl"
-    c1 = TimingCollector(request_id="req-1", path="mcp/eprjphys_analyze")
+    c1 = TimingCollector(request_id="req-1", path="mcp/eprjphys_power_solve")
     with c1.span("solve"):
         pass
     base_file.write_text(c1.to_jsonl() + "\n", encoding="utf-8")
 
-    c2 = TimingCollector(request_id="req-2", path="mcp/eprjphys_analyze")
+    c2 = TimingCollector(request_id="req-2", path="mcp/eprjphys_power_solve")
     with c2.span("solve"):
         pass
     curr_file.write_text(c2.to_jsonl() + "\n", encoding="utf-8")
 
-    assert cli_main(["timing-diff", str(base_file)]) == 0
+    assert cli_main(["kit", "durations", str(base_file)]) == 0
     agg = json.loads(capsys.readouterr().out)
     assert agg["total_requests"] == 1
 
-    assert cli_main(["timing-diff", "--compare", str(base_file), str(curr_file), "--table"]) == 0
+    compare_argv = ["kit", "durations", "--compare", str(base_file), str(curr_file), "--table"]
+    assert cli_main(compare_argv) == 0
     table_out = capsys.readouterr().out
     assert "| Bucket |" in table_out
 
@@ -553,7 +559,7 @@ def test_cli_daemon_stdio_proxy_timing_diff_and_bridge_hook(
                     "jsonrpc": "2.0",
                     "id": 11,
                     "method": "tools/call",
-                    "params": {"name": "eprjphys_doctor", "arguments": {}},
+                    "params": {"name": "eprjphys_kit_preflight", "arguments": {}},
                 }
             )
             + "\n"
@@ -562,7 +568,7 @@ def test_cli_daemon_stdio_proxy_timing_diff_and_bridge_hook(
                     "jsonrpc": "2.0",
                     "id": 12,
                     "method": "tools/call",
-                    "params": {"name": "eprjphys_raw_api_invoke", "arguments": {"api_path": "x"}},
+                    "params": {"name": "eprjphys_unsafe_edaapi", "arguments": {"api_path": "x"}},
                 }
             )
             + "\n"
@@ -595,8 +601,7 @@ def test_cli_daemon_stdio_proxy_timing_diff_and_bridge_hook(
     assert (
         cli_main(
             [
-                "mcp",
-                "stdio",
+                "engine", "tunnel",
                 "--host",
                 "127.0.0.1",
                 "--port",
@@ -659,10 +664,10 @@ def test_stdio_proxy_expose_raw_forwards_header_to_bridge_and_enforces_policy() 
         safe_list = proxy_safe.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         assert safe_list is not None
         safe_names = {t["name"] for t in safe_list["result"]["tools"]}
-        assert "eprjphys_raw_api_invoke" not in safe_names
-        assert "eprjphys_raw_solver_invoke" not in safe_names
+        assert "eprjphys_unsafe_edaapi" not in safe_names
+        assert "eprjphys_unsafe_kernel" not in safe_names
 
-        for raw_name in ("eprjphys_raw_api_invoke", "eprjphys_raw_solver_invoke"):
+        for raw_name in ("eprjphys_unsafe_edaapi", "eprjphys_unsafe_kernel"):
             blocked = proxy_safe.handle_message(
                 {
                     "jsonrpc": "2.0",
@@ -681,8 +686,8 @@ def test_stdio_proxy_expose_raw_forwards_header_to_bridge_and_enforces_policy() 
         raw_list = proxy_raw.handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
         assert raw_list is not None
         raw_names = {t["name"] for t in raw_list["result"]["tools"]}
-        assert "eprjphys_raw_api_invoke" in raw_names
-        assert "eprjphys_raw_solver_invoke" in raw_names
+        assert "eprjphys_unsafe_edaapi" in raw_names
+        assert "eprjphys_unsafe_kernel" in raw_names
 
         # ApiInvokePolicy blocks protected geometry mutation via live proxy -> daemon /mcp.
         geom_denied = proxy_raw.handle_message(
@@ -691,7 +696,7 @@ def test_stdio_proxy_expose_raw_forwards_header_to_bridge_and_enforces_policy() 
                 "id": 4,
                 "method": "tools/call",
                 "params": {
-                    "name": "eprjphys_raw_api_invoke",
+                    "name": "eprjphys_unsafe_edaapi",
                     "arguments": {
                         "api_path": "eda.pcb_primitivecomponent.modify",
                         "kwargs": {"x": 12.5, "rotation": 90},
@@ -704,7 +709,7 @@ def test_stdio_proxy_expose_raw_forwards_header_to_bridge_and_enforces_policy() 
         sc_denied = geom_denied["result"]["structuredContent"]
         assert sc_denied["ok"] is False
         assert sc_denied["error_code"] == "PROTECTED_GEOMETRY_MUTATION"
-        assert sc_denied["recommended_tool"] == "eprjphys_propose_patch"
+        assert sc_denied["recommended_tool"] == "eprjphys_remedy_propose"
 
         # ApiInvokePolicy allows metadata-only modify through the same live seam.
         meta_ok = proxy_raw.handle_message(
@@ -713,7 +718,7 @@ def test_stdio_proxy_expose_raw_forwards_header_to_bridge_and_enforces_policy() 
                 "id": 5,
                 "method": "tools/call",
                 "params": {
-                    "name": "eprjphys_raw_api_invoke",
+                    "name": "eprjphys_unsafe_edaapi",
                     "arguments": {
                         "api_path": "eda.pcb_primitivecomponent.modify",
                         "kwargs": {"designator": "U1", "comment": "LDO"},
@@ -791,9 +796,9 @@ def test_two_ic_rail_board_ref_reuse_in_mcp_and_http_bridge(tmp_path: Path) -> N
     reset_runtime_stores()
     board_dir = _write_two_ic_eprj3(tmp_path / "two_ic.eprj3")
 
-    # 1. MCP eprjphys_analyze without explicit net mints board_ref binding net="VCC_3V3".
+    # 1. MCP eprjphys_power_solve without explicit net mints board_ref binding net="VCC_3V3".
     first = dispatch_tool(
-        "eprjphys_analyze",
+        "eprjphys_power_solve",
         {"board_path": str(board_dir), "dx_mm": 0.5, "skip_return_path": True},
     )
     assert first["ok"] is True
@@ -803,9 +808,9 @@ def test_two_ic_rail_board_ref_reuse_in_mcp_and_http_bridge(tmp_path: Path) -> N
     board_ref = first["board_ref"]
     assert board_ref.startswith("c_")
 
-    # 2. Reusing that board_ref in eprjphys_analyze must succeed (no empty sinks error).
+    # 2. Reusing that board_ref in eprjphys_power_solve must succeed (no empty sinks error).
     reused_analyze = dispatch_tool(
-        "eprjphys_analyze",
+        "eprjphys_power_solve",
         {"board_ref": board_ref, "dx_mm": 0.5, "skip_return_path": True},
     )
     assert reused_analyze["ok"] is True
@@ -813,9 +818,9 @@ def test_two_ic_rail_board_ref_reuse_in_mcp_and_http_bridge(tmp_path: Path) -> N
     assert reused_analyze["source_refs"] == ["U1"]
     assert reused_analyze["sink_refs"] == ["U2"]
 
-    # 3. Reusing that board_ref in eprjphys_propose_patch must also succeed.
+    # 3. Reusing that board_ref in eprjphys_remedy_propose must also succeed.
     reused_patch = dispatch_tool(
-        "eprjphys_propose_patch",
+        "eprjphys_remedy_propose",
         {"board_ref": board_ref, "dx_mm": 0.5},
     )
     assert reused_patch["ok"] is True

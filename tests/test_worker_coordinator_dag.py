@@ -624,7 +624,7 @@ def test_dag_compile_waves_plan_hash_and_reference_resolution() -> None:
                 },
                 {
                     "id": "ir",
-                    "tool": "eprjphys_analyze",
+                    "tool": "eprjphys_power_solve",
                     "arguments": {
                         "board_token": "${steps.inspect.board_token}",
                         "rail": "${steps.inspect.rails[0].net}",
@@ -668,7 +668,7 @@ def test_dag_compile_waves_plan_hash_and_reference_resolution() -> None:
                 },
                 {
                     "id": "ir",
-                    "tool": "eprjphys_analyze",
+                    "tool": "eprjphys_power_solve",
                     "arguments": {
                         "label": "net-${steps.inspect.rails[0].net}",
                         "rail": "${steps.inspect.rails[0].net}",
@@ -755,7 +755,7 @@ def test_dag_compile_rejects_cycles_unknown_refs_and_forbidden_segments() -> Non
     assert mal_exc.value.error_code == "STEP_REFERENCE_INVALID"
 
     # Denied tool & unsafe on_failure='continue' on write.
-    for denied in ("design_plan", "eprjphys_plan_run", "eprjphys_plan_resume"):
+    for denied in ("design_plan", "eprjphys_macro_launch", "eprjphys_macro_recover"):
         with pytest.raises(DesignPlanError) as deny_exc:
             compile_plan([{"id": "s1", "tool": denied}])
         assert deny_exc.value.error_code == "STEP_TOOL_DENIED"

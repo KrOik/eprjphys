@@ -1,6 +1,6 @@
 # EprjPhys JLC EDA Pro 4.1+ Extension (`jlc-extension`)
 
-Native JLC EDA Pro 4.1+ (`.eext`) UI extension that connects over localhost (`http://127.0.0.1:49620`) to the deterministic `eprjphys serve` 2.5D physics bridge — zero cloud upload, pure offline HTML/Canvas panel, interactive PCB viewport jumping, and transactional native DRC-gated via patching.
+Native JLC EDA Pro 4.1+ (`.eext`) UI extension that connects over localhost (`http://127.0.0.1:49620`) to the deterministic `eprjphys engine foreground` 2.5D physics bridge — zero cloud upload, pure offline HTML/Canvas panel, interactive PCB viewport jumping, and transactional native DRC-gated via patching.
 
 ## Features
 
@@ -34,7 +34,7 @@ python jlc-extension/build_eext.py --check-only
 
 1. **Start the local solver bridge** on your machine:
    ```bash
-   eprjphys serve --host 127.0.0.1 --port 49620
+   eprjphys engine foreground --host 127.0.0.1 --port 49620
    ```
 2. **Install the extension**:
    - Open JLC EDA Pro 4.1+ -> **设置 / 扩展管理器 (Extension Manager)** -> **导入扩展 (Import `.eext`)** -> select `.local/runs/eprjphys.eext`.

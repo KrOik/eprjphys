@@ -11,7 +11,7 @@ from typing import Any
 
 import yaml
 
-from eprjphys import __version__
+from eprjphys import __version__, naming
 from eprjphys.core.intent import pick_default_rail
 from eprjphys.core.payload import dumps_canonical, error_envelope
 from eprjphys.mcp import server as mcp_server_mod
@@ -173,7 +173,10 @@ def _load_plan_file(plan_file: Path) -> Any:
 
 
 def _plan_step_executor(step_tool: str, step_args: dict[str, Any]) -> dict[str, Any]:
-    if step_tool in {"eprjphys_plan_run", "eprjphys_plan_resume"}:
+    if naming.canonical_mcp_name(step_tool) in {
+        naming.tool("macro", "launch"),
+        naming.tool("macro", "recover"),
+    }:
         raise DesignPlanError(
             f"Recursive plan tool '{step_tool}' is forbidden inside a plan.",
             error_code="PLAN_TOOL_DENIED",
@@ -823,6 +826,42 @@ def _add_endpoint_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+_LEGACY_ACTION_ATTR: dict[str, str] = {
+    "daemon": "daemon_action",
+    "plan": "plan_action",
+    "vcs": "vcs_action",
+    "ci": "ci_action",
+    "mcp": "mcp_command",
+}
+
+# Canonical (domain, action) -> internal legacy command path used by the dispatcher.
+_INTERNAL_COMMAND: dict[tuple[str, str], tuple[str, ...]] = {
+    cmd.cli_path: cmd.legacy_cli[0] for cmd in naming.iter_cli_commands()
+}
+
+
+def _add_domain_parsers(sub: Any) -> dict[str, Any]:
+    """Create one sub-parser per CLI domain and return their action sub-parser groups."""
+    groups: dict[str, Any] = {}
+    for domain, summary in naming.DOMAINS.items():
+        if not any(c.domain == domain for c in naming.iter_cli_commands()):
+            continue
+        domain_p = sub.add_parser(domain, help=summary, description=summary)
+        groups[domain] = domain_p.add_subparsers(
+            dest="cli_action", required=True, metavar="<action>"
+        )
+    return groups
+
+
+def _bind_internal_command(args: argparse.Namespace) -> None:
+    """Translate canonical ``<domain> <action>`` into the internal dispatcher fields."""
+    legacy = _INTERNAL_COMMAND[(args.domain, args.cli_action)]
+    args.command = legacy[0]
+    attr = _LEGACY_ACTION_ATTR.get(legacy[0])
+    if attr is not None:
+        setattr(args, attr, legacy[1] if len(legacy) > 1 else None)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="eprjphys",
@@ -834,25 +873,31 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Pretty-print indented JSON output (compact single-line by default).",
     )
-    sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("version", help="Print package version.")
+    parser.add_argument("--version", action="version", version=__version__)
+    sub = parser.add_subparsers(dest="domain", required=True, metavar="<domain>")
+    dom = _add_domain_parsers(sub)
+    dom["kit"].add_parser("about", help="Print package version.")
 
-    doctor_p = sub.add_parser("doctor", help="Inspect solver stack and lceda-pro CLI availability.")
+    doctor_p = dom["kit"].add_parser(
+        "preflight", help="Inspect solver stack and lceda-pro CLI availability."
+    )
     _add_pretty_arg(doctor_p)
 
-    bench_p = sub.add_parser("bench", help="Run built-in analytical vs FVM self-check benchmark.")
+    bench_p = dom["kit"].add_parser(
+        "calibrate", help="Run built-in analytical vs FVM self-check benchmark."
+    )
     _add_pretty_arg(bench_p)
 
-    draft = sub.add_parser(
-        "draft-intent",
+    draft = dom["intent"].add_parser(
+        "draft",
         help="Draft power-intent.yaml from a netlist JSON or JLC .eprj3/.epro2 board.",
     )
     draft.add_argument("input_path", type=Path, help="Input netlist JSON or JLC board path.")
     draft.add_argument("-o", "--output", type=Path, required=True, help="Output YAML path.")
     _add_pretty_arg(draft)
 
-    validate_p = sub.add_parser(
-        "validate",
+    validate_p = dom["board"].add_parser(
+        "sanity",
         help="Parse and validate a JLC .eprj3/.epro2/.epcb2 board structure.",
     )
     validate_p.add_argument("board", type=Path, help="Input .eprj3, .epro2, or .epcb2 path.")
@@ -863,8 +908,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_pretty_arg(validate_p)
 
-    analyze_p = sub.add_parser(
-        "analyze",
+    analyze_p = dom["power"].add_parser(
+        "solve",
         help="Run 2.5D DC IR-Drop, via check, optional electro-thermal, and return-path analysis.",
     )
     _add_analysis_args(analyze_p)
@@ -872,8 +917,8 @@ def build_parser() -> argparse.ArgumentParser:
     analyze_p.add_argument("--out-json", type=Path, default=None, help="Optional JSON output path.")
     _add_pretty_arg(analyze_p)
 
-    scan_p = sub.add_parser(
-        "scan-rails",
+    scan_p = dom["power"].add_parser(
+        "triage",
         help="Scan all analyzable power rails on a board and rank by severity.",
     )
     scan_p.add_argument("board", type=Path, help="Input .eprj3 directory, .epro2 ZIP, or .epcb2.")
@@ -898,7 +943,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_pretty_arg(scan_p)
 
-    imp_p = sub.add_parser(
+    imp_p = dom["signal"].add_parser(
         "impedance",
         help="Run quasi-static single-ended Z0 and differential-pair impedance/skew pre-check.",
     )
@@ -941,8 +986,8 @@ def build_parser() -> argparse.ArgumentParser:
     imp_p.add_argument("--out-json", type=Path, default=None, help="Optional JSON output path.")
     _add_pretty_arg(imp_p)
 
-    diff_p = sub.add_parser(
-        "diff",
+    diff_p = dom["board"].add_parser(
+        "contrast",
         help="Compare two PCB revisions across rails, return paths, and impedance for CI gating.",
     )
     diff_p.add_argument(
@@ -1011,8 +1056,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_pretty_arg(diff_p)
 
-    report_p = sub.add_parser(
-        "report",
+    report_p = dom["power"].add_parser(
+        "heatmap",
         help="Generate interactive single-file offline HTML heatmap report.",
     )
     _add_analysis_args(report_p)
@@ -1020,8 +1065,8 @@ def build_parser() -> argparse.ArgumentParser:
     report_p.add_argument("--top-n", type=int, default=10, help="Top-N hotspots to include.")
     _add_pretty_arg(report_p)
 
-    patch_p = sub.add_parser(
-        "patch",
+    patch_p = dom["remedy"].add_parser(
+        "propose",
         help="Generate and optionally apply Shapely-verified DRC-gated layout patches.",
     )
     _add_analysis_args(patch_p)
@@ -1047,8 +1092,8 @@ def build_parser() -> argparse.ArgumentParser:
     patch_p.add_argument("--out-json", type=Path, default=None, help="Optional JSON output path.")
     _add_pretty_arg(patch_p)
 
-    serve_p = sub.add_parser(
-        "serve",
+    serve_p = dom["engine"].add_parser(
+        "foreground",
         help="Start the local CORS/PNA HTTP bridge and MCP daemon for JLC EDA Pro.",
     )
     _add_endpoint_args(serve_p)
@@ -1060,25 +1105,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve_p.add_argument("--quiet", action="store_true", help="Suppress HTTP request access logs.")
 
-    daemon_p = sub.add_parser(
-        "daemon",
-        help="Manage the single-instance local EprjPhys daemon (start|status|stop).",
-    )
-    daemon_sub = daemon_p.add_subparsers(dest="daemon_action", required=True)
     for action_name, help_text in (
-        ("start", "Start the local detached EprjPhys daemon if not already running."),
-        ("status", "Probe local EprjPhys daemon status via GET /status."),
+        ("ignite", "Start the local detached EprjPhys daemon if not already running."),
+        ("vitals", "Probe local EprjPhys daemon status via GET /status."),
         (
-            "stop",
+            "park",
             "Gracefully stop the local EprjPhys daemon via CSRF-protected POST /control/stop.",
         ),
     ):
-        act_p = daemon_sub.add_parser(action_name, help=help_text)
+        act_p = dom["engine"].add_parser(action_name, help=help_text)
         _add_endpoint_args(act_p)
         _add_pretty_arg(act_p)
 
-    mcp_p = sub.add_parser(
-        "mcp",
+    mcp_p = dom["engine"].add_parser(
+        "standalone",
         help="Run the standard JSON-RPC 2.0 MCP stdio server (or `mcp stdio` daemon proxy).",
     )
     mcp_p.add_argument(
@@ -1092,9 +1132,8 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         help="Stdio JSON-RPC framing mode (default: auto).",
     )
-    mcp_sub = mcp_p.add_subparsers(dest="mcp_command", required=False)
-    stdio_p = mcp_sub.add_parser(
-        "stdio",
+    stdio_p = dom["engine"].add_parser(
+        "tunnel",
         help="Run the non-blocking JSON-RPC 2.0 stdio proxy forwarding to the local daemon.",
     )
     _add_endpoint_args(stdio_p)
@@ -1109,8 +1148,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Do not auto-start the local daemon before forwarding.",
     )
 
-    timing_p = sub.add_parser(
-        "timing-diff",
+    timing_p = dom["kit"].add_parser(
+        "durations",
         help="Aggregate schema_version=1 timing JSONL files or compare baseline vs current runs.",
     )
     timing_p.add_argument(
@@ -1140,13 +1179,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional output path to write rendered report.",
     )
 
-    plan_p = sub.add_parser(
-        "plan",
-        help="Compile, run, or safely resume declarative multi-step DAG design plans.",
-    )
-    plan_sub = plan_p.add_subparsers(dest="plan_action", required=True)
-    plan_run_p = plan_sub.add_parser(
-        "run",
+    plan_run_p = dom["macro"].add_parser(
+        "launch",
         help="Execute a JSON/YAML DAG design plan with write-ahead JSONL journaling.",
     )
     plan_run_p.add_argument("plan_file", type=Path, help="Input plan JSON or YAML file.")
@@ -1158,29 +1192,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_pretty_arg(plan_run_p)
 
-    plan_resume_p = plan_sub.add_parser(
-        "resume",
+    plan_resume_p = dom["macro"].add_parser(
+        "recover",
         help="Safely resume an incomplete DAG plan run from its JSONL journal.",
     )
     plan_resume_p.add_argument("log_file", type=Path, help="Path to existing JSONL run journal.")
     _add_pretty_arg(plan_resume_p)
 
     # ------------------------------------------------------------------
-    # Hardware VCS (`eprjphys vcs ...`)
+    # Hardware revision store (`eprjphys chronicle ...`)
     # ------------------------------------------------------------------
-    vcs_p = sub.add_parser(
-        "vcs",
-        help="Content-addressed Hardware VCS: commits, branches, tags, locks, diff, QoR ledger.",
-    )
-    vcs_sub = vcs_p.add_subparsers(dest="vcs_action", required=True)
 
-    vcs_init_p = vcs_sub.add_parser("init", help="Initialize a local .eprjphys Hardware VCS repo.")
+    vcs_init_p = dom["chronicle"].add_parser(
+        "genesis", help="Initialize a local .eprjphys Hardware VCS repo."
+    )
     _add_repo_arg(vcs_init_p)
     vcs_init_p.add_argument("--branch", type=str, default="main", help="Default branch name.")
     _add_json_arg(vcs_init_p)
 
-    vcs_status_p = vcs_sub.add_parser(
-        "status", help="Show active branch, HEAD commit, SVN locks, and optional board dirty state."
+    vcs_status_p = dom["chronicle"].add_parser(
+        "overview",
+        help="Show active branch, HEAD commit, SVN locks, and optional board dirty state.",
     )
     vcs_status_p.add_argument(
         "board", nargs="?", type=Path, default=None, help="Optional working board path."
@@ -1188,8 +1220,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_repo_arg(vcs_status_p)
     _add_json_arg(vcs_status_p)
 
-    vcs_commit_p = vcs_sub.add_parser(
-        "commit", help="Snapshot and commit a board revision into the content-addressed store."
+    vcs_commit_p = dom["chronicle"].add_parser(
+        "snapshot", help="Snapshot and commit a board revision into the content-addressed store."
     )
     vcs_commit_p.add_argument("board", type=Path, help="Board file or directory to commit.")
     vcs_commit_p.add_argument("-m", "--message", type=str, required=True, help="Commit message.")
@@ -1204,13 +1236,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_json_arg(vcs_commit_p)
 
-    vcs_log_p = vcs_sub.add_parser("log", help="Show commit timeline with tags and CI badges.")
+    vcs_log_p = dom["chronicle"].add_parser(
+        "timeline", help="Show commit timeline with tags and CI badges."
+    )
     _add_repo_arg(vcs_log_p)
     vcs_log_p.add_argument("--ref", type=str, default=None, help="Starting ref (default: HEAD).")
     vcs_log_p.add_argument("--limit", type=int, default=20, help="Maximum commits to display.")
     _add_json_arg(vcs_log_p)
 
-    vcs_branch_p = vcs_sub.add_parser("branch", help="List, create, or switch branches.")
+    vcs_branch_p = dom["chronicle"].add_parser("lineage", help="List, create, or switch branches.")
     vcs_branch_p.add_argument(
         "name", nargs="?", type=str, default=None, help="Optional branch name to create/switch."
     )
@@ -1225,8 +1259,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_json_arg(vcs_branch_p)
 
-    vcs_tag_p = vcs_sub.add_parser(
-        "tag", help="List or create release tags with optional CI check gate and waiver."
+    vcs_tag_p = dom["chronicle"].add_parser(
+        "milestone", help="List or create release tags with optional CI check gate and waiver."
     )
     vcs_tag_p.add_argument(
         "name", nargs="?", type=str, default=None, help="Optional tag name to create."
@@ -1258,16 +1292,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_json_arg(vcs_tag_p)
 
-    vcs_checkout_p = vcs_sub.add_parser(
-        "checkout", help="Restore exact byte-verified board artifact for a VCS ref."
+    vcs_checkout_p = dom["chronicle"].add_parser(
+        "retrieve", help="Restore exact byte-verified board artifact for a VCS ref."
     )
     vcs_checkout_p.add_argument("ref", type=str, help="Commit ID, branch, tag, or HEAD~N.")
     vcs_checkout_p.add_argument("--out", type=Path, required=True, help="Destination output path.")
     _add_repo_arg(vcs_checkout_p)
     _add_json_arg(vcs_checkout_p)
 
-    vcs_lock_p = vcs_sub.add_parser(
-        "lock", help="Acquire an SVN-style exclusive binary lock lease on a board target."
+    vcs_lock_p = dom["chronicle"].add_parser(
+        "claim", help="Acquire an SVN-style exclusive binary lock lease on a board target."
     )
     vcs_lock_p.add_argument("target", type=str, help="Board target path to lock.")
     vcs_lock_p.add_argument("--owner", type=str, required=True, help="Lock owner identity.")
@@ -1281,7 +1315,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_repo_arg(vcs_lock_p)
     _add_json_arg(vcs_lock_p)
 
-    vcs_unlock_p = vcs_sub.add_parser("unlock", help="Release an SVN-style binary lock lease.")
+    vcs_unlock_p = dom["chronicle"].add_parser(
+        "vacate", help="Release an SVN-style binary lock lease."
+    )
     vcs_unlock_p.add_argument("target", type=str, help="Locked board target path.")
     vcs_unlock_p.add_argument("--owner", type=str, default=None, help="Lock owner identity.")
     vcs_unlock_p.add_argument("--lock-id", type=str, default=None, help="Specific lock_id.")
@@ -1291,15 +1327,17 @@ def build_parser() -> argparse.ArgumentParser:
     _add_repo_arg(vcs_unlock_p)
     _add_json_arg(vcs_unlock_p)
 
-    vcs_locks_p = vcs_sub.add_parser("locks", help="List active (or expired) binary board locks.")
+    vcs_locks_p = dom["chronicle"].add_parser(
+        "holders", help="List active (or expired) binary board locks."
+    )
     _add_repo_arg(vcs_locks_p)
     vcs_locks_p.add_argument(
         "--include-expired", action="store_true", help="Include expired lock leases."
     )
     _add_json_arg(vcs_locks_p)
 
-    vcs_diff_p = vcs_sub.add_parser(
-        "diff",
+    vcs_diff_p = dom["chronicle"].add_parser(
+        "divergence",
         help="Semantic PCB diff (BOM, placement, netlist, copper, optional physics & 2D HTML).",
     )
     vcs_diff_p.add_argument("base", type=str, help="Base VCS ref or board path.")
@@ -1325,8 +1363,8 @@ def build_parser() -> argparse.ArgumentParser:
     vcs_diff_p.add_argument("--out-csv", type=Path, default=None, help="Write ECN CSV table.")
     _add_json_arg(vcs_diff_p)
 
-    vcs_ledger_p = vcs_sub.add_parser(
-        "ledger", help="Inspect append-only QoR & CI metric ledger history."
+    vcs_ledger_p = dom["chronicle"].add_parser(
+        "journal", help="Inspect append-only QoR & CI metric ledger history."
     )
     _add_repo_arg(vcs_ledger_p)
     vcs_ledger_p.add_argument("--branch", type=str, default=None, help="Filter by branch name.")
@@ -1335,16 +1373,11 @@ def build_parser() -> argparse.ArgumentParser:
     _add_json_arg(vcs_ledger_p)
 
     # ------------------------------------------------------------------
-    # Hardware CI/CD (`eprjphys ci ...`)
+    # Hardware CI signoff (`eprjphys gate ...`)
     # ------------------------------------------------------------------
-    ci_p = sub.add_parser(
-        "ci",
-        help="Declarative Hardware CI/CD signoff runner, constraints-as-code, and template init.",
-    )
-    ci_sub = ci_p.add_subparsers(dest="ci_action", required=True)
 
-    ci_init_p = ci_sub.add_parser(
-        "init", help="Scaffold eprjphys.yaml and CI provider workflow YAML files."
+    ci_init_p = dom["gate"].add_parser(
+        "bootstrap", help="Scaffold eprjphys.yaml and CI provider workflow YAML files."
     )
     ci_init_p.add_argument(
         "--board", type=str, default="board.epro2", help="Board path recorded in eprjphys.yaml."
@@ -1375,8 +1408,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_json_arg(ci_init_p)
 
-    ci_run_p = ci_sub.add_parser(
-        "run",
+    ci_run_p = dom["gate"].add_parser(
+        "verdict",
         help="Execute multi-stage hardware CI signoff (exits 0=pass/warn, 1=gate fail, 2=error).",
     )
     ci_run_p.add_argument(
@@ -1437,8 +1470,19 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    raw_argv, legacy_path = naming.rewrite_legacy_argv(raw_argv)
+    if legacy_path is not None:
+        new_path = naming.LEGACY_CLI_ALIASES[legacy_path]
+        print(
+            f"[deprecated] `eprjphys {' '.join(legacy_path)}` is now "
+            f"`eprjphys {' '.join(new_path)}`; the old name will be removed in "
+            f"{naming.LEGACY_REMOVAL_VERSION}.",
+            file=sys.stderr,
+        )
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
+    _bind_internal_command(args)
     pretty = bool(getattr(args, "pretty", False))
 
     try:

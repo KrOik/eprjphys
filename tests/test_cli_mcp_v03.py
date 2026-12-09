@@ -1,4 +1,4 @@
-"""Tests for V0.3 CLI (`impedance`, `diff`) & MCP (`eprjphys_impedance`, `eprjphys_board_diff`)."""
+"""Tests for V0.3 CLI (`signal impedance`, `board contrast`) & matching MCP tools."""
 
 from __future__ import annotations
 
@@ -179,7 +179,7 @@ def test_cli_impedance_jlc_and_kicad(tmp_path: Path, capsys: Any) -> None:
 
     rc = cli_main(
         [
-            "impedance",
+            "signal", "impedance",
             str(jlc_board),
             "--er",
             "4.2",
@@ -209,7 +209,7 @@ def test_cli_impedance_jlc_and_kicad(tmp_path: Path, capsys: Any) -> None:
     kicad_board = _write_kicad_board(tmp_path / "demo.kicad_pcb")
     rc_k = cli_main(
         [
-            "impedance",
+            "signal", "impedance",
             str(kicad_board),
             "--nets",
             "USB_DP,USB_DM,SPI_CLK",
@@ -247,7 +247,7 @@ def test_cli_diff_improved_vs_regressed_and_exit_codes(tmp_path: Path, capsys: A
     out_json = tmp_path / "diff_improved.json"
     rc_imp = cli_main(
         [
-            "diff",
+            "board", "contrast",
             str(base_board),
             str(improved_board),
             "--dx-mm",
@@ -276,7 +276,7 @@ def test_cli_diff_improved_vs_regressed_and_exit_codes(tmp_path: Path, capsys: A
     out_md_reg = tmp_path / "diff_regressed.md"
     rc_reg = cli_main(
         [
-            "diff",
+            "board", "contrast",
             str(base_board),
             str(regressed_board),
             "--dx-mm",
@@ -297,7 +297,7 @@ def test_cli_diff_improved_vs_regressed_and_exit_codes(tmp_path: Path, capsys: A
     # Same regressed revision WITHOUT --fail-on-regression -> exit 0.
     rc_no_fail = cli_main(
         [
-            "diff",
+            "board", "contrast",
             str(base_board),
             str(regressed_board),
             "--dx-mm",
@@ -319,7 +319,7 @@ def test_cli_diff_on_kicad_revisions(tmp_path: Path, capsys: Any) -> None:
 
     rc = cli_main(
         [
-            "diff",
+            "board", "contrast",
             str(before_k),
             str(after_k),
             "--dx-mm",
@@ -337,7 +337,7 @@ def test_cli_diff_on_kicad_revisions(tmp_path: Path, capsys: Any) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. MCP `eprjphys_impedance` & `eprjphys_board_diff`
+# 3. MCP `eprjphys_signal_impedance` & `eprjphys_board_contrast`
 # ---------------------------------------------------------------------------
 
 
@@ -347,23 +347,23 @@ def test_mcp_manifest_preserved_and_new_semantic_tools_exposed() -> None:
     listed = handle_jsonrpc_request({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     assert listed is not None
     names = {t["name"] for t in listed["result"]["tools"]}
-    assert "eprjphys_impedance" in names
-    assert "eprjphys_board_diff" in names
-    assert "eprjphys_raw_api_invoke" not in names
+    assert "eprjphys_signal_impedance" in names
+    assert "eprjphys_board_contrast" in names
+    assert "eprjphys_unsafe_edaapi" not in names
 
 
 def test_mcp_impedance_with_board_ref_reuse_and_compaction(tmp_path: Path) -> None:
     reset_runtime_stores()
     jlc_board = _write_jlc_board(tmp_path / "mcp_imp.eprj3")
 
-    # Mint board_ref via eprjphys_validate and reuse it in eprjphys_impedance.
-    val = dispatch_tool("eprjphys_validate", {"board_path": str(jlc_board)})
+    # Mint board_ref via eprjphys_board_sanity and reuse it in eprjphys_signal_impedance.
+    val = dispatch_tool("eprjphys_board_sanity", {"board_path": str(jlc_board)})
     assert val["ok"] is True
     board_ref = val["board_ref"]
     assert board_ref.startswith("c_")
 
     imp = dispatch_tool(
-        "eprjphys_impedance",
+        "eprjphys_signal_impedance",
         {"board_ref": board_ref, "se_target_ohm": 50.0, "tolerance_pct": 10.0, "top_n": 10},
     )
     assert imp["ok"] is True
@@ -373,7 +373,7 @@ def test_mcp_impedance_with_board_ref_reuse_and_compaction(tmp_path: Path) -> No
 
     # Low threshold triggers ResponseStore compaction with preserved scalar previews.
     compact = dispatch_tool(
-        "eprjphys_impedance",
+        "eprjphys_signal_impedance",
         {"board_ref": board_ref},
         compact_threshold_bytes=120,
     )
@@ -397,11 +397,11 @@ def test_mcp_board_diff_success_board_ref_and_path_traversal_rejection(tmp_path:
     out_md = allowed_root / "diff_report.md"
 
     # Reuse board_ref as before_board_path.
-    val = dispatch_tool("eprjphys_validate", {"board_path": str(before_b)})
+    val = dispatch_tool("eprjphys_board_sanity", {"board_path": str(before_b)})
     assert val["ok"] is True
 
     res = dispatch_tool(
-        "eprjphys_board_diff",
+        "eprjphys_board_contrast",
         {
             "board_ref": val["board_ref"],
             "after_board_path": str(after_b),
@@ -419,7 +419,7 @@ def test_mcp_board_diff_success_board_ref_and_path_traversal_rejection(tmp_path:
 
     # 1. Reject path traversal ('..') on out_markdown.
     trav_res = dispatch_tool(
-        "eprjphys_board_diff",
+        "eprjphys_board_contrast",
         {
             "before_board_path": str(before_b),
             "after_board_path": str(after_b),
@@ -433,7 +433,7 @@ def test_mcp_board_diff_success_board_ref_and_path_traversal_rejection(tmp_path:
 
     # 2. Reject writing into .git directory.
     git_res = dispatch_tool(
-        "eprjphys_board_diff",
+        "eprjphys_board_contrast",
         {
             "before_board_path": str(before_b),
             "after_board_path": str(after_b),
@@ -447,7 +447,7 @@ def test_mcp_board_diff_success_board_ref_and_path_traversal_rejection(tmp_path:
 
     # 3. Reject disallowed file extension (.txt).
     ext_res = dispatch_tool(
-        "eprjphys_board_diff",
+        "eprjphys_board_contrast",
         {
             "before_board_path": str(before_b),
             "after_board_path": str(after_b),
@@ -461,7 +461,7 @@ def test_mcp_board_diff_success_board_ref_and_path_traversal_rejection(tmp_path:
     # 4. Reject output path outside allowed roots without leaking host paths.
     outside_md = tmp_path / "outside.md"
     outside_res = dispatch_tool(
-        "eprjphys_board_diff",
+        "eprjphys_board_contrast",
         {
             "before_board_path": str(before_b),
             "after_board_path": str(after_b),
@@ -546,7 +546,7 @@ def test_mcp_jsonrpc_tools_call_impedance_kicad_and_schema_error(tmp_path: Path)
             "id": 42,
             "method": "tools/call",
             "params": {
-                "name": "eprjphys_impedance",
+                "name": "eprjphys_signal_impedance",
                 "arguments": {"board_path": str(kicad_board), "top_n": 5},
             },
         }
@@ -565,7 +565,7 @@ def test_mcp_jsonrpc_tools_call_impedance_kicad_and_schema_error(tmp_path: Path)
             "id": 43,
             "method": "tools/call",
             "params": {
-                "name": "eprjphys_board_diff",
+                "name": "eprjphys_board_contrast",
                 "arguments": {
                     "before_board_path": str(kicad_board),
                     "after_board_path": str(kicad_board),

@@ -390,12 +390,13 @@ def status(
 
 
 def build_daemon_command(config: DaemonConfig) -> list[str]:
-    """Build the default ``python -m eprjphys serve ...`` command line."""
+    """Build the default ``python -m eprjphys engine foreground ...`` command line."""
     return [
         config.python_executable,
         "-m",
         "eprjphys",
-        "serve",
+        "engine",
+        "foreground",
         "--host",
         config.host,
         "--port",

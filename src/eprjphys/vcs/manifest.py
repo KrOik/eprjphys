@@ -761,7 +761,7 @@ def _github_workflow_template(manifest_path: str, target: str) -> str:
         "        id: eprjphys_ci\n"
         "        continue-on-error: true\n"
         "        run: |\n"
-        f"          eprjphys ci run --manifest {manifest_path} --target {target} \\\n"
+        f"          eprjphys gate verdict --manifest {manifest_path} --target {target} \\\n"
         "            --out-dir ci-artifacts --visual-diff\n"
         '          echo "exit_code=$?" >> "$GITHUB_OUTPUT"\n\n'
         "      - name: Upload SARIF 2.1.0 to GitHub Code Scanning\n"
@@ -822,7 +822,7 @@ def _woodpecker_workflow_template(manifest_path: str, target: str) -> str:
         "    image: python:3.11-slim\n"
         "    commands:\n"
         "      - pip install -e .\n"
-        f"      - eprjphys ci run --manifest {manifest_path} --target {target} "
+        f"      - eprjphys gate verdict --manifest {manifest_path} --target {target} "
         "--out-dir ci-artifacts --visual-diff\n"
     )
 
@@ -849,7 +849,7 @@ def _gitea_workflow_template(manifest_path: str, target: str) -> str:
         "        run: pip install -e .\n\n"
         "      - name: Run EprjPhys Hardware Signoff\n"
         "        run: |\n"
-        f"          eprjphys ci run --manifest {manifest_path} --target {target} \\\n"
+        f"          eprjphys gate verdict --manifest {manifest_path} --target {target} \\\n"
         "            --out-dir ci-artifacts --visual-diff\n\n"
         "      - name: Upload Hardware CI Artifacts\n"
         "        if: always()\n"

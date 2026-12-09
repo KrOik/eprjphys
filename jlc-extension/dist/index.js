@@ -260,7 +260,7 @@ var edaEsbuildExportName = (() => {
     // No background polling on activation; user opens panel or runs checks on demand.
   }
 
-  async function openPanel() {
+  async function eprjphysWorkbenchReveal() {
     if (
       typeof eda === 'undefined' ||
       !eda.sys_IFrame ||
@@ -280,7 +280,7 @@ var edaEsbuildExportName = (() => {
     });
   }
 
-  async function checkBridge() {
+  async function eprjphysEngineVitals() {
     const baseUrl = getSavedBridgeUrl();
     const url = baseUrl + '/health';
     try {
@@ -345,7 +345,7 @@ var edaEsbuildExportName = (() => {
     }
   }
 
-  function about() {
+  function eprjphysKitAbout() {
     const content =
       'EprjPhys 电热与回流预检扩展 v' + EXTENSION_VERSION + ' (build: ' + BUILD_STAMP + ')\n' +
       '协议: MIT License (本地运行，零云端上传)\n\n' +
@@ -365,9 +365,9 @@ var edaEsbuildExportName = (() => {
 
   return {
     activate,
-    openPanel,
-    checkBridge,
-    about,
+    eprjphysWorkbenchReveal,
+    eprjphysEngineVitals,
+    eprjphysKitAbout,
     getBuildInfo,
     getClientIdentity,
     sendBridgeHeartbeat,

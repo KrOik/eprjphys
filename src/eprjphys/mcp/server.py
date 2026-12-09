@@ -31,7 +31,7 @@ from typing import IO, Any
 
 import numpy as np
 
-from eprjphys import __version__
+from eprjphys import __version__, naming
 from eprjphys.adapters import load_board
 from eprjphys.adapters.jlc_eprj3 import inspect_lceda_cli, load_jlc_board
 from eprjphys.adapters.lceda_cli import LcedaCliClient, LcedaCliError
@@ -163,12 +163,14 @@ JSONRPC_INVALID_PARAMS: int = -32602
 JSONRPC_INTERNAL_ERROR: int = -32603
 
 _MCP_INSTRUCTIONS: str = (
-    "Use high-level eprjphys_* semantic tools (eprjphys_scan_rails, eprjphys_analyze, "
-    "eprjphys_impedance, eprjphys_board_diff, eprjphys_what_if, eprjphys_propose_patch, "
-    "eprjphys_compare, eprjphys_intent_get, eprjphys_intent_set, eprjphys_report, "
-    "eprjphys_vcs_status, eprjphys_vcs_commit, eprjphys_vcs_log, eprjphys_vcs_diff, "
-    "eprjphys_vcs_lock, eprjphys_ci_run). "
-    "When a compact response returns a result_ref, inspect slices with eprjphys_result_read. "
+    "Tool names follow eprjphys_<domain>_<action>. Use high-level semantic tools "
+    "(eprjphys_power_triage, eprjphys_power_solve, eprjphys_signal_impedance, "
+    "eprjphys_board_contrast, eprjphys_remedy_whatif, eprjphys_remedy_propose, "
+    "eprjphys_remedy_outcome, eprjphys_intent_glance, eprjphys_intent_amend, "
+    "eprjphys_power_heatmap, eprjphys_chronicle_overview, eprjphys_chronicle_snapshot, "
+    "eprjphys_chronicle_timeline, eprjphys_chronicle_divergence, eprjphys_chronicle_claim, "
+    "eprjphys_gate_verdict). "
+    "When a compact response returns a result_ref, inspect slices with eprjphys_xref_slice. "
     "Reuse short board_ref (c_*) and patch_ref (p_*) handles instead of repeating verbose "
     "parameters."
 )
@@ -240,7 +242,7 @@ _COMMON_ANALYSIS_PROPS: dict[str, Any] = {
 # Backward-compatible 7-tool legacy manifest (exact 7 core tools, deep-frozen).
 _RAW_TOOL_MANIFEST: tuple[dict[str, Any], ...] = (
     {
-        "name": "eprjphys_doctor",
+        "name": "eprjphys_kit_preflight",
         "description": "Check solver stack and lceda-pro CLI floor.",
         "input_schema": {
             "additionalProperties": False,
@@ -249,7 +251,7 @@ _RAW_TOOL_MANIFEST: tuple[dict[str, Any], ...] = (
         },
     },
     {
-        "name": "eprjphys_self_benchmark",
+        "name": "eprjphys_kit_calibrate",
         "description": "Run 1 oz trace analytical vs FVM electro-thermal check.",
         "input_schema": {
             "additionalProperties": False,
@@ -258,7 +260,7 @@ _RAW_TOOL_MANIFEST: tuple[dict[str, Any], ...] = (
         },
     },
     {
-        "name": "eprjphys_validate",
+        "name": "eprjphys_board_sanity",
         "description": "Validate JLC .eprj3/.epro2/.epcb2 geometry and stackup.",
         "input_schema": {
             "additionalProperties": False,
@@ -272,7 +274,7 @@ _RAW_TOOL_MANIFEST: tuple[dict[str, Any], ...] = (
         },
     },
     {
-        "name": "eprjphys_draft_intent",
+        "name": "eprjphys_intent_draft",
         "description": "Draft unconfirmed power-intent.yaml from board or netlist JSON.",
         "input_schema": {
             "additionalProperties": False,
@@ -285,7 +287,7 @@ _RAW_TOOL_MANIFEST: tuple[dict[str, Any], ...] = (
         },
     },
     {
-        "name": "eprjphys_analyze",
+        "name": "eprjphys_power_solve",
         "description": "Run 2.5D IR-Drop, via, thermal, and return-path scan (Top-N JSON).",
         "input_schema": {
             "additionalProperties": False,
@@ -295,7 +297,7 @@ _RAW_TOOL_MANIFEST: tuple[dict[str, Any], ...] = (
         },
     },
     {
-        "name": "eprjphys_propose_patch",
+        "name": "eprjphys_remedy_propose",
         "description": "Propose Shapely-verified additive patches (dry_run=true default).",
         "input_schema": {
             "additionalProperties": False,
@@ -309,7 +311,7 @@ _RAW_TOOL_MANIFEST: tuple[dict[str, Any], ...] = (
         },
     },
     {
-        "name": "eprjphys_report",
+        "name": "eprjphys_power_heatmap",
         "description": "Render offline HTML heatmap report; return KPIs and path.",
         "input_schema": {
             "additionalProperties": False,
@@ -339,16 +341,16 @@ def dumps_tool_manifest(*, pretty: bool = False) -> str:
 
 _LEGACY_READ_ONLY_TOOLS: frozenset[str] = frozenset(
     {
-        "eprjphys_doctor",
-        "eprjphys_self_benchmark",
-        "eprjphys_validate",
-        "eprjphys_analyze",
+        "eprjphys_kit_preflight",
+        "eprjphys_kit_calibrate",
+        "eprjphys_board_sanity",
+        "eprjphys_power_solve",
     }
 )
 
 _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
     ToolDefinition(
-        name="eprjphys_scan_rails",
+        name="eprjphys_power_triage",
         description=(
             "Scan all candidate power rails on a board and rank them worst-first by IR-drop "
             "violation, temperature rise, and via utilization."
@@ -374,7 +376,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=True,
     ),
     ToolDefinition(
-        name="eprjphys_impedance",
+        name="eprjphys_signal_impedance",
         description=(
             "Run quasi-static single-ended impedance (Z0), impedance-step, and differential-pair "
             "(Zdiff / skew / coupling) screening across a JLC or KiCad PCB."
@@ -400,7 +402,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=True,
     ),
     ToolDefinition(
-        name="eprjphys_board_diff",
+        name="eprjphys_board_contrast",
         description=(
             "Compare two PCB revisions across all power rails, return paths, and impedance checks "
             "to classify regressions and optionally render a GitHub-Flavored Markdown CI summary."
@@ -433,10 +435,10 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=False,
     ),
     ToolDefinition(
-        name="eprjphys_what_if",
+        name="eprjphys_remedy_whatif",
         description=(
             "Virtual patch preview: inject candidate stitch vias (explicit candidate_vias or "
-            "patch_refs from eprjphys_propose_patch) into an in-memory board copy and re-solve "
+            "patch_refs from eprjphys_remedy_propose) into an in-memory board copy and re-solve "
             "without touching disk."
         ),
         input_schema={
@@ -455,7 +457,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=True,
     ),
     ToolDefinition(
-        name="eprjphys_compare",
+        name="eprjphys_remedy_outcome",
         description=(
             "Compare before/after PCB analysis (e.g. post-patch re-check) and optionally write "
             "a standalone offline HTML before/after comparison report."
@@ -496,7 +498,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=False,
     ),
     ToolDefinition(
-        name="eprjphys_intent_get",
+        name="eprjphys_intent_glance",
         description=(
             "Read power-intent.yaml or auto-drafted rail source/sink roles, per-load "
             "currents/weights, and device thermal dissipation powers for a board."
@@ -517,7 +519,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=True,
     ),
     ToolDefinition(
-        name="eprjphys_intent_set",
+        name="eprjphys_intent_amend",
         description=(
             "Validate and write power-intent.yaml (rails, source/sink overrides, per-load "
             "sink_currents/sink_weights, and devices thermal dissipation in W)."
@@ -540,7 +542,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=False,
     ),
     ToolDefinition(
-        name="eprjphys_result_read",
+        name="eprjphys_xref_slice",
         description=(
             "Read a paginated slice, safe dot/bracket path, or substring search from a stored "
             "result_ref (res_<10hex>)."
@@ -563,7 +565,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=True,
     ),
     ToolDefinition(
-        name="eprjphys_handle_resolve",
+        name="eprjphys_xref_decode",
         description=(
             "Resolve a short opaque board_ref (c_<10hex>) or patch_ref (p_<10hex>) handle to "
             "its bound metadata, key, and fingerprint."
@@ -584,7 +586,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=True,
     ),
     ToolDefinition(
-        name="eprjphys_plan_run",
+        name="eprjphys_macro_launch",
         description=(
             "Compile and execute a declarative multi-step DAG design plan with write-ahead "
             "JSONL journaling."
@@ -605,7 +607,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=False,
     ),
     ToolDefinition(
-        name="eprjphys_plan_resume",
+        name="eprjphys_macro_recover",
         description=(
             "Safely resume an incomplete DAG plan run from its JSONL journal (replays only "
             "retry_safe failed/blocked steps; never auto-replays uncertain writes)."
@@ -624,7 +626,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=False,
     ),
     ToolDefinition(
-        name="eprjphys_diagnostics",
+        name="eprjphys_engine_metrics",
         description=(
             "Return zero-PII recent ExecutionHistory ring buffer, TimingCollector aggregate, "
             "and ResponseStore / HandleStore statistics."
@@ -644,7 +646,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=True,
     ),
     ToolDefinition(
-        name="eprjphys_vcs_status",
+        name="eprjphys_chronicle_overview",
         description=(
             "Inspect Hardware VCS repository status: active branch, HEAD commit summary, "
             "active SVN-style binary locks, and optional working board dirty state."
@@ -665,7 +667,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=True,
     ),
     ToolDefinition(
-        name="eprjphys_vcs_commit",
+        name="eprjphys_chronicle_snapshot",
         description=(
             "Snapshot and commit a canonical + content-addressed board revision into the "
             "Hardware VCS with optional SVN lock token / owner verification."
@@ -693,7 +695,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=False,
     ),
     ToolDefinition(
-        name="eprjphys_vcs_log",
+        name="eprjphys_chronicle_timeline",
         description=(
             "Return compact Hardware VCS commit timeline with CI check badges, release tags, "
             "and optional append-only QoR metric ledger tail."
@@ -715,7 +717,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=True,
     ),
     ToolDefinition(
-        name="eprjphys_vcs_diff",
+        name="eprjphys_chronicle_divergence",
         description=(
             "Compute semantic PCB diff between two VCS refs or board files (BOM, placement, "
             "netlist, copper, 4-tier ECN risk), with optional physics attribution and offline "
@@ -747,15 +749,14 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=False,
     ),
     ToolDefinition(
-        name="eprjphys_vcs_lock",
+        name=naming.tool("chronicle", "claim"),
         description=(
-            "Manage SVN-style exclusive binary board lock leases (list|acquire|release) so "
-            "AI agents and human engineers safely coordinate PCB edits without silent overwrites."
+            "Acquire an SVN-style exclusive binary board lock lease so AI agents and human "
+            "engineers safely coordinate PCB edits without silent overwrites."
         ),
         input_schema={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["list", "acquire", "release"]},
                 "repo_root": {"type": "string", "default": "."},
                 "target": {"type": "string"},
                 "owner": {"type": "string"},
@@ -768,11 +769,9 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                     "maximum": 604800,
                 },
                 "base_sha256": {"type": "string"},
-                "lock_id": {"type": "string"},
                 "force": {"type": "boolean", "default": False},
-                "include_expired": {"type": "boolean", "default": False},
             },
-            "required": ["action"],
+            "required": ["target", "owner"],
             "additionalProperties": False,
         },
         raw=False,
@@ -781,7 +780,42 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=False,
     ),
     ToolDefinition(
-        name="eprjphys_ci_run",
+        name=naming.tool("chronicle", "vacate"),
+        description="Release an SVN-style binary board lock lease (by target/owner or lock_id).",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "repo_root": {"type": "string", "default": "."},
+                "target": {"type": "string"},
+                "owner": {"type": "string"},
+                "lock_id": {"type": "string"},
+                "force": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=False,
+        read_only=False,
+    ),
+    ToolDefinition(
+        name=naming.tool("chronicle", "holders"),
+        description="List active (or expired) SVN-style binary board lock leases.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "repo_root": {"type": "string", "default": "."},
+                "include_expired": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=False,
+        read_only=True,
+    ),
+    ToolDefinition(
+        name="eprjphys_gate_verdict",
         description=(
             "Run declarative multi-stage Hardware CI/CD signoff (integrity, BOM/netlist, "
             "semantic ECN diff, physics QoR gates, constraints-as-code, optional native DRC) "
@@ -813,7 +847,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=False,
     ),
     ToolDefinition(
-        name="eprjphys_raw_solver_invoke",
+        name="eprjphys_unsafe_kernel",
         description=(
             "Opt-in raw escape hatch: invoke a registered solver plugin action directly "
             "(hidden unless expose_raw=True; guarded by ApiInvokePolicy)."
@@ -837,7 +871,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=True,
     ),
     ToolDefinition(
-        name="eprjphys_raw_api_invoke",
+        name="eprjphys_unsafe_edaapi",
         description=(
             "Opt-in raw escape hatch: evaluate and invoke a policy-checked raw EDA API call "
             "(blocks protected copper/placement/rule/layer mutations; hidden unless "
@@ -861,7 +895,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
 )
 
 _PLAN_DENIED_RECURSIVE_TOOLS: frozenset[str] = frozenset(
-    {"eprjphys_plan_run", "eprjphys_plan_resume"}
+    {"eprjphys_macro_launch", "eprjphys_macro_recover"}
 )
 
 
@@ -3635,7 +3669,7 @@ def _expand_handle_args(
             expected_prefix="c",
         )
         if (
-            tool_name in {"eprjphys_compare", "eprjphys_board_diff"}
+            tool_name in {"eprjphys_remedy_outcome", "eprjphys_board_contrast"}
             and "before_board_path" not in user_keys
             and "board_path" in expanded
         ):
@@ -3647,7 +3681,7 @@ def _expand_handle_args(
             expected_prefix="p",
         )
     if (
-        tool_name == "eprjphys_what_if"
+        tool_name == "eprjphys_remedy_whatif"
         and "board_path" not in expanded
         and isinstance(expanded.get("patch_refs"), list)
         and expanded["patch_refs"]
@@ -3661,7 +3695,7 @@ def _expand_handle_args(
                 expanded["net"] = rec.payload["net"]
 
     # Drop any handle-injected keys that the target tool schema does not accept
-    # (e.g. a rail-scoped board_ref passed into eprjphys_validate), while keeping
+    # (e.g. a rail-scoped board_ref passed into eprjphys_board_sanity), while keeping
     # all user-supplied keys intact so schema validation still rejects bad input.
     for key in list(expanded.keys()):
         if key not in user_keys and key not in allowed_props:
@@ -3717,7 +3751,7 @@ def _make_structured_error(
             retry_safe=False,
             phase="handle_resolution",
             next_action=(
-                "Re-run eprjphys_validate, eprjphys_analyze, or eprjphys_propose_patch "
+                "Re-run eprjphys_board_sanity, eprjphys_power_solve, or eprjphys_remedy_propose "
                 "to obtain a fresh handle."
             ),
             details={"handle": exc.handle, **exc.details},
@@ -3768,7 +3802,8 @@ def _make_structured_error(
             retry_safe=False,
             phase="vcs",
             next_action=(
-                "Inspect eprjphys_vcs_status or eprjphys_vcs_lock to resolve repository "
+                "Inspect eprjphys_chronicle_overview or eprjphys_chronicle_holders to resolve "
+                "repository "
                 "state, ref, lock conflict, or tag gate requirements."
             ),
             details=exc.details or None,
@@ -3806,7 +3841,7 @@ def _make_structured_error(
         sanitize_error_text(str(exc)),
         retry_safe=False,
         phase="execution",
-        next_action="Inspect eprjphys_diagnostics for recent execution context before retrying.",
+        next_action="Inspect eprjphys_engine_metrics for recent execution context before retrying.",
     )
     env["error_type"] = type(exc).__name__
     return env
@@ -3820,7 +3855,7 @@ def _compact_if_oversized(
     compact_threshold_bytes: int,
 ) -> dict[str, Any]:
     if (
-        tool_name == "eprjphys_result_read"
+        tool_name == "eprjphys_xref_slice"
         or response_detail == "full"
         or payload.get("ok") is not True
     ):
@@ -3880,7 +3915,7 @@ def _compact_if_oversized(
     summary["available_keys"] = sorted(payload.keys())
     summary["next_action"] = (
         f"Payload exceeded {compact_threshold_bytes} bytes; call "
-        f"eprjphys_result_read(result_ref='{ref}', path=..., search=..., offset=0, limit=50) "
+        f"eprjphys_xref_slice(result_ref='{ref}', path=..., search=..., offset=0, limit=50) "
         "to inspect details, or re-run with response_detail='full'."
     )
     return summary
@@ -3894,13 +3929,13 @@ def _execute_validated_tool(
     expose_raw: bool,
     session_id: str,
 ) -> dict[str, Any]:
-    if name == "eprjphys_doctor":
+    if name == "eprjphys_kit_preflight":
         return {"ok": True, **run_doctor()}
 
-    if name == "eprjphys_self_benchmark":
+    if name == "eprjphys_kit_calibrate":
         return {"ok": True, **run_bench()}
 
-    if name == "eprjphys_validate":
+    if name == "eprjphys_board_sanity":
         board_path = Path(_require_str_arg(validated_args, "board_path"))
         out = run_validate(board_path, with_cli=bool(validated_args.get("with_cli", False)))
         board_ref = _mint_board_handle(
@@ -3909,7 +3944,7 @@ def _execute_validated_tool(
         )
         return {"ok": True, **out, "board_ref": board_ref}
 
-    if name == "eprjphys_draft_intent":
+    if name == "eprjphys_intent_draft":
         in_path = Path(_require_str_arg(validated_args, "input_path"))
         out_yaml = _validate_output_path(
             validated_args.get("output_yaml"),
@@ -3918,7 +3953,7 @@ def _execute_validated_tool(
         )
         return {"ok": True, **run_draft_intent(in_path, out_yaml)}
 
-    if name == "eprjphys_analyze":
+    if name == "eprjphys_power_solve":
         board_path = Path(_require_str_arg(validated_args, "board_path"))
         out = run_analyze(
             board_path,
@@ -3954,7 +3989,7 @@ def _execute_validated_tool(
         )
         return {"ok": True, **out, "board_ref": board_ref}
 
-    if name == "eprjphys_propose_patch":
+    if name == "eprjphys_remedy_propose":
         board_path = Path(_require_str_arg(validated_args, "board_path"))
         dry_run = bool(validated_args.get("dry_run", True))
         out = run_patch(
@@ -3997,7 +4032,7 @@ def _execute_validated_tool(
             res["patch_ref"] = patch_refs[0]
         return res
 
-    if name == "eprjphys_report":
+    if name == "eprjphys_power_heatmap":
         board_path = Path(_require_str_arg(validated_args, "board_path"))
         out_html = _validate_output_path(
             validated_args.get("output_html"),
@@ -4035,7 +4070,7 @@ def _execute_validated_tool(
         )
         return {"ok": True, **out, "board_ref": board_ref}
 
-    if name == "eprjphys_scan_rails":
+    if name == "eprjphys_power_triage":
         board_path = Path(_require_str_arg(validated_args, "board_path"))
         out = run_scan_rails(
             board_path,
@@ -4054,7 +4089,7 @@ def _execute_validated_tool(
         )
         return {"ok": True, **out, "board_ref": board_ref}
 
-    if name == "eprjphys_impedance":
+    if name == "eprjphys_signal_impedance":
         board_path = Path(_require_str_arg(validated_args, "board_path"))
         out = run_impedance(
             board_path,
@@ -4071,7 +4106,7 @@ def _execute_validated_tool(
         )
         return {"ok": True, **out, "board_ref": board_ref}
 
-    if name == "eprjphys_board_diff":
+    if name == "eprjphys_board_contrast":
         before_path = Path(_require_str_arg(validated_args, "before_board_path"))
         after_path = Path(_require_str_arg(validated_args, "after_board_path"))
         raw_out_md = validated_args.get("out_markdown")
@@ -4104,7 +4139,7 @@ def _execute_validated_tool(
         )
         return {"ok": True, **out}
 
-    if name == "eprjphys_what_if":
+    if name == "eprjphys_remedy_whatif":
         board_path = Path(_require_str_arg(validated_args, "board_path"))
         vias: list[Mapping[str, Any]] = list(validated_args.get("candidate_vias") or [])
         for p_ref in validated_args.get("patch_refs") or []:
@@ -4148,7 +4183,7 @@ def _execute_validated_tool(
         )
         return {"ok": True, **out, "board_ref": board_ref}
 
-    if name == "eprjphys_compare":
+    if name == "eprjphys_remedy_outcome":
         before_path = Path(_require_str_arg(validated_args, "before_board_path"))
         after_path = Path(_require_str_arg(validated_args, "after_board_path"))
         raw_out_html = validated_args.get("output_html")
@@ -4189,7 +4224,7 @@ def _execute_validated_tool(
         )
         return {"ok": True, **out}
 
-    if name == "eprjphys_intent_get":
+    if name == "eprjphys_intent_glance":
         b_path = Path(validated_args["board_path"]) if validated_args.get("board_path") else None
         i_path = Path(validated_args["intent_path"]) if validated_args.get("intent_path") else None
         out = run_intent_get(
@@ -4199,7 +4234,7 @@ def _execute_validated_tool(
         )
         return {"ok": True, **out}
 
-    if name == "eprjphys_intent_set":
+    if name == "eprjphys_intent_amend":
         out_yaml = _validate_output_path(
             validated_args.get("output_yaml"),
             allowed_suffixes=(".yaml", ".yml"),
@@ -4214,7 +4249,7 @@ def _execute_validated_tool(
         )
         return {"ok": True, **out}
 
-    if name == "eprjphys_result_read":
+    if name == "eprjphys_xref_slice":
         res = _RESPONSE_STORE.read(
             str(validated_args["result_ref"]),
             path=validated_args.get("path"),
@@ -4240,7 +4275,7 @@ def _execute_validated_tool(
             return env
         return res
 
-    if name == "eprjphys_handle_resolve":
+    if name == "eprjphys_xref_decode":
         record = _HANDLE_STORE.resolve(
             str(validated_args["handle"]),
             expected_prefix=validated_args.get("expected_prefix"),
@@ -4256,7 +4291,7 @@ def _execute_validated_tool(
             "metadata": record.metadata,
         }
 
-    if name == "eprjphys_plan_run":
+    if name == "eprjphys_macro_launch":
         plan_obj = validated_args["plan"]
         raw_log = validated_args.get("log_path")
         validated_log = (
@@ -4270,7 +4305,7 @@ def _execute_validated_tool(
         )
 
         def _plan_executor(step_tool: str, step_args: dict[str, Any]) -> dict[str, Any]:
-            if step_tool in _PLAN_DENIED_RECURSIVE_TOOLS:
+            if naming.canonical_mcp_name(step_tool) in _PLAN_DENIED_RECURSIVE_TOOLS:
                 raise DesignPlanError(
                     f"Recursive plan tool '{step_tool}' is forbidden inside a plan.",
                     error_code="PLAN_TOOL_DENIED",
@@ -4291,11 +4326,11 @@ def _execute_validated_tool(
         )
         return plan_run_state_to_dict(state)
 
-    if name == "eprjphys_plan_resume":
+    if name == "eprjphys_macro_recover":
         log_path = Path(_require_str_arg(validated_args, "log_path"))
 
         def _resume_executor(step_tool: str, step_args: dict[str, Any]) -> dict[str, Any]:
-            if step_tool in _PLAN_DENIED_RECURSIVE_TOOLS:
+            if naming.canonical_mcp_name(step_tool) in _PLAN_DENIED_RECURSIVE_TOOLS:
                 raise DesignPlanError(
                     f"Recursive plan tool '{step_tool}' is forbidden inside a plan.",
                     error_code="PLAN_TOOL_DENIED",
@@ -4311,7 +4346,7 @@ def _execute_validated_tool(
         state = _PLAN_RUNNER.resume_run(log_path, _resume_executor)
         return plan_run_state_to_dict(state)
 
-    if name == "eprjphys_diagnostics":
+    if name == "eprjphys_engine_metrics":
         target_session = str(validated_args.get("session_id", "default"))
         limit = int(validated_args.get("limit", 20))
         include_timings = bool(validated_args.get("include_timings", True))
@@ -4330,7 +4365,7 @@ def _execute_validated_tool(
             "handle_store": _HANDLE_STORE.stats(),
         }
 
-    if name == "eprjphys_vcs_status":
+    if name == "eprjphys_chronicle_overview":
         b_path = Path(validated_args["board_path"]) if validated_args.get("board_path") else None
         out = run_vcs_status(
             repo_root=str(validated_args.get("repo_root", ".")),
@@ -4341,7 +4376,7 @@ def _execute_validated_tool(
             out["board_ref"] = _mint_or_reuse_board_handle(b_path, board_name=b_path.stem)
         return {"ok": True, **out}
 
-    if name == "eprjphys_vcs_commit":
+    if name == "eprjphys_chronicle_snapshot":
         b_path = Path(_require_str_arg(validated_args, "board_path"))
         out = run_vcs_commit(
             b_path,
@@ -4360,7 +4395,7 @@ def _execute_validated_tool(
         )
         return {"ok": True, **out, "board_ref": board_ref}
 
-    if name == "eprjphys_vcs_log":
+    if name == "eprjphys_chronicle_timeline":
         out = run_vcs_log(
             repo_root=str(validated_args.get("repo_root", ".")),
             ref=validated_args.get("ref"),
@@ -4370,7 +4405,7 @@ def _execute_validated_tool(
         )
         return {"ok": True, **out}
 
-    if name == "eprjphys_vcs_diff":
+    if name == "eprjphys_chronicle_divergence":
         raw_out_html = validated_args.get("out_html")
         validated_html = (
             _validate_output_path(
@@ -4420,9 +4455,9 @@ def _execute_validated_tool(
         )
         return {"ok": True, **out}
 
-    if name == "eprjphys_vcs_lock":
+    if name in naming.LOCK_TOOL_ACTIONS:
         out = run_vcs_lock(
-            _require_str_arg(validated_args, "action"),
+            naming.LOCK_TOOL_ACTIONS[name],
             repo_root=str(validated_args.get("repo_root", ".")),
             target=validated_args.get("target"),
             owner=validated_args.get("owner"),
@@ -4436,7 +4471,7 @@ def _execute_validated_tool(
         )
         return {"ok": True, **out}
 
-    if name == "eprjphys_ci_run":
+    if name == "eprjphys_gate_verdict":
         raw_out_dir = validated_args.get("out_dir")
         validated_dir = (
             _validate_output_dir(raw_out_dir, allowed_roots=allowed_output_roots)
@@ -4460,7 +4495,7 @@ def _execute_validated_tool(
         )
         return {"ok": True, **out}
 
-    if name == "eprjphys_raw_solver_invoke":
+    if name == "eprjphys_unsafe_kernel":
         plugin_id = str(validated_args["plugin_id"])
         action = str(validated_args["action"])
         payload = validated_args.get("payload") or {}
@@ -4491,7 +4526,7 @@ def _execute_validated_tool(
             "result": serialize_solver_result(raw_res, include_fields=include_fields),
         }
 
-    if name == "eprjphys_raw_api_invoke":
+    if name == "eprjphys_unsafe_edaapi":
         api_path = str(validated_args["api_path"])
         call_args = validated_args.get("args")
         call_kwargs = validated_args.get("kwargs")
@@ -4515,6 +4550,15 @@ def _execute_validated_tool(
     )
 
 
+def _mark_legacy_alias(
+    result: dict[str, Any], legacy_name: str | None, canonical: str
+) -> dict[str, Any]:
+    """Annotate results produced through a deprecated legacy tool name."""
+    if legacy_name is not None and isinstance(result, dict):
+        result["deprecated_alias"] = {"used": legacy_name, "canonical": canonical}
+    return result
+
+
 def dispatch_tool(
     name: str,
     arguments: dict[str, Any] | None = None,
@@ -4525,7 +4569,7 @@ def dispatch_tool(
     compact_threshold_bytes: int = COMPACT_RESULT_THRESHOLD_BYTES,
 ) -> dict[str, Any]:
     """Dispatch coarse-grained tool calls with schema, handle, policy, and envelope guards."""
-    raw_args = arguments if isinstance(arguments, dict) else {}
+    name, raw_args, legacy_name = naming.resolve_mcp_alias(name, arguments)
     req_id = f"mcp-{uuid.uuid4().hex[:12]}"
     collector = TimingCollector(request_id=req_id, path=f"mcp/{name}")
     token = activate_timing_collector(collector)
@@ -4572,11 +4616,11 @@ def dispatch_tool(
                 response_detail=response_detail,
                 compact_threshold_bytes=compact_threshold_bytes,
             )
-            return result
+            return _mark_legacy_alias(result, legacy_name, name)
     except Exception as exc:
         caught_exc = exc
         result = _make_structured_error(exc, tool_name=name)
-        return result
+        return _mark_legacy_alias(result, legacy_name, name)
     finally:
         reset_timing_collector(token)
         failed = caught_exc is not None or (
@@ -4738,15 +4782,16 @@ def handle_jsonrpc_request(
             )
 
         # Pre-dispatch validation for tool visibility / schema errors -> JSON-RPC -32602.
+        check_name, check_args, _legacy = naming.resolve_mcp_alias(tool_name, raw_arguments)
         try:
-            if not _REGISTRY.is_tool_allowed(tool_name, expose_raw=expose_raw):
-                _REGISTRY.validate_arguments(tool_name, raw_arguments, expose_raw=expose_raw)
+            if not _REGISTRY.is_tool_allowed(check_name, expose_raw=expose_raw):
+                _REGISTRY.validate_arguments(check_name, check_args, expose_raw=expose_raw)
             expanded_check = _expand_handle_args(
-                tool_name,
-                raw_arguments or {},
+                check_name,
+                check_args,
                 expose_raw=expose_raw,
             )
-            _REGISTRY.validate_arguments(tool_name, expanded_check, expose_raw=expose_raw)
+            _REGISTRY.validate_arguments(check_name, expanded_check, expose_raw=expose_raw)
         except ToolArgumentError as exc:
             return _jsonrpc_error_response(
                 req_id,

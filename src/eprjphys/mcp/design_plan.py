@@ -26,6 +26,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from eprjphys.naming import canonical_mcp_name
+
 STEP_LIMIT: int = 50
 RESULT_CHAR_LIMIT: int = 1_000_000
 RUN_RESULT_CHAR_LIMIT: int = 8_000_000
@@ -40,6 +42,9 @@ DENIED_TOOLS: frozenset[str] = frozenset(
         "eprjphys_result_read",
         "eprjphys_plan_run",
         "eprjphys_plan_resume",
+        "eprjphys_xref_slice",
+        "eprjphys_macro_launch",
+        "eprjphys_macro_recover",
     }
 )
 
@@ -382,7 +387,7 @@ def _coerce_step_spec(
         arguments = copy.deepcopy(dict(raw.arguments))
         depends_on = tuple(raw.depends_on)
         on_failure = raw.on_failure
-        read_only = raw.read_only or (tool in read_only_tools)
+        read_only = raw.read_only or (canonical_mcp_name(tool) in read_only_tools)
         retry_safe = raw.retry_safe
     elif isinstance(raw, Mapping):
         step_id = str(raw.get("id", ""))
@@ -413,7 +418,7 @@ def _coerce_step_spec(
             )
         on_failure = raw_on_failure  # type: ignore[assignment]
         raw_ro = raw.get("read_only", raw.get("readOnly", False))
-        read_only = bool(raw_ro) or (tool in read_only_tools)
+        read_only = bool(raw_ro) or (canonical_mcp_name(tool) in read_only_tools)
         raw_rs = raw.get("retry_safe", raw.get("retrySafe"))
         retry_safe = None if raw_rs is None else bool(raw_rs)
     else:
@@ -432,7 +437,7 @@ def _coerce_step_spec(
             f"Step {step_id!r} requires a non-empty tool name.",
             error_code="STEP_INVALID_TOOL",
         )
-    if tool in DENIED_TOOLS:
+    if tool in DENIED_TOOLS or canonical_mcp_name(tool) in DENIED_TOOLS:
         raise DesignPlanError(
             f"Tool {tool!r} is forbidden inside declarative design plans.",
             error_code="STEP_TOOL_DENIED",

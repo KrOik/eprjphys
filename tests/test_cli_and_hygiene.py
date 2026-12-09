@@ -22,7 +22,7 @@ def _load_hygiene_module() -> object:
 
 
 def test_cli_bench_and_draft_intent(tmp_path: Path, capsys: object) -> None:
-    assert cli_main(["bench"]) == 0
+    assert cli_main(["kit", "calibrate"]) == 0
     captured = capsys.readouterr()  # type: ignore[attr-defined]
     bench_data = json.loads(captured.out)
     assert bench_data["relative_error_pct"] < 1e-4
@@ -31,13 +31,13 @@ def test_cli_bench_and_draft_intent(tmp_path: Path, capsys: object) -> None:
     net_json = tmp_path / "netlist.json"
     net_json.write_text(json.dumps({"GND": ["U1"], "VCC_5V": ["J1", "U1"]}), encoding="utf-8")
     out_yaml = tmp_path / "power-intent.yaml"
-    assert cli_main(["draft-intent", str(net_json), "-o", str(out_yaml)]) == 0
+    assert cli_main(["intent", "draft", str(net_json), "-o", str(out_yaml)]) == 0
     assert out_yaml.is_file()
 
 
 def test_mcp_dispatcher_and_html_report(tmp_path: Path) -> None:
     assert len(TOOL_MANIFEST) >= 2
-    res = dispatch_tool("eprjphys_self_benchmark")
+    res = dispatch_tool("eprjphys_kit_calibrate")
     assert res["electro_thermal_converged"] is True
     assert parse_version_tuple("lceda-pro 4.1.126") == (4, 1, 126)
 
@@ -160,14 +160,14 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     assert pub_fixture.is_dir()
 
     # 1. CLI validate on public 4-layer fixture
-    assert cli_main(["validate", str(pub_fixture)]) == 0
+    assert cli_main(["board", "sanity", str(pub_fixture)]) == 0
     val_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
     assert val_out["valid_parse"] is True
     assert val_out["copper_layers"] == 4
 
     # 2. CLI draft-intent directly from .eprj3 board
     intent_yaml = tmp_path / "board-intent.yaml"
-    assert cli_main(["draft-intent", str(pub_fixture), "-o", str(intent_yaml)]) == 0
+    assert cli_main(["intent", "draft", str(pub_fixture), "-o", str(intent_yaml)]) == 0
     draft_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
     assert draft_out["source_kind"] == "jlc_board"
     assert draft_out["rails_drafted"] >= 1
@@ -181,7 +181,7 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     assert (
         cli_main(
             [
-                "analyze",
+                "power", "solve",
                 str(fixture),
                 "--net",
                 "+3V3",
@@ -210,7 +210,7 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     assert (
         cli_main(
             [
-                "patch",
+                "remedy", "propose",
                 str(fixture),
                 "--net",
                 "+3V3",
@@ -237,7 +237,7 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     assert (
         cli_main(
             [
-                "report",
+                "power", "heatmap",
                 str(fixture),
                 "--net",
                 "+3V3",
@@ -265,11 +265,11 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
 
     # 6. MCP coarse tool dispatch + security/error envelopes
     assert len(TOOL_MANIFEST) == 7
-    mcp_val = dispatch_tool("eprjphys_validate", {"board_path": str(pub_fixture)})
+    mcp_val = dispatch_tool("eprjphys_board_sanity", {"board_path": str(pub_fixture)})
     assert mcp_val["ok"] is True
     assert mcp_val["copper_layers"] == 4
     mcp_ana = dispatch_tool(
-        "eprjphys_analyze",
+        "eprjphys_power_solve",
         {
             "board_path": str(fixture),
             "net": "+3V3",
@@ -282,7 +282,7 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     assert mcp_ana["ok"] is True
     assert mcp_ana["active_cell_count"] > 0
     mcp_patch = dispatch_tool(
-        "eprjphys_propose_patch",
+        "eprjphys_remedy_propose",
         {
             "board_path": str(fixture),
             "net": "+3V3",
@@ -297,7 +297,7 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     assert mcp_patch["applied"] is False
     mcp_rep_path = tmp_path / "mcp_report.html"
     mcp_rep = dispatch_tool(
-        "eprjphys_report",
+        "eprjphys_power_heatmap",
         {
             "board_path": str(fixture),
             "output_html": str(mcp_rep_path),
@@ -313,14 +313,14 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
 
     # MCP security & structured error envelopes
     bad_trav = dispatch_tool(
-        "eprjphys_report",
+        "eprjphys_power_heatmap",
         {"board_path": str(fixture), "output_html": str(tmp_path / ".." / "escape.html")},
     )
     assert bad_trav["ok"] is False
     assert bad_trav["error_type"] == "ValueError"
 
     bad_ext = dispatch_tool(
-        "eprjphys_draft_intent",
+        "eprjphys_intent_draft",
         {"input_path": str(fixture), "output_yaml": str(tmp_path / "evil.py")},
     )
     assert bad_ext["ok"] is False
@@ -331,7 +331,7 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     assert bad_tool["error_type"] == "KeyError"
 
     # CLI clean error envelope (non-zero exit, structured stderr JSON, no raw traceback)
-    rc = cli_main(["validate", str(tmp_path / "does_not_exist.eprj3")])
+    rc = cli_main(["board", "sanity", str(tmp_path / "does_not_exist.eprj3")])
     assert rc == 1
     err_json = json.loads(capsys.readouterr().err)  # type: ignore[attr-defined]
     assert err_json["ok"] is False
@@ -348,7 +348,7 @@ def test_cli_mcp_scan_rails_and_patch_apply_boundaries(
     fixture = _write_connected_eprj3(tmp_path / "cli_phase1.eprj3")
 
     # 1. `eprjphys scan-rails` returns ranked rail health summary.
-    assert cli_main(["scan-rails", str(fixture), "--dx-mm", "0.5"]) == 0
+    assert cli_main(["power", "triage", str(fixture), "--dx-mm", "0.5"]) == 0
     scan_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
     assert scan_out["scanned_count"] >= 1
     assert scan_out["rails"][0]["rank"] == 1
@@ -358,7 +358,7 @@ def test_cli_mcp_scan_rails_and_patch_apply_boundaries(
     assert (
         cli_main(
             [
-                "patch",
+                "remedy", "propose",
                 str(fixture),
                 "--net",
                 "+3V3",
@@ -381,7 +381,7 @@ def test_cli_mcp_scan_rails_and_patch_apply_boundaries(
     assert (
         cli_main(
             [
-                "patch",
+                "remedy", "propose",
                 str(fixture),
                 "--net",
                 "+3V3",
@@ -408,7 +408,7 @@ def test_cli_mcp_scan_rails_and_patch_apply_boundaries(
         return 0
 
     monkeypatch.setattr(mcp_server_mod, "run_stdio_server", _fake_stdio_server, raising=False)  # type: ignore[attr-defined]
-    assert cli_main(["mcp", "--expose-raw", "--framing", "ndjson"]) == 0
+    assert cli_main(["engine", "standalone", "--expose-raw", "--framing", "ndjson"]) == 0
     assert called == [{"expose_raw": True, "framing": "ndjson"}]
 
     # 5. Bare `eprjphys mcp` fallback JSON-RPC stdio round-trip when run_stdio_server absent.
@@ -421,7 +421,7 @@ def test_cli_mcp_scan_rails_and_patch_apply_boundaries(
         ]
     )
     monkeypatch.setattr(sys, "stdin", io.StringIO(req_lines + "\n"))  # type: ignore[attr-defined]
-    assert cli_main(["mcp"]) == 0
+    assert cli_main(["engine", "standalone"]) == 0
     lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]  # type: ignore[attr-defined]
     assert len(lines) == 3
     init_resp, ping_resp, list_resp = [json.loads(ln) for ln in lines]

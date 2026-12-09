@@ -94,8 +94,8 @@ def _assert_cors_and_pna(headers: dict[str, str]) -> None:
 
 def test_cli_parser_supports_serve_subcommand() -> None:
     parser = build_parser()
-    args = parser.parse_args(["serve", "--host", "127.0.0.1", "--port", "49621"])
-    assert args.command == "serve"
+    args = parser.parse_args(["engine", "foreground", "--host", "127.0.0.1", "--port", "49621"])
+    assert (args.domain, args.cli_action) == ("engine", "foreground")
     assert args.host == "127.0.0.1"
     assert args.port == 49621
 
