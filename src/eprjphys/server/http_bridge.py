@@ -11,6 +11,8 @@ and integrates:
 - Multi-page broker lease & session endpoints (`/api/v1/sessions*`).
 - Loopback-only OTA bundle distribution (`/ota/manifest`, `/ota/bundles/<sha>.js`).
 - Optional JSON-RPC 2.0 MCP endpoint (`POST /mcp`) via injected `mcp_handler`.
+- Local Hardware VCS, 2D Visual PCB Diff, and CI/CD Signoff endpoints
+  (`/api/v1/vcs/*`, `/api/v1/ci/*`).
 - Transparent `envelope_json` framing, zero-PII `ExecutionHistory` & `TimingCollector`
   diagnostics (`GET /api/v1/diagnostics`), `RequestCoordinator`, and optional
   terminable solver worker isolation (`TerminableSolverRunner`).
@@ -53,6 +55,7 @@ from eprjphys.core.envelope import (
     canonical_json_fingerprint,
     make_error_envelope,
     pack_envelope,
+    sanitize_error_details,
     unpack_envelope,
 )
 from eprjphys.core.intent import (
@@ -80,6 +83,7 @@ from eprjphys.core.payload import (
     dumps_canonical,
     quantize_float,
     quantize_grid,
+    sanitize_error_text,
 )
 from eprjphys.core.units import MIL_TO_MM
 from eprjphys.patching.generator import (
@@ -105,6 +109,7 @@ from eprjphys.pipeline import (
     intent_to_dict,
     render_comparison_html,
     run_board_analysis,
+    run_board_diff,
     run_recheck,
     run_what_if,
     save_intent,
@@ -160,6 +165,32 @@ from eprjphys.solvers.thermal_25d import (
 )
 from eprjphys.solvers.via_check import check_via_currents
 from eprjphys.solvers.worker_runner import SolverWorkerError, TerminableSolverRunner
+from eprjphys.vcs.archive import extract_board_snapshot
+from eprjphys.vcs.ci_runner import (
+    emit_junit_xml,
+    emit_pr_comment_markdown,
+    emit_sarif_210,
+    run_ci_pipeline,
+)
+from eprjphys.vcs.manifest import (
+    generate_ci_workflow_templates,
+    generate_starter_manifest,
+)
+from eprjphys.vcs.semantic_diff import (
+    attach_physics_diff,
+    compute_semantic_diff,
+)
+from eprjphys.vcs.store import (
+    HardwareRepo,
+    IntegrityError,
+    LockConflictError,
+    RefNotFoundError,
+    RepoNotInitializedError,
+    StaleBaseError,
+    TagGateError,
+    VcsError,
+)
+from eprjphys.vcs.visual_diff import render_visual_diff_html
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -209,6 +240,24 @@ _NATIVE_VIA_PATCH_KINDS: frozenset[PatchKind] = frozenset(
         PatchKind.ADD_CURRENT_VIA,
         PatchKind.ADD_THERMAL_VIA,
         PatchKind.ADD_STITCHING_VIA,
+    }
+)
+
+_VCS_CI_ROUTES: frozenset[str] = frozenset(
+    {
+        "/api/v1/vcs/init",
+        "/api/v1/vcs/status",
+        "/api/v1/vcs/log",
+        "/api/v1/vcs/commit",
+        "/api/v1/vcs/branches",
+        "/api/v1/vcs/tags",
+        "/api/v1/vcs/checkout",
+        "/api/v1/vcs/locks",
+        "/api/v1/vcs/diff",
+        "/api/v1/vcs/visual-diff",
+        "/api/v1/vcs/ledger",
+        "/api/v1/ci/run",
+        "/api/v1/ci/templates",
     }
 )
 
@@ -3549,6 +3598,12 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 obs_result = self._handle_session_complete(body)
                 return
 
+            if path in _VCS_CI_ROUTES:
+                obs_status, obs_result, obs_error, obs_error_code = self._dispatch_vcs_or_ci(
+                    path, body, collector
+                )
+                return
+
             obs_status = "failed"
             obs_error_code = "NOT_FOUND"
             self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown endpoint: {path}", "NotFound")
@@ -4913,6 +4968,884 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         }
         self._send_json(HTTPStatus.OK, payload)
         return {"ok": True, "saved_path": saved_path}
+
+    # ------------------------------------------------------------------
+    # Hardware VCS, 2D Visual Diff & CI/CD Signoff (`/api/v1/vcs/*`, `/api/v1/ci/*`)
+    # ------------------------------------------------------------------
+
+    def _send_vcs_error(
+        self,
+        status: int,
+        *,
+        code: str,
+        message: str,
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        safe_message = sanitize_error_text(message)
+        safe_details = sanitize_error_details(details) if isinstance(details, Mapping) else {}
+        payload: dict[str, Any] = {
+            "ok": False,
+            "error": {
+                "code": code,
+                "message": safe_message,
+                "details": safe_details,
+            },
+            "error_code": code,
+            "message": safe_message,
+        }
+        self._send_json(status, payload)
+
+    def _check_vcs_loopback(self) -> bool:
+        client_host = self.client_address[0] if self.client_address else None
+        host_header = self.headers.get("Host")
+        if (client_host is not None and not is_loopback_host(client_host)) or (
+            host_header is not None and not is_loopback_host(host_header)
+        ):
+            self._send_vcs_error(
+                HTTPStatus.FORBIDDEN,
+                code="loopback_required",
+                message="VCS and CI endpoints are restricted to loopback clients.",
+            )
+            return False
+        return True
+
+    def _dispatch_vcs_or_ci(
+        self,
+        path: str,
+        body: bytes,
+        collector: TimingCollector,
+    ) -> tuple[str, Any, BaseException | None, str | None]:
+        if not self._check_vcs_loopback():
+            return "failed", {"ok": False}, None, "loopback_required"
+
+        try:
+            with self.server.track_active_request(), collector.span(path.lstrip("/")):
+                if path == "/api/v1/vcs/init":
+                    return "completed", self._handle_vcs_init(body), None, None
+                if path == "/api/v1/vcs/status":
+                    return "completed", self._handle_vcs_status(body), None, None
+                if path == "/api/v1/vcs/log":
+                    return "completed", self._handle_vcs_log(body), None, None
+                if path == "/api/v1/vcs/commit":
+                    return "completed", self._handle_vcs_commit(body), None, None
+                if path == "/api/v1/vcs/branches":
+                    return "completed", self._handle_vcs_branches(body), None, None
+                if path == "/api/v1/vcs/tags":
+                    return "completed", self._handle_vcs_tags(body), None, None
+                if path == "/api/v1/vcs/checkout":
+                    return "completed", self._handle_vcs_checkout(body), None, None
+                if path == "/api/v1/vcs/locks":
+                    return "completed", self._handle_vcs_locks(body), None, None
+                if path == "/api/v1/vcs/diff":
+                    return "completed", self._handle_vcs_diff(body), None, None
+                if path == "/api/v1/vcs/visual-diff":
+                    return "completed", self._handle_vcs_visual_diff(body), None, None
+                if path == "/api/v1/vcs/ledger":
+                    return "completed", self._handle_vcs_ledger(body), None, None
+                if path == "/api/v1/ci/run":
+                    return "completed", self._handle_ci_run(body), None, None
+                if path == "/api/v1/ci/templates":
+                    return "completed", self._handle_ci_templates(body), None, None
+            self._send_vcs_error(
+                HTTPStatus.NOT_FOUND,
+                code="not_found",
+                message=f"Unknown endpoint: {path}",
+            )
+            return "failed", None, None, "not_found"
+        except LockConflictError as exc:
+            self._send_vcs_error(
+                HTTPStatus.CONFLICT,
+                code="lock_conflict",
+                message=str(exc),
+                details=exc.details,
+            )
+            return "failed", None, exc, "lock_conflict"
+        except StaleBaseError as exc:
+            self._send_vcs_error(
+                HTTPStatus.CONFLICT,
+                code="stale_base",
+                message=str(exc),
+                details=exc.details,
+            )
+            return "failed", None, exc, "stale_base"
+        except TagGateError as exc:
+            self._send_vcs_error(
+                HTTPStatus.CONFLICT,
+                code="tag_gate_failed",
+                message=str(exc),
+                details=exc.details,
+            )
+            return "failed", None, exc, "tag_gate_failed"
+        except RepoNotInitializedError as exc:
+            self._send_vcs_error(
+                HTTPStatus.BAD_REQUEST,
+                code="not_initialized",
+                message=str(exc),
+                details=exc.details,
+            )
+            return "failed", None, exc, "not_initialized"
+        except RefNotFoundError as exc:
+            self._send_vcs_error(
+                HTTPStatus.NOT_FOUND,
+                code="ref_not_found",
+                message=str(exc),
+                details=exc.details,
+            )
+            return "failed", None, exc, "ref_not_found"
+        except IntegrityError as exc:
+            self._send_vcs_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                code="integrity_error",
+                message=str(exc),
+                details=exc.details,
+            )
+            return "failed", None, exc, "integrity_error"
+        except VcsError as exc:
+            raw_code = exc.error_code.lower()
+            if exc.error_code in {"VCS_BRANCH_EXISTS", "VCS_TAG_EXISTS"}:
+                code = raw_code.removeprefix("vcs_")
+                status = HTTPStatus.CONFLICT
+            elif exc.error_code == "VCS_EXP_NOT_FOUND":
+                code = "exp_not_found"
+                status = HTTPStatus.NOT_FOUND
+            else:
+                code = raw_code
+                status = HTTPStatus.BAD_REQUEST
+            self._send_vcs_error(status, code=code, message=str(exc), details=exc.details)
+            return "failed", None, exc, code
+        except FileNotFoundError as exc:
+            self._send_vcs_error(
+                HTTPStatus.NOT_FOUND,
+                code="file_not_found",
+                message=str(exc),
+            )
+            return "failed", None, exc, "file_not_found"
+        except EnvelopeError as exc:
+            code = exc.error_code.lower()
+            self._send_vcs_error(
+                HTTPStatus.BAD_REQUEST,
+                code=code,
+                message=exc.detail_message,
+            )
+            return "failed", None, exc, code
+        except (
+            BridgeValidationError,
+            ValueError,
+            TypeError,
+            json.JSONDecodeError,
+            zipfile.BadZipFile,
+        ) as exc:
+            self._send_vcs_error(
+                HTTPStatus.BAD_REQUEST,
+                code="bad_request",
+                message=str(exc),
+            )
+            return "failed", None, exc, "bad_request"
+        except Exception as exc:
+            self._send_vcs_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                code="internal_error",
+                message=str(exc),
+            )
+            return "failed", None, exc, "internal_error"
+
+    def _handle_vcs_init(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        repo_root = _vcs_require_str(data, "repo_root")
+        default_branch = _vcs_opt_str(data, "default_branch", "main") or "main"
+        repo = HardwareRepo(repo_root)
+        info = repo.init(default_branch=default_branch)
+        payload = {
+            "ok": True,
+            "repo": {**info, "repo_root": str(repo.root_dir)},
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "created": info.get("created"), "branch": info.get("branch")}
+
+    def _handle_vcs_status(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        repo_root = _vcs_require_str(data, "repo_root")
+        board_path_raw = _vcs_opt_str(data, "board_path")
+        repo = HardwareRepo(repo_root)
+
+        if not repo.is_initialized():
+            payload: dict[str, Any] = {
+                "ok": True,
+                "initialized": False,
+                "branch": None,
+                "head_commit": None,
+                "board_status": None,
+                "locks": [],
+                "branches": [],
+                "tags": [],
+            }
+            self._send_json(HTTPStatus.OK, payload)
+            return {"ok": True, "initialized": False}
+
+        branch = repo.current_branch()
+        head_commit: dict[str, Any] | None = None
+        with contextlib.suppress(RefNotFoundError):
+            head_commit = repo.get_commit("HEAD")
+
+        board_status: dict[str, Any] | None = None
+        if board_path_raw is not None:
+            board_p = _vcs_resolve_path(board_path_raw, repo.root_dir)
+            if not board_p.exists():
+                raise FileNotFoundError(f"Board path does not exist: {board_path_raw}")
+            board_status = repo.status(board_p)
+
+        locks = repo.list_locks(include_expired=False)
+        branches = repo.list_branches()
+        tags = repo.list_tags()
+
+        payload = {
+            "ok": True,
+            "initialized": True,
+            "branch": branch,
+            "head_commit": head_commit,
+            "board_status": board_status,
+            "locks": locks,
+            "branches": branches,
+            "tags": tags,
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return {
+            "ok": True,
+            "initialized": True,
+            "branch": branch,
+            "lock_count": len(locks),
+        }
+
+    def _handle_vcs_log(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        repo_root = _vcs_require_str(data, "repo_root")
+        ref = _vcs_opt_str(data, "ref")
+        limit = (
+            _parse_bounded_int(data["limit"], "limit", min_val=1, max_val=500)
+            if data.get("limit") is not None
+            else 50
+        )
+        repo = HardwareRepo(repo_root)
+        commits = repo.log(ref=ref, limit=limit)
+        branch = repo.current_branch()
+        payload = {
+            "ok": True,
+            "branch": branch,
+            "commits": commits,
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "branch": branch, "commit_count": len(commits)}
+
+    def _handle_vcs_commit(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        repo_root = _vcs_require_str(data, "repo_root")
+        board_path_raw = _vcs_require_str(data, "board_path")
+        message = _vcs_require_str(data, "message")
+        author = _vcs_opt_str(data, "author", "engineer") or "engineer"
+        owner = _vcs_opt_str(data, "owner")
+        lock_token = _vcs_opt_str(data, "lock_token")
+        require_lock = bool(data.get("require_lock", False))
+        metadata = _vcs_opt_dict(data, "metadata")
+
+        repo = HardwareRepo(repo_root)
+        board_p = _vcs_resolve_path(board_path_raw, repo.root_dir)
+        commit = repo.commit(
+            board_p,
+            message,
+            author=author,
+            owner=owner,
+            lock_token=lock_token,
+            require_lock=require_lock,
+            metadata=metadata,
+        )
+        payload = {"ok": True, "commit": commit}
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "commit_id": commit.get("commit_id")}
+
+    def _handle_vcs_branches(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        repo_root = _vcs_require_str(data, "repo_root")
+        action = (_vcs_opt_str(data, "action", "list") or "list").lower()
+        repo = HardwareRepo(repo_root)
+
+        result: dict[str, Any] | None = None
+        if action == "list":
+            pass
+        elif action == "create":
+            name = _vcs_require_str(data, "name")
+            start_ref = _vcs_opt_str(data, "start_ref")
+            result = repo.create_branch(name, start_ref=start_ref)
+        elif action == "switch":
+            name = _vcs_require_str(data, "name")
+            result = repo.switch_branch(name)
+        else:
+            raise BridgeValidationError(
+                f"Invalid branch action '{action}'; expected 'list', 'create', or 'switch'."
+            )
+
+        branches = repo.list_branches()
+        current_branch = repo.current_branch()
+        payload: dict[str, Any] = {
+            "ok": True,
+            "current_branch": current_branch,
+            "branches": branches,
+        }
+        if result is not None:
+            payload["result"] = result
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "action": action, "current_branch": current_branch}
+
+    def _handle_vcs_tags(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        repo_root = _vcs_require_str(data, "repo_root")
+        action = (_vcs_opt_str(data, "action", "list") or "list").lower()
+        repo = HardwareRepo(repo_root)
+
+        tag: dict[str, Any] | None = None
+        if action == "list":
+            pass
+        elif action == "create":
+            name = _vcs_require_str(data, "name")
+            ref = _vcs_opt_str(data, "ref", "HEAD") or "HEAD"
+            require_checks_passed = bool(data.get("require_checks_passed", False))
+            required_checks = _vcs_opt_str_list(data, "required_checks")
+            waiver = _vcs_opt_dict(data, "waiver")
+            tag = repo.create_tag(
+                name,
+                ref=ref,
+                require_checks_passed=require_checks_passed,
+                required_checks=required_checks,
+                waiver=waiver,
+            )
+        else:
+            raise BridgeValidationError(
+                f"Invalid tag action '{action}'; expected 'list' or 'create'."
+            )
+
+        tags = repo.list_tags()
+        payload: dict[str, Any] = {
+            "ok": True,
+            "tags": tags,
+        }
+        if tag is not None:
+            payload["tag"] = tag
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "action": action, "tag_count": len(tags)}
+
+    def _handle_vcs_checkout(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        repo_root = _vcs_require_str(data, "repo_root")
+        ref = _vcs_require_str(data, "ref")
+        output_path_raw = _vcs_require_str(data, "output_path")
+        repo = HardwareRepo(repo_root)
+
+        out_p = Path(output_path_raw)
+        if not out_p.is_absolute():
+            out_p = repo.root_dir / out_p
+
+        checkout = repo.checkout(ref, out_p)
+        payload = {"ok": True, "checkout": checkout}
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "commit_id": checkout.get("commit_id")}
+
+    def _handle_vcs_locks(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        repo_root = _vcs_require_str(data, "repo_root")
+        action = (_vcs_opt_str(data, "action", "list") or "list").lower()
+        repo = HardwareRepo(repo_root)
+
+        lock_result: dict[str, Any] | None = None
+        include_lock = False
+        if action == "list":
+            include_expired = bool(data.get("include_expired", False))
+            locks = repo.list_locks(include_expired=include_expired)
+        elif action == "acquire":
+            target = _vcs_require_str(data, "target")
+            owner = _vcs_require_str(data, "owner")
+            scope = _vcs_opt_str(data, "scope", "board") or "board"
+            base_sha256 = _vcs_opt_str(data, "base_sha256")
+            reason = _vcs_opt_str(data, "reason", "") or ""
+            ttl_seconds = (
+                _parse_bounded_int(
+                    data["ttl_seconds"], "ttl_seconds", min_val=1, max_val=86400 * 30
+                )
+                if data.get("ttl_seconds") is not None
+                else 3600
+            )
+            force = bool(data.get("force", False))
+            lock_result = repo.acquire_lock(
+                target,
+                owner,
+                scope=scope,
+                base_sha256=base_sha256,
+                reason=reason,
+                ttl_seconds=ttl_seconds,
+                force=force,
+            )
+            include_lock = True
+            locks = repo.list_locks(include_expired=False)
+        elif action == "release":
+            target = _vcs_opt_str(data, "target")
+            owner = _vcs_opt_str(data, "owner")
+            lock_id = _vcs_opt_str(data, "lock_id")
+            force = bool(data.get("force", False))
+            if target is None and lock_id is not None:
+                matched = next(
+                    (
+                        item
+                        for item in repo.list_locks(include_expired=True)
+                        if item.get("lock_id") == lock_id
+                    ),
+                    None,
+                )
+                if matched is not None and matched.get("target"):
+                    lock_result = repo.release_lock(
+                        str(matched["target"]),
+                        owner=owner,
+                        lock_id=lock_id,
+                        force=force,
+                    )
+                else:
+                    lock_result = None
+            else:
+                req_target = _vcs_require_str(data, "target")
+                lock_result = repo.release_lock(
+                    req_target,
+                    owner=owner,
+                    lock_id=lock_id,
+                    force=force,
+                )
+            include_lock = True
+            locks = repo.list_locks(include_expired=False)
+        else:
+            raise BridgeValidationError(
+                f"Invalid lock action '{action}'; expected 'list', 'acquire', or 'release'."
+            )
+
+        payload: dict[str, Any] = {
+            "ok": True,
+            "locks": locks,
+        }
+        if include_lock:
+            payload["lock"] = lock_result
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "action": action, "lock_count": len(locks)}
+
+    def _handle_vcs_diff(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        include_geometry = bool(data.get("include_geometry", False))
+        top_k: int | None = None
+        if data.get("top_k") is not None:
+            top_k = _parse_bounded_int(data["top_k"], "top_k", min_val=1, max_val=5000)
+
+        diff_result, _ = _vcs_compute_diff_bundle(
+            data,
+            solve_semaphore=self.server.solve_semaphore,
+        )
+
+        ecn_items = list(diff_result.get("ecn_items") or [])
+        physics_attr = list(diff_result.get("physics_attribution") or [])
+        if top_k is not None:
+            ecn_items = ecn_items[:top_k]
+            physics_attr = physics_attr[:top_k]
+
+        payload: dict[str, Any] = {
+            "ok": True,
+            "summary": diff_result["summary"],
+            "ecn_items": ecn_items,
+            "bom_diff": diff_result["bom_diff"],
+            "placement_diff": diff_result["placement_diff"],
+            "netlist_diff": diff_result["netlist_diff"],
+            "stackup_diff": diff_result["stackup_diff"],
+            "layer_diff": diff_result["layer_diff"],
+            "physics_attribution": physics_attr,
+            "base_meta": diff_result["base_meta"],
+            "head_meta": diff_result["head_meta"],
+        }
+        if diff_result.get("physics_verdict") is not None:
+            payload["physics_verdict"] = diff_result["physics_verdict"]
+        if include_geometry:
+            payload["base_geometry"] = diff_result["base_geometry"]
+            payload["head_geometry"] = diff_result["head_geometry"]
+
+        self._send_json(HTTPStatus.OK, payload)
+        return {
+            "ok": True,
+            "total_changes": diff_result["summary"].get("total_changes"),
+            "include_geometry": include_geometry,
+        }
+
+    def _handle_vcs_visual_diff(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        repo_root = _vcs_opt_str(data, "repo_root")
+        base_ref = _vcs_opt_str(data, "base_ref")
+        head_ref = _vcs_opt_str(data, "head_ref")
+        base_path = _vcs_opt_str(data, "base_path")
+        head_path = _vcs_opt_str(data, "head_path")
+
+        diff_result, history_ledger = _vcs_compute_diff_bundle(
+            data,
+            solve_semaphore=self.server.solve_semaphore,
+        )
+
+        base_label = (
+            _vcs_opt_str(data, "base_label")
+            or base_ref
+            or (Path(base_path).name if base_path else "Base")
+        )
+        head_label = (
+            _vcs_opt_str(data, "head_label")
+            or head_ref
+            or (Path(head_path).name if head_path else "Head")
+        )
+        title = (
+            _vcs_opt_str(data, "title")
+            or f"EprjPhys Visual PCB Diff ({base_label} -> {head_label})"
+        )
+
+        html_text = render_visual_diff_html(
+            diff_result,
+            title=title,
+            base_label=base_label,
+            head_label=head_label,
+            history_ledger=history_ledger,
+        )
+        html_bytes = len(html_text.encode("utf-8"))
+
+        out_path_raw = _vcs_opt_str(data, "out_path")
+        written_out_path: str | None = None
+        if out_path_raw is not None:
+            out_p = Path(out_path_raw)
+            if not out_p.is_absolute() and repo_root is not None:
+                out_p = Path(repo_root).resolve() / out_p
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(html_text, encoding="utf-8", newline="\n")
+            written_out_path = str(out_p)
+
+        if data.get("return_html") is not None:
+            return_html = bool(data["return_html"])
+        else:
+            return_html = out_path_raw is None
+
+        payload: dict[str, Any] = {
+            "ok": True,
+            "summary": diff_result["summary"],
+            "out_path": written_out_path,
+            "html_bytes": html_bytes,
+        }
+        if return_html:
+            payload["html"] = html_text
+
+        self._send_json(HTTPStatus.OK, payload)
+        return {
+            "ok": True,
+            "html_bytes": html_bytes,
+            "wrote_file": written_out_path is not None,
+        }
+
+    def _handle_vcs_ledger(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        repo_root = _vcs_require_str(data, "repo_root")
+        action = (_vcs_opt_str(data, "action", "ledger") or "ledger").lower()
+        repo = HardwareRepo(repo_root)
+
+        if action == "ledger":
+            branch = _vcs_opt_str(data, "branch")
+            commit_id = _vcs_opt_str(data, "commit_id")
+            limit = (
+                _parse_bounded_int(data["limit"], "limit", min_val=1, max_val=1000)
+                if data.get("limit") is not None
+                else 100
+            )
+            ledger = repo.read_ledger(branch=branch, commit_id=commit_id, limit=limit)
+            payload: dict[str, Any] = {"ok": True, "ledger": ledger}
+            self._send_json(HTTPStatus.OK, payload)
+            return {"ok": True, "action": action, "count": len(ledger)}
+
+        if action == "experiments":
+            experiments = repo.list_experiments()
+            payload = {"ok": True, "experiments": experiments}
+            self._send_json(HTTPStatus.OK, payload)
+            return {"ok": True, "action": action, "count": len(experiments)}
+
+        if action == "record_experiment":
+            name = _vcs_require_str(data, "name")
+            base_ref = _vcs_opt_str(data, "base_ref", "HEAD") or "HEAD"
+            params = _vcs_opt_dict(data, "params") or {}
+            metrics = _vcs_opt_dict(data, "metrics") or {}
+            notes = _vcs_opt_str(data, "notes", "") or ""
+            experiment = repo.record_experiment(
+                name,
+                base_ref,
+                params,
+                metrics,
+                notes=notes,
+            )
+            experiments = repo.list_experiments()
+            payload = {
+                "ok": True,
+                "experiment": experiment,
+                "experiments": experiments,
+            }
+            self._send_json(HTTPStatus.OK, payload)
+            return {"ok": True, "action": action, "exp_id": experiment.get("exp_id")}
+
+        raise BridgeValidationError(
+            f"Invalid ledger action '{action}'; expected 'ledger', 'experiments', or "
+            "'record_experiment'."
+        )
+
+    def _handle_ci_run(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        board_path_raw = _vcs_require_str(data, "board_path")
+        repo_root = _vcs_opt_str(data, "repo_root")
+        manifest_path_raw = _vcs_opt_str(data, "manifest_path")
+        target = _vcs_opt_str(data, "target", "pr-fast") or "pr-fast"
+        base_board_raw = _vcs_opt_str(data, "base_board")
+        base_ref = _vcs_opt_str(data, "base_ref")
+        commit_id = _vcs_opt_str(data, "commit_id")
+        out_dir_raw = _vcs_opt_str(data, "out_dir")
+        write_visual_diff = bool(data.get("write_visual_diff", False))
+        include_emitters = bool(data.get("include_emitters", False))
+
+        base_root = Path(repo_root).resolve() if repo_root is not None else None
+        board_p = _vcs_resolve_path(board_path_raw, base_root)
+        manifest_p = (
+            _vcs_resolve_path(manifest_path_raw, base_root)
+            if manifest_path_raw is not None
+            else None
+        )
+        base_p = (
+            _vcs_resolve_path(base_board_raw, base_root) if base_board_raw is not None else None
+        )
+        out_p: Path | None = None
+        if out_dir_raw is not None:
+            out_p = Path(out_dir_raw)
+            if not out_p.is_absolute() and base_root is not None:
+                out_p = base_root / out_p
+
+        with self.server.solve_semaphore:
+            report = run_ci_pipeline(
+                board_p,
+                manifest_path=manifest_p,
+                target=target,
+                base_board=base_p,
+                repo_root=repo_root,
+                base_ref=base_ref,
+                out_dir=out_p,
+                write_visual_diff=write_visual_diff,
+                commit_id=commit_id,
+            )
+
+        payload: dict[str, Any] = {
+            "ok": True,
+            "report": report,
+        }
+        if include_emitters:
+            payload["emitters"] = {
+                "sarif_json": emit_sarif_210(report),
+                "junit_xml": emit_junit_xml(report),
+                "pr_comment_md": emit_pr_comment_markdown(report),
+            }
+        self._send_json(HTTPStatus.OK, payload)
+        return {
+            "ok": True,
+            "target": target,
+            "status": report.get("status"),
+            "exit_code": report.get("exit_code"),
+        }
+
+    def _handle_ci_templates(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body, allow_empty=True)
+        board_path = _vcs_opt_str(data, "board_path", "board.epro2") or "board.epro2"
+        project_name = (
+            _vcs_opt_str(data, "project_name", "hardware-project") or "hardware-project"
+        )
+        provider = _vcs_opt_str(data, "provider", "all") or "all"
+        target = _vcs_opt_str(data, "target", "physics-full") or "physics-full"
+        manifest_path = _vcs_opt_str(data, "manifest_path", "eprjphys.yaml") or "eprjphys.yaml"
+
+        manifest_yaml = generate_starter_manifest(
+            board_path=board_path,
+            project_name=project_name,
+        )
+        workflows = generate_ci_workflow_templates(
+            provider=provider,
+            manifest_path=manifest_path,
+            target=target,
+        )
+        payload = {
+            "ok": True,
+            "manifest_yaml": manifest_yaml,
+            "workflows": workflows,
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "provider": provider, "workflow_count": len(workflows)}
+
+
+def _vcs_require_str(data: Mapping[str, Any], field_name: str) -> str:
+    raw = data.get(field_name)
+    if not isinstance(raw, str) or not raw.strip():
+        raise BridgeValidationError(f"Missing or invalid required string field '{field_name}'.")
+    return raw.strip()
+
+
+def _vcs_opt_str(
+    data: Mapping[str, Any],
+    field_name: str,
+    default: str | None = None,
+) -> str | None:
+    raw = data.get(field_name)
+    if raw is None:
+        return default
+    if not isinstance(raw, str):
+        raise BridgeValidationError(f"Parameter '{field_name}' must be a string.")
+    cleaned = raw.strip()
+    return cleaned if cleaned else default
+
+
+def _vcs_opt_dict(data: Mapping[str, Any], field_name: str) -> dict[str, Any] | None:
+    raw = data.get(field_name)
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise BridgeValidationError(f"Parameter '{field_name}' must be a JSON object.")
+    return dict(raw)
+
+
+def _vcs_opt_str_list(data: Mapping[str, Any], field_name: str) -> list[str] | None:
+    raw = data.get(field_name)
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise BridgeValidationError(f"Parameter '{field_name}' must be a list of strings.")
+    out: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            raise BridgeValidationError(f"Each item in '{field_name}' must be a string.")
+        cleaned = item.strip()
+        if cleaned:
+            out.append(cleaned)
+    return out
+
+
+def _vcs_resolve_path(raw_path: str, repo_root: Path | None = None) -> Path:
+    candidate = Path(raw_path)
+    if not candidate.is_absolute() and repo_root is not None:
+        joined = repo_root / candidate
+        if joined.exists():
+            return joined
+    return candidate
+
+
+def _vcs_safe_checkout_name(relpath: Any, *, fallback: str) -> str:
+    raw = str(relpath or "").strip().replace("\\", "/")
+    name = Path(raw).name if raw else ""
+    if name in {"", ".", ".."}:
+        return fallback
+    return name
+
+
+def _vcs_compute_diff_bundle(
+    data: Mapping[str, Any],
+    *,
+    solve_semaphore: threading.Semaphore | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]] | None]:
+    repo_root = _vcs_opt_str(data, "repo_root")
+    base_ref = _vcs_opt_str(data, "base_ref")
+    head_ref = _vcs_opt_str(data, "head_ref")
+    base_path_raw = _vcs_opt_str(data, "base_path")
+    head_path_raw = _vcs_opt_str(data, "head_path")
+    include_physics = bool(data.get("include_physics", False))
+
+    if base_ref is None and base_path_raw is None:
+        raise BridgeValidationError("Provide either 'base_ref' or 'base_path'.")
+    if head_ref is None and head_path_raw is None:
+        raise BridgeValidationError("Provide either 'head_ref' or 'head_path'.")
+    if (base_ref is not None or head_ref is not None) and repo_root is None:
+        raise BridgeValidationError(
+            "Parameter 'repo_root' is required when comparing repository refs."
+        )
+
+    repo = HardwareRepo(repo_root) if repo_root is not None else None
+    repo_base = repo.root_dir if repo is not None else None
+
+    if base_ref is not None:
+        assert repo is not None
+        base_snapshot = repo.load_snapshot(base_ref)
+    else:
+        assert base_path_raw is not None
+        base_p = _vcs_resolve_path(base_path_raw, repo_base)
+        if not base_p.exists():
+            raise FileNotFoundError(f"Base board path does not exist: {base_path_raw}")
+        base_snapshot = extract_board_snapshot(base_p)
+
+    if head_ref is not None:
+        assert repo is not None
+        head_snapshot = repo.load_snapshot(head_ref)
+    else:
+        assert head_path_raw is not None
+        head_p = _vcs_resolve_path(head_path_raw, repo_base)
+        if not head_p.exists():
+            raise FileNotFoundError(f"Head board path does not exist: {head_path_raw}")
+        head_snapshot = extract_board_snapshot(head_p)
+
+    diff_result = compute_semantic_diff(base_snapshot, head_snapshot)
+
+    if include_physics:
+        dx_mm = (
+            _parse_finite_float(
+                data["dx_mm"], "dx_mm", min_val=MIN_DX_MM, max_val=MAX_DX_MM
+            )
+            if data.get("dx_mm") is not None
+            else 0.5
+        )
+        with tempfile.TemporaryDirectory(prefix="eprjphys_bridge_diff_") as tmpdir:
+            tmp_root = Path(tmpdir)
+            phys_base: Path | None = None
+            phys_head: Path | None = None
+
+            if base_ref is not None and repo is not None:
+                base_commit = repo.get_commit(base_ref)
+                base_fname = _vcs_safe_checkout_name(
+                    base_commit.get("board_relpath"),
+                    fallback="base.epro2",
+                )
+                phys_base = tmp_root / "base" / base_fname
+                repo.checkout(base_ref, phys_base)
+            elif base_path_raw is not None:
+                phys_base = _vcs_resolve_path(base_path_raw, repo_base)
+
+            if head_ref is not None and repo is not None:
+                head_commit = repo.get_commit(head_ref)
+                head_fname = _vcs_safe_checkout_name(
+                    head_commit.get("board_relpath"),
+                    fallback="head.epro2",
+                )
+                phys_head = tmp_root / "head" / head_fname
+                repo.checkout(head_ref, phys_head)
+            elif head_path_raw is not None:
+                phys_head = _vcs_resolve_path(head_path_raw, repo_base)
+
+            if (
+                phys_base is not None
+                and phys_head is not None
+                and phys_base.exists()
+                and phys_head.exists()
+            ):
+                if solve_semaphore is not None:
+                    with solve_semaphore:
+                        physics_diff = run_board_diff(phys_base, phys_head, dx_mm=dx_mm)
+                else:
+                    physics_diff = run_board_diff(phys_base, phys_head, dx_mm=dx_mm)
+                diff_result = attach_physics_diff(diff_result, physics_diff)
+
+    history_ledger: list[dict[str, Any]] | None = None
+    if repo is not None and repo.is_initialized():
+        with contextlib.suppress(Exception):
+            history_ledger = repo.read_ledger(limit=50)
+
+    return diff_result, history_ledger
 
 
 def create_bridge_server(

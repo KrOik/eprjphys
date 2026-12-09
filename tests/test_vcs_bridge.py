@@ -1,0 +1,747 @@
+"""Integration tests for `/api/v1/vcs/*` and `/api/v1/ci/*` local HTTP bridge endpoints."""
+
+from __future__ import annotations
+
+import json
+import threading
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+from contextlib import contextmanager
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from eprjphys.core.envelope import unpack_envelope
+from eprjphys.server.http_bridge import create_bridge_server
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+KICAD_BASE_BOARD = """(kicad_pcb (version 20240108) (generator "eprjphys_vcs_bridge_test")
+  (general (thickness 1.6))
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+  (setup
+    (stackup
+      (layer "F.Cu" (type "copper") (thickness 0.035))
+      (layer "dielectric 1" (type "core") (thickness 1.53) (material "FR4") (epsilon_r 4.5))
+      (layer "B.Cu" (type "copper") (thickness 0.035))
+    )
+  )
+  (net 0 "")
+  (net 1 "VDD_3V3")
+  (net 2 "GND")
+  (net 3 "SIG_EN")
+  (gr_rect (start 0 0) (end 24 12) (layer "Edge.Cuts"))
+  (segment (start 2 6) (end 18 6) (width 0.8) (layer "F.Cu") (net 1))
+  (via (at 18 6) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net 1))
+  (footprint "Test:Reg_SOT23" (layer "F.Cu") (at 2 6 0)
+    (property "Reference" "U1")
+    (property "Value" "REG")
+    (pad "1" smd rect (at 0 0) (size 1.2 1.2) (layers "F.Cu") (net 1 "VDD_3V3"))
+    (pad "2" smd rect (at 0 2) (size 1.2 1.2) (layers "F.Cu") (net 2 "GND"))
+  )
+  (footprint "Test:Load_0603" (layer "F.Cu") (at 18 6 0)
+    (property "Reference" "U2")
+    (property "Value" "LOAD")
+    (pad "1" smd rect (at 0 0) (size 1.2 1.2) (layers "F.Cu") (net 1 "VDD_3V3"))
+    (pad "2" smd rect (at 0 2) (size 1.2 1.2) (layers "F.Cu") (net 2 "GND"))
+  )
+  (footprint "Resistor_SMD:R_0603" (layer "F.Cu") (at 10 9 0)
+    (property "Reference" "R1")
+    (property "Value" "10k")
+    (pad "1" smd rect (at -0.8 0) (size 0.8 0.9) (layers "F.Cu") (net 3 "SIG_EN"))
+    (pad "2" smd rect (at 0.8 0) (size 0.8 0.9) (layers "F.Cu") (net 2 "GND"))
+  )
+)
+""".strip()
+
+# Rev 2: narrows VDD_3V3 trace from 0.8 mm -> 0.25 mm, changes R1 value 10k -> 4.7k, moves R1,
+# adds decoupling capacitor C1.
+KICAD_HEAD_BOARD = """(kicad_pcb (version 20240108) (generator "eprjphys_vcs_bridge_test")
+  (general (thickness 1.6))
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+  (setup
+    (stackup
+      (layer "F.Cu" (type "copper") (thickness 0.035))
+      (layer "dielectric 1" (type "core") (thickness 1.53) (material "FR4") (epsilon_r 4.5))
+      (layer "B.Cu" (type "copper") (thickness 0.035))
+    )
+  )
+  (net 0 "")
+  (net 1 "VDD_3V3")
+  (net 2 "GND")
+  (net 3 "SIG_EN")
+  (gr_rect (start 0 0) (end 24 12) (layer "Edge.Cuts"))
+  (segment (start 2 6) (end 18 6) (width 0.25) (layer "F.Cu") (net 1))
+  (via (at 18 6) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net 1))
+  (footprint "Test:Reg_SOT23" (layer "F.Cu") (at 2 6 0)
+    (property "Reference" "U1")
+    (property "Value" "REG")
+    (pad "1" smd rect (at 0 0) (size 1.2 1.2) (layers "F.Cu") (net 1 "VDD_3V3"))
+    (pad "2" smd rect (at 0 2) (size 1.2 1.2) (layers "F.Cu") (net 2 "GND"))
+  )
+  (footprint "Test:Load_0603" (layer "F.Cu") (at 18 6 0)
+    (property "Reference" "U2")
+    (property "Value" "LOAD")
+    (pad "1" smd rect (at 0 0) (size 1.2 1.2) (layers "F.Cu") (net 1 "VDD_3V3"))
+    (pad "2" smd rect (at 0 2) (size 1.2 1.2) (layers "F.Cu") (net 2 "GND"))
+  )
+  (footprint "Resistor_SMD:R_0603" (layer "F.Cu") (at 12 9 90)
+    (property "Reference" "R1")
+    (property "Value" "4.7k")
+    (pad "1" smd rect (at -0.8 0) (size 0.8 0.9) (layers "F.Cu") (net 3 "SIG_EN"))
+    (pad "2" smd rect (at 0.8 0) (size 0.8 0.9) (layers "F.Cu") (net 2 "GND"))
+  )
+  (footprint "Capacitor_SMD:C_0603" (layer "F.Cu") (at 15 9 0)
+    (property "Reference" "C1")
+    (property "Value" "100nF")
+    (pad "1" smd rect (at -0.8 0) (size 0.8 0.9) (layers "F.Cu") (net 3 "SIG_EN"))
+    (pad "2" smd rect (at 0.8 0) (size 0.8 0.9) (layers "F.Cu") (net 2 "GND"))
+  )
+)
+""".strip()
+
+
+@contextmanager
+def _running_bridge(tmp_path: Path) -> Iterator[str]:
+    server = create_bridge_server(
+        host="127.0.0.1",
+        port=0,
+        quiet=True,
+        cache_dir=tmp_path / "_bridge_cache",
+    )
+    host, port = server.server_address[:2]
+
+    def _run() -> None:
+        try:
+            server.serve_forever(poll_interval=0.05)
+        finally:
+            server.server_close()
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
+    try:
+        yield f"http://{host}:{port}"
+    finally:
+        server.shutdown()
+        thread.join(timeout=5.0)
+
+
+def _post_json(
+    base_url: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+    *,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, str], dict[str, Any]]:
+    req_headers = {"Content-Type": "application/json"}
+    if headers:
+        req_headers.update(headers)
+    payload_bytes = json.dumps(body).encode("utf-8") if body is not None else b""
+    req = urllib.request.Request(
+        f"{base_url}{path}",
+        data=payload_bytes,
+        method="POST",
+        headers=req_headers,
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=30.0) as resp:
+            hdrs = {k.lower(): v for k, v in resp.headers.items()}
+            return resp.status, hdrs, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        hdrs = {k.lower(): v for k, v in err.headers.items()}
+        return err.code, hdrs, json.loads(err.read().decode("utf-8"))
+
+
+def test_vcs_lifecycle_branches_tags_locks_and_checkout(tmp_path: Path) -> None:
+    repo_root = tmp_path / "hw_repo"
+    repo_root.mkdir()
+    board_file = repo_root / "board.kicad_pcb"
+    board_file.write_text(KICAD_BASE_BOARD, encoding="utf-8")
+    v1_bytes = board_file.read_bytes()
+
+    with _running_bridge(tmp_path) as base_url:
+        # 1. Status before init
+        st, hdrs, data = _post_json(
+            base_url,
+            "/api/v1/vcs/status",
+            {"repo_root": str(repo_root)},
+        )
+        assert st == 200
+        assert hdrs.get("access-control-allow-origin") == "*"
+        assert hdrs.get("access-control-allow-private-network") == "true"
+        assert data == {
+            "ok": True,
+            "initialized": False,
+            "branch": None,
+            "head_commit": None,
+            "board_status": None,
+            "locks": [],
+            "branches": [],
+            "tags": [],
+        }
+
+        # Non-status VCS calls before init return HTTP 400 with structured error envelope
+        st, _, err = _post_json(base_url, "/api/v1/vcs/log", {"repo_root": str(repo_root)})
+        assert st == 400
+        assert err["ok"] is False
+        assert err["error"]["code"] == "not_initialized"
+        assert isinstance(err["error"]["message"], str)
+        assert isinstance(err["error"]["details"], dict)
+
+        # 2. Init (first + idempotent second call)
+        st, _, init_res = _post_json(
+            base_url,
+            "/api/v1/vcs/init",
+            {"repo_root": str(repo_root), "default_branch": "main"},
+        )
+        assert st == 200
+        assert init_res["ok"] is True
+        assert init_res["repo"]["initialized"] is True
+        assert init_res["repo"]["created"] is True
+        assert init_res["repo"]["branch"] == "main"
+
+        st, _, init_again = _post_json(
+            base_url,
+            "/api/v1/vcs/init",
+            {"repo_root": str(repo_root)},
+        )
+        assert st == 200
+        assert init_again["repo"]["created"] is False
+
+        # Status after init with untracked board
+        st, _, st_res = _post_json(
+            base_url,
+            "/api/v1/vcs/status",
+            {"repo_root": str(repo_root), "board_path": str(board_file)},
+        )
+        assert st == 200
+        assert st_res["initialized"] is True
+        assert st_res["branch"] == "main"
+        assert st_res["head_commit"] is None
+        assert st_res["board_status"]["state"] == "untracked"
+        assert st_res["branches"][0]["name"] == "main"
+
+        # 3. Commit rev 1
+        st, _, c1_res = _post_json(
+            base_url,
+            "/api/v1/vcs/commit",
+            {
+                "repo_root": str(repo_root),
+                "board_path": str(board_file),
+                "message": "Initial rev1 layout",
+                "author": "alice",
+                "metadata": {"ticket": "HW-101"},
+            },
+        )
+        assert st == 200
+        c1 = c1_res["commit"]
+        assert c1["message"] == "Initial rev1 layout"
+        assert c1["metadata"] == {"ticket": "HW-101"}
+
+        # Status is now clean
+        st, _, clean_st = _post_json(
+            base_url,
+            "/api/v1/vcs/status",
+            {"repo_root": str(repo_root), "board_path": "board.kicad_pcb"},
+        )
+        assert st == 200
+        assert clean_st["head_commit"]["commit_id"] == c1["commit_id"]
+        assert clean_st["board_status"]["state"] == "clean"
+
+        # 4. Branches: create, list, switch, duplicate conflict
+        st, _, br_create = _post_json(
+            base_url,
+            "/api/v1/vcs/branches",
+            {
+                "repo_root": str(repo_root),
+                "action": "create",
+                "name": "feat/narrow-trace",
+                "start_ref": "HEAD",
+            },
+        )
+        assert st == 200
+        assert br_create["current_branch"] == "main"
+        assert br_create["result"]["name"] == "feat/narrow-trace"
+        assert {b["name"] for b in br_create["branches"]} == {"main", "feat/narrow-trace"}
+
+        st, _, br_dup = _post_json(
+            base_url,
+            "/api/v1/vcs/branches",
+            {"repo_root": str(repo_root), "action": "create", "name": "feat/narrow-trace"},
+        )
+        assert st == 409
+        assert br_dup["error"]["code"] == "branch_exists"
+
+        st, _, br_sw = _post_json(
+            base_url,
+            "/api/v1/vcs/branches",
+            {"repo_root": str(repo_root), "action": "switch", "name": "feat/narrow-trace"},
+        )
+        assert st == 200
+        assert br_sw["current_branch"] == "feat/narrow-trace"
+
+        # 5. Locks: acquire, conflict (409), commit blocked (409), stale base (409), release
+        st, _, lock_acq = _post_json(
+            base_url,
+            "/api/v1/vcs/locks",
+            {
+                "repo_root": str(repo_root),
+                "action": "acquire",
+                "target": "board.kicad_pcb",
+                "owner": "human:alice",
+                "reason": "Routing VDD_3V3",
+                "ttl_seconds": 1800,
+                "base_sha256": c1["source_sha256"],
+            },
+        )
+        assert st == 200
+        alice_lock = lock_acq["lock"]
+        assert alice_lock["owner"] == "human:alice"
+        assert len(lock_acq["locks"]) == 1
+
+        # Second owner cannot acquire lock -> HTTP 409 lock_conflict
+        st, _, lock_conflict = _post_json(
+            base_url,
+            "/api/v1/vcs/locks",
+            {
+                "repo_root": str(repo_root),
+                "action": "acquire",
+                "target": "board.kicad_pcb",
+                "owner": "agent:bot",
+            },
+        )
+        assert st == 409
+        assert lock_conflict["ok"] is False
+        assert lock_conflict["error"]["code"] == "lock_conflict"
+        assert lock_conflict["error"]["details"]["lock"]["owner"] == "human:alice"
+
+        # Modify board to rev 2
+        board_file.write_text(KICAD_HEAD_BOARD, encoding="utf-8")
+
+        # Another owner cannot commit while locked -> HTTP 409 lock_conflict
+        st, _, commit_blocked = _post_json(
+            base_url,
+            "/api/v1/vcs/commit",
+            {
+                "repo_root": str(repo_root),
+                "board_path": str(board_file),
+                "message": "Unauthorized edit",
+                "author": "bot",
+                "owner": "agent:bot",
+            },
+        )
+        assert st == 409
+        assert commit_blocked["error"]["code"] == "lock_conflict"
+
+        # Alice commits successfully using her active lock token
+        st, _, c2_res = _post_json(
+            base_url,
+            "/api/v1/vcs/commit",
+            {
+                "repo_root": str(repo_root),
+                "board_path": str(board_file),
+                "message": "Rev2 narrow VDD trace + add C1",
+                "author": "alice",
+                "owner": "human:alice",
+                "lock_token": alice_lock["lock_id"],
+                "require_lock": True,
+            },
+        )
+        assert st == 200
+        c2 = c2_res["commit"]
+        assert c2["parent_ids"] == [c1["commit_id"]]
+
+        # Now HEAD moved to c2, while alice_lock is still pinned to c1's base_sha256 -> stale_base!
+        st, _, stale_res = _post_json(
+            base_url,
+            "/api/v1/vcs/commit",
+            {
+                "repo_root": str(repo_root),
+                "board_path": str(board_file),
+                "message": "Commit with stale lock base",
+                "author": "alice",
+                "owner": "human:alice",
+                "lock_token": alice_lock["lock_id"],
+            },
+        )
+        assert st == 409
+        assert stale_res["error"]["code"] == "stale_base"
+        assert stale_res["error"]["details"]["expected_sha256"] == c1["source_sha256"]
+
+        # Wrong owner cannot release lock without force -> HTTP 409
+        st, _, rel_conflict = _post_json(
+            base_url,
+            "/api/v1/vcs/locks",
+            {
+                "repo_root": str(repo_root),
+                "action": "release",
+                "target": "board.kicad_pcb",
+                "owner": "agent:bot",
+            },
+        )
+        assert st == 409
+        assert rel_conflict["error"]["code"] == "lock_conflict"
+
+        # Release by lock_id without target
+        st, _, rel_ok = _post_json(
+            base_url,
+            "/api/v1/vcs/locks",
+            {
+                "repo_root": str(repo_root),
+                "action": "release",
+                "lock_id": alice_lock["lock_id"],
+                "owner": "human:alice",
+            },
+        )
+        assert st == 200
+        assert rel_ok["lock"]["lock_id"] == alice_lock["lock_id"]
+        assert rel_ok["locks"] == []
+
+        # 6. Log
+        st, _, log_res = _post_json(
+            base_url,
+            "/api/v1/vcs/log",
+            {"repo_root": str(repo_root), "limit": 10},
+        )
+        assert st == 200
+        assert log_res["branch"] == "feat/narrow-trace"
+        assert [c["commit_id"] for c in log_res["commits"]] == [c2["commit_id"], c1["commit_id"]]
+
+        # Missing ref -> HTTP 404 ref_not_found
+        st, _, missing_ref = _post_json(
+            base_url,
+            "/api/v1/vcs/log",
+            {"repo_root": str(repo_root), "ref": "does-not-exist"},
+        )
+        assert st == 404
+        assert missing_ref["error"]["code"] == "ref_not_found"
+
+        # 7. Tags: protected tag gate failure (409) + waiver success
+        st, _, tag_fail = _post_json(
+            base_url,
+            "/api/v1/vcs/tags",
+            {
+                "repo_root": str(repo_root),
+                "action": "create",
+                "name": "v1.0-rc1",
+                "ref": "HEAD",
+                "require_checks_passed": True,
+                "required_checks": ["ci/pr-fast"],
+            },
+        )
+        assert st == 409
+        assert tag_fail["error"]["code"] == "tag_gate_failed"
+        assert "ci/pr-fast" in tag_fail["error"]["details"]["missing_checks"]
+
+        st, _, tag_waived = _post_json(
+            base_url,
+            "/api/v1/vcs/tags",
+            {
+                "repo_root": str(repo_root),
+                "action": "create",
+                "name": "v1.0-rc1",
+                "ref": "HEAD",
+                "require_checks_passed": True,
+                "required_checks": ["ci/pr-fast"],
+                "waiver": {
+                    "approved_by": "lead:bob",
+                    "reason": "Prototype bringup",
+                    "expires_on": "2099-12-31",
+                },
+            },
+        )
+        assert st == 200
+        assert tag_waived["tag"]["name"] == "v1.0-rc1"
+        assert tag_waived["tag"]["waiver"]["approved_by"] == "lead:bob"
+        assert len(tag_waived["tags"]) == 1
+
+        # 8. Checkout rev 1 and verify byte-exact restoration
+        restored_path = tmp_path / "restored_v1.kicad_pcb"
+        st, _, co_res = _post_json(
+            base_url,
+            "/api/v1/vcs/checkout",
+            {
+                "repo_root": str(repo_root),
+                "ref": c1["commit_id"],
+                "output_path": str(restored_path),
+            },
+        )
+        assert st == 200
+        assert co_res["checkout"]["verified"] is True
+        assert restored_path.read_bytes() == v1_bytes
+
+
+def test_vcs_diff_visual_diff_ci_run_ledger_and_templates(tmp_path: Path) -> None:
+    repo_root = tmp_path / "ci_repo"
+    repo_root.mkdir()
+    board_v1 = repo_root / "board.kicad_pcb"
+    board_v1.write_text(KICAD_BASE_BOARD, encoding="utf-8")
+
+    with _running_bridge(tmp_path) as base_url:
+        # Init and commit v1 + v2
+        st, _, _ = _post_json(base_url, "/api/v1/vcs/init", {"repo_root": str(repo_root)})
+        assert st == 200
+        st, _, c1_res = _post_json(
+            base_url,
+            "/api/v1/vcs/commit",
+            {
+                "repo_root": str(repo_root),
+                "board_path": str(board_v1),
+                "message": "Base revision",
+            },
+        )
+        assert st == 200
+        c1_id = c1_res["commit"]["commit_id"]
+
+        board_v1.write_text(KICAD_HEAD_BOARD, encoding="utf-8")
+        st, _, c2_res = _post_json(
+            base_url,
+            "/api/v1/vcs/commit",
+            {
+                "repo_root": str(repo_root),
+                "board_path": str(board_v1),
+                "message": "Head revision with narrower VDD trace",
+            },
+        )
+        assert st == 200
+        c2_id = c2_res["commit"]["commit_id"]
+
+        # 9a. Semantic diff compact (include_geometry=False default)
+        st, _, diff_compact = _post_json(
+            base_url,
+            "/api/v1/vcs/diff",
+            {
+                "repo_root": str(repo_root),
+                "base_ref": c1_id,
+                "head_ref": c2_id,
+                "top_k": 5,
+            },
+        )
+        assert st == 200
+        assert diff_compact["ok"] is True
+        assert diff_compact["summary"]["total_changes"] > 0
+        assert len(diff_compact["ecn_items"]) <= 5
+        assert "base_geometry" not in diff_compact
+        assert "head_geometry" not in diff_compact
+        assert "bom_diff" in diff_compact
+        assert "placement_diff" in diff_compact
+        assert "netlist_diff" in diff_compact
+        assert "stackup_diff" in diff_compact
+        assert "layer_diff" in diff_compact
+        assert "base_meta" in diff_compact
+        assert "head_meta" in diff_compact
+
+        # 9b. Semantic diff with include_geometry=True + include_physics=True (ref vs working file)
+        st, _, diff_full = _post_json(
+            base_url,
+            "/api/v1/vcs/diff",
+            {
+                "repo_root": str(repo_root),
+                "base_ref": c1_id,
+                "head_path": str(board_v1),
+                "include_geometry": True,
+                "include_physics": True,
+            },
+        )
+        assert st == 200
+        assert "base_geometry" in diff_full
+        assert "head_geometry" in diff_full
+        assert isinstance(diff_full["base_geometry"]["traces"], list)
+        assert isinstance(diff_full["head_geometry"]["components"], list)
+        assert isinstance(diff_full["physics_attribution"], list)
+        assert any(a["metric"] == "ir_drop_mv" for a in diff_full["physics_attribution"])
+
+        # 9c. Direct file-to-file diff without repo_root
+        standalone_v1 = tmp_path / "standalone_v1.kicad_pcb"
+        standalone_v1.write_text(KICAD_BASE_BOARD, encoding="utf-8")
+        st, _, diff_files = _post_json(
+            base_url,
+            "/api/v1/vcs/diff",
+            {
+                "base_path": str(standalone_v1),
+                "head_path": str(board_v1),
+            },
+        )
+        assert st == 200
+        assert diff_files["summary"]["bom_added"] == 1
+
+        # 10. Visual diff HTML export (inline return_html + disk out_path)
+        st, _, vdiff_inline = _post_json(
+            base_url,
+            "/api/v1/vcs/visual-diff",
+            {
+                "repo_root": str(repo_root),
+                "base_ref": c1_id,
+                "head_ref": c2_id,
+                "base_label": "Rev 1",
+                "head_label": "Rev 2",
+                "title": "Bridge Visual Diff Test",
+                "return_html": True,
+            },
+        )
+        assert st == 200
+        assert vdiff_inline["out_path"] is None
+        assert vdiff_inline["html_bytes"] > 1000
+        assert "Bridge Visual Diff Test" in vdiff_inline["html"]
+        assert "http://" not in vdiff_inline["html"]
+        assert "https://" not in vdiff_inline["html"]
+
+        out_html = tmp_path / "artifacts" / "diff.html"
+        st, _, vdiff_file = _post_json(
+            base_url,
+            "/api/v1/vcs/visual-diff",
+            {
+                "repo_root": str(repo_root),
+                "base_ref": c1_id,
+                "head_ref": c2_id,
+                "out_path": str(out_html),
+                "return_html": False,
+            },
+        )
+        assert st == 200
+        assert vdiff_file["out_path"] == str(out_html)
+        assert "html" not in vdiff_file
+        assert out_html.is_file()
+        assert len(out_html.read_bytes()) == vdiff_file["html_bytes"]
+
+        # 12. CI run with emitters, visual diff artifact, and VCS ledger/check recording
+        ci_out_dir = tmp_path / "ci_out"
+        st, _, ci_res = _post_json(
+            base_url,
+            "/api/v1/ci/run",
+            {
+                "board_path": str(board_v1),
+                "target": "pr-fast",
+                "repo_root": str(repo_root),
+                "base_ref": c1_id,
+                "commit_id": c2_id,
+                "out_dir": str(ci_out_dir),
+                "write_visual_diff": True,
+                "include_emitters": True,
+            },
+        )
+        assert st == 200
+        assert ci_res["ok"] is True
+        report = ci_res["report"]
+        assert report["source_integrity_verified"] is True
+        assert report["target"] == "pr-fast"
+        assert len(report["stages"]) >= 4
+        assert (ci_out_dir / "visual-diff.html").is_file()
+
+        emitters = ci_res["emitters"]
+        sarif_obj = json.loads(emitters["sarif_json"])
+        assert sarif_obj["version"] == "2.1.0"
+        junit_root = ET.fromstring(emitters["junit_xml"])
+        assert junit_root.tag == "testsuites"
+        assert "<!-- eprjphys-ci-report -->" in emitters["pr_comment_md"]
+
+        # 11. Ledger & experiments
+        st, _, ledger_res = _post_json(
+            base_url,
+            "/api/v1/vcs/ledger",
+            {
+                "repo_root": str(repo_root),
+                "action": "ledger",
+                "commit_id": c2_id,
+                "limit": 20,
+            },
+        )
+        assert st == 200
+        assert len(ledger_res["ledger"]) >= 1
+        assert ledger_res["ledger"][-1]["commit_id"] == c2_id
+
+        st, _, exp_rec = _post_json(
+            base_url,
+            "/api/v1/vcs/ledger",
+            {
+                "repo_root": str(repo_root),
+                "action": "record_experiment",
+                "name": "widen-vdd-0.6mm",
+                "base_ref": "HEAD",
+                "params": {"trace_width_mm": 0.6},
+                "metrics": {"worst_ir_drop_mv": 14.2},
+                "notes": "What-if trace widening",
+            },
+        )
+        assert st == 200
+        assert exp_rec["experiment"]["name"] == "widen-vdd-0.6mm"
+
+        st, _, exp_list = _post_json(
+            base_url,
+            "/api/v1/vcs/ledger",
+            {"repo_root": str(repo_root), "action": "experiments"},
+        )
+        assert st == 200
+        assert len(exp_list["experiments"]) == 1
+        assert exp_list["experiments"][0]["name"] == "widen-vdd-0.6mm"
+
+        # 13. CI templates
+        st, _, tpl_all = _post_json(base_url, "/api/v1/ci/templates", {})
+        assert st == 200
+        assert tpl_all["ok"] is True
+        assert "schema_version:" in tpl_all["manifest_yaml"]
+        assert ".github/workflows/eprjphys-ci.yml" in tpl_all["workflows"]
+        assert ".woodpecker.yml" in tpl_all["workflows"]
+        assert ".gitea/workflows/eprjphys-ci.yml" in tpl_all["workflows"]
+
+        st, _, tpl_gh = _post_json(
+            base_url,
+            "/api/v1/ci/templates",
+            {
+                "board_path": "hw/main.epro2",
+                "project_name": "servo-controller",
+                "provider": "github",
+                "target": "tapeout-signoff",
+            },
+        )
+        assert st == 200
+        assert "servo-controller" in tpl_gh["manifest_yaml"]
+        assert "hw/main.epro2" in tpl_gh["manifest_yaml"]
+        assert list(tpl_gh["workflows"].keys()) == [".github/workflows/eprjphys-ci.yml"]
+        assert "tapeout-signoff" in tpl_gh["workflows"][".github/workflows/eprjphys-ci.yml"]
+
+        st, _, tpl_bad = _post_json(
+            base_url,
+            "/api/v1/ci/templates",
+            {"provider": "jenkins"},
+        )
+        assert st == 400
+        assert tpl_bad["ok"] is False
+        assert tpl_bad["error"]["code"] == "bad_request"
+
+
+def test_vcs_ci_security_loopback_and_envelope_framing(tmp_path: Path) -> None:
+    with _running_bridge(tmp_path) as base_url:
+        # Non-loopback Host header must be rejected with HTTP 403
+        st, _, forbidden = _post_json(
+            base_url,
+            "/api/v1/ci/templates",
+            {},
+            headers={"Host": "evil.example.com:49620"},
+        )
+        assert st == 403
+        assert forbidden["ok"] is False
+        assert forbidden["error"]["code"] == "loopback_required"
+
+        # Transparent envelope_json framing works on VCS/CI endpoints
+        st, _, raw_env = _post_json(
+            base_url,
+            "/api/v1/ci/templates",
+            {"provider": "woodpecker"},
+            headers={"X-EprjPhys-Envelope": "1"},
+        )
+        assert st == 200
+        assert "envelope_json" in raw_env
+        unpacked = unpack_envelope(raw_env)
+        assert unpacked["ok"] is True
+        assert ".woodpecker.yml" in unpacked["workflows"]
