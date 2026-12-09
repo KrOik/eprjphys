@@ -1,0 +1,716 @@
+"""Content-addressed canonical EDA archive unpacker for Hardware VCS.
+
+Supports JLC EDA Pro (`.epro2`, `.zip`, `.eprj3`, `.epcb2`, `.epru`) and KiCad
+(`.kicad_pcb`, `.kicad_pro`) boards strictly read-only, reusing `eprjphys.adapters`
+and the JLC zip-bomb/zip-slip guards without duplicating archive security logic.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import zipfile
+from collections.abc import Iterable
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from eprjphys.adapters import load_board
+from eprjphys.adapters.jlc_eprj3 import (
+    _check_zip_archive_metadata,
+    _decode_payload,
+    _iter_guarded_zip_lines,
+    _iter_record_lines,
+    _validate_zip_member,
+    _ZipByteBudget,
+)
+from eprjphys.core.envelope import canonical_json
+from eprjphys.core.ir import BoardGeometry, Point2D
+from eprjphys.core.payload import PREC_MM, quantize_float
+from eprjphys.core.units import OZ_TO_METERS
+
+SNAPSHOT_SCHEMA_VERSION: str = "eprjphys/vcs-snapshot/v1"
+
+_HASH_CHUNK_BYTES: int = 64 * 1024
+_JLC_SUFFIXES: frozenset[str] = frozenset({".epro2", ".zip", ".epcb2", ".epru"})
+_KICAD_SUFFIXES: frozenset[str] = frozenset({".kicad_pcb", ".kicad_pro"})
+
+_CANONICAL_VOLATILE_KEYS: frozenset[str] = frozenset(
+    {
+        "source_path",
+        "source_format",
+        "source_sha256",
+        "canonical_sha256",
+        "timestamp",
+        "timestamp_utc",
+        "created_at",
+        "created_at_utc",
+        "extracted_at",
+        "elapsed_ms",
+        "duration_ms",
+        "durationMs",
+    }
+)
+
+_LCSC_ATTR_KEYS: tuple[str, ...] = (
+    "supplier part",
+    "lcsc",
+    "lcsc part",
+    "lcsc part #",
+    "jlcpcb part #",
+)
+_MANUFACTURER_ATTR_KEYS: tuple[str, ...] = (
+    "manufacturer",
+    "mfr",
+    "mfgr",
+)
+_MPN_ATTR_KEYS: tuple[str, ...] = (
+    "manufacturer part",
+    "mpn",
+    "mfr part",
+    "manufacturer part #",
+)
+_DNP_TRUE_VALUES: frozenset[str] = frozenset({"1", "true", "yes", "y", "dnp", "on"})
+_BOM_FALSE_VALUES: frozenset[str] = frozenset(
+    {"0", "false", "no", "n", "off", "dnp", "none", "exclude"}
+)
+
+
+def compute_file_sha256(path: str | Path) -> str:
+    """Compute a deterministic SHA-256 hex digest for a file or directory (read-only).
+
+    For regular files, hashes exact raw bytes in 64 KiB chunks.
+    For directories (such as `.eprj3` project folders), hashes a deterministic
+    sorted manifest of `(relative_posix_path, byte_size, file_sha256)`.
+    """
+    target = Path(path)
+    if not target.exists():
+        raise FileNotFoundError(f"Board path does not exist: {target}")
+
+    if target.is_file():
+        digest = hashlib.sha256()
+        with target.open("rb") as fh:
+            while True:
+                chunk = fh.read(_HASH_CHUNK_BYTES)
+                if not chunk:
+                    break
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    if target.is_dir():
+        dir_digest = hashlib.sha256()
+        files = sorted(
+            (p for p in target.rglob("*") if p.is_file()),
+            key=lambda p: p.relative_to(target).as_posix(),
+        )
+        for file_path in files:
+            rel = file_path.relative_to(target).as_posix()
+            size = file_path.stat().st_size
+            file_sha = compute_file_sha256(file_path)
+            dir_digest.update(f"{rel}\0{size}\0{file_sha}\n".encode())
+        return dir_digest.hexdigest()
+
+    raise ValueError(f"Unsupported board path type: {target}")
+
+
+def _q(val: float | int, decimals: int = PREC_MM) -> float:
+    q = quantize_float(val, decimals)
+    return 0.0 if q is None else q
+
+
+def _q_point(pt: Point2D) -> list[float]:
+    return [_q(pt[0]), _q(pt[1])]
+
+
+def _q_ring(pts: Iterable[Point2D]) -> list[list[float]]:
+    return [_q_point(pt) for pt in pts]
+
+
+def _bbox_of_points(pts: list[list[float]]) -> list[float]:
+    if not pts:
+        return [0.0, 0.0, 0.0, 0.0]
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    return [_q(min(xs)), _q(min(ys)), _q(max(xs)), _q(max(ys))]
+
+
+def _normalize_angle_deg(angle: float) -> float:
+    norm = float(angle) % 360.0
+    q = _q(norm, PREC_MM)
+    return 0.0 if q >= 360.0 else q
+
+
+def _short_id(prefix: str, key_payload: Any, seen: dict[str, int]) -> str:
+    digest = hashlib.sha256(canonical_json(key_payload).encode("utf-8")).hexdigest()[:10]
+    base = f"{prefix}_{digest}"
+    count = seen.get(base, 0)
+    seen[base] = count + 1
+    return base if count == 0 else f"{base}_{count}"
+
+
+def _strip_volatile(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            k: _strip_volatile(v)
+            for k, v in value.items()
+            if k not in _CANONICAL_VOLATILE_KEYS
+        }
+    if isinstance(value, list):
+        return [_strip_volatile(item) for item in value]
+    return value
+
+
+def canonicalize_snapshot_bytes(snapshot: dict[str, Any]) -> bytes:
+    """Serialize the canonical engineering payload of *snapshot* to UTF-8 JSON bytes.
+
+    Strips envelope and volatile metadata (`source_path`, `source_format`,
+    `source_sha256`, `canonical_sha256`, timestamps, durations) so re-zipping,
+    renaming, or timestamp churn on an unchanged board produces identical bytes.
+    """
+    if "geometry" in snapshot or "board_meta" in snapshot:
+        core_keys = ("schema_version", "board_meta", "stackup", "bom", "netlist", "geometry")
+        payload = {k: _strip_volatile(snapshot[k]) for k in core_keys if k in snapshot}
+    else:
+        payload = _strip_volatile(snapshot)
+    return canonical_json(payload).encode("utf-8")
+
+
+def _first_attr(attrs_ci: dict[str, str], keys: tuple[str, ...]) -> str:
+    for key in keys:
+        val = attrs_ci.get(key, "").strip()
+        if val:
+            return val
+    return ""
+
+
+def _parse_dnp_flag(attrs_ci: dict[str, str]) -> bool:
+    for key in ("dnp", "do not populate"):
+        if key in attrs_ci:
+            val = attrs_ci[key].strip().lower()
+            if val in _DNP_TRUE_VALUES:
+                return True
+    for key in ("add into bom", "bom", "populate", "in bom"):
+        if key in attrs_ci:
+            val = attrs_ci[key].strip().lower()
+            if val in _BOM_FALSE_VALUES:
+                return True
+    return False
+
+
+class _JlcMetadataScanner:
+    """Lightweight read-only scanner for JLC DOCHEAD inventory & extended BOM ATTRs."""
+
+    def __init__(self) -> None:
+        self.decoder = json.JSONDecoder()
+        self.section_inventory: dict[str, int] = {
+            "FOOTPRINT": 0,
+            "PCB": 0,
+            "SCH": 0,
+            "SYMBOL": 0,
+        }
+        self._comp_inline_attrs: dict[str, dict[str, str]] = {}
+        self._attr_records: dict[str, tuple[str, str, str]] = {}
+
+    def ingest_stream(
+        self,
+        stream: Iterable[bytes],
+        *,
+        default_doc_type: str | None,
+    ) -> None:
+        current_doc_type = default_doc_type
+        dec = self.decoder
+
+        for h_str, p_str in _iter_record_lines(stream):
+            try:
+                hdr = json.loads(h_str)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(hdr, dict):
+                continue
+
+            rec_type = hdr.get("type")
+            if rec_type == "DOCHEAD":
+                is_tomb, payload = _decode_payload(dec, p_str)
+                if not is_tomb and isinstance(payload, dict):
+                    doc_type = str(payload.get("docType") or "").strip().upper()
+                    current_doc_type = doc_type or current_doc_type
+                    if current_doc_type:
+                        self.section_inventory[current_doc_type] = (
+                            self.section_inventory.get(current_doc_type, 0) + 1
+                        )
+                continue
+
+            if current_doc_type:
+                self.section_inventory[current_doc_type] = (
+                    self.section_inventory.get(current_doc_type, 0) + 1
+                )
+
+            if current_doc_type != "PCB":
+                continue
+
+            if rec_type == "COMPONENT":
+                comp_id = str(hdr.get("id", ""))
+                is_tomb, payload = _decode_payload(dec, p_str)
+                if is_tomb:
+                    self._comp_inline_attrs.pop(comp_id, None)
+                elif isinstance(payload, dict) and comp_id:
+                    inline = payload.get("attrs")
+                    if isinstance(inline, dict):
+                        self._comp_inline_attrs[comp_id] = {
+                            str(k): str(v) for k, v in inline.items() if v is not None
+                        }
+                    else:
+                        self._comp_inline_attrs.setdefault(comp_id, {})
+            elif rec_type == "ATTR":
+                rid = str(hdr.get("id", ""))
+                is_tomb, payload = _decode_payload(dec, p_str)
+                if is_tomb:
+                    self._attr_records.pop(rid, None)
+                elif isinstance(payload, dict) and rid:
+                    parent_id = str(payload.get("parentId") or "")
+                    key_name = str(payload.get("key") or "")
+                    raw_val = payload.get("value")
+                    val_str = "" if raw_val is None else str(raw_val)
+                    if parent_id and key_name:
+                        self._attr_records[rid] = (parent_id, key_name, val_str)
+
+    def build_component_extensions(self) -> dict[str, dict[str, Any]]:
+        merged: dict[str, dict[str, str]] = {}
+        for comp_id, inline in self._comp_inline_attrs.items():
+            merged[comp_id] = {k.strip().lower(): v for k, v in inline.items()}
+        for parent_id, key_name, val_str in self._attr_records.values():
+            bucket = merged.setdefault(parent_id, {})
+            bucket[key_name.strip().lower()] = val_str
+
+        out: dict[str, dict[str, Any]] = {}
+        for comp_id, attrs_ci in merged.items():
+            out[comp_id] = {
+                "lcsc_part": _first_attr(attrs_ci, _LCSC_ATTR_KEYS),
+                "manufacturer": _first_attr(attrs_ci, _MANUFACTURER_ATTR_KEYS),
+                "mpn": _first_attr(attrs_ci, _MPN_ATTR_KEYS),
+                "dnp": _parse_dnp_flag(attrs_ci),
+                "part_class": attrs_ci.get("jlcpcb part class", "").strip(),
+            }
+        return out
+
+
+def _scan_jlc_metadata(target: Path) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
+    scanner = _JlcMetadataScanner()
+
+    if target.is_dir():
+        epcb_files = sorted(target.rglob("*.epcb2"))
+        if not epcb_files:
+            epru_files = sorted(target.rglob("*.epru"))
+            if epru_files:
+                primary = max(epru_files, key=lambda p: p.stat().st_size)
+                with primary.open("rb") as fh:
+                    scanner.ingest_stream(fh, default_doc_type=None)
+        else:
+            for pattern, doc_type in (
+                ("*.esym2", "SYMBOL"),
+                ("*.esch2", "SCH"),
+                ("*.efoo2", "FOOTPRINT"),
+            ):
+                for member_file in sorted(target.rglob(pattern)):
+                    with member_file.open("rb") as fh:
+                        scanner.ingest_stream(fh, default_doc_type=doc_type)
+            primary = max(epcb_files, key=lambda p: p.stat().st_size)
+            with primary.open("rb") as fh:
+                scanner.ingest_stream(fh, default_doc_type="PCB")
+    elif target.suffix.lower() in (".epro2", ".zip"):
+        with zipfile.ZipFile(target, "r") as zf:
+            infos = zf.infolist()
+            for info in infos:
+                _validate_zip_member(info.filename)
+
+            epru_members = [i for i in infos if i.filename.lower().endswith(".epru")]
+            epcb_members = [i for i in infos if i.filename.lower().endswith(".epcb2")]
+            budget = _ZipByteBudget()
+            if epru_members:
+                primary_info = max(epru_members, key=lambda i: i.file_size)
+                _check_zip_archive_metadata([primary_info])
+                scanner.ingest_stream(
+                    _iter_guarded_zip_lines(zf, primary_info, budget),
+                    default_doc_type=None,
+                )
+            elif epcb_members:
+                primary_info = max(epcb_members, key=lambda i: i.file_size)
+                esym_members = [i for i in infos if i.filename.lower().endswith(".esym2")]
+                esch_members = [i for i in infos if i.filename.lower().endswith(".esch2")]
+                efoo_members = [i for i in infos if i.filename.lower().endswith(".efoo2")]
+                selected = [*esym_members, *esch_members, *efoo_members, primary_info]
+                _check_zip_archive_metadata(selected)
+                for group, doc_type in (
+                    (esym_members, "SYMBOL"),
+                    (esch_members, "SCH"),
+                    (efoo_members, "FOOTPRINT"),
+                ):
+                    for info in sorted(group, key=lambda i: PurePosixPath(i.filename).as_posix()):
+                        scanner.ingest_stream(
+                            _iter_guarded_zip_lines(zf, info, budget),
+                            default_doc_type=doc_type,
+                        )
+                scanner.ingest_stream(
+                    _iter_guarded_zip_lines(zf, primary_info, budget),
+                    default_doc_type="PCB",
+                )
+    else:
+        default_doc = None if target.suffix.lower() == ".epru" else "PCB"
+        with target.open("rb") as fh:
+            scanner.ingest_stream(fh, default_doc_type=default_doc)
+
+    ordered_inventory = {k: scanner.section_inventory[k] for k in sorted(scanner.section_inventory)}
+    return scanner.build_component_extensions(), ordered_inventory
+
+
+def _detect_source_format(target: Path, board: BoardGeometry) -> str:
+    suffix = target.suffix.lower()
+    if board.source_eda == "kicad" or suffix in _KICAD_SUFFIXES:
+        return "kicad-pcb"
+    if target.is_dir():
+        return "jlc-eprj3"
+    if suffix == ".epro2":
+        return "jlc-epro2"
+    if suffix == ".zip":
+        return "jlc-zip"
+    if suffix == ".epcb2":
+        return "jlc-epcb2"
+    if suffix == ".epru":
+        return "jlc-epru"
+    return board.source_eda or "unknown"
+
+
+def _is_jlc_source(target: Path, board: BoardGeometry) -> bool:
+    if board.source_eda == "kicad" or target.suffix.lower() in _KICAD_SUFFIXES:
+        return False
+    if target.is_dir():
+        return any(target.rglob("*.epcb2")) or any(target.rglob("*.epru"))
+    return target.suffix.lower() in _JLC_SUFFIXES or board.source_eda.startswith("jlc")
+
+
+def _via_layer_span(
+    start_layer: str,
+    end_layer: str,
+    copper_order: list[str],
+) -> list[str]:
+    if start_layer in copper_order and end_layer in copper_order:
+        i0 = copper_order.index(start_layer)
+        i1 = copper_order.index(end_layer)
+        lo, hi = min(i0, i1), max(i0, i1)
+        return copper_order[lo : hi + 1]
+    return list(dict.fromkeys(layer for layer in (start_layer, end_layer) if layer))
+
+
+def _build_stackup(board: BoardGeometry) -> list[dict[str, Any]]:
+    ordered = sorted(board.stackup, key=lambda item: (item.index, item.name))
+    result: list[dict[str, Any]] = []
+    for layer in ordered:
+        thickness_mm = _q(layer.thickness_m * 1000.0, decimals=4)
+        copper_oz = (
+            _q(layer.thickness_m / OZ_TO_METERS, decimals=3) if layer.kind == "copper" else None
+        )
+        er = _q(layer.permittivity, decimals=3) if layer.permittivity is not None else None
+        result.append(
+            {
+                "name": layer.name,
+                "kind": layer.kind,
+                "thickness_mm": thickness_mm,
+                "copper_oz": copper_oz,
+                "er": er,
+            }
+        )
+    return result
+
+
+def _build_bom(
+    board: BoardGeometry,
+    comp_ext: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for comp in board.components:
+        ext = comp_ext.get(comp.component_id, {})
+        part_class = comp.part_class or str(ext.get("part_class") or "")
+        items.append(
+            {
+                "refdes": comp.refdes,
+                "value": comp.value,
+                "footprint": comp.footprint,
+                "part_class": part_class,
+                "lcsc_part": str(ext.get("lcsc_part") or ""),
+                "manufacturer": str(ext.get("manufacturer") or ""),
+                "mpn": str(ext.get("mpn") or ""),
+                "dnp": bool(ext.get("dnp", False)),
+                "x_mm": _q(comp.x_mm),
+                "y_mm": _q(comp.y_mm),
+                "rotation_deg": _normalize_angle_deg(comp.angle_deg),
+                "layer": comp.layer,
+            }
+        )
+    items.sort(key=lambda item: (item["refdes"], item["layer"], item["x_mm"], item["y_mm"]))
+    return items
+
+
+def _build_netlist(board: BoardGeometry) -> dict[str, list[str]]:
+    pins_by_net: dict[str, set[str]] = {net: set() for net in board.nets if net}
+    for idx, pad in enumerate(board.pads):
+        if not pad.net:
+            continue
+        if pad.refdes and pad.pin:
+            pin_label = f"{pad.refdes}.{pad.pin}"
+        elif pad.refdes:
+            pin_label = pad.refdes
+        elif pad.pin:
+            pin_label = pad.pin
+        else:
+            pin_label = f"pad_{idx}"
+        pins_by_net.setdefault(pad.net, set()).add(pin_label)
+    return {net: sorted(pins) for net, pins in sorted(pins_by_net.items())}
+
+
+def _build_geometry(board: BoardGeometry) -> dict[str, Any]:
+    copper_order = [layer.name for layer in board.copper_layers()]
+
+    # Outline: exterior ring first, then deterministically sorted cutouts.
+    outline: list[list[list[float]]] = []
+    if board.outline and board.outline.exterior_mm:
+        outline.append(_q_ring(board.outline.exterior_mm))
+        cutouts = [_q_ring(ring) for ring in board.outline.cutouts_mm if ring]
+        cutouts.sort()
+        outline.extend(cutouts)
+
+    # Traces: canonicalize endpoint order for 2-point segments so reversed segments match.
+    trace_rows: list[dict[str, Any]] = []
+    for tr in board.traces:
+        p1 = _q_point(tr.start_mm)
+        p2 = _q_point(tr.end_mm)
+        pts = [p1, p2] if p1 <= p2 else [p2, p1]
+        trace_rows.append(
+            {
+                "net": tr.net,
+                "layer": tr.layer,
+                "width_mm": _q(tr.width_mm),
+                "points": pts,
+            }
+        )
+    trace_rows.sort(key=lambda r: (r["layer"], r["net"], r["width_mm"], r["points"]))
+    seen_traces: dict[str, int] = {}
+    traces = [
+        {
+            "id": _short_id("tr", row, seen_traces),
+            **row,
+        }
+        for row in trace_rows
+    ]
+
+    # Vias
+    via_rows: list[dict[str, Any]] = []
+    for via in board.vias:
+        via_rows.append(
+            {
+                "net": via.net,
+                "x_mm": _q(via.x_mm),
+                "y_mm": _q(via.y_mm),
+                "drill_mm": _q(via.drill_mm),
+                "outer_mm": _q(via.pad_mm),
+                "layers": _via_layer_span(via.start_layer, via.end_layer, copper_order),
+            }
+        )
+    via_rows.sort(
+        key=lambda r: (r["net"], r["x_mm"], r["y_mm"], r["drill_mm"], r["outer_mm"], r["layers"])
+    )
+    seen_vias: dict[str, int] = {}
+    vias = [
+        {
+            "id": _short_id("via", row, seen_vias),
+            **row,
+        }
+        for row in via_rows
+    ]
+
+    # Pads
+    pad_rows: list[dict[str, Any]] = []
+    for pad in board.pads:
+        pad_rows.append(
+            {
+                "refdes": pad.refdes,
+                "pin": pad.pin,
+                "net": pad.net,
+                "layer": pad.layer,
+                "x_mm": _q(pad.x_mm),
+                "y_mm": _q(pad.y_mm),
+                "w_mm": _q(pad.width_mm),
+                "h_mm": _q(pad.height_mm),
+            }
+        )
+    pad_rows.sort(
+        key=lambda r: (
+            r["refdes"],
+            r["pin"],
+            r["layer"],
+            r["net"],
+            r["x_mm"],
+            r["y_mm"],
+            r["w_mm"],
+            r["h_mm"],
+        )
+    )
+    seen_pads: dict[str, int] = {}
+    pads = [
+        {
+            "id": _short_id("pad", row, seen_pads),
+            **row,
+        }
+        for row in pad_rows
+    ]
+
+    # Pours: include PourRegions + standalone CopperPolygons (e.g. FILL regions without a POUR).
+    pour_rows: list[dict[str, Any]] = []
+    covered_pour_keys: set[tuple[str, str]] = set()
+    for pour in board.pours:
+        pts = _q_ring(pour.exterior_mm)
+        if not pts:
+            continue
+        covered_pour_keys.add((pour.layer, pour.net))
+        pour_rows.append(
+            {
+                "net": pour.net,
+                "layer": pour.layer,
+                "bbox_mm": _bbox_of_points(pts),
+                "points": pts,
+            }
+        )
+    for poly in board.polygons:
+        if (poly.layer, poly.net) in covered_pour_keys:
+            continue
+        pts = _q_ring(poly.exterior_mm)
+        if not pts:
+            continue
+        pour_rows.append(
+            {
+                "net": poly.net,
+                "layer": poly.layer,
+                "bbox_mm": _bbox_of_points(pts),
+                "points": pts,
+            }
+        )
+    pour_rows.sort(key=lambda r: (r["layer"], r["net"], r["bbox_mm"], r["points"]))
+    seen_pours: dict[str, int] = {}
+    pours = [
+        {
+            "id": _short_id("pour", row, seen_pours),
+            **row,
+        }
+        for row in pour_rows
+    ]
+
+    # Keepouts
+    keepout_rows: list[dict[str, Any]] = []
+    for ko in board.keepouts:
+        pts = _q_ring(ko.exterior_mm)
+        if not pts:
+            continue
+        keepout_rows.append(
+            {
+                "layer": ko.layer,
+                "points": pts,
+            }
+        )
+    keepout_rows.sort(key=lambda r: (r["layer"], r["points"]))
+    seen_keepouts: dict[str, int] = {}
+    keepouts = [
+        {
+            "id": _short_id("ko", row, seen_keepouts),
+            **row,
+        }
+        for row in keepout_rows
+    ]
+
+    return {
+        "outline": outline,
+        "traces": traces,
+        "vias": vias,
+        "pads": pads,
+        "pours": pours,
+        "keepouts": keepouts,
+    }
+
+
+def extract_board_snapshot(board_path: str | Path) -> dict[str, Any]:
+    """Extract a deterministic, canonical JSON-serializable VCS snapshot from a board.
+
+    Strictly read-only on `board_path`. Supports JLC EDA Pro archives/folders/files
+    (`.epro2`, `.zip`, `.eprj3`, `.epcb2`, `.epru`) and KiCad (`.kicad_pcb`, `.kicad_pro`).
+    """
+    target = Path(board_path)
+    if not target.exists():
+        raise FileNotFoundError(f"Board path does not exist: {target}")
+
+    source_sha256 = compute_file_sha256(target)
+    board = load_board(target)
+    source_format = _detect_source_format(target, board)
+
+    if _is_jlc_source(target, board):
+        comp_ext, section_inventory = _scan_jlc_metadata(target)
+    else:
+        comp_ext = {}
+        unique_fps = {c.footprint for c in board.components if c.footprint}
+        section_inventory = {
+            "FOOTPRINT": len(unique_fps),
+            "PCB": 1,
+            "SCH": 0,
+            "SYMBOL": 0,
+        }
+
+    stackup = _build_stackup(board)
+    bom = _build_bom(board, comp_ext)
+    netlist = _build_netlist(board)
+    geometry = _build_geometry(board)
+
+    raw_bbox = board.bounding_box_mm()
+    if raw_bbox is None:
+        bbox_mm = [0.0, 0.0, 0.0, 0.0]
+        width_mm = 0.0
+        height_mm = 0.0
+    else:
+        bbox_mm = [_q(raw_bbox[0]), _q(raw_bbox[1]), _q(raw_bbox[2]), _q(raw_bbox[3])]
+        width_mm = _q(bbox_mm[2] - bbox_mm[0])
+        height_mm = _q(bbox_mm[3] - bbox_mm[1])
+
+    board_meta: dict[str, Any] = {
+        "name": board.name,
+        "layer_count": len(board.copper_layers()),
+        "bbox_mm": bbox_mm,
+        "width_mm": width_mm,
+        "height_mm": height_mm,
+        "track_count": len(geometry["traces"]),
+        "via_count": len(geometry["vias"]),
+        "pad_count": len(geometry["pads"]),
+        "pour_count": len(geometry["pours"]),
+        "component_count": len(bom),
+        "net_count": len(netlist),
+        "section_inventory": section_inventory,
+        "parse_warnings": sorted(board.parse_warnings),
+    }
+
+    snapshot: dict[str, Any] = {
+        "schema_version": SNAPSHOT_SCHEMA_VERSION,
+        "source_path": target.name,
+        "source_format": source_format,
+        "source_sha256": source_sha256,
+        "canonical_sha256": "",
+        "board_meta": board_meta,
+        "stackup": stackup,
+        "bom": bom,
+        "netlist": netlist,
+        "geometry": geometry,
+    }
+    canonical_bytes = canonicalize_snapshot_bytes(snapshot)
+    snapshot["canonical_sha256"] = hashlib.sha256(canonical_bytes).hexdigest()
+    return snapshot
+
+
+__all__ = [
+    "SNAPSHOT_SCHEMA_VERSION",
+    "canonicalize_snapshot_bytes",
+    "compute_file_sha256",
+    "extract_board_snapshot",
+]

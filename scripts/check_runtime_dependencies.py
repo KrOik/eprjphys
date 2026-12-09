@@ -27,6 +27,7 @@ FORBIDDEN_LAYER_IMPORTS: dict[str, frozenset[str]] = {
     "adapters": frozenset({"solvers", "report", "server", "mcp", "cli"}),
     "patching": frozenset({"report", "server", "mcp", "cli"}),
     "report": frozenset({"server", "mcp", "cli"}),
+    "vcs": frozenset({"server", "mcp", "cli"}),
     "server": frozenset({"mcp", "cli"}),
     "mcp": frozenset({"cli"}),
 }
