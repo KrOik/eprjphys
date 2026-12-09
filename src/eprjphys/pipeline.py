@@ -83,10 +83,14 @@ from eprjphys.patching.generator import (
     ThermalHotspot as PatchThermalHotspot,
 )
 from eprjphys.patching.models import AdditivePatch, PatchKind
+from eprjphys.patching.virtual_apply import VirtualPatchSummary, apply_patches_to_geometry
+from eprjphys.report.board_diff import compute_board_diff, render_board_diff_markdown
 from eprjphys.report.html_report import (
     BeforeAfterComparison,
+    DiffPairTableRow,
     HotspotEntry,
     HtmlReportData,
+    ImpedanceTableRow,
     LayerFieldMap,
     PatchStatusEntry,
     ReturnPathOverlay,
@@ -102,6 +106,7 @@ from eprjphys.solvers.dc_ir_25d import (
     solve_dc_ir_from_board,
 )
 from eprjphys.solvers.electro_thermal import solve_coupled_electro_thermal
+from eprjphys.solvers.impedance import BoardImpedanceReport, scan_board_impedance
 from eprjphys.solvers.return_path import BoardReturnPathReport, scan_board_return_paths
 from eprjphys.solvers.thermal_25d import (
     CoupledElectroThermal25DResult,
@@ -1634,6 +1639,7 @@ def inject_virtual_vias(
         outline=board.outline,
         pours=list(board.pours),
         layer_id_to_name=dict(board.layer_id_to_name),
+        parse_warnings=list(board.parse_warnings),
     )
     return cloned, injected
 
@@ -1708,6 +1714,92 @@ def _compute_delta_metrics(
     return delta
 
 
+def _coerce_what_if_patch(
+    item: AdditivePatch | Mapping[str, Any],
+    *,
+    default_net: str,
+    default_layer: str,
+    index: int,
+) -> AdditivePatch:
+    """Normalize an `AdditivePatch` or dict payload into an `AdditivePatch` for virtual apply."""
+    if isinstance(item, AdditivePatch):
+        if item.net or not default_net:
+            return item
+        return AdditivePatch(
+            patch_id=item.patch_id,
+            kind=item.kind,
+            net=default_net,
+            layer=item.layer or default_layer,
+            params=dict(item.params),
+            rationale=item.rationale,
+            fallback_advice=item.fallback_advice,
+        )
+    if not isinstance(item, Mapping):
+        raise TypeError(f"Unsupported candidate patch spec: {type(item)!r}")
+
+    raw_kind = str(item.get("kind") or "").strip().lower()
+    if not raw_kind:
+        raise ValueError("Candidate patch dict must specify 'kind'.")
+    try:
+        kind = PatchKind(raw_kind)
+    except ValueError as exc:
+        raise ValueError(f"Unsupported candidate patch kind: {raw_kind!r}") from exc
+
+    params: dict[str, Any] = (
+        dict(item["params"]) if isinstance(item.get("params"), Mapping) else {}
+    )
+    for key in (
+        "start_mm",
+        "end_mm",
+        "x_mm",
+        "y_mm",
+        "target_width_mm",
+        "new_width_mm",
+        "width_mm",
+        "current_width_mm",
+        "drill_mm",
+        "pad_mm",
+        "start_layer",
+        "end_layer",
+    ):
+        if key not in params and item.get(key) is not None:
+            params[key] = item[key]
+
+    if "x_mm" not in params and item.get("x_mil") is not None:
+        params["x_mm"] = float(item["x_mil"]) * MIL_TO_MM
+    if "y_mm" not in params and item.get("y_mil") is not None:
+        params["y_mm"] = float(item["y_mil"]) * MIL_TO_MM
+    if "drill_mm" not in params and item.get("hole_mil") is not None:
+        params["drill_mm"] = float(item["hole_mil"]) * MIL_TO_MM
+    if "pad_mm" not in params and item.get("diameter_mil") is not None:
+        params["pad_mm"] = float(item["diameter_mil"]) * MIL_TO_MM
+    if (
+        "target_width_mm" not in params
+        and "new_width_mm" not in params
+        and "width_mm" not in params
+        and item.get("target_width_mil") is not None
+    ):
+        params["target_width_mm"] = float(item["target_width_mil"]) * MIL_TO_MM
+
+    if "start_mm" not in params and isinstance(item.get("start_mil"), (list, tuple)):
+        sm = item["start_mil"]
+        if len(sm) == 2:
+            params["start_mm"] = (float(sm[0]) * MIL_TO_MM, float(sm[1]) * MIL_TO_MM)
+    if "end_mm" not in params and isinstance(item.get("end_mil"), (list, tuple)):
+        em = item["end_mil"]
+        if len(em) == 2:
+            params["end_mm"] = (float(em[0]) * MIL_TO_MM, float(em[1]) * MIL_TO_MM)
+
+    return AdditivePatch(
+        patch_id=str(item.get("patch_id") or f"whatif_patch_{index}"),
+        kind=kind,
+        net=str(item.get("net") or default_net).strip(),
+        layer=str(item.get("layer") or default_layer).strip(),
+        params=params,
+        rationale=str(item.get("rationale") or ""),
+    )
+
+
 @dataclass(slots=True)
 class WhatIfResult:
     before_bundle: BoardAnalysisBundle
@@ -1716,9 +1808,12 @@ class WhatIfResult:
     before_metrics: dict[str, Any]
     after_metrics: dict[str, Any]
     delta_metrics: dict[str, Any]
+    applied_patches_count: int = 0
+    widened_traces_count: int = 0
+    patch_summary: VirtualPatchSummary | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "board_name": self.before_bundle.board.name,
             "net": self.before_bundle.target_net,
             "injected_vias_count": len(self.injected_vias),
@@ -1734,16 +1829,27 @@ class WhatIfResult:
                 }
                 for v in self.injected_vias
             ],
+            "applied_patches_count": int(self.applied_patches_count),
+            "widened_traces_count": int(self.widened_traces_count),
             "before": dict(self.before_metrics),
             "after": dict(self.after_metrics),
             "delta": dict(self.delta_metrics),
         }
+        if self.patch_summary is not None:
+            out["applied_patch_ids"] = list(self.patch_summary.applied_patch_ids)
+            if self.patch_summary.skipped_patches:
+                out["skipped_patches"] = [
+                    {"patch_id": pid, "reason": reason}
+                    for pid, reason in self.patch_summary.skipped_patches
+                ]
+        return out
 
 
 def run_what_if(
     board_or_path: BoardGeometry | Path | str,
-    candidate_vias: Sequence[Mapping[str, Any] | AdditivePatch | Via],
+    candidate_vias: Sequence[Mapping[str, Any] | AdditivePatch | Via] = (),
     *,
+    candidate_patches: Sequence[AdditivePatch | Mapping[str, Any]] | None = None,
     baseline_bundle: BoardAnalysisBundle | None = None,
     net: str | None = None,
     intent: PowerIntent | None = None,
@@ -1766,7 +1872,7 @@ def run_what_if(
     roi_zoom: bool = False,
     roi_dx_mm: float | None = None,
 ) -> WhatIfResult:
-    """Inject candidate vias into an in-memory copy of `BoardGeometry` and compare before/after."""
+    """Apply candidate vias/patches to an in-memory copy of `BoardGeometry` and compare."""
     board = _ensure_board(board_or_path)
     if baseline_bundle is None:
         before_bundle = run_board_analysis(
@@ -1795,13 +1901,65 @@ def run_what_if(
     else:
         before_bundle = baseline_bundle
 
-    virtual_board, injected = inject_virtual_vias(
-        before_bundle.board,
-        candidate_vias,
-        default_net=before_bundle.target_net,
-    )
+    default_layer, _ = _default_via_span(before_bundle.board)
+    via_only_items: list[Mapping[str, Any] | AdditivePatch | Via] = []
+    patches_to_apply: list[AdditivePatch] = []
+    for idx, item in enumerate(candidate_vias):
+        is_widen_patch = (
+            isinstance(item, AdditivePatch) and item.kind == PatchKind.WIDEN_TRACE
+        ) or (
+            isinstance(item, Mapping)
+            and str(item.get("kind") or "").strip().lower() == PatchKind.WIDEN_TRACE.value
+        )
+        if is_widen_patch:
+            assert isinstance(item, (AdditivePatch, Mapping))
+            patches_to_apply.append(
+                _coerce_what_if_patch(
+                    item,
+                    default_net=before_bundle.target_net,
+                    default_layer=default_layer,
+                    index=idx,
+                )
+            )
+        else:
+            via_only_items.append(item)
+
+    if candidate_patches:
+        offset = len(patches_to_apply)
+        for idx, patch_item in enumerate(candidate_patches):
+            patches_to_apply.append(
+                _coerce_what_if_patch(
+                    patch_item,
+                    default_net=before_bundle.target_net,
+                    default_layer=default_layer,
+                    index=offset + idx,
+                )
+            )
+
+    work_board = before_bundle.board
+    injected: list[Via] = []
+    patch_summary: VirtualPatchSummary | None = None
+    widened_traces_count = 0
+    applied_patches_count = 0
+
+    if via_only_items or not patches_to_apply:
+        work_board, injected = inject_virtual_vias(
+            work_board,
+            via_only_items,
+            default_net=before_bundle.target_net,
+        )
+        applied_patches_count += len(injected)
+
+    if patches_to_apply:
+        vias_before_n = len(work_board.vias)
+        work_board, patch_summary = apply_patches_to_geometry(work_board, patches_to_apply)
+        if len(work_board.vias) > vias_before_n:
+            injected.extend(work_board.vias[vias_before_n:])
+        widened_traces_count = int(patch_summary.widened_traces)
+        applied_patches_count += len(patch_summary.applied_patch_ids)
+
     after_bundle = run_board_analysis(
-        virtual_board,
+        work_board,
         net=before_bundle.target_net,
         intent=intent,
         intent_path=intent_path,
@@ -1834,6 +1992,9 @@ def run_what_if(
         before_metrics=before_m,
         after_metrics=after_m,
         delta_metrics=delta_m,
+        applied_patches_count=applied_patches_count,
+        widened_traces_count=widened_traces_count,
+        patch_summary=patch_summary,
     )
 
 
@@ -2784,6 +2945,7 @@ def build_html_report_data(
     after_bundle: BoardAnalysisBundle | None = None,
     comparison: BeforeAfterComparison | None = None,
     ambient_temp_c: float = 25.0,
+    impedance_report: BoardImpedanceReport | None = None,
 ) -> HtmlReportData:
     ir = bundle.ir_result
     x_min = float(ir.x_coords_mm[0] - 0.5 * ir.dx_mm)
@@ -2901,6 +3063,50 @@ def build_html_report_data(
             downgrade_advice=list(patch_result.downgrade_advice),
         )
 
+    resolved_imp = impedance_report
+    if resolved_imp is None and bundle.return_path_report is not None:
+        resolved_imp = scan_board_impedance(bundle.board)
+
+    impedance_rows: list[ImpedanceTableRow] = []
+    diff_pair_rows: list[DiffPairTableRow] = []
+    if resolved_imp is not None:
+        impedance_rows = [
+            ImpedanceTableRow(
+                net=c.net,
+                layer=c.layer,
+                topology=c.topology,
+                width_mm=c.width_mm,
+                z0_ohm=c.z0_ohm,
+                target_z0_ohm=c.target_z0_ohm,
+                deviation_pct=c.deviation_pct,
+                length_mm=c.length_mm,
+                delay_ps=c.delay_ps,
+                passed=c.passed,
+                max_step_ohm=c.max_step_ohm,
+                note=c.note,
+            )
+            for c in resolved_imp.single_ended_checks
+        ]
+        diff_pair_rows = [
+            DiffPairTableRow(
+                pair_name=c.pair_name,
+                pos_net=c.pos_net,
+                neg_net=c.neg_net,
+                layer=c.layer,
+                width_mm=c.width_mm,
+                gap_mm=float(c.gap_mm) if c.gap_mm is not None else float("nan"),
+                z_diff_ohm=c.z_diff_ohm,
+                target_z_diff_ohm=c.target_z_diff_ohm,
+                deviation_pct=c.deviation_pct,
+                length_skew_mm=c.length_skew_mm,
+                delay_skew_ps=c.delay_skew_ps,
+                max_skew_ps=c.max_skew_ps,
+                passed=c.passed,
+                note=c.note,
+            )
+            for c in resolved_imp.diff_pair_checks
+        ]
+
     return HtmlReportData(
         board_name=bundle.board.name,
         layers=layers,
@@ -2909,6 +3115,9 @@ def build_html_report_data(
         return_path_overlays=rp_overlays,
         comparison=resolved_comp,
         ambient_temp_c=ambient_temp_c,
+        impedance_rows=impedance_rows,
+        diff_pair_rows=diff_pair_rows,
+        parse_warnings=list(bundle.board.parse_warnings),
     )
 
 
@@ -3172,10 +3381,16 @@ def run_report(
         top_n=top_n,
     )
     patch_res = generate_patches_for_bundle(bundle)
+    imp_report = (
+        None
+        if skip_return_path
+        else scan_board_impedance(bundle.board, top_n=max(int(top_n), 20))
+    )
     report_data = build_html_report_data(
         bundle,
         patch_result=patch_res,
         ambient_temp_c=ambient_temp_c,
+        impedance_report=imp_report,
     )
     written = write_interactive_html_report(report_data, output_html)
     ir = bundle.ir_result
@@ -3201,12 +3416,18 @@ def run_report(
         rp = bundle.return_path_report
         compact["return_path_passed"] = rp.passed
         compact["return_path_crossings"] = len(rp.crossings)
+    if imp_report is not None:
+        compact["impedance_passed"] = imp_report.passed
+        compact["impedance_violations"] = imp_report.violations_count
+    if bundle.board.parse_warnings:
+        compact["parse_warnings"] = list(bundle.board.parse_warnings)
     return compact_value(
         compact,
         omit_defaults={
             "via_overloaded_count": 0,
             "downgrade_advice_count": 0,
             "return_path_crossings": 0,
+            "impedance_violations": 0,
         },
         keep_keys=frozenset(
             {
@@ -3221,10 +3442,149 @@ def run_report(
                 "output_html",
                 "electro_thermal_converged",
                 "return_path_passed",
+                "impedance_passed",
             }
         ),
         float_decimals=4,
     )
+
+
+def run_impedance_scan(
+    board_path: Path | str,
+    *,
+    nets: Sequence[str] | None = None,
+    default_er: float = 4.2,
+    se_target_ohm: float = 50.0,
+    tolerance_pct: float = 10.0,
+    max_skew_ps: float = 15.0,
+    top_n: int = 20,
+    out_json: Path | None = None,
+    pretty: bool = False,
+) -> dict[str, Any]:
+    """Run full-board quasi-static SI impedance & differential-pair skew scan."""
+    board = load_board_cached(Path(board_path))
+    report = scan_board_impedance(
+        board,
+        nets=nets,
+        default_er=default_er,
+        se_target_ohm=se_target_ohm,
+        tolerance_pct=tolerance_pct,
+        max_skew_ps=max_skew_ps,
+        top_n=top_n,
+    )
+    summary = report.to_compact_dict(top_n=top_n)
+    if board.parse_warnings:
+        summary["parse_warnings"] = list(board.parse_warnings)
+    if out_json is not None:
+        json_path = Path(out_json)
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(
+            dumps_canonical(summary, pretty=pretty) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        summary["out_json"] = normalize_path_str(json_path)
+    return summary
+
+
+def run_board_diff(
+    before_board_path: Path | str,
+    after_board_path: Path | str,
+    *,
+    intent_path: Path | str | None = None,
+    dx_mm: float = 0.5,
+    coupled: bool = False,
+    ambient_temp_c: float = 25.0,
+    include_loop_gnd: bool = False,
+    include_return_path: bool = True,
+    include_impedance: bool = True,
+    max_rails: int = 20,
+    drop_regression_tol_mv: float = 1.0,
+    temp_regression_tol_c: float = 1.0,
+    top_n: int = 20,
+    out_markdown: Path | None = None,
+    out_json: Path | None = None,
+    pretty: bool = False,
+) -> dict[str, Any]:
+    """Compare two board revisions across rails, return-path splits, and SI impedance."""
+    before_p = Path(before_board_path)
+    after_p = Path(after_board_path)
+    before_board = load_board_cached(before_p)
+    after_board = load_board_cached(after_p)
+    resolved_intent_path = Path(intent_path) if intent_path is not None else None
+
+    before_scan = scan_all_rails(
+        before_board,
+        intent_path=resolved_intent_path,
+        dx_mm=dx_mm,
+        coupled=coupled,
+        ambient_temp_c=ambient_temp_c,
+        include_loop_gnd=include_loop_gnd,
+        max_rails=max_rails,
+    )
+    after_scan = scan_all_rails(
+        after_board,
+        intent_path=resolved_intent_path,
+        dx_mm=dx_mm,
+        coupled=coupled,
+        ambient_temp_c=ambient_temp_c,
+        include_loop_gnd=include_loop_gnd,
+        max_rails=max_rails,
+    )
+
+    before_rp_crossings: int | None = None
+    after_rp_crossings: int | None = None
+    if include_return_path:
+        before_rp_crossings = len(scan_board_return_paths(before_board).crossings)
+        after_rp_crossings = len(scan_board_return_paths(after_board).crossings)
+
+    before_imp_violations: int | None = None
+    after_imp_violations: int | None = None
+    if include_impedance:
+        before_imp_violations = int(
+            scan_board_impedance(before_board, top_n=top_n).violations_count
+        )
+        after_imp_violations = int(
+            scan_board_impedance(after_board, top_n=top_n).violations_count
+        )
+
+    diff = compute_board_diff(
+        before_scan.to_dict(),
+        after_scan.to_dict(),
+        before_board_name=before_board.name or before_p.name,
+        after_board_name=after_board.name or after_p.name,
+        before_return_crossings=before_rp_crossings,
+        after_return_crossings=after_rp_crossings,
+        before_impedance_violations=before_imp_violations,
+        after_impedance_violations=after_imp_violations,
+        before_parse_warnings=len(before_board.parse_warnings),
+        after_parse_warnings=len(after_board.parse_warnings),
+        drop_regression_tol_mv=drop_regression_tol_mv,
+        temp_regression_tol_c=temp_regression_tol_c,
+    )
+    summary = diff.to_compact_dict(top_n=top_n)
+
+    if out_markdown is not None:
+        md_path = Path(out_markdown)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(
+            render_board_diff_markdown(diff, max_rows=top_n),
+            encoding="utf-8",
+            newline="\n",
+        )
+        summary["out_markdown"] = normalize_path_str(md_path)
+
+    if out_json is not None:
+        json_path = Path(out_json)
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(
+            dumps_canonical(summary, pretty=pretty) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        summary["out_json"] = normalize_path_str(json_path)
+
+    return summary
 
 
 def run_patch(
@@ -3390,8 +3750,10 @@ __all__ = [
     "run_analyze",
     "run_bench",
     "run_board_analysis",
+    "run_board_diff",
     "run_doctor",
     "run_draft_intent",
+    "run_impedance_scan",
     "run_patch",
     "run_recheck",
     "run_report",

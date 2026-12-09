@@ -84,6 +84,15 @@ _HUNDRED_OHM_TOKEN_RE = re.compile(
 )
 # Bare USB 2.0 data pair names: "D" (from D+/D-), "DP/DM", "D+/D-", "<prefix>_D".
 _USB_DATA_PAIR_RE = re.compile(r"^(?:.*[_\-])?D$|^D[P+]/D[M\-]$", re.I)
+_USB_DP_SUFFIX_RE = re.compile(r"(?:^|[_\-.\d])DP\d*$", re.I)
+_USB_DM_SUFFIX_RE = re.compile(r"(?:^|[_\-.\d])DM\d*$", re.I)
+_USB_DPLUS_SUFFIX_RE = re.compile(r"(?:^|[_\-.\d])D\+$", re.I)
+_USB_DMINUS_SUFFIX_RE = re.compile(r"(?:^|[_\-.\d])D-$", re.I)
+# Active-low DC control nets ending in _N without a _P differential partner.
+_ACTIVE_LOW_CONTROL_NET_RE = re.compile(
+    r"(?:^|[_\-\s/])(?:EN|RST|RESET|INT|IRQ|CS|FAULT|PG|SHDN|ALERT|WP|OE)\d*_N$",
+    re.I,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -447,14 +456,40 @@ def detect_differential_pairs(net_names: Sequence[str]) -> list[tuple[str, str, 
     return pairs
 
 
-def infer_target_diff_impedance_ohm(pair_name: str) -> float:
+def _is_active_low_control_net(net: str) -> bool:
+    """Return True for active-low DC control nets (e.g. EN_N, RST_N, *_CS_N)."""
+    return bool(_ACTIVE_LOW_CONTROL_NET_RE.search(net.strip()))
+
+
+def infer_target_diff_impedance_ohm(
+    pair_name: str,
+    pos_net: str = "",
+    neg_net: str = "",
+) -> float:
     """90 ohm for USB data pairs, 100 ohm for ETH/HDMI/PCIe/MIPI/LVDS/DDR/SerDes & default."""
     name = pair_name.strip()
-    if _USB_TOKEN_RE.search(name):
+    pos = pos_net.strip()
+    neg = neg_net.strip()
+    combined = " ".join(part for part in (name, pos, neg) if part)
+    if _USB_TOKEN_RE.search(combined):
         return 90.0
-    if _HUNDRED_OHM_TOKEN_RE.search(name):
+    if _HUNDRED_OHM_TOKEN_RE.search(combined):
         return 100.0
     if _USB_DATA_PAIR_RE.search(name):
+        return 90.0
+    if pos and neg:
+        if (_USB_DP_SUFFIX_RE.search(pos) and _USB_DM_SUFFIX_RE.search(neg)) or (
+            _USB_DP_SUFFIX_RE.search(neg) and _USB_DM_SUFFIX_RE.search(pos)
+        ):
+            return 90.0
+        if (_USB_DPLUS_SUFFIX_RE.search(pos) and _USB_DMINUS_SUFFIX_RE.search(neg)) or (
+            _USB_DPLUS_SUFFIX_RE.search(neg) and _USB_DMINUS_SUFFIX_RE.search(pos)
+        ):
+            return 90.0
+    elif pos:
+        if _USB_DP_SUFFIX_RE.search(pos) or _USB_DPLUS_SUFFIX_RE.search(pos):
+            return 90.0
+    elif neg and (_USB_DM_SUFFIX_RE.search(neg) or _USB_DMINUS_SUFFIX_RE.search(neg)):
         return 90.0
     return 100.0
 
@@ -738,6 +773,7 @@ def _build_se_check(
     target: float,
     tolerance_pct: float,
     diff_member: bool,
+    incomplete_diff_member: bool = False,
 ) -> tuple[ImpedanceTraceCheck, float]:
     lengths = np.asarray(stats.lengths)
     z0s = np.asarray(stats.z0s)
@@ -767,6 +803,9 @@ def _build_se_check(
     if diff_member:
         passed = not step_bad
         notes.append("diff-pair member; impedance judged by differential check")
+    elif incomplete_diff_member:
+        passed = not step_bad
+        notes.append("incomplete differential pair (mate unrouted)")
     else:
         passed = not (dev_bad or step_bad)
         if dev_bad:
@@ -779,7 +818,9 @@ def _build_se_check(
         notes.append(geom.note)
 
     severity = max(
-        0.0 if diff_member else abs(deviation) / max(tolerance_pct, 1.0e-9),
+        0.0
+        if (diff_member or incomplete_diff_member)
+        else abs(deviation) / max(tolerance_pct, 1.0e-9),
         step / max(step_limit, 1.0e-9),
     )
     check = ImpedanceTraceCheck(
@@ -825,7 +866,7 @@ def _build_diff_check(
     max_skew_ps: float,
     min_coupled_ratio: float,
 ) -> tuple[DiffPairCheck, float]:
-    target = infer_target_diff_impedance_ohm(pair_name)
+    target = infer_target_diff_impedance_ohm(pair_name, pos.net, neg.net)
 
     # Layer where the pair runs together the longest.
     shared_layers = sorted(set(pos.layer_lengths) & set(neg.layer_lengths))
@@ -1000,14 +1041,36 @@ def scan_board_impedance(
             traces_by_net.setdefault(seg.net, []).append(seg)
     routed = sorted(traces_by_net)
 
+    all_board_nets = sorted(
+        set(routed)
+        | set(board.nets)
+        | {p.net for p in board.pads if p.net}
+        | {v.net for v in board.vias if v.net}
+        | {poly.net for poly in board.polygons if poly.net}
+    )
+
     if nets is not None:
-        candidates = sorted({n for n in nets if n in traces_by_net})
+        requested = sorted({n for n in nets if n})
+        candidates = sorted({n for n in requested if n in traces_by_net})
         pairs = detect_differential_pairs(candidates)
+        routed_pair_members = {n for _, p, q in pairs for n in (p, q)}
+        remaining_nets = sorted(
+            (set(all_board_nets) | set(requested)) - routed_pair_members
+        )
+        unrouted_mate_pairs = detect_differential_pairs(remaining_nets)
     else:
         pairs = detect_differential_pairs(routed)
-        pair_members = {n for _, p, q in pairs for n in (p, q)}
+        routed_pair_members = {n for _, p, q in pairs for n in (p, q)}
+        remaining_nets = [n for n in all_board_nets if n not in routed_pair_members]
+        unrouted_mate_pairs = detect_differential_pairs(remaining_nets)
+        all_pair_members = routed_pair_members | {
+            n for _, p, q in unrouted_mate_pairs for n in (p, q)
+        }
         candidates = sorted(
-            n for n in routed if n in pair_members or is_high_speed_net(n, board)
+            n
+            for n in routed
+            if n in all_pair_members
+            or (is_high_speed_net(n, board) and not _is_active_low_control_net(n))
         )
 
     ctx = _ScanContext(board, default_er)
@@ -1022,6 +1085,16 @@ def scan_board_impedance(
     ]
     diff_members = {n for _, p, q in active_pairs for n in (p, q)}
 
+    incomplete_diff_members: set[str] = set()
+    for _, p, q in (*pairs, *unrouted_mate_pairs):
+        p_ok = p in stats_by_net
+        q_ok = q in stats_by_net
+        if p_ok == q_ok:
+            continue
+        present, missing = (p, q) if p_ok else (q, p)
+        if missing not in traces_by_net or (nets is None) or (missing in candidates):
+            incomplete_diff_members.add(present)
+
     se_ranked: list[tuple[ImpedanceTraceCheck, float]] = []
     for net in sorted(stats_by_net):
         se_ranked.append(
@@ -1031,6 +1104,7 @@ def scan_board_impedance(
                 target=se_target_ohm,
                 tolerance_pct=tolerance_pct,
                 diff_member=net in diff_members,
+                incomplete_diff_member=net in incomplete_diff_members,
             )
         )
 

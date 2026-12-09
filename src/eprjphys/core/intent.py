@@ -264,8 +264,7 @@ def _guess_voltage_from_net_name(net: str) -> float | None:
                 val = float(match.group(1))
         except ValueError:
             continue
-        if 0.3 <= val <= 100.0:
-            return val
+        return val if 0.3 <= val <= 100.0 else None
     for pattern, volts in _NAMED_RAIL_VOLTAGES:
         if pattern.search(upper):
             return volts

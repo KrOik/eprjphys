@@ -438,3 +438,23 @@ def test_render_markdown() -> None:
 def test_rejects_non_mapping() -> None:
     with pytest.raises(TypeError):
         compute_board_diff([], {})  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("net", "expected"),
+    [
+        ("VBUS_120V", None),
+        ("VBAT_0V1", None),
+        ("VBUS_0.2V", None),
+        ("VDDIO_250V", None),
+        ("VBUS_IN", 5.0),
+        ("VBAT", 3.7),
+        ("VBUS_20V", 20.0),
+        ("VDDIO_1V8", 1.8),
+    ],
+)
+def test_out_of_range_explicit_voltage_does_not_fall_back_to_named_rail(
+    net: str, expected: float | None
+) -> None:
+    assert _guess_voltage_from_net_name(net) == expected
+

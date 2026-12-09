@@ -408,3 +408,120 @@ def test_scan_public_mini_4layer_fixture() -> None:
     assert dumps_canonical(report.to_compact_dict()) == dumps_canonical(
         scan_board_impedance(load_jlc_board(MINI_EPRJ3)).to_compact_dict()
     )
+
+
+# ---------------------------------------------------------------------------
+# V0.3 Wave 2 SI heuristic & Codex P1 regressions
+# ---------------------------------------------------------------------------
+def test_infer_target_diff_impedance_usb_dp_dm_without_usb_token() -> None:
+    # Single-arg backward compatibility.
+    assert infer_target_diff_impedance_ohm("USB") == 90.0
+    assert infer_target_diff_impedance_ohm("DS5") == 100.0
+    # USB 2.0 pairs lacking "USB" in stem infer 90 ohm from _DP/_DM or D+/D-.
+    assert infer_target_diff_impedance_ohm("DS5", "DS5_DP", "DS5_DM") == 90.0
+    assert infer_target_diff_impedance_ohm("PORT1", pos_net="PORT1_D+", neg_net="PORT1_D-") == 90.0
+    # 100-ohm protocol families still take precedence over generic suffixes.
+    assert infer_target_diff_impedance_ohm("HDMI_D0", "HDMI_D0_DP", "HDMI_D0_DM") == 100.0
+    assert infer_target_diff_impedance_ohm("MIPI", "MIPI_DP", "MIPI_DN") == 100.0
+    assert infer_target_diff_impedance_ohm("LED", "LED+", "LED-") == 100.0
+
+    # End-to-end scan uses pos_net/neg_net when inferring 90 ohm for DS5_DP/DS5_DM.
+    board = BoardGeometry(
+        name="usb_hub",
+        stackup=_stackup_4layer(4.2),
+        traces=[
+            _seg("DS5_DP", (0.0, 10.0), (25.0, 10.0), 0.2),
+            _seg("DS5_DM", (0.0, 10.3), (25.0, 10.3), 0.2),
+        ],
+    )
+    report = scan_board_impedance(board)
+    assert len(report.diff_pair_checks) == 1
+    dp = report.diff_pair_checks[0]
+    assert dp.pair_name == "DS5"
+    assert dp.target_z_diff_ohm == 90.0
+    assert dp.passed
+
+
+def test_active_low_control_nets_excluded_unless_explicit_or_paired() -> None:
+    control_nets = [
+        "EN_N",
+        "BUCK_EN_N",
+        "RST_N",
+        "MCU_RST_N",
+        "SYS_RESET_N",
+        "PMIC_INT_N",
+        "ETH_IRQ_N",
+        "SPI_CS_N",
+        "USB_FAULT_N",
+        "BUCK_PG_N",
+        "AMP_SHDN_N",
+        "INA_ALERT_N",
+        "EEPROM_WP_N",
+        "BUF_OE_N",
+    ]
+    traces = [
+        _seg(net, (0.0, float(idx) * 2.0), (20.0, float(idx) * 2.0), 0.12)
+        for idx, net in enumerate(control_nets)
+    ]
+    # Add a true SE high-speed clock and a legitimately paired _P/_N control-like stem.
+    traces.extend(
+        [
+            _seg("SYS_CLK", (0.0, 40.0), (25.0, 40.0), 0.36),
+            _seg("FOO_EN_P", (0.0, 50.0), (25.0, 50.0), 0.2),
+            _seg("FOO_EN_N", (0.0, 50.35), (25.0, 50.35), 0.2),
+        ]
+    )
+    board = BoardGeometry(name="ctrl_filter", stackup=_stackup_4layer(4.2), traces=traces)
+
+    default_report = scan_board_impedance(board)
+    for net in control_nets:
+        assert net not in default_report.scanned_nets
+    assert set(default_report.scanned_nets) == {"SYS_CLK", "FOO_EN_P", "FOO_EN_N"}
+    assert [dp.pair_name for dp in default_report.diff_pair_checks] == ["FOO_EN"]
+    assert default_report.passed
+
+    # Explicit nets=... still scans active-low control nets when requested.
+    explicit_report = scan_board_impedance(board, nets=["MCU_RST_N", "SPI_CS_N"])
+    assert explicit_report.scanned_nets == ["MCU_RST_N", "SPI_CS_N"]
+
+
+def test_incomplete_diff_pair_unrouted_mate_not_failing_se() -> None:
+    from eprjphys.core.ir import Pad
+
+    board = BoardGeometry(
+        name="incomplete_pair",
+        stackup=_stackup_4layer(4.2),
+        nets={
+            "DS5_DP": NetInfo("DS5_DP"),
+            "DS5_DM": NetInfo("DS5_DM"),  # present on board, but unrouted
+            "PCIE_TX1_P": NetInfo("PCIE_TX1_P"),
+            "STEP_DP": NetInfo("STEP_DP"),
+            "STEP_DM": NetInfo("STEP_DM"),
+        },
+        pads=[
+            Pad("U1", "1", "PCIE_TX1_N", "TopLayer", 10.0, 20.0, 0.5, 0.5),  # unrouted mate
+        ],
+        traces=[
+            # Narrow ~75 ohm trace: would fail 50 ohm SE if not recognized as incomplete diff pair.
+            _seg("DS5_DP", (0.0, 5.0), (20.0, 5.0), 0.12),
+            _seg("PCIE_TX1_P", (0.0, 15.0), (20.0, 15.0), 0.12),
+            # Incomplete pair WITH a mid-net impedance step still flags the step.
+            _seg("STEP_DP", (0.0, 25.0), (10.0, 25.0), 0.36),
+            _seg("STEP_DP", (10.0, 25.0), (20.0, 25.0), 0.12),
+        ],
+    )
+    report = scan_board_impedance(board)
+    by_net = {c.net: c for c in report.single_ended_checks}
+    assert report.diff_pair_checks == []
+
+    for net in ("DS5_DP", "PCIE_TX1_P"):
+        chk = by_net[net]
+        assert chk.passed is True
+        assert "incomplete differential pair (mate unrouted)" in chk.note
+
+    step_chk = by_net["STEP_DP"]
+    assert step_chk.passed is False
+    assert "incomplete differential pair (mate unrouted)" in step_chk.note
+    assert "step" in step_chk.note
+    assert report.violations_count == 1
+
