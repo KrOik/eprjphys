@@ -73,6 +73,8 @@ from eprjphys.core.payload import (
     PREC_MIL,
     PREC_MM,
     PREC_MV,
+    PREC_PCT,
+    PREC_RATIO,
     PREC_TEMP_C,
     PREC_V,
     dumps_canonical,
@@ -88,7 +90,8 @@ from eprjphys.patching.generator import (
 from eprjphys.patching.generator import (
     ThermalHotspot as PatchThermalHotspot,
 )
-from eprjphys.patching.models import PatchKind
+from eprjphys.patching.models import AdditivePatch, PatchKind
+from eprjphys.patching.virtual_apply import apply_patches_to_geometry
 from eprjphys.pipeline import (
     BoardAnalysisBundle,
     _bundle_metrics_dict,
@@ -140,6 +143,12 @@ from eprjphys.solvers.dc_ir_25d import (
     DcIr25DResult,
     ViaCurrentResult,
 )
+from eprjphys.solvers.impedance import (
+    BoardImpedanceReport,
+    DiffPairCheck,
+    ImpedanceTraceCheck,
+    scan_board_impedance,
+)
 from eprjphys.solvers.plugin_contract import board_geometry_to_dict
 from eprjphys.solvers.return_path import (
     BoardReturnPathCrossing,
@@ -184,8 +193,16 @@ MAX_CURRENT_A: float = 1000.0
 MIN_AMBIENT_TEMP_C: float = -50.0
 MAX_AMBIENT_TEMP_C: float = 200.0
 CACHE_ITEM_CAP: int = 200
-CACHE_SCHEMA_VERSION: str = f"{__version__}:bridge_v2"
+CACHE_SCHEMA_VERSION: str = f"{__version__}:bridge_v3"
 MAX_CONCURRENT_SOLVES: int = 2
+
+DEFAULT_IMPEDANCE_ER: float = 4.2
+DEFAULT_SE_TARGET_OHM: float = 50.0
+DEFAULT_IMPEDANCE_TOL_PCT: float = 10.0
+DEFAULT_MAX_SKEW_PS: float = 15.0
+DEFAULT_IMPEDANCE_TOP_N: int = 20
+_IMPEDANCE_PREC_OHM: int = 3
+_IMPEDANCE_PREC_PS: int = 3
 
 _NATIVE_VIA_PATCH_KINDS: frozenset[PatchKind] = frozenset(
     {
@@ -318,6 +335,37 @@ class _ReturnPathCache:
             return rep
 
     def put(self, geometry_hash: str, report: BoardReturnPathReport) -> None:
+        with self._lock:
+            self._entries[geometry_hash] = report
+            self._entries.move_to_end(geometry_hash)
+            while len(self._entries) > self._max_entries:
+                self._entries.popitem(last=False)
+
+    def clear(self, geometry_hash: str | None = None) -> int:
+        with self._lock:
+            if geometry_hash is None:
+                count = len(self._entries)
+                self._entries.clear()
+                return count
+            return 1 if self._entries.pop(geometry_hash, None) is not None else 0
+
+
+class _ImpedanceCache:
+    """Thread-safe LRU cache of default-parameter impedance reports keyed by `geometry_hash`."""
+
+    def __init__(self, max_entries: int = 16) -> None:
+        self._max_entries = max(1, int(max_entries))
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[str, BoardImpedanceReport] = OrderedDict()
+
+    def get(self, geometry_hash: str) -> BoardImpedanceReport | None:
+        with self._lock:
+            rep = self._entries.get(geometry_hash)
+            if rep is not None:
+                self._entries.move_to_end(geometry_hash)
+            return rep
+
+    def put(self, geometry_hash: str, report: BoardImpedanceReport) -> None:
         with self._lock:
             self._entries[geometry_hash] = report
             self._entries.move_to_end(geometry_hash)
@@ -875,6 +923,140 @@ def _build_heatmaps_payload_from_dicts(
     return heatmaps
 
 
+def _serialize_se_impedance_check(check: ImpedanceTraceCheck) -> dict[str, Any]:
+    wx, wy = float(check.worst_point_mm[0]), float(check.worst_point_mm[1])
+    return {
+        "net": check.net,
+        "layer": check.layer,
+        "layer_display": layer_display_name(check.layer),
+        "topology": check.topology,
+        "width_mm": _q0(check.width_mm, PREC_MM),
+        "dielectric_h_mm": _q0(check.dielectric_h_mm, PREC_MM),
+        "copper_thickness_um": _q0(check.copper_thickness_um, 2),
+        "er": _q0(check.er, 3),
+        "z0_ohm": _q0(check.z0_ohm, _IMPEDANCE_PREC_OHM),
+        "target_z0_ohm": _q0(check.target_z0_ohm, _IMPEDANCE_PREC_OHM),
+        "deviation_pct": _q0(check.deviation_pct, 3),
+        "eps_eff": _q0(check.eps_eff, 4),
+        "length_mm": _q0(check.length_mm, PREC_MM),
+        "delay_ps": _q0(check.delay_ps, _IMPEDANCE_PREC_PS),
+        "passed": bool(check.passed),
+        "max_step_ohm": _q0(check.max_step_ohm, _IMPEDANCE_PREC_OHM),
+        "worst_point_mm": [_q0(wx, PREC_MM), _q0(wy, PREC_MM)],
+        "worst_point_mil": [_mm_to_mil(wx), _mm_to_mil(wy)],
+        "zoom_box_mil": _zoom_box_mil(wx, wy),
+        "note": check.note,
+    }
+
+
+def _serialize_diff_pair_check(check: DiffPairCheck) -> dict[str, Any]:
+    wx, wy = float(check.worst_point_mm[0]), float(check.worst_point_mm[1])
+    return {
+        "pair_name": check.pair_name,
+        "pos_net": check.pos_net,
+        "neg_net": check.neg_net,
+        "layer": check.layer,
+        "layer_display": layer_display_name(check.layer),
+        "topology": check.topology,
+        "width_mm": _q0(check.width_mm, PREC_MM),
+        "gap_mm": quantize_float(check.gap_mm, PREC_MM),
+        "z_even_ohm": _q0(check.z_even_ohm, _IMPEDANCE_PREC_OHM),
+        "z_odd_ohm": _q0(check.z_odd_ohm, _IMPEDANCE_PREC_OHM),
+        "z_diff_ohm": _q0(check.z_diff_ohm, _IMPEDANCE_PREC_OHM),
+        "target_z_diff_ohm": _q0(check.target_z_diff_ohm, _IMPEDANCE_PREC_OHM),
+        "deviation_pct": _q0(check.deviation_pct, 3),
+        "pos_length_mm": _q0(check.pos_length_mm, PREC_MM),
+        "neg_length_mm": _q0(check.neg_length_mm, PREC_MM),
+        "length_skew_mm": _q0(check.length_skew_mm, PREC_MM),
+        "delay_skew_ps": _q0(check.delay_skew_ps, _IMPEDANCE_PREC_PS),
+        "max_skew_ps": _q0(check.max_skew_ps, _IMPEDANCE_PREC_PS),
+        "coupled_ratio": _q0(check.coupled_ratio, PREC_RATIO),
+        "passed": bool(check.passed),
+        "worst_point_mm": [_q0(wx, PREC_MM), _q0(wy, PREC_MM)],
+        "worst_point_mil": [_mm_to_mil(wx), _mm_to_mil(wy)],
+        "zoom_box_mil": _zoom_box_mil(wx, wy),
+        "note": check.note,
+    }
+
+
+def _serialize_impedance_summary(
+    report: BoardImpedanceReport,
+    *,
+    top_n: int | None = None,
+) -> dict[str, Any]:
+    se_items = (
+        report.single_ended_checks if top_n is None else report.single_ended_checks[:top_n]
+    )
+    dp_items = report.diff_pair_checks if top_n is None else report.diff_pair_checks[:top_n]
+    return {
+        "passed": bool(report.passed),
+        "violations_count": int(report.violations_count),
+        "scanned_nets_count": len(report.scanned_nets),
+        "stackup_inferred_er": _q0(report.stackup_inferred_er, 3),
+        "single_ended_checks": [_serialize_se_impedance_check(c) for c in se_items],
+        "diff_pair_checks": [_serialize_diff_pair_check(c) for c in dp_items],
+        "note": report.note,
+    }
+
+
+def _is_default_impedance_params(
+    *,
+    nets: list[str] | None,
+    default_er: float,
+    se_target_ohm: float,
+    tolerance_pct: float,
+    max_skew_ps: float,
+) -> bool:
+    return (
+        nets is None
+        and math.isclose(default_er, DEFAULT_IMPEDANCE_ER, rel_tol=0.0, abs_tol=1e-9)
+        and math.isclose(se_target_ohm, DEFAULT_SE_TARGET_OHM, rel_tol=0.0, abs_tol=1e-9)
+        and math.isclose(tolerance_pct, DEFAULT_IMPEDANCE_TOL_PCT, rel_tol=0.0, abs_tol=1e-9)
+        and math.isclose(max_skew_ps, DEFAULT_MAX_SKEW_PS, rel_tol=0.0, abs_tol=1e-9)
+    )
+
+
+def _scan_board_impedance_cached(
+    board: BoardGeometry,
+    geometry_hash: str,
+    *,
+    impedance_cache: _ImpedanceCache | None = None,
+    nets: list[str] | None = None,
+    default_er: float = DEFAULT_IMPEDANCE_ER,
+    se_target_ohm: float = DEFAULT_SE_TARGET_OHM,
+    tolerance_pct: float = DEFAULT_IMPEDANCE_TOL_PCT,
+    max_skew_ps: float = DEFAULT_MAX_SKEW_PS,
+    top_n: int = CACHE_ITEM_CAP,
+    force_refresh: bool = False,
+) -> tuple[BoardImpedanceReport, bool]:
+    use_cache = impedance_cache is not None and _is_default_impedance_params(
+        nets=nets,
+        default_er=default_er,
+        se_target_ohm=se_target_ohm,
+        tolerance_pct=tolerance_pct,
+        max_skew_ps=max_skew_ps,
+    )
+    if use_cache and not force_refresh:
+        assert impedance_cache is not None
+        cached = impedance_cache.get(geometry_hash)
+        if cached is not None:
+            return cached, True
+
+    report = scan_board_impedance(
+        board,
+        nets=nets,
+        default_er=default_er,
+        se_target_ohm=se_target_ohm,
+        tolerance_pct=tolerance_pct,
+        max_skew_ps=max_skew_ps,
+        top_n=CACHE_ITEM_CAP if use_cache else top_n,
+    )
+    if use_cache:
+        assert impedance_cache is not None
+        impedance_cache.put(geometry_hash, report)
+    return report, False
+
+
 def _inspect_board_bytes(
     cache: BoardCache,
     raw_bytes: bytes,
@@ -882,6 +1064,7 @@ def _inspect_board_bytes(
     *,
     force_refresh: bool = False,
     return_path_cache: _ReturnPathCache | None = None,
+    impedance_cache: _ImpedanceCache | None = None,
 ) -> dict[str, Any]:
     if not raw_bytes:
         raise BridgeValidationError("Uploaded board payload is empty.", error_code="INVALID_FILE")
@@ -894,22 +1077,27 @@ def _inspect_board_bytes(
         with tempfile.TemporaryDirectory(prefix="eprjphys_bridge_") as tmpdir:
             tmp_path = Path(tmpdir) / safe_name
             tmp_path.write_bytes(raw_bytes)
+            is_kicad = tmp_path.suffix.lower() == ".kicad_pcb"
             try:
-                board = (
-                    load_kicad_board(tmp_path)
-                    if tmp_path.suffix.lower() == ".kicad_pcb"
-                    else load_jlc_board(tmp_path)
-                )
+                board = load_kicad_board(tmp_path) if is_kicad else load_jlc_board(tmp_path)
             except (
                 zipfile.BadZipFile,
                 KeyError,
                 UnicodeDecodeError,
                 json.JSONDecodeError,
             ) as exc:
+                eda_label = "KiCad" if is_kicad else "JLC EDA"
                 raise BridgeValidationError(
-                    f"Failed to parse uploaded JLC EDA file '{safe_name}': {exc}",
+                    f"Failed to parse uploaded {eda_label} file '{safe_name}': {exc}",
                     error_code="INVALID_FILE",
                 ) from exc
+            except ValueError as exc:
+                if is_kicad:
+                    raise BridgeValidationError(
+                        f"Failed to parse uploaded KiCad file '{safe_name}': {exc}",
+                        error_code="INVALID_FILE",
+                    ) from exc
+                raise
         intent = draft_power_intent_from_board(board)
         geometry_hash = compute_geometry_hash(board)
         entry = CachedBoardEntry(
@@ -920,8 +1108,11 @@ def _inspect_board_bytes(
             geometry_hash=geometry_hash,
         )
         cache.put(entry)
-        if force_refresh and return_path_cache is not None:
-            return_path_cache.clear(geometry_hash)
+        if force_refresh:
+            if return_path_cache is not None:
+                return_path_cache.clear(geometry_hash)
+            if impedance_cache is not None:
+                impedance_cache.clear(geometry_hash)
     elif not entry.geometry_hash:
         entry.geometry_hash = compute_geometry_hash(entry.board)
 
@@ -934,6 +1125,7 @@ def _inspect_board_bytes(
         "geometry_hash": entry.geometry_hash,
         "cache_hit": cache_hit,
         "filename": entry.filename,
+        "parse_warnings": list(board.parse_warnings),
         "board_summary": {
             "board_name": board.name,
             "layers": layers,
@@ -1084,6 +1276,7 @@ def _format_patches_payload(patch_res: Any) -> tuple[list[dict[str, Any]], list[
     patches_payload = []
     for p in patch_res.patches:
         native_ok = p.kind in _NATIVE_VIA_PATCH_KINDS
+        widen_extra: dict[str, Any] = {}
         if native_ok:
             px_mm = float(p.params["x_mm"])
             py_mm = float(p.params["y_mm"])
@@ -1096,10 +1289,33 @@ def _format_patches_payload(patch_res: Any) -> tuple[list[dict[str, Any]], list[
         else:
             start = p.params.get("start_mm", (0.0, 0.0))
             end = p.params.get("end_mm", (0.0, 0.0))
-            px_mm = 0.5 * (float(start[0]) + float(end[0]))
-            py_mm = 0.5 * (float(start[1]) + float(end[1]))
+            sx_mm, sy_mm = float(start[0]), float(start[1])
+            ex_mm, ey_mm = float(end[0]), float(end[1])
+            px_mm = 0.5 * (sx_mm + ex_mm)
+            py_mm = 0.5 * (sy_mm + ey_mm)
             hole_mil = None
             diameter_mil = None
+            if p.kind == PatchKind.WIDEN_TRACE:
+                raw_cur_w = p.params.get("original_width_mm")
+                if raw_cur_w is None:
+                    raw_cur_w = p.params.get("current_width_mm")
+                raw_tgt_w = p.params.get("target_width_mm")
+                if raw_tgt_w is None:
+                    raw_tgt_w = p.params.get("new_width_mm")
+                if raw_tgt_w is None:
+                    raw_tgt_w = p.params.get("width_mm")
+                cur_w_mm = _q0(float(raw_cur_w), PREC_MM) if raw_cur_w is not None else None
+                tgt_w_mm = _q0(float(raw_tgt_w), PREC_MM) if raw_tgt_w is not None else None
+                tgt_w_mil = _mm_to_mil(float(raw_tgt_w)) if raw_tgt_w is not None else None
+                widen_extra = {
+                    "start_mm": [_q0(sx_mm, PREC_MM), _q0(sy_mm, PREC_MM)],
+                    "end_mm": [_q0(ex_mm, PREC_MM), _q0(ey_mm, PREC_MM)],
+                    "start_mil": [_mm_to_mil(sx_mm), _mm_to_mil(sy_mm)],
+                    "end_mil": [_mm_to_mil(ex_mm), _mm_to_mil(ey_mm)],
+                    "current_width_mm": cur_w_mm,
+                    "target_width_mm": tgt_w_mm,
+                    "target_width_mil": tgt_w_mil,
+                }
 
         pdesc = describe_patch(
             kind=p.kind.value,
@@ -1110,30 +1326,31 @@ def _format_patches_payload(patch_res: Any) -> tuple[list[dict[str, Any]], list[
             native_supported=native_ok,
             params=dict(p.params),
         )
-        patches_payload.append(
-            {
-                "patch_id": p.patch_id,
-                "kind": p.kind.value,
-                "kind_label": pdesc["kind_label"],
-                "net": p.net,
-                "layer": p.layer,
-                "layer_display": pdesc["layer_display"],
-                "start_layer": p.params.get("start_layer"),
-                "end_layer": p.params.get("end_layer"),
-                "description": p.rationale or f"{p.kind.value} on {p.net} ({p.layer})",
-                "title": pdesc["title"],
-                "explanation": pdesc["explanation"],
-                "fix_suggestion": pdesc["fix_suggestion"],
-                "x_mm": _q0(px_mm, PREC_MM),
-                "y_mm": _q0(py_mm, PREC_MM),
-                "x_mil": _mm_to_mil(px_mm),
-                "y_mil": _mm_to_mil(py_mm),
-                "hole_mil": hole_mil,
-                "diameter_mil": diameter_mil,
-                "zoom_box_mil": _zoom_box_mil(px_mm, py_mm),
-                "native_supported": native_ok,
-            }
-        )
+        patch_entry: dict[str, Any] = {
+            "patch_id": p.patch_id,
+            "kind": p.kind.value,
+            "kind_label": pdesc["kind_label"],
+            "net": p.net,
+            "layer": p.layer,
+            "layer_display": pdesc["layer_display"],
+            "start_layer": p.params.get("start_layer"),
+            "end_layer": p.params.get("end_layer"),
+            "description": p.rationale or f"{p.kind.value} on {p.net} ({p.layer})",
+            "title": pdesc["title"],
+            "explanation": pdesc["explanation"],
+            "fix_suggestion": pdesc["fix_suggestion"],
+            "x_mm": _q0(px_mm, PREC_MM),
+            "y_mm": _q0(py_mm, PREC_MM),
+            "x_mil": _mm_to_mil(px_mm),
+            "y_mil": _mm_to_mil(py_mm),
+            "hole_mil": hole_mil,
+            "diameter_mil": diameter_mil,
+            "zoom_box_mil": _zoom_box_mil(px_mm, py_mm),
+            "native_supported": native_ok,
+        }
+        if widen_extra:
+            patch_entry.update(widen_extra)
+        patches_payload.append(patch_entry)
 
     downgraded_payload = []
     for d in patch_res.downgrade_advice:
@@ -1497,6 +1714,7 @@ def _compute_full_analysis_payload(
     explicit_sinks: bool,
     force_refresh: bool,
     return_path_cache: _ReturnPathCache | None,
+    impedance_cache: _ImpedanceCache | None = None,
     sink_currents: Mapping[str, float] | None = None,
     sink_weights: Mapping[str, float] | None = None,
     device_powers_w: Mapping[str, float] | None = None,
@@ -1541,6 +1759,16 @@ def _compute_full_analysis_payload(
             bundle.return_path_report = rp_cached
         elif bundle.return_path_report is not None and return_path_cache is not None:
             return_path_cache.put(geometry_hash, bundle.return_path_report)
+
+    impedance_payload: dict[str, Any] | None = None
+    if not skip_return_path:
+        imp_rep, _ = _scan_board_impedance_cached(
+            board,
+            geometry_hash,
+            impedance_cache=impedance_cache,
+            force_refresh=force_refresh,
+        )
+        impedance_payload = _serialize_impedance_summary(imp_rep)
 
     ir_res = bundle.ir_result
     coupled_res = bundle.coupled_result
@@ -1784,10 +2012,12 @@ def _compute_full_analysis_payload(
         "ok": True,
         "board_token": entry.board_token,
         "geometry_hash": geometry_hash,
+        "parse_warnings": list(board.parse_warnings),
         "summary": summary_dict,
         "roles": roles_payload,
         "loop_ir": loop_ir_payload,
         "roi_refinement": roi_payload,
+        "impedance": impedance_payload,
         "bbox_mm": _board_bbox_list(board),
         "layers": [layer.name for layer in board.copper_layers()],
         "hotspots": hotspots_payload,
@@ -1854,15 +2084,30 @@ def _materialize_analysis_response(
         "X-EprjPhys-Cache-Age-S": f"{age_s:.2f}",
     }
 
+    raw_imp = full.get("impedance")
+    impedance_out: dict[str, Any] | None = None
+    if isinstance(raw_imp, Mapping):
+        impedance_out = dict(raw_imp)
+        se_full = raw_imp.get("single_ended_checks")
+        dp_full = raw_imp.get("diff_pair_checks")
+        impedance_out["single_ended_checks"] = (
+            list(se_full[:top_n]) if isinstance(se_full, list) else []
+        )
+        impedance_out["diff_pair_checks"] = (
+            list(dp_full[:top_n]) if isinstance(dp_full, list) else []
+        )
+
     payload = {
         "ok": True,
         "board_token": board_token,
         "geometry_hash": full["geometry_hash"],
+        "parse_warnings": list(full.get("parse_warnings") or []),
         "cache": cache_meta,
         "summary": summary,
         "roles": full.get("roles"),
         "loop_ir": full.get("loop_ir"),
         "roi_refinement": full.get("roi_refinement"),
+        "impedance": impedance_out,
         "bbox_mm": full["bbox_mm"],
         "layers": full["layers"],
         "hotspots": hotspots,
@@ -1882,6 +2127,7 @@ def _analyze_cached_board_with_headers(
     *,
     analysis_cache: AnalysisCache | None = None,
     return_path_cache: _ReturnPathCache | None = None,
+    impedance_cache: _ImpedanceCache | None = None,
     solve_semaphore: threading.Semaphore | None = None,
     key_lock_getter: Any = None,
 ) -> tuple[dict[str, Any], dict[str, str]]:
@@ -1993,6 +2239,7 @@ def _analyze_cached_board_with_headers(
                 explicit_sinks=explicit_sinks,
                 force_refresh=force_refresh,
                 return_path_cache=return_path_cache,
+                impedance_cache=impedance_cache,
                 sink_currents=p3["sink_currents"],
                 sink_weights=p3["sink_weights"],
                 device_powers_w=p3["device_powers_w"],
@@ -2036,6 +2283,7 @@ def _analyze_cached_board(
     *,
     analysis_cache: AnalysisCache | None = None,
     return_path_cache: _ReturnPathCache | None = None,
+    impedance_cache: _ImpedanceCache | None = None,
     solve_semaphore: threading.Semaphore | None = None,
     key_lock_getter: Any = None,
 ) -> dict[str, Any]:
@@ -2044,6 +2292,7 @@ def _analyze_cached_board(
         req,
         analysis_cache=analysis_cache,
         return_path_cache=return_path_cache,
+        impedance_cache=impedance_cache,
         solve_semaphore=solve_semaphore,
         key_lock_getter=key_lock_getter,
     )
@@ -2127,6 +2376,7 @@ def _analyze_cached_board_via_worker(
     req: dict[str, Any],
     *,
     solver_runner: TerminableSolverRunner,
+    impedance_cache: _ImpedanceCache | None = None,
 ) -> dict[str, Any]:
     """Run `/api/v1/analyze` through the isolated `TerminableSolverRunner`."""
     t0 = time.perf_counter()
@@ -2347,6 +2597,18 @@ def _analyze_cached_board_via_worker(
 
     patches_payload, downgraded_payload = _format_patches_payload(patch_res)
 
+    impedance_payload: dict[str, Any] | None = None
+    if not skip_return_path:
+        geometry_hash = entry.geometry_hash or compute_geometry_hash(board)
+        entry.geometry_hash = geometry_hash
+        imp_rep, _ = _scan_board_impedance_cached(
+            board,
+            geometry_hash,
+            impedance_cache=impedance_cache,
+            force_refresh=bool(req.get("force_refresh", False)),
+        )
+        impedance_payload = _serialize_impedance_summary(imp_rep, top_n=top_n)
+
     max_ir_drop_v = float(ir_dict.get("max_ir_drop_v") or 0.0)
     ref_v = float(ir_dict.get("reference_voltage_v") or voltage_v)
     max_drop_mv = max_ir_drop_v * 1.0e3
@@ -2355,6 +2617,7 @@ def _analyze_cached_board_via_worker(
 
     return {
         "ok": True,
+        "parse_warnings": list(board.parse_warnings),
         "summary": {
             "net": target_net,
             "voltage_v": round(voltage_v, 4),
@@ -2373,6 +2636,7 @@ def _analyze_cached_board_via_worker(
             "elapsed_ms": elapsed_ms,
             "worker_isolated": True,
         },
+        "impedance": impedance_payload,
         "bbox_mm": _board_bbox_list(board),
         "layers": [layer.name for layer in board.copper_layers()],
         "hotspots": hotspots_payload,
@@ -2408,6 +2672,234 @@ def _coordinator_error_http_status(code: str) -> int:
     if code in {"RATE_LIMITED", "QUEUE_FULL"}:
         return int(HTTPStatus.TOO_MANY_REQUESTS)
     return int(HTTPStatus.SERVICE_UNAVAILABLE)
+
+
+def _parse_point_2d_mm(raw: Any, name: str, *, scale: float = 1.0) -> tuple[float, float]:
+    if isinstance(raw, (list, tuple)) and len(raw) == 2:
+        x = _parse_finite_float(raw[0], f"{name}[0]") * scale
+        y = _parse_finite_float(raw[1], f"{name}[1]") * scale
+        return (x, y)
+    if isinstance(raw, Mapping):
+        rx = raw.get("x_mm") if scale == 1.0 else raw.get("x_mil")
+        ry = raw.get("y_mm") if scale == 1.0 else raw.get("y_mil")
+        if rx is None:
+            rx = raw.get("x")
+        if ry is None:
+            ry = raw.get("y")
+        x = _parse_finite_float(rx, f"{name}.x") * scale
+        y = _parse_finite_float(ry, f"{name}.y") * scale
+        return (x, y)
+    raise BridgeValidationError(f"Parameter '{name}' must be a [x, y] coordinate pair.")
+
+
+def _is_widen_patch_dict(item: Mapping[str, Any]) -> bool:
+    raw_kind = str(item.get("kind") or "").strip().lower()
+    if raw_kind:
+        return raw_kind == PatchKind.WIDEN_TRACE.value
+    nested = item.get("params") if isinstance(item.get("params"), Mapping) else {}
+    widen_keys = (
+        "target_width_mm",
+        "target_width_mil",
+        "new_width_mm",
+        "line_width_mil",
+        "start_mm",
+        "end_mm",
+        "start_mil",
+        "end_mil",
+    )
+    return any(k in item or k in nested for k in widen_keys)
+
+
+def _parse_candidate_patch_dict(
+    item: Mapping[str, Any],
+    *,
+    default_net: str,
+    default_layer: str,
+    index: int,
+) -> AdditivePatch:
+    nested = item.get("params")
+    if nested is not None and not isinstance(nested, Mapping):
+        raise BridgeValidationError(f"candidate_patches[{index}].params must be an object.")
+    merged: dict[str, Any] = dict(nested) if isinstance(nested, Mapping) else {}
+    for k, v in item.items():
+        if k != "params" and v is not None:
+            merged[k] = v
+
+    raw_kind = str(item.get("kind") or "").strip().lower()
+    if not raw_kind:
+        kind = PatchKind.WIDEN_TRACE if _is_widen_patch_dict(item) else PatchKind.ADD_CURRENT_VIA
+    else:
+        try:
+            kind = PatchKind(raw_kind)
+        except ValueError as exc:
+            raise BridgeValidationError(
+                f"Unsupported patch kind '{raw_kind}' at candidate_patches[{index}]."
+            ) from exc
+
+    patch_id = str(item.get("patch_id") or f"cand_{index}").strip() or f"cand_{index}"
+    net = str(item.get("net") or default_net).strip() or default_net
+    layer = str(item.get("layer") or default_layer).strip() or default_layer
+    params: dict[str, Any] = {}
+
+    if kind == PatchKind.WIDEN_TRACE:
+        if merged.get("start_mm") is not None:
+            params["start_mm"] = _parse_point_2d_mm(
+                merged["start_mm"], f"candidate_patches[{index}].start_mm"
+            )
+        elif merged.get("start_mil") is not None:
+            params["start_mm"] = _parse_point_2d_mm(
+                merged["start_mil"], f"candidate_patches[{index}].start_mil", scale=MIL_TO_MM
+            )
+        if merged.get("end_mm") is not None:
+            params["end_mm"] = _parse_point_2d_mm(
+                merged["end_mm"], f"candidate_patches[{index}].end_mm"
+            )
+        elif merged.get("end_mil") is not None:
+            params["end_mm"] = _parse_point_2d_mm(
+                merged["end_mil"], f"candidate_patches[{index}].end_mil", scale=MIL_TO_MM
+            )
+        if merged.get("x_mm") is not None and merged.get("y_mm") is not None:
+            params["x_mm"] = _parse_finite_float(merged["x_mm"], f"candidate_patches[{index}].x_mm")
+            params["y_mm"] = _parse_finite_float(merged["y_mm"], f"candidate_patches[{index}].y_mm")
+        elif merged.get("x_mil") is not None and merged.get("y_mil") is not None:
+            x_mil = _parse_finite_float(merged["x_mil"], f"candidate_patches[{index}].x_mil")
+            y_mil = _parse_finite_float(merged["y_mil"], f"candidate_patches[{index}].y_mil")
+            params["x_mm"] = x_mil * MIL_TO_MM
+            params["y_mm"] = y_mil * MIL_TO_MM
+
+        target_width_mm: float | None = None
+        for key in ("new_width_mm", "target_width_mm", "width_mm"):
+            if merged.get(key) is not None:
+                target_width_mm = _parse_finite_float(
+                    merged[key],
+                    f"candidate_patches[{index}].{key}",
+                    min_val=0.0,
+                    exclusive_min=True,
+                )
+                break
+        if target_width_mm is None:
+            for key in ("target_width_mil", "line_width_mil"):
+                if merged.get(key) is not None:
+                    target_width_mm = (
+                        _parse_finite_float(
+                            merged[key],
+                            f"candidate_patches[{index}].{key}",
+                            min_val=0.0,
+                            exclusive_min=True,
+                        )
+                        * MIL_TO_MM
+                    )
+                    break
+        if target_width_mm is None:
+            raise BridgeValidationError(
+                f"widen_trace patch at candidate_patches[{index}] requires a positive "
+                "'target_width_mm' (or 'target_width_mil' / 'width_mm')."
+            )
+        params["target_width_mm"] = target_width_mm
+        if not (
+            ("start_mm" in params and "end_mm" in params)
+            or ("x_mm" in params and "y_mm" in params)
+        ):
+            raise BridgeValidationError(
+                f"widen_trace patch at candidate_patches[{index}] requires "
+                "(start_mm, end_mm) or (x_mm, y_mm)."
+            )
+    else:
+        if merged.get("x_mm") is not None and merged.get("y_mm") is not None:
+            params["x_mm"] = _parse_finite_float(merged["x_mm"], f"candidate_patches[{index}].x_mm")
+            params["y_mm"] = _parse_finite_float(merged["y_mm"], f"candidate_patches[{index}].y_mm")
+        elif merged.get("x_mil") is not None and merged.get("y_mil") is not None:
+            x_mil = _parse_finite_float(merged["x_mil"], f"candidate_patches[{index}].x_mil")
+            y_mil = _parse_finite_float(merged["y_mil"], f"candidate_patches[{index}].y_mil")
+            params["x_mm"] = x_mil * MIL_TO_MM
+            params["y_mm"] = y_mil * MIL_TO_MM
+        else:
+            raise BridgeValidationError(
+                f"Via patch at candidate_patches[{index}] requires (x_mm, y_mm) or (x_mil, y_mil)."
+            )
+        if merged.get("drill_mm") is not None:
+            drill_mm = _parse_finite_float(
+                merged["drill_mm"],
+                f"candidate_patches[{index}].drill_mm",
+                min_val=0.0,
+                exclusive_min=True,
+            )
+        elif merged.get("hole_mil") is not None:
+            drill_mm = (
+                _parse_finite_float(
+                    merged["hole_mil"],
+                    f"candidate_patches[{index}].hole_mil",
+                    min_val=0.0,
+                    exclusive_min=True,
+                )
+                * MIL_TO_MM
+            )
+        else:
+            drill_mm = 0.3
+        if merged.get("pad_mm") is not None:
+            pad_mm = _parse_finite_float(
+                merged["pad_mm"],
+                f"candidate_patches[{index}].pad_mm",
+                min_val=0.0,
+                exclusive_min=True,
+            )
+        elif merged.get("diameter_mil") is not None:
+            pad_mm = (
+                _parse_finite_float(
+                    merged["diameter_mil"],
+                    f"candidate_patches[{index}].diameter_mil",
+                    min_val=0.0,
+                    exclusive_min=True,
+                )
+                * MIL_TO_MM
+            )
+        else:
+            pad_mm = max(drill_mm * 2.0, 0.5)
+        params["drill_mm"] = drill_mm
+        params["pad_mm"] = pad_mm
+        if isinstance(merged.get("start_layer"), str) and merged["start_layer"].strip():
+            params["start_layer"] = merged["start_layer"].strip()
+        if isinstance(merged.get("end_layer"), str) and merged["end_layer"].strip():
+            params["end_layer"] = merged["end_layer"].strip()
+
+    return AdditivePatch(patch_id=patch_id, kind=kind, net=net, layer=layer, params=params)
+
+
+def _compute_what_if_delta_metrics(
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+) -> dict[str, Any]:
+    b_drop = float(before.get("max_drop_mv", 0.0) or 0.0)
+    a_drop = float(after.get("max_drop_mv", 0.0) or 0.0)
+    d_drop = a_drop - b_drop
+    d_drop_pct = (d_drop / b_drop * 100.0) if abs(b_drop) > 1e-9 else 0.0
+
+    b_j = float(before.get("peak_j_a_per_mm2", 0.0) or 0.0)
+    a_j = float(after.get("peak_j_a_per_mm2", 0.0) or 0.0)
+    d_j = a_j - b_j
+
+    b_ov = int(before.get("overloaded_vias_count", 0) or 0)
+    a_ov = int(after.get("overloaded_vias_count", 0) or 0)
+
+    b_rp = int(before.get("split_crossings_count", 0) or 0)
+    a_rp = int(after.get("split_crossings_count", 0) or 0)
+
+    delta: dict[str, Any] = {
+        "max_drop_mv": _q0(d_drop, PREC_MV),
+        "max_drop_pct": _q0(d_drop_pct, PREC_PCT),
+        "peak_j_a_per_mm2": _q0(d_j, PREC_J),
+        "overloaded_vias_count": a_ov - b_ov,
+        "split_crossings_count": a_rp - b_rp,
+    }
+    if before.get("peak_temp_c") is not None and after.get("peak_temp_c") is not None:
+        delta["peak_temp_c"] = _q0(
+            float(after["peak_temp_c"]) - float(before["peak_temp_c"]), PREC_TEMP_C
+        )
+    if before.get("loop_drop_mv") is not None and after.get("loop_drop_mv") is not None:
+        delta["loop_drop_mv"] = _q0(
+            float(after["loop_drop_mv"]) - float(before["loop_drop_mv"]), PREC_MV
+        )
+    return delta
 
 
 def _augment_peer_dict(peer_dict: dict[str, Any]) -> dict[str, Any]:
@@ -2456,6 +2948,7 @@ class BridgeServer(ThreadingHTTPServer):
             else AnalysisCache(max_entries=32, cache_dir=cache_dir)
         )
         self.return_path_cache: _ReturnPathCache = _ReturnPathCache(max_entries=16)
+        self.impedance_cache: _ImpedanceCache = _ImpedanceCache(max_entries=16)
         self.solve_semaphore: threading.Semaphore = threading.Semaphore(MAX_CONCURRENT_SOLVES)
         self._key_locks_guard = threading.Lock()
         self._key_locks: weakref.WeakValueDictionary[str, _KeyLock] = weakref.WeakValueDictionary()
@@ -2986,6 +3479,18 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                         "ok": True,
                         "net": payload.get("net"),
                         "injected_vias_count": payload.get("injected_vias_count"),
+                        "applied_patches_count": payload.get("applied_patches_count"),
+                        "widened_traces_count": payload.get("widened_traces_count"),
+                    }
+                return
+
+            if path in {"/api/v1/impedance", "/api/impedance"}:
+                with self.server.track_active_request(), collector.span("scan_impedance"):
+                    payload = self._handle_impedance(body)
+                    obs_result = {
+                        "ok": True,
+                        "scanned_nets_count": payload.get("scanned_nets_count"),
+                        "violations_count": payload.get("violations_count"),
                     }
                 return
 
@@ -3595,6 +4100,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 filename,
                 force_refresh=force_refresh,
                 return_path_cache=self.server.return_path_cache,
+                impedance_cache=self.server.impedance_cache,
             )
         self._send_json(HTTPStatus.OK, payload)
         return payload
@@ -3614,6 +4120,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                         self.server.board_cache,
                         data,
                         solver_runner=self.server.solver_runner,
+                        impedance_cache=self.server.impedance_cache,
                     ),
                     {},
                 )
@@ -3622,6 +4129,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 data,
                 analysis_cache=self.server.analysis_cache,
                 return_path_cache=self.server.return_path_cache,
+                impedance_cache=self.server.impedance_cache,
                 solve_semaphore=self.server.solve_semaphore,
                 key_lock_getter=self.server.get_key_lock,
             )
@@ -3678,10 +4186,13 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         )
         if tok_clean is None and gh_clean is None:
             cleared_rp = self.server.return_path_cache.clear()
+            cleared_imp = self.server.impedance_cache.clear()
         elif gh_clean is not None:
             cleared_rp = self.server.return_path_cache.clear(gh_clean)
+            cleared_imp = self.server.impedance_cache.clear(gh_clean)
         else:
             cleared_rp = 0
+            cleared_imp = 0
 
         cleared_boards = 0
         if clear_boards:
@@ -3695,6 +4206,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             "cleared_analyses": cleared_analyses,
             "cleared_boards": cleared_boards,
             "cleared_return_paths": cleared_rp,
+            "cleared_impedance": cleared_imp,
         }
         self._send_json(HTTPStatus.OK, payload)
         return payload
@@ -3731,8 +4243,89 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             filename,
             force_refresh=True,
             return_path_cache=self.server.return_path_cache,
+            impedance_cache=self.server.impedance_cache,
         )
         return self._require_cached_entry(inspected["board_token"])
+
+    def _handle_impedance(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+
+        raw_nets = data.get("nets")
+        nets: list[str] | None = None
+        if raw_nets is not None:
+            if not isinstance(raw_nets, list):
+                raise BridgeValidationError("Parameter 'nets' must be a list of net names.")
+            nets = []
+            for item in raw_nets:
+                if not isinstance(item, str):
+                    raise BridgeValidationError("Each entry in 'nets' must be a string.")
+                cleaned = item.strip()
+                if cleaned:
+                    nets.append(cleaned)
+
+        default_er = _parse_finite_float(
+            data.get("default_er", DEFAULT_IMPEDANCE_ER),
+            "default_er",
+            min_val=1.0,
+            max_val=100.0,
+        )
+        se_target_ohm = _parse_finite_float(
+            data.get("se_target_ohm", DEFAULT_SE_TARGET_OHM),
+            "se_target_ohm",
+            min_val=0.0,
+            max_val=1000.0,
+            exclusive_min=True,
+        )
+        tolerance_pct = _parse_finite_float(
+            data.get("tolerance_pct", DEFAULT_IMPEDANCE_TOL_PCT),
+            "tolerance_pct",
+            min_val=0.0,
+            max_val=100.0,
+            exclusive_min=True,
+        )
+        max_skew_ps = _parse_finite_float(
+            data.get("max_skew_ps", DEFAULT_MAX_SKEW_PS),
+            "max_skew_ps",
+            min_val=0.0,
+            max_val=100_000.0,
+        )
+        top_n = _parse_bounded_int(
+            data.get("top_n", DEFAULT_IMPEDANCE_TOP_N),
+            "top_n",
+            min_val=MIN_TOP_N,
+            max_val=MAX_TOP_N,
+        )
+        force_refresh = bool(data.get("force_refresh", False))
+
+        geometry_hash = entry.geometry_hash or compute_geometry_hash(entry.board)
+        entry.geometry_hash = geometry_hash
+
+        with self._maybe_enforce_session_routing(data):
+            report, cache_hit = _scan_board_impedance_cached(
+                entry.board,
+                geometry_hash,
+                impedance_cache=self.server.impedance_cache,
+                nets=nets,
+                default_er=default_er,
+                se_target_ohm=se_target_ohm,
+                tolerance_pct=tolerance_pct,
+                max_skew_ps=max_skew_ps,
+                top_n=top_n,
+                force_refresh=force_refresh,
+            )
+
+        summary = _serialize_impedance_summary(report, top_n=top_n)
+        payload = {
+            "ok": True,
+            "board_token": entry.board_token,
+            "geometry_hash": geometry_hash,
+            "board_name": report.board_name,
+            "cache_hit": cache_hit,
+            **summary,
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return payload
 
     def _handle_what_if(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
@@ -3754,7 +4347,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         p3 = _extract_phase3_request_options(entry, data, target_net)
 
         candidate_vias: list[dict[str, Any]] = []
+        raw_patch_items: list[dict[str, Any]] = []
         seen_patch_ids: set[str] = set()
+
         raw_vias = data.get("candidate_vias")
         if raw_vias is not None:
             if not isinstance(raw_vias, list):
@@ -3766,9 +4361,30 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                         if pid in seen_patch_ids:
                             continue
                         seen_patch_ids.add(pid)
-                    candidate_vias.append(dict(item))
+                    item_dict = dict(item)
+                    if _is_widen_patch_dict(item_dict):
+                        raw_patch_items.append(item_dict)
+                    else:
+                        candidate_vias.append(item_dict)
                 else:
                     raise BridgeValidationError("Each entry in 'candidate_vias' must be an object.")
+
+        raw_candidate_patches = data.get("candidate_patches")
+        if raw_candidate_patches is not None:
+            if not isinstance(raw_candidate_patches, list):
+                raise BridgeValidationError("Parameter 'candidate_patches' must be a list.")
+            for item in raw_candidate_patches:
+                if isinstance(item, Mapping):
+                    pid = str(item.get("patch_id") or "").strip()
+                    if pid:
+                        if pid in seen_patch_ids:
+                            continue
+                        seen_patch_ids.add(pid)
+                    raw_patch_items.append(dict(item))
+                else:
+                    raise BridgeValidationError(
+                        "Each entry in 'candidate_patches' must be an object."
+                    )
 
         raw_patch_ids = data.get("patch_ids")
         if raw_patch_ids is not None:
@@ -3782,13 +4398,118 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             known_patches = entry.last_patches.get(target_net) or []
             for p_item in known_patches:
                 pid = str(p_item.get("patch_id") or "").strip()
-                if (
-                    pid in wanted_ids
-                    and pid not in seen_patch_ids
-                    and p_item.get("native_supported")
-                ):
+                if pid not in wanted_ids or pid in seen_patch_ids:
+                    continue
+                if p_item.get("kind") == PatchKind.WIDEN_TRACE.value:
+                    seen_patch_ids.add(pid)
+                    raw_patch_items.append(dict(p_item))
+                elif p_item.get("native_supported"):
                     seen_patch_ids.add(pid)
                     candidate_vias.append(dict(p_item))
+
+        if raw_patch_items:
+            copper_layers = entry.board.copper_layers()
+            default_layer = copper_layers[0].name if copper_layers else "TopLayer"
+            combined_dicts = [*candidate_vias, *raw_patch_items]
+            virtual_patches = [
+                _parse_candidate_patch_dict(
+                    item,
+                    default_net=target_net,
+                    default_layer=default_layer,
+                    index=idx,
+                )
+                for idx, item in enumerate(combined_dicts)
+            ]
+            with self._maybe_enforce_session_routing(data), self.server.solve_semaphore:
+                before_bundle = run_board_analysis(
+                    entry.board,
+                    net=target_net,
+                    intent=entry.intent,
+                    source_refs=srcs,
+                    sink_refs=snks,
+                    voltage_v=voltage_v,
+                    current_a=current_a,
+                    sink_currents=p3["sink_currents"],
+                    sink_weights=p3["sink_weights"],
+                    device_powers_w=p3["device_powers_w"],
+                    dx_mm=dx_mm,
+                    coupled=coupled,
+                    ambient_temp_c=ambient_temp_c,
+                    skip_return_path=True,
+                    top_n=top_n,
+                    include_loop_gnd=p3["include_loop_gnd"],
+                    gnd_net=p3["gnd_net"],
+                    roi_zoom=p3["roi_zoom"],
+                    roi_dx_mm=p3["roi_dx_mm"],
+                )
+                patched_board, vsummary = apply_patches_to_geometry(entry.board, virtual_patches)
+                injected_vias = list(patched_board.vias[len(entry.board.vias) :])
+                after_bundle = run_board_analysis(
+                    patched_board,
+                    net=before_bundle.target_net,
+                    intent=entry.intent,
+                    source_refs=before_bundle.source_refs,
+                    sink_refs=before_bundle.sink_refs,
+                    voltage_v=before_bundle.voltage_v,
+                    current_a=before_bundle.current_a,
+                    sink_currents=before_bundle.sink_currents,
+                    sink_weights=before_bundle.sink_weights,
+                    device_powers_w=before_bundle.device_powers_w,
+                    dx_mm=dx_mm,
+                    coupled=coupled,
+                    ambient_temp_c=ambient_temp_c,
+                    skip_return_path=True,
+                    top_n=top_n,
+                    include_loop_gnd=p3["include_loop_gnd"],
+                    gnd_net=p3["gnd_net"],
+                    roi_zoom=p3["roi_zoom"],
+                    roi_dx_mm=p3["roi_dx_mm"],
+                )
+
+            before_m = _bundle_metrics_dict(before_bundle)
+            after_m = _bundle_metrics_dict(after_bundle)
+            delta_m = _compute_what_if_delta_metrics(before_m, after_m)
+            after_patch_res = generate_patches_for_bundle(after_bundle)
+            after_patches, _ = _format_patches_payload(after_patch_res)
+
+            payload: dict[str, Any] = {
+                "ok": True,
+                "board_token": entry.board_token,
+                "board_name": entry.board.name,
+                "net": before_bundle.target_net,
+                "injected_vias_count": len(injected_vias),
+                "injected_vias": [
+                    {
+                        "net": v.net,
+                        "x_mm": _q0(v.x_mm, PREC_MM),
+                        "y_mm": _q0(v.y_mm, PREC_MM),
+                        "drill_mm": _q0(v.drill_mm, PREC_MM),
+                        "pad_mm": _q0(v.pad_mm, PREC_MM),
+                        "start_layer": v.start_layer,
+                        "end_layer": v.end_layer,
+                    }
+                    for v in injected_vias
+                ],
+                "applied_patches_count": len(vsummary.applied_patch_ids),
+                "widened_traces_count": int(vsummary.widened_traces),
+                "applied_patch_ids": list(vsummary.applied_patch_ids),
+                "skipped_patches": [
+                    {"patch_id": pid, "reason": reason}
+                    for pid, reason in vsummary.skipped_patches
+                ],
+                "before": before_m,
+                "after": after_m,
+                "delta": delta_m,
+                "patches": after_patches,
+            }
+            if bool(data.get("include_heatmaps", False)):
+                payload["heatmaps"] = _build_heatmaps_payload(
+                    after_bundle.ir_result,
+                    after_bundle.coupled_result,
+                    coupled_requested=coupled,
+                )
+            self._send_json(HTTPStatus.OK, payload)
+            return payload
 
         with self._maybe_enforce_session_routing(data), self.server.solve_semaphore:
             wf = run_what_if(
@@ -3817,10 +4538,12 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         after_patch_res = generate_patches_for_bundle(wf.after_bundle)
         after_patches, _ = _format_patches_payload(after_patch_res)
 
-        payload: dict[str, Any] = {
+        payload = {
             "ok": True,
             "board_token": entry.board_token,
             **wf.to_dict(),
+            "applied_patches_count": len(wf.injected_vias),
+            "widened_traces_count": 0,
             "patches": after_patches,
         }
         if bool(data.get("include_heatmaps", False)):
@@ -3911,6 +4634,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 analyze_req,
                 analysis_cache=self.server.analysis_cache,
                 return_path_cache=self.server.return_path_cache,
+                impedance_cache=self.server.impedance_cache,
                 solve_semaphore=self.server.solve_semaphore,
                 key_lock_getter=self.server.get_key_lock,
             )
