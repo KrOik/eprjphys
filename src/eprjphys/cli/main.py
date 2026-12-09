@@ -43,6 +43,16 @@ from eprjphys.pipeline import (
 )
 from eprjphys.report import timing_diff
 from eprjphys.server import daemon as daemon_mod
+from eprjphys.vcs import (
+    HardwareRepo,
+    emit_junit_xml,
+    emit_pr_comment_markdown,
+    emit_sarif_210,
+    generate_ci_workflow_templates,
+    generate_starter_manifest,
+    load_manifest,
+    run_ci_pipeline,
+)
 
 # Backward-compatible internal aliases (single source of truth lives in eprjphys.pipeline).
 _BoardAnalysisBundle = BoardAnalysisBundle
@@ -352,6 +362,395 @@ def _cmd_timing_diff(
         forwarded.extend(["--output", str(output)])
     forwarded.extend(str(p) for p in files)
     return timing_diff.main(forwarded)
+
+
+def _add_json_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        default=False,
+        help="Emit deterministic machine-readable JSON output.",
+    )
+    _add_pretty_arg(parser)
+
+
+def _add_repo_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--repo",
+        type=Path,
+        default=Path("."),
+        help="Hardware VCS repository root directory (default: current directory).",
+    )
+
+
+def _format_vcs_human(action: str, payload: dict[str, Any]) -> str:
+    if action == "init":
+        state = "Initialized" if payload.get("created") else "Already initialized"
+        return (
+            f"{state} Hardware VCS repository on branch '{payload.get('branch')}' "
+            f"(head={payload.get('head') or 'none'})"
+        )
+    if action == "status":
+        lines = [
+            f"Branch: {payload.get('branch') or 'detached'}",
+            f"HEAD:   {payload.get('head_commit_id') or '(none)'}",
+            f"State:  {payload.get('state', 'unknown')}",
+        ]
+        if payload.get("board_relpath"):
+            lines.append(f"Board:  {payload['board_relpath']}")
+        locks = payload.get("active_locks") or []
+        lines.append(f"Locks:  {len(locks)} active")
+        for lk in locks:
+            lines.append(
+                f"  - {lk.get('target')} owner={lk.get('owner')} "
+                f"id={lk.get('lock_id')} expires={lk.get('expires_at_utc')}"
+            )
+        return "\n".join(lines)
+    if action == "commit":
+        return (
+            f"[{payload.get('branch') or 'detached'} {payload.get('commit_id')}] "
+            f"{payload.get('message')} ({payload.get('board_relpath')})"
+        )
+    if action == "log":
+        commits = payload.get("commits") or []
+        if not commits:
+            return "No commits yet."
+        lines = []
+        for c in commits:
+            tags = c.get("tags") or []
+            tag_str = f" [tags: {', '.join(tags)}]" if tags else ""
+            checks = c.get("checks") or {}
+            chk_str = (
+                " [checks: " + ", ".join(f"{k}={v}" for k, v in sorted(checks.items())) + "]"
+                if checks
+                else ""
+            )
+            lines.append(
+                f"{c.get('commit_id')}  {c.get('timestamp_utc')}  "
+                f"<{c.get('author')}>  {c.get('message')}{tag_str}{chk_str}"
+            )
+        return "\n".join(lines)
+    if action == "branch":
+        if "branches" in payload:
+            lines = []
+            for br in payload["branches"]:
+                mark = "*" if br.get("is_current") else " "
+                lines.append(f"{mark} {br.get('name')} ({br.get('commit_id') or 'unborn'})")
+            return "\n".join(lines) or "No branches."
+        return (
+            f"Branch '{payload.get('branch') or payload.get('name')}' "
+            f"({payload.get('commit_id') or 'unborn'})"
+        )
+    if action == "tag":
+        if "tags" in payload:
+            lines = [
+                f"{t.get('name')} -> {t.get('commit_id')} "
+                f"(verified={'yes' if t.get('checks_verified') else 'no'})"
+                for t in payload["tags"]
+            ]
+            return "\n".join(lines) or "No tags."
+        return (
+            f"Created tag '{payload.get('name')}' -> {payload.get('commit_id')} "
+            f"(verified={'yes' if payload.get('checks_verified') else 'no'})"
+        )
+    if action == "checkout":
+        return (
+            f"Checked out {payload.get('commit_id')} -> {payload.get('output_path')} "
+            f"({payload.get('bytes_written')} bytes, sha256 verified)"
+        )
+    if action == "lock":
+        return (
+            f"Locked {payload.get('target')} by {payload.get('owner')} "
+            f"(id={payload.get('lock_id')}, expires={payload.get('expires_at_utc')})"
+        )
+    if action == "unlock":
+        if not payload.get("released"):
+            return f"No matching lock found for {payload.get('target')}."
+        lk = payload.get("lock") or {}
+        return f"Released lock {lk.get('lock_id')} on {lk.get('target')}."
+    if action == "locks":
+        locks = payload.get("locks") or []
+        if not locks:
+            return "No locks."
+        return "\n".join(
+            f"{lk.get('lock_id')}  {lk.get('target')}  owner={lk.get('owner')}  "
+            f"expired={lk.get('expired')}  expires={lk.get('expires_at_utc')}"
+            for lk in locks
+        )
+    if action == "diff":
+        summary = payload.get("summary") or {}
+        rc = summary.get("risk_counts") or {}
+        lines = [
+            f"Semantic Diff: {payload.get('base')} -> {payload.get('head')}",
+            (
+                f"Changes: {summary.get('total_changes', 0)} "
+                f"(critical={rc.get('critical', 0)}, high={rc.get('high', 0)}, "
+                f"medium={rc.get('medium', 0)}, low={rc.get('low', 0)})"
+            ),
+        ]
+        for key, path_val in sorted((payload.get("artifacts") or {}).items()):
+            lines.append(f"Artifact [{key}]: {path_val}")
+        return "\n".join(lines)
+    if action == "ledger":
+        entries = payload.get("entries") or []
+        if not entries:
+            return "Ledger is empty."
+        return "\n".join(
+            f"{e.get('timestamp_utc')}  branch={e.get('branch')}  "
+            f"commit={e.get('commit_id')}  target={e.get('target', '-')}  "
+            f"status={e.get('status', '-')}"
+            for e in entries
+        )
+    return dumps_canonical(payload)
+
+
+def _format_ci_human(action: str, payload: dict[str, Any]) -> str:
+    if action == "init":
+        written = payload.get("written") or []
+        skipped = payload.get("skipped") or []
+        lines = [f"Scaffolded CI templates in {payload.get('out_dir')}:"]
+        for p in written:
+            lines.append(f"  + {p}")
+        for p in skipped:
+            lines.append(f"  ~ {p} (exists; use --force to overwrite)")
+        return "\n".join(lines)
+    status = str(payload.get("status") or "unknown").upper()
+    lines = [
+        f"EprjPhys CI [{payload.get('target')}] -> {status} "
+        f"(exit_code={payload.get('exit_code')}, project={payload.get('project')}, "
+        f"board={payload.get('board')})",
+    ]
+    for st in payload.get("stages") or []:
+        lines.append(
+            f"  - {st.get('id')}: {str(st.get('status') or '').upper()} "
+            f"(findings={st.get('finding_count', 0)}, {st.get('duration_ms', 0)} ms)"
+        )
+    findings = payload.get("findings") or []
+    if findings:
+        lines.append(f"Findings ({len(findings)} active):")
+        for f in findings[:10]:
+            coords = (
+                f" ({f['x_mm']}, {f['y_mm']} mm)"
+                if (f.get("x_mm") is not None and f.get("y_mm") is not None)
+                else ""
+            )
+            lines.append(
+                f"  [{str(f.get('severity') or '').upper()}] {f.get('rule_id')}{coords}: "
+                f"{f.get('message')}"
+            )
+    for k, v in sorted((payload.get("artifacts") or {}).items()):
+        lines.append(f"Artifact [{k}]: {v}")
+    return "\n".join(lines)
+
+
+def _cmd_vcs(args: argparse.Namespace, *, pretty: bool) -> int:
+    action = str(args.vcs_action)
+    repo = HardwareRepo(args.repo)
+    as_json = bool(getattr(args, "as_json", False)) or pretty
+
+    if action == "init":
+        payload: dict[str, Any] = repo.init(default_branch=args.branch)
+    elif action == "status":
+        payload = mcp_server_mod.run_vcs_status(repo_root=args.repo, board_path=args.board)
+    elif action == "commit":
+        payload = repo.commit(
+            args.board,
+            args.message,
+            author=args.author,
+            owner=args.owner,
+            lock_token=args.lock_token,
+            require_lock=bool(args.require_lock),
+        )
+    elif action == "log":
+        payload = mcp_server_mod.run_vcs_log(
+            repo_root=args.repo,
+            ref=args.ref,
+            limit=args.limit,
+        )
+    elif action == "branch":
+        if args.name is None:
+            payload = {"branches": repo.list_branches()}
+        elif args.switch:
+            existing_names = {b["name"] for b in repo.list_branches()}
+            if args.name not in existing_names:
+                repo.create_branch(args.name, start_ref=args.start_ref)
+            payload = repo.switch_branch(args.name)
+        else:
+            payload = repo.create_branch(args.name, start_ref=args.start_ref)
+    elif action == "tag":
+        if args.name is None:
+            payload = {"tags": repo.list_tags()}
+        else:
+            waiver: dict[str, Any] | None = None
+            if args.waiver_reason or args.approved_by:
+                waiver = {
+                    "reason": args.waiver_reason or "",
+                    "approved_by": args.approved_by or "",
+                    "expires_on": args.waiver_expires,
+                }
+            payload = repo.create_tag(
+                args.name,
+                ref=args.ref,
+                require_checks_passed=bool(args.require_checks),
+                required_checks=args.required_check or None,
+                waiver=waiver,
+            )
+    elif action == "checkout":
+        payload = repo.checkout(args.ref, args.out)
+    elif action == "lock":
+        payload = repo.acquire_lock(
+            args.target,
+            args.owner,
+            scope=args.scope,
+            base_sha256=args.base_sha,
+            reason=args.reason,
+            ttl_seconds=args.ttl,
+            force=bool(args.force),
+        )
+    elif action == "unlock":
+        released = repo.release_lock(
+            args.target,
+            owner=args.owner,
+            lock_id=args.lock_id,
+            force=bool(args.force),
+        )
+        payload = {
+            "target": str(args.target),
+            "released": released is not None,
+            "lock": released,
+        }
+    elif action == "locks":
+        locks = repo.list_locks(include_expired=bool(args.include_expired))
+        payload = {"count": len(locks), "locks": locks}
+    elif action == "diff":
+        payload = mcp_server_mod.run_vcs_diff(
+            args.base,
+            args.head,
+            repo_root=args.repo,
+            top_k=args.top_k,
+            include_physics=bool(args.with_physics),
+            dx_mm=args.dx_mm,
+            coupled=bool(args.coupled),
+            intent_path=args.intent,
+            out_html=args.out_html,
+            out_md=args.out_md,
+            out_csv=args.out_csv,
+        )
+    elif action == "ledger":
+        entries = repo.read_ledger(
+            branch=args.branch,
+            commit_id=args.commit_id,
+            limit=args.limit,
+        )
+        payload = {"count": len(entries), "entries": entries}
+    else:
+        return 1
+
+    if as_json:
+        print(dumps_canonical(payload, pretty=pretty))
+    else:
+        print(_format_vcs_human(action, payload))
+    return 0
+
+
+def _cmd_ci_init(args: argparse.Namespace, *, pretty: bool) -> int:
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    files_to_write: dict[str, str] = {
+        "eprjphys.yaml": generate_starter_manifest(
+            board_path=str(args.board),
+            project_name=str(args.name),
+        )
+    }
+    files_to_write.update(
+        generate_ci_workflow_templates(
+            provider=str(args.provider),
+            manifest_path="eprjphys.yaml",
+            target=str(args.target),
+        )
+    )
+
+    written: list[str] = []
+    skipped: list[str] = []
+    for rel_path, content in sorted(files_to_write.items()):
+        dest = out_dir / rel_path
+        if dest.exists() and not args.force:
+            skipped.append(rel_path)
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding="utf-8", newline="\n")
+        written.append(rel_path)
+
+    payload = {
+        "ok": True,
+        "out_dir": str(out_dir.resolve()),
+        "provider": str(args.provider),
+        "written": written,
+        "skipped": skipped,
+    }
+    as_json = bool(getattr(args, "as_json", False)) or pretty
+    if as_json:
+        print(dumps_canonical(payload, pretty=pretty))
+    else:
+        print(_format_ci_human("init", payload))
+    return 0
+
+
+def _cmd_ci_run(args: argparse.Namespace, *, pretty: bool) -> int:
+    board_path: Path | None = args.board
+    manifest_path: Path | None = args.manifest
+
+    if board_path is None:
+        if manifest_path is None:
+            default_manifest_file = Path("eprjphys.yaml")
+            if default_manifest_file.is_file():
+                manifest_path = default_manifest_file
+        if manifest_path is None:
+            raise ValueError("Provide a <board> path or --manifest <eprjphys.yaml>.")
+        try:
+            loaded_manifest = load_manifest(manifest_path)
+            cand = Path(loaded_manifest.project.board)
+            board_path = cand if cand.is_absolute() else (manifest_path.parent / cand)
+        except Exception:
+            # Delegate manifest parse/missing errors to run_ci_pipeline for canonical exit_code=2.
+            board_path = Path("board.epro2")
+
+    result = run_ci_pipeline(
+        board_path,
+        manifest_path=manifest_path,
+        target=args.target,
+        base_board=args.base,
+        repo_root=args.repo,
+        base_ref=args.base_ref,
+        out_dir=args.out_dir,
+        write_visual_diff=bool(args.visual_diff),
+        commit_id=args.commit_id,
+    )
+
+    artifacts = dict(result.get("artifacts") or {})
+    if args.sarif is not None:
+        args.sarif.parent.mkdir(parents=True, exist_ok=True)
+        args.sarif.write_text(emit_sarif_210(result) + "\n", encoding="utf-8", newline="\n")
+        artifacts["sarif"] = str(args.sarif)
+    if args.junit is not None:
+        args.junit.parent.mkdir(parents=True, exist_ok=True)
+        args.junit.write_text(emit_junit_xml(result) + "\n", encoding="utf-8", newline="\n")
+        artifacts["junit_xml"] = str(args.junit)
+    if args.pr_comment is not None:
+        args.pr_comment.parent.mkdir(parents=True, exist_ok=True)
+        args.pr_comment.write_text(
+            emit_pr_comment_markdown(result) + "\n", encoding="utf-8", newline="\n"
+        )
+        artifacts["pr_comment_md"] = str(args.pr_comment)
+    result["artifacts"] = artifacts
+
+    as_json = bool(getattr(args, "as_json", False)) or pretty
+    if as_json:
+        print(dumps_canonical(result, pretty=pretty))
+    else:
+        print(_format_ci_human("run", result))
+    return int(result.get("exit_code", 1))
 
 
 def _add_analysis_args(parser: argparse.ArgumentParser) -> None:
@@ -766,6 +1165,274 @@ def build_parser() -> argparse.ArgumentParser:
     plan_resume_p.add_argument("log_file", type=Path, help="Path to existing JSONL run journal.")
     _add_pretty_arg(plan_resume_p)
 
+    # ------------------------------------------------------------------
+    # Hardware VCS (`eprjphys vcs ...`)
+    # ------------------------------------------------------------------
+    vcs_p = sub.add_parser(
+        "vcs",
+        help="Content-addressed Hardware VCS: commits, branches, tags, locks, diff, QoR ledger.",
+    )
+    vcs_sub = vcs_p.add_subparsers(dest="vcs_action", required=True)
+
+    vcs_init_p = vcs_sub.add_parser("init", help="Initialize a local .eprjphys Hardware VCS repo.")
+    _add_repo_arg(vcs_init_p)
+    vcs_init_p.add_argument("--branch", type=str, default="main", help="Default branch name.")
+    _add_json_arg(vcs_init_p)
+
+    vcs_status_p = vcs_sub.add_parser(
+        "status", help="Show active branch, HEAD commit, SVN locks, and optional board dirty state."
+    )
+    vcs_status_p.add_argument(
+        "board", nargs="?", type=Path, default=None, help="Optional working board path."
+    )
+    _add_repo_arg(vcs_status_p)
+    _add_json_arg(vcs_status_p)
+
+    vcs_commit_p = vcs_sub.add_parser(
+        "commit", help="Snapshot and commit a board revision into the content-addressed store."
+    )
+    vcs_commit_p.add_argument("board", type=Path, help="Board file or directory to commit.")
+    vcs_commit_p.add_argument("-m", "--message", type=str, required=True, help="Commit message.")
+    _add_repo_arg(vcs_commit_p)
+    vcs_commit_p.add_argument("--author", type=str, default="engineer", help="Commit author.")
+    vcs_commit_p.add_argument("--owner", type=str, default=None, help="Lock owner identity.")
+    vcs_commit_p.add_argument("--lock-token", type=str, default=None, help="Active lock_id token.")
+    vcs_commit_p.add_argument(
+        "--require-lock",
+        action="store_true",
+        help="Require an active exclusive lock lease held by owner before committing.",
+    )
+    _add_json_arg(vcs_commit_p)
+
+    vcs_log_p = vcs_sub.add_parser("log", help="Show commit timeline with tags and CI badges.")
+    _add_repo_arg(vcs_log_p)
+    vcs_log_p.add_argument("--ref", type=str, default=None, help="Starting ref (default: HEAD).")
+    vcs_log_p.add_argument("--limit", type=int, default=20, help="Maximum commits to display.")
+    _add_json_arg(vcs_log_p)
+
+    vcs_branch_p = vcs_sub.add_parser("branch", help="List, create, or switch branches.")
+    vcs_branch_p.add_argument(
+        "name", nargs="?", type=str, default=None, help="Optional branch name to create/switch."
+    )
+    _add_repo_arg(vcs_branch_p)
+    vcs_branch_p.add_argument(
+        "--switch",
+        action="store_true",
+        help="Switch HEAD to the named branch (creating it first if it does not exist).",
+    )
+    vcs_branch_p.add_argument(
+        "--start-ref", type=str, default=None, help="Base ref for a newly created branch."
+    )
+    _add_json_arg(vcs_branch_p)
+
+    vcs_tag_p = vcs_sub.add_parser(
+        "tag", help="List or create release tags with optional CI check gate and waiver."
+    )
+    vcs_tag_p.add_argument(
+        "name", nargs="?", type=str, default=None, help="Optional tag name to create."
+    )
+    _add_repo_arg(vcs_tag_p)
+    vcs_tag_p.add_argument("--ref", type=str, default="HEAD", help="Target ref (default: HEAD).")
+    vcs_tag_p.add_argument(
+        "--require-checks",
+        action="store_true",
+        help="Require recorded CI checks on the target commit to pass.",
+    )
+    vcs_tag_p.add_argument(
+        "--required-check",
+        action="append",
+        default=[],
+        help="Specific required check name (repeatable).",
+    )
+    vcs_tag_p.add_argument(
+        "--waiver-reason", type=str, default=None, help="Audited waiver reason for gate bypass."
+    )
+    vcs_tag_p.add_argument(
+        "--approved-by", type=str, default=None, help="Approver identity for audited tag waiver."
+    )
+    vcs_tag_p.add_argument(
+        "--waiver-expires",
+        type=str,
+        default=None,
+        help="Optional waiver expiration date (YYYY-MM-DD).",
+    )
+    _add_json_arg(vcs_tag_p)
+
+    vcs_checkout_p = vcs_sub.add_parser(
+        "checkout", help="Restore exact byte-verified board artifact for a VCS ref."
+    )
+    vcs_checkout_p.add_argument("ref", type=str, help="Commit ID, branch, tag, or HEAD~N.")
+    vcs_checkout_p.add_argument("--out", type=Path, required=True, help="Destination output path.")
+    _add_repo_arg(vcs_checkout_p)
+    _add_json_arg(vcs_checkout_p)
+
+    vcs_lock_p = vcs_sub.add_parser(
+        "lock", help="Acquire an SVN-style exclusive binary lock lease on a board target."
+    )
+    vcs_lock_p.add_argument("target", type=str, help="Board target path to lock.")
+    vcs_lock_p.add_argument("--owner", type=str, required=True, help="Lock owner identity.")
+    vcs_lock_p.add_argument("--reason", type=str, default="", help="Lock reason / task note.")
+    vcs_lock_p.add_argument(
+        "--scope", type=str, default="board", help="Lock scope (default: board)."
+    )
+    vcs_lock_p.add_argument("--ttl", type=int, default=3600, help="Lock TTL in seconds.")
+    vcs_lock_p.add_argument("--base-sha", type=str, default=None, help="Optional base SHA-256 pin.")
+    vcs_lock_p.add_argument("--force", action="store_true", help="Force-steal existing lock.")
+    _add_repo_arg(vcs_lock_p)
+    _add_json_arg(vcs_lock_p)
+
+    vcs_unlock_p = vcs_sub.add_parser("unlock", help="Release an SVN-style binary lock lease.")
+    vcs_unlock_p.add_argument("target", type=str, help="Locked board target path.")
+    vcs_unlock_p.add_argument("--owner", type=str, default=None, help="Lock owner identity.")
+    vcs_unlock_p.add_argument("--lock-id", type=str, default=None, help="Specific lock_id.")
+    vcs_unlock_p.add_argument(
+        "--force", action="store_true", help="Force-release another owner's lock."
+    )
+    _add_repo_arg(vcs_unlock_p)
+    _add_json_arg(vcs_unlock_p)
+
+    vcs_locks_p = vcs_sub.add_parser("locks", help="List active (or expired) binary board locks.")
+    _add_repo_arg(vcs_locks_p)
+    vcs_locks_p.add_argument(
+        "--include-expired", action="store_true", help="Include expired lock leases."
+    )
+    _add_json_arg(vcs_locks_p)
+
+    vcs_diff_p = vcs_sub.add_parser(
+        "diff",
+        help="Semantic PCB diff (BOM, placement, netlist, copper, optional physics & 2D HTML).",
+    )
+    vcs_diff_p.add_argument("base", type=str, help="Base VCS ref or board path.")
+    vcs_diff_p.add_argument("head", type=str, help="Head VCS ref or board path.")
+    _add_repo_arg(vcs_diff_p)
+    vcs_diff_p.add_argument(
+        "--with-physics",
+        action="store_true",
+        help="Run physics diff and attach cause-and-effect attribution.",
+    )
+    vcs_diff_p.add_argument("--dx-mm", type=float, default=0.5, help="FVM grid spacing in mm.")
+    vcs_diff_p.add_argument(
+        "--coupled", action="store_true", help="Enable coupled electro-thermal physics diff."
+    )
+    vcs_diff_p.add_argument("--intent", type=Path, default=None, help="Optional power-intent.yaml.")
+    vcs_diff_p.add_argument("--top-k", type=int, default=20, help="Top-K ECN items in summary.")
+    vcs_diff_p.add_argument(
+        "--out-html", type=Path, default=None, help="Write 100% offline 2D visual diff HTML."
+    )
+    vcs_diff_p.add_argument(
+        "--out-md", type=Path, default=None, help="Write ECN Markdown summary report."
+    )
+    vcs_diff_p.add_argument("--out-csv", type=Path, default=None, help="Write ECN CSV table.")
+    _add_json_arg(vcs_diff_p)
+
+    vcs_ledger_p = vcs_sub.add_parser(
+        "ledger", help="Inspect append-only QoR & CI metric ledger history."
+    )
+    _add_repo_arg(vcs_ledger_p)
+    vcs_ledger_p.add_argument("--branch", type=str, default=None, help="Filter by branch name.")
+    vcs_ledger_p.add_argument("--commit-id", type=str, default=None, help="Filter by commit ID.")
+    vcs_ledger_p.add_argument("--limit", type=int, default=50, help="Maximum entries to return.")
+    _add_json_arg(vcs_ledger_p)
+
+    # ------------------------------------------------------------------
+    # Hardware CI/CD (`eprjphys ci ...`)
+    # ------------------------------------------------------------------
+    ci_p = sub.add_parser(
+        "ci",
+        help="Declarative Hardware CI/CD signoff runner, constraints-as-code, and template init.",
+    )
+    ci_sub = ci_p.add_subparsers(dest="ci_action", required=True)
+
+    ci_init_p = ci_sub.add_parser(
+        "init", help="Scaffold eprjphys.yaml and CI provider workflow YAML files."
+    )
+    ci_init_p.add_argument(
+        "--board", type=str, default="board.epro2", help="Board path recorded in eprjphys.yaml."
+    )
+    ci_init_p.add_argument(
+        "--name", type=str, default="hardware-project", help="Hardware project name."
+    )
+    ci_init_p.add_argument(
+        "--provider",
+        choices=("github", "woodpecker", "gitea", "all"),
+        default="github",
+        help="CI provider workflow template to scaffold (default: github).",
+    )
+    ci_init_p.add_argument(
+        "--target",
+        type=str,
+        default="physics-full",
+        help="Default signoff target inside generated workflow (default: physics-full).",
+    )
+    ci_init_p.add_argument(
+        "--out-dir",
+        type=Path,
+        default=Path("."),
+        help="Target output directory for scaffolded files (default: current directory).",
+    )
+    ci_init_p.add_argument(
+        "--force", action="store_true", help="Overwrite existing manifest/workflow files."
+    )
+    _add_json_arg(ci_init_p)
+
+    ci_run_p = ci_sub.add_parser(
+        "run",
+        help="Execute multi-stage hardware CI signoff (exits 0=pass/warn, 1=gate fail, 2=error).",
+    )
+    ci_run_p.add_argument(
+        "board",
+        nargs="?",
+        type=Path,
+        default=None,
+        help="Board path (optional when --manifest specifies project.board).",
+    )
+    ci_run_p.add_argument(
+        "--manifest", type=Path, default=None, help="Path to eprjphys.yaml manifest."
+    )
+    ci_run_p.add_argument(
+        "--target",
+        type=str,
+        default="pr-fast",
+        help="Signoff target profile (pr-fast|physics-full|tapeout-signoff or custom).",
+    )
+    ci_run_p.add_argument("--base", type=Path, default=None, help="Baseline board path for diffs.")
+    ci_run_p.add_argument(
+        "--repo", type=Path, default=None, help="Optional Hardware VCS repository root."
+    )
+    ci_run_p.add_argument(
+        "--base-ref", type=str, default=None, help="Baseline VCS ref (requires --repo)."
+    )
+    ci_run_p.add_argument(
+        "--commit-id",
+        type=str,
+        default=None,
+        help="Optional VCS commit ID to record CI check status and QoR ledger entry.",
+    )
+    ci_run_p.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="Write ci-report.json, SARIF, JUnit XML, PR comment, and optional visual diff here.",
+    )
+    ci_run_p.add_argument(
+        "--visual-diff",
+        action="store_true",
+        help="Also generate 100% offline visual-diff.html inside --out-dir.",
+    )
+    ci_run_p.add_argument(
+        "--sarif", type=Path, default=None, help="Explicit output path for SARIF 2.1.0 JSON."
+    )
+    ci_run_p.add_argument(
+        "--junit", type=Path, default=None, help="Explicit output path for JUnit XML."
+    )
+    ci_run_p.add_argument(
+        "--pr-comment",
+        type=Path,
+        default=None,
+        help="Explicit output path for sticky GFM PR comment Markdown.",
+    )
+    _add_json_arg(ci_run_p)
+
     return parser
 
 
@@ -951,6 +1618,14 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             print(dumps_canonical(result, pretty=pretty))
             return 0 if result.get("ok") else 1
+        if args.command == "vcs":
+            return _cmd_vcs(args, pretty=pretty)
+        if args.command == "ci":
+            if args.ci_action == "init":
+                return _cmd_ci_init(args, pretty=pretty)
+            if args.ci_action == "run":
+                return _cmd_ci_run(args, pretty=pretty)
+            return 1
         return 1
     except Exception as exc:
         err_payload = error_envelope(exc)

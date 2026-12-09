@@ -135,6 +135,22 @@ from eprjphys.solvers.thermal_25d import (
 )
 from eprjphys.solvers.via_check import ViaCheckReport, check_via_currents
 from eprjphys.solvers.worker_runner import SolverWorkerError, get_default_solver_runner
+from eprjphys.vcs import (
+    HardwareRepo,
+    VcsError,
+    attach_physics_diff,
+    compute_semantic_diff,
+    emit_junit_xml,
+    emit_pr_comment_markdown,
+    emit_sarif_210,
+    extract_board_snapshot,
+    load_manifest,
+    render_ecn_csv,
+    render_ecn_markdown,
+    render_visual_diff_html,
+    run_ci_pipeline,
+    to_ai_summary,
+)
 
 DEFAULT_PROTOCOL_VERSION: str = "2024-11-05"
 COMPACT_RESULT_THRESHOLD_BYTES: int = 16_384
@@ -149,7 +165,9 @@ JSONRPC_INTERNAL_ERROR: int = -32603
 _MCP_INSTRUCTIONS: str = (
     "Use high-level eprjphys_* semantic tools (eprjphys_scan_rails, eprjphys_analyze, "
     "eprjphys_impedance, eprjphys_board_diff, eprjphys_what_if, eprjphys_propose_patch, "
-    "eprjphys_compare, eprjphys_intent_get, eprjphys_intent_set, eprjphys_report). "
+    "eprjphys_compare, eprjphys_intent_get, eprjphys_intent_set, eprjphys_report, "
+    "eprjphys_vcs_status, eprjphys_vcs_commit, eprjphys_vcs_log, eprjphys_vcs_diff, "
+    "eprjphys_vcs_lock, eprjphys_ci_run). "
     "When a compact response returns a result_ref, inspect slices with eprjphys_result_read. "
     "Reuse short board_ref (c_*) and patch_ref (p_*) handles instead of repeating verbose "
     "parameters."
@@ -624,6 +642,175 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         inject_response_detail=True,
         inject_target_params=False,
         read_only=True,
+    ),
+    ToolDefinition(
+        name="eprjphys_vcs_status",
+        description=(
+            "Inspect Hardware VCS repository status: active branch, HEAD commit summary, "
+            "active SVN-style binary locks, and optional working board dirty state."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "repo_root": {"type": "string", "default": "."},
+                "board_path": {"type": "string"},
+                "board_ref": {"type": "string"},
+                "include_expired_locks": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=False,
+        read_only=True,
+    ),
+    ToolDefinition(
+        name="eprjphys_vcs_commit",
+        description=(
+            "Snapshot and commit a canonical + content-addressed board revision into the "
+            "Hardware VCS with optional SVN lock token / owner verification."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "board_path": {"type": "string"},
+                "board_ref": {"type": "string"},
+                "message": {"type": "string", "minLength": 1},
+                "repo_root": {"type": "string", "default": "."},
+                "author": {"type": "string", "default": "agent"},
+                "owner": {"type": "string"},
+                "lock_token": {"type": "string"},
+                "require_lock": {"type": "boolean", "default": False},
+                "auto_init": {"type": "boolean", "default": False},
+                "metadata": {"type": "object"},
+            },
+            "required": ["board_path", "message"],
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=False,
+        read_only=False,
+    ),
+    ToolDefinition(
+        name="eprjphys_vcs_log",
+        description=(
+            "Return compact Hardware VCS commit timeline with CI check badges, release tags, "
+            "and optional append-only QoR metric ledger tail."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "repo_root": {"type": "string", "default": "."},
+                "ref": {"type": "string"},
+                "limit": {"type": "integer", "default": 20, "minimum": 1, "maximum": 200},
+                "include_ledger": {"type": "boolean", "default": False},
+                "ledger_limit": {"type": "integer", "default": 20, "minimum": 1, "maximum": 200},
+            },
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=False,
+        read_only=True,
+    ),
+    ToolDefinition(
+        name="eprjphys_vcs_diff",
+        description=(
+            "Compute semantic PCB diff between two VCS refs or board files (BOM, placement, "
+            "netlist, copper, 4-tier ECN risk), with optional physics attribution and offline "
+            "2D interactive visual diff HTML export."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "base": {"type": "string", "minLength": 1},
+                "head": {"type": "string", "minLength": 1},
+                "repo_root": {"type": "string"},
+                "top_k": {"type": "integer", "default": 20, "minimum": 1, "maximum": 200},
+                "move_tolerance_mm": {"type": "number", "default": 0.05, "minimum": 0.0},
+                "include_physics": {"type": "boolean", "default": False},
+                "dx_mm": {"type": "number", "default": 0.5},
+                "coupled": {"type": "boolean", "default": False},
+                "intent_path": {"type": "string"},
+                "out_html": {"type": "string"},
+                "out_md": {"type": "string"},
+                "out_csv": {"type": "string"},
+                "title": {"type": "string"},
+            },
+            "required": ["base", "head"],
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=False,
+        read_only=False,
+    ),
+    ToolDefinition(
+        name="eprjphys_vcs_lock",
+        description=(
+            "Manage SVN-style exclusive binary board lock leases (list|acquire|release) so "
+            "AI agents and human engineers safely coordinate PCB edits without silent overwrites."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "acquire", "release"]},
+                "repo_root": {"type": "string", "default": "."},
+                "target": {"type": "string"},
+                "owner": {"type": "string"},
+                "reason": {"type": "string", "default": ""},
+                "scope": {"type": "string", "default": "board"},
+                "ttl_seconds": {
+                    "type": "integer",
+                    "default": 3600,
+                    "minimum": 1,
+                    "maximum": 604800,
+                },
+                "base_sha256": {"type": "string"},
+                "lock_id": {"type": "string"},
+                "force": {"type": "boolean", "default": False},
+                "include_expired": {"type": "boolean", "default": False},
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=False,
+        read_only=False,
+    ),
+    ToolDefinition(
+        name="eprjphys_ci_run",
+        description=(
+            "Run declarative multi-stage Hardware CI/CD signoff (integrity, BOM/netlist, "
+            "semantic ECN diff, physics QoR gates, constraints-as-code, optional native DRC) "
+            "and emit SARIF 2.1.0, JUnit XML, sticky PR comment, and offline 2D visual diff."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "board_path": {"type": "string"},
+                "board_ref": {"type": "string"},
+                "manifest_path": {"type": "string"},
+                "target": {"type": "string", "default": "pr-fast"},
+                "base_board": {"type": "string"},
+                "repo_root": {"type": "string"},
+                "base_ref": {"type": "string"},
+                "commit_id": {"type": "string"},
+                "out_dir": {"type": "string"},
+                "write_visual_diff": {"type": "boolean", "default": False},
+                "write_sarif": {"type": "boolean", "default": False},
+                "write_junit": {"type": "boolean", "default": False},
+                "write_pr_comment": {"type": "boolean", "default": False},
+                "top_n": {"type": "integer", "default": 20, "minimum": 1, "maximum": 200},
+            },
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=False,
+        read_only=False,
     ),
     ToolDefinition(
         name="eprjphys_raw_solver_invoke",
@@ -2894,6 +3081,464 @@ def _validate_output_path(
     return resolved
 
 
+def _validate_output_dir(
+    raw_path: Any,
+    *,
+    allowed_roots: tuple[Path, ...] | None = None,
+) -> Path:
+    """Validate an MCP output directory path against traversal, .git writes, and allowed roots."""
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raise ValueError("Output directory path must be a non-empty string.")
+    candidate = Path(raw_path)
+    safe_raw = sanitize_error_text(raw_path)
+    if ".." in candidate.parts:
+        raise ValueError(f"Path traversal ('..') is forbidden in MCP output dir: {safe_raw!r}")
+
+    resolved = candidate.resolve()
+    if ".git" in resolved.parts:
+        raise ValueError(f"Writing inside .git directory is forbidden: {safe_raw!r}")
+
+    if allowed_roots is None:
+        env_root = os.environ.get("EPRJPHYS_MCP_OUTPUT_ROOT")
+        if env_root:
+            roots = (Path(env_root).resolve(),)
+        else:
+            roots = (Path.cwd().resolve(), Path(tempfile.gettempdir()).resolve())
+    else:
+        roots = tuple(r.resolve() for r in allowed_roots)
+
+    if not any(resolved.is_relative_to(root) for root in roots):
+        raise ValueError("MCP output directory is outside allowed output roots.")
+    return resolved
+
+
+def _compact_commit_record(
+    commit: Mapping[str, Any],
+    *,
+    tags_by_commit: Mapping[str, list[str]] | None = None,
+) -> dict[str, Any]:
+    cid = str(commit.get("commit_id") or "")
+    checks_raw = commit.get("checks") or {}
+    checks_compact: dict[str, str] = {}
+    if isinstance(checks_raw, Mapping):
+        for check_name, check_val in sorted(checks_raw.items()):
+            if isinstance(check_val, Mapping):
+                checks_compact[str(check_name)] = str(check_val.get("status") or "unknown")
+            else:
+                checks_compact[str(check_name)] = str(check_val)
+    return {
+        "commit_id": cid,
+        "parent_ids": list(commit.get("parent_ids") or []),
+        "branch": commit.get("branch"),
+        "timestamp_utc": commit.get("timestamp_utc"),
+        "author": commit.get("author"),
+        "message": commit.get("message"),
+        "board_relpath": commit.get("board_relpath"),
+        "source_sha256": commit.get("source_sha256"),
+        "canonical_sha256": commit.get("canonical_sha256"),
+        "summary": dict(commit.get("summary") or {}),
+        "checks": checks_compact,
+        "tags": list((tags_by_commit or {}).get(cid, [])),
+    }
+
+
+def _resolve_vcs_diff_endpoint(
+    token: str,
+    repo: HardwareRepo | None,
+    *,
+    side: str,
+    checkout_root: Path | None,
+) -> tuple[dict[str, Any], Path | None, str]:
+    """Resolve a diff endpoint token as either a local board path or a HardwareRepo ref."""
+    candidate = Path(token)
+    if candidate.exists():
+        snap = extract_board_snapshot(candidate)
+        return snap, candidate, candidate.name
+
+    if repo is not None and repo.is_initialized():
+        commit = repo.get_commit(token)
+        snap = repo.load_snapshot(token)
+        checked_out_path: Path | None = None
+        if checkout_root is not None:
+            rel_name = Path(str(commit.get("board_relpath") or "board.epro2")).name
+            dest = checkout_root / side / rel_name
+            repo.checkout(token, dest)
+            checked_out_path = dest
+        label = f"{token} ({str(commit.get('commit_id') or '')[:8]})"
+        return snap, checked_out_path, label
+
+    raise FileNotFoundError(
+        f"Diff {side} endpoint {token!r} is neither an existing board path nor a resolvable "
+        "VCS ref in an initialized repository."
+    )
+
+
+def run_vcs_status(
+    *,
+    repo_root: str | Path = ".",
+    board_path: str | Path | None = None,
+    include_expired_locks: bool = False,
+) -> dict[str, Any]:
+    """Inspect Hardware VCS status, active locks, and optional working board state."""
+    repo = HardwareRepo(repo_root)
+    if not repo.is_initialized():
+        return {
+            "initialized": False,
+            "repo_root": normalize_path_str(repo.root_dir),
+            "branch": None,
+            "head_commit_id": None,
+            "state": "uninitialized",
+            "active_locks": [],
+        }
+
+    locks = repo.list_locks(include_expired=include_expired_locks)
+    branches = repo.list_branches()
+    tags = repo.list_tags()
+
+    if board_path is not None:
+        st = repo.status(board_path)
+        return {
+            **st,
+            "repo_root": normalize_path_str(repo.root_dir),
+            "all_locks": locks,
+            "branches_count": len(branches),
+            "tags_count": len(tags),
+        }
+
+    head_commits = repo.log(limit=1)
+    head_commit = _compact_commit_record(head_commits[0]) if head_commits else None
+    return {
+        "initialized": True,
+        "repo_root": normalize_path_str(repo.root_dir),
+        "branch": repo.current_branch(),
+        "head_commit_id": head_commit["commit_id"] if head_commit else None,
+        "head_commit": head_commit,
+        "state": "clean" if head_commit else "empty",
+        "active_locks": locks,
+        "branches_count": len(branches),
+        "tags_count": len(tags),
+    }
+
+
+def run_vcs_commit(
+    board_path: str | Path,
+    message: str,
+    *,
+    repo_root: str | Path = ".",
+    author: str = "agent",
+    owner: str | None = None,
+    lock_token: str | None = None,
+    require_lock: bool = False,
+    auto_init: bool = False,
+    metadata: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Snapshot and commit a board revision into the Hardware VCS store."""
+    repo = HardwareRepo(repo_root)
+    if auto_init and not repo.is_initialized():
+        repo.init()
+    record = repo.commit(
+        board_path,
+        message,
+        author=author,
+        owner=owner,
+        lock_token=lock_token,
+        require_lock=require_lock,
+        metadata=dict(metadata) if metadata is not None else None,
+    )
+    return _compact_commit_record(record)
+
+
+def run_vcs_log(
+    *,
+    repo_root: str | Path = ".",
+    ref: str | None = None,
+    limit: int = 20,
+    include_ledger: bool = False,
+    ledger_limit: int = 20,
+) -> dict[str, Any]:
+    """Return compact Hardware VCS commit history with tags, check badges, and optional ledger."""
+    repo = HardwareRepo(repo_root)
+    commits_raw = repo.log(ref=ref, limit=limit)
+    tags_list = repo.list_tags()
+    tags_by_commit: dict[str, list[str]] = {}
+    for tag in tags_list:
+        cid = str(tag.get("commit_id") or "")
+        if cid:
+            tags_by_commit.setdefault(cid, []).append(str(tag.get("name") or ""))
+
+    commits = [_compact_commit_record(c, tags_by_commit=tags_by_commit) for c in commits_raw]
+    out: dict[str, Any] = {
+        "repo_root": normalize_path_str(repo.root_dir),
+        "branch": repo.current_branch(),
+        "head_commit_id": commits[0]["commit_id"] if commits else None,
+        "total_returned": len(commits),
+        "commits": commits,
+        "tags": tags_list,
+    }
+    if include_ledger:
+        out["ledger"] = repo.read_ledger(limit=ledger_limit)
+    return out
+
+
+def run_vcs_diff(
+    base: str,
+    head: str,
+    *,
+    repo_root: str | Path | None = None,
+    top_k: int = 20,
+    move_tolerance_mm: float = 0.05,
+    include_physics: bool = False,
+    dx_mm: float = 0.5,
+    coupled: bool = False,
+    intent_path: Path | None = None,
+    out_html: Path | None = None,
+    out_md: Path | None = None,
+    out_csv: Path | None = None,
+    title: str | None = None,
+) -> dict[str, Any]:
+    """Compute semantic PCB diff (with optional physics attribution & offline 2D HTML export)."""
+    repo = HardwareRepo(repo_root) if repo_root is not None else HardwareRepo(".")
+    active_repo = repo if repo.is_initialized() else None
+
+    with tempfile.TemporaryDirectory(prefix="eprjphys_vcs_diff_") as tmpdir:
+        checkout_root = Path(tmpdir) if include_physics else None
+        base_snap, base_file, base_label = _resolve_vcs_diff_endpoint(
+            base, active_repo, side="base", checkout_root=checkout_root
+        )
+        head_snap, head_file, head_label = _resolve_vcs_diff_endpoint(
+            head, active_repo, side="head", checkout_root=checkout_root
+        )
+
+        diff_result = compute_semantic_diff(
+            base_snap,
+            head_snap,
+            move_tolerance_mm=move_tolerance_mm,
+        )
+
+        physics_summary: dict[str, Any] | None = None
+        if include_physics:
+            if base_file is None or head_file is None:
+                raise ValueError(
+                    "Physics attribution requires resolvable board files or committed VCS refs."
+                )
+            physics_diff = run_board_diff(
+                base_file,
+                head_file,
+                intent_path=intent_path,
+                dx_mm=dx_mm,
+                coupled=coupled,
+            )
+            diff_result = attach_physics_diff(diff_result, physics_diff)
+            physics_summary = {
+                "verdict": physics_diff.get("verdict"),
+                "regressed": bool(physics_diff.get("regressed")),
+                "summary_deltas": list(physics_diff.get("summary_deltas") or [])[:10],
+            }
+
+        artifacts: dict[str, str] = {}
+        if out_html is not None:
+            ledger_rows = active_repo.read_ledger(limit=30) if active_repo is not None else None
+            html_str = render_visual_diff_html(
+                diff_result,
+                title=title or f"EprjPhys Visual PCB Diff — {base_label} -> {head_label}",
+                base_label=base_label,
+                head_label=head_label,
+                history_ledger=ledger_rows,
+            )
+            out_html.parent.mkdir(parents=True, exist_ok=True)
+            out_html.write_text(html_str, encoding="utf-8", newline="\n")
+            artifacts["visual_diff_html"] = normalize_path_str(out_html)
+
+        if out_md is not None:
+            md_str = render_ecn_markdown(diff_result)
+            out_md.parent.mkdir(parents=True, exist_ok=True)
+            out_md.write_text(md_str, encoding="utf-8", newline="\n")
+            artifacts["ecn_markdown"] = normalize_path_str(out_md)
+
+        if out_csv is not None:
+            csv_str = render_ecn_csv(diff_result)
+            out_csv.parent.mkdir(parents=True, exist_ok=True)
+            out_csv.write_text(csv_str, encoding="utf-8", newline="\n")
+            artifacts["ecn_csv"] = normalize_path_str(out_csv)
+
+    ai_summary = to_ai_summary(diff_result, top_k=top_k)
+    out: dict[str, Any] = {
+        "base": base,
+        "head": head,
+        "include_physics": include_physics,
+        **ai_summary,
+    }
+    if physics_summary is not None:
+        out["physics_summary"] = physics_summary
+    if artifacts:
+        out["artifacts"] = artifacts
+        if "visual_diff_html" in artifacts:
+            out["out_html"] = artifacts["visual_diff_html"]
+        if "ecn_markdown" in artifacts:
+            out["out_md"] = artifacts["ecn_markdown"]
+        if "ecn_csv" in artifacts:
+            out["out_csv"] = artifacts["ecn_csv"]
+    return out
+
+
+def run_vcs_lock(
+    action: str,
+    *,
+    repo_root: str | Path = ".",
+    target: str | None = None,
+    owner: str | None = None,
+    reason: str = "",
+    scope: str = "board",
+    ttl_seconds: int = 3600,
+    base_sha256: str | None = None,
+    lock_id: str | None = None,
+    force: bool = False,
+    include_expired: bool = False,
+) -> dict[str, Any]:
+    """Manage SVN-style exclusive binary board lock leases in HardwareRepo."""
+    repo = HardwareRepo(repo_root)
+    norm_action = action.strip().lower()
+    if norm_action == "list":
+        locks = repo.list_locks(include_expired=include_expired)
+        return {
+            "action": "list",
+            "repo_root": normalize_path_str(repo.root_dir),
+            "count": len(locks),
+            "locks": locks,
+        }
+    if norm_action == "acquire":
+        if not target or not target.strip():
+            raise ToolArgumentError(
+                "Field 'target' is required when action='acquire'.",
+                field_name="target",
+            )
+        if not owner or not owner.strip():
+            raise ToolArgumentError(
+                "Field 'owner' is required when action='acquire'.",
+                field_name="owner",
+            )
+        lock = repo.acquire_lock(
+            target,
+            owner,
+            scope=scope,
+            base_sha256=base_sha256,
+            reason=reason,
+            ttl_seconds=ttl_seconds,
+            force=force,
+        )
+        return {"action": "acquire", "lock": lock}
+    if norm_action == "release":
+        if not target or not target.strip():
+            raise ToolArgumentError(
+                "Field 'target' is required when action='release'.",
+                field_name="target",
+            )
+        released = repo.release_lock(
+            target,
+            owner=owner,
+            lock_id=lock_id,
+            force=force,
+        )
+        return {
+            "action": "release",
+            "released": released is not None,
+            "lock": released,
+        }
+    raise ToolArgumentError(
+        f"Unsupported lock action {action!r}; expected 'list', 'acquire', or 'release'.",
+        field_name="action",
+    )
+
+
+def run_ci_signoff(
+    *,
+    board_path: str | Path | None = None,
+    manifest_path: str | Path | None = None,
+    target: str = "pr-fast",
+    base_board: str | Path | None = None,
+    repo_root: str | Path | None = None,
+    base_ref: str | None = None,
+    commit_id: str | None = None,
+    out_dir: Path | None = None,
+    write_visual_diff: bool = False,
+    write_sarif: bool = False,
+    write_junit: bool = False,
+    write_pr_comment: bool = False,
+    top_n: int = 20,
+) -> dict[str, Any]:
+    """Run declarative multi-stage Hardware CI/CD signoff and return compact MCP summary."""
+    resolved_board: Path | None = Path(board_path) if board_path is not None else None
+    m_path = Path(manifest_path) if manifest_path is not None else None
+    if resolved_board is None:
+        if m_path is not None:
+            try:
+                loaded_manifest = load_manifest(m_path)
+                cand = Path(loaded_manifest.project.board)
+                resolved_board = cand if cand.is_absolute() else (m_path.parent / cand)
+            except Exception:
+                resolved_board = Path("board.epro2")
+        else:
+            raise ToolArgumentError(
+                "Either 'board_path' (or 'board_ref') or 'manifest_path' must be provided.",
+                field_name="board_path",
+            )
+
+    raw_report = run_ci_pipeline(
+        resolved_board,
+        manifest_path=m_path,
+        target=target,
+        base_board=base_board,
+        repo_root=repo_root,
+        base_ref=base_ref,
+        out_dir=out_dir,
+        write_visual_diff=write_visual_diff,
+        commit_id=commit_id,
+    )
+
+    findings = list(raw_report.get("findings") or [])
+    waived = list(raw_report.get("waived_findings") or [])
+    artifacts_out: dict[str, str] = {}
+    if out_dir is not None:
+        for key, rel_name in (raw_report.get("artifacts") or {}).items():
+            artifacts_out[str(key)] = normalize_path_str(out_dir / str(rel_name))
+
+    compact: dict[str, Any] = {
+        "schema_version": raw_report.get("schema_version"),
+        "status": raw_report.get("status"),
+        "passed": int(raw_report.get("exit_code", 1)) == 0,
+        "exit_code": int(raw_report.get("exit_code", 1)),
+        "target": raw_report.get("target"),
+        "project": raw_report.get("project"),
+        "board": raw_report.get("board"),
+        "source_sha256": raw_report.get("source_sha256"),
+        "source_integrity_verified": bool(raw_report.get("source_integrity_verified")),
+        "stages": list(raw_report.get("stages") or []),
+        "finding_count": len(findings),
+        "waived_count": len(waived),
+        "top_findings": findings[: max(1, int(top_n))],
+        "metrics": dict(raw_report.get("metrics") or {}),
+        "semantic_diff_summary": raw_report.get("semantic_diff_summary"),
+        "artifacts": artifacts_out,
+        "duration_ms": raw_report.get("duration_ms"),
+    }
+    if out_dir is not None:
+        compact["out_dir"] = normalize_path_str(out_dir)
+    else:
+        if write_pr_comment:
+            compact["pr_comment_md"] = emit_pr_comment_markdown(raw_report)
+        if write_sarif:
+            compact["sarif_json"] = emit_sarif_210(raw_report)
+        if write_junit:
+            compact["junit_xml"] = emit_junit_xml(raw_report)
+
+    if resolved_board.exists():
+        compact["board_ref"] = _mint_or_reuse_board_handle(
+            resolved_board,
+            board_name=str(raw_report.get("board") or resolved_board.name),
+        )
+    return compact
+
+
 def _require_str_arg(args: dict[str, Any], key: str) -> str:
     val = args.get(key)
     if not isinstance(val, str) or not val.strip():
@@ -2925,6 +3570,16 @@ def _mint_board_handle(
         fingerprint=fp,
         metadata=meta,
     )
+
+
+def _mint_or_reuse_board_handle(board_path: Path, *, board_name: str) -> str:
+    """Mint a board handle or reuse an existing one when metadata display name differs."""
+    try:
+        return _mint_board_handle(board_path, board_name=board_name)
+    except HandleStoreError as exc:
+        if exc.code == "HANDLE_CONFLICT" and exc.handle:
+            return exc.handle
+        raise
 
 
 def _mint_patch_handles(
@@ -3106,6 +3761,22 @@ def _make_structured_error(
         env["error_type"] = type(exc).__name__
         return env
 
+    if isinstance(exc, VcsError):
+        env = make_error_envelope(
+            exc.error_code,
+            sanitize_error_text(str(exc)),
+            retry_safe=False,
+            phase="vcs",
+            next_action=(
+                "Inspect eprjphys_vcs_status or eprjphys_vcs_lock to resolve repository "
+                "state, ref, lock conflict, or tag gate requirements."
+            ),
+            details=exc.details or None,
+            executed=False,
+        )
+        env["error_type"] = type(exc).__name__
+        return env
+
     if isinstance(exc, FileNotFoundError):
         env = make_error_envelope(
             "FILE_NOT_FOUND",
@@ -3189,6 +3860,15 @@ def _compact_if_oversized(
         "run_id",
         "plan_id",
         "status",
+        "exit_code",
+        "target",
+        "commit_id",
+        "branch",
+        "state",
+        "finding_count",
+        "waived_count",
+        "out_html",
+        "out_dir",
     )
     for key in scalar_preview_keys:
         if key in payload:
@@ -3649,6 +4329,136 @@ def _execute_validated_tool(
             "response_store": _RESPONSE_STORE.stats(),
             "handle_store": _HANDLE_STORE.stats(),
         }
+
+    if name == "eprjphys_vcs_status":
+        b_path = Path(validated_args["board_path"]) if validated_args.get("board_path") else None
+        out = run_vcs_status(
+            repo_root=str(validated_args.get("repo_root", ".")),
+            board_path=b_path,
+            include_expired_locks=bool(validated_args.get("include_expired_locks", False)),
+        )
+        if b_path is not None and b_path.exists():
+            out["board_ref"] = _mint_or_reuse_board_handle(b_path, board_name=b_path.stem)
+        return {"ok": True, **out}
+
+    if name == "eprjphys_vcs_commit":
+        b_path = Path(_require_str_arg(validated_args, "board_path"))
+        out = run_vcs_commit(
+            b_path,
+            _require_str_arg(validated_args, "message"),
+            repo_root=str(validated_args.get("repo_root", ".")),
+            author=str(validated_args.get("author", "agent")),
+            owner=validated_args.get("owner"),
+            lock_token=validated_args.get("lock_token"),
+            require_lock=bool(validated_args.get("require_lock", False)),
+            auto_init=bool(validated_args.get("auto_init", False)),
+            metadata=validated_args.get("metadata"),
+        )
+        board_ref = _mint_or_reuse_board_handle(
+            b_path,
+            board_name=str((out.get("summary") or {}).get("board_name") or b_path.name),
+        )
+        return {"ok": True, **out, "board_ref": board_ref}
+
+    if name == "eprjphys_vcs_log":
+        out = run_vcs_log(
+            repo_root=str(validated_args.get("repo_root", ".")),
+            ref=validated_args.get("ref"),
+            limit=int(validated_args.get("limit", 20)),
+            include_ledger=bool(validated_args.get("include_ledger", False)),
+            ledger_limit=int(validated_args.get("ledger_limit", 20)),
+        )
+        return {"ok": True, **out}
+
+    if name == "eprjphys_vcs_diff":
+        raw_out_html = validated_args.get("out_html")
+        validated_html = (
+            _validate_output_path(
+                raw_out_html,
+                allowed_suffixes=(".html", ".htm"),
+                allowed_roots=allowed_output_roots,
+            )
+            if raw_out_html is not None
+            else None
+        )
+        raw_out_md = validated_args.get("out_md")
+        validated_md = (
+            _validate_output_path(
+                raw_out_md,
+                allowed_suffixes=(".md", ".markdown"),
+                allowed_roots=allowed_output_roots,
+            )
+            if raw_out_md is not None
+            else None
+        )
+        raw_out_csv = validated_args.get("out_csv")
+        validated_csv = (
+            _validate_output_path(
+                raw_out_csv,
+                allowed_suffixes=(".csv",),
+                allowed_roots=allowed_output_roots,
+            )
+            if raw_out_csv is not None
+            else None
+        )
+        out = run_vcs_diff(
+            _require_str_arg(validated_args, "base"),
+            _require_str_arg(validated_args, "head"),
+            repo_root=validated_args.get("repo_root"),
+            top_k=int(validated_args.get("top_k", 20)),
+            move_tolerance_mm=float(validated_args.get("move_tolerance_mm", 0.05)),
+            include_physics=bool(validated_args.get("include_physics", False)),
+            dx_mm=float(validated_args.get("dx_mm", 0.5)),
+            coupled=bool(validated_args.get("coupled", False)),
+            intent_path=(
+                Path(validated_args["intent_path"]) if validated_args.get("intent_path") else None
+            ),
+            out_html=validated_html,
+            out_md=validated_md,
+            out_csv=validated_csv,
+            title=validated_args.get("title"),
+        )
+        return {"ok": True, **out}
+
+    if name == "eprjphys_vcs_lock":
+        out = run_vcs_lock(
+            _require_str_arg(validated_args, "action"),
+            repo_root=str(validated_args.get("repo_root", ".")),
+            target=validated_args.get("target"),
+            owner=validated_args.get("owner"),
+            reason=str(validated_args.get("reason", "")),
+            scope=str(validated_args.get("scope", "board")),
+            ttl_seconds=int(validated_args.get("ttl_seconds", 3600)),
+            base_sha256=validated_args.get("base_sha256"),
+            lock_id=validated_args.get("lock_id"),
+            force=bool(validated_args.get("force", False)),
+            include_expired=bool(validated_args.get("include_expired", False)),
+        )
+        return {"ok": True, **out}
+
+    if name == "eprjphys_ci_run":
+        raw_out_dir = validated_args.get("out_dir")
+        validated_dir = (
+            _validate_output_dir(raw_out_dir, allowed_roots=allowed_output_roots)
+            if raw_out_dir is not None
+            else None
+        )
+        out = run_ci_signoff(
+            board_path=validated_args.get("board_path"),
+            manifest_path=validated_args.get("manifest_path"),
+            target=str(validated_args.get("target", "pr-fast")),
+            base_board=validated_args.get("base_board"),
+            repo_root=validated_args.get("repo_root"),
+            base_ref=validated_args.get("base_ref"),
+            commit_id=validated_args.get("commit_id"),
+            out_dir=validated_dir,
+            write_visual_diff=bool(validated_args.get("write_visual_diff", False)),
+            write_sarif=bool(validated_args.get("write_sarif", False)),
+            write_junit=bool(validated_args.get("write_junit", False)),
+            write_pr_comment=bool(validated_args.get("write_pr_comment", False)),
+            top_n=int(validated_args.get("top_n", 20)),
+        )
+        return {"ok": True, **out}
 
     if name == "eprjphys_raw_solver_invoke":
         plugin_id = str(validated_args["plugin_id"])
@@ -4155,6 +4965,7 @@ __all__ = [
     "run_bench",
     "run_board_analysis",
     "run_board_diff",
+    "run_ci_signoff",
     "run_compare",
     "run_doctor",
     "run_draft_intent",
@@ -4166,6 +4977,11 @@ __all__ = [
     "run_scan_rails",
     "run_stdio_server",
     "run_validate",
+    "run_vcs_commit",
+    "run_vcs_diff",
+    "run_vcs_lock",
+    "run_vcs_log",
+    "run_vcs_status",
     "run_what_if",
 ]
 
