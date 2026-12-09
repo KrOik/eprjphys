@@ -22,7 +22,7 @@ import tempfile
 import threading
 import uuid
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -105,6 +105,7 @@ from eprjphys.patching.generator import (
 from eprjphys.patching.generator import (
     ThermalHotspot as PatchThermalHotspot,
 )
+from eprjphys.report.board_diff import compute_board_diff, render_board_diff_markdown
 from eprjphys.report.html_report import (
     BeforeAfterComparison,
     HotspotEntry,
@@ -121,6 +122,7 @@ from eprjphys.solvers.analytical import trace_ir_drop_and_power
 from eprjphys.solvers.dc_ir import solve_dc_ir_grid
 from eprjphys.solvers.dc_ir_25d import DcIr25DResult, solve_dc_ir_from_board
 from eprjphys.solvers.electro_thermal import solve_coupled_electro_thermal
+from eprjphys.solvers.impedance import scan_board_impedance
 from eprjphys.solvers.plugin_contract import (
     PluginError,
     get_default_solver_registry,
@@ -146,10 +148,11 @@ JSONRPC_INTERNAL_ERROR: int = -32603
 
 _MCP_INSTRUCTIONS: str = (
     "Use high-level eprjphys_* semantic tools (eprjphys_scan_rails, eprjphys_analyze, "
-    "eprjphys_what_if, eprjphys_propose_patch, eprjphys_compare, eprjphys_intent_get, "
-    "eprjphys_intent_set, eprjphys_report). When a compact response returns a result_ref, "
-    "inspect slices with eprjphys_result_read. Reuse short board_ref (c_*) and patch_ref "
-    "(p_*) handles instead of repeating verbose parameters."
+    "eprjphys_impedance, eprjphys_board_diff, eprjphys_what_if, eprjphys_propose_patch, "
+    "eprjphys_compare, eprjphys_intent_get, eprjphys_intent_set, eprjphys_report). "
+    "When a compact response returns a result_ref, inspect slices with eprjphys_result_read. "
+    "Reuse short board_ref (c_*) and patch_ref (p_*) handles instead of repeating verbose "
+    "parameters."
 )
 
 
@@ -351,6 +354,65 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         inject_response_detail=True,
         inject_target_params=True,
         read_only=True,
+    ),
+    ToolDefinition(
+        name="eprjphys_impedance",
+        description=(
+            "Run quasi-static single-ended impedance (Z0), impedance-step, and differential-pair "
+            "(Zdiff / skew / coupling) screening across a JLC or KiCad PCB."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "board_path": {"type": "string"},
+                "board_ref": {"type": "string"},
+                "nets": {"type": "array", "items": {"type": "string"}},
+                "default_er": {"type": "number", "default": 4.2},
+                "se_target_ohm": {"type": "number", "default": 50.0},
+                "tolerance_pct": {"type": "number", "default": 10.0},
+                "max_skew_ps": {"type": "number", "default": 15.0, "minimum": 0.0},
+                "top_n": {"type": "integer", "default": 20, "minimum": 1, "maximum": 200},
+            },
+            "required": ["board_path"],
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=True,
+        read_only=True,
+    ),
+    ToolDefinition(
+        name="eprjphys_board_diff",
+        description=(
+            "Compare two PCB revisions across all power rails, return paths, and impedance checks "
+            "to classify regressions and optionally render a GitHub-Flavored Markdown CI summary."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "before_board_path": {"type": "string"},
+                "after_board_path": {"type": "string"},
+                "board_ref": {"type": "string"},
+                "intent_path": {"type": "string"},
+                "dx_mm": {"type": "number", "default": 0.5},
+                "coupled": {"type": "boolean", "default": False},
+                "ambient_temp_c": {"type": "number", "default": 25.0},
+                "include_loop_gnd": {"type": "boolean", "default": False},
+                "include_return_path": {"type": "boolean", "default": True},
+                "include_impedance": {"type": "boolean", "default": True},
+                "max_rails": {"type": "integer", "default": 20, "minimum": 1, "maximum": 100},
+                "drop_regression_tol_mv": {"type": "number", "default": 1.0, "minimum": 0.0},
+                "temp_regression_tol_c": {"type": "number", "default": 1.0, "minimum": 0.0},
+                "top_n": {"type": "integer", "default": 20, "minimum": 1, "maximum": 200},
+                "out_markdown": {"type": "string"},
+            },
+            "required": ["before_board_path", "after_board_path"],
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=True,
+        read_only=False,
     ),
     ToolDefinition(
         name="eprjphys_what_if",
@@ -2135,6 +2197,187 @@ def run_scan_rails(
     }
 
 
+def run_impedance(
+    board_path: Path,
+    *,
+    nets: Sequence[str] | None = None,
+    default_er: float = 4.2,
+    se_target_ohm: float = 50.0,
+    tolerance_pct: float = 10.0,
+    max_skew_ps: float = 15.0,
+    top_n: int = 20,
+    out_json: Path | None = None,
+    pretty: bool = False,
+) -> dict[str, Any]:
+    """Run quasi-static single-ended & differential-pair impedance scan on a board."""
+    if not math.isfinite(default_er) or default_er <= 0.0:
+        raise ValueError(f"default_er must be a finite positive number, got {default_er!r}.")
+    if not math.isfinite(se_target_ohm) or se_target_ohm <= 0.0:
+        raise ValueError(
+            f"se_target_ohm must be a finite positive number, got {se_target_ohm!r}."
+        )
+    if not math.isfinite(tolerance_pct) or tolerance_pct <= 0.0:
+        raise ValueError(
+            f"tolerance_pct must be a finite positive number, got {tolerance_pct!r}."
+        )
+    if not math.isfinite(max_skew_ps) or max_skew_ps < 0.0:
+        raise ValueError(f"max_skew_ps must be finite and >= 0, got {max_skew_ps!r}.")
+    if top_n < 1:
+        raise ValueError(f"top_n must be >= 1, got {top_n!r}.")
+
+    net_list = list(nets) if nets is not None else None
+    pipe = _get_pipeline()
+    if pipe is not None and hasattr(pipe, "run_impedance_scan"):
+        res = _call_supported(
+            pipe.run_impedance_scan,
+            board_path,
+            nets=net_list,
+            default_er=default_er,
+            se_target_ohm=se_target_ohm,
+            tolerance_pct=tolerance_pct,
+            max_skew_ps=max_skew_ps,
+            top_n=top_n,
+            out_json=out_json,
+            pretty=pretty,
+        )
+        return res.to_compact_dict(top_n=top_n) if hasattr(res, "to_compact_dict") else dict(res)
+
+    board = load_board(board_path)
+    report = scan_board_impedance(
+        board,
+        nets=net_list,
+        default_er=default_er,
+        se_target_ohm=se_target_ohm,
+        tolerance_pct=tolerance_pct,
+        max_skew_ps=max_skew_ps,
+        top_n=top_n,
+    )
+    summary = report.to_compact_dict(top_n=top_n)
+    if board.parse_warnings:
+        summary["parse_warnings"] = list(board.parse_warnings)
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(
+            dumps_canonical(summary, pretty=pretty) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        summary["out_json"] = normalize_path_str(out_json)
+    return summary
+
+
+def run_board_diff(
+    before_board_path: Path,
+    after_board_path: Path,
+    *,
+    intent_path: Path | None = None,
+    dx_mm: float = 0.5,
+    coupled: bool = False,
+    ambient_temp_c: float = 25.0,
+    include_loop_gnd: bool = False,
+    include_return_path: bool = True,
+    include_impedance: bool = True,
+    max_rails: int = 20,
+    drop_regression_tol_mv: float = 1.0,
+    temp_regression_tol_c: float = 1.0,
+    top_n: int = 20,
+    out_markdown: Path | None = None,
+    out_json: Path | None = None,
+    pretty: bool = False,
+) -> dict[str, Any]:
+    """Compare two board revisions across rails, return paths, and impedance checks."""
+    if not math.isfinite(drop_regression_tol_mv) or drop_regression_tol_mv < 0.0:
+        raise ValueError(
+            f"drop_regression_tol_mv must be finite and >= 0, got {drop_regression_tol_mv!r}."
+        )
+    if not math.isfinite(temp_regression_tol_c) or temp_regression_tol_c < 0.0:
+        raise ValueError(
+            f"temp_regression_tol_c must be finite and >= 0, got {temp_regression_tol_c!r}."
+        )
+    if top_n < 1:
+        raise ValueError(f"top_n must be >= 1, got {top_n!r}.")
+
+    pipe = _get_pipeline()
+    if pipe is not None and hasattr(pipe, "run_board_diff"):
+        res = _call_supported(
+            pipe.run_board_diff,
+            before_board_path,
+            after_board_path,
+            intent_path=intent_path,
+            dx_mm=dx_mm,
+            coupled=coupled,
+            ambient_temp_c=ambient_temp_c,
+            include_loop_gnd=include_loop_gnd,
+            include_return_path=include_return_path,
+            include_impedance=include_impedance,
+            max_rails=max_rails,
+            drop_regression_tol_mv=drop_regression_tol_mv,
+            temp_regression_tol_c=temp_regression_tol_c,
+            top_n=top_n,
+            out_markdown=out_markdown,
+            out_json=out_json,
+            pretty=pretty,
+        )
+        return res.to_compact_dict(top_n=top_n) if hasattr(res, "to_compact_dict") else dict(res)
+
+    before_board = load_board(before_board_path)
+    after_board = load_board(after_board_path)
+    before_scan = run_scan_rails(
+        before_board_path,
+        intent_path=intent_path,
+        dx_mm=dx_mm,
+        coupled=coupled,
+        ambient_temp_c=ambient_temp_c,
+        include_loop_gnd=include_loop_gnd,
+        max_rails=max_rails,
+    )
+    after_scan = run_scan_rails(
+        after_board_path,
+        intent_path=intent_path,
+        dx_mm=dx_mm,
+        coupled=coupled,
+        ambient_temp_c=ambient_temp_c,
+        include_loop_gnd=include_loop_gnd,
+        max_rails=max_rails,
+    )
+    before_rp = (
+        len(scan_board_return_paths(before_board).crossings) if include_return_path else None
+    )
+    after_rp = len(scan_board_return_paths(after_board).crossings) if include_return_path else None
+    before_imp = scan_board_impedance(before_board).violations_count if include_impedance else None
+    after_imp = scan_board_impedance(after_board).violations_count if include_impedance else None
+
+    diff_report = compute_board_diff(
+        before_scan,
+        after_scan,
+        before_board_name=before_board.name,
+        after_board_name=after_board.name,
+        before_return_crossings=before_rp,
+        after_return_crossings=after_rp,
+        before_impedance_violations=before_imp,
+        after_impedance_violations=after_imp,
+        before_parse_warnings=len(before_board.parse_warnings),
+        after_parse_warnings=len(after_board.parse_warnings),
+        drop_regression_tol_mv=drop_regression_tol_mv,
+        temp_regression_tol_c=temp_regression_tol_c,
+    )
+    result = diff_report.to_compact_dict(top_n=top_n)
+    if out_markdown is not None:
+        md_text = render_board_diff_markdown(diff_report, max_rows=top_n)
+        out_markdown.parent.mkdir(parents=True, exist_ok=True)
+        out_markdown.write_text(md_text, encoding="utf-8", newline="\n")
+        result["out_markdown"] = normalize_path_str(out_markdown)
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(
+            dumps_canonical(result, pretty=pretty) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        result["out_json"] = normalize_path_str(out_json)
+    return result
+
+
 def run_what_if(
     board_path: Path,
     candidate_vias: list[Mapping[str, Any]],
@@ -2737,7 +2980,7 @@ def _expand_handle_args(
             expected_prefix="c",
         )
         if (
-            tool_name == "eprjphys_compare"
+            tool_name in {"eprjphys_compare", "eprjphys_board_diff"}
             and "before_board_path" not in user_keys
             and "board_path" in expanded
         ):
@@ -2923,9 +3166,15 @@ def _compact_if_oversized(
     summary: dict[str, Any] = {"ok": True}
     scalar_preview_keys = (
         "board_name",
+        "board",
         "target_net",
         "board_ref",
         "patch_ref",
+        "passed",
+        "violations_count",
+        "scanned_nets_count",
+        "verdict",
+        "regressed",
         "max_ir_drop_mv",
         "sink_avg_ir_drop_mv",
         "effective_resistance_mohm",
@@ -2936,6 +3185,7 @@ def _compact_if_oversized(
         "applied",
         "apply_status",
         "output_html",
+        "out_markdown",
         "run_id",
         "plan_id",
         "status",
@@ -3123,6 +3373,56 @@ def _execute_validated_tool(
             board_name=str(out.get("board_name", board_path.name)),
         )
         return {"ok": True, **out, "board_ref": board_ref}
+
+    if name == "eprjphys_impedance":
+        board_path = Path(_require_str_arg(validated_args, "board_path"))
+        out = run_impedance(
+            board_path,
+            nets=validated_args.get("nets"),
+            default_er=float(validated_args.get("default_er", 4.2)),
+            se_target_ohm=float(validated_args.get("se_target_ohm", 50.0)),
+            tolerance_pct=float(validated_args.get("tolerance_pct", 10.0)),
+            max_skew_ps=float(validated_args.get("max_skew_ps", 15.0)),
+            top_n=int(validated_args.get("top_n", 20)),
+        )
+        board_ref = _mint_board_handle(
+            board_path,
+            board_name=str(out.get("board_name") or out.get("board") or board_path.name),
+        )
+        return {"ok": True, **out, "board_ref": board_ref}
+
+    if name == "eprjphys_board_diff":
+        before_path = Path(_require_str_arg(validated_args, "before_board_path"))
+        after_path = Path(_require_str_arg(validated_args, "after_board_path"))
+        raw_out_md = validated_args.get("out_markdown")
+        validated_md = (
+            _validate_output_path(
+                raw_out_md,
+                allowed_suffixes=(".md", ".markdown"),
+                allowed_roots=allowed_output_roots,
+            )
+            if raw_out_md is not None
+            else None
+        )
+        out = run_board_diff(
+            before_path,
+            after_path,
+            intent_path=(
+                Path(validated_args["intent_path"]) if validated_args.get("intent_path") else None
+            ),
+            dx_mm=float(validated_args.get("dx_mm", 0.5)),
+            coupled=bool(validated_args.get("coupled", False)),
+            ambient_temp_c=float(validated_args.get("ambient_temp_c", 25.0)),
+            include_loop_gnd=bool(validated_args.get("include_loop_gnd", False)),
+            include_return_path=bool(validated_args.get("include_return_path", True)),
+            include_impedance=bool(validated_args.get("include_impedance", True)),
+            max_rails=int(validated_args.get("max_rails", 20)),
+            drop_regression_tol_mv=float(validated_args.get("drop_regression_tol_mv", 1.0)),
+            temp_regression_tol_c=float(validated_args.get("temp_regression_tol_c", 1.0)),
+            top_n=int(validated_args.get("top_n", 20)),
+            out_markdown=validated_md,
+        )
+        return {"ok": True, **out}
 
     if name == "eprjphys_what_if":
         board_path = Path(_require_str_arg(validated_args, "board_path"))
@@ -3854,9 +4154,11 @@ __all__ = [
     "run_analyze",
     "run_bench",
     "run_board_analysis",
+    "run_board_diff",
     "run_compare",
     "run_doctor",
     "run_draft_intent",
+    "run_impedance",
     "run_intent_get",
     "run_intent_set",
     "run_patch",

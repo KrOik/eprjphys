@@ -272,6 +272,70 @@ def _cmd_scan_rails(
     return report.to_dict()
 
 
+def _cmd_impedance(
+    board_path: Path,
+    *,
+    nets: list[str] | None = None,
+    default_er: float = 4.2,
+    se_target_ohm: float = 50.0,
+    tolerance_pct: float = 10.0,
+    max_skew_ps: float = 15.0,
+    top_n: int = 20,
+    out_json: Path | None = None,
+    pretty: bool = False,
+) -> dict[str, Any]:
+    return mcp_server_mod.run_impedance(
+        board_path,
+        nets=nets,
+        default_er=default_er,
+        se_target_ohm=se_target_ohm,
+        tolerance_pct=tolerance_pct,
+        max_skew_ps=max_skew_ps,
+        top_n=top_n,
+        out_json=out_json,
+        pretty=pretty,
+    )
+
+
+def _cmd_diff(
+    before_board_path: Path,
+    after_board_path: Path,
+    *,
+    intent_path: Path | None = None,
+    dx_mm: float = 0.5,
+    coupled: bool = False,
+    ambient_temp_c: float = 25.0,
+    include_loop_gnd: bool = False,
+    include_return_path: bool = True,
+    include_impedance: bool = True,
+    max_rails: int = 20,
+    drop_regression_tol_mv: float = 1.0,
+    temp_regression_tol_c: float = 1.0,
+    top_n: int = 20,
+    out_markdown: Path | None = None,
+    out_json: Path | None = None,
+    pretty: bool = False,
+) -> dict[str, Any]:
+    return mcp_server_mod.run_board_diff(
+        before_board_path,
+        after_board_path,
+        intent_path=intent_path,
+        dx_mm=dx_mm,
+        coupled=coupled,
+        ambient_temp_c=ambient_temp_c,
+        include_loop_gnd=include_loop_gnd,
+        include_return_path=include_return_path,
+        include_impedance=include_impedance,
+        max_rails=max_rails,
+        drop_regression_tol_mv=drop_regression_tol_mv,
+        temp_regression_tol_c=temp_regression_tol_c,
+        top_n=top_n,
+        out_markdown=out_markdown,
+        out_json=out_json,
+        pretty=pretty,
+    )
+
+
 def _cmd_timing_diff(
     files: list[Path],
     *,
@@ -434,6 +498,119 @@ def build_parser() -> argparse.ArgumentParser:
         help="Maximum number of candidate power rails to scan.",
     )
     _add_pretty_arg(scan_p)
+
+    imp_p = sub.add_parser(
+        "impedance",
+        help="Run quasi-static single-ended Z0 and differential-pair impedance/skew pre-check.",
+    )
+    imp_p.add_argument(
+        "board",
+        type=Path,
+        help="Input .eprj3 directory, .epro2 ZIP, .epcb2, or KiCad .kicad_pcb.",
+    )
+    imp_p.add_argument(
+        "--nets",
+        type=str,
+        default=None,
+        help="Optional comma-separated net names to scan (default: high-speed + diff pairs).",
+    )
+    imp_p.add_argument(
+        "--er",
+        type=float,
+        default=4.2,
+        help="Default substrate relative permittivity when stackup omits er (default: 4.2).",
+    )
+    imp_p.add_argument(
+        "--target-ohm",
+        type=float,
+        default=50.0,
+        help="Target single-ended impedance in Ohms (default: 50.0).",
+    )
+    imp_p.add_argument(
+        "--tol-pct",
+        type=float,
+        default=10.0,
+        help="Allowed impedance deviation tolerance in percent (default: 10.0).",
+    )
+    imp_p.add_argument(
+        "--max-skew-ps",
+        type=float,
+        default=15.0,
+        help="Maximum allowed differential-pair delay skew in ps (default: 15.0).",
+    )
+    imp_p.add_argument("--top-n", type=int, default=20, help="Top-N worst checks to report.")
+    imp_p.add_argument("--out-json", type=Path, default=None, help="Optional JSON output path.")
+    _add_pretty_arg(imp_p)
+
+    diff_p = sub.add_parser(
+        "diff",
+        help="Compare two PCB revisions across rails, return paths, and impedance for CI gating.",
+    )
+    diff_p.add_argument(
+        "before_board",
+        type=Path,
+        help="Baseline board (.eprj3, .epro2, .epcb2, or .kicad_pcb).",
+    )
+    diff_p.add_argument(
+        "after_board",
+        type=Path,
+        help="Updated board (.eprj3, .epro2, .epcb2, or .kicad_pcb).",
+    )
+    diff_p.add_argument("--intent", type=Path, default=None, help="Optional power-intent.yaml.")
+    diff_p.add_argument("--dx-mm", type=float, default=0.5, help="FVM grid spacing in mm.")
+    diff_p.add_argument(
+        "--coupled",
+        action="store_true",
+        help="Run bidirectional 2.5D electro-thermal coupling for each rail.",
+    )
+    diff_p.add_argument("--ambient-c", type=float, default=25.0, help="Ambient temperature (C).")
+    diff_p.add_argument(
+        "--include-loop-gnd",
+        action="store_true",
+        help="Include Power+GND loop IR-drop during rail scan.",
+    )
+    diff_p.add_argument(
+        "--skip-return-path",
+        action="store_true",
+        help="Skip return-path crossing comparison.",
+    )
+    diff_p.add_argument(
+        "--skip-impedance",
+        action="store_true",
+        help="Skip single-ended and differential-pair impedance comparison.",
+    )
+    diff_p.add_argument(
+        "--max-rails",
+        type=int,
+        default=20,
+        help="Maximum number of candidate power rails to scan per board.",
+    )
+    diff_p.add_argument(
+        "--drop-tol-mv",
+        type=float,
+        default=1.0,
+        help="IR-drop regression tolerance in mV (default: 1.0).",
+    )
+    diff_p.add_argument(
+        "--temp-tol-c",
+        type=float,
+        default=1.0,
+        help="Peak temperature regression tolerance in C (default: 1.0).",
+    )
+    diff_p.add_argument("--top-n", type=int, default=20, help="Top-N rail diffs to report.")
+    diff_p.add_argument(
+        "--out-md",
+        type=Path,
+        default=None,
+        help="Optional output path for GitHub-Flavored Markdown diff summary.",
+    )
+    diff_p.add_argument("--out-json", type=Path, default=None, help="Optional JSON output path.")
+    diff_p.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help="Exit with code 2 when any physical regression is detected.",
+    )
+    _add_pretty_arg(diff_p)
 
     report_p = sub.add_parser(
         "report",
@@ -649,6 +826,44 @@ def main(argv: list[str] | None = None) -> int:
                 max_rails=args.max_rails,
             )
             print(dumps_canonical(result, pretty=pretty))
+            return 0
+        if args.command == "impedance":
+            nets_list = _parse_csv_refs(args.nets) if args.nets is not None else None
+            result = _cmd_impedance(
+                args.board,
+                nets=nets_list,
+                default_er=args.er,
+                se_target_ohm=args.target_ohm,
+                tolerance_pct=args.tol_pct,
+                max_skew_ps=args.max_skew_ps,
+                top_n=args.top_n,
+                out_json=args.out_json,
+                pretty=pretty,
+            )
+            print(dumps_canonical(result, pretty=pretty))
+            return 0
+        if args.command == "diff":
+            result = _cmd_diff(
+                args.before_board,
+                args.after_board,
+                intent_path=args.intent,
+                dx_mm=args.dx_mm,
+                coupled=args.coupled,
+                ambient_temp_c=args.ambient_c,
+                include_loop_gnd=args.include_loop_gnd,
+                include_return_path=not args.skip_return_path,
+                include_impedance=not args.skip_impedance,
+                max_rails=args.max_rails,
+                drop_regression_tol_mv=args.drop_tol_mv,
+                temp_regression_tol_c=args.temp_tol_c,
+                top_n=args.top_n,
+                out_markdown=args.out_md,
+                out_json=args.out_json,
+                pretty=pretty,
+            )
+            print(dumps_canonical(result, pretty=pretty))
+            if args.fail_on_regression and bool(result.get("regressed")):
+                return 2
             return 0
         if args.command == "report":
             result = _cmd_report(
