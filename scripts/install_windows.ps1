@@ -16,6 +16,7 @@ param(
     [string]$DownloadDir = "",
     [switch]$SkipEngine,
     [switch]$SkipEext,
+    [switch]$NoDesktopShortcut,
     [switch]$Force
 )
 
@@ -247,13 +248,41 @@ if (-not $SkipEext) {
     Write-Host "[OK] Saved JLC EDA Pro extension to $eextPath"
 }
 
+$shortcutPath = ""
+if ($engineExePath -and -not $NoDesktopShortcut) {
+    try {
+        $desktop = [Environment]::GetFolderPath("Desktop")
+        if ($desktop) {
+            $engineFolder = Split-Path -Parent $engineExePath
+            $shortcutPath = Join-Path $desktop "EprjPhys Engine.lnk"
+            $shell = New-Object -ComObject WScript.Shell
+            $lnk = $shell.CreateShortcut($shortcutPath)
+            $lnk.TargetPath = $engineExePath
+            $lnk.WorkingDirectory = $engineFolder
+            $lnk.Description = "Start the EprjPhys local engine in the background"
+            $lnk.Save()
+            Write-Host "[OK] Desktop shortcut: $shortcutPath"
+        }
+    }
+    catch {
+        $shortcutPath = ""
+        Write-Host "[..] Could not create a desktop shortcut: $($_.Exception.Message)"
+    }
+}
+
 Write-Host ""
 Write-Host "Next steps:"
-if ($eextPath) {
-    Write-Host "  1. Open JLC EDA Pro 4.1+ -> Extensions -> Extension Manager -> Import Extension"
-    Write-Host "     Select: $eextPath"
-}
 if ($engineExePath) {
-    Write-Host "  2. Start the local EprjPhys companion engine:"
-    Write-Host "     `"$engineExePath`" engine foreground --host 127.0.0.1 --port 49620"
+    if ($shortcutPath) {
+        Write-Host "  1. Double-click 'EprjPhys Engine' on your desktop to start the local engine."
+    } else {
+        Write-Host "  1. Double-click eprjphys.exe to start the local engine in the background:"
+        Write-Host "     $engineExePath"
+    }
+    Write-Host "     (No terminal needed. Advanced: `"$engineExePath`" engine vitals | engine park)"
 }
+if ($eextPath) {
+    Write-Host "  2. Open JLC EDA Pro 4.1+ -> Extensions -> Extension Manager -> Import Extension"
+    Write-Host "     Select: $eextPath  and enable the external interaction permission."
+}
+Write-Host "  3. Menu EprjPhys -> open the panel. No PCB yet? Click the demo board button."
