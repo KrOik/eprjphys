@@ -1,0 +1,932 @@
+"""Dual-path JLC EDA Pro schematic pinout & universal netlist extractor.
+
+Supports three extraction paths (mirroring JLCEDA-MCP reliability):
+1. Authoritative EDA host netlist JSON (``eda.sch_ManufactureData.getNetlistFile()``)
+   and optional live ``sch_PrimitiveComponent`` + ``sch_PrimitiveWire`` fallback.
+2. Offline project archive / directory parsing (``.epro2`` / ``.epru`` / ``.zip`` /
+   ``.eprj3`` / ``.esch2``): parses ``SYMBOL``, ``DEVICE``, ``SCH_PAGE``, and
+   ``INSTANCE`` JSON-lines records, applies component rotation/mirror transforms to
+   symbol pin tips, and runs spatial coordinate clustering + Union-Find connectivity
+   across wires, junctions, net labels, power flags, and cross-page ports.
+3. PCB pad-net fallback (``.epcb2`` / ``.kicad_pcb`` / PCB-only ``.epro2``) and
+   optional schematic-vs-PCB pin parity check when both schematic and PCB exist.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import math
+import zipfile
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from eprjphys.adapters.jlc_eprj3 import (
+    _check_zip_archive_metadata,
+    _iter_guarded_zip_lines,
+    _validate_zip_member,
+    _ZipByteBudget,
+    load_jlc_board,
+)
+from eprjphys.core.pinout import (
+    PinRecord,
+    ProjectPinNetlist,
+    build_project_pin_netlist,
+    natural_sort_key,
+)
+
+# Coordinate bucket resolution for schematic wire/pin tip snapping (JLC schematic units).
+_SNAP_TOLERANCE: float = 1.5
+_ELECTRICAL_TYPE_MAP: dict[str, str] = {
+    "0": "unspecified",
+    "1": "input",
+    "2": "output",
+    "3": "bidirectional",
+    "4": "power",
+    "5": "passive",
+    "6": "open_collector",
+    "7": "open_emitter",
+    "8": "not_connected",
+    "IN": "input",
+    "INPUT": "input",
+    "OUT": "output",
+    "OUTPUT": "output",
+    "BI": "bidirectional",
+    "BIDIRECTIONAL": "bidirectional",
+    "IO": "bidirectional",
+    "PWR": "power",
+    "POWER": "power",
+    "PASSIVE": "passive",
+    "NC": "not_connected",
+    "UNSPECIFIED": "unspecified",
+}
+
+
+def _normalize_electrical_type(raw: Any) -> str:
+    if raw is None:
+        return "unspecified"
+    key = str(raw).strip().upper()
+    return _ELECTRICAL_TYPE_MAP.get(key, key.lower() if key else "unspecified")
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        out = float(val)
+        return out if math.isfinite(out) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _strip_multipart_suffix(designator: str) -> tuple[str, str]:
+    """Split ``U1.2`` or ``U1A``? Only split explicit dot multipart ``U1.1`` -> (``U1``, ``1``)."""
+    clean = designator.strip()
+    if "." in clean:
+        head, tail = clean.rsplit(".", 1)
+        if head and tail:
+            return head, tail
+    return clean, ""
+
+
+def _parse_json_record_line(raw_line: bytes) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    line = raw_line.strip()
+    if not line:
+        return None
+    # Format 1: JLC EDA Pro `.epru` / `.epcb2` / `.esch2` `header_json||body_json|`
+    if b"||" in line:
+        try:
+            text = line.decode("utf-8", errors="replace").rstrip("|")
+            parts = text.split("||")
+            if len(parts) < 2:
+                return None
+            head = json.loads(parts[0])
+            body = json.loads(parts[1])
+            if isinstance(head, dict) and isinstance(body, dict):
+                return head, body
+        except json.JSONDecodeError:
+            return None
+        return None
+    # Format 2: `[header_json, body_json]` array line
+    if not line.startswith(b"["):
+        return None
+    try:
+        arr = json.loads(line.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(arr, list) or len(arr) < 2:
+        return None
+    head, body = arr[0], arr[1]
+    if not isinstance(head, dict) or not isinstance(body, dict):
+        return None
+    return head, body
+
+
+# ---------------------------------------------------------------------------
+# Path A: Live JLC EDA Host Netlist JSON (eda.sch_ManufactureData.getNetlistFile)
+# ---------------------------------------------------------------------------
+
+
+def extract_pinout_from_eda_netlist(
+    payload: Mapping[str, Any] | str,
+    *,
+    project_name: str = "project",
+    source_kind: str = "jlc_eda_netlist",
+) -> ProjectPinNetlist:
+    """Parse JLCEDA Pro ``getNetlistFile()`` JSON or primitive snapshot into a pin netlist."""
+    data: Any = json.loads(payload) if isinstance(payload, str) else payload
+    if not isinstance(data, Mapping):
+        raise ValueError("EDA netlist payload must be a JSON object.")
+
+    pins: list[PinRecord] = []
+    pages: set[str] = set()
+    warnings: list[str] = []
+
+    # Format 1: getNetlistFile() JSON -> { components: { uid: { props, pinInfoMap } } }
+    comps = data.get("components")
+    if isinstance(comps, Mapping):
+        for _uid, comp in comps.items():
+            if not isinstance(comp, Mapping):
+                continue
+            props = comp.get("props")
+            if not isinstance(props, Mapping):
+                props = {}
+            raw_des = str(
+                props.get("Designator")
+                or props.get("designator")
+                or comp.get("designator")
+                or ""
+            ).strip()
+            if (
+                (
+                    not raw_des
+                    or raw_des.startswith("?")
+                    or raw_des.upper().startswith(("GND", "VCC", "+"))
+                )
+                and not props.get("Footprint")
+                and not props.get("Device")
+            ):
+                # Skip power/net flag pseudo-components if they carry no real designator
+                continue
+            designator, part_id = _strip_multipart_suffix(raw_des)
+            symbol = str(props.get("Symbol") or props.get("Name") or "").strip()
+            footprint = str(props.get("Footprint") or props.get("Package") or "").strip()
+            value = str(props.get("Value") or props.get("Manufacturer Part") or "").strip()
+            page_title = str(
+                props.get("Page") or props.get("Sheet") or comp.get("page") or ""
+            ).strip()
+            if page_title:
+                pages.add(page_title)
+
+            pin_map = comp.get("pinInfoMap")
+            if isinstance(pin_map, Mapping):
+                for _pid, pinfo in pin_map.items():
+                    if not isinstance(pinfo, Mapping):
+                        continue
+                    pin_num = str(pinfo.get("number") or pinfo.get("pin") or "").strip()
+                    if not pin_num:
+                        continue
+                    pin_name = str(pinfo.get("name") or "").strip()
+                    net = str(pinfo.get("net") or "").strip()
+                    elec = _normalize_electrical_type(
+                        pinfo.get("electricalType") or pinfo.get("electric")
+                    )
+                    pins.append(
+                        PinRecord(
+                            designator=designator,
+                            pin_number=pin_num,
+                            pin_name=pin_name,
+                            electrical_type=elec,
+                            net=net,
+                            page_title=page_title,
+                            symbol=symbol,
+                            footprint=footprint,
+                            value=value,
+                            part_id=part_id,
+                            no_connect=(elec == "not_connected"),
+                        )
+                    )
+
+    # Format 2: Live primitive list fallback -> { primitive_pins: [ { designator, pin, ... } ] }
+    prim_pins = data.get("primitive_pins")
+    if not pins and isinstance(prim_pins, list):
+        for item in prim_pins:
+            if not isinstance(item, Mapping):
+                continue
+            raw_des = str(item.get("designator") or "").strip()
+            pin_num = str(item.get("pin") or item.get("number") or "").strip()
+            if not raw_des or not pin_num:
+                continue
+            designator, part_id = _strip_multipart_suffix(raw_des)
+            page_title = str(item.get("page") or "").strip()
+            if page_title:
+                pages.add(page_title)
+            elec = _normalize_electrical_type(item.get("electrical_type") or item.get("electric"))
+            pins.append(
+                PinRecord(
+                    designator=designator,
+                    pin_number=pin_num,
+                    pin_name=str(item.get("pin_name") or item.get("name") or "").strip(),
+                    electrical_type=elec,
+                    net=str(item.get("net") or "").strip(),
+                    page_title=page_title,
+                    symbol=str(item.get("symbol") or "").strip(),
+                    footprint=str(item.get("footprint") or "").strip(),
+                    value=str(item.get("value") or "").strip(),
+                    part_id=part_id,
+                    no_connect=bool(item.get("no_connect")) or (elec == "not_connected"),
+                )
+            )
+
+    if not pins:
+        warnings.append("No schematic component pins found in EDA netlist payload.")
+
+    return build_project_pin_netlist(
+        pins,
+        project_name=project_name,
+        source_kind=source_kind,
+        pages=pages,
+        parse_warnings=warnings,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Path B: Offline .epro2 / .epru / .eprj3 / .esch2 Archive Parser
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class _SymbolPinDef:
+    pin_id: str
+    x: float
+    y: float
+    length: float
+    rotation_deg: float
+    electrical_type: str = "unspecified"
+    number: str = ""
+    name: str = ""
+
+
+@dataclass(slots=True)
+class _SymbolDef:
+    uuid: str
+    title: str = ""
+    symbol_type: str = ""
+    pins: dict[str, _SymbolPinDef] = field(default_factory=dict)
+    default_attrs: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class _PageComp:
+    comp_id: str
+    part_id: str
+    x: float
+    y: float
+    rotation_deg: float
+    is_mirror: bool
+    comp_type: str = ""
+    attrs: dict[str, str] = field(default_factory=dict)
+    pin_num_overrides: dict[str, str] = field(default_factory=dict)
+    pin_name_overrides: dict[str, str] = field(default_factory=dict)
+
+
+class _UnionFind:
+    __slots__ = ("parent",)
+
+    def __init__(self) -> None:
+        self.parent: dict[int, int] = {}
+
+    def add(self, x: int) -> int:
+        if x not in self.parent:
+            self.parent[x] = x
+        return x
+
+    def find(self, x: int) -> int:
+        root = x
+        while self.parent[root] != root:
+            root = self.parent[root]
+        while self.parent[x] != root:
+            nxt = self.parent[x]
+            self.parent[x] = root
+            x = nxt
+        return root
+
+    def union(self, a: int, b: int) -> None:
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            if ra < rb:
+                self.parent[rb] = ra
+            else:
+                self.parent[ra] = rb
+
+
+def _transform_pin_tip(
+    pin: _SymbolPinDef,
+    comp: _PageComp,
+) -> tuple[float, float]:
+    """Transform symbol pin connection point ``(pin.x, pin.y)`` into schematic page coordinates."""
+    lx, ly = pin.x, pin.y
+    if comp.is_mirror:
+        lx = -lx
+    rad = math.radians(comp.rotation_deg)
+    cos_a = math.cos(rad)
+    sin_a = math.sin(rad)
+    rx = lx * cos_a - ly * sin_a
+    ry = lx * sin_a + ly * cos_a
+    return (comp.x + rx, comp.y + ry)
+
+
+def _iter_archive_record_streams(
+    source: Path | bytes,
+    *,
+    filename: str | None = None,
+) -> Iterator[tuple[str, Iterator[bytes]]]:
+    """Yield ``(member_name, line_iter)`` for ``.epro2``/``.zip`` archives, dirs, or files."""
+    if isinstance(source, bytes):
+        if zipfile.is_zipfile(io.BytesIO(source)):
+            with zipfile.ZipFile(io.BytesIO(source), "r") as zf:
+                infos = [i for i in zf.infolist() if not i.is_dir()]
+                for info in infos:
+                    _validate_zip_member(info.filename)
+                selected = [
+                    i
+                    for i in infos
+                    if i.filename.lower().endswith(
+                        (".epru", ".esch2", ".esch", ".esym2", ".esym", ".einst2", ".json")
+                    )
+                    or "/" in i.filename
+                ]
+                _check_zip_archive_metadata(selected)
+                budget = _ZipByteBudget()
+                for info in selected:
+                    yield info.filename, _iter_guarded_zip_lines(zf, info, budget)
+        else:
+            yield (filename or "schematic.esch2"), iter(source.splitlines())
+        return
+
+    path = Path(source)
+    if path.is_dir():
+        for child in sorted(path.rglob("*")):
+            if child.is_file() and child.suffix.lower() in {
+                ".epru",
+                ".esch2",
+                ".esch",
+                ".esym2",
+                ".esym",
+                ".einst2",
+            }:
+                yield str(child.relative_to(path)), iter(child.read_bytes().splitlines())
+        return
+
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path, "r") as zf:
+            infos = [i for i in zf.infolist() if not i.is_dir()]
+            for info in infos:
+                _validate_zip_member(info.filename)
+            selected = [
+                i
+                for i in infos
+                if i.filename.lower().endswith(
+                    (".epru", ".esch2", ".esch", ".esym2", ".esym", ".einst2")
+                )
+                or i.filename.lower().startswith(("sheet/", "symbol/", "device/", "instance/"))
+            ]
+            if not selected:
+                selected = infos
+            _check_zip_archive_metadata(selected)
+            budget = _ZipByteBudget()
+            for info in selected:
+                yield info.filename, _iter_guarded_zip_lines(zf, info, budget)
+    else:
+        yield path.name, iter(path.read_bytes().splitlines())
+
+
+def _parse_jlc_schematic_documents(
+    streams: Iterable[tuple[str, Iterator[bytes]]],
+) -> tuple[list[PinRecord], list[str], list[str]]:
+    """Parse JLCEDA Pro SYMBOL + SCH_PAGE + INSTANCE records into pin records."""
+    symbols: dict[str, _SymbolDef] = {}
+    pages_data: list[dict[str, Any]] = []
+    warnings: list[str] = []
+
+    for member_name, lines in streams:
+        doc_type: str = ""
+        doc_uuid: str = ""
+        cur_sym: _SymbolDef | None = None
+        cur_page: dict[str, Any] | None = None
+
+        for raw_line in lines:
+            parsed = _parse_json_record_line(raw_line)
+            if parsed is None:
+                continue
+            head, body = parsed
+            rtype = str(head.get("type") or "").upper()
+            rid = str(head.get("id") or "")
+
+            if rtype == "DOCHEAD":
+                doc_type = str(body.get("docType") or "").upper()
+                doc_uuid = str(body.get("uuid") or member_name)
+                cur_sym = None
+                cur_page = None
+                if doc_type == "SYMBOL":
+                    cur_sym = symbols.setdefault(doc_uuid, _SymbolDef(uuid=doc_uuid))
+                    cur_sym.symbol_type = str(body.get("symbolType") or "")
+                elif doc_type in {"SCH_PAGE", "SCHEMATIC"}:
+                    cur_page = {
+                        "uuid": doc_uuid,
+                        "title": Path(member_name).stem,
+                        "components": {},
+                        "wire_segments": [],  # (wire_id, x1, y1, x2, y2)
+                        "wire_nets": {},  # wire_id -> net_name
+                        "net_labels": [],  # (x, y, net_name)
+                        "no_connects": [],  # (x, y)
+                    }
+                    pages_data.append(cur_page)
+                continue
+
+            if doc_type == "SYMBOL" and cur_sym is not None:
+                if rtype == "PART" and rid:
+                    # Index symbol by partId (e.g. "USBLC6-2SC6.1") for SCH_PAGE COMPONENT lookup.
+                    part_sym = symbols.setdefault(rid, _SymbolDef(uuid=rid))
+                    part_sym.title = str(body.get("title") or cur_sym.title or rid)
+                    part_sym.symbol_type = cur_sym.symbol_type
+                elif rtype == "META":
+                    meta_title = str(body.get("title") or "")
+                    if meta_title:
+                        cur_sym.title = meta_title
+                    sym_doc_type = body.get("docType")
+                    if sym_doc_type in (17, 18, "NET_FLAG", "NET_PORT"):
+                        cur_sym.symbol_type = "NET_FLAG"
+                elif rtype == "PIN":
+                    part_key = str(body.get("partId") or "")
+                    target_sym = (
+                        symbols.setdefault(part_key, _SymbolDef(uuid=part_key))
+                        if part_key
+                        else cur_sym
+                    )
+                    pdef = _SymbolPinDef(
+                        pin_id=rid,
+                        x=_safe_float(body.get("x")),
+                        y=_safe_float(body.get("y")),
+                        length=_safe_float(body.get("length")),
+                        rotation_deg=_safe_float(body.get("rotation")),
+                        electrical_type=_normalize_electrical_type(
+                            body.get("electric") or body.get("electricalType")
+                        ),
+                    )
+                    target_sym.pins[rid] = pdef
+                    if target_sym is not cur_sym:
+                        cur_sym.pins[rid] = pdef
+                elif rtype == "ATTR":
+                    part_key = str(body.get("partId") or "")
+                    target_sym = symbols.get(part_key) if part_key else cur_sym
+                    if target_sym is None:
+                        target_sym = cur_sym
+                    parent_id = str(body.get("parentId") or "")
+                    key = str(body.get("key") or "")
+                    val = str(body.get("value") or "")
+                    key_u = key.upper()
+                    pin_target = target_sym.pins.get(parent_id) or cur_sym.pins.get(parent_id)
+                    if pin_target is not None:
+                        if key_u in {"NUMBER", "PIN NUMBER", "PIN_NUMBER"}:
+                            pin_target.number = val
+                        elif key_u in {"NAME", "PIN NAME", "PIN_NAME"}:
+                            pin_target.name = val
+                        elif key_u in {"PIN TYPE", "PIN_TYPE", "ELECTRIC", "ELECTRICAL TYPE"}:
+                            pin_target.electrical_type = _normalize_electrical_type(val)
+                    elif key:
+                        target_sym.default_attrs[key] = val
+                        if target_sym is not cur_sym:
+                            cur_sym.default_attrs[key] = val
+                continue
+
+            if doc_type in {"SCH_PAGE", "SCHEMATIC"} and cur_page is not None:
+                if rtype == "META":
+                    if body.get("title"):
+                        cur_page["title"] = str(body["title"])
+                elif rtype == "COMPONENT":
+                    part_id = str(
+                        body.get("partId") or body.get("symbolId") or body.get("uuid") or ""
+                    )
+                    comp = _PageComp(
+                        comp_id=rid,
+                        part_id=part_id,
+                        x=_safe_float(body.get("x")),
+                        y=_safe_float(body.get("y")),
+                        rotation_deg=_safe_float(body.get("rotation") or body.get("angle")),
+                        is_mirror=bool(body.get("isMirror") or body.get("mirror")),
+                        comp_type=str(body.get("componentType") or body.get("type") or ""),
+                    )
+                    raw_attrs = body.get("attrs")
+                    if isinstance(raw_attrs, Mapping):
+                        for ak, av in raw_attrs.items():
+                            if av is not None:
+                                comp.attrs[str(ak)] = str(av)
+                    cur_page["components"][rid] = comp
+                elif rtype == "WIRE":
+                    # Some versions store polyline dots directly on WIRE
+                    dots = body.get("dots")
+                    if isinstance(dots, list):
+                        pts: list[tuple[float, float]] = []
+                        if dots and isinstance(dots[0], (int, float)):
+                            for idx in range(0, len(dots) - 1, 2):
+                                pts.append((_safe_float(dots[idx]), _safe_float(dots[idx + 1])))
+                        elif dots and isinstance(dots[0], list):
+                            for pair in dots:
+                                if isinstance(pair, list) and len(pair) >= 2:
+                                    pts.append((_safe_float(pair[0]), _safe_float(pair[1])))
+                        for idx in range(len(pts) - 1):
+                            cur_page["wire_segments"].append(
+                                (rid, pts[idx][0], pts[idx][1], pts[idx + 1][0], pts[idx + 1][1])
+                            )
+                    if body.get("net"):
+                        cur_page["wire_nets"][rid] = str(body["net"]).strip()
+                elif rtype == "LINE":
+                    wg = str(body.get("lineGroup") or rid)
+                    cur_page["wire_segments"].append(
+                        (
+                            wg,
+                            _safe_float(body.get("startX")),
+                            _safe_float(body.get("startY")),
+                            _safe_float(body.get("endX")),
+                            _safe_float(body.get("endY")),
+                        )
+                    )
+                elif rtype in {"NO_CONNECT", "NC", "NOT_CONNECT"}:
+                    cur_page["no_connects"].append(
+                        (_safe_float(body.get("x")), _safe_float(body.get("y")))
+                    )
+                elif rtype == "ATTR":
+                    parent_id = str(body.get("parentId") or "")
+                    key = str(body.get("key") or "")
+                    val = str(body.get("value") or "")
+                    if not key:
+                        continue
+                    if parent_id in cur_page["components"]:
+                        cur_page["components"][parent_id].attrs[key] = val
+                    elif key.upper() == "NET" and parent_id:
+                        cur_page["wire_nets"][parent_id] = val.strip()
+                        if "x" in body and "y" in body:
+                            cur_page["net_labels"].append(
+                                (
+                                    _safe_float(body.get("x")),
+                                    _safe_float(body.get("y")),
+                                    val.strip(),
+                                )
+                            )
+                    else:
+                        # Check composite pin override: parentId == <compId>[.]<pinId>
+                        for cid, comp in cur_page["components"].items():
+                            if parent_id.startswith(cid) and len(parent_id) > len(cid):
+                                suffix = parent_id[len(cid) :].lstrip(".")
+                                if key.upper() in {"NUMBER", "PIN NUMBER", "PIN_NUMBER"}:
+                                    comp.pin_num_overrides[suffix] = val
+                                elif key.upper() in {"NAME", "PIN NAME", "PIN_NAME"}:
+                                    comp.pin_name_overrides[suffix] = val
+                                break
+
+    # Resolve connectivity per page using spatial snapping + Union-Find
+    all_pins: list[PinRecord] = []
+    page_titles: list[str] = []
+
+    for page in pages_data:
+        title = str(page["title"])
+        page_titles.append(title)
+        uf = _UnionFind()
+        # Spatial hash bucket -> representative node id
+        buckets: dict[tuple[int, int], int] = {}
+        node_to_net: dict[int, str] = {}
+        next_node = 1
+
+        def _point_node(
+            x: float,
+            y: float,
+            *,
+            _buckets: dict[tuple[int, int], int] = buckets,
+            _uf: _UnionFind = uf,
+        ) -> int:
+            nonlocal next_node
+            bx = round(x / _SNAP_TOLERANCE)
+            by = round(y / _SNAP_TOLERANCE)
+            # Check 3x3 neighborhood for snapped match
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    existing = _buckets.get((bx + dx, by + dy))
+                    if existing is not None:
+                        return existing
+            nid = next_node
+            next_node += 1
+            _uf.add(nid)
+            _buckets[(bx, by)] = nid
+            return nid
+
+        def _attach_net(
+            nid: int,
+            net_name: str,
+            *,
+            _uf: _UnionFind = uf,
+            _node_to_net: dict[int, str] = node_to_net,
+        ) -> None:
+            clean = net_name.strip()
+            if not clean:
+                return
+            root = _uf.find(nid)
+            prev = _node_to_net.get(root)
+            if not prev or (prev.startswith("$") and not clean.startswith("$")):
+                _node_to_net[root] = clean
+
+        # 1. Wire segments
+        wire_rep: dict[str, int] = {}
+        for wid, x1, y1, x2, y2 in page["wire_segments"]:
+            n1 = _point_node(x1, y1)
+            n2 = _point_node(x2, y2)
+            uf.union(n1, n2)
+            prev_w = wire_rep.get(wid)
+            if prev_w is not None:
+                uf.union(prev_w, n1)
+            else:
+                wire_rep[wid] = n1
+
+        # 2. Wire net labels & floating net labels
+        for wid, net_name in page["wire_nets"].items():
+            rep = wire_rep.get(wid)
+            if rep is not None:
+                _attach_net(rep, net_name)
+        for lx, ly, net_name in page["net_labels"]:
+            _attach_net(_point_node(lx, ly), net_name)
+
+        # 3. No-connect markers
+        nc_nodes: set[int] = set()
+        for nx, ny in page["no_connects"]:
+            nc_nodes.add(_point_node(nx, ny))
+
+        # 4. Component pins (separate power/net-port flags from real components)
+        page_pin_entries: list[tuple[int, PinRecord]] = []
+        for comp in page["components"].values():
+            sym = symbols.get(comp.part_id)
+            if sym is None:
+                continue
+            merged_attrs = {**sym.default_attrs, **comp.attrs}
+            raw_des = (
+                merged_attrs.get("Designator")
+                or merged_attrs.get("Name")
+                or ""
+            ).strip()
+            net_attr = (merged_attrs.get("Net") or merged_attrs.get("NET") or "").strip()
+            sym_type_u = (sym.symbol_type or comp.comp_type).upper()
+            is_net_flag = (
+                sym_type_u in {"NET_FLAG", "NET_PORT", "POWER", "GND", "FLAG"}
+                or (bool(net_attr) and len(sym.pins) == 1 and not merged_attrs.get("Footprint"))
+            )
+
+            if is_net_flag:
+                flag_net = net_attr or raw_des or sym.title
+                for pdef in sym.pins.values():
+                    px, py = _transform_pin_tip(pdef, comp)
+                    _attach_net(_point_node(px, py), flag_net)
+                continue
+
+            if not raw_des:
+                continue
+            designator, part_id = _strip_multipart_suffix(raw_des)
+            footprint = merged_attrs.get("Footprint", "").strip()
+            value = (merged_attrs.get("Value") or merged_attrs.get("Device") or "").strip()
+            symbol_name = (merged_attrs.get("Symbol") or sym.title or "").strip()
+
+            for pid, pdef in sym.pins.items():
+                pin_num = (comp.pin_num_overrides.get(pid) or pdef.number or pid).strip()
+                pin_name = (comp.pin_name_overrides.get(pid) or pdef.name or "").strip()
+                px, py = _transform_pin_tip(pdef, comp)
+                pnode = _point_node(px, py)
+                page_pin_entries.append(
+                    (
+                        pnode,
+                        PinRecord(
+                            designator=designator,
+                            pin_number=pin_num,
+                            pin_name=pin_name,
+                            electrical_type=pdef.electrical_type,
+                            net="",
+                            page_title=title,
+                            symbol=symbol_name,
+                            footprint=footprint,
+                            value=value,
+                            part_id=part_id,
+                            no_connect=(pdef.electrical_type == "not_connected"),
+                        ),
+                    )
+                )
+
+        # Propagate net names to final Union-Find roots
+        final_root_net: dict[int, str] = {}
+        for nid, net_name in node_to_net.items():
+            root = uf.find(nid)
+            prev = final_root_net.get(root)
+            if not prev or (prev.startswith("$") and not net_name.startswith("$")):
+                final_root_net[root] = net_name
+
+        nc_roots = {uf.find(n) for n in nc_nodes}
+
+        # Group unnamed connected islands that link >= 2 pins into deterministic auto-nets
+        island_pins: dict[int, list[PinRecord]] = {}
+        for pnode, prec in page_pin_entries:
+            root = uf.find(pnode)
+            if root not in final_root_net:
+                island_pins.setdefault(root, []).append(prec)
+
+        for root, members in island_pins.items():
+            if len(members) >= 2:
+                anchor = min(
+                    members,
+                    key=lambda m: (natural_sort_key(m.designator), natural_sort_key(m.pin_number)),
+                )
+                final_root_net[root] = f"NET_AUTO_{anchor.designator}_{anchor.pin_number}"
+
+        for pnode, prec in page_pin_entries:
+            root = uf.find(pnode)
+            resolved_net = final_root_net.get(root, "")
+            all_pins.append(
+                PinRecord(
+                    designator=prec.designator,
+                    pin_number=prec.pin_number,
+                    pin_name=prec.pin_name,
+                    electrical_type=prec.electrical_type,
+                    net=resolved_net,
+                    page_title=prec.page_title,
+                    symbol=prec.symbol,
+                    footprint=prec.footprint,
+                    value=prec.value,
+                    part_id=prec.part_id,
+                    no_connect=prec.no_connect or (root in nc_roots),
+                )
+            )
+
+    return all_pins, page_titles, warnings
+
+
+def _extract_pcb_fallback_pins(
+    source: Path | bytes,
+    *,
+    filename: str | None = None,
+) -> list[PinRecord]:
+    """Fallback: extract pad-level pinout from PCB geometry when no schematic pages exist."""
+    import tempfile
+
+    tmp_path: Path | None = None
+    try:
+        if isinstance(source, bytes):
+            suffix = Path(filename or "board.epro2").suffix or ".epro2"
+            with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tf:
+                tf.write(source)
+                tmp_path = Path(tf.name)
+            board = load_jlc_board(tmp_path)
+        else:
+            board = load_jlc_board(Path(source))
+    except Exception:
+        return []
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            with contextlib.suppress(OSError):
+                tmp_path.unlink()
+
+    comp_lookup = {c.refdes: c for c in board.components}
+    pins: list[PinRecord] = []
+    for pad in board.pads:
+        if not pad.refdes or not pad.pin:
+            continue
+        comp = comp_lookup.get(pad.refdes)
+        pins.append(
+            PinRecord(
+                designator=pad.refdes,
+                pin_number=pad.pin,
+                net=pad.net or "",
+                footprint=comp.footprint if comp else "",
+                value=comp.value if comp else "",
+            )
+        )
+    return pins
+
+
+def _compute_pcb_parity(
+    sch_pins: list[PinRecord],
+    pcb_pins: list[PinRecord],
+) -> dict[str, Any]:
+    """Compare schematic pin nets against PCB pad nets when both exist in the archive."""
+    sch_map = {
+        (p.designator, p.pin_number): p.net for p in sch_pins if p.designator and p.pin_number
+    }
+    pcb_map = {
+        (p.designator, p.pin_number): p.net for p in pcb_pins if p.designator and p.pin_number
+    }
+    sch_refs = {d for d, _ in sch_map}
+    pcb_refs = {d for d, _ in pcb_map}
+
+    net_mismatches: list[dict[str, str]] = []
+    common_keys = sorted(
+        set(sch_map) & set(pcb_map),
+        key=lambda k: (natural_sort_key(k[0]), natural_sort_key(k[1])),
+    )
+    for key in common_keys:
+        s_net, p_net = sch_map[key], pcb_map[key]
+        if s_net and p_net and s_net != p_net:
+            net_mismatches.append(
+                {"designator": key[0], "pin": key[1], "schematic_net": s_net, "pcb_net": p_net}
+            )
+
+    return {
+        "pcb_checked": True,
+        "schematic_only_components": sorted(sch_refs - pcb_refs, key=natural_sort_key),
+        "pcb_only_components": sorted(pcb_refs - sch_refs, key=natural_sort_key),
+        "net_mismatch_count": len(net_mismatches),
+        "net_mismatches": net_mismatches[:50],
+    }
+
+
+def extract_project_pinout(
+    source: Path | str | bytes,
+    *,
+    filename: str | None = None,
+    project_name: str | None = None,
+    include_pcb_parity: bool = True,
+) -> ProjectPinNetlist:
+    """Extract universal pinout & netlist from ``.epro2``/``.eprj3``/``.esch2`` or EDA netlist."""
+    src_obj: Path | bytes = Path(source) if isinstance(source, str) else source
+    resolved_name = (
+        project_name
+        or (Path(filename).stem if filename else None)
+        or (src_obj.stem if isinstance(src_obj, Path) else "project")
+    )
+
+    # 1. If input is a JSON file/bytes containing EDA getNetlistFile() export, parse directly.
+    raw_json_obj: dict[str, Any] | None = None
+    if isinstance(src_obj, bytes) and not zipfile.is_zipfile(io.BytesIO(src_obj)):
+        stripped = src_obj.lstrip()
+        if stripped.startswith(b"{"):
+            try:
+                parsed = json.loads(stripped.decode("utf-8"))
+                if isinstance(parsed, dict) and (
+                    "components" in parsed or "primitive_pins" in parsed
+                ):
+                    raw_json_obj = parsed
+            except json.JSONDecodeError:
+                pass
+    elif isinstance(src_obj, Path) and src_obj.is_file() and src_obj.suffix.lower() == ".json":
+        parsed = json.loads(src_obj.read_text(encoding="utf-8"))
+        if isinstance(parsed, dict) and ("components" in parsed or "primitive_pins" in parsed):
+            raw_json_obj = parsed
+
+    if raw_json_obj is not None:
+        return extract_pinout_from_eda_netlist(
+            raw_json_obj,
+            project_name=resolved_name,
+            source_kind="jlc_eda_netlist",
+        )
+
+    # 2. Parse JLC schematic archive / directory / .esch2
+    streams = _iter_archive_record_streams(src_obj, filename=filename)
+    sch_pins, page_titles, warnings = _parse_jlc_schematic_documents(streams)
+
+    if sch_pins:
+        parity: dict[str, Any] | None = None
+        if include_pcb_parity:
+            pcb_pins = _extract_pcb_fallback_pins(src_obj, filename=filename)
+            if pcb_pins:
+                parity = _compute_pcb_parity(sch_pins, pcb_pins)
+        return build_project_pin_netlist(
+            sch_pins,
+            project_name=resolved_name,
+            source_kind="jlc_epro2_schematic",
+            pages=page_titles,
+            parse_warnings=warnings,
+            pcb_parity=parity,
+        )
+
+    # 3. PCB-only fallback when archive contains no schematic sheets
+    pcb_pins = _extract_pcb_fallback_pins(src_obj, filename=filename)
+    if pcb_pins:
+        warnings.append(
+            "Archive contains no schematic sheets; extracted pad-level pinout from PCB layout."
+        )
+        return build_project_pin_netlist(
+            pcb_pins,
+            project_name=resolved_name,
+            source_kind="pcb_pad_fallback",
+            pages=(),
+            parse_warnings=warnings,
+        )
+
+    warnings.append("No schematic or PCB component pins found in input.")
+    return build_project_pin_netlist(
+        (),
+        project_name=resolved_name,
+        source_kind="empty",
+        pages=page_titles,
+        parse_warnings=warnings,
+    )
+
+
+__all__ = [
+    "extract_pinout_from_eda_netlist",
+    "extract_project_pinout",
+]

@@ -44,7 +44,7 @@
     const boardProv = buildActiveProvenance('board');
 
     if (!hasAnalysis) {
-      const waiting = '运行检查后生成';
+      const waiting = '同步并检查后生成';
       mountMetricCard('kpiCardDrop', { metricKey: 'max_drop_mv', label: '最大压降', unit: 'mV', value: null, subtext: '等待检查', missingReason: waiting });
       mountMetricCard('kpiCardJ', { metricKey: 'peak_j_a_per_mm2', label: '峰值电流密度', unit: 'A/mm²', value: null, subtext: '等待检查', missingReason: waiting });
       mountMetricCard('kpiCardTmax', { metricKey: 'peak_temp_c', label: '最高温度 Tmax', unit: '°C', value: null, subtext: '等待检查', missingReason: waiting });
@@ -78,9 +78,12 @@
       provenance: prov,
     });
 
-    // 2. Peak Current Density
+    // 2. Peak Current Density (respects user Design Rules thresholds)
+    const rules = typeof getActiveDesignRules === 'function' ? getActiveDesignRules() : null;
+    const jWarnLim = rules && Number.isFinite(Number(rules.jWarnAMm2)) ? Number(rules.jWarnAMm2) : 65;
+    const jErrLim = rules && Number.isFinite(Number(rules.jErrorAMm2)) ? Number(rules.jErrorAMm2) : 120;
     const j = s.peak_j_a_per_mm2 != null && Number.isFinite(Number(s.peak_j_a_per_mm2)) ? Number(s.peak_j_a_per_mm2) : null;
-    const jSev = j == null ? null : (j >= 60 ? 'fail' : j >= 30 ? 'warn' : 'pass');
+    const jSev = j == null ? null : (j >= jErrLim ? 'fail' : j >= jWarnLim ? 'warn' : 'pass');
     mountMetricCard('kpiCardJ', {
       metricKey: 'peak_j_a_per_mm2',
       label: '峰值电流密度',
@@ -88,7 +91,7 @@
       digits: 1,
       value: j,
       severity: jSev,
-      subtext: j == null ? '无数据' : (jSev === 'fail' ? '铜皮瓶颈' : jSev === 'warn' ? '局部偏高' : '载流充足'),
+      subtext: j == null ? '无数据' : (jSev === 'fail' ? ('铜皮瓶颈（≥' + jErrLim.toFixed(0) + '）') : jSev === 'warn' ? ('局部偏高（限 ' + jWarnLim.toFixed(0) + '）') : ('载流充足（限 ' + jWarnLim.toFixed(0) + '）')),
       provenance: prov,
     });
 
@@ -146,25 +149,41 @@
     };
     setTabBadge('tabCntVias', vias, vias > 0 ? 'err' : 'ok');
     setTabBadge('tabCntSplits', splits, splits > 0 ? 'warn' : 'ok');
-    setTabBadge('tabCntPatches', nativePatches, nativePatches > 0 ? '' : 'ok');
+    const totalPatches = (state.analysis.patches || []).length;
+    setTabBadge('tabCntPatches', totalPatches, totalPatches > 0 ? '' : 'ok');
   }
 
   function renderLayerTabs() {
     const wrap = $('layerTabs');
+    if (!wrap) return;
     wrap.innerHTML = '';
     const heatmaps = (state.analysis && state.analysis.heatmaps) || [];
-    if (heatmaps.length === 0) {
+    const sceneLayers = (state.pcbScene && Array.isArray(state.pcbScene.layers)) ? state.pcbScene.layers : [];
+    if (heatmaps.length === 0 && sceneLayers.length === 0) {
       wrap.innerHTML = '<span class="tab-placeholder">开始检查后显示铜层</span>';
       return;
     }
-    for (const hm of heatmaps) {
+    const displays = new Map(heatmaps.map((hm) => [hm.layer, hm.layer_display]));
+    const layers = sceneLayers.length ? sceneLayers.map((ly) => ly.name) : Array.from(displays.keys());
+    const items = layers.map((layer) => ({ layer, display: displays.get(layer) || '' }));
+    if (!layers.includes(state.activeLayer)) {
+      state.activeLayer = items[0].layer;
+    }
+    const engine = getPcbCanvasEngine();
+    for (const item of items) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'tab' + (hm.layer === state.activeLayer ? ' active' : '');
-      btn.textContent = formatLayerDisplay(hm.layer, hm.layer_display);
-      btn.title = '切换到铜层: ' + hm.layer;
+      btn.className = 'tab' + (item.layer === state.activeLayer ? ' active' : '');
+      const sw = document.createElement('span');
+      sw.className = 'layer-swatch';
+      if (engine && typeof engine.getLayerSwatchColor === 'function') {
+        sw.style.backgroundColor = engine.getLayerSwatchColor(item.layer);
+      }
+      btn.appendChild(sw);
+      btn.appendChild(document.createTextNode(formatLayerDisplay(item.layer, item.display)));
+      btn.title = '切换到铜层: ' + item.layer;
       btn.addEventListener('click', () => {
-        state.activeLayer = hm.layer;
+        state.activeLayer = item.layer;
         renderLayerTabs();
         renderHeatmap();
       });
@@ -199,7 +218,8 @@
 
   function getActiveHeatmap() {
     if (!state.analysis || !Array.isArray(state.analysis.heatmaps)) return null;
-    return state.analysis.heatmaps.find((h) => h.layer === state.activeLayer) || state.analysis.heatmaps[0] || null;
+    const heatmaps = state.analysis.heatmaps;
+    return (state.activeLayer ? heatmaps.find((h) => h.layer === state.activeLayer) : heatmaps[0]) || null;
   }
 
   function drawCadGrid(ctx, cw, ch, gridColor) {
@@ -218,12 +238,428 @@
     ctx.stroke();
   }
 
+  let pcbEngineInstance = null;
+  let pcbEngineBoundCanvas = null;
+  let pcbSceneInFlightToken = null;
+
+  function getPcbCanvasEngine() {
+    if (typeof PcbCanvasEngine === 'undefined' || !PcbCanvasEngine) return null;
+    if (!pcbEngineInstance) {
+      pcbEngineInstance = PcbCanvasEngine.create();
+    }
+    const canvas = $('heatmapCanvas');
+    if (canvas && pcbEngineBoundCanvas !== canvas) {
+      pcbEngineBoundCanvas = canvas;
+      pcbEngineInstance.bindInteractions(canvas, {
+        onCameraChange: () => {
+          scheduleHeatmapRender();
+        },
+      });
+    }
+    return pcbEngineInstance;
+  }
+
+  async function syncEdaLayerColors() {
+    if (!hasEda() || !eda.pcb_Layer) return null;
+    const byName = {};
+    const byId = {};
+    try {
+      let layers = null;
+      if (typeof eda.pcb_Layer.getAllLayers === 'function') {
+        layers = await eda.pcb_Layer.getAllLayers();
+      }
+      if (Array.isArray(layers)) {
+        for (let i = 0; i < layers.length; i += 1) {
+          const ly = layers[i];
+          if (!ly || typeof ly !== 'object') continue;
+          const lid = ly.id != null ? ly.id : ly.layerId;
+          const name = String(ly.name || ly.layerName || ly.customName || '').trim();
+          let col = ly.color || ly.layerColor || ly.rgba || '';
+          if (!col && lid != null && typeof eda.pcb_Layer.getLayerColor === 'function') {
+            try {
+              col = await eda.pcb_Layer.getLayerColor(lid);
+            } catch (_e) { /* ignore */ }
+          }
+          if (typeof col === 'string' && col.trim()) {
+            const c = col.trim();
+            if (name) byName[name.toLowerCase()] = c;
+            if (lid != null) byId[String(lid)] = c;
+          }
+        }
+      }
+    } catch (_err) {
+      // Host API optional; falls back to .epcb2 color or JLC EDA defaults
+    }
+    const result = { byName, byId };
+    state.edaLayerColors = result;
+    const engine = getPcbCanvasEngine();
+    if (engine && typeof engine.setLayerColors === 'function') {
+      engine.setLayerColors(result);
+    }
+    return result;
+  }
+
+  function boardSceneKey(token) {
+    return token ? token + ':' + (state.geometryHash || '') : null;
+  }
+
+  async function ensureBoardScene(boardToken, opts) {
+    const token = boardToken || state.boardToken;
+    if (!token) return null;
+    const o = opts || {};
+    const key = boardSceneKey(token);
+    if (!o.force && state.pcbScene && state.pcbSceneToken === key) {
+      return state.pcbScene;
+    }
+    if (pcbSceneInFlightToken === key) return null;
+    pcbSceneInFlightToken = key;
+    try {
+      const res = await bridgeRequest(
+        '/api/v1/board/scene?board_token=' + encodeURIComponent(token),
+        'GET',
+        null,
+        { timeoutMs: 15000 },
+      );
+      if (boardSceneKey(state.boardToken) !== key) return null;
+      if (res && res.ok && res.scene && typeof res.scene === 'object') {
+        state.pcbScene = res.scene;
+        state.pcbSceneToken = key;
+        const engine = getPcbCanvasEngine();
+        if (engine) {
+          engine.setScene(res.scene, { fit: true });
+        }
+        await syncEdaLayerColors();
+        renderLayerTabs();
+        scheduleHeatmapRender();
+        return res.scene;
+      }
+    } catch (_err) {
+      // Graceful fallback to heatmap-only rendering when scene endpoint is unavailable
+    } finally {
+      if (pcbSceneInFlightToken === key) {
+        pcbSceneInFlightToken = null;
+      }
+    }
+    return null;
+  }
+
+  function fitPcbCanvasView() {
+    const engine = getPcbCanvasEngine();
+    const canvas = $('heatmapCanvas');
+    if (!engine) return;
+    const rect = canvas && canvas.parentElement ? canvas.parentElement.getBoundingClientRect() : null;
+    engine.resetView(rect ? rect.width : undefined, rect ? rect.height : undefined);
+    scheduleHeatmapRender();
+  }
+
+  function focusPcbCanvasAt(xMm, yMm, spanMm) {
+    const engine = getPcbCanvasEngine();
+    if (!engine || !Number.isFinite(Number(xMm)) || !Number.isFinite(Number(yMm))) return;
+    if (typeof engine.focusPoint === 'function') {
+      engine.focusPoint(Number(xMm), Number(yMm), spanMm || 12.0);
+      scheduleHeatmapRender();
+    }
+  }
+
+  function setPcbOverlayVisible(visible) {
+    state.showFieldOverlay = Boolean(visible);
+    const engine = getPcbCanvasEngine();
+    if (engine) engine.setOverlayVisible(state.showFieldOverlay);
+    scheduleHeatmapRender();
+  }
+
+  function setPcbHighlightCategory(category, enabled) {
+    const engine = getPcbCanvasEngine();
+    if (engine) engine.setHighlightEnabled(category, Boolean(enabled));
+    scheduleHeatmapRender();
+  }
+
+  function buildPcbHighlightsFromState(hm) {
+    const modifiedPoints = [];
+    const components = [];
+    const compSeen = new Set();
+    const copperNets = [];
+    const netSeen = new Set();
+    const copperSegments = [];
+    const vias = [];
+    const viaSeen = new Set();
+
+    const addComp = (ref, label) => {
+      const r = String(ref || '').trim();
+      if (!r || compSeen.has(r)) return;
+      compSeen.add(r);
+      components.push({ ref: r, label: label || r });
+    };
+    const addNet = (net) => {
+      const n = String(net || '').trim();
+      if (!n || netSeen.has(n)) return;
+      netSeen.add(n);
+      copperNets.push(n);
+    };
+    const addVia = (xMm, yMm, net, severity, label) => {
+      if (!Number.isFinite(xMm) || !Number.isFinite(yMm)) return;
+      const key = xMm.toFixed(2) + ',' + yMm.toFixed(2);
+      if (viaSeen.has(key)) return;
+      viaSeen.add(key);
+      vias.push({ xMm, yMm, net: net || '', severity: severity || 'info', label: label || '' });
+    };
+
+    const layerName = (hm && hm.layer) || state.activeLayer || '';
+
+    // 1. Hotspots -> modifiedPoints
+    const hotspots = (state.analysis && state.analysis.hotspots) || [];
+    for (let i = 0; i < hotspots.length; i += 1) {
+      const hs = hotspots[i];
+      if (!Number.isFinite(Number(hs.x_mm)) || !Number.isFinite(Number(hs.y_mm))) continue;
+      if (state.hidePassed) {
+        const hsSev = hs.severity_level || (Number(hs.current_density_a_mm2 || 0) >= 120 ? 'error' : Number(hs.current_density_a_mm2 || 0) >= 65 ? 'warn' : 'ok');
+        if (hsSev === 'ok') continue;
+      }
+      const hsKey = 'hs_' + (hs.rank || (i + 1)) + '_' + (hs.layer || '');
+      modifiedPoints.push({
+        kind: 'hotspot',
+        idx: i,
+        item: hs,
+        hoverKey: hsKey,
+        tag: String(hs.rank || (i + 1)),
+        layer: hs.layer || layerName,
+        xMm: Number(hs.x_mm),
+        yMm: Number(hs.y_mm),
+        net: hs.net || '',
+        hovered: state.hoveredPatchId === hsKey,
+        focused: Boolean(state.activeTarget && state.activeTarget.id === hsKey),
+      });
+    }
+
+    // 2. Return-path split crossings -> modifiedPoints
+    const splits = (state.analysis && state.analysis.return_path_violations) || [];
+    for (let i = 0; i < splits.length; i += 1) {
+      const sp = splits[i];
+      if (!Number.isFinite(Number(sp.x_mm)) || !Number.isFinite(Number(sp.y_mm))) continue;
+      if (state.hidePassed && normalizeSeverity(sp.severity_level, sp.severity) === 'ok') continue;
+      const spKey = 'sp_' + i + '_' + (sp.net || '');
+      modifiedPoints.push({
+        kind: 'split',
+        idx: i,
+        item: sp,
+        hoverKey: spKey,
+        layer: sp.layer || layerName,
+        xMm: Number(sp.x_mm),
+        yMm: Number(sp.y_mm),
+        net: sp.net || '',
+        hovered: state.hoveredPatchId === spKey,
+        focused: Boolean(state.activeTarget && state.activeTarget.id === spKey),
+      });
+    }
+
+    // 3. Candidate / applied patches -> modifiedPoints (+ copperSegments for widen_trace)
+    const patchesOverlay = (state.analysis && state.analysis.patches) || [];
+    if (state.showPatchOverlay && patchesOverlay.length > 0) {
+      for (let i = 0; i < patchesOverlay.length; i += 1) {
+        const p = patchesOverlay[i];
+        const xMm = p.x_mm != null && Number.isFinite(Number(p.x_mm))
+          ? Number(p.x_mm)
+          : (p.x_mil != null && Number.isFinite(Number(p.x_mil)) ? Number(p.x_mil) / MIL_PER_MM : NaN);
+        const yMm = p.y_mm != null && Number.isFinite(Number(p.y_mm))
+          ? Number(p.y_mm)
+          : (p.y_mil != null && Number.isFinite(Number(p.y_mil)) ? Number(p.y_mil) / MIL_PER_MM : NaN);
+        const applied = state.appliedPatchIds.has(p.patch_id);
+        if (state.hidePassed && applied) continue;
+        const checked = isPatchSelectable(p) && state.selectedPatchIds.has(p.patch_id) && !applied;
+        const isHovered = state.hoveredPatchId != null && state.hoveredPatchId === p.patch_id;
+        const isFocused = state.activeTarget && state.activeTarget.id === ('patch_' + (p.patch_id || i));
+
+        let startMm = null;
+        let endMm = null;
+        let segmentsMm = null;
+        if (Array.isArray(p.segments_mm) && p.segments_mm.length > 0) {
+          segmentsMm = p.segments_mm
+            .filter((seg) => Array.isArray(seg) && seg.length >= 2 && Array.isArray(seg[0]) && Array.isArray(seg[1]))
+            .map((seg) => [[Number(seg[0][0]), Number(seg[0][1])], [Number(seg[1][0]), Number(seg[1][1])]]);
+        } else if (Array.isArray(p.segments_mil) && p.segments_mil.length > 0) {
+          segmentsMm = p.segments_mil
+            .filter((seg) => Array.isArray(seg) && seg.length >= 2 && Array.isArray(seg[0]) && Array.isArray(seg[1]))
+            .map((seg) => [
+              [Number(seg[0][0]) / MIL_PER_MM, Number(seg[0][1]) / MIL_PER_MM],
+              [Number(seg[1][0]) / MIL_PER_MM, Number(seg[1][1]) / MIL_PER_MM],
+            ]);
+        }
+        if (Array.isArray(p.start_mm) && Array.isArray(p.end_mm)) {
+          startMm = [Number(p.start_mm[0]), Number(p.start_mm[1])];
+          endMm = [Number(p.end_mm[0]), Number(p.end_mm[1])];
+        } else if (Array.isArray(p.start_mil) && Array.isArray(p.end_mil)) {
+          startMm = [Number(p.start_mil[0]) / MIL_PER_MM, Number(p.start_mil[1]) / MIL_PER_MM];
+          endMm = [Number(p.end_mil[0]) / MIL_PER_MM, Number(p.end_mil[1]) / MIL_PER_MM];
+        }
+        const targetWidthMm = p.target_width_mm != null
+          ? Number(p.target_width_mm)
+          : (p.target_width_mil != null ? Number(p.target_width_mil) / MIL_PER_MM : null);
+
+        if (Number.isFinite(xMm) && Number.isFinite(yMm)) {
+          modifiedPoints.push({
+            kind: p.kind || 'patch',
+            hoverKey: p.patch_id || ('patch_' + i),
+            idx: i,
+            patch: p,
+            tag: (applied ? '✓P' : 'P') + (i + 1),
+            layer: p.layer || '',
+            xMm,
+            yMm,
+            startMm,
+            endMm,
+            segmentsMm,
+            targetWidthMm,
+            applied,
+            checked,
+            hovered: isHovered,
+            focused: isFocused,
+            nativeSupported: Boolean(p.native_supported),
+          });
+        }
+        if (startMm && endMm && (checked || isHovered || isFocused)) {
+          copperSegments.push({
+            net: p.net || '',
+            layer: p.layer || '',
+            x1: startMm[0],
+            y1: startMm[1],
+            x2: endMm[0],
+            y2: endMm[1],
+            w: p.current_width_mm != null ? Number(p.current_width_mm) : 0.25,
+            targetW: targetWidthMm,
+          });
+        }
+      }
+    }
+
+    // 4. Overloaded vias -> vias
+    const overloadedVias = (state.analysis && (state.analysis.overloaded_vias || state.analysis.vias)) || [];
+    for (let i = 0; i < overloadedVias.length; i += 1) {
+      const v = overloadedVias[i];
+      const sev = normalizeSeverity(v.severity_level || v.status, v.severity);
+      if (sev === 'ok' && !v.overloaded) continue;
+      const vx = v.x_mm != null ? Number(v.x_mm) : (v.x_mil != null ? Number(v.x_mil) / MIL_PER_MM : NaN);
+      const vy = v.y_mm != null ? Number(v.y_mm) : (v.y_mil != null ? Number(v.y_mil) / MIL_PER_MM : NaN);
+      addVia(vx, vy, v.net, sev, v.via_id || '');
+    }
+
+    // 5. Active Inspector selection / activeTarget -> components, copperNets, vias
+    const sel = (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.getSelection === 'function')
+      ? AppStore.getSelection('physics')
+      : null;
+    const selItem = sel && sel.item ? sel.item : null;
+    if (selItem) {
+      if (selItem.refdes) addComp(selItem.refdes);
+      if (selItem.component) addComp(selItem.component);
+      if (selItem.worst_component_refdes) addComp(selItem.worst_component_refdes);
+      if (Array.isArray(selItem.components)) {
+        for (const c of selItem.components) addComp(c);
+      }
+      if (selItem.net) addNet(selItem.net);
+      if (sel.kind === 'via' || selItem.via_id || selItem.category === 'via') {
+        const vx = selItem.x_mm != null ? Number(selItem.x_mm) : NaN;
+        const vy = selItem.y_mm != null ? Number(selItem.y_mm) : NaN;
+        addVia(vx, vy, selItem.net, 'error', selItem.via_id || '');
+      }
+    }
+    if (state.activeTarget) {
+      if (state.activeTarget.refdes) addComp(state.activeTarget.refdes);
+      if (state.activeTarget.net) addNet(state.activeTarget.net);
+    }
+    if (state.hoveredComponentRef) {
+      addComp(state.hoveredComponentRef);
+    }
+    if (netSeen.size === 0 && state.analysis && state.analysis.summary && state.analysis.summary.net) {
+      addNet(state.analysis.summary.net);
+    }
+
+    return { modifiedPoints, components, copperNets, copperSegments, vias };
+  }
+
   function renderHeatmap() {
     const canvas = $('heatmapCanvas');
     if (!canvas || !canvas.parentElement) return;
     const rect = canvas.parentElement.getBoundingClientRect();
     if (rect.width < 10 || rect.height < 10) return;
 
+    const sceneIsCurrent = state.pcbScene && state.pcbSceneToken === boardSceneKey(state.boardToken);
+    if (state.boardToken && !sceneIsCurrent) {
+      ensureBoardScene(state.boardToken);
+    }
+
+    const theme = getCanvasThemeTokens();
+    const hm = getActiveHeatmap();
+    const engine = getPcbCanvasEngine();
+
+    // Primary path: realistic 2D vector PCB canvas with optional blended physics overlay
+    if (engine && sceneIsCurrent) {
+      const fieldArr = hm && Array.isArray(hm[state.activeMode]) ? hm[state.activeMode] : null;
+      const unit = state.activeMode === 'drop_mv' ? 'mV' : state.activeMode === 'j_a_mm2' ? 'A/mm²' : '°C';
+      if (hm && fieldArr) {
+        let vmin = Infinity;
+        let vmax = -Infinity;
+        for (let i = 0; i < fieldArr.length; i += 1) {
+          const v = fieldArr[i];
+          if (v !== null && v !== undefined && Number.isFinite(v)) {
+            if (v < vmin) vmin = v;
+            if (v > vmax) vmax = v;
+          }
+        }
+        if (!Number.isFinite(vmin)) {
+          vmin = 0;
+          vmax = 1;
+        }
+        if ($('legendMin')) $('legendMin').textContent = vmin.toFixed(1) + ' ' + unit;
+        if ($('legendMax')) $('legendMax').textContent = vmax.toFixed(1) + ' ' + unit;
+        engine.setHeatmapOverlay({
+          hm,
+          net: state.analysis.summary && state.analysis.summary.net,
+          mode: state.activeMode,
+          fieldArr,
+          vmin,
+          vmax,
+          unit,
+          colorRamp,
+          visible: state.showFieldOverlay !== false,
+        });
+      } else {
+        engine.setHeatmapOverlay(null);
+        if ($('legendMin')) $('legendMin').textContent = hm ? '--' : '0';
+        if ($('legendMax')) $('legendMax').textContent = hm ? '--' : '0';
+      }
+
+      if (engine.getScene() !== state.pcbScene) {
+        engine.setScene(state.pcbScene, { fit: true });
+      }
+      engine.setActiveLayer(state.activeLayer || (hm && hm.layer) || null);
+      engine.setHighlights(buildPcbHighlightsFromState(hm));
+      engine.setActiveTarget(state.activeTarget);
+      engine.render(canvas, { theme });
+
+      state.canvasPatchHitboxes = engine.getPatchHitboxes();
+      const bbox = engine.getBoardBbox();
+      const [bx0, by0] = engine.worldToScreen(bbox[0], bbox[3]);
+      const [bx1, by1] = engine.worldToScreen(bbox[2], bbox[1]);
+      state.plotRect = {
+        engine,
+        x: bx0,
+        y: by0,
+        w: Math.max(1, bx1 - bx0),
+        h: Math.max(1, by1 - by0),
+        originX: hm && Array.isArray(hm.origin_mm) ? Number(hm.origin_mm[0]) : bbox[0],
+        originY: hm && Array.isArray(hm.origin_mm) ? Number(hm.origin_mm[1]) : bbox[1],
+        widthMm: hm && Array.isArray(hm.extent_mm) && Number(hm.extent_mm[0]) > 0
+          ? Number(hm.extent_mm[0])
+          : (hm && hm.nx ? hm.nx * Number(hm.dx_mm || 0.5) : Math.max(1e-3, bbox[2] - bbox[0])),
+        heightMm: hm && Array.isArray(hm.extent_mm) && Number(hm.extent_mm[1]) > 0
+          ? Number(hm.extent_mm[1])
+          : (hm && hm.ny ? hm.ny * Number(hm.dy_mm || 0.5) : Math.max(1e-3, bbox[3] - bbox[1])),
+        hm,
+        unit,
+      };
+      return;
+    }
+
+    // Fallback path: heatmap-only canvas when vector PCB scene is unavailable
     const dpr = window.devicePixelRatio || 1;
     const cw = Math.max(200, Math.floor(rect.width));
     const ch = Math.max(160, Math.floor(rect.height));
@@ -232,12 +668,10 @@
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    const theme = getCanvasThemeTokens();
     ctx.fillStyle = theme.bg;
     ctx.fillRect(0, 0, cw, ch);
     drawCadGrid(ctx, cw, ch, theme.grid);
 
-    const hm = getActiveHeatmap();
     if (!hm || !hm.nx || !hm.ny) {
       state.plotRect = null;
       $('legendMin').textContent = '0';
@@ -246,7 +680,7 @@
       ctx.font = '12px "Microsoft YaHei", "Segoe UI", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('点击「开始检查」后，此处将展示各铜层的压降与电流分布图', cw / 2, ch / 2);
+      ctx.fillText('点击「同步并检查」后，此处将展示 PCB 铜层与压降电流分布', cw / 2, ch / 2);
       return;
     }
 
@@ -423,6 +857,7 @@
         if (!Number.isFinite(xMm) || !Number.isFinite(yMm)) continue;
         const [vx, vy] = mmToCanvas(xMm, yMm);
         const applied = state.appliedPatchIds.has(p.patch_id);
+        if (state.hidePassed && applied) continue;
         const checked = isPatchSelectable(p) && state.selectedPatchIds.has(p.patch_id) && !applied;
         const isHovered = state.hoveredPatchId != null && state.hoveredPatchId === p.patch_id;
         const isFocused = state.activeTarget && state.activeTarget.id === ('patch_' + (p.patch_id || i));
@@ -520,13 +955,43 @@
     }
   }
 
+  const renderHeatmapCanvas = renderHeatmap;
+
   function canvasEventToCoords(ev) {
     if (!state.plotRect) return null;
     const canvas = $('heatmapCanvas');
+    if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
     const px = ev.clientX - rect.left;
     const py = ev.clientY - rect.top;
     const pr = state.plotRect;
+
+    if (pr.engine && state.pcbScene) {
+      const [xMm, yMm] = pr.engine.screenToWorld(px, py);
+      let val = null;
+      if (pr.hm && pr.hm.nx && pr.hm.ny) {
+        const dx = Number(pr.hm.dx_mm) || (pr.widthMm / Math.max(1, pr.hm.nx));
+        const dy = Number(pr.hm.dy_mm) || (pr.heightMm / Math.max(1, pr.hm.ny));
+        const c = Math.floor((xMm - pr.originX) / dx);
+        const r = Math.floor((yMm - pr.originY) / dy);
+        if (c >= 0 && c < pr.hm.nx && r >= 0 && r < pr.hm.ny) {
+          const arr = pr.hm[state.activeMode];
+          val = Array.isArray(arr) ? arr[r * pr.hm.nx + c] : null;
+        }
+      }
+      return {
+        px,
+        py,
+        xMm,
+        yMm,
+        xMil: xMm * MIL_PER_MM,
+        yMil: yMm * MIL_PER_MM,
+        val,
+        unit: pr.unit || '',
+        feature: pr.engine.hitTestFeature(px, py),
+      };
+    }
+
     if (px < pr.x || px > pr.x + pr.w || py < pr.y || py > pr.y + pr.h) return null;
     const u = (px - pr.x) / pr.w;
     const v = 1 - (py - pr.y) / pr.h; // Y-up
@@ -556,7 +1021,13 @@
     let bestDist = Infinity;
     for (const hb of boxes) {
       const d = Math.hypot(px - hb.cx, py - hb.cy);
-      if (d <= hb.radius && d < bestDist) {
+      const inCircle = d <= hb.radius;
+      let inBadge = false;
+      if (Array.isArray(hb.badgeRect) && hb.badgeRect.length === 4) {
+        const [bx, by, bw, bh] = hb.badgeRect;
+        inBadge = px >= bx - 2 && px <= bx + bw + 2 && py >= by - 2 && py <= by + bh + 2;
+      }
+      if ((inCircle || inBadge) && d < bestDist) {
         best = hb;
         bestDist = d;
       }
@@ -573,21 +1044,40 @@
     const tip = $('canvasTooltip');
     const wrap = $('heatmapCanvas') && $('heatmapCanvas').parentElement;
     if (!tip || !wrap || !hb) return;
-    const p = hb.patch;
-    const kindLabel = p.kind_label || translatePatchKind(p.kind);
-    const statusLabel = hb.applied ? '已应用' : (hb.checked ? '已勾选' : (isPatchSelectable(p) ? '未勾选' : '仅手动参考'));
-    const benefit = p.explanation || p.description || (
-      state.whatIfResult && state.whatIfResult.delta && state.whatIfResult.delta.max_drop_mv != null
-        ? '虚拟试算预计总压降变化 ' + Number(state.whatIfResult.delta.max_drop_mv).toFixed(1) + ' mV'
-        : '点击可直接定位并在右侧补孔列表高亮'
-    );
-    const spec = p.hole_mil && p.diameter_mil
-      ? ' · 孔/盘 ' + fmtNum(p.hole_mil, 1) + '/' + fmtNum(p.diameter_mil, 1) + ' mil'
-      : '';
-    tip.innerHTML =
-      '<div class="canvas-tooltip-title">P' + (hb.idx + 1) + ' · ' + escapeHtml(kindLabel) + ' [' + escapeHtml(statusLabel) + ']</div>' +
-      '<div class="canvas-tooltip-meta">' + escapeHtml(p.net || '') + ' @ (' + hb.xMm.toFixed(2) + ', ' + hb.yMm.toFixed(2) + ') mm' + escapeHtml(spec) + '</div>' +
-      '<div style="margin-top:3px;">' + escapeHtml(benefit) + '</div>';
+    if (hb.kind === 'split' && hb.item) {
+      const sp = hb.item;
+      const kindLabel = sp.kind_label || translateSplitKind(sp.kind);
+      const lenStr = sp.length_mm != null && Number.isFinite(Number(sp.length_mm))
+        ? ' · 跨距 ' + Number(sp.length_mm).toFixed(2) + ' mm'
+        : '';
+      tip.innerHTML =
+        '<div class="canvas-tooltip-title">地平面跨分割 · ' + escapeHtml(sp.net || '') + ' (' + escapeHtml(kindLabel) + ')</div>' +
+        '<div class="canvas-tooltip-meta">(' + hb.xMm.toFixed(2) + ', ' + hb.yMm.toFixed(2) + ') mm' + escapeHtml(lenStr) + '</div>' +
+        '<div style="margin-top:3px;">单击选中列表 · 双击在 EDA 中定位聚焦</div>';
+    } else if (hb.kind === 'hotspot' && hb.item) {
+      const hs = hb.item;
+      tip.innerHTML =
+        '<div class="canvas-tooltip-title">热点 #' + escapeHtml(hs.rank || (hb.idx + 1)) + ' · ' + escapeHtml(hs.layer || hb.layer || '') + '</div>' +
+        '<div class="canvas-tooltip-meta">压降 ' + fmtNum(hs.drop_mv, 1) + ' mV · 电流密度 ' + fmtNum(hs.current_density_a_mm2, 1) + ' A/mm²</div>' +
+        '<div style="margin-top:3px;">单击选中列表 · 双击在 EDA 中定位聚焦</div>';
+    } else {
+      const p = hb.patch;
+      if (!p) return;
+      const kindLabel = p.kind_label || translatePatchKind(p.kind);
+      const statusLabel = hb.applied ? '已应用' : (hb.checked ? '已勾选' : (isPatchSelectable(p) ? '未勾选' : '仅手动参考'));
+      const benefit = p.explanation || p.description || (
+        state.whatIfResult && state.whatIfResult.delta && state.whatIfResult.delta.max_drop_mv != null
+          ? '虚拟试算预计总压降变化 ' + Number(state.whatIfResult.delta.max_drop_mv).toFixed(1) + ' mV'
+          : '点击可直接定位并在右侧补孔列表高亮'
+      );
+      const spec = p.hole_mil && p.diameter_mil
+        ? ' · 孔/盘 ' + fmtNum(p.hole_mil, 1) + '/' + fmtNum(p.diameter_mil, 1) + ' mil'
+        : '';
+      tip.innerHTML =
+        '<div class="canvas-tooltip-title">P' + (hb.idx + 1) + ' · ' + escapeHtml(kindLabel) + ' [' + escapeHtml(statusLabel) + ']</div>' +
+        '<div class="canvas-tooltip-meta">' + escapeHtml(p.net || '') + ' @ (' + hb.xMm.toFixed(2) + ', ' + hb.yMm.toFixed(2) + ') mm' + escapeHtml(spec) + '</div>' +
+        '<div style="margin-top:3px;">' + escapeHtml(benefit) + '</div>';
+    }
     tip.classList.add('show');
     const wrapRect = wrap.getBoundingClientRect();
     const tipW = tip.offsetWidth || 220;

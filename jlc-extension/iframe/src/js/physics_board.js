@@ -6,6 +6,13 @@
       if (typeof applyDefaultOwnerFromHealth === 'function') {
         applyDefaultOwnerFromHealth(data);
       }
+      if (data && typeof data.ota_revision === 'string' && data.ota_revision.trim()) {
+        const nextOtaRev = data.ota_revision.trim();
+        if (nextOtaRev !== state.lastHealthOtaRevision) {
+          state.lastHealthOtaRevision = nextOtaRev;
+          otaController.check().catch(() => {});
+        }
+      }
       setConnStatus(true, '已连接 v' + (data.version || '0.1.0'), data);
       const cachedBoards = data.cached_boards != null ? data.cached_boards : 0;
       const cachedAnalyses = data.cached_analyses != null ? data.cached_analyses : 0;
@@ -90,6 +97,9 @@
       state.workspaceErrorDetail = data.workspace_error_detail || '';
       state.rails = Array.isArray(data.rails) ? data.rails : [];
       state.boardSummary = data.board_summary || null;
+      if (data.git_revision && typeof data.git_revision === 'object') {
+        state.gitRevision = data.git_revision;
+      }
       setParseWarnings('inspect', data.parse_warnings);
 
       if (data.workspace && typeof applyAutoWorkspaceFromInspect === 'function') {
@@ -118,8 +128,8 @@
         ? state.boardSummary.layers.length
         : (state.boardSummary && state.boardSummary.counts && state.boardSummary.counts.copper_layers)
           || (state.boardSummary && state.boardSummary.copper_layer_count)
-          || '?';
-      const infoText = state.filename + '  ·  ' + layersCount + ' 铜层  ·  ' + state.rails.length + ' 路电源';
+          || 0;
+      const infoText = state.filename + (layersCount ? (' · ' + layersCount + '层') : '');
       $('boardInfo').textContent = infoText;
       $('boardInfo').title = infoText;
 
@@ -131,8 +141,7 @@
         opt.textContent = '未识别到电源网络';
         sel.appendChild(opt);
         sel.disabled = true;
-        $('btnAnalyze').disabled = true;
-        $('btnForceRefresh').disabled = true;
+        if ($('btnAnalyze')) $('btnAnalyze').disabled = true;
         if ($('btnScanRails')) $('btnScanRails').disabled = true;
         if ($('btnLoadIntent')) $('btnLoadIntent').disabled = !state.boardToken;
         if ($('btnSaveIntent')) $('btnSaveIntent').disabled = !state.boardToken;
@@ -160,8 +169,7 @@
         sel.appendChild(opt);
       }
       sel.disabled = false;
-      $('btnAnalyze').disabled = false;
-      $('btnForceRefresh').disabled = false;
+      if ($('btnAnalyze')) $('btnAnalyze').disabled = false;
       if ($('btnScanRails')) $('btnScanRails').disabled = false;
       if ($('btnLoadIntent')) $('btnLoadIntent').disabled = false;
       if ($('btnSaveIntent')) $('btnSaveIntent').disabled = false;
@@ -186,7 +194,7 @@
         const unchangedNote = prevGeom && prevGeom === state.geometryHash ? '（板卡几何未变化，可复用历史检查缓存）' : '';
         const actionNote = o.autoAnalyze
           ? '，正在自动运行默认电源轨检查…'
-          : '。请核对电压与电流后点击「运行检查」。';
+          : '。请核对电压与电流后点击「同步并检查」。';
         showBanner(
           '已自动加载 PCB：' + state.filename + '，默认选中电源网络「' + sel.value + '」' + unchangedNote + actionNote,
           'ok'
@@ -265,7 +273,6 @@
   async function handleReadCurrentPcb(opts) {
     const o = opts && typeof opts === 'object' ? opts : {};
     if (state.txRunning) return null;
-    $('btnReadPcb').disabled = true;
     try {
       if (!hasEda() || !eda.sys_FileManager || typeof eda.sys_FileManager.getDocumentFile !== 'function') {
         if (!o.auto && !o.silent) {
@@ -318,7 +325,7 @@
       }
       return null;
     } finally {
-      if (!state.txRunning) $('btnReadPcb').disabled = false;
+      AppStore.refresh();
     }
   }
 

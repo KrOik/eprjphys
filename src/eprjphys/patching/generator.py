@@ -102,10 +102,12 @@ class PatchConstraints:
     allow_inner_plane_antipad: bool = True
     grid_snap_mil: float = 1.0
     widen_factor: float = 1.5
-    # Widen until the hotspot current density reaches this value (mirrors the report layer's
-    # PHY_CURRENT_DENSITY warning limit; patching must not import report).
+    # Target a generous low-resistance current density when widening a bottleneck trace
+    # so IR drop is reduced decisively without false-alarming normal traces.
     widen_target_j_a_per_mm2: float | None = 30.0
+    min_trace_width_mm: float = 0.15
     max_trace_width_mm: float = 3.0
+    board_edge_clearance_mm: float = 0.25
     min_trace_widen_delta_mm: float = 0.05
     thermal_via_drill_mm: float = 0.30
     thermal_via_pad_mm: float = 0.60
@@ -417,6 +419,77 @@ class _BoardSpatialIndex:
             layer: STRtree(bboxes) for layer, bboxes in poly_bboxes.items()
         }
 
+        # Board outline polygon for board-edge DRC clearance checks
+        self._outline_poly: BaseGeometry | None = None
+        if board.outline is not None and len(board.outline.exterior_mm) >= 3:
+            self._outline_poly = _clean_poly(board.outline.exterior_mm, board.outline.cutouts_mm)
+
+    def collect_trace_chain(
+        self,
+        seed: TraceSegment,
+        *,
+        tol_mm: float = 0.025,
+        width_tol_mm: float = 0.025,
+        max_segments: int = 16,
+    ) -> list[TraceSegment]:
+        """Collect the continuous same-net, same-layer, same-width trace chain containing `seed`."""
+        segs = self._tr_by_net_layer.get((seed.net, seed.layer), [])
+        if not segs:
+            return [seed]
+
+        def _pt_near(a: Point2D, b: Point2D) -> bool:
+            return math.hypot(a[0] - b[0], a[1] - b[1]) <= tol_mm
+
+        def _key(tr: TraceSegment) -> tuple[str, str, Point2D, Point2D]:
+            return (tr.net, tr.layer, tr.start_mm, tr.end_mm)
+
+        # Keep only segments with matching width
+        same_w = [
+            tr for tr in segs if abs(tr.width_mm - seed.width_mm) <= width_tol_mm
+        ]
+        if not same_w:
+            return [seed]
+
+        chain: list[TraceSegment] = [seed]
+        visited: set[tuple[str, str, Point2D, Point2D]] = {_key(seed)}
+
+        # Walk forward from seed.end_mm and backward from seed.start_mm (stop at branches/junctions)
+        for direction in ("forward", "backward"):
+            curr_pt = seed.end_mm if direction == "forward" else seed.start_mm
+            while len(chain) < max_segments:
+                neighbors: list[tuple[TraceSegment, Point2D]] = []
+                for tr in same_w:
+                    k = _key(tr)
+                    if k in visited:
+                        continue
+                    if _pt_near(tr.start_mm, curr_pt):
+                        neighbors.append((tr, tr.end_mm))
+                    elif _pt_near(tr.end_mm, curr_pt):
+                        neighbors.append((tr, tr.start_mm))
+                # Stop at T-junctions or dead ends so we only widen a single continuous trace run
+                if len(neighbors) != 1:
+                    break
+                nxt, nxt_pt = neighbors[0]
+                visited.add(_key(nxt))
+                if direction == "forward":
+                    chain.append(nxt)
+                else:
+                    chain.insert(0, nxt)
+                curr_pt = nxt_pt
+        return chain
+
+    def violates_board_edge_clearance(
+        self,
+        geom: BaseGeometry,
+        edge_clearance_mm: float,
+    ) -> bool:
+        if self._outline_poly is None or edge_clearance_mm <= 0.0:
+            return False
+        shrunk = self._outline_poly.buffer(-edge_clearance_mm)
+        if shrunk.is_empty:
+            return False
+        return not shrunk.contains(geom)
+
     def _get_poly_geom(self, layer: str, idx: int) -> BaseGeometry | None:
         cache = self._poly_cache[layer]
         cached = cache[idx]
@@ -717,6 +790,19 @@ def _check_widen_trace_free_space(
     if seg.length <= 1.0e-6:
         return False, "degenerate_trace"
 
+    if new_width_mm < constraints.min_trace_width_mm - 1.0e-6:
+        return False, "below_min_trace_width_rule"
+    if new_width_mm > constraints.max_trace_width_mm + 1.0e-6:
+        return False, "exceeds_max_trace_width_rule"
+
+    orig_body = seg.buffer(max(trace.width_mm, 0.05) / 2.0, cap_style="round")
+    trace_body = seg.buffer(new_width_mm / 2.0, cap_style="round")
+    if (
+        not index.violates_board_edge_clearance(orig_body, constraints.board_edge_clearance_mm)
+        and index.violates_board_edge_clearance(trace_body, constraints.board_edge_clearance_mm)
+    ):
+        return False, f"board_edge_clearance:{trace.layer}"
+
     swept = seg.buffer(new_width_mm / 2.0 + constraints.clearance_mm, cap_style="round")
 
     if index.intersects_keepout(trace.layer, swept):
@@ -771,13 +857,155 @@ def verify_patch_clearance(
     )
 
 
-def _ring_candidates(center: Point2D, radii_mm: Sequence[float]) -> list[Point2D]:
+def _ring_candidates(
+    center: Point2D,
+    radii_mm: Sequence[float],
+    angles: int = 12,
+) -> list[Point2D]:
     pts: list[Point2D] = []
+    step = (2.0 * math.pi) / float(max(angles, 4))
     for radius in radii_mm:
-        for k in range(8):
-            angle = k * (math.pi / 4.0)
+        for k in range(max(angles, 4)):
+            angle = k * step
             pts.append((center[0] + radius * math.cos(angle), center[1] + radius * math.sin(angle)))
     return pts
+
+
+def _score_via_candidate(
+    index: _BoardSpatialIndex,
+    *,
+    x_mm: float,
+    y_mm: float,
+    anchor_mm: Point2D,
+    net: str,
+    pad_mm: float,
+    check_layers: Sequence[str],
+    connect_layers: Sequence[str],
+    constraints: PatchConstraints,
+    kind: PatchKind,
+    ideal_radius_mm: float = 0.0,
+) -> tuple[float, dict[str, Any]]:
+    """Score a DRC-verified via site by board-side parasitic R/C and return-loop metrics.
+
+    Higher score is better. Evaluates:
+    1. Dual-layer / multi-layer same-net copper overlap (minimizes stub R and L).
+    2. Extra parasitic clearance margin beyond DRC (minimizes via-to-foreign-net C_p).
+    3. Spreading resistance / return-loop inductance distance term tailored to `kind`.
+    """
+    pt = Point(x_mm, y_mm)
+    copper_hits = sum(
+        1 for layer in connect_layers if index.point_on_same_net_copper(net, layer, pt)
+    )
+    dual_copper = copper_hits >= min(2, len(connect_layers)) and len(connect_layers) >= 1
+
+    # Check extra 0.25 mm margin beyond minimum DRC clearance to reduce parasitic coupling C_p.
+    margin_geom = pt.buffer(pad_mm / 2.0 + constraints.clearance_mm + 0.25)
+    margin_clean_layers = 0
+    for layer in check_layers:
+        if not index.intersects_foreign_non_poly(layer, net, margin_geom):
+            margin_clean_layers += 1
+    parasitic_margin_ratio = (
+        margin_clean_layers / float(len(check_layers)) if check_layers else 1.0
+    )
+
+    dist_mm = math.hypot(x_mm - anchor_mm[0], y_mm - anchor_mm[1])
+    score = 0.0
+    meta: dict[str, Any] = {
+        "dual_layer_copper": dual_copper,
+        "copper_layers_hit": copper_hits,
+        "parasitic_margin_ratio": round(parasitic_margin_ratio, 3),
+        "dist_mm": round(dist_mm, 3),
+    }
+
+    if kind == PatchKind.ADD_CURRENT_VIA:
+        # Prefer dual-layer copper overlap + optimal parallel pitch (avoids current crowding
+        # when placed too close while keeping sheet spreading resistance low) + low C_p margin.
+        score += 60.0 if dual_copper else (20.0 * copper_hits)
+        score += 18.0 * parasitic_margin_ratio
+        pitch_err = abs(dist_mm - ideal_radius_mm)
+        score -= 12.0 * pitch_err + 4.0 * dist_mm
+        # Approximate spreading + barrel resistance reduction factor for parallel via.
+        est_r_red_pct = round(
+            min(48.0, (42.0 if dual_copper else 24.0) / (1.0 + 0.15 * dist_mm)), 1
+        )
+        meta["est_r_reduction_pct"] = est_r_red_pct
+    elif kind == PatchKind.ADD_STITCHING_VIA:
+        # Minimize return-path loop inductance L_loop (~0.5 nH/mm) while landing on reference
+        # copper and preserving low parasitic capacitance to neighboring signal traces.
+        est_loop_nh = round(0.5 * dist_mm + (0.35 if not dual_copper else 0.0), 2)
+        score += 55.0 if dual_copper else (18.0 * copper_hits)
+        score += 22.0 * parasitic_margin_ratio
+        score -= 18.0 * dist_mm
+        meta["est_loop_inductance_nh"] = est_loop_nh
+    else:
+        # ADD_THERMAL_VIA: maximize top/bottom copper spreader overlap & minimize spreading R_th.
+        score += 50.0 if dual_copper else (18.0 * copper_hits)
+        score += 12.0 * parasitic_margin_ratio
+        score -= 14.0 * math.log1p(dist_mm / max(pad_mm * 0.5, 0.15))
+
+    meta["rc_score"] = round(score, 2)
+    return score, meta
+
+
+def _select_best_via_candidate(
+    index: _BoardSpatialIndex,
+    *,
+    candidates: Sequence[Point2D],
+    anchor_mm: Point2D,
+    net: str,
+    pad_mm: float,
+    check_layers: Sequence[str],
+    connect_layers: Sequence[str],
+    constraints: PatchConstraints,
+    placed_vias: Sequence[tuple[float, float, float]],
+    kind: PatchKind,
+    ideal_radius_mm: float = 0.0,
+) -> tuple[Point2D | None, dict[str, Any], str]:
+    """Filter all candidates by Shapely DRC clearance and choose the optimal R/L/C site."""
+    seen: set[Point2D] = set()
+    best_pt: Point2D | None = None
+    best_score = -math.inf
+    best_meta: dict[str, Any] = {}
+    last_reason = "no_free_space"
+
+    for raw_pt in candidates:
+        snapped = snap_point_to_mil_grid(raw_pt, constraints.grid_snap_mil)
+        if snapped in seen:
+            continue
+        seen.add(snapped)
+        ok, reason = _check_via_free_space(
+            index,
+            x_mm=snapped[0],
+            y_mm=snapped[1],
+            net=net,
+            pad_mm=pad_mm,
+            layers=check_layers,
+            constraints=constraints,
+            placed_vias=placed_vias,
+        )
+        if not ok:
+            last_reason = reason
+            continue
+
+        score, meta = _score_via_candidate(
+            index,
+            x_mm=snapped[0],
+            y_mm=snapped[1],
+            anchor_mm=anchor_mm,
+            net=net,
+            pad_mm=pad_mm,
+            check_layers=check_layers,
+            connect_layers=connect_layers,
+            constraints=constraints,
+            kind=kind,
+            ideal_radius_mm=ideal_radius_mm,
+        )
+        if best_pt is None or score > best_score + 1.0e-9:
+            best_pt = snapped
+            best_score = score
+            best_meta = meta
+
+    return best_pt, best_meta, last_reason
 
 
 def _resolve_thermal_net(
@@ -861,15 +1089,24 @@ def generate_additive_patches(
         if trace_key in widened_traces:
             continue
 
+        # Collect the full continuous trace chain so we widen the whole route, not one stub segment
+        chain = index.collect_trace_chain(trace)
+        chain_keys = [(t.net, t.layer, t.start_mm, t.end_mm) for t in chain]
+        if any(k in widened_traces for k in chain_keys):
+            continue
+
         if hs.suggested_width_mm is not None:
-            desired = min(hs.suggested_width_mm, cfg.max_trace_width_mm)
+            desired = min(
+                max(hs.suggested_width_mm, cfg.min_trace_width_mm),
+                cfg.max_trace_width_mm,
+            )
         else:
             desired = trace.width_mm * cfg.widen_factor
             target_j = cfg.widen_target_j_a_per_mm2
             if target_j and hs.current_density_a_per_mm2 > target_j:
                 # Same current through a wider strip: J scales with 1 / width.
                 desired = max(desired, trace.width_mm * hs.current_density_a_per_mm2 / target_j)
-            desired = min(desired, cfg.max_trace_width_mm)
+            desired = min(max(desired, cfg.min_trace_width_mm), cfg.max_trace_width_mm)
         span_w = desired - trace.width_mm
         trial_widths = [
             snap_mm_to_mil_grid(desired, cfg.grid_snap_mil),
@@ -878,23 +1115,57 @@ def generate_additive_patches(
         ]
         unique_widths: list[float] = []
         for w in trial_widths:
-            if w >= trace.width_mm + cfg.min_trace_widen_delta_mm and w not in unique_widths:
+            if (
+                w >= max(trace.width_mm + cfg.min_trace_widen_delta_mm, cfg.min_trace_width_mm)
+                and w <= cfg.max_trace_width_mm + 1.0e-6
+                and w not in unique_widths
+            ):
                 unique_widths.append(w)
 
         accepted_width: float | None = None
+        accepted_chain: list[TraceSegment] = chain
         last_reason = "insufficient_widen_delta"
         for cand_w in unique_widths:
-            ok, reason = _check_widen_trace_free_space(index, trace, cand_w, cfg)
-            if ok:
+            # Prefer widening the entire chain; if a far segment hits DRC, fall back to seed
+            all_ok = True
+            for seg_item in chain:
+                ok_s, reason_s = _check_widen_trace_free_space(index, seg_item, cand_w, cfg)
+                if not ok_s:
+                    all_ok = False
+                    last_reason = reason_s
+                    break
+            if all_ok:
                 accepted_width = cand_w
+                accepted_chain = chain
                 break
-            last_reason = reason
+            ok_seed, reason_seed = _check_widen_trace_free_space(index, trace, cand_w, cfg)
+            if ok_seed:
+                # Collect maximal contiguous DRC-safe sub-chain containing `trace`
+                safe_chain = [
+                    seg_item
+                    for seg_item in chain
+                    if _check_widen_trace_free_space(index, seg_item, cand_w, cfg)[0]
+                ]
+                accepted_width = cand_w
+                accepted_chain = safe_chain or [trace]
+                break
+            last_reason = reason_seed
 
         if accepted_width is not None:
-            widened_traces.add(trace_key)
+            for seg_item in accepted_chain:
+                widened_traces.add(
+                    (seg_item.net, seg_item.layer, seg_item.start_mm, seg_item.end_mm)
+                )
             widen_count += 1
-            snapped_start = snap_point_to_mil_grid(trace.start_mm, cfg.grid_snap_mil)
-            snapped_end = snap_point_to_mil_grid(trace.end_mm, cfg.grid_snap_mil)
+            snapped_start = snap_point_to_mil_grid(accepted_chain[0].start_mm, cfg.grid_snap_mil)
+            snapped_end = snap_point_to_mil_grid(accepted_chain[-1].end_mm, cfg.grid_snap_mil)
+            snapped_segments = [
+                [
+                    snap_point_to_mil_grid(seg_item.start_mm, cfg.grid_snap_mil),
+                    snap_point_to_mil_grid(seg_item.end_mm, cfg.grid_snap_mil),
+                ]
+                for seg_item in accepted_chain
+            ]
             patches.append(
                 AdditivePatch(
                     patch_id=f"p_widen_{widen_count:02d}",
@@ -904,6 +1175,8 @@ def generate_additive_patches(
                     params={
                         "start_mm": snapped_start,
                         "end_mm": snapped_end,
+                        "segments_mm": snapped_segments,
+                        "segment_count": len(snapped_segments),
                         "original_width_mm": quantize_float(trace.width_mm, PREC_MM) or 0.0,
                         "target_width_mm": accepted_width,
                     },
@@ -949,24 +1222,18 @@ def generate_additive_patches(
             *_ring_candidates((hs.x_mm, hs.y_mm), (0.8, 1.2, 1.6, 2.0)),
         ]
 
-        chosen: Point2D | None = None
-        last_reason = "no_free_space"
-        for raw_pt in candidates:
-            sx, sy = snap_point_to_mil_grid(raw_pt, cfg.grid_snap_mil)
-            ok, reason = _check_via_free_space(
-                index,
-                x_mm=sx,
-                y_mm=sy,
-                net=net,
-                pad_mm=cfg.thermal_via_pad_mm,
-                layers=all_copper_layers,
-                constraints=cfg,
-                placed_vias=placed_vias,
-            )
-            if ok:
-                chosen = (sx, sy)
-                break
-            last_reason = reason
+        chosen, chosen_meta, last_reason = _select_best_via_candidate(
+            index,
+            candidates=candidates,
+            anchor_mm=(hs.x_mm, hs.y_mm),
+            net=net,
+            pad_mm=cfg.thermal_via_pad_mm,
+            check_layers=all_copper_layers,
+            connect_layers=[all_copper_layers[0], all_copper_layers[-1]],
+            constraints=cfg,
+            placed_vias=placed_vias,
+            kind=PatchKind.ADD_THERMAL_VIA,
+        )
 
         if chosen is not None:
             thermal_count += 1
@@ -978,6 +1245,8 @@ def generate_additive_patches(
                 "pad_mm": quantize_float(cfg.thermal_via_pad_mm, PREC_MM) or 0.0,
                 "start_layer": all_copper_layers[0],
                 "end_layer": all_copper_layers[-1],
+                "rc_score": chosen_meta.get("rc_score", 0.0),
+                "dual_layer_copper": bool(chosen_meta.get("dual_layer_copper", False)),
             }
             if hs.refdes:
                 tvia_params["refdes"] = hs.refdes
@@ -1031,38 +1300,23 @@ def generate_additive_patches(
             (min_r, min_r + 0.4, min_r + 0.8, min_r + 1.2),
         )
 
-        best_on_copper: Point2D | None = None
-        best_any: Point2D | None = None
-        last_reason = "no_free_space"
-
-        for raw_pt in candidates:
-            sx, sy = snap_point_to_mil_grid(raw_pt, cfg.grid_snap_mil)
-            ok, reason = _check_via_free_space(
-                index,
-                x_mm=sx,
-                y_mm=sy,
-                net=ov.net,
-                pad_mm=pad_mm,
-                layers=span_layers,
-                constraints=cfg,
-                placed_vias=placed_vias,
-            )
-            if not ok:
-                last_reason = reason
-                continue
-            pt = Point(sx, sy)
-            on_start = index.point_on_same_net_copper(ov.net, ov.start_layer, pt)
-            on_end = index.point_on_same_net_copper(ov.net, ov.end_layer, pt)
-            if on_start and on_end:
-                best_on_copper = (sx, sy)
-                break
-            if best_any is None:
-                best_any = (sx, sy)
-
-        chosen = best_on_copper or best_any
+        chosen, chosen_meta, last_reason = _select_best_via_candidate(
+            index,
+            candidates=candidates,
+            anchor_mm=(ov.x_mm, ov.y_mm),
+            net=ov.net,
+            pad_mm=pad_mm,
+            check_layers=span_layers,
+            connect_layers=[ov.start_layer, ov.end_layer],
+            constraints=cfg,
+            placed_vias=placed_vias,
+            kind=PatchKind.ADD_CURRENT_VIA,
+            ideal_radius_mm=min_r + 0.35,
+        )
         if chosen is not None:
             current_via_count += 1
             placed_vias.append((chosen[0], chosen[1], pad_mm))
+            est_red = chosen_meta.get("est_r_reduction_pct", 0.0)
             patches.append(
                 AdditivePatch(
                     patch_id=f"p_cvia_{current_via_count:02d}",
@@ -1076,11 +1330,15 @@ def generate_additive_patches(
                         "pad_mm": quantize_float(pad_mm, PREC_MM) or 0.0,
                         "start_layer": ov.start_layer,
                         "end_layer": ov.end_layer,
+                        "rc_score": chosen_meta.get("rc_score", 0.0),
+                        "dual_layer_copper": bool(chosen_meta.get("dual_layer_copper", False)),
+                        "est_r_reduction_pct": est_red,
                     },
                     rationale=(
-                        f"Add parallel current via on {ov.net} ({ov.start_layer}->{ov.end_layer}) "
-                        f"near overloaded via ({ov.current_a:.2f} A, "
-                        f"{ov.utilization_ratio * 100:.0f}% util)."
+                        f"Add DRC-safe RC-optimized parallel current via on {ov.net} "
+                        f"({ov.start_layer}->{ov.end_layer}) near overloaded via "
+                        f"({ov.current_a:.2f} A, {ov.utilization_ratio * 100:.0f}% util, "
+                        f"est. ΔR -{est_red:.0f}%)."
                     ),
                     fallback_advice=(
                         f"Parallel current via blocked near ({ov.x_mm:.2f}, {ov.y_mm:.2f}) mm; "
@@ -1114,30 +1372,25 @@ def generate_additive_patches(
             break
         stitch_net = cr.stitching_net or "GND"
         base_pt = cr.suggested_stitching_via_mm
-        candidates = [base_pt, *_ring_candidates(base_pt, (0.5, 0.9, 1.3))]
+        candidates = [base_pt, *_ring_candidates(base_pt, (0.5, 0.9, 1.3, 1.7))]
 
-        chosen = None
-        last_reason = "no_free_space"
-        for raw_pt in candidates:
-            sx, sy = snap_point_to_mil_grid(raw_pt, cfg.grid_snap_mil)
-            ok, reason = _check_via_free_space(
-                index,
-                x_mm=sx,
-                y_mm=sy,
-                net=stitch_net,
-                pad_mm=cfg.stitching_via_pad_mm,
-                layers=all_copper_layers,
-                constraints=cfg,
-                placed_vias=placed_vias,
-            )
-            if ok:
-                chosen = (sx, sy)
-                break
-            last_reason = reason
+        chosen, chosen_meta, last_reason = _select_best_via_candidate(
+            index,
+            candidates=candidates,
+            anchor_mm=base_pt,
+            net=stitch_net,
+            pad_mm=cfg.stitching_via_pad_mm,
+            check_layers=all_copper_layers,
+            connect_layers=[cr.ref_layer, all_copper_layers[-1]],
+            constraints=cfg,
+            placed_vias=placed_vias,
+            kind=PatchKind.ADD_STITCHING_VIA,
+        )
 
         if chosen is not None:
             stitch_count += 1
             placed_vias.append((chosen[0], chosen[1], cfg.stitching_via_pad_mm))
+            est_l_nh = chosen_meta.get("est_loop_inductance_nh", 0.0)
             patches.append(
                 AdditivePatch(
                     patch_id=f"p_svia_{stitch_count:02d}",
@@ -1153,10 +1406,14 @@ def generate_additive_patches(
                         "end_layer": all_copper_layers[-1],
                         "signal_net": cr.net,
                         "crossing_kind": cr.kind.value,
+                        "rc_score": chosen_meta.get("rc_score", 0.0),
+                        "dual_layer_copper": bool(chosen_meta.get("dual_layer_copper", False)),
+                        "est_loop_inductance_nh": est_l_nh,
                     },
                     rationale=(
-                        f"Add {stitch_net} stitching via at ({chosen[0]:.2f}, {chosen[1]:.2f}) mm "
-                        f"for {cr.net} {cr.kind.value} over {cr.ref_layer}."
+                        f"Add DRC-safe RC/loop-optimized {stitch_net} stitching via at "
+                        f"({chosen[0]:.2f}, {chosen[1]:.2f}) mm for {cr.net} {cr.kind.value} "
+                        f"over {cr.ref_layer} (est. L_loop≈{est_l_nh:.2f} nH)."
                     ),
                     fallback_advice=(
                         f"Stitching via blocked for {cr.net}; reroute signal away from reference "

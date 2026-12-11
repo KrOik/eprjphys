@@ -50,6 +50,10 @@ import numpy as np
 
 from eprjphys import __version__
 from eprjphys.adapters.jlc_eprj3 import load_jlc_board
+from eprjphys.adapters.jlc_schematic import (
+    extract_pinout_from_eda_netlist,
+    extract_project_pinout,
+)
 from eprjphys.adapters.kicad_pcb import load_kicad_board
 from eprjphys.core.envelope import (
     EnvelopeError,
@@ -86,6 +90,11 @@ from eprjphys.core.payload import (
     quantize_float,
     quantize_grid,
     sanitize_error_text,
+)
+from eprjphys.core.pinout import (
+    PinRecord,
+    build_project_pin_netlist,
+    slice_pinout,
 )
 from eprjphys.core.units import MIL_TO_MM
 from eprjphys.demo import (
@@ -127,6 +136,7 @@ from eprjphys.pipeline import (
     save_intent,
     scan_all_rails,
 )
+from eprjphys.report.board_view import build_pcb_scene
 from eprjphys.report.rule_catalog import (
     IR_DROP_ERROR_PCT,
     IR_DROP_WARN_PCT,
@@ -155,7 +165,7 @@ from eprjphys.server.broker_lease import (
     LeaseRoutingError,
     routing_context,
 )
-from eprjphys.server.build_info import get_build_info
+from eprjphys.server.build_info import detect_git_revision, get_build_info
 from eprjphys.server.coordinator import CoordinatorError, RequestCoordinator
 from eprjphys.server.daemon import (
     build_status_payload,
@@ -293,7 +303,7 @@ MAX_CURRENT_A: float = 1000.0
 MIN_AMBIENT_TEMP_C: float = -50.0
 MAX_AMBIENT_TEMP_C: float = 200.0
 CACHE_ITEM_CAP: int = 200
-CACHE_SCHEMA_VERSION: str = f"{__version__}:bridge_v3"
+CACHE_SCHEMA_VERSION: str = f"{__version__}:bridge_v7"
 MAX_CONCURRENT_SOLVES: int = 2
 
 DEFAULT_IMPEDANCE_ER: float = 4.2
@@ -1559,6 +1569,17 @@ def _inspect_board_bytes(
         payload["workspace_error_detail"] = entry.workspace_error_detail
     else:
         payload["workspace"] = workspace_info
+    git_rev = (
+        detect_git_revision(entry.managed_board_path)
+        if entry.managed_board_path
+        else None
+    )
+    if git_rev is None and entry.managed_workspace_root:
+        git_rev = detect_git_revision(entry.managed_workspace_root)
+    if git_rev is None:
+        git_rev = detect_git_revision(Path.cwd())
+    if git_rev is not None:
+        payload["git_revision"] = git_rev
     return payload
 
 
@@ -1723,11 +1744,49 @@ def _format_patches_payload(patch_res: Any) -> tuple[list[dict[str, Any]], list[
                 cur_w_mm = _q0(float(raw_cur_w), PREC_MM) if raw_cur_w is not None else None
                 tgt_w_mm = _q0(float(raw_tgt_w), PREC_MM) if raw_tgt_w is not None else None
                 tgt_w_mil = _mm_to_mil(float(raw_tgt_w)) if raw_tgt_w is not None else None
+                raw_segs = p.params.get("segments_mm")
+                segs_mm: list[list[list[float]]] = []
+                segs_mil: list[list[list[float]]] = []
+                if isinstance(raw_segs, (list, tuple)) and raw_segs:
+                    for seg in raw_segs:
+                        if isinstance(seg, (list, tuple)) and len(seg) >= 2:
+                            s0, s1 = seg[0], seg[1]
+                            if len(s0) >= 2 and len(s1) >= 2:
+                                ax, ay = float(s0[0]), float(s0[1])
+                                bx, by = float(s1[0]), float(s1[1])
+                                segs_mm.append(
+                                    [
+                                        [_q0(ax, PREC_MM), _q0(ay, PREC_MM)],
+                                        [_q0(bx, PREC_MM), _q0(by, PREC_MM)],
+                                    ]
+                                )
+                                segs_mil.append(
+                                    [
+                                        [_mm_to_mil(ax), _mm_to_mil(ay)],
+                                        [_mm_to_mil(bx), _mm_to_mil(by)],
+                                    ]
+                                )
+                if not segs_mm:
+                    segs_mm = [
+                        [
+                            [_q0(sx_mm, PREC_MM), _q0(sy_mm, PREC_MM)],
+                            [_q0(ex_mm, PREC_MM), _q0(ey_mm, PREC_MM)],
+                        ]
+                    ]
+                    segs_mil = [
+                        [
+                            [_mm_to_mil(sx_mm), _mm_to_mil(sy_mm)],
+                            [_mm_to_mil(ex_mm), _mm_to_mil(ey_mm)],
+                        ]
+                    ]
                 widen_extra = {
                     "start_mm": [_q0(sx_mm, PREC_MM), _q0(sy_mm, PREC_MM)],
                     "end_mm": [_q0(ex_mm, PREC_MM), _q0(ey_mm, PREC_MM)],
                     "start_mil": [_mm_to_mil(sx_mm), _mm_to_mil(sy_mm)],
                     "end_mil": [_mm_to_mil(ex_mm), _mm_to_mil(ey_mm)],
+                    "segments_mm": segs_mm,
+                    "segments_mil": segs_mil,
+                    "segment_count": len(segs_mm),
                     "current_width_mm": cur_w_mm,
                     "target_width_mm": tgt_w_mm,
                     "target_width_mil": tgt_w_mil,
@@ -1766,6 +1825,10 @@ def _format_patches_payload(patch_res: Any) -> tuple[list[dict[str, Any]], list[
             "diameter_mil": diameter_mil,
             "zoom_box_mil": _zoom_box_mil(px_mm, py_mm),
             "native_supported": native_ok,
+            "rc_score": p.params.get("rc_score"),
+            "dual_layer_copper": p.params.get("dual_layer_copper"),
+            "est_loop_inductance_nh": p.params.get("est_loop_inductance_nh"),
+            "est_r_reduction_pct": p.params.get("est_r_reduction_pct"),
         }
         if widen_extra:
             patch_entry.update(widen_extra)
@@ -2536,6 +2599,7 @@ def _compute_full_analysis_payload(
     gnd_net: str | None = None,
     roi_zoom: bool = False,
     roi_dx_mm: float | None = None,
+    rule_overrides: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], float]:
     """Run 2.5D solvers via `eprjphys.pipeline` and build the full cached payload."""
     t0 = time.perf_counter()
@@ -2592,7 +2656,7 @@ def _compute_full_analysis_payload(
     # Generate Shapely-verified additive patches from solver outputs via pipeline.
     via_pad_lookup = {(round(v.x_mm, 3), round(v.y_mm, 3)): v.pad_mm for v in ir_res.via_currents}
     flagged_vias = [v for v in via_rep.assessments if v.status in {"WARNING", "OVERLOAD"}]
-    patch_res = _generate_bridge_patches(entry, bundle)
+    patch_res = _generate_bridge_patches(entry, bundle, rule_overrides=rule_overrides)
 
     hotspots_payload = []
     for h in ir_res.hotspots[:CACHE_ITEM_CAP]:
@@ -3067,8 +3131,39 @@ def _materialize_analysis_response(
     return payload, timing_headers
 
 
+def _constraints_from_rule_overrides(
+    rule_overrides: dict[str, Any] | None,
+) -> PatchConstraints | None:
+    if not isinstance(rule_overrides, dict) or not rule_overrides:
+        return None
+    kwargs: dict[str, Any] = {}
+    mapping = {
+        "clearance_mm": "clearance_mm",
+        "antipad_clearance_mm": "antipad_clearance_mm",
+        "board_edge_clearance_mm": "board_edge_clearance_mm",
+        "stitch_via_drill_mm": "stitching_via_drill_mm",
+        "stitch_via_pad_mm": "stitching_via_pad_mm",
+        "current_via_drill_mm": "current_via_drill_mm",
+        "current_via_pad_mm": "current_via_pad_mm",
+        "min_trace_width_mm": "min_trace_width_mm",
+        "max_trace_width_mm": "max_trace_width_mm",
+    }
+    for src_k, dst_k in mapping.items():
+        val = rule_overrides.get(src_k)
+        if val is not None:
+            try:
+                fval = float(val)
+                if math.isfinite(fval) and fval > 0.0:
+                    kwargs[dst_k] = fval
+            except (TypeError, ValueError):
+                pass
+    return PatchConstraints(**kwargs) if kwargs else None
+
+
 def _generate_bridge_patches(
-    entry: CachedBoardEntry, bundle: BoardAnalysisBundle
+    entry: CachedBoardEntry,
+    bundle: BoardAnalysisBundle,
+    rule_overrides: dict[str, Any] | None = None,
 ) -> PatchGenerationResult:
     if entry.project_uuid == DEMO_PROJECT_KEY_SEED or entry.document_uuid == DEMO_PCB_UUID:
         return generate_patches_for_bundle(
@@ -3079,6 +3174,9 @@ def _generate_bridge_patches(
                 stitching_via_pad_mm=0.65,
             ),
         )
+    custom = _constraints_from_rule_overrides(rule_overrides)
+    if custom is not None:
+        return generate_patches_for_bundle(bundle, constraints=custom)
     return generate_patches_for_bundle(bundle)
 
 
@@ -3256,6 +3354,9 @@ def _analyze_cached_board_with_headers(
                 gnd_net=p3["gnd_net"],
                 roi_zoom=p3["roi_zoom"],
                 roi_dx_mm=p3["roi_dx_mm"],
+                rule_overrides=req.get("rule_overrides")
+                if isinstance(req.get("rule_overrides"), dict)
+                else None,
             )
         finally:
             if solve_semaphore is not None:
@@ -3410,7 +3511,6 @@ def _analyze_cached_board_via_worker(
     skip_return_path = bool(req.get("skip_return_path", False))
     top_n = max(1, int(req.get("top_n", 10)))
     ambient_temp_c = float(req.get("ambient_temp_c", 25.0))
-    explicit_sinks = isinstance(req.get("sink_refs"), list) and len(req["sink_refs"]) > 0
     worker_timeout_raw = req.get("worker_timeout_ms")
     worker_timeout_ms = None if worker_timeout_raw is None else worker_timeout_raw
 
@@ -3428,7 +3528,7 @@ def _analyze_cached_board_via_worker(
         "dy_mm": dx_mm,
         "top_n_hotspots": top_n,
         "auto_coarsen": True,
-        "ignore_disconnected_sinks": not explicit_sinks,
+        "ignore_disconnected_sinks": not bool(req.get("strict_connectivity", False)),
     }
 
     thermal_dict: dict[str, Any] | None = None
@@ -3501,6 +3601,7 @@ def _analyze_cached_board_via_worker(
                 net=target_net,
             )
             for h in thermal_dict.get("hotspots", ())
+            if float(h.get("temp_rise_c", 0.0)) >= 5.0
         ]
         if thermal_dict is not None
         else []
@@ -4012,6 +4113,8 @@ class BridgeServer(ThreadingHTTPServer):
         self.enable_worker_isolation: bool = bool(enable_worker_isolation)
 
         self._state_lock = threading.Lock()
+        self._ci_jobs_lock = threading.Lock()
+        self.ci_jobs: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._active_plans: int = 0
         self._active_requests: int = 0
         self._shutdown_scheduled: bool = False
@@ -4429,6 +4532,14 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, payload)
                 return
 
+            if path == "/api/v1/board/scene":
+                obs_result = self._handle_board_scene_get(query)
+                return
+
+            if path == "/api/v1/ci/progress":
+                obs_result = self._handle_ci_progress_get(query)
+                return
+
             if path in {"/api/v1/intent", "/api/intent"}:
                 obs_result = self._handle_intent_get(query)
                 return
@@ -4549,6 +4660,15 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     obs_result = {
                         "ok": True,
                         "board_token_prefix": str(payload.get("board_token", ""))[:12],
+                    }
+                return
+
+            if path == "/api/v1/pinout/extract":
+                with self.server.track_active_request(), collector.span("pinout_extract"):
+                    payload = self._handle_pinout_extract(body, query)
+                    obs_result = {
+                        "ok": True,
+                        "pinout_ref": payload.get("project_digest", {}).get("pinout_ref"),
                     }
                 return
 
@@ -5241,6 +5361,258 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             )
         self._send_json(HTTPStatus.OK, payload)
         return payload
+
+    def _handle_board_scene_get(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        board_token = (query.get("board_token", [None])[0] or "").strip()
+        if not board_token:
+            raise BridgeValidationError("Missing required query parameter 'board_token'.")
+        entry = self.server.board_cache.get(board_token)
+        if entry is None:
+            raise BoardTokenNotFoundError(
+                f"Unknown or expired board_token: {board_token}. Call /api/v1/inspect first."
+            )
+        scene = build_pcb_scene(entry.board)
+        payload: dict[str, Any] = {
+            "ok": True,
+            "board_token": entry.board_token,
+            "scene": scene,
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "board_token_prefix": entry.board_token[:12]}
+
+    def _handle_pinout_extract(
+        self,
+        body: bytes,
+        query: dict[str, list[str]],
+    ) -> dict[str, Any]:
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        data: dict[str, Any] = {}
+        raw_binary: bytes | None = None
+        if ctype == "application/json":
+            data = self._decode_json_object(body)
+        elif body:
+            raw_binary = body
+            # Allow query-string slicing overrides for raw binary uploads
+            for key in ("filename", "project_name", "net_class", "format"):
+                val = query.get(key, [None])[0]
+                if val is not None:
+                    data[key] = val
+            for key in ("designators", "nets", "pages"):
+                val = query.get(key, [None])[0]
+                if val is not None:
+                    data[key] = [item.strip() for item in val.split(",") if item.strip()]
+            if "offset" in query:
+                data["offset"] = int(query["offset"][0])
+            if "limit" in query:
+                data["limit"] = int(query["limit"][0])
+        else:
+            raise BridgeValidationError(
+                "Missing request body for /api/v1/pinout/extract.",
+                error_code="INVALID_PARAM",
+            )
+
+        def _parse_str_seq(raw_val: Any, field_name: str) -> list[str] | None:
+            if raw_val is None:
+                return None
+            if isinstance(raw_val, str):
+                items = [s.strip() for s in raw_val.split(",") if s.strip()]
+                return items or None
+            if isinstance(raw_val, list):
+                out: list[str] = []
+                for item in raw_val:
+                    if not isinstance(item, str):
+                        raise BridgeValidationError(
+                            f"Each item in '{field_name}' must be a string."
+                        )
+                    cleaned = item.strip()
+                    if cleaned:
+                        out.append(cleaned)
+                return out or None
+            raise BridgeValidationError(
+                f"Parameter '{field_name}' must be a list of strings or comma-separated string."
+            )
+
+        project_name_raw = data.get("project_name")
+        project_name = (
+            project_name_raw.strip()
+            if isinstance(project_name_raw, str) and project_name_raw.strip()
+            else None
+        )
+        filename_raw = (
+            data.get("filename") if "filename" in data else self.headers.get("X-Filename")
+        )
+        filename = (
+            filename_raw.strip()
+            if isinstance(filename_raw, str) and filename_raw.strip()
+            else None
+        )
+        include_pcb_parity = bool(data.get("include_pcb_parity", True))
+        include_unconnected = bool(data.get("include_unconnected", True))
+        include_csv_full = bool(data.get("include_csv_full", False))
+
+        designators = _parse_str_seq(data.get("designators"), "designators")
+        nets = _parse_str_seq(data.get("nets"), "nets")
+        pages = _parse_str_seq(data.get("pages"), "pages")
+        net_class_raw = data.get("net_class")
+        if net_class_raw is not None and not isinstance(net_class_raw, str):
+            raise BridgeValidationError("Parameter 'net_class' must be a string.")
+        net_class = (
+            net_class_raw.strip()
+            if isinstance(net_class_raw, str) and net_class_raw.strip()
+            else None
+        )
+        fmt_raw = str(data.get("format") or "compact_json").strip().lower()
+        fmt_val = "csv" if fmt_raw == "csv" else "compact_json"
+        offset = (
+            _parse_bounded_int(data["offset"], "offset", min_val=0, max_val=1_000_000)
+            if data.get("offset") is not None
+            else 0
+        )
+        limit = (
+            _parse_bounded_int(data["limit"], "limit", min_val=1, max_val=2000)
+            if data.get("limit") is not None
+            else 200
+        )
+
+        eda_netlist = data.get("eda_netlist")
+        board_token_raw = data.get("board_token")
+        content_b64 = data.get("content_base64")
+
+        if eda_netlist is not None:
+            if not isinstance(eda_netlist, (Mapping, str)):
+                raise BridgeValidationError(
+                    "Parameter 'eda_netlist' must be a JSON object or JSON string."
+                )
+            netlist = extract_pinout_from_eda_netlist(
+                eda_netlist,
+                project_name=project_name or (Path(filename).stem if filename else "project"),
+            )
+        elif isinstance(board_token_raw, str) and board_token_raw.strip():
+            tok = board_token_raw.strip()
+            entry = self.server.board_cache.get(tok)
+            if entry is None:
+                raise BoardTokenNotFoundError(
+                    f"Unknown or expired board_token: {tok}. Call /api/v1/inspect first."
+                )
+            resolved_proj = (
+                project_name
+                or entry.project_name
+                or (Path(entry.filename).stem if entry.filename else "project")
+            )
+            if entry.raw_bytes is not None:
+                netlist = extract_project_pinout(
+                    entry.raw_bytes,
+                    filename=entry.filename,
+                    project_name=resolved_proj,
+                    include_pcb_parity=include_pcb_parity,
+                )
+            elif entry.managed_board_path and Path(entry.managed_board_path).is_file():
+                netlist = extract_project_pinout(
+                    Path(entry.managed_board_path),
+                    filename=entry.filename,
+                    project_name=resolved_proj,
+                    include_pcb_parity=include_pcb_parity,
+                )
+            else:
+                comp_lookup = {c.refdes: c for c in entry.board.components}
+                pad_pins: list[PinRecord] = []
+                for pad in entry.board.pads:
+                    if not pad.refdes or not pad.pin:
+                        continue
+                    comp = comp_lookup.get(pad.refdes)
+                    pad_pins.append(
+                        PinRecord(
+                            designator=pad.refdes,
+                            pin_number=pad.pin,
+                            net=pad.net or "",
+                            footprint=comp.footprint if comp else "",
+                            value=comp.value if comp else "",
+                        )
+                    )
+                netlist = build_project_pin_netlist(
+                    pad_pins,
+                    project_name=resolved_proj,
+                    source_kind="pcb_pad_fallback",
+                )
+        elif isinstance(content_b64, str) and content_b64.strip():
+            raw_b64 = content_b64
+            if "," in raw_b64[:80] and raw_b64.lstrip().lower().startswith("data:"):
+                raw_b64 = raw_b64.split(",", 1)[1]
+            cleaned_b64 = "".join(raw_b64.split())
+            try:
+                decoded = base64.b64decode(cleaned_b64, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise BridgeValidationError(
+                    f"Invalid base64 payload in 'content_base64': {exc}",
+                    error_code="INVALID_FILE",
+                ) from exc
+            netlist = extract_project_pinout(
+                decoded,
+                filename=filename or "board.epro2",
+                project_name=project_name,
+                include_pcb_parity=include_pcb_parity,
+            )
+        elif raw_binary is not None:
+            netlist = extract_project_pinout(
+                raw_binary,
+                filename=filename or "board.epro2",
+                project_name=project_name,
+                include_pcb_parity=include_pcb_parity,
+            )
+        else:
+            raise BridgeValidationError(
+                "Provide one of 'eda_netlist', 'board_token', 'content_base64', or raw binary body."
+            )
+
+        sliced = slice_pinout(
+            netlist,
+            designators=designators,
+            nets=nets,
+            net_class=net_class,
+            pages=pages,
+            offset=offset,
+            limit=limit,
+            fmt=fmt_val,
+            include_unconnected=include_unconnected,
+        )
+        payload: dict[str, Any] = {"ok": True, **sliced}
+        if include_csv_full:
+            payload["csv_full"] = netlist.to_csv()
+        self._send_json(HTTPStatus.OK, payload)
+        return payload
+
+    def _handle_ci_progress_get(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        if not self._check_vcs_loopback():
+            return {"ok": False}
+        job_id = (query.get("job_id", [None])[0] or "").strip()
+        if not job_id:
+            raise BridgeValidationError("Missing required query parameter 'job_id'.")
+        with self.server._ci_jobs_lock:
+            job = self.server.ci_jobs.get(job_id)
+            if job is None:
+                self._send_error_json(
+                    HTTPStatus.NOT_FOUND,
+                    f"Unknown or expired CI job_id: {job_id}",
+                    "NotFound",
+                )
+                return {"ok": False, "job_id": job_id}
+            snapshot: dict[str, Any] = {
+                "ok": True,
+                "job_id": job["job_id"],
+                "status": job["status"],
+                "progress": (
+                    dict(job["progress"])
+                    if isinstance(job["progress"], dict)
+                    else job["progress"]
+                ),
+                "report": job["report"],
+                "provenance": job["provenance"],
+                "error": job["error"],
+            }
+            if job.get("emitters") is not None:
+                snapshot["emitters"] = job["emitters"]
+        self._send_json(HTTPStatus.OK, snapshot)
+        return {"ok": True, "job_id": job_id, "status": snapshot["status"]}
 
     def _handle_analyze(self, body: bytes) -> dict[str, Any]:
         if not body:
@@ -6354,6 +6726,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         if not repo_root:
             repo_root = _vcs_require_str(data, "repo_root")
         board_path_raw = _vcs_opt_str(data, "board_path")
+        include_git = bool(data.get("include_git", False))
         repo = HardwareRepo(repo_root)
 
         if not repo.is_initialized():
@@ -6367,6 +6740,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 "branches": [],
                 "tags": [],
             }
+            if include_git:
+                payload["git_revision"] = detect_git_revision(repo_root)
             self._send_json(HTTPStatus.OK, payload)
             return {"ok": True, "initialized": False}
 
@@ -6400,6 +6775,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             "branches": branches,
             "tags": tags,
         }
+        if include_git:
+            payload["git_revision"] = detect_git_revision(repo_root)
         self._send_json(HTTPStatus.OK, payload)
         return {
             "ok": True,
@@ -6821,6 +7198,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         write_visual_diff = bool(data.get("write_visual_diff", False))
         include_emitters = bool(data.get("include_emitters", False))
         require_full_signoff = bool(data.get("require_full_signoff", False))
+        async_job = bool(data.get("async_job", False))
 
         base_root = Path(repo_root).resolve() if repo_root is not None else None
         board_p = _vcs_resolve_path(board_path_raw, base_root)
@@ -6858,6 +7236,117 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             out_p = Path(out_dir_raw)
             if not out_p.is_absolute() and base_root is not None:
                 out_p = base_root / out_p
+
+        if async_job:
+            job_id = f"ci_{uuid.uuid4().hex[:12]}"
+            initial_progress: dict[str, Any] = {
+                "state": "queued",
+                "current_stage_index": 0,
+                "total_stages": 0,
+                "current_stage": "",
+                "current_stage_id": "",
+                "completed_stages": 0,
+                "percent": 0,
+                "stages": [],
+            }
+            job_entry: dict[str, Any] = {
+                "job_id": job_id,
+                "status": "running",
+                "progress": dict(initial_progress),
+                "report": None,
+                "provenance": None,
+                "emitters": None,
+                "error": None,
+            }
+            server_ref = self.server
+            with server_ref._ci_jobs_lock:
+                server_ref.ci_jobs[job_id] = job_entry
+                server_ref.ci_jobs.move_to_end(job_id)
+                while len(server_ref.ci_jobs) > 64:
+                    server_ref.ci_jobs.popitem(last=False)
+
+            def _on_progress(prog: dict[str, Any]) -> None:
+                with server_ref._ci_jobs_lock:
+                    job_entry["progress"] = dict(prog)
+
+            def _run_async_ci() -> None:
+                try:
+                    with server_ref.solve_semaphore:
+                        report_async = run_ci_pipeline(
+                            board_p,
+                            manifest_path=manifest_p,
+                            manifest=manifest_obj,
+                            target=target,
+                            base_board=base_p,
+                            repo_root=repo_root,
+                            base_ref=base_ref,
+                            out_dir=out_p,
+                            write_visual_diff=write_visual_diff,
+                            commit_id=commit_id,
+                            require_full_signoff=require_full_signoff,
+                            on_progress=_on_progress,
+                        )
+                    if commit_id is not None:
+                        ci_rev_async: dict[str, Any] = {
+                            "kind": "commit",
+                            "sha": commit_id,
+                            "dirty": None,
+                        }
+                    else:
+                        ci_rev_async = _working_revision(repo_root, str(board_p))
+                    prov_async = _build_provenance(
+                        scope="board",
+                        net=None,
+                        revision=ci_rev_async,
+                        conditions=dict(report_async.get("conditions") or {}),
+                        geometry_hash=str(report_async.get("source_sha256") or "") or None,
+                        computed_at=None,
+                        source="solved",
+                        geometry_hash_kind="source_sha256",
+                    )
+                    emitters_async = (
+                        {
+                            "sarif_json": emit_sarif_210(report_async),
+                            "junit_xml": emit_junit_xml(report_async),
+                            "pr_comment_md": emit_pr_comment_markdown(report_async),
+                        }
+                        if include_emitters
+                        else None
+                    )
+                    with server_ref._ci_jobs_lock:
+                        job_entry["status"] = "done"
+                        job_entry["report"] = report_async
+                        job_entry["provenance"] = prov_async
+                        job_entry["emitters"] = emitters_async
+                        if isinstance(job_entry["progress"], dict):
+                            job_entry["progress"]["state"] = "done"
+                            job_entry["progress"]["percent"] = 100
+                except Exception as exc:
+                    with server_ref._ci_jobs_lock:
+                        job_entry["status"] = "error"
+                        job_entry["error"] = sanitize_error_text(str(exc))
+                        if isinstance(job_entry["progress"], dict):
+                            job_entry["progress"]["state"] = "error"
+
+            worker = threading.Thread(
+                target=_run_async_ci,
+                name=f"eprjphys-{job_id}",
+                daemon=True,
+            )
+            worker.start()
+            async_payload: dict[str, Any] = {
+                "ok": True,
+                "job_id": job_id,
+                "status": "running",
+                "progress": initial_progress,
+            }
+            self._send_json(HTTPStatus.OK, async_payload)
+            return {
+                "ok": True,
+                "target": target,
+                "job_id": job_id,
+                "status": "running",
+            }
 
         with self.server.solve_semaphore:
             report = run_ci_pipeline(

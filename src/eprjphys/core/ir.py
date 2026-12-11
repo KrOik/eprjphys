@@ -25,6 +25,7 @@ class StackupLayer:
     thermal_k_xy_w_per_mk: float | None = None
     thermal_k_z_w_per_mk: float | None = None
     loss_tangent: float | None = None
+    color: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +70,8 @@ class Pad:
     height_mm: float
     drill_mm: float = 0.0
     plated: bool = True
+    copper_polygons: tuple[CopperPolygon, ...] = ()
+    drill_outline_mm: tuple[Point2D, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +91,14 @@ class NetInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class FootprintGraphic:
+    layer: str
+    paths_mm: tuple[tuple[Point2D, ...], ...]
+    width_mm: float
+    filled: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class Component:
     refdes: str
     component_id: str
@@ -98,6 +109,8 @@ class Component:
     footprint: str = ""
     value: str = ""
     part_class: str = ""
+    footprint_name: str = ""
+    footprint_graphics: tuple[FootprintGraphic, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

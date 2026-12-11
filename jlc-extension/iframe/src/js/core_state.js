@@ -7,7 +7,7 @@
   const VCS_BOARD_STORAGE_KEY = 'eprjphys_vcs_board_path';
   const VCS_OWNER_STORAGE_KEY = 'eprjphys_vcs_owner';
   const VCS_OVERRIDE_STORAGE_PREFIX = 'eprjphys_vcs_override_';
-  const AUTO_ANALYZE_STORAGE_KEY = 'eprjphys_auto_analyze_on_load'; // '1' = opt-in; default off
+  const AUTO_ANALYZE_STORAGE_KEY = 'eprjphys_auto_analyze_on_load'; // default on ('0' = opt-out)
   const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:49620';
   const SERVE_START_CMD = '双击发布包中的「启动 EprjPhys 引擎」。';
   const GLOSSARY = {
@@ -95,11 +95,15 @@
     patchApplyConfirmPending: false, // inline "确认修改 PCB" step before handleApplySelectedPatches
     autoAnalyzeOnLoad: (() => {
       try {
-        return window.localStorage.getItem(AUTO_ANALYZE_STORAGE_KEY) === '1';
+        return window.localStorage.getItem(AUTO_ANALYZE_STORAGE_KEY) !== '0';
       } catch (_e) {
-        return false;
+        return true;
       }
     })(),
+    gitRevision: null,
+    lastHealthOtaRevision: null,
+    showHeatmapOverlay: true,
+    highlightFilters: { modifiedPoints: true, components: true, copper: true, vias: true },
     advOpen: false,
     intentOpen: false,
     intentDirty: false,
@@ -117,6 +121,7 @@
     railScanReport: null,
     railScanSort: { key: 'rank', dir: 'asc' },
     showPatchOverlay: true,
+    hidePassed: true,
     canvasPatchHitboxes: [],
     hoveredPatchId: null,
     exportingReport: false,
@@ -183,7 +188,10 @@
       diffRafId: null,
       ciTarget: 'pr-fast',
       ciBusy: false,
+      ciJobId: null,
+      ciProgress: null,
       ciReport: null,
+      gitRevision: null,
       ciEmitters: null,
       ciTemplates: null,
       ciTplOpen: false,

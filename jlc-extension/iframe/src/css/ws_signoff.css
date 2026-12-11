@@ -533,6 +533,130 @@
   white-space: pre;
 }
 
+/* --- Live S0-S5 Sign-off Progress Indicator --- */
+.so-progress-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border-radius: var(--radius);
+  border: 1px solid var(--int-selected);
+  border-left-width: 4px;
+  background: var(--bg-recessed);
+}
+
+.so-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.so-progress-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+}
+
+.so-progress-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: so-pulse 1.2s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+@keyframes so-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+.so-progress-pct {
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  color: var(--accent-fg);
+}
+
+.so-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--radius);
+  background: var(--bg-header);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.so-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: var(--radius);
+  transition: width var(--dur-base) ease;
+}
+
+.so-progress-stages {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.so-progress-step {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: 22px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-header);
+  color: var(--text-muted);
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+}
+
+.so-progress-step.is-running {
+  background: var(--int-selected-bg);
+  border-color: var(--int-selected);
+  color: var(--accent-fg);
+  font-weight: var(--fw-strong);
+}
+
+.so-progress-step.is-pass {
+  background: var(--verdict-pass-bg);
+  border-color: var(--verdict-pass-border);
+  color: var(--verdict-pass-fg);
+}
+
+.so-progress-step.is-warn {
+  background: var(--verdict-warn-bg);
+  border-color: var(--verdict-warn-border);
+  color: var(--verdict-warn-fg);
+}
+
+.so-progress-step.is-fail {
+  background: var(--verdict-fail-bg);
+  border-color: var(--verdict-fail-border);
+  color: var(--verdict-fail-fg);
+}
+
+.so-progress-step.is-skipped {
+  border-style: dashed;
+  color: var(--text-muted);
+}
+
+.so-prev-report-dimmed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  opacity: 0.65;
+  pointer-events: none;
+}
+
 /* --- Loading Skeleton (Section 10) --- */
 .so-skeleton-grid {
   display: grid;

@@ -283,7 +283,15 @@ def test_ci_s5_skipped_gives_conditional_and_require_full_signoff_exits_1(
     assert parsed_strict.require_full_signoff is True
 
     rc_default = cli_main(
-        ["gate", "verdict", str(MINI_2LAYER), "--target", "tapeout-signoff", "--base", str(MINI_2LAYER)]
+        [
+            "gate",
+            "verdict",
+            str(MINI_2LAYER),
+            "--target",
+            "tapeout-signoff",
+            "--base",
+            str(MINI_2LAYER),
+        ]
     )
     rc_strict = cli_main(
         [

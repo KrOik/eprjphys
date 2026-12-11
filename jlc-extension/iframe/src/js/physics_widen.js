@@ -173,29 +173,64 @@
     } catch (err) {
       return { status: 'error', kind, reason: 'TRACE_LOOKUP_FAILED', detail: err && err.message ? err.message : String(err) };
     }
-    const match = findMatchingTraceLine(Array.isArray(lines) ? lines : [], p, geom, layerId);
-    if (!match) {
+    const segList = [];
+    if (Array.isArray(p.segments_mil) && p.segments_mil.length > 0) {
+      for (let i = 0; i < p.segments_mil.length; i += 1) {
+        const s = p.segments_mil[i];
+        const p0 = Array.isArray(s) ? wtPoint(s[0]) : null;
+        const p1 = Array.isArray(s) ? wtPoint(s[1]) : null;
+        if (p0 && p1) segList.push({ start: p0, end: p1, mid: null, targetW: geom.targetW });
+      }
+    } else if (Array.isArray(p.segments_mm) && p.segments_mm.length > 0) {
+      for (let i = 0; i < p.segments_mm.length; i += 1) {
+        const s = p.segments_mm[i];
+        const p0 = Array.isArray(s) ? wtPoint(s[0], MIL_PER_MM) : null;
+        const p1 = Array.isArray(s) ? wtPoint(s[1], MIL_PER_MM) : null;
+        if (p0 && p1) segList.push({ start: p0, end: p1, mid: null, targetW: geom.targetW });
+      }
+    }
+    if (segList.length === 0) segList.push(geom);
+
+    const safeLines = Array.isArray(lines) ? lines : [];
+    const seenIds = new Set();
+    const matches = [];
+    for (let i = 0; i < segList.length; i += 1) {
+      const m = findMatchingTraceLine(safeLines, p, segList[i], layerId);
+      if (m && !seenIds.has(m.id)) {
+        seenIds.add(m.id);
+        matches.push(m);
+      }
+    }
+    if (matches.length === 0) {
       return { status: 'skipped', kind, reason: 'TRACE_SEGMENT_NOT_FOUND' };
     }
-    if (Number.isFinite(match.width) && geom.targetW <= match.width + 1e-6) {
-      return { status: 'skipped', kind, reason: 'NOT_A_WIDENING', primitiveId: match.id, currentWidthMil: match.width };
+    const toWiden = matches.filter((m) => !Number.isFinite(m.width) || geom.targetW > m.width + 1e-6);
+    if (toWiden.length === 0) {
+      return { status: 'skipped', kind, reason: 'NOT_A_WIDENING', primitiveId: matches[0].id, currentWidthMil: matches[0].width };
     }
-    try {
-      await eda.pcb_PrimitiveLine.modify(match.id, { lineWidth: geom.targetW });
-    } catch (err) {
-      return {
-        status: 'error',
-        kind,
-        reason: 'TRACE_MODIFY_FAILED',
-        primitiveId: match.id,
-        detail: err && err.message ? err.message : String(err),
-      };
+    const widenedIds = [];
+    for (let i = 0; i < toWiden.length; i += 1) {
+      const m = toWiden[i];
+      try {
+        await eda.pcb_PrimitiveLine.modify(m.id, { lineWidth: geom.targetW });
+        widenedIds.push(m.id);
+      } catch (err) {
+        return {
+          status: 'error',
+          kind,
+          reason: 'TRACE_MODIFY_FAILED',
+          primitiveId: m.id,
+          detail: err && err.message ? err.message : String(err),
+        };
+      }
     }
     return {
       status: 'applied',
       kind,
-      primitiveId: match.id,
-      fromWidthMil: Number.isFinite(match.width) ? match.width : null,
+      primitiveId: widenedIds[0],
+      primitiveIds: widenedIds,
+      segmentCount: widenedIds.length,
+      fromWidthMil: Number.isFinite(toWiden[0].width) ? toWiden[0].width : null,
       toWidthMil: geom.targetW,
     };
   }
@@ -423,7 +458,7 @@
           '（支持整组撤销）...',
         'info'
       );
-      const groupRes = await eda.pcb_Document.beginCommandGroup('EprjPhys 一键补过孔');
+      const groupRes = await eda.pcb_Document.beginCommandGroup('EprjPhys 缝合地过孔');
       groupId = groupRes && typeof groupRes === 'object' ? groupRes.groupId : groupRes;
 
       if (!groupId) throw new Error('无法开启改板事务。');

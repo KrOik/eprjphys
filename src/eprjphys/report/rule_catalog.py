@@ -23,8 +23,10 @@ from typing import Any
 # numbers used to grade can never drift apart.
 IR_DROP_WARN_PCT: float = 3.0
 IR_DROP_ERROR_PCT: float = 5.0
-CURRENT_DENSITY_WARN_A_MM2: float = 30.0
-CURRENT_DENSITY_ERROR_A_MM2: float = 60.0
+# Calibrated to IPC-2152 1 oz (35 um) copper with plane thermal coupling:
+# ~65 A/mm^2 corresponds to ~10-15 C rise on a 0.5 mm trace; >=120 A/mm^2 is serious heating.
+CURRENT_DENSITY_WARN_A_MM2: float = 65.0
+CURRENT_DENSITY_ERROR_A_MM2: float = 120.0
 TEMP_WARN_C: float = 60.0
 TEMP_ERROR_C: float = 85.0
 TEMP_RISE_WARN_C: float = 25.0

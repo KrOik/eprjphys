@@ -365,7 +365,6 @@
           '</div>' +
           '<div class="so-verdict-meta">' +
             '<span class="so-verdict-chip mono">目标：' + escapeHtml(checkTargetLabel(report.target || state.vcs.ciTarget)) + '</span>' +
-            '<span class="so-verdict-chip">耗时 ' + escapeHtml(formatMs(report.duration_ms)) + '</span>' +
             blockerChip +
             nonBlockerChip +
             integrityChip +
@@ -600,14 +599,65 @@
       '</section>';
     }
 
+    const DEFAULT_PROGRESS_STAGES = [
+      { id: 'S0:integrity', name: 'integrity', status: 'pending' },
+      { id: 'S1:bom_netlist', name: 'bom_netlist', status: 'pending' },
+      { id: 'S2:semantic_diff', name: 'semantic_diff', status: 'pending' },
+      { id: 'S3:physics', name: 'physics', status: 'pending' },
+      { id: 'S4:constraints', name: 'constraints', status: 'pending' },
+      { id: 'S5:native_drc', name: 'native_drc', status: 'pending' },
+    ];
+
+    function renderLiveProgressBanner() {
+      const prog = (state.vcs && state.vcs.ciProgress && typeof state.vcs.ciProgress === 'object')
+        ? state.vcs.ciProgress
+        : {};
+      const pct = Math.max(0, Math.min(100, Number(prog.percent) || 0));
+      const total = Number(prog.total_stages) || DEFAULT_PROGRESS_STAGES.length;
+      const done = Math.min(total, Math.max(0, Number(prog.completed_stages) || 0));
+      const curStageId = prog.current_stage_id || prog.current_stage || '';
+      const curLabel = curStageId ? stageDisplayName(curStageId) : '准备中';
+      const rawStages = Array.isArray(prog.stages) && prog.stages.length > 0
+        ? prog.stages
+        : DEFAULT_PROGRESS_STAGES;
+
+      const stepsHtml = rawStages.map((st) => {
+        const sid = String((st && (st.id || st.stage_id || st.name)) || '');
+        const status = String((st && st.status) || 'pending').toLowerCase();
+        const cls = status === 'running' ? 'is-running'
+          : (status === 'pass' ? 'is-pass'
+          : (status === 'warn' ? 'is-warn'
+          : (status === 'fail' || status === 'error' ? 'is-fail'
+          : (status === 'skipped' ? 'is-skipped' : 'is-pending'))));
+        const icon = status === 'running' ? '◉'
+          : (status === 'pass' ? '✓'
+          : (status === 'warn' ? '!'
+          : (status === 'fail' || status === 'error' ? '✕'
+          : (status === 'skipped' ? '⊘' : '○'))));
+        return '<span class="so-progress-step ' + cls + '" title="' + escapeHtml(stageDisplayName(sid) + ' · ' + status) + '">' +
+          '<span aria-hidden="true">' + icon + '</span>' +
+          '<span>' + escapeHtml(stageDisplayName(sid)) + '</span>' +
+        '</span>';
+      }).join('');
+
+      return '<section class="so-progress-card" id="soLiveProgress" aria-live="polite">' +
+        '<div class="so-progress-head">' +
+          '<div class="so-progress-title">' +
+            '<span class="so-progress-dot" aria-hidden="true"></span>' +
+            '<span>正在执行签核（' + escapeHtml(checkTargetLabel(state.vcs.ciTarget)) + '）· 当前阶段：' + escapeHtml(curLabel) + '</span>' +
+          '</div>' +
+          '<span class="so-progress-pct mono">' + done + '/' + total + ' · ' + pct + '%</span>' +
+        '</div>' +
+        '<div class="so-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '">' +
+          '<div class="so-progress-fill" style="width:' + Math.max(pct, 4) + '%"></div>' +
+        '</div>' +
+        '<div class="so-progress-stages">' + stepsHtml + '</div>' +
+      '</section>';
+    }
+
     function renderLoadingState() {
       return '<div class="so-root">' +
-        '<div class="so-verdict-banner">' +
-          '<div class="so-verdict-main">' +
-            '<div class="so-verdict-detail">正在执行多阶段硬件签核（' + escapeHtml(checkTargetLabel(state.vcs.ciTarget)) + '）…</div>' +
-            '<div class="so-verdict-meta">只读校验 S0 完整性 → S1 BOM/网表 → S2 语义 Diff → S3 物理签核 → S4 约束 → S5 原生 DRC</div>' +
-          '</div>' +
-        '</div>' +
+        renderLiveProgressBanner() +
         '<div class="so-skeleton-grid">' +
           '<div class="so-skeleton-card"></div><div class="so-skeleton-card"></div><div class="so-skeleton-card"></div>' +
           '<div class="so-skeleton-card"></div><div class="so-skeleton-card"></div><div class="so-skeleton-card"></div>' +
@@ -893,10 +943,13 @@
       getPrimaryAction(ctx) {
         const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
         if (state.vcs.ciBusy) {
+          const pct = state.vcs.ciProgress && Number.isFinite(Number(state.vcs.ciProgress.percent))
+            ? Math.round(Number(state.vcs.ciProgress.percent))
+            : null;
           return {
             label: '运行签核',
             busy: true,
-            busyLabel: '签核运行中…',
+            busyLabel: pct != null ? ('签核中 ' + pct + '%…') : '签核运行中…',
           };
         }
         const rep = state.vcs.ciReport;
@@ -1092,13 +1145,17 @@
         }
 
         const sel = AppStore.selection && AppStore.selection.ws === 'signoff' ? AppStore.selection : null;
+        const liveProgressHtml = state.vcs.ciBusy ? renderLiveProgressBanner() : '';
 
         panel.innerHTML = '<div class="so-root">' +
-          renderVerdictBanner(rep, signoff, groups) +
-          renderStagePipeline(stages, sel) +
-          renderReportMetricsStrip(rep, ctx) +
-          renderFindingsSection(rep, groups, sel) +
-          renderTemplatesDrawer() +
+          liveProgressHtml +
+          '<div class="' + (state.vcs.ciBusy ? 'so-prev-report-dimmed' : '') + '">' +
+            renderVerdictBanner(rep, signoff, groups) +
+            renderStagePipeline(stages, sel) +
+            renderReportMetricsStrip(rep, ctx) +
+            renderFindingsSection(rep, groups, sel) +
+            renderTemplatesDrawer() +
+          '</div>' +
         '</div>';
 
         // StageCard selection (click & keyboard)

@@ -85,6 +85,64 @@ def get_git_short_hash(repo_root: Path | str | None = None) -> str:
     return short_hash.lower()
 
 
+def detect_git_revision(path: Path | str | None = None) -> dict[str, object] | None:
+    """Detect real Git branch, short HEAD commit, and dirty flag for ``path``.
+
+    Returns ``None`` if ``path`` is not inside a Git working tree or ``git`` is unavailable.
+    """
+    target = Path(path).resolve() if path is not None else _default_repo_root()
+    cwd = target if target.is_dir() else target.parent
+    if not cwd.exists():
+        return None
+
+    try:
+        sha_proc = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        if sha_proc.returncode != 0:
+            return None
+        short_commit = sha_proc.stdout.strip().lower()
+        if not _GIT_HEX_RE.match(short_commit):
+            return None
+
+        branch_proc = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        branch = (branch_proc.stdout.strip() if branch_proc.returncode == 0 else "") or "HEAD"
+
+        dirty = False
+        st_proc = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        if st_proc.returncode == 0 and st_proc.stdout.strip():
+            dirty = True
+
+        display = f"{branch} @{short_commit}" + ("*" if dirty else "")
+        return {
+            "branch": branch,
+            "short_commit": short_commit,
+            "dirty": dirty,
+            "display": display,
+        }
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def compute_build_stamp(
     version: str | None,
     repo_root: Path | str | None = None,
@@ -146,6 +204,7 @@ __all__ = [
     "GIT_COMMIT_ENV",
     "NOGIT_LABEL",
     "compute_build_stamp",
+    "detect_git_revision",
     "get_build_info",
     "get_git_short_hash",
 ]

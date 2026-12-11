@@ -1,6 +1,13 @@
 /* ===== EDS Shell Chrome (JLC-native gray panels, 5-zone layout, 1080x720 first) ===== */
 *, *::before, *::after { box-sizing: border-box; }
 
+:root {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
 html, body {
   height: 100%;
   margin: 0;
@@ -12,6 +19,17 @@ html, body {
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   -webkit-font-smoothing: antialiased;
+}
+
+button, input, select, textarea {
+  font-family: inherit;
+  color-scheme: inherit;
+}
+
+select option,
+select optgroup {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -95,26 +113,12 @@ html, body {
   user-select: none;
 }
 
-.eds-rail-brand {
-  width: 36px;
-  height: 28px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-bottom: var(--sp-1);
-  color: var(--accent-fg);
-  font-family: var(--font-mono);
-  font-size: var(--fs-meta);
-  font-weight: var(--fw-strong);
-  letter-spacing: -0.03em;
-  border-bottom: 1px solid var(--border-seam);
-}
-
 .eds-rail-nav {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: var(--sp-1);
+  padding-top: var(--sp-1);
   width: 100%;
   flex: 1 1 auto;
 }

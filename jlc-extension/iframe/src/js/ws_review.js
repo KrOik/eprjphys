@@ -109,7 +109,7 @@
 
     function shortRef(ref) {
       if (!ref) return '未选择';
-      if (ref === '__WORKDIR__') return '工作区';
+      if (ref === '__WORKDIR__') return EDS.formatRevisionChip(null);
       return String(ref).length > 12 ? String(ref).slice(0, 8) : String(ref);
     }
 
@@ -777,7 +777,8 @@
         const sel = val === selectedVal ? ' selected' : '';
         opts.push('<option value="' + escapeHtml(val) + '"' + sel + '>' + escapeHtml(label) + '</option>');
       };
-      if (includeWorkdir) pushOpt('__WORKDIR__', '当前工作区');
+      const workRevLabel = EDS.formatRevisionChip(null);
+      if (includeWorkdir) pushOpt('__WORKDIR__', workRevLabel);
       for (const t of (state.vcs.tags || [])) {
         if (t && t.name) pushOpt(t.name, '标签 ' + t.name);
       }
@@ -787,7 +788,7 @@
         const msg = String(c.message || '').slice(0, 22);
         pushOpt(c.commit_id, shortId + (msg ? (' · ' + msg) : ''));
       }
-      if (!includeWorkdir) pushOpt('__WORKDIR__', '当前工作区');
+      if (!includeWorkdir) pushOpt('__WORKDIR__', workRevLabel);
       if (selectedVal && !seen.has(selectedVal)) {
         pushOpt(selectedVal, shortRef(selectedVal));
       }

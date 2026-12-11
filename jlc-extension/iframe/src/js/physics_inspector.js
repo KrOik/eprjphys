@@ -39,7 +39,7 @@
         net: v.net || netName,
         layer: '',
         explanation: v.explanation || ('实测电流 ' + fmtNum(v.current_a, 2) + ' A / 安全额定 ' + fmtNum(v.max_current_a, 2) + ' A。'),
-        fix_suggestion: v.fix_suggestion || '在附近并联 1~2 个相同网络过孔分担电流，或切到「一键补过孔」自动放置。',
+        fix_suggestion: v.fix_suggestion || '在附近并联 1~2 个相同网络过孔分担电流，或切到「缝合地过孔」自动放置。',
         x_mm: v.x_mm,
         y_mm: v.y_mm,
         x_mil: v.x_mil,
@@ -120,7 +120,7 @@
       ? '<details><summary>✓ 已读取 PCB</summary>' + escapeHtml(state.filename) + '</details>'
       : '<div>读取 PCB · 在嘉立创 EDA 打开 PCB，面板会自动读取。也可以直接打开内置示例板。</div>';
     const check = state.boardToken
-      ? '核对电压和负载电流，点击「运行检查」。'
+      ? '核对电压和负载电流，点击「同步并检查」。'
       : '读取后可运行电源与回流检查。';
     body.innerHTML = EDS.EmptyState({
       title: '开始 PCB 检查',
@@ -134,15 +134,33 @@
   }
 
   function findingGuidanceHtml(item) {
-    const measured = item.measured_text;
-    const limit = item.limit_text;
+    let titleText = String(item.headline || item.title || item.rule || '检查发现').trim();
+    const netPrefix = item.net ? String(item.net).trim() : '';
+    if (netPrefix && titleText.startsWith(netPrefix + ' ')) {
+      titleText = titleText.slice(netPrefix.length + 1).trim();
+    }
+    const measured = item.measured_text ? String(item.measured_text).trim() : '';
+    const limit = item.limit_text ? String(item.limit_text).trim() : '';
+    // Deduplicate: skip "实测 ..." when the headline already contains the measured text or numeric value+unit
+    let showMeasured = Boolean(measured);
+    if (showMeasured && titleText) {
+      if (titleText.includes(measured)) {
+        showMeasured = false;
+      } else {
+        const numMatch = measured.match(/\d+(?:\.\d+)?\s*(?:mm|mV|V|A\/mm²|A|°C|K|%|Ω|ps)/i);
+        if (numMatch && titleText.includes(numMatch[0].trim())) {
+          showMeasured = false;
+        }
+      }
+    }
+    const subParts = [];
+    if (showMeasured) subParts.push('实测 ' + escapeHtml(measured));
+    if (limit && !titleText.includes(limit)) subParts.push('判定线 ' + escapeHtml(limit));
     const steps = Array.isArray(item.fix_steps) && item.fix_steps.length
       ? item.fix_steps : (item.fix_suggestion ? [item.fix_suggestion] : []);
     const why = item.why || item.explanation;
-    return '<div class="cell-main"><strong>' + escapeHtml(item.headline || item.title || item.rule || '检查发现') + '</strong></div>' +
-      (measured || limit ? '<div class="cell-sub">' +
-        (measured ? '实测 ' + escapeHtml(measured) : '') +
-        (limit ? (measured ? ' · ' : '') + '判定线 ' + escapeHtml(limit) : '') + '</div>' : '') +
+    return '<div class="cell-main"><strong>' + escapeHtml(titleText) + '</strong></div>' +
+      (subParts.length ? '<div class="cell-sub">' + subParts.join(' · ') + '</div>' : '') +
       (steps.length ? '<ol class="overview-actions">' + steps.map((step) =>
         '<li>' + escapeHtml(canLocateBoardInEda() ? step : step.split('，或点「修复')[0]) + '</li>').join('') + '</ol>' : '') +
       (why ? '<details><summary>为什么</summary>' + escapeHtml(why) + '</details>' : '');
@@ -176,8 +194,10 @@
 
   function bindFindingActions(container, item, id) {
     const locate = container.querySelector('[data-finding-locate]');
-    const locateItem = () => locateInEda(item.net || $('railSelect').value, item.zoom_box_mil, item.x_mil, item.y_mil, {
-      targetId: id, layer: item.layer, xMm: item.x_mm, yMm: item.y_mm, label: item.headline || item.title,
+    const locateItem = () => locateTarget(item, {
+      net: item.net || $('railSelect').value,
+      targetId: id,
+      label: item.headline || item.title,
     });
     if (locate) locate.addEventListener('click', (event) => { event.stopPropagation(); locateItem(); });
     const fix = container.querySelector('[data-finding-fix]');

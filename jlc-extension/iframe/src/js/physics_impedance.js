@@ -31,6 +31,14 @@
     return { se, dp, raw: imp };
   }
 
+  const LOW_SPEED_NET_RE = /(?:^|[_-])(?:SWCLK|SWDIO|SWO|JTAG|TMS|TCK|TDI|TDO|RENUM|RENUMN|RST|NRST|RESET|LED|KEY|BTN|BOOT|I2C|SCL|SDA|UART|TXD|RXD)(?:$|[_-\d])/i;
+
+  function isLowSpeedReferenceSe(r) {
+    const net = String((r && r.net) || '').trim();
+    if (!net) return false;
+    return LOW_SPEED_NET_RE.test(net);
+  }
+
   function impedanceRowPassed(r) {
     if (typeof r.passed === 'boolean') return r.passed;
     if (typeof r.pass === 'boolean') return r.pass;
@@ -48,11 +56,13 @@
       badge.style.display = 'none';
       return;
     }
-    const fails = chk.se.concat(chk.dp).filter((r) => !impedanceRowPassed(r)).length;
+    const hardSeFails = chk.se.filter((r) => !impedanceRowPassed(r) && !isLowSpeedReferenceSe(r)).length;
+    const hardDpFails = chk.dp.filter((r) => !impedanceRowPassed(r)).length;
+    const fails = hardSeFails + hardDpFails;
     badge.style.display = 'inline-flex';
     badge.textContent = String(fails > 0 ? fails : total);
     badge.className = 'tab-count ' + (fails > 0 ? 'err' : 'ok');
-    badge.title = fails > 0 ? (fails + ' 项阻抗/等长超标') : ('全部 ' + total + ' 项通过');
+    badge.title = fails > 0 ? (fails + ' 项高速阻抗/等长超标') : ('共 ' + total + ' 项（高速指标正常）');
   }
 
   function fmtSignedPct(v) {
@@ -61,10 +71,21 @@
     return (n > 0 ? '+' : '') + n.toFixed(1) + '%';
   }
 
-  function passBadgeHtml(passed) {
-    return passed
-      ? '<span class="badge ok">通过</span>'
-      : '<span class="badge err">超标</span>';
+  function formatTopologyLabel(topo) {
+    const raw = String(topo || '').trim().toLowerCase();
+    if (!raw) return '';
+    if (raw === 'cpwg') return '共面波导 (CPWG)';
+    if (raw === 'microstrip') return '微带线';
+    if (raw === 'stripline') return '带状线';
+    return String(topo);
+  }
+
+  function passBadgeHtml(passed, isReferenceOnly) {
+    if (passed) return '<span class="badge ok">通过</span>';
+    if (isReferenceOnly) {
+      return '<span class="badge info" title="低速控制/调试信号，50 Ω 仅供参考，通常无需按高速阻抗改线">参考</span>';
+    }
+    return '<span class="badge err">超标</span>';
   }
 
   function renderImpedanceTab(body) {
@@ -80,37 +101,45 @@
       return;
     }
 
-    const seRows = chk.se;
-    const dpRows = chk.dp;
-    const seFail = seRows.filter((r) => !impedanceRowPassed(r)).length;
-    const dpFail = dpRows.filter((r) => !impedanceRowPassed(r)).length;
+    const allSeRows = chk.se;
+    const allDpRows = chk.dp;
+    const seRows = state.hidePassed ? allSeRows.filter((r) => !impedanceRowPassed(r)) : allSeRows;
+    const dpRows = state.hidePassed ? allDpRows.filter((r) => !impedanceRowPassed(r)) : allDpRows;
+    const seHardFail = allSeRows.filter((r) => !impedanceRowPassed(r) && !isLowSpeedReferenceSe(r)).length;
+    const dpFail = allDpRows.filter((r) => !impedanceRowPassed(r)).length;
+    const hiddenImp = (allSeRows.length - seRows.length) + (allDpRows.length - dpRows.length);
     const metaBar =
-      '<div class="list-meta-bar"><span>单端 ' + (seRows.length - seFail) + '/' + seRows.length + ' 通过 · 差分对 ' +
-      (dpRows.length - dpFail) + '/' + dpRows.length + ' 通过（点击整行可定位并高亮最差点）</span></div>';
+      '<div class="list-meta-bar"><span>单端 ' + allSeRows.length + ' 项' + (seHardFail > 0 ? '（' + seHardFail + ' 项高速超标）' : '（高速项正常）') +
+      ' · 差分对 ' + (allDpRows.length - dpFail) + '/' + allDpRows.length + ' 通过' +
+      (hiddenImp > 0 ? ' · 已隐藏 ' + hiddenImp + ' 项通过项' : '') +
+      '（低速调试/控制线标「参考」为非强制；点击「定位」聚焦最差点）</span></div>';
 
     const seHtml = seRows.length === 0
-      ? '<div class="empty">未发现单端受控阻抗网络。</div>'
+      ? '<div class="empty">' + (allSeRows.length > 0 ? ('全部 ' + allSeRows.length + ' 项单端阻抗均已通过（已隐藏，取消勾选右上角「隐藏已通过」可查看）。') : '未发现单端受控阻抗网络。') + '</div>'
       : '<div class="section-title">单端阻抗 Z0</div>' +
-        '<table><thead><tr><th>结果</th><th>网络 · 层</th><th>Z0 / 目标</th><th>偏差</th><th>长度 / 时延</th><th>说明</th></tr></thead><tbody>' +
+        '<table><thead><tr><th>结果</th><th>网络 · 层</th><th title="Z0：单端走线特征阻抗（常规高速目标 50 Ω）">Z0 / 目标</th><th>偏差</th><th title="走线总长与信号传播时延（1 ps 约对应 0.15 mm）">长度 / 时延</th><th>说明</th><th>操作</th></tr></thead><tbody>' +
         seRows.map((r, i) => {
           const passed = impedanceRowPassed(r);
+          const refOnly = !passed && isLowSpeedReferenceSe(r);
           const targetId = 'imp_se_' + i + '_' + (r.net || '');
           const activeCls = state.activeTarget && state.activeTarget.id === targetId ? ' row-active' : '';
           const z0 = firstFinite(r.z0_ohm, r.z0);
           const tgt = firstFinite(r.target_z0_ohm, r.target_ohm, r.target_z0);
           const step = firstFinite(r.max_step_ohm);
-          const sub = [r.topology, firstFinite(r.width_mm) != null ? ('W ' + fmtNum(r.width_mm, 3) + ' mm') : '']
+          const sub = [formatTopologyLabel(r.topology), firstFinite(r.width_mm) != null ? ('线宽 ' + fmtNum(r.width_mm, 3) + ' mm') : '']
             .filter(Boolean).join(' · ');
+          const refNote = refOnly ? '<div class="cell-sub">低速调试/控制信号，通常无需按 50 Ω 强制调宽。</div>' : '';
           return '<tr class="row-clickable' + activeCls + '" data-kind="se" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
-            '<td>' + passBadgeHtml(passed) + '</td>' +
+            '<td>' + passBadgeHtml(passed, refOnly) + '</td>' +
             '<td class="mono"><div class="cell-main">' + escapeHtml(r.net || '-') + '</div>' +
             '<div class="cell-sub">' + escapeHtml(formatLayerDisplay(r.layer, r.layer_display)) + (sub ? ' · ' + escapeHtml(sub) : '') + '</div></td>' +
             '<td class="mono">' + fmtNum(z0, 1) + ' / ' + fmtNum(tgt, 1) + ' Ω' +
             (step != null && step > 0 ? '<div class="cell-sub">最大突变 ' + fmtNum(step, 1) + ' Ω</div>' : '') + '</td>' +
-            '<td class="mono"><span class="badge ' + (passed ? 'ok' : 'err') + '">' + escapeHtml(fmtSignedPct(r.deviation_pct)) + '</span></td>' +
+            '<td class="mono"><span class="badge ' + (passed ? 'ok' : (refOnly ? 'info' : 'err')) + '">' + escapeHtml(fmtSignedPct(r.deviation_pct)) + '</span></td>' +
             '<td class="mono">' + fmtNum(r.length_mm, 2) + ' mm<div class="cell-sub">' + fmtNum(r.delay_ps, 1) + ' ps</div></td>' +
-            '<td>' + (r.note || r.explanation ? '<div class="cell-sub">' + escapeHtml(r.note || r.explanation) + '</div>' : '') +
-            (r.fix_suggestion ? '<div class="cell-fix">建议：' + escapeHtml(r.fix_suggestion) + '</div>' : '') + '</td>' +
+            '<td>' + refNote + (r.note || r.explanation ? '<div class="cell-sub">' + escapeHtml(r.note || r.explanation) + '</div>' : '') +
+            (!refOnly && r.fix_suggestion ? '<div class="cell-fix">建议：' + escapeHtml(r.fix_suggestion) + '</div>' : '') + '</td>' +
+            '<td><button class="btn btn-xs loc-imp" data-kind="se" data-idx="' + i + '" type="button">定位</button></td>' +
             '</tr>';
         }).join('') +
         '</tbody></table>';
@@ -118,7 +147,7 @@
     const dpHtml = dpRows.length === 0
       ? '<div class="empty">未发现差分对。</div>'
       : '<div class="section-title">差分阻抗 Zdiff 与对内等长</div>' +
-        '<table><thead><tr><th>结果</th><th>差分对 · 层</th><th>Zdiff / 目标</th><th>偏差</th><th>对内偏斜</th><th>说明</th></tr></thead><tbody>' +
+        '<table><thead><tr><th>结果</th><th>差分对 · 层</th><th title="Zdiff：差分对耦合阻抗（USB 通常 90 Ω，以太网/PCIe 等 100 Ω）">Zdiff / 目标</th><th>偏差</th><th title="对内偏斜：差分对正负两条线的长度/时间差，越小越对称">对内偏斜</th><th>说明</th><th>操作</th></tr></thead><tbody>' +
         dpRows.map((r, i) => {
           const passed = impedanceRowPassed(r);
           const name = r.pair_name || r.name || ((r.pos_net || '?') + '/' + (r.neg_net || '?'));
@@ -130,10 +159,10 @@
           const maxSkew = firstFinite(r.max_skew_ps);
           const skewOk = skewPs == null || maxSkew == null || Math.abs(skewPs) <= Math.abs(maxSkew) + 1e-9;
           const geo = firstFinite(r.width_mm) != null
-            ? 'W/S ' + fmtNum(r.width_mm, 3) + '/' + fmtNum(r.gap_mm, 3) + ' mm'
+            ? '线宽/线距 ' + fmtNum(r.width_mm, 3) + '/' + fmtNum(r.gap_mm, 3) + ' mm'
             : '';
           return '<tr class="row-clickable' + activeCls + '" data-kind="dp" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
-            '<td>' + passBadgeHtml(passed) + '</td>' +
+            '<td>' + passBadgeHtml(passed, false) + '</td>' +
             '<td class="mono"><div class="cell-main">' + escapeHtml(name) + '</div>' +
             '<div class="cell-sub">' + escapeHtml((r.pos_net || '') + (r.neg_net ? ' / ' + r.neg_net : '')) + '</div>' +
             '<div class="cell-sub">' + escapeHtml(formatLayerDisplay(r.layer, r.layer_display)) + (geo ? ' · ' + escapeHtml(geo) : '') + '</div></td>' +
@@ -144,35 +173,51 @@
             (maxSkew != null ? ' ≤ ' + fmtNum(maxSkew, 1) + ' ps' : '') + '</div></td>' +
             '<td>' + (r.note || r.explanation ? '<div class="cell-sub">' + escapeHtml(r.note || r.explanation) + '</div>' : '') +
             (r.fix_suggestion ? '<div class="cell-fix">建议：' + escapeHtml(r.fix_suggestion) + '</div>' : '') + '</td>' +
+            '<td><button class="btn btn-xs loc-imp" data-kind="dp" data-idx="' + i + '" type="button">定位</button></td>' +
             '</tr>';
         }).join('') +
         '</tbody></table>';
 
     body.innerHTML =
       metaBar + seHtml + dpHtml +
-      '<div class="disclaimer">阻抗为二维闭式截面估算（微带线 / 带状线），用于布线前快速预检；签核请使用场求解器。</div>';
+      '<div class="disclaimer">阻抗为二维闭式截面估算（微带线 / 带状线 / 共面波导），用于布线前快速预检；签核请使用专业 2D/3D 场求解器。</div>';
 
-    body.querySelectorAll('tr.row-clickable').forEach((tr) => {
-      tr.addEventListener('click', () => {
-        const idx = Number(tr.getAttribute('data-idx'));
-        const isDp = tr.getAttribute('data-kind') === 'dp';
-        const r = (isDp ? dpRows : seRows)[idx];
-        if (!r) return;
-        const wp = readWorstPointMm(r);
-        const net = isDp ? (r.pos_net || r.neg_net || '') : (r.net || '');
-        const name = isDp ? (r.pair_name || r.name || net) : net;
-        locateInEda(
+    const locateImpedanceRow = (kind, idx, targetId) => {
+      const isDp = kind === 'dp';
+      const r = (isDp ? dpRows : seRows)[idx];
+      if (!r) return;
+      const wp = readWorstPointMm(r);
+      const net = isDp ? (r.pos_net || r.neg_net || '') : (r.net || '');
+      const name = isDp ? (r.pair_name || r.name || net) : net;
+      locateTarget(
+        Object.assign({}, r, {
+          x_mm: wp ? wp.x : r.x_mm,
+          y_mm: wp ? wp.y : r.y_mm,
+        }),
+        {
           net,
-          r.zoom_box_mil,
-          wp ? wp.x * MIL_PER_MM : null,
-          wp ? wp.y * MIL_PER_MM : null,
-          {
-            targetId: tr.getAttribute('data-target-id'),
-            layer: r.layer,
-            xMm: wp ? wp.x : null,
-            yMm: wp ? wp.y : null,
-            label: (isDp ? '差分对 ' : '阻抗 ') + name,
-          }
+          targetId,
+          layer: r.layer,
+          label: (isDp ? '差分对 ' : '阻抗 ') + name,
+        }
+      );
+    };
+    body.querySelectorAll('.loc-imp').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const kind = btn.getAttribute('data-kind');
+        const idx = Number(btn.getAttribute('data-idx'));
+        const tr = btn.closest('tr');
+        locateImpedanceRow(kind, idx, tr ? tr.getAttribute('data-target-id') : null);
+      });
+    });
+    body.querySelectorAll('tr.row-clickable').forEach((tr) => {
+      tr.addEventListener('click', (ev) => {
+        if (ev.target.closest('button')) return;
+        locateImpedanceRow(
+          tr.getAttribute('data-kind'),
+          Number(tr.getAttribute('data-idx')),
+          tr.getAttribute('data-target-id')
         );
       });
     });

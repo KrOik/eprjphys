@@ -366,7 +366,6 @@
       if (otaState === 'probation') {
         otaState = 'confirmed';
         stableState = 'confirmed';
-        renderOtaStatus();
       }
     }
 
@@ -412,14 +411,12 @@
 
     async function check() {
       if (!supported) {
-        renderOtaStatus();
         return { ok: false, state: 'unsupported', error: lastError };
       }
       if (checking) {
         return { ok: false, state: otaState, error: 'OTA_CHECK_IN_PROGRESS' };
       }
       checking = true;
-      renderOtaStatus();
       const deadlineMs = Date.now() + OTA_BUDGET_MS;
       try {
         const origin = validateLoopbackOtaOrigin(getValidatedBridgeBase());
@@ -497,7 +494,6 @@
         return { ok: false, error: lastError };
       } finally {
         checking = false;
-        renderOtaStatus();
       }
     }
 
@@ -512,7 +508,6 @@
       otaState = 'rolled-back';
       stableState = 'rolled-back';
       lastError = null;
-      renderOtaStatus();
       return getStatus();
     }
 
@@ -520,30 +515,6 @@
   }
 
   const otaController = createInlineOtaController();
-
-  function renderOtaStatus() {
-    const st = otaController.getStatus();
-    const pill = $('otaPill');
-    const btnRb = $('btnOtaRollback');
-    const btnChk = $('btnOtaCheck');
-    if (pill) {
-      const revShort = st.revision ? ' ' + st.revision.slice(0, 7) : '';
-      pill.textContent = 'OTA: ' + st.state + revShort;
-      const cls =
-        st.state === 'confirmed' ? 'ok'
-        : st.state === 'probation' || st.state === 'rolled-back' || st.state === 'unsupported' ? 'warn'
-        : st.state === 'failed' ? 'err'
-        : '';
-      pill.className = 'pill' + (cls ? ' ' + cls : '');
-      pill.title = st.lastError ? st.lastError : ('OTA 状态: ' + st.state);
-    }
-    if (btnRb) {
-      btnRb.disabled = !st.canRollback || st.checking;
-    }
-    if (btnChk) {
-      btnChk.disabled = st.checking || !st.supported;
-    }
-  }
 
   function arrayBufferToBase64(buffer) {
     const bytes = new Uint8Array(buffer);
@@ -626,7 +597,7 @@
     const docUuid = await refreshDocumentUuid();
     const signal = opts.signal;
     if (signal && signal.aborted) throw new DOMException('已取消', 'AbortError');
-    const extraHeaders = opts.headers || (!('timeoutMs' in opts) && !('headers' in opts) && !signal ? opts : {});
+    const extraHeaders = opts.headers || (!('timeoutMs' in opts) && !('headers' in opts) && !('signal' in opts) ? opts : {});
     const headers = Object.assign(
       {
         'X-EprjPhys-Client-Id': CLIENT_ID,
@@ -806,7 +777,7 @@
 
   function setControlsLocked(locked) {
     const ids = [
-      'btnReadPcb', 'btnLocalFile', 'btnAnalyze', 'btnForceRefresh', 'btnScanRails',
+      'btnLocalFile', 'btnAnalyze', 'btnScanRails',
       'railSelect', 'inputVoltage', 'inputCurrent', 'dxSelect', 'chkCoupled',
       'chkLoopGnd', 'chkRoiZoom', 'btnLoadIntent', 'btnSaveIntent', 'btnResetIntent',
     ];
@@ -816,7 +787,7 @@
       if (locked) {
         el.disabled = true;
       } else {
-        if (id === 'btnAnalyze' || id === 'btnForceRefresh' || id === 'btnScanRails') {
+        if (id === 'btnAnalyze' || id === 'btnScanRails') {
           el.disabled = !state.boardToken || state.rails.length === 0;
         } else if (id === 'btnLoadIntent' || id === 'btnSaveIntent' || id === 'btnResetIntent') {
           el.disabled = !state.boardToken;

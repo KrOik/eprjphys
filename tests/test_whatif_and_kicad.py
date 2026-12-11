@@ -443,6 +443,20 @@ def test_poured_unit_inference_confident_case_has_no_warning(tmp_path: Path) -> 
     assert load_jlc_board(MINI_EPRJ3).parse_warnings == []
 
 
+def test_poured_unit_inference_uses_all_decoded_contours(tmp_path: Path) -> None:
+    epcb = tmp_path / "islands.epcb2"
+    near_origin_edge = ",".join(f"{i / 4},0" for i in range(1, 41))
+    epcb.write_text(
+        _poured_epcb(f'[0,0,"L",{near_origin_edge},10,10,0,10],["R",180,90,10,10]'),
+        encoding="utf-8",
+    )
+    board = load_jlc_board(epcb)
+    assert board.parse_warnings == []
+    copper = board.polygons_on_layer("BottomLayer", net="GND")
+    assert len(copper) == 2
+    assert max(x for poly in copper for x, _ in poly.exterior_mm) == pytest.approx(48.26)
+
+
 def test_poured_unit_inference_ambiguous_appends_warning(tmp_path: Path) -> None:
     # A 10x10-unit fill fits inside the 2000x1000 mil pour under BOTH unit readings.
     epcb = tmp_path / "ambiguous.epcb2"

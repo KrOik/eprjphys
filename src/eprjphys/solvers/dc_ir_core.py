@@ -1073,7 +1073,9 @@ def build_board_layer_specs(
                     and c_ymin - pm <= pad.y_mm <= c_ymax + pm
                 ):
                     continue
-            polys.append((pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm))
+            polys.extend(
+                pad.copper_polygons or ((pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm),)
+            )
 
         for via in net_vias:
             if via.start_layer in layer_idx_map and via.end_layer in layer_idx_map:

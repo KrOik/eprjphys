@@ -321,7 +321,7 @@
     sumEl.title = sumEl.textContent;
     if (badgeEl) badgeEl.textContent = net + ' · ' + comps.length + ' 器件';
 
-    bodyEl.innerHTML = comps.map((c, idx) => {
+    const renderRoleRow = (c, idx) => {
       const isSrc = c.role === 'source';
       const isSnk = c.role === 'sink';
       const isIgn = c.role === 'ignore';
@@ -340,7 +340,19 @@
         '</span>' +
         sinkInputs +
         '</div>';
-    }).join('');
+    };
+
+    const activeRows = [];
+    const ignoredRows = [];
+    comps.forEach((c, idx) => {
+      if (c.role === 'ignore') ignoredRows.push(renderRoleRow(c, idx));
+      else activeRows.push(renderRoleRow(c, idx));
+    });
+    const ignoredGroupHtml = ignoredRows.length > 0
+      ? '<details class="role-ignored-group"><summary class="field-label" style="cursor:pointer;padding:4px 0;">已自动忽略的滤波电容/辅助器件 (' + ignoredRows.length + ' 个，点击展开调整)</summary>' +
+        ignoredRows.join('') + '</details>'
+      : '';
+    bodyEl.innerHTML = activeRows.join('') + ignoredGroupHtml;
 
     bodyEl.querySelectorAll('.role-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -379,7 +391,7 @@
     if (!bodyEl) return;
     const devs = state.devicePowers || [];
     if (devs.length === 0) {
-      bodyEl.innerHTML = '<div class="field-label" style="padding:4px 0;">暂无发热器件功耗配置。点击「+ 添加器件」填写 MCU / DCDC / MOSFET 发热功耗 (W)，勾选「同时评估温升」后参与耦合热求解。</div>';
+      bodyEl.innerHTML = '<div class="field-label" style="padding:4px 0;white-space:normal;line-height:1.5;">暂无发热器件功耗配置。点「+ 添加器件」填写 MCU / DCDC / MOSFET 发热功耗 (W)，勾选「同时评估温升」即可参与热分析。</div>';
       return;
     }
     bodyEl.innerHTML = devs.map((d, idx) =>

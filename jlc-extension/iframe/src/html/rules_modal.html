@@ -1,0 +1,45 @@
+<!-- JLC EDA Pro Style Design Rules Configuration Modal -->
+<div id="rulesModalBackdrop" class="jlc-rules-backdrop" role="dialog" aria-modal="true" aria-labelledby="rulesModalTitle">
+  <div class="jlc-rules-dialog">
+    <div class="jlc-rules-head">
+      <span id="rulesModalTitle" class="jlc-rules-title">设计规则</span>
+      <button id="btnRulesCloseX" class="btn btn-xs btn-ghost" type="button" aria-label="关闭">×</button>
+    </div>
+
+    <div id="rulesTopTabs" class="jlc-rules-tabs" role="tablist">
+      <button class="jlc-rules-tab active" data-ruletab="manage" type="button" role="tab">规则管理</button>
+      <button class="jlc-rules-tab" data-ruletab="power" type="button" role="tab">电源与温升</button>
+      <button class="jlc-rules-tab" data-ruletab="signal" type="button" role="tab">阻抗与回流</button>
+      <button class="jlc-rules-tab" data-ruletab="via" type="button" role="tab">过孔与净空</button>
+    </div>
+
+    <div class="jlc-rules-body">
+      <aside id="rulesTreePane" class="jlc-rules-tree" aria-label="规则分类树"></aside>
+      <section id="rulesEditorPane" class="jlc-rules-editor" aria-label="规则参数编辑区"></section>
+    </div>
+
+    <div class="jlc-rules-priority-bar">
+      规则分配优先级为：<span class="jlc-rules-priority-accent">自定义规则 &gt; 预设方案 &gt; 默认规则</span>，修改后点击「应用」或「确认」立即生效并应用于后续检查。
+    </div>
+
+    <div class="jlc-rules-foot">
+      <div class="jlc-rules-foot-left">
+        <select id="rulesPresetSelect" class="jlc-rules-preset-select" aria-label="规则预设方案">
+          <option value="custom">自定义配置</option>
+          <option value="standard_1oz">默认 1 oz 常规板</option>
+          <option value="high_current_2oz">大电流 2 oz 电源板</option>
+          <option value="high_speed_strict">严苛高速信号板</option>
+        </select>
+        <input id="rulesImportFile" class="hidden-file" type="file" accept=".json" />
+        <button id="btnRulesImport" class="jlc-rules-btn jlc-rules-btn-secondary" type="button">导入配置</button>
+        <button id="btnRulesExport" class="jlc-rules-btn jlc-rules-btn-secondary" type="button">导出配置</button>
+      </div>
+      <div class="jlc-rules-foot-right">
+        <button id="btnRulesResetDefault" class="jlc-rules-btn jlc-rules-btn-primary" type="button">恢复默认</button>
+        <button id="btnRulesApply" class="jlc-rules-btn jlc-rules-btn-primary" type="button">应用</button>
+        <button id="btnRulesConfirm" class="jlc-rules-btn jlc-rules-btn-primary" type="button">确认</button>
+        <button id="btnRulesCancel" class="jlc-rules-btn jlc-rules-btn-secondary" type="button">取消</button>
+      </div>
+    </div>
+  </div>
+</div>

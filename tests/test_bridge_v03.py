@@ -331,7 +331,7 @@ def test_impedance_endpoint_alias_caching_and_validation() -> None:
 
 
 def test_analyze_embeds_impedance_parse_warnings_and_widen_trace_coords() -> None:
-    assert CACHE_SCHEMA_VERSION.endswith(":bridge_v3")
+    assert CACHE_SCHEMA_VERSION.endswith(":bridge_v7")
     server = BridgeServer("127.0.0.1", 0, quiet=True)
     with _serve(server) as (_, base_url):
         st, _, body = _http(

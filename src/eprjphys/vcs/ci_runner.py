@@ -1258,6 +1258,7 @@ def run_ci_pipeline(
     commit_id: str | None = None,
     now_date: str | None = None,
     require_full_signoff: bool = False,
+    on_progress: Any | None = None,
 ) -> dict[str, Any]:
     """Execute the multi-stage read-only hardware CI/CD signoff pipeline.
 
@@ -1381,9 +1382,43 @@ def run_ci_pipeline(
                 bom_rows = _extract_bom_and_snapshot(board_p, board)
             return board
 
-        for stage_name in target_cfg.stages:
+        total_stages = len(target_cfg.stages)
+        stage_progress: list[dict[str, Any]] = [
+            {
+                "id": STAGE_IDS.get(sn, sn),
+                "name": sn,
+                "status": "pending",
+                "duration_ms": None,
+            }
+            for sn in target_cfg.stages
+        ]
+
+        def _emit_progress(stage_idx: int, current_stage: str, state: str) -> None:
+            if not callable(on_progress):
+                return
+            completed = sum(
+                1 for item in stage_progress if item["status"] not in ("pending", "running")
+            )
+            pct = int(round((completed / max(total_stages, 1)) * 100))
+            with contextlib.suppress(Exception):
+                on_progress(
+                    {
+                        "state": state,
+                        "current_stage_index": stage_idx,
+                        "total_stages": total_stages,
+                        "current_stage": current_stage,
+                        "current_stage_id": STAGE_IDS.get(current_stage, current_stage),
+                        "completed_stages": completed,
+                        "percent": pct,
+                        "stages": [dict(item) for item in stage_progress],
+                    }
+                )
+
+        for stage_idx, stage_name in enumerate(target_cfg.stages):
             stage_id = STAGE_IDS.get(stage_name, stage_name)
             st_start = time.perf_counter()
+            stage_progress[stage_idx]["status"] = "running"
+            _emit_progress(stage_idx, stage_name, "running")
             stage_findings: list[dict[str, Any]] = []
             stage_metrics: dict[str, Any] = {}
             stage_status = "pass"
@@ -1771,6 +1806,7 @@ def run_ci_pipeline(
                                     adapter.close(destroy=True)
 
             all_findings.extend(stage_findings)
+            st_dur_ms = _q((time.perf_counter() - st_start) * 1000.0, 2) or 0.0
             stage_records.append(
                 {
                     "id": stage_id,
@@ -1778,12 +1814,15 @@ def run_ci_pipeline(
                     "status": stage_status,
                     "required": stage_name in required_stage_names,
                     "executed": stage_status != "skipped",
-                    "duration_ms": _q((time.perf_counter() - st_start) * 1000.0, 2) or 0.0,
+                    "duration_ms": st_dur_ms,
                     "finding_count": len(stage_findings),
                     "metrics": stage_metrics,
                     "note": stage_note,
                 }
             )
+            stage_progress[stage_idx]["status"] = stage_status
+            stage_progress[stage_idx]["duration_ms"] = st_dur_ms
+            _emit_progress(stage_idx, stage_name, "running")
 
         # Apply waivers and flag expired waivers
         active_findings, waived_findings, _ = _apply_waivers(

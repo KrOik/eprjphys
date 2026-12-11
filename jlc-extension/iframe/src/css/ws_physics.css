@@ -137,8 +137,10 @@
 .role-btn.active-source { background: var(--verdict-pass-bg); color: var(--verdict-pass-fg); border-color: var(--verdict-pass-border); font-weight: var(--fw-strong); }
 .role-btn.active-sink { background: var(--accent-subtle); color: var(--accent-fg); border-color: var(--int-selected); font-weight: var(--fw-strong); }
 .role-btn.active-ignore { background: var(--verdict-skipped-bg); color: var(--verdict-skipped-fg); border-color: var(--verdict-skipped-border); }
-.mini-num-input { width: 64px; height: 22px; font-family: var(--font-mono); }
-.mini-text-input { width: 88px; height: 22px; font-family: var(--font-mono); }
+.mini-num-input, .mini-num { width: 52px; flex: 0 0 52px; height: 22px; font-family: var(--font-mono); }
+.mini-text-input, .mini-txt { width: 84px; height: 22px; font-family: var(--font-mono); }
+.role-row { display: flex; align-items: center; flex-wrap: nowrap; gap: var(--sp-1); padding: 2px 0; }
+.role-ref { min-width: 44px; font-family: var(--font-mono); font-size: var(--fs-meta); }
 
 /* Single-Row MetricAtom KPI Strip (Tmax & dT separated) */
 .ws-phy-kpis {
@@ -204,6 +206,34 @@
 
 .pane-head-right { padding: 0; }
 .pane-head-actions { display: inline-flex; align-items: center; gap: var(--sp-1); flex-shrink: 0; }
+
+.canvas-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: var(--sp-1);
+  height: 26px;
+  padding: 0 var(--sp-2);
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-seam);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.canvas-toolbar::-webkit-scrollbar { display: none; }
+
+.rails-tab-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-seam);
+  flex-shrink: 0;
+}
 
 /* Flush Tabs (Layer Tabs & Issue Sub-Nav) */
 .tabs { display: flex; align-items: center; }
@@ -378,7 +408,71 @@
   border-bottom: 1px solid var(--border-seam);
 }
 .overview-head-row { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.hide-passed-toggle {
+  margin-left: auto;
+  padding: 0 var(--sp-2);
+  flex-shrink: 0;
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
 .overview-actions { margin: var(--sp-1) 0 0; padding-left: var(--sp-4); font-size: var(--fs-meta); color: var(--text-secondary); }
+
+/* What-If & Post-Patch Comparison Card (Horizontal Multi-Column Grid) */
+.compare-card {
+  margin: var(--sp-2);
+  padding: var(--sp-2);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+}
+.compare-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+}
+.compare-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-meta);
+  color: var(--text-primary);
+}
+.compare-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: var(--sp-2);
+}
+.compare-metric {
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+.compare-metric-label {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}
+.compare-metric-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: var(--num-variant);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+  margin-top: 2px;
+}
+.compare-delta {
+  font-family: var(--font-mono);
+  font-variant-numeric: var(--num-variant);
+  font-size: var(--fs-meta);
+  margin-top: 2px;
+}
+.compare-delta.good { color: var(--semantic-pass); }
+.compare-delta.bad { color: var(--semantic-fail); }
+.compare-delta.muted { color: var(--text-secondary); }
 
 .list-meta-bar {
   display: flex;
@@ -501,6 +595,17 @@
 
 .th-sort { cursor: pointer; user-select: none; }
 .th-sort:hover { color: var(--text-primary); }
+
+.layer-swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-right: 5px;
+  vertical-align: middle;
+  border: 1px solid var(--border-control-hi);
+  flex-shrink: 0;
+}
 
 @media (max-width: 720px) {
   .ws-phy-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }

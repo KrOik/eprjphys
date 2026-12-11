@@ -1,18 +1,14 @@
 <div class="ws-phy-root">
   <!-- Compact 1-Row Solver Parameter Bar (keeps canonical IDs for handlers & tests) -->
   <div class="ws-phy-params">
-    <button id="btnReadPcb" class="btn btn-xs" type="button" title="直接读取当前嘉立创 EDA 打开的 PCB 设计">读板</button>
-    <button id="btnLocalFile" class="btn btn-xs" type="button" title="从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 工程文件">打开…</button>
     <input id="fileInput" class="hidden-file" type="file" accept=".epro2,.epcb2,.epru,.eprj3" />
-    <span id="dirtyTag" class="dirty-tag" title="画布已补过孔，请重新读取 PCB 后再复检">
-      <span>已改</span>
-      <button id="btnReloadDirty" class="btn btn-xs" type="button">重读</button>
+    <span id="dirtyTag" class="dirty-tag" title="画布已修改，点击右上角「同步并检查」重读并复检">
+      <span>画布已改</span>
     </span>
-    <span class="v-sep v-sep-sm" aria-hidden="true"></span>
     <span class="field-group">
       <span class="field-label">网络</span>
       <select id="railSelect" class="rail-select" disabled>
-        <option value="">请先读取 PCB</option>
+        <option value="">请先同步 PCB</option>
       </select>
     </span>
     <span id="railHint" class="rail-hint sr-only" title=""></span>
@@ -21,16 +17,14 @@
       <span class="unit-label">V</span>
     </span>
     <span class="field-group">
-      <input id="inputCurrent" class="num-input" type="number" step="0.1" min="0.01" value="2.0" title="最大工作负载电流 (A)" aria-label="电流" />
+      <input id="inputCurrent" class="num-input" type="number" step="0.1" min="0.01" value="0.5" title="最大工作负载电流 (A)" aria-label="电流" />
       <span class="unit-label">A</span>
     </span>
     <button id="btnAdvToggle" class="btn btn-xs" type="button" title="检查精度、温升、含地回路压降与热点区域精算选项">高级 ▾</button>
     <button id="btnIntentToggle" class="btn btn-xs" type="button" title="设置供电器件、用电器件及其电流">供电与负载 ▾</button>
     <span class="spacer"></span>
     <span id="cachePill" class="cache-pill sr-only" title="当前结果缓存来源"></span>
-    <button id="btnScanRails" class="btn btn-xs" type="button" disabled title="一键扫描全板全部电源轨">全板扫描</button>
-    <button id="btnAnalyze" class="btn btn-xs sr-only" type="button" disabled>运行检查</button>
-    <button id="btnForceRefresh" class="btn btn-xs" type="button" disabled title="忽略缓存重新计算">重算</button>
+    <button id="btnAnalyze" class="btn btn-xs sr-only" type="button" disabled>同步并检查</button>
   </div>
 
   <!-- Collapsible Advanced Options -->
@@ -107,7 +101,7 @@
     <div class="ws-phy-hero">
       <div class="pane-head">
         <div id="layerTabs" class="tabs tabs-flush">
-          <span class="tab-placeholder">运行检查后显示铜层</span>
+          <span class="tab-placeholder">同步并检查后显示铜层</span>
         </div>
         <div class="pane-head-actions">
           <label class="check-wrap" title="在热图画布上直接叠加显示推荐补孔位置、选中高亮与悬停提示">
@@ -121,6 +115,32 @@
           </div>
           <button id="btnClearHighlight" class="btn btn-xs" type="button" title="清除嘉立创 EDA 画布上所有网络高亮及当前选中标记">清除高亮</button>
         </div>
+      </div>
+      <div class="canvas-toolbar" id="pcbCanvasToolbar">
+        <button id="btnCanvasFit" class="btn btn-xs" type="button" title="重置缩放并适配整板视图">适配视图</button>
+        <span class="v-sep v-sep-sm" aria-hidden="true"></span>
+        <label class="check-wrap" title="叠加显示电热物理场分布">
+          <input id="chkShowHeatmapOverlay" type="checkbox" checked />
+          <span>热力场叠加</span>
+        </label>
+        <span class="v-sep v-sep-sm" aria-hidden="true"></span>
+        <span class="field-label">高亮:</span>
+        <label class="check-wrap" title="高亮修改点（补孔建议、加宽段与热点）">
+          <input id="chkHlModified" type="checkbox" checked />
+          <span>修改点</span>
+        </label>
+        <label class="check-wrap" title="高亮相关元件外框与焊盘">
+          <input id="chkHlComponents" type="checkbox" checked />
+          <span>元件</span>
+        </label>
+        <label class="check-wrap" title="高亮当前网络铜线与铺铜">
+          <input id="chkHlCopper" type="checkbox" checked />
+          <span>铜线</span>
+        </label>
+        <label class="check-wrap" title="高亮过载过孔与缝合过孔">
+          <input id="chkHlVias" type="checkbox" checked />
+          <span>过孔</span>
+        </label>
       </div>
       <div class="canvas-wrap">
         <canvas id="heatmapCanvas"></canvas>
@@ -145,8 +165,16 @@
           <button class="tab" data-rtab="vias" type="button">过孔载流<span id="tabCntVias" class="tab-count" style="display:none">0</span></button>
           <button class="tab" data-rtab="splits" type="button">地平面跨分割<span id="tabCntSplits" class="tab-count" style="display:none">0</span></button>
           <button class="tab" data-rtab="impedance" type="button">阻抗与差分<span id="tabCntImpedance" class="tab-count" style="display:none">0</span></button>
-          <button class="tab" data-rtab="patches" type="button">一键补过孔<span id="tabCntPatches" class="tab-count" style="display:none">0</span></button>
+          <button class="tab" data-rtab="patches" type="button">缝合地过孔<span id="tabCntPatches" class="tab-count" style="display:none">0</span></button>
         </div>
+        <label class="check-wrap hide-passed-toggle" title="勾选后隐藏各列表中的「通过 / 正常」条目，只聚焦需要关注或修改的项目">
+          <input id="chkHidePassed" type="checkbox" checked />
+          <span>隐藏已通过</span>
+        </label>
+      </div>
+      <div id="railsTabHeader" class="rails-tab-header" style="display:none">
+        <span class="field-label">全板电源轨批量扫描（按需执行）</span>
+        <button id="btnScanRails" class="btn btn-xs btn-primary" type="button" disabled title="一键扫描全板全部电源轨">扫描全部电源轨</button>
       </div>
       <div id="rightBody" class="scroll-body eds-table-wrap"></div>
     </div>

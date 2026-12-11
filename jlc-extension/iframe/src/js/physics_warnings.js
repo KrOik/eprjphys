@@ -45,8 +45,11 @@
       return;
     }
     $('parseWarningsCount').textContent = String(warnings.length);
-    $('parseWarningsSummary').textContent =
-      '板卡解析存在 ' + warnings.length + ' 条告警（如铺铜单位歧义、KiCad 铺铜区未填充），结果可能偏差：' + warnings[0];
+    const hasPourAmbiguity = warnings.some((w) => /poured-copper unit inference|10-mil/i.test(w));
+    const summaryText = hasPourAmbiguity
+      ? ('铺铜识别提示：有 ' + warnings.length + ' 处铺铜默认按 10 mil 精度解析（通常不影响检查结果，点「展开详情」可核对）')
+      : ('板卡解析存在 ' + warnings.length + ' 条提示（点「展开详情」查看原始信息）');
+    $('parseWarningsSummary').textContent = summaryText;
     $('parseWarningsSummary').title = warnings[0];
     $('parseWarningsList').innerHTML = warnings.map((w) => '<li>' + escapeHtml(w) + '</li>').join('');
     $('parseWarningsList').style.display = state.parseWarningsExpanded ? '' : 'none';

@@ -34,6 +34,9 @@ import numpy as np
 from eprjphys import __version__, naming
 from eprjphys.adapters import load_board
 from eprjphys.adapters.jlc_eprj3 import inspect_lceda_cli, load_jlc_board
+from eprjphys.adapters.jlc_schematic import (
+    extract_project_pinout,
+)
 from eprjphys.adapters.lceda_cli import LcedaCliClient, LcedaCliError
 from eprjphys.core.envelope import canonical_json_fingerprint, make_error_envelope
 from eprjphys.core.intent import (
@@ -76,6 +79,7 @@ from eprjphys.core.payload import (
     truncate_top_n,
     via_sort_key,
 )
+from eprjphys.core.pinout import slice_pinout
 from eprjphys.core.units import mm_to_m, oz_to_m
 from eprjphys.mcp.design_plan import DesignPlanError, DesignPlanRunner, PlanRunState
 from eprjphys.mcp.handle_store import HandleStore, HandleStoreError
@@ -458,6 +462,43 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         inject_response_detail=True,
         inject_target_params=True,
         read_only=False,
+    ),
+    ToolDefinition(
+        name="eprjphys_board_pinout",
+        description=(
+            "Extract universal project schematic pinout and netlist (power, ground, diff-pairs, "
+            "buses, general signals, auto-nets, and unconnected pins) with deterministic "
+            "KV-cache-friendly prefix stability, scoped filtering, and compact CSV/JSON output."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "board_path": {"type": "string"},
+                "board_ref": {"type": "string"},
+                "designators": {"type": "array", "items": {"type": "string"}},
+                "nets": {"type": "array", "items": {"type": "string"}},
+                "net_class": {
+                    "type": "string",
+                    "enum": ["ground", "power", "diff_pair", "bus_signal", "signal", "auto_net"],
+                },
+                "pages": {"type": "array", "items": {"type": "string"}},
+                "format": {
+                    "type": "string",
+                    "enum": ["compact_json", "csv"],
+                    "default": "compact_json",
+                },
+                "offset": {"type": "integer", "default": 0, "minimum": 0},
+                "limit": {"type": "integer", "default": 200, "minimum": 1, "maximum": 2000},
+                "include_unconnected": {"type": "boolean", "default": True},
+                "include_pcb_parity": {"type": "boolean", "default": True},
+                "out_path": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=True,
+        read_only=True,
     ),
     ToolDefinition(
         name="eprjphys_remedy_whatif",
@@ -4096,6 +4137,42 @@ def _execute_validated_tool(
             board_name=str(out.get("board_name", board_path.name)),
         )
         return {"ok": True, **out, "board_ref": board_ref}
+
+    if name == "eprjphys_board_pinout":
+        board_path = Path(_require_str_arg(validated_args, "board_path"))
+        out_path = _validate_output_path(
+            validated_args.get("out_path"),
+            allowed_suffixes=(".json", ".csv"),
+            allowed_roots=allowed_output_roots,
+        )
+        netlist = extract_project_pinout(
+            board_path,
+            include_pcb_parity=bool(validated_args.get("include_pcb_parity", True)),
+        )
+        fmt_raw = str(validated_args.get("format") or "compact_json")
+        fmt_val = "csv" if fmt_raw == "csv" else "compact_json"
+        sliced = slice_pinout(
+            netlist,
+            designators=validated_args.get("designators"),
+            nets=validated_args.get("nets"),
+            net_class=validated_args.get("net_class"),
+            pages=validated_args.get("pages"),
+            offset=int(validated_args.get("offset", 0)),
+            limit=int(validated_args.get("limit", 200)),
+            fmt=fmt_val,
+            include_unconnected=bool(validated_args.get("include_unconnected", True)),
+        )
+        if out_path is not None:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            if out_path.suffix.lower() == ".csv":
+                out_path.write_text(netlist.to_csv(), encoding="utf-8")
+            else:
+                out_path.write_text(
+                    dumps_canonical(netlist.to_canonical_dict(), pretty=True) + "\n",
+                    encoding="utf-8",
+                )
+            sliced["exported_path"] = str(out_path)
+        return {"ok": True, **sliced}
 
     if name == "eprjphys_intent_draft":
         in_path = Path(_require_str_arg(validated_args, "input_path"))

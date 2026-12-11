@@ -6,7 +6,7 @@
         if (!state.analysis) {
           return EDS.EmptyState({
             title: '未选中物理对象',
-            description: '读取 PCB 并运行检查后，点击热图或下方问题列表中的任意条目，在此查看详细指标凭据与改板建议。',
+            description: '点击右上角「同步并检查」后，点击热图或下方问题列表中的任意条目，在此查看详细指标凭据与改板建议。',
           });
         }
         const s = state.analysis.summary || {};
@@ -136,21 +136,11 @@
     Router.register('physics', {
       title: '物理预检',
       getSubtitle(ctx) {
-        if (!ctx.board.loaded) return '读取 PCB 并运行电热与回流预检';
+        if (!ctx.board.loaded) return '同步当前 PCB 并运行电热与回流预检';
         const net = ctx.freshness.net;
-        return net ? ('当前网络 ' + net) : '已加载板卡，可运行检查';
+        return net ? ('当前网络 ' + net) : '已加载板卡，点击「同步并检查」';
       },
       getPrimaryAction(ctx) {
-        if (!ctx.board.loaded) {
-          return {
-            label: '读取 PCB',
-            title: hasEda() ? '读取当前嘉立创 EDA 打开的 PCB 设计' : '选择本地 .epro2 / .epcb2 / .epru / .eprj3 文件',
-            onClick: () => {
-              if (hasEda()) handleReadCurrentPcb();
-              else if ($('fileInput')) $('fileInput').click();
-            },
-          };
-        }
         if (state.txRunning) {
           return { label: '应用补孔中…', busy: true };
         }
@@ -158,31 +148,81 @@
           return { id: 'btnPhysicsPrimary', label: analysisProgressLabel(state.analysisRun), busy: true };
         }
         if (state.activeBusyTasks > 0) {
-          return { label: '求解中…', busy: true };
+          return { label: '同步中…', busy: true };
         }
-        if (!state.analysis || state.boardDirty) {
-          return {
-            label: state.boardDirty ? '重新运行检查' : '运行检查',
-            disabled: !state.rails || state.rails.length === 0,
-            disabledReason: '当前工程未识别到可分析电源网络',
-            onClick: () => handleAnalyze({ forceRefresh: Boolean(state.boardDirty) }),
-          };
-        }
-        // Board-modifying actions (apply patches) are never the primary button:
-        // they live in the patch pane behind an explicit confirmation (ui-spec §8).
+        const disabledNoRails = Boolean(ctx.board.loaded && !state.boardDirty && (!state.rails || state.rails.length === 0));
         return {
-          label: '重新运行检查',
-          onClick: () => handleAnalyze({ forceRefresh: false }),
+          id: 'btnPhysicsPrimary',
+          label: '同步并检查',
+          disabled: disabledNoRails,
+          disabledReason: '当前工程未识别到可分析电源网络',
+          title: hasEda()
+            ? '自动同步当前嘉立创 EDA 打开的 PCB 并运行电热预检'
+            : (ctx.board.loaded ? '使用当前参数运行电热预检' : '选择本地 .epro2 / .epcb2 / .epru / .eprj3 文件'),
+          onClick: async () => {
+            if (hasEda()) {
+              if (!state.boardToken || state.boardDirty) {
+                const wasDirty = Boolean(state.boardDirty);
+                const res = await handleReadCurrentPcb({ autoAnalyze: false, forceRefresh: wasDirty });
+                if (res && state.boardToken && state.rails && state.rails.length > 0) {
+                  await handleAnalyze({ forceRefresh: wasDirty });
+                }
+              } else {
+                await handleAnalyze({ forceRefresh: false });
+              }
+            } else if (!state.boardToken) {
+              if ($('fileInput')) $('fileInput').click();
+            } else {
+              await handleAnalyze({ forceRefresh: Boolean(state.boardDirty) });
+            }
+          },
         };
       },
       renderSecondaryActions(slot) {
-        if (!state.analysisRun) return;
-        const cancel = document.createElement('button');
-        cancel.type = 'button';
-        cancel.className = 'btn btn-xs';
-        cancel.textContent = '取消';
-        cancel.addEventListener('click', cancelAnalysis);
-        slot.appendChild(cancel);
+        const btnRules = document.createElement('button');
+        btnRules.type = 'button';
+        btnRules.id = 'btnOpenDesignRules';
+        btnRules.className = 'btn btn-xs';
+        btnRules.textContent = '设计规则';
+        btnRules.title = '配置压降、电流密度、阻抗、缝合过孔尺寸与净空规则（支持导入/导出）';
+        btnRules.addEventListener('click', () => {
+          if (typeof openDesignRulesModal === 'function') openDesignRulesModal();
+        });
+        slot.appendChild(btnRules);
+
+        const btnPinout = document.createElement('button');
+        btnPinout.type = 'button';
+        btnPinout.id = 'btnExportPinout';
+        btnPinout.className = 'btn btn-xs';
+        btnPinout.textContent = '导出引脚表';
+        btnPinout.title = '导出当前工程原理图/板级器件引脚连接表 (CSV)';
+        btnPinout.disabled = !state.boardToken && !hasEda();
+        btnPinout.addEventListener('click', () => {
+          if (typeof openPinoutPreview === 'function') openPinoutPreview();
+          else if (typeof exportProjectPinout === 'function') exportProjectPinout('csv');
+        });
+        slot.appendChild(btnPinout);
+
+        const btnFile = document.createElement('button');
+        btnFile.type = 'button';
+        btnFile.id = 'btnLocalFile';
+        btnFile.className = 'btn btn-xs';
+        btnFile.textContent = '打开文件…';
+        btnFile.title = '从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 工程文件';
+        btnFile.disabled = Boolean(state.txRunning);
+        btnFile.addEventListener('click', () => {
+          if ($('fileInput')) $('fileInput').click();
+        });
+        slot.appendChild(btnFile);
+
+        if (state.analysisRun) {
+          const cancel = document.createElement('button');
+          cancel.type = 'button';
+          cancel.className = 'btn btn-xs';
+          cancel.textContent = '取消';
+          cancel.addEventListener('click', cancelAnalysis);
+          slot.appendChild(cancel);
+        }
       },
       getBadge() {
         if (!state.analysis) return null;
@@ -217,12 +257,9 @@
         const btnLoc = body.querySelector('#btnInsPhyLocate');
         if (btnLoc && sel && sel.item) {
           btnLoc.addEventListener('click', () => {
-            const it = sel.item;
-            locateInEda(it.net || ctx.freshness.net || '', it.zoom_box_mil, it.x_mil, it.y_mil, {
+            locateTarget(sel.item, {
+              net: sel.item.net || ctx.freshness.net || '',
               targetId: sel.id,
-              layer: it.layer,
-              xMm: it.x_mm,
-              yMm: it.y_mm,
               label: sel.label,
             });
           });

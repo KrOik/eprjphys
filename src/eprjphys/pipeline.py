@@ -223,6 +223,11 @@ def compute_geometry_hash(board: BoardGeometry) -> str:
             round(float(p.height_mm), 5),
             round(float(p.drill_mm), 5),
             bool(p.plated),
+            sorted(
+                [[_round_pt(pt) for pt in poly.exterior_mm],
+                 sorted([_round_pt(pt) for pt in hole] for hole in poly.holes_mm)]
+                for poly in p.copper_polygons
+            ),
         ]
         for p in board.pads
     )
@@ -1480,7 +1485,7 @@ def run_board_analysis(
         )
 
     coupled_res: CoupledElectroThermal25DResult | None = None
-    auto_ignore_disconnected = not bool(sink_refs)
+    auto_ignore_disconnected = True
 
     if coupled:
         solver_handles_dev_powers = "device_powers" in th_sig
@@ -2644,6 +2649,7 @@ def generate_patches_for_bundle(
                 net=bundle.target_net,
             )
             for h in bundle.coupled_result.thermal_result.hotspots
+            if float(h.temp_rise_c) >= 5.0
         ]
         if bundle.coupled_result is not None
         else []

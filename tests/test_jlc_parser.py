@@ -2,19 +2,28 @@
 
 from __future__ import annotations
 
+import json
 import math
 import zipfile
 from pathlib import Path
 
 import pytest
+from shapely.geometry import Point, Polygon
 
 from eprjphys.adapters.jlc_eprj3 import _tessellate_arc_mm, load_jlc_board
 from eprjphys.core.intent import draft_power_intent_from_board
 from eprjphys.core.units import MIL_TO_MM, oz_to_m
+from eprjphys.report.board_view import build_pcb_scene
+from eprjphys.solvers.plugin_contract import board_geometry_from_dict, board_geometry_to_dict
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures" / "public"
 MINI_EPRJ3 = FIXTURES_DIR / "mini_4layer.eprj3"
 MINI_EPRO2 = FIXTURES_DIR / "mini_2layer.epro2"
+
+
+def _record(kind: str, rid: str | list, payload: dict) -> str:
+    header = {"type": kind, "id": json.dumps(rid) if isinstance(rid, list) else rid}
+    return f"{json.dumps(header)}||{json.dumps(payload)}|\n"
 
 
 def test_load_eprj3_directory_full_geometry() -> None:
@@ -114,6 +123,91 @@ def test_load_epro2_archive_and_dochead_filtering() -> None:
     assert len(board.pads) == 4
 
 
+def test_footprint_canvas_origin_aligns_rotated_pads_with_board_copper(tmp_path: Path) -> None:
+    records = [
+        _record("DOCHEAD", "", {"docType": "FOOTPRINT", "uuid": "fp"}),
+        _record("META", "META", {"title": "Custom footprint"}),
+        _record("PAD", "p1", {
+            "num": "1", "centerX": 0, "centerY": 6.5, "layerId": 1, "padAngle": -90,
+            "defaultPad": {"padType": "RECT", "width": 25.5906, "height": 23.622},
+        }),
+        _record("PAD", "p2", {
+            "num": "2", "centerX": 33.4646, "centerY": 10.5, "layerId": 1, "padAngle": -90,
+            "defaultPad": {"padType": "RECT", "width": 25.5906, "height": 23.622},
+        }),
+        _record("PAD", "p3", {
+            "num": "3", "centerX": 19, "centerY": 23, "layerId": 1,
+            "defaultPad": {
+                "padType": "POLYGON", "path": [16.7323, 20.5, "L", 24.7323, 20.5, 16.7323, 28.5],
+            },
+        }),
+        _record("PAD", "p4", {
+            "num": "4", "centerX": 16.7323, "centerY": 49, "layerId": 12,
+            "relativeAngle": 90, "plated": False,
+            "defaultPad": {"padType": "OVAL", "width": 16, "height": 30},
+            "hole": {"holeType": "SLOT", "width": 24, "height": 8},
+        }),
+        _record("POLY", "silk", {
+            "layerId": 3, "width": 3,
+            "path": [16.7323, 6.5, "L", 16.7323, 46.5, 36.7323, 46.5],
+        }),
+        _record("CANVAS", "CANVAS", {"originX": 16.7323, "originY": 6.5, "unit": "mil"}),
+        _record("DOCHEAD", "", {"docType": "PCB"}),
+        _record("CANVAS", "CANVAS", {"originX": -120, "originY": 220}),
+        _record("LINE", "track", {
+            "layerId": 1, "netName": "+3V3", "width": 6.2,
+            "startX": 496, "startY": 316.7323, "endX": 450, "endY": 316.7323,
+        }),
+    ]
+    for comp_id, layer_id, x in (("C1", 1, 500), ("C4", 2, 600)):
+        records.append(_record("COMPONENT", comp_id, {
+            "x": x, "y": 300, "angle": 90, "layerId": layer_id,
+        }))
+        records.append(_record("ATTR", f"{comp_id}-fp", {
+            "parentId": comp_id, "key": "Footprint", "value": "fp",
+        }))
+        for pin, net in (("1", "GND"), ("2", "+3V3"), ("3", "GND"), ("4", "")):
+            records.append(_record("PAD_NET", ["PAD_NET", comp_id, pin, f"p{pin}"], {
+                "padNet": net,
+            }))
+    archive = tmp_path / "offset.epro2"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("project.epru", "".join(records))
+
+    board = load_jlc_board(archive)
+    pads = {(p.refdes, p.pin): p for p in board.pads}
+    trace = board.traces_on_net("+3V3")[0]
+    top = pads["C1", "2"]
+    assert top.layer == trace.layer == "Top Layer"
+    assert (top.x_mm, top.y_mm) == pytest.approx(trace.start_mm)
+    assert (top.width_mm, top.height_mm) == pytest.approx((25.5906 * MIL_TO_MM, 23.622 * MIL_TO_MM))
+    bottom = pads["C4", "2"]
+    assert bottom.layer == "Bottom Layer"
+    assert (bottom.x_mm, bottom.y_mm) == pytest.approx((604 * MIL_TO_MM, 316.7323 * MIL_TO_MM))
+    assert board.components[0].y_mm == pytest.approx(300 * MIL_TO_MM)
+    assert {comp.footprint_name for comp in board.components} == {"Custom footprint"}
+    for comp, expected_x in zip(board.components, (460, 640), strict=True):
+        (graphic,) = comp.footprint_graphics
+        assert graphic.layer == comp.layer
+        (path,) = graphic.paths_mm
+        assert len(path) == 3
+        assert path[-1] == pytest.approx((expected_x * MIL_TO_MM, 320 * MIL_TO_MM))
+    custom = Polygon(pads["C1", "3"].copper_polygons[0].exterior_mm)
+    assert custom.bounds == pytest.approx(tuple(v * MIL_TO_MM for v in (478, 300, 486, 308)))
+    slot = Polygon(pads["C1", "4"].drill_outline_mm)
+    x0, y0, x1, y1 = slot.bounds
+    assert (x1 - x0, y1 - y0) == pytest.approx((24 * MIL_TO_MM, 8 * MIL_TO_MM))
+    restored = board_geometry_from_dict(board_geometry_to_dict(board))
+    assert restored.pads == board.pads
+    assert restored.components == board.components
+    scene = build_pcb_scene(board)
+    rendered_pad = next(p for p in scene["pads"] if p["ref"] == "C1" and p["pin"] == "2")
+    rendered_trace = scene["traces"][0]
+    assert (rendered_pad["x"], rendered_pad["y"]) == (rendered_trace["x1"], rendered_trace["y1"])
+    assert len(rendered_pad["copper"][0]["ext"]) == 5
+    assert scene["components"][0]["graphics"][0]["paths"][0][-1] == [11.684, 8.128]
+
+
 def test_arc_tessellation_quarter_circle_ccw_and_cw() -> None:
     # CCW +90 deg from (10, 0) to (0, 10) -> centered at (0, 0), midpoint at (7.071, 7.071)
     ccw = _tessellate_arc_mm((10.0, 0.0), (0.0, 10.0), angle_deg=90.0, max_chord_error_mm=0.05)
@@ -130,6 +224,56 @@ def test_arc_tessellation_quarter_circle_ccw_and_cw() -> None:
     assert mid_cw[0] > 5.0 and mid_cw[1] > 5.0
     for x, y in cw:
         assert math.isclose(math.hypot(x, y), 10.0, abs_tol=1e-6)
+
+
+def test_native_plane_fill_teardrop_and_segmented_outline(tmp_path: Path) -> None:
+    rows = []
+    for lid, name, kind in ((1, "Top", "TOP"), (15, "VCC", "PLANE"), (16, "Signal", "SIGNAL")):
+        rows.append(_record("LAYER", ["LAYER", lid], {
+            "layerName": name, "layerType": kind, "activeColor": "#008000",
+        }))
+    rows.append(_record("LAYER_FILL", ["LAYER_FILL", 15], {"fill": [{
+        "netName": "+3V3",
+        "path": [
+            [50, 100, "ARC", 1800, 150, 100, "ARC", 1800, 50, 100],
+            ["R", 80, 120, 40, 40],
+            ["R", 95, 105, 10, 10],
+        ],
+    }]}))
+    for lid, net in ((1, "SELF_BOOT0"), (15, ""), (16, "")):
+        rows.append(_record("LINE", f"line{lid}", {
+            "layerId": lid, "netName": net, "width": 6.2,
+            "startX": 20, "startY": 20, "endX": 60, "endY": 20,
+        }))
+    rows.append(_record("TEARDROP", "td", {
+        "layerId": 1, "netName": "SELF_BOOT0", "path": [20, 17, "L", 10, 10, 10, 30, 20, 23],
+    }))
+    for idx, path in enumerate((
+        [0, 0, "L", 200, 0], [200, 0, "L", 200, 200],
+        [200, 200, "L", 0, 200], [0, 199.997, "L", 0, 0],
+        ["CIRCLE", 25, 25, 5],
+    )):
+        rows.append(_record("POLY", f"edge{idx}", {"layerId": 11, "path": path}))
+    epcb = tmp_path / "native.epcb2"
+    epcb.write_text("".join(rows), encoding="utf-8")
+
+    board = load_jlc_board(epcb)
+    assert board.bounding_box_mm() == pytest.approx((0, 0, 5.08, 5.08))
+    assert board.outline is not None and len(board.outline.cutouts_mm) == 1
+    plane = board.polygons_on_layer("VCC", net="+3V3")
+    assert sorted(len(poly.holes_mm) for poly in plane) == [0, 1]
+    shapes = [Polygon(poly.exterior_mm, poly.holes_mm) for poly in plane]
+    assert all(shape.is_valid for shape in shapes)
+    assert any(shape.covers(Point(100 * MIL_TO_MM, 140 * MIL_TO_MM)) for shape in shapes)
+    assert not any(shape.covers(Point(100 * MIL_TO_MM, 113 * MIL_TO_MM)) for shape in shapes)
+    assert any(shape.covers(Point(100 * MIL_TO_MM, 100 * MIL_TO_MM)) for shape in shapes)
+    assert len(board.polygons_on_layer("Top", net="SELF_BOOT0")) == 1
+
+    scene = build_pcb_scene(board)
+    assert next(layer for layer in scene["layers"] if layer["name"] == "VCC")["color"] == "#008000"
+    assert {trace["layer"] for trace in scene["traces"]} == {"Top", "Signal"}
+    trace = next(trace for trace in scene["traces"] if trace["net"] == "SELF_BOOT0")
+    assert trace["w"] == pytest.approx(6.2 * MIL_TO_MM)
 
 
 def test_security_and_validation_guards(tmp_path: Path) -> None:

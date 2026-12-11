@@ -1,7 +1,6 @@
 <div class="eds-app" id="edsApp">
   <!-- Zone 1: Left Navigation Rail (48px, workspaces 1-5 only) -->
   <nav class="eds-rail" id="edsRail" aria-label="工作空间导航">
-    <div class="eds-rail-brand" title="EprjPhys 板级电热与硬件签核">EP</div>
     <div class="eds-rail-nav" role="tablist" aria-orientation="vertical">
       <button class="eds-rail-item active" type="button" role="tab" aria-selected="true" data-ws="physics" title="物理分析（Alt+1）" aria-label="物理分析">
         <span class="eds-rail-icon" aria-hidden="true">
@@ -38,6 +37,12 @@
         <span class="eds-rail-label">趋势</span>
         <span class="eds-rail-badge" id="railBadgeAnalytics"></span>
       </button>
+      <button class="eds-rail-item" id="btnRailRules" type="button" title="设计规则配置" aria-label="设计规则">
+        <span class="eds-rail-icon" aria-hidden="true">
+          <svg viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/><circle cx="5.5" cy="4" r="1.5"/><circle cx="10.5" cy="8" r="1.5"/><circle cx="6.5" cy="12" r="1.5"/></svg>
+        </span>
+        <span class="eds-rail-label">规则</span>
+      </button>
     </div>
   </nav>
 
@@ -50,7 +55,7 @@
       <span class="eds-ctx-sep" aria-hidden="true">›</span>
       <span class="eds-ctx-seg ctx-board" id="boardInfo" title="当前加载的 PCB 设计">未加载板卡</span>
       <span class="eds-ctx-sep" aria-hidden="true">›</span>
-      <span class="eds-ctx-chip ctx-fixed" id="ctxRevisionChip" title="当前分支与修订版本">工作区</span>
+      <span class="eds-ctx-chip ctx-fixed" id="ctxRevisionChip" title="当前分支与修订版本">HEAD (未提交)</span>
       <span class="eds-ctx-sep" aria-hidden="true">›</span>
       <span class="eds-ctx-chip ctx-fixed" id="ctxBaselineChip" title="当前对比基线">基线 未选</span>
       <span class="eds-ctx-sep" aria-hidden="true">›</span>
@@ -58,7 +63,7 @@
     </div>
     <div class="eds-ctx-right">
       <span class="eds-ctx-chip" id="ctxLockChip" title="二进制文件锁状态">未加锁</span>
-      <span class="eds-ctx-chip" id="ctxFreshnessChip" title="当前分析结果来源与新鲜度">尚无结果</span>
+      <span class="eds-ctx-chip stale" id="ctxStaleChip" style="display:none" title="画布已修改，请重新同步并检查">⚠ 画布已变更</span>
     </div>
   </header>
 
@@ -180,10 +185,10 @@
       <div class="eds-form-row">
         <label for="cfgAutoAnalyze">自动检查</label>
         <label style="display:flex;gap:var(--sp-1);align-items:center;">
-          <input id="cfgAutoAnalyze" type="checkbox" />
+          <input id="cfgAutoAnalyze" type="checkbox" checked />
           <span>打开面板或切换 PCB 时自动运行检查</span>
         </label>
-        <span class="eds-form-hint">默认关闭：面板只自动读取当前 PCB，点击“运行检查”后才开始求解。</span>
+        <span class="eds-form-hint">默认开启：打开面板或切换 PCB 时自动同步工程并运行预检。</span>
       </div>
       <details class="eds-tech-details" data-eds-tech>
         <summary>技术详情</summary>
@@ -191,11 +196,6 @@
           <div>参数映射：工程目录 → repo_root · 板文件 → board_path · 锁租期 → TTL</div>
           <div id="cfgTechSummary">引擎地址：http://127.0.0.1:49620</div>
           <div>构建标识：<span id="buildStampBadge" class="mono"></span></div>
-          <div style="display:flex;gap:var(--sp-1);align-items:center;flex-wrap:wrap;">
-            <span id="otaPill" class="pill" title="回环任务模块热更新状态">OTA: bundled</span>
-            <button id="btnOtaCheck" class="btn btn-xs" type="button" title="检查本地回环任务模块更新">检查热更新</button>
-            <button id="btnOtaRollback" class="btn btn-xs" type="button" disabled title="回滚到上一个任务模块版本">回滚任务模块</button>
-          </div>
         </div>
       </details>
     </div>
@@ -208,3 +208,4 @@
     </div>
   </div>
 </div>
+@@include html/rules_modal.html

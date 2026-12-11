@@ -847,6 +847,166 @@ var eprjphysTaskModule = (() => {
       });
     },
 
+    '/bridge/eprjphys/read-project-pinout': async function handleReadProjectPinout() {
+      return await runGuarded(async () => {
+        const hasEdaHost = typeof eda !== 'undefined' && eda !== null;
+        if (!hasEdaHost) {
+          return packEnvelope(
+            'eprjphysPinoutJson',
+            { ok: false, error: 'EDA_HOST_UNAVAILABLE' },
+            false,
+          );
+        }
+
+        let projectName = '';
+        try {
+          if (eda.dmt_Project && typeof eda.dmt_Project.getCurrentProjectInfo === 'function') {
+            const pInfo = await eda.dmt_Project.getCurrentProjectInfo();
+            if (pInfo && typeof pInfo === 'object') {
+              projectName = String(pInfo.friendlyName || pInfo.name || pInfo.title || '').trim();
+            }
+          }
+        } catch (_eProj) {
+          // Optional project metadata
+        }
+
+        // Path 1: Authoritative JLC EDA schematic netlist file
+        try {
+          if (
+            eda.sch_ManufactureData &&
+            typeof eda.sch_ManufactureData.getNetlistFile === 'function'
+          ) {
+            const netlistFile = await eda.sch_ManufactureData.getNetlistFile();
+            assertCanExecute();
+            if (netlistFile) {
+              let parsed = null;
+              if (typeof netlistFile === 'string') {
+                parsed = JSON.parse(netlistFile);
+              } else if (typeof netlistFile.text === 'function') {
+                const text = await netlistFile.text();
+                if (text && text.trim()) parsed = JSON.parse(text);
+              } else if (typeof netlistFile === 'object') {
+                parsed = netlistFile;
+              }
+              if (parsed) {
+                return packEnvelope(
+                  'eprjphysPinoutJson',
+                  {
+                    ok: true,
+                    source: 'sch_netlist_file',
+                    projectName,
+                    eda_netlist: parsed,
+                  },
+                  false,
+                );
+              }
+            }
+          }
+        } catch (_eNetlist) {
+          // Fall through to live schematic primitive pin scan
+        }
+
+        // Path 2: Live schematic component + pin fallback
+        try {
+          if (
+            eda.sch_PrimitiveComponent &&
+            typeof eda.sch_PrimitiveComponent.getAll === 'function' &&
+            typeof eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId === 'function'
+          ) {
+            const comps = await eda.sch_PrimitiveComponent.getAll(undefined, true);
+            assertCanExecute();
+            if (Array.isArray(comps) && comps.length > 0) {
+              const primitivePins = [];
+              for (let i = 0; i < comps.length; i += 1) {
+                assertCanExecute();
+                const comp = comps[i];
+                const primId = callState(comp, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+                if (primId === undefined || primId === null || primId === '') continue;
+                const designator = String(
+                  firstDefined(
+                    callState(comp, 'getState_Designator', ['designator', 'name']),
+                    '',
+                  ),
+                ).trim();
+                if (!designator) continue;
+                const value = String(
+                  firstDefined(
+                    callState(comp, 'getState_Name', ['value', 'name']),
+                    '',
+                  ),
+                ).trim();
+                const pins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(primId);
+                if (!Array.isArray(pins)) continue;
+                for (let j = 0; j < pins.length; j += 1) {
+                  const pin = pins[j];
+                  if (!pin) continue;
+                  const pinNum = String(
+                    firstDefined(
+                      callState(pin, 'getState_PinNumber', ['pinNumber', 'number', 'pin']),
+                      '',
+                    ),
+                  ).trim();
+                  if (!pinNum) continue;
+                  const pinName = String(
+                    firstDefined(
+                      callState(pin, 'getState_PinName', ['pinName', 'name']),
+                      '',
+                    ),
+                  ).trim();
+                  const net = String(
+                    firstDefined(
+                      callState(pin, 'getState_Net', ['net', 'netName']),
+                      '',
+                    ),
+                  ).trim();
+                  const elec = firstDefined(
+                    callState(pin, 'getState_ElectricalType', ['electricalType', 'electric']),
+                    '',
+                  );
+                  primitivePins.push({
+                    designator,
+                    pin: pinNum,
+                    pin_name: pinName,
+                    net,
+                    electrical_type: elec,
+                    value,
+                  });
+                }
+              }
+              if (primitivePins.length > 0) {
+                return packEnvelope(
+                  'eprjphysPinoutJson',
+                  {
+                    ok: true,
+                    source: 'sch_primitive_pins',
+                    projectName,
+                    eda_netlist: { primitive_pins: primitivePins },
+                  },
+                  false,
+                );
+              }
+            }
+          }
+        } catch (err) {
+          return packEnvelope(
+            'eprjphysPinoutJson',
+            {
+              ok: false,
+              error: 'SCHEMATIC_PINOUT_READ_FAILED',
+              detail: err && err.message ? err.message : String(err),
+            },
+            false,
+          );
+        }
+
+        return packEnvelope(
+          'eprjphysPinoutJson',
+          { ok: false, error: 'SCHEMATIC_PINOUT_UNAVAILABLE', projectName },
+          false,
+        );
+      });
+    },
+
     '/bridge/eprjphys/envelope/roundtrip': async function handleEnvelopeRoundtrip(params) {
       return await runGuarded(async () => {
         const req = params && typeof params === 'object' ? params : {};

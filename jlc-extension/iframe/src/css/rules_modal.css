@@ -1,0 +1,312 @@
+/* JLC EDA Pro Style Design Rules Configuration Modal */
+.jlc-rules-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.56);
+  padding: var(--sp-4);
+}
+.jlc-rules-backdrop.open { display: flex; }
+
+.jlc-rules-dialog {
+  width: min(860px, 96vw);
+  height: min(610px, 90vh);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-dialog);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  border: 1px solid var(--border-control-hi);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+}
+
+.jlc-rules-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 36px;
+  padding: 0 var(--sp-3);
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-seam);
+  flex-shrink: 0;
+}
+.jlc-rules-title {
+  font-size: var(--fs-section);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+}
+
+.jlc-rules-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: var(--sp-2) var(--sp-3) 0;
+  background: var(--bg-dialog);
+  border-bottom: 1px solid var(--border-seam);
+  flex-shrink: 0;
+}
+.jlc-rules-tab {
+  height: 28px;
+  padding: 0 var(--sp-3);
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-body);
+  cursor: pointer;
+}
+.jlc-rules-tab:hover { color: var(--text-primary); }
+.jlc-rules-tab.active {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-color: var(--border-control);
+  font-weight: var(--fw-strong);
+}
+
+.jlc-rules-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  background: var(--bg-dialog);
+}
+
+.jlc-rules-tree {
+  width: 236px;
+  flex-shrink: 0;
+  overflow-y: auto;
+  padding: var(--sp-2) var(--sp-2);
+  border-right: 1px solid var(--border-seam);
+  background: var(--bg-recessed);
+}
+.jlc-tree-group { margin-bottom: var(--sp-1); }
+.jlc-tree-group-hdr {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: 4px var(--sp-1);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+  cursor: pointer;
+  user-select: none;
+}
+.jlc-tree-sub-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px var(--sp-2) 4px var(--sp-3);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  user-select: none;
+}
+.jlc-tree-add-btn {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--border-control-hi);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.jlc-tree-add-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+.jlc-tree-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1);
+  width: 100%;
+  padding: 5px var(--sp-2) 5px var(--sp-4);
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-meta);
+  text-align: left;
+  cursor: pointer;
+}
+.jlc-tree-item:hover { background: var(--bg-surface); }
+.jlc-tree-item.active {
+  background: var(--accent-subtle);
+  color: var(--accent-fg);
+  font-weight: var(--fw-strong);
+}
+.jlc-tree-default-tag {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.jlc-rules-editor {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-y: auto;
+  padding: var(--sp-3) var(--sp-4);
+}
+.jlc-rules-form-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+}
+.jlc-rules-form-label {
+  width: 56px;
+  flex-shrink: 0;
+  font-size: var(--fs-body);
+  color: var(--text-secondary);
+}
+.jlc-rules-name-input {
+  width: 190px;
+  height: 26px;
+  padding: 0 var(--sp-2);
+  background: var(--bg-recessed);
+  color: var(--text-primary);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+}
+.jlc-rules-unit-select {
+  height: 26px;
+  padding: 0 var(--sp-2);
+  background: var(--bg-recessed);
+  color: var(--text-primary);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  color-scheme: inherit;
+}
+.jlc-rules-unit-select option {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+}
+.jlc-rules-sec-title {
+  margin: var(--sp-3) 0 var(--sp-2);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+}
+.jlc-rules-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-control);
+}
+.jlc-rules-table th,
+.jlc-rules-table td {
+  padding: 6px var(--sp-2);
+  border: 1px solid var(--border-subtle);
+  text-align: center;
+  font-size: var(--fs-body);
+}
+.jlc-rules-table th {
+  background: var(--bg-header);
+  color: var(--text-secondary);
+  font-weight: var(--fw-strong);
+}
+.jlc-rules-table td:first-child {
+  text-align: left;
+  color: var(--text-primary);
+  font-weight: var(--fw-normal);
+}
+.jlc-rules-cell-input {
+  width: 84px;
+  height: 24px;
+  padding: 0 var(--sp-1);
+  text-align: center;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-variant-numeric: var(--num-variant);
+  font-size: var(--fs-body);
+}
+.jlc-rules-cell-input:focus {
+  outline: 1px solid var(--accent);
+  border-color: var(--accent);
+}
+.jlc-rules-note {
+  margin-top: var(--sp-2);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.jlc-rules-priority-bar {
+  padding: var(--sp-1) var(--sp-3);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  background: var(--bg-dialog);
+  border-top: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+.jlc-rules-priority-accent { color: var(--semantic-warn); }
+
+.jlc-rules-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--bg-header);
+  border-top: 1px solid var(--border-seam);
+  flex-shrink: 0;
+}
+.jlc-rules-foot-left,
+.jlc-rules-foot-right {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.jlc-rules-preset-select {
+  height: 28px;
+  min-width: 150px;
+  padding: 0 var(--sp-2);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  color-scheme: inherit;
+}
+.jlc-rules-preset-select option {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+}
+.jlc-rules-btn {
+  height: 28px;
+  padding: 0 var(--sp-3);
+  border-radius: var(--radius);
+  font-size: var(--fs-body);
+  cursor: pointer;
+}
+.jlc-rules-btn-secondary {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-control-hi);
+}
+.jlc-rules-btn-secondary:hover { border-color: var(--accent); }
+.jlc-rules-btn-primary {
+  background: var(--accent);
+  color: var(--accent-on);
+  border: 1px solid var(--accent);
+  font-weight: var(--fw-strong);
+}
+.jlc-rules-btn-primary:hover { opacity: 0.92; }

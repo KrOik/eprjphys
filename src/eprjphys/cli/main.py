@@ -875,7 +875,8 @@ _LEGACY_ACTION_ATTR: dict[str, str] = {
 
 # Canonical (domain, action) -> internal legacy command path used by the dispatcher.
 _INTERNAL_COMMAND: dict[tuple[str, str], tuple[str, ...]] = {
-    cmd.cli_path: cmd.legacy_cli[0] for cmd in naming.iter_cli_commands()
+    cmd.cli_path: (cmd.legacy_cli[0] if cmd.legacy_cli else (cmd.action,))
+    for cmd in naming.iter_cli_commands()
 }
 
 
@@ -985,6 +986,53 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional copper layer count filter for --list-stackup-presets.",
     )
     _add_pretty_arg(validate_p)
+
+    pinout_p = dom["board"].add_parser(
+        "pinout",
+        help="Extract universal schematic pinout and netlist (KV-cache canonical JSON/CSV).",
+    )
+    pinout_p.add_argument(
+        "board",
+        type=Path,
+        help="Input .epro2, .eprj3, .esch2, EDA netlist .json, or PCB file.",
+    )
+    pinout_p.add_argument(
+        "--format",
+        choices=("compact_json", "csv"),
+        default="compact_json",
+        help="Output payload format (default: compact_json).",
+    )
+    pinout_p.add_argument(
+        "--designators",
+        type=str,
+        default=None,
+        help="Comma-separated component designators filter (e.g. U1,J1).",
+    )
+    pinout_p.add_argument(
+        "--nets",
+        type=str,
+        default=None,
+        help="Comma-separated net names filter.",
+    )
+    pinout_p.add_argument(
+        "--net-class",
+        choices=("ground", "power", "diff_pair", "bus_signal", "signal", "auto_net"),
+        default=None,
+        help="Filter by universal net class.",
+    )
+    pinout_p.add_argument("--offset", type=int, default=0, help="Pin pagination offset.")
+    pinout_p.add_argument("--limit", type=int, default=200, help="Maximum pins returned per slice.")
+    pinout_p.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="Optional output .csv or .json file path for full export.",
+    )
+    pinout_p.add_argument(
+        "--force", action="store_true", help="Overwrite output file if it already exists."
+    )
+    _add_pretty_arg(pinout_p)
 
     analyze_p = dom["power"].add_parser(
         "solve",
@@ -1675,6 +1723,49 @@ def main(argv: list[str] | None = None) -> int:
                 layer_count=args.layer_count,
             )
             print(dumps_canonical(result, pretty=pretty))
+            return 0
+        if args.command == "pinout":
+            from eprjphys.adapters.jlc_schematic import extract_project_pinout
+            from eprjphys.core.pinout import slice_pinout
+
+            if args.output is not None:
+                _refuse_overwrite(
+                    args.output, force=bool(getattr(args, "force", False)), flag="-o/--output"
+                )
+            netlist = extract_project_pinout(args.board)
+            if args.output is not None:
+                args.output.parent.mkdir(parents=True, exist_ok=True)
+                if args.output.suffix.lower() == ".csv":
+                    args.output.write_text(netlist.to_csv(), encoding="utf-8")
+                else:
+                    args.output.write_text(
+                        dumps_canonical(netlist.to_canonical_dict(), pretty=True) + "\n",
+                        encoding="utf-8",
+                    )
+            if args.format == "csv" and args.output is None:
+                sliced = slice_pinout(
+                    netlist,
+                    designators=_parse_csv_refs(args.designators),
+                    nets=_parse_csv_refs(args.nets),
+                    net_class=args.net_class,
+                    offset=args.offset,
+                    limit=args.limit,
+                    fmt="csv",
+                )
+                print(sliced["csv"], end="")
+            else:
+                result = slice_pinout(
+                    netlist,
+                    designators=_parse_csv_refs(args.designators),
+                    nets=_parse_csv_refs(args.nets),
+                    net_class=args.net_class,
+                    offset=args.offset,
+                    limit=args.limit,
+                    fmt=args.format,
+                )
+                if args.output is not None:
+                    result["exported_path"] = str(args.output)
+                print(dumps_canonical(result, pretty=pretty))
             return 0
         if args.command == "analyze":
             result = _cmd_analyze(

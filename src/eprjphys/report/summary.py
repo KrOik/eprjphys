@@ -437,7 +437,7 @@ def describe_via(
         fix = (
             f"建议在该过孔 ({x_mm:.2f}, {y_mm:.2f}) mm 附近同网络铜皮上"
             f"并联至少 {add_n} 个同规格过孔分流，"
-            "或在「一键补过孔」标签页直接勾选并自动添加。"
+            "或在「缝合地过孔」标签页直接勾选并自动添加。"
         )
         fix_steps = [
             f"在 {pos} 这个过孔旁边的 {net} 铜皮上，再并联 {add_n} 个孔径 {drill_mm:.2f} mm 的过孔",
@@ -517,8 +517,18 @@ def describe_return_path(
             f"建议微调 {net} 走线使其全程位于完整 {stitch} 覆铜正上方；"
             f"若无法改线，请在跨缝附近放置 {stitch} 缝合过孔或跨缝高频去耦电容（如 100nF）。"
         )
+        ref_low = ref_layer.lower()
+        is_ref_gnd = (
+            any(tok in ref_low for tok in ("gnd", "vss", "ground", "agnd", "dgnd"))
+            or "地" in ref_cn
+        )
+        primary_step = (
+            f"首选：挪动 {net} 走线，让它全程走在 {ref_cn} 完整铜皮正上方"
+            if is_ref_gnd
+            else f"首选：将 {net} 走线换至紧邻参考地（{stitch}）的走线层，或避开 {ref_cn} 铜皮缝隙"
+        )
         fix_steps = [
-            f"首选：挪动 {net} 走线，让它全程走在{ref_cn}完整的 {stitch} 铜皮正上方",
+            primary_step,
             (
                 f"改不了线时：在 {stitch_pos} 附近加 {stitch} 缝合过孔，把缝隙两边的地连起来"
                 if stitch_pos
@@ -738,7 +748,7 @@ def build_overall_assessment(
         issues.append(f"{overloaded_vias_count} 个过孔超载")
         actions.append(
             "在过载过孔旁并联同网络过孔分流"
-            + ("（可直接使用「一键补过孔」自动放置）。" if proposed_patches_count > 0 else "。")
+            + ("（可直接使用「缝合地过孔」自动放置）。" if proposed_patches_count > 0 else "。")
         )
     elif warning_vias_count > 0:
         issues.append(f"{warning_vias_count} 个过孔载流接近上限")
@@ -762,8 +772,14 @@ def build_overall_assessment(
             f"（占 {voltage_v:.2f}V 的 {drop_pct:.2f}%），未发现过孔超载或严重瓶颈。"
         )
     else:
+        rail_ok = drop_sev == "ok" and j_sev == "ok" and t_sev == "ok" and via_sev == "ok"
         prefix = "发现高风险项需整改：" if health_level == "error" else "发现需关注项："
-        overall_summary = f"网络 {net} {prefix}" + "；".join(issues) + "。"
+        if rail_ok and split_crossings_count > 0:
+            overall_summary = (
+                f"电源网络 {net} 压降与温升正常；全板回流{prefix}" + "；".join(issues) + "。"
+            )
+        else:
+            overall_summary = f"网络 {net} {prefix}" + "；".join(issues) + "。"
 
     return {
         "health_level": health_level,

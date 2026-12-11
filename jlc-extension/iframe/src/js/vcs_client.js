@@ -292,7 +292,7 @@
     if (!o.keepAlert) state.vcs.conflictAlert = null;
     if (!o.silent) notifyVcsUpdated('refresh-start');
     try {
-      const body = { repo_root: repoRoot };
+      const body = { repo_root: repoRoot, include_git: true };
       if (state.vcs.boardPath && state.vcs.boardPath.trim()) {
         body.board_path = state.vcs.boardPath.trim();
       }
@@ -307,6 +307,10 @@
       state.vcs.locks = Array.isArray(st.locks) ? st.locks : [];
       state.vcs.branches = Array.isArray(st.branches) ? st.branches : [];
       state.vcs.tags = Array.isArray(st.tags) ? st.tags : [];
+      if (st.git_revision && typeof st.git_revision === 'object') {
+        state.gitRevision = st.git_revision;
+        state.vcs.gitRevision = st.git_revision;
+      }
 
       const lockInfo = vcsGetActiveLockState();
       if (lockInfo.status === 'mine' && lockInfo.lock && lockInfo.lock.lock_id) {
@@ -744,12 +748,24 @@
     const o = opts && typeof opts === 'object' ? opts : {};
     if (o.target) state.vcs.ciTarget = o.target;
     state.vcs.ciBusy = true;
+    state.vcs.ciJobId = null;
+    state.vcs.ciProgress = {
+      state: 'running',
+      current_stage_index: 0,
+      total_stages: 6,
+      current_stage: 'integrity',
+      current_stage_id: 'S0:integrity',
+      completed_stages: 0,
+      percent: 0,
+      stages: [],
+    };
     notifyVcsUpdated('ci-start');
     try {
       const repoRoot = String(state.vcs.repoRoot || '').trim();
       const body = {
         target: state.vcs.ciTarget || 'pr-fast',
         include_emitters: true,
+        async_job: true,
       };
       if (boardPath) body.board_path = boardPath;
       if (state.boardToken) body.board_token = state.boardToken;
@@ -760,24 +776,59 @@
       if (state.vcs.headCommit && state.vcs.headCommit.commit_id) {
         body.commit_id = state.vcs.headCommit.commit_id;
       }
-      const resp = await bridgeRequest('/api/v1/ci/run', 'POST', body, { timeoutMs: 180000 });
-      state.vcs.ciReport = resp.report || null;
-      state.vcs.ciEmitters = resp.emitters || null;
-      if (resp.provenance && state.vcs.ciReport && !state.vcs.ciReport.provenance) {
-        state.vcs.ciReport.provenance = resp.provenance;
+      const initResp = await bridgeRequest('/api/v1/ci/run', 'POST', body, { timeoutMs: 180000 });
+      let finalResp = initResp;
+      if (initResp && initResp.job_id && initResp.status === 'running' && !initResp.report) {
+        state.vcs.ciJobId = initResp.job_id;
+        if (initResp.progress && typeof initResp.progress === 'object') {
+          state.vcs.ciProgress = initResp.progress;
+        }
+        notifyVcsUpdated('ci-progress');
+        const pollDeadline = Date.now() + 240000;
+        while (Date.now() < pollDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          const pollResp = await bridgeRequest(
+            '/api/v1/ci/progress?job_id=' + encodeURIComponent(initResp.job_id),
+            'GET',
+            null,
+            { timeoutMs: 15000 }
+          );
+          if (pollResp && pollResp.progress && typeof pollResp.progress === 'object') {
+            state.vcs.ciProgress = pollResp.progress;
+            notifyVcsUpdated('ci-progress');
+          }
+          if (!pollResp || pollResp.status === 'running') {
+            continue;
+          }
+          if (pollResp.status === 'error') {
+            throw new Error(pollResp.error || '多阶段硬件签核执行失败');
+          }
+          finalResp = pollResp;
+          break;
+        }
+        if (!finalResp || finalResp.status === 'running') {
+          throw new Error('签核进度轮询超时，请稍后重试。');
+        }
+      }
+      state.vcs.ciReport = (finalResp && finalResp.report) || null;
+      state.vcs.ciEmitters = (finalResp && finalResp.emitters) || null;
+      if (finalResp && finalResp.provenance && state.vcs.ciReport && !state.vcs.ciReport.provenance) {
+        state.vcs.ciReport.provenance = finalResp.provenance;
       }
       const lvl = (state.vcs.ciReport && state.vcs.ciReport.signoff && state.vcs.ciReport.signoff.level)
         || String((state.vcs.ciReport && state.vcs.ciReport.status) || 'unknown').toLowerCase();
-      showBanner('签核流水线 [' + body.target + '] 已完成。', (lvl === 'fail' || lvl === 'error') ? 'err' : (lvl === 'warn' ? 'warn' : 'ok'));
+      showBanner('签核流水线 [' + checkTargetLabel(body.target) + '] 已完成。', (lvl === 'fail' || lvl === 'error') ? 'err' : (lvl === 'warn' ? 'warn' : 'ok'));
       if (repoRoot && state.vcs.initialized) {
         await vcsRefreshAll({ silent: true, keepAlert: true });
       }
-      return resp;
+      return finalResp;
     } catch (err) {
       showErrorBanner(err, '运行多阶段硬件签核失败');
       return null;
     } finally {
       state.vcs.ciBusy = false;
+      state.vcs.ciJobId = null;
+      state.vcs.ciProgress = null;
       notifyVcsUpdated('ci-end');
     }
   }

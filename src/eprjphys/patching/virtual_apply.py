@@ -139,6 +139,30 @@ def _apply_widen_trace(board: BoardGeometry, patch: AdditivePatch) -> str | None
     if new_width is None or new_width <= 0.0:
         return "invalid_width"
 
+    raw_segments = params.get("segments_mm")
+    if isinstance(raw_segments, (list, tuple)) and len(raw_segments) > 1:
+        matched_indices: list[int] = []
+        seen: set[int] = set()
+        for seg in raw_segments:
+            if not isinstance(seg, (list, tuple)) or len(seg) < 2:
+                continue
+            seg_params = {"start_mm": seg[0], "end_mm": seg[1]}
+            seg_idx = _find_trace_index(board.traces, patch.net, patch.layer, seg_params)
+            if seg_idx is not None and seg_idx not in seen:
+                seen.add(seg_idx)
+                matched_indices.append(seg_idx)
+        if matched_indices:
+            for seg_idx in matched_indices:
+                old = board.traces[seg_idx]
+                board.traces[seg_idx] = TraceSegment(
+                    net=old.net,
+                    layer=old.layer,
+                    start_mm=old.start_mm,
+                    end_mm=old.end_mm,
+                    width_mm=new_width,
+                )
+            return None
+
     idx = _find_trace_index(board.traces, patch.net, patch.layer, params)
     if idx is None:
         return "trace_not_found"

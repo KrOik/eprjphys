@@ -36,10 +36,8 @@
         const layersCount = Array.isArray(s.layers)
           ? s.layers.length
           : ((s.counts && s.counts.copper_layers) || s.copper_layer_count || 0);
-        const railCnt = Array.isArray(state.rails) ? state.rails.length : 0;
         const layerPart = layersCount ? (' · ' + layersCount + '层') : '';
-        const railPart = railCnt ? (' · ' + railCnt + '轨') : '';
-        boardEl.textContent = (c.board.displayName || 'PCB') + layerPart + railPart;
+        boardEl.textContent = (c.board.displayName || 'PCB') + layerPart;
         boardEl.title = boardEl.textContent;
       } else if (c.board.displayName) {
         boardEl.textContent = c.board.displayName;
@@ -52,13 +50,17 @@
 
     const revEl = $('ctxRevisionChip');
     if (revEl) {
-      const br = c.revision.branch;
-      const sha = c.revision.sha ? c.revision.sha.slice(0, 7) : '';
-      const dot = c.revision.dirty ? '<span class="eds-dirty-dot" title="工作区有未提交改动"></span>' : '';
-      if (br || sha) {
-        revEl.innerHTML = '<span class="mono">' + escapeHtml((br || 'HEAD') + (sha ? (' @' + sha) : '')) + '</span>' + dot;
+      const gitRev = state.gitRevision || (state.vcs && state.vcs.gitRevision) || null;
+      const br = (gitRev && gitRev.branch) || c.revision.branch || '';
+      const sha = (gitRev && gitRev.short_commit) || (c.revision.sha ? c.revision.sha.slice(0, 7) : '');
+      const isDirty = Boolean((gitRev && gitRev.dirty) || c.revision.dirty);
+      const dot = isDirty ? '<span class="eds-dirty-dot" title="当前分支有未提交改动"></span>' : '';
+      if (gitRev && gitRev.display) {
+        revEl.innerHTML = '<span class="mono">' + escapeHtml(gitRev.display) + '</span>';
+      } else if (br || sha) {
+        revEl.innerHTML = '<span class="mono">' + escapeHtml((br || 'HEAD') + (sha ? (' @' + sha) : '') + (isDirty ? '*' : '')) + '</span>';
       } else {
-        revEl.innerHTML = '<span>工作区</span>' + dot;
+        revEl.innerHTML = '<span class="mono">HEAD (未提交)</span>' + dot;
       }
     }
 
@@ -97,20 +99,14 @@
       }
     }
 
-    const freshEl = $('ctxFreshnessChip');
-    if (freshEl) {
-      if (c.freshness.stale) {
-        freshEl.className = 'eds-ctx-chip stale';
-        freshEl.textContent = '⚠ 已过期';
-        freshEl.title = c.freshness.stale;
-      } else if (c.freshness.hasResult) {
-        freshEl.className = 'eds-ctx-chip';
-        freshEl.textContent = EDS.formatSourceChip(c.freshness.source, c.freshness.computedAt);
-        freshEl.title = '当前分析结果来源与时间';
+    const staleEl = $('ctxStaleChip');
+    if (staleEl) {
+      if (state.boardDirty) {
+        staleEl.style.display = '';
+        staleEl.textContent = '⚠ 画布已变更';
+        staleEl.title = c.freshness.stale || '画布已修改，请重新同步并检查';
       } else {
-        freshEl.className = 'eds-ctx-chip';
-        freshEl.textContent = '尚无结果';
-        freshEl.title = '尚未运行电热分析';
+        staleEl.style.display = 'none';
       }
     }
   }

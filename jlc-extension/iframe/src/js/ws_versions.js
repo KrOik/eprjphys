@@ -436,15 +436,16 @@
           const isSel = sel && sel.ws === 'versions' && sel.kind === 'workdir';
           const statusLbl = r.isDirty ? '未提交改动' : '与 HEAD 一致';
           const boardLbl = ctx.board.displayName || '当前板卡';
+          const revLabel = EDS.formatRevisionChip(null);
           return '<div class="wsv-row is-workdir' + (r.isDirty ? ' is-dirty' : '') + (isSel ? ' selected' : '') + '" data-row-kind="workdir" tabindex="0" role="button">' +
             '<div class="wsv-row-top">' +
               (r.isDirty
-                ? '<span class="wsv-pill pill-dirty">● 工作区改动</span>'
-                : '<span class="wsv-pill">工作区</span>') +
+                ? '<span class="wsv-pill pill-dirty mono">● ' + escapeHtml(revLabel) + '</span>'
+                : '<span class="wsv-pill mono">' + escapeHtml(revLabel) + '</span>') +
               '<span class="wsv-row-msg">' + escapeHtml(boardLbl + ' · ' + statusLbl) + '</span>' +
             '</div>' +
             '<div class="wsv-row-meta">' +
-              '<span>' + escapeHtml(r.isDirty ? '建议提交快照以保存当前设计状态' : '当前工作文件与最新提交一致') + '</span>' +
+              '<span>' + escapeHtml(r.isDirty ? '建议提交快照以保存当前设计状态' : '当前设计文件与最新提交一致') + '</span>' +
             '</div>' +
           '</div>';
         }
@@ -643,7 +644,7 @@
           label: tagPrefix + shortSha(oc.commit_id) + ' ' + String(oc.message || '').slice(0, 20),
         });
       }
-      optList.push({ val: '__WORKDIR__', label: '当前工作区 (' + (ctx.board.displayName || 'board') + ')' });
+      optList.push({ val: '__WORKDIR__', label: EDS.formatRevisionChip(null) + ' (' + (ctx.board.displayName || 'board') + ')' });
       if (!compareTargetRef || compareTargetRef === cid || !optList.some((o) => o.val === compareTargetRef)) {
         compareTargetRef = optList.length > 0 ? optList[0].val : '__WORKDIR__';
       }
@@ -678,17 +679,19 @@
       const isDirty = Boolean(ctx.revision.dirty);
       const boardName = ctx.board.displayName || '未指定板文件';
       const headSha = ctx.revision.sha;
+      const revLabel = EDS.formatRevisionChip(null);
       const bodyHtml =
         '<dl class="eds-ins-kv">' +
           '<dt>当前板卡</dt><dd>' + escapeHtml(boardName) + '</dd>' +
-          '<dt>工作区状态</dt><dd>' + (isDirty ? '<span class="badge warn">有未提交改动</span>' : '<span class="badge ok">与 HEAD 一致</span>') + '</dd>' +
+          '<dt>当前版本</dt><dd class="mono">' + escapeHtml(revLabel) + '</dd>' +
+          '<dt>修改状态</dt><dd>' + (isDirty ? '<span class="badge warn">有未提交改动</span>' : '<span class="badge ok">与 HEAD 一致</span>') + '</dd>' +
           '<dt>基于提交</dt><dd class="mono">' + escapeHtml(headSha ? shortSha(headSha) : '尚无提交') + '</dd>' +
         '</dl>' +
         '<div class="eds-ins-actions">' +
           '<button type="button" class="btn btn-xs" id="btnWsvInsCommitFromWorkdir"' + (ctx.lock.status !== 'mine' ? ' disabled title="请先签出（加锁）"' : '') + '>提交快照</button>' +
           (headSha ? '<button type="button" class="btn btn-xs" id="btnWsvInsCompareWorkdir">与 HEAD 对比</button>' : '') +
         '</div>';
-      return EDS.InspectorSection('当前工作区', bodyHtml);
+      return EDS.InspectorSection('当前版本状态', bodyHtml);
     }
 
     function renderLockInspector(ctx) {

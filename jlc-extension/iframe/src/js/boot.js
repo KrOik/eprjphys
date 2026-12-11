@@ -8,50 +8,40 @@
     renderParseWarningsBar();
   });
   $('btnCheck').addEventListener('click', handleCheckBridge);
-  $('btnOtaCheck').addEventListener('click', async () => {
-    const res = await otaController.check();
-    if (res.swapped) {
-      showBanner('OTA 热更新已切换到新版本 ' + res.revision.slice(0, 12) + '（试用期 probation，完成一次任务后自动确认）。', 'ok');
-    } else if (res.unchanged) {
-      showBanner('当前任务模块已是最新版本。', 'info');
-    } else if (res.skipped) {
-      showBanner('已跳过曾回滚的异常版本 (' + res.reason + ')。', 'warn');
-    } else if (res.deferred) {
-      showBanner('当前有任务运行中，热更新已延后到空闲时切换。', 'warn');
-    } else {
-      showBanner('OTA 检查未更新: ' + (res.error || res.state || 'unknown'), res.state === 'unsupported' ? 'warn' : 'err');
-    }
-  });
-  $('btnOtaRollback').addEventListener('click', () => {
-    try {
-      const st = otaController.rollback();
-      showBanner('已回滚任务模块至上一版本，原异常哈希已加入本次会话拒绝列表。状态: ' + st.state, 'warn');
-    } catch (err) {
-      showBanner('OTA 回滚失败: ' + (err.message || err), 'err');
-    }
-  });
-  $('btnReadPcb').addEventListener('click', handleReadCurrentPcb);
-  $('btnReloadDirty').addEventListener('click', async () => {
-    if (state.boardDirty && state.lastBeforeSnapshot && hasEda()) {
-      try {
-        await runPostPatchAutoRecheck(state.lastBeforeSnapshot, state.lastBeforeSnapshot.appliedPatches || []);
-        return;
-      } catch (err) {
-        showErrorBanner(err, '改板后自动复检失败');
-      }
-    }
-    handleReadCurrentPcb();
-  });
-  $('btnLocalFile').addEventListener('click', () => $('fileInput').click());
   $('fileInput').addEventListener('change', handleLocalFileChange);
   $('railSelect').addEventListener('change', syncRailInputs);
   $('inputVoltage').addEventListener('change', () => AppStore.refresh());
   $('inputCurrent').addEventListener('change', () => AppStore.refresh());
-  $('btnScanRails').addEventListener('click', handleScanAllRails);
-  $('btnAnalyze').addEventListener('click', () => handleAnalyze({ forceRefresh: false }));
-  $('btnForceRefresh').addEventListener('click', () => handleAnalyze({ forceRefresh: true }));
+  if ($('btnScanRails')) $('btnScanRails').addEventListener('click', handleScanAllRails);
+  if ($('btnAnalyze')) $('btnAnalyze').addEventListener('click', () => handleAnalyze({ forceRefresh: false }));
   $('btnClearHighlight').addEventListener('click', handleClearHighlightClick);
   $('btnCloseBanner').addEventListener('click', hideBanner);
+
+  if ($('btnCanvasFit')) {
+    $('btnCanvasFit').addEventListener('click', () => {
+      if (typeof fitPcbCanvasView === 'function') fitPcbCanvasView();
+    });
+  }
+  if ($('chkShowHeatmapOverlay')) {
+    $('chkShowHeatmapOverlay').addEventListener('change', (ev) => {
+      state.showHeatmapOverlay = Boolean(ev.target.checked);
+      if (typeof setPcbOverlayVisible === 'function') setPcbOverlayVisible(state.showHeatmapOverlay);
+    });
+  }
+  [
+    ['chkHlModified', 'modifiedPoints'],
+    ['chkHlComponents', 'components'],
+    ['chkHlCopper', 'copper'],
+    ['chkHlVias', 'vias'],
+  ].forEach(([elId, cat]) => {
+    const el = $(elId);
+    if (!el) return;
+    el.addEventListener('change', (ev) => {
+      const enabled = Boolean(ev.target.checked);
+      if (state.highlightFilters) state.highlightFilters[cat] = enabled;
+      if (typeof setPcbHighlightCategory === 'function') setPcbHighlightCategory(cat, enabled);
+    });
+  });
 
   $('btnAdvToggle').addEventListener('click', () => {
     state.advOpen = !state.advOpen;
@@ -108,6 +98,17 @@
     }
     scheduleHeatmapRender();
   });
+  if (typeof bindDesignRulesModal === 'function') {
+    bindDesignRulesModal();
+  }
+  if ($('chkHidePassed')) {
+    $('chkHidePassed').checked = Boolean(state.hidePassed);
+    $('chkHidePassed').addEventListener('change', (ev) => {
+      state.hidePassed = Boolean(ev.target.checked);
+      renderRightPane();
+      scheduleHeatmapRender();
+    });
+  }
 
   $('bridgeUrl').addEventListener('change', () => {
     try {
@@ -151,18 +152,29 @@
       $('hoverReadout').textContent = '悬停查看坐标与数值；单击选中，双击在嘉立创 EDA 中定位并高亮';
       return;
     }
-    const hit = state.showPatchOverlay ? hitTestCanvasPatch(pt.px, pt.py) : null;
+    const hit = hitTestCanvasPatch(pt.px, pt.py);
     if (hit) {
       canvas.style.cursor = 'pointer';
-      if (state.hoveredPatchId !== hit.patch.patch_id) {
-        state.hoveredPatchId = hit.patch.patch_id;
+      const hoverKey = hit.hoverKey || (hit.patch && hit.patch.patch_id) || null;
+      if (state.hoveredPatchId !== hoverKey) {
+        state.hoveredPatchId = hoverKey;
         scheduleHeatmapRender();
       }
       showCanvasPatchTooltip(hit, pt.px, pt.py);
-      const kindLabel = hit.patch.kind_label || translatePatchKind(hit.patch.kind);
-      $('hoverReadout').textContent =
-        '候选补孔 P' + (hit.idx + 1) + ' (' + kindLabel + ') | ' + (hit.patch.net || '') +
-        ' @ (' + hit.xMm.toFixed(2) + ', ' + hit.yMm.toFixed(2) + ') mm | 点击聚焦补孔列表';
+      if (hit.kind === 'split' && hit.item) {
+        const sp = hit.item;
+        $('hoverReadout').textContent =
+          '地平面跨分割 ' + (sp.net || '') + ' @ (' + hit.xMm.toFixed(2) + ', ' + hit.yMm.toFixed(2) + ') mm | 单击选中，双击在 EDA 定位';
+      } else if (hit.kind === 'hotspot' && hit.item) {
+        const hs = hit.item;
+        $('hoverReadout').textContent =
+          '热点 #' + (hs.rank || (hit.idx + 1)) + ' (' + fmtNum(hs.drop_mv, 1) + ' mV) @ (' + hit.xMm.toFixed(2) + ', ' + hit.yMm.toFixed(2) + ') mm | 单击选中，双击在 EDA 定位';
+      } else if (hit.patch) {
+        const kindLabel = hit.patch.kind_label || translatePatchKind(hit.patch.kind);
+        $('hoverReadout').textContent =
+          '候选修改 P' + (hit.idx + 1) + ' (' + kindLabel + ') | ' + (hit.patch.net || '') +
+          ' @ (' + hit.xMm.toFixed(2) + ', ' + hit.yMm.toFixed(2) + ') mm | 单击聚焦列表，双击在 EDA 定位';
+      }
       return;
     }
     if (state.hoveredPatchId != null) {
@@ -192,7 +204,7 @@
   function heatmapHitAt(ev) {
     const pt = canvasEventToCoords(ev);
     if (!pt) return null;
-    const hit = state.showPatchOverlay ? hitTestCanvasPatch(pt.px, pt.py) : null;
+    const hit = hitTestCanvasPatch(pt.px, pt.py);
     return { pt, hit };
   }
 
@@ -201,15 +213,69 @@
     if (!r) return;
     const { pt, hit } = r;
     if (hit) {
-      const p = hit.patch;
-      const targetId = 'patch_' + (p.patch_id || hit.idx);
-      switchRightTab('patches');
-      AppStore.select({ ws: 'physics', kind: 'patch', id: targetId, item: p, label: 'P' + (hit.idx + 1) + ' ' + (p.kind_label || translatePatchKind(p.kind)) });
-      const row = $('rightBody') && $('rightBody').querySelector('tr[data-target-id="' + targetId.replace(/"/g, '\\"') + '"]');
-      if (row && typeof row.scrollIntoView === 'function') {
-        row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      if (hit.kind === 'split' && hit.item) {
+        const sp = hit.item;
+        const targetId = hit.hoverKey || ('sp_' + hit.idx + '_' + (sp.net || ''));
+        switchRightTab('splits');
+        state.activeTarget = {
+          id: targetId,
+          net: sp.net || '',
+          layer: sp.layer || null,
+          xMm: hit.xMm,
+          yMm: hit.yMm,
+          label: sp.kind_label || translateSplitKind(sp.kind),
+        };
+        selectFinding(sp, targetId, 'split');
+        syncActiveRowHighlight();
+        scheduleHeatmapRender();
+        const row = $('rightBody') && $('rightBody').querySelector('tr[data-target-id="' + targetId.replace(/"/g, '\\"') + '"]');
+        if (row && typeof row.scrollIntoView === 'function') {
+          row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+        return;
       }
-      return;
+      if (hit.kind === 'hotspot' && hit.item) {
+        const hs = hit.item;
+        const targetId = hit.hoverKey || ('hs_' + (hs.rank || (hit.idx + 1)) + '_' + (hs.layer || ''));
+        switchRightTab('hotspots');
+        state.activeTarget = {
+          id: targetId,
+          net: hs.net || '',
+          layer: hs.layer || null,
+          xMm: hit.xMm,
+          yMm: hit.yMm,
+          label: '热点 #' + (hs.rank || (hit.idx + 1)),
+        };
+        selectFinding(hs, targetId, 'hotspot');
+        syncActiveRowHighlight();
+        scheduleHeatmapRender();
+        const row = $('rightBody') && $('rightBody').querySelector('tr[data-target-id="' + targetId.replace(/"/g, '\\"') + '"]');
+        if (row && typeof row.scrollIntoView === 'function') {
+          row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+        return;
+      }
+      if (hit.patch) {
+        const p = hit.patch;
+        const targetId = 'patch_' + (p.patch_id || hit.idx);
+        switchRightTab('patches');
+        state.activeTarget = {
+          id: targetId,
+          net: p.net || '',
+          layer: p.layer || null,
+          xMm: hit.xMm,
+          yMm: hit.yMm,
+          label: 'P' + (hit.idx + 1) + ' ' + (p.kind_label || translatePatchKind(p.kind)),
+        };
+        AppStore.select({ ws: 'physics', kind: 'patch', id: targetId, item: p, label: state.activeTarget.label });
+        syncActiveRowHighlight();
+        scheduleHeatmapRender();
+        const row = $('rightBody') && $('rightBody').querySelector('tr[data-target-id="' + targetId.replace(/"/g, '\\"') + '"]');
+        if (row && typeof row.scrollIntoView === 'function') {
+          row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+        return;
+      }
     }
     $('hoverReadout').textContent =
       '已选 (' + pt.xMm.toFixed(2) + ', ' + pt.yMm.toFixed(2) + ') mm · 双击在 PCB 中定位';
@@ -220,14 +286,34 @@
     if (!r) return;
     const { pt, hit } = r;
     if (hit) {
-      const p = hit.patch;
-      locateInEda(p.net, p.zoom_box_mil, p.x_mil, p.y_mil, {
-        targetId: 'patch_' + (p.patch_id || hit.idx),
-        xMm: hit.xMm,
-        yMm: hit.yMm,
-        label: '候选补孔 P' + (hit.idx + 1) + ' · ' + (p.kind_label || translatePatchKind(p.kind)),
-      });
-      return;
+      if (hit.kind === 'split' && hit.item) {
+        locateTarget(hit.item, {
+          net: hit.item.net,
+          targetId: hit.hoverKey,
+          layer: hit.item.layer,
+          label: hit.item.kind_label || translateSplitKind(hit.item.kind),
+        });
+        return;
+      }
+      if (hit.kind === 'hotspot' && hit.item) {
+        const netName = (state.analysis && state.analysis.summary && state.analysis.summary.net) || $('railSelect').value;
+        locateTarget(hit.item, {
+          net: hit.item.net || netName,
+          targetId: hit.hoverKey,
+          layer: hit.item.layer,
+          label: '热点 #' + (hit.item.rank || (hit.idx + 1)),
+        });
+        return;
+      }
+      if (hit.patch) {
+        const p = hit.patch;
+        locateTarget(p, {
+          net: p.net,
+          targetId: 'patch_' + (p.patch_id || hit.idx),
+          label: '候选修改 P' + (hit.idx + 1) + ' · ' + (p.kind_label || translatePatchKind(p.kind)),
+        });
+        return;
+      }
     }
     const netName = (state.analysis && state.analysis.summary && state.analysis.summary.net) || $('railSelect').value;
     locateInEda(netName, null, pt.xMil, pt.yMil, {
@@ -285,7 +371,6 @@
   if (stampEl) {
     stampEl.textContent = '[' + BUILD_STAMP + ']';
   }
-  renderOtaStatus();
 
   let initialWs = 'physics';
   try {
@@ -317,11 +402,18 @@
         const buildSuffix = data.build_stamp ? ' · ' + data.build_stamp : '';
         applyDefaultOwnerFromHealth(data);
         setConnStatus(true, '已连接 v' + (data.version || '0.1.0') + buildSuffix, data);
+        if (data && typeof data.ota_revision === 'string' && data.ota_revision.trim()) {
+          const nextOtaRev = data.ota_revision.trim();
+          if (nextOtaRev !== state.lastHealthOtaRevision) {
+            state.lastHealthOtaRevision = nextOtaRev;
+            otaController.check().catch(() => {});
+          }
+        }
         bridgeRequest('/api/v1/metrics/catalog', 'GET', null, { timeoutMs: 6000 })
           .then((cat) => AppStore.setMetricCatalog(cat))
           .catch(() => { /* keep built-in fallback catalog */ });
         if (hasEda()) {
-          // Reading the open PCB is cheap and read-only; solving is opt-in (settings drawer).
+          // Auto-read and auto-check on open/switch is enabled by default (configurable in settings).
           autoLoadOpenPcbIfReady({
             auto: true,
             silent: Boolean(o.silent),

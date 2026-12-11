@@ -119,27 +119,21 @@
       ? ' · 回路总压降 ' + fmtNum(s.loop_drop_mv, 1) + ' mV'
       : '';
     const roiNote = data.roi_refinement ? ' · 已完成热点区域精算' : '';
-    const sourceTag = origin === 'client'
-      ? '本地缓存命中'
-      : (origin === 'server_memory' || origin === 'server_disk')
-        ? '服务端缓存命中'
-        : (s.elapsed_ms != null && Number.isFinite(Number(s.elapsed_ms))
-            ? ('计算完成 · ' + fmtNum(s.elapsed_ms, 0) + ' ms')
-            : '计算完成');
     const vPct = computeDropPct(s);
     const pctStr = vPct != null ? ' (' + vPct.toFixed(1) + '%)' : '';
     const level = s.health_level === 'error' ? 'warn' : 'ok';
     showBanner(
-      sourceTag + '：' + net + ' 最大压降 ' + fmtNum(s.max_drop_mv, 1) + ' mV' + pctStr + loopNote + roiNote + skipNote + coarsenNote,
+      '检查完成：' + net + ' 最大压降 ' + fmtNum(s.max_drop_mv, 1) + ' mV' + pctStr + loopNote + roiNote + skipNote + coarsenNote,
       level
     );
   }
 
   async function handleAnalyze(opts) {
-    const forceRefresh = Boolean(opts && opts.forceRefresh);
+    const forceRefresh = Boolean((opts && opts.forceRefresh) || state.rulesDirty);
+    state.rulesDirty = false;
     if (state.txRunning || state.analysisRun) return;
     if (!state.boardToken) {
-      showBanner('请先点击「读取当前 PCB」或「打开本地文件...」导入工程。', 'warn');
+      showBanner('请先点击右上角「同步并检查」或「打开本地文件...」导入工程。', 'warn');
       return;
     }
     const net = $('railSelect').value;
@@ -190,8 +184,7 @@
       if (button) button.textContent = analysisProgressLabel(run);
     };
     const ticker = setInterval(tick, 1000);
-    $('btnAnalyze').disabled = true;
-    $('btnForceRefresh').disabled = true;
+    if ($('btnAnalyze')) $('btnAnalyze').disabled = true;
     state.activeBusyTasks += 1;
     AppStore.refresh();
     const modeTags = [];
@@ -205,6 +198,7 @@
     );
 
     const runRequest = async () => {
+      const ruleOverrides = typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload() : null;
       const payload = Object.assign(
         {
           board_token: state.boardToken,
@@ -219,6 +213,8 @@
           top_n: DEFAULT_TOP_N,
           force_refresh: forceRefresh,
           include_timing: true,
+          ambient_temp_c: ruleOverrides && Number.isFinite(ruleOverrides.ambient_temp_c) ? ruleOverrides.ambient_temp_c : 25.0,
+          rule_overrides: ruleOverrides || undefined,
         },
         overrides
       );
@@ -281,8 +277,7 @@
       state.analysisRun = null;
       state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
       if (!state.txRunning && reqGen === state.requestGen) {
-        $('btnAnalyze').disabled = !state.boardToken || state.rails.length === 0;
-        $('btnForceRefresh').disabled = !state.boardToken || state.rails.length === 0;
+        if ($('btnAnalyze')) $('btnAnalyze').disabled = !state.boardToken || state.rails.length === 0;
       }
       AppStore.refresh();
     }
@@ -296,5 +291,5 @@
   function cancelAnalysis() {
     if (!state.analysisRun) return;
     state.analysisRun.controller.abort();
-    showBanner('已取消等待。可以调整条件后重新运行检查。', 'info');
+    showBanner('已取消等待。可以调整条件后重新「同步并检查」。', 'info');
   }

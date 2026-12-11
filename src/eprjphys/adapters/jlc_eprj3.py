@@ -13,7 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from shapely.geometry import MultiPolygon, Polygon
+from shapely.geometry import LineString, MultiPolygon, Polygon
+from shapely.ops import polygonize, snap, unary_union
 from shapely.validation import make_valid
 
 from eprjphys.core.ir import (
@@ -21,6 +22,7 @@ from eprjphys.core.ir import (
     BoardOutline,
     Component,
     CopperPolygon,
+    FootprintGraphic,
     KeepoutRegion,
     NetInfo,
     Pad,
@@ -58,6 +60,7 @@ _PCB_RECORD_TYPES: frozenset[str] = frozenset(
     {
         "LAYER",
         "LAYER_PHYS",
+        "LAYER_FILL",
         "NET",
         "LINE",
         "ARC",
@@ -69,6 +72,7 @@ _PCB_RECORD_TYPES: frozenset[str] = frozenset(
         "POUR",
         "POURED",
         "FILL",
+        "TEARDROP",
         "REGION",
         "POLY",
         "META",
@@ -84,6 +88,8 @@ _DEFAULT_LAYER_NAMES: dict[int, str] = {
     11: "Board Outline Layer",
     12: "Multi-Layer",
 }
+_FOOTPRINT_GRAPHIC_TYPES = frozenset({"LINE", "ARC", "POLY", "FILL"})
+_FOOTPRINT_GRAPHIC_LAYERS = frozenset({3, 4, 48})  # Top/bottom silkscreen and component body
 
 _GND_NET_RE = re.compile(
     r"^(?:[ADP]?GND(?:_|\b|$)\w*|GND\w*|VSS\w*|COM)$",
@@ -429,6 +435,7 @@ def _parse_single_subpath(
     tokens: list[Any],
     unit_mil: float,
     max_chord_error_mm: float,
+    arc_angle_scale: float,
 ) -> tuple[Point2D, ...]:
     """Decode one JLC EDA path token array into Y-up mm vertices."""
     if not tokens:
@@ -467,7 +474,7 @@ def _parse_single_subpath(
             op = tok.upper()
             if op in ("ARC", "CARC"):
                 if i + 3 < n and pts:
-                    angle = float(tokens[i + 1])
+                    angle = float(tokens[i + 1]) * arc_angle_scale
                     end_pt = (float(tokens[i + 2]) * scale, float(tokens[i + 3]) * scale)
                     pts.extend(_tessellate_arc_mm(pts[-1], end_pt, angle, max_chord_error_mm))
                     i += 4
@@ -515,6 +522,8 @@ def _parse_path_list(
     raw_path: Any,
     unit_mil: float,
     max_chord_error_mm: float,
+    *,
+    arc_angle_scale: float = 1.0,
 ) -> list[tuple[Point2D, ...]]:
     """Decode either a single path token array or a list of subpaths."""
     if not isinstance(raw_path, list) or not raw_path:
@@ -523,11 +532,11 @@ def _parse_path_list(
         out: list[tuple[Point2D, ...]] = []
         for sub in raw_path:
             if isinstance(sub, list):
-                pts = _parse_single_subpath(sub, unit_mil, max_chord_error_mm)
+                pts = _parse_single_subpath(sub, unit_mil, max_chord_error_mm, arc_angle_scale)
                 if pts:
                     out.append(pts)
         return out
-    pts = _parse_single_subpath(raw_path, unit_mil, max_chord_error_mm)
+    pts = _parse_single_subpath(raw_path, unit_mil, max_chord_error_mm, arc_angle_scale)
     return [pts] if pts else []
 
 
@@ -613,9 +622,8 @@ def _rings_to_copper_polygons(
     b0 = bboxes[0]
     if all(_bbox_contains(b0, bi, tol=1.0e-3) for bi in bboxes[1:]):
         poly = Polygon(valid_rings[0], holes=valid_rings[1:])
-        if not poly.is_valid:
-            poly = make_valid(poly)
-        return _polygon_to_copper_polygons(poly, net=net, layer=layer)
+        if poly.is_valid:
+            return _polygon_to_copper_polygons(poly, net=net, layer=layer)
 
     # General nested contour path: sort by descending area and apply even-odd parity.
     polys = [Polygon(r) for r in valid_rings]
@@ -628,9 +636,8 @@ def _rings_to_copper_polygons(
     depths: list[int] = [0] * len(flat)
     parents: list[int | None] = [None] * len(flat)
     for i, poly in enumerate(flat):
-        rep = poly.representative_point()
         for j in range(i - 1, -1, -1):
-            if flat[j].covers(rep):
+            if flat[j].covers(poly):
                 parents[i] = j
                 depths[i] = depths[j] + 1
                 break
@@ -646,16 +653,34 @@ def _rings_to_copper_polygons(
     for i, poly in enumerate(flat):
         if depths[i] % 2 == 0:
             ext = tuple((float(x), float(y)) for x, y in poly.exterior.coords)
-            combined = Polygon(ext, holes=holes_by_parent.get(i, ()))
+            combined = Polygon(ext, holes=[*poly.interiors, *holes_by_parent.get(i, ())])
             if not combined.is_valid:
                 combined = make_valid(combined)
             result.extend(_polygon_to_copper_polygons(combined, net=net, layer=layer))
     return result
 
 
+def _assemble_outline(paths: list[tuple[Point2D, ...]]) -> BoardOutline | None:
+    """Recover closed board perimeters and cutouts from standalone line and arc paths."""
+    rings = [path for path in paths if len(path) >= 4 and path[0] == path[-1]]
+    segments = [LineString(path) for path in paths if len(path) >= 2 and path[0] != path[-1]]
+    if segments:
+        # Native exports can round shared endpoints independently and overlap adjacent edges.
+        linework = unary_union(segments)
+        joined = unary_union(snap(linework, linework, tolerance=0.0001))
+        rings.extend(tuple(poly.exterior.coords) for poly in polygonize(joined))
+
+    if not rings:
+        return None
+    rings.sort(key=lambda ring: Polygon(ring).area, reverse=True)
+    exterior = Polygon(rings[0])
+    cutouts = tuple(ring for ring in rings[1:] if exterior.contains_properly(Polygon(ring)))
+    return BoardOutline(exterior_mm=rings[0], cutouts_mm=cutouts)
+
+
 def _infer_poured_unit_mil(
     pour_exterior_mm: tuple[Point2D, ...] | None,
-    poured_items: list[dict[str, Any]],
+    paths_at_default_scale: Iterable[tuple[Point2D, ...]],
 ) -> tuple[float, str | None]:
     """Detect whether POURED coordinates are 10-mil (JLC EDA 4.1) or 1-mil (synthetic).
 
@@ -670,52 +695,23 @@ def _infer_poured_unit_mil(
     if pour_span <= 1.0e-6:
         return EPCB2_POURED_UNIT_MIL, "parent POUR outline is degenerate"
 
-    xs: list[float] = []
-    ys: list[float] = []
-    for item in poured_items:
-        for sub in item.get("path", ()):
-            if not isinstance(sub, list):
-                continue
-            i = 0
-            while i < len(sub):
-                tok = sub[i]
-                if isinstance(tok, str):
-                    i += 2 if tok.upper() in ("ARC", "CARC") else 1
-                elif (
-                    isinstance(tok, (int, float))
-                    and i + 1 < len(sub)
-                    and isinstance(sub[i + 1], (int, float))
-                ):
-                    xs.append(float(tok))
-                    ys.append(float(sub[i + 1]))
-                    i += 2
-                    if len(xs) >= 32:
-                        break
-                else:
-                    i += 1
-            if len(xs) >= 32:
-                break
-        if len(xs) >= 32:
-            break
-
-    if not xs:
+    bounds = [_ring_bbox(path) for path in paths_at_default_scale if path]
+    if not bounds:
         return EPCB2_POURED_UNIT_MIL, "fill paths contain no coordinates"
 
     tol = max(1.0, 0.15 * pour_span)
-    raw_min_x, raw_max_x = min(xs), max(xs)
-    raw_min_y, raw_max_y = min(ys), max(ys)
-
     b10 = (
-        raw_min_x * EPCB2_POURED_UNIT_MIL * MIL_TO_MM,
-        raw_min_y * EPCB2_POURED_UNIT_MIL * MIL_TO_MM,
-        raw_max_x * EPCB2_POURED_UNIT_MIL * MIL_TO_MM,
-        raw_max_y * EPCB2_POURED_UNIT_MIL * MIL_TO_MM,
+        min(b[0] for b in bounds),
+        min(b[1] for b in bounds),
+        max(b[2] for b in bounds),
+        max(b[3] for b in bounds),
     )
+    legacy_scale = EPCB2_UNIT_MIL / EPCB2_POURED_UNIT_MIL
     b1 = (
-        raw_min_x * EPCB2_UNIT_MIL * MIL_TO_MM,
-        raw_min_y * EPCB2_UNIT_MIL * MIL_TO_MM,
-        raw_max_x * EPCB2_UNIT_MIL * MIL_TO_MM,
-        raw_max_y * EPCB2_UNIT_MIL * MIL_TO_MM,
+        b10[0] * legacy_scale,
+        b10[1] * legacy_scale,
+        b10[2] * legacy_scale,
+        b10[3] * legacy_scale,
     )
     fits_10 = _bbox_contains(pour_bbox, b10, tol=tol)
     fits_1 = _bbox_contains(pour_bbox, b1, tol=tol)
@@ -766,6 +762,9 @@ class _ParsedBoardState:
         self.seen_pcb_dochead = False
         self.board_title: str | None = None
         self.fp_pads: dict[str, dict[str, dict[str, Any]]] = {}
+        self.fp_origins_mil: dict[str, Point2D] = {}
+        self.fp_names: dict[str, str] = {}
+        self.fp_graphics: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
         self.records: dict[str, dict[str, dict[str, Any]]] = {t: {} for t in _PCB_RECORD_TYPES}
 
     def ingest_stream(
@@ -796,18 +795,50 @@ class _ParsedBoardState:
                     continue
 
             if current_doc_type == "FOOTPRINT":
-                if '"PAD"' not in h_str:
+                if not current_doc_uuid:
                     continue
                 try:
                     hdr = json.loads(h_str)
                 except json.JSONDecodeError:
                     continue
-                if hdr.get("type") != "PAD":
+                rec_type = hdr.get("type")
+                if (
+                    rec_type not in ("PAD", "CANVAS", "META")
+                    and rec_type not in _FOOTPRINT_GRAPHIC_TYPES
+                ):
                     continue
-                rid = str(hdr.get("id", ""))
-                if not current_doc_uuid or not rid:
-                    continue
+
                 is_tomb, payload = _decode_payload(dec, p_str)
+                if rec_type == "META":
+                    if is_tomb:
+                        self.fp_names.pop(current_doc_uuid, None)
+                    elif isinstance(payload, dict):
+                        self.fp_names[current_doc_uuid] = str(payload.get("title") or "")
+                    continue
+                if rec_type == "CANVAS":
+                    if is_tomb:
+                        self.fp_origins_mil.pop(current_doc_uuid, None)
+                    elif isinstance(payload, dict):
+                        self.fp_origins_mil[current_doc_uuid] = (
+                            float(payload.get("originX") or 0.0),
+                            float(payload.get("originY") or 0.0),
+                        )
+                    continue
+
+                rid = str(hdr.get("id", ""))
+                if not rid:
+                    continue
+                if rec_type in _FOOTPRINT_GRAPHIC_TYPES:
+                    graphics = self.fp_graphics.setdefault(current_doc_uuid, {})
+                    key = (rec_type, rid)
+                    if is_tomb:
+                        graphics.pop(key, None)
+                    elif isinstance(payload, dict):
+                        if payload.get("layerId") in _FOOTPRINT_GRAPHIC_LAYERS:
+                            graphics[key] = payload
+                        else:
+                            graphics.pop(key, None)
+                    continue
                 fp_map = self.fp_pads.setdefault(current_doc_uuid, {})
                 if is_tomb:
                     fp_map.pop(rid, None)
@@ -840,6 +871,7 @@ def _build_layers_and_stackup(
 ) -> tuple[dict[int, str], set[int], list[StackupLayer]]:
     """Build canonical layer-ID mapping and ordered `StackupLayer` list."""
     layer_id_to_name: dict[int, str] = dict(_DEFAULT_LAYER_NAMES)
+    layer_id_to_color: dict[int, str] = {}
     copper_ids: set[int] = set()
     used_copper_names: dict[str, int] = {}
 
@@ -852,6 +884,10 @@ def _build_layers_and_stackup(
         ltype = str(pl.get("layerType", "")).upper()
         use = bool(pl.get("use", True))
         raw_name = str(pl.get("layerName", "")).strip()
+        raw_color = str(pl.get("activeColor") or pl.get("color") or pl.get("layerColor") or "")
+        raw_color = raw_color.strip()
+        if raw_color:
+            layer_id_to_color[lid] = raw_color
         is_copper = (lid in (1, 2) and use) or (
             use and (ltype in _COPPER_LAYER_TYPES or 15 <= lid <= 46)
         )
@@ -909,6 +945,7 @@ def _build_layers_and_stackup(
                         thickness_m=thick_m,
                         material="copper",
                         layer_id=phys_id,
+                        color=layer_id_to_color.get(phys_id),
                     )
                 )
                 seq_index += 1
@@ -941,6 +978,7 @@ def _build_layers_and_stackup(
                     thickness_m=thick_m,
                     material="copper",
                     layer_id=missing_lid,
+                    color=layer_id_to_color.get(missing_lid),
                 )
             )
             seq_index += 1
@@ -963,6 +1001,7 @@ def _build_layers_and_stackup(
                     thickness_m=thick_m,
                     material="copper",
                     layer_id=lid,
+                    color=layer_id_to_color.get(lid),
                 )
             )
             seq_index += 1
@@ -982,28 +1021,107 @@ def _build_layers_and_stackup(
     return layer_id_to_name, copper_ids, stackup
 
 
-def _transform_footprint_pad(
-    comp_x_mil: float,
-    comp_y_mil: float,
-    comp_angle_deg: float,
-    comp_on_bottom: bool,
-    pad_x_mil: float,
-    pad_y_mil: float,
-) -> Point2D:
-    """Transform footprint-local pad coords into board Y-up mm coordinates.
+@dataclass(frozen=True, slots=True)
+class _FootprintPlacement:
+    anchor_mm: Point2D = (0.0, 0.0)
+    origin_mm: Point2D = (0.0, 0.0)
+    angle: float = 0.0
+    bottom: bool = False
 
-    Empirically verified to 0.000 mil against real JLC EDA Pro boards:
-    - Top layer: rotate `(px, py)` CCW by `comp_angle_deg`.
-    - Bottom layer: mirror `py -> -py` first, then rotate CCW by `comp_angle_deg`.
-    """
-    lx = pad_x_mil
-    ly = -pad_y_mil if comp_on_bottom else pad_y_mil
-    rad = math.radians(comp_angle_deg)
-    ca = math.cos(rad)
-    sa = math.sin(rad)
-    wx_mil = comp_x_mil + lx * ca - ly * sa
-    wy_mil = comp_y_mil + lx * sa + ly * ca
-    return (epcb2_units_to_mm(wx_mil), epcb2_units_to_mm(wy_mil))
+    def transform(self, path: tuple[Point2D, ...]) -> tuple[Point2D, ...]:
+        """Translate from the canvas origin, mirror the bottom side, then rotate."""
+        ox, oy = self.origin_mm
+        px, py = self.anchor_mm
+        a = math.radians(self.angle)
+        c, s = math.cos(a), math.sin(a)
+        dy = -1.0 if self.bottom else 1.0
+        return tuple(
+            (px + (x - ox) * c - (y - oy) * dy * s, py + (x - ox) * s + (y - oy) * dy * c)
+            for x, y in path
+        )
+
+
+def _extract_pad_angle_deg(pad_payload: dict[str, Any], default_pad: dict[str, Any]) -> float:
+    for src in (pad_payload, default_pad):
+        for key in ("padAngle", "rotation", "angle"):
+            val = src.get(key)
+            if val is not None:
+                try:
+                    return float(val)
+                except (TypeError, ValueError):
+                    continue
+    return 0.0
+
+
+def _pad_silhouette(kind: str, width: float, height: float, radius: float) -> tuple[Point2D, ...]:
+    if kind in {"ELLIPSE", "ROUND"}:
+        n = 32
+        points = tuple(
+            (0.5 * width * math.cos(math.tau * k / n), 0.5 * height * math.sin(math.tau * k / n))
+            for k in range(n)
+        )
+        return (*points, points[0])
+    if kind in {"OVAL", "SLOT"}:
+        radius = 0.5 * min(width, height)
+    return _tessellate_rect_mm(
+        -0.5 * width, 0.5 * height, width, height,
+        corner_radius_mm=radius, max_chord_error_mm=0.005,
+    )
+
+
+def _decode_pad(
+    pl: dict[str, Any], placement: _FootprintPlacement, *, ref: str, pin: str, net: str, layer: str
+) -> Pad:
+    local_center = (
+        epcb2_units_to_mm(pl.get("centerX", 0)), epcb2_units_to_mm(pl.get("centerY", 0)),
+    )
+    (x_mm, y_mm), = placement.transform((local_center,))
+    default = pl.get("defaultPad") if isinstance(pl.get("defaultPad"), dict) else {}
+    width = max(epcb2_units_to_mm(default.get("width", pl.get("width", 20))), 0.001)
+    height = max(epcb2_units_to_mm(default.get("height", pl.get("height", 20))), 0.001)
+    kind = str(default.get("padType") or "RECT").upper()
+    angle = _extract_pad_angle_deg(pl, default)
+    if kind == "POLYGON":
+        # Polygon pad paths are already in footprint (or standalone board) coordinates.
+        paths = _parse_path_list(default.get("path"), EPCB2_UNIT_MIL, 0.005)
+    else:
+        shape = _pad_silhouette(kind, width, height, epcb2_units_to_mm(default.get("radius") or 0))
+        paths = [_FootprintPlacement(local_center, angle=angle).transform(shape)]
+    copper = tuple(_rings_to_copper_polygons(
+        [placement.transform(path) for path in paths], net=net, layer=layer,
+    ))
+    if copper:
+        bounds = _ring_bbox(tuple(pt for poly in copper for pt in poly.exterior_mm))
+        width, height = bounds[2] - bounds[0], bounds[3] - bounds[1]
+
+    hole = pl.get("hole") if isinstance(pl.get("hole"), dict) else {}
+    drill_w = epcb2_units_to_mm(hole.get("width") or 0)
+    drill_h = epcb2_units_to_mm(hole.get("height") or hole.get("width") or 0)
+    drill_outline: tuple[Point2D, ...] = ()
+    if drill_w > 0 and drill_h > 0:
+        hole_kind = str(hole.get("holeType") or "ROUND").upper()
+        drill_shape = _pad_silhouette(hole_kind, drill_w, drill_h, 0)
+        drill_placement = _FootprintPlacement(
+            local_center, angle=angle + float(pl.get("relativeAngle") or 0),
+        )
+        drill_outline = placement.transform(drill_placement.transform(drill_shape))
+    return Pad(
+        ref, pin, net, layer, x_mm, y_mm, width, height,
+        max(0.0, min(drill_w, drill_h)), bool(pl.get("plated", True)), copper, drill_outline,
+    )
+
+
+def _footprint_graphic_paths(
+    kind: str, payload: dict[str, Any], chord_error: float,
+) -> tuple[tuple[Point2D, ...], ...]:
+    if kind in {"POLY", "FILL"}:
+        return tuple(_parse_path_list(payload.get("path"), EPCB2_UNIT_MIL, chord_error))
+    start = (epcb2_units_to_mm(payload["startX"]), epcb2_units_to_mm(payload["startY"]))
+    end = (epcb2_units_to_mm(payload["endX"]), epcb2_units_to_mm(payload["endY"]))
+    if kind == "ARC":
+        curve = _tessellate_arc_mm(start, end, float(payload.get("angle", 0)), chord_error)
+        return ((start, *curve),)
+    return ((start, end),)
 
 
 def _resolve_pad_layer_id(fp_pad_layer_id: int, comp_layer_id: int) -> int:
@@ -1038,6 +1156,11 @@ def _assemble_board(
     layer_id_to_name, copper_ids, stackup = _build_layers_and_stackup(
         state.records["LAYER"], state.records["LAYER_PHYS"]
     )
+    plane_ids = set()
+    for rid, layer in state.records["LAYER"].items():
+        if str(layer.get("layerType", "")).upper() in {"PLANE", "INNER_PLANE"}:
+            key = _parse_keyed_id(rid)
+            plane_ids.add(layer.get("layerId", key[1] if len(key) >= 2 else None))
     copper_layers = [layer for layer in stackup if layer.kind == "copper"]
     top_copper_name = copper_layers[0].name
     bot_copper_name = copper_layers[-1].name
@@ -1059,7 +1182,6 @@ def _assemble_board(
     keepouts: list[KeepoutRegion] = []
     components: list[Component] = []
     pours: list[PourRegion] = []
-    outline: BoardOutline | None = None
     parse_warnings: list[str] = []
 
     # LINE -> TraceSegment
@@ -1068,6 +1190,8 @@ def _assemble_board(
         if lid not in copper_ids:
             continue
         net = str(pl.get("netName") or "")
+        if lid in plane_ids and not net:
+            continue  # Native plane split boundary; the copper is in LAYER_FILL.
         if net:
             net_names.add(net)
         p1 = (epcb2_units_to_mm(pl["startX"]), epcb2_units_to_mm(pl["startY"]))
@@ -1091,6 +1215,8 @@ def _assemble_board(
         if lid not in copper_ids:
             continue
         net = str(pl.get("netName") or "")
+        if lid in plane_ids and not net:
+            continue
         if net:
             net_names.add(net)
         p1 = (epcb2_units_to_mm(pl["startX"]), epcb2_units_to_mm(pl["startY"]))
@@ -1171,58 +1297,78 @@ def _assemble_board(
         if not isinstance(pour_fills, list) or not pour_fills:
             continue
 
-        unit_mil, unit_reason = _infer_poured_unit_mil(parent_pour.exterior_mm, pour_fills)
+        decoded_fills = []
+        for item in pour_fills:
+            if not isinstance(item, dict):
+                continue
+            stroke = None if item.get("fill", True) else float(item.get("strokeWidth") or 0.0)
+            if stroke is not None and stroke <= 0.0:
+                continue
+            paths = _parse_path_list(
+                item.get("path"), EPCB2_POURED_UNIT_MIL, max_chord_error_mm
+            )
+            decoded_fills.append((stroke, paths))
+        unit_mil, unit_reason = _infer_poured_unit_mil(
+            parent_pour.exterior_mm, (path for _, paths in decoded_fills for path in paths)
+        )
         if unit_reason is not None:
             parse_warnings.append(
                 f"POURED {pour_id!r} (net={parent_pour.net!r}, layer={parent_pour.layer!r}): "
                 f"poured-copper unit inference ambiguous ({unit_reason}); "
                 f"assumed default {unit_mil:g}-mil units."
             )
-        scale_mm = unit_mil * MIL_TO_MM
-
-        for item in pour_fills:
-            if not isinstance(item, dict):
-                continue
-            raw_path = item.get("path", [])
-            is_fill = bool(item.get("fill", True))
-            if is_fill:
-                rings = _parse_path_list(raw_path, unit_mil, max_chord_error_mm)
-                if rings:
-                    polygons.extend(
-                        _rings_to_copper_polygons(
-                            rings, net=parent_pour.net, layer=parent_pour.layer
-                        )
-                    )
+        coordinate_scale = unit_mil / EPCB2_POURED_UNIT_MIL
+        for stroke, paths in decoded_fills:
+            if coordinate_scale != 1.0:
+                paths = [
+                    tuple((x * coordinate_scale, y * coordinate_scale) for x, y in path)
+                    for path in paths
+                ]
+            if stroke is None:
+                polygons.extend(
+                    _rings_to_copper_polygons(paths, net=parent_pour.net, layer=parent_pour.layer)
+                )
             else:
-                stroke_w_raw = float(item.get("strokeWidth") or 0.0)
-                if stroke_w_raw <= 0.0:
-                    continue
-                stroke_w_mm = stroke_w_raw * scale_mm
-                subpaths = _parse_path_list(raw_path, unit_mil, max_chord_error_mm)
-                for pts in subpaths:
-                    for a, b in zip(pts, pts[1:], strict=False):
-                        if math.hypot(b[0] - a[0], b[1] - a[1]) > 1.0e-9:
-                            traces.append(
-                                TraceSegment(
-                                    net=parent_pour.net,
-                                    layer=parent_pour.layer,
-                                    start_mm=a,
-                                    end_mm=b,
-                                    width_mm=stroke_w_mm,
-                                )
-                            )
+                stroke_w_mm = stroke * unit_mil * MIL_TO_MM
+                traces.extend(
+                    TraceSegment(
+                        net=parent_pour.net,
+                        layer=parent_pour.layer,
+                        start_mm=a,
+                        end_mm=b,
+                        width_mm=stroke_w_mm,
+                    )
+                    for pts in paths
+                    for a, b in zip(pts, pts[1:], strict=False)
+                    if math.hypot(b[0] - a[0], b[1] - a[1]) > 1.0e-9
+                )
 
-    # FILL -> CopperPolygon
-    for pl in state.records["FILL"].values():
-        lid = int(pl.get("layerId", 0))
-        if lid not in copper_ids:
-            continue
-        net = str(pl.get("netName") or "")
-        if net:
-            net_names.add(net)
-        rings = _parse_path_list(pl.get("path", []), EPCB2_UNIT_MIL, max_chord_error_mm)
-        if rings:
+    def add_copper_fill(pl: dict[str, Any], lid: int, *, arc_angle_scale: float = 1.0) -> None:
+        if lid in copper_ids:
+            net = str(pl.get("netName") or "")
+            if net:
+                net_names.add(net)
+            rings = _parse_path_list(
+                pl.get("path"),
+                EPCB2_UNIT_MIL,
+                max_chord_error_mm,
+                arc_angle_scale=arc_angle_scale,
+            )
             polygons.extend(_rings_to_copper_polygons(rings, net=net, layer=layer_name(lid)))
+
+    # FILL and TEARDROP are filled copper, with coordinates in mil and arcs in degrees.
+    for record_type in ("FILL", "TEARDROP"):
+        for pl in state.records[record_type].values():
+            add_copper_fill(pl, int(pl.get("layerId", 0)))
+
+    # Generated negative-plane copper uses mil coordinates and tenths of a degree for ARC.
+    for rid, pl in state.records["LAYER_FILL"].items():
+        key = _parse_keyed_id(rid)
+        fills = pl.get("fill")
+        if len(key) >= 2 and isinstance(key[1], int) and isinstance(fills, list):
+            for fill in fills:
+                if isinstance(fill, dict):
+                    add_copper_fill(fill, key[1], arc_angle_scale=0.1)
 
     # REGION -> KeepoutRegion (PROHIBIT keepouts)
     for pl in state.records["REGION"].values():
@@ -1247,18 +1393,18 @@ def _assemble_board(
                 )
 
     # POLY -> BoardOutline (BOARD_OUTLINE / layer 11) & copper polylines
-    outline_rings: list[tuple[Point2D, ...]] = []
+    outline_paths: list[tuple[Point2D, ...]] = []
     for pl in state.records["POLY"].values():
         ptype = str(pl.get("polyType") or "").upper()
         lid = int(pl.get("layerId", 0))
         if ptype == "BOARD_OUTLINE" or lid == 11:
-            subpaths = _parse_path_list(pl.get("path", []), EPCB2_UNIT_MIL, max_chord_error_mm)
-            for ring in subpaths:
-                if len(ring) >= 3:
-                    closed = ring if ring[0] == ring[-1] else (*ring, ring[0])
-                    outline_rings.append(closed)
+            outline_paths.extend(
+                _parse_path_list(pl.get("path", []), EPCB2_UNIT_MIL, max_chord_error_mm)
+            )
         elif lid in copper_ids:
             net = str(pl.get("netName") or "")
+            if lid in plane_ids and not net:
+                continue
             if net:
                 net_names.add(net)
             width_mm = max(epcb2_units_to_mm(pl.get("width", 0.0)), 1.0e-4)
@@ -1273,12 +1419,7 @@ def _assemble_board(
                             )
                         )
 
-    if outline_rings:
-        outline_rings.sort(key=lambda r: Polygon(r).area, reverse=True)
-        outline = BoardOutline(
-            exterior_mm=outline_rings[0],
-            cutouts_mm=tuple(outline_rings[1:]),
-        )
+    outline = _assemble_outline(outline_paths)
 
     # ATTR -> component attributes map
     comp_attrs: dict[str, dict[str, str]] = {}
@@ -1289,28 +1430,58 @@ def _assemble_board(
             comp_attrs.setdefault(parent_id, {})[key_name] = str(pl.get("value") or "")
 
     # COMPONENT -> Component
-    comp_raw: dict[str, dict[str, Any]] = {}
-    comp_refdes: dict[str, str] = {}
+    comp_placements: dict[str, _FootprintPlacement] = {}
+    comps_by_id: dict[str, Component] = {}
+    fp_graphics = {
+        uid: [
+            (
+                pl["layerId"], _footprint_graphic_paths(kind, pl, max_chord_error_mm),
+                epcb2_units_to_mm(pl.get("width", 0)), kind == "FILL",
+            )
+            for (kind, _), pl in graphics.items()
+        ]
+        for uid, graphics in state.fp_graphics.items()
+    }
     for comp_id, pl in state.records["COMPONENT"].items():
-        comp_raw[comp_id] = pl
         attrs = comp_attrs.get(comp_id, {})
         inline_attrs = pl.get("attrs") if isinstance(pl.get("attrs"), dict) else {}
         refdes = attrs.get("Designator") or str(inline_attrs.get("Designator") or "") or comp_id
-        comp_refdes[comp_id] = refdes
         lid = int(pl.get("layerId", 1))
-        components.append(
-            Component(
-                refdes=refdes,
-                component_id=comp_id,
-                layer=layer_name(lid),
-                x_mm=epcb2_units_to_mm(pl.get("x", 0.0)),
-                y_mm=epcb2_units_to_mm(pl.get("y", 0.0)),
-                angle_deg=float(pl.get("angle", 0.0)),
-                footprint=attrs.get("Footprint", ""),
-                value=attrs.get("Value") or attrs.get("Name", ""),
-                part_class=str(inline_attrs.get("JLCPCB Part Class") or ""),
-            )
+        fp_uid = attrs.get("Footprint") or str(inline_attrs.get("Footprint") or "")
+        ox, oy = state.fp_origins_mil.get(fp_uid, (0.0, 0.0))
+        placement = _FootprintPlacement(
+            anchor_mm=(epcb2_units_to_mm(pl.get("x", 0)), epcb2_units_to_mm(pl.get("y", 0))),
+            origin_mm=(epcb2_units_to_mm(ox), epcb2_units_to_mm(oy)),
+            angle=float(pl.get("angle", 0)),
+            bottom=(lid == 2),
         )
+        comp_placements[comp_id] = placement
+        graphics = fp_graphics.get(fp_uid, [])
+        has_silk = any(g_lid == 3 and paths for g_lid, paths, _, _ in graphics)
+        outline_graphics = []
+        for g_lid, paths, width, filled in graphics:
+            if not paths or (g_lid == 48 and has_silk):
+                continue
+            on_other_side = g_lid == 4
+            graphic_layer = layer_name(2 if placement.bottom != on_other_side else 1)
+            outline_graphics.append(FootprintGraphic(
+                graphic_layer, tuple(placement.transform(path) for path in paths), width, filled,
+            ))
+        comp = Component(
+            refdes=refdes,
+            component_id=comp_id,
+            layer=layer_name(lid),
+            x_mm=placement.anchor_mm[0],
+            y_mm=placement.anchor_mm[1],
+            angle_deg=placement.angle,
+            footprint=fp_uid,
+            value=attrs.get("Value") or attrs.get("Name", ""),
+            part_class=str(inline_attrs.get("JLCPCB Part Class") or ""),
+            footprint_name=state.fp_names.get(fp_uid, ""),
+            footprint_graphics=tuple(outline_graphics),
+        )
+        comps_by_id[comp_id] = comp
+        components.append(comp)
 
     # Index footprint pads by (fp_uuid, pad_eid) and fallback (fp_uuid, pin_num)
     fp_pads_by_num: dict[str, dict[str, dict[str, Any]]] = {}
@@ -1334,72 +1505,39 @@ def _assemble_board(
         if net:
             net_names.add(net)
 
-        comp_pl = comp_raw.get(comp_id)
-        if comp_pl is None:
+        comp = comps_by_id.get(comp_id)
+        if comp is None:
             continue
-        refdes = comp_refdes.get(comp_id, comp_id)
-        comp_lid = int(comp_pl.get("layerId", 1))
-        fp_uid = comp_attrs.get(comp_id, {}).get("Footprint", "")
+        placement = comp_placements[comp_id]
+        comp_lid = int(state.records["COMPONENT"][comp_id].get("layerId", 1))
+        fp_uid = comp.footprint
 
         fp_pad = state.fp_pads.get(fp_uid, {}).get(pad_eid)
         if fp_pad is None and fp_uid:
             fp_pad = fp_pads_by_num.get(fp_uid, {}).get(pin_num)
 
         if fp_pad is not None:
-            x_mm, y_mm = _transform_footprint_pad(
-                float(comp_pl.get("x", 0.0)),
-                float(comp_pl.get("y", 0.0)),
-                float(comp_pl.get("angle", 0.0)),
-                comp_on_bottom=(comp_lid == 2),
-                pad_x_mil=float(fp_pad.get("centerX", 0.0)),
-                pad_y_mil=float(fp_pad.get("centerY", 0.0)),
-            )
-            default_pad = (
-                fp_pad.get("defaultPad") if isinstance(fp_pad.get("defaultPad"), dict) else {}
-            )
-            w_mm = max(epcb2_units_to_mm(default_pad.get("width", 20.0)), 1.0e-3)
-            h_mm = max(epcb2_units_to_mm(default_pad.get("height", 20.0)), 1.0e-3)
-            hole = fp_pad.get("hole") if isinstance(fp_pad.get("hole"), dict) else None
-            drill_mil = float(hole.get("width") or 0.0) if hole else 0.0
-            drill_mm = epcb2_units_to_mm(drill_mil) if drill_mil > 0.0 else 0.0
-            plated = bool(fp_pad.get("plated", True))
             fp_pad_lid = int(fp_pad.get("layerId", 1))
             eff_lid = _resolve_pad_layer_id(fp_pad_lid, comp_lid)
-            pad_layer_name = layer_name(eff_lid)
-            is_tht = plated and (eff_lid == 12 or drill_mm > 0.0)
+            pad = _decode_pad(
+                fp_pad, placement, ref=comp.refdes, pin=pin_num, net=net, layer=layer_name(eff_lid),
+            )
+            is_tht = pad.plated and (eff_lid == 12 or pad.drill_mm > 0.0)
         else:
-            x_mm = epcb2_units_to_mm(comp_pl.get("x", 0.0))
-            y_mm = epcb2_units_to_mm(comp_pl.get("y", 0.0))
-            w_mm = epcb2_units_to_mm(20.0)
-            h_mm = epcb2_units_to_mm(20.0)
-            drill_mm = 0.0
-            plated = True
-            pad_layer_name = layer_name(comp_lid)
+            size = epcb2_units_to_mm(20.0)
+            pad = Pad(comp.refdes, pin_num, net, comp.layer, comp.x_mm, comp.y_mm, size, size)
             is_tht = False
 
-        pads.append(
-            Pad(
-                refdes=refdes,
-                pin=pin_num,
-                net=net,
-                layer=pad_layer_name,
-                x_mm=x_mm,
-                y_mm=y_mm,
-                width_mm=w_mm,
-                height_mm=h_mm,
-                drill_mm=drill_mm,
-                plated=plated,
-            )
-        )
+        pads.append(pad)
         if is_tht and net and len(copper_layers) >= 2:
-            eff_drill = max(drill_mm, 0.2)
+            eff_drill = max(pad.drill_mm, 0.2)
             vias.append(
                 Via(
                     net=net,
-                    x_mm=x_mm,
-                    y_mm=y_mm,
+                    x_mm=pad.x_mm,
+                    y_mm=pad.y_mm,
                     drill_mm=eff_drill,
-                    pad_mm=max(w_mm, h_mm, eff_drill + 0.2),
+                    pad_mm=max(pad.width_mm, pad.height_mm, eff_drill + 0.2),
                     start_layer=top_copper_name,
                     end_layer=bot_copper_name,
                     is_tht_pad=True,
@@ -1412,38 +1550,20 @@ def _assemble_board(
         if net:
             net_names.add(net)
         lid = int(pl.get("layerId", 1))
-        default_pad = pl.get("defaultPad") if isinstance(pl.get("defaultPad"), dict) else {}
-        w_mm = max(epcb2_units_to_mm(default_pad.get("width", pl.get("width", 20.0))), 1.0e-3)
-        h_mm = max(epcb2_units_to_mm(default_pad.get("height", pl.get("height", 20.0))), 1.0e-3)
-        hole = pl.get("hole") if isinstance(pl.get("hole"), dict) else None
-        drill_mil = float(hole.get("width") or 0.0) if hole else 0.0
-        drill_mm = epcb2_units_to_mm(drill_mil) if drill_mil > 0.0 else 0.0
-        plated = bool(pl.get("plated", True))
-        x_mm = epcb2_units_to_mm(pl.get("centerX", 0.0))
-        y_mm = epcb2_units_to_mm(pl.get("centerY", 0.0))
-        pads.append(
-            Pad(
-                refdes=str(pl.get("refdes") or "PAD"),
-                pin=str(pl.get("num") or rid),
-                net=net,
-                layer=layer_name(lid),
-                x_mm=x_mm,
-                y_mm=y_mm,
-                width_mm=w_mm,
-                height_mm=h_mm,
-                drill_mm=drill_mm,
-                plated=plated,
-            )
+        pad = _decode_pad(
+            pl, _FootprintPlacement(), ref=str(pl.get("refdes") or "PAD"),
+            pin=str(pl.get("num") or rid), net=net, layer=layer_name(lid),
         )
-        if plated and (lid == 12 or drill_mm > 0.0) and net and len(copper_layers) >= 2:
-            eff_drill = max(drill_mm, 0.2)
+        pads.append(pad)
+        if pad.plated and (lid == 12 or pad.drill_mm > 0.0) and net and len(copper_layers) >= 2:
+            eff_drill = max(pad.drill_mm, 0.2)
             vias.append(
                 Via(
                     net=net,
-                    x_mm=x_mm,
-                    y_mm=y_mm,
+                    x_mm=pad.x_mm,
+                    y_mm=pad.y_mm,
                     drill_mm=eff_drill,
-                    pad_mm=max(w_mm, h_mm, eff_drill + 0.2),
+                    pad_mm=max(pad.width_mm, pad.height_mm, eff_drill + 0.2),
                     start_layer=top_copper_name,
                     end_layer=bot_copper_name,
                     is_tht_pad=True,

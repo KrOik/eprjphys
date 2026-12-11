@@ -279,6 +279,11 @@ def _build_roi_layers(
         for pad in board.pads:
             if pad.net != net or pad.layer != layer.name:
                 continue
+            if pad.copper_polygons:
+                polys.extend(
+                    p for p in pad.copper_polygons if _to_polygon_geom(p).intersects(window)
+                )
+                continue
             pad_box = box(
                 pad.x_mm - 0.5 * pad.width_mm,
                 pad.y_mm - 0.5 * pad.height_mm,

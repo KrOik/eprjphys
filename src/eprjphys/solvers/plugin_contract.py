@@ -20,6 +20,7 @@ from eprjphys.core.ir import (
     BoardOutline,
     Component,
     CopperPolygon,
+    FootprintGraphic,
     KeepoutRegion,
     NetInfo,
     Pad,
@@ -259,6 +260,8 @@ def board_geometry_to_dict(board: BoardGeometry) -> dict[str, Any]:
                 "height_mm": pad.height_mm,
                 "drill_mm": pad.drill_mm,
                 "plated": pad.plated,
+                "copper_polygons": serialize_solver_result(pad.copper_polygons),
+                "drill_outline_mm": [_pt_to_list(p) for p in pad.drill_outline_mm],
             }
             for pad in board.pads
         ],
@@ -282,6 +285,8 @@ def board_geometry_to_dict(board: BoardGeometry) -> dict[str, Any]:
                 "footprint": comp.footprint,
                 "value": comp.value,
                 "part_class": comp.part_class,
+                "footprint_name": comp.footprint_name,
+                "footprint_graphics": serialize_solver_result(comp.footprint_graphics),
             }
             for comp in board.components
         ],
@@ -412,6 +417,16 @@ def board_geometry_from_dict(data: Mapping[str, Any]) -> BoardGeometry:
                 height_mm=float(item["height_mm"]),
                 drill_mm=float(item.get("drill_mm", 0.0)),
                 plated=bool(item.get("plated", True)),
+                copper_polygons=tuple(
+                    CopperPolygon(
+                        net=str(item["net"]),
+                        layer=str(item["layer"]),
+                        exterior_mm=_pts_from_seq(poly["exterior_mm"]),
+                        holes_mm=tuple(_pts_from_seq(h) for h in poly.get("holes_mm", ())),
+                    )
+                    for poly in item.get("copper_polygons", ())
+                ),
+                drill_outline_mm=_pts_from_seq(item.get("drill_outline_mm", ())),
             )
             for item in data.get("pads", ())
         ],
@@ -435,6 +450,16 @@ def board_geometry_from_dict(data: Mapping[str, Any]) -> BoardGeometry:
                 footprint=str(item.get("footprint", "")),
                 value=str(item.get("value", "")),
                 part_class=str(item.get("part_class", "")),
+                footprint_name=str(item.get("footprint_name", "")),
+                footprint_graphics=tuple(
+                    FootprintGraphic(
+                        layer=str(g["layer"]),
+                        paths_mm=tuple(_pts_from_seq(path) for path in g["paths_mm"]),
+                        width_mm=float(g["width_mm"]),
+                        filled=bool(g.get("filled", False)),
+                    )
+                    for g in item.get("footprint_graphics", ())
+                ),
             )
             for item in data.get("components", ())
         ],

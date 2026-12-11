@@ -59,11 +59,26 @@
     }
 
     function formatRevisionChip(rev) {
-      if (!rev) return '工作区';
-      if (rev.tag) return String(rev.tag);
-      if (rev.kind === 'commit' && rev.sha) return String(rev.sha).slice(0, 7);
-      const base = rev.sha ? ('工作区 @' + String(rev.sha).slice(0, 7)) : '工作区';
-      return rev.dirty ? (base + ' ●') : base;
+      if (rev && rev.tag) return String(rev.tag);
+      if (rev && rev.kind === 'commit' && rev.sha) return String(rev.sha).slice(0, 7);
+      const gitRev = (typeof state !== 'undefined' && state && (state.gitRevision || (state.vcs && state.vcs.gitRevision))) || null;
+      if (gitRev && typeof gitRev === 'object') {
+        if (gitRev.display) return String(gitRev.display);
+        const gBr = gitRev.branch ? String(gitRev.branch) : 'HEAD';
+        const gSha = gitRev.short_commit ? String(gitRev.short_commit).slice(0, 7) : '';
+        if (gSha) return gBr + ' @' + gSha + (gitRev.dirty ? '*' : '');
+      }
+      const vcsBranch = (rev && rev.branch) || (typeof state !== 'undefined' && state && state.vcs && state.vcs.branch) || '';
+      const vcsSha = (rev && rev.sha)
+        || (typeof state !== 'undefined' && state && state.vcs && state.vcs.headCommit && state.vcs.headCommit.commit_id)
+        || '';
+      const dirty = Boolean(rev && rev.dirty);
+      if (vcsBranch || vcsSha) {
+        const br = vcsBranch || 'HEAD';
+        const shaPart = vcsSha ? (' @' + String(vcsSha).slice(0, 7)) : '';
+        return br + shaPart + (dirty ? '*' : '');
+      }
+      return 'HEAD (未提交)';
     }
 
     function formatConditionsChip(cond) {
@@ -153,9 +168,6 @@
       );
       const revChip = o.revisionLabel || (prov.revision ? formatRevisionChip(prov.revision) : '');
       const condChip = o.conditionsLabel != null ? o.conditionsLabel : formatConditionsChip(prov.conditions);
-      const srcChip = o.sourceLabel != null
-        ? o.sourceLabel
-        : (prov.source || prov.computed_at ? formatSourceChip(prov.source, prov.computed_at) : '');
       const staleMsg = o.stale || prov.stale || null;
       const compact = Boolean(o.compact);
 
@@ -164,7 +176,6 @@
       if (scopeChip) tooltipParts.push('范围: ' + scopeChip);
       if (revChip) tooltipParts.push('版本: ' + revChip);
       if (condChip) tooltipParts.push('工况: ' + condChip);
-      if (srcChip) tooltipParts.push('来源: ' + srcChip);
       if (staleMsg) tooltipParts.push('警告: ' + staleMsg);
       if (valNum == null && o.missingReason) tooltipParts.push('缺失原因: ' + o.missingReason);
 
@@ -178,7 +189,6 @@
       if (scopeChip) chips.push('<span class="eds-ma-chip" title="计算范围">' + escapeHtml(scopeChip) + '</span>');
       if (!compact && revChip) chips.push('<span class="eds-ma-chip" title="修订版本">' + escapeHtml(revChip) + '</span>');
       if (!compact && condChip) chips.push('<span class="eds-ma-chip" title="求解工况">' + escapeHtml(condChip) + '</span>');
-      if (srcChip) chips.push('<span class="eds-ma-chip" title="结果来源">' + escapeHtml(srcChip) + '</span>');
 
       let deltaHtml = '';
       if (o.baseline != null && valNum != null && edsNum(o.baseline) != null) {

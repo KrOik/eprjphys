@@ -118,6 +118,9 @@ COMMANDS: tuple[CommandName, ...] = (
         "board", "contrast", _BOTH, "Compare two board revisions for physics regressions.",
         (("diff",),), ("eprjphys_board_diff",),
     ),
+    CommandName(
+        "board", "pinout", _BOTH, "Extract universal project schematic pinout and netlist.",
+    ),
     # intent
     CommandName(
         "intent", "draft", _BOTH, "Draft an unconfirmed power-intent.yaml.",
