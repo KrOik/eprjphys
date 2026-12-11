@@ -83,3 +83,99 @@ def ipc2152_approx_current_a(
         raise ValueError("Cross-section and temperature rise must be positive.")
     k = 0.024 if internal else 0.048
     return k * (delta_t_c**0.44) * (cross_section_mil2**0.725)
+
+
+@dataclass(frozen=True, slots=True)
+class TwoResistorThermalResult:
+    """Exact closed-form JEDEC 2-Resistor (2R) thermal network steady-state solution."""
+
+    junction_temp_c: float
+    board_temp_c: float
+    case_temp_c: float
+    heat_to_board_w: float
+    heat_to_top_w: float
+    heat_to_board_ratio: float
+    r_eff_ja_c_per_w: float
+
+
+def two_resistor_junction_analytical(
+    power_w: float,
+    theta_jb_c_per_w: float,
+    theta_jc_c_per_w: float,
+    r_board_to_amb_c_per_w: float,
+    r_top_to_amb_c_per_w: float,
+    ambient_temp_c: float = 25.0,
+) -> TwoResistorThermalResult:
+    """Exact closed-form steady-state solution for a JEDEC 2-Resistor thermal network.
+
+    Models two parallel heat-transfer branches from a junction node ``J`` dissipating
+    ``power_w`` to ambient ``ambient_temp_c``:
+    - Board branch: ``J --(theta_jb)--> Board --(r_board_to_amb)--> Ambient``
+    - Top/case branch: ``J --(theta_jc)--> Case --(r_top_to_amb)--> Ambient``
+
+    Either ``r_board_to_amb_c_per_w`` or ``r_top_to_amb_c_per_w`` may be ``math.inf``
+    to represent an adiabatic boundary, provided at least one branch is finite.
+    """
+    if not math.isfinite(power_w) or power_w < 0.0:
+        raise ValueError(f"power_w must be finite and non-negative, got {power_w!r}.")
+    if not math.isfinite(theta_jb_c_per_w) or theta_jb_c_per_w <= 0.0:
+        raise ValueError(
+            f"theta_jb_c_per_w must be finite and positive, got {theta_jb_c_per_w!r}."
+        )
+    if not math.isfinite(theta_jc_c_per_w) or theta_jc_c_per_w < 0.0:
+        raise ValueError(
+            f"theta_jc_c_per_w must be finite and non-negative, got {theta_jc_c_per_w!r}."
+        )
+    if math.isnan(r_board_to_amb_c_per_w) or r_board_to_amb_c_per_w <= 0.0:
+        raise ValueError(
+            f"r_board_to_amb_c_per_w must be positive (or +inf), got {r_board_to_amb_c_per_w!r}."
+        )
+    if math.isnan(r_top_to_amb_c_per_w) or r_top_to_amb_c_per_w < 0.0:
+        raise ValueError(
+            f"r_top_to_amb_c_per_w must be non-negative (or +inf), got {r_top_to_amb_c_per_w!r}."
+        )
+    if not math.isfinite(ambient_temp_c):
+        raise ValueError(f"ambient_temp_c must be finite, got {ambient_temp_c!r}.")
+
+    r_board_branch = theta_jb_c_per_w + r_board_to_amb_c_per_w
+    r_top_branch = theta_jc_c_per_w + r_top_to_amb_c_per_w
+    if r_top_branch <= 0.0:
+        raise ValueError(
+            "theta_jc_c_per_w + r_top_to_amb_c_per_w must be positive."
+        )
+
+    g_board = 0.0 if math.isinf(r_board_branch) else 1.0 / r_board_branch
+    g_top = 0.0 if math.isinf(r_top_branch) else 1.0 / r_top_branch
+    g_total = g_board + g_top
+    if g_total <= 0.0:
+        raise ValueError(
+            "At least one of r_board_to_amb_c_per_w or r_top_to_amb_c_per_w must be finite."
+        )
+
+    r_eff_ja = 1.0 / g_total
+    dt_j = power_w * r_eff_ja
+    junction_temp_c = ambient_temp_c + dt_j
+
+    heat_to_board_w = dt_j * g_board
+    heat_to_top_w = dt_j * g_top
+    heat_to_board_ratio = g_board / g_total
+
+    if math.isinf(r_board_to_amb_c_per_w):
+        board_temp_c = junction_temp_c
+    else:
+        board_temp_c = ambient_temp_c + heat_to_board_w * r_board_to_amb_c_per_w
+
+    if math.isinf(r_top_to_amb_c_per_w):
+        case_temp_c = junction_temp_c
+    else:
+        case_temp_c = ambient_temp_c + heat_to_top_w * r_top_to_amb_c_per_w
+
+    return TwoResistorThermalResult(
+        junction_temp_c=junction_temp_c,
+        board_temp_c=board_temp_c,
+        case_temp_c=case_temp_c,
+        heat_to_board_w=heat_to_board_w,
+        heat_to_top_w=heat_to_top_w,
+        heat_to_board_ratio=heat_to_board_ratio,
+        r_eff_ja_c_per_w=r_eff_ja,
+    )

@@ -81,6 +81,14 @@
   }
 
   function normalizeError(err, context) {
+    if (err && err.error_code === 'ORIGIN_FORBIDDEN') {
+      return {
+        title: '当前页面未获引擎连接权限',
+        message: '请从嘉立创 EDA 的扩展菜单打开 EprjPhys 面板。',
+        detail: err.technical_detail || err.message,
+        code: err.error_code,
+      };
+    }
     if (err && (err.user_title || err.user_message || Array.isArray(err.hints))) {
       return {
         title: err.user_title || context || '操作未能完成',
@@ -99,7 +107,7 @@
         message: '计算耗时超出预期，已自动取消本次等待。',
         hints: [
           '可在「高级选项」中将检查精度切换为「标准 (0.5 mm)」或「快速 (1.0 mm)」，或先取消「同时评估温升」。',
-          '确认本机终端里的 eprjphys engine foreground 仍在正常运行。',
+          '确认本地引擎仍在运行。',
         ],
         detail: raw,
         code: 'TIMEOUT',
@@ -115,12 +123,12 @@
     ) {
       const hints = hasEda()
         ? [
-            '步骤 1：在本机终端运行：' + SERVE_START_CMD,
+            SERVE_START_CMD,
             '步骤 2：若服务已启动仍无法连接，请在嘉立创 EDA「设置 → 扩展管理器 → EprjPhys」中开启「外部交互权限」。',
           ]
         : [
-            '步骤 1：在本机终端运行：' + SERVE_START_CMD,
-            '步骤 2：确认底部「本地引擎」地址与终端监听端口一致。',
+            SERVE_START_CMD,
+            '等待面板自动连接。',
           ];
       return {
         title: '未能连接本地求解引擎',
@@ -130,7 +138,7 @@
         hints,
         detail: raw,
         code: 'CONNECTION_FAILED',
-        copyCommand: SERVE_START_CMD,
+
       };
     }
     if (low.includes('permission') || low.includes('权限')) {
@@ -139,7 +147,7 @@
         message: '插件需要外部交互权限才能读取当前 PCB 并连接本机求解引擎。',
         hints: [
           '请在嘉立创 EDA「设置 → 扩展管理器 → EprjPhys」中开启「外部交互权限」。',
-          '也可点击左上角「打开本地文件...」手动选择导出的 .epro2/.epcb2 文件。',
+          '也可点击「打开本地文件...」手动选择导出的 .epro2/.epcb2 文件。',
         ],
         detail: raw,
         code: 'PERMISSION_DENIED',
@@ -156,6 +164,7 @@
 
   function showErrorBanner(err, context, extraOpts) {
     const info = normalizeError(err, context);
+    if (info.code === 'CONNECTION_FAILED') setConnStatus(false, '未连接');
     showBanner(info.message, 'err', Object.assign({
       title: info.title,
       hints: info.hints,
@@ -207,6 +216,80 @@
       }
     }
     return raw;
+  }
+
+  async function readEdaProjectContext() {
+    const ctx = {
+      hasEda: hasEda(),
+      projectUuid: state.projectUuid || null,
+      projectName: state.projectName || '',
+      documentUuid: null,
+      boardName: '',
+      hasOpenPcb: false,
+    };
+    if (!ctx.hasEda) return ctx;
+    try {
+      if (eda.dmt_Project && typeof eda.dmt_Project.getCurrentProjectInfo === 'function') {
+        const proj = await eda.dmt_Project.getCurrentProjectInfo();
+        if (proj && typeof proj === 'object') {
+          if (typeof proj.uuid === 'string' && proj.uuid.trim()) {
+            ctx.projectUuid = proj.uuid.trim();
+          }
+          const pName = proj.friendlyName || proj.name || proj.title || '';
+          if (typeof pName === 'string' && pName.trim()) {
+            ctx.projectName = pName.trim();
+          }
+        }
+      }
+    } catch (_eProj) {
+      // Host API optional
+    }
+    try {
+      if (eda.dmt_Pcb && typeof eda.dmt_Pcb.getCurrentPcbInfo === 'function') {
+        const pcb = await eda.dmt_Pcb.getCurrentPcbInfo();
+        if (pcb && typeof pcb === 'object') {
+          if (typeof pcb.uuid === 'string' && pcb.uuid.trim()) {
+            ctx.documentUuid = pcb.uuid.trim();
+            ctx.hasOpenPcb = true;
+          }
+          const bName = pcb.name || pcb.title || pcb.friendlyName || '';
+          if (typeof bName === 'string' && bName.trim()) {
+            ctx.boardName = bName.trim();
+            ctx.hasOpenPcb = true;
+          }
+        }
+      }
+    } catch (_ePcb) {
+      // Host API optional
+    }
+    if (!ctx.documentUuid) {
+      try {
+        if (eda.dmt_SelectControl && typeof eda.dmt_SelectControl.getCurrentDocumentInfo === 'function') {
+          const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+          if (doc && typeof doc === 'object') {
+            if (typeof doc.parentProjectUuid === 'string' && doc.parentProjectUuid) {
+              ctx.projectUuid = doc.parentProjectUuid;
+            }
+            if (typeof doc.uuid === 'string' && doc.uuid.trim()) {
+              ctx.documentUuid = doc.uuid.trim();
+            }
+            const dName = doc.name || doc.title || '';
+            if (!ctx.boardName && typeof dName === 'string' && dName.trim()) {
+              ctx.boardName = dName.trim();
+            }
+            if (doc.documentType === 3 || String(doc.documentType || '').toLowerCase().includes('pcb')) {
+              ctx.hasOpenPcb = true;
+            }
+          }
+        }
+      } catch (_eDoc) {
+        // Host API optional
+      }
+    }
+    if (ctx.projectUuid) state.projectUuid = ctx.projectUuid;
+    if (ctx.projectName) state.projectName = ctx.projectName;
+    if (ctx.documentUuid) state.documentUuid = ctx.documentUuid;
+    return ctx;
   }
 
   async function refreshDocumentUuid() {
@@ -541,7 +624,9 @@
     const baseUrl = getValidatedBridgeBase();
     const url = baseUrl + path;
     const docUuid = await refreshDocumentUuid();
-    const extraHeaders = opts.headers || (!('timeoutMs' in opts) && !('headers' in opts) ? opts : {});
+    const signal = opts.signal;
+    if (signal && signal.aborted) throw new DOMException('已取消', 'AbortError');
+    const extraHeaders = opts.headers || (!('timeoutMs' in opts) && !('headers' in opts) && !signal ? opts : {});
     const headers = Object.assign(
       {
         'X-EprjPhys-Client-Id': CLIENT_ID,
@@ -560,36 +645,27 @@
     }
 
     let resp;
-    if (hasEda() && eda.sys_ClientUrl && typeof eda.sys_ClientUrl.request === 'function') {
-      let timerId = null;
-      const timeoutPromise = new Promise((_resolve, reject) => {
-        timerId = setTimeout(() => {
-          const te = new Error('请求超时 (' + Math.round(timeoutMs / 1000) + 's)');
-          te.name = 'AbortError';
-          reject(te);
-        }, timeoutMs);
-      });
-      try {
+    const controller = new AbortController();
+    const onCancel = () => controller.abort();
+    if (signal) signal.addEventListener('abort', onCancel, { once: true });
+    const timerId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      if (hasEda() && eda.sys_ClientUrl && typeof eda.sys_ClientUrl.request === 'function') {
+        const aborted = new Promise((_resolve, reject) => {
+          controller.signal.addEventListener('abort', () => {
+            reject(new DOMException('请求超时或已取消', 'AbortError'));
+          }, { once: true });
+        });
         resp = await Promise.race([
           eda.sys_ClientUrl.request(url, method, payload, { headers }),
-          timeoutPromise,
+          aborted,
         ]);
-      } finally {
-        if (timerId != null) clearTimeout(timerId);
+      } else {
+        resp = await window.fetch(url, { method, headers, body: payload, signal: controller.signal });
       }
-    } else {
-      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timerId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-      try {
-        resp = await window.fetch(url, {
-          method,
-          headers,
-          body: payload,
-          signal: controller ? controller.signal : undefined,
-        });
-      } finally {
-        if (timerId != null) clearTimeout(timerId);
-      }
+    } finally {
+      clearTimeout(timerId);
+      if (signal) signal.removeEventListener('abort', onCancel);
     }
     const rawData = await parseHttpResponse(resp);
     const data = unpackJsonEnvelope(
@@ -663,7 +739,7 @@
     else if (dx === '0.25') tags.push('精细');
     if (coupled) tags.push('含温升');
     if (loopGnd) tags.push('回路');
-    if (roiZoom) tags.push('ROI');
+    if (roiZoom) tags.push('热点精算');
     const suffix = tags.length > 0 ? '(' + tags.join('·') + ')' : '';
     btn.textContent = '高级' + suffix + (state.advOpen ? ' ▴' : ' ▾');
   }
@@ -672,7 +748,7 @@
     const btn = $('btnIntentToggle');
     if (btn) {
       const dirtyMark = state.intentDirty ? '*' : '';
-      btn.textContent = '边界条件' + dirtyMark + (state.intentOpen ? ' ▴' : ' ▾');
+      btn.textContent = '供电与负载' + dirtyMark + (state.intentOpen ? ' ▴' : ' ▾');
     }
     const dirtyTag = $('intentDirtyTag');
     if (dirtyTag) {

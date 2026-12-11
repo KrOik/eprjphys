@@ -25,8 +25,8 @@
     }
     if (projBtn) {
       projBtn.title = c.project.connected
-        ? ('已连接工程：' + c.project.repoRoot + '（点击修改工程或引擎设置）')
-        : '点击配置工程目录、板文件与本地求解引擎';
+        ? ((c.project.managed ? '已自动绑定当前工程：' : '已连接工程：') + (c.project.name || '当前 PCB'))
+        : '读取 PCB 后自动绑定工程。';
     }
 
     const boardEl = $('boardInfo');
@@ -120,8 +120,20 @@
     if (!bd) return;
     if ($('cfgRepoRoot')) $('cfgRepoRoot').value = state.vcs.repoRoot || '';
     if ($('cfgBoardPath')) $('cfgBoardPath').value = state.vcs.boardPath || state.filename || '';
-    if ($('cfgOwner')) $('cfgOwner').value = state.vcs.owner || 'human:engineer';
+    if ($('cfgOwner')) $('cfgOwner').value = state.vcs.owner || state.defaultOwner || 'human:engineer';
     if ($('cfgThemeMode')) $('cfgThemeMode').value = currentThemeMode || 'auto';
+    if ($('cfgAutoAnalyze')) $('cfgAutoAnalyze').checked = Boolean(state.autoAnalyzeOnLoad);
+    if ($('cfgWorkspaceModeHint')) {
+      $('cfgWorkspaceModeHint').textContent = state.vcs.workspaceManaged
+        ? ('已自动绑定到 ' + (state.vcs.projectName || '当前 PCB'))
+        : (state.vcs.managedRepoRoot
+            ? '当前正在使用手动自定义目录（仅对当前工程生效）。'
+            : (state.workspaceError || '读取 PCB 后自动绑定工程。'));
+    }
+    if ($('btnRestoreAutoWorkspace')) {
+      $('btnRestoreAutoWorkspace').style.display =
+        (!state.vcs.workspaceManaged && state.vcs.managedRepoRoot) ? '' : 'none';
+    }
     if ($('cfgTechSummary')) {
       $('cfgTechSummary').textContent = '引擎地址：' + (($('bridgeUrl') && $('bridgeUrl').value) || DEFAULT_BRIDGE_URL);
     }
@@ -135,9 +147,16 @@
   }
 
   async function saveConnectDrawerAndRefresh() {
+    const prevRepo = state.vcs.repoRoot;
+    const prevBoard = state.vcs.boardPath;
+    const prevOwner = state.vcs.owner;
     if ($('cfgRepoRoot')) state.vcs.repoRoot = $('cfgRepoRoot').value.trim();
     if ($('cfgBoardPath')) state.vcs.boardPath = $('cfgBoardPath').value.trim();
-    if ($('cfgOwner')) state.vcs.owner = $('cfgOwner').value.trim() || 'human:engineer';
+    if ($('cfgOwner')) {
+      const nextOwner = $('cfgOwner').value.trim() || state.defaultOwner || 'human:engineer';
+      if (nextOwner !== prevOwner) state.ownerCustomized = true;
+      state.vcs.owner = nextOwner;
+    }
     if ($('cfgThemeMode')) {
       const mode = $('cfgThemeMode').value;
       if (mode === 'auto') {
@@ -147,7 +166,21 @@
         applyTheme(mode, 'manual');
       }
     }
-    persistVcsInputs();
+    if ($('cfgAutoAnalyze')) {
+      state.autoAnalyzeOnLoad = Boolean($('cfgAutoAnalyze').checked);
+      try {
+        window.localStorage.setItem(AUTO_ANALYZE_STORAGE_KEY, state.autoAnalyzeOnLoad ? '1' : '0');
+      } catch (_e) {
+        // Ignore storage access errors
+      }
+    }
+    const pathChanged = state.vcs.repoRoot !== prevRepo || state.vcs.boardPath !== prevBoard;
+    const matchesManaged = Boolean(
+      state.vcs.managedRepoRoot &&
+      state.vcs.repoRoot === state.vcs.managedRepoRoot &&
+      (!state.vcs.managedBoardPath || state.vcs.boardPath === state.vcs.managedBoardPath)
+    );
+    persistVcsInputs({ explicitOverride: pathChanged && !matchesManaged });
     closeConnectDrawer();
     AppStore.refresh();
     if (state.vcs.repoRoot) {
@@ -167,19 +200,22 @@
       });
     }
 
-    // Keyboard shortcuts 1-5 to switch workspaces (skip when typing inside inputs)
+    // Esc closes the connect drawer even while focus is inside one of its inputs;
+    // Alt+1..5 switches workspaces (bare digits are left alone so typing is never hijacked).
     document.addEventListener('keydown', (ev) => {
-      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
-      const tag = ev.target && ev.target.tagName ? ev.target.tagName.toUpperCase() : '';
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (ev.target && ev.target.isContentEditable)) {
-        return;
-      }
       if (ev.key === 'Escape') {
-        closeConnectDrawer();
+        const backdrop = $('edsConnectBackdrop');
+        if (backdrop && backdrop.classList.contains('open')) {
+          ev.preventDefault();
+          closeConnectDrawer();
+        }
         return;
       }
-      const idx = Number(ev.key) - 1;
-      if (Number.isInteger(idx) && idx >= 0 && idx < WS_ORDER.length) {
+      if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+      const m = /^Digit([1-9])$/.exec(ev.code || '');
+      if (!m) return;
+      const idx = Number(m[1]) - 1;
+      if (idx < WS_ORDER.length) {
         ev.preventDefault();
         Router.navigate(WS_ORDER[idx]);
       }
@@ -205,6 +241,14 @@
     }
     if ($('btnSaveConnectDrawer')) {
       $('btnSaveConnectDrawer').addEventListener('click', saveConnectDrawerAndRefresh);
+    }
+    if ($('btnRestoreAutoWorkspace')) {
+      $('btnRestoreAutoWorkspace').addEventListener('click', async () => {
+        closeConnectDrawer();
+        if (typeof restoreAutoWorkspace === 'function') {
+          await restoreAutoWorkspace();
+        }
+      });
     }
     if ($('btnDrawerInitRepo')) {
       $('btnDrawerInitRepo').addEventListener('click', async () => {

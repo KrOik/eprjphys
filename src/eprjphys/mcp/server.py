@@ -122,7 +122,11 @@ from eprjphys.solvers.analytical import trace_ir_drop_and_power
 from eprjphys.solvers.dc_ir import solve_dc_ir_grid
 from eprjphys.solvers.dc_ir_25d import DcIr25DResult, solve_dc_ir_from_board
 from eprjphys.solvers.electro_thermal import solve_coupled_electro_thermal
-from eprjphys.solvers.impedance import scan_board_impedance
+from eprjphys.solvers.impedance import (
+    calculate_jlc_impedance,
+    scan_board_impedance,
+    solve_jlc_trace_width,
+)
 from eprjphys.solvers.plugin_contract import (
     PluginError,
     get_default_solver_registry,
@@ -235,6 +239,7 @@ _COMMON_ANALYSIS_PROPS: dict[str, Any] = {
     "sink_weights": {"type": "object"},
     "skip_return_path": {"default": False, "type": "boolean"},
     "source_refs": {"items": {"type": "string"}, "type": "array"},
+    "stackup_preset": {"type": "string"},
     "top_n": {"default": 10, "type": "integer"},
     "voltage_v": {"type": "number"},
 }
@@ -252,24 +257,33 @@ _RAW_TOOL_MANIFEST: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "eprjphys_kit_calibrate",
-        "description": "Run 1 oz trace analytical vs FVM electro-thermal check.",
+        "description": (
+            "Run built-in analytical vs FVM, JLC impedance, 2R junction, and optional "
+            "external reference calibration suites."
+        ),
         "input_schema": {
             "additionalProperties": False,
-            "properties": {},
+            "properties": {
+                "reference_json": {"type": "string"},
+            },
             "type": "object",
         },
     },
     {
         "name": "eprjphys_board_sanity",
-        "description": "Validate JLC .eprj3/.epro2/.epcb2 geometry and stackup.",
+        "description": (
+            "Validate JLC .eprj3/.epro2/.epcb2 geometry and stackup, or list JLC stackup presets."
+        ),
         "input_schema": {
             "additionalProperties": False,
             "properties": {
                 "board_path": {"type": "string"},
                 "board_ref": {"type": "string"},
+                "layer_count": {"type": "integer"},
+                "list_stackup_presets": {"default": False, "type": "boolean"},
+                "stackup_preset": {"type": "string"},
                 "with_cli": {"default": False, "type": "boolean"},
             },
-            "required": ["board_path"],
             "type": "object",
         },
     },
@@ -379,7 +393,8 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         name="eprjphys_signal_impedance",
         description=(
             "Run quasi-static single-ended impedance (Z0), impedance-step, and differential-pair "
-            "(Zdiff / skew / coupling) screening across a JLC or KiCad PCB."
+            "(Zdiff / skew / coupling) screening across a JLC or KiCad PCB, or run the standalone "
+            "JLCPCB impedance calculator (forward Z0/Zdiff or inverse trace-width synthesis)."
         ),
         input_schema={
             "type": "object",
@@ -392,8 +407,18 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                 "tolerance_pct": {"type": "number", "default": 10.0},
                 "max_skew_ps": {"type": "number", "default": 15.0, "minimum": 0.0},
                 "top_n": {"type": "integer", "default": 20, "minimum": 1, "maximum": 200},
+                "stackup_preset": {"type": "string"},
+                "auto_detect_stackup": {"type": "boolean", "default": True},
+                "include_soldermask": {"type": "boolean", "default": True},
+                "detect_cpwg": {"type": "boolean", "default": True},
+                "calc_width_mm": {"type": "number"},
+                "solve_width": {"type": "boolean", "default": False},
+                "differential": {"type": "boolean", "default": False},
+                "spacing_mm": {"type": "number"},
+                "coplanar_gap_mm": {"type": "number"},
+                "signal_layer": {"type": "integer", "default": 1},
+                "topology": {"type": "string"},
             },
-            "required": ["board_path"],
             "additionalProperties": False,
         },
         raw=False,
@@ -1707,11 +1732,11 @@ def run_doctor() -> dict[str, Any]:
     }
 
 
-def run_bench() -> dict[str, Any]:
-    """Run the 1 oz straight copper trace analytical vs FVM benchmark."""
+def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
+    """Run the 1 oz straight copper trace analytical vs FVM & calibration benchmarks."""
     pipe = _get_pipeline()
     if pipe is not None and hasattr(pipe, "run_bench"):
-        return pipe.run_bench()
+        return _call_supported(pipe.run_bench, reference_json=reference_json)
     nx, ny = 51, 5
     length_mm, width_mm, current_a = 50.0, 2.0, 3.0
     dx_m = mm_to_m(length_mm) / (nx - 1)
@@ -1778,10 +1803,44 @@ def run_draft_intent(input_path: Path, output_yaml: Path) -> dict[str, Any]:
     )
 
 
-def run_validate(board_path: Path, *, with_cli: bool = False) -> dict[str, Any]:
+def run_validate(
+    board_path: Path | None = None,
+    *,
+    with_cli: bool = False,
+    stackup_preset: str | None = None,
+    list_presets: bool = False,
+    layer_count: int | None = None,
+) -> dict[str, Any]:
     pipe = _get_pipeline()
     if pipe is not None and hasattr(pipe, "run_validate"):
-        return pipe.run_validate(board_path, with_cli=with_cli)
+        return _call_supported(
+            pipe.run_validate,
+            board_path,
+            with_cli=with_cli,
+            stackup_preset=stackup_preset,
+            list_presets=list_presets,
+            layer_count=layer_count,
+        )
+    if list_presets:
+        from eprjphys.core.stackup_presets import list_stackup_presets
+
+        presets = list_stackup_presets(layer_count=layer_count)
+        return {
+            "count": len(presets),
+            "presets": [
+                {
+                    "id": p.id,
+                    "layer_count": p.layer_count,
+                    "board_thickness_mm": p.board_thickness_mm,
+                    "outer_copper_oz": p.outer_copper_oz,
+                    "inner_copper_oz": p.inner_copper_oz,
+                    "prepreg_family": p.prepreg_family,
+                }
+                for p in presets
+            ],
+        }
+    if board_path is None:
+        raise ValueError("board_path is required unless list_presets=True.")
     board = load_board(board_path)
     bbox = board.bounding_box_mm()
     result: dict[str, Any] = {
@@ -1858,6 +1917,7 @@ def run_analyze(
     gnd_net: str | None = None,
     roi_zoom: bool = False,
     roi_dx_mm: float | None = None,
+    stackup_preset: str | None = None,
     top_n: int = 10,
     out_json: Path | None = None,
     pretty: bool = False,
@@ -1884,6 +1944,7 @@ def run_analyze(
             gnd_net=gnd_net,
             roi_zoom=roi_zoom,
             roi_dx_mm=roi_dx_mm,
+            stackup_preset=stackup_preset,
             top_n=top_n,
             out_json=out_json,
             pretty=pretty,
@@ -1942,6 +2003,7 @@ def run_report(
     gnd_net: str | None = None,
     roi_zoom: bool = False,
     roi_dx_mm: float | None = None,
+    stackup_preset: str | None = None,
     top_n: int = 10,
 ) -> dict[str, Any]:
     pipe = _get_pipeline()
@@ -1967,6 +2029,7 @@ def run_report(
             gnd_net=gnd_net,
             roi_zoom=roi_zoom,
             roi_dx_mm=roi_dx_mm,
+            stackup_preset=stackup_preset,
             top_n=top_n,
         )
     bundle = run_board_analysis(
@@ -2419,6 +2482,69 @@ def run_scan_rails(
     }
 
 
+def run_jlc_impedance_calc(
+    *,
+    width_mm: float | None = None,
+    target_ohm: float | None = None,
+    differential: bool = False,
+    spacing_mm: float | None = None,
+    coplanar_gap_mm: float | None = None,
+    preset_id: str | None = None,
+    signal_layer: str | int = 1,
+    topology: str | None = None,
+    include_soldermask: bool = True,
+    out_json: Path | None = None,
+    pretty: bool = False,
+) -> dict[str, Any]:
+    """Run standalone JLCPCB Impedance Calculator (forward Z0/Zdiff or inverse width synthesis)."""
+    pipe = _get_pipeline()
+    if pipe is not None and hasattr(pipe, "run_jlc_impedance_calc"):
+        return _call_supported(
+            pipe.run_jlc_impedance_calc,
+            width_mm=width_mm,
+            target_ohm=target_ohm,
+            differential=differential,
+            spacing_mm=spacing_mm,
+            coplanar_gap_mm=coplanar_gap_mm,
+            preset_id=preset_id,
+            signal_layer=signal_layer,
+            topology=topology,
+            include_soldermask=include_soldermask,
+            out_json=out_json,
+            pretty=pretty,
+        )
+    if width_mm is not None:
+        calc_res = calculate_jlc_impedance(
+            width_mm=float(width_mm),
+            spacing_mm=spacing_mm,
+            coplanar_gap_mm=coplanar_gap_mm,
+            preset_id=preset_id,
+            signal_layer=signal_layer,
+            topology=topology,
+            include_soldermask=include_soldermask,
+        )
+        return {"calculator_mode": "calculate", **calc_res.to_dict()}
+    if target_ohm is not None:
+        solved = solve_jlc_trace_width(
+            target_ohm=float(target_ohm),
+            differential=differential,
+            spacing_mm=spacing_mm,
+            coplanar_gap_mm=coplanar_gap_mm,
+            preset_id=preset_id,
+            signal_layer=signal_layer,
+            topology=topology,
+            include_soldermask=include_soldermask,
+        )
+        if solved is None:
+            raise ValueError(f"Could not synthesize trace width for target {target_ohm} ohm.")
+        return {
+            "calculator_mode": "synthesize",
+            "target_ohm": float(target_ohm),
+            **solved.to_dict(),
+        }
+    raise ValueError("Provide either width_mm or target_ohm for JLC impedance calculator.")
+
+
 def run_impedance(
     board_path: Path,
     *,
@@ -2428,6 +2554,10 @@ def run_impedance(
     tolerance_pct: float = 10.0,
     max_skew_ps: float = 15.0,
     top_n: int = 20,
+    stackup_preset: str | None = None,
+    auto_detect_stackup: bool = True,
+    include_soldermask: bool = True,
+    detect_cpwg: bool = True,
     out_json: Path | None = None,
     pretty: bool = False,
 ) -> dict[str, Any]:
@@ -2459,6 +2589,10 @@ def run_impedance(
             tolerance_pct=tolerance_pct,
             max_skew_ps=max_skew_ps,
             top_n=top_n,
+            stackup_preset=stackup_preset,
+            auto_detect_stackup=auto_detect_stackup,
+            include_soldermask=include_soldermask,
+            detect_cpwg=detect_cpwg,
             out_json=out_json,
             pretty=pretty,
         )
@@ -2473,6 +2607,10 @@ def run_impedance(
         tolerance_pct=tolerance_pct,
         max_skew_ps=max_skew_ps,
         top_n=top_n,
+        stackup_preset=stackup_preset,
+        auto_detect_stackup=auto_detect_stackup,
+        include_soldermask=include_soldermask,
+        detect_cpwg=detect_cpwg,
     )
     summary = report.to_compact_dict(top_n=top_n)
     if board.parse_warnings:
@@ -3937,11 +4075,22 @@ def _execute_validated_tool(
         return {"ok": True, **run_doctor()}
 
     if name == "eprjphys_kit_calibrate":
-        return {"ok": True, **run_bench()}
+        return {"ok": True, **run_bench(reference_json=validated_args.get("reference_json"))}
 
     if name == "eprjphys_board_sanity":
+        if bool(validated_args.get("list_stackup_presets", False)):
+            out = run_validate(
+                None,
+                list_presets=True,
+                layer_count=validated_args.get("layer_count"),
+            )
+            return {"ok": True, **out}
         board_path = Path(_require_str_arg(validated_args, "board_path"))
-        out = run_validate(board_path, with_cli=bool(validated_args.get("with_cli", False)))
+        out = run_validate(
+            board_path,
+            with_cli=bool(validated_args.get("with_cli", False)),
+            stackup_preset=validated_args.get("stackup_preset"),
+        )
         board_ref = _mint_board_handle(
             board_path,
             board_name=str(out.get("board_name", board_path.name)),
@@ -3980,6 +4129,7 @@ def _execute_validated_tool(
             gnd_net=validated_args.get("gnd_net"),
             roi_zoom=bool(validated_args.get("roi_zoom", False)),
             roi_dx_mm=validated_args.get("roi_dx_mm"),
+            stackup_preset=validated_args.get("stackup_preset"),
             top_n=int(validated_args.get("top_n", 10)),
         )
         board_ref = _mint_board_handle(
@@ -4094,6 +4244,23 @@ def _execute_validated_tool(
         return {"ok": True, **out, "board_ref": board_ref}
 
     if name == "eprjphys_signal_impedance":
+        calc_width = validated_args.get("calc_width_mm")
+        solve_width = bool(validated_args.get("solve_width", False))
+        if calc_width is not None or solve_width:
+            out = run_jlc_impedance_calc(
+                width_mm=float(calc_width) if calc_width is not None else None,
+                target_ohm=(
+                    float(validated_args.get("se_target_ohm", 50.0)) if solve_width else None
+                ),
+                differential=bool(validated_args.get("differential", False)),
+                spacing_mm=validated_args.get("spacing_mm"),
+                coplanar_gap_mm=validated_args.get("coplanar_gap_mm"),
+                preset_id=validated_args.get("stackup_preset"),
+                signal_layer=int(validated_args.get("signal_layer", 1)),
+                topology=validated_args.get("topology"),
+                include_soldermask=bool(validated_args.get("include_soldermask", True)),
+            )
+            return {"ok": True, **out}
         board_path = Path(_require_str_arg(validated_args, "board_path"))
         out = run_impedance(
             board_path,
@@ -4103,6 +4270,10 @@ def _execute_validated_tool(
             tolerance_pct=float(validated_args.get("tolerance_pct", 10.0)),
             max_skew_ps=float(validated_args.get("max_skew_ps", 15.0)),
             top_n=int(validated_args.get("top_n", 20)),
+            stackup_preset=validated_args.get("stackup_preset"),
+            auto_detect_stackup=bool(validated_args.get("auto_detect_stackup", True)),
+            include_soldermask=bool(validated_args.get("include_soldermask", True)),
+            detect_cpwg=bool(validated_args.get("detect_cpwg", True)),
         )
         board_ref = _mint_board_handle(
             board_path,

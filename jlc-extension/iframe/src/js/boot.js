@@ -60,7 +60,15 @@
     scheduleHeatmapRender();
   });
   $('dxSelect').addEventListener('change', () => { updateAdvButtonLabel(); AppStore.refresh(); });
-  $('chkCoupled').addEventListener('change', () => { updateAdvButtonLabel(); AppStore.refresh(); });
+  try { $('chkCoupled').checked = localStorage.getItem('eprjphys.coupled') !== 'false'; } catch (_e) { /* optional settings */ }
+  $('chkCoupled').addEventListener('change', () => {
+    try { localStorage.setItem('eprjphys.coupled', String($('chkCoupled').checked)); } catch (_e) { /* optional settings */ }
+    updateAdvButtonLabel();
+    AppStore.refresh();
+  });
+  $('chkLoopGnd').closest('label').title = GLOSSARY.loop;
+  $('chkRoiZoom').closest('label').title = GLOSSARY.roi;
+  $('btnIntentToggle').title = GLOSSARY.intent;
   $('chkLoopGnd').addEventListener('change', () => { updateAdvButtonLabel(); AppStore.refresh(); });
   $('chkRoiZoom').addEventListener('change', () => { updateAdvButtonLabel(); AppStore.refresh(); });
 
@@ -109,7 +117,7 @@
     }
   });
 
-  $('btnThemeToggle').addEventListener('click', () => {
+  if ($('btnThemeToggle')) $('btnThemeToggle').addEventListener('click', () => {
     const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
     applyTheme(cur === 'dark' ? 'light' : 'dark', 'manual');
   });
@@ -140,7 +148,7 @@
       }
       hideCanvasTooltip();
       canvas.style.cursor = 'crosshair';
-      $('hoverReadout').textContent = '悬停查看坐标与数值；点击画布可直接定位并高亮嘉立创 EDA 视图';
+      $('hoverReadout').textContent = '悬停查看坐标与数值；单击选中，双击在嘉立创 EDA 中定位并高亮';
       return;
     }
     const hit = state.showPatchOverlay ? hitTestCanvasPatch(pt.px, pt.py) : null;
@@ -179,25 +187,46 @@
     hideCanvasTooltip();
   });
 
-  canvas.addEventListener('click', (ev) => {
+  // Single click = inspect inside the panel only (never touches the host canvas).
+  // Double click = clear host highlights and zoom the PCB to the clicked spot.
+  function heatmapHitAt(ev) {
     const pt = canvasEventToCoords(ev);
-    if (!pt) return;
+    if (!pt) return null;
     const hit = state.showPatchOverlay ? hitTestCanvasPatch(pt.px, pt.py) : null;
+    return { pt, hit };
+  }
+
+  canvas.addEventListener('click', (ev) => {
+    const r = heatmapHitAt(ev);
+    if (!r) return;
+    const { pt, hit } = r;
     if (hit) {
       const p = hit.patch;
       const targetId = 'patch_' + (p.patch_id || hit.idx);
       switchRightTab('patches');
-      locateInEda(p.net, p.zoom_box_mil, p.x_mil, p.y_mil, {
-        targetId,
-        xMm: hit.xMm,
-        yMm: hit.yMm,
-        label: '候选补孔 P' + (hit.idx + 1) + ' · ' + (p.kind_label || translatePatchKind(p.kind)),
-      });
       AppStore.select({ ws: 'physics', kind: 'patch', id: targetId, item: p, label: 'P' + (hit.idx + 1) + ' ' + (p.kind_label || translatePatchKind(p.kind)) });
       const row = $('rightBody') && $('rightBody').querySelector('tr[data-target-id="' + targetId.replace(/"/g, '\\"') + '"]');
       if (row && typeof row.scrollIntoView === 'function') {
         row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       }
+      return;
+    }
+    $('hoverReadout').textContent =
+      '已选 (' + pt.xMm.toFixed(2) + ', ' + pt.yMm.toFixed(2) + ') mm · 双击在 PCB 中定位';
+  });
+
+  canvas.addEventListener('dblclick', (ev) => {
+    const r = heatmapHitAt(ev);
+    if (!r) return;
+    const { pt, hit } = r;
+    if (hit) {
+      const p = hit.patch;
+      locateInEda(p.net, p.zoom_box_mil, p.x_mil, p.y_mil, {
+        targetId: 'patch_' + (p.patch_id || hit.idx),
+        xMm: hit.xMm,
+        yMm: hit.yMm,
+        label: '候选补孔 P' + (hit.idx + 1) + ' · ' + (p.kind_label || translatePatchKind(p.kind)),
+      });
       return;
     }
     const netName = (state.analysis && state.analysis.summary && state.analysis.summary.net) || $('railSelect').value;
@@ -206,7 +235,7 @@
       layer: state.activeLayer,
       xMm: pt.xMm,
       yMm: pt.yMm,
-      label: '画布点击位置',
+      label: '画布双击位置',
     });
   });
 
@@ -268,18 +297,67 @@
   renderRightPane();
   renderContextBar(AppStore.get());
 
-  bridgeRequest('/health', 'GET', null, { timeoutMs: 6000 })
-    .then((data) => {
-      const buildSuffix = data.build_stamp ? ' · ' + data.build_stamp : '';
-      setConnStatus(true, '已连接 v' + (data.version || '0.1.0') + buildSuffix, data);
-      bridgeRequest('/api/v1/metrics/catalog', 'GET', null, { timeoutMs: 6000 })
-        .then((cat) => AppStore.setMetricCatalog(cat))
-        .catch(() => { /* keep built-in fallback catalog */ });
-      if (state.vcs && state.vcs.repoRoot) {
-        vcsRefreshAll({ silent: true });
-      }
-    })
-    .catch(() => {
-      setConnStatus(false, '未连接');
-    });
+  function applyDefaultOwnerFromHealth(healthData) {
+    const suggested = healthData && typeof healthData.default_owner === 'string'
+      ? healthData.default_owner.trim()
+      : '';
+    if (!suggested) return;
+    state.defaultOwner = suggested;
+    if (!state.ownerCustomized && (!state.vcs.owner || state.vcs.owner === 'human:engineer')) {
+      state.vcs.owner = suggested;
+    }
+  }
+
+  let engineProbe = null;
+  function probeEngineAndAutoLoad(opts) {
+    if (engineProbe) return engineProbe;
+    const o = opts || {};
+    engineProbe = bridgeRequest('/health', 'GET', null, { timeoutMs: o.timeoutMs || 2000 })
+      .then((data) => {
+        const buildSuffix = data.build_stamp ? ' · ' + data.build_stamp : '';
+        applyDefaultOwnerFromHealth(data);
+        setConnStatus(true, '已连接 v' + (data.version || '0.1.0') + buildSuffix, data);
+        bridgeRequest('/api/v1/metrics/catalog', 'GET', null, { timeoutMs: 6000 })
+          .then((cat) => AppStore.setMetricCatalog(cat))
+          .catch(() => { /* keep built-in fallback catalog */ });
+        if (hasEda()) {
+          // Reading the open PCB is cheap and read-only; solving is opt-in (settings drawer).
+          autoLoadOpenPcbIfReady({
+            auto: true,
+            silent: Boolean(o.silent),
+            autoAnalyze: Boolean(state.autoAnalyzeOnLoad),
+          });
+        } else if (state.vcs && state.vcs.repoRoot) {
+          vcsRefreshAll({ silent: true });
+        }
+        return data;
+      })
+      .catch(() => {
+        if (state.connected || !o.silent) setConnStatus(false, '未连接');
+        return null;
+      })
+      .finally(() => { engineProbe = null; });
+    return engineProbe;
+  }
+
+  window.addEventListener('focus', () => {
+    const now = Date.now();
+    if (now - (state.lastFocusCheckMs || 0) < 3000) return;
+    state.lastFocusCheckMs = now;
+    if (!state.connected) {
+      probeEngineAndAutoLoad({ silent: true });
+    } else if (hasEda()) {
+      autoLoadOpenPcbIfReady({
+        auto: true,
+        onlyOnChange: Boolean(state.boardToken),
+        silent: false,
+        autoAnalyze: Boolean(state.autoAnalyzeOnLoad),
+      });
+    }
+  });
+
+  probeEngineAndAutoLoad({ silent: false, timeoutMs: 10000 });
+  setInterval(() => {
+    if (!state.connected) probeEngineAndAutoLoad({ silent: true });
+  }, 2000);
 })();

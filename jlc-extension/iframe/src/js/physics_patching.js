@@ -4,16 +4,18 @@
     if (typeof item !== 'object') return String(item);
     const rule = item.rule || item.ruleName || item.type || item.category || item.errorType || item.name || '';
     const net = item.net || item.netName || '';
-    const layer = item.layer || item.layerName || item.layerId || '';
-    const obj = item.objectId || item.primitiveId || item.id || item.uuid || '';
-    const x = item.x != null && Number.isFinite(Number(item.x)) ? Number(item.x).toFixed(1) : '';
-    const y = item.y != null && Number.isFinite(Number(item.y)) ? Number(item.y).toFixed(1) : '';
+    const layer = item.layer || item.layerName || item.layerId || (item.layerIds || []).join(',');
+    const obj = item.objectId || item.primitiveId || item.id || item.uuid || item.obj1 || '';
+    const other = item.obj2 || '';
+    const position = item.position || item;
+    const x = position.x != null && Number.isFinite(Number(position.x)) ? Number(position.x).toFixed(1) : '';
+    const y = position.y != null && Number.isFinite(Number(position.y)) ? Number(position.y).toFixed(1) : '';
     const msg = item.message || item.description || item.title || '';
-    return [rule, net, layer, obj, x, y, msg].join('|');
+    return [rule, net, layer, obj, other, x, y, msg].join('|');
   }
 
   function extractDrcInfo(drcResult) {
-    if (drcResult == null) return { count: 0, incomplete: false, fingerprints: null };
+    if (drcResult == null) return { count: 0, incomplete: true, fingerprints: null };
     if (typeof drcResult === 'number') return { count: drcResult, incomplete: false, fingerprints: null };
     if (Array.isArray(drcResult)) {
       const fpMap = new Map();
@@ -25,7 +27,8 @@
     }
     if (typeof drcResult === 'object') {
       const incomplete = drcResult.state === 'incomplete' || Number(drcResult.failedItems || 0) > 0;
-      const list = Array.isArray(drcResult.errors) ? drcResult.errors
+      const list = Array.isArray(drcResult.violations) ? drcResult.violations
+        : Array.isArray(drcResult.errors) ? drcResult.errors
         : Array.isArray(drcResult.items) ? drcResult.items
         : Array.isArray(drcResult.list) ? drcResult.list
         : null;
@@ -37,12 +40,13 @@
         }
         return { count: list.length, incomplete, fingerprints: fpMap };
       }
+      if (typeof drcResult.totalCount === 'number') return { count: drcResult.totalCount, incomplete, fingerprints: null };
       if (typeof drcResult.errorCount === 'number') return { count: drcResult.errorCount, incomplete, fingerprints: null };
       if (typeof drcResult.count === 'number') return { count: drcResult.count, incomplete, fingerprints: null };
       if (typeof drcResult.total === 'number') return { count: drcResult.total, incomplete, fingerprints: null };
       if (drcResult.result) return extractDrcInfo(drcResult.result);
     }
-    return { count: 0, incomplete: false, fingerprints: null };
+    return { count: 0, incomplete: true, fingerprints: null };
   }
 
   function countNewlyIntroducedDrcErrors(beforeInfo, afterInfo) {
@@ -59,15 +63,16 @@
     return Math.max(0, afterInfo.count - beforeInfo.count);
   }
 
-  function getSelectedCandidatePatches() {
+  function getSelectedCandidatePatches(opts) {
     return ((state.analysis && state.analysis.patches) || []).filter(
-      (p) => isPatchSelectable(p) && state.selectedPatchIds.has(p.patch_id) && !state.appliedPatchIds.has(p.patch_id)
+      (p) => (opts && opts.preview ? isPatchPreviewable(p) : isPatchSelectable(p)) && state.selectedPatchIds.has(p.patch_id) && !state.appliedPatchIds.has(p.patch_id)
     );
   }
 
   function buildCandidateViaPayload(patches) {
     return (patches || []).map((p) => ({
       patch_id: p.patch_id,
+      kind: p.kind,
       net: p.net,
       x_mm: p.x_mm != null && Number.isFinite(Number(p.x_mm))
         ? Number(p.x_mm)
@@ -96,10 +101,9 @@
       showBanner('请先完成一次电源检查，再进行虚拟试算。', 'warn');
       return;
     }
-    // What-If virtual injection is via-only; selected widen_trace patches are applied natively only.
-    const patches = getSelectedCandidatePatches().filter((p) => !isWidenPatch(p));
+    const patches = getSelectedCandidatePatches({ preview: true });
     if (patches.length === 0) {
-      showBanner('请至少勾选 1 个尚未应用的候选过孔后再点击「虚拟试算 (What-If)」（加宽走线暂不参与虚拟试算）。', 'warn');
+      showBanner('请先勾选要试算的改板建议。', 'warn');
       return;
     }
     const net = (state.analysis.summary && state.analysis.summary.net) || $('railSelect').value;
@@ -114,7 +118,7 @@
     state.whatIfRunning = true;
     state.activeBusyTasks += 1;
     updatePatchSelectionToolbarInPlace();
-    showBanner('正在内存虚拟注入 ' + patches.length + ' 个候选过孔并试算（不修改真实 PCB）...', 'info');
+    showBanner('正在试算 ' + patches.length + ' 项改板建议…', 'info');
     try {
       const reqPayload = Object.assign(
         {
@@ -126,8 +130,9 @@
           coupled,
           include_loop_gnd: includeLoopGnd,
           roi_zoom: roiZoom,
-          candidate_vias: buildCandidateViaPayload(patches),
-          patch_ids: patches.map((p) => p.patch_id),
+          candidate_vias: buildCandidateViaPayload(patches.filter((p) => !isWidenPatch(p))),
+          include_return_path: true,
+          candidate_patches: patches.filter(isWidenPatch),
         },
         overrides
       );
@@ -141,15 +146,14 @@
         ? ' (' + (Number(dPct) > 0 ? '+' : '') + Number(dPct).toFixed(1) + '%)'
         : '';
       showBanner(
-        '虚拟试算完成（注入 ' + (data.injected_vias_count != null ? data.injected_vias_count : patches.length) +
-        ' 孔）：预计压降 ' + fmtNum(bDrop, 1) + ' → ' + fmtNum(aDrop, 1) + ' mV' + pctText + '，未修改 PCB。',
+        '试算完成，预计压降 ' + fmtNum(bDrop, 1) + ' → ' + fmtNum(aDrop, 1) + ' mV' + pctText + '，未修改 PCB。',
         'ok'
       );
       renderRightPane();
       scheduleHeatmapRender();
       otaController.confirmTask();
     } catch (err) {
-      showErrorBanner(err, '虚拟试算 (What-If) 失败');
+      showErrorBanner(err, '试算失败');
     } finally {
       state.whatIfRunning = false;
       state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
@@ -159,16 +163,22 @@
 
   async function runPostPatchAutoRecheck(beforeSnap, appliedEntries, opts) {
     const o = opts || {};
-    if (!beforeSnap) return false;
+    if (!beforeSnap || !canLocateBoardInEda()) return false;
     if (!hasEda() || !eda.sys_FileManager || typeof eda.sys_FileManager.getDocumentFile !== 'function') {
       return false;
     }
     showBanner('步骤 5/5：正在自动重读改板后 PCB 并复检对比...', 'info');
-    const docFile = await eda.sys_FileManager.getDocumentFile('eprjphys_current', undefined, 'epro2');
+    const edaCtx = await readEdaProjectContext();
+    const identity = beforeSnap.identity || state.loadedBoardIdentity;
+    if (identity.documentUuid && edaCtx.documentUuid !== identity.documentUuid) {
+      throw new Error('请切回刚刚修复的 PCB 页面再复检。');
+    }
+    const exportBase = sanitizeExportBaseName(edaCtx.boardName || state.filename);
+    const docFile = await eda.sys_FileManager.getDocumentFile(exportBase, undefined, 'epro2');
     if (!docFile) {
       throw new Error('未能重新导出改板后的 PCB 文档，请点击「重新读取」手动复检。');
     }
-    const fname = (docFile && docFile.name) ? docFile.name : (state.filename || 'eprjphys_current.epro2');
+    const fname = (docFile && docFile.name) ? docFile.name : (exportBase + '.epro2');
     const b64 = await fileOrBlobToBase64(docFile);
     const reqBody = Object.assign(
       {
@@ -176,6 +186,9 @@
         before_summary: beforeSnap.summary || undefined,
         content_base64: b64,
         filename: fname,
+        project_uuid: identity.projectUuid,
+        document_uuid: identity.documentUuid,
+        project_name: identity.projectName,
         net: beforeSnap.net,
         voltage_v: beforeSnap.voltageV,
         current_a: beforeSnap.currentA,
@@ -191,7 +204,7 @@
     if (rec.board_token) state.boardToken = rec.board_token;
     if (rec.geometry_hash) state.geometryHash = rec.geometry_hash;
     state.filename = fname;
-    state.lastUpload = { filename: fname, base64: b64 };
+    state.lastUpload = { filename: fname, base64: b64, identity };
     state.boardDirty = false;
     updateDirtyUi();
 
@@ -230,9 +243,12 @@
       ? ' (' + (Number(dPct) > 0 ? '+' : '') + Number(dPct).toFixed(1) + '%)'
       : '';
     const viaStr = bVias != null && aVias != null ? (' · 过载过孔 ' + bVias + ' → ' + aVias) : '';
-    if (!o.silentBanner) {
+    if (state.vcs.repoRoot) vcsRefreshAll({ silent: true });
+    if (rec.workspace_error) {
+      showBanner(rec.workspace_error, 'warn', { detail: rec.workspace_error_detail });
+    } else if (!o.silentBanner) {
       showBanner(
-        '补孔 + DRC + 自动复检闭环完成！ΔV: ' + fmtNum(bDrop, 1) + ' → ' + fmtNum(aDrop, 1) + ' mV' + pctStr + viaStr + '。可一键导出离线 HTML 对比报告。',
+        '补孔 + DRC + 自动复检闭环完成！ΔV: ' + fmtNum(bDrop, 1) + ' → ' + fmtNum(aDrop, 1) + ' mV' + pctStr + viaStr + (rec.workspace_snapshot ? '。已保存修复快照。' : '。'),
         'ok',
         {
           title: '改板实测对比就绪',

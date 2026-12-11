@@ -1,12 +1,5 @@
   // ===== Physics Workspace (Hero Heatmap + MetricAtoms + Issue Sub-Nav + Inspector) =====
   (() => {
-    function countApplicablePatches() {
-      const patches = (state.analysis && state.analysis.patches) || [];
-      return patches.filter(
-        (p) => isPatchSelectable(p) && state.selectedPatchIds.has(p.patch_id) && !state.appliedPatchIds.has(p.patch_id)
-      ).length;
-    }
-
     function renderPhysicsInspector(sel, ctx) {
       if (!sel || !sel.item) {
         const prov = buildActiveProvenance('net');
@@ -31,10 +24,10 @@
           description: '点击列表中的压降热点、过载过孔、跨分割或补孔建议以查看定位坐标与改板建议。',
         }) +
         EDS.TechDetails('技术详情', [
-          { label: 'geometry_hash', value: (ctx.provenance && ctx.provenance.geometry_hash) || state.geometryHash || '' },
-          { label: 'conditions_hash', value: (ctx.provenance && ctx.provenance.conditions_hash) || '' },
-          { label: 'source', value: ctx.freshness.source || '' },
-          { label: 'computed_at', value: ctx.freshness.computedAt || '' },
+          { label: '几何指纹', value: (ctx.provenance && ctx.provenance.geometry_hash) || state.geometryHash || '' },
+          { label: '工况指纹', value: (ctx.provenance && ctx.provenance.conditions_hash) || '' },
+          { label: '结果来源', value: ctx.freshness.source || '' },
+          { label: '计算时间', value: ctx.freshness.computedAt || '' },
         ]);
       }
 
@@ -51,7 +44,7 @@
       const headHtml =
         '<div style="display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap;">' +
           EDS.VerdictBadge(verdictLvl, { label: sev === 'error' ? '严重' : (sev === 'warn' ? '警告' : '通过') }) +
-          '<strong style="font-size:var(--fs-section);">' + escapeHtml(sel.label || item.title || item.rule || '选中对象') + '</strong>' +
+          '<strong style="font-size:var(--fs-section);">' + escapeHtml(item.headline || sel.label || item.title || item.rule || '选中对象') + '</strong>' +
         '</div>' +
         '<dl class="eds-ins-kv">' +
           '<dt>网络</dt><dd class="mono">' + escapeHtml(net || '—') + '</dd>' +
@@ -106,27 +99,31 @@
         item.recommended_additional_vias > 0 ? ('建议并联 +' + item.recommended_additional_vias + ' 个同规格过孔') : ''
       );
 
-      const explainHtml = (explanation || fix)
+      const explainHtml = item.headline
+        ? EDS.InspectorSection('检查结论与改法', findingGuidanceHtml(item))
+        : (explanation || fix)
         ? EDS.InspectorSection('物理说明与改板建议',
             (explanation ? '<div style="color:var(--text-primary);">' + escapeHtml(explanation) + '</div>' : '') +
             (fix ? '<div class="cell-fix">建议：' + escapeHtml(fix) + '</div>' : '')
           )
         : '';
 
-      const actionsHtml = EDS.InspectorSection('对象操作',
+      const actionsHtml = item.headline
+        ? EDS.InspectorSection('对象操作', findingActionsHtml(item))
+        : EDS.InspectorSection('对象操作',
         '<div class="eds-ins-actions">' +
-          '<button type="button" class="btn btn-xs" id="btnInsPhyLocate">在画布中定位高亮</button>' +
+          '<button type="button" class="btn btn-xs" id="btnInsPhyLocate"' + (canLocateBoardInEda() ? '' : ' disabled title="读取 EDA 中的同一块 PCB 后可定位"') + '>定位</button>' +
           (sel.kind === 'patch' ? '<button type="button" class="btn btn-xs" id="btnInsPhyGoPatches">打开补孔列表</button>' : '') +
         '</div>'
       );
 
       const techHtml = EDS.TechDetails('技术详情', [
-        { label: 'kind', value: sel.kind || '' },
-        { label: 'id', value: sel.id || item.id || item.patch_id || item.via_id || '' },
-        { label: 'rule', value: item.rule || item.category || '' },
-        { label: 'layer_raw', value: item.layer || '' },
-        { label: 'geometry_hash', value: (ctx.provenance && ctx.provenance.geometry_hash) || state.geometryHash || '' },
-        { label: 'conditions_hash', value: (ctx.provenance && ctx.provenance.conditions_hash) || '' },
+        { label: '对象类型', value: sel.kind || '' },
+        { label: '对象编号', value: sel.id || item.id || item.patch_id || item.via_id || '' },
+        { label: '规则', value: item.rule || item.category || '' },
+        { label: '原始层名', value: item.layer || '' },
+        { label: '几何指纹', value: (ctx.provenance && ctx.provenance.geometry_hash) || state.geometryHash || '' },
+        { label: '工况指纹', value: (ctx.provenance && ctx.provenance.conditions_hash) || '' },
       ]);
 
       return EDS.InspectorSection('对象概要', headHtml) +
@@ -157,6 +154,9 @@
         if (state.txRunning) {
           return { label: '应用补孔中…', busy: true };
         }
+        if (state.analysisRun) {
+          return { id: 'btnPhysicsPrimary', label: analysisProgressLabel(state.analysisRun), busy: true };
+        }
         if (state.activeBusyTasks > 0) {
           return { label: '求解中…', busy: true };
         }
@@ -168,21 +168,21 @@
             onClick: () => handleAnalyze({ forceRefresh: Boolean(state.boardDirty) }),
           };
         }
-        const patchCount = countApplicablePatches();
-        if (patchCount > 0) {
-          return {
-            label: '应用 ' + patchCount + ' 个补孔',
-            title: '对已勾选的可自动补孔执行 DRC 门控事务与自动复检',
-            onClick: () => {
-              switchRightTab('patches');
-              handleApplySelectedPatches();
-            },
-          };
-        }
+        // Board-modifying actions (apply patches) are never the primary button:
+        // they live in the patch pane behind an explicit confirmation (ui-spec §8).
         return {
-          label: '运行检查',
+          label: '重新运行检查',
           onClick: () => handleAnalyze({ forceRefresh: false }),
         };
+      },
+      renderSecondaryActions(slot) {
+        if (!state.analysisRun) return;
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'btn btn-xs';
+        cancel.textContent = '取消';
+        cancel.addEventListener('click', cancelAnalysis);
+        slot.appendChild(cancel);
       },
       getBadge() {
         if (!state.analysis) return null;
@@ -213,6 +213,7 @@
       },
       renderInspector: renderPhysicsInspector,
       bindInspector(body, sel, ctx) {
+        if (sel && sel.item && sel.item.headline) bindFindingActions(body, sel.item, sel.id);
         const btnLoc = body.querySelector('#btnInsPhyLocate');
         if (btnLoc && sel && sel.item) {
           btnLoc.addEventListener('click', () => {

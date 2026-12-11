@@ -1,0 +1,14 @@
+# EprjPhys 示例板电源意图（随示例板一起加载）
+schema_version: 1
+rails:
+  - net: +1V2
+    nominal_voltage_v: 1.2
+    max_current_a: 1.5
+    source_refs: [U1]
+    load_refs: [U5]
+    note: 示例：DCDC U1 给 MCU U5 内核供电，满载 1.5 A
+  - net: +5V
+    nominal_voltage_v: 5.0
+    max_current_a: 0.5
+    source_refs: [J2]
+    load_refs: [U1]

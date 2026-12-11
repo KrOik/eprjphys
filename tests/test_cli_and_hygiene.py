@@ -33,6 +33,16 @@ def test_cli_bench_and_draft_intent(tmp_path: Path, capsys: object) -> None:
     out_yaml = tmp_path / "power-intent.yaml"
     assert cli_main(["intent", "draft", str(net_json), "-o", str(out_yaml)]) == 0
     assert out_yaml.is_file()
+    capsys.readouterr()  # type: ignore[attr-defined]
+
+    # A hand-confirmed intent file is never silently replaced.
+    out_yaml.write_text("# confirmed by hand\n", encoding="utf-8")
+    assert cli_main(["intent", "draft", str(net_json), "-o", str(out_yaml)]) == 1
+    err = json.loads(capsys.readouterr().err)  # type: ignore[attr-defined]
+    assert err["error_type"] == "FileExistsError"
+    assert out_yaml.read_text(encoding="utf-8") == "# confirmed by hand\n"
+    assert cli_main(["intent", "draft", str(net_json), "-o", str(out_yaml), "--force"]) == 0
+    assert out_yaml.read_text(encoding="utf-8") != "# confirmed by hand\n"
 
 
 def test_mcp_dispatcher_and_html_report(tmp_path: Path) -> None:

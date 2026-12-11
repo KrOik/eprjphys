@@ -199,8 +199,10 @@ var eprjphysTaskModule = (() => {
     if (typeof drcResult === 'object') {
       const incomplete =
         drcResult.state === 'incomplete' || Number(drcResult.failedItems || 0) > 0;
-      const list = Array.isArray(drcResult.errors)
-        ? drcResult.errors
+      const list = Array.isArray(drcResult.violations)
+        ? drcResult.violations
+        : Array.isArray(drcResult.errors)
+          ? drcResult.errors
         : Array.isArray(drcResult.items)
           ? drcResult.items
           : Array.isArray(drcResult.list)
@@ -208,6 +210,9 @@ var eprjphysTaskModule = (() => {
             : null;
       if (list) {
         return { count: list.length, incomplete, fingerprints: fingerprintMultiset(list) };
+      }
+      if (typeof drcResult.totalCount === 'number') {
+        return { count: drcResult.totalCount, incomplete, fingerprints: null };
       }
       if (typeof drcResult.errorCount === 'number') {
         return { count: drcResult.errorCount, incomplete, fingerprints: null };

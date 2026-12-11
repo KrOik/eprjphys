@@ -19,6 +19,10 @@ from eprjphys.core.payload import (
     dumps_canonical_yaml,
     quantize_float,
 )
+from eprjphys.core.thermal_packages import (
+    estimate_power_dissipation_note,
+    match_package_template,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -45,6 +49,9 @@ _SOURCE_REF_RE = re.compile(
     re.I,
 )
 _CAP_REF_RE = re.compile(r"^C\d+", re.I)
+_ACTIVE_DEVICE_REF_RE = re.compile(r"^(?:U|VR|REG|IC|Q)\d+", re.I)
+_MOSFET_REF_RE = re.compile(r"^Q\d+", re.I)
+_REGULATOR_ONLY_REF_RE = re.compile(r"^(?:VR|REG)\d+", re.I)
 # Mechanical / test / fiducial / net-tie designators never carry a DC load.
 _MECHANICAL_OR_TEST_REF_RE = re.compile(r"^(?:TP|MH|FID|PAD|MP|NT)\d*$|^H\d+$", re.I)
 
@@ -149,6 +156,11 @@ class DevicePowerIntent:
     note: str = _DEFAULT_DEVICE_NOTE
     layer: str | None = None
     footprint_size_mm: tuple[float, float] | None = None
+    package_family: str | None = None
+    theta_jb_c_per_w: float | None = None
+    theta_jc_c_per_w: float | None = None
+    heatsink_rth_c_per_w: float | None = None
+    tj_max_c: float | None = None
 
     def to_compact_dict(self, *, include_notes: bool = False) -> dict[str, Any]:
         """Return a canonical, compact dict omitting null/empty/boilerplate defaults."""
@@ -161,6 +173,24 @@ class DevicePowerIntent:
             rth = quantize_float(self.theta_ja_c_per_w, PREC_TEMP_C)
             if rth is not None:
                 out["theta_ja_c_per_w"] = rth
+        if self.package_family and self.package_family.strip():
+            out["package_family"] = self.package_family.strip()
+        if self.theta_jb_c_per_w is not None:
+            rjb = quantize_float(self.theta_jb_c_per_w, PREC_TEMP_C)
+            if rjb is not None:
+                out["theta_jb_c_per_w"] = rjb
+        if self.theta_jc_c_per_w is not None:
+            rjc = quantize_float(self.theta_jc_c_per_w, PREC_TEMP_C)
+            if rjc is not None:
+                out["theta_jc_c_per_w"] = rjc
+        if self.heatsink_rth_c_per_w is not None:
+            rhs = quantize_float(self.heatsink_rth_c_per_w, PREC_TEMP_C)
+            if rhs is not None:
+                out["heatsink_rth_c_per_w"] = rhs
+        if self.tj_max_c is not None:
+            tjm = quantize_float(self.tj_max_c, PREC_TEMP_C)
+            if tjm is not None:
+                out["tj_max_c"] = tjm
         if self.layer and self.layer.strip():
             out["layer"] = self.layer.strip()
         if self.footprint_size_mm is not None and len(self.footprint_size_mm) == 2:
@@ -183,6 +213,7 @@ class PowerIntent:
     ground_nets: list[str] = field(default_factory=list)
     rails: list[PowerRailIntent] = field(default_factory=list)
     devices: list[DevicePowerIntent] = field(default_factory=list)
+    stackup_preset: str | None = None
 
     def unconfirmed_count(self) -> int:
         return sum(1 for r in self.rails if not r.confirmed) + sum(
@@ -219,6 +250,8 @@ class PowerIntent:
             "schema_version": self.schema_version,
             "ambient_temp_c": quantize_float(self.ambient_temp_c, PREC_TEMP_C) or 0.0,
         }
+        if self.stackup_preset and self.stackup_preset.strip():
+            out["stackup_preset"] = self.stackup_preset.strip()
         if self.ground_nets:
             out["ground_nets"] = sorted(dict.fromkeys(self.ground_nets))
         if self.rails:
@@ -386,6 +419,66 @@ def draft_power_intent_from_board(
 
     intent = draft_power_intent_from_netlist(net_to_refs, ambient_temp_c=ambient_temp_c)
 
+    # Auto-draft candidate power/active devices attached to power rails with matched 2R templates.
+    power_attached_refs: set[str] = set()
+    for rail in intent.rails:
+        power_attached_refs.update(rail.source_refs)
+        power_attached_refs.update(rail.load_refs)
+        power_attached_refs.update(net_to_refs.get(rail.net, ()))
+
+    pads_by_ref: dict[str, list[tuple[float, float]]] = {}
+    for pad in board.pads:
+        if pad.refdes:
+            pads_by_ref.setdefault(pad.refdes, []).append(
+                (float(pad.width_mm), float(pad.height_mm))
+            )
+
+    comp_by_ref = {c.refdes: c for c in board.components if c.refdes}
+    drafted_devices: list[DevicePowerIntent] = []
+    for ref in sorted(power_attached_refs):
+        if not _ACTIVE_DEVICE_REF_RE.match(ref):
+            continue
+        comp = comp_by_ref.get(ref)
+        if comp is None or not comp.footprint.strip():
+            continue
+        ref_pads = pads_by_ref.get(ref, [])
+        pad_count = len(ref_pads) if ref_pads else None
+        has_large_center = False
+        if len(ref_pads) >= 5:
+            areas = sorted(w * h for w, h in ref_pads)
+            median_area = areas[len(areas) // 2]
+            if median_area > 0.0 and areas[-1] >= max(1.0, 2.5 * median_area):
+                has_large_center = True
+        tmpl = match_package_template(
+            comp.footprint,
+            pad_count=pad_count,
+            has_large_center_pad=has_large_center,
+        )
+        if tmpl is None:
+            continue
+        if _MOSFET_REF_RE.match(ref):
+            role = "mosfet"
+        elif _REGULATOR_ONLY_REF_RE.match(ref):
+            role = "ldo"
+        else:
+            role = "generic"
+        drafted_devices.append(
+            DevicePowerIntent(
+                refdes=ref,
+                dissipation_w=None,
+                theta_ja_c_per_w=tmpl.theta_ja_ref_c_per_w,
+                confirmed=False,
+                note=estimate_power_dissipation_note(role=role, package_family=tmpl.package_family),
+                layer=comp.layer or None,
+                footprint_size_mm=tmpl.body_size_mm,
+                package_family=tmpl.package_family,
+                theta_jb_c_per_w=tmpl.theta_jb_c_per_w,
+                theta_jc_c_per_w=tmpl.theta_jc_top_c_per_w,
+                tj_max_c=tmpl.default_tj_max_c,
+            )
+        )
+    intent.devices = drafted_devices
+
     # Guarantee the unconfirmed invariant on all auto-drafted entries.
     for rail in intent.rails:
         rail.confirmed = False
@@ -448,6 +541,20 @@ def _parse_device_intent(item: dict[str, Any]) -> DevicePowerIntent:
         data["footprint_size_mm"] = (float(raw_fp[0]), float(raw_fp[1]))
     elif raw_fp is not None:
         data["footprint_size_mm"] = None
+    raw_pkg = data.get("package_family")
+    if isinstance(raw_pkg, str):
+        data["package_family"] = raw_pkg.strip() or None
+    for float_key in (
+        "dissipation_w",
+        "theta_ja_c_per_w",
+        "theta_jb_c_per_w",
+        "theta_jc_c_per_w",
+        "heatsink_rth_c_per_w",
+        "tj_max_c",
+    ):
+        val = data.get(float_key)
+        if val is not None:
+            data[float_key] = float(val)
     return DevicePowerIntent(**data)
 
 
@@ -456,12 +563,17 @@ def load_power_intent(path: Path) -> PowerIntent:
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     rails = [_parse_rail_intent(item) for item in raw.get("rails", [])]
     devices = [_parse_device_intent(item) for item in raw.get("devices", [])]
+    raw_preset = raw.get("stackup_preset")
+    stackup_preset = (
+        str(raw_preset).strip() if isinstance(raw_preset, str) and raw_preset.strip() else None
+    )
     return PowerIntent(
         schema_version=str(raw.get("schema_version", "0.1")),
         ambient_temp_c=float(raw.get("ambient_temp_c", 25.0)),
         ground_nets=list(raw.get("ground_nets", [])),
         rails=rails,
         devices=devices,
+        stackup_preset=stackup_preset,
     )
 
 

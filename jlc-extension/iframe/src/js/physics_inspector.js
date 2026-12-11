@@ -93,46 +93,120 @@
     badge.className = 'tab-count ' + (errCnt > 0 ? 'err' : warnCnt > 0 ? 'warn' : 'ok');
   }
 
+  function sampleImportHtml() {
+    if (!state.sample) return '';
+    const path = state.sample.export_path;
+    return '<div class="section-box"><strong>示例板</strong>' +
+      '<div class="cell-sub">在面板中可先试算。要在嘉立创 EDA 定位和补孔，请通过「文件 → 导入 → 嘉立创EDA专业版」打开示例工程。</div>' +
+      (path ? '<div class="cell-sub">' + escapeHtml(path) + '</div>' +
+        '<button type="button" class="btn btn-xs" data-copy-sample>复制路径</button>'
+        : '<div class="cell-sub">示例工程也位于引擎发布包的「示例工程」目录。</div>') +
+      '</div>';
+  }
+
+  function bindSampleImport(body) {
+    const button = body.querySelector('[data-copy-sample]');
+    if (!button) return;
+    button.addEventListener('click', async () => {
+      button.textContent = await copyTextToClipboard(state.sample.export_path) ? '已复制' : '请手动复制';
+    });
+  }
+
   function renderEmptyOnboarding(body) {
-    const step1Status = state.connected
-      ? '<span class="badge ok">已连接</span> 本地求解引擎就绪'
-      : '<span class="badge err">未连接</span> 启动本地求解引擎（首次使用请在本机终端运行下方命令）';
-    const cmdHtml = state.connected
-      ? ''
-      : '<div class="cmd-copy-box"><span>' + escapeHtml(SERVE_START_CMD) + '</span>' +
-        '<button id="btnEmptyCopyCmd" class="btn btn-xs" type="button">复制命令</button></div>';
-    const step2Status = state.boardToken
-      ? '<span class="badge ok">已加载</span> ' + escapeHtml(state.filename)
-      : '点击左上角「读取当前 PCB」（或「打开本地文件...」）导入设计';
-    body.innerHTML =
-      '<div class="empty">' +
-      '<div style="color:var(--text-primary);font-weight:600;margin-bottom:4px;">3 步完成 PCB 电源压降、过孔载流与地平面跨分割检查</div>' +
-      '<div class="empty-steps">' +
-      '<div><span class="step-num">1.</span>' + step1Status + cmdHtml + '</div>' +
-      '<div><span class="step-num">2.</span>' + step2Status + '</div>' +
-      '<div><span class="step-num">3.</span>核对目标电源网络的电压与负载电流，点击「开始检查」</div>' +
-      '</div></div>';
-    const copyBtn = $('btnEmptyCopyCmd');
-    if (copyBtn) {
-      copyBtn.addEventListener('click', async () => {
-        const ok = await copyTextToClipboard(SERVE_START_CMD);
-        copyBtn.textContent = ok ? '已复制' : '请手动复制';
-        setTimeout(() => { copyBtn.textContent = '复制命令'; }, 1800);
-      });
-    }
+    const engine = state.connected
+      ? '<details><summary>✓ 本地引擎已连接</summary>面板可运行 PCB 检查。</details>'
+      : '<div>连接引擎 · ' + escapeHtml(SERVE_START_CMD) + ' 面板每 2 秒自动重试。</div>';
+    const pcb = state.boardToken
+      ? '<details><summary>✓ 已读取 PCB</summary>' + escapeHtml(state.filename) + '</details>'
+      : '<div>读取 PCB · 在嘉立创 EDA 打开 PCB，面板会自动读取。也可以直接打开内置示例板。</div>';
+    const check = state.boardToken
+      ? '核对电压和负载电流，点击「运行检查」。'
+      : '读取后可运行电源与回流检查。';
+    body.innerHTML = EDS.EmptyState({
+      title: '开始 PCB 检查',
+      actionHtml: '<div class="empty-steps">' + engine + pcb + '<div>' + check + '</div></div>' +
+        (!state.boardToken ? '<button id="btnOpenBuiltinDemo" type="button" class="btn btn-xs"' +
+          (state.connected ? '' : ' disabled title="等待引擎连接"') + '>打开示例板</button>' : ''),
+    }) + sampleImportHtml();
+    const demo = $('btnOpenBuiltinDemo');
+    if (demo) demo.addEventListener('click', handleOpenBuiltinDemo);
+    bindSampleImport(body);
+  }
+
+  function findingGuidanceHtml(item) {
+    const measured = item.measured_text;
+    const limit = item.limit_text;
+    const steps = Array.isArray(item.fix_steps) && item.fix_steps.length
+      ? item.fix_steps : (item.fix_suggestion ? [item.fix_suggestion] : []);
+    const why = item.why || item.explanation;
+    return '<div class="cell-main"><strong>' + escapeHtml(item.headline || item.title || item.rule || '检查发现') + '</strong></div>' +
+      (measured || limit ? '<div class="cell-sub">' +
+        (measured ? '实测 ' + escapeHtml(measured) : '') +
+        (limit ? (measured ? ' · ' : '') + '判定线 ' + escapeHtml(limit) : '') + '</div>' : '') +
+      (steps.length ? '<ol class="overview-actions">' + steps.map((step) =>
+        '<li>' + escapeHtml(canLocateBoardInEda() ? step : step.split('，或点「修复')[0]) + '</li>').join('') + '</ol>' : '') +
+      (why ? '<details><summary>为什么</summary>' + escapeHtml(why) + '</details>' : '');
+  }
+
+  function findingPatches(item, preview) {
+    const linked = new Set(item.fix_patch_ids || []);
+    return ((state.analysis && state.analysis.patches) || []).filter((patch) =>
+      linked.has(patch.patch_id) && !state.appliedPatchIds.has(patch.patch_id) &&
+      (preview ? isPatchPreviewable(patch) : isPatchSelectable(patch)));
+  }
+
+  function findingActionsHtml(item) {
+    const canLocate = canLocateBoardInEda();
+    const preview = !canLocate;
+    const canFix = findingPatches(item, preview).length > 0;
+    return '<div class="eds-ins-actions">' +
+      '<button type="button" class="btn btn-xs" data-finding-locate' +
+      (canLocate ? '' : ' disabled title="在 EDA 中打开并读取同一块 PCB 后可定位"') + '>定位</button>' +
+      (canFix ? '<button type="button" class="btn btn-xs" data-finding-fix' +
+        (state.txRunning || state.whatIfRunning ? ' disabled' : '') + '>' + (preview ? '先试算' : '修复…') + '</button>' : '') +
+      '</div>';
+  }
+
+  function selectFinding(item, targetId, kind) {
+    const label = item.headline || item.title || item.rule || '物理预检';
+    state.activeTarget = { id: targetId, label };
+    syncActiveRowHighlight();
+    AppStore.select({ ws: 'physics', kind, id: targetId, item, label });
+  }
+
+  function bindFindingActions(container, item, id) {
+    const locate = container.querySelector('[data-finding-locate]');
+    const locateItem = () => locateInEda(item.net || $('railSelect').value, item.zoom_box_mil, item.x_mil, item.y_mil, {
+      targetId: id, layer: item.layer, xMm: item.x_mm, yMm: item.y_mm, label: item.headline || item.title,
+    });
+    if (locate) locate.addEventListener('click', (event) => { event.stopPropagation(); locateItem(); });
+    const fix = container.querySelector('[data-finding-fix]');
+    if (fix) fix.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const preview = !canLocateBoardInEda();
+      openSelectedRepairs(findingPatches(item, preview), preview);
+    });
+    return locateItem;
+  }
+
+  function openSelectedRepairs(patches, preview) {
+    if (!patches.length || state.txRunning || state.whatIfRunning) return;
+    state.selectedPatchIds = new Set(patches.map((p) => p.patch_id));
+    state.patchApplyConfirmPending = false;
+    if (state.whatIfResult) state.whatIfStale = true;
+    switchRightTab('patches');
+    if (preview) handleWhatIfPrecheck();
   }
 
   function updatePatchSelectionToolbarInPlace() {
-    const patches = (state.analysis && state.analysis.patches) || [];
-    const nativeCount = patches.filter(
-      (p) => isPatchSelectable(p) && state.selectedPatchIds.has(p.patch_id) && !state.appliedPatchIds.has(p.patch_id)
-    ).length;
+    const nativeCount = getSelectedCandidatePatches().length;
+    const previewCount = getSelectedCandidatePatches({ preview: true }).length;
     const countEl = $('patchSelCount');
-    if (countEl) countEl.textContent = String(nativeCount);
+    if (countEl) countEl.textContent = String(previewCount);
     const btnTx = $('btnApplyTransaction');
-    if (btnTx) btnTx.disabled = state.txRunning || nativeCount === 0;
+    if (btnTx) btnTx.disabled = state.txRunning || nativeCount === 0 || Boolean(state.patchApplyConfirmPending);
     const btnWi = $('btnWhatIf');
-    if (btnWi) btnWi.disabled = state.txRunning || state.whatIfRunning || nativeCount === 0;
+    if (btnWi) btnWi.disabled = state.txRunning || state.whatIfRunning || previewCount === 0;
   }
 
   function renderRailsScanTab(body) {

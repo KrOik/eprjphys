@@ -21,28 +21,29 @@
       'S5:native_drc': 'S5 原生 DRC',
     };
 
-    const TARGET_OPTIONS = [
-      { value: 'pr-fast', label: 'pr-fast · 快速门禁' },
-      { value: 'physics-full', label: 'physics-full · 全物理签核' },
-      { value: 'tapeout-signoff', label: 'tapeout-signoff · 流片终审' },
-    ];
+    const TARGET_OPTIONS = Object.entries(CHECK_TARGET_LABELS).map(([value, label]) => ({ value, label }));
+
+    function findingRuleName(f) {
+      const rule = AppStore.getRuleSpec(f.rule_id);
+      return f.rule_name || (rule && rule.name) || '签核检查项';
+    }
 
     const RULE_METRIC_MAP = {
-      PHY_IR_DROP_MAX: { key: 'worst_ir_drop_mv', label: '最大压降', unit: 'mV', digits: 2, kind: 'absolute' },
-      PHY_TEMP_RISE_MAX: { key: 'worst_temp_rise_c', label: '最大温升 ΔT', unit: 'K', digits: 2, kind: 'delta' },
+      GATE_MAX_IR_DROP_MV: { key: 'worst_ir_drop_mv', label: '最大压降', unit: 'mV', digits: 2, kind: 'absolute' },
+      GATE_MAX_TEMP_RISE_C: { key: 'worst_temp_rise_c', label: '最大温升 ΔT', unit: 'K', digits: 2, kind: 'delta' },
       PHY_TEMP_MAX: { key: 'worst_peak_temp_c', label: '最高温度 Tmax', unit: '°C', digits: 1, kind: 'absolute' },
       PHY_CURRENT_DENSITY: { key: 'peak_j_a_per_mm2', label: '峰值电流密度', unit: 'A/mm²', digits: 2, kind: 'absolute' },
-      PHY_IMPEDANCE_VIOLATIONS: { key: 'impedance_violations', label: '阻抗违例', unit: '项', digits: 0, kind: 'absolute' },
-      PHY_IR_DROP_REGRESSION_MV: { key: 'worst_ir_drop_mv', label: '压降回归量', unit: 'mV', digits: 2, kind: 'delta' },
-      PHY_IR_DROP_REGRESSION_PCT: { key: null, label: '压降回归率', unit: '%', digits: 2, kind: 'delta' },
-      PHY_RETURN_SPLIT_INCREASE: { key: 'return_path_delta', label: '跨分割增量', unit: '处', digits: 0, kind: 'delta' },
-      ECN_CRITICAL_LIMIT: { key: 'critical_ecn', label: '高危变更', unit: '项', digits: 0, kind: 'absolute' },
-      ECN_HIGH_LIMIT: { key: 'high_ecn', label: '高风险变更', unit: '项', digits: 0, kind: 'absolute' },
-      DRC_MIN_TRACE_WIDTH: { key: null, label: '实测线宽', unit: 'mm', digits: 3, kind: 'absolute' },
-      DRC_MIN_CLEARANCE: { key: null, label: '实测间距', unit: 'mm', digits: 3, kind: 'absolute' },
-      DRC_BOARD_WIDTH_MAX: { key: null, label: '板宽', unit: 'mm', digits: 2, kind: 'absolute' },
-      DRC_BOARD_HEIGHT_MAX: { key: null, label: '板高', unit: 'mm', digits: 2, kind: 'absolute' },
-      DRC_MIN_VIAS_PER_NET: { key: null, label: '网络过孔数', unit: '个', digits: 0, kind: 'absolute' },
+      GATE_MAX_IMPEDANCE_VIOLATIONS: { key: 'impedance_violations', label: '阻抗违例', unit: '项', digits: 0, kind: 'absolute' },
+      GATE_IR_DROP_REGRESSION_MV: { key: 'worst_ir_drop_mv', label: '压降回归量', unit: 'mV', digits: 2, kind: 'delta' },
+      GATE_IR_DROP_REGRESSION_PCT: { key: null, label: '压降回归率', unit: '%', digits: 2, kind: 'delta' },
+      GATE_RETURN_SPLIT_INCREASE: { key: 'return_path_delta', label: '跨分割增量', unit: '处', digits: 0, kind: 'delta' },
+      GATE_MAX_CRITICAL_ECN: { key: 'critical_ecn', label: '高危变更', unit: '项', digits: 0, kind: 'absolute' },
+      GATE_MAX_HIGH_ECN: { key: 'high_ecn', label: '高风险变更', unit: '项', digits: 0, kind: 'absolute' },
+      CONSTRAINT_MIN_TRACE_WIDTH: { key: null, label: '实测线宽', unit: 'mm', digits: 3, kind: 'absolute' },
+      CONSTRAINT_EDGE_CLEARANCE: { key: null, label: '实测间距', unit: 'mm', digits: 3, kind: 'absolute' },
+      CONSTRAINT_BOARD_SIZE_WIDTH: { key: null, label: '板宽', unit: 'mm', digits: 2, kind: 'absolute' },
+      CONSTRAINT_BOARD_SIZE_HEIGHT: { key: null, label: '板高', unit: 'mm', digits: 2, kind: 'absolute' },
+      CONSTRAINT_MIN_VIA_COUNT: { key: null, label: '网络过孔数', unit: '个', digits: 0, kind: 'absolute' },
     };
 
     const ui = {
@@ -132,17 +133,17 @@
     }
 
     function describeBlockingReason(f, targetName) {
-      const tgt = targetName || state.vcs.ciTarget || 'tapeout-signoff';
-      const sev = String((f && f.severity) || 'warning').toLowerCase();
+      const tgt = checkTargetLabel(targetName || state.vcs.ciTarget);
+      const sev = f.severity_text || (isFindingBlocking(f) ? '严重' : '警告');
       const reason = String((f && f.blocking_reason) || '').toLowerCase();
       if (f._waived || reason === 'waived') {
         const exp = f.waived_by && f.waived_by.expires_on ? (' · 到期 ' + f.waived_by.expires_on) : '';
-        return '已豁免 · 不阻断 ' + tgt + exp;
+        return '已豁免 · 不阻止' + tgt + exp;
       }
       if (isFindingBlocking(f) || reason === 'severity_error') {
-        return sev + ' · 阻断 ' + tgt + '（闸门：severity>=error）';
+        return sev + ' · 会阻止' + tgt;
       }
-      return sev + ' · 不阻断 ' + tgt;
+      return sev + ' · 不阻止' + tgt;
     }
 
     function collectFindings(report) {
@@ -189,7 +190,7 @@
               kind: 'signoff_finding',
               id: f._fid || f.rule_id,
               item: f,
-              label: (f.rule_id || '物理违例') + (f.net ? (' · ' + f.net) : ''),
+              label: findingRuleName(f) + (f.net ? (' · ' + f.net) : ''),
             },
           },
         };
@@ -203,7 +204,7 @@
             kind: 'finding',
             id: String(objKey || ''),
             item: f,
-            label: f.refdes || f.net || f.rule_id || '违例对象',
+            label: f.refdes || f.net || findingRuleName(f),
             refdes: f.refdes || null,
             net: f.net || null,
             layer: f.layer || null,
@@ -245,7 +246,8 @@
 
     function inferMetricSpecForFinding(f) {
       const rid = String((f && f.rule_id) || '').toUpperCase();
-      if (RULE_METRIC_MAP[rid]) return RULE_METRIC_MAP[rid];
+      const canonical = AppStore.getRuleSpec(rid)?.code || rid;
+      if (RULE_METRIC_MAP[canonical]) return RULE_METRIC_MAP[canonical];
       const msg = String((f && f.message) || '');
       if (/\bmV\b/.test(msg)) return { key: 'worst_ir_drop_mv', label: '实测值', unit: 'mV', digits: 2, kind: 'absolute' };
       if (/°C/.test(msg)) return { key: 'worst_peak_temp_c', label: '实测温度 Tmax', unit: '°C', digits: 1, kind: 'absolute' };
@@ -290,7 +292,7 @@
         kind: 'finding',
         id: first._fid,
         item: first,
-        label: first.rule_id || '首个阻断项',
+        label: findingRuleName(first),
       });
       Router.refreshActive();
       const targetPanel = panel || $('wsPanelSignoff');
@@ -332,7 +334,7 @@
           const wb = wf.waived_by || {};
           waiverRows.push(
             '<div class="so-waiver-item">' +
-              '<span class="badge waived">⚑ ' + escapeHtml(wf.rule_id || wb.rule_id || 'WAIVER') + '</span>' +
+              '<span class="badge waived">⚑ ' + escapeHtml(findingRuleName(wf.rule_id ? wf : wb)) + '</span>' +
               '<span>' + escapeHtml(wb.reason || wf.message || '已登记豁免') + '</span>' +
               (wb.approved_by ? '<span class="so-verdict-chip">审批：' + escapeHtml(EDS.formatOwnerShort(wb.approved_by)) + '</span>' : '') +
               '<span class="so-waiver-exp">到期：' + escapeHtml(wb.expires_on || '未设定') + '</span>' +
@@ -362,7 +364,7 @@
             '<span class="so-verdict-detail">' + escapeHtml(detailLine) + '</span>' +
           '</div>' +
           '<div class="so-verdict-meta">' +
-            '<span class="so-verdict-chip mono">目标：' + escapeHtml(report.target || state.vcs.ciTarget || '—') + '</span>' +
+            '<span class="so-verdict-chip mono">目标：' + escapeHtml(checkTargetLabel(report.target || state.vcs.ciTarget)) + '</span>' +
             '<span class="so-verdict-chip">耗时 ' + escapeHtml(formatMs(report.duration_ms)) + '</span>' +
             blockerChip +
             nonBlockerChip +
@@ -499,14 +501,14 @@
         '<div class="so-finding-head">' +
           '<div class="so-finding-title">' +
             EDS.VerdictBadge(badgeLvl, { label: badgeLabel }) +
-            '<span class="so-finding-rule">' + escapeHtml(f.rule_id || 'RULE') + '</span>' +
+            '<span class="so-finding-rule">' + escapeHtml(findingRuleName(f)) + '</span>' +
             '<span class="so-finding-reason' + (blocking ? ' is-blocking' : '') + '" title="' + escapeHtml(reasonText) + '">' + escapeHtml(reasonText) + '</span>' +
           '</div>' +
           '<span class="so-finding-links">' +
             '<button type="button" class="btn btn-xs so-jump-btn" data-fid="' + escapeHtml(f._fid) + '">' + escapeHtml(link.label) + '</button>' +
           '</span>' +
         '</div>' +
-        '<div class="so-finding-msg">' + escapeHtml(f.message || '（无详细描述）') + '</div>' +
+        '<div class="so-finding-msg">' + escapeHtml(f.measured_text || f.headline || findingRuleName(f)) + '</div>' +
         (metaParts ? '<div class="so-finding-foot"><span class="so-finding-meta">' + escapeHtml(metaParts) + '</span></div>' : '') +
       '</div>';
     }
@@ -602,7 +604,7 @@
       return '<div class="so-root">' +
         '<div class="so-verdict-banner">' +
           '<div class="so-verdict-main">' +
-            '<div class="so-verdict-detail">正在执行多阶段硬件签核（' + escapeHtml(state.vcs.ciTarget || 'tapeout-signoff') + '）…</div>' +
+            '<div class="so-verdict-detail">正在执行多阶段硬件签核（' + escapeHtml(checkTargetLabel(state.vcs.ciTarget)) + '）…</div>' +
             '<div class="so-verdict-meta">只读校验 S0 完整性 → S1 BOM/网表 → S2 语义 Diff → S3 物理签核 → S4 约束 → S5 原生 DRC</div>' +
           '</div>' +
         '</div>' +
@@ -718,12 +720,14 @@
       const headHtml =
         '<div class="so-verdict-top">' +
           EDS.VerdictBadge(badgeLvl, { label: badgeLabel }) +
-          '<strong class="mono">' + escapeHtml(f.rule_id || 'RULE') + '</strong>' +
+          '<strong class="mono">' + escapeHtml(findingRuleName(f)) + '</strong>' +
         '</div>' +
         '<div class="so-ins-reason-box' + (f._waived ? ' is-waived' : (blocking ? ' is-blocking' : '')) + '">' +
           escapeHtml(reasonText) +
         '</div>' +
-        '<div style="color:var(--text-primary);">' + escapeHtml(f.message || '') + '</div>';
+        '<div style="color:var(--text-primary);">' + escapeHtml(f.headline || findingRuleName(f)) + '</div>' +
+        (f.fix_hint ? '<div class="cell-fix">' + escapeHtml(f.fix_hint) + '</div>' : '') +
+        (f.why ? '<details><summary>为什么</summary>' + escapeHtml(f.why) + '</details>' : '');
 
       // Measured vs Limit as MetricAtoms
       const mSpec = inferMetricSpecForFinding(f);
@@ -746,7 +750,7 @@
           compact: true,
         });
         const limitAtom = EDS.MetricAtom({
-          label: '门禁上限（Limit）',
+          label: '判定线',
           unit: lNum != null ? mSpec.unit : '',
           digits: mSpec.digits,
           value: lNum,
@@ -764,7 +768,6 @@
         : '—';
       const locHtml = '<dl class="eds-ins-kv">' +
         '<dt>所属阶段</dt><dd>' + escapeHtml(stageDisplayName(f.stage || '')) + '</dd>' +
-        '<dt>规则编号</dt><dd class="mono">' + escapeHtml(f.rule_id || '—') + '</dd>' +
         (f.net ? '<dt>网络</dt><dd class="mono">' + escapeHtml(f.net) + '</dd>' : '') +
         (f.refdes ? '<dt>位号</dt><dd class="mono">' + escapeHtml(f.refdes) + '</dd>' : '') +
         (f.layer ? '<dt>铜层</dt><dd>' + escapeHtml(formatLayerDisplay(f.layer)) + '</dd>' : '') +
@@ -794,6 +797,7 @@
       const techHtml = EDS.TechDetails('技术详情', [
         { label: 'rule_id', value: f.rule_id || '' },
         { label: 'stage', value: f.stage || '' },
+        { label: '检查原文', value: f.message || '' },
         { label: 'severity', value: f.severity || '' },
         { label: 'blocks_signoff', value: String(blocking) },
         { label: 'blocking_reason', value: f.blocking_reason || '' },
@@ -880,14 +884,14 @@
         const rep = state.vcs.ciReport;
         if (!rep) {
           return ctx.board.displayName
-            ? ('目标 ' + (state.vcs.ciTarget || 'tapeout-signoff') + ' · 待运行 S0–S5 签核')
+            ? ('目标 ' + checkTargetLabel(state.vcs.ciTarget) + ' · 待运行 S0–S5 签核')
             : '流水线阶段 · 分级签核判定 · 阻断项定位';
         }
         const so = deriveSignoffInfo(rep);
-        return (rep.target || state.vcs.ciTarget) + ' · ' + so.stagesExecuted + '/' + so.stagesTotal + ' 阶段已执行';
+        return checkTargetLabel(rep.target || state.vcs.ciTarget) + ' · ' + so.stagesExecuted + '/' + so.stagesTotal + ' 阶段已执行';
       },
       getPrimaryAction(ctx) {
-        const hasBoard = Boolean(String(state.vcs.boardPath || state.filename || '').trim());
+        const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
         if (state.vcs.ciBusy) {
           return {
             label: '运行签核',
@@ -946,7 +950,7 @@
       renderSecondaryActions(slotEl) {
         const rep = state.vcs.ciReport;
         const hasEmitters = Boolean(state.vcs.ciEmitters);
-        const hasBoard = Boolean(String(state.vcs.boardPath || state.filename || '').trim());
+        const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
         const targetOptsHtml = TARGET_OPTIONS.map((o) =>
           '<option value="' + escapeHtml(o.value) + '"' + (state.vcs.ciTarget === o.value ? ' selected' : '') + '>' + escapeHtml(o.label) + '</option>'
         ).join('');
@@ -1046,7 +1050,7 @@
         }
         const rep = state.vcs.ciReport;
         if (!rep) {
-          const hasBoard = Boolean(String(state.vcs.boardPath || state.filename || '').trim());
+          const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
           panel.innerHTML = '<div class="so-root">' +
             EDS.EmptyState({
               title: hasBoard ? '尚未运行硬件签核' : '请先连接工程与板文件',
@@ -1077,7 +1081,7 @@
           ui.stageFilter = null;
           if (groups.blockers.length > 0) {
             const firstB = groups.blockers[0];
-            AppStore.selection = { ws: 'signoff', kind: 'finding', id: firstB._fid, item: firstB, label: firstB.rule_id || '阻断项' };
+            AppStore.selection = { ws: 'signoff', kind: 'finding', id: firstB._fid, item: firstB, label: findingRuleName(firstB) };
           } else {
             const skippedSt = stages.find((s) => s && (s.executed === false || String(s.status || '').toLowerCase() === 'skipped'));
             const pickSt = skippedSt || stages.find((s) => s && String(s.id || '').includes('physics')) || stages[0];
@@ -1138,7 +1142,7 @@
           const finding = groups.all.find((f) => f._fid === fid);
           if (!finding) return;
           const pick = () => {
-            AppStore.select({ ws: 'signoff', kind: 'finding', id: fid, item: finding, label: finding.rule_id || '发现项' });
+            AppStore.select({ ws: 'signoff', kind: 'finding', id: fid, item: finding, label: findingRuleName(finding) });
             panel.querySelectorAll('.so-finding-row').forEach((r) => r.classList.toggle('selected', r === row));
             panel.querySelectorAll('.so-stage-grid .eds-stage-card').forEach((c) => c.classList.remove('selected'));
           };

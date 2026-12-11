@@ -97,3 +97,11 @@ def test_eds_shell_structure_and_tokens_contract() -> None:
     assert "getCurrentTheme" in task_js
     assert "hostTheme" in task_js
 
+    # Zero-config auto-load & per-project workspace isolation contracts
+    assert "async function readEdaProjectContext(" in html_text
+    assert "async function autoLoadOpenPcbIfReady(" in html_text
+    assert "function applyAutoWorkspaceFromInspect(" in html_text
+    assert "async function restoreAutoWorkspace(" in html_text
+    assert "eprjphys_vcs_override_" in html_text
+    assert 'id="btnRestoreAutoWorkspace"' in html_text
+

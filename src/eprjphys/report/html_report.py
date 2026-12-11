@@ -158,6 +158,24 @@ class DiffPairTableRow:
     note: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class DeviceJunctionTableRow:
+    """Per-device 2-Resistor (2R) junction thermal assessment row."""
+
+    refdes: str
+    layer: str
+    power_w: float
+    board_temp_c: float
+    junction_temp_c: float
+    tj_max_c: float | None = None
+    margin_c: float | None = None
+    over_temp: bool = False
+    heat_to_board_w: float = 0.0
+    heat_to_top_w: float = 0.0
+    heat_to_board_ratio: float = 1.0
+    model_kind: str = "2r"  # "2r" | "surface"
+
+
 @dataclass(slots=True)
 class BeforeAfterComparison:
     before_max_ir_drop_mv: float
@@ -191,6 +209,7 @@ class HtmlReportData:
     patch_vias: list[PatchViaOverlay] = field(default_factory=list)
     impedance_rows: list[ImpedanceTableRow] = field(default_factory=list)
     diff_pair_rows: list[DiffPairTableRow] = field(default_factory=list)
+    device_junctions: list[DeviceJunctionTableRow] = field(default_factory=list)
     parse_warnings: list[str] = field(default_factory=list)
 
 
@@ -566,6 +585,70 @@ def _render_hotspot_table(hotspots: Sequence[HotspotEntry]) -> str:
 </section>"""
 
 
+def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> str:
+    if not rows_in:
+        return ""
+    sorted_rows = sorted(
+        rows_in,
+        key=lambda r: (
+            0 if r.over_temp else 1,
+            -float(r.junction_temp_c),
+            r.refdes,
+        ),
+    )
+    rows: list[str] = []
+    over_count = sum(1 for r in sorted_rows if r.over_temp)
+    for r in sorted_rows:
+        if r.over_temp:
+            badge = '<span class="badge bad">OVER-TEMP</span>'
+        elif r.margin_c is not None and r.margin_c < 15.0:
+            badge = '<span class="badge warn">LOW MARGIN</span>'
+        else:
+            badge = '<span class="badge good">OK</span>'
+        tj_max_str = f"{r.tj_max_c:.1f} &deg;C" if r.tj_max_c is not None else "N/A"
+        margin_str = f"{r.margin_c:+.1f} &deg;C" if r.margin_c is not None else "N/A"
+        board_pct = max(0.0, min(100.0, float(r.heat_to_board_ratio) * 100.0))
+        top_pct = max(0.0, 100.0 - board_pct)
+        split_str = (
+            f"{board_pct:.0f}% / {top_pct:.0f}% "
+            f"({r.heat_to_board_w:.2f}W / {r.heat_to_top_w:.2f}W)"
+        )
+        rows.append(
+            "<tr>"
+            f"<td><code>{html.escape(r.refdes)}</code></td>"
+            f"<td>{html.escape(r.layer)}</td>"
+            f"<td>{r.power_w:.3f} W</td>"
+            f"<td>{r.board_temp_c:.1f} &deg;C</td>"
+            f"<td><strong>{r.junction_temp_c:.1f} &deg;C</strong></td>"
+            f"<td>{tj_max_str}</td>"
+            f"<td>{margin_str}</td>"
+            f"<td>{split_str}</td>"
+            f"<td><code>{html.escape(r.model_kind)}</code></td>"
+            f"<td>{badge}</td>"
+            "</tr>"
+        )
+    summary_badge = (
+        f'<span class="badge bad">{over_count} over-temp</span>'
+        if over_count > 0
+        else '<span class="badge good">All within Tj,max</span>'
+    )
+    return f"""<section class="panel" id="device-junction-panel">
+  <h2>Device Junction Temperatures (2-Resistor Thermal Model) {summary_badge}</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>RefDes</th><th>Layer</th><th>Power</th><th>Board T</th>
+          <th>Junction T<sub>j</sub></th><th>T<sub>j,max</sub></th><th>Margin</th>
+          <th>Board / Top Heat Split</th><th>Model</th><th>Status</th>
+        </tr>
+      </thead>
+      <tbody>{"".join(rows)}</tbody>
+    </table>
+  </div>
+</section>"""
+
+
 def _render_via_table(vias: Sequence[ViaTableRow]) -> str:
     rows = []
     for v in _sorted_vias(vias):
@@ -788,6 +871,7 @@ def render_interactive_html_report(
     disclaimer_html = html.escape(data.modeling_disclaimer)
     comparison_html = _render_comparison_section(data.comparison)
     hotspots_html = _render_hotspot_table(data.hotspots)
+    device_junctions_html = _render_device_junction_table(data.device_junctions)
     vias_html = _render_via_table(data.overloaded_vias)
     parse_warnings_html = _render_parse_warnings_banner(data.parse_warnings)
     si_html = _render_si_section(data.impedance_rows, data.diff_pair_rows)
@@ -1047,6 +1131,7 @@ def render_interactive_html_report(
 
   {comparison_html}
   {hotspots_html}
+  {device_junctions_html}
   {vias_html}
   {si_html}
 

@@ -141,6 +141,10 @@ class DcIr25DResult:
     sink_voltages_v: dict[str, float] = field(default_factory=dict)
     component_ir_drops_mv: dict[str, float] = field(default_factory=dict)
     roi_refinement: Any = None
+    # Per-cell in-plane conductance factor (1.0 = full copper cell). Width-true trace scaling
+    # stores the trace's copper width / cell size here; edge conductance between two cells is
+    # `sigma * t * harmonic_mean(scale_a, scale_b)` (times dy/dx for x edges).
+    conductance_scale: np.ndarray | None = None
 
     def layer_voltage(self, layer: str) -> np.ndarray:
         return self.voltage_v[self.layer_names.index(layer)]
@@ -162,9 +166,7 @@ def _extract_polygonal(geom: BaseGeometry | None) -> BaseGeometry:
         return cleaned
     if hasattr(cleaned, "geoms"):
         polys = [
-            g
-            for g in cleaned.geoms
-            if isinstance(g, (Polygon, MultiPolygon)) and not g.is_empty
+            g for g in cleaned.geoms if isinstance(g, (Polygon, MultiPolygon)) and not g.is_empty
         ]
         if not polys:
             return Polygon()
@@ -436,6 +438,155 @@ def _rasterize_trace_supercover(
             mask[r, c] = True
 
 
+_MIN_SUB_CELL_FRACTION = 0.02
+# Traces narrower than this many grid cells get width-true conductance scaling; wider traces
+# rasterize to >= 4 rows, where the +-1 row discretization error is already small.
+_WIDTH_SCALED_TRACE_CELLS = 4.0
+_MAX_TRACE_FRACTION = 8.0
+
+
+def _trace_width_mm(item: Any) -> float | None:
+    if isinstance(item, TraceSegment):
+        return float(item.width_mm)
+    if isinstance(item, tuple) and len(item) == 3:
+        try:
+            return float(item[2])
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _trace_endpoints(item: Any) -> tuple[Point2D, Point2D] | None:
+    if isinstance(item, TraceSegment):
+        return item.start_mm, item.end_mm
+    if isinstance(item, tuple) and len(item) == 3:
+        try:
+            p0 = (float(item[0][0]), float(item[0][1]))
+            p1 = (float(item[1][0]), float(item[1][1]))
+        except (TypeError, ValueError, IndexError):
+            return None
+        return p0, p1
+    return None
+
+
+def _sub_cell_copper_fraction(
+    copper_mask: np.ndarray,
+    layer_narrow_traces: Sequence[Sequence[tuple[BaseGeometry, BaseGeometry, float, float, float]]],
+    layer_wide_parts: Sequence[Sequence[BaseGeometry]],
+    x_coords_mm: np.ndarray,
+    y_coords_mm: np.ndarray,
+    dx_mm: float,
+    dy_mm: float,
+) -> np.ndarray | None:
+    """Per-cell conductance factor that makes trace conductance true to the copper width.
+
+    A trace rasterizes to whole cells, so uncorrected a 0.15 mm trace on a 0.5 mm grid conducts
+    like a 0.5 mm strip (and widening it changes nothing), while a 0.6 mm trace may cover two
+    rows and conduct like 1.0 mm. The cells on each trace's centreline carry the trace's true
+    conductance, other cells touched only by the trace get a negligible factor::
+
+        f = (w / h) * ((|dx| + |dy|) / L) * (n_path / n_hit)
+
+    ``(|dx| + |dy|) / L`` compensates the longer 4-connected staircase of diagonal traces and
+    ``n_path / n_hit`` splits the conductance when the centreline runs exactly along a cell
+    boundary and two rows carry it. ``f`` may exceed 1 for traces wider than one cell. Cells
+    whose centre lies in wide copper (pours, pads, very wide traces) keep at least 1.0, and
+    cells partially covered by wide copper keep at least its area fraction.
+
+    Each entry of `layer_narrow_traces` is ``(outline, centreline, |dx|, |dy|, width)`` in mm.
+    """
+    h = math.sqrt(dx_mm * dy_mm)
+    ny, nx = copper_mask.shape[1:]
+    x_origin = float(x_coords_mm[0]) - 0.5 * dx_mm
+    y_origin = float(y_coords_mm[0]) - 0.5 * dy_mm
+    frac = np.ones(copper_mask.shape, dtype=np.float64)
+    changed = False
+    for l_idx, narrow in enumerate(layer_narrow_traces):
+        if not narrow:
+            continue
+        layer_mask = copper_mask[l_idx]
+        cover = np.zeros(layer_mask.shape, dtype=np.float64)
+        off_line = np.zeros(layer_mask.shape, dtype=bool)
+        for outline, line, span_x, span_y, width in narrow:
+            length = math.hypot(span_x, span_y)
+            if length <= 1.0e-9 or width <= 0.0:
+                continue
+            band = int(math.ceil(0.5 * width / min(dx_mm, dy_mm))) + 1
+            minx, miny, maxx, maxy = outline.bounds
+            c0 = max(0, int(math.floor((minx - x_origin) / dx_mm)) - 1)
+            c1 = min(nx, int(math.ceil((maxx - x_origin) / dx_mm)) + 1)
+            r0 = max(0, int(math.floor((miny - y_origin) / dy_mm)) - 1)
+            r1 = min(ny, int(math.ceil((maxy - y_origin) / dy_mm)) + 1)
+            if c0 >= c1 or r0 >= r1:
+                continue
+            path = np.zeros((r1 - r0, c1 - c0), dtype=bool)
+            _rasterize_trace_supercover(
+                line, path, x_coords_mm[c0:c1], y_coords_mm[r0:r1], dx_mm, dy_mm
+            )
+            n_path = int(np.count_nonzero(path))
+            if n_path == 0:
+                continue
+            # Only cells within the trace half-width of the centreline can touch it, which
+            # keeps the cost linear in trace length.
+            near = path.copy()
+            for _ in range(band):
+                grown = near.copy()
+                grown[1:, :] |= near[:-1, :]
+                grown[:-1, :] |= near[1:, :]
+                grown[:, 1:] |= near[:, :-1]
+                grown[:, :-1] |= near[:, 1:]
+                near = grown
+            near &= layer_mask[r0:r1, c0:c1]
+            pr, pc = np.nonzero(near)
+            if len(pr) == 0:
+                continue
+            gx = x_coords_mm[c0 + pc]
+            gy = y_coords_mm[r0 + pr]
+            boxes = shapely.box(
+                gx - 0.5 * dx_mm, gy - 0.5 * dy_mm, gx + 0.5 * dx_mm, gy + 0.5 * dy_mm
+            )
+            on_line = shapely.intersects(line, boxes)
+            n_hit = int(np.count_nonzero(on_line))
+            if n_hit == 0:
+                continue
+            f = (width / h) * ((span_x + span_y) / length) * min(1.0, n_path / n_hit)
+            rr = r0 + pr[on_line]
+            cc = c0 + pc[on_line]
+            cover[rr, cc] = np.maximum(cover[rr, cc], f)
+            touched = (~on_line) & shapely.intersects(outline, boxes)
+            off_line[r0 + pr[touched], c0 + pc[touched]] = True
+        cover[off_line & (cover <= 0.0)] = _MIN_SUB_CELL_FRACTION
+        touched_cells = cover > 0.0
+        if not np.any(touched_cells):
+            continue
+        rr, cc = np.nonzero(touched_cells)
+        cell_frac = cover[rr, cc]
+        wide = [g for g in layer_wide_parts[l_idx] if not g.is_empty]
+        if wide:
+            tree = shapely.STRtree(wide)
+            boxes = shapely.box(
+                x_coords_mm[cc] - 0.5 * dx_mm,
+                y_coords_mm[rr] - 0.5 * dy_mm,
+                x_coords_mm[cc] + 0.5 * dx_mm,
+                y_coords_mm[rr] + 0.5 * dy_mm,
+            )
+            box_idx, part_idx = tree.query(boxes, predicate="intersects")
+            if len(box_idx):
+                wide_arr = np.asarray(wide, dtype=object)
+                areas = shapely.area(shapely.intersection(boxes[box_idx], wide_arr[part_idx])) / (
+                    dx_mm * dy_mm
+                )
+                wide_frac = np.zeros(len(rr), dtype=np.float64)
+                np.add.at(wide_frac, box_idx, areas)
+                centers = shapely.points(x_coords_mm[cc], y_coords_mm[rr])
+                pt_idx, _ = tree.query(centers, predicate="intersects")
+                wide_frac[pt_idx] = 1.0
+                cell_frac = np.maximum(cell_frac, np.minimum(wide_frac, 1.0))
+        frac[l_idx, rr, cc] = np.clip(cell_frac, _MIN_SUB_CELL_FRACTION, _MAX_TRACE_FRACTION)
+        changed = True
+    return frac if changed else None
+
+
 def _rasterize_geometry(
     geom: BaseGeometry,
     x_coords_mm: np.ndarray,
@@ -475,9 +626,7 @@ def _rasterize_geometry(
     for part in _iter_geom_parts(geom):
         p_minx, p_miny, p_maxx, p_maxy = part.bounds
         is_narrow_or_small = (
-            part.area == 0.0
-            or (p_maxx - p_minx) < small_x
-            or (p_maxy - p_miny) < small_y
+            part.area == 0.0 or (p_maxx - p_minx) < small_x or (p_maxy - p_miny) < small_y
         )
         if is_narrow_or_small:
             _rasterize_part_boxes(
@@ -688,9 +837,7 @@ def _extract_top_hotspots(
 
     coords = np.argwhere(valid)
     vals = j_mag[valid]
-    order = np.lexsort(
-        (coords[:, 2], coords[:, 1], coords[:, 0], -np.round(vals, 6))
-    )
+    order = np.lexsort((coords[:, 2], coords[:, 1], coords[:, 0], -np.round(vals, 6)))
     cell_area_mm2 = dx_mm * dy_mm
     sep_sq = min_separation_mm * min_separation_mm
 
@@ -1084,17 +1231,13 @@ def resolve_board_terminals(
             for ref in pads_by_ref
             if ref not in assigned_refs
             and any(
-                idx not in pad_assigned
-                for idx, p in enumerate(matching_pads)
-                if p.refdes == ref
+                idx not in pad_assigned for idx, p in enumerate(matching_pads) if p.refdes == ref
             )
         ]
         if unassigned_refs and total_current_a is not None:
             remaining_i = max(float(total_current_a) - total_assigned, 0.0)
             if remaining_i > 0.0:
-                weights_rem = {
-                    ref: sw_clean.get(ref, 1.0) for ref in unassigned_refs
-                }
+                weights_rem = {ref: sw_clean.get(ref, 1.0) for ref in unassigned_refs}
                 sum_w = sum(weights_rem.values())
                 if sum_w > 0.0:
                     for ref in unassigned_refs:
@@ -1136,9 +1279,7 @@ def resolve_board_terminals(
             else:
                 comp_w = sw_clean.get(pad.refdes, 1.0)
                 n_comp_pads = sum(
-                    1
-                    for p2 in pads_by_ref[pad.refdes]
-                    if f"{p2.refdes}.{p2.pin}" not in sw_clean
+                    1 for p2 in pads_by_ref[pad.refdes] if f"{p2.refdes}.{p2.pin}" not in sw_clean
                 )
                 pad_weight.append(comp_w / float(max(n_comp_pads, 1)))
 
@@ -1251,6 +1392,7 @@ class CachedDCIRModel:
         amg_threshold: int,
         default_top_n_hotspots: int,
         min_hotspot_separation_mm: float,
+        conductance_scale: np.ndarray | None = None,
     ) -> None:
         self.layer_names = layer_names
         self.thicknesses_m = thicknesses_m
@@ -1301,6 +1443,7 @@ class CachedDCIRModel:
         self.amg_threshold = amg_threshold
         self.default_top_n_hotspots = default_top_n_hotspots
         self.min_hotspot_separation_mm = min_hotspot_separation_mm
+        self.conductance_scale = conductance_scale
 
         # Precompute invariant active-edge indexing and SPD matrix sparsity pattern!
         self.all_u = np.concatenate([u_x, u_y, u_via])
@@ -1412,19 +1555,38 @@ class CachedDCIRModel:
         layer_geoms: list[BaseGeometry] = []
         layer_antipad_geoms: list[BaseGeometry] = []
         layer_small_polys: list[list[BaseGeometry]] = []
+        # Traces up to a few cells wide rasterize to a whole number of cell rows; keep their real
+        # outlines and centrelines so edge conductance can be scaled to the true copper width.
+        layer_narrow_traces: list[list[tuple[BaseGeometry, BaseGeometry, float, float, float]]] = []
+        layer_wide_parts: list[list[BaseGeometry]] = []
+        narrow_limit_mm = _WIDTH_SCALED_TRACE_CELLS * min(dx_mm, dy_mm)
         if not has_direct_masks:
             for spec in layer_specs:
                 parts: list[BaseGeometry] = []
                 poly_geoms: list[BaseGeometry] = []
+                narrow_geoms: list[tuple[BaseGeometry, BaseGeometry, float, float, float]] = []
+                wide_geoms: list[BaseGeometry] = []
                 for p in spec.polygons:
                     g = _to_polygon_geom(p)
                     if not g.is_empty:
                         parts.append(g)
                         poly_geoms.append(g)
+                        wide_geoms.append(g)
                 for t in spec.traces:
                     g = _trace_to_polygon(t, cap_style=trace_cap_style)
                     if not g.is_empty:
                         parts.append(g)
+                        width = _trace_width_mm(t)
+                        ends = _trace_endpoints(t)
+                        if width is not None and ends is not None and 0.0 < width < narrow_limit_mm:
+                            (x0, y0), (x1, y1) = ends
+                            narrow_geoms.append(
+                                (g, LineString(ends), abs(x1 - x0), abs(y1 - y0), width)
+                            )
+                        else:
+                            wide_geoms.append(g)
+                layer_narrow_traces.append(narrow_geoms)
+                layer_wide_parts.append(wide_geoms)
                 copper_geom = _extract_polygonal(unary_union(parts)) if parts else Polygon()
 
                 antipad_union: BaseGeometry = Polygon()
@@ -1604,6 +1766,25 @@ class CachedDCIRModel:
         v_y = cell_id[:, 1:, :][y_valid]
         l_y = np.broadcast_to(np.arange(n_layers)[:, None, None], (n_layers, ny - 1, nx))[y_valid]
         geom_y = thicknesses_m[l_y] * (dx_m / dy_m)
+
+        conductance_scale: np.ndarray | None = None
+        if not has_direct_masks and any(layer_narrow_traces):
+            cell_frac = _sub_cell_copper_fraction(
+                copper_mask,
+                layer_narrow_traces,
+                layer_wide_parts,
+                x_coords_mm,
+                y_coords_mm,
+                dx_mm,
+                dy_mm,
+            )
+            if cell_frac is not None:
+                conductance_scale = cell_frac
+                frac_flat = cell_frac[copper_mask]
+                fu, fv = frac_flat[u_x], frac_flat[v_x]
+                geom_x = geom_x * (2.0 * fu * fv / (fu + fv))
+                fu, fv = frac_flat[u_y], frac_flat[v_y]
+                geom_y = geom_y * (2.0 * fu * fv / (fu + fv))
 
         via_u_list: list[int] = []
         via_v_list: list[int] = []
@@ -1846,6 +2027,7 @@ class CachedDCIRModel:
             amg_threshold=amg_threshold,
             default_top_n_hotspots=top_n_hotspots,
             min_hotspot_separation_mm=min_sep,
+            conductance_scale=conductance_scale,
         )
 
     @classmethod
@@ -1949,9 +2131,7 @@ class CachedDCIRModel:
         for meta in self.via_meta:
             seg_r_list: list[float] = []
             for seg in meta.segments:
-                seg_temp_c = 0.5 * float(
-                    np.mean(temp_flat[seg.u_cells] + temp_flat[seg.v_cells])
-                )
+                seg_temp_c = 0.5 * float(np.mean(temp_flat[seg.u_cells] + temp_flat[seg.v_cells]))
                 r_seg = seg.r_seg_20c * (1.0 + CU_ALPHA_20C * (seg_temp_c - 20.0))
                 g_per_pair = (1.0 / r_seg) / float(len(seg.u_cells))
                 g_via[seg.edge_start : seg.edge_end] = g_per_pair
@@ -2235,6 +2415,7 @@ class CachedDCIRModel:
             skipped_sinks=self.skipped_sinks,
             sink_voltages_v=sink_voltages_v,
             component_ir_drops_mv=component_ir_drops_mv,
+            conductance_scale=self.conductance_scale,
         )
 
 

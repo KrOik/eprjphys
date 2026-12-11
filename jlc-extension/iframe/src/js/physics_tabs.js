@@ -39,7 +39,7 @@
       const overallText = summary.overall_summary || (
         findings.length === 0
           ? '当前电源网络与高速回流未发现明显风险，可直接继续布局或打样。'
-          : '共汇总 ' + findings.length + ' 项建议关注的问题，点击任意一行可直接定位并高亮画布。'
+          : '共汇总 ' + findings.length + ' 项建议关注的问题，单击查看改法，双击或点「定位」跳转到 PCB。'
       );
       const topActions = Array.isArray(summary.top_actions) ? summary.top_actions : [];
       const actionsHtml = topActions.length > 0
@@ -55,14 +55,14 @@
         const li = state.analysis.loop_ir;
         const worstRef = li.worst_component_refdes ? ' · 最差器件 ' + li.worst_component_refdes : '';
         p3Parts.push(
-          '<span class="badge info">Power+GND 回路</span> ' +
+          '<span class="badge info">含地回路压降</span> ' +
           '电源 ' + fmtNum(li.power_drop_mv != null ? li.power_drop_mv : summary.power_drop_mv, 1) + ' mV + 地弹 ' +
           fmtNum(li.gnd_bounce_mv != null ? li.gnd_bounce_mv : summary.gnd_bounce_mv, 1) + ' mV = 回路总压降 <strong>' +
           fmtNum(li.loop_drop_mv != null ? li.loop_drop_mv : summary.loop_drop_mv, 1) + ' mV</strong>' + escapeHtml(worstRef)
         );
       } else if (summary.loop_drop_mv != null && Number.isFinite(Number(summary.loop_drop_mv))) {
         p3Parts.push(
-          '<span class="badge info">Power+GND 回路</span> 回路总压降 <strong>' +
+          '<span class="badge info">含地回路压降</span> 回路总压降 <strong>' +
           fmtNum(summary.loop_drop_mv, 1) + ' mV</strong>' +
           (summary.gnd_bounce_mv != null ? '（地弹 ' + fmtNum(summary.gnd_bounce_mv, 1) + ' mV）' : '')
         );
@@ -70,7 +70,7 @@
       if (state.analysis.roi_refinement && typeof state.analysis.roi_refinement === 'object') {
         const rr = state.analysis.roi_refinement;
         p3Parts.push(
-          '<span class="badge info">热点 ROI 加密</span> ' +
+          '<span class="badge info">热点区域精算</span> ' +
           '粗网格 ' + fmtNum(rr.coarse_max_ir_drop_mv, 1) + ' mV → 局部细网格 <strong>' +
           fmtNum(rr.refined_max_ir_drop_mv, 1) + ' mV</strong>' +
           (rr.dx_fine_mm ? ' (dx=' + fmtNum(rr.dx_fine_mm, 2) + ' mm)' : '')
@@ -90,12 +90,14 @@
         actionsHtml +
         '</div>' +
         phase3Html +
-        compOverviewHtml;
+        compOverviewHtml + sampleImportHtml() +
+        (state.sample && findings.length ? '<button type="button" class="btn btn-xs" data-preview-all>先试算全部建议</button>' : '');
 
       if (findings.length === 0) {
-        body.innerHTML = headHtml + '<div class="empty">当前未发现需要整改的压降、过孔过载或跨分割问题。</div>';
+        body.innerHTML = headHtml + EDS.EmptyState({ description: '当前未发现需要整改的压降、过孔过载或跨分割问题。' });
         const btnExpOv0 = body.querySelector('.btn-export-html');
         if (btnExpOv0) btnExpOv0.addEventListener('click', handleExportComparisonHtml);
+        bindSampleImport(body);
         return;
       }
 
@@ -121,10 +123,7 @@
             '<td>' + severityBadgeHtml(f.severity_level) + '</td>' +
             '<td>' + escapeHtml(ruleLabel) + '</td>' +
             '<td class="mono"><div class="cell-main">' + escapeHtml(f.net || netName) + '</div><div class="cell-sub">' + escapeHtml(layerLabel) + '</div></td>' +
-            '<td><div class="cell-main">' + escapeHtml(f.title || '') + '</div>' +
-            (f.explanation ? '<div class="cell-sub">' + escapeHtml(f.explanation) + '</div>' : '') +
-            (f.fix_suggestion ? '<div class="cell-fix">建议：' + escapeHtml(f.fix_suggestion) + '</div>' : '') +
-            '</td>' +
+            '<td>' + findingGuidanceHtml(f) + findingActionsHtml(f) + '</td>' +
             '<td class="mono">' + escapeHtml(coordText) + '</td>' +
             '</tr>';
         }).join('') +
@@ -133,19 +132,20 @@
       const btnExpOv = body.querySelector('.btn-export-html');
       if (btnExpOv) btnExpOv.addEventListener('click', handleExportComparisonHtml);
 
+      bindSampleImport(body);
+      const previewAll = body.querySelector('[data-preview-all]');
+      if (previewAll) previewAll.addEventListener('click', () =>
+        openSelectedRepairs((state.analysis.patches || []).filter(isPatchPreviewable), true));
       body.querySelectorAll('tr.row-clickable').forEach((tr) => {
-        tr.addEventListener('click', () => {
-          const idx = Number(tr.getAttribute('data-idx'));
-          const f = findings[idx];
-          if (!f) return;
-          locateInEda(f.net || netName, f.zoom_box_mil, f.x_mil, f.y_mil, {
-            targetId: String(f.id || ('f_' + idx)),
-            layer: f.layer,
-            xMm: f.x_mm,
-            yMm: f.y_mm,
-            label: f.title || f.rule,
-          });
-          AppStore.select({ ws: 'physics', kind: 'finding', id: String(f.id || ('f_' + idx)), item: f, label: f.title || f.rule || '物理发现' });
+        const idx = Number(tr.dataset.idx);
+        const f = findings[idx];
+        const id = String(f.id || ('f_' + idx));
+        const locate = bindFindingActions(tr, f, id);
+        tr.addEventListener('click', (event) => {
+          if (!event.target.closest('details,button')) selectFinding(f, id, 'finding');
+        });
+        tr.addEventListener('dblclick', (event) => {
+          if (canLocateBoardInEda() && !event.target.closest('details,button')) locate();
         });
       });
       return;
@@ -155,15 +155,15 @@
     if (tab === 'hotspots') {
       const rows = state.analysis.hotspots || [];
       if (rows.length === 0) {
-        body.innerHTML = '<div class="empty">当前网络未检测到明显压降或电流密度集中热点。</div>';
+        body.innerHTML = EDS.EmptyState({ description: '当前网络未检测到明显压降或电流密度集中热点。' });
         return;
       }
       const totalHs = counts.hotspots && counts.hotspots.total != null ? counts.hotspots.total : rows.length;
-      const metaBar = '<div class="list-meta-bar"><span>显示前 ' + rows.length + ' / 共 ' + totalHs + ' 处热点（点击整行可定位画布）</span></div>';
+      const metaBar = '<div class="list-meta-bar"><span>显示前 ' + rows.length + ' / 共 ' + totalHs + ' 处热点（双击可定位）</span></div>';
 
       body.innerHTML =
         metaBar +
-        '<table><thead><tr><th>#</th><th>严重度</th><th>铜层</th><th>压降 / |J|</th><th>说明与改板建议</th><th>坐标 (mm)</th></tr></thead><tbody>' +
+        '<table><thead><tr><th>#</th><th>严重度</th><th>铜层</th><th>压降 / 电流密度</th><th>说明与改板建议</th><th>坐标 (mm)</th></tr></thead><tbody>' +
         rows.map((h, i) => {
           const targetId = 'hs_' + (h.rank || (i + 1)) + '_' + (h.layer || '');
           const activeCls = state.activeTarget && state.activeTarget.id === targetId ? ' row-active' : '';
@@ -194,6 +194,12 @@
           const idx = Number(tr.getAttribute('data-idx'));
           const h = rows[idx];
           if (!h) return;
+          selectFinding(h, 'hs_' + (h.rank || (idx + 1)), 'hotspot');
+        });
+        tr.addEventListener('dblclick', () => {
+          const idx = Number(tr.dataset.idx);
+          const h = rows[idx];
+          if (!h || !canLocateBoardInEda()) return;
           locateInEda(netName, h.zoom_box_mil, h.x_mil, h.y_mil, {
             targetId: 'hs_' + (h.rank || (idx + 1)) + '_' + (h.layer || ''),
             layer: h.layer,
@@ -201,7 +207,6 @@
             yMm: h.y_mm,
             label: '热点 #' + (h.rank || (idx + 1)),
           });
-          AppStore.select({ ws: 'physics', kind: 'hotspot', id: 'hs_' + (h.rank || (idx + 1)), item: h, label: '热点 #' + (h.rank || (idx + 1)) });
         });
       });
       return;
@@ -211,12 +216,12 @@
     if (tab === 'vias') {
       const rows = state.analysis.overloaded_vias || [];
       if (rows.length === 0) {
-        body.innerHTML = '<div class="empty">当前网络未检测到过孔或所有过孔载流安全。</div>';
+        body.innerHTML = EDS.EmptyState({ description: '当前网络未检测到过孔或所有过孔载流安全。' });
         return;
       }
       const totalVias = counts.vias && counts.vias.total != null ? counts.vias.total : rows.length;
       const overloadCnt = summary.overloaded_vias_count != null ? summary.overloaded_vias_count : 0;
-      const metaBar = '<div class="list-meta-bar"><span>过载 ' + overloadCnt + ' 个 · 当前显示 ' + rows.length + ' / 共 ' + totalVias + ' 个过孔（点击整行可定位画布）</span></div>';
+      const metaBar = '<div class="list-meta-bar"><span>过载 ' + overloadCnt + ' 个 · 当前显示 ' + rows.length + ' / 共 ' + totalVias + ' 个过孔（双击可定位）</span></div>';
 
       body.innerHTML =
         metaBar +
@@ -256,13 +261,18 @@
           const idx = Number(tr.getAttribute('data-idx'));
           const v = rows[idx];
           if (!v) return;
+          selectFinding(v, 'via_' + (v.via_id || (idx + 1)), 'via');
+        });
+        tr.addEventListener('dblclick', () => {
+          const idx = Number(tr.dataset.idx);
+          const v = rows[idx];
+          if (!v || !canLocateBoardInEda()) return;
           locateInEda(v.net || netName, v.zoom_box_mil, v.x_mil, v.y_mil, {
             targetId: 'via_' + (v.via_id || (idx + 1)),
             xMm: v.x_mm,
             yMm: v.y_mm,
             label: '过孔 ' + (v.via_id || ('V' + (idx + 1))),
           });
-          AppStore.select({ ws: 'physics', kind: 'via', id: 'via_' + (v.via_id || (idx + 1)), item: v, label: '过孔 ' + (v.via_id || ('V' + (idx + 1))) });
         });
       });
       return;
@@ -272,13 +282,13 @@
     if (tab === 'splits') {
       const rows = state.analysis.return_path_violations || [];
       if (rows.length === 0) {
-        body.innerHTML = '<div class="empty">未检测到高速信号跨地平面缝隙或过孔挖空区问题。</div>';
+        body.innerHTML = EDS.EmptyState({ description: '未检测到高速信号跨地平面缝隙或过孔挖空区问题。' });
         return;
       }
       const totalSplits = counts.splits && counts.splits.total != null
         ? counts.splits.total
         : (summary.split_crossings_count != null ? summary.split_crossings_count : rows.length);
-      const metaBar = '<div class="list-meta-bar"><span>显示前 ' + rows.length + ' / 共 ' + totalSplits + ' 处跨分割（点击整行可定位画布）</span></div>';
+      const metaBar = '<div class="list-meta-bar"><span>显示前 ' + rows.length + ' / 共 ' + totalSplits + ' 处跨分割（双击可定位）</span></div>';
 
       body.innerHTML =
         metaBar +
@@ -314,6 +324,12 @@
           const idx = Number(tr.getAttribute('data-idx'));
           const s = rows[idx];
           if (!s) return;
+          selectFinding(s, 'sp_' + idx, 'split');
+        });
+        tr.addEventListener('dblclick', () => {
+          const idx = Number(tr.dataset.idx);
+          const s = rows[idx];
+          if (!s || !canLocateBoardInEda()) return;
           locateInEda(s.net, s.zoom_box_mil, s.x_mil, s.y_mil, {
             targetId: 'sp_' + idx + '_' + (s.net || ''),
             layer: s.layer,
@@ -321,7 +337,6 @@
             yMm: s.y_mm,
             label: s.kind_label || translateSplitKind(s.kind),
           });
-          AppStore.select({ ws: 'physics', kind: 'split', id: 'sp_' + idx, item: s, label: (s.net || '') + ' 跨分割' });
         });
       });
       return;
@@ -334,6 +349,7 @@
       (p) => isPatchSelectable(p) && state.selectedPatchIds.has(p.patch_id) && !state.appliedPatchIds.has(p.patch_id)
     ).length;
 
+    const previewCount = getSelectedCandidatePatches({ preview: true }).length;
     const drcHtml = state.lastDrcReport
       ? '<div class="drc-box show ' + (state.lastDrcReport.passed ? 'ok' : 'err') + '">' +
         escapeHtml(state.lastDrcReport.message) + '</div>'
@@ -347,11 +363,11 @@
       : '';
 
     const patchesTable = patches.length === 0
-      ? '<div class="empty">当前网络暂无可自动添加的补孔建议。</div>'
+      ? EDS.EmptyState({ description: '当前网络暂无可自动添加的补孔建议。' })
       : '<table><thead><tr><th>选</th><th>编号 / 类型</th><th>网络</th><th>规格与说明</th><th>操作</th></tr></thead><tbody>' +
         patches.map((p, i) => {
           const applied = state.appliedPatchIds.has(p.patch_id);
-          const canApply = isPatchSelectable(p) && !applied && !state.txRunning;
+          const canApply = isPatchPreviewable(p) && !applied && !state.txRunning;
           const checked = canApply && state.selectedPatchIds.has(p.patch_id) ? ' checked' : '';
           const targetId = 'patch_' + (p.patch_id || i);
           const activeCls = state.activeTarget && state.activeTarget.id === targetId ? ' row-active' : '';
@@ -359,10 +375,10 @@
           let specLine;
           if (isWidenPatch(p)) {
             const wg = resolveWidenGeometry(p);
-            const wStr = Number.isFinite(wg.targetW) ? '目标线宽 ' + fmtNum(wg.targetW, 1) + ' mil' : '目标线宽未提供';
+            const wStr = Number.isFinite(wg.targetW) ? '目标线宽 ' + fmtNum(wg.targetW / MIL_PER_MM, 2) + ' mm' : '目标线宽未提供';
             specLine = hasTraceApi()
               ? '加宽走线 · ' + wStr + '（同一 DRC 门控事务）'
-              : '加宽走线 · ' + wStr + '（当前宿主无 pcb_PrimitiveLine，需手动修改）';
+              : '加宽走线 · ' + wStr + '（在 EDA 中手动调整）';
           } else {
             specLine = p.native_supported
               ? '位置 (' + fmtNum(p.x_mm != null ? p.x_mm : (p.x_mil / MIL_PER_MM), 2) + ', ' +
@@ -381,7 +397,7 @@
             '<td><div class="cell-main mono">' + escapeHtml(specLine) + '</div>' +
             (desc ? '<div class="cell-sub">' + escapeHtml(desc) + '</div>' : '') +
             '</td>' +
-            '<td><button class="btn btn-xs loc-patch" data-idx="' + i + '" type="button"' + (hasCoords ? '' : ' disabled') + '>定位</button></td>' +
+            '<td><button class="btn btn-xs loc-patch" data-idx="' + i + '" type="button"' + (hasCoords && canLocateBoardInEda() ? '' : ' disabled title="读取 EDA 中的同一块 PCB 后可定位"') + '>定位</button></td>' +
             '</tr>';
         }).join('') +
         '</tbody></table>';
@@ -403,25 +419,45 @@
         '</div>'
       : '';
 
+    const pendingConfirm = Boolean(state.patchApplyConfirmPending) && nativeCount > 0 && !state.txRunning;
+    const selectedForConfirm = pendingConfirm
+      ? patches.filter((p) => isPatchSelectable(p) && state.selectedPatchIds.has(p.patch_id) && !state.appliedPatchIds.has(p.patch_id))
+      : [];
+    const confirmWidenCount = selectedForConfirm.filter((p) => isWidenPatch(p)).length;
+    const confirmViaCount = selectedForConfirm.length - confirmWidenCount;
+    const applyConfirmHtml = pendingConfirm
+      ? '<div class="patch-apply-confirm" role="alertdialog" aria-label="确认修改 PCB">' +
+        '<div class="patch-apply-confirm-text"><strong>即将修改当前 PCB：</strong>' +
+        (confirmViaCount > 0 ? '放置 ' + confirmViaCount + ' 个过孔；' : '') +
+        (confirmWidenCount > 0 ? '加宽 ' + confirmWidenCount + ' 段走线；' : '') +
+        '并重建全板铺铜。前后各运行一次原生 DRC，出现新增错误会自动撤销；提交后可用 Ctrl+Z 整组撤销。</div>' +
+        '<span class="pane-head-actions">' +
+        '<button id="btnConfirmApplyTransaction" class="btn btn-xs btn-amber" type="button">确认修改</button>' +
+        '<button id="btnCancelApplyTransaction" class="btn btn-xs btn-ghost" type="button">取消</button>' +
+        '</span>' +
+        '</div>'
+      : '';
+
     body.innerHTML =
       '<div class="patch-toolbar">' +
-      '<span class="field-label">已选过孔: <strong id="patchSelCount" class="patch-count">' + nativeCount + '</strong> 个</span>' +
+      '<span class="field-label">已选 <strong id="patchSelCount" class="patch-count">' + previewCount + '</strong> 项建议</span>' +
       '<span class="pane-head-actions">' +
-      '<button id="btnWhatIf" class="btn" type="button"' + (state.txRunning || state.whatIfRunning || nativeCount === 0 ? ' disabled' : '') +
-      ' title="不修改真实 PCB，在内存中虚拟注入勾选过孔并预测压降、温升与过载过孔变化">虚拟试算 (What-If)</button>' +
-      '<button id="btnApplyTransaction" class="btn btn-amber" type="button"' + (state.txRunning || nativeCount === 0 ? ' disabled' : '') +
-      '>一键补过孔 + DRC + 自动复检</button>' +
+      '<button id="btnWhatIf" class="btn" type="button"' + (state.txRunning || state.whatIfRunning || previewCount === 0 ? ' disabled' : '') +
+      ' title="' + GLOSSARY.preview + '">先试算</button>' +
+      '<button id="btnApplyTransaction" class="btn btn-amber" type="button"' + (state.txRunning || nativeCount === 0 || pendingConfirm ? ' disabled' : '') +
+      ' title="修改真实 PCB：放置勾选的过孔 / 加宽走线并重建铺铜（执行前需确认）">一键补过孔 + DRC + 自动复检…</button>' +
       '<button id="btnExportComparisonHtmlTop" class="btn btn-xs" type="button"' + (!state.boardToken || state.exportingReport ? ' disabled' : '') +
       ' title="导出零外链单文件交互式 HTML 对比报告">导出对比报告</button>' +
       '</span>' +
       '</div>' +
+      applyConfirmHtml +
       compareHtml +
       whatIfHtml +
       drcHtml +
       patchesTable +
       downgradedHtml +
       '<div class="disclaimer">' +
-      '<strong>使用说明：</strong>本插件为本地快速预检工具，支持「虚拟试算 (What-If) → 原生 DRC 门控补孔 → 自动重读复检 → 导出离线 HTML 对比报告」闭环；' +
+      '<strong>使用说明：</strong>本插件为本地快速预检工具，支持「先试算 → 原生 DRC 门控补孔 → 自动重读复检 → 导出离线 HTML 对比报告」闭环；' +
       '所有补孔修改均先运行嘉立创 EDA 原生 DRC 校验，若有新增错误会自动撤销；不支持高频趋肤效应、3D 全波辐射或风扇强迫风冷仿真。' +
       '</div>';
 
@@ -431,7 +467,25 @@
     }
     const btnTx = $('btnApplyTransaction');
     if (btnTx) {
-      btnTx.addEventListener('click', handleApplySelectedPatches);
+      // Step 1 of 2: reveal the inline confirmation; the board is only touched on 确认修改.
+      btnTx.addEventListener('click', () => {
+        state.patchApplyConfirmPending = true;
+        renderRightPane();
+      });
+    }
+    const btnTxConfirm = $('btnConfirmApplyTransaction');
+    if (btnTxConfirm) {
+      btnTxConfirm.addEventListener('click', () => {
+        state.patchApplyConfirmPending = false;
+        handleApplySelectedPatches();
+      });
+    }
+    const btnTxCancel = $('btnCancelApplyTransaction');
+    if (btnTxCancel) {
+      btnTxCancel.addEventListener('click', () => {
+        state.patchApplyConfirmPending = false;
+        renderRightPane();
+      });
     }
     const btnExpTop = $('btnExportComparisonHtmlTop');
     if (btnExpTop) {
@@ -454,15 +508,22 @@
         if (chk.checked) state.selectedPatchIds.add(pid);
         else state.selectedPatchIds.delete(pid);
         if (state.whatIfResult) state.whatIfStale = true;
+        if (state.patchApplyConfirmPending) {
+          // Selection changed under an open confirmation: close it so the summary is never stale.
+          state.patchApplyConfirmPending = false;
+          renderRightPane();
+          scheduleHeatmapRender();
+          return;
+        }
         // Update count, buttons & canvas overlay in-place without rebuilding DOM (preserves scroll position)
         updatePatchSelectionToolbarInPlace();
         scheduleHeatmapRender();
       });
     });
-    const locatePatchAt = (idx) => {
+    const locatePatchAt = (idx, moveCanvas) => {
       const p = patches[idx];
       if (!p) return;
-      locateInEda(p.net, p.zoom_box_mil, p.x_mil, p.y_mil, {
+      if (moveCanvas && canLocateBoardInEda()) locateInEda(p.net, p.zoom_box_mil, p.x_mil, p.y_mil, {
         targetId: 'patch_' + (p.patch_id || idx),
         xMm: p.x_mm,
         yMm: p.y_mm,
@@ -473,12 +534,15 @@
     body.querySelectorAll('.loc-patch').forEach((btn) => {
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        locatePatchAt(Number(btn.getAttribute('data-idx')));
+        locatePatchAt(Number(btn.getAttribute('data-idx')), true);
       });
     });
     body.querySelectorAll('tr.row-clickable').forEach((tr) => {
       tr.addEventListener('click', () => {
-        locatePatchAt(Number(tr.getAttribute('data-idx')));
+        locatePatchAt(Number(tr.getAttribute('data-idx')), false);
+      });
+      tr.addEventListener('dblclick', (event) => {
+        if (!event.target.closest('button,input')) locatePatchAt(Number(tr.dataset.idx), true);
       });
     });
   }

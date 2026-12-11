@@ -33,7 +33,18 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 MIN_FONT_PX = 11.0
-FORBIDDEN_TERMS: tuple[str, ...] = ("repo_root", "board_path", "TTL", "GFM", "SHA-256")
+FORBIDDEN_TERMS: tuple[str, ...] = (
+    "repo_root",
+    "board_path",
+    "TTL",
+    "GFM",
+    "SHA-256",
+    "What-If",
+    "ROI",
+    "pr-fast",
+    "physics-full",
+    "tapeout-signoff",
+)
 TECH_ATTR = "data-eds-tech"
 VISIBLE_ATTRS: frozenset[str] = frozenset({"title", "placeholder", "aria-label", "alt"})
 ALLOW_HEX_MARKER = "eds-allow: hex"
@@ -47,9 +58,7 @@ UI_SUFFIXES: frozenset[str] = frozenset({".css", ".js", ".html"})
 _TOKENS_BEGIN_PREFIX = "/* EDS:TOKENS:BEGIN"
 _TOKENS_END = "/* EDS:TOKENS:END */"
 
-HEX_RE = re.compile(
-    r"(?<![&\w#])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])"
-)
+HEX_RE = re.compile(r"(?<![&\w#])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])")
 _NUM = r"(\d*\.?\d+)"
 FONT_SIZE_RES: tuple[re.Pattern[str], ...] = (
     # CSS property or inline style: font-size: 10px
@@ -77,8 +86,21 @@ _JS_TOKEN_RE = re.compile(
 )
 _TEMPLATE_EXPR_RE = re.compile(r"\$\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}")
 _VOID_TAGS: frozenset[str] = frozenset(
-    {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source",
-     "track", "wbr"}
+    {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "source",
+        "track",
+        "wbr",
+    }
 )
 
 

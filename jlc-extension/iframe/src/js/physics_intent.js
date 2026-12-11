@@ -334,9 +334,9 @@
       return '<div class="role-row">' +
         '<span class="role-ref">' + escapeHtml(c.refdes) + padTag + '</span>' +
         '<span class="role-seg">' +
-          '<button type="button" class="role-btn' + (isSrc ? ' active-source' : '') + '" data-idx="' + idx + '" data-role="source">源</button>' +
-          '<button type="button" class="role-btn' + (isSnk ? ' active-sink' : '') + '" data-idx="' + idx + '" data-role="sink">载</button>' +
-          '<button type="button" class="role-btn' + (isIgn ? ' active-ignore' : '') + '" data-idx="' + idx + '" data-role="ignore">略</button>' +
+          '<button type="button" class="role-btn' + (isSrc ? ' active-source' : '') + '" data-idx="' + idx + '" data-role="source">供电端</button>' +
+          '<button type="button" class="role-btn' + (isSnk ? ' active-sink' : '') + '" data-idx="' + idx + '" data-role="sink">用电端</button>' +
+          '<button type="button" class="role-btn' + (isIgn ? ' active-ignore' : '') + '" data-idx="' + idx + '" data-role="ignore">忽略</button>' +
         '</span>' +
         sinkInputs +
         '</div>';

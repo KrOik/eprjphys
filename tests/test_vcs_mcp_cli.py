@@ -151,6 +151,28 @@ def test_docs_ci_templates_match_generators() -> None:
         assert isinstance(loaded, dict)
 
 
+def test_github_template_propagates_gate_failure() -> None:
+    """A failing `gate verdict` must turn the GitHub job red.
+
+    GitHub runs `run:` blocks with `bash -e`, so a bare `echo "exit_code=$?"` after the
+    command never executes on failure and the enforce step would `exit` with an empty code.
+    """
+    wf = vcs_pkg.generate_ci_workflow_templates("github")[".github/workflows/eprjphys-ci.yml"]
+    loaded = yaml.safe_load(wf)
+    steps = loaded["jobs"]["hardware-signoff"]["steps"]
+    run_step = next(s for s in steps if s.get("id") == "eprjphys_ci")
+    script = run_step["run"]
+    assert script.lstrip().startswith("set +e")
+    assert 'echo "exit_code=$?"' not in script
+    lines = [ln.strip() for ln in script.strip().splitlines()]
+    verdict_idx = next(i for i, ln in enumerate(lines) if ln.startswith("eprjphys gate verdict"))
+    capture_idx = lines.index("code=$?")
+    assert capture_idx > verdict_idx
+    assert lines[capture_idx - 1].endswith("--visual-diff")
+    enforce = next(s for s in steps if s.get("name") == "Enforce Hardware CI Gate Exit Code")
+    assert "|| 1" in enforce["run"]
+
+
 def test_mcp_tools_registered_and_legacy_manifest_preserved() -> None:
     assert len(TOOL_MANIFEST) == 7
 
@@ -530,6 +552,21 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     )
     co_data = json.loads(capsys.readouterr().out)
     assert co_data["verified"] is True
+    assert _sha256(restored) == orig_sha
+
+    # retrieve refuses to overwrite an existing file without --force
+    restored.write_bytes(b"user edits that must not be clobbered")
+    retrieve_again = [
+        "chronicle", "retrieve", "v0.1.0", "--out", str(restored), "--repo", str(repo_dir),
+        "--json",
+    ]
+    assert cli_main(retrieve_again) == 1
+    err = json.loads(capsys.readouterr().err)
+    assert err["error_type"] == "FileExistsError"
+    assert "--force" in err["error"]
+    assert restored.read_bytes() == b"user edits that must not be clobbered"
+    assert cli_main([*retrieve_again, "--force"]) == 0
+    capsys.readouterr()
     assert _sha256(restored) == orig_sha
 
     # vcs diff between files with HTML/MD/CSV output

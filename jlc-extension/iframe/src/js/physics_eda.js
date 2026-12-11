@@ -124,7 +124,7 @@
       ? ' (' + xMmNum.toFixed(2) + ', ' + yMmNum.toFixed(2) + ' mm)'
       : '';
 
-    if (!hasEda()) {
+    if (!canLocateBoardInEda()) {
       const readout = $('hoverReadout');
       if (readout) {
         readout.textContent = '已定位 ' + (net || '目标区域') + coordStr + '（未连接 JLC EDA 画布，仅在热图高亮）';
@@ -133,6 +133,11 @@
     }
 
     try {
+      const ctx = await readEdaProjectContext();
+      if (state.loadedDocumentUuid && ctx.documentUuid !== state.loadedDocumentUuid) {
+        showBanner('请切回读取时的 PCB，或重新读取当前 PCB。', 'warn');
+        return;
+      }
       // ALWAYS clear previous highlights before highlighting the new target
       await clearEdaHighlights();
       if (net && eda.pcb_Net && typeof eda.pcb_Net.highlightNet === 'function') {

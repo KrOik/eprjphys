@@ -72,6 +72,7 @@ _PCB_RECORD_TYPES: frozenset[str] = frozenset(
         "REGION",
         "POLY",
         "META",
+        "PREFERENCE",
     }
 )
 _COPPER_LAYER_TYPES: frozenset[str] = frozenset(
@@ -892,6 +893,8 @@ def _build_layers_and_stackup(
             thick_mil = float(pl.get("thickness") or 0.0)
             eps_raw = float(pl.get("permittivity") or 0.0)
             eps = eps_raw if eps_raw > 0.0 else None
+            lt_raw = float(pl.get("lossTangent") or pl.get("loss_tangent") or 0.0)
+            loss_tan = lt_raw if lt_raw > 0.0 else None
             if phys_id in copper_ids:
                 seen_cu_ids.add(phys_id)
                 if thick_mil > 0.0:
@@ -922,6 +925,7 @@ def _build_layers_and_stackup(
                         material=mat,
                         layer_id=phys_id,
                         permittivity=eps or 4.5,
+                        loss_tangent=loss_tan,
                     )
                 )
                 seq_index += 1
@@ -1022,6 +1026,14 @@ def _assemble_board(
     board_name = str(meta.get("title") or "").strip() or default_name
     if board_name.upper() == "PCB" and default_name:
         board_name = default_name
+
+    pref = next(iter(state.records["PREFERENCE"].values()), {})
+    raw_pref_cfg = pref.get("preferenceConfig")
+    stackup_preset = (
+        str(raw_pref_cfg).strip()
+        if isinstance(raw_pref_cfg, str) and raw_pref_cfg.strip()
+        else None
+    )
 
     layer_id_to_name, copper_ids, stackup = _build_layers_and_stackup(
         state.records["LAYER"], state.records["LAYER_PHYS"]
@@ -1455,6 +1467,7 @@ def _assemble_board(
         pours=pours,
         layer_id_to_name=layer_id_to_name,
         parse_warnings=parse_warnings,
+        stackup_preset=stackup_preset,
     )
 
 

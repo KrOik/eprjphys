@@ -163,7 +163,7 @@ var edaEsbuildExportName = (() => {
 
   async function parseResponseJson(resp) {
     if (!resp) {
-      throw new Error('本地引擎返回空响应（请确认已启动 eprjphys serve）');
+      throw new Error('本地引擎返回空响应（请双击发布包中的「启动 EprjPhys 引擎」）');
     }
     if (typeof resp === 'string') {
       try {
@@ -337,10 +337,9 @@ var edaEsbuildExportName = (() => {
         '未能连接 EprjPhys 本地引擎 (' + baseUrl + ')。\n\n' +
         '原因: ' + detail + '\n\n' +
         '排查步骤:\n' +
-        '1. 在本机终端启动本地引擎：\n' +
-        '   eprjphys serve --host 127.0.0.1 --port 49620\n' +
+        '1. 双击发布包中的「启动 EprjPhys 引擎」。\n' +
         '2. 在嘉立创 EDA 专业版「设置 → 扩展管理器」中，为 EprjPhys 开启「外部交互权限」（用于访问本机端口与读取当前 PCB）。';
-      showToast('未能连接 EprjPhys 本地引擎，请先启动 eprjphys serve', 'error');
+      showToast('未能连接 EprjPhys 本地引擎，请双击「启动 EprjPhys 引擎」', 'error');
       showInfo(hint, 'EprjPhys 本地引擎未连接');
     }
   }

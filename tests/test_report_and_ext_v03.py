@@ -302,10 +302,10 @@ globalThis.eda = {
 };
 const MIL_PER_MM = 39.37007874;
 const hasEda = () => typeof eda !== 'undefined' && eda !== null;
-const fn = new Function('MIL_PER_MM', 'hasEda', 'eda',
+const fn = new Function('MIL_PER_MM', 'hasEda', 'eda', 'canLocateBoardInEda',
   block + '\nreturn { applyWidenTracePatchNative, isPatchSelectable, hasTraceApi };');
 (async () => {
-  const api = fn(MIL_PER_MM, hasEda, globalThis.eda);
+  const api = fn(MIL_PER_MM, hasEda, globalThis.eda, () => true);
   const out = {};
   out.applied = await api.applyWidenTracePatchNative({
     kind: 'widen_trace', net: 'VCC', layer: 'TopLayer',
@@ -322,7 +322,7 @@ const fn = new Function('MIL_PER_MM', 'hasEda', 'eda',
     kind: 'widen_trace', net: 'VCC', x_mil: 50, y_mil: 0 });
   out.selectableWiden = api.isPatchSelectable({ kind: 'widen_trace' });
   out.selectableVia = api.isPatchSelectable({ kind: 'add_current_via', native_supported: true });
-  const noApi = fn(MIL_PER_MM, hasEda, {});
+  const noApi = fn(MIL_PER_MM, hasEda, {}, () => false);
   out.noApi = await noApi.applyWidenTracePatchNative({
     kind: 'widen_trace', net: 'VCC', x_mil: 50, y_mil: 0, target_width_mil: 20 });
   out.noApiSelectable = noApi.isPatchSelectable({ kind: 'widen_trace' });

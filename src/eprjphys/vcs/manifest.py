@@ -798,9 +798,12 @@ def _github_workflow_template(manifest_path: str, target: str) -> str:
         "        id: eprjphys_ci\n"
         "        continue-on-error: true\n"
         "        run: |\n"
+        "          set +e\n"
         f"          eprjphys gate verdict --manifest {manifest_path} --target {target} \\\n"
         "            --out-dir ci-artifacts --visual-diff\n"
-        '          echo "exit_code=$?" >> "$GITHUB_OUTPUT"\n\n'
+        "          code=$?\n"
+        '          echo "exit_code=$code" >> "$GITHUB_OUTPUT"\n'
+        "          exit 0\n\n"
         "      - name: Upload SARIF 2.1.0 to GitHub Code Scanning\n"
         "        if: always() && hashFiles('ci-artifacts/ci-report.sarif.json') != ''\n"
         "        uses: github/codeql-action/upload-sarif@v3\n"
@@ -844,7 +847,7 @@ def _github_workflow_template(manifest_path: str, target: str) -> str:
         "            }\n\n"
         "      - name: Enforce Hardware CI Gate Exit Code\n"
         "        if: steps.eprjphys_ci.outputs.exit_code != '0'\n"
-        "        run: exit ${{ steps.eprjphys_ci.outputs.exit_code }}\n"
+        "        run: exit ${{ steps.eprjphys_ci.outputs.exit_code || 1 }}\n"
     )
 
 

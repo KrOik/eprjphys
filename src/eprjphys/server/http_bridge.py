@@ -23,6 +23,7 @@ from __future__ import annotations
 import base64
 import binascii
 import contextlib
+import getpass
 import hashlib
 import importlib.util
 import json
@@ -63,6 +64,7 @@ from eprjphys.core.intent import (
     draft_power_intent_from_board,
     pick_default_rail,
 )
+from eprjphys.core.ir import TraceSegment
 from eprjphys.core.observability import (
     ExecutionHistory,
     TimingCollector,
@@ -86,9 +88,19 @@ from eprjphys.core.payload import (
     sanitize_error_text,
 )
 from eprjphys.core.units import MIL_TO_MM
+from eprjphys.demo import (
+    DEMO_BOARD_FILENAME,
+    DEMO_PCB_UUID,
+    DEMO_PROJECT_KEY_SEED,
+    DEMO_PROJECT_NAME,
+    demo_board_bytes,
+    demo_intent_text,
+)
 from eprjphys.patching.generator import (
     IrDropHotspot,
     OverloadedViaSpec,
+    PatchConstraints,
+    PatchGenerationResult,
     generate_additive_patches,
 )
 from eprjphys.patching.generator import (
@@ -115,6 +127,15 @@ from eprjphys.pipeline import (
     save_intent,
     scan_all_rails,
 )
+from eprjphys.report.rule_catalog import (
+    IR_DROP_ERROR_PCT,
+    IR_DROP_WARN_PCT,
+    TEMP_ERROR_C,
+    TEMP_WARN_C,
+    rule_catalog_as_dict,
+    rule_limit_text,
+    rule_why,
+)
 from eprjphys.report.summary import (
     SEVERITY_RANK,
     build_overall_assessment,
@@ -123,6 +144,7 @@ from eprjphys.report.summary import (
     describe_patch,
     describe_return_path,
     describe_via,
+    grade_ir_drop,
     grade_temperature,
     layer_display_name,
     make_finding_id,
@@ -210,6 +232,48 @@ MAX_HEATMAP_DIM: int = 128
 MAX_RECENT_TIMINGS: int = 64
 
 OTA_ROOT_ENV: str = "EPRJPHYS_OTA_ROOT"
+WORKSPACES_DIR_ENV: str = "EPRJPHYS_WORKSPACES_DIR"
+ALLOWED_ORIGINS_ENV: str = "EPRJPHYS_ALLOWED_ORIGINS"
+
+# Browser origins that may call the bridge. Requests without an ``Origin`` header (CLI, MCP
+# proxy, curl, same-origin) are always allowed; any other web page is refused so a site the
+# user happens to visit cannot drive the engine or write files through it.
+_ALLOWED_ORIGIN_HOST_SUFFIXES: tuple[str, ...] = ("lceda.cn", "easyeda.com", "jlceda.cn")
+_LOOPBACK_ORIGIN_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "[::1]", "::1"})
+
+
+def _extra_allowed_origins() -> frozenset[str]:
+    raw = os.environ.get(ALLOWED_ORIGINS_ENV, "")
+    return frozenset(item.strip().rstrip("/").lower() for item in raw.split(",") if item.strip())
+
+
+def is_origin_allowed(origin: str | None) -> bool:
+    """Return True if a request carrying ``Origin: <origin>`` may use the bridge."""
+    if origin is None:
+        return True
+    value = origin.strip()
+    if not value:
+        return True
+    lowered = value.rstrip("/").lower()
+    # Sandboxed / file-backed host iframes send the opaque origin "null".
+    if lowered == "null":
+        return True
+    if lowered in _extra_allowed_origins():
+        return True
+    parsed = urlparse(lowered)
+    if parsed.scheme not in {"http", "https"}:
+        # Non-web origins (desktop-app custom protocols, file-backed views) cannot be forged
+        # by an ordinary web page, so they are not a drive-by risk.
+        return bool(parsed.scheme)
+    if not parsed.hostname:
+        return False
+    host = parsed.hostname
+    if host in _LOOPBACK_ORIGIN_HOSTS:
+        return True
+    if parsed.scheme != "https":
+        return False
+    return any(host == sfx or host.endswith("." + sfx) for sfx in _ALLOWED_ORIGIN_HOST_SUFFIXES)
+
 
 _CORS_ALLOW_HEADERS: str = (
     "Content-Type, X-Filename, X-Force-Refresh, X-EprjPhys-Client-Id, X-EprjPhys-Build-Stamp, "
@@ -308,6 +372,14 @@ class CachedBoardEntry:
     board: BoardGeometry
     intent: PowerIntent
     geometry_hash: str = ""
+    raw_bytes: bytes | None = None
+    project_uuid: str | None = None
+    document_uuid: str | None = None
+    workspace_error: str | None = None
+    workspace_error_detail: str | None = None
+    project_name: str | None = None
+    managed_workspace_root: str | None = None
+    managed_board_path: str | None = None
     extra_rail_fields: dict[str, dict[str, Any]] = field(default_factory=dict)
     intent_path: str | None = None
     last_bundles: dict[str, BoardAnalysisBundle] = field(default_factory=dict)
@@ -1000,6 +1072,13 @@ def _serialize_se_impedance_check(check: ImpedanceTraceCheck) -> dict[str, Any]:
         "worst_point_mil": [_mm_to_mil(wx), _mm_to_mil(wy)],
         "zoom_box_mil": _zoom_box_mil(wx, wy),
         "note": check.note,
+        "suggested_width_mm": quantize_float(check.suggested_width_mm, PREC_MM),
+        "fix_suggestion": check.fix_suggestion,
+        "rule_code": (
+            "SI_Z0_DEVIATION"
+            if abs(float(check.deviation_pct)) > DEFAULT_IMPEDANCE_TOL_PCT
+            else "SI_Z0_STEP"
+        ),
     }
 
 
@@ -1030,7 +1109,20 @@ def _serialize_diff_pair_check(check: DiffPairCheck) -> dict[str, Any]:
         "worst_point_mil": [_mm_to_mil(wx), _mm_to_mil(wy)],
         "zoom_box_mil": _zoom_box_mil(wx, wy),
         "note": check.note,
+        "suggested_width_mm": quantize_float(check.suggested_width_mm, PREC_MM),
+        "fix_suggestion": check.fix_suggestion,
+        "rule_code": _diff_rule_code(check),
     }
+
+
+def _diff_rule_code(check: DiffPairCheck) -> str:
+    if abs(float(check.deviation_pct)) > DEFAULT_IMPEDANCE_TOL_PCT:
+        return "SI_DIFF_IMPEDANCE"
+    if float(check.delay_skew_ps) > float(check.max_skew_ps):
+        return "SI_DIFF_SKEW"
+    if float(check.coupled_ratio) < 0.7:
+        return "SI_DIFF_COUPLING"
+    return "SI_DIFF_IMPEDANCE"
 
 
 def _serialize_impedance_summary(
@@ -1038,9 +1130,7 @@ def _serialize_impedance_summary(
     *,
     top_n: int | None = None,
 ) -> dict[str, Any]:
-    se_items = (
-        report.single_ended_checks if top_n is None else report.single_ended_checks[:top_n]
-    )
+    se_items = report.single_ended_checks if top_n is None else report.single_ended_checks[:top_n]
     dp_items = report.diff_pair_checks if top_n is None else report.diff_pair_checks[:top_n]
     return {
         "passed": bool(report.passed),
@@ -1111,6 +1201,225 @@ def _scan_board_impedance_cached(
     return report, False
 
 
+def _default_owner_identity() -> str:
+    """Derive a clean default collaborator handle from the local OS user."""
+    raw_user = ""
+    with contextlib.suppress(Exception):
+        raw_user = (getpass.getuser() or "").strip()
+    safe = "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in raw_user).strip("._-")
+    return f"human:{safe or 'engineer'}"
+
+
+def _managed_workspaces_root() -> Path:
+    env_override = (os.environ.get(WORKSPACES_DIR_ENV) or "").strip()
+    if env_override:
+        return Path(env_override).expanduser().resolve()
+    return (Path.home() / ".eprjphys" / "workspaces").resolve()
+
+
+def _atomic_write_text(target: Path, text: str) -> None:
+    tmp_file = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp_file.write_text(text, encoding="utf-8")
+        os.replace(tmp_file, target)
+    finally:
+        with contextlib.suppress(OSError):
+            if tmp_file.exists():
+                tmp_file.unlink()
+
+
+def _export_demo_board_copy(raw_bytes: bytes) -> str | None:
+    """Copy the built-in demo board next to the managed workspaces for EDA import."""
+    target = _managed_workspaces_root().parent / "demo" / DEMO_BOARD_FILENAME
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not (target.is_file() and target.read_bytes() == raw_bytes):
+            tmp_file = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
+            try:
+                tmp_file.write_bytes(raw_bytes)
+                os.replace(tmp_file, target)
+            finally:
+                with contextlib.suppress(OSError):
+                    if tmp_file.exists():
+                        tmp_file.unlink()
+    except OSError:
+        return None
+    return str(target)
+
+
+_MANAGED_WORKSPACE_LOCK = threading.Lock()
+
+
+def _workspace_seed(
+    safe_name: str,
+    project_uuid: str | None,
+    document_uuid: str | None,
+    project_name: str | None,
+) -> str:
+    if document_uuid:
+        return json.dumps([project_uuid, document_uuid])
+    if project_uuid:
+        return project_uuid
+    return json.dumps([project_name, safe_name])
+
+
+def _sync_managed_workspace(
+    raw_bytes: bytes,
+    safe_name: str,
+    *,
+    project_uuid: str | None = None,
+    document_uuid: str | None = None,
+    project_name: str | None = None,
+    intent_text: str | None = None,
+) -> dict[str, Any]:
+    """Materialize an uploaded EDA board into a deterministic local project workspace.
+
+    ``intent_text`` seeds ``power-intent.yaml`` when the workspace has none yet (used by the
+    built-in demo board); an existing sidecar is never overwritten so user edits survive.
+    """
+    seed = _workspace_seed(safe_name, project_uuid, document_uuid, project_name)
+    key_hash = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:10]
+    display_name = (project_name or "").strip() or Path(safe_name).stem or "project"
+    slug = "".join(
+        ch if (ch.isascii() and (ch.isalnum() or ch in "-_")) else "-"
+        for ch in display_name.lower()
+    )
+    slug = "-".join(part for part in slug.split("-") if part)[:32] or "project"
+    project_key = f"project-{key_hash}" if document_uuid else f"{slug}-{key_hash}"
+
+    with _MANAGED_WORKSPACE_LOCK:
+        try:
+            ws_dir = _managed_workspaces_root() / project_key
+            ws_dir.mkdir(parents=True, exist_ok=True)
+            board_file = ws_dir / safe_name
+            desired_sha = hashlib.sha256(raw_bytes).hexdigest()
+            needs_write = True
+            if board_file.is_file():
+                with contextlib.suppress(OSError):
+                    if hashlib.sha256(board_file.read_bytes()).hexdigest() == desired_sha:
+                        needs_write = False
+            if needs_write:
+                tmp_file = ws_dir / f".{safe_name}.{uuid.uuid4().hex[:8]}.tmp"
+                try:
+                    tmp_file.write_bytes(raw_bytes)
+                    os.replace(tmp_file, board_file)
+                finally:
+                    with contextlib.suppress(OSError):
+                        if tmp_file.exists():
+                            tmp_file.unlink()
+
+            intent_file = ws_dir / "power-intent.yaml"
+            if intent_text is not None and not intent_file.is_file():
+                _atomic_write_text(intent_file, intent_text)
+            intent_path = str(intent_file) if intent_file.is_file() else None
+            repo = HardwareRepo(ws_dir)
+            if not repo.is_initialized():
+                repo.init()
+            if not repo.log(limit=1):
+                owner = _default_owner_identity()
+                repo.commit(board_file, f"自动基线：首次读取 {Path(safe_name).stem}", author=owner)
+            return {
+                "repo_root": str(ws_dir),
+                "board_path": str(board_file),
+                "project_key": project_key,
+                "project_name": display_name,
+                "intent_path": intent_path,
+                "vcs_initialized": True,
+                "managed": True,
+            }
+        except (OSError, VcsError, ValueError, KeyError) as exc:
+            return {
+                "workspace_error": "自动准备版本库失败，请检查托管目录的写入权限。",
+                "workspace_error_detail": str(exc),
+            }
+
+
+def _snapshot_managed_repair(
+    entry: CachedBoardEntry,
+    before_entry: CachedBoardEntry,
+    applied_patches: list[Mapping[str, Any]],
+    comparison: Mapping[str, Any],
+    provenance: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    if not entry.managed_workspace_root or not entry.managed_board_path:
+        return None
+    board_file = Path(entry.managed_board_path)
+    repo = HardwareRepo(entry.managed_workspace_root)
+    via_count = sum(
+        p.get("kind")
+        in {PatchKind.ADD_CURRENT_VIA, PatchKind.ADD_STITCHING_VIA, PatchKind.ADD_THERMAL_VIA}
+        for p in applied_patches
+    )
+    message = f"一键修复：+{via_count} 过孔" if via_count else "一键修复：加宽走线"
+    with _MANAGED_WORKSPACE_LOCK:
+        if board_file.read_bytes() != entry.raw_bytes:
+            raise ValueError("托管板文件已更新，请重新读取 PCB。")
+        history = repo.log(limit=2)
+        head = history[0]
+        before_sha = hashlib.sha256(before_entry.raw_bytes or b"").hexdigest()
+        if repo.status(board_file)["state"] == "clean":
+            if head.get("metadata", {}).get("repair_before_sha256") != before_sha:
+                return None
+            repair = head
+            baseline = history[1] if len(history) > 1 else None
+        else:
+            baseline = head
+            repair = repo.commit(
+                board_file,
+                message,
+                author=_default_owner_identity(),
+                metadata={"repair_before_sha256": before_sha},
+            )
+        revisions = [(repair, comparison["after"])]
+        if baseline and baseline.get("source_sha256") == before_sha:
+            revisions.insert(0, (baseline, comparison["before"]))
+        _record_repair_trends(repo, revisions, provenance)
+        return repair
+
+
+def _record_repair_trends(
+    repo: HardwareRepo,
+    revisions: list[tuple[dict[str, Any], Mapping[str, Any]]],
+    provenance: Mapping[str, Any],
+) -> None:
+    cond_hash = provenance.get("conditions_hash")
+    keys = {
+        "max_drop_mv": "worst_ir_drop_mv",
+        "peak_temp_rise_c": "worst_temp_rise_c",
+        "peak_temp_c": "worst_peak_temp_c",
+        "peak_j_a_per_mm2": "peak_j_a_per_mm2",
+        "overloaded_vias_count": "overloaded_vias_count",
+        "split_crossings_count": "split_crossings_count",
+    }
+    for revision, summary in revisions:
+        commit_id = revision["commit_id"]
+        if any(
+            row.get("conditions_hash") == cond_hash and row.get("target") == "物理预检"
+            for row in repo.read_ledger(commit_id=commit_id)
+        ):
+            continue
+        repo.append_ledger(
+            {
+                "commit_id": commit_id,
+                "branch": revision.get("branch"),
+                "target": "物理预检",
+                "scope": "net",
+                "net": provenance.get("net"),
+                "conditions_hash": cond_hash,
+                "metrics": {
+                    key: summary[src] for src, key in keys.items() if summary.get(src) is not None
+                },
+            }
+        )
+
+
+def _load_intent_into_entry(entry: CachedBoardEntry, intent_path: Path) -> None:
+    intent_obj, extra_fields = _safe_load_power_intent(intent_path)
+    entry.intent = intent_obj
+    entry.extra_rail_fields = extra_fields
+    entry.intent_path = str(intent_path)
+
+
 def _inspect_board_bytes(
     cache: BoardCache,
     raw_bytes: bytes,
@@ -1119,11 +1428,20 @@ def _inspect_board_bytes(
     force_refresh: bool = False,
     return_path_cache: _ReturnPathCache | None = None,
     impedance_cache: _ImpedanceCache | None = None,
+    project_uuid: str | None = None,
+    document_uuid: str | None = None,
+    project_name: str | None = None,
+    intent_text: str | None = None,
 ) -> dict[str, Any]:
     if not raw_bytes:
         raise BridgeValidationError("Uploaded board payload is empty.", error_code="INVALID_FILE")
     safe_name = _sanitize_upload_filename(raw_filename)
-    board_token = hashlib.sha256(raw_bytes).hexdigest()
+    if document_uuid == DEMO_PCB_UUID:
+        intent_text = demo_intent_text()
+    seed = _workspace_seed(safe_name, project_uuid, document_uuid, project_name)
+    token_hash = hashlib.sha256(seed.encode("utf-8") + b"\0")
+    token_hash.update(raw_bytes)
+    board_token = token_hash.hexdigest()
 
     entry = None if force_refresh else cache.get(board_token)
     cache_hit = entry is not None
@@ -1160,6 +1478,10 @@ def _inspect_board_bytes(
             board=board,
             intent=intent,
             geometry_hash=geometry_hash,
+            raw_bytes=raw_bytes,
+            project_uuid=project_uuid,
+            document_uuid=document_uuid,
+            project_name=project_name,
         )
         cache.put(entry)
         if force_refresh:
@@ -1167,13 +1489,47 @@ def _inspect_board_bytes(
                 return_path_cache.clear(geometry_hash)
             if impedance_cache is not None:
                 impedance_cache.clear(geometry_hash)
-    elif not entry.geometry_hash:
-        entry.geometry_hash = compute_geometry_hash(entry.board)
+    else:
+        if not entry.geometry_hash:
+            entry.geometry_hash = compute_geometry_hash(entry.board)
+        if entry.raw_bytes is None:
+            entry.raw_bytes = raw_bytes
+        if project_uuid:
+            entry.project_uuid = project_uuid
+        if project_name:
+            entry.project_name = project_name
+
+    workspace_info = _sync_managed_workspace(
+        raw_bytes,
+        safe_name,
+        project_uuid=project_uuid or entry.project_uuid,
+        document_uuid=document_uuid,
+        project_name=project_name or entry.project_name,
+        intent_text=intent_text,
+    )
+    entry.workspace_error = workspace_info.get("workspace_error")
+    entry.workspace_error_detail = workspace_info.get("workspace_error_detail")
+    if entry.workspace_error:
+        entry.managed_workspace_root = None
+        entry.managed_board_path = None
+    else:
+        entry.managed_workspace_root = workspace_info["repo_root"]
+        entry.managed_board_path = workspace_info["board_path"]
+        if entry.intent_path is None and workspace_info.get("intent_path"):
+            entry.intent_path = workspace_info["intent_path"]
+            _load_intent_into_entry(entry, Path(entry.intent_path))
+    if intent_text is not None and entry.intent_path is None:
+        # Workspace unavailable (read-only home, …): still apply the shipped intent in memory.
+        with tempfile.TemporaryDirectory(prefix="eprjphys_intent_") as tmpdir:
+            tmp_intent = Path(tmpdir) / "power-intent.yaml"
+            tmp_intent.write_text(intent_text, encoding="utf-8")
+            _load_intent_into_entry(entry, tmp_intent)
+        entry.intent_path = None
 
     board = entry.board
     rails_payload, default_rail = _build_rails_payload(board, entry.intent)
     layers = [layer.name for layer in board.copper_layers()]
-    return {
+    payload: dict[str, Any] = {
         "ok": True,
         "board_token": entry.board_token,
         "geometry_hash": entry.geometry_hash,
@@ -1198,6 +1554,12 @@ def _inspect_board_bytes(
         "rails": rails_payload,
         "default_rail": default_rail,
     }
+    if entry.workspace_error:
+        payload["workspace_error"] = entry.workspace_error
+        payload["workspace_error_detail"] = entry.workspace_error_detail
+    else:
+        payload["workspace"] = workspace_info
+    return payload
 
 
 def _resolve_cached_rail_inputs(
@@ -1389,8 +1751,11 @@ def _format_patches_payload(patch_res: Any) -> tuple[list[dict[str, Any]], list[
             "layer_display": pdesc["layer_display"],
             "start_layer": p.params.get("start_layer"),
             "end_layer": p.params.get("end_layer"),
-            "description": p.rationale or f"{p.kind.value} on {p.net} ({p.layer})",
+            "description": pdesc["explanation"],
+            "rationale_raw": p.rationale or "",
             "title": pdesc["title"],
+            "action_text": pdesc["action_text"],
+            "signal_net": p.params.get("signal_net"),
             "explanation": pdesc["explanation"],
             "fix_suggestion": pdesc["fix_suggestion"],
             "x_mm": _q0(px_mm, PREC_MM),
@@ -1431,7 +1796,8 @@ def _format_patches_payload(patch_res: Any) -> tuple[list[dict[str, Any]], list[
                 "zoom_box_mil": _zoom_box_mil(d.x_mm, d.y_mm),
                 "blocking_reason": d.blocking_reason,
                 "blocking_reason_label": ddesc["blocking_reason_label"],
-                "advice": d.advice,
+                "advice": ddesc["fix_suggestion"],
+                "advice_raw": d.advice,
                 "title": ddesc["title"],
                 "explanation": ddesc["explanation"],
                 "fix_suggestion": ddesc["fix_suggestion"],
@@ -1597,6 +1963,374 @@ def _build_analysis_cache_key(
     return hashlib.sha256(blob).hexdigest()
 
 
+_FINDING_GUIDANCE_KEYS: tuple[str, ...] = (
+    "rule_code",
+    "headline",
+    "measured",
+    "limit",
+    "unit",
+    "measured_text",
+    "limit_text",
+    "why",
+    "fix_steps",
+)
+
+
+def _guidance_fields(desc: Mapping[str, Any]) -> dict[str, Any]:
+    """Copy the structured plain-language guidance fields produced by ``describe_*``."""
+    out: dict[str, Any] = {}
+    for key in _FINDING_GUIDANCE_KEYS:
+        if key in desc:
+            val = desc[key]
+            out[key] = list(val) if isinstance(val, list) else val
+    return out
+
+
+# Patch kinds that can fix each finding category, and the max distance (mm) between the
+# finding location and a patch for the patch to count as "this finding's fix".
+_FINDING_PATCH_KINDS: dict[str, frozenset[str]] = {
+    "via": frozenset({"add_current_via"}),
+    "ir_drop": frozenset({"widen_trace", "add_current_via"}),
+    "thermal": frozenset({"add_thermal_via", "add_current_via", "widen_trace"}),
+    "return_path": frozenset({"add_stitching_via"}),
+}
+_FINDING_PATCH_RADIUS_MM: dict[str, float] = {
+    "via": 3.0,
+    "ir_drop": 4.0,
+    "thermal": 5.0,
+    "return_path": 6.0,
+}
+
+
+def _patch_anchor_points(patch: Mapping[str, Any]) -> list[tuple[float, float]]:
+    pts: list[tuple[float, float]] = []
+    with contextlib.suppress(TypeError, ValueError):
+        pts.append((float(patch["x_mm"]), float(patch["y_mm"])))
+    for key in ("start_mm", "end_mm"):
+        val = patch.get(key)
+        if isinstance(val, (list, tuple)) and len(val) == 2:
+            with contextlib.suppress(TypeError, ValueError):
+                pts.append((float(val[0]), float(val[1])))
+    return pts
+
+
+def _patch_distance_mm(patch: Mapping[str, Any], fx: float, fy: float) -> float | None:
+    """Distance from a finding to a patch: to the whole segment for widen patches."""
+    seg = [patch.get("start_mm"), patch.get("end_mm")]
+    if all(isinstance(v, (list, tuple)) and len(v) == 2 for v in seg):
+        with contextlib.suppress(TypeError, ValueError):
+            (x0, y0), (x1, y1) = ((float(v[0]), float(v[1])) for v in seg)  # type: ignore[index]
+            dx, dy = x1 - x0, y1 - y0
+            len2 = dx * dx + dy * dy
+            u = (
+                0.0
+                if len2 <= 1e-12
+                else max(0.0, min(1.0, ((fx - x0) * dx + (fy - y0) * dy) / len2))
+            )
+            return math.hypot(x0 + u * dx - fx, y0 + u * dy - fy)
+    pts = _patch_anchor_points(patch)
+    if not pts:
+        return None
+    return min(math.hypot(px - fx, py - fy) for px, py in pts)
+
+
+def _link_findings_to_patches(
+    findings: list[dict[str, Any]],
+    patches: list[dict[str, Any]],
+) -> None:
+    """Attach nearby fixing patches to each finding and turn vague advice into numbers.
+
+    A patch fixes a finding when its kind matches the finding category, it is on the same
+    net (or, for return-path findings, it is a stitching via placed for that signal), and
+    it lies within the category's radius. The first linked patch's concrete action is put
+    at the top of ``fix_steps`` so the user sees e.g. "从 0.25 mm 加宽到 0.6 mm".
+    """
+    for f in findings:
+        cat = str(f.get("category") or "")
+        kinds = _FINDING_PATCH_KINDS.get(cat)
+        if not kinds:
+            f.setdefault("fix_patch_ids", [])
+            continue
+        try:
+            fx, fy = float(f["x_mm"]), float(f["y_mm"])
+        except (KeyError, TypeError, ValueError):
+            f.setdefault("fix_patch_ids", [])
+            continue
+        radius = _FINDING_PATCH_RADIUS_MM.get(cat, 4.0)
+        if f.get("fix_radius_mm") == 0.0:
+            radius = math.inf
+        f_net = str(f.get("net") or "")
+        scored: list[tuple[float, int, dict[str, Any]]] = []
+        for idx, patch in enumerate(patches):
+            if str(patch.get("kind")) not in kinds:
+                continue
+            p_net = str(patch.get("net") or "")
+            if cat == "return_path":
+                sig = str(patch.get("signal_net") or "")
+                if sig and sig != f_net:
+                    continue
+            elif p_net != f_net:
+                continue
+            dist = _patch_distance_mm(patch, fx, fy)
+            if dist is None:
+                continue
+            if dist <= radius:
+                scored.append((dist, idx, patch))
+        scored.sort(key=lambda item: (item[0], item[1]))
+        linked = [item[2] for item in scored]
+        if f.get("fix_radius_mm") == 0.0:
+            linked = sorted(
+                (p for p in linked if p.get("kind") == "widen_trace"),
+                key=lambda p: (float(p.get("current_width_mm") or 99.0), str(p.get("patch_id"))),
+            )
+        f["fix_patch_ids"] = [str(p["patch_id"]) for p in linked if p.get("patch_id")]
+        f["fix_native"] = any(bool(p.get("native_supported")) for p in linked)
+        actions = [str(p["action_text"]) for p in linked if p.get("action_text")]
+        if not actions:
+            continue
+        steps = [str(s) for s in (f.get("fix_steps") or [])]
+        widen = [str(p["action_text"]) for p in linked if p.get("kind") == "widen_trace"]
+        vias = [p for p in linked if p.get("kind") != "widen_trace"]
+        via_text = ""
+        if vias:
+            native_suffix = (
+                "（插件已算好位置，可一键放置）"
+                if any(bool(p.get("native_supported")) for p in vias)
+                else ""
+            )
+            if len(vias) == 1:
+                via_text = str(vias[0]["action_text"]) + native_suffix
+            else:
+                first = vias[0]
+                kind_label = str(first.get("kind_label") or "过孔")
+                via_text = (
+                    f"在 ({float(first['x_mm']):.1f}, {float(first['y_mm']):.1f}) mm 附近"
+                    f"共放 {len(vias)} 个{kind_label}{native_suffix}"
+                )
+        if cat == "return_path":
+            # Keep "move the trace" as the preferred fix; replace the generic stitching
+            # step with the concrete, pre-computed via placement.
+            merged: list[str] = []
+            for step in steps:
+                if via_text and step.startswith("改不了线时"):
+                    merged.append("改不了线时：" + via_text)
+                else:
+                    merged.append(step)
+            f["fix_steps"] = merged[:3]
+            continue
+        lead = ([widen[0]] if widen else []) + ([via_text] if via_text else [])
+        if cat == "via":
+            # The generic "add N vias" step would contradict the concrete placement.
+            rest = [s for s in steps if s.startswith("或点")]
+        elif widen:
+            # A concrete target width supersedes the generic "定位…加宽" step.
+            rest = [s for s in steps if s not in lead and not s.startswith("定位到")]
+        else:
+            rest = [s for s in steps if s not in lead]
+        f["fix_steps"] = (lead + rest)[:3]
+        if widen:
+            f["fix_suggestion"] = widen[0] + "。" + str(f.get("fix_suggestion") or "")
+
+
+_HOTSPOT_MERGE_RADIUS_MM: float = 6.0
+
+
+def _hotspot_trace_key(
+    h: Mapping[str, Any], traces: Sequence[TraceSegment] | None
+) -> tuple[str, int] | None:
+    """Index of the (same-layer) trace segment a hotspot lies on, if any."""
+    if not traces:
+        return None
+    try:
+        hx, hy = float(h["x_mm"]), float(h["y_mm"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    layer = str(h.get("layer") or "")
+    best: tuple[float, int] | None = None
+    for idx, t in enumerate(traces):
+        if t.layer != layer:
+            continue
+        (x0, y0), (x1, y1) = t.start_mm, t.end_mm
+        dx, dy = x1 - x0, y1 - y0
+        seg_len2 = dx * dx + dy * dy
+        u = (
+            0.0
+            if seg_len2 <= 1e-12
+            else max(0.0, min(1.0, ((hx - x0) * dx + (hy - y0) * dy) / seg_len2))
+        )
+        px, py = x0 + u * dx, y0 + u * dy
+        dist = math.hypot(hx - px, hy - py)
+        if dist <= max(0.5 * t.width_mm + 0.6, 0.8) and (best is None or dist < best[0]):
+            best = (dist, idx)
+    return (layer, best[1]) if best is not None else None
+
+
+def _merge_nearby_hotspots(
+    hotspots: list[dict[str, Any]],
+    traces: Sequence[TraceSegment] | None = None,
+) -> list[dict[str, Any]]:
+    """Collapse hotspots on the same trace segment (or within a few mm) into the worst one.
+
+    The solver reports the top-N grid cells, which often line up along one narrow trace.
+    Showing five near-identical rows for one bottleneck confuses novice users, so keep the
+    first (worst-ranked) hotspot of each cluster and record how many were merged.
+    """
+    kept: list[dict[str, Any]] = []
+    by_trace: dict[tuple[str, int], dict[str, Any]] = {}
+    for h in hotspots:
+        if h.get("severity_level") == "ok":
+            continue
+        try:
+            hx, hy = float(h["x_mm"]), float(h["y_mm"])
+        except (KeyError, TypeError, ValueError):
+            kept.append(dict(h))
+            continue
+        tkey = _hotspot_trace_key(h, traces)
+        host = by_trace.get(tkey) if tkey is not None else None
+        for k in [] if host is not None else kept:
+            if k.get("layer") != h.get("layer"):
+                continue
+            with contextlib.suppress(KeyError, TypeError, ValueError):
+                if math.hypot(float(k["x_mm"]) - hx, float(k["y_mm"]) - hy) <= (
+                    _HOTSPOT_MERGE_RADIUS_MM
+                ):
+                    host = k
+                    break
+        if host is None:
+            item = dict(h)
+            item["merged_count"] = 1
+            kept.append(item)
+            if tkey is not None:
+                by_trace[tkey] = item
+        else:
+            count = int(host.get("merged_count", 1)) + 1
+            if SEVERITY_RANK.get(h.get("severity_level", "ok"), 2) < SEVERITY_RANK.get(
+                host.get("severity_level", "ok"), 2
+            ):
+                # A worse member represents the cluster: take over its texts and location
+                # so the headline, numbers and severity stay consistent.
+                host.clear()
+                host.update(h)
+            host["merged_count"] = count
+    return kept
+
+
+def _rail_drop_insert_index(findings: list[dict[str, Any]], item: Mapping[str, Any]) -> int:
+    rank = SEVERITY_RANK.get(str(item.get("severity_level")), 2)
+    for idx, f in enumerate(findings):
+        if SEVERITY_RANK.get(str(f.get("severity_level")), 2) > rank:
+            return idx
+    return len(findings)
+
+
+def _rail_drop_finding(
+    *,
+    target_net: str,
+    voltage_v: float,
+    max_drop_mv: float,
+    sink_voltages_v: Mapping[str, float],
+    reference_voltage_v: float,
+    board: BoardGeometry,
+    findings: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """One rail-level finding for the end-to-end voltage drop at the worst load.
+
+    Hotspots are ranked by local current density, so a long thin trace that stays below
+    the density limit but accumulates a >5 % drop at the load would otherwise not be named
+    as a voltage problem. Anchor the finding at the worst load pad so "定位" jumps there.
+    """
+    drop_sev, drop_pct = grade_ir_drop(max_drop_mv, voltage_v)
+    if drop_sev == "ok":
+        return None
+    if any(
+        f.get("rule_code") == "PHY_IR_DROP"
+        and SEVERITY_RANK.get(str(f.get("severity_level")), 2) <= SEVERITY_RANK[drop_sev]
+        for f in findings
+    ):
+        return None
+    worst_ref = ""
+    worst_v = None
+    for ref, v in sorted(sink_voltages_v.items()):
+        if worst_v is None or float(v) < worst_v:
+            worst_ref, worst_v = str(ref), float(v)
+    pads = [p for p in board.pads_on_net(target_net) if p.refdes == worst_ref] if worst_ref else []
+    if pads:
+        x_mm = sum(p.x_mm for p in pads) / len(pads)
+        y_mm = sum(p.y_mm for p in pads) / len(pads)
+        layer = pads[0].layer
+    else:
+        hot = next((f for f in findings if f.get("category") == "ir_drop"), None)
+        if hot is None:
+            return None
+        x_mm, y_mm, layer = float(hot["x_mm"]), float(hot["y_mm"]), str(hot.get("layer") or "")
+    at_load = f"到 {worst_ref} " if worst_ref else "到负载端"
+    load_v = (
+        float(worst_v) if worst_v is not None else float(reference_voltage_v) - max_drop_mv / 1000.0
+    )
+    headline = f"{target_net} 供电不足：{at_load}电压只剩 {load_v:.3f} V（掉了 {drop_pct:.1f}%）"
+    sev_word = "严重" if drop_sev == "error" else "警告"
+    return {
+        "id": make_finding_id("ir_drop", target_net, layer, x_mm, y_mm, "rail"),
+        "category": "ir_drop",
+        "rule": "电源压降/载流",
+        "rule_code": "PHY_IR_DROP",
+        "severity_level": drop_sev,
+        "title": f"电源压降{sev_word}（{target_net}）",
+        "headline": headline,
+        "net": target_net,
+        "layer": layer,
+        "layer_display": layer_display_name(layer),
+        "measured": round(drop_pct, 3),
+        "limit": IR_DROP_ERROR_PCT if drop_sev == "error" else IR_DROP_WARN_PCT,
+        "unit": "%",
+        "measured_text": (
+            f"总压降 {max_drop_mv:.0f} mV，占 {voltage_v:g} V 电源的 {drop_pct:.1f}%"
+        ),
+        "limit_text": rule_limit_text("PHY_IR_DROP"),
+        "why": rule_why("PHY_IR_DROP"),
+        "explanation": (
+            f"从供电端到 {worst_ref or '负载'} 的整条 {target_net} 路径上累计压降 "
+            f"{max_drop_mv:.1f} mV，占电源电压的 {drop_pct:.2f}%。"
+        ),
+        "fix_suggestion": f"加宽 {target_net} 供电路径上最细的一段走线，或改用铺铜连接。",
+        "fix_steps": [
+            f"加宽 {target_net} 供电路径上最细的那段走线（见下方各条走线问题里的目标线宽）",
+            f"或把 {target_net} 改用整块铺铜从供电端连到 {worst_ref or '负载'}",
+            "换层处多打几个过孔，减少过孔电阻",
+        ],
+        "x_mm": _q0(x_mm, PREC_MM),
+        "y_mm": _q0(y_mm, PREC_MM),
+        "x_mil": _mm_to_mil(x_mm),
+        "y_mil": _mm_to_mil(y_mm),
+        "zoom_box_mil": _zoom_box_mil(x_mm, y_mm),
+        "fix_radius_mm": 0.0,
+    }
+
+
+def _dedupe_findings_by_fix(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop lower-priority IR findings whose first concrete fix duplicates an earlier one.
+
+    After patch linking, several hotspot clusters along the same bottleneck trace end up
+    recommending the very same "widen this trace" action. One row per action is clearer.
+    The surviving finding counts how many duplicates it absorbed.
+    """
+    seen: dict[str, dict[str, Any]] = {}
+    out: list[dict[str, Any]] = []
+    for f in findings:
+        if f.get("category") != "ir_drop" or not f.get("fix_patch_ids"):
+            out.append(f)
+            continue
+        steps = f.get("fix_steps") or []
+        key = f"{f.get('net')}|{steps[0] if steps else ''}"
+        host = seen.get(key)
+        if host is None:
+            seen[key] = f
+            out.append(f)
+            continue
+        host["merged_count"] = int(host.get("merged_count", 1)) + int(f.get("merged_count", 1))
+    return out
+
+
 def _build_findings_list(
     *,
     target_net: str,
@@ -1606,6 +2340,7 @@ def _build_findings_list(
     vias: list[dict[str, Any]],
     splits: list[dict[str, Any]],
     coupled_res: CoupledElectroThermal25DResult | None,
+    traces: Sequence[TraceSegment] | None = None,
 ) -> list[dict[str, Any]]:
     """Build a unified, DRC-style prioritized list of actionable PCB findings."""
     findings: list[dict[str, Any]] = []
@@ -1647,12 +2382,35 @@ def _build_findings_list(
                     f"（相对环境 {ambient_temp_c:.0f}°C 温升 +{rise:.1f}°C）。"
                 )
                 fix = "建议在高温区域扩大散热铺铜并增加散热过孔，将热量导通到其他铜层。"
+            sev_th = "error" if coupled_res.thermal_runaway_risk else t_sev
+            if coupled_res.thermal_runaway_risk:
+                headline = f"{target_net} 有热失控风险：越热电阻越大、越大越热"
+            else:
+                headline = f"{target_net} 附近会热到约 {th.peak_temp_c:.0f} °C"
+            pos_txt = f"({tx:.1f}, {ty:.1f}) mm"
+            th_steps = [
+                f"在{tlayer_cn} {pos_txt} 附近扩大 {target_net} 铺铜面积，帮助散热",
+                "在发热区域加几个散热过孔，把热量导到其他铜层",
+                "核对面板里填写的工作电流是否偏大",
+            ]
             findings.append(
                 {
                     "id": make_finding_id("thermal", target_net, tlayer, tx, ty),
                     "category": "thermal",
                     "rule": "温升检查",
-                    "severity_level": "error" if coupled_res.thermal_runaway_risk else t_sev,
+                    "rule_code": "PHY_TEMP",
+                    "headline": headline,
+                    "measured": round(float(th.peak_temp_c), 2),
+                    "limit": TEMP_ERROR_C if sev_th == "error" else TEMP_WARN_C,
+                    "unit": "°C",
+                    "measured_text": (
+                        f"最高约 {th.peak_temp_c:.0f} °C"
+                        f"（比环境 {ambient_temp_c:.0f} °C 高 {rise:.0f} °C）"
+                    ),
+                    "limit_text": rule_limit_text("PHY_TEMP"),
+                    "why": rule_why("PHY_TEMP"),
+                    "fix_steps": th_steps,
+                    "severity_level": sev_th,
                     "title": title,
                     "net": target_net,
                     "layer": tlayer,
@@ -1689,12 +2447,11 @@ def _build_findings_list(
                 "x_mil": v["x_mil"],
                 "y_mil": v["y_mil"],
                 "zoom_box_mil": v["zoom_box_mil"],
+                **_guidance_fields(v),
             }
         )
 
-    for h in hotspots:
-        if h["severity_level"] == "ok":
-            continue
+    for h in _merge_nearby_hotspots(hotspots, traces):
         findings.append(
             {
                 "id": make_finding_id("ir_drop", target_net, h["layer"], h["x_mm"], h["y_mm"]),
@@ -1712,6 +2469,8 @@ def _build_findings_list(
                 "x_mil": h["x_mil"],
                 "y_mil": h["y_mil"],
                 "zoom_box_mil": h["zoom_box_mil"],
+                **_guidance_fields(h),
+                "merged_count": int(h.get("merged_count", 1)),
             }
         )
 
@@ -1735,6 +2494,7 @@ def _build_findings_list(
                 "x_mil": sp["x_mil"],
                 "y_mil": sp["y_mil"],
                 "zoom_box_mil": sp["zoom_box_mil"],
+                **_guidance_fields(sp),
             }
         )
 
@@ -1832,7 +2592,7 @@ def _compute_full_analysis_payload(
     # Generate Shapely-verified additive patches from solver outputs via pipeline.
     via_pad_lookup = {(round(v.x_mm, 3), round(v.y_mm, 3)): v.pad_mm for v in ir_res.via_currents}
     flagged_vias = [v for v in via_rep.assessments if v.status in {"WARNING", "OVERLOAD"}]
-    patch_res = generate_patches_for_bundle(bundle)
+    patch_res = _generate_bridge_patches(entry, bundle)
 
     hotspots_payload = []
     for h in ir_res.hotspots[:CACHE_ITEM_CAP]:
@@ -1862,6 +2622,7 @@ def _compute_full_analysis_payload(
                 "title": desc["title"],
                 "explanation": desc["explanation"],
                 "fix_suggestion": desc["fix_suggestion"],
+                **_guidance_fields(desc),
             }
         )
 
@@ -1910,6 +2671,7 @@ def _compute_full_analysis_payload(
                 "title": vdesc["title"],
                 "explanation": vdesc["explanation"],
                 "fix_suggestion": vdesc["fix_suggestion"],
+                **_guidance_fields(vdesc),
             }
         )
 
@@ -1927,6 +2689,9 @@ def _compute_full_analysis_payload(
                 length_mm=float(cr.length_mm),
                 severity_score=float(cr.severity_score),
                 stitching_net=cr.stitching_net,
+                stitch_xy_mm=(
+                    (float(stitch_pt[0]), float(stitch_pt[1])) if stitch_pt is not None else None
+                ),
             )
             rp_payload.append(
                 {
@@ -1954,10 +2719,12 @@ def _compute_full_analysis_payload(
                         if stitch_pt is not None
                         else None
                     ),
-                    "message": cr.note,
+                    "message": rdesc["explanation"],
+                    "note_raw": cr.note,
                     "title": rdesc["title"],
                     "explanation": rdesc["explanation"],
                     "fix_suggestion": rdesc["fix_suggestion"],
+                    **_guidance_fields(rdesc),
                 }
             )
 
@@ -2008,7 +2775,25 @@ def _compute_full_analysis_payload(
         vias=vias_payload,
         splits=rp_payload,
         coupled_res=coupled_res,
+        traces=[t for t in board.traces if t.net == target_net],
     )
+    rail_drop = _rail_drop_finding(
+        target_net=target_net,
+        voltage_v=voltage_v,
+        max_drop_mv=max_drop_mv,
+        sink_voltages_v=dict(getattr(ir_res, "sink_voltages_v", {}) or {}),
+        reference_voltage_v=float(ir_res.reference_voltage_v),
+        board=board,
+        findings=findings_payload,
+    )
+    if rail_drop is not None:
+        findings_payload.insert(_rail_drop_insert_index(findings_payload, rail_drop), rail_drop)
+    _link_findings_to_patches(findings_payload, patches_payload)
+    findings_payload = _dedupe_findings_by_fix(findings_payload)
+    for f in findings_payload:
+        n = int(f.get("merged_count", 1))
+        if n > 1 and f.get("measured_text"):
+            f["measured_text"] = f"{f['measured_text']}（沿这段线共有 {n} 处类似热点，已合并）"
 
     compute_elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     loop_ir_payload = _serialize_optional_solver_result(bundle.loop_ir_result)
@@ -2105,9 +2890,7 @@ def _build_provenance(
     """Uniform provenance block so every physics number can show scope/rev/conditions/source."""
     rev = dict(revision) if revision else {"kind": "working", "sha": None, "dirty": None}
     cond = {str(k): v for k, v in conditions.items() if v is not None}
-    ts: str | None = (
-        (computed_at or datetime.now(UTC).isoformat()) if include_computed_at else None
-    )
+    ts: str | None = (computed_at or datetime.now(UTC).isoformat()) if include_computed_at else None
     prov: dict[str, Any] = {
         "scope": scope,
         "net": net,
@@ -2282,6 +3065,21 @@ def _materialize_analysis_response(
         "heatmaps": full["heatmaps"],
     }
     return payload, timing_headers
+
+
+def _generate_bridge_patches(
+    entry: CachedBoardEntry, bundle: BoardAnalysisBundle
+) -> PatchGenerationResult:
+    if entry.project_uuid == DEMO_PROJECT_KEY_SEED or entry.document_uuid == DEMO_PCB_UUID:
+        return generate_patches_for_bundle(
+            bundle,
+            constraints=PatchConstraints(
+                max_trace_width_mm=2.0,
+                stitching_via_drill_mm=0.32,
+                stitching_via_pad_mm=0.65,
+            ),
+        )
+    return generate_patches_for_bundle(bundle)
 
 
 def _analyze_cached_board_with_headers(
@@ -3030,8 +3828,7 @@ def _parse_candidate_patch_dict(
             )
         params["target_width_mm"] = target_width_mm
         if not (
-            ("start_mm" in params and "end_mm" in params)
-            or ("x_mm" in params and "y_mm" in params)
+            ("start_mm" in params and "end_mm" in params) or ("x_mm" in params and "y_mm" in params)
         ):
             raise BridgeValidationError(
                 f"widen_trace patch at candidate_patches[{index}] requires "
@@ -3318,7 +4115,16 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             super().log_message(fmt, *args)
 
     def _send_cors_headers(self) -> None:
-        self.send_header("Access-Control-Allow-Origin", "*")
+        origin = self.headers.get("Origin")
+        self.send_header("Vary", "Origin")
+        if origin is None or not origin.strip():
+            # Non-browser client: CORS headers are irrelevant but harmless.
+            self.send_header("Access-Control-Allow-Origin", "*")
+        elif is_origin_allowed(origin):
+            self.send_header("Access-Control-Allow-Origin", origin.strip())
+        else:
+            # Disallowed web origin: omit ACAO / PNA so the browser blocks the response.
+            return
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", _CORS_ALLOW_HEADERS)
         self.send_header("Access-Control-Expose-Headers", _CORS_EXPOSE_HEADERS)
@@ -3538,7 +4344,36 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         )
         _ = operation, args_summary
 
+    def _reject_disallowed_origin(self) -> bool:
+        """Send 403 and return True when the request's browser ``Origin`` is not allowed."""
+        origin = self.headers.get("Origin")
+        if is_origin_allowed(origin):
+            return False
+        payload = {
+            "ok": False,
+            "error_code": "ORIGIN_FORBIDDEN",
+            "error": (
+                f"Requests from web origin {origin!r} are not allowed. Only the JLC EDA "
+                "extension, loopback pages, and non-browser clients may use the local engine. "
+                f"To allow another origin, set {ALLOWED_ORIGINS_ENV}=<origin>[,<origin>...] "
+                "before starting the engine."
+            ),
+        }
+        body = dumps_canonical(payload).encode("utf-8")
+        try:
+            self.send_response(HTTPStatus.FORBIDDEN)
+            self.send_header("Vary", "Origin")
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        return True
+
     def do_OPTIONS(self) -> None:  # noqa: N802
+        if self._reject_disallowed_origin():
+            return
         try:
             self.send_response(HTTPStatus.NO_CONTENT)
             self._send_cors_headers()
@@ -3548,6 +4383,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self) -> None:  # noqa: N802
+        if self._reject_disallowed_origin():
+            return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         query = parse_qs(parsed.query)
@@ -3597,7 +4434,13 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/v1/metrics/catalog":
-                catalog_payload: dict[str, Any] = {"ok": True, **catalog_as_dict()}
+                rule_catalog = rule_catalog_as_dict()
+                catalog_payload: dict[str, Any] = {
+                    "ok": True,
+                    **catalog_as_dict(),
+                    "rules": rule_catalog["rules"],
+                    "rule_aliases": rule_catalog["aliases"],
+                }
                 obs_result = {"ok": True, "count": len(catalog_payload["metrics"])}
                 self._send_json(HTTPStatus.OK, catalog_payload)
                 return
@@ -3643,6 +4486,14 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             reset_timing_collector(token)
 
     def do_POST(self) -> None:
+        # /control/stop has its own stricter rule (any Origin -> CSRF_FORBIDDEN).
+        if urlparse(self.path).path.rstrip("/") != "/control/stop" and (
+            self._reject_disallowed_origin()
+        ):
+            # Drain the body so the connection stays well-formed for the client.
+            with contextlib.suppress(Exception):
+                self._read_body()
+            return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         query = parse_qs(parsed.query)
@@ -3889,6 +4740,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             "version": __version__,
             "build_stamp": build["build_stamp"],
             "git_commit": build["git_commit"],
+            "default_owner": _default_owner_identity(),
             "solver_stack": _solver_stack_status(),
             "cached_boards": len(self.server.board_cache),
             "cached_analyses": len(self.server.analysis_cache),
@@ -4316,9 +5168,40 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             "yes",
         }
         routing_data: Mapping[str, Any] | None = None
+        project_uuid: str | None = None
+        raw_doc_uuid = (self.headers.get("X-EprjPhys-Document-Uuid") or "").strip()
+        document_uuid: str | None = raw_doc_uuid or None
+        project_name: str | None = None
         if ctype == "application/json":
             data = self._decode_json_object(body)
             routing_data = data
+            sample = data.get("sample")
+            if sample is not None:
+                if sample != "builtin":
+                    raise BridgeValidationError(
+                        "Parameter 'sample' only accepts 'builtin'.",
+                        error_code="INVALID_FILE",
+                    )
+                raw_bytes = demo_board_bytes()
+                payload = _inspect_board_bytes(
+                    self.server.board_cache,
+                    raw_bytes,
+                    "eprjphys_demo.epro2",
+                    force_refresh=bool(data.get("force_refresh", header_refresh)),
+                    return_path_cache=self.server.return_path_cache,
+                    impedance_cache=self.server.impedance_cache,
+                    project_uuid=DEMO_PROJECT_KEY_SEED,
+                    project_name=DEMO_PROJECT_NAME,
+                    intent_text=demo_intent_text(),
+                )
+                payload["sample"] = {
+                    "kind": "builtin",
+                    "display_name": DEMO_PROJECT_NAME,
+                    "export_filename": DEMO_BOARD_FILENAME,
+                    "export_path": _export_demo_board_copy(raw_bytes),
+                }
+                self._send_json(HTTPStatus.OK, payload)
+                return payload
             raw_b64 = data.get("content_base64")
             if not isinstance(raw_b64, str) or not raw_b64.strip():
                 raise BridgeValidationError(
@@ -4333,6 +5216,12 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 data.get("filename") if "filename" in data else self.headers.get("X-Filename")
             )
             force_refresh = bool(data.get("force_refresh", header_refresh))
+            if isinstance(data.get("project_uuid"), str) and data["project_uuid"].strip():
+                project_uuid = data["project_uuid"].strip()
+            if isinstance(data.get("document_uuid"), str) and data["document_uuid"].strip():
+                document_uuid = data["document_uuid"].strip()
+            if isinstance(data.get("project_name"), str) and data["project_name"].strip():
+                project_name = data["project_name"].strip()
         else:
             raw_bytes = body
             filename = self.headers.get("X-Filename") or "board.epro2"
@@ -4346,6 +5235,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 force_refresh=force_refresh,
                 return_path_cache=self.server.return_path_cache,
                 impedance_cache=self.server.impedance_cache,
+                project_uuid=project_uuid,
+                document_uuid=document_uuid,
+                project_name=project_name,
             )
         self._send_json(HTTPStatus.OK, payload)
         return payload
@@ -4471,7 +5363,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             )
         return entry
 
-    def _decode_base64_board_entry(self, data: Mapping[str, Any]) -> CachedBoardEntry:
+    def _decode_base64_board_entry(
+        self, data: Mapping[str, Any], before: CachedBoardEntry | None
+    ) -> CachedBoardEntry:
         raw_b64 = data.get("content_base64")
         if not isinstance(raw_b64, str) or not raw_b64.strip():
             raise BridgeValidationError(
@@ -4487,6 +5381,12 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             raw_bytes,
             filename,
             force_refresh=True,
+            project_uuid=_vcs_opt_str(data, "project_uuid")
+            or (before.project_uuid if before else None),
+            document_uuid=_vcs_opt_str(data, "document_uuid")
+            or (before.document_uuid if before else None),
+            project_name=_vcs_opt_str(data, "project_name")
+            or (before.project_name if before else None),
             return_path_cache=self.server.return_path_cache,
             impedance_cache=self.server.impedance_cache,
         )
@@ -4652,7 +5552,18 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     seen_patch_ids.add(pid)
                     candidate_vias.append(dict(p_item))
 
-        if raw_patch_items:
+        # Stitching vias only change return-path results: scan them when such a patch is tried
+        # so "先试算" can show the crossing count dropping.
+        check_return_path = bool(
+            data.get(
+                "include_return_path",
+                any(
+                    str(item.get("kind") or "") == PatchKind.ADD_STITCHING_VIA.value
+                    for item in candidate_vias
+                ),
+            )
+        )
+        if raw_patch_items or check_return_path:
             copper_layers = entry.board.copper_layers()
             default_layer = copper_layers[0].name if copper_layers else "TopLayer"
             combined_dicts = [*candidate_vias, *raw_patch_items]
@@ -4680,7 +5591,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     dx_mm=dx_mm,
                     coupled=coupled,
                     ambient_temp_c=ambient_temp_c,
-                    skip_return_path=True,
+                    skip_return_path=not check_return_path,
                     top_n=top_n,
                     include_loop_gnd=p3["include_loop_gnd"],
                     gnd_net=p3["gnd_net"],
@@ -4703,7 +5614,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     dx_mm=dx_mm,
                     coupled=coupled,
                     ambient_temp_c=ambient_temp_c,
-                    skip_return_path=True,
+                    skip_return_path=not check_return_path,
                     top_n=top_n,
                     include_loop_gnd=p3["include_loop_gnd"],
                     gnd_net=p3["gnd_net"],
@@ -4714,7 +5625,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             before_m = _bundle_metrics_dict(before_bundle)
             after_m = _bundle_metrics_dict(after_bundle)
             delta_m = _compute_what_if_delta_metrics(before_m, after_m)
-            after_patch_res = generate_patches_for_bundle(after_bundle)
+            after_patch_res = _generate_bridge_patches(entry, after_bundle)
             after_patches, _ = _format_patches_payload(after_patch_res)
 
             payload: dict[str, Any] = {
@@ -4739,8 +5650,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 "widened_traces_count": int(vsummary.widened_traces),
                 "applied_patch_ids": list(vsummary.applied_patch_ids),
                 "skipped_patches": [
-                    {"patch_id": pid, "reason": reason}
-                    for pid, reason in vsummary.skipped_patches
+                    {"patch_id": pid, "reason": reason} for pid, reason in vsummary.skipped_patches
                 ],
                 "before": before_m,
                 "after": after_m,
@@ -4780,7 +5690,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 roi_dx_mm=p3["roi_dx_mm"],
             )
 
-        after_patch_res = generate_patches_for_bundle(wf.after_bundle)
+        after_patch_res = _generate_bridge_patches(entry, wf.after_bundle)
         after_patches, _ = _format_patches_payload(after_patch_res)
 
         payload = {
@@ -4802,8 +5712,14 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_recheck(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
+        before_tok = _vcs_opt_str(data, "before_board_token")
+        before_entry = (
+            self._require_cached_entry(before_tok, field_name="before_board_token")
+            if before_tok
+            else None
+        )
         if data.get("content_base64"):
-            after_entry = self._decode_base64_board_entry(data)
+            after_entry = self._decode_base64_board_entry(data, before_entry)
         else:
             after_entry = self._require_cached_entry(data.get("board_token"))
 
@@ -4827,9 +5743,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         p3 = _extract_phase3_request_options(after_entry, data, target_net)
 
         before_obj: BoardAnalysisBundle | Mapping[str, Any] | None = None
-        before_tok = data.get("before_board_token")
-        if isinstance(before_tok, str) and before_tok.strip():
-            before_entry = self._require_cached_entry(before_tok, field_name="before_board_token")
+        if before_entry is not None:
             before_obj = before_entry.last_bundles.get(target_net)
             if before_obj is None:
                 before_obj = run_board_analysis(
@@ -4904,6 +5818,36 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             **recheck.to_dict(),
             "analysis": analysis_payload,
         }
+        if after_entry.workspace_error:
+            payload["workspace_error"] = after_entry.workspace_error
+            payload["workspace_error_detail"] = after_entry.workspace_error_detail
+        elif (
+            before_entry is not None
+            and data.get("content_base64")
+            and before_entry.managed_workspace_root == after_entry.managed_workspace_root
+            and before_entry.geometry_hash != after_entry.geometry_hash
+        ):
+            successful = [
+                p
+                for p in applied_patches
+                if isinstance(p, Mapping)
+                and p.get("status") == "applied"
+                and p.get("new_drc_errors") == 0
+            ]
+            if successful:
+                try:
+                    payload["workspace_snapshot"] = _snapshot_managed_repair(
+                        after_entry,
+                        before_entry,
+                        successful,
+                        payload,
+                        analysis_payload.get("provenance") or {},
+                    )
+                except (OSError, VcsError, ValueError, KeyError) as exc:
+                    payload["workspace_error"] = (
+                        "复检已完成，修复快照保存失败。请检查版本库后重试。"
+                    )
+                    payload["workspace_error_detail"] = str(exc)
         self._send_json(HTTPStatus.OK, payload, extra_headers=timing_headers or None)
         return payload
 
@@ -4985,7 +5929,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         else:
             before_obj = _bundle_metrics_dict(after_bundle)
 
-        patch_res = generate_patches_for_bundle(after_bundle)
+        patch_res = _generate_bridge_patches(after_entry, after_bundle)
         html_doc = render_comparison_html(
             before_obj,
             after_bundle,
@@ -5339,9 +6283,60 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             )
             return "failed", None, exc, "internal_error"
 
+    def _resolve_board_token_fallback(
+        self, data: Mapping[str, Any]
+    ) -> tuple[str | None, str | None]:
+        """Resolve (managed_workspace_root, managed_board_path) from an optional board_token."""
+        token = _vcs_opt_str(data, "board_token")
+        if not token:
+            return None, None
+        entry = self.server.board_cache.get(token)
+        if entry is None:
+            return None, None
+        if entry.managed_board_path and Path(entry.managed_board_path).is_file():
+            return entry.managed_workspace_root, entry.managed_board_path
+        if entry.raw_bytes:
+            ws = _sync_managed_workspace(
+                entry.raw_bytes,
+                entry.filename,
+                project_uuid=entry.project_uuid,
+                document_uuid=entry.document_uuid,
+                project_name=entry.project_name,
+            )
+            if "workspace_error" not in ws:
+                entry.managed_workspace_root = ws["repo_root"]
+                entry.managed_board_path = ws["board_path"]
+                return entry.managed_workspace_root, entry.managed_board_path
+        return entry.managed_workspace_root, entry.managed_board_path
+
+    def _apply_diff_board_token_fallback(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Fill missing repo_root / workdir board path from board_token when present."""
+        fb_root, fb_board = self._resolve_board_token_fallback(data)
+        if fb_root is None and fb_board is None:
+            return data
+        out = dict(data)
+        if not _vcs_opt_str(out, "repo_root") and fb_root:
+            out["repo_root"] = fb_root
+        base_root = Path(out["repo_root"]).resolve() if _vcs_opt_str(out, "repo_root") else None
+        if fb_board:
+            for ref_key, path_key in (("base_ref", "base_path"), ("head_ref", "head_path")):
+                if _vcs_opt_str(out, ref_key):
+                    continue
+                raw_p = _vcs_opt_str(out, path_key)
+                if raw_p is None:
+                    out[path_key] = fb_board
+                else:
+                    resolved = _vcs_resolve_path(raw_p, base_root)
+                    if not resolved.is_file():
+                        out[path_key] = fb_board
+        return out
+
     def _handle_vcs_init(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
-        repo_root = _vcs_require_str(data, "repo_root")
+        fb_root, _ = self._resolve_board_token_fallback(data)
+        repo_root = _vcs_opt_str(data, "repo_root") or fb_root
+        if not repo_root:
+            repo_root = _vcs_require_str(data, "repo_root")
         default_branch = _vcs_opt_str(data, "default_branch", "main") or "main"
         repo = HardwareRepo(repo_root)
         info = repo.init(default_branch=default_branch)
@@ -5354,7 +6349,10 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_vcs_status(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
-        repo_root = _vcs_require_str(data, "repo_root")
+        fb_root, fb_board = self._resolve_board_token_fallback(data)
+        repo_root = _vcs_opt_str(data, "repo_root") or fb_root
+        if not repo_root:
+            repo_root = _vcs_require_str(data, "repo_root")
         board_path_raw = _vcs_opt_str(data, "board_path")
         repo = HardwareRepo(repo_root)
 
@@ -5380,9 +6378,13 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         board_status: dict[str, Any] | None = None
         if board_path_raw is not None:
             board_p = _vcs_resolve_path(board_path_raw, repo.root_dir)
+            if not board_p.exists() and fb_board and Path(fb_board).is_file():
+                board_p = Path(fb_board)
             if not board_p.exists():
                 raise FileNotFoundError(f"Board path does not exist: {board_path_raw}")
             board_status = repo.status(board_p)
+        elif fb_board and Path(fb_board).is_file():
+            board_status = repo.status(Path(fb_board))
 
         locks = repo.list_locks(include_expired=False)
         branches = repo.list_branches()
@@ -5428,8 +6430,13 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_vcs_commit(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
-        repo_root = _vcs_require_str(data, "repo_root")
-        board_path_raw = _vcs_require_str(data, "board_path")
+        fb_root, fb_board = self._resolve_board_token_fallback(data)
+        repo_root = _vcs_opt_str(data, "repo_root") or fb_root
+        if not repo_root:
+            repo_root = _vcs_require_str(data, "repo_root")
+        board_path_raw = _vcs_opt_str(data, "board_path") or fb_board
+        if not board_path_raw:
+            board_path_raw = _vcs_require_str(data, "board_path")
         message = _vcs_require_str(data, "message")
         author = _vcs_opt_str(data, "author", "engineer") or "engineer"
         owner = _vcs_opt_str(data, "owner")
@@ -5439,6 +6446,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
         repo = HardwareRepo(repo_root)
         board_p = _vcs_resolve_path(board_path_raw, repo.root_dir)
+        if not board_p.exists() and fb_board and Path(fb_board).is_file():
+            board_p = Path(fb_board)
         commit = repo.commit(
             board_p,
             message,
@@ -5622,7 +6631,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         return {"ok": True, "action": action, "lock_count": len(locks)}
 
     def _handle_vcs_diff(self, body: bytes) -> dict[str, Any]:
-        data = self._decode_json_object(body)
+        data = self._apply_diff_board_token_fallback(self._decode_json_object(body))
         include_geometry = bool(data.get("include_geometry", False))
         top_k: int | None = None
         if data.get("top_k") is not None:
@@ -5669,7 +6678,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         }
 
     def _handle_vcs_visual_diff(self, body: bytes) -> dict[str, Any]:
-        data = self._decode_json_object(body)
+        data = self._apply_diff_board_token_fallback(self._decode_json_object(body))
         repo_root = _vcs_opt_str(data, "repo_root")
         base_ref = _vcs_opt_str(data, "base_ref")
         head_ref = _vcs_opt_str(data, "head_ref")
@@ -5793,8 +6802,11 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_ci_run(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
-        board_path_raw = _vcs_require_str(data, "board_path")
-        repo_root = _vcs_opt_str(data, "repo_root")
+        fb_root, fb_board = self._resolve_board_token_fallback(data)
+        board_path_raw = _vcs_opt_str(data, "board_path") or fb_board
+        if not board_path_raw:
+            board_path_raw = _vcs_require_str(data, "board_path")
+        repo_root = _vcs_opt_str(data, "repo_root") or fb_root
         manifest_path_raw = _vcs_opt_str(data, "manifest_path")
         intent_raw = (
             _vcs_opt_str(data, "intent")
@@ -5812,6 +6824,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
         base_root = Path(repo_root).resolve() if repo_root is not None else None
         board_p = _vcs_resolve_path(board_path_raw, base_root)
+        if not board_p.exists() and fb_board and Path(fb_board).is_file():
+            board_p = Path(fb_board)
         manifest_p = _vcs_discover_manifest_path(manifest_path_raw, base_root)
         manifest_obj = None
         if intent_raw is not None:
@@ -5895,9 +6909,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
     def _handle_ci_templates(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body, allow_empty=True)
         board_path = _vcs_opt_str(data, "board_path", "board.epro2") or "board.epro2"
-        project_name = (
-            _vcs_opt_str(data, "project_name", "hardware-project") or "hardware-project"
-        )
+        project_name = _vcs_opt_str(data, "project_name", "hardware-project") or "hardware-project"
         provider = _vcs_opt_str(data, "provider", "all") or "all"
         target = _vcs_opt_str(data, "target", "physics-full") or "physics-full"
         manifest_path = _vcs_opt_str(data, "manifest_path", "eprjphys.yaml") or "eprjphys.yaml"

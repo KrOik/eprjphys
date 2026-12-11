@@ -24,12 +24,12 @@
       <input id="inputCurrent" class="num-input" type="number" step="0.1" min="0.01" value="2.0" title="最大工作负载电流 (A)" aria-label="电流" />
       <span class="unit-label">A</span>
     </span>
-    <button id="btnAdvToggle" class="btn btn-xs" type="button" title="检查精度、温升、回路压降与 ROI 局部加密选项">高级 ▾</button>
-    <button id="btnIntentToggle" class="btn btn-xs" type="button" title="源/负载角色与器件功耗编辑器">边界 ▾</button>
+    <button id="btnAdvToggle" class="btn btn-xs" type="button" title="检查精度、温升、含地回路压降与热点区域精算选项">高级 ▾</button>
+    <button id="btnIntentToggle" class="btn btn-xs" type="button" title="设置供电器件、用电器件及其电流">供电与负载 ▾</button>
     <span class="spacer"></span>
     <span id="cachePill" class="cache-pill sr-only" title="当前结果缓存来源"></span>
     <button id="btnScanRails" class="btn btn-xs" type="button" disabled title="一键扫描全板全部电源轨">全板扫描</button>
-    <button id="btnAnalyze" class="btn btn-xs sr-only" type="button" disabled>检查</button>
+    <button id="btnAnalyze" class="btn btn-xs sr-only" type="button" disabled>运行检查</button>
     <button id="btnForceRefresh" class="btn btn-xs" type="button" disabled title="忽略缓存重新计算">重算</button>
   </div>
 
@@ -44,18 +44,18 @@
       </select>
     </span>
     <label class="check-wrap" title="勾选后会同时估算铜皮和过孔的发热温度及温升（按室温 25 °C 自然散热估算），耗时略长">
-      <input id="chkCoupled" type="checkbox" />
+      <input id="chkCoupled" type="checkbox" checked />
       <span>同时评估温升</span>
     </label>
-    <label class="check-wrap" title="同时求解电源轨与参考地 (GND) 的联合回路压降与地弹 (Power+GND Loop IR-Drop)">
+    <label class="check-wrap" title="同时求解电源轨与参考地 (GND) 的联合回路压降与地弹">
       <input id="chkLoopGnd" type="checkbox" />
-      <span>Power+GND 回路压降</span>
+      <span>含地回路压降</span>
     </label>
-    <label class="check-wrap" title="在电流密度/压降热点区域自动执行局部细网格放大加密重算 (Hotspot ROI Refinement)">
+    <label class="check-wrap" title="在电流密度/压降热点区域自动执行局部细网格放大加密重算">
       <input id="chkRoiZoom" type="checkbox" />
-      <span>热点 ROI 局部加密</span>
+      <span>热点区域精算</span>
     </label>
-    <span class="adv-tip">大电流/高热板建议勾选「同时评估温升」或「Power+GND 回路压降」。</span>
+    <span class="adv-tip">大电流/高热板建议勾选「同时评估温升」或「含地回路压降」。</span>
   </div>
 
   <!-- Collapsible Visual Boundary Condition & Power Intent Editor -->
@@ -74,7 +74,7 @@
     <div class="intent-grid">
       <details id="secRoleEditor" class="intent-sec" open>
         <summary>
-          <span>源 / 负载角色编辑器（当前网络）</span>
+          <span>供电端与用电端（当前网络）</span>
           <span id="roleEditorBadge" class="field-label">点击切换 源/载/略</span>
         </summary>
         <div class="intent-sec-body">
@@ -127,7 +127,7 @@
         <div id="canvasTooltip" class="canvas-tooltip"></div>
       </div>
       <div class="canvas-foot">
-        <span id="hoverReadout">悬停查看坐标与数值；点击画布可直接定位并高亮嘉立创 EDA 视图</span>
+        <span id="hoverReadout">悬停查看坐标与数值；单击选中，双击在嘉立创 EDA 中定位并高亮</span>
         <span class="legend-bar">
           <span id="legendMin">0</span>
           <span class="legend-grad"></span>

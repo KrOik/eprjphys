@@ -79,12 +79,12 @@
     };
 
     const RULE_TO_METRIC_GATE = {
-      GATE_IR_DROP_MAX: 'worst_ir_drop_mv',
-      GATE_TEMP_RISE_MAX: 'worst_temp_rise_c',
-      GATE_RETURN_SPLIT: 'return_path_delta',
-      GATE_IMPEDANCE: 'impedance_violations',
-      GATE_CRITICAL_ECN: 'critical_ecn',
-      GATE_HIGH_ECN: 'high_ecn',
+      GATE_MAX_IR_DROP_MV: 'worst_ir_drop_mv',
+      GATE_MAX_TEMP_RISE_C: 'worst_temp_rise_c',
+      GATE_RETURN_SPLIT_INCREASE: 'return_path_delta',
+      GATE_MAX_IMPEDANCE_VIOLATIONS: 'impedance_violations',
+      GATE_MAX_CRITICAL_ECN: 'critical_ecn',
+      GATE_MAX_HIGH_ECN: 'high_ecn',
     };
 
     // Manifest zero-tolerance gates defined in GatesConfig defaults

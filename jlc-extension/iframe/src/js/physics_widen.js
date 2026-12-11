@@ -17,8 +17,12 @@
   }
 
   /** A patch can be ticked for the native transaction: vias (server-flagged) or widen_trace when the host exposes pcb_PrimitiveLine. */
+  function isPatchPreviewable(p) {
+    return Boolean(p && (p.native_supported || isWidenPatch(p)));
+  }
+
   function isPatchSelectable(p) {
-    return Boolean(p) && (Boolean(p.native_supported) || (isWidenPatch(p) && hasTraceApi()));
+    return canLocateBoardInEda() && Boolean(p) && (Boolean(p.native_supported) || (isWidenPatch(p) && hasTraceApi()));
   }
 
   function wtNum(v) {
@@ -301,7 +305,7 @@
       const jD = fmtDelta(before.peak_j_a_per_mm2, after.peak_j_a_per_mm2, 'A/mm²', delta.peak_j_a_per_mm2, null);
       cards.push(
         '<div class="compare-metric">' +
-          '<div class="compare-metric-label">峰值电流密度 |J|</div>' +
+          '<div class="compare-metric-label">峰值电流密度</div>' +
           '<div class="compare-metric-val">' + fmtNum(before.peak_j_a_per_mm2, 1) + ' → ' + fmtNum(after.peak_j_a_per_mm2, 1) + '</div>' +
           '<div class="compare-delta ' + jD.cls + '">' + escapeHtml(jD.text) + '</div>' +
         '</div>'
@@ -312,18 +316,28 @@
       const lD = fmtDelta(before.loop_drop_mv, after.loop_drop_mv, 'mV', delta.loop_drop_mv, null);
       cards.push(
         '<div class="compare-metric">' +
-          '<div class="compare-metric-label">回路总压降 (PWR+GND)</div>' +
+          '<div class="compare-metric-label">含地回路压降</div>' +
           '<div class="compare-metric-val">' + fmtNum(before.loop_drop_mv, 1) + ' → ' + fmtNum(after.loop_drop_mv, 1) + ' mV</div>' +
           '<div class="compare-delta ' + lD.cls + '">' + escapeHtml(lD.text) + '</div>' +
         '</div>'
       );
     }
 
+    if (before.split_crossings_count != null && after.split_crossings_count != null) {
+      const rD = fmtDelta(before.split_crossings_count, after.split_crossings_count, '个', delta.split_crossings_count, null);
+      cards.push(
+        '<div class="compare-metric"><div class="compare-metric-label">回流问题</div>' +
+        '<div class="compare-metric-val">' + fmtNum(before.split_crossings_count, 0) + ' → ' +
+        fmtNum(after.split_crossings_count, 0) + ' 个</div>' +
+        '<div class="compare-delta ' + rD.cls + '">' + escapeHtml(rD.text) + '</div></div>'
+      );
+    }
+
     const titleBadge = isWhatIf
-      ? '<span class="badge info">虚拟试算 (What-If)</span>'
+      ? '<span class="badge info">先试算</span>'
       : '<span class="badge ok">改板实测对比</span>';
     const titleExtra = isWhatIf
-      ? ('模拟注入 ' + (compObj.injected_vias_count || 0) + ' 个过孔（不修改 PCB）' + (state.whatIfStale ? ' · 勾选已变化，建议重新试算' : ''))
+      ? ('已试算 ' + (compObj.applied_patches_count ?? compObj.injected_vias_count ?? 0) + ' 项建议' + (state.whatIfStale ? ' · 勾选已变化，建议重新试算' : ''))
       : ('网络 ' + escapeHtml(compObj.net || '') + ' · DRC 通过并已自动复检');
     const actionBtn = isWhatIf
       ? '<button type="button" class="btn btn-xs btn-ghost btn-clear-whatif">关闭预览</button>'
@@ -339,7 +353,15 @@
   }
 
   async function handleApplySelectedPatches() {
-    if (state.txRunning) return;
+    if (state.txRunning || !canLocateBoardInEda()) return;
+    const identity = state.loadedBoardIdentity;
+    const ctx = await readEdaProjectContext();
+    if (state.txRunning || identity !== state.loadedBoardIdentity) return;
+    if ((identity.documentUuid && ctx.documentUuid !== identity.documentUuid) ||
+        (identity.projectUuid && ctx.projectUuid !== identity.projectUuid)) {
+      showBanner('请切回读取时的 PCB，或重新读取当前 PCB 后再修复。', 'warn');
+      return;
+    }
     const selected = getSelectedCandidatePatches();
     if (selected.length === 0) {
       showBanner('请至少勾选 1 个尚未应用的推荐补孔或加宽走线建议。', 'warn');
@@ -366,6 +388,7 @@
     const activeNet = (state.analysis && state.analysis.summary && state.analysis.summary.net) || $('railSelect').value;
     const beforeSnap = {
       boardToken: state.boardToken,
+      identity,
       summary: state.analysis && state.analysis.summary ? Object.assign({}, state.analysis.summary) : null,
       net: activeNet,
       voltageV: parseFloat($('inputVoltage').value) || 3.3,
@@ -403,8 +426,10 @@
       const groupRes = await eda.pcb_Document.beginCommandGroup('EprjPhys 一键补过孔');
       groupId = groupRes && typeof groupRes === 'object' ? groupRes.groupId : groupRes;
 
+      if (!groupId) throw new Error('无法开启改板事务。');
       for (const p of patches) {
-        await eda.pcb_PrimitiveVia.create(p.net, p.x_mil, p.y_mil, p.hole_mil, p.diameter_mil);
+        const via = await eda.pcb_PrimitiveVia.create(p.net, p.x_mil, p.y_mil, p.hole_mil, p.diameter_mil);
+        if (!via) throw new Error('嘉立创 EDA 未能放置建议过孔。');
       }
 
       // widen_trace: same command group / DRC gate; unmatched segments are skipped, not fatal.

@@ -649,6 +649,11 @@ def _solve_single_roi(
         g_face = s_harm * float(thicknesses_m[l_i]) * (
             (dy_c_m / dx_c_m) if is_x_face else (dx_c_m / dy_c_m)
         )
+        scale = coarse_result.conductance_scale
+        if scale is not None:
+            fa = float(scale[l_i, r_in, c_in])
+            fb = float(scale[l_i, r_out, c_out])
+            g_face *= 2.0 * fa * fb / (fa + fb)
         v_in = float(coarse_result.voltage_v[l_i, r_in, c_in])
         v_out = float(coarse_result.voltage_v[l_i, r_out, c_out])
         i_into_roi = g_face * (v_out - v_in)

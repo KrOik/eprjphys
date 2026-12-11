@@ -1,24 +1,149 @@
   // ===== Shared VCS & CI Bridge Client (exact http_bridge.py POST contract) =====
+  function readProjectWorkspaceOverride(projectKey) {
+    if (!projectKey) return null;
+    try {
+      const raw = window.localStorage.getItem(VCS_OVERRIDE_STORAGE_PREFIX + projectKey);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && parsed.repoRoot) {
+        return {
+          repoRoot: String(parsed.repoRoot || '').trim(),
+          boardPath: String(parsed.boardPath || '').trim(),
+        };
+      }
+    } catch (_e) {
+      // Ignore storage errors
+    }
+    return null;
+  }
+
+  function saveProjectWorkspaceOverride(projectKey, repoRoot, boardPath) {
+    if (!projectKey) return;
+    try {
+      window.localStorage.setItem(
+        VCS_OVERRIDE_STORAGE_PREFIX + projectKey,
+        JSON.stringify({ repoRoot: String(repoRoot || '').trim(), boardPath: String(boardPath || '').trim() })
+      );
+    } catch (_e) {
+      // Ignore storage errors
+    }
+  }
+
+  function clearProjectWorkspaceOverride(projectKey) {
+    if (!projectKey) return;
+    try {
+      window.localStorage.removeItem(VCS_OVERRIDE_STORAGE_PREFIX + projectKey);
+    } catch (_e) {
+      // Ignore storage errors
+    }
+  }
+
+  function clearAutoWorkspaceBinding() {
+    Object.assign(state.vcs, {
+      repoRoot: '', boardPath: '', managedRepoRoot: '', managedBoardPath: '',
+      projectName: '', projectKey: '', initialized: false, headCommit: null,
+      commits: [], ledger: [], status: null,
+    });
+    AppStore.refresh();
+  }
+
+  function applyAutoWorkspaceFromInspect(ws, opts) {
+    if (!ws || typeof ws !== 'object') return;
+    const o = opts || {};
+    const pKey = String(ws.project_key || '').trim();
+    const pName = String(ws.project_name || '').trim();
+    const managedRoot = String(ws.repo_root || '').trim();
+    const managedBoard = String(ws.board_path || '').trim();
+
+    state.vcs.projectKey = pKey;
+    if (pName) state.vcs.projectName = pName;
+    if (managedRoot) state.vcs.managedRepoRoot = managedRoot;
+    if (managedBoard) state.vcs.managedBoardPath = managedBoard;
+
+    const custom = pKey ? readProjectWorkspaceOverride(pKey) : null;
+    if (custom && custom.repoRoot) {
+      state.vcs.repoRoot = custom.repoRoot;
+      state.vcs.boardPath = custom.boardPath || managedBoard || state.filename || '';
+      state.vcs.workspaceManaged = false;
+    } else if (managedRoot) {
+      state.vcs.repoRoot = managedRoot;
+      state.vcs.boardPath = managedBoard || state.filename || '';
+      state.vcs.workspaceManaged = Boolean(ws.managed !== false);
+      if (typeof ws.vcs_initialized === 'boolean') {
+        state.vcs.initialized = ws.vcs_initialized;
+      }
+    }
+    if (state.vcs.repoRoot) {
+      setTimeout(() => {
+        if (!state.vcs.statusBusy) {
+          vcsRefreshAll({ silent: o.silent !== false });
+        }
+      }, 0);
+    }
+  }
+
+  async function restoreAutoWorkspace() {
+    if (!state.vcs.managedRepoRoot) return;
+    if (state.vcs.projectKey) {
+      clearProjectWorkspaceOverride(state.vcs.projectKey);
+    }
+    state.vcs.repoRoot = state.vcs.managedRepoRoot;
+    state.vcs.boardPath = state.vcs.managedBoardPath || state.filename || '';
+    state.vcs.workspaceManaged = true;
+    AppStore.refresh();
+    await vcsRefreshAll({ silent: true });
+    showBanner('已恢复自动绑定到当前 EDA 工程工作区。', 'ok');
+  }
+
+  // Always re-export the open document before a snapshot / sign-off: `boardDirty` only
+  // tracks the plugin's own patching, so manual canvas edits would otherwise be missed.
+  async function ensureFreshBoardSyncedForVcs() {
+    if (!hasEda()) return;
+    if (typeof handleReadCurrentPcb === 'function') {
+      await handleReadCurrentPcb({
+        auto: true,
+        silent: true,
+        keepAnalysis: Boolean(state.boardToken),
+        keepGen: Boolean(state.boardToken),
+        autoAnalyze: false,
+      });
+    }
+  }
+
   function initVcsStateFromStorage() {
     try {
-      const savedRepo = window.localStorage.getItem(VCS_REPO_STORAGE_KEY);
-      if (savedRepo && savedRepo.trim()) state.vcs.repoRoot = savedRepo.trim();
-      const savedBoard = window.localStorage.getItem(VCS_BOARD_STORAGE_KEY);
-      if (savedBoard && savedBoard.trim()) state.vcs.boardPath = savedBoard.trim();
+      // In EDA host mode, avoid polluting a newly opened project with another project's global paths.
+      if (!hasEda()) {
+        const savedRepo = window.localStorage.getItem(VCS_REPO_STORAGE_KEY);
+        if (savedRepo && savedRepo.trim()) state.vcs.repoRoot = savedRepo.trim();
+        const savedBoard = window.localStorage.getItem(VCS_BOARD_STORAGE_KEY);
+        if (savedBoard && savedBoard.trim()) state.vcs.boardPath = savedBoard.trim();
+      }
       const savedOwner = window.localStorage.getItem(VCS_OWNER_STORAGE_KEY);
-      if (savedOwner && savedOwner.trim()) state.vcs.owner = savedOwner.trim();
+      if (savedOwner && savedOwner.trim()) {
+        state.vcs.owner = savedOwner.trim();
+        state.ownerCustomized = true;
+      }
     } catch (_e) {
       // Ignore restricted storage in sandboxed iframes
     }
-    if (!state.vcs.owner) state.vcs.owner = 'human:engineer';
+    if (!state.vcs.owner) state.vcs.owner = state.defaultOwner || 'human:engineer';
     if (!state.vcs.boardPath && state.filename) state.vcs.boardPath = state.filename;
   }
 
-  function persistVcsInputs() {
+  function persistVcsInputs(opts) {
+    const o = opts || {};
     try {
-      if (state.vcs.repoRoot) window.localStorage.setItem(VCS_REPO_STORAGE_KEY, state.vcs.repoRoot);
-      if (state.vcs.boardPath) window.localStorage.setItem(VCS_BOARD_STORAGE_KEY, state.vcs.boardPath);
-      if (state.vcs.owner) window.localStorage.setItem(VCS_OWNER_STORAGE_KEY, state.vcs.owner);
+      if (o.explicitOverride && state.vcs.projectKey) {
+        saveProjectWorkspaceOverride(state.vcs.projectKey, state.vcs.repoRoot, state.vcs.boardPath);
+        state.vcs.workspaceManaged = false;
+      } else if (!hasEda() && !state.vcs.workspaceManaged) {
+        if (state.vcs.repoRoot) window.localStorage.setItem(VCS_REPO_STORAGE_KEY, state.vcs.repoRoot);
+        if (state.vcs.boardPath) window.localStorage.setItem(VCS_BOARD_STORAGE_KEY, state.vcs.boardPath);
+      }
+      if (state.ownerCustomized && state.vcs.owner) {
+        window.localStorage.setItem(VCS_OWNER_STORAGE_KEY, state.vcs.owner);
+      }
     } catch (_e) {
       // Ignore storage access errors
     }
@@ -141,10 +266,12 @@
     state.vcs.conflictAlert = null;
     notifyVcsUpdated('init-start');
     try {
-      const resp = await bridgeRequest('/api/v1/vcs/init', 'POST', {
+      const initPayload = {
         repo_root: repoRoot,
         default_branch: 'main',
-      });
+      };
+      if (state.boardToken) initPayload.board_token = state.boardToken;
+      const resp = await bridgeRequest('/api/v1/vcs/init', 'POST', initPayload);
       const created = resp && resp.repo && resp.repo.created;
       state.vcs.initialized = true;
       showBanner(created ? '工程版本仓库已初始化。' : '工程版本仓库已存在，已加载最新状态。', 'ok');
@@ -168,6 +295,9 @@
       const body = { repo_root: repoRoot };
       if (state.vcs.boardPath && state.vcs.boardPath.trim()) {
         body.board_path = state.vcs.boardPath.trim();
+      }
+      if (state.boardToken) {
+        body.board_token = state.boardToken;
       }
       const st = await bridgeRequest('/api/v1/vcs/status', 'POST', body);
       state.vcs.initialized = Boolean(st.initialized);
@@ -222,6 +352,24 @@
   async function vcsSwitchBranch(branchName) {
     const repoRoot = vcsRequireRepoRoot();
     if (!repoRoot || !branchName) return;
+    if (branchName === state.vcs.branch) return;
+    // Switching only moves HEAD (the open PCB is not replaced), so uncommitted work would
+    // land on the target branch with the next snapshot. Make that explicit first.
+    const bs = state.vcs.boardStatus || null;
+    const wtState = bs && bs.state ? String(bs.state) : '';
+    const hasUncommitted = Boolean(
+      (bs && bs.dirty === true) ||
+      wtState === 'modified' || wtState === 'metadata_only_change' || wtState === 'untracked' ||
+      state.boardDirty
+    );
+    if (hasUncommitted && typeof window.confirm === 'function') {
+      const ok = window.confirm(
+        '当前 PCB 有未提交的改动。\n\n' +
+        '切换分支只会改变“下一次快照记到哪条分支”，不会替换当前打开的 PCB；' +
+        '切换后提交，这些改动将记到分支「' + branchName + '」。\n\n是否继续切换？'
+      );
+      if (!ok) return;
+    }
     state.vcs.statusBusy = true;
     state.vcs.conflictAlert = null;
     notifyVcsUpdated('branch-switch-start');
@@ -231,7 +379,10 @@
         action: 'switch',
         name: branchName,
       });
-      showBanner('已切换至分支：' + branchName, 'ok');
+      showBanner(
+        '已切换至分支：' + branchName + '。当前打开的 PCB 未改变；如需该分支的板文件，可在终端运行 eprjphys chronicle retrieve ' + branchName + ' --out <路径> 导出后在嘉立创 EDA 中打开。',
+        'ok'
+      );
       await vcsRefreshAll({ silent: true });
     } catch (err) {
       showErrorBanner(err, '切换分支失败');
@@ -349,13 +500,14 @@
   }
 
   async function vcsCommitSnapshot(msgArg) {
+    await ensureFreshBoardSyncedForVcs();
     const repoRoot = vcsRequireRepoRoot();
     const boardPath = String(state.vcs.boardPath || state.filename || '').trim();
     const msg = String(msgArg != null ? msgArg : (state.vcs.commitMsg || '')).trim();
-    const owner = String(state.vcs.owner || '').trim() || 'human:engineer';
+    const owner = String(state.vcs.owner || '').trim() || state.defaultOwner || 'human:engineer';
     if (!repoRoot) return;
-    if (!boardPath) {
-      showBanner('请先在「连接工程」中指定板文件。', 'warn');
+    if (!boardPath && !state.boardToken) {
+      showBanner('请先读取当前 PCB 或在「连接工程」中指定板文件。', 'warn');
       return;
     }
     if (!msg) {
@@ -369,7 +521,8 @@
       const lockInfo = vcsGetActiveLockState();
       const payload = {
         repo_root: repoRoot,
-        board_path: boardPath,
+        board_path: boardPath || undefined,
+        board_token: state.boardToken || undefined,
         message: msg,
         author: owner,
         owner,
@@ -442,12 +595,19 @@
     const boardPath = String(state.vcs.boardPath || '').trim();
     const body = Object.assign({}, extra || {});
     if (repoRoot) body.repo_root = repoRoot;
+    if (state.boardToken) body.board_token = state.boardToken;
     const baseRef = state.vcs.diffBaseRef || 'HEAD';
     const headRef = state.vcs.diffHeadRef || '__WORKDIR__';
-    if (baseRef === '__WORKDIR__') body.base_path = boardPath;
-    else body.base_ref = baseRef;
-    if (headRef === '__WORKDIR__') body.head_path = boardPath;
-    else body.head_ref = headRef;
+    if (baseRef === '__WORKDIR__') {
+      if (boardPath) body.base_path = boardPath;
+    } else {
+      body.base_ref = baseRef;
+    }
+    if (headRef === '__WORKDIR__') {
+      if (boardPath) body.head_path = boardPath;
+    } else {
+      body.head_ref = headRef;
+    }
     return body;
   }
 
@@ -498,12 +658,15 @@
   }
 
   async function vcsRunDiff(opts) {
+    if (state.vcs.diffBaseRef === '__WORKDIR__' || state.vcs.diffHeadRef === '__WORKDIR__' || (opts && (opts.baseRef === '__WORKDIR__' || opts.headRef === '__WORKDIR__'))) {
+      await ensureFreshBoardSyncedForVcs();
+    }
     const repoRoot = vcsRequireRepoRoot();
     if (!repoRoot) return null;
     if (opts && opts.baseRef) state.vcs.diffBaseRef = opts.baseRef;
     if (opts && opts.headRef) state.vcs.diffHeadRef = opts.headRef;
-    if ((state.vcs.diffBaseRef === '__WORKDIR__' || state.vcs.diffHeadRef === '__WORKDIR__') && !String(state.vcs.boardPath || '').trim()) {
-      showBanner('对比当前工作板卡需要先在「连接工程」中指定板文件。', 'warn');
+    if ((state.vcs.diffBaseRef === '__WORKDIR__' || state.vcs.diffHeadRef === '__WORKDIR__') && !String(state.vcs.boardPath || '').trim() && !state.boardToken) {
+      showBanner('对比当前工作板卡需要先读取 PCB 或在「连接工程」中指定板文件。', 'warn');
       return null;
     }
     state.vcs.diffBusy = true;
@@ -570,9 +733,10 @@
   }
 
   async function vcsRunCiPipeline(opts) {
+    await ensureFreshBoardSyncedForVcs();
     const boardPath = String(state.vcs.boardPath || '').trim();
-    if (!boardPath) {
-      showBanner('运行签核前请先在「连接工程」中指定板文件。', 'warn');
+    if (!boardPath && !state.boardToken) {
+      showBanner('运行签核前请先读取当前 PCB 或在「连接工程」中指定板文件。', 'warn');
       if (typeof openConnectDrawer === 'function') openConnectDrawer();
       return null;
     }
@@ -584,10 +748,11 @@
     try {
       const repoRoot = String(state.vcs.repoRoot || '').trim();
       const body = {
-        board_path: boardPath,
         target: state.vcs.ciTarget || 'pr-fast',
         include_emitters: true,
       };
+      if (boardPath) body.board_path = boardPath;
+      if (state.boardToken) body.board_token = state.boardToken;
       if (repoRoot) body.repo_root = repoRoot;
       if (state.vcs.diffBaseRef && state.vcs.diffBaseRef !== '__WORKDIR__') {
         body.base_ref = state.vcs.diffBaseRef;

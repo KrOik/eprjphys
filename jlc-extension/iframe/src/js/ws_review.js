@@ -1086,8 +1086,8 @@
         drawerBodyHtml = EDS.EmptyState({
           title: '尚无对比清单',
           description: ctx.project.connected
-            ? '点击右上角「运行对比」以生成 ECN 变更列表、BOM 差异与物理归因。'
-            : '请先连接工程并初始化版本仓库。',
+            ? '点击「运行对比」查看 ECN 变更、BOM 差异与物理归因。'
+            : '读取 PCB 后会自动建立版本库并保存首个快照。',
         });
       } else if (revUi.activeTab === 'ecn') {
         drawerBodyHtml = renderEcnDrawerHtml(diff);
@@ -1101,8 +1101,10 @@
         ? '<div class="ws-rev-stage-empty">' + EDS.EmptyState({
             title: state.vcs.diffBusy ? '正在计算 2D 几何与物理归因对比…' : '尚未运行设计对比',
             description: ctx.project.connected
-              ? '在上方选择 A（基线）与 B（当前）版本，点击「运行对比」查看铜皮、过孔、元件与物理归因变化。'
-              : '请先在顶部上下文栏点击「连接工程…」，配置工程目录与板文件。',
+              ? (state.vcs.workspaceManaged && state.vcs.commits.length === 1
+                ? '已保存首个快照。完成一次修复并复检后，将生成第二个快照供对比。'
+                : '在上方选择 A（基线）与 B（当前）版本，点击「运行对比」查看铜皮、过孔、元件与物理归因变化。')
+              : '打开 PCB，面板读取后会自动保存首个版本。',
             actionHtml: ctx.project.connected
               ? '<button type="button" class="btn btn-primary" id="wsRevEmptyRunBtn"' + (state.vcs.diffBusy ? ' disabled' : '') + '>' +
                 (state.vcs.diffBusy ? '对比计算中…' : '运行对比') + '</button>'

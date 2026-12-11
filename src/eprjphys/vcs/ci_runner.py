@@ -41,6 +41,7 @@ from eprjphys.pipeline import (
     run_impedance_scan,
     scan_all_rails,
 )
+from eprjphys.report.rule_catalog import get_rule
 from eprjphys.vcs.manifest import (
     ConstraintsConfig,
     GatesConfig,
@@ -177,7 +178,47 @@ def _make_finding(
     }
     if stage is not None:
         out["stage"] = stage
+    out.update(_plain_language_fields(rule_id, severity, net, refdes, measured, limit))
     return out
+
+
+_SEVERITY_ZH: dict[str, str] = {
+    "error": "严重",
+    "warning": "警告",
+    "warn": "警告",
+    "note": "提示",
+    "info": "提示",
+}
+
+
+def _plain_language_fields(
+    rule_id: str,
+    severity: str,
+    net: str | None,
+    refdes: str | None,
+    measured: Any,
+    limit: Any,
+) -> dict[str, Any]:
+    """Chinese headline / why / fix for sign-off findings (English ``message`` stays for CI)."""
+    rule = get_rule(rule_id)
+    name = rule.name if rule is not None else "签核检查项"
+    unit = rule.unit if rule is not None else ""
+    subject = net or refdes or ""
+    headline = f"{name}：{subject}" if subject else name
+    measured_text = ""
+    if isinstance(measured, (int, float)) and isinstance(limit, (int, float)):
+        unit_sfx = f" {unit}" if unit and unit != "%" else unit
+        measured_text = f"实测 {measured:g}{unit_sfx}，允许 {limit:g}{unit_sfx}"
+    blocks = str(severity).lower() == "error"
+    return {
+        "rule_name": name,
+        "headline": headline,
+        "measured_text": measured_text,
+        "why": rule.why if rule is not None else "",
+        "fix_hint": rule.fix_hint if rule is not None else "",
+        "severity_text": _SEVERITY_ZH.get(str(severity).lower(), "提示"),
+        "blocking_text": "会阻止投板终审" if blocks else "不阻止投板",
+    }
 
 
 def _coerce_constraints(cfg: ConstraintsConfig | Mapping[str, Any]) -> ConstraintsConfig:

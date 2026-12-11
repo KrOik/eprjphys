@@ -3,35 +3,35 @@
   <nav class="eds-rail" id="edsRail" aria-label="工作空间导航">
     <div class="eds-rail-brand" title="EprjPhys 板级电热与硬件签核">EP</div>
     <div class="eds-rail-nav" role="tablist" aria-orientation="vertical">
-      <button class="eds-rail-item active" type="button" role="tab" aria-selected="true" data-ws="physics" title="物理分析（快捷键 1）" aria-label="物理分析">
+      <button class="eds-rail-item active" type="button" role="tab" aria-selected="true" data-ws="physics" title="物理分析（Alt+1）" aria-label="物理分析">
         <span class="eds-rail-icon" aria-hidden="true">
           <svg viewBox="0 0 16 16"><path d="M9 1.5L3.5 9h4.2L7 14.5 12.5 7H8.3L9 1.5z"/></svg>
         </span>
         <span class="eds-rail-label">物理</span>
         <span class="eds-rail-badge" id="railBadgePhysics"></span>
       </button>
-      <button class="eds-rail-item" type="button" role="tab" aria-selected="false" data-ws="review" title="设计审查（快捷键 2）" aria-label="设计审查">
+      <button class="eds-rail-item" type="button" role="tab" aria-selected="false" data-ws="review" title="设计审查（Alt+2）" aria-label="设计审查">
         <span class="eds-rail-icon" aria-hidden="true">
           <svg viewBox="0 0 16 16"><rect x="2" y="2.5" width="5" height="11" rx="1"/><rect x="9" y="2.5" width="5" height="11" rx="1"/></svg>
         </span>
         <span class="eds-rail-label">审查</span>
         <span class="eds-rail-badge" id="railBadgeReview"></span>
       </button>
-      <button class="eds-rail-item" type="button" role="tab" aria-selected="false" data-ws="signoff" title="签核门禁（快捷键 3）" aria-label="签核门禁">
+      <button class="eds-rail-item" type="button" role="tab" aria-selected="false" data-ws="signoff" title="签核门禁（Alt+3）" aria-label="签核门禁">
         <span class="eds-rail-icon" aria-hidden="true">
           <svg viewBox="0 0 16 16"><path d="M8 1.5l5.5 2.2v4.3c0 3.3-2.3 5.5-5.5 6.5-3.2-1-5.5-3.2-5.5-6.5V3.7L8 1.5z"/><path d="M5.5 8l1.7 1.7L10.7 6"/></svg>
         </span>
         <span class="eds-rail-label">签核</span>
         <span class="eds-rail-badge" id="railBadgeSignoff"></span>
       </button>
-      <button class="eds-rail-item" type="button" role="tab" aria-selected="false" data-ws="versions" title="版本与锁（快捷键 4）" aria-label="版本与锁">
+      <button class="eds-rail-item" type="button" role="tab" aria-selected="false" data-ws="versions" title="版本与锁（Alt+4）" aria-label="版本与锁">
         <span class="eds-rail-icon" aria-hidden="true">
           <svg viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.8"/><circle cx="4.5" cy="12.5" r="1.8"/><circle cx="11.5" cy="6.5" r="1.8"/><path d="M4.5 5.3v5.4M6.3 3.5h2.2a3 3 0 0 1 3 3"/></svg>
         </span>
         <span class="eds-rail-label">版本</span>
         <span class="eds-rail-badge" id="railBadgeVersions"></span>
       </button>
-      <button class="eds-rail-item" type="button" role="tab" aria-selected="false" data-ws="analytics" title="质量趋势（快捷键 5）" aria-label="质量趋势">
+      <button class="eds-rail-item" type="button" role="tab" aria-selected="false" data-ws="analytics" title="质量趋势（Alt+5）" aria-label="质量趋势">
         <span class="eds-rail-icon" aria-hidden="true">
           <svg viewBox="0 0 16 16"><path d="M2 13.5h12M3 10.5l3-3.5 3 2 4-5.5"/></svg>
         </span>
@@ -128,16 +128,10 @@
   <!-- Zone 5: Bottom StatusBar (22px, Meta 11px only) -->
   <footer class="eds-statusbar" id="edsStatusBar" aria-label="系统运行状态">
     <span id="connPill" class="pill">引擎未检测</span>
-    <span id="buildStampBadge" class="mono" title="构建标识"></span>
     <span class="v-sep v-sep-sm" aria-hidden="true"></span>
     <span id="serverCacheInfo">缓存: --</span>
-    <span class="v-sep v-sep-sm" aria-hidden="true"></span>
-    <span id="otaPill" class="pill" title="回环任务模块热更新状态">OTA: bundled</span>
-    <button id="btnOtaCheck" class="eds-status-btn" type="button" title="检查本地回环任务模块更新">热更新</button>
-    <button id="btnOtaRollback" class="eds-status-btn" type="button" disabled title="回滚到上一个任务模块版本">回滚</button>
     <span class="spacer"></span>
-    <button id="btnOpenSettings" class="eds-status-btn" type="button" title="连接工程与引擎设置">连接工程</button>
-    <button id="btnThemeToggle" class="eds-status-btn" type="button" title="切换界面明暗主题（默认跟随宿主）">主题: 跟随宿主</button>
+    <button id="btnOpenSettings" class="eds-status-btn" type="button" title="连接工程、引擎地址与界面主题设置">设置</button>
   </footer>
 </div>
 
@@ -149,15 +143,20 @@
       <button type="button" class="btn btn-xs btn-ghost" id="btnCloseConnectDrawer" aria-label="关闭">✕</button>
     </div>
     <div class="eds-drawer-body">
+      <p id="cfgWorkspaceModeHint">读取 PCB 后自动绑定工程。</p>
+      <details class="eds-tech-details" data-eds-tech>
+        <summary>技术详情</summary>
+        <div class="eds-tech-details-body">
       <div class="eds-form-row">
         <label for="cfgRepoRoot">工程目录</label>
         <input id="cfgRepoRoot" type="text" placeholder="例如 . 或本地工程文件夹路径" spellcheck="false" />
-        <span class="eds-form-hint">用于版本快照、设计审查对比、签核门禁和趋势账本。</span>
       </div>
       <div class="eds-form-row">
         <label for="cfgBoardPath">板文件</label>
         <input id="cfgBoardPath" type="text" placeholder="例如 board.eprj3 或相对工程目录的路径" spellcheck="false" />
       </div>
+        </div>
+      </details>
       <div class="eds-form-row">
         <label for="cfgOwner">协作者标识</label>
         <input id="cfgOwner" type="text" placeholder="例如 engineer" spellcheck="false" />
@@ -178,16 +177,31 @@
           <option value="dark">深色工作台</option>
         </select>
       </div>
+      <div class="eds-form-row">
+        <label for="cfgAutoAnalyze">自动检查</label>
+        <label style="display:flex;gap:var(--sp-1);align-items:center;">
+          <input id="cfgAutoAnalyze" type="checkbox" />
+          <span>打开面板或切换 PCB 时自动运行检查</span>
+        </label>
+        <span class="eds-form-hint">默认关闭：面板只自动读取当前 PCB，点击“运行检查”后才开始求解。</span>
+      </div>
       <details class="eds-tech-details" data-eds-tech>
         <summary>技术详情</summary>
         <div class="eds-tech-details-body">
           <div>参数映射：工程目录 → repo_root · 板文件 → board_path · 锁租期 → TTL</div>
           <div id="cfgTechSummary">引擎地址：http://127.0.0.1:49620</div>
+          <div>构建标识：<span id="buildStampBadge" class="mono"></span></div>
+          <div style="display:flex;gap:var(--sp-1);align-items:center;flex-wrap:wrap;">
+            <span id="otaPill" class="pill" title="回环任务模块热更新状态">OTA: bundled</span>
+            <button id="btnOtaCheck" class="btn btn-xs" type="button" title="检查本地回环任务模块更新">检查热更新</button>
+            <button id="btnOtaRollback" class="btn btn-xs" type="button" disabled title="回滚到上一个任务模块版本">回滚任务模块</button>
+          </div>
         </div>
       </details>
     </div>
     <div class="eds-drawer-foot">
       <button type="button" class="btn" id="btnDrawerInitRepo">初始化工程仓库</button>
+      <button type="button" class="btn" id="btnRestoreAutoWorkspace" style="display:none">恢复自动绑定</button>
       <span class="spacer"></span>
       <button type="button" class="btn" id="btnCancelConnectDrawer">取消</button>
       <button type="button" class="btn btn-primary" id="btnSaveConnectDrawer">保存并连接</button>

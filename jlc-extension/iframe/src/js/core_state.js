@@ -6,8 +6,27 @@
   const VCS_REPO_STORAGE_KEY = 'eprjphys_vcs_repo_root';
   const VCS_BOARD_STORAGE_KEY = 'eprjphys_vcs_board_path';
   const VCS_OWNER_STORAGE_KEY = 'eprjphys_vcs_owner';
+  const VCS_OVERRIDE_STORAGE_PREFIX = 'eprjphys_vcs_override_';
+  const AUTO_ANALYZE_STORAGE_KEY = 'eprjphys_auto_analyze_on_load'; // '1' = opt-in; default off
   const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:49620';
-  const SERVE_START_CMD = 'eprjphys engine foreground --host 127.0.0.1 --port 49620';
+  const SERVE_START_CMD = '双击发布包中的「启动 EprjPhys 引擎」。';
+  const GLOSSARY = {
+    roi: '用更细的网格重新计算热点附近的压降。',
+    loop: '同时计算电源送电和地线回流造成的压降。',
+    intent: '设置供电器件、用电器件及其电流。',
+    preview: '比较应用选中建议前后的计算结果。',
+  };
+  const CHECK_TARGET_LABELS = {
+    'pr-fast': '快速检查',
+    'physics-full': '完整物理检查',
+    'tapeout-signoff': '投板终审',
+  };
+  function checkTargetLabel(target) {
+    return CHECK_TARGET_LABELS[target] || '检查';
+  }
+  function canLocateBoardInEda() {
+    return Boolean(hasEda() && state.loadedBoardIdentity && !state.sample);
+  }
   const LOCALHOST_URL_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/i;
   const ANALYSIS_CACHE_MAX = 24;
   const DEFAULT_TOP_N = 10;
@@ -47,6 +66,13 @@
     filename: '',
     lastUpload: null, // { filename, base64 } for transparent recovery on BOARD_TOKEN_NOT_FOUND
     documentUuid: null,
+    loadedDocumentUuid: null,
+    projectUuid: null,
+    projectName: '',
+    autoLoadInFlight: false,
+    lastFocusCheckMs: 0,
+    ownerCustomized: false,
+    defaultOwner: 'human:engineer',
     activeBusyTasks: 0,
     rails: [],
     boardSummary: null,
@@ -66,6 +92,14 @@
     lastDrcReport: null,
     boardDirty: false,
     txRunning: false,
+    patchApplyConfirmPending: false, // inline "确认修改 PCB" step before handleApplySelectedPatches
+    autoAnalyzeOnLoad: (() => {
+      try {
+        return window.localStorage.getItem(AUTO_ANALYZE_STORAGE_KEY) === '1';
+      } catch (_e) {
+        return false;
+      }
+    })(),
     advOpen: false,
     intentOpen: false,
     intentDirty: false,
@@ -93,6 +127,11 @@
     vcs: {
       repoRoot: '',
       boardPath: '',
+      projectKey: '',
+      projectName: '',
+      workspaceManaged: false,
+      managedRepoRoot: '',
+      managedBoardPath: '',
       owner: 'human:engineer',
       lockReason: '',
       initialized: false,

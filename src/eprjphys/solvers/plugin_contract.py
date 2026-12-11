@@ -14,6 +14,7 @@ from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 
+from eprjphys.core.intent import DevicePowerIntent, PowerIntent
 from eprjphys.core.ir import (
     BoardGeometry,
     BoardOutline,
@@ -27,6 +28,14 @@ from eprjphys.core.ir import (
     StackupLayer,
     TraceSegment,
     Via,
+)
+from eprjphys.core.thermal_packages import get_package_template, match_package_template
+from eprjphys.solvers.benchmark_reference import (
+    ReferenceCase,
+    ReferenceMetric,
+    ToleranceBand,
+    evaluate_reference_case,
+    get_default_tolerance_band,
 )
 from eprjphys.solvers.dc_ir_25d import (
     DcIr25DResult,
@@ -44,6 +53,7 @@ from eprjphys.solvers.return_path import (
 )
 from eprjphys.solvers.thermal_25d import (
     CoupledElectroThermal25DResult,
+    DeviceThermalResult,
     HeatSourceSpec,
     Thermal25DResult,
     ThermalLayerSpec,
@@ -189,6 +199,9 @@ def board_geometry_to_dict(board: BoardGeometry) -> dict[str, Any]:
                 "material": layer.material,
                 "layer_id": layer.layer_id,
                 "permittivity": layer.permittivity,
+                "thermal_k_xy_w_per_mk": layer.thermal_k_xy_w_per_mk,
+                "thermal_k_z_w_per_mk": layer.thermal_k_z_w_per_mk,
+                "loss_tangent": layer.loss_tangent,
             }
             for layer in board.stackup
         ],
@@ -294,6 +307,13 @@ def board_geometry_to_dict(board: BoardGeometry) -> dict[str, Any]:
             for pour in board.pours
         ],
         "layer_id_to_name": {str(lid): lname for lid, lname in board.layer_id_to_name.items()},
+        "parse_warnings": list(board.parse_warnings),
+        "stackup_preset": board.stackup_preset,
+        "stackup_detection": (
+            None
+            if board.stackup_detection is None
+            else serialize_solver_result(board.stackup_detection)
+        ),
     }
 
 
@@ -321,6 +341,19 @@ def board_geometry_from_dict(data: Mapping[str, Any]) -> BoardGeometry:
                 layer_id=None if item.get("layer_id") is None else int(item["layer_id"]),
                 permittivity=(
                     None if item.get("permittivity") is None else float(item["permittivity"])
+                ),
+                thermal_k_xy_w_per_mk=(
+                    None
+                    if item.get("thermal_k_xy_w_per_mk") is None
+                    else float(item["thermal_k_xy_w_per_mk"])
+                ),
+                thermal_k_z_w_per_mk=(
+                    None
+                    if item.get("thermal_k_z_w_per_mk") is None
+                    else float(item["thermal_k_z_w_per_mk"])
+                ),
+                loss_tangent=(
+                    None if item.get("loss_tangent") is None else float(item["loss_tangent"])
                 ),
             )
             for item in data.get("stackup", ())
@@ -420,6 +453,13 @@ def board_geometry_from_dict(data: Mapping[str, Any]) -> BoardGeometry:
         layer_id_to_name={
             int(lid): str(lname) for lid, lname in data.get("layer_id_to_name", {}).items()
         },
+        parse_warnings=[str(w) for w in data.get("parse_warnings", ())],
+        stackup_preset=(
+            None if data.get("stackup_preset") is None else str(data["stackup_preset"])
+        ),
+        stackup_detection=(
+            None if data.get("stackup_detection") is None else dict(data["stackup_detection"])
+        ),
     )
 
 
@@ -471,12 +511,47 @@ def _coerce_heat_sources(raw: Sequence[Any]) -> list[HeatSourceSpec]:
             region = item["region"]
             if isinstance(region, list) and all(isinstance(v, (int, float)) for v in region):
                 region = tuple(float(v) for v in region)
+            epad_region = item.get("epad_region")
+            if (
+                isinstance(epad_region, list)
+                and all(isinstance(v, (int, float)) for v in epad_region)
+            ):
+                epad_region = tuple(float(v) for v in epad_region)
             out.append(
                 HeatSourceSpec(
                     name=str(item["name"]),
                     layer=str(item["layer"]),
                     region=region,
                     power_w=float(item["power_w"]),
+                    theta_jb_c_per_w=(
+                        None
+                        if item.get("theta_jb_c_per_w") is None
+                        else float(item["theta_jb_c_per_w"])
+                    ),
+                    theta_jc_c_per_w=(
+                        None
+                        if item.get("theta_jc_c_per_w") is None
+                        else float(item["theta_jc_c_per_w"])
+                    ),
+                    heatsink_rth_c_per_w=(
+                        None
+                        if item.get("heatsink_rth_c_per_w") is None
+                        else float(item["heatsink_rth_c_per_w"])
+                    ),
+                    tj_max_c=(
+                        None if item.get("tj_max_c") is None else float(item["tj_max_c"])
+                    ),
+                    body_area_mm2=(
+                        None
+                        if item.get("body_area_mm2") is None
+                        else float(item["body_area_mm2"])
+                    ),
+                    epad_region=epad_region,
+                    theta_ja_c_per_w=(
+                        None
+                        if item.get("theta_ja_c_per_w") is None
+                        else float(item["theta_ja_c_per_w"])
+                    ),
                 )
             )
         else:
@@ -525,6 +600,13 @@ def _coerce_materials(raw: Any) -> ThermalMaterialProps | None:
             h_conv_bottom_w_per_m2k=float(raw.get("h_conv_bottom_w_per_m2k", 8.0)),
             emissivity=float(raw.get("emissivity", 0.85)),
             include_radiation=bool(raw.get("include_radiation", True)),
+            use_temp_dependent_convection=bool(raw.get("use_temp_dependent_convection", False)),
+            convection_char_length_m=(
+                None
+                if raw.get("convection_char_length_m") is None
+                else float(raw["convection_char_length_m"])
+            ),
+            convection_orientation=str(raw.get("convection_orientation", "horizontal")),
         )
     raise PluginActionError(
         f"Invalid materials specification type: {type(raw).__name__}.",
@@ -605,6 +687,21 @@ def serialize_solver_result(value: Any, *, include_fields: bool = False) -> Any:
             out["current_density_a_per_mm2"] = _ndarray_to_json(value.current_density_a_per_mm2)
             out["joule_power_map_w"] = _ndarray_to_json(value.joule_power_map_w)
         return out
+    if isinstance(value, DeviceThermalResult):
+        return {
+            "refdes": value.refdes,
+            "layer": value.layer,
+            "power_w": _json_safe_float(value.power_w),
+            "board_temp_c": _json_safe_float(value.board_temp_c),
+            "junction_temp_c": _json_safe_float(value.junction_temp_c),
+            "tj_max_c": None if value.tj_max_c is None else _json_safe_float(value.tj_max_c),
+            "margin_c": None if value.margin_c is None else _json_safe_float(value.margin_c),
+            "over_temp": bool(value.over_temp),
+            "heat_to_board_w": _json_safe_float(value.heat_to_board_w),
+            "heat_to_top_w": _json_safe_float(value.heat_to_top_w),
+            "heat_to_board_ratio": _json_safe_float(value.heat_to_board_ratio),
+            "model_kind": value.model_kind,
+        }
     if isinstance(value, Thermal25DResult):
         out = {
             "layer_names": list(value.layer_names),
@@ -624,6 +721,10 @@ def serialize_solver_result(value: Any, *, include_fields: bool = False) -> Any:
             "solver_used": value.solver_used,
             "residual_norm": _json_safe_float(value.residual_norm),
             "radiation_iterations": int(value.radiation_iterations),
+            "device_results": [
+                serialize_solver_result(dr, include_fields=include_fields)
+                for dr in value.device_results
+            ],
         }
         if include_fields:
             out["x_coords_mm"] = _ndarray_to_json(value.x_coords_mm)
@@ -871,6 +972,21 @@ class Thermal25DPlugin:
                             copper_thickness_m=float(item["copper_thickness_m"]),
                             copper_fill=copper_fill,
                             z_mm=None if item.get("z_mm") is None else float(item["z_mm"]),
+                            k_cu_w_per_mk=(
+                                None
+                                if item.get("k_cu_w_per_mk") is None
+                                else float(item["k_cu_w_per_mk"])
+                            ),
+                            k_diel_xy_w_per_mk=(
+                                None
+                                if item.get("k_diel_xy_w_per_mk") is None
+                                else float(item["k_diel_xy_w_per_mk"])
+                            ),
+                            k_diel_z_w_per_mk=(
+                                None
+                                if item.get("k_diel_z_w_per_mk") is None
+                                else float(item["k_diel_z_w_per_mk"])
+                            ),
                         )
                     )
                 else:
@@ -948,12 +1064,927 @@ class ReturnPathPlugin:
         raise PluginActionError(f"Unsupported action {action!r} for plugin 'return_path'.")
 
 
-def create_default_solver_registry() -> SolverPluginRegistry:
+EXTERNAL_CASE_SCHEMA_VERSION: str = "1.0.0"
+EXTERNAL_REFERENCE_SCHEMA_VERSION: str = "1.0.0"
+SUPPORTED_EXTERNAL_SOLVERS: tuple[str, ...] = (
+    "generic",
+    "siwave",
+    "icepak",
+    "elmer",
+    "openems",
+)
+SUPPORTED_REFERENCE_DOMAINS: tuple[str, ...] = (
+    "dc_ir",
+    "via_current",
+    "thermal",
+    "thermal_steady",
+    "thermal_2r_analytical",
+    "coupled",
+    "impedance",
+    "em",
+    "return_path",
+    "pdn",
+    "generic",
+)
+
+_SOLVER_RECOMMENDED_FORMATS: dict[str, str] = {
+    "generic": "json",
+    "siwave": "edb/siwave",
+    "icepak": "icepak_ecad",
+    "elmer": "elmer_sif",
+    "openems": "openems_csxcad",
+}
+
+
+def _require_finite_number(value: Any, *, field_name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise PluginActionError(
+            f"Field {field_name!r} must be a finite number, got {type(value).__name__}.",
+            error_code="PLUGIN_PAYLOAD_INVALID",
+        )
+    fval = float(value)
+    if not math.isfinite(fval):
+        raise PluginActionError(
+            f"Field {field_name!r} must be finite, got {value!r}.",
+            error_code="PLUGIN_PAYLOAD_INVALID",
+        )
+    return fval
+
+
+def _optional_finite_number(value: Any, *, field_name: str) -> float | None:
+    if value is None:
+        return None
+    return _require_finite_number(value, field_name=field_name)
+
+
+def _normalize_intent_dict(raw_intent: Any) -> dict[str, Any] | None:
+    if raw_intent is None:
+        return None
+    if isinstance(raw_intent, PowerIntent):
+        return {
+            "ambient_temp_c": float(raw_intent.ambient_temp_c),
+            "stackup_preset": raw_intent.stackup_preset,
+            "ground_nets": list(raw_intent.ground_nets),
+            "rails": [
+                {
+                    "net": r.net,
+                    "nominal_voltage_v": r.nominal_voltage_v,
+                    "max_current_a": r.max_current_a,
+                    "source_refs": list(r.source_refs),
+                    "load_refs": list(r.load_refs),
+                    "sink_currents": dict(r.sink_currents),
+                    "return_gnd_net": r.return_gnd_net,
+                }
+                for r in raw_intent.rails
+            ],
+            "devices": [
+                {
+                    "refdes": d.refdes,
+                    "dissipation_w": d.dissipation_w,
+                    "theta_ja_c_per_w": d.theta_ja_c_per_w,
+                    "theta_jb_c_per_w": d.theta_jb_c_per_w,
+                    "theta_jc_c_per_w": d.theta_jc_c_per_w,
+                    "heatsink_rth_c_per_w": d.heatsink_rth_c_per_w,
+                    "tj_max_c": d.tj_max_c,
+                    "package_family": d.package_family,
+                    "layer": d.layer,
+                }
+                for d in raw_intent.devices
+            ],
+        }
+    if isinstance(raw_intent, Mapping):
+        return dict(raw_intent)
+    raise PluginActionError(
+        f"Payload 'intent' must be a PowerIntent or mapping, got {type(raw_intent).__name__}.",
+        error_code="PLUGIN_PAYLOAD_INVALID",
+    )
+
+
+def _export_external_case(payload: Mapping[str, Any]) -> dict[str, Any]:
+    board = _coerce_board(payload.get("board"))
+    raw_solver = payload.get("target_solver", "generic")
+    if not isinstance(raw_solver, str) or not raw_solver.strip():
+        raise PluginActionError(
+            "Payload 'target_solver' must be a non-empty string.",
+            error_code="PLUGIN_PAYLOAD_INVALID",
+        )
+    target_solver = raw_solver.strip().lower()
+    if target_solver not in SUPPORTED_EXTERNAL_SOLVERS:
+        raise PluginActionError(
+            f"Unsupported target_solver {raw_solver!r}; expected one of "
+            f"{', '.join(SUPPORTED_EXTERNAL_SOLVERS)}.",
+            error_code="PLUGIN_PAYLOAD_INVALID",
+        )
+
+    raw_net = payload.get("net")
+    if raw_net is not None and not isinstance(raw_net, str):
+        raise PluginActionError(
+            f"Payload 'net' must be a string or None, got {type(raw_net).__name__}.",
+            error_code="PLUGIN_PAYLOAD_INVALID",
+        )
+    target_net = raw_net.strip() if isinstance(raw_net, str) and raw_net.strip() else None
+
+    intent_dict = _normalize_intent_dict(payload.get("intent"))
+    default_ambient = 25.0
+    if intent_dict is not None and intent_dict.get("ambient_temp_c") is not None:
+        default_ambient = _require_finite_number(
+            intent_dict["ambient_temp_c"], field_name="intent.ambient_temp_c"
+        )
+    ambient_temp_c = (
+        default_ambient
+        if payload.get("ambient_temp_c") is None
+        else _require_finite_number(payload["ambient_temp_c"], field_name="ambient_temp_c")
+    )
+
+    raw_case_id = payload.get("case_id")
+    if raw_case_id is not None:
+        if not isinstance(raw_case_id, str) or not raw_case_id.strip():
+            raise PluginActionError(
+                "Payload 'case_id' must be a non-empty string when provided.",
+                error_code="PLUGIN_PAYLOAD_INVALID",
+            )
+        case_id = raw_case_id.strip()
+    elif target_net is not None:
+        case_id = f"{board.name}:{target_net}:{target_solver}"
+    else:
+        case_id = f"{board.name}:{target_solver}"
+
+    # Stackup summary (ordered deterministically)
+    ordered_stackup = sorted(board.stackup, key=lambda layer: (layer.index, layer.name))
+    stackup_preset = board.stackup_preset
+    if stackup_preset is None and intent_dict is not None:
+        raw_preset = intent_dict.get("stackup_preset")
+        if isinstance(raw_preset, str) and raw_preset.strip():
+            stackup_preset = raw_preset.strip()
+    total_thickness_m = sum(float(layer.thickness_m) for layer in ordered_stackup)
+    copper_stackup = [layer for layer in ordered_stackup if layer.kind == "copper"]
+
+    stackup_layers_out = [
+        {
+            "name": layer.name,
+            "index": int(layer.index),
+            "kind": layer.kind,
+            "thickness_m": _json_safe_float(layer.thickness_m),
+            "material": layer.material,
+            "layer_id": layer.layer_id,
+            "permittivity": (
+                None if layer.permittivity is None else _json_safe_float(layer.permittivity)
+            ),
+            "loss_tangent": (
+                None if layer.loss_tangent is None else _json_safe_float(layer.loss_tangent)
+            ),
+            "thermal_k_xy_w_per_mk": (
+                None
+                if layer.thermal_k_xy_w_per_mk is None
+                else _json_safe_float(layer.thermal_k_xy_w_per_mk)
+            ),
+            "thermal_k_z_w_per_mk": (
+                None
+                if layer.thermal_k_z_w_per_mk is None
+                else _json_safe_float(layer.thermal_k_z_w_per_mk)
+            ),
+        }
+        for layer in ordered_stackup
+    ]
+
+    # Copper layer summary
+    copper_layers_out: list[dict[str, Any]] = []
+    for layer in copper_stackup:
+        lname = layer.name
+        layer_polys = [p for p in board.polygons if p.layer == lname]
+        layer_traces = [t for t in board.traces if t.layer == lname]
+        layer_pours = [p for p in board.pours if p.layer == lname]
+        layer_pads = [p for p in board.pads if p.layer == lname]
+        layer_nets = sorted(
+            {
+                n
+                for n in (
+                    *(p.net for p in layer_polys),
+                    *(t.net for t in layer_traces),
+                    *(p.net for p in layer_pours),
+                    *(p.net for p in layer_pads),
+                )
+                if n
+            }
+        )
+        copper_layers_out.append(
+            {
+                "name": lname,
+                "index": int(layer.index),
+                "thickness_m": _json_safe_float(layer.thickness_m),
+                "material": layer.material,
+                "polygon_count": len(layer_polys),
+                "trace_count": len(layer_traces),
+                "pour_count": len(layer_pours),
+                "pad_count": len(layer_pads),
+                "nets": layer_nets,
+            }
+        )
+
+    # Index rails from intent by net
+    rail_by_net: dict[str, Mapping[str, Any]] = {}
+    if intent_dict is not None:
+        raw_rails = intent_dict.get("rails", ())
+        if isinstance(raw_rails, Sequence) and not isinstance(raw_rails, (str, bytes)):
+            for rail in raw_rails:
+                if isinstance(rail, Mapping) and rail.get("net"):
+                    rail_by_net[str(rail["net"])] = rail
+
+    # Collect net names deterministically
+    all_net_names: set[str] = set(board.nets.keys()) | set(rail_by_net.keys())
+    all_net_names.update(p.net for p in board.pads if p.net)
+    all_net_names.update(t.net for t in board.traces if t.net)
+    all_net_names.update(p.net for p in board.polygons if p.net)
+    all_net_names.update(v.net for v in board.vias if v.net)
+    selected_nets = [target_net] if target_net is not None else sorted(all_net_names)
+
+    net_to_refs = board.net_to_refs()
+    nets_out: list[dict[str, Any]] = []
+    for nname in selected_nets:
+        ninfo = board.nets.get(nname)
+        rail = rail_by_net.get(nname)
+        entry: dict[str, Any] = {
+            "name": nname,
+            "is_power": bool(ninfo.is_power) if ninfo is not None else (rail is not None),
+            "is_ground": bool(ninfo.is_ground) if ninfo is not None else False,
+            "is_high_speed": bool(ninfo.is_high_speed) if ninfo is not None else False,
+            "pad_count": sum(1 for p in board.pads if p.net == nname),
+            "via_count": sum(1 for v in board.vias if v.net == nname),
+            "trace_count": sum(1 for t in board.traces if t.net == nname),
+            "polygon_count": sum(1 for p in board.polygons if p.net == nname),
+            "refs": list(net_to_refs.get(nname, ())),
+        }
+        if rail is not None:
+            entry["nominal_voltage_v"] = _optional_finite_number(
+                rail.get("nominal_voltage_v"), field_name=f"intent.rails[{nname}].nominal_voltage_v"
+            )
+            entry["max_current_a"] = _optional_finite_number(
+                rail.get("max_current_a"), field_name=f"intent.rails[{nname}].max_current_a"
+            )
+            entry["source_refs"] = sorted(str(r) for r in rail.get("source_refs", ()))
+            entry["load_refs"] = sorted(str(r) for r in rail.get("load_refs", ()))
+            entry["return_gnd_net"] = (
+                None if rail.get("return_gnd_net") is None else str(rail["return_gnd_net"])
+            )
+        nets_out.append(entry)
+
+    # Terminals (from intent rails + board pads)
+    comp_by_ref = {comp.refdes: comp for comp in board.components}
+    terminals_out: list[dict[str, Any]] = []
+    seen_terminal_keys: set[tuple[str, str, str]] = set()
+    for nname in selected_nets:
+        rail = rail_by_net.get(nname)
+        net_pads = [p for p in board.pads if p.net == nname]
+        if rail is not None:
+            v_nom = _optional_finite_number(
+                rail.get("nominal_voltage_v"), field_name=f"intent.rails[{nname}].nominal_voltage_v"
+            )
+            max_i = _optional_finite_number(
+                rail.get("max_current_a"), field_name=f"intent.rails[{nname}].max_current_a"
+            )
+            sink_currents = rail.get("sink_currents") or {}
+            src_refs = sorted(str(r) for r in rail.get("source_refs", ()))
+            load_refs = sorted(str(r) for r in rail.get("load_refs", ()))
+
+            for role, refs in (("source", src_refs), ("sink", load_refs)):
+                for ref in refs:
+                    ref_pads = [p for p in net_pads if p.refdes == ref]
+                    comp = comp_by_ref.get(ref)
+                    if ref_pads:
+                        cx = sum(p.x_mm for p in ref_pads) / len(ref_pads)
+                        cy = sum(p.y_mm for p in ref_pads) / len(ref_pads)
+                        layer_name = sorted(p.layer for p in ref_pads)[0]
+                    elif comp is not None:
+                        cx, cy = comp.x_mm, comp.y_mm
+                        layer_name = comp.layer
+                    else:
+                        cx, cy = 0.0, 0.0
+                        layer_name = copper_stackup[0].name if copper_stackup else "TopLayer"
+                    current_a: float | None = None
+                    if role == "sink":
+                        if isinstance(sink_currents, Mapping) and ref in sink_currents:
+                            current_a = _require_finite_number(
+                                sink_currents[ref],
+                                field_name=f"intent.rails[{nname}].sink_currents[{ref}]",
+                            )
+                        elif max_i is not None and load_refs:
+                            current_a = max_i / len(load_refs)
+                    terminals_out.append(
+                        {
+                            "net": nname,
+                            "refdes": ref,
+                            "role": role,
+                            "layer": layer_name,
+                            "x_mm": _json_safe_float(cx),
+                            "y_mm": _json_safe_float(cy),
+                            "voltage_v": v_nom if role == "source" else None,
+                            "current_a": None if current_a is None else _json_safe_float(current_a),
+                            "pad_count": len(ref_pads),
+                        }
+                    )
+                    seen_terminal_keys.add((nname, role, ref))
+        else:
+            # Group pads by refdes on this net when no explicit rail intent exists
+            pads_by_ref: dict[str, list[Pad]] = {}
+            for pad in net_pads:
+                pads_by_ref.setdefault(pad.refdes, []).append(pad)
+            for ref in sorted(pads_by_ref):
+                if (nname, "pad", ref) in seen_terminal_keys:
+                    continue
+                ref_pads = pads_by_ref[ref]
+                cx = sum(p.x_mm for p in ref_pads) / len(ref_pads)
+                cy = sum(p.y_mm for p in ref_pads) / len(ref_pads)
+                layer_name = sorted(p.layer for p in ref_pads)[0]
+                terminals_out.append(
+                    {
+                        "net": nname,
+                        "refdes": ref,
+                        "role": "pad",
+                        "layer": layer_name,
+                        "x_mm": _json_safe_float(cx),
+                        "y_mm": _json_safe_float(cy),
+                        "voltage_v": None,
+                        "current_a": None,
+                        "pad_count": len(ref_pads),
+                    }
+                )
+    terminals_out.sort(
+        key=lambda t: (
+            str(t["net"]),
+            str(t["role"]),
+            str(t["refdes"]),
+            str(t["layer"]),
+            float(t["x_mm"] or 0.0),
+            float(t["y_mm"] or 0.0),
+        )
+    )
+
+    # Vias (filtered to target_net when specified, sorted deterministically)
+    selected_vias = (
+        [v for v in board.vias if v.net == target_net]
+        if target_net is not None
+        else list(board.vias)
+    )
+    selected_vias.sort(
+        key=lambda v: (v.net, v.x_mm, v.y_mm, v.start_layer, v.end_layer, v.drill_mm)
+    )
+    vias_out = [
+        {
+            "net": via.net,
+            "x_mm": _json_safe_float(via.x_mm),
+            "y_mm": _json_safe_float(via.y_mm),
+            "drill_mm": _json_safe_float(via.drill_mm),
+            "pad_mm": _json_safe_float(via.pad_mm),
+            "start_layer": via.start_layer,
+            "end_layer": via.end_layer,
+            "plating_m": _json_safe_float(via.plating_m),
+            "is_tht_pad": bool(via.is_tht_pad),
+        }
+        for via in selected_vias
+    ]
+
+    # 2R device thermal specs (merged from intent.devices + optional payload["devices"])
+    merged_devices: dict[str, dict[str, Any]] = {}
+
+    def _ingest_device_entry(item: Any) -> None:
+        if isinstance(item, DevicePowerIntent):
+            ref = item.refdes.strip()
+            rec: dict[str, Any] = {
+                "refdes": ref,
+                "layer": item.layer,
+                "package_family": item.package_family,
+                "dissipation_w": item.dissipation_w,
+                "theta_jb_c_per_w": item.theta_jb_c_per_w,
+                "theta_jc_c_per_w": item.theta_jc_c_per_w,
+                "theta_ja_c_per_w": item.theta_ja_c_per_w,
+                "heatsink_rth_c_per_w": item.heatsink_rth_c_per_w,
+                "tj_max_c": item.tj_max_c,
+            }
+        elif isinstance(item, HeatSourceSpec):
+            ref = item.name.strip()
+            rec = {
+                "refdes": ref,
+                "layer": item.layer,
+                "package_family": None,
+                "dissipation_w": item.power_w,
+                "theta_jb_c_per_w": item.theta_jb_c_per_w,
+                "theta_jc_c_per_w": item.theta_jc_c_per_w,
+                "theta_ja_c_per_w": item.theta_ja_c_per_w,
+                "heatsink_rth_c_per_w": item.heatsink_rth_c_per_w,
+                "tj_max_c": item.tj_max_c,
+            }
+        elif isinstance(item, Mapping):
+            raw_ref = item.get("refdes") or item.get("name")
+            if not isinstance(raw_ref, str) or not raw_ref.strip():
+                raise PluginActionError(
+                    "Each device entry must include a non-empty 'refdes' (or 'name').",
+                    error_code="PLUGIN_PAYLOAD_INVALID",
+                )
+            ref = raw_ref.strip()
+            power_raw = (
+                item.get("dissipation_w")
+                if item.get("dissipation_w") is not None
+                else item.get("power_w")
+            )
+            rec = {
+                "refdes": ref,
+                "layer": None if item.get("layer") is None else str(item["layer"]),
+                "package_family": (
+                    None if item.get("package_family") is None else str(item["package_family"])
+                ),
+                "dissipation_w": _optional_finite_number(
+                    power_raw, field_name=f"devices[{ref}].dissipation_w"
+                ),
+                "theta_jb_c_per_w": _optional_finite_number(
+                    item.get("theta_jb_c_per_w", item.get("theta_jb")),
+                    field_name=f"devices[{ref}].theta_jb_c_per_w",
+                ),
+                "theta_jc_c_per_w": _optional_finite_number(
+                    item.get("theta_jc_c_per_w", item.get("theta_jc")),
+                    field_name=f"devices[{ref}].theta_jc_c_per_w",
+                ),
+                "theta_ja_c_per_w": _optional_finite_number(
+                    item.get("theta_ja_c_per_w", item.get("theta_ja")),
+                    field_name=f"devices[{ref}].theta_ja_c_per_w",
+                ),
+                "heatsink_rth_c_per_w": _optional_finite_number(
+                    item.get("heatsink_rth_c_per_w", item.get("heatsink_rth")),
+                    field_name=f"devices[{ref}].heatsink_rth_c_per_w",
+                ),
+                "tj_max_c": _optional_finite_number(
+                    item.get("tj_max_c"), field_name=f"devices[{ref}].tj_max_c"
+                ),
+            }
+        else:
+            raise PluginActionError(
+                f"Invalid device entry type: {type(item).__name__}.",
+                error_code="PLUGIN_PAYLOAD_INVALID",
+            )
+        if ref in merged_devices:
+            existing = merged_devices[ref]
+            for k, v in rec.items():
+                if v is not None:
+                    existing[k] = v
+        else:
+            merged_devices[ref] = rec
+
+    if intent_dict is not None:
+        raw_intent_devs = intent_dict.get("devices", ())
+        if isinstance(raw_intent_devs, Sequence) and not isinstance(raw_intent_devs, (str, bytes)):
+            for dev in raw_intent_devs:
+                _ingest_device_entry(dev)
+
+    raw_extra_devs = payload.get("devices")
+    if raw_extra_devs is not None:
+        if not isinstance(raw_extra_devs, Sequence) or isinstance(raw_extra_devs, (str, bytes)):
+            raise PluginActionError(
+                "Payload 'devices' must be a sequence of device thermal specifications.",
+                error_code="PLUGIN_PAYLOAD_INVALID",
+            )
+        for dev in raw_extra_devs:
+            _ingest_device_entry(dev)
+
+    devices_2r_out: list[dict[str, Any]] = []
+    for ref in sorted(merged_devices):
+        rec = merged_devices[ref]
+        comp = comp_by_ref.get(ref)
+        footprint = comp.footprint if comp is not None else ""
+        pkg_family = rec.get("package_family")
+        template = (
+            get_package_template(pkg_family)
+            if isinstance(pkg_family, str) and pkg_family.strip()
+            else None
+        )
+        if template is None and footprint:
+            template = match_package_template(footprint)
+
+        explicit_jb = rec.get("theta_jb_c_per_w")
+        explicit_jc = rec.get("theta_jc_c_per_w")
+        explicit_ja = rec.get("theta_ja_c_per_w")
+        explicit_tj = rec.get("tj_max_c")
+        theta_jb = (
+            explicit_jb
+            if explicit_jb is not None
+            else (template.theta_jb_c_per_w if template is not None else None)
+        )
+        theta_jc = (
+            explicit_jc
+            if explicit_jc is not None
+            else (template.theta_jc_top_c_per_w if template is not None else None)
+        )
+        theta_ja = (
+            explicit_ja
+            if explicit_ja is not None
+            else (template.theta_ja_ref_c_per_w if template is not None else None)
+        )
+        tj_max = (
+            explicit_tj
+            if explicit_tj is not None
+            else (template.default_tj_max_c if template is not None else None)
+        )
+
+        has_explicit = any(v is not None for v in (explicit_jb, explicit_jc, explicit_tj))
+        used_template = template is not None and any(
+            v is None for v in (explicit_jb, explicit_jc, explicit_tj)
+        )
+        if has_explicit and used_template:
+            spec_source = "mixed"
+        elif used_template:
+            spec_source = "template"
+        else:
+            spec_source = "explicit"
+
+        devices_2r_out.append(
+            {
+                "refdes": ref,
+                "layer": rec.get("layer") or (comp.layer if comp is not None else "TopLayer"),
+                "x_mm": None if comp is None else _json_safe_float(comp.x_mm),
+                "y_mm": None if comp is None else _json_safe_float(comp.y_mm),
+                "footprint": footprint,
+                "package_family": (
+                    pkg_family
+                    if pkg_family
+                    else (template.package_family if template is not None else None)
+                ),
+                "dissipation_w": (
+                    None
+                    if rec.get("dissipation_w") is None
+                    else _json_safe_float(rec["dissipation_w"])
+                ),
+                "theta_jb_c_per_w": None if theta_jb is None else _json_safe_float(theta_jb),
+                "theta_jc_c_per_w": None if theta_jc is None else _json_safe_float(theta_jc),
+                "theta_ja_c_per_w": None if theta_ja is None else _json_safe_float(theta_ja),
+                "heatsink_rth_c_per_w": (
+                    None
+                    if rec.get("heatsink_rth_c_per_w") is None
+                    else _json_safe_float(rec["heatsink_rth_c_per_w"])
+                ),
+                "tj_max_c": None if tj_max is None else _json_safe_float(tj_max),
+                "spec_source": spec_source,
+            }
+        )
+
+    bbox = board.bounding_box_mm()
+    return {
+        "schema_version": EXTERNAL_CASE_SCHEMA_VERSION,
+        "case_id": case_id,
+        "target_solver": target_solver,
+        "board": {
+            "name": board.name,
+            "source_eda": board.source_eda,
+            "bounding_box_mm": None if bbox is None else [float(v) for v in bbox],
+            "outline_exterior_mm": (
+                None
+                if board.outline is None
+                else [_pt_to_list(pt) for pt in board.outline.exterior_mm]
+            ),
+            "target_net": target_net,
+            "ambient_temp_c": _json_safe_float(ambient_temp_c),
+        },
+        "stackup": {
+            "stackup_preset": stackup_preset,
+            "total_thickness_m": _json_safe_float(total_thickness_m),
+            "copper_layer_count": len(copper_stackup),
+            "layers": stackup_layers_out,
+        },
+        "copper_layers": copper_layers_out,
+        "nets": nets_out,
+        "terminals": terminals_out,
+        "vias": vias_out,
+        "devices_2r": devices_2r_out,
+        "solver_hints": {
+            "target_solver": target_solver,
+            "recommended_format": _SOLVER_RECOMMENDED_FORMATS[target_solver],
+            "coordinate_system": "right_handed_y_up",
+            "units": {
+                "length": "mm",
+                "thickness": "m",
+                "temperature": "C",
+                "power": "W",
+                "voltage": "V",
+                "current": "A",
+                "thermal_resistance": "C/W",
+                "thermal_conductivity": "W/(m*K)",
+            },
+        },
+    }
+
+
+def _import_external_reference(payload: Mapping[str, Any]) -> dict[str, Any]:
+    ref_payload = payload.get("reference")
+    if ref_payload is not None:
+        if not isinstance(ref_payload, Mapping):
+            raise PluginActionError(
+                f"Payload 'reference' must be a mapping, got {type(ref_payload).__name__}.",
+                error_code="PLUGIN_PAYLOAD_INVALID",
+            )
+        source_map: Mapping[str, Any] = ref_payload
+    else:
+        source_map = payload
+
+    raw_case_id = source_map.get("case_id")
+    if not isinstance(raw_case_id, str) or not raw_case_id.strip():
+        raise PluginActionError(
+            "Reference payload requires a non-empty string 'case_id'.",
+            error_code="PLUGIN_PAYLOAD_INVALID",
+        )
+    case_id = raw_case_id.strip()
+
+    raw_domain = source_map.get("domain")
+    if not isinstance(raw_domain, str) or not raw_domain.strip():
+        raise PluginActionError(
+            "Reference payload requires a non-empty string 'domain'.",
+            error_code="PLUGIN_PAYLOAD_INVALID",
+        )
+    domain = raw_domain.strip().lower().replace("-", "_")
+    if domain not in SUPPORTED_REFERENCE_DOMAINS:
+        raise PluginActionError(
+            f"Unsupported reference domain {raw_domain!r}; expected one of "
+            f"{', '.join(SUPPORTED_REFERENCE_DOMAINS)}.",
+            error_code="PLUGIN_PAYLOAD_INVALID",
+        )
+
+    raw_solver_source = source_map.get("solver_source")
+    if not isinstance(raw_solver_source, str) or not raw_solver_source.strip():
+        raise PluginActionError(
+            "Reference payload requires a non-empty string 'solver_source'.",
+            error_code="PLUGIN_PAYLOAD_INVALID",
+        )
+    solver_source = raw_solver_source.strip()
+
+    domain_band = get_default_tolerance_band(domain)
+    raw_default_rel = payload.get("default_rel_tol", source_map.get("default_rel_tol"))
+    raw_default_abs = payload.get("default_abs_tol", source_map.get("default_abs_tol"))
+    default_rel_pct: float | None = (
+        domain_band.max_rel_err_pct
+        if raw_default_rel is None
+        else _require_finite_number(raw_default_rel, field_name="default_rel_tol") * 100.0
+    )
+    default_abs_err: float | None = (
+        domain_band.max_abs_err
+        if raw_default_abs is None
+        else _require_finite_number(raw_default_abs, field_name="default_abs_tol")
+    )
+    if (default_rel_pct is not None and default_rel_pct < 0.0) or (
+        default_abs_err is not None and default_abs_err < 0.0
+    ):
+        raise PluginActionError(
+            "Tolerance values 'default_rel_tol' and 'default_abs_tol' must be non-negative.",
+            error_code="PLUGIN_PAYLOAD_INVALID",
+        )
+
+    raw_metrics = source_map.get("metrics")
+    if isinstance(raw_metrics, Mapping):
+        if not raw_metrics:
+            raise PluginActionError(
+                "Reference payload requires a non-empty 'metrics' collection.",
+                error_code="PLUGIN_PAYLOAD_INVALID",
+            )
+        metric_entries: list[tuple[str, Any]] = [
+            (raw_key, raw_metrics[raw_key]) for raw_key in sorted(raw_metrics, key=str)
+        ]
+    elif isinstance(raw_metrics, Sequence) and not isinstance(raw_metrics, (str, bytes)):
+        if not raw_metrics:
+            raise PluginActionError(
+                "Reference payload requires a non-empty 'metrics' collection.",
+                error_code="PLUGIN_PAYLOAD_INVALID",
+            )
+        metric_entries = []
+        for idx, item in enumerate(raw_metrics):
+            if not isinstance(item, Mapping) or not isinstance(item.get("name"), str):
+                raise PluginActionError(
+                    f"List entry metrics[{idx}] must be a mapping with a string 'name'.",
+                    error_code="PLUGIN_PAYLOAD_INVALID",
+                )
+            metric_entries.append((item["name"], item))
+        metric_entries.sort(key=lambda pair: pair[0])
+    else:
+        raise PluginActionError(
+            "Reference payload requires a non-empty mapping or list 'metrics'.",
+            error_code="PLUGIN_PAYLOAD_INVALID",
+        )
+
+    raw_tols = payload.get("tolerances", source_map.get("tolerances"))
+    if raw_tols is not None and not isinstance(raw_tols, Mapping):
+        raise PluginActionError(
+            f"Payload 'tolerances' must be a mapping, got {type(raw_tols).__name__}.",
+            error_code="PLUGIN_PAYLOAD_INVALID",
+        )
+    raw_units = source_map.get("units")
+    if raw_units is not None and not isinstance(raw_units, Mapping):
+        raise PluginActionError(
+            f"Reference 'units' must be a mapping, got {type(raw_units).__name__}.",
+            error_code="PLUGIN_PAYLOAD_INVALID",
+        )
+
+    normalized_metrics: dict[str, float] = {}
+    metric_specs: dict[str, dict[str, Any]] = {}
+    ref_metrics_list: list[ReferenceMetric] = []
+
+    for raw_key, mval in metric_entries:
+        if not isinstance(raw_key, str) or not raw_key.strip():
+            raise PluginActionError(
+                "All metric names in 'metrics' must be non-empty strings.",
+                error_code="PLUGIN_PAYLOAD_INVALID",
+            )
+        mkey = raw_key.strip()
+        unit = ""
+        if raw_units is not None and raw_units.get(mkey) is not None:
+            unit = str(raw_units[mkey])
+        max_rel_pct = default_rel_pct
+        max_abs_err = default_abs_err
+
+        if isinstance(mval, Mapping):
+            val_field = mval.get("expected", mval.get("value", mval.get("reference")))
+            ref_val = _require_finite_number(val_field, field_name=f"metrics[{mkey}].value")
+            if mval.get("unit") is not None:
+                unit = str(mval["unit"])
+            if mval.get("rel_tol") is not None:
+                max_rel_pct = (
+                    _require_finite_number(mval["rel_tol"], field_name=f"metrics[{mkey}].rel_tol")
+                    * 100.0
+                )
+            if mval.get("abs_tol") is not None:
+                max_abs_err = _require_finite_number(
+                    mval["abs_tol"], field_name=f"metrics[{mkey}].abs_tol"
+                )
+            tol_nested = mval.get("tolerance")
+            if isinstance(tol_nested, Mapping):
+                if tol_nested.get("max_rel_err_pct") is not None:
+                    max_rel_pct = _require_finite_number(
+                        tol_nested["max_rel_err_pct"],
+                        field_name=f"metrics[{mkey}].tolerance.max_rel_err_pct",
+                    )
+                if tol_nested.get("max_abs_err") is not None:
+                    max_abs_err = _require_finite_number(
+                        tol_nested["max_abs_err"],
+                        field_name=f"metrics[{mkey}].tolerance.max_abs_err",
+                    )
+        else:
+            ref_val = _require_finite_number(mval, field_name=f"metrics[{mkey}]")
+
+        if raw_tols is not None and mkey in raw_tols:
+            tol_override = raw_tols[mkey]
+            if isinstance(tol_override, Mapping):
+                if tol_override.get("rel_tol") is not None:
+                    max_rel_pct = (
+                        _require_finite_number(
+                            tol_override["rel_tol"], field_name=f"tolerances[{mkey}].rel_tol"
+                        )
+                        * 100.0
+                    )
+                if tol_override.get("max_rel_err_pct") is not None:
+                    max_rel_pct = _require_finite_number(
+                        tol_override["max_rel_err_pct"],
+                        field_name=f"tolerances[{mkey}].max_rel_err_pct",
+                    )
+                if tol_override.get("abs_tol") is not None:
+                    max_abs_err = _require_finite_number(
+                        tol_override["abs_tol"], field_name=f"tolerances[{mkey}].abs_tol"
+                    )
+                if tol_override.get("max_abs_err") is not None:
+                    max_abs_err = _require_finite_number(
+                        tol_override["max_abs_err"],
+                        field_name=f"tolerances[{mkey}].max_abs_err",
+                    )
+            else:
+                max_rel_pct = (
+                    _require_finite_number(tol_override, field_name=f"tolerances[{mkey}]") * 100.0
+                )
+
+        if (max_rel_pct is not None and max_rel_pct < 0.0) or (
+            max_abs_err is not None and max_abs_err < 0.0
+        ):
+            raise PluginActionError(
+                f"Tolerances for metric {mkey!r} must be non-negative.",
+                error_code="PLUGIN_PAYLOAD_INVALID",
+            )
+        if max_rel_pct is None and max_abs_err is None:
+            max_rel_pct = 5.0
+
+        band = ToleranceBand(max_rel_err_pct=max_rel_pct, max_abs_err=max_abs_err)
+        ref_metrics_list.append(
+            ReferenceMetric(name=mkey, expected=ref_val, unit=unit, tolerance=band)
+        )
+        normalized_metrics[mkey] = ref_val
+        metric_specs[mkey] = {
+            "reference": ref_val,
+            "unit": unit or None,
+            "rel_tol": None if max_rel_pct is None else max_rel_pct / 100.0,
+            "abs_tol": max_abs_err,
+            "tolerance": band.to_dict(),
+        }
+
+    description = str(source_map.get("description", ""))
+    ref_case = ReferenceCase(
+        case_id=case_id,
+        domain=domain,
+        solver_source=solver_source,
+        metrics=tuple(ref_metrics_list),
+        description=description,
+    )
+
+    raw_actual = payload.get("actual_metrics", source_map.get("actual_metrics"))
+    actual_metrics: dict[str, float] | None = None
+    comparison: dict[str, Any] | None = None
+    overall_passed: bool | None = None
+
+    if raw_actual is not None:
+        if not isinstance(raw_actual, Mapping):
+            raise PluginActionError(
+                f"Payload 'actual_metrics' must be a mapping, got {type(raw_actual).__name__}.",
+                error_code="PLUGIN_PAYLOAD_INVALID",
+            )
+        actual_metrics = {}
+        for raw_key in sorted(raw_actual, key=str):
+            if not isinstance(raw_key, str) or not raw_key.strip():
+                raise PluginActionError(
+                    "All metric names in 'actual_metrics' must be non-empty strings.",
+                    error_code="PLUGIN_PAYLOAD_INVALID",
+                )
+            akey = raw_key.strip()
+            actual_metrics[akey] = _require_finite_number(
+                raw_actual[raw_key], field_name=f"actual_metrics[{akey}]"
+            )
+        case_result = evaluate_reference_case(ref_case, actual_metrics)
+        comparison = case_result.to_dict()
+        comparison["extra_actual_metrics"] = sorted(
+            k for k in actual_metrics if k not in metric_specs
+        )
+        overall_passed = bool(case_result.passed)
+
+    raw_metadata = source_map.get("metadata")
+    metadata_out: dict[str, Any] = {}
+    if raw_metadata is not None:
+        if not isinstance(raw_metadata, Mapping):
+            raise PluginActionError(
+                f"Reference 'metadata' must be a mapping, got {type(raw_metadata).__name__}.",
+                error_code="PLUGIN_PAYLOAD_INVALID",
+            )
+        metadata_out = serialize_solver_result(dict(raw_metadata))
+
+    return {
+        "schema_version": EXTERNAL_REFERENCE_SCHEMA_VERSION,
+        "case_id": case_id,
+        "domain": domain,
+        "solver_source": solver_source,
+        "metrics": normalized_metrics,
+        "metric_specs": metric_specs,
+        "reference_case": ref_case.to_dict(),
+        "actual_metrics": actual_metrics,
+        "comparison": comparison,
+        "passed": overall_passed,
+        "metadata": metadata_out,
+    }
+
+
+class ExternalSolverBridgePlugin:
+    """Thin plugin adapter for external heavy-solver case export and reference import.
+
+    Provides standardized, zero-dependency handoff payloads for optional external
+    signoff solvers (ANSYS SIwave / Icepak, Elmer FEM, OpenEMS) and canonical
+    validation/normalization of external reference results.
+    """
+
+    _METADATA = PluginMetadata(
+        id="external_bridge",
+        version="1.0.0",
+        display_name="External Heavy-Solver Interoperability Bridge",
+    )
+
+    @property
+    def metadata(self) -> PluginMetadata:
+        return self._METADATA
+
+    def execute(self, action: str, payload: Mapping[str, Any]) -> Any:
+        if action == "export_case":
+            return _export_external_case(payload)
+        if action == "import_reference":
+            return _import_external_reference(payload)
+        raise PluginActionError(f"Unsupported action {action!r} for plugin 'external_bridge'.")
+
+
+def register_external_bridge(
+    registry: SolverPluginRegistry,
+    *,
+    replace: bool = False,
+) -> SolverPluginRegistry:
+    """Register the built-in ExternalSolverBridgePlugin on *registry* and return it."""
+    registry.register(ExternalSolverBridgePlugin(), replace=replace)
+    return registry
+
+
+def create_default_solver_registry(
+    *,
+    include_external_bridge: bool = False,
+) -> SolverPluginRegistry:
     """Create a registry pre-populated with built-in deterministic solver plugins."""
     registry = SolverPluginRegistry()
     registry.register(DcIr25DPlugin())
     registry.register(Thermal25DPlugin())
     registry.register(ReturnPathPlugin())
+    if include_external_bridge:
+        register_external_bridge(registry)
     return registry
 
 
@@ -969,7 +2000,12 @@ def get_default_solver_registry() -> SolverPluginRegistry:
 
 
 __all__ = [
+    "EXTERNAL_CASE_SCHEMA_VERSION",
+    "EXTERNAL_REFERENCE_SCHEMA_VERSION",
+    "SUPPORTED_EXTERNAL_SOLVERS",
+    "SUPPORTED_REFERENCE_DOMAINS",
     "DcIr25DPlugin",
+    "ExternalSolverBridgePlugin",
     "PluginActionError",
     "PluginError",
     "PluginMetadata",
@@ -982,5 +2018,6 @@ __all__ = [
     "board_geometry_to_dict",
     "create_default_solver_registry",
     "get_default_solver_registry",
+    "register_external_bridge",
     "serialize_solver_result",
 ]

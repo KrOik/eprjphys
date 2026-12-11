@@ -13,6 +13,8 @@ import urllib.request
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 import eprjphys.server as server_pkg
 from eprjphys.core.envelope import pack_envelope, unpack_envelope
 from eprjphys.server.broker_lease import BrokerLeaseManager
@@ -25,7 +27,7 @@ from eprjphys.server.daemon import (
 )
 from eprjphys.server.daemon import status as daemon_status
 from eprjphys.server.daemon import stop as daemon_stop
-from eprjphys.server.http_bridge import BridgeServer
+from eprjphys.server.http_bridge import ALLOWED_ORIGINS_ENV, BridgeServer
 from eprjphys.server.ota import OtaBundleStore
 
 if TYPE_CHECKING:
@@ -254,6 +256,76 @@ def test_bridge_server_signature_contract_and_exports() -> None:
         assert s2.port > 0
     finally:
         s2.server_close()
+
+
+def test_bridge_refuses_unknown_web_origins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Any web page the user visits must not be able to drive the loopback engine."""
+    monkeypatch.delenv(ALLOWED_ORIGINS_ENV, raising=False)
+    server = BridgeServer("127.0.0.1", 0, quiet=True)
+    with _serve(server) as (_srv, base_url):
+        evil = {"Origin": "https://evil.example"}
+
+        # GET, preflight, and a file-writing POST are all refused with 403.
+        st, hdrs, body = _http(f"{base_url}/health", headers=evil)
+        assert st == 403
+        assert json.loads(body.decode("utf-8"))["error_code"] == "ORIGIN_FORBIDDEN"
+        assert "access-control-allow-origin" not in hdrs
+
+        st, hdrs, _ = _http(
+            f"{base_url}/api/v1/intent",
+            method="OPTIONS",
+            headers={**evil, "Access-Control-Request-Method": "POST"},
+        )
+        assert st == 403
+        assert "access-control-allow-private-network" not in hdrs
+
+        target = tmp_path / "pwned.yaml"
+        st, _, body = _http(
+            f"{base_url}/api/v1/intent",
+            method="POST",
+            data=json.dumps(
+                {"intent": {"rails": []}, "intent_path": str(target), "save_to_disk": True}
+            ).encode("utf-8"),
+            headers={**evil, "Content-Type": "application/json"},
+        )
+        assert st == 403
+        assert json.loads(body.decode("utf-8"))["error_code"] == "ORIGIN_FORBIDDEN"
+        assert not target.exists()
+
+        # Non-browser clients (no Origin) keep working unchanged.
+        st, hdrs, _ = _http(f"{base_url}/health")
+        assert st == 200
+        assert hdrs.get("access-control-allow-origin") == "*"
+
+        # Host iframe origins: opaque "null", the official EDA domains, and loopback pages.
+        for origin in (
+            "null",
+            "https://pro.lceda.cn",
+            "https://pro.easyeda.com",
+            "http://127.0.0.1:5173",
+            "http://localhost:49620",
+        ):
+            st, hdrs, _ = _http(f"{base_url}/health", headers={"Origin": origin})
+            assert st == 200, origin
+            assert hdrs.get("access-control-allow-origin") == origin
+            assert hdrs.get("access-control-allow-private-network") == "true"
+
+        # Look-alike and downgraded hosts stay blocked.
+        for origin in (
+            "https://lceda.cn.evil.example",
+            "https://evillceda.cn",
+            "http://pro.lceda.cn",
+        ):
+            st, _, _ = _http(f"{base_url}/health", headers={"Origin": origin})
+            assert st == 403, origin
+
+        # Explicit opt-in via environment variable.
+        monkeypatch.setenv(ALLOWED_ORIGINS_ENV, "https://evil.example/")
+        st, hdrs, _ = _http(f"{base_url}/health", headers=evil)
+        assert st == 200
+        assert hdrs.get("access-control-allow-origin") == "https://evil.example"
 
 
 def test_health_status_and_csrf_protected_stop_lifecycle() -> None:
@@ -880,7 +952,12 @@ def _make_patched_epcb2_bytes() -> bytes:
     return (base + extra_lines + "\n").encode("utf-8")
 
 
-def test_phase2_http_bridge_what_if_recheck_report_scan_and_intent(tmp_path: Path) -> None:
+def test_phase2_http_bridge_what_if_recheck_report_scan_and_intent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from eprjphys.vcs.store import HardwareRepo
+
+    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspaces"))
     server = BridgeServer("127.0.0.1", 0, quiet=True)
     with _serve(server) as (_, base_url):
         # 1. Inspect baseline board
@@ -892,7 +969,10 @@ def test_phase2_http_bridge_what_if_recheck_report_scan_and_intent(tmp_path: Pat
             headers={"Content-Type": "application/octet-stream", "X-Filename": "demo.epcb2"},
         )
         assert st == 200
-        tok_before = json.loads(body.decode("utf-8"))["board_token"]
+        inspected = json.loads(body.decode("utf-8"))
+        tok_before = inspected["board_token"]
+        repo = HardwareRepo(inspected["workspace"]["repo_root"])
+        assert len(repo.log()) == 1
 
         # 2. Extended /api/v1/analyze with per-load weights, device power, loop GND & ROI flags
         st_ana, _, body_ana = _http(
@@ -981,35 +1061,45 @@ def test_phase2_http_bridge_what_if_recheck_report_scan_and_intent(tmp_path: Pat
 
         # 4. POST /api/v1/recheck with updated base64 board
         patched_b64 = base64.b64encode(_make_patched_epcb2_bytes()).decode("ascii")
-        st_rc, _, body_rc = _http(
+        repair_request = {
+            "before_board_token": tok_before,
+            "content_base64": patched_b64,
+            "filename": "demo.epcb2",
+            "net": "VCC_3V3",
+            "source_refs": ["U1"],
+            "sink_refs": ["U2"],
+            "voltage_v": 3.3,
+            "current_a": 2.0,
+            "dx_mm": 0.5,
+            "applied_patches": [
+                {
+                    "patch_id": "p_stitch_1",
+                    "kind": "add_current_via",
+                    "net": "VCC_3V3",
+                    "layer": "TopLayer",
+                    "status": "applied",
+                    "new_drc_errors": 0,
+                    "summary": "Added 2 parallel vias",
+                }
+            ],
+        }
+        st_probe, _, _ = _http(
             f"{base_url}/api/v1/recheck",
             method="POST",
-            data=json.dumps(
-                {
-                    "before_board_token": tok_before,
-                    "content_base64": patched_b64,
-                    "filename": "demo_patched.epcb2",
-                    "net": "VCC_3V3",
-                    "source_refs": ["U1"],
-                    "sink_refs": ["U2"],
-                    "voltage_v": 3.3,
-                    "current_a": 2.0,
-                    "dx_mm": 0.5,
-                    "applied_patches": [
-                        {
-                            "patch_id": "p_stitch_1",
-                            "kind": "add_current_via",
-                            "net": "VCC_3V3",
-                            "layer": "TopLayer",
-                            "status": "applied",
-                            "new_drc_errors": 0,
-                            "summary": "Added 2 parallel vias",
-                        }
-                    ],
-                }
-            ).encode("utf-8"),
+            data=json.dumps({**repair_request, "applied_patches": []}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
+        assert st_probe == 200 and len(repo.log()) == 1
+
+        def recheck() -> tuple[int, Any, bytes]:
+            return _http(
+                f"{base_url}/api/v1/recheck",
+                method="POST",
+                data=json.dumps(repair_request).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+
+        st_rc, _, body_rc = recheck()
         assert st_rc == 200, body_rc.decode("utf-8", errors="replace")
         rc_data = json.loads(body_rc.decode("utf-8"))
         assert rc_data["ok"] is True
@@ -1017,6 +1107,12 @@ def test_phase2_http_bridge_what_if_recheck_report_scan_and_intent(tmp_path: Pat
         assert tok_after != tok_before
         assert rc_data["comparison"]["patch_entries"][0]["patch_id"] == "p_stitch_1"
         assert rc_data["analysis"]["ok"] is True
+
+        assert rc_data["workspace_snapshot"]["message"] == "一键修复：+1 过孔"
+        assert len(repo.log()) == 2
+        assert recheck()[0] == 200
+        assert len(repo.log()) == 2
+        assert len(repo.read_ledger()) == 2
 
         # 5. POST /api/v1/report/comparison (HTML download + JSON format)
         st_html, hdrs_html, body_html = _http(

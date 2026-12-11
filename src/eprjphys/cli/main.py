@@ -78,6 +78,18 @@ def _parse_csv_refs(raw: str | None) -> list[str]:
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
+def _refuse_overwrite(path: Path, *, force: bool, flag: str) -> None:
+    """Refuse to replace an existing file/directory unless ``--force`` was given."""
+    if force:
+        return
+    target = Path(path)
+    if target.exists():
+        raise FileExistsError(
+            f"{flag} target already exists: {target}. "
+            "Pass --force to overwrite it, or choose a different path."
+        )
+
+
 def _create_bridge_server(
     host: str = daemon_mod.DEFAULT_DAEMON_HOST,
     port: int = daemon_mod.DEFAULT_DAEMON_PORT,
@@ -294,6 +306,10 @@ def _cmd_impedance(
     tolerance_pct: float = 10.0,
     max_skew_ps: float = 15.0,
     top_n: int = 20,
+    stackup_preset: str | None = None,
+    auto_detect_stackup: bool = True,
+    include_soldermask: bool = True,
+    detect_cpwg: bool = True,
     out_json: Path | None = None,
     pretty: bool = False,
 ) -> dict[str, Any]:
@@ -305,6 +321,10 @@ def _cmd_impedance(
         tolerance_pct=tolerance_pct,
         max_skew_ps=max_skew_ps,
         top_n=top_n,
+        stackup_preset=stackup_preset,
+        auto_detect_stackup=auto_detect_stackup,
+        include_soldermask=include_soldermask,
+        detect_cpwg=detect_cpwg,
         out_json=out_json,
         pretty=pretty,
     )
@@ -611,6 +631,7 @@ def _cmd_vcs(args: argparse.Namespace, *, pretty: bool) -> int:
                 waiver=waiver,
             )
     elif action == "checkout":
+        _refuse_overwrite(args.out, force=bool(getattr(args, "force", False)), flag="--out")
         payload = repo.checkout(args.ref, args.out)
     elif action == "lock":
         payload = repo.acquire_lock(
@@ -812,6 +833,12 @@ def _add_analysis_args(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Optional fine grid spacing (mm) for hotspot ROI zoom-in refinement.",
     )
+    parser.add_argument(
+        "--stackup-preset",
+        type=str,
+        default=None,
+        help="Optional JLCPCB stackup preset ID (e.g. JLC04161H-7628, JLC04161H-3313).",
+    )
 
 
 def _add_pretty_arg(parser: argparse.ArgumentParser) -> None:
@@ -896,7 +923,17 @@ def build_parser() -> argparse.ArgumentParser:
     _add_pretty_arg(doctor_p)
 
     bench_p = dom["kit"].add_parser(
-        "calibrate", help="Run built-in analytical vs FVM self-check benchmark."
+        "calibrate",
+        help=(
+            "Run built-in analytical vs FVM, JLC impedance, 2R junction, "
+            "and optional external reference calibration."
+        ),
+    )
+    bench_p.add_argument(
+        "--reference-json",
+        type=Path,
+        default=None,
+        help="Optional external solver reference JSON file to evaluate against tolerance bands.",
     )
     _add_pretty_arg(bench_p)
 
@@ -906,17 +943,46 @@ def build_parser() -> argparse.ArgumentParser:
     )
     draft.add_argument("input_path", type=Path, help="Input netlist JSON or JLC board path.")
     draft.add_argument("-o", "--output", type=Path, required=True, help="Output YAML path.")
+    draft.add_argument(
+        "--force", action="store_true", help="Overwrite the output YAML if it already exists."
+    )
     _add_pretty_arg(draft)
 
     validate_p = dom["board"].add_parser(
         "sanity",
-        help="Parse and validate a JLC .eprj3/.epro2/.epcb2 board structure.",
+        help=(
+            "Parse and validate a JLC .eprj3/.epro2/.epcb2 board structure "
+            "(or list JLC stackup presets)."
+        ),
     )
-    validate_p.add_argument("board", type=Path, help="Input .eprj3, .epro2, or .epcb2 path.")
+    validate_p.add_argument(
+        "board",
+        nargs="?",
+        type=Path,
+        default=None,
+        help="Input .eprj3, .epro2, or .epcb2 path (optional with --list-stackup-presets).",
+    )
     validate_p.add_argument(
         "--with-cli",
         action="store_true",
         help="Also run lceda-pro format validate on .epcb2 if installed.",
+    )
+    validate_p.add_argument(
+        "--stackup-preset",
+        type=str,
+        default=None,
+        help="Optional JLCPCB stackup preset ID to validate against the board.",
+    )
+    validate_p.add_argument(
+        "--list-stackup-presets",
+        action="store_true",
+        help="List available official JLCPCB stackup presets and exit.",
+    )
+    validate_p.add_argument(
+        "--layer-count",
+        type=int,
+        default=None,
+        help="Optional copper layer count filter for --list-stackup-presets.",
     )
     _add_pretty_arg(validate_p)
 
@@ -957,12 +1023,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     imp_p = dom["signal"].add_parser(
         "impedance",
-        help="Run quasi-static single-ended Z0 and differential-pair impedance/skew pre-check.",
+        help=(
+            "Run quasi-static single-ended Z0 and differential-pair impedance/skew pre-check "
+            "or JLC calculator."
+        ),
     )
     imp_p.add_argument(
         "board",
+        nargs="?",
         type=Path,
-        help="Input .eprj3 directory, .epro2 ZIP, .epcb2, or KiCad .kicad_pcb.",
+        default=None,
+        help=(
+            "Input .eprj3 directory, .epro2 ZIP, .epcb2, or KiCad .kicad_pcb "
+            "(optional in calculator mode)."
+        ),
     )
     imp_p.add_argument(
         "--nets",
@@ -980,7 +1054,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--target-ohm",
         type=float,
         default=50.0,
-        help="Target single-ended impedance in Ohms (default: 50.0).",
+        help="Target impedance in Ohms (default: 50.0).",
     )
     imp_p.add_argument(
         "--tol-pct",
@@ -993,6 +1067,73 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=15.0,
         help="Maximum allowed differential-pair delay skew in ps (default: 15.0).",
+    )
+    imp_p.add_argument(
+        "--stackup-preset",
+        type=str,
+        default=None,
+        help="Optional JLCPCB stackup preset ID (e.g. JLC04161H-7628, JLC04161H-3313).",
+    )
+    imp_p.add_argument(
+        "--no-auto-stackup",
+        action="store_true",
+        help="Disable automatic JLCPCB stackup detection during board scan.",
+    )
+    imp_p.add_argument(
+        "--no-soldermask",
+        action="store_true",
+        help="Disable JLCPCB solder mask coating correction (bare microstrip/CPWG).",
+    )
+    imp_p.add_argument(
+        "--no-cpwg",
+        action="store_true",
+        help="Disable automatic coplanar waveguide with ground (CPWG) detection.",
+    )
+    imp_p.add_argument(
+        "--calc-width-mm",
+        type=float,
+        default=None,
+        help=(
+            "Standalone JLC impedance calculator: forward Z0/Zdiff calculation "
+            "for given trace width (mm)."
+        ),
+    )
+    imp_p.add_argument(
+        "--solve-width",
+        action="store_true",
+        help="Standalone JLC impedance calculator: synthesize trace width (mm) for --target-ohm.",
+    )
+    imp_p.add_argument(
+        "--diff",
+        action="store_true",
+        help="Differential pair mode for standalone JLC impedance calculator.",
+    )
+    imp_p.add_argument(
+        "--spacing-mm",
+        type=float,
+        default=None,
+        help="Differential edge-to-edge trace spacing (mm) for standalone JLC calculator.",
+    )
+    imp_p.add_argument(
+        "--coplanar-gap-mm",
+        type=float,
+        default=None,
+        help="Coplanar GND gap (mm) for standalone JLC CPWG calculator.",
+    )
+    imp_p.add_argument(
+        "--signal-layer",
+        type=int,
+        default=1,
+        help="1-based signal copper layer number for standalone JLC calculator (default: 1).",
+    )
+    imp_p.add_argument(
+        "--topology",
+        type=str,
+        default=None,
+        help=(
+            "Optional explicit topology for standalone JLC calculator "
+            "(microstrip|stripline|cpwg)."
+        ),
     )
     imp_p.add_argument("--top-n", type=int, default=20, help="Top-N worst checks to report.")
     imp_p.add_argument("--out-json", type=Path, default=None, help="Optional JSON output path.")
@@ -1309,6 +1450,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     vcs_checkout_p.add_argument("ref", type=str, help="Commit ID, branch, tag, or HEAD~N.")
     vcs_checkout_p.add_argument("--out", type=Path, required=True, help="Destination output path.")
+    vcs_checkout_p.add_argument(
+        "--force", action="store_true", help="Overwrite the destination if it already exists."
+    )
     _add_repo_arg(vcs_checkout_p)
     _add_json_arg(vcs_checkout_p)
 
@@ -1513,14 +1657,23 @@ def main(argv: list[str] | None = None) -> int:
             print(dumps_canonical(_cmd_doctor(), pretty=pretty))
             return 0
         if args.command == "bench":
-            print(dumps_canonical(_cmd_bench(), pretty=pretty))
+            print(dumps_canonical(_cmd_bench(reference_json=args.reference_json), pretty=pretty))
             return 0
         if args.command == "draft-intent":
+            _refuse_overwrite(
+                args.output, force=bool(getattr(args, "force", False)), flag="-o/--output"
+            )
             result = _cmd_draft_intent(args.input_path, args.output)
             print(dumps_canonical(result, pretty=pretty))
             return 0
         if args.command == "validate":
-            result = _cmd_validate(args.board, with_cli=args.with_cli)
+            result = _cmd_validate(
+                args.board,
+                with_cli=args.with_cli,
+                stackup_preset=args.stackup_preset,
+                list_presets=args.list_stackup_presets,
+                layer_count=args.layer_count,
+            )
             print(dumps_canonical(result, pretty=pretty))
             return 0
         if args.command == "analyze":
@@ -1540,6 +1693,7 @@ def main(argv: list[str] | None = None) -> int:
                 gnd_net=args.gnd_net,
                 roi_zoom=args.roi_zoom,
                 roi_dx_mm=args.roi_dx_mm,
+                stackup_preset=args.stackup_preset,
                 top_n=args.top_n,
                 out_json=args.out_json,
                 pretty=pretty,
@@ -1559,6 +1713,26 @@ def main(argv: list[str] | None = None) -> int:
             print(dumps_canonical(result, pretty=pretty))
             return 0
         if args.command == "impedance":
+            if args.calc_width_mm is not None or args.solve_width:
+                result = mcp_server_mod.run_jlc_impedance_calc(
+                    width_mm=args.calc_width_mm,
+                    target_ohm=args.target_ohm if args.solve_width else None,
+                    differential=bool(args.diff),
+                    spacing_mm=args.spacing_mm,
+                    coplanar_gap_mm=args.coplanar_gap_mm,
+                    preset_id=args.stackup_preset,
+                    signal_layer=args.signal_layer,
+                    topology=args.topology,
+                    include_soldermask=not bool(args.no_soldermask),
+                    out_json=args.out_json,
+                    pretty=pretty,
+                )
+                print(dumps_canonical(result, pretty=pretty))
+                return 0
+            if args.board is None:
+                raise ValueError(
+                    "Board path is required unless --calc-width-mm or --solve-width is specified."
+                )
             nets_list = _parse_csv_refs(args.nets) if args.nets is not None else None
             result = _cmd_impedance(
                 args.board,
@@ -1568,6 +1742,10 @@ def main(argv: list[str] | None = None) -> int:
                 tolerance_pct=args.tol_pct,
                 max_skew_ps=args.max_skew_ps,
                 top_n=args.top_n,
+                stackup_preset=args.stackup_preset,
+                auto_detect_stackup=not bool(args.no_auto_stackup),
+                include_soldermask=not bool(args.no_soldermask),
+                detect_cpwg=not bool(args.no_cpwg),
                 out_json=args.out_json,
                 pretty=pretty,
             )
@@ -1614,6 +1792,7 @@ def main(argv: list[str] | None = None) -> int:
                 gnd_net=args.gnd_net,
                 roi_zoom=args.roi_zoom,
                 roi_dx_mm=args.roi_dx_mm,
+                stackup_preset=args.stackup_preset,
                 top_n=args.top_n,
             )
             print(dumps_canonical(result, pretty=pretty))
@@ -1635,6 +1814,7 @@ def main(argv: list[str] | None = None) -> int:
                 gnd_net=args.gnd_net,
                 roi_zoom=args.roi_zoom,
                 roi_dx_mm=args.roi_dx_mm,
+                stackup_preset=args.stackup_preset,
                 top_n=args.top_n,
                 apply=bool(args.apply),
                 dry_run=not bool(args.apply),

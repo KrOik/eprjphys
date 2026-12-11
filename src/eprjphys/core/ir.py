@@ -8,6 +8,7 @@ of JLC EDA or KiCad file quirks.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 Point2D = tuple[float, float]
 
@@ -21,6 +22,9 @@ class StackupLayer:
     material: str = "copper"
     layer_id: int | None = None
     permittivity: float | None = None
+    thermal_k_xy_w_per_mk: float | None = None
+    thermal_k_z_w_per_mk: float | None = None
+    loss_tangent: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,6 +135,10 @@ class BoardGeometry:
     layer_id_to_name: dict[int, str] = field(default_factory=dict)
     # Non-fatal, deterministic parser diagnostics (e.g. ambiguous unit inference).
     parse_warnings: list[str] = field(default_factory=list)
+    # Optional stackup preset ID (from EDA preferenceConfig or explicit preset application).
+    stackup_preset: str | None = None
+    # Optional stackup auto-detection metadata (preset_id, confidence, matched_features, warnings).
+    stackup_detection: dict[str, Any] | None = None
 
     def copper_layers(self) -> list[StackupLayer]:
         return sorted(

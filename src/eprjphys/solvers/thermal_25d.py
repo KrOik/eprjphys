@@ -14,6 +14,7 @@ from shapely.ops import unary_union
 
 from eprjphys.core.intent import DevicePowerIntent, PowerIntent
 from eprjphys.core.ir import BoardGeometry, Via
+from eprjphys.core.thermal_packages import get_package_template, match_package_template
 from eprjphys.core.units import mm_to_m
 from eprjphys.solvers.dc_ir_25d import (
     CachedDCIRModel,
@@ -84,6 +85,9 @@ class ThermalLayerSpec:
     copper_thickness_m: float
     copper_fill: np.ndarray | float = 0.2
     z_mm: float | None = None
+    k_cu_w_per_mk: float | None = None
+    k_diel_xy_w_per_mk: float | None = None
+    k_diel_z_w_per_mk: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +112,31 @@ class HeatSourceSpec:
     layer: str
     region: Any
     power_w: float
+    theta_jb_c_per_w: float | None = None
+    theta_jc_c_per_w: float | None = None
+    heatsink_rth_c_per_w: float | None = None
+    tj_max_c: float | None = None
+    body_area_mm2: float | None = None
+    epad_region: Any | None = None
+    theta_ja_c_per_w: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DeviceThermalResult:
+    """Per-device junction and board thermal summary (JEDEC 2R or surface model)."""
+
+    refdes: str
+    layer: str
+    power_w: float
+    board_temp_c: float
+    junction_temp_c: float
+    tj_max_c: float | None
+    margin_c: float | None
+    over_temp: bool
+    heat_to_board_w: float
+    heat_to_top_w: float
+    heat_to_board_ratio: float
+    model_kind: Literal["2r", "surface"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +174,7 @@ class Thermal25DResult:
     solver_used: str
     residual_norm: float
     radiation_iterations: int
+    device_results: list[DeviceThermalResult] = field(default_factory=list)
 
     def layer_temperature(self, layer: str) -> np.ndarray:
         return self.temperature_c[self.layer_names.index(layer)]
@@ -350,6 +380,239 @@ def _extract_thermal_hotspots(
     return hotspots
 
 
+@dataclass(frozen=True, slots=True)
+class _JunctionNodeSpec:
+    """Internal precomputed 2R junction node coupling to the 2.5D board grid."""
+
+    refdes: str
+    layer: str
+    layer_idx: int
+    node_idx: int
+    power_w: float
+    theta_jb_c_per_w: float
+    theta_jc_c_per_w: float | None
+    heatsink_rth_c_per_w: float | None
+    tj_max_c: float | None
+    body_area_m2: float
+    cell_ids: np.ndarray
+    g_jb: float
+    g_cell: float
+
+
+@dataclass(frozen=True, slots=True)
+class _SurfaceDeviceSpec:
+    """Internal precomputed surface heat source metadata for DeviceThermalResult."""
+
+    refdes: str
+    layer: str
+    layer_idx: int
+    power_w: float
+    theta_ja_c_per_w: float | None
+    tj_max_c: float | None
+    cell_ids: np.ndarray
+
+
+_EPAD_PIN_NAMES: frozenset[str] = frozenset({"EP", "EPAD", "TAB", "PAD", "THERMAL", "GND_PAD", "0"})
+
+
+def _detect_epad_pad(ref_pads: Sequence[Any], comp: Any | None = None) -> Any | None:
+    """Detect an exposed thermal pad / tab among a component's pads, if present."""
+    if len(ref_pads) < 3:
+        return None
+    areas = [max(float(p.width_mm), 0.0) * max(float(p.height_mm), 0.0) for p in ref_pads]
+    max_idx = int(np.argmax(areas))
+    a_max = areas[max_idx]
+    if a_max <= 0.0:
+        return None
+    other_areas = [a for i, a in enumerate(areas) if i != max_idx and a > 0.0]
+    if not other_areas:
+        return None
+    a_med = float(np.median(other_areas))
+    if a_med <= 0.0 or a_max < 2.5 * a_med:
+        return None
+
+    cand = ref_pads[max_idx]
+    pin_str = str(getattr(cand, "pin", "") or "").strip().upper()
+    if pin_str in _EPAD_PIN_NAMES or pin_str == str(len(ref_pads)):
+        return cand
+
+    # Check if the large pad sits near the component / pad-array centroid (center EPAD).
+    xs = [float(p.x_mm) for p in ref_pads]
+    ys = [float(p.y_mm) for p in ref_pads]
+    span_x = max(xs) - min(xs)
+    span_y = max(ys) - min(ys)
+    cx = float(comp.x_mm) if comp is not None else 0.5 * (min(xs) + max(xs))
+    cy = float(comp.y_mm) if comp is not None else 0.5 * (min(ys) + max(ys))
+    dx_c = abs(float(cand.x_mm) - cx)
+    dy_c = abs(float(cand.y_mm) - cy)
+    tol_x = max(0.35 * span_x, 0.5)
+    tol_y = max(0.35 * span_y, 0.5)
+    if dx_c <= tol_x and dy_c <= tol_y:
+        return cand
+    # Also accept a prominent tab (e.g. SOT-223 / DPAK) whose area is >= 4x median lead area.
+    if a_max >= 4.0 * a_med and a_max >= 0.5:
+        return cand
+    return None
+
+
+def _lookup_package_template(
+    *,
+    package_family: str | None,
+    footprint: str,
+    pad_count: int | None,
+    has_large_center_pad: bool,
+) -> Any | None:
+    """Resolve a JEDEC 2R package template from `eprjphys.core.thermal_packages`."""
+    if package_family and package_family.strip():
+        try:
+            return get_package_template(package_family.strip())
+        except KeyError:
+            pass
+    if footprint and footprint.strip():
+        return match_package_template(
+            footprint.strip(),
+            pad_count=pad_count,
+            has_large_center_pad=has_large_center_pad,
+        )
+    return None
+
+
+def _infer_region_area_m2(region: Any, n_region_cells: int, cell_area_m2: float) -> float:
+    """Infer package top body area in m^2 from region geometry or rasterized cell count."""
+    if isinstance(region, tuple) and len(region) == 4:
+        w_mm = float(region[2])
+        h_mm = float(region[3])
+        if w_mm > 0.0 and h_mm > 0.0:
+            return (w_mm * h_mm) * 1.0e-6
+    area_attr = getattr(region, "area", None)
+    if area_attr is not None:
+        area_mm2 = float(area_attr)
+        if area_mm2 > 0.0:
+            return area_mm2 * 1.0e-6
+    return max(float(n_region_cells), 1.0) * cell_area_m2
+
+
+def _extract_stackup_layer_thermal_k(
+    board: BoardGeometry,
+    layer_names: Sequence[str],
+    materials: ThermalMaterialProps,
+) -> dict[str, tuple[float | None, float | None, float | None]]:
+    """Compute per-copper-layer `(k_cu, k_diel_xy, k_diel_z)` from `board.stackup`.
+
+    Multiple dielectric sub-layers between adjacent copper layers (or below a 1-layer
+    MCPCB copper layer) are combined in parallel for in-plane `k_xy` and in series for
+    through-plane `k_z`. Returns `None` entries when the stackup specifies no custom k.
+    """
+    ordered = board.ordered_stackup()
+    if not ordered:
+        return {}
+
+    name_set = set(layer_names)
+    cu_positions: list[tuple[str, int, Any]] = []
+    for pos, layer in enumerate(ordered):
+        if layer.kind == "copper" and layer.name in name_set:
+            cu_positions.append((layer.name, pos, layer))
+
+    if not cu_positions:
+        return {}
+
+    n_cu = len(cu_positions)
+
+    def _combine_dielectrics(diels: Sequence[Any]) -> tuple[float | None, float | None]:
+        if not diels:
+            return (None, None)
+        has_xy = any(
+            d.thermal_k_xy_w_per_mk is not None and d.thermal_k_xy_w_per_mk > 0.0 for d in diels
+        )
+        has_z = any(
+            d.thermal_k_z_w_per_mk is not None and d.thermal_k_z_w_per_mk > 0.0 for d in diels
+        )
+        if not has_xy and not has_z:
+            return (None, None)
+        total_t = sum(max(float(d.thickness_m), 1.0e-9) for d in diels)
+        k_xy_eff: float | None = None
+        k_z_eff: float | None = None
+        if has_xy:
+            k_xy_eff = (
+                sum(
+                    max(float(d.thickness_m), 1.0e-9)
+                    * (
+                        float(d.thermal_k_xy_w_per_mk)
+                        if (d.thermal_k_xy_w_per_mk is not None and d.thermal_k_xy_w_per_mk > 0.0)
+                        else materials.k_fr4_xy_w_per_mk
+                    )
+                    for d in diels
+                )
+                / total_t
+            )
+        if has_z:
+            denom = sum(
+                max(float(d.thickness_m), 1.0e-9)
+                / (
+                    float(d.thermal_k_z_w_per_mk)
+                    if (d.thermal_k_z_w_per_mk is not None and d.thermal_k_z_w_per_mk > 0.0)
+                    else materials.k_fr4_z_w_per_mk
+                )
+                for d in diels
+            )
+            k_z_eff = total_t / denom
+        return (k_xy_eff, k_z_eff)
+
+    gap_k_xy: list[float | None] = []
+    gap_k_z: list[float | None] = []
+    gap_t: list[float] = []
+
+    if n_cu == 1:
+        pos0 = cu_positions[0][1]
+        diels = [d for d in ordered[pos0 + 1 :] if d.kind == "dielectric"]
+        if not diels:
+            diels = [d for d in ordered[:pos0] if d.kind == "dielectric"]
+        kxy, kz = _combine_dielectrics(diels)
+        gap_k_xy.append(kxy)
+        gap_k_z.append(kz)
+        gap_t.append(sum(max(float(d.thickness_m), 1.0e-9) for d in diels) or 1.0)
+    else:
+        for i in range(n_cu - 1):
+            p0 = cu_positions[i][1]
+            p1 = cu_positions[i + 1][1]
+            diels = [d for d in ordered[p0 + 1 : p1] if d.kind == "dielectric"]
+            kxy, kz = _combine_dielectrics(diels)
+            gap_k_xy.append(kxy)
+            gap_k_z.append(kz)
+            gap_t.append(sum(max(float(d.thickness_m), 1.0e-9) for d in diels) or 1.0)
+
+    out: dict[str, tuple[float | None, float | None, float | None]] = {}
+    for i, (name, _pos, cu_layer) in enumerate(cu_positions):
+        k_cu = (
+            float(cu_layer.thermal_k_xy_w_per_mk)
+            if (cu_layer.thermal_k_xy_w_per_mk is not None and cu_layer.thermal_k_xy_w_per_mk > 0.0)
+            else None
+        )
+        if n_cu == 1:
+            k_diel_xy = gap_k_xy[0]
+            k_diel_z = gap_k_z[0]
+        else:
+            if i == 0:
+                k_diel_xy = gap_k_xy[0]
+                k_diel_z = gap_k_z[0]
+            elif i == n_cu - 1:
+                k_diel_xy = gap_k_xy[-1]
+                k_diel_z = gap_k_z[-1]
+            else:
+                # Thickness-weighted average of upper and lower adjacent gaps for in-plane share.
+                k_up = gap_k_xy[i - 1]
+                k_dn = gap_k_xy[i]
+                if k_up is None and k_dn is None:
+                    k_diel_xy = None
+                else:
+                    ku = k_up if k_up is not None else materials.k_fr4_xy_w_per_mk
+                    kd = k_dn if k_dn is not None else materials.k_fr4_xy_w_per_mk
+                    k_diel_xy = (gap_t[i - 1] * ku + gap_t[i] * kd) / (gap_t[i - 1] + gap_t[i])
+                k_diel_z = gap_k_z[i]
+        out[name] = (k_cu, k_diel_xy, k_diel_z)
+    return out
+
+
 def extract_device_heat_sources_from_board(
     board: BoardGeometry,
     *,
@@ -360,6 +623,12 @@ def extract_device_heat_sources_from_board(
 ) -> list[HeatSourceSpec]:
     """Map component power dissipations (from `PowerIntent.devices` and/or `device_powers`)
     to board copper `HeatSourceSpec` regions using component pad bboxes or placements.
+
+    Reads JEDEC 2-Resistor (2R) fields from `DevicePowerIntent` (`package_family`,
+    `theta_jb_c_per_w`, `theta_jc_c_per_w`, `heatsink_rth_c_per_w`, `tj_max_c`), falls
+    back to `eprjphys.core.thermal_packages.match_package_template` when a device has a
+    recognizable `Component.footprint`, and auto-detects exposed thermal pads (EPAD) from
+    `board.pads` for packages with `has_exposed_pad=True`.
 
     `device_powers` overrides `intent.devices` when both specify the same refdes.
     Devices not found on the board or with non-positive power are skipped cleanly.
@@ -372,19 +641,15 @@ def extract_device_heat_sources_from_board(
     top_layer = layer_names[0]
     bot_layer = layer_names[-1]
 
-    # Collect merged device specs: refdes -> (power_w, preferred_layer, footprint_size_mm).
-    merged: dict[str, tuple[float, str | None, tuple[float, float] | None]] = {}
+    # Collect merged device specs: refdes -> (power_w, DevicePowerIntent | None).
+    merged: dict[str, tuple[float, DevicePowerIntent | None]] = {}
     if intent is not None:
         for dev in intent.devices:
             if not isinstance(dev, DevicePowerIntent):
                 continue
             if dev.dissipation_w is None or float(dev.dissipation_w) <= 0.0:
                 continue
-            merged[dev.refdes] = (
-                float(dev.dissipation_w),
-                dev.layer,
-                dev.footprint_size_mm,
-            )
+            merged[dev.refdes] = (float(dev.dissipation_w), dev)
 
     if device_powers:
         for ref, raw_p in device_powers.items():
@@ -395,11 +660,7 @@ def extract_device_heat_sources_from_board(
                 merged.pop(str(ref), None)
                 continue
             prev = merged.get(str(ref))
-            merged[str(ref)] = (
-                p_w,
-                prev[1] if prev is not None else None,
-                prev[2] if prev is not None else None,
-            )
+            merged[str(ref)] = (p_w, prev[1] if prev is not None else None)
 
     if not merged:
         return []
@@ -436,13 +697,45 @@ def extract_device_heat_sources_from_board(
     def_w, def_h = float(default_body_size_mm[0]), float(default_body_size_mm[1])
 
     for refdes in sorted(merged):
-        power_w, explicit_layer, fp_size = merged[refdes]
+        power_w, dev_intent = merged[refdes]
         comp = comp_map.get(refdes)
         ref_pads = pads_by_ref.get(refdes, [])
         if comp is None and not ref_pads:
             continue
 
+        explicit_layer = dev_intent.layer if dev_intent is not None else None
+        fp_size = dev_intent.footprint_size_mm if dev_intent is not None else None
         target_layer = _resolve_layer(refdes, explicit_layer)
+
+        layer_pads = [p for p in ref_pads if p.layer == target_layer] or ref_pads
+        epad_pad = _detect_epad_pad(layer_pads, comp)
+
+        pkg_family = getattr(dev_intent, "package_family", None) if dev_intent is not None else None
+        footprint_str = comp.footprint if comp is not None else ""
+        template = _lookup_package_template(
+            package_family=pkg_family,
+            footprint=footprint_str,
+            pad_count=len(layer_pads) if layer_pads else None,
+            has_large_center_pad=epad_pad is not None,
+        )
+
+        theta_jb = getattr(dev_intent, "theta_jb_c_per_w", None) if dev_intent is not None else None
+        theta_jc = getattr(dev_intent, "theta_jc_c_per_w", None) if dev_intent is not None else None
+        heatsink_rth = (
+            getattr(dev_intent, "heatsink_rth_c_per_w", None) if dev_intent is not None else None
+        )
+        tj_max = getattr(dev_intent, "tj_max_c", None) if dev_intent is not None else None
+        theta_ja = getattr(dev_intent, "theta_ja_c_per_w", None) if dev_intent is not None else None
+        body_area_mm2: float | None = None
+
+        if template is not None:
+            if theta_jb is None:
+                theta_jb = float(template.theta_jb_c_per_w)
+            if theta_jc is None:
+                theta_jc = float(template.theta_jc_top_c_per_w)
+            if tj_max is None:
+                tj_max = float(template.default_tj_max_c)
+            body_area_mm2 = float(template.body_area_mm2)
 
         if fp_size is not None and fp_size[0] > 0.0 and fp_size[1] > 0.0:
             if comp is not None:
@@ -456,6 +749,8 @@ def extract_device_heat_sources_from_board(
                 float(fp_size[0]),
                 float(fp_size[1]),
             )
+            if body_area_mm2 is None:
+                body_area_mm2 = float(fp_size[0]) * float(fp_size[1])
         elif ref_pads:
             minx = min(p.x_mm - 0.5 * max(p.width_mm, 0.0) for p in ref_pads)
             maxx = max(p.x_mm + 0.5 * max(p.width_mm, 0.0) for p in ref_pads)
@@ -466,9 +761,19 @@ def extract_device_heat_sources_from_board(
             w_mm = max(maxx - minx, min_dim)
             h_mm = max(maxy - miny, min_dim)
             region = (cx, cy, w_mm, h_mm)
+        elif template is not None:
+            assert comp is not None
+            bw, bh = float(template.body_size_mm[0]), float(template.body_size_mm[1])
+            region = (float(comp.x_mm), float(comp.y_mm), bw, bh)
         else:
             assert comp is not None
             region = (float(comp.x_mm), float(comp.y_mm), def_w, def_h)
+
+        epad_region: tuple[float, float, float, float] | None = None
+        if epad_pad is not None and template is not None and template.has_exposed_pad:
+            epad_w = max(float(epad_pad.width_mm), 0.1)
+            epad_h = max(float(epad_pad.height_mm), 0.1)
+            epad_region = (float(epad_pad.x_mm), float(epad_pad.y_mm), epad_w, epad_h)
 
         sources.append(
             HeatSourceSpec(
@@ -476,6 +781,13 @@ def extract_device_heat_sources_from_board(
                 layer=target_layer,
                 region=region,
                 power_w=power_w,
+                theta_jb_c_per_w=float(theta_jb) if theta_jb is not None else None,
+                theta_jc_c_per_w=float(theta_jc) if theta_jc is not None else None,
+                heatsink_rth_c_per_w=float(heatsink_rth) if heatsink_rth is not None else None,
+                tj_max_c=float(tj_max) if tj_max is not None else None,
+                body_area_mm2=body_area_mm2,
+                epad_region=epad_region,
+                theta_ja_c_per_w=float(theta_ja) if theta_ja is not None else None,
             )
         )
 
@@ -515,6 +827,9 @@ class CachedThermalModel:
         min_hotspot_separation_mm: float,
         solver: str,
         amg_threshold: int,
+        k_diel_z_bot: float | None = None,
+        junction_specs: tuple[_JunctionNodeSpec, ...] = (),
+        surface_specs: tuple[_SurfaceDeviceSpec, ...] = (),
     ) -> None:
         self.layer_names = layer_names
         self.layer_z_mm = layer_z_mm
@@ -525,10 +840,16 @@ class CachedThermalModel:
         self.n_layers = len(layer_names)
         self.ny = len(y_coords_mm)
         self.nx = len(x_coords_mm)
-        self.n_total = self.n_layers * self.ny * self.nx
+        self.n_grid = self.n_layers * self.ny * self.nx
+        self.junction_specs = junction_specs
+        self.surface_specs = surface_specs
+        self.n_total = self.n_grid + len(junction_specs)
         self.ambient_temp_c = ambient_temp_c
         self.materials = materials
         self.default_board_thickness_mm = default_board_thickness_mm
+        self.k_diel_z_bot = (
+            float(k_diel_z_bot) if k_diel_z_bot is not None else materials.k_fr4_z_w_per_mk
+        )
         self.base_diag = base_diag
         self.diag_idx = diag_idx
         self.off_rows = off_rows
@@ -577,11 +898,11 @@ class CachedThermalModel:
         nx = len(x_arr)
         ny = len(y_arr)
         n_layers = len(layers)
-        n_total = n_layers * ny * nx
+        n_grid = n_layers * ny * nx
 
-        if n_total > max_grid_cells:
+        if n_grid > max_grid_cells:
             raise ValueError(
-                f"Thermal grid size {n_layers}x{ny}x{nx}={n_total} exceeds "
+                f"Thermal grid size {n_layers}x{ny}x{nx}={n_grid} exceeds "
                 f"max_grid_cells={max_grid_cells}."
             )
 
@@ -593,6 +914,36 @@ class CachedThermalModel:
         t_cu = np.array([float(layer.copper_thickness_m) for layer in layers], dtype=np.float64)
         if np.any(t_cu <= 0.0):
             raise ValueError("All layer copper thicknesses must be positive.")
+
+        k_cu_arr = np.array(
+            [
+                float(layer.k_cu_w_per_mk)
+                if layer.k_cu_w_per_mk is not None
+                else mats.k_cu_w_per_mk
+                for layer in layers
+            ],
+            dtype=np.float64,
+        )
+        k_diel_xy_arr = np.array(
+            [
+                float(layer.k_diel_xy_w_per_mk)
+                if layer.k_diel_xy_w_per_mk is not None
+                else mats.k_fr4_xy_w_per_mk
+                for layer in layers
+            ],
+            dtype=np.float64,
+        )
+        k_diel_z_arr = np.array(
+            [
+                float(layer.k_diel_z_w_per_mk)
+                if layer.k_diel_z_w_per_mk is not None
+                else mats.k_fr4_z_w_per_mk
+                for layer in layers
+            ],
+            dtype=np.float64,
+        )
+        if np.any(k_cu_arr <= 0.0) or np.any(k_diel_xy_arr <= 0.0) or np.any(k_diel_z_arr <= 0.0):
+            raise ValueError("All per-layer thermal conductivities must be positive.")
 
         if all(layer.z_mm is not None for layer in layers):
             layer_z_mm = tuple(float(layer.z_mm) for layer in layers)  # type: ignore[arg-type]
@@ -637,12 +988,16 @@ class CachedThermalModel:
                 t_diel_share[l_i] = 0.5 * (t_diel_gap[l_i - 1] + t_diel_gap[l_i])
 
         kt_xy = (
-            f_cu * mats.k_cu_w_per_mk * t_cu[:, None, None]
-            + (1.0 - f_cu) * mats.k_fr4_xy_w_per_mk * t_cu[:, None, None]
-            + mats.k_fr4_xy_w_per_mk * t_diel_share[:, None, None]
+            f_cu * k_cu_arr[:, None, None] * t_cu[:, None, None]
+            + (1.0 - f_cu) * k_diel_xy_arr[:, None, None] * t_cu[:, None, None]
+            + k_diel_xy_arr[:, None, None] * t_diel_share[:, None, None]
         )
 
+        node_id = np.arange(n_grid, dtype=np.int64).reshape((n_layers, ny, nx))
+
         device_power_map_w = np.zeros((n_layers, ny, nx), dtype=np.float64)
+        junction_specs: list[_JunctionNodeSpec] = []
+        surface_specs: list[_SurfaceDeviceSpec] = []
         for src in heat_sources:
             if src.layer not in layer_idx:
                 raise ValueError(
@@ -653,15 +1008,100 @@ class CachedThermalModel:
             if src.power_w == 0.0:
                 continue
             l_i = layer_idx[src.layer]
-            mask = _terminal_to_mask(src.region, x_arr, y_arr, dx_mm, dy_mm)
-            n_cells = int(np.count_nonzero(mask))
-            if n_cells == 0:
-                raise ValueError(
-                    f"HeatSourceSpec {src.name!r} on layer {src.layer!r} does not overlap grid."
-                )
-            device_power_map_w[l_i, mask] += float(src.power_w) / float(n_cells)
 
-        node_id = np.arange(n_total, dtype=np.int64).reshape((n_layers, ny, nx))
+            if src.theta_jb_c_per_w is not None:
+                theta_jb = float(src.theta_jb_c_per_w)
+                if theta_jb <= 0.0 or not math.isfinite(theta_jb):
+                    raise ValueError(
+                        f"HeatSourceSpec {src.name!r} theta_jb_c_per_w must be positive finite."
+                    )
+                theta_jc = (
+                    float(src.theta_jc_c_per_w) if src.theta_jc_c_per_w is not None else None
+                )
+                if theta_jc is not None and (theta_jc < 0.0 or not math.isfinite(theta_jc)):
+                    raise ValueError(
+                        f"HeatSourceSpec {src.name!r} theta_jc_c_per_w must be non-negative finite."
+                    )
+                hs_rth = (
+                    float(src.heatsink_rth_c_per_w)
+                    if src.heatsink_rth_c_per_w is not None
+                    else None
+                )
+                if hs_rth is not None and (hs_rth < 0.0 or not math.isfinite(hs_rth)):
+                    raise ValueError(
+                        f"HeatSourceSpec {src.name!r} heatsink_rth_c_per_w must be "
+                        "non-negative finite."
+                    )
+                if theta_jc is not None and hs_rth is not None and (theta_jc + hs_rth) <= 0.0:
+                    raise ValueError(
+                        f"HeatSourceSpec {src.name!r} theta_jc_c_per_w + heatsink_rth_c_per_w "
+                        "must be positive."
+                    )
+
+                coupling_region = src.epad_region if src.epad_region is not None else src.region
+                coupling_mask = _terminal_to_mask(coupling_region, x_arr, y_arr, dx_mm, dy_mm)
+                n_cells = int(np.count_nonzero(coupling_mask))
+                if n_cells == 0:
+                    raise ValueError(
+                        f"HeatSourceSpec {src.name!r} on layer {src.layer!r} does not overlap grid."
+                    )
+                cell_ids = node_id[l_i, coupling_mask]
+
+                if src.body_area_mm2 is not None and float(src.body_area_mm2) > 0.0:
+                    body_area_m2 = float(src.body_area_mm2) * 1.0e-6
+                else:
+                    if src.epad_region is not None:
+                        body_mask = _terminal_to_mask(src.region, x_arr, y_arr, dx_mm, dy_mm)
+                        n_body_cells = int(np.count_nonzero(body_mask)) or n_cells
+                    else:
+                        n_body_cells = n_cells
+                    body_area_m2 = _infer_region_area_m2(src.region, n_body_cells, cell_area_m2)
+
+                g_jb = 1.0 / theta_jb
+                g_cell = g_jb / float(n_cells)
+                j_node_idx = n_grid + len(junction_specs)
+                junction_specs.append(
+                    _JunctionNodeSpec(
+                        refdes=src.name,
+                        layer=src.layer,
+                        layer_idx=l_i,
+                        node_idx=j_node_idx,
+                        power_w=float(src.power_w),
+                        theta_jb_c_per_w=theta_jb,
+                        theta_jc_c_per_w=theta_jc,
+                        heatsink_rth_c_per_w=hs_rth,
+                        tj_max_c=float(src.tj_max_c) if src.tj_max_c is not None else None,
+                        body_area_m2=body_area_m2,
+                        cell_ids=cell_ids,
+                        g_jb=g_jb,
+                        g_cell=g_cell,
+                    )
+                )
+            else:
+                mask = _terminal_to_mask(src.region, x_arr, y_arr, dx_mm, dy_mm)
+                n_cells = int(np.count_nonzero(mask))
+                if n_cells == 0:
+                    raise ValueError(
+                        f"HeatSourceSpec {src.name!r} on layer {src.layer!r} does not overlap grid."
+                    )
+                device_power_map_w[l_i, mask] += float(src.power_w) / float(n_cells)
+                surface_specs.append(
+                    _SurfaceDeviceSpec(
+                        refdes=src.name,
+                        layer=src.layer,
+                        layer_idx=l_i,
+                        power_w=float(src.power_w),
+                        theta_ja_c_per_w=(
+                            float(src.theta_ja_c_per_w)
+                            if src.theta_ja_c_per_w is not None
+                            else None
+                        ),
+                        tj_max_c=float(src.tj_max_c) if src.tj_max_c is not None else None,
+                        cell_ids=node_id[l_i, mask],
+                    )
+                )
+
+        n_total = n_grid + len(junction_specs)
 
         u_x = node_id[:, :, :-1].ravel()
         v_x = node_id[:, :, 1:].ravel()
@@ -676,11 +1116,13 @@ class CachedThermalModel:
         g_y = (2.0 * kt_y1 * kt_y2 / np.maximum(kt_y1 + kt_y2, 1.0e-30)) * (dx_m / dy_m)
 
         if n_layers >= 2:
-            k_z_layer = f_cu * mats.k_cu_w_per_mk + (1.0 - f_cu) * mats.k_fr4_z_w_per_mk
+            k_z_layer = (
+                f_cu * k_cu_arr[:, None, None] + (1.0 - f_cu) * k_diel_z_arr[:, None, None]
+            )
             t_diel_gap = np.maximum(dz_m - 0.5 * (t_cu[:-1] + t_cu[1:]), 1.0e-6)
             r_z_cell = (
                 (0.5 * t_cu[:-1, None, None]) / (k_z_layer[:-1] * cell_area_m2)
-                + (t_diel_gap[:, None, None]) / (mats.k_fr4_z_w_per_mk * cell_area_m2)
+                + (t_diel_gap[:, None, None]) / (k_diel_z_arr[:-1, None, None] * cell_area_m2)
                 + (0.5 * t_cu[1:, None, None]) / (k_z_layer[1:] * cell_area_m2)
             )
             g_z_grid = 1.0 / r_z_cell
@@ -714,9 +1156,18 @@ class CachedThermalModel:
             v_z = np.zeros(0, dtype=np.int64)
             g_z = np.zeros(0, dtype=np.float64)
 
-        all_u = np.concatenate([u_x, u_y, u_z])
-        all_v = np.concatenate([v_x, v_y, v_z])
-        all_g = np.concatenate([g_x, g_y, g_z])
+        edge_u_parts = [u_x, u_y, u_z]
+        edge_v_parts = [v_x, v_y, v_z]
+        edge_g_parts = [g_x, g_y, g_z]
+        for junc in junction_specs:
+            n_c = len(junc.cell_ids)
+            edge_u_parts.append(np.full(n_c, junc.node_idx, dtype=np.int64))
+            edge_v_parts.append(junc.cell_ids)
+            edge_g_parts.append(np.full(n_c, junc.g_cell, dtype=np.float64))
+
+        all_u = np.concatenate(edge_u_parts)
+        all_v = np.concatenate(edge_v_parts)
+        all_g = np.concatenate(edge_g_parts)
 
         base_diag = np.zeros(n_total, dtype=np.float64)
         np.add.at(base_diag, all_u, all_g)
@@ -756,6 +1207,9 @@ class CachedThermalModel:
             min_hotspot_separation_mm=min_sep,
             solver=solver,
             amg_threshold=amg_threshold,
+            k_diel_z_bot=float(k_diel_z_arr[0]),
+            junction_specs=tuple(junction_specs),
+            surface_specs=tuple(surface_specs),
         )
 
     def solve_with_joule(
@@ -777,8 +1231,15 @@ class CachedThermalModel:
                 )
             power_map_w += j_map
 
-        total_power_w = float(np.sum(power_map_w))
-        rhs = power_map_w.ravel()
+        n_junc = len(self.junction_specs)
+        rhs_grid = power_map_w.ravel()
+        if n_junc > 0:
+            rhs_junc = np.array([j.power_w for j in self.junction_specs], dtype=np.float64)
+            rhs = np.concatenate([rhs_grid, rhs_junc])
+            total_power_w = float(np.sum(power_map_w)) + float(np.sum(rhs_junc))
+        else:
+            rhs = rhs_grid
+            total_power_w = float(np.sum(power_map_w))
 
         if initial_temp_c is not None and np.asarray(initial_temp_c).shape == (
             self.n_layers,
@@ -790,6 +1251,11 @@ class CachedThermalModel:
             temp_c = np.full(
                 (self.n_layers, self.ny, self.nx), self.ambient_temp_c, dtype=np.float64
             )
+
+        junc_temp_c = np.full(n_junc, self.ambient_temp_c, dtype=np.float64)
+        case_temp_c = np.full(n_junc, self.ambient_temp_c, dtype=np.float64)
+        g_top_arr = np.zeros(n_junc, dtype=np.float64)
+        r_top_amb_arr = np.full(n_junc, math.inf, dtype=np.float64)
 
         mats = self.materials
         n_rad_loops = rad_max_iter if mats.include_radiation else 1
@@ -857,7 +1323,7 @@ class CachedThermalModel:
 
             if self.n_layers == 1:
                 t_sub = mm_to_m(self.default_board_thickness_mm)
-                r_sub = t_sub / (mats.k_fr4_z_w_per_mk * self.cell_area_m2)
+                r_sub = t_sub / (self.k_diel_z_bot * self.cell_area_m2)
                 g_bot = 1.0 / (r_sub + 1.0 / np.maximum(h_bot_surf, 1.0e-30))
             else:
                 g_bot = h_bot_surf
@@ -865,25 +1331,159 @@ class CachedThermalModel:
             np.add.at(diag, self.top_ids, h_top.ravel())
             np.add.at(diag, self.bot_ids, g_bot.ravel())
 
+            # Couple 2R junction nodes to ambient via top-side conductance G_top.
+            for k, junc in enumerate(self.junction_specs):
+                if junc.theta_jc_c_per_w is not None:
+                    if junc.heatsink_rth_c_per_w is not None:
+                        r_top_amb = junc.heatsink_rth_c_per_w
+                        g_top = 1.0 / (junc.theta_jc_c_per_w + r_top_amb)
+                    else:
+                        h_rad_case = (
+                            float(
+                                linearized_radiation_h(
+                                    case_temp_c[k], self.ambient_temp_c, mats.emissivity
+                                )
+                            )
+                            if mats.include_radiation
+                            else 0.0
+                        )
+                        is_bot = self.n_layers > 1 and junc.layer_idx == self.n_layers - 1
+                        if temp_dep_conv:
+                            case_orient = bot_orient if is_bot else top_orient
+                            h_conv_case = float(
+                                ipc2152_natural_convection_h(
+                                    case_temp_c[k] - self.ambient_temp_c,
+                                    conv_len_m,
+                                    case_orient,
+                                    ambient_temp_c=self.ambient_temp_c,
+                                )
+                            )
+                        else:
+                            h_conv_case = (
+                                mats.h_conv_bottom_w_per_m2k
+                                if is_bot
+                                else mats.h_conv_top_w_per_m2k
+                            )
+                        h_eff_case = h_conv_case + h_rad_case
+                        if junc.body_area_m2 > 0.0 and h_eff_case > 0.0:
+                            r_top_amb = 1.0 / (junc.body_area_m2 * h_eff_case)
+                            g_top = 1.0 / (junc.theta_jc_c_per_w + r_top_amb)
+                        else:
+                            r_top_amb = math.inf
+                            g_top = 0.0
+                elif junc.heatsink_rth_c_per_w is not None and junc.heatsink_rth_c_per_w > 0.0:
+                    r_top_amb = junc.heatsink_rth_c_per_w
+                    g_top = 1.0 / r_top_amb
+                else:
+                    r_top_amb = math.inf
+                    g_top = 0.0
+
+                r_top_amb_arr[k] = r_top_amb
+                g_top_arr[k] = g_top
+                diag[junc.node_idx] += g_top
+
             mat_csr = coo_matrix(
                 (np.concatenate([diag, self.off_vals]), (self.mat_rows, self.mat_cols)),
                 shape=(self.n_total, self.n_total),
             ).tocsr()
 
+            x0_vec = (
+                np.concatenate(
+                    [(temp_c - self.ambient_temp_c).ravel(), junc_temp_c - self.ambient_temp_c]
+                )
+                if n_junc > 0
+                else (temp_c - self.ambient_temp_c).ravel()
+            )
             delta_t_flat, solver_used, residual_norm = self._spd_solver.solve(
                 mat_csr,
                 rhs,
                 solver=self.solver,
                 amg_threshold=self.amg_threshold,
-                x0=(temp_c - self.ambient_temp_c).ravel(),
+                x0=x0_vec,
             )
-            next_temp_c = self.ambient_temp_c + delta_t_flat.reshape(
+            next_temp_c = self.ambient_temp_c + delta_t_flat[: self.n_grid].reshape(
                 (self.n_layers, self.ny, self.nx)
             )
             max_diff = float(np.max(np.abs(next_temp_c - temp_c)))
             temp_c = next_temp_c
+
+            if n_junc > 0:
+                next_junc_temp_c = self.ambient_temp_c + delta_t_flat[self.n_grid :]
+                junc_diff = float(np.max(np.abs(next_junc_temp_c - junc_temp_c)))
+                max_diff = max(max_diff, junc_diff)
+                junc_temp_c = next_junc_temp_c
+                for k, junc in enumerate(self.junction_specs):
+                    if junc.theta_jc_c_per_w is not None and math.isfinite(r_top_amb_arr[k]):
+                        denom = junc.theta_jc_c_per_w + r_top_amb_arr[k]
+                        frac = r_top_amb_arr[k] / denom if denom > 0.0 else 1.0
+                        case_temp_c[k] = self.ambient_temp_c + (
+                            junc_temp_c[k] - self.ambient_temp_c
+                        ) * frac
+                    else:
+                        case_temp_c[k] = junc_temp_c[k]
+
             if not nonlinear_bc or max_diff <= rad_tol_c:
                 break
+
+        temp_flat = temp_c.ravel()
+        out_power_map_w = power_map_w.copy()
+        out_power_flat = out_power_map_w.ravel()
+        device_results: list[DeviceThermalResult] = []
+
+        for k, junc in enumerate(self.junction_specs):
+            t_j = float(junc_temp_c[k])
+            t_b_cells = temp_flat[junc.cell_ids]
+            t_board_eff = float(np.mean(t_b_cells))
+            q_cells = junc.g_cell * (t_j - t_b_cells)
+            np.add.at(out_power_flat, junc.cell_ids, q_cells)
+            heat_to_board_w = float(junc.g_jb * (t_j - t_board_eff))
+            heat_to_top_w = float(g_top_arr[k] * (t_j - self.ambient_temp_c))
+            ratio = heat_to_board_w / junc.power_w if junc.power_w > 0.0 else 1.0
+            margin_c = (junc.tj_max_c - t_j) if junc.tj_max_c is not None else None
+            over_temp = bool(junc.tj_max_c is not None and t_j > junc.tj_max_c)
+            device_results.append(
+                DeviceThermalResult(
+                    refdes=junc.refdes,
+                    layer=junc.layer,
+                    power_w=junc.power_w,
+                    board_temp_c=t_board_eff,
+                    junction_temp_c=t_j,
+                    tj_max_c=junc.tj_max_c,
+                    margin_c=margin_c,
+                    over_temp=over_temp,
+                    heat_to_board_w=heat_to_board_w,
+                    heat_to_top_w=heat_to_top_w,
+                    heat_to_board_ratio=ratio,
+                    model_kind="2r",
+                )
+            )
+
+        for surf in self.surface_specs:
+            t_board_eff = float(np.mean(temp_flat[surf.cell_ids]))
+            if surf.theta_ja_c_per_w is not None and surf.theta_ja_c_per_w > 0.0:
+                t_j = float(self.ambient_temp_c + surf.power_w * surf.theta_ja_c_per_w)
+            else:
+                t_j = t_board_eff
+            margin_c = (surf.tj_max_c - t_j) if surf.tj_max_c is not None else None
+            over_temp = bool(surf.tj_max_c is not None and t_j > surf.tj_max_c)
+            device_results.append(
+                DeviceThermalResult(
+                    refdes=surf.refdes,
+                    layer=surf.layer,
+                    power_w=surf.power_w,
+                    board_temp_c=t_board_eff,
+                    junction_temp_c=t_j,
+                    tj_max_c=surf.tj_max_c,
+                    margin_c=margin_c,
+                    over_temp=over_temp,
+                    heat_to_board_w=surf.power_w,
+                    heat_to_top_w=0.0,
+                    heat_to_board_ratio=1.0,
+                    model_kind="surface",
+                )
+            )
+
+        device_results.sort(key=lambda d: d.refdes)
 
         temp_rise_c = temp_c - self.ambient_temp_c
         peak_temp_c = float(np.max(temp_c))
@@ -898,7 +1498,7 @@ class CachedThermalModel:
             dy_mm=self.dy_mm,
             temperature_c=temp_c,
             ambient_temp_c=self.ambient_temp_c,
-            power_map_w=power_map_w,
+            power_map_w=out_power_map_w,
             top_n=self.top_n_hotspots,
             min_separation_mm=self.min_hotspot_separation_mm,
         )
@@ -913,7 +1513,7 @@ class CachedThermalModel:
             ambient_temp_c=self.ambient_temp_c,
             temperature_c=temp_c,
             temp_rise_c=temp_rise_c,
-            power_map_w=power_map_w,
+            power_map_w=out_power_map_w,
             total_power_w=total_power_w,
             peak_temp_c=peak_temp_c,
             peak_temp_rise_c=peak_temp_rise_c,
@@ -922,6 +1522,7 @@ class CachedThermalModel:
             solver_used=solver_used,
             residual_norm=residual_norm,
             radiation_iterations=rad_iters,
+            device_results=device_results,
         )
 
 
@@ -1459,6 +2060,8 @@ def solve_coupled_electro_thermal_from_board(
         board, default_board_thickness_mm=default_board_thickness_mm
     )
     device_power_w = float(sum(max(hs.power_w, 0.0) for hs in all_heat_sources))
+    eff_mats = materials or ThermalMaterialProps()
+    layer_k_map = _extract_stackup_layer_thermal_k(board, ir_cold.layer_names, eff_mats)
 
     th_layers = [
         ThermalLayerSpec(
@@ -1466,6 +2069,9 @@ def solve_coupled_electro_thermal_from_board(
             copper_thickness_m=thick,
             copper_fill=board_fill[i],
             z_mm=z_map.get(name, z_val),
+            k_cu_w_per_mk=layer_k_map.get(name, (None, None, None))[0],
+            k_diel_xy_w_per_mk=layer_k_map.get(name, (None, None, None))[1],
+            k_diel_z_w_per_mk=layer_k_map.get(name, (None, None, None))[2],
         )
         for i, (name, thick, z_val) in enumerate(
             zip(

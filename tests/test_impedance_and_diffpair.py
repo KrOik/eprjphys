@@ -299,7 +299,7 @@ def test_scan_synthetic_board_catches_all_violations() -> None:
     sdio = se["SDIO_CLK"]
     assert not sdio.passed and sdio.max_step_ohm > 15.0
     assert sdio.worst_point_mm == pytest.approx((15.0, 20.0))
-    assert "step" in sdio.note
+    assert "突变" in sdio.note
 
     # (c) PCIe skew violation.
     pcie = dp["PCIE_TX0"]
@@ -310,7 +310,7 @@ def test_scan_synthetic_board_catches_all_violations() -> None:
     assert pcie.length_skew_mm == pytest.approx(10.0)
     assert pcie.delay_skew_ps > pcie.max_skew_ps == 15.0
     assert pcie.coupled_ratio == pytest.approx(1.0)
-    assert not pcie.passed and "skew" in pcie.note
+    assert not pcie.passed and "延时差" in pcie.note
 
     # (d) USB gap widening / uncoupled violation (lengths matched).
     usb = dp["USB"]
@@ -321,7 +321,7 @@ def test_scan_synthetic_board_catches_all_violations() -> None:
     # Mean gap over coupled samples: 0.1 mm parallel run plus the flare inside the window.
     assert usb.gap_mm is not None and 0.1 <= usb.gap_mm < 0.6
     assert usb.z_diff_ohm > usb.target_z_diff_ohm * 1.1
-    assert not usb.passed and "coupled" in usb.note
+    assert not usb.passed and "并行" in usb.note
 
     # Good ETH pair.
     eth = dp["ETH_TX"]
@@ -349,7 +349,7 @@ def test_scan_explicit_nets_and_top_n() -> None:
     tight = _scan(board, top_n=1)
     assert len(tight.single_ended_checks) == 1 and len(tight.diff_pair_checks) == 1
     assert tight.violations_count == 4
-    assert "omitted" in tight.note
+    assert "未列出" in tight.note
 
     relaxed = _scan(board, max_skew_ps=100.0, nets=["PCIE_TX0_P", "PCIE_TX0_N"])
     assert relaxed.diff_pair_checks[0].passed
@@ -517,11 +517,11 @@ def test_incomplete_diff_pair_unrouted_mate_not_failing_se() -> None:
     for net in ("DS5_DP", "PCIE_TX1_P"):
         chk = by_net[net]
         assert chk.passed is True
-        assert "incomplete differential pair (mate unrouted)" in chk.note
+        assert "差分对不完整" in chk.note
 
     step_chk = by_net["STEP_DP"]
     assert step_chk.passed is False
-    assert "incomplete differential pair (mate unrouted)" in step_chk.note
-    assert "step" in step_chk.note
+    assert "差分对不完整" in step_chk.note
+    assert "突变" in step_chk.note
     assert report.violations_count == 1
 

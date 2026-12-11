@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from eprjphys.core.envelope import unpack_envelope
 from eprjphys.server.http_bridge import create_bridge_server
+from eprjphys.vcs.store import HardwareRepo
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -916,3 +917,128 @@ def test_vcs_diff_and_ci_run_auto_discover_manifest_and_intent(tmp_path: Path) -
         metrics_override = {item["metric"] for item in diff_override["physics_attribution"]}
         assert "ir_drop_mv" in metrics_override
         assert "peak_temp_c" not in metrics_override
+
+
+def test_managed_workspace_auto_sync_and_board_token_fallback(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Zero-config flow: /inspect syncs managed workspace & /ci/run+/vcs/* use board_token."""
+    import base64
+
+    ws_root = tmp_path / "managed_workspaces"
+    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(ws_root))
+
+    with _running_bridge(tmp_path) as base_url:
+        # 1) /health exposes default_owner
+        with urllib.request.urlopen(f"{base_url}/health", timeout=10) as resp:
+            health = json.loads(resp.read().decode("utf-8"))
+        assert health["ok"] is True
+        assert isinstance(health.get("default_owner"), str)
+        assert health["default_owner"].startswith("human:")
+
+        # 2) /api/v1/inspect syncs managed workspace deterministically
+        b64 = base64.b64encode(KICAD_BASE_BOARD.encode("utf-8")).decode("ascii")
+        st, _, inspected = _post_json(
+            base_url,
+            "/api/v1/inspect",
+            {
+                "filename": "power_ctrl.kicad_pcb",
+                "content_base64": b64,
+                "project_uuid": "proj-uuid-1234",
+                "project_name": "PowerCtrl",
+                "document_uuid": "doc-uuid-5678",
+            },
+        )
+        assert st == 200
+        board_token = inspected["board_token"]
+        ws = inspected["workspace"]
+        assert ws["managed"] is True
+        assert ws["project_name"] == "PowerCtrl"
+        assert ws["vcs_initialized"] is True
+        repo = HardwareRepo(ws["repo_root"])
+        (baseline,) = repo.log(limit=1)
+        assert baseline["message"].startswith("自动基线：首次读取")
+        assert Path(ws["repo_root"]).is_dir()
+        assert Path(ws["board_path"]).is_file()
+        assert Path(ws["repo_root"]).parent == ws_root.resolve()
+
+        # 3) /api/v1/ci/run works with ONLY board_token (no manual board_path or repo_root)
+        st, _, ci_resp = _post_json(
+            base_url,
+            "/api/v1/ci/run",
+            {
+                "board_token": board_token,
+                "target": "pr-fast",
+            },
+        )
+        assert st == 200
+        assert ci_resp["ok"] is True
+        assert ci_resp["report"]["target"] == "pr-fast"
+
+        # Re-reading identical bytes retains the first snapshot.
+        st, _, repeated = _post_json(
+            base_url,
+            "/api/v1/inspect",
+            {
+                "filename": "power_ctrl.kicad_pcb",
+                "content_base64": b64,
+                "project_uuid": "proj-uuid-1234",
+                "project_name": "PowerCtrl",
+                "document_uuid": "doc-uuid-5678",
+            },
+        )
+        assert st == 200
+        assert repeated["workspace"] == ws
+        assert len(repo.log()) == 1
+
+        # 4) /api/v1/vcs/init + commit + status work via board_token fallback
+        st, _, init_resp = _post_json(
+            base_url,
+            "/api/v1/vcs/init",
+            {"board_token": board_token},
+        )
+        assert st == 200
+        assert init_resp["ok"] is True
+
+        st, _, commit_resp = _post_json(
+            base_url,
+            "/api/v1/vcs/commit",
+            {
+                "board_token": board_token,
+                "message": "auto-synced snapshot",
+                "author": health["default_owner"],
+            },
+        )
+        assert st == 200
+        assert commit_resp["ok"] is True
+        assert commit_resp["commit"]["commit_id"]
+
+        st, _, status_resp = _post_json(
+            base_url,
+            "/api/v1/vcs/status",
+            {"board_token": board_token},
+        )
+        assert st == 200
+        assert status_resp["initialized"] is True
+        assert status_resp["head_commit"] is not None
+        assert status_resp["board_status"]["state"] == "clean"
+
+
+def test_inspect_workspace_failure_keeps_board_available(tmp_path: Path, monkeypatch: Any) -> None:
+    import base64
+
+    unusable = tmp_path / "workspaces"
+    unusable.write_text("file, not a directory", encoding="utf-8")
+    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(unusable))
+    with _running_bridge(tmp_path) as base_url:
+        status, _, body = _post_json(
+            base_url,
+            "/api/v1/inspect",
+            {
+                "filename": "power.kicad_pcb",
+                "content_base64": base64.b64encode(KICAD_BASE_BOARD.encode()).decode(),
+            },
+        )
+    assert status == 200, body
+    assert body["board_token"] and body["workspace_error"]
+    assert "workspace" not in body

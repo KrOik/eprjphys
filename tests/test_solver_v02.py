@@ -539,9 +539,11 @@ def test_roi_refinement_straight_trace_conserves_current() -> None:
     n_rows = int(np.count_nonzero(fine.active_mask[0, :, col]))
     expect_j = 3.0 / (n_rows * roi.fine_dx_mm * T_1OZ * 1e3)
     assert roi.fine_peak_j_a_per_mm2 == pytest.approx(expect_j, rel=1e-6)
-    # Finer grid resolves the 1 mm trace better than the bloated 1.5 mm coarse raster.
+    # The coarse raster of the 1 mm trace is 1.5 mm tall, but width-true conductance scaling
+    # keeps its current density at the analytical value; the fine grid stays within ~10 %.
     exact_j = 3.0 / (1.0 * T_1OZ * 1e3)
-    assert abs(roi.fine_peak_j_a_per_mm2 - exact_j) < abs(roi.coarse_peak_j_a_per_mm2 - exact_j)
+    assert roi.coarse_peak_j_a_per_mm2 == pytest.approx(exact_j, rel=0.05)
+    assert roi.fine_peak_j_a_per_mm2 == pytest.approx(exact_j, rel=0.10)
     # Drops stay referenced to the 5 V coarse source and are of the same magnitude.
     assert roi.coarse_max_drop_v > 0.0
     assert roi.fine_max_drop_v == pytest.approx(roi.coarse_max_drop_v, rel=0.25)

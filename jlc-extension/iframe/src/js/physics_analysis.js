@@ -86,12 +86,9 @@
       state.activeMode = 'drop_mv';
       syncModeTabs();
     }
+    // Patches start unselected: the user opts in to every board modification.
     state.selectedPatchIds = new Set();
-    for (const p of (data.patches || [])) {
-      if (p.native_supported && !state.appliedPatchIds.has(p.patch_id)) {
-        state.selectedPatchIds.add(p.patch_id);
-      }
-    }
+    state.patchApplyConfirmPending = false;
 
     renderKpis();
     renderLayerTabs();
@@ -107,6 +104,10 @@
     });
 
     if (o.silentBanner) return;
+    if (state.workspaceError) {
+      showBanner(state.workspaceError, 'warn', { detail: state.workspaceErrorDetail });
+      return;
+    }
 
     const skipNote = Array.isArray(s.skipped_sinks) && s.skipped_sinks.length > 0
       ? '（已自动跳过 ' + s.skipped_sinks.length + ' 个未连通测试点/悬空焊盘）'
@@ -117,7 +118,7 @@
     const loopNote = s.loop_drop_mv != null && Number.isFinite(Number(s.loop_drop_mv))
       ? ' · 回路总压降 ' + fmtNum(s.loop_drop_mv, 1) + ' mV'
       : '';
-    const roiNote = data.roi_refinement ? ' · 已完成热点 ROI 加密' : '';
+    const roiNote = data.roi_refinement ? ' · 已完成热点区域精算' : '';
     const sourceTag = origin === 'client'
       ? '本地缓存命中'
       : (origin === 'server_memory' || origin === 'server_disk')
@@ -136,9 +137,9 @@
 
   async function handleAnalyze(opts) {
     const forceRefresh = Boolean(opts && opts.forceRefresh);
-    if (state.txRunning) return;
+    if (state.txRunning || state.analysisRun) return;
     if (!state.boardToken) {
-      showBanner('请先点击左上角「读取当前 PCB」或「打开本地文件...」导入工程。', 'warn');
+      showBanner('请先点击「读取当前 PCB」或「打开本地文件...」导入工程。', 'warn');
       return;
     }
     const net = $('railSelect').value;
@@ -182,13 +183,21 @@
     }
 
     const reqGen = ++state.requestGen;
+    const run = { controller: new AbortController(), started: Date.now() };
+    state.analysisRun = run;
+    const tick = () => {
+      const button = $('btnPhysicsPrimary');
+      if (button) button.textContent = analysisProgressLabel(run);
+    };
+    const ticker = setInterval(tick, 1000);
     $('btnAnalyze').disabled = true;
     $('btnForceRefresh').disabled = true;
     state.activeBusyTasks += 1;
+    AppStore.refresh();
     const modeTags = [];
     if (coupled) modeTags.push('含温升');
     if (includeLoopGnd) modeTags.push('回路压降');
-    if (roiZoom) modeTags.push('ROI加密');
+    if (roiZoom) modeTags.push('热点区域精算');
     showBanner(
       (forceRefresh ? '正在强制重新计算' : '正在检查') + '「' + net + '」' +
       (modeTags.length ? '（' + modeTags.join(' + ') + '）' : '') + '，请稍候...',
@@ -213,7 +222,7 @@
         },
         overrides
       );
-      return await bridgeRequest('/api/v1/analyze', 'POST', payload);
+      return await bridgeRequest('/api/v1/analyze', 'POST', payload, { signal: run.controller.signal });
     };
 
     try {
@@ -221,25 +230,30 @@
       try {
         data = await runRequest();
       } catch (firstErr) {
+        if (run.controller.signal.aborted || reqGen !== state.requestGen) return;
         // Transparently auto-recover once if bridge restarted and lost board_token
         const isMissingToken = firstErr && (
           firstErr.error_code === 'BOARD_TOKEN_NOT_FOUND' ||
           firstErr.error_type === 'BoardTokenNotFoundError' ||
           firstErr.httpStatus === 404
         );
-        if (isMissingToken && state.lastUpload && state.lastUpload.base64) {
+        if (isMissingToken && state.lastUpload && (state.lastUpload.base64 || state.lastUpload.sample)) {
           showBanner('检测到本地引擎已重启，正在自动重新同步当前 PCB 工程...', 'info');
           await inspectBoardBase64(state.lastUpload.filename, state.lastUpload.base64, {
             silent: true,
             keepAnalysis: true,
             keepGen: true,
+            sample: state.lastUpload.sample,
+            identity: state.lastUpload.identity,
+            signal: run.controller.signal,
           });
+          if (run.controller.signal.aborted || reqGen !== state.requestGen) return;
           data = await runRequest();
         } else {
           throw firstErr;
         }
       }
-      if (reqGen !== state.requestGen) {
+      if (run.controller.signal.aborted || reqGen !== state.requestGen) {
         return; // Stale response from an earlier board/request
       }
 
@@ -257,17 +271,30 @@
       applyAnalysisResult(data, origin, net, coupled);
       otaController.confirmTask();
     } catch (err) {
-      if (reqGen !== state.requestGen) return;
+      if (run.controller.signal.aborted || reqGen !== state.requestGen) return;
       const extraOpts = (err && (err.error_code === 'BOARD_TOKEN_NOT_FOUND' || err.httpStatus === 404))
         ? { actionLabel: '重新读取 PCB', onAction: handleReadCurrentPcb }
         : {};
       showErrorBanner(err, '检查未能完成', extraOpts);
     } finally {
+      clearInterval(ticker);
+      state.analysisRun = null;
       state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
       if (!state.txRunning && reqGen === state.requestGen) {
         $('btnAnalyze').disabled = !state.boardToken || state.rails.length === 0;
         $('btnForceRefresh').disabled = !state.boardToken || state.rails.length === 0;
       }
+      AppStore.refresh();
     }
   }
 
+
+  function analysisProgressLabel(run) {
+    return '求解中… ' + Math.floor((Date.now() - run.started) / 1000) + ' s';
+  }
+
+  function cancelAnalysis() {
+    if (!state.analysisRun) return;
+    state.analysisRun.controller.abort();
+    showBanner('已取消等待。可以调整条件后重新运行检查。', 'info');
+  }

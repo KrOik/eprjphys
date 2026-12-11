@@ -102,6 +102,9 @@ class PatchConstraints:
     allow_inner_plane_antipad: bool = True
     grid_snap_mil: float = 1.0
     widen_factor: float = 1.5
+    # Widen until the hotspot current density reaches this value (mirrors the report layer's
+    # PHY_CURRENT_DENSITY warning limit; patching must not import report).
+    widen_target_j_a_per_mm2: float | None = 30.0
     max_trace_width_mm: float = 3.0
     min_trace_widen_delta_mm: float = 0.05
     thermal_via_drill_mm: float = 0.30
@@ -858,11 +861,15 @@ def generate_additive_patches(
         if trace_key in widened_traces:
             continue
 
-        desired = (
-            min(hs.suggested_width_mm, cfg.max_trace_width_mm)
-            if hs.suggested_width_mm is not None
-            else min(trace.width_mm * cfg.widen_factor, cfg.max_trace_width_mm)
-        )
+        if hs.suggested_width_mm is not None:
+            desired = min(hs.suggested_width_mm, cfg.max_trace_width_mm)
+        else:
+            desired = trace.width_mm * cfg.widen_factor
+            target_j = cfg.widen_target_j_a_per_mm2
+            if target_j and hs.current_density_a_per_mm2 > target_j:
+                # Same current through a wider strip: J scales with 1 / width.
+                desired = max(desired, trace.width_mm * hs.current_density_a_per_mm2 / target_j)
+            desired = min(desired, cfg.max_trace_width_mm)
         span_w = desired - trace.width_mm
         trial_widths = [
             snap_mm_to_mil_grid(desired, cfg.grid_snap_mil),

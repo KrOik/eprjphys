@@ -70,12 +70,18 @@ from eprjphys.core.payload import (
     truncate_top_n,
     via_sort_key,
 )
+from eprjphys.core.stackup_presets import (
+    apply_stackup_preset,
+    detect_stackup_preset,
+    list_stackup_presets,
+)
 from eprjphys.core.units import MIL_TO_MM, mm_to_m, oz_to_m
 from eprjphys.patching.gate import GateOutcome, PatchGate
 from eprjphys.patching.generator import (
     DowngradedRecommendation,
     IrDropHotspot,
     OverloadedViaSpec,
+    PatchConstraints,
     PatchGenerationResult,
     generate_additive_patches,
 )
@@ -87,6 +93,7 @@ from eprjphys.patching.virtual_apply import VirtualPatchSummary, apply_patches_t
 from eprjphys.report.board_diff import compute_board_diff, render_board_diff_markdown
 from eprjphys.report.html_report import (
     BeforeAfterComparison,
+    DeviceJunctionTableRow,
     DiffPairTableRow,
     HotspotEntry,
     HtmlReportData,
@@ -99,6 +106,12 @@ from eprjphys.report.html_report import (
     write_interactive_html_report,
 )
 from eprjphys.solvers.analytical import trace_ir_drop_and_power
+from eprjphys.solvers.benchmark_reference import (
+    evaluate_calibration_suite,
+    load_reference_bundle_json,
+    run_2r_junction_calibration,
+    run_jlc_impedance_calibration,
+)
 from eprjphys.solvers.dc_ir import solve_dc_ir_grid
 from eprjphys.solvers.dc_ir_25d import (
     DcIr25DResult,
@@ -106,7 +119,12 @@ from eprjphys.solvers.dc_ir_25d import (
     solve_dc_ir_from_board,
 )
 from eprjphys.solvers.electro_thermal import solve_coupled_electro_thermal
-from eprjphys.solvers.impedance import BoardImpedanceReport, scan_board_impedance
+from eprjphys.solvers.impedance import (
+    BoardImpedanceReport,
+    calculate_jlc_impedance,
+    scan_board_impedance,
+    solve_jlc_trace_width,
+)
 from eprjphys.solvers.return_path import BoardReturnPathReport, scan_board_return_paths
 from eprjphys.solvers.thermal_25d import (
     CoupledElectroThermal25DResult,
@@ -141,6 +159,18 @@ def compute_geometry_hash(board: BoardGeometry) -> str:
             layer.kind,
             round(float(layer.thickness_m), 9),
             layer.material,
+            round(float(layer.permittivity), 6) if layer.permittivity is not None else None,
+            round(float(layer.loss_tangent), 6) if layer.loss_tangent is not None else None,
+            (
+                round(float(layer.thermal_k_xy_w_per_mk), 6)
+                if layer.thermal_k_xy_w_per_mk is not None
+                else None
+            ),
+            (
+                round(float(layer.thermal_k_z_w_per_mk), 6)
+                if layer.thermal_k_z_w_per_mk is not None
+                else None
+            ),
         ]
         for layer in sorted(board.stackup, key=lambda item: (item.index, item.name))
     ]
@@ -216,6 +246,7 @@ def compute_geometry_hash(board: BoardGeometry) -> str:
 
     canonical = {
         "stackup": stackup,
+        "stackup_preset": board.stackup_preset,
         "nets": nets,
         "polygons": polygons,
         "traces": traces,
@@ -490,15 +521,35 @@ def intent_to_dict(
             "confirmed": bool(d.confirmed),
             "note": d.note if include_notes else "",
         }
+        if d.package_family and d.package_family.strip():
+            d_item["package_family"] = d.package_family.strip()
+        if d.theta_jb_c_per_w is not None:
+            d_item["theta_jb_c_per_w"] = quantize_float(d.theta_jb_c_per_w, PREC_TEMP_C)
+        if d.theta_jc_c_per_w is not None:
+            d_item["theta_jc_c_per_w"] = quantize_float(d.theta_jc_c_per_w, PREC_TEMP_C)
+        if d.heatsink_rth_c_per_w is not None:
+            d_item["heatsink_rth_c_per_w"] = quantize_float(d.heatsink_rth_c_per_w, PREC_TEMP_C)
+        if d.tj_max_c is not None:
+            d_item["tj_max_c"] = quantize_float(d.tj_max_c, PREC_TEMP_C)
+        if d.layer and d.layer.strip():
+            d_item["layer"] = d.layer.strip()
+        if d.footprint_size_mm is not None and len(d.footprint_size_mm) == 2:
+            d_item["footprint_size_mm"] = [
+                quantize_float(d.footprint_size_mm[0], PREC_MM),
+                quantize_float(d.footprint_size_mm[1], PREC_MM),
+            ]
         devices_list.append(d_item)
 
-    return {
+    out: dict[str, Any] = {
         "schema_version": intent.schema_version,
         "ambient_temp_c": _q0(intent.ambient_temp_c, PREC_TEMP_C),
         "ground_nets": sorted(dict.fromkeys(intent.ground_nets)),
         "rails": rails_list,
         "devices": devices_list,
     }
+    if intent.stackup_preset and intent.stackup_preset.strip():
+        out["stackup_preset"] = intent.stackup_preset.strip()
+    return out
 
 
 def intent_from_dict(
@@ -606,18 +657,43 @@ def intent_from_dict(
             }
             if raw_d.get("note"):
                 dkw["note"] = str(raw_d["note"])
+            raw_pkg = raw_d.get("package_family")
+            if isinstance(raw_pkg, str) and raw_pkg.strip():
+                dkw["package_family"] = raw_pkg.strip()
+            for fkey in (
+                "theta_jb_c_per_w",
+                "theta_jc_c_per_w",
+                "heatsink_rth_c_per_w",
+                "tj_max_c",
+            ):
+                if raw_d.get(fkey) is not None:
+                    dkw[fkey] = float(raw_d[fkey])
+            raw_layer = raw_d.get("layer")
+            if isinstance(raw_layer, str) and raw_layer.strip():
+                dkw["layer"] = raw_layer.strip()
+            raw_fp = raw_d.get("footprint_size_mm")
+            if isinstance(raw_fp, (list, tuple)) and len(raw_fp) == 2:
+                dkw["footprint_size_mm"] = (float(raw_fp[0]), float(raw_fp[1]))
             # Filter to accepted fields for forward/backward compatibility.
             dkw = {k: v for k, v in dkw.items() if k in dev_fields}
             devices_out.append(DevicePowerIntent(**dkw))
     elif base_intent is not None:
         devices_out = list(base_intent.devices)
 
+    raw_preset = data.get(
+        "stackup_preset",
+        base_intent.stackup_preset if base_intent else None,
+    )
+    stackup_preset = (
+        str(raw_preset).strip() if isinstance(raw_preset, str) and raw_preset.strip() else None
+    )
     intent = PowerIntent(
         schema_version=schema_version,
         ambient_temp_c=ambient_temp_c,
         ground_nets=list(dict.fromkeys(ground_nets)),
         rails=rails_out,
         devices=devices_out,
+        stackup_preset=stackup_preset,
     )
     return intent, extra_rail_fields
 
@@ -1343,6 +1419,7 @@ def run_board_analysis(
     gnd_net: str | None = None,
     roi_zoom: bool = False,
     roi_dx_mm: float | None = None,
+    stackup_preset: str | None = None,
     force_refresh: bool = False,
 ) -> BoardAnalysisBundle:
     """Run deterministic 2.5D DC IR + Via + optional Thermal / Return-Path / Loop / ROI analysis."""
@@ -1353,6 +1430,12 @@ def run_board_analysis(
             resolved_intent, _ = _safe_load_power_intent(intent_path)
         else:
             resolved_intent = draft_power_intent_from_board(board)
+
+    effective_preset = stackup_preset or (
+        resolved_intent.stackup_preset if resolved_intent is not None else None
+    )
+    if effective_preset:
+        board = apply_stackup_preset(board, effective_preset)
 
     target_net, srcs, snks, v_src, i_tot = resolve_rail_inputs(
         board,
@@ -1425,7 +1508,7 @@ def run_board_analysis(
             th_kwargs["sink_weights"] = eff_sink_weights
         if eff_dev_powers and solver_handles_dev_powers:
             th_kwargs["device_powers"] = eff_dev_powers
-        elif resolved_intent is not None and "intent" in th_sig and not heat_sources:
+        if resolved_intent is not None and "intent" in th_sig:
             th_kwargs["intent"] = resolved_intent
         if roi_zoom and "refine_hotspots" in th_sig:
             th_kwargs["refine_hotspots"] = True
@@ -2536,7 +2619,9 @@ def scan_all_rails(
 # ---------------------------------------------------------------------------
 
 
-def generate_patches_for_bundle(bundle: BoardAnalysisBundle) -> PatchGenerationResult:
+def generate_patches_for_bundle(
+    bundle: BoardAnalysisBundle, *, constraints: PatchConstraints | None = None
+) -> PatchGenerationResult:
     ir_hs = [
         IrDropHotspot(
             net=bundle.target_net,
@@ -2593,6 +2678,7 @@ def generate_patches_for_bundle(bundle: BoardAnalysisBundle) -> PatchGenerationR
         thermal_hotspots=th_hs,
         overloaded_vias=ov_vias,
         return_path_crossings=rp_crossings,
+        constraints=constraints,
     )
 
 
@@ -2863,10 +2949,55 @@ def bundle_to_compact_dict(
         }
         if th_omitted > 0:
             et_block["top_thermal_hotspots_omitted"] = th_omitted
+        dev_results = getattr(cr.thermal_result, "device_results", None) or []
+        if dev_results:
+            et_block["device_junctions"] = [
+                {
+                    "refdes": dr.refdes,
+                    "layer": dr.layer,
+                    "power_w": quantize_float(dr.power_w, PREC_W),
+                    "board_temp_c": quantize_float(dr.board_temp_c, PREC_TEMP_C),
+                    "junction_temp_c": quantize_float(dr.junction_temp_c, PREC_TEMP_C),
+                    **(
+                        {"tj_max_c": quantize_float(dr.tj_max_c, PREC_TEMP_C)}
+                        if dr.tj_max_c is not None
+                        else {}
+                    ),
+                    **(
+                        {"margin_c": quantize_float(dr.margin_c, PREC_TEMP_C)}
+                        if dr.margin_c is not None
+                        else {}
+                    ),
+                    "over_temp": bool(dr.over_temp),
+                    "heat_to_board_w": quantize_float(dr.heat_to_board_w, PREC_W),
+                    "heat_to_top_w": quantize_float(dr.heat_to_top_w, PREC_W),
+                    "heat_to_board_ratio": quantize_float(dr.heat_to_board_ratio, PREC_RATIO),
+                    "model_kind": str(dr.model_kind),
+                }
+                for dr in dev_results
+            ]
+            et_block["max_junction_temp_c"] = quantize_float(
+                max(float(dr.junction_temp_c) for dr in dev_results), PREC_TEMP_C
+            )
+            et_block["over_temp_devices"] = sum(1 for dr in dev_results if dr.over_temp)
         data["electro_thermal"] = compact_value(
             et_block,
-            omit_defaults={"thermal_runaway_risk": False, "ambient_temp_c": 25.0},
-            keep_keys=frozenset({"converged", "iterations", "peak_temp_c", "peak_temp_rise_c"}),
+            omit_defaults={
+                "thermal_runaway_risk": False,
+                "ambient_temp_c": 25.0,
+                "over_temp_devices": 0,
+            },
+            keep_keys=frozenset(
+                {
+                    "converged",
+                    "iterations",
+                    "peak_temp_c",
+                    "peak_temp_rise_c",
+                    "device_junctions",
+                    "max_junction_temp_c",
+                    "over_temp",
+                }
+            ),
         )
 
     if bundle.return_path_report is not None:
@@ -2911,6 +3042,9 @@ def bundle_to_compact_dict(
     if roi_dict is not None:
         data["roi_refinement"] = roi_dict
 
+    if bundle.board.stackup_preset:
+        data["stackup_preset"] = bundle.board.stackup_preset
+
     return compact_value(
         data,
         omit_defaults={"island_count": 0, "island_cell_count": 0},
@@ -2918,6 +3052,7 @@ def bundle_to_compact_dict(
             {
                 "board_name",
                 "target_net",
+                "stackup_preset",
                 "max_ir_drop_mv",
                 "sink_avg_ir_drop_mv",
                 "effective_resistance_mohm",
@@ -3107,6 +3242,27 @@ def build_html_report_data(
             for c in resolved_imp.diff_pair_checks
         ]
 
+    device_junctions: list[DeviceJunctionTableRow] = []
+    if bundle.coupled_result is not None:
+        raw_dev_res = getattr(bundle.coupled_result.thermal_result, "device_results", None) or []
+        device_junctions = [
+            DeviceJunctionTableRow(
+                refdes=dr.refdes,
+                layer=dr.layer,
+                power_w=float(dr.power_w),
+                board_temp_c=float(dr.board_temp_c),
+                junction_temp_c=float(dr.junction_temp_c),
+                tj_max_c=float(dr.tj_max_c) if dr.tj_max_c is not None else None,
+                margin_c=float(dr.margin_c) if dr.margin_c is not None else None,
+                over_temp=bool(dr.over_temp),
+                heat_to_board_w=float(dr.heat_to_board_w),
+                heat_to_top_w=float(dr.heat_to_top_w),
+                heat_to_board_ratio=float(dr.heat_to_board_ratio),
+                model_kind=str(dr.model_kind),
+            )
+            for dr in raw_dev_res
+        ]
+
     return HtmlReportData(
         board_name=bundle.board.name,
         layers=layers,
@@ -3117,6 +3273,7 @@ def build_html_report_data(
         ambient_temp_c=ambient_temp_c,
         impedance_rows=impedance_rows,
         diff_pair_rows=diff_pair_rows,
+        device_junctions=device_junctions,
         parse_warnings=list(bundle.board.parse_warnings),
     )
 
@@ -3157,8 +3314,8 @@ def run_doctor() -> dict[str, Any]:
     }
 
 
-def run_bench() -> dict[str, Any]:
-    """Run the 1 oz straight copper trace analytical vs FVM benchmark."""
+def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
+    """Run the built-in analytical vs FVM, JLC impedance, 2R junction, and optional ref suites."""
     nx, ny = 51, 5
     length_mm, width_mm, current_a = 50.0, 2.0, 3.0
     dx_m = mm_to_m(length_mm) / (nx - 1)
@@ -3186,7 +3343,11 @@ def run_bench() -> dict[str, Any]:
     )
 
     rel_err_pct = abs(fvm.sink_avg_ir_drop_v - exact.voltage_drop_v) / exact.voltage_drop_v * 100.0
-    return {
+    jlc_cal = run_jlc_impedance_calibration()
+    t2r_cal = run_2r_junction_calibration()
+    overall_passed = bool(rel_err_pct <= 5.0 and et.converged and jlc_cal.passed and t2r_cal.passed)
+
+    out: dict[str, Any] = {
         "benchmark": "1oz_straight_trace_50mm_x_2mm_3A",
         "analytical_ir_drop_mv": quantize_float(exact.voltage_drop_v * 1e3, PREC_MV),
         "fvm_ir_drop_mv": quantize_float(fvm.sink_avg_ir_drop_v * 1e3, PREC_MV),
@@ -3194,7 +3355,19 @@ def run_bench() -> dict[str, Any]:
         "electro_thermal_converged": et.converged,
         "electro_thermal_iterations": et.iterations,
         "steady_temp_c": quantize_float(et.steady_temp_c, PREC_TEMP_C),
+        "jlc_impedance_calibration": jlc_cal.to_dict(),
+        "thermal_2r_calibration": t2r_cal.to_dict(),
     }
+
+    if reference_json is not None:
+        ref_path = Path(reference_json)
+        cases, actuals_by_case = load_reference_bundle_json(ref_path)
+        ref_report = evaluate_calibration_suite(cases, actuals_by_case)
+        out["reference_calibration"] = ref_report.to_dict()
+        overall_passed = overall_passed and bool(ref_report.passed)
+
+    out["passed"] = overall_passed
+    return out
 
 
 def run_draft_intent(input_path: Path, output_yaml: Path) -> dict[str, Any]:
@@ -3222,8 +3395,68 @@ def run_draft_intent(input_path: Path, output_yaml: Path) -> dict[str, Any]:
     )
 
 
-def run_validate(board_path: Path, *, with_cli: bool = False) -> dict[str, Any]:
+def list_stackup_presets_summary(
+    *,
+    layer_count: int | None = None,
+    board_thickness_mm: float | None = None,
+    outer_copper_oz: float | None = None,
+    inner_copper_oz: float | None = None,
+    prepreg_family: str | None = None,
+    substrate_type: str | None = None,
+) -> dict[str, Any]:
+    """Return a compact, deterministic catalog listing of official JLCPCB stackup presets."""
+    presets = list_stackup_presets(
+        layer_count=layer_count,
+        board_thickness_mm=board_thickness_mm,
+        outer_copper_oz=outer_copper_oz,
+        inner_copper_oz=inner_copper_oz,
+        prepreg_family=prepreg_family,
+        substrate_type=substrate_type,
+    )
+    items: list[dict[str, Any]] = []
+    for p in presets:
+        entry: dict[str, Any] = {
+            "id": p.id,
+            "vendor": p.vendor,
+            "layer_count": p.layer_count,
+            "board_thickness_mm": quantize_float(p.board_thickness_mm, PREC_MM),
+            "outer_copper_oz": p.outer_copper_oz,
+            "inner_copper_oz": p.inner_copper_oz,
+            "prepreg_family": p.prepreg_family,
+            "substrate_type": p.substrate_type,
+            "total_thickness_mm": quantize_float(p.total_thickness_mm, PREC_MM),
+        }
+        if p.aliases:
+            entry["aliases"] = list(p.aliases)
+        if p.outer_prepreg_thickness_mm is not None:
+            entry["outer_prepreg_thickness_mm"] = quantize_float(
+                p.outer_prepreg_thickness_mm, PREC_MM
+            )
+        if p.outer_prepreg_er is not None:
+            entry["outer_prepreg_er"] = p.outer_prepreg_er
+        items.append(entry)
+    return {
+        "count": len(items),
+        "presets": items,
+    }
+
+
+def run_validate(
+    board_path: Path | None = None,
+    *,
+    with_cli: bool = False,
+    stackup_preset: str | None = None,
+    list_presets: bool = False,
+    layer_count: int | None = None,
+) -> dict[str, Any]:
+    if list_presets:
+        return list_stackup_presets_summary(layer_count=layer_count)
+    if board_path is None:
+        raise ValueError("board_path is required unless list_presets=True.")
     board = load_board_cached(board_path)
+    detection = detect_stackup_preset(board)
+    if stackup_preset:
+        board = apply_stackup_preset(board, stackup_preset)
     bbox = board.bounding_box_mm()
     result: dict[str, Any] = {
         "board_name": board.name,
@@ -3240,7 +3473,10 @@ def run_validate(board_path: Path, *, with_cli: bool = False) -> dict[str, Any]:
         "bounding_box_mm": (
             [quantize_float(v, PREC_MM) for v in bbox] if bbox is not None else None
         ),
+        "stackup_detection": detection.to_dict(),
     }
+    if board.stackup_preset:
+        result["stackup_preset"] = board.stackup_preset
     if board.parse_warnings:
         result["parse_warnings"] = list(board.parse_warnings)
     epcb2 = resolve_epcb2_file(board_path)
@@ -3272,6 +3508,8 @@ def run_validate(board_path: Path, *, with_cli: bool = False) -> dict[str, Any]:
                 "total_stackup_layers",
                 "nets",
                 "cli_format_validation",
+                "stackup_preset",
+                "stackup_detection",
                 "ok",
             }
         ),
@@ -3299,6 +3537,7 @@ def run_analyze(
     gnd_net: str | None = None,
     roi_zoom: bool = False,
     roi_dx_mm: float | None = None,
+    stackup_preset: str | None = None,
     top_n: int = 10,
     out_json: Path | None = None,
     pretty: bool = False,
@@ -3322,6 +3561,7 @@ def run_analyze(
         gnd_net=gnd_net,
         roi_zoom=roi_zoom,
         roi_dx_mm=roi_dx_mm,
+        stackup_preset=stackup_preset,
         top_n=top_n,
     )
     summary = bundle_to_compact_dict(bundle, top_n=top_n)
@@ -3357,6 +3597,7 @@ def run_report(
     gnd_net: str | None = None,
     roi_zoom: bool = False,
     roi_dx_mm: float | None = None,
+    stackup_preset: str | None = None,
     top_n: int = 10,
 ) -> dict[str, Any]:
     bundle = run_board_analysis(
@@ -3378,6 +3619,7 @@ def run_report(
         gnd_net=gnd_net,
         roi_zoom=roi_zoom,
         roi_dx_mm=roi_dx_mm,
+        stackup_preset=stackup_preset,
         top_n=top_n,
     )
     patch_res = generate_patches_for_bundle(bundle)
@@ -3449,6 +3691,83 @@ def run_report(
     )
 
 
+def run_jlc_impedance_calc(
+    *,
+    width_mm: float | None = None,
+    target_ohm: float | None = None,
+    differential: bool = False,
+    spacing_mm: float | None = None,
+    coplanar_gap_mm: float | None = None,
+    preset_id: str | None = None,
+    signal_layer: str | int = 1,
+    topology: str | None = None,
+    h_mm: float | None = None,
+    h2_mm: float | None = None,
+    t_mm: float | None = None,
+    er: float | None = None,
+    include_soldermask: bool = True,
+    out_json: Path | None = None,
+    pretty: bool = False,
+) -> dict[str, Any]:
+    """Run JLCPCB Impedance Calculator (forward Z0/Zdiff or inverse trace width synthesis)."""
+    if width_mm is not None:
+        calc_res = calculate_jlc_impedance(
+            width_mm=float(width_mm),
+            spacing_mm=spacing_mm,
+            coplanar_gap_mm=coplanar_gap_mm,
+            preset_id=preset_id,
+            signal_layer=signal_layer,
+            topology=topology,
+            h_mm=h_mm,
+            h2_mm=h2_mm,
+            t_mm=t_mm,
+            er=er,
+            include_soldermask=include_soldermask,
+        )
+        summary: dict[str, Any] = {
+            "calculator_mode": "calculate",
+            **calc_res.to_dict(),
+        }
+    elif target_ohm is not None:
+        solved = solve_jlc_trace_width(
+            target_ohm=float(target_ohm),
+            differential=differential,
+            spacing_mm=spacing_mm,
+            coplanar_gap_mm=coplanar_gap_mm,
+            preset_id=preset_id,
+            signal_layer=signal_layer,
+            topology=topology,
+            h_mm=h_mm,
+            h2_mm=h2_mm,
+            t_mm=t_mm,
+            er=er,
+            include_soldermask=include_soldermask,
+        )
+        if solved is None:
+            raise ValueError(
+                f"Could not synthesize trace width for target {target_ohm} ohm "
+                f"(preset={preset_id!r}, differential={differential})."
+            )
+        summary = {
+            "calculator_mode": "synthesize",
+            "target_ohm": float(target_ohm),
+            **solved.to_dict(),
+        }
+    else:
+        raise ValueError("Provide either width_mm (forward calc) or target_ohm (width synthesis).")
+
+    if out_json is not None:
+        json_path = Path(out_json)
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(
+            dumps_canonical(summary, pretty=pretty) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        summary["out_json"] = normalize_path_str(json_path)
+    return summary
+
+
 def run_impedance_scan(
     board_path: Path | str,
     *,
@@ -3458,6 +3777,10 @@ def run_impedance_scan(
     tolerance_pct: float = 10.0,
     max_skew_ps: float = 15.0,
     top_n: int = 20,
+    stackup_preset: str | None = None,
+    auto_detect_stackup: bool = True,
+    include_soldermask: bool = True,
+    detect_cpwg: bool = True,
     out_json: Path | None = None,
     pretty: bool = False,
 ) -> dict[str, Any]:
@@ -3471,6 +3794,10 @@ def run_impedance_scan(
         tolerance_pct=tolerance_pct,
         max_skew_ps=max_skew_ps,
         top_n=top_n,
+        stackup_preset=stackup_preset,
+        auto_detect_stackup=auto_detect_stackup,
+        include_soldermask=include_soldermask,
+        detect_cpwg=detect_cpwg,
     )
     summary = report.to_compact_dict(top_n=top_n)
     if board.parse_warnings:
@@ -3607,6 +3934,7 @@ def run_patch(
     gnd_net: str | None = None,
     roi_zoom: bool = False,
     roi_dx_mm: float | None = None,
+    stackup_preset: str | None = None,
     top_n: int = 10,
     apply: bool = False,
     dry_run: bool | None = None,
@@ -3636,6 +3964,7 @@ def run_patch(
         gnd_net=gnd_net,
         roi_zoom=roi_zoom,
         roi_dx_mm=roi_dx_mm,
+        stackup_preset=stackup_preset,
         top_n=top_n,
     )
     patch_res = generate_patches_for_bundle(bundle)

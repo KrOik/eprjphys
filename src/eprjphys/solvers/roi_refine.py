@@ -142,6 +142,7 @@ def _coarse_port_currents(
         sign = 1.0 if side in ("left", "bottom") else -1.0
         for l_i in sorted({p.layer_idx for _, p in side_ports}):
             g = sigma * coarse.layer_thicknesses_m[l_i] * ratio
+            scale = coarse.conductance_scale
             layer_ports = [(i, p) for i, p in side_ports if p.layer_idx == l_i]
             for k, s in enumerate(along):
                 s_val = float(s)
@@ -158,7 +159,11 @@ def _coarse_port_currents(
                     ia, ib = (l_i, a, k), (l_i, b, k)
                 if not (active[ia] and active[ib]):
                     continue
-                out[best[1]] += sign * g * (float(volt[ia]) - float(volt[ib]))
+                g_edge = g
+                if scale is not None:
+                    fa, fb = float(scale[ia]), float(scale[ib])
+                    g_edge = g * (2.0 * fa * fb / (fa + fb))
+                out[best[1]] += sign * g_edge * (float(volt[ia]) - float(volt[ib]))
     return out
 
 

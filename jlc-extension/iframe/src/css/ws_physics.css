@@ -415,6 +415,20 @@
 .drc-box.ok { background: var(--verdict-pass-bg); border-color: var(--verdict-pass-border); color: var(--verdict-pass-fg); }
 .drc-box.err { background: var(--verdict-fail-bg); border-color: var(--verdict-fail-border); color: var(--verdict-fail-fg); }
 
+.patch-apply-confirm {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: var(--sp-2);
+  padding: var(--sp-2);
+  border-radius: var(--radius);
+  border: 1px solid var(--verdict-warn-border);
+  background: var(--verdict-warn-bg);
+  color: var(--verdict-warn-fg);
+  font-size: var(--fs-body);
+}
+.patch-apply-confirm-text { flex: 1 1 auto; min-width: 0; }
+
 .comp-card {
   margin: var(--sp-2);
   padding: var(--sp-2);

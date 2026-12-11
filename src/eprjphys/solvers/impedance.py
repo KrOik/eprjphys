@@ -22,13 +22,13 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 from shapely import STRtree
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, Point, Polygon
 
 from eprjphys.core.ir import BoardGeometry, StackupLayer, TraceSegment
 from eprjphys.core.payload import (
@@ -41,10 +41,20 @@ from eprjphys.core.payload import (
 from eprjphys.solvers.return_path import is_high_speed_net
 
 SPEED_OF_LIGHT_M_S: float = 299_792_458.0
+VACUUM_PERMITTIVITY_F_M: float = 8.854_187_812_8e-12
+MIL_TO_MM: float = 0.0254
 
 DEFAULT_COPPER_THICKNESS_MM: float = 0.035
 DEFAULT_BOARD_THICKNESS_MM: float = 1.6
 DEFAULT_OUTER_PREPREG_MM: float = 0.2
+DEFAULT_SOLDERMASK_ER: float = 3.8
+DEFAULT_SOLDERMASK_C1_MM: float = 0.03048  # 1.2 mil over substrate
+DEFAULT_SOLDERMASK_C2_MM: float = 0.01524  # 0.6 mil over copper trace
+DEFAULT_SOLDERMASK_C3_MM: float = 0.03048  # 1.2 mil between traces
+DEFAULT_ETCH_FACTOR: float = 4.0  # JLC typical ~0.7 mil undercut for 1 oz Cu
+_SOLDERMASK_FILL_ALPHA: float = 2.8
+_SOLDERMASK_GAP_BOOST: float = 0.25
+_CPWG_DETECTION_RATIO: float = 3.0
 _MIN_DIELECTRIC_MM: float = 0.05
 _MIN_WIDTH_MM: float = 1.0e-4
 _SYMMETRY_REL_TOL: float = 0.05
@@ -113,18 +123,95 @@ def _validate_positive(**values: float) -> None:
             raise ValueError(f"{name} must be a finite positive number, got {val!r}.")
 
 
+def etch_trapezoid_widths_mm(
+    bottom_width_mm: float,
+    t_mm: float,
+    *,
+    etch_factor: float | None = DEFAULT_ETCH_FACTOR,
+    undercut_mm: float | None = None,
+) -> tuple[float, float, float]:
+    """Compute trapezoidal trace ``(w_top_mm, w_bottom_mm, w_eff_mm)`` after wet etching.
+
+    In PCB fabrication, chemical etching narrows the top of the copper trace relative to
+    its base: ``w_top = w_bottom - undercut`` where ``undercut = 2 * t / etch_factor``
+    (e.g. for 1 oz = 35 um copper and ``etch_factor = 4.0``, total undercut is
+    ``17.5 um ≈ 0.69 mil``, matching JLCPCB / Polar Si9000 manufacturing profiles).
+    """
+    _validate_positive(bottom_width_mm=bottom_width_mm)
+    if not math.isfinite(t_mm) or t_mm < 0.0:
+        raise ValueError(f"t_mm must be a finite non-negative number, got {t_mm!r}.")
+    if undercut_mm is not None:
+        if not math.isfinite(undercut_mm) or undercut_mm < 0.0:
+            raise ValueError(f"undercut_mm must be non-negative, got {undercut_mm!r}.")
+        delta = undercut_mm
+    elif etch_factor is None or etch_factor <= 0.0 or t_mm <= 1.0e-9:
+        delta = 0.0
+    else:
+        if not math.isfinite(etch_factor):
+            raise ValueError(f"etch_factor must be finite, got {etch_factor!r}.")
+        delta = 2.0 * t_mm / etch_factor
+    # Clamp undercut so the top width never collapses below 25% of base width.
+    delta = min(delta, 0.75 * bottom_width_mm)
+    w_top = max(bottom_width_mm - delta, _MIN_WIDTH_MM)
+    w_eff = 0.5 * (w_top + bottom_width_mm)
+    return w_top, bottom_width_mm, w_eff
+
+
+def _apply_soldermask_coating(
+    z0_bare: float,
+    eps_bare: float,
+    h_mm: float,
+    t_mm: float,
+    er: float,
+    *,
+    soldermask_er: float = DEFAULT_SOLDERMASK_ER,
+    c1_mm: float = DEFAULT_SOLDERMASK_C1_MM,
+    c2_mm: float = DEFAULT_SOLDERMASK_C2_MM,
+) -> tuple[float, float]:
+    """Bahl-Stuchly filling-factor perturbation for LPI solder mask over microstrip.
+
+    Satisfies both physical limits:
+    - ``c1 = c2 = 0`` or ``soldermask_er = 1`` -> exact bare microstrip.
+    - ``c1, c2 -> inf`` with ``soldermask_er = er`` -> homogeneous embedded line (``eps -> er``).
+    """
+    _validate_positive(soldermask_er=soldermask_er)
+    if not math.isfinite(c1_mm) or c1_mm < 0.0 or not math.isfinite(c2_mm) or c2_mm < 0.0:
+        raise ValueError(
+            f"Solder mask thicknesses must be non-negative, got c1={c1_mm!r}, c2={c2_mm!r}."
+        )
+    if (c1_mm <= 1.0e-9 and c2_mm <= 1.0e-9) or abs(soldermask_er - 1.0) <= 1.0e-9:
+        return z0_bare, eps_bare
+    q_sub = (eps_bare - 1.0) / (er - 1.0) if abs(er - 1.0) > 1.0e-9 else 0.5
+    q_sub = min(max(q_sub, 0.0), 1.0)
+    c_eff = 0.5 * (c1_mm + c2_mm) + 0.35 * t_mm
+    f_sm = 1.0 - math.exp(-_SOLDERMASK_FILL_ALPHA * c_eff / h_mm)
+    eps_coated = eps_bare + (1.0 - q_sub) * (soldermask_er - 1.0) * f_sm
+    z0_coated = z0_bare * math.sqrt(eps_bare / eps_coated)
+    return z0_coated, eps_coated
+
+
 def microstrip_z0_ohm(
     w_mm: float,
     h_mm: float,
     t_mm: float,
     er: float = 4.2,
+    *,
+    include_soldermask: bool = False,
+    soldermask_er: float = DEFAULT_SOLDERMASK_ER,
+    soldermask_c1_mm: float = DEFAULT_SOLDERMASK_C1_MM,
+    soldermask_c2_mm: float = DEFAULT_SOLDERMASK_C2_MM,
+    etch_factor: float | None = None,
 ) -> tuple[float, float]:
-    """Hammerstad-Jensen microstrip ``(z0_ohm, eps_eff)`` with thickness correction."""
+    """Hammerstad-Jensen microstrip ``(z0_ohm, eps_eff)`` with optional solder mask & etchback."""
     _validate_positive(w_mm=w_mm, h_mm=h_mm, er=er)
     if not math.isfinite(t_mm) or t_mm < 0.0:
         raise ValueError(f"t_mm must be a finite non-negative number, got {t_mm!r}.")
 
-    w_eff = _thickness_corrected_width(w_mm, h_mm, t_mm)
+    w_nominal = w_mm
+    if etch_factor is not None and etch_factor > 0.0 and t_mm > 1.0e-9:
+        _, _, w_nominal = etch_trapezoid_widths_mm(w_mm, t_mm, etch_factor=etch_factor)
+
+    w_eff = _thickness_corrected_width(w_nominal, h_mm, t_mm)
     u = w_eff / h_mm
 
     a = (
@@ -137,7 +224,44 @@ def microstrip_z0_ohm(
 
     f_u = 6.0 + (2.0 * math.pi - 6.0) * math.exp(-((30.666 / u) ** 0.7528))
     z0_air = 60.0 * math.log(f_u / u + math.sqrt(1.0 + (2.0 / u) ** 2))
-    return z0_air / math.sqrt(eps_eff), eps_eff
+    z0_bare = z0_air / math.sqrt(eps_eff)
+    if not include_soldermask:
+        return z0_bare, eps_eff
+    return _apply_soldermask_coating(
+        z0_bare,
+        eps_eff,
+        h_mm,
+        t_mm,
+        er,
+        soldermask_er=soldermask_er,
+        c1_mm=soldermask_c1_mm,
+        c2_mm=soldermask_c2_mm,
+    )
+
+
+def coated_microstrip_z0_ohm(
+    w_mm: float,
+    h_mm: float,
+    t_mm: float,
+    er: float = 4.2,
+    *,
+    soldermask_er: float = DEFAULT_SOLDERMASK_ER,
+    c1_mm: float = DEFAULT_SOLDERMASK_C1_MM,
+    c2_mm: float = DEFAULT_SOLDERMASK_C2_MM,
+    etch_factor: float | None = DEFAULT_ETCH_FACTOR,
+) -> tuple[float, float]:
+    """JLCPCB coated surface microstrip ``(z0_ohm, eps_eff)`` with LPI solder mask & etchback."""
+    return microstrip_z0_ohm(
+        w_mm,
+        h_mm,
+        t_mm,
+        er,
+        include_soldermask=True,
+        soldermask_er=soldermask_er,
+        soldermask_c1_mm=c1_mm,
+        soldermask_c2_mm=c2_mm,
+        etch_factor=etch_factor,
+    )
 
 
 def _symmetric_stripline_z0(w_mm: float, b_mm: float, t_mm: float, er: float) -> float:
@@ -166,6 +290,8 @@ def stripline_z0_ohm(
     t_mm: float,
     er: float = 4.2,
     h1_mm: float | None = None,
+    *,
+    etch_factor: float | None = None,
 ) -> tuple[float, float]:
     """Homogeneous stripline ``(z0_ohm, eps_eff=er)``.
 
@@ -178,17 +304,147 @@ def stripline_z0_ohm(
     if not math.isfinite(t_mm) or t_mm < 0.0 or t_mm >= b_mm:
         raise ValueError(f"t_mm must satisfy 0 <= t < b, got t={t_mm!r}, b={b_mm!r}.")
 
+    w_nominal = w_mm
+    if etch_factor is not None and etch_factor > 0.0 and t_mm > 1.0e-9:
+        _, _, w_nominal = etch_trapezoid_widths_mm(w_mm, t_mm, etch_factor=etch_factor)
+
     if h1_mm is None:
-        return _symmetric_stripline_z0(w_mm, b_mm, t_mm, er), float(er)
+        return _symmetric_stripline_z0(w_nominal, b_mm, t_mm, er), float(er)
 
     h2_mm = b_mm - t_mm - h1_mm
     if h1_mm <= 0.0 or h2_mm <= 0.0:
         raise ValueError(
             f"Asymmetric stripline requires 0 < h1 < b - t, got h1={h1_mm!r}, b={b_mm!r}."
         )
-    z1 = _symmetric_stripline_z0(w_mm, 2.0 * h1_mm + t_mm, t_mm, er)
-    z2 = _symmetric_stripline_z0(w_mm, 2.0 * h2_mm + t_mm, t_mm, er)
+    z1 = _symmetric_stripline_z0(w_nominal, 2.0 * h1_mm + t_mm, t_mm, er)
+    z2 = _symmetric_stripline_z0(w_nominal, 2.0 * h2_mm + t_mm, t_mm, er)
     return 2.0 * z1 * z2 / (z1 + z2), float(er)
+
+
+def _agm_elliptic_k_ratio(k: float) -> float:
+    """Exact ``K(k) / K'(k)`` complete elliptic integral ratio via arithmetic-geometric mean."""
+    k_clamped = max(min(k, 1.0 - 1.0e-15), 1.0e-15)
+    kp = math.sqrt(max(1.0 - k_clamped * k_clamped, 1.0e-30))
+
+    def _agm(a: float, b: float) -> float:
+        for _ in range(30):
+            an = 0.5 * (a + b)
+            bn = math.sqrt(a * b)
+            if abs(an - bn) <= 1.0e-15 * an:
+                return an
+            a, b = an, bn
+        return 0.5 * (a + b)
+
+    return _agm(1.0, k_clamped) / _agm(1.0, kp)
+
+
+def cpwg_z0_ohm(
+    w_mm: float,
+    g_mm: float,
+    h_mm: float,
+    t_mm: float,
+    er: float = 4.2,
+    *,
+    embedded: bool = False,
+    b_mm: float | None = None,
+    h1_mm: float | None = None,
+    include_soldermask: bool = False,
+    soldermask_er: float = DEFAULT_SOLDERMASK_ER,
+    c1_mm: float = DEFAULT_SOLDERMASK_C1_MM,
+    c2_mm: float = DEFAULT_SOLDERMASK_C2_MM,
+    etch_factor: float | None = None,
+) -> tuple[float, float]:
+    """Coplanar Waveguide with Ground (CPWG) ``(z0_ohm, eps_eff)``.
+
+    Models both surface CPWG (``embedded=False``, with optional solder mask coating)
+    and embedded/inner CPWG (``embedded=True``, stripline with coplanar ground).
+    Uses ground-shielded Ghione-Naldi conformal mapping (exact AGM elliptic integrals)
+    combined with partial capacitance and copper sidewall capacitance so that:
+    - ``z0_cpwg(g) < z0_microstrip/stripline`` strictly for all finite ``g > 0``,
+    - ``z0_cpwg(g)`` increases monotonically with ``g`` and converges smoothly to the
+      unbounded microstrip / coated microstrip / stripline limit as ``g -> inf``.
+    """
+    _validate_positive(w_mm=w_mm, g_mm=g_mm, h_mm=h_mm, er=er)
+    if not math.isfinite(t_mm) or t_mm < 0.0:
+        raise ValueError(f"t_mm must be a finite non-negative number, got {t_mm!r}.")
+
+    w_nominal = w_mm
+    if etch_factor is not None and etch_factor > 0.0 and t_mm > 1.0e-9:
+        _, _, w_nominal = etch_trapezoid_widths_mm(w_mm, t_mm, etch_factor=etch_factor)
+
+    if embedded:
+        b_val = b_mm if b_mm is not None else 2.0 * h_mm + t_mm
+        z_base, eps_base = stripline_z0_ohm(w_nominal, b_val, t_mm, er, h1_mm)
+        z_air_base = z_base * math.sqrt(eps_base)
+        h_eff = h1_mm if h1_mm is not None else 0.5 * (b_val - t_mm)
+    else:
+        z_bare, eps_bare = microstrip_z0_ohm(w_nominal, h_mm, t_mm, er)
+        z_air_base = z_bare * math.sqrt(eps_bare)
+        if include_soldermask:
+            z_base, eps_base = _apply_soldermask_coating(
+                z_bare,
+                eps_bare,
+                h_mm,
+                t_mm,
+                er,
+                soldermask_er=soldermask_er,
+                c1_mm=c1_mm,
+                c2_mm=c2_mm,
+            )
+        else:
+            z_base, eps_base = z_bare, eps_bare
+        h_eff = h_mm
+
+    c_base_air = 1.0 / (SPEED_OF_LIGHT_M_S * z_air_base)
+    c_base_diel = eps_base * c_base_air
+
+    if t_mm > 1.0e-9:
+        delta = min(
+            (1.25 * t_mm / math.pi) * (1.0 + math.log(max(4.0 * math.pi * w_nominal / t_mm, 1.0))),
+            0.5 * g_mm,
+        )
+        w_e = w_nominal + delta
+        g_e = max(g_mm - delta, _MIN_WIDTH_MM)
+    else:
+        w_e, g_e = w_nominal, g_mm
+
+    k1_inf = math.tanh(math.pi * w_e / (4.0 * h_eff))
+    k1 = k1_inf / math.tanh(math.pi * (w_e + 2.0 * g_e) / (4.0 * h_eff))
+    dr = max(_agm_elliptic_k_ratio(k1) - _agm_elliptic_k_ratio(k1_inf), 0.0)
+
+    c_side_air = 2.0 * VACUUM_PERMITTIVITY_F_M * (t_mm / g_e) if t_mm > 1.0e-9 else 0.0
+    dc_air = 4.0 * VACUUM_PERMITTIVITY_F_M * dr + c_side_air
+
+    if embedded:
+        dc_diel = er * dc_air
+    else:
+        if include_soldermask and (c1_mm > 1.0e-9 or t_mm > 1.0e-9):
+            f_slot = 1.0 - math.exp(-1.5 * (c1_mm + t_mm) / max(g_e, _MIN_WIDTH_MM))
+            eps_slot = 1.0 + (soldermask_er - 1.0) * f_slot
+        else:
+            eps_slot = 1.0
+        dc_diel = 2.0 * VACUUM_PERMITTIVITY_F_M * ((eps_slot + er) * dr) + eps_slot * c_side_air
+
+    c_air = c_base_air + dc_air
+    c_diel = c_base_diel + dc_diel
+    eps_eff = c_diel / c_air
+    z0 = 1.0 / (SPEED_OF_LIGHT_M_S * math.sqrt(c_air * c_diel))
+    return z0, eps_eff
+
+
+def _microstrip_coupling_factor(
+    s_mm: float,
+    h_mm: float,
+    *,
+    include_soldermask: bool = False,
+    soldermask_er: float = DEFAULT_SOLDERMASK_ER,
+    c3_mm: float = DEFAULT_SOLDERMASK_C3_MM,
+) -> float:
+    k_base = 0.48 * math.exp(-0.96 * s_mm / h_mm)
+    if not include_soldermask or c3_mm <= 1.0e-9 or abs(soldermask_er - 1.0) <= 1.0e-9:
+        return k_base
+    f_gap = 1.0 - math.exp(-c3_mm / max(s_mm, _MIN_WIDTH_MM))
+    return min(k_base * (1.0 + _SOLDERMASK_GAP_BOOST * (soldermask_er - 1.0) * f_gap), 0.95)
 
 
 def edge_coupled_diff_impedance(
@@ -201,24 +457,52 @@ def edge_coupled_diff_impedance(
     topology: str = "microstrip",
     b_mm: float | None = None,
     h1_mm: float | None = None,
+    include_soldermask: bool = False,
+    soldermask_er: float = DEFAULT_SOLDERMASK_ER,
+    c1_mm: float = DEFAULT_SOLDERMASK_C1_MM,
+    c2_mm: float = DEFAULT_SOLDERMASK_C2_MM,
+    c3_mm: float = DEFAULT_SOLDERMASK_C3_MM,
+    etch_factor: float | None = None,
 ) -> tuple[float, float, float, float]:
     """Edge-coupled pair ``(z_even_ohm, z_odd_ohm, z_diff_ohm, eps_eff)``.
 
-    ``topology`` is ``"microstrip"`` or ``"stripline"`` / ``"asymmetric_stripline"``.
-    For stripline, ``b_mm`` defaults to ``2 h + t`` (symmetric) and ``h1_mm`` selects
-    an offset geometry. Guarantees ``z_odd < z0 < z_even`` and ``z_diff -> 2 z0``
-    monotonically as ``s`` grows.
+    ``topology`` is ``"microstrip"``, ``"coated_microstrip"``, ``"stripline"``, or
+    ``"asymmetric_stripline"``. For stripline, ``b_mm`` defaults to ``2 h + t``
+    (symmetric) and ``h1_mm`` selects an offset geometry. Guarantees
+    ``z_odd < z0 < z_even`` and ``z_diff -> 2 z0`` monotonically as ``s`` grows.
     """
     if not math.isfinite(s_mm) or s_mm < 0.0:
         raise ValueError(f"s_mm must be a finite non-negative number, got {s_mm!r}.")
     topo = topology.strip().lower()
-    if topo == "microstrip":
-        z0, eps_eff = microstrip_z0_ohm(w_mm, h_mm, t_mm, er)
-        k_c = 0.48 * math.exp(-0.96 * s_mm / h_mm)
+    if topo in {"microstrip", "coated_microstrip"}:
+        use_sm = include_soldermask or (topo == "coated_microstrip")
+        ef = (
+            etch_factor
+            if etch_factor is not None
+            else (DEFAULT_ETCH_FACTOR if topo == "coated_microstrip" else None)
+        )
+        z0, eps_eff = microstrip_z0_ohm(
+            w_mm,
+            h_mm,
+            t_mm,
+            er,
+            include_soldermask=use_sm,
+            soldermask_er=soldermask_er,
+            soldermask_c1_mm=c1_mm,
+            soldermask_c2_mm=c2_mm,
+            etch_factor=ef,
+        )
+        k_c = _microstrip_coupling_factor(
+            s_mm,
+            h_mm,
+            include_soldermask=use_sm,
+            soldermask_er=soldermask_er,
+            c3_mm=c3_mm,
+        )
     elif topo in {"stripline", "asymmetric_stripline"}:
         _validate_positive(h_mm=h_mm)
         b_val = b_mm if b_mm is not None else 2.0 * h_mm + t_mm
-        z0, eps_eff = stripline_z0_ohm(w_mm, b_val, t_mm, er, h1_mm)
+        z0, eps_eff = stripline_z0_ohm(w_mm, b_val, t_mm, er, h1_mm, etch_factor=etch_factor)
         k_c = 0.347 * math.exp(-2.9 * s_mm / b_val)
     else:
         raise ValueError(f"Unsupported topology {topology!r}.")
@@ -227,11 +511,542 @@ def edge_coupled_diff_impedance(
     return z_even, z_odd, 2.0 * z_odd, eps_eff
 
 
+def cpwg_diff_impedance(
+    w_mm: float,
+    s_mm: float,
+    g_mm: float,
+    h_mm: float,
+    t_mm: float,
+    er: float = 4.2,
+    *,
+    embedded: bool = False,
+    b_mm: float | None = None,
+    h1_mm: float | None = None,
+    include_soldermask: bool = False,
+    soldermask_er: float = DEFAULT_SOLDERMASK_ER,
+    c1_mm: float = DEFAULT_SOLDERMASK_C1_MM,
+    c2_mm: float = DEFAULT_SOLDERMASK_C2_MM,
+    c3_mm: float = DEFAULT_SOLDERMASK_C3_MM,
+    etch_factor: float | None = None,
+) -> tuple[float, float, float, float]:
+    """Edge-coupled differential CPWG ``(z_even_ohm, z_odd_ohm, z_diff_ohm, eps_eff)``.
+
+    Uses single-line ``cpwg_z0_ohm`` for the ground-loaded baseline and attenuates the
+    inter-trace coupling factor smoothly when the lateral coplanar ground gap ``g_mm``
+    is tight. Converges monotonically to ``edge_coupled_diff_impedance`` as ``g_mm -> inf``.
+    """
+    if not math.isfinite(s_mm) or s_mm < 0.0:
+        raise ValueError(f"s_mm must be a finite non-negative number, got {s_mm!r}.")
+    z0, eps_eff = cpwg_z0_ohm(
+        w_mm,
+        g_mm,
+        h_mm,
+        t_mm,
+        er,
+        embedded=embedded,
+        b_mm=b_mm,
+        h1_mm=h1_mm,
+        include_soldermask=include_soldermask,
+        soldermask_er=soldermask_er,
+        c1_mm=c1_mm,
+        c2_mm=c2_mm,
+        etch_factor=etch_factor,
+    )
+    if embedded:
+        b_val = b_mm if b_mm is not None else 2.0 * h_mm + t_mm
+        k_base = 0.347 * math.exp(-2.9 * s_mm / b_val)
+    else:
+        k_base = _microstrip_coupling_factor(
+            s_mm,
+            h_mm,
+            include_soldermask=include_soldermask,
+            soldermask_er=soldermask_er,
+            c3_mm=c3_mm,
+        )
+    # Lateral coplanar grounds weakly shield inter-trace fields when g << s.
+    shield = g_mm / (g_mm + 0.25 * s_mm) if s_mm > 0.0 else 1.0
+    k_c = min(k_base * shield, 0.95)
+    z_odd = z0 * (1.0 - k_c)
+    z_even = z0 * z0 / z_odd
+    return z_even, z_odd, 2.0 * z_odd, eps_eff
+
+
+def solve_width_for_impedance(
+    z_of_width: Callable[[float], float],
+    target_ohm: float,
+    *,
+    w_min_mm: float = 0.05,
+    w_max_mm: float = 3.0,
+    iterations: int = 60,
+) -> float | None:
+    """Bisect the trace width whose impedance equals ``target_ohm``.
+
+    ``z_of_width`` must be monotonically decreasing in width (true for microstrip,
+    stripline and edge-coupled pairs at fixed gap). Returns ``None`` when the target is
+    outside the reachable range ``[z(w_max), z(w_min)]``.
+    """
+    if not math.isfinite(target_ohm) or target_ohm <= 0.0:
+        return None
+    try:
+        z_lo_w = z_of_width(w_min_mm)
+        z_hi_w = z_of_width(w_max_mm)
+    except ValueError:
+        return None
+    if not (z_hi_w <= target_ohm <= z_lo_w):
+        return None
+    lo, hi = w_min_mm, w_max_mm
+    for _ in range(iterations):
+        mid = 0.5 * (lo + hi)
+        if z_of_width(mid) > target_ohm:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def suggest_se_width_mm(geom: LayerTransmissionGeometry, target_ohm: float) -> float | None:
+    """Trace width (mm) on ``geom`` that hits ``target_ohm`` single-ended impedance."""
+    return solve_width_for_impedance(lambda w: geom.z0(w)[0], target_ohm)
+
+
+def suggest_diff_width_mm(
+    geom: LayerTransmissionGeometry, target_diff_ohm: float, gap_mm: float
+) -> float | None:
+    """Trace width (mm) at fixed ``gap_mm`` that hits ``target_diff_ohm``."""
+    return solve_width_for_impedance(
+        lambda w: geom.coupled(w, max(gap_mm, 0.0))[2], target_diff_ohm
+    )
+
+
 def propagation_delay_ps(length_mm: float, eps_eff: float) -> float:
     """Exact TEM / quasi-TEM propagation delay ``length / (c / sqrt(eps_eff))`` in ps."""
     if eps_eff <= 0.0 or not math.isfinite(eps_eff):
         raise ValueError(f"eps_eff must be positive, got {eps_eff!r}.")
     return (length_mm * 1.0e-3) / (SPEED_OF_LIGHT_M_S / math.sqrt(eps_eff)) * 1.0e12
+
+
+# ---------------------------------------------------------------------------
+# JLC Impedance Calculator ("阻抗计算神器")
+# ---------------------------------------------------------------------------
+def _load_stackup_presets_module() -> Any:
+    """Lazy import of ``eprjphys.core.stackup_presets`` (legal core -> solvers DAG)."""
+    from eprjphys.core import stackup_presets
+
+    return stackup_presets
+
+
+@dataclass(frozen=True, slots=True)
+class JlcImpedanceResult:
+    """Forward or inverse-width result from the built-in JLC Impedance Calculator."""
+
+    # microstrip | coated_microstrip | stripline | asymmetric_stripline | cpwg | embedded_cpwg
+    structure: str
+    mode: str  # "single_ended" | "differential"
+    z0_ohm: float
+    z_diff_ohm: float | None
+    z_even_ohm: float | None
+    z_odd_ohm: float | None
+    eps_eff: float
+    delay_ps_per_mm: float
+    width_mm: float
+    width_mil: float
+    top_width_mm: float
+    spacing_mm: float | None
+    coplanar_gap_mm: float | None
+    dielectric_h_mm: float
+    copper_t_mm: float
+    er: float
+    include_soldermask: bool
+    preset_id: str | None = None
+    signal_layer: str | None = None
+    reference_layers: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "structure": self.structure,
+            "mode": self.mode,
+            "z0_ohm": quantize_float(self.z0_ohm, _PREC_OHM),
+            "z_diff_ohm": quantize_float(self.z_diff_ohm, _PREC_OHM),
+            "z_even_ohm": quantize_float(self.z_even_ohm, _PREC_OHM),
+            "z_odd_ohm": quantize_float(self.z_odd_ohm, _PREC_OHM),
+            "eps_eff": quantize_float(self.eps_eff, 4),
+            "delay_ps_per_mm": quantize_float(self.delay_ps_per_mm, _PREC_PS),
+            "width_mm": quantize_float(self.width_mm, 4),
+            "width_mil": quantize_float(self.width_mil, 3),
+            "top_width_mm": quantize_float(self.top_width_mm, 4),
+            "spacing_mm": quantize_float(self.spacing_mm, 4),
+            "coplanar_gap_mm": quantize_float(self.coplanar_gap_mm, 4),
+            "dielectric_h_mm": quantize_float(self.dielectric_h_mm, 4),
+            "copper_t_mm": quantize_float(self.copper_t_mm, 4),
+            "er": quantize_float(self.er, 3),
+            "include_soldermask": bool(self.include_soldermask),
+            "preset_id": self.preset_id,
+            "signal_layer": self.signal_layer,
+            "reference_layers": list(self.reference_layers),
+        }
+        compacted = compact_value(
+            payload,
+            keep_keys=frozenset({"structure", "mode", "z0_ohm", "width_mm", "width_mil"}),
+        )
+        assert isinstance(compacted, dict)
+        return compacted
+
+
+def _resolve_preset_layer_params(
+    preset_id: str,
+    signal_layer: str | int,
+) -> tuple[LayerTransmissionGeometry, str, float, float, float, float]:
+    """Resolve a JLC preset + signal layer selector into geometry and solder mask specs."""
+    sp = _load_stackup_presets_module()
+    preset = sp.get_stackup_preset(preset_id)
+    ordered = list(preset.layers)
+    copper = [ly for ly in ordered if ly.kind == "copper"]
+    if not copper:
+        raise ValueError(f"Stackup preset {preset.id!r} has no copper layers.")
+
+    target_layer_name: str
+    if isinstance(signal_layer, int):
+        if not 1 <= signal_layer <= len(copper):
+            raise ValueError(
+                f"signal_layer={signal_layer} out of range for {preset.id} ({len(copper)} layers)."
+            )
+        target_layer_name = copper[signal_layer - 1].name
+    else:
+        raw = signal_layer.strip()
+        by_upper = {ly.name.upper(): ly.name for ly in copper}
+        if raw.upper() in by_upper:
+            target_layer_name = by_upper[raw.upper()]
+        elif raw.upper() in {"TOP", "TOPLAYER", "F.CU", "L1"}:
+            target_layer_name = copper[0].name
+        elif raw.upper() in {"BOTTOM", "BOTTOMLAYER", "B.CU"}:
+            target_layer_name = copper[-1].name
+        elif raw.upper().startswith("L") and raw[1:].isdigit():
+            idx = int(raw[1:])
+            if not 1 <= idx <= len(copper):
+                raise ValueError(
+                    f"signal_layer={signal_layer!r} out of range for {preset.id} "
+                    f"({len(copper)} layers)."
+                )
+            target_layer_name = copper[idx - 1].name
+        else:
+            raise ValueError(
+                f"Unknown signal_layer={signal_layer!r} for preset {preset.id!r} "
+                f"(available: {[ly.name for ly in copper]})."
+            )
+
+    tmp_board = BoardGeometry(name=preset.id, stackup=ordered)
+    geom = _resolve_layer_transmission_geometry(tmp_board, target_layer_name, default_er=4.2)
+    return (
+        geom,
+        preset.id,
+        float(preset.soldermask_er),
+        float(preset.soldermask_over_substrate_mm),
+        float(preset.soldermask_over_trace_mm),
+        float(preset.soldermask_between_traces_mm),
+    )
+
+
+def calculate_jlc_impedance(
+    *,
+    width_mm: float,
+    spacing_mm: float | None = None,
+    coplanar_gap_mm: float | None = None,
+    preset_id: str | None = None,
+    signal_layer: str | int = 1,
+    topology: str | None = None,
+    h_mm: float | None = None,
+    h2_mm: float | None = None,
+    t_mm: float | None = None,
+    er: float | None = None,
+    include_soldermask: bool = True,
+    soldermask_er: float | None = None,
+    c1_mm: float | None = None,
+    c2_mm: float | None = None,
+    c3_mm: float | None = None,
+    etch_factor: float | None = DEFAULT_ETCH_FACTOR,
+) -> JlcImpedanceResult:
+    """Built-in JLCPCB Impedance Calculator (forward Z0 / Zdiff solver).
+
+    Accepts either a JLCPCB stackup ``preset_id`` (from ``eprjphys.core.stackup_presets``)
+    plus ``signal_layer`` (1-based index or layer name), OR explicit dielectric height
+    ``h_mm`` (and optional ``h2_mm`` for stripline), copper thickness ``t_mm`` and ``er``.
+    Models solder mask coating (``Er=3.8, C1=1.2mil, C2=0.6mil, C3=1.2mil``), trapezoidal
+    etchback, coated microstrip, symmetric/asymmetric stripline, and surface/embedded CPWG
+    for both single-ended and edge-coupled differential lines.
+    """
+    _validate_positive(width_mm=width_mm)
+    resolved_preset_id: str | None = None
+    resolved_layer: str | None = None
+    ref_layers: tuple[str, ...] = ()
+
+    sm_er = DEFAULT_SOLDERMASK_ER
+    sm_c1 = DEFAULT_SOLDERMASK_C1_MM
+    sm_c2 = DEFAULT_SOLDERMASK_C2_MM
+    sm_c3 = DEFAULT_SOLDERMASK_C3_MM
+
+    if preset_id is not None:
+        geom, resolved_preset_id, p_er, p_c1, p_c2, p_c3 = _resolve_preset_layer_params(
+            preset_id, signal_layer
+        )
+        resolved_layer = geom.layer
+        ref_layers = geom.reference_layers
+        sm_er, sm_c1, sm_c2, sm_c3 = p_er, p_c1, p_c2, p_c3
+        h_val = h_mm if h_mm is not None else geom.h_mm
+        h2_val = h2_mm if h2_mm is not None else geom.h2_mm
+        t_val = t_mm if t_mm is not None else geom.t_mm
+        er_val = er if er is not None else geom.er
+        base_topo = geom.topology
+    else:
+        if h_mm is None:
+            raise ValueError("Either preset_id or explicit h_mm must be provided.")
+        h_val = h_mm
+        h2_val = h2_mm
+        t_val = t_mm if t_mm is not None else DEFAULT_COPPER_THICKNESS_MM
+        er_val = er if er is not None else 4.2
+        if h2_val is not None:
+            h_lo, h_hi = min(h_val, h2_val), max(h_val, h2_val)
+            base_topo = (
+                "stripline"
+                if (h_hi - h_lo) <= _SYMMETRY_REL_TOL * h_hi
+                else "asymmetric_stripline"
+            )
+        else:
+            base_topo = "microstrip"
+
+    if soldermask_er is not None:
+        sm_er = soldermask_er
+    if c1_mm is not None:
+        sm_c1 = c1_mm
+    if c2_mm is not None:
+        sm_c2 = c2_mm
+    if c3_mm is not None:
+        sm_c3 = c3_mm
+
+    if topology is not None:
+        topo_norm = topology.strip().lower()
+    elif coplanar_gap_mm is not None:
+        is_inner = base_topo in {"stripline", "asymmetric_stripline"}
+        topo_norm = "embedded_cpwg" if is_inner else "cpwg"
+    elif base_topo == "microstrip":
+        topo_norm = "coated_microstrip" if include_soldermask else "microstrip"
+    else:
+        topo_norm = base_topo
+
+    is_embedded = topo_norm in {"stripline", "asymmetric_stripline", "embedded_cpwg"}
+    is_cpwg = topo_norm in {"cpwg", "embedded_cpwg"}
+    if is_cpwg and coplanar_gap_mm is None:
+        raise ValueError("coplanar_gap_mm is required for CPWG topologies.")
+
+    b_val: float | None = None
+    h1_val: float | None = None
+    if is_embedded:
+        h_far = h2_val if h2_val is not None else h_val
+        h1_val = min(h_val, h_far)
+        b_val = h_val + h_far + t_val
+        if topo_norm == "stripline" and abs(h_far - h_val) <= _SYMMETRY_REL_TOL * max(h_val, h_far):
+            h1_val = None
+
+    use_sm = include_soldermask and not is_embedded
+    w_top, _, _ = etch_trapezoid_widths_mm(width_mm, t_val, etch_factor=etch_factor)
+
+    if is_cpwg:
+        assert coplanar_gap_mm is not None
+        z0, eps_eff = cpwg_z0_ohm(
+            width_mm,
+            coplanar_gap_mm,
+            h_val,
+            t_val,
+            er_val,
+            embedded=is_embedded,
+            b_mm=b_val,
+            h1_mm=h1_val,
+            include_soldermask=use_sm,
+            soldermask_er=sm_er,
+            c1_mm=sm_c1,
+            c2_mm=sm_c2,
+            etch_factor=etch_factor,
+        )
+        if spacing_mm is not None:
+            z_even, z_odd, z_diff, eps_eff = cpwg_diff_impedance(
+                width_mm,
+                spacing_mm,
+                coplanar_gap_mm,
+                h_val,
+                t_val,
+                er_val,
+                embedded=is_embedded,
+                b_mm=b_val,
+                h1_mm=h1_val,
+                include_soldermask=use_sm,
+                soldermask_er=sm_er,
+                c1_mm=sm_c1,
+                c2_mm=sm_c2,
+                c3_mm=sm_c3,
+                etch_factor=etch_factor,
+            )
+            mode = "differential"
+        else:
+            z_even = z_odd = z_diff = None
+            mode = "single_ended"
+    elif is_embedded:
+        assert b_val is not None
+        z0, eps_eff = stripline_z0_ohm(
+            width_mm, b_val, t_val, er_val, h1_val, etch_factor=etch_factor
+        )
+        if spacing_mm is not None:
+            z_even, z_odd, z_diff, eps_eff = edge_coupled_diff_impedance(
+                width_mm,
+                spacing_mm,
+                h_val,
+                t_val,
+                er_val,
+                topology="asymmetric_stripline" if h1_val is not None else "stripline",
+                b_mm=b_val,
+                h1_mm=h1_val,
+                etch_factor=etch_factor,
+            )
+            mode = "differential"
+        else:
+            z_even = z_odd = z_diff = None
+            mode = "single_ended"
+    elif topo_norm in {"microstrip", "coated_microstrip"}:
+        use_sm = include_soldermask and (topo_norm == "coated_microstrip" or topology is None)
+        z0, eps_eff = microstrip_z0_ohm(
+            width_mm,
+            h_val,
+            t_val,
+            er_val,
+            include_soldermask=use_sm,
+            soldermask_er=sm_er,
+            soldermask_c1_mm=sm_c1,
+            soldermask_c2_mm=sm_c2,
+            etch_factor=etch_factor,
+        )
+        if spacing_mm is not None:
+            z_even, z_odd, z_diff, eps_eff = edge_coupled_diff_impedance(
+                width_mm,
+                spacing_mm,
+                h_val,
+                t_val,
+                er_val,
+                topology="microstrip",
+                include_soldermask=use_sm,
+                soldermask_er=sm_er,
+                c1_mm=sm_c1,
+                c2_mm=sm_c2,
+                c3_mm=sm_c3,
+                etch_factor=etch_factor,
+            )
+            mode = "differential"
+        else:
+            z_even = z_odd = z_diff = None
+            mode = "single_ended"
+    else:
+        raise ValueError(f"Unsupported JLC impedance topology {topology!r}.")
+
+    return JlcImpedanceResult(
+        structure=topo_norm,
+        mode=mode,
+        z0_ohm=z0,
+        z_diff_ohm=z_diff,
+        z_even_ohm=z_even,
+        z_odd_ohm=z_odd,
+        eps_eff=eps_eff,
+        delay_ps_per_mm=propagation_delay_ps(1.0, eps_eff),
+        width_mm=width_mm,
+        width_mil=width_mm / MIL_TO_MM,
+        top_width_mm=w_top,
+        spacing_mm=spacing_mm,
+        coplanar_gap_mm=coplanar_gap_mm,
+        dielectric_h_mm=h_val,
+        copper_t_mm=t_val,
+        er=er_val,
+        include_soldermask=use_sm,
+        preset_id=resolved_preset_id,
+        signal_layer=resolved_layer,
+        reference_layers=ref_layers,
+    )
+
+
+def solve_jlc_trace_width(
+    *,
+    target_ohm: float,
+    differential: bool = False,
+    spacing_mm: float | None = None,
+    coplanar_gap_mm: float | None = None,
+    preset_id: str | None = None,
+    signal_layer: str | int = 1,
+    topology: str | None = None,
+    h_mm: float | None = None,
+    h2_mm: float | None = None,
+    t_mm: float | None = None,
+    er: float | None = None,
+    include_soldermask: bool = True,
+    soldermask_er: float | None = None,
+    c1_mm: float | None = None,
+    c2_mm: float | None = None,
+    c3_mm: float | None = None,
+    etch_factor: float | None = DEFAULT_ETCH_FACTOR,
+    w_min_mm: float = 0.05,
+    w_max_mm: float = 5.0,
+) -> JlcImpedanceResult | None:
+    """Inverse trace-width synthesis matching JLCPCB's Impedance Calculator.
+
+    Bisects ``width_mm`` in ``[w_min_mm, w_max_mm]`` to hit ``target_ohm`` (single-ended
+    ``z0_ohm`` or differential ``z_diff_ohm`` when ``differential=True`` or ``spacing_mm``
+    is provided). Returns ``None`` if the target impedance is unreachable in the width range.
+    """
+    is_diff = differential or (spacing_mm is not None)
+    if is_diff and spacing_mm is None:
+        raise ValueError("spacing_mm is required when solving for differential impedance.")
+
+    def _eval(w: float) -> float:
+        res = calculate_jlc_impedance(
+            width_mm=w,
+            spacing_mm=spacing_mm if is_diff else None,
+            coplanar_gap_mm=coplanar_gap_mm,
+            preset_id=preset_id,
+            signal_layer=signal_layer,
+            topology=topology,
+            h_mm=h_mm,
+            h2_mm=h2_mm,
+            t_mm=t_mm,
+            er=er,
+            include_soldermask=include_soldermask,
+            soldermask_er=soldermask_er,
+            c1_mm=c1_mm,
+            c2_mm=c2_mm,
+            c3_mm=c3_mm,
+            etch_factor=etch_factor,
+        )
+        if is_diff:
+            assert res.z_diff_ohm is not None
+            return res.z_diff_ohm
+        return res.z0_ohm
+
+    solved_w = solve_width_for_impedance(
+        _eval, target_ohm, w_min_mm=w_min_mm, w_max_mm=w_max_mm
+    )
+    if solved_w is None:
+        return None
+    return calculate_jlc_impedance(
+        width_mm=solved_w,
+        spacing_mm=spacing_mm if is_diff else None,
+        coplanar_gap_mm=coplanar_gap_mm,
+        preset_id=preset_id,
+        signal_layer=signal_layer,
+        topology=topology,
+        h_mm=h_mm,
+        h2_mm=h2_mm,
+        t_mm=t_mm,
+        er=er,
+        include_soldermask=include_soldermask,
+        soldermask_er=soldermask_er,
+        c1_mm=c1_mm,
+        c2_mm=c2_mm,
+        c3_mm=c3_mm,
+        etch_factor=etch_factor,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -252,17 +1067,81 @@ class LayerTransmissionGeometry:
     reference_layers: tuple[str, ...] = ()
     inferred: bool = False
     note: str = ""
+    include_soldermask: bool = False
+    soldermask_er: float = DEFAULT_SOLDERMASK_ER
+    soldermask_c1_mm: float = DEFAULT_SOLDERMASK_C1_MM
+    soldermask_c2_mm: float = DEFAULT_SOLDERMASK_C2_MM
+    soldermask_c3_mm: float = DEFAULT_SOLDERMASK_C3_MM
+    etch_factor: float | None = None
 
-    def z0(self, width_mm: float) -> tuple[float, float]:
+    def z0(
+        self,
+        width_mm: float,
+        *,
+        coplanar_gap_mm: float | None = None,
+    ) -> tuple[float, float]:
         w = max(width_mm, _MIN_WIDTH_MM)
-        if self.topology == "microstrip":
-            return microstrip_z0_ohm(w, self.h_mm, self.t_mm, self.er)
-        assert self.b_mm is not None
+        is_embedded = self.topology in {"stripline", "asymmetric_stripline"}
         h1 = self.h1_mm if self.topology == "asymmetric_stripline" else None
-        return stripline_z0_ohm(w, self.b_mm, self.t_mm, self.er, h1)
+        if coplanar_gap_mm is not None:
+            return cpwg_z0_ohm(
+                w,
+                coplanar_gap_mm,
+                self.h_mm,
+                self.t_mm,
+                self.er,
+                embedded=is_embedded,
+                b_mm=self.b_mm,
+                h1_mm=h1,
+                include_soldermask=self.include_soldermask and not is_embedded,
+                soldermask_er=self.soldermask_er,
+                c1_mm=self.soldermask_c1_mm,
+                c2_mm=self.soldermask_c2_mm,
+                etch_factor=self.etch_factor,
+            )
+        if not is_embedded:
+            return microstrip_z0_ohm(
+                w,
+                self.h_mm,
+                self.t_mm,
+                self.er,
+                include_soldermask=self.include_soldermask,
+                soldermask_er=self.soldermask_er,
+                soldermask_c1_mm=self.soldermask_c1_mm,
+                soldermask_c2_mm=self.soldermask_c2_mm,
+                etch_factor=self.etch_factor,
+            )
+        assert self.b_mm is not None
+        return stripline_z0_ohm(w, self.b_mm, self.t_mm, self.er, h1, etch_factor=self.etch_factor)
 
-    def coupled(self, width_mm: float, gap_mm: float) -> tuple[float, float, float, float]:
+    def coupled(
+        self,
+        width_mm: float,
+        gap_mm: float,
+        *,
+        coplanar_gap_mm: float | None = None,
+    ) -> tuple[float, float, float, float]:
         w = max(width_mm, _MIN_WIDTH_MM)
+        is_embedded = self.topology in {"stripline", "asymmetric_stripline"}
+        h1 = self.h1_mm if self.topology == "asymmetric_stripline" else None
+        if coplanar_gap_mm is not None:
+            return cpwg_diff_impedance(
+                w,
+                max(gap_mm, 0.0),
+                coplanar_gap_mm,
+                self.h_mm,
+                self.t_mm,
+                self.er,
+                embedded=is_embedded,
+                b_mm=self.b_mm,
+                h1_mm=h1,
+                include_soldermask=self.include_soldermask and not is_embedded,
+                soldermask_er=self.soldermask_er,
+                c1_mm=self.soldermask_c1_mm,
+                c2_mm=self.soldermask_c2_mm,
+                c3_mm=self.soldermask_c3_mm,
+                etch_factor=self.etch_factor,
+            )
         return edge_coupled_diff_impedance(
             w,
             max(gap_mm, 0.0),
@@ -271,7 +1150,13 @@ class LayerTransmissionGeometry:
             self.er,
             topology=self.topology,
             b_mm=self.b_mm,
-            h1_mm=self.h1_mm if self.topology == "asymmetric_stripline" else None,
+            h1_mm=h1,
+            include_soldermask=self.include_soldermask and not is_embedded,
+            soldermask_er=self.soldermask_er,
+            c1_mm=self.soldermask_c1_mm,
+            c2_mm=self.soldermask_c2_mm,
+            c3_mm=self.soldermask_c3_mm,
+            etch_factor=self.etch_factor,
         )
 
 
@@ -328,7 +1213,7 @@ def _resolve_layer_transmission_geometry(
             h_mm=DEFAULT_OUTER_PREPREG_MM,
             er=default_er,
             inferred=True,
-            note="layer missing from stackup; assumed outer 1 oz FR4 microstrip",
+            note="叠层中没有该层，按外层 1 oz FR4 微带线估算",
         )
 
     cu_idx = cu_names.index(layer_name)
@@ -354,7 +1239,7 @@ def _resolve_layer_transmission_geometry(
         eps_w += e_w
 
     er = eps_sum / eps_w if eps_w > 0.0 else float(default_er)
-    note = "dielectric spacing synthesized (FR4 defaults)" if inferred else ""
+    note = "叠层缺少介质厚度，按常规 FR4 板厚估算" if inferred else ""
 
     if not gaps:
         h_mm = max(_MIN_DIELECTRIC_MM, DEFAULT_BOARD_THICKNESS_MM - t_mm)
@@ -516,6 +1401,8 @@ class ImpedanceTraceCheck:
     max_step_ohm: float
     worst_point_mm: tuple[float, float]
     note: str = ""
+    suggested_width_mm: float | None = None
+    fix_suggestion: str = ""
 
 
 @dataclass(slots=True)
@@ -541,6 +1428,8 @@ class DiffPairCheck:
     passed: bool
     worst_point_mm: tuple[float, float]
     note: str = ""
+    suggested_width_mm: float | None = None
+    fix_suggestion: str = ""
 
 
 def _q_point(pt: tuple[float, float]) -> list[float | None]:
@@ -566,6 +1455,8 @@ def _se_check_dict(c: ImpedanceTraceCheck) -> dict[str, Any]:
         "max_step_ohm": quantize_float(c.max_step_ohm, _PREC_OHM),
         "worst_point_mm": _q_point(c.worst_point_mm),
         "note": c.note,
+        "suggested_width_mm": quantize_float(c.suggested_width_mm, PREC_MM),
+        "fix_suggestion": c.fix_suggestion,
     }
 
 
@@ -592,6 +1483,8 @@ def _dp_check_dict(c: DiffPairCheck) -> dict[str, Any]:
         "passed": bool(c.passed),
         "worst_point_mm": _q_point(c.worst_point_mm),
         "note": c.note,
+        "suggested_width_mm": quantize_float(c.suggested_width_mm, PREC_MM),
+        "fix_suggestion": c.fix_suggestion,
     }
 
 
@@ -605,6 +1498,8 @@ class BoardImpedanceReport:
     passed: bool = True
     stackup_inferred_er: float = 4.2
     note: str = ""
+    stackup_preset: str | None = None
+    include_soldermask: bool = True
 
     def to_compact_dict(self, *, top_n: int = 10) -> dict[str, Any]:
         """Canonical, quantized, worst-first Top-N payload (byte-stable across runs)."""
@@ -616,6 +1511,7 @@ class BoardImpedanceReport:
             "violations_count": int(self.violations_count),
             "scanned_nets_count": len(self.scanned_nets),
             "stackup_inferred_er": quantize_float(self.stackup_inferred_er, 3),
+            "stackup_preset": self.stackup_preset,
             "single_ended": [_se_check_dict(c) for c in se_kept],
             "diff_pairs": [_dp_check_dict(c) for c in dp_kept],
             "single_ended_omitted": se_omitted,
@@ -666,26 +1562,118 @@ def _stackup_mean_er(board: BoardGeometry, default_er: float) -> float:
 
 
 class _ScanContext:
-    """Per-scan caches for layer geometry and per-(layer, width) impedance."""
+    """Per-scan caches for layer geometry, CPWG ground-pour index, and impedance."""
 
-    def __init__(self, board: BoardGeometry, default_er: float) -> None:
+    def __init__(
+        self,
+        board: BoardGeometry,
+        default_er: float,
+        *,
+        include_soldermask: bool = True,
+        soldermask_er: float = DEFAULT_SOLDERMASK_ER,
+        soldermask_c1_mm: float = DEFAULT_SOLDERMASK_C1_MM,
+        soldermask_c2_mm: float = DEFAULT_SOLDERMASK_C2_MM,
+        soldermask_c3_mm: float = DEFAULT_SOLDERMASK_C3_MM,
+        etch_factor: float | None = DEFAULT_ETCH_FACTOR,
+        detect_cpwg: bool = True,
+    ) -> None:
         self.board = board
         self.default_er = default_er
+        self.include_soldermask = include_soldermask
+        self.soldermask_er = soldermask_er
+        self.soldermask_c1_mm = soldermask_c1_mm
+        self.soldermask_c2_mm = soldermask_c2_mm
+        self.soldermask_c3_mm = soldermask_c3_mm
+        self.etch_factor = etch_factor
+        self.detect_cpwg = detect_cpwg
         self._geom: dict[str, LayerTransmissionGeometry] = {}
-        self._z0: dict[tuple[str, float], tuple[float, float]] = {}
+        self._z0: dict[tuple[str, float, float | None], tuple[float, float]] = {}
+        self._gnd_trees: dict[str, tuple[STRtree, list[Polygon]]] = {}
+        if detect_cpwg:
+            self._build_gnd_trees()
+
+    def _build_gnd_trees(self) -> None:
+        by_layer: dict[str, list[Polygon]] = {}
+        for poly in self.board.polygons:
+            if not poly.net or not _GND_NET_RE.match(poly.net):
+                continue
+            if len(poly.exterior_mm) < 3:
+                continue
+            shp = Polygon(poly.exterior_mm, holes=poly.holes_mm or None)
+            if not shp.is_valid:
+                shp = shp.buffer(0)
+            if shp.is_empty:
+                continue
+            if shp.geom_type == "Polygon":
+                by_layer.setdefault(poly.layer, []).append(shp)
+            elif shp.geom_type == "MultiPolygon":
+                by_layer.setdefault(poly.layer, []).extend(list(shp.geoms))
+        for layer, polys in by_layer.items():
+            if polys:
+                self._gnd_trees[layer] = (STRtree(polys), polys)
+
+    def coplanar_gap_mm(self, seg: TraceSegment) -> float | None:
+        """Edge-to-edge gap (mm) to same-layer GND pour if within ``3h``, else ``None``."""
+        if not self.detect_cpwg:
+            return None
+        entry = self._gnd_trees.get(seg.layer)
+        if entry is None:
+            return None
+        geom = self.geometry(seg.layer)
+        max_center_dist = _CPWG_DETECTION_RATIO * geom.h_mm + 0.5 * seg.width_mm
+        tree, polys = entry
+        line = LineString([seg.start_mm, seg.end_mm])
+        # Query nearest polygon within max_center_dist.
+        hit_idx = tree.nearest(line)
+        if hit_idx is None:
+            return None
+        nearest_poly = polys[int(hit_idx)]
+        dist = float(line.distance(nearest_poly))
+        if dist <= 1.0e-6 or dist > max_center_dist:
+            return None
+        gap = dist - 0.5 * seg.width_mm
+        if gap <= 1.0e-4 or gap > _CPWG_DETECTION_RATIO * geom.h_mm:
+            return None
+        return gap
 
     def geometry(self, layer: str) -> LayerTransmissionGeometry:
         geom = self._geom.get(layer)
         if geom is None:
-            geom = _resolve_layer_transmission_geometry(self.board, layer, self.default_er)
+            base = _resolve_layer_transmission_geometry(self.board, layer, self.default_er)
+            geom = LayerTransmissionGeometry(
+                layer=base.layer,
+                topology=base.topology,
+                t_mm=base.t_mm,
+                h_mm=base.h_mm,
+                er=base.er,
+                b_mm=base.b_mm,
+                h1_mm=base.h1_mm,
+                h2_mm=base.h2_mm,
+                reference_layers=base.reference_layers,
+                inferred=base.inferred,
+                note=base.note,
+                include_soldermask=self.include_soldermask,
+                soldermask_er=self.soldermask_er,
+                soldermask_c1_mm=self.soldermask_c1_mm,
+                soldermask_c2_mm=self.soldermask_c2_mm,
+                soldermask_c3_mm=self.soldermask_c3_mm,
+                etch_factor=self.etch_factor if self.include_soldermask else None,
+            )
             self._geom[layer] = geom
         return geom
 
-    def z0(self, layer: str, width_mm: float) -> tuple[float, float]:
-        key = (layer, round(width_mm, 6))
+    def z0(
+        self,
+        layer: str,
+        width_mm: float,
+        *,
+        coplanar_gap_mm: float | None = None,
+    ) -> tuple[float, float]:
+        q_gap = round(coplanar_gap_mm, 4) if coplanar_gap_mm is not None else None
+        key = (layer, round(width_mm, 6), q_gap)
         val = self._z0.get(key)
         if val is None:
-            val = self.geometry(layer).z0(width_mm)
+            val = self.geometry(layer).z0(width_mm, coplanar_gap_mm=q_gap)
             self._z0[key] = val
         return val
 
@@ -701,6 +1689,7 @@ class _NetStats:
     delay_ps: float
     dominant_layer: str
     layer_lengths: dict[str, float]
+    cpwg_length_mm: float = 0.0
 
 
 def _net_stats(ctx: _ScanContext, net: str, segs: Sequence[TraceSegment]) -> _NetStats | None:
@@ -710,11 +1699,15 @@ def _net_stats(ctx: _ScanContext, net: str, segs: Sequence[TraceSegment]) -> _Ne
     eps: list[float] = []
     layer_len: dict[str, float] = {}
     delay = 0.0
+    cpwg_len = 0.0
     for seg in segs:
         length = _seg_length(seg)
         if length <= 1.0e-9 or seg.width_mm <= 0.0:
             continue
-        z0, eps_eff = ctx.z0(seg.layer, seg.width_mm)
+        gap = ctx.coplanar_gap_mm(seg)
+        if gap is not None:
+            cpwg_len += length
+        z0, eps_eff = ctx.z0(seg.layer, seg.width_mm, coplanar_gap_mm=gap)
         kept.append(seg)
         lengths.append(length)
         z0s.append(z0)
@@ -734,6 +1727,7 @@ def _net_stats(ctx: _ScanContext, net: str, segs: Sequence[TraceSegment]) -> _Ne
         delay_ps=delay,
         dominant_layer=dominant,
         layer_lengths=layer_len,
+        cpwg_length_mm=cpwg_len,
     )
 
 
@@ -802,18 +1796,19 @@ def _build_se_check(
     notes: list[str] = []
     if diff_member:
         passed = not step_bad
-        notes.append("diff-pair member; impedance judged by differential check")
+        notes.append("差分线成员，阻抗按差分对判定")
     elif incomplete_diff_member:
         passed = not step_bad
-        notes.append("incomplete differential pair (mate unrouted)")
+        notes.append("差分对不完整（另一根尚未布线）")
     else:
         passed = not (dev_bad or step_bad)
         if dev_bad:
             notes.append(
-                f"Z0 {z_mean:.1f} ohm deviates {deviation:+.1f}% from {target:.1f} ohm"
+                f"阻抗 {z_mean:.1f} Ω，比目标 {target:.0f} Ω 偏{'高' if deviation > 0 else '低'} "
+                f"{abs(deviation):.1f}%"
             )
     if step_bad:
-        notes.append(f"impedance step {step:.1f} ohm (width/layer change)")
+        notes.append(f"线上阻抗突变 {step:.1f} Ω（线宽或换层变化处）")
     if geom.note:
         notes.append(geom.note)
 
@@ -823,10 +1818,32 @@ def _build_se_check(
         else abs(deviation) / max(tolerance_pct, 1.0e-9),
         step / max(step_limit, 1.0e-9),
     )
+    suggested_w: float | None = None
+    fixes: list[str] = []
+    if dev_bad and not (diff_member or incomplete_diff_member):
+        suggested_w = suggest_se_width_mm(geom, target)
+        if suggested_w is not None:
+            fixes.append(
+                f"把 {stats.net} 在该层的线宽从 {width:.2f} mm 调整到 {suggested_w:.2f} mm，"
+                f"阻抗可接近 {target:.0f} Ω"
+            )
+        else:
+            fixes.append(
+                f"仅靠调整线宽达不到 {target:.0f} Ω，请调整到参考平面的介质厚度（叠层）"
+            )
+    if step_bad:
+        fixes.append(f"让 {stats.net} 全程保持同一线宽；换层时按各层叠层分别设定线宽")
+    if incomplete_diff_member:
+        fixes.append("把差分对的另一根线也布通后再检查")
+    report_topology = geom.topology
+    if stats.cpwg_length_mm > 0.5 * total:
+        report_topology = (
+            "embedded_cpwg" if geom.topology in {"stripline", "asymmetric_stripline"} else "cpwg"
+        )
     check = ImpedanceTraceCheck(
         net=stats.net,
         layer=dom,
-        topology=geom.topology,
+        topology=report_topology,
         width_mm=width,
         dielectric_h_mm=geom.h_mm,
         copper_thickness_um=geom.t_mm * 1.0e3,
@@ -840,7 +1857,9 @@ def _build_se_check(
         passed=passed,
         max_step_ohm=step,
         worst_point_mm=(float(worst_pt[0]), float(worst_pt[1])),
-        note="; ".join(notes),
+        note="；".join(notes),
+        suggested_width_mm=suggested_w,
+        fix_suggestion="；".join(fixes),
     )
     return check, severity
 
@@ -967,21 +1986,39 @@ def _build_diff_check(
     notes: list[str] = []
     if dev_bad:
         notes.append(
-            f"Zdiff {z_diff_m:.1f} ohm deviates {deviation:+.1f}% from {target:.0f} ohm"
+            f"差分阻抗 {z_diff_m:.1f} Ω，比目标 {target:.0f} Ω 偏{'高' if deviation > 0 else '低'} "
+            f"{abs(deviation):.1f}%"
         )
     if skew_bad:
         notes.append(
-            f"delay skew {delay_skew:.1f} ps > {max_skew_ps:.1f} ps "
-            f"(length mismatch {length_skew:.2f} mm)"
+            f"两根线延时差 {delay_skew:.1f} ps，超过 {max_skew_ps:.0f} ps"
+            f"（长度差 {length_skew:.2f} mm）"
         )
     if coupling_bad:
         notes.append(
-            f"only {coupled_ratio * 100.0:.0f}% coupled (< {min_coupled_ratio * 100.0:.0f}%); "
-            "pair gap widens / runs uncoupled"
+            f"只有 {coupled_ratio * 100.0:.0f}% 的长度并行走线"
+            f"（要求 ≥{min_coupled_ratio * 100.0:.0f}%），两根线分开走了"
         )
     if geom.note:
         notes.append(geom.note)
 
+    suggested_dw: float | None = None
+    dfixes: list[str] = []
+    if dev_bad:
+        if gap_mm is not None:
+            suggested_dw = suggest_diff_width_mm(geom, target, gap_mm)
+        if suggested_dw is not None:
+            dfixes.append(
+                f"保持线距 {gap_mm:.2f} mm，把线宽从 {width:.2f} mm 调整到 {suggested_dw:.2f} mm，"
+                f"差分阻抗可接近 {target:.0f} Ω"
+            )
+        else:
+            dfixes.append(f"调整差分线宽或线距，使差分阻抗接近 {target:.0f} Ω")
+    if skew_bad:
+        shorter = pos.net if pos.total_length_mm < neg.total_length_mm else neg.net
+        dfixes.append(f"在较短的 {shorter} 上加蛇形绕线，补齐约 {length_skew:.2f} mm 长度差")
+    if coupling_bad:
+        dfixes.append("让两根差分线全程保持相同间距并排走线")
     severity = max(
         abs(deviation) / max(tolerance_pct, 1.0e-9),
         delay_skew / max(max_skew_ps, 1.0e-9),
@@ -1010,9 +2047,76 @@ def _build_diff_check(
         coupled_ratio=coupled_ratio,
         passed=not (dev_bad or skew_bad or coupling_bad),
         worst_point_mm=(float(worst_pt[0]), float(worst_pt[1])),
-        note="; ".join(notes),
+        note="；".join(notes),
+        suggested_width_mm=suggested_dw,
+        fix_suggestion="；".join(dfixes),
     )
     return check, severity
+
+
+def _prepare_board_for_scan(
+    board: BoardGeometry,
+    *,
+    stackup_preset: str | None,
+    auto_detect_stackup: bool,
+) -> tuple[BoardGeometry, str | None, float, float, float, float]:
+    """Optionally apply an explicit or auto-detected JLC stackup preset for scanning."""
+    sm_er = DEFAULT_SOLDERMASK_ER
+    sm_c1 = DEFAULT_SOLDERMASK_C1_MM
+    sm_c2 = DEFAULT_SOLDERMASK_C2_MM
+    sm_c3 = DEFAULT_SOLDERMASK_C3_MM
+
+    if stackup_preset is not None:
+        sp = _load_stackup_presets_module()
+        preset = sp.get_stackup_preset(stackup_preset)
+        working = sp.apply_stackup_preset(board, preset.id)
+        return (
+            working,
+            preset.id,
+            float(preset.soldermask_er),
+            float(preset.soldermask_over_substrate_mm),
+            float(preset.soldermask_over_trace_mm),
+            float(preset.soldermask_between_traces_mm),
+        )
+
+    if not auto_detect_stackup:
+        return board, None, sm_er, sm_c1, sm_c2, sm_c3
+
+    try:
+        sp = _load_stackup_presets_module()
+    except ImportError:
+        return board, None, sm_er, sm_c1, sm_c2, sm_c3
+
+    has_explicit_dielectrics = any(
+        ly.kind == "dielectric" and ly.thickness_m > 1.0e-9 for ly in board.stackup
+    )
+    detection = sp.detect_stackup_preset(board)
+    if detection.preset is None:
+        return board, None, sm_er, sm_c1, sm_c2, sm_c3
+
+    preset = detection.preset
+    sm_er = float(preset.soldermask_er)
+    sm_c1 = float(preset.soldermask_over_substrate_mm)
+    sm_c2 = float(preset.soldermask_over_trace_mm)
+    sm_c3 = float(preset.soldermask_between_traces_mm)
+
+    if not has_explicit_dielectrics and detection.confidence >= 0.5:
+        try:
+            working = sp.apply_stackup_preset(board, preset.id)
+            return working, preset.id, sm_er, sm_c1, sm_c2, sm_c3
+        except ValueError:
+            return board, preset.id, sm_er, sm_c1, sm_c2, sm_c3
+
+    # Preserve board's explicit dielectric stackup; only tag preset when board explicitly named it.
+    board_hint = getattr(board, "stackup_preset", None)
+    return (
+        board,
+        preset.id if board_hint else None,
+        sm_er,
+        sm_c1,
+        sm_c2,
+        sm_c3,
+    )
 
 
 def scan_board_impedance(
@@ -1025,6 +2129,10 @@ def scan_board_impedance(
     max_skew_ps: float = 15.0,
     top_n: int = 20,
     min_coupled_ratio: float = 0.7,
+    stackup_preset: str | None = None,
+    auto_detect_stackup: bool = True,
+    include_soldermask: bool = True,
+    detect_cpwg: bool = True,
 ) -> BoardImpedanceReport:
     """Full-board quasi-static impedance, impedance-step and diff-pair skew pre-check.
 
@@ -1035,18 +2143,24 @@ def scan_board_impedance(
     if se_target_ohm <= 0.0 or tolerance_pct <= 0.0 or max_skew_ps < 0.0:
         raise ValueError("se_target_ohm/tolerance_pct must be positive, max_skew_ps >= 0.")
 
+    working_board, active_preset_id, sm_er, sm_c1, sm_c2, sm_c3 = _prepare_board_for_scan(
+        board,
+        stackup_preset=stackup_preset,
+        auto_detect_stackup=auto_detect_stackup,
+    )
+
     traces_by_net: dict[str, list[TraceSegment]] = {}
-    for seg in board.traces:
+    for seg in working_board.traces:
         if seg.net:
             traces_by_net.setdefault(seg.net, []).append(seg)
     routed = sorted(traces_by_net)
 
     all_board_nets = sorted(
         set(routed)
-        | set(board.nets)
-        | {p.net for p in board.pads if p.net}
-        | {v.net for v in board.vias if v.net}
-        | {poly.net for poly in board.polygons if poly.net}
+        | set(working_board.nets)
+        | {p.net for p in working_board.pads if p.net}
+        | {v.net for v in working_board.vias if v.net}
+        | {poly.net for poly in working_board.polygons if poly.net}
     )
 
     if nets is not None:
@@ -1070,10 +2184,20 @@ def scan_board_impedance(
             n
             for n in routed
             if n in all_pair_members
-            or (is_high_speed_net(n, board) and not _is_active_low_control_net(n))
+            or (is_high_speed_net(n, working_board) and not _is_active_low_control_net(n))
         )
 
-    ctx = _ScanContext(board, default_er)
+    ctx = _ScanContext(
+        working_board,
+        default_er,
+        include_soldermask=include_soldermask,
+        soldermask_er=sm_er,
+        soldermask_c1_mm=sm_c1,
+        soldermask_c2_mm=sm_c2,
+        soldermask_c3_mm=sm_c3,
+        etch_factor=DEFAULT_ETCH_FACTOR if include_soldermask else None,
+        detect_cpwg=detect_cpwg,
+    )
     stats_by_net: dict[str, _NetStats] = {}
     for net in candidates:
         st = _net_stats(ctx, net, traces_by_net[net])
@@ -1134,33 +2258,48 @@ def scan_board_impedance(
     dp_kept, dp_omitted = truncate_top_n(dp_all, top_n)
     notes: list[str] = []
     if not stats_by_net:
-        notes.append("no routed high-speed nets found")
+        notes.append("没有找到已布线的高速网络")
     if se_omitted or dp_omitted:
-        notes.append(f"omitted {se_omitted} single-ended / {dp_omitted} diff-pair checks")
+        notes.append(f"另有 {se_omitted} 条单端线、{dp_omitted} 对差分线未列出")
 
     return BoardImpedanceReport(
-        board_name=board.name,
+        board_name=working_board.name,
         scanned_nets=sorted(stats_by_net),
         single_ended_checks=se_kept,
         diff_pair_checks=dp_kept,
         violations_count=violations,
         passed=violations == 0,
-        stackup_inferred_er=_stackup_mean_er(board, default_er),
-        note="; ".join(notes),
+        stackup_inferred_er=_stackup_mean_er(working_board, default_er),
+        note="；".join(notes),
+        stackup_preset=active_preset_id,
+        include_soldermask=include_soldermask,
     )
 
 
 __all__ = [
+    "DEFAULT_ETCH_FACTOR",
+    "DEFAULT_SOLDERMASK_C1_MM",
+    "DEFAULT_SOLDERMASK_C2_MM",
+    "DEFAULT_SOLDERMASK_C3_MM",
+    "DEFAULT_SOLDERMASK_ER",
+    "MIL_TO_MM",
     "SPEED_OF_LIGHT_M_S",
     "BoardImpedanceReport",
     "DiffPairCheck",
     "ImpedanceTraceCheck",
+    "JlcImpedanceResult",
     "LayerTransmissionGeometry",
+    "calculate_jlc_impedance",
+    "coated_microstrip_z0_ohm",
+    "cpwg_diff_impedance",
+    "cpwg_z0_ohm",
     "detect_differential_pairs",
     "edge_coupled_diff_impedance",
+    "etch_trapezoid_widths_mm",
     "infer_target_diff_impedance_ohm",
     "microstrip_z0_ohm",
     "propagation_delay_ps",
     "scan_board_impedance",
+    "solve_jlc_trace_width",
     "stripline_z0_ohm",
 ]

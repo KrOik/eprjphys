@@ -996,6 +996,22 @@ def test_bridge_enriched_findings_heatmap_extent_and_defaults() -> None:
         assert f0["title"] and f0["explanation"] and f0["fix_suggestion"]
         assert f0["layer_display"]
 
+        # Structured plain-language guidance (ui-spec §15): every finding is explainable.
+        for f in an["findings"]:
+            assert f["rule_code"]
+            assert f["headline"]
+            assert f["measured_text"]
+            assert f["limit_text"]
+            assert f["why"]
+            assert isinstance(f["fix_steps"], list)
+            assert isinstance(f["fix_patch_ids"], list)
+            if f["severity_level"] != "ok":
+                assert f["fix_steps"], f
+        patch_ids = {p["patch_id"] for p in an["patches"]}
+        for f in an["findings"]:
+            assert set(f["fix_patch_ids"]) <= patch_ids
+        assert all(p["action_text"] for p in an["patches"])
+
         # Deterministic finding IDs preserved on cache hit
         st_c2, _, bc2 = _http_request(
             f"{base_url}/api/v1/analyze",

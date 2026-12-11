@@ -106,8 +106,9 @@
     return {
       project: {
         repoRoot: v.repoRoot || '',
-        name: edsBaseName(v.repoRoot),
+        name: v.projectName || state.projectName || edsBaseName(v.repoRoot),
         connected: Boolean(v.repoRoot),
+        managed: Boolean(v.workspaceManaged),
         initialized: Boolean(v.initialized),
       },
       board: {
@@ -163,8 +164,16 @@
       if (ws && this.selection.ws !== ws) return;
       this.select(null);
     },
+    getRuleSpec(code) {
+      const canonical = (state.ruleAliases && state.ruleAliases[code]) || code;
+      return state.ruleCatalog && state.ruleCatalog[canonical];
+    },
     setMetricCatalog(payload) {
       if (!payload || typeof payload !== 'object') return;
+      if (Array.isArray(payload.rules)) {
+        state.ruleCatalog = Object.fromEntries(payload.rules.map((rule) => [rule.code, rule]));
+        state.ruleAliases = payload.rule_aliases || {};
+      }
       if (payload.metrics && typeof payload.metrics === 'object') {
         metricCatalogMap = Object.assign({}, DEFAULT_METRIC_CATALOG, payload.metrics);
       }
