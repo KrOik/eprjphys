@@ -1,270 +1,10 @@
-  // Layer assignment uses an acyclic subset of the graph for positioning only.
-  // Feedback and bidirectional connections remain visible and selectable.
-  function TopologyGraph(canvas, onSelect, onLocate) {
-    const ctx = canvas.getContext('2d');
-    const width = 166, height = 108, pitch = 306, step = 144;
-    let boxes = new Map(), links = [], bounds, selected = new Set(), chosen = new Set();
-    let zoom = 1, dx = 0, dy = 0, drag, frame, hits = [];
-    const interaction = kind => EpTelemetry.recordCanvasInteraction('topology', kind);
-    const styles = { power: ['--series-4', []], data: ['--series-1', [7, 3]], clock: ['--series-3', [6, 3, 1, 3]] };
-
-    function layout(nodes, edges, route = []) {
-      boxes = new Map(nodes.map(n => [n.refdes, { n, layer: 0, before: new Set(), after: new Set() }]));
-      // Orient reversible channels along the selected cascade. The pin pairs stay
-      // in the original edge object for inspection and cross-probing.
-      const spine = new Map(route.map((hop,i) => [hop.edge_id,{ ...hop, i }]));
-      links = edges.filter(e => boxes.has(e.source_ref) && boxes.has(e.target_ref))
-        .sort((a,b) => (spine.get(a.edge_id)?.i ?? Infinity) - (spine.get(b.edge_id)?.i ?? Infinity));
-      function endpoints(e) {
-        const hop = spine.get(e.edge_id) || e;
-        return [boxes.get(hop.source_ref), boxes.get(hop.target_ref)];
-      }
-      function reaches(a, b) {
-        const todo = [a], seen = new Set(todo);
-        while (todo.length) {
-          const v = todo.pop();
-          if (v === b) return true;
-          v.after.forEach(w => { if (!seen.has(w)) { todo.push(w); seen.add(w); } });
-        }
-        return false;
-      }
-      for (const e of links) {
-        const [a,b] = endpoints(e);
-        if (reaches(b, a)) continue;
-        a.after.add(b);
-        b.before.add(a);
-      }
-      const queue = [], layers = [];
-      for (const box of boxes.values()) {
-        box.remaining = box.before.size;
-        if (!box.remaining) queue.push(box);
-      }
-      for (const box of queue) {
-        const row = layers[box.layer] || (layers[box.layer] = []);
-        box.order = row.length;
-        row.push(box);
-        for (const next of box.after) {
-          next.layer = Math.max(next.layer, box.layer + 1);
-          if (!--next.remaining) queue.push(next);
-        }
-      }
-      for (let sweep = 0; sweep < 4; sweep++) {
-        for (const row of sweep % 2 ? layers.slice().reverse() : layers) {
-          for (const b of row) {
-            const near = [...(sweep % 2 ? b.after : b.before)];
-            b.mean = near.length ? near.reduce((s, v) => s + v.order, 0) / near.length : b.order;
-          }
-          row.sort((a, b) => a.mean - b.mean);
-          row.forEach((b, i) => { b.order = i; });
-        }
-      }
-      for (const e of links) {
-        const [start,end] = endpoints(e);
-        if (!start.outputs) start.outputs = new Map();
-        start.outputs.set(e.edge_id,end);
-      }
-      const rows = Math.max(1, ...layers.map(l => l.length));
-      layers.forEach((row, i) => row.forEach((b, j) => {
-        b.x = i * pitch;
-        b.y = (j + (rows - row.length) / 2) * step;
-      }));
-      bounds = { w: Math.max(0, layers.length - 1) * pitch + width, h: (rows - 1) * step + height };
-      fit();
-    }
-
-    function fit() {
-      if (!bounds || !canvas.clientWidth) return;
-      zoom = Math.max(.025, Math.min(1.3, (canvas.clientWidth - 32) / bounds.w, (canvas.clientHeight - 32) / bounds.h));
-      dx = (canvas.clientWidth - zoom * bounds.w) / 2;
-      dy = (canvas.clientHeight - zoom * bounds.h) / 2;
-      requestDraw();
-    }
-    function requestDraw() {
-      if (!frame) frame = requestAnimationFrame(() => { frame = null; draw(); });
-    }
-    function highlight(refs, ids) {
-      selected = new Set(refs);
-      chosen = new Set(ids);
-      requestDraw();
-    }
-
-    function draw() {
-      const w = canvas.clientWidth, h = canvas.clientHeight;
-      if (!w || !h) return;
-      const dpr = window.devicePixelRatio || 1;
-      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-        canvas.width = Math.round(w * dpr);
-        canvas.height = Math.round(h * dpr);
-      }
-      const css = getComputedStyle(canvas);
-      const color = name => css.getPropertyValue(name).trim();
-      const paper = color('--bg-recessed'), ink = color('--text-primary');
-      const muted = color('--text-secondary'), accent = color('--accent-fg');
-      const meta = parseFloat(color('--fs-meta')), ui = color('--font-ui');
-      const font = (size, bold) => (bold ? '600 ' : '') + Math.max(meta, size * zoom) + 'px ' + ui;
-      function rect(x, y, w, h, fill, stroke, radius = 3) {
-        ctx.beginPath();
-        ctx.roundRect(x, y, w, h, radius);
-        ctx.fillStyle = fill;
-        ctx.fill();
-        if (stroke) { ctx.strokeStyle = stroke; ctx.stroke(); }
-      }
-      function label(text, x, y, max, paint, right = false) {
-        if (!text || max < meta) return;
-        let s = text;
-        if (ctx.measureText(s).width > max) {
-          while (s.length && ctx.measureText(s + '…').width > max) s = s.slice(0, -1);
-          s += '…';
-        }
-        ctx.fillStyle = paint;
-        ctx.textAlign = right ? 'right' : 'left';
-        ctx.fillText(s, x, y);
-      }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.fillStyle = paper;
-      ctx.fillRect(0, 0, w, h);
-      ctx.textBaseline = 'middle';
-      hits = [];
-      const bw = width * zoom, bh = height * zoom, badges = [];
-      const paths = links.slice().sort((a, b) => Number(chosen.has(a.edge_id)) - Number(chosen.has(b.edge_id)));
-      const occupied = [];
-      boxes.forEach(b => {
-        b.left = dx + b.x * zoom;
-        b.top = dy + b.y * zoom;
-        occupied.push([b.left, b.top, bw, bh]);
-      });
-      for (const e of paths) {
-        const left = boxes.get(e.source_ref), right = boxes.get(e.target_ref);
-        const [a,b] = left.outputs?.has(e.edge_id) ? [left,right] : [right,left];
-        const active = chosen.has(e.edge_id);
-        const [token, dash] = styles[e.domain], paint = color(token);
-        const x1 = a.left + bw, x2 = b.left, y1 = a.top + bh * .66, y2 = b.top + bh * .66;
-        const bend = Math.max(24 * zoom, Math.abs(x2 - x1) * .45);
-        ctx.globalAlpha = active ? 1 : chosen.size ? .31 : .72;
-        ctx.lineWidth = active ? 2.6 : 1.35;
-        ctx.setLineDash(dash);
-        ctx.strokeStyle = paint;
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.bezierCurveTo(x1 + bend, y1, x2 - bend, y2, x2, y2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        function arrow(x, y, sign) {
-          ctx.beginPath();
-          ctx.moveTo(x - sign * 8, y - 4);
-          ctx.lineTo(x - sign * 2, y);
-          ctx.lineTo(x - sign * 8, y + 4);
-          ctx.stroke();
-        }
-        if (zoom > .25 || active) {
-          arrow(x2, y2, 1);
-          if (e.direction === 'bidirectional') arrow(x1, y1, -1);
-        }
-        if ((zoom > .45 && (!chosen.size || zoom > .85)) || active) badges.unshift({ e, paint, active, x: (x1+x2)/2, y: (y1+y2)/2 });
-      }
-      ctx.lineWidth = 1;
-      ctx.font = font(11, true);
-      for (const { e, paint, active, x, y } of badges) {
-        const counts = e.component_counts;
-        const suffix = ' · 串' + counts.series + ' 并' + counts.shunt;
-        const text = e.label + suffix;
-        const size = Math.min(Math.max(120, zoom * 134), ctx.measureText(text).width + 14);
-        const tall = Math.max(20, zoom * 21);
-        const l = x - size/2;
-        const top = [0, -1, 1, -2, 2, -3, 3].map(i => y - tall/2 + i*(tall+3)).find(t =>
-          !occupied.some(([a,b,c,d]) => l < a+c+2 && l+size+2 > a && t < b+d+2 && t+tall+2 > b));
-        if (top === undefined) continue;
-        occupied.push([l,top,size,tall]);
-        ctx.globalAlpha = chosen.size && !active ? .5 : 1;
-        rect(l, top, size, tall, paper, paint, tall/2);
-        label(e.label, l+6, top+tall/2, size-12-ctx.measureText(suffix).width, paint);
-        label(suffix, l+size-6, top+tall/2, size-12, paint, true);
-        hits.push({ x:l, y:top, w:size, h:tall, edge:e, title:text + '\n' + e.nets.join(' · ') });
-      }
-      ctx.globalAlpha = 1;
-      for (const {n,left:x,top:y} of boxes.values()) {
-        if (x > w || y > h || x+bw < 0 || y+bh < 0) continue;
-        const active = selected.has(n.refdes);
-        ctx.lineWidth = active ? 2 : 1;
-        rect(x,y,bw,bh,paper,active ? accent : color('--border-control-hi'));
-        const inset = Math.max(4, 8*zoom);
-        const header = zoom < .38 ? bh : Math.max(19, 26*zoom);
-        rect(x+1,y+1,bw-2,header-2,active ? color('--int-selected-bg') : color('--bg-header'));
-        ctx.font = font(14,true);
-        const used = ctx.measureText(n.refdes).width;
-        label(n.refdes,x+inset,y+header/2,bw-inset*2,active ? accent : ink);
-        ctx.font = font(11,false);
-        const category = n.category_zh || n.role_label_zh;
-        const inline = bw-inset*3-used >= ctx.measureText(category).width;
-        if (inline) label(category,x+bw-inset,y+header/2,bw-inset*3-used,active ? accent : muted,true);
-        if (zoom >= .38) {
-          const caption = n.kind === 'clock_source' ? n.value : n.model || n.value;
-          label(inline ? caption : category,x+inset,y+header+11*zoom+3,bw-inset*2,ink);
-          const ports = [
-            [...n.input_ports,...n.power_ports.filter(p => p.direction === 'power_in')],
-            [...n.output_ports,...n.bidir_ports,...n.power_ports.filter(p => p.direction === 'power_out')],
-          ];
-          ports.forEach((side,i) => {
-            const px = i ? x+bw : x;
-            const py = y+bh*.66;
-            ctx.fillStyle = active ? accent : muted;
-            ctx.beginPath(); ctx.arc(px,py,3,0,Math.PI*2); ctx.fill();
-            if (zoom < .45) return;
-            const labels = side.map(p => p.bus_group || p.net || p.pin_name);
-            const main = side.find(p => p.bus_group)?.bus_group || labels.find(v => !v.startsWith('$'));
-            const tx = px + (i ? -inset : inset);
-            label((i ? (zoom < .7 ? '出 ' : '出/双 ') : '入 ') + side.length,tx,Math.max(y+header+24,py),bw/2-inset,muted,i);
-            if (zoom < .65) return;
-            label(main || labels[0],tx,py+Math.max(14,17*zoom),bw/2-inset,ink,i);
-          });
-        }
-        hits.push({ x, y, w:bw, h:bh, node:n, title:[n.refdes,category,n.model,n.supplier_part,n.package || n.footprint].filter(Boolean).join(' · ') });
-      }
-      $('topoZoom').textContent = Math.round(zoom*100) + '%';
-      EpWatermark.stampCanvasTile(ctx);
-    }
-    const hit = ev => hits.find(b => ev.offsetX>=b.x && ev.offsetX<=b.x+b.w && ev.offsetY>=b.y && ev.offsetY<=b.y+b.h);
-    canvas.addEventListener('wheel', ev => {
-      ev.preventDefault();
-      const next = Math.max(.025,Math.min(3, zoom*Math.exp(-ev.deltaY*.0015)));
-      dx = ev.offsetX - (ev.offsetX-dx)*next/zoom;
-      dy = ev.offsetY - (ev.offsetY-dy)*next/zoom;
-      zoom = next;
-      requestDraw(); interaction('zoom');
-    }, { passive:false });
-    canvas.addEventListener('pointerdown', ev => {
-      canvas.setPointerCapture(ev.pointerId);
-      drag = { x:ev.clientX, y:ev.clientY, dx, dy };
-    });
-    canvas.addEventListener('pointermove', ev => {
-      if (!drag) {
-        const item = hit(ev);
-        canvas.title = item ? item.title : '';
-        return;
-      }
-      dx = drag.dx + ev.clientX - drag.x;
-      dy = drag.dy + ev.clientY - drag.y;
-      requestDraw();
-    });
-    canvas.addEventListener('pointercancel', () => { drag = null; });
-    canvas.addEventListener('pointerup', ev => {
-      if (!drag) return;
-      const click = Math.hypot(dx-drag.dx,dy-drag.dy) < 4;
-      drag = null;
-      if (click && hit(ev)) onSelect(hit(ev));
-      interaction(click ? 'click' : 'pan');
-    });
-    canvas.addEventListener('dblclick', ev => { if (hit(ev)) onLocate(); });
-    new ResizeObserver(fit).observe(canvas);
-    new MutationObserver(requestDraw).observe(document.documentElement, { attributes:true, attributeFilter:['data-theme'] });
-    return { layout, highlight, fit, requestDraw };
-  }
-
-
   const TopologyWorkbench = (() => {
     let graph, opened = false, data, source, currentToken, generation = 0;
     let viewNodes = [], viewEdges = [], directory = false;
     let mode = 'all', selection, rows = [], query = null, results = [];
+    let focusItem = null;
+    const panel = $('topologyWorkbenchPanel');
+    const narrow = matchMedia('(max-width: 959px)');
     const esc = escapeHtml;
     const list = values => values.map(v => esc(String(v))).join('、') || '—';
     const unique = values => [...new Set(values.filter(Boolean))];
@@ -276,15 +16,9 @@
 
     function metrics() {
       const s = data && data.summary;
-      const values = [
-        ['topo_core_nodes_count', '核心器件', s && s.core_nodes],
-        ['topo_power_rails_count', '电源轨', s && s.power_rails],
-        ['topo_data_paths_count', '数据通路', s && s.data_paths],
-        ['topo_selected_components_count', '选中元件', selection && selection.refs.length],
-      ];
-      $('topoMetrics').innerHTML = values.map(([metricKey,label,value]) =>
-        EDS.MetricAtom({ metricKey,label,value,digits:0,compact:true,scopeLabel:metricKey.includes('selected') ? '当前' : '全板' })
-      ).join('');
+      $('topoMetrics').innerHTML = s ? [
+        ['核心器件',s.core_nodes],['电源轨',s.power_rails],['数据通路',s.data_paths],['选中',selection?.refs.length || 0],
+      ].map(([label,value]) => '<span>'+label+' <b>'+Number(value)+'</b></span>').join('') : '等待读取';
     }
     function asNode(n) {
       const refs = [n.refdes];
@@ -318,18 +52,33 @@
         : [['时钟网络',item.nets],['负载电容',item.load_cap_refs],['阻尼电阻',item.damping_resistor_refs],['下游',item.downstream_fanout.map(f => f.target_ref)]];
       return { title, info, refs:unique(refs), nets, ids:links.map(e => e.edge_id), details };
     }
-    function select(item, focus = false) {
-      if (focus && item.node) {
-        const edges = viewEdges.filter(e => e.source_ref === item.node.refdes || e.target_ref === item.node.refdes);
-        const refs = new Set([item.node.refdes, ...edges.flatMap(e => [e.source_ref,e.target_ref])]);
-        graph.layout(viewNodes.filter(n => refs.has(n.refdes)),edges);
-      } else if (focus && item.ids.length) {
+    function arrange(item = null,wire = null,auto = false) {
+      focusItem = item;
+      $('btnTopoBack').hidden = !item;
+      if (wire) {
+        graph.layout([],[],[],wire);
+      } else if (item?.node || item?.group) {
+        const origins = new Set(item.refs);
+        const edges = viewEdges.filter(e => origins.has(e.source_ref) || origins.has(e.target_ref));
+        const refs = new Set([...origins,...edges.flatMap(e => [e.source_ref,e.target_ref])]);
+        graph.layout(viewNodes.filter(n => refs.has(n.refdes)),edges,[],null,auto);
+      } else if (item?.ids.length) {
         const edges = viewEdges.filter(e => item.ids.includes(e.edge_id));
         const refs = new Set(edges.flatMap(e => [e.source_ref, e.target_ref]));
-        graph.layout(viewNodes.filter(n => refs.has(n.refdes)), edges, item.hops);
+        graph.layout(viewNodes.filter(n => refs.has(n.refdes)),edges,item.hops,null,auto);
+      } else {
+        graph.layout(viewNodes,viewEdges,selection?.hops,null,auto);
       }
+    }
+    function select(item, focus = false) {
       selection = item;
+      if (focus && item) {
+        if (item.node || item.group) graph.expanded.add(item.group || item.node.category_zh);
+        arrange(item);
+      }
       graph.highlight(item ? item.refs : [], item ? item.ids : []);
+      $('btnTopoFocus').disabled = !item;
+      $('btnTopoClear').disabled = !item;
       $('btnTopoLocate').disabled = !item || !canLocateBoardInEda();
       $('btnTopoLocate').title = canLocateBoardInEda() ? '定位当前选择' : '同步当前 EDA 工程后可定位';
       $('topoPaths').querySelectorAll('button').forEach((b,i) => b.setAttribute('aria-pressed',String(rows[i] === item)));
@@ -364,6 +113,30 @@
       $('topoDetails').innerHTML = html;
       $('topoDetails').scrollTop = 0;
     }
+    function pick(hit) {
+      if (!hit) return select(null);
+      if (hit.box) {
+        const {n,members} = hit.box;
+        if (members.length===1) return select(asNode(n));
+        return select({title:n.category_zh+' · '+members.length+' 颗',info:'双击分组展开器件',group:n.category_zh,
+          refs:members.map(m => m.refdes),ids:[],nets:[],details:members.map(m => [esc(m.refdes),[m.model || m.value]])});
+      }
+      const edges = hit.wire.edges;
+      if (edges.length===1) return select(asEdge(hit.edge));
+      const parts = edges.map(asEdge);
+      select({ title:edges.length+' 组连接',info:'双击连线展开引脚对',hops:parts.flatMap(p => p.hops),
+        ids:parts.flatMap(p => p.ids),refs:unique(parts.flatMap(p => p.refs)),nets:unique(parts.flatMap(p => p.nets)) });
+    }
+    function expand(hit) {
+      const boxes = hit.box ? [hit.box] : [hit.wire.a,hit.wire.b];
+      const folded = boxes.filter(b => b.members.length>1);
+      if (folded.length) {
+        folded.forEach(b => graph.expanded.add(b.n.category_zh));
+        arrange(focusItem);
+      } else if (hit.wire?.edges.some(e => e.pin_pairs.length)) {
+        arrange(selection,hit.wire);
+      } else if (selection) select(selection,true);
+    }
     function locate() {
       if (!selection || !canLocateBoardInEda() || currentToken !== state.boardToken) return;
       const nets = selection.nets.filter(n => data.net_directory[n]?.net_class !== 'ground');
@@ -381,7 +154,7 @@
       $('topoListTitle').textContent = directory ? '器件目录' : domains[mode];
       $('btnTopoDirectory').textContent = directory ? '返回通路' : '器件目录';
       $('btnTopoDirectory').setAttribute('aria-pressed',String(directory));
-      for (const ext of Object.values(exports)) $('btnTopoExport'+ext).disabled = !data;
+      $('btnTopoExport').disabled = !data;
       const badge = $('railBadgeTopology');
       badge.textContent = data ? String(data.nodes.length) : '';
       badge.className = 'eds-rail-badge' + (data ? ' show info' : '');
@@ -425,8 +198,9 @@
       $('topoPaths').scrollTop = 0;
       viewNodes = nodes;
       viewEdges = edges;
-      graph.layout(nodes,edges,rows[0]?.hops);
       select(rows[0]);
+      updateMap();
+      arrange();
     }
     function invalidate() {
       generation++;
@@ -439,6 +213,9 @@
       $('topoStarts').innerHTML = $('topoToSelect').innerHTML = '';
       $('topoCategory').innerHTML = '<option value="">全部类目</option>';
       directory = false;
+      graph.expanded.clear();
+      graph.cancel();
+      maximize(false);
       render();
     }
     async function extract() {
@@ -456,6 +233,9 @@
         const reply = await request(input);
         if (ticket !== generation || token !== state.boardToken) return;
         data = reply;
+        graph.expanded.clear();
+        $('topoGroup').checked = reply.nodes.length>24;
+        $('btnTopoMap').setAttribute('aria-pressed',String(reply.nodes.length>24));
         source = input;
         query = null;
         results = [];
@@ -509,6 +289,87 @@
       } catch (err) { showErrorBanner(err,'导出失败'); }
     }
 
+    function inspector(show) {
+      panel.classList.toggle('inspector-off',!show);
+      $('btnTopoInspector').setAttribute('aria-expanded',String(show));
+    }
+    function maximize(value) {
+      panel.classList.toggle('maximized',value);
+      $('btnTopoMax').setAttribute('aria-pressed',String(value));
+      $('btnTopoInspector').disabled = value;
+    }
+    function updateMap() {
+      $('topoMap').hidden = !viewNodes.length || $('btnTopoMap').getAttribute('aria-pressed')!=='true';
+    }
+    function closeMenus() {
+      for (const btn of panel.querySelectorAll('.topo-pop > button[aria-expanded="true"]')) {
+        btn.setAttribute('aria-expanded','false');
+        $(btn.getAttribute('aria-controls')).hidden = true;
+      }
+    }
+    function bindTools() {
+      const icons = {
+        Select:'M4 3l15 10-7 1 4 6-3 1-4-6-5 5Z',
+        Pan:'M6 12V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v7q0 6-5 6h-2q-3 0-5-4l-3-5q0-3 3 0l2 2',
+        Box:'M8 3H3v5m0 4v5h4M12 3h5v4M17 17l5 5m-4-9a5 5 0 1 1-10 0 5 5 0 1 1 10 0M11 13h4m-2-2v4',
+        Minus:'M4 12h16',Plus:'M4 12h16M12 4v16',
+        Fit:'M9 3H3v6m12-6h6v6M3 15v6h6m6 0h6v-6M7 8h10v8H7Z',
+        Focus:'M12 2v5m0 10v5M2 12h5m10 0h5M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M11 12h2',
+        Layout:'M3 9h6v6H3ZM15 3h6v6h-6ZM15 15h6v6h-6ZM9 12h3V6h3m-3 6v6h3',
+        Display:'M2 12Q12-3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+        Map:'M2 6l7-3 6 3 7-3v15l-7 3-6-3-7 3ZM9 3v15M15 6v15',
+        Clear:'M3 14L15 2l7 7-12 12H9ZM8 9l7 7m-5 5h11',
+        Inspector:'M2 4h20v16H2ZM15 4v16M18 8h1m-1 4h1',
+        Max:'M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6M3 3l6 6m12-6-6 6M3 21l6-6m12 6-6-6',
+      };
+      for (const [id,path] of Object.entries(icons)) {
+        const button = $('btnTopo'+id);
+        button.setAttribute('aria-label',button.title);
+        button.innerHTML = '<svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="'+path+'"/></svg>';
+      }
+      for (const btn of panel.querySelectorAll('.topo-pop > button')) {
+        btn.addEventListener('click',() => {
+          const menu = $(btn.getAttribute('aria-controls')), show = menu.hidden;
+          closeMenus();
+          menu.hidden = !show;
+          btn.setAttribute('aria-expanded',String(show));
+        });
+      }
+      document.addEventListener('pointerdown',ev => {
+        if (opened && !ev.target.closest('.topo-pop')) closeMenus();
+      });
+      document.addEventListener('keydown',ev => {
+        if (!opened || ev.key!=='Escape' || ev.defaultPrevented) return;
+        if (panel.querySelector('.topo-menu:not([hidden])')) closeMenus();
+        else if (panel.classList.contains('maximized')) maximize(false);
+        else if (narrow.matches && !panel.classList.contains('inspector-off')) inspector(false);
+        else graph.cancel();
+      });
+      const fitAll = () => { closeMenus(); arrange(); };
+      for (const id of ['Fit','Back']) $('btnTopo'+id).addEventListener('click',fitAll);
+      $('btnTopoArrange').addEventListener('click',() => {
+        closeMenus();
+        arrange(focusItem,null,true);
+      });
+      $('btnTopoFocus').addEventListener('click',() => select(selection,true));
+      $('btnTopoClear').addEventListener('click',() => select(null));
+      $('topoLayoutMenu').addEventListener('change',ev => {
+        if (ev.target.id==='topoGroup') graph.expanded.clear();
+        closeMenus();
+        arrange(focusItem);
+      });
+      $('btnTopoMap').addEventListener('click',ev => {
+        const btn = ev.currentTarget;
+        btn.setAttribute('aria-pressed',String(btn.getAttribute('aria-pressed')!=='true'));
+        updateMap();
+        graph.resize();
+      });
+      $('btnTopoInspector').addEventListener('click',() => inspector(panel.classList.contains('inspector-off')));
+      $('btnTopoHideInspector').addEventListener('click',() => inspector(false));
+      $('btnTopoMax').addEventListener('click',() => maximize(!panel.classList.contains('maximized')));
+      narrow.addEventListener('change',() => inspector(!narrow.matches));
+      inspector(!narrow.matches);
+    }
     function toggle(value) {
       opened = value;
       document.querySelector('.eds-body').classList.toggle('topo-standalone-active',value);
@@ -517,6 +378,7 @@
     }
     function close() {
       if (!opened) return;
+      closeMenus();
       toggle(false);
       EpTelemetry.trackWorkspaceSwitch('topology',Router.current(),'rail');
     }
@@ -534,13 +396,10 @@
       EpTelemetry.trackWorkspaceSwitch(prev,'topology',trigger);
     }
     function bind() {
-      graph = TopologyGraph($('topoGraphCanvas'), hit => {
-        const n = hit.node;
-        select(n ? asNode(n) : asEdge(hit.edge));
-      }, locate);
+      graph = TopologyGraph($('topoGraphCanvas'),pick,expand);
+      bindTools();
       $('btnRailTopology').addEventListener('click',() => open());
       $('btnTopoExtract').addEventListener('click',extract);
-      $('btnTopoFit').addEventListener('click',() => graph.layout(viewNodes,viewEdges,selection?.hops));
       $('btnTopoLocate').addEventListener('click',locate);
       $('topoModes').addEventListener('click',ev => {
         if (!ev.target.dataset.mode) return;
@@ -577,7 +436,10 @@
       $('topoHops').innerHTML = Array.from({length:8},(_,i) => '<option>'+(i+1)+'</option>').join('');
       $('topoHops').value = '6';
       $('topoQuery').addEventListener('submit',ev => { ev.preventDefault(); find(); });
-      for (const [ext,id] of Object.entries(exports)) $('btnTopoExport'+id).addEventListener('click',() => download(ext));
+      for (const [ext,id] of Object.entries(exports)) $('btnTopoExport'+id).addEventListener('click',() => {
+        closeMenus();
+        download(ext);
+      });
       Bus.on('context',() => { if (data && currentToken !== state.boardToken) invalidate(); });
       Bus.on('navigate',close);
       invalidate();

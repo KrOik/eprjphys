@@ -343,6 +343,60 @@ def test_bridge_sources_queries_cache_and_privacy(real, tmp_path):
     assert all(v not in json.dumps(calls) for v in ("USB1", "H2", board.name, token, "USB_D+"))
 
 
+@pytest.mark.parametrize("board", ["mini_4layer.eprj3", "S02", "C05", "A01"])
+def test_topology_canvas_layout(board):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required for canvas layout checks")
+    t = load_project_topology(PUBLIC / board if "." in board else export(board))
+    script = ROOT / "jlc-extension/iframe/src/js/topology_layout.js"
+    checks = r"""
+const assert = require('node:assert/strict');
+const data = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const {nodes,edges} = data, route = data.data_paths[0]?.hops || [];
+const onPath = new Set(route.flatMap(e => [e.source_ref,e.target_ref]));
+for (const vertical of [false,true]) {
+  for (const group of [false,true]) {
+    const opts = {vertical,group,route};
+    const {boxes,wires,width,height} = topologyLayout(nodes,edges,opts);
+    assert.equal(boxes.reduce((n,b) => n+b.members.length,0),nodes.length);
+    assert.equal(new Set(boxes.map(b => [b.x,b.y].join(':'))).size,boxes.length);
+    assert.ok(boxes.every(b => b.x>=0 && b.y>=0 && b.x+b.w<=width && b.y+b.h<=height));
+    for (const b of boxes.filter(b => b.members.length>1)) {
+      assert.ok(b.members.every(n => !onPath.has(n.refdes)));
+      const expanded = new Set([b.n.category_zh]);
+      const open = topologyLayout(nodes,edges,{...opts,expanded});
+      assert.ok(open.boxes.length>boxes.length);
+    }
+    if (!group) assert.equal(wires.flatMap(w => w.edges).length,edges.length);
+    for (const w of wires) {
+      for (let i=1;i<w.points.length;i++) {
+        const [x,y] = w.points[i-1], [u,v] = w.points[i];
+        assert.ok(x===u || y===v);
+        for (const b of boxes) {
+          assert.ok(Math.max(x,u)<=b.x || Math.min(x,u)>=b.x+b.w ||
+                    Math.max(y,v)<=b.y || Math.min(y,v)>=b.y+b.h);
+        }
+      }
+      if (w.onRoute) assert.equal(w.points.length,2);
+      if (w.junctions?.length) assert.ok(w.net && w.out.wires.every(o => o.net===w.net));
+      if (!group && w.bus) {
+        const detail = topologyBusLayout(w);
+        assert.equal(detail.wires.length,w.edges.flatMap(e => e.pin_pairs).length);
+        assert.ok(detail.wires.every(line => line.label && line.points[0][1]===line.points[1][1]));
+      }
+    }
+  }
+}
+"""
+    subprocess.run(
+        [node, "-e", script.read_text(encoding="utf-8") + checks],
+        input=json.dumps(t.to_canonical_dict()),
+        encoding="utf-8",
+        check=True,
+    )
+
+
 def test_iframe_graph_assembly():
     html = (ROOT / "jlc-extension/iframe/index.html").read_text(encoding="utf-8")
     assert all(
@@ -354,6 +408,15 @@ def test_iframe_graph_assembly():
             "topoGraphCanvas",
             "topoCategory",
             "btnTopoDirectory",
+            "topoTools",
+            "topoMap",
+            "btnTopoBox",
+            "btnTopoFocus",
+            "btnTopoInspector",
+            "topoDisplayMenu",
+            "topoLayoutMenu",
+            "topoExportMenu",
+            "EpWatermark.stampCanvasTile(mini)",
             "EpWatermark.stampCanvasTile(ctx)",
         )
     )
