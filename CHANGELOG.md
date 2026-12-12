@@ -2,6 +2,10 @@
 
 All notable public releases of EprjPhys are listed below.
 
+## v0.3.0 (2026-12-12)
+
+- feat(release): publish v0.3.0
+
 ## v0.2.0 (2026-12-11)
 
 - Guided onboarding, built-in demo board, and workspace auto-binding
