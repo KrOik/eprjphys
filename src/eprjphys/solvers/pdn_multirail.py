@@ -5,54 +5,51 @@ from __future__ import annotations
 import math
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
 from eprjphys.core.intent import DevicePowerIntent
 from eprjphys.core.ir import BoardGeometry
+from eprjphys.core.telemetry import get_telemetry_tracker
 from eprjphys.solvers.dc_ir_25d import (
     DcIr25DResult,
     _board_layer_z_positions_mm,
-    solve_dc_ir_from_board,
 )
 from eprjphys.solvers.mesh_25d import BoardDiscretization
+from eprjphys.solvers.pdn_activity import LoopEnvelope, RailActivity
+from eprjphys.solvers.pdn_coupling import CouplingStatus, solve_feedback
+from eprjphys.solvers.pdn_network import (
+    Bridge,
+    BridgeResult,
+    LdoSpec,
+    NetworkSolution,
+    PdnNetwork,
+    RailSolveSpec,
+    validate_specs,
+)
 from eprjphys.solvers.thermal_25d import (
+    CachedThermalModel,
     HeatSourceSpec,
     Thermal25DResult,
     ThermalLayerSpec,
     ThermalMaterialProps,
     ThermalViaSpec,
+    _extract_stackup_layer_thermal_k,
     _rasterize_board_copper_fill,
-    solve_thermal_25d,
 )
 from eprjphys.solvers.via_check import ViaCheckReport, check_via_currents
 
 _DEFAULT_DEVICE_FOOTPRINT_MM: float = 2.0
 
 
-@dataclass(frozen=True, slots=True)
-class RailSolveSpec:
-    """One power rail to solve: supply voltage, total load current, and source/load refdes."""
-
-    net: str
-    voltage_v: float
-    current_a: float
-    source_refs: tuple[str, ...] = ()
-    sink_refs: tuple[str, ...] = ()
-    max_ir_drop_mv: float = 50.0
-
-
 @dataclass(slots=True)
 class RailLoopResult:
     """Per-rail PWR + GND return-path loop result.
 
-    `gnd_result` is solved as the sign-mirrored return problem (source-side GND pads held at
-    0 V, load-side GND pads carrying the rail current) so that `gnd_result.max_ir_drop_v`
-    equals the peak ground rise magnitude (>= 0). Its voltage field is therefore <= 0; the
-    physical ground potential is `-gnd_result.voltage_v`.
-
-    `passed` requires `loop_ir_drop_v <= max_ir_drop_mv` AND no overloaded rail vias.
+    The ground field is shared. Its voltage and signed via currents are mirrored for
+    compatibility. Other source returns may float relative to the reference contact.
+    Margin and activity statistics use paired load ports, never unrelated field maxima.
     """
 
     net: str
@@ -63,6 +60,18 @@ class RailLoopResult:
     passed: bool
     gnd_skipped_reason: str | None = None
     budget_mv: float = 50.0
+    gnd_via_report: ViaCheckReport | None = None
+    component_ground_contributions_mv: dict[str, dict[str, float]] = field(default_factory=dict)
+    component_loop_envelope: dict[str, LoopEnvelope] = field(default_factory=dict)
+    component_ground_bias_mv: dict[str, float] = field(default_factory=dict)
+
+    @property
+    def worst_component_loop_margin_mv(self) -> dict[str, float]:
+        return {
+            ref: self.budget_mv - e.worst_mv
+            for ref, e in self.component_loop_envelope.items()
+            if e.worst_mv is not None
+        }
 
     @property
     def component_loop_margin_mv(self) -> dict[str, float]:
@@ -72,9 +81,10 @@ class RailLoopResult:
         ground = self.gnd_result.component_ir_drops_mv
         return {
             ref: self.budget_mv - drop - ground[ref]
-            for ref, drop in self.rail_result.component_ir_drops_mv.items() if ref in ground
+            for ref, drop in self.rail_result.component_ir_drops_mv.items()
+            if ref in ground
+            and (not self.component_loop_envelope or ref in self.component_loop_envelope)
         }
-
 
 
 @dataclass(slots=True)
@@ -96,6 +106,29 @@ class MultiRailPdnResult:
     worst_rail_net: str | None
     peak_temp_c: float | None
     peak_temp_rise_c: float | None
+    net_results: dict[str, DcIr25DResult] = field(default_factory=dict)
+    bridge_results: dict[str, BridgeResult] = field(default_factory=dict)
+    net_via_reports: dict[str, ViaCheckReport] = field(default_factory=dict)
+    worst_via_current_a: dict[str, dict[str, float]] = field(default_factory=dict)
+    schur_size: int = 0
+    schur_residual: float = 0.0
+    coupling: CouplingStatus | None = None
+
+    @property
+    def converged(self) -> bool | None:
+        return self.coupling.converged if self.coupling else None
+
+    @property
+    def iterations(self) -> int:
+        return len(self.coupling.trace) if self.coupling else 0
+
+    @property
+    def thermal_runaway_risk(self) -> bool:
+        return bool(self.coupling and self.coupling.thermal_runaway_risk)
+
+    @property
+    def jacobian_spectral_radius(self) -> float | None:
+        return self.coupling.jacobian_spectral_radius if self.coupling else None
 
 
 def _copper_layer_names(board: BoardGeometry) -> list[str]:
@@ -171,25 +204,70 @@ def device_intents_to_heat_sources(
     return sources
 
 
-def _gnd_skip_reason(board: BoardGeometry, ground_net: str, rail: RailSolveSpec) -> str | None:
-    """Return why the GND return solve cannot run for this rail, or None if it can."""
-    has_copper = (
-        any(p.net == ground_net for p in board.polygons)
-        or any(t.net == ground_net for t in board.traces)
-        or any(p.net == ground_net for p in board.pads)
-    )
-    if not has_copper:
-        return f"No copper found on ground net {ground_net!r}."
-    if not rail.source_refs or not rail.sink_refs:
-        return f"Rail {rail.net!r} has no source_refs/sink_refs to anchor the GND return path."
-    gnd_pads = [p for p in board.pads if p.net == ground_net]
-    src_set = set(rail.source_refs)
-    snk_set = set(rail.sink_refs)
-    if not any(p.refdes in src_set for p in gnd_pads):
-        return f"No {ground_net!r} pads on source refs {sorted(src_set)} for rail {rail.net!r}."
-    if not any(p.refdes in snk_set for p in gnd_pads):
-        return f"No {ground_net!r} pads on sink refs {sorted(snk_set)} for rail {rail.net!r}."
-    return None
+def _rail_results(
+    network: PdnNetwork,
+    dc: NetworkSolution,
+    activity: RailActivity,
+    vias: dict[str, ViaCheckReport],
+) -> list[RailLoopResult]:
+    results = []
+    for idx, rail in enumerate(network.rails):
+        net = rail.net
+        power = dc.fields[net]
+        returns = network.returns[net]
+        ground_name = network.ports[next(iter(returns.values()))].net if returns else None
+        ground = dc.fields.get(ground_name)
+        gnd_vias = vias.get(ground_name)
+        envelopes = {}
+        contributions = {}
+        bias = {}
+        peaks = []
+        for ref, (i, _) in network.loads[net].items():
+            feed = network.ports[i]
+            # Conservative peak over each component's own contact footprints.
+            drop = rail.voltage_v - min(
+                float(power.voltage_v[layer, mask].min()) for _, layer, mask in feed.entries
+            )
+            if ref in returns:
+                j = returns[ref]
+                ret = network.ports[j]
+                drop -= min(
+                    float(ground.voltage_v[layer, mask].min()) for _, layer, mask in ret.entries
+                )
+                row = dc.voltage[j] - dc.voltage[i]
+                row[0] += rail.voltage_v
+                envelopes[ref] = activity.loop(row * 1e3, idx)
+                rise = dc.voltage[j].copy()
+                if net in network.ground_sources:
+                    rise -= dc.voltage[network.ground_sources[net]]
+                bias[ref] = float(rise[0] * 1e3)
+                contributions[ref] = {
+                    other.net: float(rise[k] * 1e3) for k, other in enumerate(network.rails, 1)
+                }
+            peaks.append(drop)
+        peak = max(0.0, max(peaks, default=power.max_ir_drop_v))
+        passed = (
+            peak * 1e3 <= rail.max_ir_drop_mv
+            and vias[net].passed
+            and (gnd_vias is None or gnd_vias.passed)
+        )
+        results.append(
+            RailLoopResult(
+                net=net,
+                rail_result=power,
+                via_report=vias[net],
+                gnd_result=ground,
+                loop_ir_drop_v=peak,
+                passed=bool(passed),
+                gnd_skipped_reason=network.skipped.get(net),
+                budget_mv=rail.max_ir_drop_mv,
+                gnd_via_report=gnd_vias,
+                component_ground_contributions_mv=contributions,
+                component_loop_envelope=envelopes,
+                component_ground_bias_mv=bias,
+            )
+        )
+    return results
 
 
 def solve_multirail_pdn(
@@ -207,171 +285,146 @@ def solve_multirail_pdn(
     max_grid_cells: int = 500_000,
     solver: str = "auto",
     discretization: BoardDiscretization | None = None,
+    bridges: Sequence[Bridge] = (),
+    activity_correlation: np.ndarray | None = None,
+    bidirectional: bool = False,
+    tol_c: float = 0.01,
+    max_iter: int = 12,
+    max_safe_temp_c: float = 250.0,
+    anderson_depth: int = 3,
+    spectral_steps: int = 3,
 ) -> MultiRailPdnResult:
-    """Solve every rail's PWR IR-drop, its GND return drop, and a unified board thermal field.
+    """Solve concurrent loads, explicit DC bridges and optional thermal feedback.
 
-    All rails (and GND solves) share one grid covering the whole board so their Joule power
-    maps can be summed. The thermal coupling is one-way: Joule heat from every solved rail and
-    GND return plus `device_heat_sources` feed a single `solve_thermal_25d` run; copper
-    resistivity is evaluated at `ambient_temp_c`.
+    All-on fields set the operating temperature. Bernoulli activity bounds use that
+    fixed temperature and rail order. See docs/design/field-studies.md for examples.
     """
-    if dx_mm <= 0.0:
+    if not math.isfinite(dx_mm) or dx_mm <= 0:
         raise ValueError("dx_mm must be positive.")
-    copper_layers = board.copper_layers()
-    if not copper_layers:
-        raise ValueError("BoardGeometry has no copper layers in stackup.")
-    for rail in rails:
-        if rail.current_a < 0.0 or not math.isfinite(rail.current_a):
-            raise ValueError(f"Rail {rail.net!r} current_a must be finite and non-negative.")
-        if rail.max_ir_drop_mv <= 0.0:
-            raise ValueError(f"Rail {rail.net!r} max_ir_drop_mv must be positive.")
-
+    if not math.isfinite(ambient_temp_c):
+        raise ValueError("ambient_temp_c must be finite.")
+    if bidirectional and not coupled_thermal:
+        raise ValueError("bidirectional requires coupled_thermal=True.")
+    if (
+        not math.isfinite(tol_c)
+        or tol_c <= 0
+        or not all(isinstance(n, int) for n in (max_iter, anderson_depth, spectral_steps))
+        or max_iter < 1
+        or not math.isfinite(max_safe_temp_c)
+        or not 0 <= anderson_depth <= 10
+        or not 0 <= spectral_steps <= 20
+    ):
+        raise ValueError("Invalid feedback tolerance, iteration limit, depth or probe count.")
+    validate_specs(rails, bridges)
+    if {s.name for s in device_heat_sources} & {b.refdes for b in bridges}:
+        raise ValueError("Bridge dissipation is automatic. Remove duplicate device heat sources.")
+    activity = RailActivity(rails, activity_correlation)
     grid = discretization or BoardDiscretization(board, dx_mm, max_grid_cells)
     grid.check_board(board)
-    dx_mm = grid.dx_mm
-    bounds, x_coords, y_coords = grid.bounds_mm, grid.x_coords_mm, grid.y_coords_mm
-    layer_names = tuple(layer.name for layer in copper_layers)
-    grid_shape = (len(layer_names), len(y_coords), len(x_coords))
-    joule_total = np.zeros(grid_shape, dtype=np.float64)
-    solved_copper: dict[str, DcIr25DResult] = {}
-
-    def _solve_net(net: str, rail: RailSolveSpec, v_source: float) -> DcIr25DResult:
-        res = solve_dc_ir_from_board(
-            discretization=grid,
-            board=board,
-            net=net,
-            source_refs=rail.source_refs,
-            sink_refs=rail.sink_refs,
-            v_source=v_source,
-            total_current_a=rail.current_a,
-            dx_mm=dx_mm,
-            dy_mm=dx_mm,
-            bounds_mm=bounds,
-            temp_c=ambient_temp_c,
-            top_n_hotspots=top_n,
-            max_grid_cells=max_grid_cells,
-            auto_coarsen=False,
-            solver=solver,
-        )
-        if res.voltage_v.shape != grid_shape:
-            raise RuntimeError(
-                f"Net {net!r} solved on grid {res.voltage_v.shape}, expected {grid_shape}."
-            )
-        solved_copper[net] = res
-        return res
-
-    rail_results: list[RailLoopResult] = []
-    total_joule_w = 0.0
-
-    for rail in rails:
-        try:
-            rail_res = _solve_net(rail.net, rail, rail.voltage_v)
-        except ValueError as exc:
-            raise ValueError(f"Rail {rail.net!r}: {exc}") from exc
-        via_report = check_via_currents(
-            rail_res.via_currents, ambient_temp_c=ambient_temp_c, top_n=top_n
-        )
-        joule_total += rail_res.joule_power_map_w
-        total_joule_w += rail_res.joule_power_w
-
-        gnd_res: DcIr25DResult | None = None
-        skip_reason: str | None
-        if not include_gnd:
-            skip_reason = "GND return solve disabled (include_gnd=False)."
-        elif not ground_net:
-            skip_reason = "No ground_net specified."
-        else:
-            skip_reason = _gnd_skip_reason(board, ground_net, rail)
-            if skip_reason is None:
-                try:
-                    # Sign-mirrored return solve: source-side GND = 0 V reference, load-side
-                    # GND pads carry the rail current, so max_ir_drop_v is the ground rise.
-                    gnd_res = _solve_net(ground_net, rail, 0.0)
-                except ValueError as exc:
-                    skip_reason = f"GND return solve failed: {exc}"
-                    gnd_res = None
-        if gnd_res is not None:
-            joule_total += gnd_res.joule_power_map_w
-            total_joule_w += gnd_res.joule_power_w
-
-        loop_drop_v = rail_res.max_ir_drop_v + (gnd_res.max_ir_drop_v if gnd_res else 0.0)
-        passed = loop_drop_v * 1.0e3 <= rail.max_ir_drop_mv and via_report.passed
-        rail_results.append(
-            RailLoopResult(
-                net=rail.net,
-                rail_result=rail_res,
-                via_report=via_report,
-                gnd_result=gnd_res,
-                loop_ir_drop_v=float(loop_drop_v),
-                passed=bool(passed),
-                gnd_skipped_reason=skip_reason,
-                budget_mv=rail.max_ir_drop_mv,
-            )
-        )
-
-    device_power_w = float(sum(max(hs.power_w, 0.0) for hs in device_heat_sources))
-
-    thermal_res: Thermal25DResult | None = None
+    network = PdnNetwork(board, grid, rails, ground_net, include_gnd, bridges, top_n, solver)
+    temp = np.full(network.shape, ambient_temp_c, dtype=float)
+    dc = network.solve(temp)
+    th = None
+    coupling = None
     if coupled_thermal:
-        fill = _rasterize_board_copper_fill(
-            board, layer_names, x_coords, y_coords, dx_mm, dx_mm, solved_copper
-        )
-        z_map = _board_layer_z_positions_mm(board)
-        th_layers = [
+        names = tuple(_copper_layer_names(board))
+        x, y, dx = grid.x_coords_mm, grid.y_coords_mm, grid.dx_mm
+        fill = _rasterize_board_copper_fill(board, names, x, y, dx, dx, dc.fields)
+        z = _board_layer_z_positions_mm(board)
+        props = thermal_props or ThermalMaterialProps()
+        conductivity = _extract_stackup_layer_thermal_k(board, names, props)
+        layers = [
             ThermalLayerSpec(
-                name=layer.name,
-                copper_thickness_m=layer.thickness_m,
-                copper_fill=fill[i],
-                z_mm=z_map.get(layer.name),
+                layer.name,
+                layer.thickness_m,
+                fill[i],
+                z.get(layer.name),
+                *conductivity.get(layer.name, (None, None, None)),
             )
-            for i, layer in enumerate(copper_layers)
+            for i, layer in enumerate(board.copper_layers())
         ]
-        thermal_vias: list[ThermalViaSpec] = [
-            ThermalViaSpec(
-                x_mm=v.x_mm,
-                y_mm=v.y_mm,
-                drill_mm=v.drill_mm,
-                start_layer=v.start_layer,
-                end_layer=v.end_layer,
-                plating_m=v.plating_m,
-            )
-            for v in board.vias
-            if v.drill_mm > 0.0
-        ]
-        thermal_res = solve_thermal_25d(
-            layers=th_layers,
-            x_coords_mm=x_coords,
-            y_coords_mm=y_coords,
-            dx_mm=dx_mm,
-            dy_mm=dx_mm,
-            joule_power_map_w=joule_total,
+        thermal = CachedThermalModel.from_specs(
+            layers,
+            x,
+            y,
+            dx,
+            dx,
             heat_sources=device_heat_sources,
-            thermal_vias=thermal_vias,
+            thermal_vias=[
+                ThermalViaSpec(v.x_mm, v.y_mm, v.drill_mm, v.start_layer, v.end_layer, v.plating_m)
+                for v in board.vias
+                if v.drill_mm > 0
+            ],
             ambient_temp_c=ambient_temp_c,
-            materials=thermal_props,
+            materials=props,
             top_n_hotspots=top_n,
             max_grid_cells=max_grid_cells,
             solver=solver,
         )
-
-    peak_loop = max((r.loop_ir_drop_v for r in rail_results), default=0.0)
-    worst_net: str | None = None
-    if rail_results:
-        worst = max(
-            zip(rail_results, rails, strict=True),
-            key=lambda pair: pair[0].loop_ir_drop_v * 1.0e3 / pair[1].max_ir_drop_mv,
+        if bidirectional:
+            dc, th, coupling = solve_feedback(
+                network,
+                thermal,
+                temp,
+                dc,
+                tol_c=tol_c,
+                max_iter=max_iter,
+                max_safe_temp_c=max_safe_temp_c,
+                anderson_depth=anderson_depth,
+                spectral_steps=spectral_steps,
+            )
+        else:
+            th = thermal.solve_with_joule(dc.heat_w)
+    # The affine port model requires regulation in every state used by the envelope.
+    for j, branch in enumerate(network.branches):
+        spec = branch.spec
+        if isinstance(spec, LdoSpec):
+            reverse, _ = activity.maximum(-dc.branch_current[j])
+            drop, _ = activity.maximum(dc.voltage[branch.out] - dc.voltage[branch.inp])
+            if reverse > 1e-9 or drop + spec.dropout_v > 1e-9:
+                raise ValueError(f"LDO {spec.refdes!r} outside regulation in activity envelope.")
+    reports = {
+        net: check_via_currents(r.via_currents, ambient_temp_c=ambient_temp_c, top_n=top_n)
+        for net, r in dc.fields.items()
+    }
+    results = _rail_results(network, dc, activity, reports)
+    worst = max(results, key=lambda r: r.loop_ir_drop_v / r.budget_mv, default=None)
+    devices = sum(max(h.power_w, 0.0) for h in device_heat_sources) + sum(
+        d.power_w for d in dc.bridges.values() if d.ground_voltage_v is not None
+    )
+    via_peaks = {
+        net: {
+            name: max(activity.maximum(sign * row)[0] for row in rows for sign in (1, -1))
+            for name, rows in segments.items()
+        }
+        for net, segments in dc.via_response.items()
+    }
+    tracker = get_telemetry_tracker()
+    tracker.track("solver.multirail_pdn", surface="solver", status="ok")
+    if bridges:
+        tracker.track("solver.pdn_schur", surface="solver", status="ok")
+    if coupling:
+        tracker.track(
+            "solver.pdn_feedback",
+            surface="solver",
+            status="ok" if coupling.converged else "warning",
         )
-        worst_net = worst[0].net
-
     return MultiRailPdnResult(
         board_name=board.name,
-        rail_results=rail_results,
+        rail_results=results,
         ground_net=ground_net,
-        thermal_result=thermal_res,
-        total_joule_power_w=float(total_joule_w),
-        total_device_power_w=device_power_w,
-        peak_loop_ir_drop_v=float(peak_loop),
-        worst_rail_net=worst_net,
-        peak_temp_c=thermal_res.peak_temp_c if thermal_res is not None else None,
-        peak_temp_rise_c=thermal_res.peak_temp_rise_c if thermal_res is not None else None,
+        thermal_result=th,
+        total_joule_power_w=dc.joule_power_w,
+        total_device_power_w=float(devices),
+        peak_loop_ir_drop_v=max((r.loop_ir_drop_v for r in results), default=0.0),
+        worst_rail_net=worst.net if worst else None,
+        peak_temp_c=th.peak_temp_c if th else None,
+        peak_temp_rise_c=th.peak_temp_rise_c if th else None,
+        net_results=dc.fields,
+        bridge_results=dc.bridges,
+        net_via_reports=reports,
+        worst_via_current_a=via_peaks,
+        schur_size=dc.schur_size,
+        schur_residual=dc.schur_residual,
+        coupling=coupling,
     )

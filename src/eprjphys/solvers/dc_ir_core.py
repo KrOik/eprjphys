@@ -215,12 +215,13 @@ class _CachedSpdFactorSolver:
     converges to <1e-10 relative residual in 2-5 iterations without refactorizing.
     """
 
-    __slots__ = ("_lu", "_n", "_last_sol")
+    __slots__ = ("_lu", "_n", "_last_sol", "_factored_operator")
 
     def __init__(self) -> None:
         self._lu: Any = None
         self._n: int = 0
         self._last_sol: np.ndarray | None = None
+        self._factored_operator: csr_matrix | None = None
 
     def solve(
         self,
@@ -230,6 +231,7 @@ class _CachedSpdFactorSolver:
         solver: str = "auto",
         amg_threshold: int = 4_000,
         x0: np.ndarray | None = None,
+        immutable_operator: bool = False,
     ) -> tuple[np.ndarray, str, float]:
         n = mat_csr.shape[0]
         if n == 0:
@@ -237,6 +239,12 @@ class _CachedSpdFactorSolver:
 
         rhs_norm = float(np.linalg.norm(rhs))
         denom = max(rhs_norm, 1.0e-30)
+
+        # Port sweeps own immutable matrices. Use triangular substitutions for
+        # additional RHS columns, and preconditioned CG only when temperature changes.
+        if immutable_operator and self._factored_operator is mat_csr:
+            sol = self._lu.solve(rhs)
+            return sol, "spsolve", float(np.linalg.norm(mat_csr @ sol - rhs)) / denom
 
         use_amg = solver == "pyamg" or (solver == "auto" and n >= amg_threshold)
         if use_amg:
@@ -281,6 +289,7 @@ class _CachedSpdFactorSolver:
 
         # Initial or fallback direct factorization (cached for all subsequent solves).
         self._lu = splu(mat_csr.tocsc())
+        self._factored_operator = mat_csr if immutable_operator else None
         self._n = n
         sol_direct = np.asarray(self._lu.solve(rhs), dtype=np.float64)
         res_direct = float(np.linalg.norm(mat_csr @ sol_direct - rhs)) / denom
@@ -731,11 +740,12 @@ class CachedDCIRModel:
         solver: str = "auto",
         amg_threshold: int = 4_000,
         ignore_disconnected_sinks: bool = False,
+        allow_empty_sinks: bool = False,
     ) -> CachedDCIRModel:
         """Bind another load case without repeating geometry, via or island extraction."""
         if not sources:
             raise ValueError("At least one voltage source terminal is required.")
-        if not sinks:
+        if not sinks and not allow_empty_sinks:
             raise ValueError("At least one current sink terminal is required.")
         if solver not in {"auto", "spsolve", "pyamg"}:
             raise ValueError(f"Unsupported solver mode: {solver!r}")
@@ -827,7 +837,7 @@ class CachedDCIRModel:
                 )
             active_sink_entries.append((term, l_idx, act_overlap))
 
-        if not active_sink_entries:
+        if not active_sink_entries and not allow_empty_sinks:
             raise ValueError(
                 "All sink terminals are electrically disconnected from voltage sources."
             )
@@ -1004,10 +1014,9 @@ class CachedDCIRModel:
         temp_field = self._prepare_temp_field(temp_c)
         sigma_field, g_x, g_y, g_via, via_seg_r = self.update_sigma(temp_field)
 
-        all_g = np.concatenate([g_x, g_y, g_via])
-        eg = all_g[self.edge_active]
-
-        mat_csr, rhs = self.pattern.assemble(eg, self.base_rhs)
+        mat_csr, rhs = self.pattern.assemble(
+            np.concatenate([g_x, g_y, g_via])[self.edge_active], self.base_rhs
+        )
 
         sol_unknown, solver_used, residual_norm = self._spd_solver.solve(
             mat_csr,
@@ -1020,6 +1029,62 @@ class CachedDCIRModel:
         cell_voltage[self.src_cell_ids] = self.dirichlet_val_cell[self.src_cell_ids]
         cell_voltage[self.unknown_cell_ids] = sol_unknown
 
+        return self.result_from_voltages(
+            temp_field,
+            (sigma_field, g_x, g_y, g_via, via_seg_r),
+            cell_voltage,
+            solver_used,
+            residual_norm,
+            top_n_hotspots=top_n_hotspots,
+        )
+
+    def project_edge_power(self, edge_power: np.ndarray) -> np.ndarray:
+        """Conservative mapping for both losses and directional heat derivatives."""
+        n = len(self.eu_in)
+        cell_joule = np.zeros(self.n_copper, dtype=np.float64)
+        np.add.at(cell_joule, self.eu_in, 0.5 * edge_power[:n])
+        np.add.at(cell_joule, self.ev_in, 0.5 * edge_power[:n])
+        power = np.zeros(self.copper_mask.shape, dtype=np.float64)
+        power[self.copper_mask] = cell_joule
+        if not len(self.u_via):
+            return power
+        barrel = np.zeros(len(self.u_via))
+        barrel[self.edge_active[self.n_inplane_edges :]] = edge_power[n:]
+        for meta in self.via_meta:
+            for seg in meta.segments:
+                contact_heat = barrel[seg.edge_start : seg.edge_end] * (
+                    0.5 / len(seg.traversed_layers)
+                )
+                for cells in (seg.u_cells, seg.v_cells):
+                    rows, cols = self.copper_coords[cells, 1:].T
+                    for layer in seg.traversed_layers:
+                        np.add.at(power[layer], (rows, cols), contact_heat)
+        return power
+
+    def result_from_voltages(
+        self,
+        temp_field: np.ndarray,
+        conductances: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[list[float]]],
+        cell_voltage: np.ndarray,
+        solver_used: str,
+        residual_norm: float,
+        *,
+        top_n_hotspots: int | None = None,
+        injections: np.ndarray | None = None,
+        tied_groups: Sequence[np.ndarray] = (),
+        reference_v: float | None = None,
+        terminals: Sequence[tuple[TerminalSpec, int, np.ndarray]] | None = None,
+    ) -> DcIr25DResult:
+        """Recover fields and check edge work, also for externally solved port systems.
+
+        For a port solution, injections include *both* ends of every supply. On an
+        ideal equipotential contact the reaction is known only in aggregate.
+        """
+        sigma_field, g_x, g_y, g_via, via_seg_r = conductances
+        all_g = np.concatenate([g_x, g_y, g_via])
+        eg = all_g[self.edge_active]
+        v_ref = self.v_ref if reference_v is None else reference_v
+        entries = self.active_sink_entries if terminals is None else terminals
         voltage_v = np.full((self.n_layers, self.ny, self.nx), np.nan, dtype=np.float64)
         voltage_v[self.active_mask] = cell_voltage[self.active_copper_flags]
 
@@ -1038,34 +1103,7 @@ class CachedDCIRModel:
             )
         )
 
-        eg_in = all_g[: self.n_inplane_edges][self.inplane_act_mask]
-        p_in = eg_in * (cell_voltage[self.eu_in] - cell_voltage[self.ev_in]) ** 2
-        cell_joule = np.zeros(self.n_copper, dtype=np.float64)
-        np.add.at(cell_joule, self.eu_in, 0.5 * p_in)
-        np.add.at(cell_joule, self.ev_in, 0.5 * p_in)
-        joule_power_map_w = np.zeros((self.n_layers, self.ny, self.nx), dtype=np.float64)
-        joule_power_map_w[self.copper_mask] = cell_joule
-
-        for meta in self.via_meta:
-            for seg in meta.segments:
-                e0 = seg.edge_start
-                e1 = seg.edge_end
-                u_slice = self.u_via[e0:e1]
-                v_slice = self.v_via[e0:e1]
-                g_slice = g_via[e0:e1]
-                both_act = self.active_copper_flags[u_slice] & self.active_copper_flags[v_slice]
-                if not np.any(both_act):
-                    continue
-                inv_span = 1.0 / float(len(seg.traversed_layers))
-                for u_c, v_c, g_c in zip(
-                    u_slice[both_act], v_slice[both_act], g_slice[both_act], strict=True
-                ):
-                    p_edge = float(g_c * (cell_voltage[u_c] - cell_voltage[v_c]) ** 2)
-                    ru, cu = int(self.copper_coords[u_c, 1]), int(self.copper_coords[u_c, 2])
-                    rv, cv = int(self.copper_coords[v_c, 1]), int(self.copper_coords[v_c, 2])
-                    for l_t in seg.traversed_layers:
-                        joule_power_map_w[l_t, ru, cu] += 0.5 * p_edge * inv_span
-                        joule_power_map_w[l_t, rv, cv] += 0.5 * p_edge * inv_span
+        joule_power_map_w = self.project_edge_power(edge_power)
 
         j_mag = np.full((self.n_layers, self.ny, self.nx), np.nan, dtype=np.float64)
         jx_sum = np.zeros((self.n_layers, self.ny, self.nx), dtype=np.float64)
@@ -1156,7 +1194,6 @@ class CachedDCIRModel:
                 )
             )
 
-        v_ref = self.v_ref
         ir_drops = v_ref - voltage_v[self.active_mask]
         max_ir_drop_v = float(np.max(ir_drops))
 
@@ -1166,7 +1203,7 @@ class CachedDCIRModel:
         comp_pad_v_sum: dict[str, float] = {}
         comp_pad_count: dict[str, int] = {}
 
-        for term, l_idx, act_overlap in self.active_sink_entries:
+        for term, l_idx, act_overlap in entries:
             v_term = float(np.mean(voltage_v[l_idx, act_overlap]))
             sink_voltages_v[term.name] = v_term
             ref = term.name.split(".", 1)[0] if "." in term.name else term.name
@@ -1186,19 +1223,23 @@ class CachedDCIRModel:
             )
             component_ir_drops_mv[ref] = float((v_ref - v_comp) * 1.0e3)
 
-        if abs(self.total_sink_current) > 0.0:
+        total_current = self.total_sink_current
+        if injections is not None:
+            total_current = float(np.maximum(-injections, 0).sum())
+            source_current_a = float(np.maximum(injections, 0).sum())
+        sink_current = sum(float(term.current_a) * self.current_scale for term, _, _ in entries)
+        if abs(sink_current) > 0.0:
             weighted_sink_v = (
                 sum(
                     (float(term.current_a) * self.current_scale) * sink_voltages_v[term.name]
-                    for term, _, _ in self.active_sink_entries
+                    for term, _, _ in entries
                 )
-                / self.total_sink_current
+                / sink_current
             )
             sink_avg_ir_drop_v = float(v_ref - weighted_sink_v)
-            effective_r = float(total_joule_w / (self.total_sink_current * self.total_sink_current))
         else:
             sink_avg_ir_drop_v = 0.0
-            effective_r = 0.0
+        effective_r = float(total_joule_w / total_current**2) if total_current else 0.0
 
         peak_j = float(np.nanmax(j_mag)) if np.any(np.isfinite(j_mag)) else 0.0
         hotspots = _extract_top_hotspots(
@@ -1220,16 +1261,27 @@ class CachedDCIRModel:
         edge_current = eg * edge_dv
         np.add.at(net_current, self.eu, edge_current)
         np.add.at(net_current, self.ev, -edge_current)
-        mismatch = net_current[self.unknown_cell_ids] - self.base_rhs
+        if injections is None:
+            mismatch = net_current[self.unknown_cell_ids] - self.base_rhs
+            # Shift by V_ref for cancellation safety, preserving unequal Dirichlet voltages.
+            src = self.src_cell_ids
+            work = np.sum(net_current[src] * (cell_voltage[src] - v_ref))
+            work += np.sum(self.base_rhs * (cell_voltage[self.unknown_cell_ids] - v_ref))
+            current_scale = float(np.sum(np.abs(self.base_rhs)))
+        else:
+            mismatch = net_current - injections
+            for group in tied_groups:
+                error = mismatch[group].sum()
+                mismatch[group] = 0
+                mismatch[group[0]] = error
+            active = self.active_copper_flags
+            work = np.sum(injections[active] * (cell_voltage[active] - v_ref))
+            current_scale = float(np.sum(np.abs(injections)))
         max_kcl = float(np.max(np.abs(mismatch), initial=0.0))
-        port_error = abs(source_current_a - self.total_sink_current)
-        # Shift by V_ref for cancellation safety, preserving unequal Dirichlet voltages.
-        src = self.src_cell_ids
-        source_work = np.sum(net_current[src] * (cell_voltage[src] - v_ref))
-        load_work = np.sum(self.base_rhs * (sol_unknown - v_ref))
-        work_error = abs(float(source_work + load_work) - total_joule_w)
+        port_error = abs(source_current_a - total_current)
+        work_error = abs(float(work) - total_joule_w)
         map_error = abs(float(joule_power_map_w.sum()) - total_joule_w)
-        current_tol = 1e-9 + 1e-6 * float(np.sum(np.abs(self.base_rhs)))
+        current_tol = 1e-9 + 1e-6 * current_scale
         power_tol = 1e-12 + 1e-6 * abs(total_joule_w)
         balance = DcBalance(
             max_kcl,
@@ -1262,7 +1314,7 @@ class CachedDCIRModel:
             max_ir_drop_v=max_ir_drop_v,
             sink_avg_ir_drop_v=sink_avg_ir_drop_v,
             effective_resistance_ohm=effective_r,
-            total_current_a=float(self.total_sink_current),
+            total_current_a=float(total_current),
             source_current_a=source_current_a,
             joule_power_w=total_joule_w,
             peak_current_density_a_per_mm2=peak_j,

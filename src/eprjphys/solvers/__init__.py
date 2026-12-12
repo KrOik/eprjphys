@@ -60,6 +60,8 @@ from eprjphys.solvers.loop_ir import (
     solve_loop_ir_from_board,
 )
 from eprjphys.solvers.mesh_25d import BoardDiscretization, CopperMesh
+from eprjphys.solvers.pdn_activity import LoopEnvelope
+from eprjphys.solvers.pdn_coupling import CouplingStatus
 from eprjphys.solvers.pdn_multirail import (
     MultiRailPdnResult,
     RailLoopResult,
@@ -67,6 +69,7 @@ from eprjphys.solvers.pdn_multirail import (
     device_intents_to_heat_sources,
     solve_multirail_pdn,
 )
+from eprjphys.solvers.pdn_network import BridgeResult, LdoSpec, ResistiveBridgeSpec
 from eprjphys.solvers.return_path import (
     BoardReturnPathCrossing,
     BoardReturnPathReport,
@@ -144,6 +147,11 @@ __all__ = [
     "LayerTransmissionGeometry",
     "LoopIr25DResult",
     "MultiRailPdnResult",
+    "BridgeResult",
+    "CouplingStatus",
+    "LdoSpec",
+    "LoopEnvelope",
+    "ResistiveBridgeSpec",
     "RailLoopResult",
     "RailSolveSpec",
     "ReturnPathCheckResult",
