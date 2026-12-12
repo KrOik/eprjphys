@@ -5,6 +5,7 @@
     preset: 'standard_1oz',
     unit: 'mm',
     activeProfileName: 'copperThickness1oz',
+    topologyStyle: TopologyStyles.normalize(),
     // 1. 物理阈值：压降与电流密度
     dropWarnPct: 3.0,
     dropErrorPct: 5.0,
@@ -70,13 +71,23 @@
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
-          return Object.assign({}, DEFAULT_DESIGN_RULES, parsed);
+          return copyDesignRules(parsed);
         }
       }
     } catch (_e) {
       // Ignore storage errors
     }
-    return Object.assign({}, DEFAULT_DESIGN_RULES);
+    return copyDesignRules(DEFAULT_DESIGN_RULES);
+  }
+
+  function copyDesignRules(source) {
+    return { ...DEFAULT_DESIGN_RULES,...source,topologyStyle:TopologyStyles.normalize(source.topologyStyle) };
+  }
+
+  // Copper presets and display profiles share storage, but are independent choices.
+  function changePhysicalPreset(preset) {
+    draftDesignRules = { ...preset,unit:draftDesignRules.unit,topologyStyle:draftDesignRules.topologyStyle };
+    $('rulesPresetSelect').value = preset.preset;
   }
 
   function saveStoredDesignRules(rules) {
@@ -90,7 +101,7 @@
   }
 
   let activeDesignRules = loadStoredDesignRules();
-  let draftDesignRules = Object.assign({}, activeDesignRules);
+  let draftDesignRules = copyDesignRules(activeDesignRules);
   let rulesModalTopTab = 'manage';
   let rulesModalSelectedNode = 'dc_ir';
 
@@ -121,6 +132,13 @@
   }
 
   const RULES_TREE_GROUPS = [
+    {
+      id: 'grp_topology', label: '板级拓扑',
+      subs: [{ id:'sub_display',label:'显示颜色与线型',items:[
+        { id:'topo_cards',label:'器件与角标',tab:'topology' },
+        { id:'topo_lines',label:'通路与线束',tab:'topology' },
+      ] }],
+    },
     {
       id: 'grp_phys',
       label: '物理',
@@ -218,8 +236,7 @@
         const presetKey = btn.getAttribute('data-rule-preset');
         rulesModalSelectedNode = nodeId;
         if (presetKey && DESIGN_RULE_PRESETS[presetKey]) {
-          draftDesignRules = Object.assign({}, DESIGN_RULE_PRESETS[presetKey], { unit: draftDesignRules.unit });
-          if ($('rulesPresetSelect')) $('rulesPresetSelect').value = presetKey;
+          changePhysicalPreset(DESIGN_RULE_PRESETS[presetKey]);
         }
         renderRulesTree();
         renderRulesEditor();
@@ -231,6 +248,15 @@
     const pane = $('rulesEditorPane');
     if (!pane) return;
     const d = draftDesignRules;
+    const styling = rulesModalSelectedNode==='topo_cards' || rulesModalSelectedNode==='topo_lines';
+    $('rulesStyleNote').hidden = $('rulesStyleProfile').hidden = !styling;
+    $('rulesPhysicalNote').hidden = $('rulesPresetSelect').hidden = styling;
+    $('btnRulesResetDefault').textContent = styling ? '恢复默认样式' : '恢复默认';
+    TopologyStyles.preview(d.topologyStyle);
+    if (styling) {
+      renderTopologyEditor(pane,d.topologyStyle,rulesModalSelectedNode==='topo_lines');
+      return;
+    }
     const u = d.unit || 'mm';
     const dimUnit = u === 'mil' ? 'mil' : 'mm';
 
@@ -412,8 +438,7 @@
     const btnDef = $('btnRulesMarkDefault');
     if (btnDef) {
       btnDef.addEventListener('click', () => {
-        draftDesignRules = Object.assign({}, DEFAULT_DESIGN_RULES, { unit: draftDesignRules.unit });
-        if ($('rulesPresetSelect')) $('rulesPresetSelect').value = 'standard_1oz';
+        changePhysicalPreset(DEFAULT_DESIGN_RULES);
         renderRulesEditor();
       });
     }
@@ -470,14 +495,20 @@
   }
 
   function applyDraftDesignRules(closeAfter) {
-    activeDesignRules = Object.assign({}, DEFAULT_DESIGN_RULES, draftDesignRules);
+    const physicalChanged = Object.keys(DEFAULT_DESIGN_RULES).some(k =>
+      k!=='topologyStyle' && activeDesignRules[k]!==draftDesignRules[k]);
+    activeDesignRules = copyDesignRules(draftDesignRules);
     saveStoredDesignRules(activeDesignRules);
+    if (closeAfter) closeDesignRulesModal();
+    if (!physicalChanged) {
+      showBanner('已应用设计规则，拓扑样式为「'+TopologyStyles.selected(activeDesignRules.topologyStyle).name+'」。','ok');
+      return;
+    }
     state.rulesDirty = true;
     invalidateBoardClientCache(state.geometryHash || state.boardToken);
     renderKpis();
     renderRightPane();
     scheduleHeatmapRender();
-    if (closeAfter) closeDesignRulesModal();
     showBanner('设计规则已应用（' + (activeDesignRules.activeProfileName || '自定义配置') + '），点击「同步并检查」将按新规则重算。', 'ok');
   }
 
@@ -509,7 +540,7 @@
   }
 
   function openDesignRulesModal() {
-    draftDesignRules = Object.assign({}, activeDesignRules);
+    draftDesignRules = copyDesignRules(activeDesignRules);
     const bd = $('rulesModalBackdrop');
     if (!bd) return;
     if ($('rulesPresetSelect')) {
@@ -526,6 +557,7 @@
   function closeDesignRulesModal() {
     const bd = $('rulesModalBackdrop');
     if (bd) bd.classList.remove('open');
+    TopologyStyles.preview(activeDesignRules.topologyStyle);
   }
 
   function bindDesignRulesModal() {
@@ -545,6 +577,18 @@
 
     if (closeX) closeX.addEventListener('click', closeDesignRulesModal);
     if (cancelBtn) cancelBtn.addEventListener('click', closeDesignRulesModal);
+    bd.addEventListener('pointerdown',ev => {
+      const picker = $('topoColorPicker');
+      if (picker && !picker.contains(ev.target)) picker.hidden = true;
+    },true);
+    document.addEventListener('keydown',ev => {
+      if (ev.key!=='Escape' || !bd.classList.contains('open')) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const picker = $('topoColorPicker');
+      if (picker && !picker.hidden) picker.hidden = true;
+      else closeDesignRulesModal();
+    },true);
     bd.addEventListener('click', (ev) => {
       if (ev.target === bd) closeDesignRulesModal();
     });
@@ -552,8 +596,11 @@
     if (confirmBtn) confirmBtn.addEventListener('click', () => applyDraftDesignRules(true));
     if (resetBtn) {
       resetBtn.addEventListener('click', () => {
-        draftDesignRules = Object.assign({}, DEFAULT_DESIGN_RULES);
-        if (presetSel) presetSel.value = 'standard_1oz';
+        if (!$('rulesStyleProfile').hidden) draftDesignRules.topologyStyle.active = 0;
+        else {
+          draftDesignRules = { ...DEFAULT_DESIGN_RULES,topologyStyle:draftDesignRules.topologyStyle };
+          if (presetSel) presetSel.value = 'standard_1oz';
+        }
         renderRulesEditor();
       });
     }
@@ -561,7 +608,7 @@
       presetSel.addEventListener('change', () => {
         const key = presetSel.value;
         if (DESIGN_RULE_PRESETS[key]) {
-          draftDesignRules = Object.assign({}, DESIGN_RULE_PRESETS[key], { unit: draftDesignRules.unit });
+          changePhysicalPreset(DESIGN_RULE_PRESETS[key]);
           renderRulesEditor();
         }
       });
@@ -575,8 +622,9 @@
         try {
           const text = await file.text();
           const parsed = JSON.parse(text);
-          if (!parsed || typeof parsed !== 'object') throw new Error('配置文件格式无效');
-          draftDesignRules = Object.assign({}, DEFAULT_DESIGN_RULES, parsed, { preset: 'custom' });
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('配置文件格式无效');
+          draftDesignRules = copyDesignRules({ ...parsed,preset:'custom',
+            topologyStyle:parsed.topologyStyle ?? draftDesignRules.topologyStyle });
           if (presetSel) presetSel.value = 'custom';
           renderRulesEditor();
           showBanner('已载入设计规则配置：' + file.name, 'ok');
@@ -609,6 +657,7 @@
           if (rulesModalTopTab === 'power') rulesModalSelectedNode = 'dc_ir';
           else if (rulesModalTopTab === 'signal') rulesModalSelectedNode = 'impedance';
           else if (rulesModalTopTab === 'via') rulesModalSelectedNode = 'via_size';
+          else if (rulesModalTopTab === 'topology') rulesModalSelectedNode = 'topo_cards';
           renderRulesTree();
           renderRulesEditor();
         });

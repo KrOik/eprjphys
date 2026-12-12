@@ -1,7 +1,6 @@
   function TopologyGraph(canvas, onSelect, onExpand) {
     const ctx = canvas.getContext('2d'), map = $('topoMap'), mini = map.getContext('2d');
     const interaction = kind => EpTelemetry.recordCanvasInteraction('topology',kind);
-    const styles = { power:['--series-4',[]],data:['--series-1',[8,4]],clock:['--series-3',[2,3]] };
     const expanded = new Set();
     let roles, drawOrder = [];
     function setRoles(next) { roles = next; }
@@ -110,7 +109,7 @@
       }
       mini.stroke();
       for (const b of scene.boxes) {
-        mini.fillStyle = color(b.members.some(n => selected.has(n.refdes)) ? '--accent-fg' : '--text-muted');
+        mini.fillStyle = color(b.members.some(n => selected.has(n.refdes)) ? TopologyStyles.current.selection : '--text-muted');
         mini.fillRect(b.x,b.y,b.w,b.h);
       }
       mini.restore();
@@ -128,12 +127,14 @@
       if (!scene || !canvas.clientWidth || !canvas.clientHeight) return;
       const [w,h] = prepare(ctx);
       const css = getComputedStyle(canvas);
+      const style = TopologyStyles.current;
       const palette = new Map();
       const color = name => {
+        if (name[0]==='#') return name;
         if (!palette.has(name)) palette.set(name,css.getPropertyValue(name).trim());
         return palette.get(name);
       };
-      const paper = color('--bg-recessed'), ink = color('--text-primary'), bg = color('--bg-canvas');
+      const bg = color('--bg-canvas');
       const muted = color('--text-secondary'), accent = color('--accent-fg');
       const meta = parseFloat(color('--fs-meta')), ui = color('--font-ui');
       const font = (size,bold) => (bold ? '600 ' : '') + Math.max(meta,size*Math.min(zoom,1.65)) + 'px ' + ui;
@@ -177,10 +178,10 @@
         const points = wire.points.map(screen);
         if (points.every(p => p[0]<0) || points.every(p => p[0]>w) ||
             points.every(p => p[1]<0) || points.every(p => p[1]>h)) continue;
-        const [token,dash] = styles[wire.domain], paint = color(token);
+        const route = style.lines[wire.domain], paint = color(route.color);
         ctx.globalAlpha = active ? 1 : chosen.size ? .19 : scene.wires.length>45 ? .54 : .84;
-        ctx.lineWidth = (active ? 2.6 : 1.25)+(wire.thick ? 1.65 : wire.bus ? .55 : 0);
-        ctx.setLineDash(dash);
+        ctx.lineWidth = route.width+(active ? 1.35 : 0)+(wire.thick ? 1.65 : wire.bus ? .55 : 0);
+        ctx.setLineDash(TopologyStyles.dash(route));
         ctx.strokeStyle = paint;
         ctx.beginPath();
         ctx.moveTo(...points[0]);
@@ -248,13 +249,16 @@
         const [x,y,bw,bh] = bounds[index];
         if (x>w || y>h || x+bw<0 || y+bh<0) return;
         const grouped = b.members.length>1, n = b.n, active = b.members.some(v => selected.has(v.refdes));
-        const category = n.category_zh || n.role_label_zh, type = topoTypes[topologyType(n)];
-        const swatch = color(type[1]);
+        const category = n.category_zh || n.role_label_zh, type = topologyType(n);
+        const card = style.cards[type], paper = color(card.fill);
+        const customText = card.fill[0]==='#' ? TopologyStyles.contrast(paper) : null;
+        const ink = customText || color('--text-primary'), muted = customText || color('--text-secondary');
         const title = grouped ? category+' · '+b.members.map(v => v.rail?.rail_net || v.refdes).join('、')+'\n双击展开分组' :
           [n.rail?.rail_net || n.refdes,category,n.model,n.supplier_part,n.package || n.footprint].filter(Boolean).join(' · ')+'\n双击查看上下游';
-        hits.push({x,y,w:bw,h:bh,box:b,title:title+'\n角标 · '+type[0]});
-        const line = active ? accent : b.hub ? swatch : color('--border-control-hi');
+        hits.push({x,y,w:bw,h:bh,box:b,title:title+'\n类型 · '+TopologyStyles.types[type]});
+        const line = color(active ? style.selection : TopologyStyles.border(card,b.hub));
         const tint = active ? color('--int-selected-bg') : color('--bg-header');
+        ctx.setLineDash(TopologyStyles.dash(card));
         if (grouped) rect(x+3,y+3,bw,bh,paper,line);
         rect(x,y,bw,bh,paper);
         const compact = bh < 28 && !b.pins;
@@ -263,19 +267,27 @@
         ctx.lineWidth = active ? 2.5 : b.hub ? 2 : 1;
         ctx.strokeStyle = line; ctx.strokeRect(x,y,bw,bh);
         ctx.lineWidth = 1;
-        const corner = Math.min(18,Math.max(7,14*zoom),bh*.33);
-        ctx.fillStyle = swatch;
-        ctx.beginPath();
-        ctx.moveTo(x+bw-corner-1,y+bh-1);
-        ctx.lineTo(x+bw-1,y+bh-corner-1);
-        ctx.lineTo(x+bw-1,y+bh-1);
-        ctx.closePath(); ctx.fill();
+        ctx.setLineDash([]);
+        const corner = card.shape==='none' ? 0 : Math.min(style.size+4,Math.max(7,style.size*zoom),bh*.33);
+        if (corner) {
+          const right = x+bw-1, bottom = y+bh-1;
+          ctx.fillStyle = color(card.badge);
+          if (card.shape==='square') ctx.fillRect(right-corner,bottom-corner,corner,corner);
+          else if (card.shape==='dot') dot(right-corner/2,bottom-corner/2,corner/2,ctx.fillStyle);
+          else {
+            ctx.beginPath();
+            ctx.moveTo(right-corner,bottom);
+            ctx.lineTo(right,bottom-corner);
+            ctx.lineTo(right,bottom);
+            ctx.closePath(); ctx.fill();
+          }
+        }
         ctx.font = font(14,true);
         const inset = Math.max(4,8*zoom), id = grouped ? category : n.rail?.rail_net || n.refdes;
         const tag = grouped ? '×'+b.members.length : category;
         if (compact) {
           if (bh>=meta+1 && bw>=meta*2) {
-            ctx.fillStyle = active ? accent : ink;
+            ctx.fillStyle = active ? accent : color('--text-primary');
             ctx.textAlign = 'center';
             const two = bh>=meta*2;
             ctx.fillText(grouped && !two ? id.slice(0,2)+tag : id,x+bw/2,y+bh*(two ? .26 : .5),bw-5);
@@ -287,11 +299,11 @@
           return;
         }
         const used = ctx.measureText(id).width;
-        label(id,x+inset,y+header/2,bw-inset*2,active ? accent : ink);
+        label(id,x+inset,y+header/2,bw-inset*2,active ? accent : color('--text-primary'));
         ctx.font = font(11,false);
         const room = bw-3*inset-used;
         const inline = room>=ctx.measureText(tag).width;
-        if (inline) label(tag,x+bw-inset,y+header/2,room,active ? accent : muted,'right');
+        if (inline) label(tag,x+bw-inset,y+header/2,room,active ? accent : color('--text-secondary'),'right');
         const model = n.kind === 'clock_source' ? n.value : n.model || n.value;
         const caption = grouped ? (inline ? b.members.map(m => m.rail?.rail_net || m.refdes).join('、') : tag) :
           (inline ? model || n.footprint : category);
@@ -323,7 +335,7 @@
             [...n.output_ports,...n.bidir_ports,...n.power_ports.filter(p => p.direction === 'power_out')],
           ];
           columns.forEach((pins,i) => {
-            const px = i ? x+bw-inset-corner*.5 : x+inset, align = i ? 'right' : 'left';
+            const px = i ? x+bw-inset-corner*(card.shape==='triangle' ? .5 : 1) : x+inset, align = i ? 'right' : 'left';
             const wire = b[i ? 'outgoing' : 'incoming'].find(activeWire);
             const e = wire?.edges.find(e => chosen.has(e.edge_id));
             const group = e?.label || pins.find(p => p.bus_group)?.bus_group;

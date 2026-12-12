@@ -11,6 +11,7 @@
       <button class="jlc-rules-tab" data-ruletab="power" type="button" role="tab">电源与温升</button>
       <button class="jlc-rules-tab" data-ruletab="signal" type="button" role="tab">阻抗与回流</button>
       <button class="jlc-rules-tab" data-ruletab="via" type="button" role="tab">过孔与净空</button>
+      <button class="jlc-rules-tab" data-ruletab="topology" type="button" role="tab">拓扑样式</button>
     </div>
 
     <div class="jlc-rules-body">
@@ -18,12 +19,14 @@
       <section id="rulesEditorPane" class="jlc-rules-editor" aria-label="规则参数编辑区"></section>
     </div>
 
-    <div class="jlc-rules-priority-bar">
+    <div id="rulesPhysicalNote" class="jlc-rules-priority-bar">
       规则分配优先级为：<span class="jlc-rules-priority-accent">自定义规则 &gt; 预设方案 &gt; 默认规则</span>，修改后点击「应用」或「确认」立即生效并应用于后续检查。
     </div>
+    <div id="rulesStyleNote" class="jlc-rules-priority-bar" hidden>修改会实时预览。点击「应用」或「确认」保存，取消则恢复到上次应用的配置。导入和导出包含全部设计规则。</div>
 
     <div class="jlc-rules-foot">
       <div class="jlc-rules-foot-left">
+        <select id="rulesStyleProfile" class="jlc-rules-preset-select" aria-label="拓扑颜色配置" hidden></select>
         <select id="rulesPresetSelect" class="jlc-rules-preset-select" aria-label="规则预设方案">
           <option value="custom">自定义配置</option>
           <option value="standard_1oz">默认 1 oz 常规板</option>

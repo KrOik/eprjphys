@@ -20,7 +20,7 @@
   }
 
   function TopologyFilters(change) {
-    const names = {power:'电源',data:'数据',clock:'时钟'};
+    const names = TopologyStyles.domains;
     const bar = $('topoLayers');
     const esc = escapeHtml;
     const visible = new Set(), filters = {power:new Set(),data:new Set()};

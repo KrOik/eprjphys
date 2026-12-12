@@ -223,22 +223,10 @@
 #topoLayers .topo-menu button { width: auto; font-size: var(--fs-meta); }
 #topoTypes { padding: var(--sp-1); border-top: 1px solid var(--border-seam); }
 #topoTypes span { display: block; line-height: 1.75; font-size: var(--fs-meta); }
-#topoTypes i {
-  display: inline-block;
-  border-left: var(--sp-2) solid transparent;
-  border-bottom: var(--sp-2) solid currentColor;
-  margin-right: var(--sp-2);
-}
-.topo-key::before {
-  content: "";
-  display: inline-block;
-  width: var(--sp-4);
+#topoTypes svg, .topo-key svg {
   margin-right: var(--sp-1);
   vertical-align: middle;
-  border-bottom: 2px solid var(--series-4);
 }
-.topo-key.data::before { border-bottom: 2px dashed var(--series-1); }
-.topo-key.clock::before { border-bottom: 2px dotted var(--series-3); }
 .topo-inspector {
   border-left: 1px solid var(--border-seam);
   background: var(--bg-recessed);

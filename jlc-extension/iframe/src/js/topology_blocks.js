@@ -1,9 +1,3 @@
-  // The corner swatch describes a device's function. Net colours are independent.
-  const topoTypes = {
-    chip:['主控 / 逻辑','--series-5'], io:['连接器','--series-1'], link:['接口芯片','--series-2'],
-    supply:['供电','--series-4'], clock:['时钟源','--series-3'], storage:['存储','--series-6'],
-    discrete:['其他外设','--text-muted'],
-  };
   function topologyType(n) {
     if (n.kind==='clock_source') return 'clock';
     if (n.kind==='connector') return 'io';

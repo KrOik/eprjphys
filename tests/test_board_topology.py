@@ -429,6 +429,76 @@ for (const vertical of [false,true]) {
     )
 
 
+def test_topology_styles_are_isolated_from_solver_rules_and_presets():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required for design rule checks")
+    js = ROOT / "jlc-extension/iframe/src/js"
+    setup = """
+const assert = require('node:assert/strict');
+const store = new Map();
+const window = {localStorage:{getItem:k => store.get(k), setItem:(k,v) => store.set(k,v)}};
+const Bus = {emit(){}}, state = {}, $ = () => ({classList:{remove(){}}}), showBanner = () => {};
+"""
+    checks = """
+const s = TopologyStyles;
+const initial = JSON.stringify(s.presets), overrides = buildRuleOverridesPayload();
+const draft = draftDesignRules.topologyStyle;
+assert.equal(s.selected(draft), s.standard);
+assert.deepEqual(Object.values(s.standard.lines).map(s.dash), [[],[8,4],[2,3]]);
+assert.equal(s.border(s.standard.cards.io,false),'--border-control-hi');
+assert.equal(s.border(s.standard.cards.chip,true),'--series-5');
+assert.equal(s.contrast('#161616'),'white');
+assert.equal(s.contrast('#F1F1F1'),'black');
+for (const [i,p] of s.presets.entries()) {
+  const copy = s.normalize({active:-i});
+  assert.equal(s.selected(copy),p);
+  s.editable(copy).cards.io.shape = 'none';
+  assert.notEqual(s.selected(copy),p);
+}
+const edit = s.editable(draft);
+edit.cards.io.shape = 'dot';
+edit.cards.io.badge = '#9876AB';
+edit.cards.io.border = 'badge';
+edit.lines.data.pattern = 'dashdot';
+edit.lines.data.width = 3;
+assert.equal(s.border(edit.cards.io,false),'#9876AB');
+assert.match(s.sample(edit.lines.data,20),/8 3 2 3/);
+assert.equal(s.selected(getActiveDesignRules().topologyStyle), s.standard);
+assert.ok(s.copy(draft,'夜间'));
+assert.ok(!s.copy(draft,'夜间') && !s.copy(draft,'默认样式'));
+s.editable(draft).cards.io.shape = 'square';
+assert.equal(edit.cards.io.shape,'dot');
+applyDraftDesignRules(false);
+assert.ok(!state.rulesDirty);
+assert.deepEqual(buildRuleOverridesPayload(), overrides);
+assert.deepEqual(loadStoredDesignRules().topologyStyle,draft);
+s.editable(draft).cards.io.shape = 'none';
+closeDesignRulesModal();
+assert.equal(s.current.cards.io.shape,'square');
+changePhysicalPreset(DESIGN_RULE_PRESETS.high_current_2oz);
+assert.equal(draftDesignRules.topologyStyle,draft);
+assert.equal(JSON.stringify(s.presets),initial);
+store.set(DESIGN_RULES_STORAGE_KEY,JSON.stringify({dropWarnPct:7}));
+assert.equal(loadStoredDesignRules().dropWarnPct,7);
+assert.equal(s.selected(loadStoredDesignRules().topologyStyle),s.standard);
+const bad = s.normalize({active:2,profiles:[null,{name:'X',
+  cards:{io:{border:'url(bad)',shape:'constructor',badge:'#12345x'}},
+  lines:{clock:{color:'var(--unknown)',width:1000,pattern:'__proto__'}}}]});
+assert.deepEqual(s.selected(bad).cards.io,s.standard.cards.io);
+assert.deepEqual(s.selected(bad).lines.clock,s.standard.lines.clock);
+"""
+    subprocess.run(
+        [node, "-"],
+        input=setup
+        + (js / "topology_styles.js").read_text(encoding="utf-8")
+        + (js / "rules_config.js").read_text(encoding="utf-8")
+        + checks,
+        encoding="utf-8",
+        check=True,
+    )
+
+
 @pytest.mark.parametrize("board,center", [("S02", "U1"), ("C05", "U7"), ("A01", "U139")])
 def test_system_diagram_and_harnesses(board, center):
     node = shutil.which("node")
@@ -517,6 +587,9 @@ def test_iframe_graph_assembly():
             "topoLayers",
             "topoBlocks",
             "topoTypes",
+            "btnTopoStyles",
+            "rulesStyleProfile",
+            "topoColorPicker",
             "topologyHarnesses",
             "EpWatermark.stampCanvasTile(mini)",
             "EpWatermark.stampCanvasTile(ctx)",

@@ -476,8 +476,21 @@
         } else if (mode!=='query' && [...layers.visible].some(d => d!==mode)) mode='all';
         render();
       });
-      $('topoTypes').innerHTML = Object.values(topoTypes).map(([label,token]) =>
-        '<span><i style="color:var('+token+')"></i>'+esc(label)+'</span>').join('');
+      Bus.on('topology:style',style => {
+        $('topoTypes').innerHTML = Object.entries(TopologyStyles.types).map(([key,label]) =>
+          '<span>'+TopologyStyles.marker(style.cards[key],style.size*.65)+esc(label)+'</span>').join('');
+        for (const [key,label] of Object.entries(TopologyStyles.domains)) {
+          const button = $('topoLayers').querySelector('.topo-key.'+key);
+          button.innerHTML = TopologyStyles.sample(style.lines[key],20)+label;
+        }
+        graph.requestDraw();
+      });
+      TopologyStyles.preview(getActiveDesignRules().topologyStyle);
+      $('btnTopoStyles').addEventListener('click',() => {
+        closeMenus();
+        openDesignRulesModal();
+        $('rulesTopTabs').querySelector('[data-ruletab="topology"]').click();
+      });
       $('btnTopoCenter').addEventListener('click',() => {
         if (!selection?.node || !data) return;
         center = selection.node.refdes;
