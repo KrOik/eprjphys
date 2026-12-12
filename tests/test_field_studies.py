@@ -1,5 +1,6 @@
 """Compare fixed-grid edits with independently remeshed, freshly factored boards."""
 
+import base64
 from dataclasses import replace
 
 import numpy as np
@@ -390,4 +391,60 @@ def test_return_study_full_band_sweep_reuses_fixed_pattern_and_factorizations(mo
             )
             np.testing.assert_allclose(
                 sweep_cap.updated_transfer_ohm[idx], ref_p.baseline_transfer_ohm, rtol=1e-7
+            )
+
+
+def test_native_return_fields_and_paired_preview_match_refactored_solution():
+    def unpack(frame, layer):
+        return np.frombuffer(base64.b64decode(frame["layers"][layer]), "<f4").reshape(-1, 5)
+
+    board, cfg = board_case(), scan_config()
+    cfg.aggressors[0].trace_path_mm = [(14.5, 3.5), (2.5, 3.5)]
+    result = solve_gnd_return_noise_scan(board, cfg)
+    fs = result.field_snapshots
+    assert len(fs["frames"]) == len(result.frequencies_hz)
+    assert fs["grid"]["channels"] == ["v_mv", "jx_re", "jx_im", "jy_re", "jy_im"]
+    dc = unpack(fs["frames"][0], "Bot")
+    ac = unpack(fs["frames"][-1], "Bot")
+    assert len(dc) == len(fs["grid"]["cells"]["Bot"])
+    assert np.all(dc[:, [2, 4]] == 0)
+    assert np.any(np.abs(ac[:, [2, 4]]) > 1e-6)
+    key = fs["snapshots"][str(len(result.frequencies_hz) - 1)]["layers"]["Bot"]
+    np.testing.assert_allclose(
+        np.linalg.norm(ac[:, 1:], axis=1),
+        np.asarray(key["j_a_mm2"], dtype=float).ravel()[fs["grid"]["cells"]["Bot"]],
+        atol=5.1e-5,
+        rtol=1e-6,
+    )
+
+    via = ViaSpec(9.5, 4.0, 0.3, "Top", "Bot", pad_mm=0.6, net="GND")
+    freqs = [0.0, result.frequencies_hz[-1]]
+    trial = ReturnStudy.for_sweep(board, cfg, frequencies_hz=freqs).preview_sweep(
+        vias=[via], capacitance_f={"C1": 22e-9}, include_fields=True
+    )
+    pair = trial.field_snapshots
+    assert pair["grid"]["cells"] == fs["grid"]["cells"]
+    segments = pair["grid"]["via_segments"]
+    assert len(segments) == 2 and segments[-1]["candidate"]
+    before = np.frombuffer(base64.b64decode(pair["before"][0]["via_a"]), "<c8")
+    after = np.frombuffer(base64.b64decode(pair["after"][0]["via_a"]), "<c8")
+    # 1 A injected on Bot, 0 V reference on Top. Both segments are oriented Top -> Bot.
+    np.testing.assert_allclose(before, [-1, 0], atol=1e-6)
+    assert -1 < after[1].real < 0 and sum(after) == pytest.approx(-1, abs=1e-6)
+    updated = replace(
+        board, vias=board.vias + [Via("GND", 9.5, 4.0, 0.3, 0.6, "Top", "Bot")]
+    )
+    rebuilt = solve_gnd_return_noise_scan(
+        updated, replace(cfg, decaps=[replace(cfg.decaps[0], capacitance_f=22e-9)])
+    )
+    for i in (0, -1):
+        for layer in ("Top", "Bot"):
+            np.testing.assert_allclose(
+                unpack(pair["before"][i], layer), unpack(fs["frames"][i], layer),
+                rtol=2e-5, atol=2e-6,
+            )
+            np.testing.assert_allclose(
+                unpack(pair["after"][i], layer),
+                unpack(rebuilt.field_snapshots["frames"][i], layer),
+                rtol=2e-5, atol=2e-6,
             )

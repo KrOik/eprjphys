@@ -16,13 +16,14 @@ and adjacent signal-trace mutual-inductance return attraction in the frequency d
   bridging a specific supply to GND, including the estimated mounting loop.
 
 Provides deterministic auto-identification of noise aggressors, sensitive victims, and
-decoupling capacitors; multi-aggressor frequency sweeps;
+decoupling capacitors; multi-aggressor frequency sweeps (residual-controlled Krylov projection);
 periodic phase-preserving bounce synthesis, independent local image-port trials,
 slew-rate sweeps and 2D frequency-cursor field snapshots.
 """
 
 from __future__ import annotations
 
+import base64
 import math
 import re
 from collections.abc import Mapping, Sequence
@@ -31,7 +32,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 import numpy as np
-from scipy.sparse import csc_matrix
+from scipy.sparse import csc_matrix, csr_matrix
 from shapely.geometry import LineString, Point
 
 from eprjphys.core.intent import (
@@ -53,6 +54,7 @@ from eprjphys.solvers.mesh_25d import (
     BoardDiscretization,
     CopperMesh,
     _board_layer_z_positions_mm,
+    _CachedViaMeta,
 )
 from eprjphys.solvers.return_crossing import ImageNetwork, solve_image_ports
 from eprjphys.solvers.return_geometry import (
@@ -61,7 +63,7 @@ from eprjphys.solvers.return_geometry import (
     is_high_speed_net,
     scan_return_geometry,
 )
-from eprjphys.solvers.return_linear import ReturnPattern, ScaledLU
+from eprjphys.solvers.return_linear import KrylovSweep, ReturnPattern, ScaledLU, peak_samples
 from eprjphys.solvers.return_planes import EPS_0 as EPS_0
 from eprjphys.solvers.return_planes import MU_0, PlaneStack, SheetCoupling, build_planes, is_power
 from eprjphys.solvers.return_waveform import bounce_sweep, reconstruct_bounce
@@ -69,7 +71,7 @@ from eprjphys.solvers.return_waveform import bounce_sweep, reconstruct_bounce
 DEFAULT_ER: float = 4.4
 DEFAULT_TAN_DELTA: float = 0.02
 DEFAULT_CAVITY_H_MM: float = 0.25
-DEFAULT_MAX_AC_CELLS: int = 3_600
+DEFAULT_MAX_AC_CELLS: int = 30_000
 MAX_SNAPSHOT_DIM: int = 128
 
 AggressorKind = Literal["switching_power", "high_speed_io", "transient_load", "custom"]
@@ -306,6 +308,8 @@ class GndReturnScanConfig:
     victims: list[NoiseVictimSpec] | None = None
     decaps: list[DecapElement] | None = None
     reference_point: tuple[str, float, float] | None = None
+    sweep_solver: Literal["auto", "direct", "krylov"] = "auto"
+    max_refinement_points: int = 8
 
 
 @dataclass(slots=True)
@@ -1492,6 +1496,7 @@ class _GndMesh:
     # Vertical GND stitching vias: (u, v, drill_mm, barrel_len_m, plating_m)
     via_weight: np.ndarray  # distributed contact fractions sum to one per barrel segment
     via_count: int
+    via_meta: tuple[_CachedViaMeta, ...]
     dc_labels: np.ndarray
     via_u: np.ndarray
     via_v: np.ndarray
@@ -1517,6 +1522,7 @@ class _GndMesh:
     # Cell lookup helpers for spatial snapshots
     active_coords: np.ndarray  # (n_gnd_nodes, 3) -> (l, r, c)
     dielectric_gaps: tuple[tuple[float, float, float], ...]
+    density_map: csr_matrix | None = None
 
 
 def _nearest_active_node(
@@ -1788,6 +1794,7 @@ def _build_gnd_mesh(
         h_geom=h_geom,
         h_axis=h_axis,
         via_weight=via_weight,
+        via_meta=copper.via_meta,
         via_count=sum(bool(item.segments) for item in copper.via_meta),
         dc_labels=copper.labels,
         via_u=via_u,
@@ -2063,7 +2070,7 @@ def _sheet_admittances(mesh, freq_hz, cfg, layer, geom, coupling):
     mutual = np.empty(0, complex)
     if cfg.include_inductance and omega:
         z += 1j * omega * MU_0 * np.array(mesh.layer_h_eff_m)
-    diag = geom / z[layer]
+    diag = geom * (1.0 / z)[layer]
     if cfg.include_inductance and omega:
         mutual = coupling.admittance(omega, internal, layer, diag)
     return diag, mutual
@@ -2170,7 +2177,13 @@ def _frequency_system(
             if 0 <= c_idx < n_tot and not dir_mask[c_idx]:
                 rhs[c_idx, m] -= 1.0
 
-    if cfg.include_trace_mutual and cfg.include_inductance and omega and n_agg:
+    if (
+        cfg.include_trace_mutual
+        and cfg.include_inductance
+        and omega
+        and n_agg
+        and any(len(stencil[0]) for stencil in trace_stencils)
+    ):
         emf = np.zeros((len(diag), n_agg), complex)
         for m, (eids, signs, lmut_abs, _) in enumerate(trace_stencils):
             emf[eids, m] = 1j * omega * signs * lmut_abs
@@ -2269,6 +2282,7 @@ def _assemble_and_solve_frequency(
     cfg: GndReturnScanConfig,
     *,
     pattern: ReturnPattern | None = None,
+    sweep: KrylovSweep | None = None,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -2287,17 +2301,44 @@ def _assemble_and_solve_frequency(
     """
     n_agg = len(agg_gnd_nodes)
     use_cav = mesh.has_cavity and freq_hz > 0.0
-    if pattern is None:
-        pattern = _build_frequency_pattern(mesh, cfg, use_cav=use_cav, include_ac_caps=freq_hz > 0)
-    system = _frequency_system(
-        mesh, freq_hz, agg_gnd_nodes, agg_cav_nodes, trace_stencils, cfg, pattern=pattern
-    )
-    y_h, y_via, y_decap, y_gc = system.y_h, system.y_via, system.y_decap, system.y_gc
-    matrix, rhs, weights = system.matrix, system.rhs, system.weights
-    a, b = pattern.project(matrix, weights), pattern.restrict(rhs)
-    x = ScaledLU(a.real).solve(b.real).astype(complex) if freq_hz == 0 else ScaledLU(a).solve(b)
-    sol, local = pattern.recover(x)
-    residual = pattern.residual(matrix, weights, rhs, sol, local)
+    if sweep is not None and freq_hz == 0 and sweep.pattern.modes is None:
+        # Conductive DC is exactly the GND block of the real AC seed. Build
+        # and check that system only once, with unloaded auxiliary conductors.
+        y_h, y_via = _copper_admittances(mesh, 0, cfg)
+        y_decap = y_gc = np.empty(0, complex)
+        seed_weights = np.r_[y_h[0].real, y_via.real]
+        p = mesh.planes
+        if len(p.h_u) or len(p.via_u):
+            sheet, _ = _sheet_admittances(mesh, 0, cfg, mesh.ac_layer, mesh.ac_geom, mesh.coupling)
+            d, length, plating, weight = p.via_params
+            barrel = weight / _via_impedance_ohm_vec(
+                0, d, length, plating, temp_c=cfg.ambient_temp_c
+            )
+            seed_weights = np.r_[sheet.real, y_via.real, barrel.real]
+        rhs = np.zeros((mesh.n_gnd_nodes, n_agg))
+        rhs[agg_gnd_nodes, np.arange(n_agg)] = ~sweep.pattern.fixed[agg_gnd_nodes]
+        sol, residual = sweep.solve_dc(seed_weights, rhs)
+        local = sol
+    else:
+        if pattern is None:
+            pattern = _build_frequency_pattern(
+                mesh, cfg, use_cav=use_cav, include_ac_caps=freq_hz > 0
+            )
+        system = _frequency_system(
+            mesh, freq_hz, agg_gnd_nodes, agg_cav_nodes, trace_stencils, cfg, pattern=pattern
+        )
+        y_h, y_via, y_decap, y_gc = system.y_h, system.y_via, system.y_decap, system.y_gc
+        matrix, rhs, weights = system.matrix, system.rhs, system.weights
+        if sweep is not None and freq_hz > 0:
+            sol, local, residual = sweep.solve(matrix, rhs, weights, freq_hz)
+        else:
+            a, b = pattern.project(matrix, weights), pattern.restrict(rhs)
+            if freq_hz == 0:
+                x = ScaledLU(a.real).solve(b.real).astype(complex)
+            else:
+                x = ScaledLU(a).solve(b)
+            sol, local = pattern.recover(x)
+            residual = pattern.residual(matrix, weights, rhs, sol, local)
 
     v_gnd = sol[: mesh.n_gnd_nodes, :]
     v_cav = sol[mesh.n_gnd_nodes :, :] if use_cav else np.zeros((0, n_agg), dtype=np.complex128)
@@ -2330,64 +2371,108 @@ def _assemble_and_solve_frequency(
 # ---------------------------------------------------------------------------
 
 
+def _cell_current_density(mesh: _GndMesh, i_h_col: np.ndarray) -> np.ndarray:
+    """Average signed complex edge densities at cell centres before taking magnitudes."""
+    if mesh.density_map is None:
+        # The same endpoint areas and averaging counts apply to every frame.
+        n = mesh.n_gnd_nodes
+        offset = mesh.h_axis.astype(np.int64) * n
+        rows = np.r_[offset + mesh.h_u, offset + mesh.h_v]
+        cols = np.tile(np.arange(len(mesh.h_u)), 2)
+        width = np.where(mesh.h_axis == 0, mesh.dy_mm, mesh.dx_mm)
+        thickness = np.asarray(mesh.layer_thicknesses_m)[mesh.h_layer] * 1e3
+        area = np.maximum(width * thickness, 1e-9)
+        weights = 1.0 / (area[cols] * np.bincount(rows)[rows])
+        mesh.density_map = csr_matrix(
+            (weights.astype(complex), (rows, cols)), shape=(2 * n, len(mesh.h_u))
+        )
+    return (mesh.density_map @ i_h_col).reshape(2, mesh.n_gnd_nodes)
+
+
 def _compute_2d_fields_for_freq(
     mesh: _GndMesh,
     v_gnd_col: np.ndarray,
     i_h_col: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Build per-layer ``(|V_gnd|_mv, |J_gnd|_a_mm2, Jx_dir, Jy_dir)`` 3D arrays."""
-    n_layers = len(mesh.layer_names)
-    ny, nx = len(mesh.y_coords_mm), len(mesh.x_coords_mm)
-    v_mag_mv = np.full((n_layers, ny, nx), np.nan, dtype=np.float64)
+    """Materialize dense fields only where spatial profiles or maps need them."""
+    shape = mesh.active_mask.shape
+    v_mag_mv = np.full(shape, np.nan)
     v_mag_mv[mesh.active_mask] = np.abs(v_gnd_col) * 1.0e3
-
-    jx = np.zeros((n_layers, ny, nx), dtype=np.float64)
-    jy = np.zeros((n_layers, ny, nx), dtype=np.float64)
-    cx_cnt = np.zeros((n_layers, ny, nx), dtype=np.float64)
-    cy_cnt = np.zeros((n_layers, ny, nx), dtype=np.float64)
-
-    if len(mesh.h_u) > 0:
-        u_rc = mesh.active_coords[mesh.h_u]
-        v_rc = mesh.active_coords[mesh.h_v]
-        t_mm = np.array(mesh.layer_thicknesses_m, dtype=np.float64) * 1.0e3
-        # Convert edge current to signed phasor-projected A/mm^2 along dominant phase.
-        i_mag = np.abs(i_h_col)
-        # Keep direction sign from real component (or imaginary if mostly reactive).
-        dom_sign = np.where(
-            np.abs(np.real(i_h_col)) >= np.abs(np.imag(i_h_col)),
-            np.where(np.real(i_h_col) >= 0.0, 1.0, -1.0),
-            np.where(np.imag(i_h_col) >= 0.0, 1.0, -1.0),
-        )
-        i_dir = i_mag * dom_sign
-
-        x_edges = mesh.h_axis == 0
-        if np.any(x_edges):
-            li_x = mesh.h_layer[x_edges]
-            area_x = mesh.dy_mm * t_mm[li_x]
-            j_val = i_dir[x_edges] / np.maximum(area_x, 1.0e-9)
-            ur = u_rc[x_edges]
-            vr = v_rc[x_edges]
-            np.add.at(jx, (ur[:, 0], ur[:, 1], ur[:, 2]), j_val)
-            np.add.at(cx_cnt, (ur[:, 0], ur[:, 1], ur[:, 2]), 1.0)
-            np.add.at(jx, (vr[:, 0], vr[:, 1], vr[:, 2]), j_val)
-            np.add.at(cx_cnt, (vr[:, 0], vr[:, 1], vr[:, 2]), 1.0)
-
-        y_edges = mesh.h_axis == 1
-        if np.any(y_edges):
-            li_y = mesh.h_layer[y_edges]
-            area_y = mesh.dx_mm * t_mm[li_y]
-            j_val = i_dir[y_edges] / np.maximum(area_y, 1.0e-9)
-            ur = u_rc[y_edges]
-            vr = v_rc[y_edges]
-            np.add.at(jy, (ur[:, 0], ur[:, 1], ur[:, 2]), j_val)
-            np.add.at(cy_cnt, (ur[:, 0], ur[:, 1], ur[:, 2]), 1.0)
-            np.add.at(jy, (vr[:, 0], vr[:, 1], vr[:, 2]), j_val)
-            np.add.at(cy_cnt, (vr[:, 0], vr[:, 1], vr[:, 2]), 1.0)
-
-    jx = np.where(cx_cnt > 0.0, jx / np.maximum(cx_cnt, 1.0), 0.0)
-    jy = np.where(cy_cnt > 0.0, jy / np.maximum(cy_cnt, 1.0), 0.0)
-    j_mag = np.where(mesh.active_mask, np.hypot(jx, jy), np.nan)
+    density = _cell_current_density(mesh, i_h_col)
+    jx, jy = np.zeros((2, *shape), dtype=np.complex128)
+    jx[mesh.active_mask], jy[mesh.active_mask] = density
+    j_mag = np.where(mesh.active_mask, np.hypot(np.abs(jx), np.abs(jy)), np.nan)
     return v_mag_mv, j_mag, jx, jy
+
+
+def _field_grid(
+    mesh: _GndMesh, cfg: GndReturnScanConfig, candidates: tuple[_CachedViaMeta, ...] = ()
+) -> dict[str, Any]:
+    """Shared native grid. Sparse cell indices are row-major, with y increasing upwards."""
+    return {
+        "encoding": "base64-f32le",
+        "channels": ["v_mv", "jx_re", "jx_im", "jy_re", "jy_im"],
+        "nx": len(mesh.x_coords_mm),
+        "ny": len(mesh.y_coords_mm),
+        "origin_mm": [
+            float(mesh.x_coords_mm[0] - mesh.dx_mm / 2),
+            float(mesh.y_coords_mm[0] - mesh.dy_mm / 2),
+        ],
+        "dx_mm": mesh.dx_mm,
+        "dy_mm": mesh.dy_mm,
+        "antipad_mm": cfg.antipad_clearance_mm if cfg.subtract_foreign_via_antipads else None,
+        "cells": {
+            name: np.flatnonzero(mesh.active_mask[i]).tolist()
+            for i, name in enumerate(mesh.layer_names)
+        },
+        "via_segments": [
+            {
+                "id": i,
+                "x_mm": meta.via.x_mm,
+                "y_mm": meta.via.y_mm,
+                "from_layer": mesh.layer_names[seg.l_a],
+                "to_layer": mesh.layer_names[seg.l_b],
+                "candidate": i >= len(mesh.via_meta),
+            }
+            for i, meta in enumerate((*mesh.via_meta, *candidates))
+            for seg in meta.segments
+        ],
+    }
+
+
+def _pack_field_frame(
+    mesh: _GndMesh,
+    fields: tuple[np.ndarray, np.ndarray | None, np.ndarray, np.ndarray],
+    via_currents: np.ndarray,
+    candidates: tuple[_CachedViaMeta, ...] = (),
+    added_currents: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Pack one 1 A excitation. Sum complex contacts per barrel segment before projection."""
+    v, _, jx, jy = fields
+    # Copper cell IDs are row-major within each layer. In the scan most
+    # frames only need this packed order and never need a full board array.
+    if v.ndim == 3:
+        v, jx, jy = (a[mesh.active_mask] for a in (v, jx, jy))
+    data = np.empty((len(v), 5), dtype="<f4")
+    data[:, 0] = v
+    data[:, 1], data[:, 2] = jx.real, jx.imag
+    data[:, 3], data[:, 4] = jy.real, jy.imag
+    layers = {}
+    start = 0
+    for i, name in enumerate(mesh.layer_names):
+        end = start + np.count_nonzero(mesh.active_mask[i])
+        layers[name] = base64.b64encode(data[start:end].ravel()).decode("ascii")
+        start = end
+    segments = [
+        np.sum(current[seg.edge_start : seg.edge_end]) if current is not None else 0j
+        for metas, current in ((mesh.via_meta, via_currents), (candidates, added_currents))
+        for meta in metas
+        for seg in meta.segments
+    ]
+    return {
+        "layers": layers,
+        "via_a": base64.b64encode(np.asarray(segments, dtype="<c8").tobytes()).decode("ascii"),
+    }
 
 
 def _downsample_grid_2d(
@@ -2396,14 +2481,9 @@ def _downsample_grid_2d(
     ny, nx = arr.shape
     step = max(1, int(math.ceil(max(ny, nx) / float(max_dim))))
     sub = arr[::step, ::step]
-    rows: list[list[float | None]] = []
-    for r in range(sub.shape[0]):
-        row: list[float | None] = []
-        for c in range(sub.shape[1]):
-            val = float(sub[r, c])
-            row.append(round(val, 4) if math.isfinite(val) else None)
-        rows.append(row)
-    return rows, step
+    rows = np.round(sub, 4).astype(object)
+    rows[~np.isfinite(sub)] = None
+    return rows.tolist(), step
 
 
 def _extract_flow_vectors(
@@ -2428,8 +2508,12 @@ def _extract_flow_vectors(
             jm = float(j_mag_layer[r, c])
             if not math.isfinite(jm) or jm < 0.06 * peak_j:
                 continue
-            vx = float(jx_layer[r, c])
-            vy = float(jy_layer[r, c])
+            # Legacy static arrows use a common projection for both components.
+            x, y = jx_layer[r, c], jy_layer[r, c]
+            if abs(x.real) + abs(y.real) >= abs(x.imag) + abs(y.imag):
+                vx, vy = float(x.real), float(y.real)
+            else:
+                vx, vy = float(x.imag), float(y.imag)
             norm = math.hypot(vx, vy)
             if norm <= 1.0e-12:
                 continue
@@ -2677,7 +2761,12 @@ def solve_gnd_return_noise_scan(
         include_dc=cfg.include_dc and dc_valid,
         extra_freqs_hz=srf_extras,
     )
-    n_f = len(frequencies_hz)
+    if cfg.sweep_solver not in ("auto", "direct", "krylov"):
+        raise ValueError("Unknown sweep_solver.")
+    if not 0 <= cfg.max_refinement_points <= 32:
+        raise ValueError("Expected 0 to 32 refinement points.")
+    original_count = len(frequencies_hz)
+    n_f = original_count + cfg.max_refinement_points
     n_agg = len(active_aggs)
     n_vic = len(active_vics)
     n_layers = len(mesh.layer_names)
@@ -2695,6 +2784,7 @@ def solve_gnd_return_noise_scan(
     # Retain only the primary excitation, never the full multi-port solve arrays.
     primary_v_cols: list[np.ndarray] = []
     primary_ih_cols: list[np.ndarray] = []
+    primary_via_cols: list[np.ndarray] = []
 
     # Build fixed sparsity patterns once and reuse across all 33~45 frequency points.
     ac_pattern = (
@@ -2702,15 +2792,22 @@ def solve_gnd_return_noise_scan(
         if any(f > 0.0 for f in frequencies_hz)
         else None
     )
-    dc_pattern = (
-        _build_frequency_pattern(mesh, cfg, use_cav=False, include_ac_caps=False)
-        if any(f == 0.0 for f in frequencies_hz)
-        else None
-    )
-
+    sweep = None
+    if ac_pattern is not None and (
+        cfg.sweep_solver == "krylov"
+        or (cfg.sweep_solver == "auto" and ac_pattern.n >= 512 and original_count >= 7)
+    ):
+        sweep = KrylovSweep(ac_pattern)
+        # Enrich first at widely separated frequencies, then reuse across the interior.
+        ac = [f for f in frequencies_hz if f > 0]
+        anchors = [ac[0], ac[len(ac) // 2], ac[-1]]
+        frequencies_hz = ([0.0] if frequencies_hz[0] == 0 else []) + list(
+            dict.fromkeys(anchors + ac)
+        )
     worst_residual = worst_leakage = 0.0
+    # Appending inside the loop evaluates only new samples. Sort all outputs together below.
     for fi, freq in enumerate(frequencies_hz):
-        pat = dc_pattern if freq == 0.0 else ac_pattern
+        pat = None if freq == 0.0 else ac_pattern
         v_gnd, v_cav, i_h, i_vias, i_decaps, i_plane_c, residual, leakage = (
             _assemble_and_solve_frequency(
                 mesh,
@@ -2720,12 +2817,17 @@ def solve_gnd_return_noise_scan(
                 trace_stencils,
                 cfg,
                 pattern=pat,
+                sweep=sweep,
             )
         )
         worst_residual = max(worst_residual, residual)
         worst_leakage = max(worst_leakage, leakage)
-        primary_v_cols.append(v_gnd[:, 0].copy())
-        primary_ih_cols.append(i_h[:, 0].copy())
+        for columns, values in (
+            (primary_v_cols, v_gnd),
+            (primary_ih_cols, i_h),
+            (primary_via_cols, i_vias),
+        ):
+            columns.append(values[:, 0] if n_agg == 1 else values[:, 0].copy())
 
         for m in range(n_agg):
             vg = v_gnd[agg_gnd_nodes[m], m]
@@ -2755,6 +2857,20 @@ def solve_gnd_return_noise_scan(
         decap_share_pct[fi] = min(100.0, 100.0 * decap_sum)
         plane_cap_share_pct[fi] = min(100.0, 100.0 * pcap_sum)
 
+        if fi + 1 == len(frequencies_hz) and len(frequencies_hz) < n_f and worst_residual <= 1e-7:
+            frequencies_hz.extend(peak_samples(frequencies_hz, z_self_loop[: fi + 1], n_f - fi - 1))
+
+    order = np.argsort(frequencies_hz)
+    n_f = len(order)
+    frequencies_hz = [frequencies_hz[i] for i in order]
+    z_self_loop, z_self_gnd = z_self_loop[order], z_self_gnd[order]
+    z_transfer_gnd = z_transfer_gnd[order]
+    layer_share_pct, via_share_pct = layer_share_pct[order], via_share_pct[order]
+    decap_share_pct, plane_cap_share_pct = decap_share_pct[order], plane_cap_share_pct[order]
+    primary_v_cols = [primary_v_cols[i] for i in order]
+    primary_ih_cols = [primary_ih_cols[i] for i in order]
+    primary_via_cols = [primary_via_cols[i] for i in order]
+
     # --- Extract Impedance Components & Characteristic Resonance Markers ---
     z0 = z_self_loop[:, 0]
     r_eff_mohm = np.maximum(np.real(z0), 0.0) * 1.0e3
@@ -2763,19 +2879,19 @@ def solve_gnd_return_noise_scan(
     xc_mohm = np.maximum(-x_im_mohm, 0.0)
     z_mag_mohm = np.abs(z0) * 1.0e3
 
-    # Find R-L crossover frequency (first AC frequency where |Im(Z)| >= Re(Z) on GND).
+    # Interpolate the first inductive crossing. A capacitive reactance is not an RL crossing.
     z0_gnd = z_self_gnd[:, 0]
     rl_cross_idx: int | None = None
     for fi in range(n_f):
         if frequencies_hz[fi] <= 0.0:
             continue
-        if abs(z0_gnd[fi].imag) >= max(z0_gnd[fi].real, 1.0e-12):
+        if z0_gnd[fi].imag >= max(z0_gnd[fi].real, 1.0e-12):
             rl_cross_idx = fi
             break
     rl_crossover_hz = None
     if rl_cross_idx is not None and rl_cross_idx > 0:
         j = rl_cross_idx
-        d = np.abs(z0_gnd.imag) - z0_gnd.real
+        d = z0_gnd.imag - z0_gnd.real
         if d[j - 1] < 0 <= d[j]:
             lo, hi = frequencies_hz[j - 1 : j + 1]
             rl_crossover_hz = float(lo - d[j - 1] * (hi - lo) / (d[j] - d[j - 1]))
@@ -2949,11 +3065,18 @@ def solve_gnd_return_noise_scan(
         if idx not in profile_pick_unique:
             profile_pick_unique.append(idx)
 
-    for fi in snapshot_indices:
+    frames = []
+    for fi in range(n_f):
+        if fi in snapshot_indices:
+            fields = _compute_2d_fields_for_freq(mesh, primary_v_cols[fi], primary_ih_cols[fi])
+        else:
+            jx, jy = _cell_current_density(mesh, primary_ih_cols[fi])
+            fields = (np.abs(primary_v_cols[fi]) * 1e3, None, jx, jy)
+        frames.append(_pack_field_frame(mesh, fields, primary_via_cols[fi]))
+        if fi not in snapshot_indices:
+            continue
         freq_val = float(frequencies_hz[fi])
-        v_mv_3d, j_3d, jx_3d, jy_3d = _compute_2d_fields_for_freq(
-            mesh, primary_v_cols[fi], primary_ih_cols[fi]
-        )
+        v_mv_3d, j_3d, jx_3d, jy_3d = fields
         layers_snap: dict[str, Any] = {}
         snap_step = 1
         for li, lname in enumerate(mesh.layer_names):
@@ -3264,6 +3387,12 @@ def solve_gnd_return_noise_scan(
         "balance_passed": balance_passed,
         "max_kcl_residual_a": worst_residual,
         "max_leakage_a_per_amp": worst_leakage,
+        "sweep_solver": "krylov" if sweep else "direct",
+        "krylov_rank": sweep.max_rank if sweep else 0,
+        "anchor_frequencies_hz": sweep.anchors if sweep else [],
+        "direct_fallback_hz": sweep.fallbacks if sweep else [],
+        "reduced_points": sweep.reduced if sweep else 0,
+        "refinement_points": n_f - original_count,
         "ac_floating_components": ac_pattern.gauges if ac_pattern else 0,
         "dc_component_count": int(np.max(mesh.dc_labels)) + 1,
         "floating_aggressors": unreferenced,
@@ -3319,6 +3448,8 @@ def solve_gnd_return_noise_scan(
         "layer_names": list(mesh.layer_names),
         "available_indices": [int(i) for i in snapshot_indices],
         "snapshots": snapshots_by_key,
+        "grid": _field_grid(mesh, cfg),
+        "frames": frames,
     }
 
     local_returns = []
@@ -3499,8 +3630,9 @@ def parse_gnd_scan_config(raw: Mapping[str, Any] | None) -> GndReturnScanConfig:
 
     dx_val = float(raw.get("dx_mm", 1.5))
     max_cells = int(raw.get("max_ac_cells", DEFAULT_MAX_AC_CELLS))
-    if dx_val <= 1.0 and "max_ac_cells" not in raw:
-        max_cells = max(max_cells, 8_000)
+    solver = str(raw.get("sweep_solver", "auto"))
+    if solver not in ("auto", "direct", "krylov"):
+        raise ValueError("Unknown sweep_solver.")
 
     aggs: list[NoiseAggressorSpec] | None = None
     if isinstance(raw.get("aggressors"), Sequence) and not isinstance(
@@ -3553,7 +3685,7 @@ def parse_gnd_scan_config(raw: Mapping[str, Any] | None) -> GndReturnScanConfig:
         f_max_hz=min(1.0e9, max(1e-12, float(f_max if f_max is not None else 3.0e8))),
         n_points=min(81, max(7, int(raw.get("n_points", 33)))),
         include_dc=bool(raw.get("include_dc", True)),
-        dx_mm=min(5.0, max(0.2, dx_val)),
+        dx_mm=min(5.0, max(0.1, dx_val)),
         ambient_temp_c=float(raw.get("ambient_temp_c", 25.0)),
         include_skin_effect=bool(raw.get("include_skin_effect", True)),
         include_inductance=bool(raw.get("include_inductance", True)),
@@ -3564,6 +3696,8 @@ def parse_gnd_scan_config(raw: Mapping[str, Any] | None) -> GndReturnScanConfig:
         antipad_clearance_mm=max(0.0, float(raw.get("antipad_clearance_mm", 0.1))),
         default_board_thickness_mm=max(0.2, float(raw.get("default_board_thickness_mm", 1.6))),
         max_ac_cells=min(30_000, max(500, max_cells)),
+        sweep_solver=solver,
+        max_refinement_points=min(32, max(0, int(raw.get("max_refinement_points", 8)))),
         cursor_freq_hz=cursor_hz,
         aggressors=aggs,
         victims=vics,

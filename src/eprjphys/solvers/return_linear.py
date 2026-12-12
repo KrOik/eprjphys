@@ -1,13 +1,14 @@
-"""Constrained potentials and direct factorization for multi-plane return networks."""
+"""Component coordinates and residual-controlled block Krylov sweeps for return networks."""
 
 from __future__ import annotations
 
 import numpy as np
+from scipy.linalg import solve_triangular
 from scipy.sparse import bmat, csr_matrix
-from scipy.sparse.csgraph import connected_components
-from scipy.sparse.linalg import splu
+from scipy.sparse.csgraph import connected_components, reverse_cuthill_mckee
+from scipy.sparse.linalg import LinearOperator, gmres, splu
 
-from eprjphys.solvers.field_operator import AdmittancePattern
+from eprjphys.solvers.field_operator import AdmittancePattern, RebuildRequiredError
 
 
 class ReturnPattern(AdmittancePattern):
@@ -18,7 +19,10 @@ class ReturnPattern(AdmittancePattern):
     """
 
     def __init__(self, n, u, v, fixed, conductors, caps):
-        super().__init__(n, u, v, fixed)
+        # A mutual pair couples two edges on distinct layers. Its four
+        # signed stamps cancel exactly at each endpoint diagonal. Omitting
+        # those additions avoids rounding small physical capacitances away.
+        super().__init__(n, u, v, fixed, diagonal_edges=conductors + len(caps))
         self.conductors = conductors
         self.edge_count = len(u)
         self.modes = None
@@ -133,8 +137,83 @@ class ScaledLU:
         return scale * self.lu.solve(scale * rhs)
 
 
+class _LocalInverse:
+    """Evaluate B.T A^-1 B from the elimination tree of a reciprocal network.
+
+    For P S A S P.T = L D L.T, only ancestors of edited rows contribute to
+    Z = L^-1 P S B. Return Z.T D^-1 Z and do one global solve for the final
+    field correction. This uses transpose, not conjugate transpose.
+    """
+
+    def __init__(self, factor, order=None):
+        self.factor = factor
+        self.order = order
+        self.scale = factor.scale
+        lu = factor.lu
+        self.perm = lu.perm_r
+        self.lower = lu.L
+        self.diagonal = lu.U.diagonal()
+        self.lower.sort_indices()
+        # SuperLU can pivot independently or retain a nonsymmetric pattern.
+        # Use the generic inverse if a reciprocal factor cannot be verified.
+        self.valid = np.array_equal(self.perm, lu.perm_c) and (
+            abs(lu.U - self.lower.T.multiply(self.diagonal[:, None])).max() < 1e-11
+        )
+        if order is not None:
+            # Compose the graph ordering with SuperLU's pivot permutation.
+            # Keep B and the recovered field in the original node numbering.
+            self.undo = np.empty_like(order)
+            self.undo[order] = np.arange(len(order))
+            self.perm = self.perm[self.undo]
+            self.scale = self.scale[self.undo]
+        self.parent = np.full(len(self.perm), -1)
+        cols = np.flatnonzero(np.diff(self.lower.indptr) > 1)
+        self.parent[cols] = self.lower.indices[self.lower.indptr[cols] + 1]
+
+    def __call__(self, rhs):
+        if self.order is not None:
+            return self.factor.solve(rhs[self.order])[self.undo]
+        return self.factor.solve(rhs)
+
+    def port_matrix(self, incidence):
+        if not self.valid or incidence.shape[1] < 4:
+            return None
+        b = incidence.tocoo()
+        reached = set()
+        for node in self.perm[b.row]:
+            while node >= 0 and node not in reached:
+                reached.add(node)
+                node = self.parent[node]
+        if not reached or len(reached) > 1400:
+            return None
+        ids = np.array(sorted(reached))
+        columns = self.lower[:, ids]
+        lower = columns[ids, :]
+        if columns.nnz != lower.nnz:
+            return None
+        z = np.zeros((len(ids), b.shape[1]), dtype=self.diagonal.dtype, order="F")
+        z[np.searchsorted(ids, self.perm[b.row]), b.col] = self.scale[b.row] * b.data
+        z = solve_triangular(
+            lower.toarray(), z, lower=True, unit_diagonal=True, check_finite=False, overwrite_b=True
+        )
+        return z.T @ (z / self.diagonal[ids, None])
+
+
+def local_inverse(matrix):
+    """Factor a reciprocal, grounded network for repeated local edits."""
+    if matrix.shape[0] >= 4096 and np.iscomplexobj(matrix.data):
+        # Keep neighboring layers close before minimum degree breaks ties.
+        # A smaller reach makes the first multi-port extraction cheaper.
+        order = reverse_cuthill_mckee(matrix, symmetric_mode=True)
+        matrix = matrix[order, :][:, order].tocsc()
+        return _LocalInverse(ScaledLU(matrix, prefer_symmetric=True), order)
+    return _LocalInverse(ScaledLU(matrix, prefer_symmetric=True))
+
+
 def preview_inverse(pattern, matrix, weights):
     """Apply the constrained inverse in original node order for branch updates."""
+    if pattern.modes is None and pattern.n >= 4096:
+        return local_inverse(matrix)
     factor = ScaledLU(pattern.project(matrix, weights))
 
     def solve(rhs):
@@ -143,3 +222,331 @@ def preview_inverse(pattern, matrix, weights):
         return v.reshape(rhs.shape)
 
     return solve
+
+
+def seeded_preview_inverse(pattern, matrix, weights, seed, real_seed):
+    """Solve new branch RHSs using the same anchor as the baseline.
+
+    Keep one projected matrix per point only when floating modes require it.
+    BranchResponse caches the resulting columns across successive slider edits.
+    """
+    a = pattern.project(matrix, weights)
+
+    def precondition(x):
+        if real_seed:
+            return seed.solve(x.real) + 1j * seed.solve(x.imag)
+        return seed.solve(x)
+
+    pre = LinearOperator(a.shape, matvec=precondition, dtype=complex)
+
+    def solve(rhs):
+        b = pattern.restrict(rhs.reshape(pattern.n, -1))
+        x = np.empty_like(b, dtype=complex)
+        for i, col in enumerate(b.T):
+            x[:, i], info = gmres(a, col, M=pre, restart=30, maxiter=6, rtol=2e-12, atol=1e-14)
+            if info:
+                raise RebuildRequiredError("Seeded branch solve did not converge.")
+        voltage, _ = pattern.recover(x)
+        return voltage.reshape(rhs.shape)
+
+    return solve
+
+
+class _AffineProjection:
+    """Group equal CSC slots and update Q.T @ stamp @ Q as Q grows.
+
+    The full residual is checked at every frequency. If a projection misses
+    tolerance repeatedly, verify the stamp grouping before further expansion.
+    """
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.groups = None
+        self.attempts = 0
+
+    def coefficients(self, matrix):
+        if self.groups is not None:
+            return matrix.data[self.representatives]
+        if self.attempts >= 3:
+            return None
+        self.attempts += 1
+        scale = np.max(np.abs(matrix.data))
+        keys = np.round(matrix.data / scale, 14)
+        _, first, groups = np.unique(keys, return_index=True, return_inverse=True)
+        factors = matrix.data[first]
+        if len(factors) > 40:
+            self.attempts = 3
+            return None
+        self.representatives = first
+        self.groups = groups.astype(np.int32)
+        self.stamps = []
+        self.reduced = np.zeros((len(first), self.limit, self.limit))
+        self.done = 0
+        cols = np.repeat(np.arange(matrix.shape[0]), np.diff(matrix.indptr))
+        for i in range(len(first)):
+            ids = np.flatnonzero(self.groups == i)
+            r, c = matrix.indices[ids], cols[ids]
+            if len(ids) < matrix.shape[0] // 4:
+                self.stamps.append((r, c, None))
+            else:
+                stamp = csr_matrix((np.ones(len(ids)), (r, c)), shape=matrix.shape)
+                self.stamps.append((None, None, stamp))
+        return factors
+
+    def project(self, q, factors):
+        k, old = q.shape[1], self.done
+        if old < k:
+            added = np.ascontiguousarray(q[:, old:])
+            for i, (r, c, stamp) in enumerate(self.stamps):
+                part = q[r].T @ added[c] if stamp is None else q.T @ (stamp @ added)
+                self.reduced[i, :k, old:k] = part
+                self.reduced[i, old:k, :old] = part[:old].T
+            self.done = k
+        return np.einsum("i,ijk->jk", factors, self.reduced[:, :k, :k])
+
+
+def _extend_projection(matrix, q, previous):
+    """Within one frequency, add only new Galerkin columns and their transpose."""
+    old = 0 if previous is None else len(previous)
+    applied = np.ascontiguousarray(matrix @ q[:, old:], dtype=np.complex128)
+    part = (q.T @ applied.view(np.float64)).view(np.complex128)
+    if not old:
+        return part
+    block = np.empty((q.shape[1], q.shape[1]), complex)
+    block[:old, :old] = previous
+    block[:, old:] = part
+    block[old:, :old] = part[:old].T
+    return block
+
+
+class KrylovSweep:
+    """Multipoint Galerkin reduction enriched by preconditioned full residuals.
+
+    Grounded conductors start with a real seed. Capacitive islands instead
+    use complex shift-and-invert directions at separated positive frequencies.
+    The full residual uses the physical skin, mutual and source terms.
+    """
+
+    def __init__(self, pattern: ReturnPattern, *, tolerance: float = 1e-9):
+        self.pattern = pattern
+        self.tolerance = tolerance
+        self.seed = None
+        self.rank = 0
+        self.max_rank = 0
+        self.anchors = []
+        self._shifts = []
+        self.fallbacks = []
+        self.reduced = 0
+
+    def _allocate(self, n):
+        grounded = self.pattern.modes is None
+        limit = min(64 if grounded else 144, n, (32 * 1024**2) // (8 * n))
+        self.basis = np.empty((n, limit), order="F")
+        self.common = 0
+        self._reserve_common_modes()
+        self.affine = _AffineProjection(limit) if grounded else None
+
+    def _start(self, weights, freq):
+        p = self.pattern
+        seed = np.zeros(p.edge_count)
+        seed[: p.conductors] = np.abs(weights[: p.conductors])
+        a = p.assemble(seed)
+        self.seed = ScaledLU(a)
+        self.real_seed = True
+        self._allocate(a.shape[0])
+        self.anchors.append(freq)
+        return a
+
+    def _reserve_common_modes(self):
+        # A neutral island can have finite voltage but virtually zero current.
+        # Retain its scalar KCL equation even below the absolute current tolerance.
+        modes = self.pattern.modes
+        if modes is None or not 0 < modes.shape[1] <= self.basis.shape[1] // 2:
+            return
+        count = modes.shape[1]
+        self.common = count
+        self.basis[:, :count] = 0
+        self.basis[-count:, :count] = np.eye(count)
+        self.rank = count
+        self.max_rank = max(self.max_rank, count)
+
+    def solve_dc(self, weights, rhs):
+        """Use the DC GND block of the AC seed, with unexcited auxiliary conductors."""
+        if self.pattern.modes is not None or self.seed is not None:
+            raise ValueError("The conductive seed must be grounded and initialized at DC.")
+        a = self._start(weights, 0.0)
+        loads = np.zeros((self.pattern.n, rhs.shape[1]))
+        loads[: len(rhs)] = rhs.real
+        dc = self.seed.solve(loads)
+        self._extend(dc)
+        return dc[: len(rhs)].astype(complex), float(np.max(np.abs(a @ dc - loads)))
+
+    def _extend(self, directions):
+        initial = self.rank
+        if self.common:
+            # Common voltages can exceed the gradient by 10+ orders of
+            # magnitude. Remove their known span before testing independence.
+            directions = directions.copy()
+            directions[-self.common :] = 0
+        for part in (directions.real, directions.imag):
+            for vec in part.T:
+                if self.rank >= self.basis.shape[1]:
+                    return self.rank > initial
+                norm = np.linalg.norm(vec)
+                if norm == 0:
+                    continue
+                q = vec / norm
+                basis = self.basis[:, : self.rank]
+                for _ in range(2):
+                    q -= basis @ (basis.T @ q)
+                length = np.linalg.norm(q)
+                if length > 1e-9:
+                    self.basis[:, self.rank] = q / length
+                    self.rank += 1
+                    self.max_rank = max(self.max_rank, self.rank)
+        return self.rank > initial
+
+    def solve(self, matrix, rhs, weights, freq):
+        p = self.pattern
+        a, b = p.project(matrix, weights), p.restrict(rhs)
+        if p.gauges and np.max(np.abs(p.unbalanced.T @ rhs)) > self.tolerance:
+            # The projected RHS can vanish for an incompatible excitation.
+            # Preserve its original balance error without trying to enrich it.
+            x = ScaledLU(a).solve(b)
+            self.fallbacks.append(freq)
+            voltage, local = p.recover(x)
+            return voltage, local, p.residual(matrix, weights, rhs, voltage, local)
+        if p.modes is not None:
+            # The caller visits low, middle and high AC samples first. A real
+            # conductive seed is singular for these independent copper islands.
+            if len(self._shifts) < 3 and freq not in self.anchors:
+                if self.seed is None:
+                    self._allocate(a.shape[0])
+                self.seed, self.real_seed = ScaledLU(a), False
+                self._shifts.append((freq, self.seed))
+                self.anchors.append(freq)
+                x = self.seed.solve(b)
+                self._extend(x)
+                voltage, local = p.recover(x)
+                return voltage, local, p.residual(matrix, weights, rhs, voltage, local)
+            self.seed = min(self._shifts, key=lambda pair: abs(np.log(pair[0] / freq)))[1]
+        elif self.seed is None:
+            self._start(weights, freq)
+        residual = b
+        # Unit injection columns are very sparse except for the Norton terms.
+        # Project their support only, without casting the full basis to complex.
+        rows = np.flatnonzero(np.any(b != 0, axis=1))
+        if not len(rows):
+            zero = np.zeros_like(rhs)
+            return zero, zero, p.residual(matrix, weights, rhs, zero, zero)
+        factors = self.affine.coefficients(a) if self.affine else None
+        reduced = None
+        for iteration in range(6 if p.modes is not None else 9):
+            if self.rank:
+                q = self.basis[:, : self.rank]
+                try:
+                    reduced = (
+                        self.affine.project(q, factors)
+                        if factors is not None
+                        else _extend_projection(a, q, reduced)
+                    )
+                    projected_rhs = q[rows].T @ b[rows]
+                    if p.modes is not None:
+                        # Equilibrate the small solve too, as the common-mode
+                        # entries vanish with omega while the sheet terms do not.
+                        d = np.abs(reduced.diagonal())
+                        scale = 1.0 / np.sqrt(np.where(d > 0, d, 1.0))
+                        coeff = scale[:, None] * np.linalg.solve(
+                            scale[:, None] * reduced * scale, scale[:, None] * projected_rhs
+                        )
+                    else:
+                        coeff = np.linalg.solve(reduced, projected_rhs)
+                except np.linalg.LinAlgError:
+                    break
+                # Lift both quadratures in one real matrix product.
+                pair = np.ascontiguousarray(coeff, dtype=np.complex128).view(np.float64)
+                x = (q @ pair).view(np.complex128)
+                residual = b - a @ x
+                if np.max(np.abs(residual)) <= self.tolerance:
+                    if p.modes is not None and p.modes.shape[1]:
+                        count = p.modes.shape[1]
+                        # For many islands ensure an unresolved O(omega*C)
+                        # mode cannot pass solely because its current is small.
+                        size = abs(a[-count:, :]) @ np.abs(x) + np.abs(b[-count:])
+                        if np.any(np.abs(residual[-count:]) > 1e-8 * size):
+                            break
+                    voltage, local = p.recover(x)
+                    err = (
+                        p.residual(matrix, weights, rhs, voltage, local)
+                        if p.modes is not None
+                        else float(np.max(np.abs(residual)))
+                    )
+                    if err <= self.tolerance:
+                        self.reduced += 1
+                        return voltage, local, err
+                    break
+                if iteration == 2 and factors is not None:
+                    mismatch = np.max(np.abs(factors[self.affine.groups] - a.data))
+                    if mismatch > 2e-14 * np.max(np.abs(factors)):
+                        reduced = None
+                        self.affine.groups = None
+                        factors = self.affine.coefficients(a)
+                        continue
+            if self.rank >= self.basis.shape[1]:
+                break
+            if self.real_seed:
+                dirs = self.seed.solve(np.hstack((residual.real, residual.imag)))
+            else:
+                dirs = self.seed.solve(residual)
+            if not self._extend(dirs):
+                break
+        # A difficult pole may need a new expansion point. Never accept a
+        # reduced answer on the basis of a small projected residual alone.
+        factor = ScaledLU(a)
+        exact = factor.solve(b)
+        self.fallbacks.append(freq)
+        if len(self.anchors) < 4:
+            self.anchors.append(freq)
+            self.seed, self.real_seed = factor, False
+            if p.modes is not None:
+                self._shifts.append((freq, factor))
+        if self.rank + 2 * b.shape[1] > self.basis.shape[1]:
+            # Restart at a verified solution, not a full basis that can never grow.
+            self.rank = 0
+            self._reserve_common_modes()
+            if self.affine:
+                self.affine.done = 0
+        self._extend(exact)
+        voltage, local = p.recover(exact)
+        return voltage, local, p.residual(matrix, weights, rhs, voltage, local)
+
+
+def peak_samples(frequencies, loops, remaining):
+    """Probe flanks of local maxima and inductive-to-capacitive phase flips."""
+    order = np.argsort(frequencies)
+    f = np.asarray(frequencies)[order]
+    mask = f > 0
+    f, z = f[mask], loops[order][mask]
+    candidates = {}
+    for column in z.T:
+        mag = np.abs(column)
+        for i in range(len(f) - 1):
+            left, right = f[i : i + 2]
+            if right / left < 1.0001:
+                continue
+            # Peaks may lie wholly between two coarse samples. Im(1/Z)
+            # changes sign at parallel resonance, even if neither endpoint is high.
+            if column[i].imag > 0 > column[i + 1].imag:
+                yl, yr = (1 / column[i : i + 2]).imag
+                fraction = np.clip(-yl / (yr - yl), 0.1, 0.9)
+                sample = left + fraction * (right - left)
+                score = 2.0 + np.log(right / left)
+            elif (i and mag[i] > max(mag[i - 1], mag[i + 1])) or (
+                i + 2 < len(f) and mag[i + 1] > max(mag[i], mag[i + 2])
+            ):
+                sample = np.sqrt(left * right)
+                score = np.log(right / left)
+            else:
+                continue
+            candidates[float(sample)] = max(candidates.get(sample, 0), float(score))
+    return sorted(candidates, key=candidates.get, reverse=True)[: min(2, remaining)]

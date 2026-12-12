@@ -10,6 +10,7 @@ from eprjphys.solvers.analytical import (
     trace_ir_drop_and_power,
     via_barrel_resistance_ohm,
 )
+from eprjphys.solvers.copper_preview import CopperCellEdit
 from eprjphys.solvers.dc_ir import DcIrGridResult, solve_dc_ir_grid
 from eprjphys.solvers.dc_ir_25d import (
     CachedDCIRModel,
@@ -120,6 +121,7 @@ __all__ = [
     "AdmittancePattern",
     "BoardDiscretization",
     "CopperMesh",
+    "CopperCellEdit",
     "DcPreview",
     "DcViaStudy",
     "RebuildRequiredError",

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import numpy as np
+from scipy.linalg.lapack import get_lapack_funcs
 from scipy.sparse import coo_matrix, csc_matrix, csr_matrix
 from scipy.sparse.linalg import LinearOperator, gmres, splu
 
@@ -60,7 +61,15 @@ class AdmittancePattern:
     only updates ``data`` values without rebuilding COO/CSC graphs.
     """
 
-    def __init__(self, n: int, u: np.ndarray, v: np.ndarray, fixed: np.ndarray) -> None:
+    def __init__(
+        self,
+        n: int,
+        u: np.ndarray,
+        v: np.ndarray,
+        fixed: np.ndarray,
+        *,
+        diagonal_edges: int | None = None,
+    ) -> None:
         self.n = int(n)
         self.shape = (self.n, self.n)
         u_arr = np.asarray(u, dtype=np.int64)
@@ -73,8 +82,9 @@ class AdmittancePattern:
         v_free = non_self & ~fixed_arr[v_arr]
         both_free = u_free & v_free
 
-        self._u_free_edges = np.flatnonzero(u_free)
-        self._v_free_edges = np.flatnonzero(v_free)
+        # The optional trailing entries are pure reciprocal cross terms.
+        self._u_free_edges = np.flatnonzero(u_free[:diagonal_edges])
+        self._v_free_edges = np.flatnonzero(v_free[:diagonal_edges])
         self._both_free_edges = np.flatnonzero(both_free)
 
         ids = np.arange(self.n, dtype=np.int64)
@@ -102,24 +112,43 @@ class AdmittancePattern:
                 return np.empty(0, dtype=np.int64)
             return np.searchsorted(csc_keys, c * self.n + r)
 
-        self._u_diag_slots = _slots(u_arr[self._u_free_edges], u_arr[self._u_free_edges])
-        self._v_diag_slots = _slots(v_arr[self._v_free_edges], v_arr[self._v_free_edges])
+        diag_slots = _slots(ids, ids)
+        self._u_diag_slots = diag_slots[u_arr[self._u_free_edges]]
+        self._v_diag_slots = diag_slots[v_arr[self._v_free_edges]]
         self._uv_slots = _slots(bu, bv)
         self._vu_slots = _slots(bv, bu)
 
         free_ids = np.flatnonzero(~fixed_arr).astype(np.int64)
         fixed_ids = np.flatnonzero(fixed_arr).astype(np.int64)
-        self._free_diag_slots = _slots(free_ids, free_ids)
-        self._fixed_diag_slots = _slots(fixed_ids, fixed_ids)
+        self._free_diag_slots = diag_slots[free_ids]
+        self._fixed_diag_slots = diag_slots[fixed_ids]
+        # Sparse gather performs all repeated additions in one compiled pass.
+        # Keep the small/real path cheap for DC and single-point studies.
+        self._gather = None
+        if len(u_arr) >= 4096:
+            rows = np.concatenate(
+                (self._u_diag_slots, self._v_diag_slots, self._uv_slots, self._vu_slots)
+            )
+            cols = np.concatenate(
+                (
+                    self._u_free_edges,
+                    self._v_free_edges,
+                    self._both_free_edges,
+                    self._both_free_edges,
+                )
+            )
+            signs = np.ones(len(rows), dtype=complex)
+            signs[len(self._u_diag_slots) + len(self._v_diag_slots) :] = -1
+            self._gather = csr_matrix((signs, (rows, cols)), shape=(self.nnz, len(u_arr)))
 
     def assemble(self, weights: np.ndarray, *, leakage: float = 0.0) -> csc_matrix:
         """Assemble a CSC matrix with the fixed sparsity graph and new edge weights."""
-        data = np.zeros(self.nnz, dtype=weights.dtype)
-        if len(self._u_free_edges):
+        if self._gather is not None and weights.dtype == np.complex128:
+            data = self._gather @ weights
+        else:
+            data = np.zeros(self.nnz, dtype=weights.dtype)
             np.add.at(data, self._u_diag_slots, weights[self._u_free_edges])
-        if len(self._v_free_edges):
             np.add.at(data, self._v_diag_slots, weights[self._v_free_edges])
-        if len(self._both_free_edges):
             w_both = -weights[self._both_free_edges]
             np.add.at(data, self._uv_slots, w_both)
             np.add.at(data, self._vu_slots, w_both)
@@ -132,6 +161,24 @@ class AdmittancePattern:
 
 class RebuildRequiredError(ValueError):
     """The requested edit is outside the available linear response model."""
+
+
+def _solve_local(matrix, rhs, min_rcond):
+    """Condition estimate and multiple-RHS solution share one local LU."""
+    if not np.isfinite(matrix).all():
+        raise RebuildRequiredError("Nonfinite local update.")
+    getrf, gecon, getrs = get_lapack_funcs(("getrf", "gecon", "getrs"), (matrix, rhs))
+    norm = np.linalg.norm(matrix, 1)
+    lu, pivots, info = getrf(matrix)
+    if info:
+        raise RebuildRequiredError("Singular local update.")
+    rcond, info = gecon(lu, norm)
+    if info or not np.isfinite(rcond) or rcond < min_rcond:
+        raise RebuildRequiredError("Ill-conditioned branch update.")
+    result, info = getrs(lu, pivots, rhs)
+    if info:
+        raise RebuildRequiredError("Local branch solve failed.")
+    return result
 
 
 class BranchResponse:
@@ -149,86 +196,172 @@ class BranchResponse:
         if not np.all(np.isfinite(self.base)):
             raise RebuildRequiredError("The baseline solve is not finite.")
         self.base.setflags(write=False)
-        self._last_pairs: tuple[tuple[int, int], ...] = ()
+        self._last_pairs = None
         self._responses: np.ndarray | None = None
+        self._ports: np.ndarray | None = None
 
     def evaluate(
-        self, u: np.ndarray, v: np.ndarray, delta: np.ndarray, offset: np.ndarray | None = None
+        self,
+        u: np.ndarray,
+        v: np.ndarray,
+        delta: np.ndarray,
+        offset: np.ndarray | None = None,
+        *,
+        new_nodes: int = 0,
     ) -> tuple[np.ndarray, float]:
+        """Append unloaded nodes n..n+m-1 and eliminate their local KCL block.
+
+        Offsets are fixed voltage drops or per-excitation series EMFs. Negative
+        deltas on existing edges are allowed. All edits are relative to base.
+        """
         n, k = self.matrix.shape[0], len(u)
-        large = k > 64 or n * k * self.base.itemsize > 64 * 1024**2
-        if not np.all(np.isfinite(delta)):
-            raise ValueError("Nonfinite branch admittance.")
-        if np.any(u >= n) or np.any(v >= n) or np.any(u < -1) or np.any(v < -1):
+        u, v, delta = map(np.asarray, (u, v, delta))
+        coupled = delta.ndim == 2
+        if (
+            u.shape != (k,)
+            or v.shape != (k,)
+            or delta.shape not in ((k,), (k, k))
+            or not np.isfinite(delta).all()
+        ):
+            raise ValueError("Invalid branch arrays.")
+        if coupled and not np.allclose(delta, delta.T, rtol=1e-12, atol=1e-15):
+            raise ValueError("Expected a reciprocal branch update.")
+        if k and (u.dtype.kind not in "iu" or v.dtype.kind not in "iu"):
+            raise ValueError("Expected integer branch endpoints.")
+        if not isinstance(new_nodes, (int, np.integer)) or not 0 <= new_nodes <= min(256, k):
+            raise RebuildRequiredError("Invalid or oversized new copper block.")
+        if k and (min(u.min(), v.min()) < -1 or max(u.max(), v.max()) >= n + new_nodes):
             raise RebuildRequiredError("Invalid branch endpoints.")
-        u_free, v_free = u >= 0, v >= 0
-
-        def differences(x: np.ndarray) -> np.ndarray:
-            return x[u] * u_free[:, None] - x[v] * v_free[:, None]
-
-        def scatter(x: np.ndarray, branch: np.ndarray) -> None:
-            np.add.at(x, u[u_free], branch[u_free])
-            np.add.at(x, v[v_free], -branch[v_free])
-
         x = self.base
-        if large:
-            # Solve only the correction, with the original LU as preconditioner.
-            # This avoids allocating a dense response column per barrel contact.
-            indices = np.arange(k)
-            rows = np.concatenate((u[u_free], v[v_free]))
-            cols = np.concatenate((indices[u_free], indices[v_free]))
-            signs = np.concatenate((np.ones(u_free.sum()), -np.ones(v_free.sum())))
-            incidence = coo_matrix((signs, (rows, cols)), shape=(n, k)).tocsr()
-            changed = self.matrix + incidence.multiply(delta) @ incidence.T
-            preconditioner = LinearOperator((n, n), matvec=self._solve, dtype=x.dtype)
-            drop = differences(x)
-            if offset is not None:
-                drop += offset[:, None]
-            correction_rhs = -(incidence @ (delta[:, None] * drop))
-            x = self.base.copy()
+        if not k:
+            return self.base, self._check(self.matrix @ x - self.rhs, self.base)
+        off = np.asarray(0.0 if offset is None else offset)
+        if off.ndim == 1:
+            off = off[:, None]
+        if (
+            off.ndim > 2
+            or off.ndim == 2
+            and off.shape not in ((k, 1), (k, x.shape[1]))
+            or not np.isfinite(off).all()
+        ):
+            raise ValueError("Invalid branch offset.")
+
+        rows = np.concatenate((u, v))
+        cols = np.tile(np.arange(k), 2)
+        free = rows >= 0
+        signs = np.repeat([1.0, -1.0], k)
+        incidence = coo_matrix(
+            (signs[free], (rows[free], cols[free])), shape=(n + new_nodes, k)
+        ).tocsr()
+        b = incidence[:n]
+        # For a coupled patch there can be many more changed faces than
+        # incident old nodes. Factor B = E T using unique old endpoints,
+        # leaving only E.T A^-1 E to extract from the original network.
+        ports, transform = b, None
+        if k >= 48 and (coupled or new_nodes):
+            nodes = np.unique(rows[(rows >= 0) & (rows < n)])
+            if 0 < len(nodes) < k:
+                transform = b[nodes, :]
+                ports = csr_matrix(
+                    (np.ones(len(nodes)), (nodes, np.arange(len(nodes)))), (n, len(nodes))
+                )
+        rank = ports.shape[1]
+        # H = C D C.T on the new copper. P = D - D C.T H^-1 C D
+        # maps old-end drops to branch currents, including all interior edges.
+        if new_nodes:
+            c = incidence[n:]
+            cd = c @ delta if coupled else c.multiply(delta).toarray()
+            h = (c @ cd.T).T
+            scale = np.max(np.abs(h), axis=1, keepdims=True)
+            if not np.isfinite(scale).all() or np.any(scale == 0):
+                raise RebuildRequiredError("Floating or singular new copper block.")
+            recovery = _solve_local(h / scale, -cd / scale, 1e-12)
+
+        # Mutual coupling is dense only within a vertical stack, not across
+        # the entire patch. Keep the common narrow-stack product sparse.
+        weights = csr_matrix(delta) if coupled and k >= 96 else delta
+
+        def admittance(drop):
+            return weights @ drop if coupled else weights[:, None] * drop
+
+        def currents(drop):
+            if new_nodes:
+                drop = drop + c.T @ (recovery @ drop)
+            return admittance(drop)
+
+        drop = b.T @ x + off
+        dtype = np.result_type(x, delta, off)
+
+        def solve_change(load):
+            if np.iscomplexobj(load) and not np.iscomplexobj(self.base):
+                return self._solve(load.real) + 1j * self._solve(load.imag)
+            return self._solve(load)
+
+        pairs = (new_nodes, rank, u.tobytes(), v.tobytes(), u.dtype, v.dtype)
+        if pairs != self._last_pairs:
+            selected = getattr(self._solve, "port_matrix", None)
+            self._last_pairs = None
+            self._ports = selected(ports) if selected is not None and rank <= 192 else None
+            self._responses = None
+            if self._ports is None and rank <= 64 and n * rank * x.itemsize <= 64 * 1024**2:
+                self._responses = self._solve(ports.toarray(order="F").astype(x.dtype, copy=False))
+                self._ports = ports.T @ self._responses
+            self._last_pairs = pairs
+        if self._ports is None:
+
+            def apply(step):
+                inc = currents(b.T @ step[:, None])
+                return self.matrix @ step + (b @ inc)[:, 0]
+
+            changed = LinearOperator((n, n), matvec=apply, dtype=dtype)
+            preconditioner = LinearOperator((n, n), matvec=solve_change, dtype=dtype)
+            correction_rhs = -(b @ currents(drop))
+            x = x.astype(dtype, copy=True)
             for i in range(x.shape[1]):
                 step, info = gmres(
                     changed,
                     correction_rhs[:, i],
                     M=preconditioner,
-                    rtol=1.0e-10,
-                    atol=1.0e-13,
+                    rtol=1e-10,
+                    atol=1e-13,
                     restart=24,
                     maxiter=8,
                 )
                 if info:
                     raise RebuildRequiredError("Iterative branch correction did not converge.")
                 x[:, i] += step
-        elif k:
-            pairs = tuple(zip(u.tolist(), v.tolist(), strict=True))
-            if pairs != self._last_pairs:
-                # W = A^-1 B. Cache only the most recent candidate footprint.
-                incidence = np.zeros((n, k), dtype=x.dtype)
-                scatter(incidence, np.eye(k, dtype=x.dtype))
-                self._responses = self._solve(incidence)
-                self._last_pairs = pairs
+        else:
             w = self._responses
-            assert w is not None
-            small = np.eye(k) + delta[:, None] * differences(w)
-            if not np.isfinite(small).all() or np.linalg.cond(small) > 1e10:
-                raise RebuildRequiredError("Ill-conditioned branch update.")
-            drop = differences(x)
-            if offset is not None:
-                drop += offset[:, None]
-            currents = np.linalg.solve(small, delta[:, None] * drop)
-            x = x - w @ currents
+            source = currents(drop)
+            if transform is None:
+                small = np.eye(rank) + currents(self._ports)
+            else:
+                small = np.eye(rank) + transform @ currents(transform.T @ self._ports)
+                source = transform @ source
+            amps = _solve_local(small, source, 1e-10)
+            correction = (
+                solve_change(ports @ amps) if w is None else np.einsum("ik,kj->ij", w, amps)
+            )
+            x = x - correction
 
-        residual = self.matrix @ x - self.rhs
-        if k:
-            drop = differences(x)
-            if offset is not None:
-                drop += offset[:, None]
-            scatter(residual, delta[:, None] * drop)
+        drop = b.T @ x + off
+        voltage = x
+        if new_nodes:
+            extra = recovery @ drop
+            voltage = np.vstack((voltage, extra))
+            drop += c.T @ extra
+        amps = admittance(drop)
+        residual = self.matrix @ x - self.rhs + b @ amps
+        if new_nodes:
+            residual = np.vstack((residual, c @ amps))
+        return voltage, self._check(residual, voltage)
+
+    def _check(self, residual, voltage):
         error = float(
             np.max(
                 np.max(np.abs(residual), axis=0) / np.maximum(1.0, np.max(np.abs(self.rhs), axis=0))
             )
         )
-        if not np.isfinite(error) or not np.all(np.isfinite(x)) or error > 1e-8:
+        if not np.isfinite(error) or not np.all(np.isfinite(voltage)) or error > 1e-8:
             raise RebuildRequiredError("Updated system failed residual verification.")
-        return x, error
+        return error

@@ -458,7 +458,7 @@
         return (
           '<div class="compare-card" id="dcViaStudyCard" style="margin-bottom:8px;border-left:3px solid var(--warn)">' +
           '<div class="compare-card-head">' +
-          '<strong>过孔分流预览：需要完整重算</strong>' +
+          '<strong>压降预览：需要完整重算</strong>' +
           '<button type="button" class="btn btn-xs btn-ghost btn-clear-dcstudy">清除</button>' +
           '</div>' +
           '<div class="field-label" style="margin-top:4px">' + escapeHtml(ds.error || '该候选过孔超出固定晶格增量模型边界，请使用「先试算」。') + '</div>' +
@@ -480,7 +480,7 @@
       return (
         '<div class="compare-card" id="dcViaStudyCard" style="margin-bottom:8px;border-left:3px solid var(--accent)">' +
         '<div class="compare-card-head">' +
-        '<strong>过孔分流预览 · ' + escapeHtml(ds.net || '') + ' (' + (ds.study_cache_hit ? '复用 LU 分解' : '首次分解') + ' · ' + fmtNum(ds.elapsed_ms, 1) + ' ms)</strong>' +
+        '<strong>压降预览 · ' + escapeHtml(ds.net || '') + ' (' + (ds.study_cache_hit ? '复用 LU 分解' : '首次分解') + ' · ' + fmtNum(ds.elapsed_ms, 1) + ' ms)</strong>' +
         '<button type="button" class="btn btn-xs btn-ghost btn-clear-dcstudy">清除</button>' +
         '</div>' +
         '<div class="mono" style="margin-top:4px;font-size:12px">' +
@@ -598,8 +598,8 @@
       '<div class="patch-toolbar">' +
       '<span class="field-label">已选 <strong id="patchSelCount" class="patch-count">' + previewCount + '</strong> 项建议</span>' +
       '<span class="pane-head-actions">' +
-      '<button id="btnDcViaStudy" data-ep-track="dc_via_preview" class="btn" type="button"' + (state.txRunning || state.dcViaStudyRunning || !getSelectedCandidatePatches({ preview: true }).some((p) => !isWidenPatch(p)) ? ' disabled' : '') +
-      ' title="对比添加所选过孔前后的压降和电流分配，不修改 PCB">预览过孔分流</button>' +
+      '<button id="btnDcViaStudy" data-ep-track="dc_via_preview" class="btn" type="button"' + (state.txRunning || state.dcViaStudyRunning || previewCount === 0 ? ' disabled' : '') +
+      ' title="对比加宽走线、添加过孔前后的压降和电流分配，不修改 PCB">预览压降</button>' +
       '<button id="btnWhatIf" class="btn" type="button"' + (state.txRunning || state.whatIfRunning || previewCount === 0 ? ' disabled' : '') +
       ' title="' + GLOSSARY.preview + '">先试算</button>' +
       '<button id="btnApplyTransaction" class="btn btn-amber" type="button"' + (state.txRunning || nativeCount === 0 || pendingConfirm ? ' disabled' : '') +
@@ -626,7 +626,7 @@
     }
     const btnStudy = $('btnDcViaStudy');
     if (btnStudy) btnStudy.disabled = state.txRunning || state.dcViaStudyRunning ||
-      !getSelectedCandidatePatches({ preview: true }).some((p) => !isWidenPatch(p));
+      previewCount === 0;
     const btnWi = $('btnWhatIf');
     if (btnWi) {
       btnWi.addEventListener('click', handleWhatIfPrecheck);

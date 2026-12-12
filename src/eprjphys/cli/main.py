@@ -1285,11 +1285,11 @@ def build_parser() -> argparse.ArgumentParser:
     _add_pretty_arg(imp_p)
 
     for domain, action, summary in (
-        ("power", "viastudy", "Preview DC drop, losses and current sharing for candidate vias."),
+        ("power", "viastudy", "Preview DC drop and loss after copper or via edits."),
         (
             "signal",
             "loopstudy",
-            "Preview ground via and decoupling changes at one frequency or over a sweep.",
+            "Preview ground copper, via and decoupling edits at one frequency or over a sweep.",
         ),
     ):
         study = dom[domain].add_parser(action, help=summary, description=summary)
@@ -1297,7 +1297,7 @@ def build_parser() -> argparse.ArgumentParser:
         study.add_argument(
             "--config",
             type=Path,
-            help="JSON object with candidate_vias and study settings. Omit for baseline.",
+            help="JSON with candidate_vias, candidate_patches, copper_cells and study settings.",
         )
         study.add_argument("--out-json", type=Path, help="Save the signed preview as JSON.")
         _add_pretty_arg(study)
@@ -1341,7 +1341,25 @@ def build_parser() -> argparse.ArgumentParser:
         "--points",
         type=int,
         default=33,
-        help="Total frequency sweep points including DC (default: 33).",
+        help="Base grid size including DC, before resonance samples (default 33).",
+    )
+    gnd_p.add_argument(
+        "--sweep-solver",
+        choices=("auto", "direct", "krylov"),
+        default="auto",
+        help="Select automatic, direct LU or residual-controlled Krylov sweeps.",
+    )
+    gnd_p.add_argument(
+        "--max-ac-cells",
+        type=int,
+        default=30000,
+        help="AC mesh budget (500 to 30000).",
+    )
+    gnd_p.add_argument(
+        "--max-refinement-points",
+        type=int,
+        default=8,
+        help="Additional samples around resonances (0 to 32).",
     )
     gnd_p.add_argument(
         "--dx-mm",
@@ -2255,6 +2273,9 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
                 "f_min_khz": args.fmin_khz,
                 "f_max_mhz": args.fmax_mhz,
                 "n_points": args.points,
+                "sweep_solver": args.sweep_solver,
+                "max_ac_cells": args.max_ac_cells,
+                "max_refinement_points": args.max_refinement_points,
                 "dx_mm": args.dx_mm,
                 "ambient_temp_c": args.ambient_c,
                 "include_plane_capacitance": not bool(args.no_plane_cap),

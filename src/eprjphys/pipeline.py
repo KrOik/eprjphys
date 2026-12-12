@@ -4151,6 +4151,8 @@ def run_gnd_noise_scan(
                 "antipad_clearance_mm": scan_cfg.antipad_clearance_mm,
                 "default_board_thickness_mm": scan_cfg.default_board_thickness_mm,
                 "max_ac_cells": scan_cfg.max_ac_cells,
+                "sweep_solver": scan_cfg.sweep_solver,
+                "max_refinement_points": scan_cfg.max_refinement_points,
                 "cursor_freq_hz": scan_cfg.cursor_freq_hz,
                 "aggressors": (
                     [a.to_dict() for a in scan_cfg.aggressors]

@@ -230,7 +230,7 @@
     if (btnTx) btnTx.disabled = state.txRunning || nativeCount === 0 || Boolean(state.patchApplyConfirmPending);
     const btnStudy = $('btnDcViaStudy');
     if (btnStudy) btnStudy.disabled = state.txRunning || state.dcViaStudyRunning ||
-      !getSelectedCandidatePatches({ preview: true }).some((p) => !isWidenPatch(p));
+      previewCount === 0;
     const btnWi = $('btnWhatIf');
     if (btnWi) btnWi.disabled = state.txRunning || state.whatIfRunning || previewCount === 0;
   }

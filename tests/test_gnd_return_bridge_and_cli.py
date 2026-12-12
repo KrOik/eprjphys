@@ -96,6 +96,7 @@ def test_http_bridge_gnd_return_identify_scan_and_cache() -> None:
         )
         assert st_sc == 200 and scan_1["ok"] is True
         assert scan_1["gnd_net"] == "GND"
+        assert len(scan_1["field_snapshots"]["frames"]) == len(scan_1["frequencies_hz"])
         assert scan_1["curves"]["layer_share"]["layer_series"]
         assert scan_1["curves"]["impedance_components"]["series"]
         assert scan_1["curves"]["transfer_z"]["series"]
@@ -227,7 +228,8 @@ def test_http_bridge_dc_via_study_and_return_study_preview(
         assert r1["max_residual"] < 1e-8
 
         # Second call with a different capacitance value hits cached ReturnStudy!
-        ret_req2 = dict(ret_req)
+        assert "field_snapshots" not in r1
+        ret_req2 = dict(ret_req, include_fields=True)
         ret_req2["capacitance_nf"] = {decaps[0]["refdes"]: 0.0} if decaps else {}
         sr2, r2 = _http_json(
             f"{base_url}/api/v1/study/return/preview",
@@ -237,6 +239,8 @@ def test_http_bridge_dc_via_study_and_return_study_preview(
         )
         assert sr2 == 200 and r2["ok"] is True, r2
         assert r2["study_cache_hit"] is True
+        fields = r2["field_snapshots"]
+        assert len(fields["before"]) == len(fields["after"]) == len(r2["frequencies_hz"])
         assert r2["max_residual"] < 1e-8
         assert verify_structured_dict(r2).surface == "ext_ui"
         _, changed = _http_json(

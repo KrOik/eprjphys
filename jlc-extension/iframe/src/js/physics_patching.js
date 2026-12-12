@@ -164,15 +164,15 @@
   async function handleDcViaStudyPreview(customVias) {
     if (state.txRunning || state.dcViaStudyRunning) return;
     if (!state.boardToken || !state.analysis) {
-      showBanner('请先完成一次电源检查，再进行 过孔分流预览。', 'warn');
+      showBanner('请先完成一次电源检查，再预览压降。', 'warn');
       return;
     }
-    const viaPatches = getSelectedCandidatePatches({ preview: true }).filter((p) => !isWidenPatch(p));
-    const candidateVias = Array.isArray(customVias) && customVias.length > 0
-      ? customVias
-      : buildCandidateViaPayload(viaPatches);
-    if (candidateVias.length === 0) {
-      showBanner('请勾选至少 1 个过孔补丁后再预览。', 'warn');
+    const custom = Array.isArray(customVias) && customVias.length > 0;
+    const patches = custom ? [] : getSelectedCandidatePatches({ preview: true });
+    const widths = patches.filter(isWidenPatch);
+    const candidateVias = custom ? customVias : buildCandidateViaPayload(patches.filter((p) => !isWidenPatch(p)));
+    if (!candidateVias.length && !widths.length) {
+      showBanner('请勾选至少 1 个加宽走线或添加过孔的建议。', 'warn');
       return;
     }
     const net = (state.analysis.summary && state.analysis.summary.net) || $('railSelect').value;
@@ -195,14 +195,15 @@
           dx_mm: dxMm,
           ambient_temp_c: 25.0,
           candidate_vias: candidateVias,
+          candidate_patches: widths,
         },
         overrides
       );
       const data = await bridgeRequest('/api/v1/study/dc-via/preview', 'POST', reqPayload);
       if (analysis !== state.analysis || reqPayload.board_token !== state.boardToken) return;
-      if (!customVias) {
-        const selected = getSelectedCandidatePatches({ preview: true }).filter((p) => !isWidenPatch(p));
-        if (selected.length !== viaPatches.length || selected.some((p, i) => p.patch_id !== viaPatches[i].patch_id)) return;
+      if (!custom) {
+        const selected = getSelectedCandidatePatches({ preview: true });
+        if (selected.length !== patches.length || selected.some((p, i) => p.patch_id !== patches[i].patch_id)) return;
       }
       state.dcViaStudyResult = data;
       if (data && data.rebuild_required) {
@@ -213,7 +214,7 @@
       } else if (data && data.ok) {
         const hitTag = data.study_cache_hit ? '复用分解' : '首次分解';
         showBanner(
-          '过孔分流预览（' + hitTag + ' · ' + fmtNum(data.elapsed_ms, 1) + ' ms）：压降 ' +
+          '压降预览（' + hitTag + ' · ' + fmtNum(data.elapsed_ms, 1) + ' ms）：压降 ' +
             fmtNum(data.baseline_drop_mv, 2) + ' → ' + fmtNum(data.updated_drop_mv, 2) +
             ' mV（节省 ' + fmtNum(data.saved_mv, 2) + ' mV），未修改 PCB。',
           'ok'
@@ -221,7 +222,7 @@
       }
       renderRightPane();
     } catch (err) {
-      showErrorBanner(err, '过孔分流预览失败');
+      showErrorBanner(err, '压降预览失败');
     } finally {
       state.dcViaStudyRunning = false;
       state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);

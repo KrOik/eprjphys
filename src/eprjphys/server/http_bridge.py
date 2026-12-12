@@ -191,6 +191,7 @@ from eprjphys.server.ota import (
     OtaBundleStore,
     is_loopback_host,
 )
+from eprjphys.solvers.copper_preview import CopperCellEdit
 from eprjphys.solvers.dc_ir_25d import (
     CachedDCIRModel,
     DcIr25DResult,
@@ -4363,6 +4364,74 @@ def _parse_study_via_specs(
     return specs
 
 
+def _study_copper_edits(board, data, net, patches=()):
+    """Bind width edits to the immutable baseline. Edits never enter the study cache key."""
+    from eprjphys.patching.virtual_apply import (
+        _ENDPOINT_MATCH_TOL_MM,
+        _endpoint_mismatch,
+        _find_trace_index,
+        _point_segment_distance,
+    )
+
+    raw = data.get("copper_cells", [])
+    if not isinstance(raw, list) or not all(isinstance(p, Mapping) for p in raw):
+        raise BridgeValidationError("copper_cells must be a list of cell objects.")
+    cells = []
+    for item in raw:
+        if item.get("net", net) != net or not item.get("layer"):
+            raise BridgeValidationError("Copper edits require a layer on the study net.")
+        cells.append(
+            CopperCellEdit(
+                str(item["layer"]),
+                _parse_finite_float(item.get("x_mm"), "copper_cells.x_mm"),
+                _parse_finite_float(item.get("y_mm"), "copper_cells.y_mm"),
+                _parse_finite_float(
+                    item.get("scale", 1), "copper_cells.scale", min_val=0, exclusive_min=True
+                ),
+            )
+        )
+    edits = data.get("candidate_patches", [])
+    if not isinstance(edits, list):
+        raise BridgeValidationError("candidate_patches must be a list.")
+    widths = {}
+    for i, item in enumerate([*patches, *edits]):
+        if not isinstance(item, Mapping) or not _is_widen_patch_dict(item):
+            raise BridgeValidationError("Use candidate_vias for barrel edits.")
+        nested = item.get("params")
+        segments = item.get(
+            "segments_mm", nested.get("segments_mm") if isinstance(nested, Mapping) else None
+        )
+        targets = []
+        if segments:
+            if not isinstance(segments, list) or not all(
+                isinstance(pair, (list, tuple)) and len(pair) == 2 for pair in segments
+            ):
+                raise BridgeValidationError("Expected start/end pairs in segments_mm.")
+            targets = [dict(item, start_mm=a, end_mm=b) for a, b in segments]
+        for target in targets or [item]:
+            patch = _parse_candidate_patch_dict(target, default_net=net, default_layer="", index=i)
+            params = patch.params
+            idx = _find_trace_index(board.traces, patch.net, patch.layer, params)
+            if idx is None or patch.net != net:
+                raise RebuildRequiredError("Cannot bind widening to an existing study trace.")
+            trace = board.traces[idx]
+            if "start_mm" in params and "end_mm" in params:
+                distance = _endpoint_mismatch(trace, params["start_mm"], params["end_mm"])
+            else:
+                probe = (params["x_mm"], params["y_mm"])
+                distance = (
+                    _point_segment_distance(probe, trace.start_mm, trace.end_mm)
+                    - trace.width_mm / 2
+                )
+            if distance > _ENDPOINT_MATCH_TOL_MM:
+                raise RebuildRequiredError("Widening coordinates do not match a study trace.")
+            width = patch.params["target_width_mm"]
+            if width < trace.width_mm:
+                raise BridgeValidationError("A widened trace cannot be narrower than the baseline.")
+            widths[trace] = width
+    return cells, widths
+
+
 def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, Any]:
     t0 = time.perf_counter()
     target_net, srcs, snks, voltage_v, current_a = _resolve_cached_rail_inputs(entry, data)
@@ -4377,6 +4446,7 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
     )
 
     raw_vias: list[dict[str, Any]] = []
+    widen_patches = []
     if data.get("candidate_vias") is not None:
         if not isinstance(data.get("candidate_vias"), list):
             raise BridgeValidationError("Parameter 'candidate_vias' must be a list.")
@@ -4387,7 +4457,9 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
         wanted = {str(pid).strip() for pid in data["patch_ids"] if str(pid).strip()}
         for p_item in entry.last_patches.get(target_net) or []:
             pid = str(p_item.get("patch_id") or "").strip()
-            if pid in wanted and p_item.get("native_supported"):
+            if pid in wanted and _is_widen_patch_dict(p_item):
+                widen_patches.append(p_item)
+            elif pid in wanted and p_item.get("native_supported"):
                 raw_vias.append(dict(p_item))
 
     via_specs = _parse_study_via_specs(raw_vias, board=entry.board, default_net=target_net)
@@ -4432,7 +4504,8 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
                 if len(entry.dc_via_studies) >= 6:
                     entry.dc_via_studies.pop(next(iter(entry.dc_via_studies)))
                 entry.dc_via_studies[study_key] = study
-            trial = study.preview(via_specs)
+            cells, widths = _study_copper_edits(entry.board, data, target_net, widen_patches)
+            trial = study.preview(via_specs, copper_cells=cells, trace_widths_mm=widths)
     except RebuildRequiredError as exc:
         payload = {
             "ok": False,
@@ -4460,7 +4533,7 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
         "temp_c": ambient_temp_c,
         "study_cache_hit": study_cache_hit,
         "elapsed_ms": round((time.perf_counter() - t0) * 1e3, 3),
-        "candidate_count": len(via_specs),
+        "candidate_count": len(via_specs) + len(cells) + len(widths),
         "baseline_drop_mv": round(trial.baseline_drop_mv, 4),
         "updated_drop_mv": round(trial.updated_drop_mv, 4),
         "saved_mv": round(trial.saved_mv, 4),
@@ -4488,10 +4561,13 @@ def _preview_return(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
     if "full_sweep" in data and not isinstance(data["full_sweep"], bool):
         raise BridgeValidationError("full_sweep must be a boolean.")
     full_sweep = bool(data.get("full_sweep", data.get("frequency_hz") is None))
+    include_fields = data.get("include_fields", False)
+    if not isinstance(include_fields, bool) or (include_fields and not full_sweep):
+        raise BridgeValidationError("include_fields must be a boolean and requires full_sweep.")
     single_freq: float | None = None
     if not full_sweep:
         single_freq = _parse_finite_float(
-            data.get("frequency_hz"), "frequency_hz", min_val=1.0, max_val=1.0e11
+            data.get("frequency_hz"), "frequency_hz", min_val=1e-12, max_val=1.0e11
         )
     raw_freqs = data.get("frequencies_hz")
     explicit_freqs: tuple[float, ...] | None = None
@@ -4561,13 +4637,19 @@ def _preview_return(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
                 board=entry.board,
                 default_net=study.gnd_net,
             )
+            cells, widths = _study_copper_edits(entry.board, data, study.gnd_net)
             if full_sweep:
                 sweep = study.preview_sweep(
+                    copper_cells=cells,
+                    trace_widths_mm=widths,
+                    include_fields=include_fields,
                     capacitance_f=cap_changes or None,
                     vias=via_specs,
                 )
             else:
                 one = study.preview(
+                    copper_cells=cells,
+                    trace_widths_mm=widths,
                     capacitance_f=cap_changes or None,
                     vias=via_specs,
                 )
@@ -4625,10 +4707,10 @@ def _preview_return(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
             "rebuild_required": False,
             "board_token": entry.board_token,
             "gnd_net": study.gnd_net,
-            "candidate_count": len(via_specs),
+            "candidate_count": len(via_specs) + len(cells) + len(widths),
             "study_cache_hit": study_cache_hit,
             "elapsed_ms": round((time.perf_counter() - t0) * 1e3, 3),
-            "frequencies_hz": [round(f, 3) for f in sweep.frequencies_hz],
+            "frequencies_hz": list(sweep.frequencies_hz),
             "aggressor_ids": list(sweep.aggressor_ids),
             "preview_aggressor_id": sweep.aggressor_ids[0],
             "victim_ids": list(sweep.victim_ids),
@@ -4642,6 +4724,7 @@ def _preview_return(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
             "peak_before_mohm": round(peak_before, 4),
             "peak_after_mohm": round(peak_after, 4),
             "peak_saved_mohm": round(peak_before - peak_after, 4),
+            **({"field_snapshots": sweep.field_snapshots} if include_fields else {}),
             "max_residual": float(sweep.max_residual),
         }
     else:
@@ -4654,10 +4737,10 @@ def _preview_return(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
             "rebuild_required": False,
             "board_token": entry.board_token,
             "gnd_net": study.gnd_net,
-            "candidate_count": len(via_specs),
+            "candidate_count": len(via_specs) + len(cells) + len(widths),
             "study_cache_hit": study_cache_hit,
             "elapsed_ms": round((time.perf_counter() - t0) * 1e3, 3),
-            "frequencies_hz": [round(one.frequency_hz, 3)],
+            "frequencies_hz": [one.frequency_hz],
             "aggressor_ids": list(one.aggressor_ids),
             "preview_aggressor_id": one.aggressor_ids[0],
             "victim_ids": list(one.victim_ids),

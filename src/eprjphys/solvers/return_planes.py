@@ -192,7 +192,7 @@ def plane_inductance_matrix_h(gaps_m: np.ndarray) -> np.ndarray:
 class SheetCoupling:
     """Precomputed parallel edge groups. Only tiny per-stack matrices vary with frequency."""
 
-    groups: list[tuple[np.ndarray, np.ndarray, np.ndarray]]
+    groups: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]
     i: np.ndarray
     j: np.ndarray
     stamp_u: np.ndarray
@@ -224,7 +224,11 @@ class SheetCoupling:
                 ii.append(edges[:, a].ravel())
                 jj.append(edges[:, b].ravel())
                 distance = np.diff(z[layer[edges[0]]])
-                stacks.append((edges, np.sqrt(geom[edges]), plane_inductance_matrix_h(distance)))
+                widths = geom[edges]
+                # Save the congruence factors once, including non-uniform
+                # widths at the boundary of a pour or a trace.
+                cross = np.sqrt(widths[:, a] * widths[:, b])
+                stacks.append((edges, widths, cross, plane_inductance_matrix_h(distance)))
         i = np.concatenate(ii) if ii else np.empty(0, int)
         j = np.concatenate(jj) if jj else np.empty(0, int)
         return cls(
@@ -238,12 +242,14 @@ class SheetCoupling:
     def admittance(self, omega, internal, layer, y_diag):
         """Invert Z per stack, with width correction by symmetric congruence."""
         mutual = []
-        for edges, scale, inductance in self.groups:
+        for edges, widths, cross, inductance in self.groups:
             z = np.diag(internal[layer[edges[0]]]) + 1j * omega * inductance
             y = np.linalg.inv(z)
-            y_diag[edges] = scale**2 * y.diagonal()
+            y_diag[edges] = widths * y.diagonal()
             a, b = np.triu_indices(len(y), 1)
-            mutual.append((scale[:, a] * scale[:, b] * y[a, b]).ravel())
+            mutual.append((cross * y[a, b]).ravel())
+        if len(mutual) == 1:
+            return mutual[0]
         return np.concatenate(mutual) if mutual else np.empty(0, complex)
 
     def currents(self, diag, mutual, drop):

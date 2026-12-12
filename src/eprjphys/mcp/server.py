@@ -251,6 +251,36 @@ def _unfreeze(obj: Any) -> Any:
     return obj
 
 
+_COPPER_EDIT_PROPS: dict[str, Any] = {
+    "copper_cells": {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "description": "Layer, x_mm, y_mm and optional absolute width scale on the study net.",
+            "properties": {
+                "layer": {"type": "string"},
+                "x_mm": {"type": "number"},
+                "y_mm": {"type": "number"},
+                "scale": {"type": "number", "exclusiveMinimum": 0},
+            },
+            "required": ["layer", "x_mm", "y_mm"],
+        },
+    },
+    "candidate_patches": {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "description": "widen_trace with layer, start_mm, end_mm and target_width_mm.",
+        },
+    },
+}
+
+_RETURN_SWEEP_PROPS: dict[str, Any] = {
+    "max_ac_cells": {"type": "integer", "minimum": 500, "maximum": 30000},
+    "sweep_solver": {"type": "string", "enum": ["auto", "direct", "krylov"]},
+    "max_refinement_points": {"type": "integer", "minimum": 0, "maximum": 32},
+}
+
 _COMMON_ANALYSIS_PROPS: dict[str, Any] = {
     "ambient_temp_c": {"default": 25.0, "type": "number"},
     "board_path": {"type": "string"},
@@ -460,7 +490,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
     ToolDefinition(
         name="eprjphys_power_viastudy",
         description=(
-            "Compare DC drop, loss and via currents with candidate vias."
+            "Compare DC drop, loss and via currents after via, trace width or copper cell edits."
             " Read-only. Omit edits for the baseline."
         ),
         input_schema={
@@ -482,6 +512,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                                 ),
                             },
                         },
+                        **_COPPER_EDIT_PROPS,
                         "net": {"type": "string"},
                         "source_refs": {"type": "array"},
                         "sink_refs": {"type": "array"},
@@ -523,6 +554,8 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                                 ),
                             },
                         },
+                        **_COPPER_EDIT_PROPS,
+                        **_RETURN_SWEEP_PROPS,
                         "gnd_net": {"type": "string"},
                         "frequency_hz": {"type": "number"},
                         "frequencies_hz": {"type": "array"},
@@ -570,6 +603,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                 "include_plane_capacitance": {"type": "boolean", "default": True},
                 "include_decaps": {"type": "boolean", "default": True},
                 "include_trace_mutual": {"type": "boolean", "default": True},
+                **_RETURN_SWEEP_PROPS,
                 "aggressors": {"type": "array", "items": {"type": "object"}},
                 "victims": {"type": "array", "items": {"type": "object"}},
             },

@@ -5,19 +5,26 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from typing import Any
 
 import numpy as np
 
-from eprjphys.core.ir import BoardGeometry
+from eprjphys.core.ir import BoardGeometry, TraceSegment
 from eprjphys.core.telemetry import get_telemetry_tracker
 from eprjphys.core.units import CU_ALPHA_20C
+from eprjphys.solvers.copper_preview import CopperCellEdit, CopperStencil, ReturnCopper
 from eprjphys.solvers.dc_ir_core import CachedDCIRModel
 from eprjphys.solvers.field_operator import AdmittancePattern, BranchResponse, RebuildRequiredError
 from eprjphys.solvers.gnd_return import (
     GndReturnScanConfig,
     _build_frequency_pattern,
+    _compute_2d_fields_for_freq,
+    _copper_admittances,
+    _field_grid,
     _frequency_system,
     _GndMesh,
+    _horizontal_currents,
+    _pack_field_frame,
     _prepare_scan,
     build_frequency_grid,
     decap_admittance_s,
@@ -30,7 +37,13 @@ from eprjphys.solvers.mesh_25d import (
     _CachedViaMeta,
     via_stencils,
 )
-from eprjphys.solvers.return_linear import preview_inverse
+from eprjphys.solvers.return_linear import (
+    KrylovSweep,
+    local_inverse,
+    peak_samples,
+    preview_inverse,
+    seeded_preview_inverse,
+)
 from eprjphys.solvers.return_path import BoardReturnPathCrossing
 
 
@@ -94,7 +107,7 @@ class DcPreview:
 
 
 class DcViaStudy:
-    """Add barrel conductances only. No new pads, changed antipads or thermal feedback."""
+    """Local copper and barrel conductance edits at fixed temperature and terminals."""
 
     def __init__(self, model: CachedDCIRModel, net: str, temp_c: float | np.ndarray = 25.0):
         if model.net is not None and model.net != net:
@@ -104,17 +117,18 @@ class DcViaStudy:
         self._model = model
         self._net = net
         self._temp = model._prepare_temp_field(temp_c)[model.copper_mask]
-        _, gx, gy, gv, _ = model.update_sigma(temp_c)
+        self._sigma, gx, gy, gv, _ = model.update_sigma(temp_c)
         self._via_g = gv
         self._g = np.concatenate((gx, gy, gv))[model.edge_active]
         matrix, rhs = model.pattern.assemble(self._g, model.base_rhs)
-        self._response = BranchResponse(matrix, rhs)
+        inverse = local_inverse(matrix) if model.n_unknown >= 4096 else None
+        self._response = BranchResponse(matrix, rhs, inverse=inverse)
         self._drop, self._loss = self._metrics(self._voltages(self._response.base))
         get_telemetry_tracker().track("solver.dc_via_study", surface="solver", status="ok")
 
     def _voltages(self, result: np.ndarray) -> np.ndarray:
         voltage = self._model.dirichlet_val_cell.copy()
-        voltage[self._model.unknown_cell_ids] = result[:, 0]
+        voltage[self._model.unknown_cell_ids] = result[: self._model.n_unknown, 0]
         return voltage
 
     def _metrics(self, voltage: np.ndarray) -> tuple[float, float]:
@@ -123,7 +137,13 @@ class DcViaStudy:
         loss = float(np.sum(self._g * (voltage[model.eu] - voltage[model.ev]) ** 2))
         return drop * 1e3, loss
 
-    def preview(self, vias: Sequence[ViaSpec]) -> DcPreview:
+    def preview(
+        self,
+        vias: Sequence[ViaSpec] = (),
+        *,
+        copper_cells: Sequence[CopperCellEdit] = (),
+        trace_widths_mm: Mapping[TraceSegment, float] | None = None,
+    ) -> DcPreview:
         m = self._model
         u, v, contacts = _contacts(m.mesh, vias, self._net)
         if not np.all(m.active_copper_flags[u] & m.active_copper_flags[v]):
@@ -136,11 +156,22 @@ class DcViaStudy:
                 r = seg.r_seg_20c * (1 + CU_ALPHA_20C * (temperature - 20))
                 g[sl] = 1.0 / (len(seg.u_cells) * r)
         fixed = m.dirichlet_val_cell
+        copper = CopperStencil.build(m.mesh, self._net, copper_cells, trace_widths_mm)
+        cu, cv, dg, bias = copper.dc(m, self._sigma)
         solution, residual = self._response.evaluate(
-            m.unknown_idx[u], m.unknown_idx[v], g, fixed[u] - fixed[v]
+            np.r_[m.unknown_idx[u], cu],
+            np.r_[m.unknown_idx[v], cv],
+            np.r_[g, dg],
+            np.r_[fixed[u] - fixed[v], bias],
+            new_nodes=len(copper.added),
         )
         voltage = self._voltages(solution)
         drop, loss = self._metrics(voltage)
+        if len(cu):
+            values = np.r_[solution[:, 0], 0.0]  # -1 denotes the prescribed endpoint.
+            loss += float(dg @ (values[cu] - values[cv] + bias) ** 2)
+        if copper.added:
+            drop = max(drop, 1e3 * (m.v_ref - float(solution[m.n_unknown :].min())))
         dv = voltage[u] - voltage[v]
         amps = g * dv
         peaks = tuple(
@@ -200,6 +231,7 @@ class ReturnSweepPreview:
     baseline_transfer_ohm: np.ndarray  # (n_f, n_vic, n_agg)
     updated_transfer_ohm: np.ndarray  # (n_f, n_vic, n_agg)
     max_residual: float
+    field_snapshots: dict[str, Any] | None = None
 
     @property
     def saved_loop_mohm(self) -> np.ndarray:
@@ -207,7 +239,7 @@ class ReturnSweepPreview:
 
 
 class ReturnStudy:
-    """Reuse fixed sparsity patterns and per-frequency LU for cap swaps and stitching."""
+    """Reuse direct or seed solves and local response columns across independent edits."""
 
     def __init__(
         self,
@@ -268,8 +300,38 @@ class ReturnStudy:
         self._aggressor_ids = tuple(a.port_id for a in setup.aggressors if a.enabled)
         self._victim_ids = tuple(v.port_id for v in setup.victims if v.enabled)
 
-        for freq in self._frequencies:
-            self._get_or_factor(freq)
+        self._sweep = None
+        if config.sweep_solver not in ("auto", "direct", "krylov"):
+            raise ValueError("Unknown sweep_solver.")
+        if not 0 <= config.max_refinement_points <= 32:
+            raise ValueError("Expected 0 to 32 refinement points.")
+        if self._frequency > 0 and (
+            config.sweep_solver == "krylov"
+            or (
+                config.sweep_solver == "auto"
+                and len(self._frequencies) >= 7
+                and mesh.n_gnd_nodes + mesh.n_cav_nodes >= 4096
+            )
+        ):
+            self._sweep = KrylovSweep(self._pattern_for(self._frequency))
+            if self._sweep.pattern.modes is not None:
+                ac = sorted({f for f in self._frequencies if f > 0})
+                for anchor in (ac[0], ac[len(ac) // 2], ac[-1]):
+                    self._get_or_factor(anchor)
+        # Explicit frequencies are a contract, including order and duplicates.
+        freqs = list(self._frequencies)
+        budget = config.max_refinement_points if frequency_hz is None else 0
+        loops = []
+        for freq in freqs:
+            _, response = self._get_or_factor(freq)
+            if budget:
+                loops.append(self._loop(response.base, use_cav=mesh.has_cavity and freq > 0))
+                if len(loops) == len(freqs):
+                    extra = peak_samples(freqs, np.asarray(loops), budget)
+                    freqs.extend(extra)
+                    budget -= len(extra)
+        if frequency_hz is None:
+            self._frequencies = tuple(sorted(freqs))
 
         # Backwards-compatible attributes for single-frequency introspection.
         self._fixed, self._response = self._systems[self._frequency]
@@ -339,8 +401,21 @@ class ReturnStudy:
             setup.cfg,
             pattern=pattern,
         )
-        inverse = preview_inverse(pattern, system.matrix, system.weights)
-        entry = (system.fixed, BranchResponse(system.matrix, system.rhs, inverse=inverse))
+        base = None
+        if self._sweep is not None and key > 0:
+            sweep = self._sweep
+            base, _, residual = sweep.solve(system.matrix, system.rhs, system.weights, key)
+            if not np.isfinite(residual) or residual > 1e-8:
+                raise RebuildRequiredError("Baseline failed KCL verification.")
+            inverse = seeded_preview_inverse(
+                pattern, system.matrix, system.weights, sweep.seed, sweep.real_seed
+            )
+        else:
+            inverse = preview_inverse(pattern, system.matrix, system.weights)
+        entry = (
+            system.fixed,
+            BranchResponse(system.matrix, system.rhs, inverse=inverse, base=base),
+        )
         self._systems[key] = entry
         return entry
 
@@ -376,6 +451,8 @@ class ReturnStudy:
         via_v: np.ndarray,
         contacts: tuple[_CachedViaMeta, ...],
         cap_changes: Sequence[tuple[int, float]],
+        fields: dict[str, Any] | None = None,
+        copper: ReturnCopper | None = None,
     ) -> ReturnPreview:
         setup = self._setup
         m, cfg = setup.mesh, setup.cfg
@@ -411,15 +488,46 @@ class ReturnStudy:
         else:
             u, v = via_u, via_v
 
+        change, bias, extra = delta, None, 0
+        if copper is not None:
+            u, v = np.r_[u, copper.u], np.r_[v, copper.v]
+            change, bias = copper.stamps(freq, delta)
+            extra = len(copper.added)
         pattern = self._pattern_for(freq)
-        if pattern.gauges and np.any(pattern.floating[np.r_[u, v]]):
-            raise RebuildRequiredError("Edit changes a floating component's reference.")
+        if pattern.gauges:
+            existing = np.r_[u[u < len(fixed)], v[v < len(fixed)]]
+            if np.any(pattern.floating[existing]):
+                raise RebuildRequiredError("Edit changes a floating component's reference.")
+        if extra:
+            fixed = np.r_[fixed, np.zeros(extra, bool)]
         voltage, residual = response.evaluate(
             np.where(fixed[u], -1, u),
             np.where(fixed[v], -1, v),
-            delta,
+            change,
+            bias,
+            new_nodes=extra,
         )
         baseline = response.base
+        if fields is not None:
+            # Same references, grid and Norton terms on both sides of the comparison.
+            y_h, y_via = _copper_admittances(m, freq, cfg)
+            for key, solution in (("before", baseline), ("after", voltage)):
+                col = solution[: m.n_gnd_nodes, 0]
+                ih = _horizontal_currents(m, solution[:, :1], y_h, freq, setup.trace_stencils, cfg)
+                iv = (col[m.via_u] - col[m.via_v]) * y_via
+                added = (col[via_u] - col[via_v]) * delta[:n_via_edges] if key == "after" else None
+                display, currents = m, ih[:, 0]
+                if copper is not None:
+                    correction = None
+                    if key == "after":
+                        correction = (change @ (solution[u] - solution[v] + bias))[len(delta) :, 0]
+                    display, col, currents = copper.field_data(solution, currents, correction)
+                maps = _compute_2d_fields_for_freq(display, col, currents)
+                if copper is not None and key == "before" and copper.added:
+                    display = copper.field_mesh()
+                    for channel in maps:
+                        channel[display.active_mask & ~m.active_mask] = 0
+                fields[key].append(_pack_field_frame(display, maps, iv, contacts, added))
         return ReturnPreview(
             freq,
             self._aggressor_ids,
@@ -431,19 +539,32 @@ class ReturnStudy:
             residual,
         )
 
+    def _copper_changes(self, cells, widths, freqs):
+        stencil = CopperStencil.build(self._setup.mesh, self.gnd_net, cells, widths)
+        if not stencil.faces:
+            if stencil.added:
+                raise RebuildRequiredError("New copper lacks a conductive contact.")
+            return {}
+        return {ac: ReturnCopper(self._setup, stencil, ac=ac) for ac in {f > 0 for f in freqs}}
+
     def preview(
         self,
         *,
         capacitance_f: Mapping[str, float] | None = None,
         vias: Sequence[ViaSpec] = (),
         frequency_hz: float | None = None,
+        copper_cells: Sequence[CopperCellEdit] = (),
+        trace_widths_mm: Mapping[TraceSegment, float] | None = None,
     ) -> ReturnPreview:
         """Replace C at an existing footprint with fixed ESR/ESL. C=0 opens the branch."""
         setup = self._setup
         freq = self._frequency if frequency_hz is None else float(frequency_hz)
         via_u, via_v, contacts = _contacts(setup.mesh, vias, setup.ident.primary_gnd_net)
         cap_changes = self._validate_cap_changes(capacitance_f)
-        return self._evaluate_frequency(freq, via_u, via_v, contacts, cap_changes)
+        copper = self._copper_changes(copper_cells, trace_widths_mm, [freq])
+        return self._evaluate_frequency(
+            freq, via_u, via_v, contacts, cap_changes, copper=copper.get(freq > 0)
+        )
 
     def preview_sweep(
         self,
@@ -451,6 +572,9 @@ class ReturnStudy:
         capacitance_f: Mapping[str, float] | None = None,
         vias: Sequence[ViaSpec] = (),
         frequencies_hz: Sequence[float] | None = None,
+        include_fields: bool = False,
+        copper_cells: Sequence[CopperCellEdit] = (),
+        trace_widths_mm: Mapping[TraceSegment, float] | None = None,
     ) -> ReturnSweepPreview:
         """Evaluate cap swaps and stitching vias across the full sweep without re-factorizing."""
         setup = self._setup
@@ -470,9 +594,20 @@ class ReturnStudy:
         base_tr = np.empty((n_f, n_vic, n_agg), dtype=np.complex128)
         upd_tr = np.empty((n_f, n_vic, n_agg), dtype=np.complex128)
         max_res = 0.0
+        copper = self._copper_changes(copper_cells, trace_widths_mm, freqs)
+        fields = None
+        if include_fields:
+            display = next(iter(copper.values())).field_mesh() if copper else setup.mesh
+            fields = {
+                "grid": _field_grid(display, setup.cfg, contacts),
+                "before": [],
+                "after": [],
+            }
 
         for fi, freq in enumerate(freqs):
-            p = self._evaluate_frequency(freq, via_u, via_v, contacts, cap_changes)
+            p = self._evaluate_frequency(
+                freq, via_u, via_v, contacts, cap_changes, fields, copper.get(freq > 0)
+            )
             base_loop[fi] = p.baseline_loop_ohm
             upd_loop[fi] = p.updated_loop_ohm
             base_tr[fi] = p.baseline_transfer_ohm
@@ -489,6 +624,7 @@ class ReturnStudy:
             base_tr,
             upd_tr,
             max_res,
+            fields,
         )
 
     def evaluate_crossing(
