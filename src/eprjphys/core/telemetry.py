@@ -175,6 +175,10 @@ _FORBIDDEN_KEY_TOKENS: frozenset[str] = frozenset(
 )
 _FORBIDDEN_EXACT_KEYS: frozenset[str] = frozenset(
     {
+        "from_ref",
+        "to_ref",
+        "net_filter",
+        "board_ref",
         "api_key",
         "private_key",
         "access_key",

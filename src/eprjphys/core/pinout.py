@@ -177,6 +177,7 @@ class ComponentPinout:
     value: str = ""
     pages: tuple[str, ...] = ()
     pins: tuple[PinRecord, ...] = ()
+    device: dict[str, str] = field(default_factory=dict, hash=False)
 
     def to_compact_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -380,6 +381,7 @@ def build_project_pin_netlist(
     pages: Iterable[str] = (),
     parse_warnings: Iterable[str] = (),
     pcb_parity: dict[str, Any] | None = None,
+    devices: dict[str, dict[str, str]] | None = None,
 ) -> ProjectPinNetlist:
     """Normalize, classify, sort, deduplicate, and content-hash raw pin records."""
     # Deduplicate (designator, pin_number) keeping the richest record deterministically.
@@ -476,6 +478,7 @@ def build_project_pin_netlist(
                 value=value,
                 pages=comp_pages,
                 pins=pins_sorted,
+                device=(devices or {}).get(des, {}),
             )
         )
 
@@ -564,6 +567,8 @@ def build_project_pin_netlist(
             for p in c.pins
         ],
     }
+    if devices:
+        hash_payload["devices"] = {c.designator: c.device for c in components if c.device}
     canonical_bytes = json.dumps(
         hash_payload,
         ensure_ascii=False,

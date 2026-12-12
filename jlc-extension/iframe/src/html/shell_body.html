@@ -44,6 +44,13 @@
         <span class="eds-rail-label">地回流</span>
         <span class="eds-rail-badge" id="railBadgeGndReturn"></span>
       </button>
+      <button class="eds-rail-item" id="btnRailTopology" type="button" aria-pressed="false" title="板级拓扑（Alt+7）" aria-label="板级拓扑">
+        <span class="eds-rail-icon" aria-hidden="true">
+          <svg viewBox="0 0 16 16"><path d="M1 6h4v4H1zM11 1h4v4h-4zM11 11h4v4h-4zM5 8h3V3h3M8 8v5h3"/></svg>
+        </span>
+        <span class="eds-rail-label">拓扑</span>
+        <span class="eds-rail-badge" id="railBadgeTopology"></span>
+      </button>
       <button class="eds-rail-item" id="btnRailRules" type="button" title="设计规则配置" aria-label="设计规则">
         <span class="eds-rail-icon" aria-hidden="true">
           <svg viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/><circle cx="5.5" cy="4" r="1.5"/><circle cx="10.5" cy="8" r="1.5"/><circle cx="6.5" cy="12" r="1.5"/></svg>
@@ -138,6 +145,7 @@
 
     <!-- Independent Full-Width Copper GND Return & Noise Scan Workbench -->
 @@include html/gnd_workbench.html
+@@include html/topology_workbench.html
   </div>
 
   <!-- Zone 5: Bottom StatusBar (22px, Meta 11px only) -->

@@ -1787,6 +1787,7 @@
     }
 
     function open(opts) {
+      TopologyWorkbench.close();
       const o = opts || {};
       const wasOpen = gndState.open;
       gndState.open = true;

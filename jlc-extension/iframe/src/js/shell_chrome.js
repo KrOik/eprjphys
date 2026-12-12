@@ -223,6 +223,9 @@
       } else if (idx === WS_ORDER.length && typeof GndWorkbench !== 'undefined' && GndWorkbench) {
         ev.preventDefault();
         GndWorkbench.open();
+      } else if (idx === WS_ORDER.length + 1) {
+        ev.preventDefault();
+        TopologyWorkbench.open('shortcut');
       }
     });
 

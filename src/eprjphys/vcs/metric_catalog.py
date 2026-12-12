@@ -190,6 +190,10 @@ _SPECS: tuple[MetricSpec, ...] = (
     # --- Neutral counts: a change, never a quality verdict --------------------
     _m("total_changes", "变更总数", "Total Changes", "", "neutral"),
     _m("total_ecn_changes", "变更总数", "Total Changes", "", "neutral"),
+    _m("topo_core_nodes_count", "核心器件", "Core nodes", "", "neutral"),
+    _m("topo_power_rails_count", "电源轨", "Power rails", "", "neutral"),
+    _m("topo_data_paths_count", "数据通路", "Data paths", "", "neutral"),
+    _m("topo_selected_components_count", "选中元件", "Selected components", "", "neutral"),
     _m("components", "元件数", "Components", "", "neutral"),
     _m("component_count", "元件数", "Components", "", "neutral"),
     _m("nets", "网络数", "Nets", "", "neutral"),

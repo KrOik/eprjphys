@@ -123,6 +123,10 @@ COMMANDS: tuple[CommandName, ...] = (
     CommandName(
         "board", "pinout", _BOTH, "Extract universal project schematic pinout and netlist.",
     ),
+    CommandName(
+        "board", "topology", _BOTH,
+        "Extract power tree, clock tree, data-flow cascades, and pathway component counts.",
+    ),
     # intent
     CommandName(
         "intent", "draft", _BOTH, "Draft an unconfirmed power-intent.yaml.",

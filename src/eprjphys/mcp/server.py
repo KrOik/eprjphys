@@ -648,6 +648,32 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=False,
     ),
     ToolDefinition(
+        name="eprjphys_board_topology",
+        description=(
+            "Inspect power, clock and data trees. Query shortest device or net to device "
+            "paths and unique component counts. Use full detail for ports and net directory."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "board_path": {"type": "string"},
+                "board_ref": {"type": "string"},
+                "domain": {"type": "string", "enum": ["all", "data", "power", "clock"]},
+                "from_ref": {"type": "string"},
+                "to_ref": {"type": "string"},
+                "net_filter": {"type": "string"},
+                "max_hops": {"type": "integer", "default": 6, "minimum": 1, "maximum": 8},
+                "limit": {"type": "integer", "default": 20, "minimum": 1, "maximum": 200},
+                "include_power_in_query": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=True,
+        read_only=True,
+    ),
+    ToolDefinition(
         name="eprjphys_board_pinout",
         description=(
             "Extract universal project schematic pinout and netlist (power, ground, diff-pairs, "
@@ -4442,6 +4468,12 @@ def _compact_if_oversized(
         if key in payload:
             summary[key] = payload[key]
 
+    if tool_name == "eprjphys_board_topology":
+        summary["summary"] = payload["summary"]
+        if "device_index" in payload:
+            summary["device_index"] = dict(list(payload["device_index"].items())[:12])
+        for key in ("power_tree", "clock_tree", "query_paths", "data_paths"):
+            summary[key] = payload[key][:3]
     summary["truncated"] = True
     summary["result_ref"] = ref
     summary["stored_chars"] = len(serialized)
@@ -4694,6 +4726,33 @@ def _execute_validated_tool(
             board_name=str(out.get("board_name", board_path.name)),
         )
         return {"ok": True, **out, "board_ref": board_ref}
+
+    if name == "eprjphys_board_topology":
+        from eprjphys.adapters.topology import topology_sources
+        from eprjphys.core.topology import extract_board_topology, topology_view
+
+        board_path = Path(_require_str_arg(validated_args, "board_path"))
+        params = {k: validated_args[k] for k in (
+            "domain", "from_ref", "to_ref", "net_filter", "max_hops", "limit",
+            "include_power_in_query",
+        ) if k in validated_args}
+        pinout, board = topology_sources(board_path)
+        topo = topology_view(extract_board_topology(pinout, board), **params)
+        result = topo.to_canonical_dict()
+        if validated_args.get("response_detail") != "full":
+            for key in ("nodes", "edges", "net_directory"):
+                result.pop(key)
+            result["data_paths"] = result["data_paths"][:8]
+            result["device_index"] = {
+                n.refdes: [n.category_zh, n.model or n.value] for n in topo.nodes
+            }
+            for path in result["data_paths"] + result["query_paths"]:
+                path.pop("hops")
+        # Match the geometry name used by board.sanity, even for multi-board archives.
+        ref = _mint_or_reuse_board_handle(
+            board_path, board_name=board.name if board else topo.project_name
+        )
+        return {"ok": True, "board_ref": ref, **result}
 
     if name == "eprjphys_board_pinout":
         board_path = Path(_require_str_arg(validated_args, "board_path"))

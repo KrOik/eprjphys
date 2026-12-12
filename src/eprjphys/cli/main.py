@@ -1084,6 +1084,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_pretty_arg(validate_p)
 
+    topology = dom["board"].add_parser("topology", help="Extract board topology and paths.")
+    topology.add_argument("board", type=Path)
+    topology.add_argument(
+        "--domain", dest="topo_domain", choices=("all", "power", "data", "clock"), default="all"
+    )
+    topology.add_argument("--from-ref", default="", help="Starting device or net.")
+    topology.add_argument("--to-ref", default="")
+    topology.add_argument("--net", default="")
+    topology.add_argument("--max-hops", type=int, choices=range(1, 9), default=6)
+    topology.add_argument("--limit", type=int, choices=range(1, 201), metavar="K", default=20)
+    topology.add_argument("--include-power-in-query", action="store_true")
+    for ext in ("json", "md", "csv"):
+        topology.add_argument("--out-" + ext, type=Path)
+    topology.add_argument("--force", action="store_true", help="Replace existing report files.")
+    _add_pretty_arg(topology)
+
     pinout_p = dom["board"].add_parser(
         "pinout",
         help="Extract universal schematic pinout and netlist (KV-cache canonical JSON/CSV).",
@@ -2127,6 +2143,43 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             layer_count=args.layer_count,
         )
         print(dumps_canonical(result, pretty=pretty))
+        return 0
+    if args.command == "topology":
+        from eprjphys.adapters.topology import load_project_topology
+        from eprjphys.core.topology import topology_view
+        from eprjphys.report.topology_report import (
+            render_topology_csv,
+            render_topology_markdown,
+            render_topology_sealed_json,
+        )
+
+        outputs = [(args.out_json, "--out-json"), (args.out_md, "--out-md"),
+                   (args.out_csv, "--out-csv")]
+        used = {args.board.resolve()}
+        for target, flag in outputs:
+            if target:
+                if target.resolve() in used:
+                    raise ValueError("Input board and output files must have distinct paths.")
+                used.add(target.resolve())
+                _refuse_overwrite(target, force=args.force, flag=flag)
+        topo = topology_view(
+            load_project_topology(args.board), domain=args.topo_domain,
+            from_ref=args.from_ref, to_ref=args.to_ref, net_filter=args.net,
+            max_hops=args.max_hops, limit=args.limit,
+            include_power_in_query=args.include_power_in_query,
+        )
+        for target, flag in outputs:
+            if target is None:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if flag == "--out-json":
+                text = dumps_canonical(render_topology_sealed_json(topo), pretty=pretty) + "\n"
+            elif flag == "--out-md":
+                text = render_topology_markdown(topo)
+            else:
+                text = render_topology_csv(topo)
+            target.write_text(text, encoding="utf-8", newline="")
+        print(dumps_canonical(topo.to_canonical_dict(), pretty=pretty))
         return 0
     if args.command == "pinout":
         from eprjphys.adapters.jlc_schematic import extract_project_pinout

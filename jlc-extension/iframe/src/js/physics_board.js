@@ -60,6 +60,7 @@
 
       const prevGeom = state.geometryHash;
       state.boardToken = data.board_token;
+      TopologyWorkbench.invalidate();
       state.geometryHash = data.geometry_hash || data.board_token;
       state.filename = data.filename || filename;
       state.sample = data.sample || null;

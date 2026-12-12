@@ -160,7 +160,8 @@
       // because that abnormally selects every ground copper pour on the board. For stitching vias,
       // cross-probe the associated `signalNet` instead; otherwise zoom directly to the coordinate.
       const isGroundPourNet = (n) => /(?:^|[_-])(?:GND|AGND|DGND|PGND|VSS|GNDA|GNDD|GROUND)(?:$|[_-\d])/i.test(String(n || '').trim());
-      const compList = m.refdes ? [String(m.refdes)] : [];
+      const compList = Array.isArray(m.refdesList) ? m.refdesList.map(String)
+        : m.refdes ? [String(m.refdes)] : [];
       let probeNet = net ? String(net) : '';
       let skippedGroundSelect = false;
       if (probeNet && isGroundPourNet(probeNet)) {
@@ -171,7 +172,9 @@
           skippedGroundSelect = true;
         }
       }
-      const netList = probeNet ? [probeNet] : [];
+      const netList = Array.isArray(m.netList)
+        ? m.netList.filter(n => n && !isGroundPourNet(n))
+        : probeNet ? [probeNet] : [];
       let crossProbed = false;
       if (
         (compList.length > 0 || netList.length > 0) &&

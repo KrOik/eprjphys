@@ -194,6 +194,7 @@
           if (typeof scheduleHeatmapRender === 'function') {
             scheduleHeatmapRender();
           }
+          if (typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench.isOpen()) TopologyWorkbench.redraw();
           if (typeof GndWorkbench !== 'undefined' && GndWorkbench && typeof GndWorkbench.isOpen === 'function' && GndWorkbench.isOpen() && typeof GndWorkbench.renderFieldCanvas === 'function') {
             GndWorkbench.renderFieldCanvas();
           }

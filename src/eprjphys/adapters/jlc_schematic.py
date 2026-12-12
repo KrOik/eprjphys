@@ -18,6 +18,7 @@ import contextlib
 import io
 import json
 import math
+import re
 import zipfile
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -31,6 +32,8 @@ from eprjphys.adapters.jlc_eprj3 import (
     _ZipByteBudget,
     load_jlc_board,
 )
+from eprjphys.adapters.kicad_pcb import load_kicad_board
+from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.pinout import (
     PinRecord,
     ProjectPinNetlist,
@@ -128,6 +131,34 @@ def _parse_json_record_line(raw_line: bytes) -> tuple[dict[str, Any], dict[str, 
 # ---------------------------------------------------------------------------
 
 
+def _device_attributes(attrs: Mapping[str, Any]) -> dict[str, str]:
+    """Keep product identity, never arbitrary custom fields or links from a project."""
+    aliases = {
+        "model": ("Manufacturer Part", "Manufacturer Part Number", "MPN", "型号", "制造商料号"),
+        "manufacturer": ("Manufacturer", "Brand", "品牌", "制造商"),
+        "supplier_part": ("Supplier Part", "LCSC Part", "LCSC Part Number", "立创编号", "商品编号"),
+        "part_name": ("LCSC Part Name", "Product Name", "商品名称"),
+        "category": ("Category", "LCSC Category", "分类", "类目", "器件类型", "Function"),
+        "description": ("Description", "描述"),
+        "package": ("Supplier Footprint", "Package", "封装"),
+        "value": ("Value", "参数值"),
+    }
+    normalized = {str(k).replace(" ", "").replace("_", "").lower(): v for k, v in attrs.items()}
+    result = {}
+    for key, names in aliases.items():
+        for name in names:
+            raw = normalized.get(name.replace(" ", "").lower())
+            if not isinstance(raw, str):
+                continue
+            text = " ".join(raw.split())
+            if (not text or text in {"-", "--", "N/A"} or text.startswith(("=", "{"))
+                    or "://" in text or re.fullmatch(r"(?i)([a-f\d]{16}){1,2}", text)):
+                continue
+            result[key] = text[:512]
+            break
+    return result
+
+
 def extract_pinout_from_eda_netlist(
     payload: Mapping[str, Any] | str,
     *,
@@ -143,6 +174,7 @@ def extract_pinout_from_eda_netlist(
     pages: set[str] = set()
     warnings: list[str] = []
 
+    devices: dict[str, dict[str, str]] = {}
     # Format 1: getNetlistFile() JSON -> { components: { uid: { props, pinInfoMap } } }
     comps = data.get("components")
     if isinstance(comps, Mapping):
@@ -170,6 +202,8 @@ def extract_pinout_from_eda_netlist(
                 # Skip power/net flag pseudo-components if they carry no real designator
                 continue
             designator, part_id = _strip_multipart_suffix(raw_des)
+            if info := _device_attributes(props):
+                devices[designator] = info
             symbol = str(props.get("Symbol") or props.get("Name") or "").strip()
             footprint = str(props.get("Footprint") or props.get("Package") or "").strip()
             value = str(props.get("Value") or props.get("Manufacturer Part") or "").strip()
@@ -219,6 +253,8 @@ def extract_pinout_from_eda_netlist(
             if not raw_des or not pin_num:
                 continue
             designator, part_id = _strip_multipart_suffix(raw_des)
+            if designator not in devices and (info := _device_attributes(item)):
+                devices[designator] = info
             page_title = str(item.get("page") or "").strip()
             if page_title:
                 pages.add(page_title)
@@ -246,6 +282,7 @@ def extract_pinout_from_eda_netlist(
         pins,
         project_name=project_name,
         source_kind=source_kind,
+        devices=devices,
         pages=pages,
         parse_warnings=warnings,
     )
@@ -404,9 +441,11 @@ def _iter_archive_record_streams(
 
 def _parse_jlc_schematic_documents(
     streams: Iterable[tuple[str, Iterator[bytes]]],
+    devices: dict[str, dict[str, str]],
 ) -> tuple[list[PinRecord], list[str], list[str]]:
     """Parse JLCEDA Pro SYMBOL + SCH_PAGE + INSTANCE records into pin records."""
     symbols: dict[str, _SymbolDef] = {}
+    library: dict[str, dict[str, str]] = {}
     pages_data: list[dict[str, Any]] = []
     warnings: list[str] = []
 
@@ -445,6 +484,14 @@ def _parse_jlc_schematic_documents(
                     pages_data.append(cur_page)
                 continue
 
+            if doc_type == "DEVICE" and rtype == "META":
+                attrs = body.get("attributes")
+                info = _device_attributes(attrs) if isinstance(attrs, Mapping) else {}
+                title = str(body.get("title") or "").strip()
+                if title and not re.fullmatch(r"(?i)([a-f\d]{16}){1,2}", title):
+                    info["title"] = title[:160]
+                library[doc_uuid] = info
+                continue
             if doc_type == "SYMBOL" and cur_sym is not None:
                 if rtype == "PART" and rid:
                     # Index symbol by partId (e.g. "USBLC6-2SC6.1") for SCH_PAGE COMPONENT lookup.
@@ -690,6 +737,11 @@ def _parse_jlc_schematic_documents(
             if not raw_des:
                 continue
             designator, part_id = _strip_multipart_suffix(raw_des)
+            # Resolve after reading every member. DEVICE documents can follow the page.
+            info = {**library.get(merged_attrs.get("Device", ""), {}),
+                    **_device_attributes(merged_attrs)}
+            if info:
+                devices[designator] = info
             footprint = merged_attrs.get("Footprint", "").strip()
             value = (merged_attrs.get("Value") or merged_attrs.get("Device") or "").strip()
             symbol_name = (merged_attrs.get("Symbol") or sym.title or "").strip()
@@ -780,9 +832,11 @@ def _extract_pcb_fallback_pins(
             with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tf:
                 tf.write(source)
                 tmp_path = Path(tf.name)
-            board = load_jlc_board(tmp_path)
+        path = tmp_path if tmp_path else Path(source)
+        if path.suffix.lower() in {".kicad_pro", ".kicad_pcb"}:
+            board = load_kicad_board(path)
         else:
-            board = load_jlc_board(Path(source))
+            board = load_jlc_board(path)
     except Exception:
         return []
     finally:
@@ -790,6 +844,10 @@ def _extract_pcb_fallback_pins(
             with contextlib.suppress(OSError):
                 tmp_path.unlink()
 
+    return _board_pins(board)
+
+
+def _board_pins(board: BoardGeometry) -> list[PinRecord]:
     comp_lookup = {c.refdes: c for c in board.components}
     pins: list[PinRecord] = []
     for pad in board.pads:
@@ -849,6 +907,7 @@ def extract_project_pinout(
     filename: str | None = None,
     project_name: str | None = None,
     include_pcb_parity: bool = True,
+    board: BoardGeometry | None = None,
 ) -> ProjectPinNetlist:
     """Extract universal pinout & netlist from ``.epro2``/``.eprj3``/``.esch2`` or EDA netlist."""
     src_obj: Path | bytes = Path(source) if isinstance(source, str) else source
@@ -885,12 +944,18 @@ def extract_project_pinout(
 
     # 2. Parse JLC schematic archive / directory / .esch2
     streams = _iter_archive_record_streams(src_obj, filename=filename)
-    sch_pins, page_titles, warnings = _parse_jlc_schematic_documents(streams)
+    devices: dict[str, dict[str, str]] = {}
+    sch_pins, page_titles, warnings = _parse_jlc_schematic_documents(streams, devices)
+
+    def fallback() -> list[PinRecord]:
+        if board is not None:
+            return _board_pins(board)
+        return _extract_pcb_fallback_pins(src_obj, filename=filename)
 
     if sch_pins:
         parity: dict[str, Any] | None = None
         if include_pcb_parity:
-            pcb_pins = _extract_pcb_fallback_pins(src_obj, filename=filename)
+            pcb_pins = fallback()
             if pcb_pins:
                 parity = _compute_pcb_parity(sch_pins, pcb_pins)
         return build_project_pin_netlist(
@@ -900,10 +965,11 @@ def extract_project_pinout(
             pages=page_titles,
             parse_warnings=warnings,
             pcb_parity=parity,
+            devices=devices,
         )
 
     # 3. PCB-only fallback when archive contains no schematic sheets
-    pcb_pins = _extract_pcb_fallback_pins(src_obj, filename=filename)
+    pcb_pins = fallback()
     if pcb_pins:
         warnings.append(
             "Archive contains no schematic sheets; extracted pad-level pinout from PCB layout."

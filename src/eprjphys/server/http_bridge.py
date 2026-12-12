@@ -103,6 +103,7 @@ from eprjphys.core.telemetry import (
     bucket_count,
     get_telemetry_tracker,
 )
+from eprjphys.core.topology import BoardTopology, extract_board_topology, topology_view
 from eprjphys.core.units import MIL_TO_MM
 from eprjphys.core.watermark import (
     build_frontend_watermark_spec,
@@ -4105,6 +4106,8 @@ class BridgeServer(ThreadingHTTPServer):
         self.board_cache: BoardCache = (
             cache if cache is not None else BoardCache(max_entries=max_cached_boards)
         )
+        self.topology_cache: OrderedDict[tuple[str, ...], BoardTopology] = OrderedDict()
+        self.topology_lock = threading.Lock()
         self.analysis_cache: AnalysisCache = (
             analysis_cache
             if analysis_cache is not None
@@ -5380,6 +5383,18 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     }
                 return
 
+            if path == "/api/v1/topology/extract":
+                with self.server.track_active_request(), collector.span("topology_extract"):
+                    counts, hit = self._handle_topology_extract(body)
+                    obs_result = {"ok": True, "cache_hit": hit}
+                    telemetry_props = {
+                        "nodes_bucket": bucket_count(counts["core_nodes"]),
+                        "edges_bucket": bucket_count(counts["edges"]),
+                        "paths_bucket": bucket_count(counts["data_paths"]),
+                        "cache_hit": hit,
+                    }
+                return
+
             if path == "/api/v1/pinout/extract":
                 with self.server.track_active_request(), collector.span("pinout_extract"):
                     payload = self._handle_pinout_extract(body, query)
@@ -6319,6 +6334,101 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.OK, payload)
         return {"ok": True, "board_token_prefix": entry.board_token[:12]}
 
+    def _handle_topology_extract(self, body: bytes) -> tuple[dict[str, int], bool]:
+        from eprjphys.adapters.topology import merge_device_attributes, uploaded_sources
+        from eprjphys.report.topology_report import (
+            render_topology_csv,
+            render_topology_markdown,
+            render_topology_sealed_json,
+        )
+
+        data = self._decode_json_object(body)
+        for key in ("board_token", "content_base64", "project_name", "filename", "domain",
+                    "from_ref", "to_ref", "net_filter", "export_format"):
+            if key in data and not isinstance(data[key], str):
+                raise BridgeValidationError(f"Parameter '{key}' must be a string.")
+        for key in ("include_power_in_query", "pass_series", "query_only"):
+            if key in data and not isinstance(data[key], bool):
+                raise BridgeValidationError(f"Parameter '{key}' must be a boolean.")
+        hops = _parse_bounded_int(data.get("max_hops", 6), "max_hops", min_val=1, max_val=8)
+        limit = _parse_bounded_int(data.get("limit", 20), "limit", min_val=1, max_val=200)
+        token = data.get("board_token", "").strip()
+        entry = self.server.board_cache.get(token) if token else None
+        if token and entry is None:
+            raise BoardTokenNotFoundError("Expired board_token. Call /api/v1/inspect first.")
+        raw = None
+        filename = entry.filename if entry else data.get("filename", "board.epro2")
+        project = data.get("project_name") or (entry and entry.project_name) or Path(filename).stem
+        board = entry.board if entry else None
+        intent = entry.intent if entry else None
+        if not entry and data.get("content_base64"):
+            encoded = data["content_base64"].strip()
+            if encoded.startswith("data:"):
+                encoded = encoded.partition(",")[2]
+            raw = base64.b64decode("".join(encoded.split()), validate=True)
+            if Path(filename).suffix.lower() not in {".esch2", ".json", ".eprj3"}:
+                filename = _sanitize_upload_filename(filename)
+        live = data.get("eda_netlist")
+        if live is not None and not isinstance(live, (Mapping, str)):
+            raise BridgeValidationError("Expected an EDA netlist object or JSON string.")
+        pins = extract_pinout_from_eda_netlist(live, project_name=project) if live else None
+        if pins and not pins.components:
+            pins = None
+        if not (entry or raw or pins):
+            raise BridgeValidationError("Provide board_token, content_base64 or eda_netlist.")
+        # A token covers the original archive bytes. Live netlists and changed intent
+        # invalidate the snapshot independently, without reparsing the PCB on each query.
+        key = (token or hashlib.sha256(raw or b"").hexdigest(), filename, project,
+               pins.content_hash if pins else "archive",
+               hashlib.sha256(repr(intent).encode()).hexdigest())
+        cache = self.server.topology_cache
+        with self.server.topology_lock:
+            snapshot = cache.get(key)
+            if snapshot:
+                cache.move_to_end(key)
+        hit = snapshot is not None
+        if snapshot is None:
+            if raw:
+                archive, board = uploaded_sources(raw, filename)
+                pins = merge_device_attributes(pins, archive)
+            if entry:
+                source = entry.raw_bytes
+                if source is None and entry.managed_board_path:
+                    source = Path(entry.managed_board_path)
+                archive = extract_project_pinout(
+                    source or b"", filename=filename, project_name=project,
+                    include_pcb_parity=False, board=board,
+                )
+                pins = merge_device_attributes(pins, archive)
+            if not pins or not pins.components:
+                raise BridgeValidationError("No component pins in this project.")
+            snapshot = extract_board_topology(pins, board, intent)
+            with self.server.topology_lock:
+                cache[key] = snapshot
+                if len(cache) > 8:
+                    cache.popitem(last=False)
+
+        topo = topology_view(
+            snapshot, domain=data.get("domain", "all"), from_ref=data.get("from_ref", ""),
+            to_ref=data.get("to_ref", ""), net_filter=data.get("net_filter", ""),
+            max_hops=hops, limit=limit, pass_series=data.get("pass_series", True),
+            include_power_in_query=data.get("include_power_in_query", False),
+        )
+        fmt = data.get("export_format")
+        if fmt:
+            renderers = {"md": render_topology_markdown, "csv": render_topology_csv,
+                         "json": render_topology_sealed_json}
+            if fmt not in renderers:
+                raise BridgeValidationError("Unsupported export format.")
+            result = {"report": renderers[fmt](topo, surface="ext_ui")}
+        elif data.get("query_only"):
+            result = {"query_paths": [asdict(p) for p in topo.query_paths],
+                      "content_hash": topo.content_hash}
+        else:
+            result = topo.to_canonical_dict()
+        self._send_json(HTTPStatus.OK, {"ok": True, "cache_hit": hit, **result})
+        return topo.summary, hit
+
     def _handle_pinout_extract(
         self,
         body: bytes,
@@ -6628,6 +6738,10 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             if entry is not None and entry.geometry_hash:
                 gh_clean = entry.geometry_hash
 
+        with self.server.topology_lock:
+            for key in list(self.server.topology_cache):
+                if not tok_clean or key[0] == tok_clean:
+                    del self.server.topology_cache[key]
         cleared_analyses = self.server.analysis_cache.clear(
             geometry_hash=gh_clean,
             board_token=tok_clean,

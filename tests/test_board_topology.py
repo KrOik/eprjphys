@@ -1,0 +1,362 @@
+"""Topology verification on public fixtures and optional original JLC V3 exports."""
+
+from __future__ import annotations
+
+import base64
+import csv
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from eprjphys.adapters.jlc_schematic import extract_pinout_from_eda_netlist, extract_project_pinout
+from eprjphys.adapters.topology import load_project_topology, topology_sources
+from eprjphys.cli.main import main
+from eprjphys.core.intent import PowerIntent, PowerRailIntent
+from eprjphys.core.telemetry import get_telemetry_tracker, reset_default_tracker
+from eprjphys.core.topology import extract_board_topology, query_topology_paths, topology_view
+from eprjphys.core.watermark import extract_watermark, verify_structured_dict
+from eprjphys.mcp.server import dispatch_tool
+from test_schematic_pinout import _http_json, _running_bridge, _sample_eda_netlist
+from test_whatif_and_kicad import KICAD_2LAYER
+
+ROOT = Path(__file__).resolve().parents[1]
+PUBLIC = ROOT / "tests/fixtures/public"
+LOCAL = ROOT / ".local/private_boards/public_eval"  # layout: allow-local-path
+EVAL = Path(os.environ.get("EPRJPHYS_PUBLIC_EVAL_DIR", LOCAL))
+TOOL = "eprjphys_board_topology"
+ROUTE = "/api/v1/topology/extract"
+
+
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
+    for key in (
+        "DO_NOT_TRACK",
+        "EPRJPHYS_TELEMETRY",
+        "EPRJPHYS_TELEMETRY_PROVIDER",
+        "EPRJPHYS_TELEMETRY_ENDPOINT",
+        "EPRJPHYS_TELEMETRY_KEY",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    reset_default_tracker()
+    yield
+    reset_default_tracker()
+
+
+def export(board):
+    path = next(EVAL.glob(f"*/{board}.epro2"), None)
+    if path is None:
+        pytest.skip(f"Optional {board} export unavailable")
+    return path
+
+
+def check_graph(t):
+    assert t.schema_version == "eprjphys/topology/v1"
+    refs = {n.refdes for n in t.nodes}
+    stages = {s.rail_net: s for s in t.power_tree}
+    for stage in stages.values():
+        assert stage.depth == (
+            stages[stage.parent_rail_net].depth + 1 if stage.parent_rail_net else 0
+        )
+    for e in t.edges:
+        assert e.source_ref in refs and e.target_ref in refs and e.source_ref != e.target_ref
+        if e.domain != "power":
+            assert not any(t.net_directory[n]["net_class"] in {"ground", "power"} for n in e.nets)
+        assert e.component_counts["total_passive"] == len(
+            {x.refdes for x in e.series_components + e.shunt_components}
+        )
+    for p in t.data_paths:
+        assert len(set(p.node_chain)) == len(p.node_chain) == len(p.hops) + 1
+        assert len(set(p.all_refs)) == p.counts["total_components"]
+        assert set(p.all_refs) == set(p.core_refs + p.series_refs + p.shunt_refs)
+    assert not any(
+        re.fullmatch(r"(?:[a-f0-9]{16}){1,2}", v, re.I)
+        for n in t.nodes
+        for v in (n.value, n.footprint, n.symbol)
+    )
+
+
+@pytest.mark.parametrize(
+    "name", ["mini_2layer.epro2", "mini_4layer.eprj3", "mini_4layer.eprj3/PCB/board.epcb2"]
+)
+def test_public_geometry_fallback(name):
+    t = load_project_topology(PUBLIC / name)
+    assert t.source_kind == "pcb_pad_fallback"
+    assert len(t.power_tree) == 2
+    assert t.to_canonical_dict() == load_project_topology(PUBLIC / name).to_canonical_dict()
+    check_graph(t)
+    if name == "mini_2layer.epro2":
+        assert t.power_tree[0].decoupling_cap_refs == ("C1",)
+        assert t.power_tree[1].inductor_or_bead_refs == ("L1",)
+    else:
+        assert not query_topology_paths(t, "J1", "U1")
+        assert query_topology_paths(t, "J1", "U1", include_power_in_query=True)
+        assert not topology_view(t, domain="data").edges
+
+
+def test_kicad_pair_and_standalone(tmp_path):
+    pcb = tmp_path / "design.kicad_pcb"
+    pcb.write_text(KICAD_2LAYER, encoding="utf-8")
+    project = pcb.with_suffix(".kicad_pro")
+    project.write_text("{}", encoding="utf-8")
+    for src in (pcb, project, pcb.read_bytes()):
+        pins = extract_project_pinout(src, filename=pcb.name)
+        assert pins.source_kind == "pcb_pad_fallback"
+        assert {p.net for p in pins.iter_pins()} == {"GND", "VCC_3V3"}
+    assert load_project_topology(project).power_tree[0].rail_net == "VCC_3V3"
+
+
+def test_intent_and_reversed_supply():
+    pins, board = topology_sources(PUBLIC / "mini_4layer.eprj3")
+    orig = extract_board_topology(pins, board).edges[0]
+    rail = PowerRailIntent(
+        net=orig.label,
+        nominal_voltage_v=2.9,
+        confirmed=True,
+        source_refs=[orig.target_ref],
+        load_refs=[orig.source_ref],
+    )
+    topo = extract_board_topology(pins, board, PowerIntent(rails=[rail]))
+    assert topo.edges[0].source_ref == orig.target_ref
+    assert next(s for s in topo.power_tree if s.rail_net == rail.net).nominal_voltage_v == 2.9
+
+
+def test_live_device_properties_and_category_provenance():
+    netlist = _sample_eda_netlist()
+    props = netlist["components"]["u10"]["props"]
+    original = extract_pinout_from_eda_netlist(netlist)
+    props.update(
+        {
+            "Manufacturer Part": "ESP32-S3",
+            "Category": "微控制器",
+            "Supplier Part": "C123456",
+            "JLCPCB Part Class": "Extended Part",
+            "PrivateNotes": "ignored",
+        }
+    )
+    updated = extract_pinout_from_eda_netlist(netlist)
+    assert original.content_hash != updated.content_hash
+    t = extract_board_topology(updated)
+    u = next(n for n in t.nodes if n.refdes == "U10")
+    assert (u.category_zh, u.model, u.supplier_part) == ("微控制器", "ESP32-S3", "C123456")
+    assert u.category_source == "catalog"
+    assert "ignored" not in json.dumps(t.to_canonical_dict())
+
+
+def test_gd32_tree_clocks_and_header_queries():
+    t = load_project_topology(export("S02"))
+    check_graph(t)
+    assert not {"3V3", "+5V"} & {n.refdes for n in t.nodes}
+    nodes = {n.refdes: n for n in t.nodes}
+    assert nodes["U1"].model == "GD32E230C8T6" and nodes["U1"].category_zh == "微控制器"
+    assert nodes["U2"].category_zh == "USB 转串口"
+    assert nodes["U2"].model == "CH340N" and nodes["U2"].supplier_part == "C2977777"
+    root, rail = t.power_tree
+    assert (root.rail_net, root.feeder_ref, root.decoupling_cap_refs) == (
+        "+5V",
+        "USB1",
+        ("C1", "C2"),
+    )
+    assert "LDO1" in root.load_refs
+    assert (rail.parent_rail_net, rail.feeder_ref, rail.rail_net, rail.nominal_voltage_v) == (
+        "+5V",
+        "LDO1",
+        "3V3",
+        3.3,
+    )
+    assert rail.load_refs == ("H2", "H3", "H4", "U1", "U2")
+    assert rail.decoupling_cap_refs == ("C3", "C4", "C6", "C7", "C8", "C9", "C10", "C11", "C12")
+    assert {c.source_ref: (c.source_value, c.load_cap_refs) for c in t.clock_tree} == {
+        "X1": ("8MHz", ("C13", "C15")),
+        "X2": ("32.768kHz", ("C14", "C16")),
+    }
+    assert all("U1" in c.primary_targets for c in t.clock_tree)
+    for ref in ("H2", "H3", "H4"):
+        assert ("USB1", "U2", "U1", ref) in [p.node_chain for p in t.data_paths]
+    paths = query_topology_paths(t, "USB1", "H2")
+    assert all(p.node_chain == ("USB1", "U2", "U1", "H2") for p in paths)
+    assert paths[0].hops[0]["nets"] == ("USB_D+", "USB_D-")
+    assert paths[0].hops[1]["nets"] == ("PA9/USART0_TX", "PA10/USART0_RX")
+    assert {p.shunt_refs for p in paths} == {(), ("C5", "R4")}
+    assert not query_topology_paths(t, "USB1", "H2", max_hops=2)
+    assert query_topology_paths(t, "USB_D+", "H2", limit=1) == paths[:1]
+    assert not query_topology_paths(t, "GND", "H2", include_power_in_query=True)
+    assert not query_topology_paths(t, "3V3", "H2")
+    assert topology_view(t, net_filter="NRST", from_ref="USB1", to_ref="H2").query_paths == (
+        paths[1],
+    )
+
+
+def test_usb_isolator_channels():
+    t = load_project_topology(export("S05"))
+    check_graph(t)
+    categories = {n.refdes: n.category_zh for n in t.nodes}
+    assert categories["U3"] == "隔离电源" and categories["U4"] == "光耦"
+    assert categories["U8"] == "理想二极管"
+    assert [s.feeder_ref for s in t.power_tree] == ["USB1", "F1", "U8", "U3", "U9", "F2"]
+    assert t.power_tree[3].parent_rail_net == "5V_UP" and t.power_tree[3].rail_net == "5V_DOWN"
+    power = query_topology_paths(t, "USB1", "USB2", domain="power")[0]
+    assert power.node_chain == ("USB1", "U8", "U3", "U9", "USB2")
+    assert power.series_refs == ("F1", "F2")
+    paths = query_topology_paths(t, "USB1", "USB2")
+    assert [p.node_chain for p in paths] == [("USB1", "U1", u, "U2", "USB2") for u in ("U4", "U6")]
+    assert {p.node_chain[2] for p in query_topology_paths(t, "USB2", "USB1")} == {"U5", "U7"}
+    assert paths[0].series_refs == ("R3",) and paths[0].shunt_refs == ("C4", "R2")
+    assert paths[0].counts["total_components"] == 8
+    assert not query_topology_paths(t, "USB1", "USB2", pass_series=False)
+    assert not query_topology_paths(t, "AGND", "U8", include_power_in_query=True)
+
+
+def test_stm32_header_branches():
+    t = load_project_topology(export("B01"))
+    check_graph(t)
+    assert {s.rail_net for s in t.power_tree} == {"+5V", "3V3", "VBAT"}
+    assert {c.load_cap_refs for c in t.clock_tree} == {("C27", "C28"), ("C33", "C34")}
+    for connector in ("H1", "H2", "H3", "H4"):
+        assert query_topology_paths(t, "U1", connector, max_hops=1)
+    assert query_topology_paths(t, "U1", "H3")[0].series_refs == ("R16",)
+
+
+def test_fpga_bucks_oscillator_hdmi_and_esd():
+    t = load_project_topology(export("C05"))
+    check_graph(t)
+    stages = {s.rail_net: s for s in t.power_tree}
+    assert stages["VTT_DRAM"].feeder_ref == "U23"
+    nodes = {n.refdes: n for n in t.nodes}
+    assert nodes["U7"].category_zh == "FPGA" and nodes["U1"].category_zh == "微控制器"
+    assert nodes["U31"].category_zh == "降压转换器" and nodes["U31"].model == "SY8113BADC"
+    for rail, ref, ind in [("+1.0V", "U32", "L18"), ("+1.5V", "U31", "L17"), ("+3.3V", "U2", "L2")]:
+        s = stages[rail]
+        assert s.parent_rail_net == "+5V_IN" and s.feeder_ref == ref
+        assert s.inductor_or_bead_refs == (ind,) and s.feeder_kind == "buck_boost"
+    kinds = {n.refdes: n.kind for n in t.nodes}
+    assert kinds["U20"] == kinds["USB3"] == "connector"
+    assert not set(kinds) & {f"U{i}" for i in range(12, 19)}
+    clock = query_topology_paths(t, "X3", "U7", domain="clock")[0]
+    assert clock.series_refs == ("R17",)
+    hdmi = next(e for e in t.edges if e.label == "HDMI" and "USB3" in (e.source_ref, e.target_ref))
+    assert {x.refdes for x in hdmi.shunt_components} == {"D9", "D10"}
+    assert {"HDMI_DATA2_P", "HDMI_DATA2_N"} <= set(hdmi.nets)
+    assert len(hdmi.series_components) == 6
+
+
+def test_rk3588_bounded_extraction():
+    start = time.perf_counter()
+    t = load_project_topology(export("A01"))
+    assert time.perf_counter() - start < 90
+    assert len(t.power_tree) > 30 and len(t.nodes) > 100
+    assert len(t.data_paths) <= 128
+    check_graph(t)
+
+
+@pytest.mark.parametrize("real", [False, True])
+def test_cli_mcp_and_watermarks(real, tmp_path, capsys, monkeypatch):
+    board = export("S02") if real else PUBLIC / "mini_4layer.eprj3"
+    opts = dict(from_ref="USB1", to_ref="H2", net_filter="USB_D+") if real else dict(domain="power")
+    outputs = [tmp_path / f"topology.{ext}" for ext in ("md", "csv", "json")]
+    args = ["board", "topology", str(board), "--pretty"]
+    for k, v in opts.items():
+        args.extend(["--" + k.replace("_", "-").replace("net-filter", "net"), v])
+    for path in outputs:
+        args.extend(["--out-" + path.suffix[1:], str(path)])
+    assert main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    for path in outputs:
+        assert extract_watermark(path).mac_valid is True
+    sealed = json.loads(outputs[-1].read_text(encoding="utf-8"))
+    assert verify_structured_dict(sealed)
+    assert result["content_hash"] == sealed["content_hash"]
+    with outputs[1].open(encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert rows and all(row["total_components"].isdigit() for row in rows)
+    compact = dispatch_tool(TOOL, {"board_path": str(board), **opts})
+    assert compact["ok"] and re.fullmatch("c_[0-9a-f]{10}", compact["board_ref"])
+    assert "nodes" not in compact and compact["summary"] == result["summary"]
+    full = dispatch_tool(
+        TOOL, {"board_ref": compact["board_ref"], "response_detail": "full", **opts}
+    )
+    assert full["nodes"] == result["nodes"] and full["board_ref"] == compact["board_ref"]
+    small = dispatch_tool(TOOL, {"board_ref": compact["board_ref"]}, compact_threshold_bytes=50)
+    assert small["result_ref"].startswith("res_")
+    sanity = dispatch_tool("eprjphys_board_sanity", {"board_ref": compact["board_ref"]})
+    assert sanity["ok"] and sanity["board_ref"] == compact["board_ref"]
+    if real:
+        assert compact["device_index"]["U2"] == ["USB 转串口", "CH340N"]
+        assert "CH340N" in outputs[0].read_text(encoding="utf-8")
+        assert "CH340N" in rows[0]["devices"]
+        assert compact["query_paths"][0]["node_chain"] == ["USB1", "U2", "U1", "H2"]
+    spool = get_telemetry_tracker().spool
+    log = json.dumps(spool.read_recent_events())
+    assert "cli.command" in log and TOOL in log
+    for text in (str(board), board.name, "USB1", "USB_D+", "H2", compact["board_ref"]):
+        assert text not in log
+    monkeypatch.setenv("DO_NOT_TRACK", "1")
+    assert dispatch_tool(TOOL, {"board_ref": compact["board_ref"]})["ok"]
+    assert log == json.dumps(spool.read_recent_events())
+
+
+@pytest.mark.parametrize("real", [False, True])
+def test_bridge_sources_queries_cache_and_privacy(real, tmp_path):
+    board = export("S02") if real else PUBLIC / "mini_2layer.epro2"
+    raw = board.read_bytes()
+    with _running_bridge(tmp_path) as base:
+        status, inspect = _http_json(
+            base + "/api/v1/inspect", method="POST", body=raw, headers={"X-Filename": board.name}
+        )
+        assert status == 200
+
+        def post(**kwargs):
+            return _http_json(base + ROUTE, method="POST", body=kwargs)
+
+        token = inspect["board_token"]
+        status, topo = post(board_token=token)
+        assert status == 200 and not topo["cache_hit"]
+        status, res = post(board_token=token, from_ref="USB1", to_ref="H2", query_only=True)
+        assert status == 200 and res["cache_hit"] and "nodes" not in res
+        if real:
+            assert res["query_paths"][0]["node_chain"] == ["USB1", "U2", "U1", "H2"]
+        for hops in (0, 9, False):
+            assert post(board_token=token, max_hops=hops)[0] == 400
+        assert post(board_token=token, domain="bad")[0] == 400
+        assert post(board_token="unknown")[0] == 404
+        status, offline = post(filename=board.name, content_base64=base64.b64encode(raw).decode())
+        assert status == 200 and offline["summary"] == topo["summary"]
+        assert post(board_token=token, export_format="json")[1]["report"]["integrity_seal"]
+        if real:
+            # Replay the actual project pins in the live-host primitive representation.
+            pins = extract_project_pinout(board, include_pcb_parity=False)
+            live = {"primitive_pins": [p.to_compact_dict() for p in pins.iter_pins()]}
+            status, snapshot = post(board_token=token, eda_netlist=live)
+            assert status == 200 and snapshot["source_kind"] == "jlc_eda_netlist"
+            assert snapshot["cache_hit"] is False and snapshot["clock_tree"]
+            u2 = next(n for n in snapshot["nodes"] if n["refdes"] == "U2")
+            assert u2["model"] == "CH340N" and u2["category_zh"] == "USB 转串口"
+    events = get_telemetry_tracker().spool.read_recent_events()
+    calls = [e for e in events if ROUTE in str(e)]
+    assert calls and "nodes_bucket" in json.dumps(calls)
+    assert all(v not in json.dumps(calls) for v in ("USB1", "H2", board.name, token, "USB_D+"))
+
+
+def test_iframe_graph_assembly():
+    html = (ROOT / "jlc-extension/iframe/index.html").read_text(encoding="utf-8")
+    assert all(
+        x in html
+        for x in (
+            "btnRailTopology",
+            "topologyWorkbenchPanel",
+            "TopologyWorkbench",
+            "topoGraphCanvas",
+            "topoCategory",
+            "btnTopoDirectory",
+            "EpWatermark.stampCanvasTile(ctx)",
+        )
+    )
+    if node := shutil.which("node"):
+        script = html.split("<script>", 1)[1].rsplit("</script>", 1)[0]
+        subprocess.run([node, "--check"], input=script, encoding="utf-8", check=True)

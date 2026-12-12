@@ -104,6 +104,7 @@
   if (typeof GndWorkbench !== 'undefined' && GndWorkbench && typeof GndWorkbench.bind === 'function') {
     GndWorkbench.bind();
   }
+  TopologyWorkbench.bind();
   if ($('chkHidePassed')) {
     $('chkHidePassed').checked = Boolean(state.hidePassed);
     $('chkHidePassed').addEventListener('change', (ev) => {
@@ -356,6 +357,7 @@
     store: AppStore,
     bus: Bus,
     eds: EDS,
+    topologyWorkbench: TopologyWorkbench,
     gndWorkbench: typeof GndWorkbench !== 'undefined' ? GndWorkbench : null,
     setTheme: (t) => applyTheme(t, false),
   };

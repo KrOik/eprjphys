@@ -1,0 +1,56 @@
+<section id="topologyWorkbenchPanel" class="topo-panel" aria-label="板级拓扑">
+  <header class="topo-bar">
+    <h2>板级拓扑</h2>
+    <span id="topoSource" class="topo-source">等待读取工程</span>
+    <button type="button" class="btn btn-xs" id="btnTopoFit" data-ep-track="topology_fit">适配视图</button>
+    <div class="topo-group" aria-label="导出报告">
+      <button type="button" class="btn btn-xs" id="btnTopoExportMd" data-ep-track="topology_export_md" disabled>导出 MD</button>
+      <button type="button" class="btn btn-xs" id="btnTopoExportCsv" data-ep-track="topology_export_csv" disabled>CSV</button>
+      <button type="button" class="btn btn-xs" id="btnTopoExportJson" data-ep-track="topology_export_json" disabled>JSON</button>
+    </div>
+    <button type="button" class="btn btn-primary" id="btnTopoExtract" data-ep-track="topology_extract">解析板级拓扑</button>
+  </header>
+  <div class="topo-bar topo-controls">
+    <div class="topo-group" id="topoModes" role="group" aria-label="拓扑视图">
+      <button type="button" class="btn" data-mode="all" aria-pressed="true">全板总览</button>
+      <button type="button" class="btn" data-mode="power" aria-pressed="false">电源树</button>
+      <button type="button" class="btn" data-mode="data" aria-pressed="false">数据流级联</button>
+      <button type="button" class="btn" data-mode="clock" aria-pressed="false">时钟与晶振</button>
+      <button type="button" class="btn" data-mode="query" aria-pressed="false">通路寻路</button>
+    </div>
+    <label><input type="checkbox" id="chkTopoPassSeries" checked> 穿透串联无源</label>
+    <select id="topoCategory" aria-label="按器件类目筛选"><option value="">全部类目</option></select>
+    <input type="search" id="topoSearchInput" aria-label="筛选器件、厂商、立创编号、网络或总线" placeholder="型号、位号、网络或编号">
+  </div>
+  <form class="topo-bar" id="topoQuery" hidden>
+    <label>起点 <input id="topoFromSelect" list="topoStarts" placeholder="器件或网络" required></label>
+    <datalist id="topoStarts"></datalist>
+    <span aria-hidden="true">→</span>
+    <label>终点 <select id="topoToSelect" required></select></label>
+    <label>最多 <select id="topoHops" aria-label="最大跳数"></select> 跳</label>
+    <label><input type="checkbox" id="topoPowerQuery"> 包含电源</label>
+    <button class="btn" type="submit" data-ep-track="topology_query">查找通路</button>
+  </form>
+  <div class="topo-kpis" id="topoMetrics"></div>
+  <div class="topo-workarea">
+    <div class="topo-graph">
+      <div class="topo-viewport">
+        <canvas id="topoGraphCanvas" aria-label="板级器件连接图"></canvas>
+        <div id="topoMessage" role="status" aria-live="polite">读取工程后，点击「解析板级拓扑」查看器件连接。</div>
+      </div>
+      <footer class="topo-bar">
+        <span id="topoZoom">100%</span>
+        <span class="topo-key power">电源</span><span class="topo-key data">数据</span><span class="topo-key clock">时钟</span>
+        <span>滚轮缩放 · 拖动平移 · 双击定位</span>
+      </footer>
+    </div>
+    <aside class="topo-inspector" aria-label="通路与端口">
+      <div class="topo-bar"><h3 id="topoListTitle">级联通路</h3><span id="topoListCount"></span>
+        <button type="button" class="btn btn-xs" id="btnTopoDirectory" data-ep-track="topology_directory" aria-pressed="false">器件目录</button></div>
+      <div id="topoPaths"></div>
+      <div class="topo-bar"><h3>选择详情</h3><button type="button" class="btn btn-xs" id="btnTopoLocate" data-ep-track="topology_locate" disabled>在 EDA 定位</button></div>
+      <div id="topoDetails"></div>
+      <details data-eds-tech><summary>解析详情</summary><div id="topoTech"></div></details>
+    </aside>
+  </div>
+</section>
