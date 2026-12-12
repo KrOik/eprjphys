@@ -37,6 +37,13 @@
         <span class="eds-rail-label">趋势</span>
         <span class="eds-rail-badge" id="railBadgeAnalytics"></span>
       </button>
+      <button class="eds-rail-item" id="btnRailGndReturn" type="button" aria-pressed="false" title="铜层 GND 地回流与噪声扫描独立面板（Alt+6）" aria-label="地回流分析">
+        <span class="eds-rail-icon" aria-hidden="true">
+          <svg viewBox="0 0 16 16"><path d="M8 2v4M3 6h10M4.8 9h6.4M6.6 12h2.8M2 14.5l3-2 2.5 1.5 3-3 3.5 2"/></svg>
+        </span>
+        <span class="eds-rail-label">地回流</span>
+        <span class="eds-rail-badge" id="railBadgeGndReturn"></span>
+      </button>
       <button class="eds-rail-item" id="btnRailRules" type="button" title="设计规则配置" aria-label="设计规则">
         <span class="eds-rail-icon" aria-hidden="true">
           <svg viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/><circle cx="5.5" cy="4" r="1.5"/><circle cx="10.5" cy="8" r="1.5"/><circle cx="6.5" cy="12" r="1.5"/></svg>
@@ -128,6 +135,9 @@
         <div class="eds-inspector-body" id="edsInspectorBody"></div>
       </div>
     </aside>
+
+    <!-- Independent Full-Width Copper GND Return & Noise Scan Workbench -->
+@@include html/gnd_workbench.html
   </div>
 
   <!-- Zone 5: Bottom StatusBar (22px, Meta 11px only) -->

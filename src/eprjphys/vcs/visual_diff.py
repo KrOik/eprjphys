@@ -25,11 +25,18 @@ Layering: imports stdlib + ``eprjphys.report.design_tokens`` +
 from __future__ import annotations
 
 import html
+import importlib.metadata
 import json
 import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from eprjphys.core.telemetry import get_install_fingerprint
+from eprjphys.core.watermark import (
+    WatermarkPayload,
+    build_payload,
+    embed_html_watermark,
+)
 from eprjphys.report.design_tokens import EDS_TOKENS_CSS
 from eprjphys.vcs.metric_catalog import (
     CATALOG,
@@ -38,6 +45,31 @@ from eprjphys.vcs.metric_catalog import (
     quality_direction,
 )
 from eprjphys.vcs.semantic_diff import render_ecn_csv
+
+_DEFAULT_BUILD_STAMP: str = "0.1.0"
+
+
+def _resolve_build_stamp() -> str:
+    try:
+        ver = importlib.metadata.version("eprjphys").strip()
+        if ver:
+            return ver
+    except Exception:
+        pass
+    return _DEFAULT_BUILD_STAMP
+
+
+def _build_visual_diff_watermark_payload() -> WatermarkPayload:
+    try:
+        install_fp = get_install_fingerprint()
+    except Exception:
+        install_fp = "00000000"
+    return build_payload(
+        surface="visual_diff",
+        carrier="screen_tile",
+        install_fp=install_fp,
+        build_stamp=_resolve_build_stamp(),
+    )
 
 __all__ = [
     "render_qor_sparklines_svg",
@@ -617,7 +649,7 @@ def render_visual_diff_html(
     )
     embedded_json = _safe_json_for_script(viewer_data)
 
-    return _HTML_TEMPLATE.format(
+    rendered = _HTML_TEMPLATE.format(
         title=safe_title,
         base_rev=base_rev_txt,
         head_rev=head_rev_txt,
@@ -636,6 +668,13 @@ def render_visual_diff_html(
         eds_tokens_css=EDS_TOKENS_CSS,
         css=_WORKBENCH_CSS,
         js=_WORKBENCH_JS,
+    )
+    return embed_html_watermark(
+        rendered,
+        _build_visual_diff_watermark_payload(),
+        inject_overlay=True,
+        inject_copy_guard=True,
+        inject_text_zw=True,
     )
 
 
@@ -2623,9 +2662,12 @@ _WORKBENCH_JS = r"""
     triggerDownload("eprjphys-ecn-diff.csv", DATA.ecn_csv || "", "text/csv;charset=utf-8");
   });
   document.getElementById("btn-export-json").addEventListener("click", () => {
+    const out = (window.__epWatermarkSpec && window.__epWatermarkSpec.seal)
+      ? Object.assign({}, DATA, { integrity_seal: window.__epWatermarkSpec.seal })
+      : DATA;
     triggerDownload(
       "eprjphys-semantic-diff.json",
-      JSON.stringify(DATA, null, 2),
+      JSON.stringify(out, null, 2),
       "application/json;charset=utf-8"
     );
   });

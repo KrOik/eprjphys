@@ -184,6 +184,9 @@
       btn.title = '切换到铜层: ' + item.layer;
       btn.addEventListener('click', () => {
         state.activeLayer = item.layer;
+        if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
+          EpTelemetry.recordCanvasInteraction('heatmap', 'layer');
+        }
         renderLayerTabs();
         renderHeatmap();
       });
@@ -240,7 +243,26 @@
 
   let pcbEngineInstance = null;
   let pcbEngineBoundCanvas = null;
+  let heatmapTelemetryBoundCanvas = null;
   let pcbSceneInFlightToken = null;
+
+  function bindHeatmapTelemetryOnce(canvas) {
+    if (!canvas || heatmapTelemetryBoundCanvas === canvas || typeof canvas.addEventListener !== 'function') return;
+    heatmapTelemetryBoundCanvas = canvas;
+    canvas.addEventListener('click', () => {
+      if (pcbEngineInstance && typeof pcbEngineInstance.wasRecentDrag === 'function' && pcbEngineInstance.wasRecentDrag()) {
+        return;
+      }
+      if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
+        EpTelemetry.recordCanvasInteraction('heatmap', 'click');
+      }
+    });
+    canvas.addEventListener('wheel', () => {
+      if (!state.pcbScene && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
+        EpTelemetry.recordCanvasInteraction('heatmap', 'zoom');
+      }
+    }, { passive: true });
+  }
 
   function getPcbCanvasEngine() {
     if (typeof PcbCanvasEngine === 'undefined' || !PcbCanvasEngine) return null;
@@ -248,6 +270,9 @@
       pcbEngineInstance = PcbCanvasEngine.create();
     }
     const canvas = $('heatmapCanvas');
+    if (canvas) {
+      bindHeatmapTelemetryOnce(canvas);
+    }
     if (canvas && pcbEngineBoundCanvas !== canvas) {
       pcbEngineBoundCanvas = canvas;
       pcbEngineInstance.bindInteractions(canvas, {
@@ -349,6 +374,9 @@
     if (!engine) return;
     const rect = canvas && canvas.parentElement ? canvas.parentElement.getBoundingClientRect() : null;
     engine.resetView(rect ? rect.width : undefined, rect ? rect.height : undefined);
+    if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
+      EpTelemetry.recordCanvasInteraction('heatmap', 'zoom');
+    }
     scheduleHeatmapRender();
   }
 
@@ -357,6 +385,9 @@
     if (!engine || !Number.isFinite(Number(xMm)) || !Number.isFinite(Number(yMm))) return;
     if (typeof engine.focusPoint === 'function') {
       engine.focusPoint(Number(xMm), Number(yMm), spanMm || 12.0);
+      if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
+        EpTelemetry.recordCanvasInteraction('heatmap', 'zoom');
+      }
       scheduleHeatmapRender();
     }
   }
@@ -681,6 +712,9 @@
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText('点击「同步并检查」后，此处将展示 PCB 铜层与压降电流分布', cw / 2, ch / 2);
+      if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.stampCanvasTile === 'function') {
+        EpWatermark.stampCanvasTile(ctx, cw, ch);
+      }
       return;
     }
 
@@ -697,6 +731,9 @@
       ctx.fillText(msg, cw / 2, ch / 2);
       $('legendMin').textContent = '--';
       $('legendMax').textContent = '--';
+      if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.stampCanvasTile === 'function') {
+        EpWatermark.stampCanvasTile(ctx, cw, ch);
+      }
       return;
     }
 
@@ -952,6 +989,10 @@
       ctx.strokeStyle = theme.accentOn;
       ctx.stroke();
       ctx.restore();
+    }
+
+    if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.stampCanvasTile === 'function') {
+      EpWatermark.stampCanvasTile(ctx, cw, ch);
     }
   }
 

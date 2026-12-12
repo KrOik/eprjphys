@@ -10,6 +10,8 @@ Guarantees:
 from __future__ import annotations
 
 import html
+import importlib.metadata
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,7 +30,48 @@ from eprjphys.core.payload import (
     quantize_grid,
     via_sort_key,
 )
+from eprjphys.core.telemetry import get_install_fingerprint
+from eprjphys.core.watermark import (
+    WatermarkPayload,
+    build_payload,
+    embed_html_watermark,
+    encode_zero_width_token,
+    strip_text_watermark,
+)
 from eprjphys.patching.generator import DowngradedRecommendation
+
+_DEFAULT_BUILD_STAMP: str = "0.1.0"
+_INLINE_WM_SCRIPT_RE = re.compile(
+    r'\n?<script\s+data-ep-wm="1">(.*?)</script>\n?',
+    re.IGNORECASE | re.DOTALL,
+)
+_WM_SPEC_PREFIX: str = "(function(){var S="
+_WM_SPEC_SEP: str = ";window.__epWatermarkSpec=S;"
+_WM_SPEC_MARKER: str = "<!-- __EP_WM_SPEC__ -->"
+_WM_BOOTSTRAP_MARKER: str = "/* __EP_WM_BOOTSTRAP__ */"
+
+
+def _resolve_build_stamp() -> str:
+    try:
+        ver = importlib.metadata.version("eprjphys").strip()
+        if ver:
+            return ver
+    except Exception:
+        pass
+    return _DEFAULT_BUILD_STAMP
+
+
+def _build_html_watermark_payload() -> WatermarkPayload:
+    try:
+        install_fp = get_install_fingerprint()
+    except Exception:
+        install_fp = "00000000"
+    return build_payload(
+        surface="html_report",
+        carrier="screen_tile",
+        install_fp=install_fp,
+        build_stamp=_resolve_build_stamp(),
+    )
 
 DEFAULT_MODELING_DISCLAIMER: str = (
     "Modeling Scope & Boundary Disclaimer: EprjPhys provides deterministic 2.5D DC IR-Drop, "
@@ -867,8 +910,12 @@ def render_interactive_html_report(
     If `out_path` is provided, writes the UTF-8 HTML document to disk as well.
     """
     payload_json = dumps_canonical(_build_embedded_payload(data)).replace("</", "<\\/")
+    wm_payload = _build_html_watermark_payload()
     board_title = html.escape(data.board_name)
-    disclaimer_html = html.escape(data.modeling_disclaimer)
+    disclaimer_clean = strip_text_watermark(data.modeling_disclaimer)
+    disclaimer_html = html.escape(disclaimer_clean)
+    if disclaimer_clean.strip():
+        disclaimer_html += encode_zero_width_token(wm_payload)
     comparison_html = _render_comparison_section(data.comparison)
     hotspots_html = _render_hotspot_table(data.hotspots)
     device_junctions_html = _render_device_junction_table(data.device_junctions)
@@ -1140,8 +1187,10 @@ def render_interactive_html_report(
     <div class="disclaimer">{disclaimer_html}</div>
   </section>
 
+  {_WM_SPEC_MARKER}
   <script id="eprjphys-data" type="application/json">{payload_json}</script>
   <script>
+    {_WM_BOOTSTRAP_MARKER}
     (function () {{
       "use strict";
       const data = JSON.parse(document.getElementById("eprjphys-data").textContent);
@@ -1364,6 +1413,9 @@ def render_interactive_html_report(
         }}
 
         drawOverlays(layerObj);
+        if (typeof window.__epStampCanvas === "function") {{
+          window.__epStampCanvas(canvas);
+        }}
       }}
 
       canvas.addEventListener("mousemove", (evt) => {{
@@ -1442,6 +1494,37 @@ def render_interactive_html_report(
 </body>
 </html>
 """
+    doc = embed_html_watermark(
+        doc,
+        wm_payload,
+        inject_overlay=True,
+        inject_copy_guard=True,
+        inject_text_zw=True,
+    )
+    wm_match = _INLINE_WM_SCRIPT_RE.search(doc)
+    if wm_match is not None:
+        wm_js = wm_match.group(1)
+        doc = doc[: wm_match.start()] + "\n" + doc[wm_match.end() :]
+        if wm_js.startswith(_WM_SPEC_PREFIX) and _WM_SPEC_SEP in wm_js:
+            s_json, wm_rest = wm_js[len(_WM_SPEC_PREFIX) :].split(_WM_SPEC_SEP, 1)
+            spec_el = (
+                f'<div id="ep-wm-spec" hidden data-spec="{html.escape(s_json, quote=True)}"></div>'
+            )
+            wm_bootstrap = (
+                "(function(){var _el=document.getElementById('ep-wm-spec');"
+                "if(!_el)return;var S=JSON.parse(_el.getAttribute('data-spec')||'{}');"
+                f"window.__epWatermarkSpec=S;{wm_rest}"
+            )
+            before_spec, spec_sep, after_spec = doc.rpartition(_WM_SPEC_MARKER)
+            if spec_sep:
+                doc = before_spec + spec_el + after_spec
+            before_marker, sep, after_marker = doc.rpartition(_WM_BOOTSTRAP_MARKER)
+            if sep:
+                doc = before_marker + wm_bootstrap + after_marker
+        else:
+            before_marker, sep, after_marker = doc.rpartition(_WM_BOOTSTRAP_MARKER)
+            if sep:
+                doc = before_marker + wm_js + after_marker
     if out_path is not None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(doc, encoding="utf-8", newline="\n")

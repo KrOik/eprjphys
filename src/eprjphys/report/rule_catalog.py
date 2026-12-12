@@ -34,6 +34,10 @@ TEMP_RISE_ERROR_C: float = 45.0
 VIA_LOAD_WARN_PCT: float = 80.0
 VIA_LOAD_ERROR_PCT: float = 100.0
 RETURN_PATH_ERROR_SCORE: float = 5.0
+GND_NOISE_ANALOG_WARN_MV: float = 10.0
+GND_NOISE_ANALOG_ERROR_MV: float = 25.0
+GND_NOISE_DIGITAL_WARN_MV: float = 30.0
+GND_NOISE_DIGITAL_ERROR_MV: float = 60.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +192,41 @@ _PHYSICS_RULES: tuple[RuleInfo, ...] = (
         why="差分线分开走的部分失去了抗干扰能力，阻抗也会变。",
         fix_hint="让两根差分线全程保持相同间距并排走线。",
     ),
+    RuleInfo(
+        code="GND_NOISE_BOUNCE",
+        name="敏感端地弹噪声",
+        group="信号",
+        unit="mV",
+        warn_limit=GND_NOISE_ANALOG_WARN_MV,
+        error_limit=GND_NOISE_ANALOG_ERROR_MV,
+        limit_text=(
+            f"模拟敏感端 ≥{GND_NOISE_ANALOG_ERROR_MV:g} mV 为严重，"
+            f"≥{GND_NOISE_ANALOG_WARN_MV:g} mV 为警告（数字端 30 / 60 mV）"
+        ),
+        why=(
+            "开关电源或高速驱动回流经过公共铜皮阻抗与过孔电感，"
+            "会在相邻模拟/时钟参考地引脚上叠加共阻抗噪声电压。"
+        ),
+        fix_hint=(
+            "在攻击源与敏感端之间补充 GND 缝合过孔、避开地平面缝隙，"
+            "并在开关回流环路就近布置低感退耦电容。"
+        ),
+    ),
+    RuleInfo(
+        code="GND_PLANE_ANTIRESONANCE",
+        name="地平面反谐振阻抗峰",
+        group="信号",
+        unit="mΩ",
+        limit_text="宽频段内应避免去耦回路与平面电容形成高 Q 反谐振尖峰",
+        why=(
+            "去耦电容串联电感与板级层间分布电容并联谐振时，"
+            "局部地平面阻抗会急剧抬升，放大特定频点的地弹与辐射。"
+        ),
+        fix_hint=(
+            "混合搭配不同容值/小封装退耦电容并缩短过孔引出长度，"
+            "在谐振热点处增加层间地缝合过孔降低 Q 值。"
+        ),
+    ),
 )
 
 
@@ -331,6 +370,10 @@ __all__ = [
     "CATEGORY_RULE_CODES",
     "CURRENT_DENSITY_ERROR_A_MM2",
     "CURRENT_DENSITY_WARN_A_MM2",
+    "GND_NOISE_ANALOG_ERROR_MV",
+    "GND_NOISE_ANALOG_WARN_MV",
+    "GND_NOISE_DIGITAL_ERROR_MV",
+    "GND_NOISE_DIGITAL_WARN_MV",
     "IR_DROP_ERROR_PCT",
     "IR_DROP_WARN_PCT",
     "RETURN_PATH_ERROR_SCORE",

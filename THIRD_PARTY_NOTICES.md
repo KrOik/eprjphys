@@ -1,9 +1,12 @@
 # Third-Party Notices
 
-This project adapts 2D PCB canvas rendering concepts and architectural patterns
+This project adapts 2D PCB canvas rendering concepts, implicit blind
+watermarking algorithms, and zero-PII telemetry architecture/protocol patterns
 from the following open-source software projects. All external URLs and
 upstream attributions are recorded in this file; the bundled offline iframe UI
-contains zero external network links.
+(`jlc-extension/iframe/index.html`) and standalone HTML reports contain zero
+external network links, and the Python engine adapts these algorithms using
+Python standard library + NumPy without adding new runtime PyPI dependencies.
 
 ---
 
@@ -75,4 +78,461 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+---
+
+## 3. blind_watermark
+
+- **Upstream Repository**: https://github.com/guofei9987/blind_watermark
+- **License**: MIT License
+- **Usage in EprjPhys**: Algorithmic foundation for the 2D Haar DWT + block
+  DCT + SVD quantization index modulation (QIM) blind image watermarking codec
+  and periodic frequency-domain tile modulation implemented in pure NumPy +
+  Python stdlib (`zlib`/`struct`) in `src/eprjphys/core/watermark.py`
+  (`embed_dwt_dct_svd_rgba`, `extract_dwt_dct_svd`, `embed_screen_tile_rgba`,
+  `extract_screen_watermark`), enabling blind extraction without original
+  reference images and without `PIL`/`cv2`/`scipy.fft` dependencies.
+
+```text
+MIT License
+
+Copyright (c) 2019-2025 Guofei (guofei9987) and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+---
+
+## 4. invisible-watermark
+
+- **Upstream Repository**: https://github.com/ShieldMnt/invisible-watermark
+- **License**: MIT License
+- **Usage in EprjPhys**: Algorithmic inspiration for the YUV luminance-channel
+  DWT-DCT-SVD blind watermarking pipeline (keyed block shuffling, singular-value
+  quantization embedding, and blind decoding without the source image) adapted
+  into `src/eprjphys/core/watermark.py` for exported heatmaps, PNG images, and
+  extension assets (`images/logo.png`).
+
+```text
+MIT License
+
+Copyright (c) 2020-2025 ShieldMnt and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+---
+
+## 5. text_blind_watermark
+
+- **Upstream Repository**: https://github.com/guofei9987/text_blind_watermark
+- **License**: MIT License
+- **Usage in EprjPhys**: Algorithmic inspiration for invisible zero-width blind
+  text watermarking (keyed bit-stream encoding, invisible delimiter framing,
+  and substring-resilient blind extraction across Markdown, HTML, CSV, and
+  clipboard copy-paste workflows) adapted into `src/eprjphys/core/watermark.py`
+  (`weave_text_watermark`, `extract_text_watermark`) and
+  `jlc-extension/iframe/src/js/telemetry_watermark.js`.
+
+```text
+MIT License
+
+Copyright (c) 2020-2025 Guofei (guofei9987) and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+---
+
+## 6. stegcloak
+
+- **Upstream Repository**: https://github.com/KuroLabs/stegcloak
+- **License**: MIT License
+- **Usage in EprjPhys**: Architectural inspiration for keyed stream whitening
+  and compact invisible Unicode codepoint encoding (mapping authenticated
+  128-bit `EPWM v1` frames into Unicode Variation Selectors Supplement
+  `U+E0100`–`U+E010F` framed by Word Joiner `U+2060`) in
+  `src/eprjphys/core/watermark.py` and
+  `jlc-extension/iframe/src/js/telemetry_watermark.js` so copied report excerpts
+  preserve provenance cleanly across editors, browsers, and chat tools.
+
+```text
+MIT License
+
+Copyright (c) 2020-2025 KuroLabs and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+---
+
+## 7. watermark-js-plus
+
+- **Upstream Repository**: https://github.com/zhensherlock/watermark-js-plus
+- **License**: MIT License
+- **Usage in EprjPhys**: Architectural inspiration for the tamper-resistant
+  full-viewport repeating watermark overlay (`position: fixed; inset: 0;
+  pointer-events: none` Data-URI tile backdrop protected by `MutationObserver`
+  against DOM deletion or attribute tampering) adapted as a 100% offline,
+  zero-external-link module in `jlc-extension/iframe/src/js/telemetry_watermark.js`,
+  `src/eprjphys/report/html_report.py`, and `src/eprjphys/vcs/visual_diff.py`.
+
+```text
+MIT License
+
+Copyright (c) 2022-2025 zhensherlock and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+---
+
+## 8. PostHog (`posthog-python` & `posthog-js-lite`)
+
+- **Upstream Repositories**:
+  - https://github.com/PostHog/posthog-python
+  - https://github.com/PostHog/posthog-js-lite
+- **License**: MIT License
+- **Usage in EprjPhys**: Architectural inspiration for non-blocking batched
+  event capture, bounded local spooling/flushing, exponential backoff retry,
+  and the PostHog `/batch/` JSON wire protocol implemented in pure Python
+  stdlib (`src/eprjphys/core/telemetry.py`) and the loopback-only frontend
+  collector (`jlc-extension/iframe/src/js/telemetry_watermark.js`).
+
+```text
+MIT License
+
+Copyright (c) 2020-2025 PostHog, Inc. and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+---
+
+## 9. Umami
+
+- **Upstream Repository**: https://github.com/umami-software/umami
+- **License**: MIT License
+- **Usage in EprjPhys**: Architectural inspiration for cookieless, privacy-first,
+  zero-PII interaction telemetry and the `/api/send` custom-event HTTP payload
+  adapter implemented in `src/eprjphys/core/telemetry.py` (`TelemetryExporter`
+  `umami` provider).
+
+```text
+MIT License
+
+Copyright (c) 2020-2025 Umami Software, Inc. and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+---
+
+## 10. OpenTelemetry Python & OTLP Specification
+
+- **Upstream Repositories**:
+  - https://github.com/open-telemetry/opentelemetry-python
+  - https://github.com/open-telemetry/opentelemetry-proto
+- **License**: Apache License, Version 2.0
+- **Usage in EprjPhys**: Wire-format specification and structured telemetry
+  attribute semantics for the stdlib OTLP/HTTP JSON (`POST /v1/logs`
+  `resourceLogs`) exporter adapter in `src/eprjphys/core/telemetry.py`
+  (`TelemetryExporter` `otlp` provider).
+
+```text
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code, and issue
+      tracking systems that are managed by or on behalf of the Licensor for
+      the purpose of discussing and improving the Work, but excluding
+      communication that is conspicuously marked or otherwise designated in
+      writing by the Licensor as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated into the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and Derivative Works thereof in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims strictly
+      benefited by the Work when combined with the Work in Source or Object
+      form, and where such license shall not apply to any combinations
+      which include the Work and other software components. If You institute
+      patent litigation against any entity (including a cross-claim or
+      counterclaim in a lawsuit) alleging that the Work or a Contribution
+      incorporated within the Work constitutes direct or indirect patent
+      infringement, then any patent licenses granted to You under this
+      License shall terminate as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License and this License must
+          be prominently displayed in the License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright notices, patent notices,
+          trademark notices, and other legal notices from the Source form
+          of the Work, excluding those notices that do not pertain to any
+          part of the Work; and
+
+      (d) If the Work includes a "NOTICE" file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the NOTICE file, in a single location
+          within a Derivative Work, in the same place as the NOTICE file
+          within the Work, unless a specific place is required by law or
+          agreement, in subsequent versions of the Work. The contents of
+          the NOTICE file are for informational purposes only and do not
+          modify the License. You may add Your own copyright notices within
+          the NOTICE file, within a Derivative Work, alongside or behind
+          the NOTICE file, if such additional notices are not intended to
+          modify the License.
+
+      You may add Your own copyright notices within Your own Derivative
+      Works, provided that such additional notices cannot be reasonably
+      inferred to modify the License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to Licensor for inclusion in the Work shall be under the
+      terms and conditions of this License, without any terms or
+      conditions. Notwithstanding the above, nothing herein shall supersede
+      or modify the terms and conditions of any separate terms of agreement
+      between You and Licensor.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the
+      Licensor, except as required for reasonable and necessary use in
+      describing the origin of the Work and reproducing the content of
+      the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contribution) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions granted under
+      this License.
+
+   8. Limitation of Liability. In no event and under no operating
+      system, whether in contract, tort (including negligence), or
+      otherwise, unless required by applicable law or agreed to in writing,
+      shall any Contributor be liable to You for any damages, including any
+      direct, indirect, special, incidental, or consequential damages of
+      any character arising as a result of this License or out of the use
+      or inability to use the Work (including but not limited to damages for
+      loss of goodwill, work stoppage, computer failure or malfunction, or
+      any and all other commercial damages or losses), even if such
+      Contributor has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Liability. While redistributing the Work or
+      Derivative Works thereof, You may choose to offer, and charge a fee
+      for, acceptance of support, utility, or other liabilities. However,
+      in accepting such obligations, You may act only on Your own behalf
+      and on Your own responsibility, and not on behalf of any other
+      Contributor, and only if You agree to indemnify, defend, and hold
+      each Contributor and Licensor harmless from any liability incurred
+      by, or claims asserted against, such Contributor or Licensor by
+      reason of your accepting any such warranty or liability.
+
+   END OF TERMS AND CONDITIONS
+
+   Copyright (c) OpenTelemetry Authors
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
 ```

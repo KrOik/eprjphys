@@ -191,13 +191,16 @@
       rail.querySelectorAll('.eds-rail-item[data-ws]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const ws = btn.getAttribute('data-ws');
+          if (typeof GndWorkbench !== 'undefined' && GndWorkbench && GndWorkbench.isOpen()) {
+            GndWorkbench.close();
+          }
           if (ws) Router.navigate(ws);
         });
       });
     }
 
     // Esc closes the connect drawer even while focus is inside one of its inputs;
-    // Alt+1..5 switches workspaces (bare digits are left alone so typing is never hijacked).
+    // Alt+1..5 switches workspaces, Alt+6 opens the independent GND return workbench.
     document.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
         const backdrop = $('edsConnectBackdrop');
@@ -213,7 +216,13 @@
       const idx = Number(m[1]) - 1;
       if (idx < WS_ORDER.length) {
         ev.preventDefault();
+        if (typeof GndWorkbench !== 'undefined' && GndWorkbench && GndWorkbench.isOpen()) {
+          GndWorkbench.close();
+        }
         Router.navigate(WS_ORDER[idx]);
+      } else if (idx === WS_ORDER.length && typeof GndWorkbench !== 'undefined' && GndWorkbench) {
+        ev.preventDefault();
+        GndWorkbench.open();
       }
     });
 

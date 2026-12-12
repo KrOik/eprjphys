@@ -72,11 +72,31 @@ _POWER_NET_RE = re.compile(
 # Differential-pair naming families, evaluated in priority order.
 # Each regex exposes groups ``pre`` (pair base), ``pol`` (polarity token), ``suf`` (lane digits).
 _DIFF_FAMILIES: tuple[tuple[str, re.Pattern[str], str, str], ...] = (
-    # D+/D-, LVDS_CLK+/LVDS_CLK-
-    ("pm_sign", re.compile(r"^(?P<pre>.+?)(?P<pol>[+-])(?P<suf>)$"), "+", "-"),
-    # USB_DP/USB_DM, DP/DM, USB_DP1/USB_DM1
+    # D+/D-, USB_D+/USB_D-, D+1/D-1, LVDS_CLK+/LVDS_CLK-
+    ("pm_sign", re.compile(r"^(?P<pre>.+?)(?P<pol>[+-])(?P<suf>(?:[_\-.]?\d+)?)$"), "+", "-"),
+    # D_PLUS/D_MINUS, DATA_PLUS/DATA_MINUS
+    (
+        "plus_minus",
+        re.compile(
+            r"^(?P<pre>.+?[_\-.]?)(?P<pol>PLUS|MINUS)(?P<suf>(?:[_\-.]?\d+)?)$",
+            re.I,
+        ),
+        "PLUS",
+        "MINUS",
+    ),
+    # D_POS/D_NEG, USB_POS/USB_NEG
+    (
+        "pos_neg",
+        re.compile(
+            r"^(?P<pre>.+?[_\-.]?)(?P<pol>POS|NEG)(?P<suf>(?:[_\-.]?\d+)?)$",
+            re.I,
+        ),
+        "POS",
+        "NEG",
+    ),
+    # USB_DP/USB_DM, DP/DM, UDP/UDM, HSDP/HSDM, USB_DP1/USB_DM1
     ("dp_dm", re.compile(r"^(?P<pre>.*D)(?P<pol>[PM])(?P<suf>\d*)$", re.I), "P", "M"),
-    # _P/_N, TXP/TXN, RXP/RXN, _DP/_DN, CLKP/CLKN
+    # _P/_N, D_P/D_N, DP/DN, TXP/TXN, RXP/RXN, _DP/_DN, CLKP/CLKN
     (
         "p_n",
         re.compile(
@@ -88,16 +108,35 @@ _DIFF_FAMILIES: tuple[tuple[str, re.Pattern[str], str, str], ...] = (
     ),
 )
 
-_USB_TOKEN_RE = re.compile(r"USB|SSTX|SSRX", re.I)
+_USB_TOKEN_RE = re.compile(r"USB|SSTX|SSRX|OTG|HSDP|HSDM|(?:^|[_\-.])UD(?:[PMN+\-]|_[PN])", re.I)
 _HUNDRED_OHM_TOKEN_RE = re.compile(
     r"ETH|RGMII|SGMII|HDMI|PCIE|MIPI|LVDS|CSI|DSI|DDR|SERDES", re.I
 )
-# Bare USB 2.0 data pair names: "D" (from D+/D-), "DP/DM", "D+/D-", "<prefix>_D".
-_USB_DATA_PAIR_RE = re.compile(r"^(?:.*[_\-])?D$|^D[P+]/D[M\-]$", re.I)
-_USB_DP_SUFFIX_RE = re.compile(r"(?:^|[_\-.\d])DP\d*$", re.I)
-_USB_DM_SUFFIX_RE = re.compile(r"(?:^|[_\-.\d])DM\d*$", re.I)
-_USB_DPLUS_SUFFIX_RE = re.compile(r"(?:^|[_\-.\d])D\+$", re.I)
-_USB_DMINUS_SUFFIX_RE = re.compile(r"(?:^|[_\-.\d])D-$", re.I)
+# Bare USB 2.0 data pair names: "D" (from D+/D-), "DP/DM", "DP/DN", "D_P/D_N", "<prefix>_D".
+_USB_DATA_PAIR_RE = re.compile(
+    r"^(?:.*[_\-.])?U?D\d*$|^U?D[P+]/U?D[MN\-]$|^U?D_P/U?D_N$",
+    re.I,
+)
+_USB_DP_SUFFIX_RE = re.compile(r"(?:^|[_\-.\d])U?D(?:_?P|_?PLUS|_?POS)\d*$", re.I)
+_USB_DM_SUFFIX_RE = re.compile(r"(?:^|[_\-.\d])U?D(?:_?[MN]|_?MINUS|_?NEG)\d*$", re.I)
+_USB_DPLUS_SUFFIX_RE = re.compile(r"(?:^|[_\-.\d])U?D\+(?:[_\-.]?\d+)?$", re.I)
+_USB_DMINUS_SUFFIX_RE = re.compile(r"(?:^|[_\-.\d])U?D-(?:[_\-.]?\d+)?$", re.I)
+
+# Component/footprint topology hints for non-regex differential pair & target-Z inference.
+_USB_COMPONENT_RE = re.compile(
+    r"USB|TYPE[\-_ ]?C|USBC|CH34[0-9]|CP210[0-9]|FT232|FT2232|FT4232|PL2303|"
+    r"USBLC6|TUSB|FE1\.1|SL2\.1|GL850|VL817|TJA_NONE",
+    re.I,
+)
+_TYPEC_COMPONENT_RE = re.compile(r"TYPE[\-_ ]?C|USB[\-_ ]?C\b", re.I)
+_HUNDRED_OHM_COMPONENT_RE = re.compile(
+    r"RJ45|HR911105|LAN87\d\d|W5500|RTL82\d\d|DP83848|HDMI|MIPI|LVDS|PCIE|SATA",
+    re.I,
+)
+_TYPEC_AUX_NET_RE = re.compile(
+    r"(?:^|[_\-.])(?:CC[12]|SBU[12]|VBUS|ID|SHIELD|SHELL)(?:$|[_\-.\d])",
+    re.I,
+)
 # Active-low DC control nets ending in _N without a _P differential partner.
 _ACTIVE_LOW_CONTROL_NET_RE = re.compile(
     r"(?:^|[_\-\s/])(?:EN|RST|RESET|INT|IRQ|CS|FAULT|PG|SHDN|ALERT|WP|OE)\d*_N$",
@@ -1346,20 +1385,212 @@ def _is_active_low_control_net(net: str) -> bool:
     return bool(_ACTIVE_LOW_CONTROL_NET_RE.search(net.strip()))
 
 
+def _component_descriptor(comp: Any) -> str:
+    return " ".join(
+        str(getattr(comp, attr, "") or "")
+        for attr in ("refdes", "value", "footprint", "footprint_name", "part_class")
+    )
+
+
+def _shared_components_for_pair(
+    board: BoardGeometry, pos_net: str, neg_net: str
+) -> list[Any]:
+    pos_refs = {p.refdes for p in board.pads if p.net == pos_net and p.refdes}
+    neg_refs = {p.refdes for p in board.pads if p.net == neg_net and p.refdes}
+    shared = pos_refs & neg_refs
+    if not shared:
+        return []
+    return [c for c in board.components if c.refdes in shared]
+
+
+def _pair_is_geometrically_coupled(
+    segs_a: Sequence[TraceSegment],
+    segs_b: Sequence[TraceSegment],
+    *,
+    min_length_mm: float = 2.0,
+    min_ratio: float = 0.60,
+    min_len_symmetry: float = 0.65,
+) -> bool:
+    """Return True when two routed nets run closely in parallel on a shared layer."""
+    if not segs_a or not segs_b:
+        return False
+    len_a = sum(_seg_length(s) for s in segs_a)
+    len_b = sum(_seg_length(s) for s in segs_b)
+    short_len = min(len_a, len_b)
+    long_len = max(len_a, len_b)
+    if short_len < min_length_mm or long_len <= 1e-6 or (short_len / long_len) < min_len_symmetry:
+        return False
+
+    short_segs, other_segs = (segs_a, segs_b) if len_a <= len_b else (segs_b, segs_a)
+    other_by_layer: dict[str, tuple[STRtree, list[float]]] = {}
+    by_ly_lines: dict[str, list[LineString]] = {}
+    by_ly_widths: dict[str, list[float]] = {}
+    for seg in other_segs:
+        if _seg_length(seg) <= 1e-6:
+            continue
+        by_ly_lines.setdefault(seg.layer, []).append(LineString([seg.start_mm, seg.end_mm]))
+        by_ly_widths.setdefault(seg.layer, []).append(seg.width_mm)
+    for ly, lines in by_ly_lines.items():
+        other_by_layer[ly] = (STRtree(lines), by_ly_widths[ly])
+
+    total_w = 0.0
+    coupled_w = 0.0
+    for seg in short_segs:
+        length = _seg_length(seg)
+        if length <= 1e-6:
+            continue
+        samples = _sample_segment(seg, length)
+        partner = other_by_layer.get(seg.layer)
+        max_gap = max(3.5 * seg.width_mm, 0.8)
+        window = max_gap + seg.width_mm + 0.5
+        nearest_idx: dict[int, tuple[int, float]] = {}
+        if partner is not None:
+            pts = [Point(x, y) for x, y, _ in samples]
+            idx_arr, dist_arr = partner[0].query_nearest(
+                pts, max_distance=window, return_distance=True, all_matches=False
+            )
+            for q_idx, g_idx, d_val in zip(idx_arr[0], idx_arr[1], dist_arr, strict=True):
+                qi = int(q_idx)
+                dv = float(d_val)
+                prev = nearest_idx.get(qi)
+                if prev is None or dv < prev[1]:
+                    nearest_idx[qi] = (int(g_idx), dv)
+        for qi, (_, _, weight) in enumerate(samples):
+            total_w += weight
+            hit = nearest_idx.get(qi)
+            if hit is not None and partner is not None:
+                pw = partner[1][hit[0]]
+                gap = hit[1] - 0.5 * (seg.width_mm + pw)
+                if 0.03 <= gap <= max_gap:
+                    coupled_w += weight
+    return total_w > 0.0 and (coupled_w / total_w) >= min_ratio
+
+
+def detect_topology_diff_pairs(
+    board: BoardGeometry,
+    traces_by_net: dict[str, list[TraceSegment]],
+    already_paired: set[str],
+) -> list[tuple[str, str, str]]:
+    """Discover differential pairs without relying on net-name regexes.
+
+    1. USB Type-C connector pin topology: A6/B6 (D+) paired with A7/B7 (D-).
+    2. Shared USB/high-speed interface component + tightly coupled parallel routing.
+    """
+    used = set(already_paired)
+    discovered: list[tuple[str, str, str]] = []
+    comp_by_ref = {c.refdes: c for c in board.components if c.refdes}
+    pads_by_ref: dict[str, list[Any]] = {}
+    for pad in board.pads:
+        if pad.refdes:
+            pads_by_ref.setdefault(pad.refdes, []).append(pad)
+
+    # 1. USB Type-C pinout direct detection (A6/B6 = D+, A7/B7 = D-)
+    for refdes in sorted(pads_by_ref):
+        comp = comp_by_ref.get(refdes)
+        if comp is None or not _TYPEC_COMPONENT_RE.search(_component_descriptor(comp)):
+            continue
+        dp_nets = sorted(
+            {
+                p.net
+                for p in pads_by_ref[refdes]
+                if p.net
+                and p.net not in used
+                and p.net in traces_by_net
+                and not _is_reference_like(p.net)
+                and str(p.pin or "").strip().upper() in {"A6", "B6"}
+            }
+        )
+        dm_nets = sorted(
+            {
+                p.net
+                for p in pads_by_ref[refdes]
+                if p.net
+                and p.net not in used
+                and p.net in traces_by_net
+                and not _is_reference_like(p.net)
+                and str(p.pin or "").strip().upper() in {"A7", "B7"}
+            }
+        )
+        if dp_nets and dm_nets and dp_nets[0] != dm_nets[0]:
+            pos_net, neg_net = dp_nets[0], dm_nets[0]
+            used.update((pos_net, neg_net))
+            discovered.append((f"{refdes}_USB", pos_net, neg_net))
+
+    # 2. Shared USB / high-speed component + tightly coupled parallel routing
+    for refdes in sorted(pads_by_ref):
+        comp = comp_by_ref.get(refdes)
+        if comp is None:
+            continue
+        desc = _component_descriptor(comp)
+        is_usb_comp = bool(_USB_COMPONENT_RE.search(desc))
+        is_hs_comp = is_usb_comp or bool(_HUNDRED_OHM_COMPONENT_RE.search(desc))
+        if not is_hs_comp:
+            continue
+        sig_nets = sorted(
+            {
+                p.net
+                for p in pads_by_ref[refdes]
+                if p.net
+                and p.net not in used
+                and p.net in traces_by_net
+                and not _is_reference_like(p.net)
+                and not _TYPEC_AUX_NET_RE.search(p.net)
+            }
+        )
+        for i in range(len(sig_nets)):
+            na = sig_nets[i]
+            if na in used:
+                continue
+            for j in range(i + 1, len(sig_nets)):
+                nb = sig_nets[j]
+                if nb in used:
+                    continue
+                if _pair_is_geometrically_coupled(traces_by_net[na], traces_by_net[nb]):
+                    used.update((na, nb))
+                    prefix = f"{refdes}_USB" if is_usb_comp else f"{refdes}_DIFF"
+                    discovered.append((f"{prefix}({na}/{nb})", na, nb))
+                    break
+
+    return discovered
+
+
 def infer_target_diff_impedance_ohm(
     pair_name: str,
     pos_net: str = "",
     neg_net: str = "",
+    *,
+    board: BoardGeometry | None = None,
 ) -> float:
-    """90 ohm for USB data pairs, 100 ohm for ETH/HDMI/PCIe/MIPI/LVDS/DDR/SerDes & default."""
+    """90 ohm for USB data pairs, 100 ohm for ETH/HDMI/PCIe/MIPI/LVDS/DDR/SerDes & default.
+
+    Combines hardware topology (connected USB / high-speed components when ``board`` is
+    provided) with net-name conventions (including ``D+/D-``, ``DP/DM``, ``DP/DN``,
+    ``D_P/D_N``, ``D_PLUS/D_MINUS``, ``UD+/UD-`` variants).
+    """
     name = pair_name.strip()
     pos = pos_net.strip()
     neg = neg_net.strip()
     combined = " ".join(part for part in (name, pos, neg) if part)
+
+    # 1. Explicit protocol token in name wins when unambiguous.
     if _USB_TOKEN_RE.search(combined):
         return 90.0
     if _HUNDRED_OHM_TOKEN_RE.search(combined):
         return 100.0
+
+    # 2. Hardware topology: shared USB / high-speed connector or transceiver.
+    if board is not None and pos and neg:
+        shared = _shared_components_for_pair(board, pos, neg)
+        if shared:
+            descs = [_component_descriptor(c) for c in shared]
+            if any(_USB_COMPONENT_RE.search(d) for d in descs) and not (
+                _TYPEC_AUX_NET_RE.search(pos) or _TYPEC_AUX_NET_RE.search(neg)
+            ):
+                return 90.0
+            if any(_HUNDRED_OHM_COMPONENT_RE.search(d) for d in descs):
+                return 100.0
+
+    # 3. Bare / prefixed USB 2.0 data-pair naming variants (D+/D-, DP/DM, DP/DN, D_P/D_N...).
     if _USB_DATA_PAIR_RE.search(name):
         return 90.0
     if pos and neg:
@@ -1885,7 +2116,9 @@ def _build_diff_check(
     max_skew_ps: float,
     min_coupled_ratio: float,
 ) -> tuple[DiffPairCheck, float]:
-    target = infer_target_diff_impedance_ohm(pair_name, pos.net, neg.net)
+    target = infer_target_diff_impedance_ohm(
+        pair_name, pos.net, neg.net, board=ctx.board
+    )
 
     # Layer where the pair runs together the longest.
     shared_layers = sorted(set(pos.layer_lengths) & set(neg.layer_lengths))
@@ -2175,6 +2408,13 @@ def scan_board_impedance(
     else:
         pairs = detect_differential_pairs(routed)
         routed_pair_members = {n for _, p, q in pairs for n in (p, q)}
+        topo_pairs = detect_topology_diff_pairs(working_board, traces_by_net, routed_pair_members)
+        if topo_pairs:
+            pairs = sorted(
+                (*pairs, *topo_pairs),
+                key=lambda item: (item[0].upper(), item[1], item[2]),
+            )
+            routed_pair_members = {n for _, p, q in pairs for n in (p, q)}
         remaining_nets = [n for n in all_board_nets if n not in routed_pair_members]
         unrouted_mate_pairs = detect_differential_pairs(remaining_nets)
         all_pair_members = routed_pair_members | {

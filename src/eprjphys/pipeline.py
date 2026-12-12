@@ -119,6 +119,14 @@ from eprjphys.solvers.dc_ir_25d import (
     solve_dc_ir_from_board,
 )
 from eprjphys.solvers.electro_thermal import solve_coupled_electro_thermal
+from eprjphys.solvers.gnd_return import (
+    GndNoiseIdentification,
+    GndReturnScanConfig,
+    GndReturnScanResult,
+    auto_identify_gnd_noise_setup,
+    parse_gnd_scan_config,
+    solve_gnd_return_noise_scan,
+)
 from eprjphys.solvers.impedance import (
     BoardImpedanceReport,
     calculate_jlc_impedance,
@@ -4056,6 +4064,134 @@ def run_patch(
     return result
 
 
+_GND_RETURN_CACHE_LOCK = threading.Lock()
+_GND_RETURN_SCAN_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_GND_RETURN_CACHE_MAX = 24
+
+
+def identify_board_gnd_noise(
+    board_or_path: BoardGeometry | Path | str,
+    *,
+    gnd_net: str | None = None,
+    intent: PowerIntent | None = None,
+    pinout: Any = None,
+) -> dict[str, Any]:
+    """Auto-identify copper GND topology, decaps, aggressors, and victims on a board."""
+    board = (
+        board_or_path
+        if isinstance(board_or_path, BoardGeometry)
+        else load_board_cached(Path(board_or_path))
+    )
+    eff_intent = intent
+    ident: GndNoiseIdentification = auto_identify_gnd_noise_setup(
+        board, gnd_net=gnd_net, intent=eff_intent, pinout=pinout
+    )
+    out = ident.to_dict()
+    out["geometry_hash"] = compute_geometry_hash(board)
+    return out
+
+
+def run_gnd_noise_scan(
+    board_or_path: BoardGeometry | Path | str,
+    *,
+    config: GndReturnScanConfig | Mapping[str, Any] | None = None,
+    intent: PowerIntent | None = None,
+    pinout: Any = None,
+    force_refresh: bool = False,
+    out_json: Path | None = None,
+    pretty: bool = False,
+) -> dict[str, Any]:
+    """Run 2.5D copper GND return-current & noise coupling scan with LRU caching."""
+    board = (
+        board_or_path
+        if isinstance(board_or_path, BoardGeometry)
+        else load_board_cached(Path(board_or_path))
+    )
+    eff_intent = intent
+
+    scan_cfg = (
+        config
+        if isinstance(config, GndReturnScanConfig)
+        else parse_gnd_scan_config(config if isinstance(config, Mapping) else None)
+    )
+    geom_hash = compute_geometry_hash(board)
+    cfg_fingerprint = hashlib.sha256(
+        dumps_canonical(
+            {
+                "gnd_net": scan_cfg.gnd_net,
+                "f_min_hz": scan_cfg.f_min_hz,
+                "f_max_hz": scan_cfg.f_max_hz,
+                "n_points": scan_cfg.n_points,
+                "include_dc": scan_cfg.include_dc,
+                "dx_mm": scan_cfg.dx_mm,
+                "ambient_temp_c": scan_cfg.ambient_temp_c,
+                "include_skin_effect": scan_cfg.include_skin_effect,
+                "include_inductance": scan_cfg.include_inductance,
+                "include_plane_capacitance": scan_cfg.include_plane_capacitance,
+                "include_decaps": scan_cfg.include_decaps,
+                "include_trace_mutual": scan_cfg.include_trace_mutual,
+                "max_ac_cells": scan_cfg.max_ac_cells,
+                "cursor_freq_hz": scan_cfg.cursor_freq_hz,
+                "aggressors": (
+                    [a.to_dict() for a in scan_cfg.aggressors]
+                    if scan_cfg.aggressors is not None
+                    else None
+                ),
+                "victims": (
+                    [v.to_dict() for v in scan_cfg.victims]
+                    if scan_cfg.victims is not None
+                    else None
+                ),
+                "decaps": (
+                    [d.to_dict() for d in scan_cfg.decaps]
+                    if scan_cfg.decaps is not None
+                    else None
+                ),
+                "reference_point": list(scan_cfg.reference_point)
+                if scan_cfg.reference_point is not None
+                else None,
+            }
+        ).encode("utf-8")
+    ).hexdigest()[:16]
+    cache_key = f"{geom_hash}:{cfg_fingerprint}"
+
+    cached_hit = False
+    payload: dict[str, Any] | None = None
+    if not force_refresh:
+        with _GND_RETURN_CACHE_LOCK:
+            hit = _GND_RETURN_SCAN_CACHE.get(cache_key)
+            if hit is not None:
+                _GND_RETURN_SCAN_CACHE.move_to_end(cache_key)
+                payload = dict(hit)
+                cached_hit = True
+
+    if payload is None:
+        result: GndReturnScanResult = solve_gnd_return_noise_scan(
+            board, scan_cfg, intent=eff_intent, pinout=pinout
+        )
+        payload = result.to_dict()
+        payload["geometry_hash"] = geom_hash
+        with _GND_RETURN_CACHE_LOCK:
+            _GND_RETURN_SCAN_CACHE[cache_key] = dict(payload)
+            _GND_RETURN_SCAN_CACHE.move_to_end(cache_key)
+            while len(_GND_RETURN_SCAN_CACHE) > _GND_RETURN_CACHE_MAX:
+                _GND_RETURN_SCAN_CACHE.popitem(last=False)
+
+    payload["cache_hit"] = cached_hit
+    if board.parse_warnings:
+        payload["parse_warnings"] = list(board.parse_warnings)
+
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(
+            dumps_canonical(payload, pretty=pretty) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        payload["out_json"] = normalize_path_str(out_json)
+    return payload
+
+
 __all__ = [
     "BoardAnalysisBundle",
     "BoardGeometryCache",
@@ -4072,6 +4208,7 @@ __all__ = [
     "compute_geometry_hash",
     "generate_patches_for_bundle",
     "get_board_cache",
+    "identify_board_gnd_noise",
     "inject_virtual_vias",
     "inspect_rail_roles",
     "intent_from_dict",
@@ -4088,6 +4225,7 @@ __all__ = [
     "run_board_diff",
     "run_doctor",
     "run_draft_intent",
+    "run_gnd_noise_scan",
     "run_impedance_scan",
     "run_patch",
     "run_recheck",

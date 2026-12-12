@@ -1,0 +1,3443 @@
+"""2.5D copper GND return-current, plane-resonance, and noise-coupling solver (DC ~ 300 MHz).
+
+Models multi-layer copper GND planes, traces, antipad cutouts, vertical stitching vias,
+inter-layer dielectric capacitance (with loss tangent), decoupling capacitor RLC loops,
+and adjacent signal-trace mutual-inductance return attraction in the frequency domain:
+
+- Sheet impedance per square (exact finite-thickness skin effect + cavity inductance):
+  ``Z_sheet(f) = (rho / t) * ((1 + j) u / tanh((1 + j) u)) + j * omega * mu_0 * h_eff``
+  where ``u = t / delta(f)``. At ``f = 0`` this reduces identically to ``R_dc = rho / t``,
+  matching :func:`eprjphys.solvers.dc_ir_25d.solve_dc_ir_from_board`.
+- Vertical stitching vias: skin-corrected barrel resistance + Goldfarb-Pucel partial
+  inductance ``Z_via(f) = R_via(f) + j * omega * L_via``.
+- Inter-layer dielectric & decoupling loops (DC ~ 300 MHz): distributed parallel-plate
+  capacitance ``Y_c(f) = omega * C_cell * (tan_delta + j)`` and auto-detected ``C*``
+  decoupling branches ``Y_cap(f) = 1 / (ESR + j * omega * ESL + 1 / (j * omega * C))``
+  bridging the opposing power/reference cavity to GND copper cells.
+
+Provides deterministic auto-identification of noise aggressors, sensitive victims, and
+decoupling capacitors; multi-aggressor frequency sweeps (one sparse LU per frequency);
+trapezoidal/harmonic noise spectrum injection; slew-rate parameter sweeps; and four
+coupled engineering curve sets plus 2D frequency-cursor field snapshots.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+import numpy as np
+from scipy.sparse import csc_matrix
+from scipy.sparse.csgraph import connected_components
+from scipy.sparse.linalg import splu
+from shapely.geometry import LineString
+
+from eprjphys.core.intent import (
+    PowerIntent,
+    draft_power_intent_from_board,
+    is_ground_net_name,
+    is_power_net_name,
+)
+from eprjphys.core.ir import BoardGeometry, Component, Pad, StackupLayer, TraceSegment
+from eprjphys.core.pinout import ProjectPinNetlist, natural_sort_key
+from eprjphys.core.units import mm_to_m
+from eprjphys.solvers.analytical import copper_resistivity, via_barrel_resistance_ohm
+from eprjphys.solvers.dc_ir_core import (
+    _board_layer_z_positions_mm,
+    _pad_copper_layer,
+    _rasterize_geometry,
+    _rasterize_trace_supercover,
+    _to_polygon_geom,
+    build_board_layer_specs,
+)
+from eprjphys.solvers.return_path import is_high_speed_net
+
+MU_0: float = 4.0e-7 * math.pi  # H/m
+EPS_0: float = 8.854_187_812_8e-12  # F/m
+DEFAULT_ER: float = 4.4
+DEFAULT_TAN_DELTA: float = 0.02
+DEFAULT_CAVITY_H_MM: float = 0.25
+DEFAULT_MAX_AC_CELLS: int = 3_600
+MAX_SNAPSHOT_DIM: int = 128
+
+AggressorKind = Literal["switching_power", "high_speed_io", "transient_load", "custom"]
+VictimKind = Literal["analog_ref", "clock_pll", "connector_cm", "digital_ref", "custom"]
+WaveformMode = Literal["trapezoid", "unit_ac", "single_tone"]
+
+_SWITCHING_NET_RE = re.compile(
+    r"(?:^|[_\-\s/])(?:SW\d*|LX\d*|PH\d*|PHASE\d*|BOOST|BST|BOOT|PWM\d*|GATE\d*|DRV\d*)(?:$|[_\-\s/\d])",
+    re.I,
+)
+_ANALOG_HINT_RE = re.compile(
+    r"(?:ADC|DAC|VREF|AREF|AIN\d*|AOUT\d*|OPAMP|OPA|INA|AMP|LNA|MIC|AUDIO|SENSE|"
+    r"SNS|THERM|NTC|RTD|AGND|AVCC|AVDD|VSSA|VDDA|COMP|SENSOR|IMU|AFE)",
+    re.I,
+)
+_CLOCK_PLL_RE = re.compile(
+    r"(?:XTAL|OSC|PLL|CLK_?IN|HSE|LSE|TCXO|VCXO|MCO|REFCLK|SYNTH|VCO)",
+    re.I,
+)
+_CONNECTOR_REF_RE = re.compile(r"^(?:J|CN|CON|P|USB|FPC|HDR|X|TP)\d+", re.I)
+_INDUCTOR_REF_RE = re.compile(r"^(?:L|FB)\d+", re.I)
+_MOSFET_REF_RE = re.compile(r"^(?:Q|M)\d+", re.I)
+_IC_REF_RE = re.compile(r"^(?:U|IC|VR|REG)\d+", re.I)
+_XTAL_REF_RE = re.compile(r"^(?:Y|X)\d+", re.I)
+_CAP_REF_RE = re.compile(r"^C\d+", re.I)
+_NET_TIE_REF_RE = re.compile(r"^(?:NT|JP|R)\d+", re.I)
+
+_CAP_VALUE_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(p|n|u|µ|μ|m)?\s*f?\b|(\d+)\s*(p|n|u|µ|μ)\s*(\d+)",
+    re.I,
+)
+_PACKAGE_RL_DEFAULTS: tuple[tuple[re.Pattern[str], float, float, float], ...] = (
+    # (pattern, default_esl_nh, default_esr_ohm, fallback_cap_f)
+    (re.compile(r"0201", re.I), 0.35, 0.06, 100.0e-9),
+    (re.compile(r"0402", re.I), 0.50, 0.035, 100.0e-9),
+    (re.compile(r"0603", re.I), 0.75, 0.025, 100.0e-9),
+    (re.compile(r"0805", re.I), 1.05, 0.020, 1.0e-6),
+    (re.compile(r"1206|1210", re.I), 1.45, 0.015, 10.0e-6),
+    (re.compile(r"EIA|TANT|ELEC|ALUM|CAP_?D|SMD_?C", re.I), 2.50, 0.080, 22.0e-6),
+)
+
+
+# ---------------------------------------------------------------------------
+# Public dataclasses
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class DecapElement:
+    """Auto-detected or custom decoupling capacitor bridging power cavity to GND."""
+
+    refdes: str
+    power_net: str
+    gnd_net: str
+    layer: str
+    x_mm: float
+    y_mm: float
+    capacitance_f: float
+    esl_h: float
+    esr_ohm: float
+    value_text: str = ""
+    footprint: str = ""
+
+    @property
+    def srf_hz(self) -> float:
+        if self.capacitance_f <= 0.0 or self.esl_h <= 0.0:
+            return 0.0
+        return 1.0 / (2.0 * math.pi * math.sqrt(self.esl_h * self.capacitance_f))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "refdes": self.refdes,
+            "power_net": self.power_net,
+            "gnd_net": self.gnd_net,
+            "layer": self.layer,
+            "x_mm": round(self.x_mm, 3),
+            "y_mm": round(self.y_mm, 3),
+            "capacitance_nf": round(self.capacitance_f * 1.0e9, 4),
+            "esl_nh": round(self.esl_h * 1.0e9, 3),
+            "esr_mohm": round(self.esr_ohm * 1.0e3, 2),
+            "srf_mhz": round(self.srf_hz * 1.0e-6, 3),
+            "value": self.value_text,
+            "footprint": self.footprint,
+        }
+
+
+@dataclass(slots=True)
+class NoiseAggressorSpec:
+    """One noise-current injection port on copper GND."""
+
+    port_id: str
+    label: str
+    kind: AggressorKind
+    layer: str
+    x_mm: float
+    y_mm: float
+    refdes: str = ""
+    pin: str = ""
+    associated_net: str = ""
+    enabled: bool = True
+    waveform: WaveformMode = "trapezoid"
+    current_peak_a: float = 0.5
+    fundamental_hz: float = 1.0e6
+    rise_time_ns: float = 5.0
+    duty_cycle: float = 0.5
+    confidence: float = 0.85
+    reason: str = ""
+    trace_path_mm: tuple[tuple[float, float], ...] = ()
+    trace_layer: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "port_id": self.port_id,
+            "label": self.label,
+            "kind": self.kind,
+            "layer": self.layer,
+            "x_mm": round(self.x_mm, 3),
+            "y_mm": round(self.y_mm, 3),
+            "refdes": self.refdes,
+            "pin": self.pin,
+            "associated_net": self.associated_net,
+            "enabled": bool(self.enabled),
+            "waveform": self.waveform,
+            "current_peak_a": round(self.current_peak_a, 4),
+            "fundamental_mhz": round(self.fundamental_hz * 1.0e-6, 4),
+            "rise_time_ns": round(self.rise_time_ns, 3),
+            "duty_cycle": round(self.duty_cycle, 3),
+            "confidence": round(self.confidence, 2),
+            "reason": self.reason,
+        }
+        if self.trace_path_mm:
+            out["trace_layer"] = self.trace_layer
+            out["trace_path_mm"] = [[round(x, 3), round(y, 3)] for x, y in self.trace_path_mm]
+        return out
+
+
+@dataclass(slots=True)
+class NoiseVictimSpec:
+    """One sensitive GND observation probe (victim pin or board location)."""
+
+    port_id: str
+    label: str
+    kind: VictimKind
+    layer: str
+    x_mm: float
+    y_mm: float
+    refdes: str = ""
+    pin: str = ""
+    associated_net: str = ""
+    enabled: bool = True
+    noise_budget_mv: float = 15.0
+    confidence: float = 0.85
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "port_id": self.port_id,
+            "label": self.label,
+            "kind": self.kind,
+            "layer": self.layer,
+            "x_mm": round(self.x_mm, 3),
+            "y_mm": round(self.y_mm, 3),
+            "refdes": self.refdes,
+            "pin": self.pin,
+            "associated_net": self.associated_net,
+            "enabled": bool(self.enabled),
+            "noise_budget_mv": round(self.noise_budget_mv, 2),
+            "confidence": round(self.confidence, 2),
+            "reason": self.reason,
+        }
+
+
+@dataclass(slots=True)
+class GndNoiseIdentification:
+    """Auto-identified GND copper topology, decoupling caps, aggressors, and victims."""
+
+    board_name: str
+    primary_gnd_net: str
+    gnd_nets: list[str]
+    gnd_copper_layers: list[dict[str, Any]]
+    reference_anchor: dict[str, Any]
+    aggressors: list[NoiseAggressorSpec]
+    victims: list[NoiseVictimSpec]
+    decaps: list[DecapElement]
+    gnd_pads_catalog: list[dict[str, Any]]
+    notes: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "board_name": self.board_name,
+            "primary_gnd_net": self.primary_gnd_net,
+            "gnd_nets": list(self.gnd_nets),
+            "gnd_copper_layers": list(self.gnd_copper_layers),
+            "reference_anchor": dict(self.reference_anchor),
+            "aggressors": [a.to_dict() for a in self.aggressors],
+            "victims": [v.to_dict() for v in self.victims],
+            "decaps": [d.to_dict() for d in self.decaps],
+            "gnd_pads_catalog": list(self.gnd_pads_catalog),
+            "notes": list(self.notes),
+        }
+
+
+@dataclass(slots=True)
+class GndReturnScanConfig:
+    """Configuration for 2.5D copper GND return and noise coupling scan."""
+
+    gnd_net: str | None = None
+    f_min_hz: float = 1.0e4
+    f_max_hz: float = 3.0e8
+    n_points: int = 33
+    include_dc: bool = True
+    dx_mm: float = 1.5
+    ambient_temp_c: float = 25.0
+    include_skin_effect: bool = True
+    include_inductance: bool = True
+    include_plane_capacitance: bool = True
+    include_decaps: bool = True
+    include_trace_mutual: bool = True
+    subtract_foreign_via_antipads: bool = True
+    antipad_clearance_mm: float = 0.1
+    default_board_thickness_mm: float = 1.6
+    max_ac_cells: int = DEFAULT_MAX_AC_CELLS
+    cursor_freq_hz: float | None = None
+    aggressors: list[NoiseAggressorSpec] | None = None
+    victims: list[NoiseVictimSpec] | None = None
+    decaps: list[DecapElement] | None = None
+    reference_point: tuple[str, float, float] | None = None
+
+
+@dataclass(slots=True)
+class GndReturnScanResult:
+    """Complete 2.5D GND return-path frequency, noise, and spatial scan payload."""
+
+    board_name: str
+    gnd_net: str
+    layer_names: tuple[str, ...]
+    dx_mm: float
+    dy_mm: float
+    active_gnd_cells: int
+    active_cavity_cells: int
+    frequencies_hz: list[float]
+    aggressors: list[NoiseAggressorSpec]
+    victims: list[NoiseVictimSpec]
+    decaps: list[DecapElement]
+    reference_anchor: dict[str, Any]
+    summary: dict[str, Any]
+    markers: dict[str, Any]
+    layer_share_curves: dict[str, Any]
+    impedance_component_curves: dict[str, Any]
+    transfer_z_curves: dict[str, Any]
+    noise_curves: dict[str, Any]
+    tr_sweep_curves: dict[str, Any]
+    spatial_profile_curves: dict[str, Any]
+    coupling_matrix: list[dict[str, Any]]
+    findings: list[dict[str, Any]]
+    field_snapshots: dict[str, Any]
+    notes: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "board_name": self.board_name,
+            "gnd_net": self.gnd_net,
+            "layer_names": list(self.layer_names),
+            "grid": {
+                "dx_mm": round(self.dx_mm, 4),
+                "dy_mm": round(self.dy_mm, 4),
+                "active_gnd_cells": int(self.active_gnd_cells),
+                "active_cavity_cells": int(self.active_cavity_cells),
+            },
+            "frequencies_hz": [round(f, 3) for f in self.frequencies_hz],
+            "aggressors": [a.to_dict() for a in self.aggressors],
+            "victims": [v.to_dict() for v in self.victims],
+            "decaps": [d.to_dict() for d in self.decaps],
+            "reference_anchor": dict(self.reference_anchor),
+            "summary": dict(self.summary),
+            "markers": dict(self.markers),
+            "curves": {
+                "layer_share": self.layer_share_curves,
+                "impedance_components": self.impedance_component_curves,
+                "transfer_z": self.transfer_z_curves,
+                "noise_spectrum": self.noise_curves,
+                "tr_sweep": self.tr_sweep_curves,
+                "spatial_profile": self.spatial_profile_curves,
+            },
+            "coupling_matrix": list(self.coupling_matrix),
+            "findings": list(self.findings),
+            "field_snapshots": self.field_snapshots,
+            "notes": list(self.notes),
+        }
+
+
+# ---------------------------------------------------------------------------
+# Analytic physics primitives (verified against closed-form formulas)
+# ---------------------------------------------------------------------------
+
+
+def skin_depth_m(freq_hz: float, temp_c: float = 25.0) -> float:
+    """Copper electromagnetic skin depth (m) at *freq_hz* and *temp_c*."""
+    if freq_hz <= 0.0:
+        return math.inf
+    rho = copper_resistivity(temp_c)
+    return math.sqrt(rho / (math.pi * freq_hz * MU_0))
+
+
+def sheet_impedance_ohm_per_sq(
+    freq_hz: float,
+    thickness_m: float,
+    h_eff_m: float,
+    *,
+    temp_c: float = 25.0,
+    include_skin_effect: bool = True,
+    include_inductance: bool = True,
+) -> complex:
+    """Complex sheet impedance (Ohm/sq) for a copper plane of thickness *thickness_m*.
+
+    Uses the exact 1D finite-slab skin-effect surface impedance:
+    ``Z_int(f) = (rho / t) * ((1 + j) u / tanh((1 + j) u))`` with ``u = t / delta(f)``,
+    plus parallel-plate external cavity inductance ``j * omega * mu_0 * h_eff_m``.
+    At ``freq_hz == 0`` this equals ``rho / t + 0j`` identically.
+    """
+    t = max(float(thickness_m), 1.0e-7)
+    rho = copper_resistivity(temp_c)
+    r_dc = rho / t
+    if freq_hz <= 0.0:
+        return complex(r_dc, 0.0)
+
+    omega = 2.0 * math.pi * freq_hz
+    if include_skin_effect:
+        delta = math.sqrt(rho / (math.pi * freq_hz * MU_0))
+        u = t / max(delta, 1.0e-12)
+        if u < 1.0e-4:
+            z_int = complex(r_dc, omega * MU_0 * t / 3.0)
+        elif u > 25.0:
+            r_s = rho / delta
+            z_int = complex(r_s, r_s)
+        else:
+            gamma_t = complex(u, u)
+            z_int = r_dc * (gamma_t / np.tanh(gamma_t))
+        if not include_inductance:
+            z_int = complex(z_int.real, 0.0)
+    else:
+        z_int = complex(r_dc, 0.0)
+
+    l_ext = MU_0 * max(float(h_eff_m), 0.0) if include_inductance else 0.0
+    return complex(z_int.real, z_int.imag + omega * l_ext)
+
+
+def via_partial_inductance_h(drill_mm: float, barrel_length_m: float) -> float:
+    """Goldfarb-Pucel cylindrical via barrel partial inductance (H)."""
+    r_m = max(mm_to_m(max(drill_mm, 0.05)) * 0.5, 1.0e-5)
+    h_m = max(float(barrel_length_m), 1.0e-5)
+    hyp = math.hypot(r_m, h_m)
+    val = (MU_0 / (2.0 * math.pi)) * (h_m * math.log((h_m + hyp) / r_m) + 1.5 * (r_m - hyp))
+    return max(val, 1.0e-12)
+
+
+def via_impedance_ohm(
+    freq_hz: float,
+    drill_mm: float,
+    barrel_length_m: float,
+    plating_m: float = 20.0e-6,
+    *,
+    temp_c: float = 25.0,
+    include_skin_effect: bool = True,
+    include_inductance: bool = True,
+) -> complex:
+    """Complex via segment impedance ``R_via(f) + j * omega * L_via``."""
+    r_dc = via_barrel_resistance_ohm(
+        drill_diam_m=mm_to_m(max(drill_mm, 0.05)),
+        plating_thickness_m=max(plating_m, 1.0e-6),
+        barrel_length_m=max(barrel_length_m, 1.0e-5),
+        temp_c=temp_c,
+    )
+    if freq_hz <= 0.0:
+        return complex(r_dc, 0.0)
+
+    r_ac = r_dc
+    if include_skin_effect:
+        delta = skin_depth_m(freq_hz, temp_c=temp_c)
+        u = max(plating_m, 1.0e-6) / max(delta, 1.0e-12)
+        if u > 25.0:
+            r_ac = r_dc * u
+        elif u >= 1.0e-3:
+            gamma_t = complex(u, u)
+            r_ac = r_dc * float(np.real(gamma_t / np.tanh(gamma_t)))
+
+    x_l = 0.0
+    if include_inductance:
+        l_via = via_partial_inductance_h(drill_mm, barrel_length_m)
+        x_l = 2.0 * math.pi * freq_hz * l_via
+    return complex(r_ac, x_l)
+
+
+def decap_admittance_s(decap: DecapElement, freq_hz: float) -> complex:
+    """Series RLC admittance ``1 / (ESR + j*omega*ESL + 1/(j*omega*C))`` of a decoupling cap."""
+    if freq_hz <= 0.0 or decap.capacitance_f <= 0.0:
+        return 0.0j
+    omega = 2.0 * math.pi * freq_hz
+    z = complex(
+        max(decap.esr_ohm, 1.0e-4),
+        omega * max(decap.esl_h, 0.0) - 1.0 / (omega * decap.capacitance_f),
+    )
+    return 1.0 / z
+
+
+def noise_spectrum_current_a(aggressor: NoiseAggressorSpec, freq_hz: float) -> float:
+    """Analytical spectral current amplitude envelope (A) injected by *aggressor* at *freq_hz*.
+
+    - ``unit_ac``: flat ``current_peak_a`` (default 1.0 A) for direct transfer-Z probing.
+    - ``single_tone``: narrow Lorentzian peak centered at ``fundamental_hz``.
+    - ``trapezoid``: smooth doubly-asymptotic trapezoidal switching pulse envelope
+      ``I_env(f) = 2 * I_peak * D / (sqrt(1 + (f / f_1)^2) * sqrt(1 + (f / f_2)^2))``
+      with corners ``f_1 = 1 / (pi * tau)`` and ``f_2 = 1 / (pi * t_r)``,
+      representing the classic -20 dB/dec then -40 dB/dec EMI/PI spectral bound.
+    """
+    amp = max(float(aggressor.current_peak_a), 0.0)
+    if amp <= 0.0:
+        return 0.0
+    if aggressor.waveform == "unit_ac":
+        return amp
+    if freq_hz <= 0.0:
+        if aggressor.waveform == "single_tone":
+            return 0.0
+        return amp * max(0.05, min(0.95, float(aggressor.duty_cycle)))
+
+    f0 = max(float(aggressor.fundamental_hz), 1.0e3)
+    if aggressor.waveform == "single_tone":
+        rel = (freq_hz - f0) / max(0.08 * f0, 1.0e3)
+        return amp / math.sqrt(1.0 + rel * rel)
+
+    duty = max(0.05, min(0.95, float(aggressor.duty_cycle)))
+    tau = duty / f0
+    t_r = max(float(aggressor.rise_time_ns), 0.05) * 1.0e-9
+    f1 = 1.0 / (math.pi * max(tau, 1.0e-12))
+    f2 = 1.0 / (math.pi * max(t_r, 1.0e-12))
+    # DC/low-frequency plateau transitions cleanly at f1 (-20 dB/dec) and f2 (-40 dB/dec).
+    low_freq_scale = min(1.0, freq_hz / (0.25 * f0)) if freq_hz < 0.25 * f0 else 1.0
+    env = (
+        2.0
+        * amp
+        * duty
+        / (math.sqrt(1.0 + (freq_hz / f1) ** 2) * math.sqrt(1.0 + (freq_hz / f2) ** 2))
+    )
+    return max(env * (0.35 + 0.65 * low_freq_scale), 0.0)
+
+
+# ---------------------------------------------------------------------------
+# Capacitance / stackup / auto-identification helpers
+# ---------------------------------------------------------------------------
+
+
+def parse_capacitance_farads(value_text: str, footprint: str = "") -> tuple[float, float, float]:
+    """Parse ``(C_f, ESL_h, ESR_ohm)`` from component value string and footprint."""
+    esl_nh, esr_ohm, fallback_c = 0.8, 0.025, 100.0e-9
+    fp_text = footprint or ""
+    for pat, p_esl, p_esr, p_c in _PACKAGE_RL_DEFAULTS:
+        if pat.search(fp_text):
+            esl_nh, esr_ohm, fallback_c = p_esl, p_esr, p_c
+            break
+
+    text = (value_text or "").strip()
+    if text:
+        m = _CAP_VALUE_RE.search(text)
+        if m:
+            unit_scale = {
+                "p": 1.0e-12,
+                "n": 1.0e-9,
+                "u": 1.0e-6,
+                "µ": 1.0e-6,
+                "μ": 1.0e-6,
+                "m": 1.0e-3,
+            }
+            if m.group(1) is not None:
+                num = float(m.group(1))
+                prefix = (m.group(2) or "").lower()
+                if prefix in unit_scale:
+                    c_val = num * unit_scale[prefix]
+                elif "f" in text.lower():
+                    c_val = num
+                else:
+                    c_val = fallback_c
+            else:
+                whole = m.group(3) or "0"
+                prefix = (m.group(4) or "n").lower()
+                frac = m.group(5) or "0"
+                c_val = float(f"{whole}.{frac}") * unit_scale.get(prefix, 1.0e-9)
+            if 1.0e-13 <= c_val <= 1.0:
+                # Adjust typical ESR slightly by capacitance class (ceramic vs bulk).
+                if c_val <= 10.0e-9:
+                    esr_ohm = max(esr_ohm, 0.04)
+                elif c_val >= 10.0e-6:
+                    esr_ohm = min(max(esr_ohm, 0.015), 0.12)
+                return c_val, esl_nh * 1.0e-9, esr_ohm
+
+    return fallback_c, esl_nh * 1.0e-9, esr_ohm
+
+
+def _detect_gnd_nets(board: BoardGeometry, intent: PowerIntent | None = None) -> list[str]:
+    """Return sorted GND net names that have copper or pads on *board*."""
+    copper_nets = (
+        {p.net for p in board.polygons if p.net}
+        | {t.net for t in board.traces if t.net}
+        | {p.net for p in board.pads if p.net}
+    )
+    found: set[str] = set()
+    if intent is not None:
+        for g in intent.ground_nets:
+            if g and g in copper_nets:
+                found.add(g)
+    for n, info in board.nets.items():
+        if info.is_ground and n in copper_nets:
+            found.add(n)
+    for n in copper_nets:
+        if is_ground_net_name(n):
+            found.add(n)
+
+    def _rank(name: str) -> tuple[int, int, int, str]:
+        exact = 0 if name.strip().upper() == "GND" else 1
+        poly_cnt = sum(1 for p in board.polygons if p.net == name)
+        pad_cnt = sum(1 for p in board.pads if p.net == name)
+        return (exact, -poly_cnt, -pad_cnt, name)
+
+    return sorted(found, key=_rank)
+
+
+def _dielectric_between_layers(
+    board: BoardGeometry,
+    layer_a: str,
+    layer_b: str,
+    z_map_mm: Mapping[str, float],
+) -> tuple[float, float, float]:
+    """Return ``(thickness_m, er, tan_delta)`` between two copper layers."""
+    ordered = board.ordered_stackup()
+    idx_a = next((i for i, ly in enumerate(ordered) if ly.name == layer_a), None)
+    idx_b = next((i for i, ly in enumerate(ordered) if ly.name == layer_b), None)
+    if idx_a is not None and idx_b is not None and idx_a != idx_b:
+        lo, hi = (idx_a, idx_b) if idx_a < idx_b else (idx_b, idx_a)
+        diels = [ly for ly in ordered[lo + 1 : hi] if ly.kind != "copper" and ly.thickness_m > 0.0]
+        if diels:
+            tot_t = sum(d.thickness_m for d in diels)
+            # Series capacitance effective permittivity: tot_t / sum(t_i / er_i).
+            inv_er = sum(d.thickness_m / (d.permittivity or DEFAULT_ER) for d in diels)
+            eff_er = tot_t / max(inv_er, 1.0e-12)
+            eff_td = sum(
+                d.thickness_m * (d.loss_tangent or DEFAULT_TAN_DELTA) for d in diels
+            ) / max(tot_t, 1.0e-12)
+            return max(tot_t, 2.5e-5), eff_er, eff_td
+
+    dz_mm = abs(z_map_mm.get(layer_a, 0.0) - z_map_mm.get(layer_b, 0.0))
+    t_m = mm_to_m(dz_mm) if dz_mm > 0.01 else mm_to_m(DEFAULT_CAVITY_H_MM)
+    return max(t_m, 2.5e-5), DEFAULT_ER, DEFAULT_TAN_DELTA
+
+
+def _layer_effective_return_heights_m(
+    board: BoardGeometry,
+    copper_layers: Sequence[StackupLayer],
+    z_map_mm: Mapping[str, float],
+) -> dict[str, float]:
+    """Estimate per-layer effective sheet-inductance height ``h_eff`` (m).
+
+    Inner planes closest to adjacent signal/power cavities have smaller ``h_eff`` (lower
+    sheet inductance), whereas outer layers over thick cores have larger ``h_eff``.
+    """
+    names = [ly.name for ly in copper_layers]
+    heights: dict[str, float] = {}
+    for i, name in enumerate(names):
+        neighbor_dists: list[float] = []
+        if i - 1 >= 0:
+            t_m, _, _ = _dielectric_between_layers(board, name, names[i - 1], z_map_mm)
+            neighbor_dists.append(t_m)
+        if i + 1 < len(names):
+            t_m, _, _ = _dielectric_between_layers(board, name, names[i + 1], z_map_mm)
+            neighbor_dists.append(t_m)
+        if not neighbor_dists:
+            heights[name] = mm_to_m(0.8)
+        elif len(neighbor_dists) == 1:
+            heights[name] = max(neighbor_dists[0], 5.0e-5)
+        else:
+            # Parallel upper/lower cavities reduce effective sheet inductance.
+            h_par = 1.0 / (
+                1.0 / max(neighbor_dists[0], 5.0e-5) + 1.0 / max(neighbor_dists[1], 5.0e-5)
+            )
+            heights[name] = max(h_par, 3.5e-5)
+    return heights
+
+
+def _collect_trace_polyline(
+    traces: Sequence[TraceSegment],
+    net: str,
+    anchor_xy: tuple[float, float],
+    max_segments: int = 24,
+) -> tuple[str, tuple[tuple[float, float], ...]]:
+    """Extract an ordered polyline for *net* starting closest to *anchor_xy*."""
+    segs = [t for t in traces if t.net == net]
+    if not segs:
+        return "", ()
+    # Pick the dominant layer carrying the longest trace length for this net.
+    len_by_layer: dict[str, float] = {}
+    for s in segs:
+        d = math.hypot(s.end_mm[0] - s.start_mm[0], s.end_mm[1] - s.start_mm[1])
+        len_by_layer[s.layer] = len_by_layer.get(s.layer, 0.0) + d
+    best_layer = max(len_by_layer.items(), key=lambda kv: (kv[1], kv[0]))[0]
+    layer_segs = [s for s in segs if s.layer == best_layer]
+    if not layer_segs:
+        return "", ()
+
+    # Greedy chain starting from endpoint closest to anchor_xy.
+    def _seg_dist(s: TraceSegment) -> float:
+        d0 = math.hypot(s.start_mm[0] - anchor_xy[0], s.start_mm[1] - anchor_xy[1])
+        d1 = math.hypot(s.end_mm[0] - anchor_xy[0], s.end_mm[1] - anchor_xy[1])
+        return min(d0, d1)
+
+    remaining = list(layer_segs)
+    remaining.sort(key=_seg_dist)
+    first = remaining.pop(0)
+    d0 = math.hypot(first.start_mm[0] - anchor_xy[0], first.start_mm[1] - anchor_xy[1])
+    d1 = math.hypot(first.end_mm[0] - anchor_xy[0], first.end_mm[1] - anchor_xy[1])
+    pts: list[tuple[float, float]] = (
+        [first.start_mm, first.end_mm] if d0 <= d1 else [first.end_mm, first.start_mm]
+    )
+
+    while remaining and len(pts) < max_segments + 1:
+        tail = pts[-1]
+        best_idx = -1
+        best_dist = 0.6  # connect within 0.6 mm tolerance
+        flip = False
+        for idx, s in enumerate(remaining):
+            ds = math.hypot(s.start_mm[0] - tail[0], s.start_mm[1] - tail[1])
+            de = math.hypot(s.end_mm[0] - tail[0], s.end_mm[1] - tail[1])
+            if ds < best_dist:
+                best_dist = ds
+                best_idx = idx
+                flip = False
+            if de < best_dist:
+                best_dist = de
+                best_idx = idx
+                flip = True
+        if best_idx < 0:
+            break
+        nxt = remaining.pop(best_idx)
+        pts.append(nxt.start_mm if flip else nxt.end_mm)
+
+    return best_layer, tuple((float(p[0]), float(p[1])) for p in pts)
+
+
+def _auto_detect_decaps(
+    board: BoardGeometry,
+    gnd_net: str,
+    copper_layer_names: Sequence[str],
+) -> list[DecapElement]:
+    """Identify decoupling capacitors ``C*`` bridging a power net and *gnd_net*."""
+    comp_map: dict[str, Component] = {c.refdes: c for c in board.components if c.refdes}
+    pads_by_ref: dict[str, list[Pad]] = {}
+    for pad in board.pads:
+        if pad.refdes:
+            pads_by_ref.setdefault(pad.refdes, []).append(pad)
+
+    decaps: list[DecapElement] = []
+    for ref in sorted(pads_by_ref, key=natural_sort_key):
+        if not _CAP_REF_RE.match(ref):
+            continue
+        ref_pads = pads_by_ref[ref]
+        gnd_pads = [p for p in ref_pads if p.net == gnd_net]
+        pwr_pads = [p for p in ref_pads if p.net and p.net != gnd_net and is_power_net_name(p.net)]
+        if not gnd_pads or not pwr_pads:
+            continue
+        gpad = gnd_pads[0]
+        comp = comp_map.get(ref)
+        val_txt = comp.value if comp is not None else ""
+        fp_txt = (comp.footprint_name or comp.footprint) if comp is not None else ""
+        c_f, esl_h, esr_ohm = parse_capacitance_farads(val_txt, fp_txt)
+        decaps.append(
+            DecapElement(
+                refdes=ref,
+                power_net=pwr_pads[0].net,
+                gnd_net=gnd_net,
+                layer=_pad_copper_layer(gpad, copper_layer_names),
+                x_mm=float(gpad.x_mm),
+                y_mm=float(gpad.y_mm),
+                capacitance_f=c_f,
+                esl_h=esl_h,
+                esr_ohm=esr_ohm,
+                value_text=val_txt,
+                footprint=fp_txt,
+            )
+        )
+    return decaps
+
+
+def auto_identify_gnd_noise_setup(
+    board: BoardGeometry,
+    *,
+    gnd_net: str | None = None,
+    intent: PowerIntent | None = None,
+    pinout: ProjectPinNetlist | None = None,
+    max_aggressors: int = 8,
+    max_victims: int = 8,
+) -> GndNoiseIdentification:
+    """Deterministically identify copper GND topology, decaps, aggressors, and victims."""
+    copper_layers = board.copper_layers()
+    if not copper_layers:
+        raise ValueError("BoardGeometry has no copper layers in stackup.")
+    layer_names = tuple(ly.name for ly in copper_layers)
+
+    eff_intent = intent if intent is not None else draft_power_intent_from_board(board)
+    gnd_nets = _detect_gnd_nets(board, eff_intent)
+    if not gnd_nets:
+        raise ValueError(f"No ground net found on board {board.name!r}.")
+
+    primary_gnd = gnd_net if (gnd_net and gnd_net in gnd_nets) else gnd_nets[0]
+    notes: list[str] = []
+    if gnd_net and gnd_net not in gnd_nets:
+        notes.append(f"Requested ground net {gnd_net!r} not found; using {primary_gnd!r}.")
+
+    # Per-layer copper area & via summary on primary_gnd.
+    gnd_vias = [v for v in board.vias if v.net == primary_gnd]
+    layer_summaries: list[dict[str, Any]] = []
+    for ly in copper_layers:
+        polys = board.polygons_on_layer(ly.name, net=primary_gnd)
+        traces = [t for t in board.traces if t.net == primary_gnd and t.layer == ly.name]
+        area_mm2 = 0.0
+        hole_count = 0
+        for p in polys:
+            g = _to_polygon_geom(p)
+            area_mm2 += float(g.area)
+            hole_count += len(p.holes_mm)
+        for t in traces:
+            area_mm2 += math.hypot(t.end_mm[0] - t.start_mm[0], t.end_mm[1] - t.start_mm[1]) * max(
+                t.width_mm, 0.0
+            )
+        layer_summaries.append(
+            {
+                "layer": ly.name,
+                "thickness_um": round(ly.thickness_m * 1.0e6, 1),
+                "polygon_count": len(polys),
+                "trace_count": len(traces),
+                "antipad_holes": hole_count,
+                "copper_area_mm2": round(area_mm2, 2),
+            }
+        )
+
+    decaps = _auto_detect_decaps(board, primary_gnd, layer_names)
+    comp_map: dict[str, Component] = {c.refdes: c for c in board.components if c.refdes}
+    pin_names_by_ref: dict[str, set[str]] = {}
+    if pinout is not None:
+        for cp in pinout.components:
+            pin_names_by_ref[cp.designator] = {
+                f"{pr.pin_name} {pr.net}".strip() for pr in cp.pins if pr.pin_name or pr.net
+            }
+
+    pads_by_ref: dict[str, list[Pad]] = {}
+    gnd_pads_by_ref: dict[str, list[Pad]] = {}
+    for pad in board.pads:
+        if not pad.refdes:
+            continue
+        pads_by_ref.setdefault(pad.refdes, []).append(pad)
+        if pad.net == primary_gnd:
+            gnd_pads_by_ref.setdefault(pad.refdes, []).append(pad)
+
+    # Compact catalog of selectable GND pads for manual UI injection / probe addition.
+    gnd_pads_catalog: list[dict[str, Any]] = []
+    for ref in sorted(gnd_pads_by_ref, key=natural_sort_key):
+        for pad in sorted(gnd_pads_by_ref[ref], key=lambda p: natural_sort_key(p.pin)):
+            gnd_pads_catalog.append(
+                {
+                    "refdes": pad.refdes,
+                    "pin": pad.pin,
+                    "label": f"{pad.refdes}.{pad.pin}",
+                    "layer": _pad_copper_layer(pad, layer_names),
+                    "x_mm": round(float(pad.x_mm), 3),
+                    "y_mm": round(float(pad.y_mm), 3),
+                }
+            )
+            if len(gnd_pads_catalog) >= 160:
+                break
+        if len(gnd_pads_catalog) >= 160:
+            break
+
+    # Identify reference anchor (VRM / power input connector GND pad).
+    source_refs_ordered: list[str] = []
+    load_refs_set: set[str] = set()
+    rail_current_by_ref: dict[str, float] = {}
+    for rail in eff_intent.rails:
+        i_rail = float(rail.max_current_a) if rail.max_current_a else 1.0
+        for sr in rail.source_refs:
+            if sr not in source_refs_ordered:
+                source_refs_ordered.append(sr)
+            rail_current_by_ref[sr] = max(rail_current_by_ref.get(sr, 0.0), i_rail)
+        for lr in rail.load_refs:
+            load_refs_set.add(lr)
+            rail_current_by_ref[lr] = max(
+                rail_current_by_ref.get(lr, 0.0),
+                float(rail.sink_currents.get(lr, i_rail / max(len(rail.load_refs), 1))),
+            )
+
+    ref_anchor_pad: Pad | None = None
+    for sr in source_refs_ordered:
+        if _CONNECTOR_REF_RE.match(sr) and sr in gnd_pads_by_ref:
+            ref_anchor_pad = gnd_pads_by_ref[sr][0]
+            break
+    if ref_anchor_pad is None:
+        for sr in source_refs_ordered:
+            if sr in gnd_pads_by_ref:
+                ref_anchor_pad = gnd_pads_by_ref[sr][0]
+                break
+    if ref_anchor_pad is None:
+        conn_refs = [
+            r for r in sorted(gnd_pads_by_ref, key=natural_sort_key) if _CONNECTOR_REF_RE.match(r)
+        ]
+        if conn_refs:
+            ref_anchor_pad = gnd_pads_by_ref[conn_refs[0]][0]
+    if ref_anchor_pad is None and gnd_pads_by_ref:
+        first_ref = sorted(gnd_pads_by_ref, key=natural_sort_key)[0]
+        ref_anchor_pad = gnd_pads_by_ref[first_ref][0]
+
+    # Compute actual GND copper bounding box (independent of possibly offset board outline).
+    gnd_xs: list[float] = []
+    gnd_ys: list[float] = []
+    for p in board.polygons:
+        if p.net == primary_gnd:
+            g = _to_polygon_geom(p)
+            if not g.is_empty:
+                gx0, gy0, gx1, gy1 = g.bounds
+                gnd_xs.extend((gx0, gx1))
+                gnd_ys.extend((gy0, gy1))
+    for t in board.traces:
+        if t.net == primary_gnd:
+            gnd_xs.extend((t.start_mm[0], t.end_mm[0]))
+            gnd_ys.extend((t.start_mm[1], t.end_mm[1]))
+    for p in board.pads:
+        if p.net == primary_gnd:
+            gnd_xs.append(p.x_mm)
+            gnd_ys.append(p.y_mm)
+    gnd_bb = (
+        (min(gnd_xs), min(gnd_ys), max(gnd_xs), max(gnd_ys))
+        if gnd_xs
+        else (board.bounding_box_mm() or (0.0, 0.0, 20.0, 20.0))
+    )
+
+    if ref_anchor_pad is not None:
+        ref_anchor: dict[str, Any] = {
+            "label": f"{ref_anchor_pad.refdes}.{ref_anchor_pad.pin} (0V 参考地)",
+            "refdes": ref_anchor_pad.refdes,
+            "pin": ref_anchor_pad.pin,
+            "layer": _pad_copper_layer(ref_anchor_pad, layer_names),
+            "x_mm": round(float(ref_anchor_pad.x_mm), 3),
+            "y_mm": round(float(ref_anchor_pad.y_mm), 3),
+        }
+    else:
+        dom_layer = max(layer_summaries, key=lambda s: float(s["copper_area_mm2"]))["layer"]
+        ref_anchor = {
+            "label": "板边 GND 参考点 (0V)",
+            "refdes": "",
+            "pin": "",
+            "layer": dom_layer,
+            "x_mm": round(float(gnd_bb[0] + 0.12 * (gnd_bb[2] - gnd_bb[0])), 3),
+            "y_mm": round(float(0.5 * (gnd_bb[1] + gnd_bb[3])), 3),
+        }
+
+    # --- Score & classify Aggressors and Victims ---
+    aggressors: list[NoiseAggressorSpec] = []
+    victims: list[NoiseVictimSpec] = []
+    used_agg_refs: set[str] = set()
+    used_vic_refs: set[str] = set()
+
+    def _component_meta_text(ref: str) -> str:
+        c = comp_map.get(ref)
+        nets_str = " ".join(sorted({p.net for p in pads_by_ref.get(ref, ()) if p.net}))
+        pin_str = " ".join(sorted(pin_names_by_ref.get(ref, ())))
+        c_str = f"{c.value} {c.part_class} {c.footprint}" if c is not None else ""
+        return f"{ref} {c_str} {nets_str} {pin_str}"
+
+    def _best_gnd_pad(ref: str) -> Pad | None:
+        gpads = gnd_pads_by_ref.get(ref, [])
+        if not gpads:
+            return None
+        # Choose pad closest to the component centroid for stable representative return port.
+        cx = float(np.mean([p.x_mm for p in gpads]))
+        cy = float(np.mean([p.y_mm for p in gpads]))
+        return min(
+            gpads, key=lambda p: ((p.x_mm - cx) ** 2 + (p.y_mm - cy) ** 2, natural_sort_key(p.pin))
+        )
+
+    # 1. Switching power aggressors (SW/LX nodes, inductors/MOSFETs, switching regulators).
+    for ref in sorted(pads_by_ref, key=natural_sort_key):
+        if _CAP_REF_RE.match(ref):
+            continue
+        rpads = pads_by_ref[ref]
+        ref_nets = [p.net for p in rpads if p.net]
+        sw_nets = [n for n in ref_nets if _SWITCHING_NET_RE.search(n)]
+        is_sw_dev = bool(sw_nets) or (
+            (_MOSFET_REF_RE.match(ref) or _IC_REF_RE.match(ref))
+            and ref in source_refs_ordered
+            and not _CONNECTOR_REF_RE.match(ref)
+        )
+        if not is_sw_dev:
+            continue
+        gpad = _best_gnd_pad(ref)
+        if gpad is None:
+            # Find nearest GND pad (e.g. for an inductor L1 whose return closes at nearby cap/IC).
+            cx = float(np.mean([p.x_mm for p in rpads]))
+            cy = float(np.mean([p.y_mm for p in rpads]))
+            all_gpads = [p for plist in gnd_pads_by_ref.values() for p in plist]
+            if not all_gpads:
+                continue
+            gpad = min(all_gpads, key=lambda p: (p.x_mm - cx) ** 2 + (p.y_mm - cy) ** 2)
+        if ref == ref_anchor.get("refdes") and len(gnd_pads_by_ref) > 1:
+            continue
+        assoc_net = (
+            sw_nets[0]
+            if sw_nets
+            else next((n for n in ref_nets if is_power_net_name(n)), primary_gnd)
+        )
+        t_layer, t_path = _collect_trace_polyline(board.traces, assoc_net, (gpad.x_mm, gpad.y_mm))
+        i_est = max(0.25, min(5.0, rail_current_by_ref.get(ref, 0.8)))
+        aggressors.append(
+            NoiseAggressorSpec(
+                port_id=f"agg_sw_{ref}",
+                label=f"{ref} 开关电源地回路",
+                kind="switching_power",
+                layer=_pad_copper_layer(gpad, layer_names),
+                x_mm=float(gpad.x_mm),
+                y_mm=float(gpad.y_mm),
+                refdes=gpad.refdes,
+                pin=gpad.pin,
+                associated_net=assoc_net,
+                enabled=True,
+                waveform="trapezoid",
+                current_peak_a=round(i_est, 3),
+                fundamental_hz=1.0e6,
+                rise_time_ns=5.0,
+                duty_cycle=0.45,
+                confidence=0.92 if sw_nets else 0.82,
+                reason=(
+                    f"检测到开关/供电节点 {assoc_net}，"
+                    f"在 {gpad.refdes}.{gpad.pin} 注入高频开关回流纹波。"
+                ),
+                trace_path_mm=t_path,
+                trace_layer=t_layer,
+            )
+        )
+        used_agg_refs.add(ref)
+
+    # 2. High-speed / clock driver aggressors (ICs connected to high-speed nets).
+    for ref in sorted(gnd_pads_by_ref, key=natural_sort_key):
+        if ref in used_agg_refs or _CAP_REF_RE.match(ref) or _CONNECTOR_REF_RE.match(ref):
+            continue
+        rpads = pads_by_ref.get(ref, ())
+        hs_nets = sorted({p.net for p in rpads if p.net and is_high_speed_net(p.net, board)})
+        if not hs_nets:
+            continue
+        gpad = _best_gnd_pad(ref)
+        if gpad is None:
+            continue
+        hs_net = hs_nets[0]
+        t_layer, t_path = _collect_trace_polyline(board.traces, hs_net, (gpad.x_mm, gpad.y_mm))
+        aggressors.append(
+            NoiseAggressorSpec(
+                port_id=f"agg_hs_{ref}",
+                label=f"{ref} 高速信号回流 ({hs_net})",
+                kind="high_speed_io",
+                layer=_pad_copper_layer(gpad, layer_names),
+                x_mm=float(gpad.x_mm),
+                y_mm=float(gpad.y_mm),
+                refdes=gpad.refdes,
+                pin=gpad.pin,
+                associated_net=hs_net,
+                enabled=len(aggressors) < 3,
+                waveform="trapezoid",
+                current_peak_a=0.05,
+                fundamental_hz=25.0e6,
+                rise_time_ns=1.0,
+                duty_cycle=0.5,
+                confidence=0.88,
+                reason=f"器件 {ref} 驱动高速/时钟网络 {hs_net}，其镜像回流沿参考铜层收拢。",
+                trace_path_mm=t_path,
+                trace_layer=t_layer,
+            )
+        )
+        used_agg_refs.add(ref)
+
+    # 3. Digital / active load transient aggressors.
+    for ref in sorted(gnd_pads_by_ref, key=natural_sort_key):
+        if ref in used_agg_refs or _CAP_REF_RE.match(ref) or _CONNECTOR_REF_RE.match(ref):
+            continue
+        if ref not in load_refs_set and not _IC_REF_RE.match(ref):
+            continue
+        if ref == ref_anchor.get("refdes") and len(gnd_pads_by_ref) > 1:
+            continue
+        meta = _component_meta_text(ref)
+        if _ANALOG_HINT_RE.search(meta) and len(aggressors) > 0:
+            # Prefer treating analog ICs as victims unless no other aggressor exists.
+            continue
+        gpad = _best_gnd_pad(ref)
+        if gpad is None:
+            continue
+        i_est = max(0.15, min(3.0, rail_current_by_ref.get(ref, 0.35)))
+        pwr_net = next(
+            (p.net for p in pads_by_ref.get(ref, ()) if is_power_net_name(p.net)), primary_gnd
+        )
+        aggressors.append(
+            NoiseAggressorSpec(
+                port_id=f"agg_ld_{ref}",
+                label=f"{ref} 数字负载瞬态地回流",
+                kind="transient_load",
+                layer=_pad_copper_layer(gpad, layer_names),
+                x_mm=float(gpad.x_mm),
+                y_mm=float(gpad.y_mm),
+                refdes=gpad.refdes,
+                pin=gpad.pin,
+                associated_net=pwr_net,
+                enabled=len(aggressors) < 2,
+                waveform="trapezoid",
+                current_peak_a=round(i_est, 3),
+                fundamental_hz=5.0e6,
+                rise_time_ns=2.0,
+                duty_cycle=0.5,
+                confidence=0.78,
+                reason=(
+                    f"高动态负载器件 {ref}（电源 {pwr_net}）"
+                    f"在 {gpad.refdes}.{gpad.pin} 产生瞬态地电流。"
+                ),
+            )
+        )
+        used_agg_refs.add(ref)
+
+    # Fallback aggressor if none detected (prefer pad separated from anchor, else far edge).
+    if not aggressors:
+        ax, ay = float(ref_anchor["x_mm"]), float(ref_anchor["y_mm"])
+        all_gpads = [
+            p
+            for plist in gnd_pads_by_ref.values()
+            for p in plist
+            if math.hypot(p.x_mm - ax, p.y_mm - ay) > 1.5
+        ]
+        if all_gpads:
+            far_pad = max(all_gpads, key=lambda p: (p.x_mm - ax) ** 2 + (p.y_mm - ay) ** 2)
+            aggressors.append(
+                NoiseAggressorSpec(
+                    port_id=f"agg_auto_{far_pad.refdes}_{far_pad.pin}",
+                    label=f"{far_pad.refdes}.{far_pad.pin} 激励注入点",
+                    kind="transient_load",
+                    layer=_pad_copper_layer(far_pad, layer_names),
+                    x_mm=float(far_pad.x_mm),
+                    y_mm=float(far_pad.y_mm),
+                    refdes=far_pad.refdes,
+                    pin=far_pad.pin,
+                    associated_net=primary_gnd,
+                    enabled=True,
+                    waveform="trapezoid",
+                    current_peak_a=0.5,
+                    fundamental_hz=1.0e6,
+                    rise_time_ns=5.0,
+                    duty_cycle=0.5,
+                    confidence=0.65,
+                    reason=(
+                        "未匹配到显式开关/高速标识，"
+                        "默认选取距参考地最远 GND 焊盘作为噪声注入端。"
+                    ),
+                )
+            )
+        else:
+            dom_layer = max(layer_summaries, key=lambda s: float(s["copper_area_mm2"]))["layer"]
+            # Pick far corner of GND copper bounding box opposite the 0V reference anchor.
+            cand_pts = [
+                (
+                    gnd_bb[0] + 0.15 * (gnd_bb[2] - gnd_bb[0]),
+                    gnd_bb[1] + 0.25 * (gnd_bb[3] - gnd_bb[1]),
+                ),
+                (
+                    gnd_bb[0] + 0.85 * (gnd_bb[2] - gnd_bb[0]),
+                    gnd_bb[1] + 0.75 * (gnd_bb[3] - gnd_bb[1]),
+                ),
+                (
+                    gnd_bb[0] + 0.85 * (gnd_bb[2] - gnd_bb[0]),
+                    gnd_bb[1] + 0.25 * (gnd_bb[3] - gnd_bb[1]),
+                ),
+                (
+                    gnd_bb[0] + 0.15 * (gnd_bb[2] - gnd_bb[0]),
+                    gnd_bb[1] + 0.75 * (gnd_bb[3] - gnd_bb[1]),
+                ),
+            ]
+            fx, fy = max(cand_pts, key=lambda pt: (pt[0] - ax) ** 2 + (pt[1] - ay) ** 2)
+            aggressors.append(
+                NoiseAggressorSpec(
+                    port_id="agg_auto_pt",
+                    label="铜皮远端激励点",
+                    kind="custom",
+                    layer=dom_layer,
+                    x_mm=float(fx),
+                    y_mm=float(fy),
+                    associated_net=primary_gnd,
+                    enabled=True,
+                    waveform="trapezoid",
+                    current_peak_a=0.5,
+                    fundamental_hz=1.0e6,
+                    rise_time_ns=5.0,
+                    duty_cycle=0.5,
+                    confidence=0.55,
+                    reason="在主地铜层距参考地最远端自动布置激励端口。",
+                )
+            )
+
+    # --- Victims / Sensitive Probes ---
+    # 1. Analog / VREF / ADC / Sensor references.
+    for ref in sorted(gnd_pads_by_ref, key=natural_sort_key):
+        if _CAP_REF_RE.match(ref):
+            continue
+        meta = _component_meta_text(ref)
+        if _ANALOG_HINT_RE.search(meta):
+            gpad = _best_gnd_pad(ref)
+            if gpad is None:
+                continue
+            victims.append(
+                NoiseVictimSpec(
+                    port_id=f"vic_ana_{ref}",
+                    label=f"{ref} 模拟/基准敏感地",
+                    kind="analog_ref",
+                    layer=_pad_copper_layer(gpad, layer_names),
+                    x_mm=float(gpad.x_mm),
+                    y_mm=float(gpad.y_mm),
+                    refdes=gpad.refdes,
+                    pin=gpad.pin,
+                    associated_net=primary_gnd,
+                    enabled=True,
+                    noise_budget_mv=10.0,
+                    confidence=0.92,
+                    reason=f"识别到模拟/基准特征（{ref}），对公共地阻抗噪声敏感（预算 10 mV）。",
+                )
+            )
+            used_vic_refs.add(ref)
+
+    # 2. Clock / Crystal / PLL references.
+    for ref in sorted(gnd_pads_by_ref, key=natural_sort_key):
+        if ref in used_vic_refs or _CAP_REF_RE.match(ref):
+            continue
+        meta = _component_meta_text(ref)
+        if _XTAL_REF_RE.match(ref) or _CLOCK_PLL_RE.search(meta):
+            gpad = _best_gnd_pad(ref)
+            if gpad is None:
+                continue
+            victims.append(
+                NoiseVictimSpec(
+                    port_id=f"vic_clk_{ref}",
+                    label=f"{ref} 时钟/晶振参考地",
+                    kind="clock_pll",
+                    layer=_pad_copper_layer(gpad, layer_names),
+                    x_mm=float(gpad.x_mm),
+                    y_mm=float(gpad.y_mm),
+                    refdes=gpad.refdes,
+                    pin=gpad.pin,
+                    associated_net=primary_gnd,
+                    enabled=True,
+                    noise_budget_mv=15.0,
+                    confidence=0.88,
+                    reason=f"时钟/晶振参考地 {ref} 易受地弹调制引入相位抖动（预算 15 mV）。",
+                )
+            )
+            used_vic_refs.add(ref)
+
+    # 3. Board-edge IO / Connector common-mode reference pins & secondary ICs.
+    for ref in sorted(gnd_pads_by_ref, key=natural_sort_key):
+        if ref in used_vic_refs or _CAP_REF_RE.match(ref):
+            continue
+        if ref == ref_anchor.get("refdes") and len(gnd_pads_by_ref) > 2:
+            continue
+        # Prefer distinct components from active aggressors as victims when others exist.
+        if ref in used_agg_refs and len(gnd_pads_by_ref) > len(used_agg_refs) + 1:
+            continue
+        gpad = _best_gnd_pad(ref)
+        if gpad is None:
+            continue
+        if _CONNECTOR_REF_RE.match(ref):
+            victims.append(
+                NoiseVictimSpec(
+                    port_id=f"vic_io_{ref}",
+                    label=f"{ref} 接口共模参考地",
+                    kind="connector_cm",
+                    layer=_pad_copper_layer(gpad, layer_names),
+                    x_mm=float(gpad.x_mm),
+                    y_mm=float(gpad.y_mm),
+                    refdes=gpad.refdes,
+                    pin=gpad.pin,
+                    associated_net=primary_gnd,
+                    enabled=len(victims) < 4,
+                    noise_budget_mv=20.0,
+                    confidence=0.80,
+                    reason=(
+                        f"外部接口连接器 {ref} 参考地电位抬升"
+                        "会直接驱动线缆共模辐射（预算 20 mV）。"
+                    ),
+                )
+            )
+            used_vic_refs.add(ref)
+        elif _IC_REF_RE.match(ref):
+            victims.append(
+                NoiseVictimSpec(
+                    port_id=f"vic_ic_{ref}",
+                    label=f"{ref} 芯片参考地",
+                    kind="digital_ref",
+                    layer=_pad_copper_layer(gpad, layer_names),
+                    x_mm=float(gpad.x_mm),
+                    y_mm=float(gpad.y_mm),
+                    refdes=gpad.refdes,
+                    pin=gpad.pin,
+                    associated_net=primary_gnd,
+                    enabled=len(victims) < 3,
+                    noise_budget_mv=30.0,
+                    confidence=0.72,
+                    reason=f"芯片 {ref} 参考地引脚观测点（数字噪声容限 30 mV）。",
+                )
+            )
+            used_vic_refs.add(ref)
+
+    # Ensure primary aggressor is not colocated with the 0V reference anchor or sole victim.
+    if aggressors and ref_anchor.get("refdes"):
+        ref_des = str(ref_anchor["refdes"])
+        non_ref_aggs = [a for a in aggressors if a.refdes != ref_des]
+        if non_ref_aggs:
+            aggressors = non_ref_aggs + [a for a in aggressors if a.refdes == ref_des]
+    if victims and aggressors:
+        agg0_ref = aggressors[0].refdes
+        non_same_vics = [v for v in victims if v.refdes != agg0_ref or not agg0_ref]
+        if non_same_vics:
+            victims = non_same_vics + [v for v in victims if v.refdes == agg0_ref and agg0_ref]
+
+    # Ensure victims do not sit directly on the 0V Dirichlet anchor pad (where V == 0 identically).
+    ax_ref, ay_ref = float(ref_anchor["x_mm"]), float(ref_anchor["y_mm"])
+    victims = [v for v in victims if math.hypot(v.x_mm - ax_ref, v.y_mm - ay_ref) > 0.8]
+
+    # Ensure at least one victim exists (pick a distinct GND pad or board midpoint).
+    if not victims:
+        primary_agg = aggressors[0]
+        ax, ay = float(ref_anchor["x_mm"]), float(ref_anchor["y_mm"])
+        all_gpads = [p for plist in gnd_pads_by_ref.values() for p in plist]
+        cand_pads = [
+            p
+            for p in all_gpads
+            if math.hypot(p.x_mm - primary_agg.x_mm, p.y_mm - primary_agg.y_mm) > 1.0
+            and math.hypot(p.x_mm - ax, p.y_mm - ay) > 0.5
+        ]
+        if cand_pads:
+            vpad = cand_pads[0]
+            victims.append(
+                NoiseVictimSpec(
+                    port_id=f"vic_obs_{vpad.refdes}_{vpad.pin}",
+                    label=f"{vpad.refdes}.{vpad.pin} 观测点",
+                    kind="digital_ref",
+                    layer=_pad_copper_layer(vpad, layer_names),
+                    x_mm=float(vpad.x_mm),
+                    y_mm=float(vpad.y_mm),
+                    refdes=vpad.refdes,
+                    pin=vpad.pin,
+                    associated_net=primary_gnd,
+                    enabled=True,
+                    noise_budget_mv=25.0,
+                    confidence=0.65,
+                    reason="默认选取独立 GND 焊盘作为跨端耦合观测点。",
+                )
+            )
+        else:
+            dom_layer = max(layer_summaries, key=lambda s: float(s["copper_area_mm2"]))["layer"]
+            victims.append(
+                NoiseVictimSpec(
+                    port_id="vic_obs_mid",
+                    label="铜皮中段地弹观测点",
+                    kind="digital_ref",
+                    layer=dom_layer,
+                    x_mm=float(0.5 * (primary_agg.x_mm + ax)),
+                    y_mm=float(
+                        min(
+                            gnd_bb[3] - 0.1 * max(gnd_bb[3] - gnd_bb[1], 1.0),
+                            max(
+                                gnd_bb[1] + 0.1 * max(gnd_bb[3] - gnd_bb[1], 1.0),
+                                0.5 * (primary_agg.y_mm + ay) + 0.15 * (gnd_bb[3] - gnd_bb[1]),
+                            ),
+                        )
+                    ),
+                    associated_net=primary_gnd,
+                    enabled=True,
+                    noise_budget_mv=25.0,
+                    confidence=0.55,
+                    reason="在主地铜层自动布置空间观测探针。",
+                )
+            )
+
+    aggressors = aggressors[: max(1, max_aggressors)]
+    victims = victims[: max(1, max_victims)]
+    if not any(a.enabled for a in aggressors):
+        aggressors[0].enabled = True
+    if not any(v.enabled for v in victims):
+        victims[0].enabled = True
+
+    if len(gnd_nets) > 1:
+        notes.append(
+            f"检测到多个地网络：{', '.join(gnd_nets)}，当前以主地 {primary_gnd} 为核心求解。"
+        )
+    if not decaps:
+        notes.append("未识别到跨接电源与地的去耦电容 (C*)，将仅使用层间平面分布电容建模高频腔体。")
+    if not gnd_vias and len(copper_layers) > 1:
+        notes.append("主地网络未检测到层间缝合地过孔，各铜层高频仅靠层间分布电容耦合。")
+
+    return GndNoiseIdentification(
+        board_name=board.name,
+        primary_gnd_net=primary_gnd,
+        gnd_nets=gnd_nets,
+        gnd_copper_layers=layer_summaries,
+        reference_anchor=ref_anchor,
+        aggressors=aggressors,
+        victims=victims,
+        decaps=decaps,
+        gnd_pads_catalog=gnd_pads_catalog,
+        notes=notes,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Internal mesh & sparse template builder
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class _GndMesh:
+    layer_names: tuple[str, ...]
+    layer_thicknesses_m: tuple[float, ...]
+    layer_z_mm: tuple[float, ...]
+    layer_h_eff_m: tuple[float, ...]
+    x_coords_mm: np.ndarray
+    y_coords_mm: np.ndarray
+    dx_mm: float
+    dy_mm: float
+    copper_mask: np.ndarray  # (L, ny, nx) bool
+    conductance_scale: np.ndarray  # (L, ny, nx) float64
+    active_mask: np.ndarray  # (L, ny, nx) bool
+    node_id: np.ndarray  # (L, ny, nx) int32, -1 if inactive
+    n_gnd_nodes: int
+    # Horizontal edges within GND layers: (u, v, layer_idx, geom_factor, dir_axis)
+    h_u: np.ndarray
+    h_v: np.ndarray
+    h_layer: np.ndarray
+    h_geom: np.ndarray  # (dy/dx or dx/dy) * harmonic_scale
+    h_axis: np.ndarray  # 0 = x-edge, 1 = y-edge
+    # Vertical GND stitching vias: (u, v, drill_mm, barrel_len_m, plating_m)
+    via_u: np.ndarray
+    via_v: np.ndarray
+    via_drill_mm: np.ndarray
+    via_len_m: np.ndarray
+    via_plating_m: np.ndarray
+    # Inter-layer GND-to-GND dielectric pairs (adjacent GND layers overlapping)
+    gg_u: np.ndarray
+    gg_v: np.ndarray
+    gg_cap_f: np.ndarray
+    gg_tan_delta: np.ndarray
+    # Optional opposing power/reference cavity sheet (single 2D AC return layer)
+    has_cavity: bool
+    cav_node_id: np.ndarray  # (ny, nx) int32, -1 if inactive (global node index >= n_gnd_nodes)
+    n_cav_nodes: int
+    cav_thickness_m: float
+    cav_h_eff_m: float
+    cav_h_u: np.ndarray
+    cav_h_v: np.ndarray
+    cav_h_geom: np.ndarray
+    # Distributed capacitance between GND layer cell and opposing cavity cell
+    gc_u: np.ndarray
+    gc_v: np.ndarray
+    gc_cap_f: np.ndarray
+    gc_tan_delta: np.ndarray
+    # Decoupling cap links between GND node and cavity node
+    decap_u: np.ndarray
+    decap_v: np.ndarray
+    decap_specs: tuple[DecapElement, ...]
+    # Reference Dirichlet nodes (0 V)
+    ref_gnd_nodes: np.ndarray
+    ref_cav_nodes: np.ndarray
+    # Cell lookup helpers for spatial snapshots
+    active_coords: np.ndarray  # (n_gnd_nodes, 3) -> (l, r, c)
+
+
+def _nearest_active_node(
+    active_mask: np.ndarray,
+    node_id: np.ndarray,
+    layer_names: Sequence[str],
+    x_coords_mm: np.ndarray,
+    y_coords_mm: np.ndarray,
+    layer: str,
+    x_mm: float,
+    y_mm: float,
+) -> tuple[int, int, int, int] | None:
+    """Return ``(node_idx, l_idx, r, c)`` for active GND cell nearest ``(layer, x_mm, y_mm)``."""
+    ny, nx = len(y_coords_mm), len(x_coords_mm)
+    c0 = int(np.clip(np.argmin(np.abs(x_coords_mm - x_mm)), 0, nx - 1))
+    r0 = int(np.clip(np.argmin(np.abs(y_coords_mm - y_mm)), 0, ny - 1))
+
+    l_candidates: list[int] = []
+    if layer in layer_names:
+        l_candidates.append(layer_names.index(layer))
+    for i in range(len(layer_names)):
+        if i not in l_candidates:
+            l_candidates.append(i)
+
+    # Fast hit on exact cell.
+    for li in l_candidates:
+        if active_mask[li, r0, c0]:
+            return int(node_id[li, r0, c0]), li, r0, c0
+
+    # Nearest active cell on preferred layer, else any active layer.
+    for li in l_candidates:
+        ys, xs = np.nonzero(active_mask[li])
+        if len(xs) == 0:
+            continue
+        d2 = (x_coords_mm[xs] - x_mm) ** 2 + (y_coords_mm[ys] - y_mm) ** 2
+        best = int(np.argmin(d2))
+        r_b, c_b = int(ys[best]), int(xs[best])
+        return int(node_id[li, r_b, c_b]), li, r_b, c_b
+    return None
+
+
+def _build_gnd_mesh(
+    board: BoardGeometry,
+    gnd_net: str,
+    decaps: Sequence[DecapElement],
+    ref_anchor: Mapping[str, Any],
+    cfg: GndReturnScanConfig,
+) -> _GndMesh:
+    """Rasterize copper GND layers, vias, and opposing AC return cavity into FVM stencils."""
+    copper_layers = board.copper_layers()
+    if not copper_layers:
+        raise ValueError("BoardGeometry has no copper layers in stackup.")
+
+    layer_specs, net_vias = build_board_layer_specs(
+        board,
+        gnd_net,
+        subtract_foreign_via_antipads=cfg.subtract_foreign_via_antipads,
+        antipad_clearance_mm=cfg.antipad_clearance_mm,
+        default_board_thickness_mm=cfg.default_board_thickness_mm,
+    )
+    layer_names = tuple(sp.name for sp in layer_specs)
+    layer_idx_map = {n: i for i, n in enumerate(layer_names)}
+    layer_thicknesses_m = tuple(float(sp.thickness_m) for sp in layer_specs)
+    z_map_mm = _board_layer_z_positions_mm(
+        board, default_board_thickness_mm=cfg.default_board_thickness_mm
+    )
+    layer_z_mm = tuple(float(z_map_mm.get(n, 0.0)) for n in layer_names)
+    h_eff_map = _layer_effective_return_heights_m(board, copper_layers, z_map_mm)
+    layer_h_eff_m = tuple(float(h_eff_map[n]) for n in layer_names)
+
+    # Determine bounding box from actual GND copper features (polys, traces, vias, pads).
+    # Never rely solely on board.outline because some EDA exports offset or mirror outline Y.
+    xs_bb: list[float] = []
+    ys_bb: list[float] = []
+    for sp in layer_specs:
+        for p in sp.polygons:
+            g = _to_polygon_geom(p)
+            if not g.is_empty:
+                gx0, gy0, gx1, gy1 = g.bounds
+                xs_bb.extend((gx0, gx1))
+                ys_bb.extend((gy0, gy1))
+        for tr in sp.traces:
+            if isinstance(tr, TraceSegment):
+                hw = 0.5 * max(tr.width_mm, 0.0)
+                xs_bb.extend(
+                    (tr.start_mm[0] - hw, tr.start_mm[0] + hw, tr.end_mm[0] - hw, tr.end_mm[0] + hw)
+                )
+                ys_bb.extend(
+                    (tr.start_mm[1] - hw, tr.start_mm[1] + hw, tr.end_mm[1] - hw, tr.end_mm[1] + hw)
+                )
+    for via in net_vias:
+        r_v = 0.5 * max(via.pad_mm, via.drill_mm, 0.2)
+        xs_bb.extend((via.x_mm - r_v, via.x_mm + r_v))
+        ys_bb.extend((via.y_mm - r_v, via.y_mm + r_v))
+    if not xs_bb:
+        bb = board.bounding_box_mm()
+        if bb is None:
+            raise ValueError("BoardGeometry has no outline or copper geometry.")
+        x0, y0, x1, y1 = bb
+    else:
+        x0, y0, x1, y1 = min(xs_bb), min(ys_bb), max(xs_bb), max(ys_bb)
+    span_x = max(x1 - x0, 1.0)
+    span_y = max(y1 - y0, 1.0)
+
+    dx = max(float(cfg.dx_mm), 0.1)
+    n_layers = len(layer_specs)
+    est_layers_factor = n_layers + (
+        1 if (cfg.include_plane_capacitance or cfg.include_decaps) else 0
+    )
+    est_cells = est_layers_factor * (span_x / dx + 2.0) * (span_y / dx + 2.0)
+    if est_cells > cfg.max_ac_cells:
+        scale = math.sqrt(est_cells / float(cfg.max_ac_cells))
+        dx = round(dx * scale, 3)
+
+    bounds = (x0 - dx, y0 - dx, x1 + dx, y1 + dx)
+    nx = max(2, int(math.ceil((bounds[2] - bounds[0]) / dx - 1.0e-9)))
+    ny = max(2, int(math.ceil((bounds[3] - bounds[1]) / dx - 1.0e-9)))
+    x_coords = bounds[0] + (np.arange(nx, dtype=np.float64) + 0.5) * dx
+    y_coords = bounds[1] + (np.arange(ny, dtype=np.float64) + 0.5) * dx
+    dy = dx
+
+    copper_mask = np.zeros((n_layers, ny, nx), dtype=bool)
+    conductance_scale = np.ones((n_layers, ny, nx), dtype=np.float64)
+
+    for li, sp in enumerate(layer_specs):
+        poly_mask = np.zeros((ny, nx), dtype=bool)
+        for p in sp.polygons:
+            geom = _to_polygon_geom(p)
+            if not geom.is_empty:
+                poly_mask |= _rasterize_geometry(
+                    geom, x_coords, y_coords, dx, dy, fallback_nearest=True
+                )
+
+        trace_mask = np.zeros((ny, nx), dtype=bool)
+        trace_scale = np.zeros((ny, nx), dtype=np.float64)
+        for tr in sp.traces:
+            if isinstance(tr, TraceSegment) and tr.width_mm > 0.0:
+                tm = np.zeros((ny, nx), dtype=bool)
+                _rasterize_trace_supercover(tr, tm, x_coords, y_coords, dx, dy)
+                if np.any(tm):
+                    trace_mask |= tm
+                    w_ratio = min(1.0, max(float(tr.width_mm) / dx, 0.08))
+                    trace_scale[tm] = np.maximum(trace_scale[tm], w_ratio)
+
+        combined = poly_mask | trace_mask
+        copper_mask[li] = combined
+        trace_only = trace_mask & (~poly_mask)
+        conductance_scale[li, trace_only] = np.where(
+            trace_scale[trace_only] > 0.0, trace_scale[trace_only], 1.0
+        )
+
+    if not np.any(copper_mask):
+        raise ValueError(f"No rasterized copper found on ground net {gnd_net!r}.")
+
+    # Build raw connectivity graph across GND layers + vias to keep components anchored to ref.
+    raw_id = np.full((n_layers, ny, nx), -1, dtype=np.int32)
+    raw_coords = np.argwhere(copper_mask)
+    n_raw = len(raw_coords)
+    raw_id[copper_mask] = np.arange(n_raw, dtype=np.int32)
+
+    conn_u: list[np.ndarray] = []
+    conn_v: list[np.ndarray] = []
+    for li in range(n_layers):
+        mx = copper_mask[li, :, :-1] & copper_mask[li, :, 1:]
+        if np.any(mx):
+            conn_u.append(raw_id[li, :, :-1][mx])
+            conn_v.append(raw_id[li, :, 1:][mx])
+        my = copper_mask[li, :-1, :] & copper_mask[li, 1:, :]
+        if np.any(my):
+            conn_u.append(raw_id[li, :-1, :][my])
+            conn_v.append(raw_id[li, 1:, :][my])
+
+    # Pre-collect valid GND via segments.
+    via_raw_records: list[tuple[int, int, int, int, float, float, float]] = []
+    for via in net_vias:
+        if via.start_layer not in layer_idx_map or via.end_layer not in layer_idx_map:
+            continue
+        i0 = layer_idx_map[via.start_layer]
+        i1 = layer_idx_map[via.end_layer]
+        if i0 == i1:
+            continue
+        lo, hi = (i0, i1) if i0 < i1 else (i1, i0)
+        c_i = int(np.clip(np.argmin(np.abs(x_coords - via.x_mm)), 0, nx - 1))
+        r_i = int(np.clip(np.argmin(np.abs(y_coords - via.y_mm)), 0, ny - 1))
+        touched = [li for li in range(lo, hi + 1) if copper_mask[li, r_i, c_i]]
+        if len(touched) < 2:
+            # Allow snapping within 1 cell around via center if pad is slightly off cell center.
+            for dr in (-1, 0, 1):
+                for dc in (-1, 0, 1):
+                    rr, cc = r_i + dr, c_i + dc
+                    if 0 <= rr < ny and 0 <= cc < nx:
+                        cand = [li for li in range(lo, hi + 1) if copper_mask[li, rr, cc]]
+                        if len(cand) > len(touched):
+                            touched = cand
+                            r_i, c_i = rr, cc
+        if len(touched) < 2:
+            continue
+        for a_idx, b_idx in zip(touched[:-1], touched[1:], strict=False):
+            dz_m = max(mm_to_m(abs(layer_z_mm[b_idx] - layer_z_mm[a_idx])), 5.0e-5)
+            via_raw_records.append(
+                (a_idx, b_idx, r_i, c_i, max(via.drill_mm, 0.15), dz_m, max(via.plating_m, 10.0e-6))
+            )
+            conn_u.append(np.array([raw_id[a_idx, r_i, c_i]], dtype=np.int32))
+            conn_v.append(np.array([raw_id[b_idx, r_i, c_i]], dtype=np.int32))
+
+    # Compute DC connected components across GND layers + existing vias.
+    if conn_u:
+        eu_c = np.concatenate(conn_u)
+        ev_c = np.concatenate(conn_v)
+        adj = csc_matrix(
+            (np.ones(len(eu_c) * 2), (np.concatenate([eu_c, ev_c]), np.concatenate([ev_c, eu_c]))),
+            shape=(n_raw, n_raw),
+        )
+        n_comp, labels = connected_components(adj, directed=False)
+    else:
+        n_comp = n_raw
+        labels = np.arange(n_raw, dtype=np.int32)
+
+    comp_counts = np.bincount(labels)
+    largest_comp = int(np.argmax(comp_counts))
+
+    # Synthesize fanout stub vias for small isolated outer-layer SMD GND pad islands sitting
+    # directly over a major GND plane on another layer (common in simplified/demo boards).
+    if n_layers >= 2 and n_comp > 1:
+        major_mask = np.zeros_like(copper_mask)
+        major_cells = raw_coords[labels == largest_comp]
+        major_mask[major_cells[:, 0], major_cells[:, 1], major_cells[:, 2]] = True
+        for cid in range(n_comp):
+            if cid == largest_comp or comp_counts[cid] > 16:
+                continue
+            iso_cells = raw_coords[labels == cid]
+            if len(iso_cells) == 0:
+                continue
+            r_mid = int(np.round(np.mean(iso_cells[:, 1])))
+            c_mid = int(np.round(np.mean(iso_cells[:, 2])))
+            li_iso = int(iso_cells[0, 0])
+            # Find closest layer with major GND plane at (r_mid, c_mid).
+            plane_layers = [
+                li for li in range(n_layers) if li != li_iso and major_mask[li, r_mid, c_mid]
+            ]
+            if not plane_layers:
+                continue
+            target_li = min(plane_layers, key=lambda li: abs(layer_z_mm[li] - layer_z_mm[li_iso]))
+            dz_m = max(mm_to_m(abs(layer_z_mm[target_li] - layer_z_mm[li_iso])), 5.0e-5)
+            via_raw_records.append((li_iso, target_li, r_mid, c_mid, 0.3, dz_m, 20.0e-6))
+            conn_u.append(np.array([raw_id[li_iso, r_mid, c_mid]], dtype=np.int32))
+            conn_v.append(np.array([raw_id[target_li, r_mid, c_mid]], dtype=np.int32))
+
+        # Recompute components after fanout stub stitching.
+        if conn_u:
+            eu_c = np.concatenate(conn_u)
+            ev_c = np.concatenate(conn_v)
+            adj = csc_matrix(
+                (
+                    np.ones(len(eu_c) * 2),
+                    (np.concatenate([eu_c, ev_c]), np.concatenate([ev_c, eu_c])),
+                ),
+                shape=(n_raw, n_raw),
+            )
+            _, labels = connected_components(adj, directed=False)
+            comp_counts = np.bincount(labels)
+            largest_comp = int(np.argmax(comp_counts))
+
+    # For AC coupling (when plane capacitance is enabled), overlapping adjacent GND layers are
+    # capacitively coupled, so we keep all copper cells if capacitance is on; otherwise keep the
+    # connected component containing the main GND plane / reference anchor.
+    if cfg.include_plane_capacitance:
+        active_mask = copper_mask.copy()
+    else:
+        ref_hit = _nearest_active_node(
+            copper_mask,
+            raw_id,
+            layer_names,
+            x_coords,
+            y_coords,
+            str(ref_anchor.get("layer", layer_names[0])),
+            float(ref_anchor.get("x_mm", x_coords[0])),
+            float(ref_anchor.get("y_mm", y_coords[0])),
+        )
+        if ref_hit is not None and comp_counts[int(labels[ref_hit[0]])] > 16:
+            keep_comp = int(labels[ref_hit[0]])
+        else:
+            keep_comp = largest_comp
+        active_mask = np.zeros_like(copper_mask)
+        keep_idx = np.nonzero(labels == keep_comp)[0]
+        keep_coords = raw_coords[keep_idx]
+        active_mask[keep_coords[:, 0], keep_coords[:, 1], keep_coords[:, 2]] = True
+
+    node_id = np.full((n_layers, ny, nx), -1, dtype=np.int32)
+    active_coords = np.argwhere(active_mask)
+    n_gnd_nodes = len(active_coords)
+    node_id[active_mask] = np.arange(n_gnd_nodes, dtype=np.int32)
+
+    # Assemble horizontal GND edge arrays.
+    h_u_list: list[np.ndarray] = []
+    h_v_list: list[np.ndarray] = []
+    h_l_list: list[np.ndarray] = []
+    h_g_list: list[np.ndarray] = []
+    h_ax_list: list[np.ndarray] = []
+
+    for li in range(n_layers):
+        sc = conductance_scale[li]
+        mx = active_mask[li, :, :-1] & active_mask[li, :, 1:]
+        if np.any(mx):
+            sa = sc[:, :-1][mx]
+            sb = sc[:, 1:][mx]
+            hm = (2.0 * sa * sb) / np.maximum(sa + sb, 1.0e-12)
+            cnt = int(np.sum(mx))
+            h_u_list.append(node_id[li, :, :-1][mx])
+            h_v_list.append(node_id[li, :, 1:][mx])
+            h_l_list.append(np.full(cnt, li, dtype=np.int32))
+            h_g_list.append((dy / dx) * hm)
+            h_ax_list.append(np.zeros(cnt, dtype=np.int8))
+
+        my = active_mask[li, :-1, :] & active_mask[li, 1:, :]
+        if np.any(my):
+            sa = sc[:-1, :][my]
+            sb = sc[1:, :][my]
+            hm = (2.0 * sa * sb) / np.maximum(sa + sb, 1.0e-12)
+            cnt = int(np.sum(my))
+            h_u_list.append(node_id[li, :-1, :][my])
+            h_v_list.append(node_id[li, 1:, :][my])
+            h_l_list.append(np.full(cnt, li, dtype=np.int32))
+            h_g_list.append((dx / dy) * hm)
+            h_ax_list.append(np.ones(cnt, dtype=np.int8))
+
+    if h_u_list:
+        h_u = np.concatenate(h_u_list)
+        h_v = np.concatenate(h_v_list)
+        h_layer = np.concatenate(h_l_list)
+        h_geom = np.concatenate(h_g_list)
+        h_axis = np.concatenate(h_ax_list)
+    else:
+        h_u = np.zeros(0, dtype=np.int32)
+        h_v = np.zeros(0, dtype=np.int32)
+        h_layer = np.zeros(0, dtype=np.int32)
+        h_geom = np.zeros(0, dtype=np.float64)
+        h_axis = np.zeros(0, dtype=np.int8)
+
+    # Vertical GND stitching vias on active cells.
+    vu_l, vv_l, vd_l, vl_l, vp_l = [], [], [], [], []
+    for a_idx, b_idx, r_i, c_i, drill_mm, dz_m, pl_m in via_raw_records:
+        na = int(node_id[a_idx, r_i, c_i])
+        nb = int(node_id[b_idx, r_i, c_i])
+        if na >= 0 and nb >= 0:
+            vu_l.append(na)
+            vv_l.append(nb)
+            vd_l.append(drill_mm)
+            vl_l.append(dz_m)
+            vp_l.append(pl_m)
+
+    via_u = np.array(vu_l, dtype=np.int32)
+    via_v = np.array(vv_l, dtype=np.int32)
+    via_drill_mm = np.array(vd_l, dtype=np.float64)
+    via_len_m = np.array(vl_l, dtype=np.float64)
+    via_plating_m = np.array(vp_l, dtype=np.float64)
+
+    # Adjacent GND-to-GND distributed dielectric capacitance pairs.
+    cell_area_m2 = mm_to_m(dx) * mm_to_m(dy)
+    gg_u_list, gg_v_list, gg_c_list, gg_td_list = [], [], [], []
+    if cfg.include_plane_capacitance and n_layers >= 2:
+        for li in range(n_layers - 1):
+            ov = active_mask[li] & active_mask[li + 1]
+            if not np.any(ov):
+                continue
+            d_m, er, td = _dielectric_between_layers(
+                board, layer_names[li], layer_names[li + 1], z_map_mm
+            )
+            c_cell = EPS_0 * er * cell_area_m2 / d_m
+            u_arr = node_id[li][ov]
+            v_arr = node_id[li + 1][ov]
+            gg_u_list.append(u_arr)
+            gg_v_list.append(v_arr)
+            gg_c_list.append(np.full(len(u_arr), c_cell, dtype=np.float64))
+            gg_td_list.append(np.full(len(u_arr), td, dtype=np.float64))
+
+    if gg_u_list:
+        gg_u = np.concatenate(gg_u_list)
+        gg_v = np.concatenate(gg_v_list)
+        gg_cap_f = np.concatenate(gg_c_list)
+        gg_tan_delta = np.concatenate(gg_td_list)
+    else:
+        gg_u = np.zeros(0, dtype=np.int32)
+        gg_v = np.zeros(0, dtype=np.int32)
+        gg_cap_f = np.zeros(0, dtype=np.float64)
+        gg_tan_delta = np.zeros(0, dtype=np.float64)
+
+    # Opposing AC power/reference cavity sheet (enables plane-cap + decap resonance up to 300 MHz).
+    want_cavity = bool(cfg.include_plane_capacitance or (cfg.include_decaps and len(decaps) > 0))
+    cav_node_id = np.full((ny, nx), -1, dtype=np.int32)
+    n_cav_nodes = 0
+    cav_h_u = np.zeros(0, dtype=np.int32)
+    cav_h_v = np.zeros(0, dtype=np.int32)
+    cav_h_geom = np.zeros(0, dtype=np.float64)
+    gc_u = np.zeros(0, dtype=np.int32)
+    gc_v = np.zeros(0, dtype=np.int32)
+    gc_cap_f = np.zeros(0, dtype=np.float64)
+    gc_tan_delta = np.zeros(0, dtype=np.float64)
+    decap_u = np.zeros(0, dtype=np.int32)
+    decap_v = np.zeros(0, dtype=np.int32)
+    bound_decaps: list[DecapElement] = []
+
+    # Determine dominant cavity separation d_cav_m from stackup.
+    if n_layers >= 2:
+        d_list = [
+            _dielectric_between_layers(board, layer_names[i], layer_names[i + 1], z_map_mm)
+            for i in range(n_layers - 1)
+        ]
+        # Prefer tightest inter-plane core/prepreg spacing (most strongly coupled cavity).
+        cav_d_m, cav_er, cav_td = min(d_list, key=lambda item: item[0])
+    else:
+        cav_d_m, cav_er, cav_td = mm_to_m(DEFAULT_CAVITY_H_MM), DEFAULT_ER, DEFAULT_TAN_DELTA
+
+    cav_thickness_m = float(np.mean(layer_thicknesses_m)) if layer_thicknesses_m else 35.0e-6
+    cav_h_eff_m = cav_d_m
+
+    if want_cavity:
+        # Union of all active GND footprints forms the opposing AC cavity footprint.
+        gnd_union_2d = np.any(active_mask, axis=0)
+        # Keep the cavity footprint over all active GND cells.
+        cav_mask = gnd_union_2d.copy()
+        n_cav_nodes = int(np.sum(cav_mask))
+        cav_node_id[cav_mask] = n_gnd_nodes + np.arange(n_cav_nodes, dtype=np.int32)
+
+        # Horizontal edges in cavity plane.
+        cu_l, cv_l, cg_l = [], [], []
+        cmx = cav_mask[:, :-1] & cav_mask[:, 1:]
+        if np.any(cmx):
+            cu_l.append(cav_node_id[:, :-1][cmx])
+            cv_l.append(cav_node_id[:, 1:][cmx])
+            cg_l.append(np.full(int(np.sum(cmx)), dy / dx, dtype=np.float64))
+        cmy = cav_mask[:-1, :] & cav_mask[1:, :]
+        if np.any(cmy):
+            cu_l.append(cav_node_id[:-1, :][cmy])
+            cv_l.append(cav_node_id[1:, :][cmy])
+            cg_l.append(np.full(int(np.sum(cmy)), dx / dy, dtype=np.float64))
+        if cu_l:
+            cav_h_u = np.concatenate(cu_l)
+            cav_h_v = np.concatenate(cv_l)
+            cav_h_geom = np.concatenate(cg_l)
+
+        # Distributed plane capacitance between the strongest/nearest GND layer at each (r, c)
+        # and the opposing cavity node.
+        if cfg.include_plane_capacitance and n_cav_nodes > 0:
+            # Choose primary GND layer per cell (prefer inner plane if present, else first active).
+            layer_pref = sorted(
+                range(n_layers),
+                key=lambda i: (0 if 0 < i < n_layers - 1 else 1, -int(np.sum(active_mask[i])), i),
+            )
+            gnd_pick = np.full((ny, nx), -1, dtype=np.int32)
+            for li in layer_pref:
+                take = active_mask[li] & (gnd_pick < 0)
+                gnd_pick[take] = node_id[li][take]
+            valid_gc = (gnd_pick >= 0) & (cav_node_id >= 0)
+            if np.any(valid_gc):
+                c_cell_cav = EPS_0 * cav_er * cell_area_m2 / max(cav_d_m, 2.5e-5)
+                gc_u = gnd_pick[valid_gc]
+                gc_v = cav_node_id[valid_gc]
+                gc_cap_f = np.full(len(gc_u), c_cell_cav, dtype=np.float64)
+                gc_tan_delta = np.full(len(gc_u), cav_td, dtype=np.float64)
+
+        # Bind decoupling capacitors between local GND node and local cavity node.
+        if cfg.include_decaps and decaps:
+            du_l, dv_l = [], []
+            for cap in decaps:
+                hit = _nearest_active_node(
+                    active_mask,
+                    node_id,
+                    layer_names,
+                    x_coords,
+                    y_coords,
+                    cap.layer,
+                    cap.x_mm,
+                    cap.y_mm,
+                )
+                if hit is None:
+                    continue
+                g_node, _, r_c, c_c = hit
+                c_node = int(cav_node_id[r_c, c_c])
+                if c_node < 0:
+                    continue
+                du_l.append(g_node)
+                dv_l.append(c_node)
+                bound_decaps.append(cap)
+            decap_u = np.array(du_l, dtype=np.int32)
+            decap_v = np.array(dv_l, dtype=np.int32)
+
+    # Resolve reference 0V Dirichlet anchor on GND (and corresponding cavity node).
+    ref_layer = str(ref_anchor.get("layer", layer_names[0]))
+    ref_x = float(ref_anchor.get("x_mm", x_coords[0]))
+    ref_y = float(ref_anchor.get("y_mm", y_coords[0]))
+    ref_hit = _nearest_active_node(
+        active_mask, node_id, layer_names, x_coords, y_coords, ref_layer, ref_x, ref_y
+    )
+    if ref_hit is None:
+        raise ValueError("Failed to anchor 0V reference node on active GND copper.")
+    ref_gnd_idx, _, ref_r, ref_c = ref_hit
+
+    # Anchor main GND component (with capacitance on, tiny DC leakage keeps islands nonsingular).
+    ref_gnd_nodes = np.array([ref_gnd_idx], dtype=np.int32)
+    ref_cav_nodes = (
+        np.array([int(cav_node_id[ref_r, ref_c])], dtype=np.int32)
+        if (want_cavity and cav_node_id[ref_r, ref_c] >= 0)
+        else np.zeros(0, dtype=np.int32)
+    )
+
+    return _GndMesh(
+        layer_names=layer_names,
+        layer_thicknesses_m=layer_thicknesses_m,
+        layer_z_mm=layer_z_mm,
+        layer_h_eff_m=layer_h_eff_m,
+        x_coords_mm=x_coords,
+        y_coords_mm=y_coords,
+        dx_mm=dx,
+        dy_mm=dy,
+        copper_mask=copper_mask,
+        conductance_scale=conductance_scale,
+        active_mask=active_mask,
+        node_id=node_id,
+        n_gnd_nodes=n_gnd_nodes,
+        h_u=h_u,
+        h_v=h_v,
+        h_layer=h_layer,
+        h_geom=h_geom,
+        h_axis=h_axis,
+        via_u=via_u,
+        via_v=via_v,
+        via_drill_mm=via_drill_mm,
+        via_len_m=via_len_m,
+        via_plating_m=via_plating_m,
+        gg_u=gg_u,
+        gg_v=gg_v,
+        gg_cap_f=gg_cap_f,
+        gg_tan_delta=gg_tan_delta,
+        has_cavity=want_cavity and n_cav_nodes > 0,
+        cav_node_id=cav_node_id,
+        n_cav_nodes=n_cav_nodes,
+        cav_thickness_m=cav_thickness_m,
+        cav_h_eff_m=cav_h_eff_m,
+        cav_h_u=cav_h_u,
+        cav_h_v=cav_h_v,
+        cav_h_geom=cav_h_geom,
+        gc_u=gc_u,
+        gc_v=gc_v,
+        gc_cap_f=gc_cap_f,
+        gc_tan_delta=gc_tan_delta,
+        decap_u=decap_u,
+        decap_v=decap_v,
+        decap_specs=tuple(bound_decaps),
+        ref_gnd_nodes=ref_gnd_nodes,
+        ref_cav_nodes=ref_cav_nodes,
+        active_coords=active_coords,
+    )
+
+
+def _build_trace_mutual_stencils(
+    mesh: _GndMesh,
+    aggressors: Sequence[NoiseAggressorSpec],
+) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+    """Pre-compute KCL-conserving edge mutual-inductance stencils for trace-coupled aggressors.
+
+    For an aggressor carrying an associated signal trace path ``Gamma``, returns
+    ``(edge_indices, sign_array, l_mut_per_edge_h, layer_idx_array)`` so at frequency ``omega``,
+    the longitudinal mutual EMF ``E_m = j * omega * l_mut * I`` pulls return current directly
+    under the projected trace corridor on the nearest GND copper layer.
+    """
+    if len(mesh.h_u) == 0:
+        return [
+            (
+                np.zeros(0, dtype=np.int32),
+                np.zeros(0, dtype=np.float64),
+                np.zeros(0, dtype=np.float64),
+                np.zeros(0, dtype=np.int32),
+            )
+            for _ in aggressors
+        ]
+
+    # Pre-compute horizontal edge midpoints and unit direction vectors on GND layers.
+    u_rc = mesh.active_coords[mesh.h_u]
+    v_rc = mesh.active_coords[mesh.h_v]
+    ex0 = mesh.x_coords_mm[u_rc[:, 2]]
+    ey0 = mesh.y_coords_mm[u_rc[:, 1]]
+    ex1 = mesh.x_coords_mm[v_rc[:, 2]]
+    ey1 = mesh.y_coords_mm[v_rc[:, 1]]
+    emx = 0.5 * (ex0 + ex1)
+    emy = 0.5 * (ey0 + ey1)
+    edx = ex1 - ex0
+    edy = ey1 - ey0
+    elen = np.hypot(edx, edy)
+    eux = np.where(elen > 1.0e-12, edx / np.maximum(elen, 1.0e-12), 0.0)
+    euy = np.where(elen > 1.0e-12, edy / np.maximum(elen, 1.0e-12), 0.0)
+
+    out: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+    n_layers = len(mesh.layer_names)
+    for agg in aggressors:
+        if len(agg.trace_path_mm) < 2:
+            out.append(
+                (
+                    np.zeros(0, dtype=np.int32),
+                    np.zeros(0, dtype=np.float64),
+                    np.zeros(0, dtype=np.float64),
+                    np.zeros(0, dtype=np.int32),
+                )
+            )
+            continue
+
+        # Target reference GND layer closest in Z to agg.trace_layer (or agg.layer).
+        src_layer = agg.trace_layer if agg.trace_layer in mesh.layer_names else agg.layer
+        src_li = mesh.layer_names.index(src_layer) if src_layer in mesh.layer_names else 0
+        # Pick active GND layer closest to src_li (prefer adjacent copper layer).
+        active_layers = [li for li in range(n_layers) if np.any(mesh.active_mask[li])]
+        ref_li = min(
+            active_layers,
+            key=lambda li: (
+                abs(mesh.layer_z_mm[li] - mesh.layer_z_mm[src_li])
+                + (0.05 if li == src_li and len(active_layers) > 1 else 0.0),
+                li,
+            ),
+        )
+        h_mm = max(abs(mesh.layer_z_mm[ref_li] - mesh.layer_z_mm[src_li]), 0.15)
+        corridor_mm = max(1.5 * mesh.dx_mm, 2.0 * h_mm)
+
+        # Accumulate mutual coupling weight on edges of ref_li within corridor of trace segments.
+        layer_edge_mask = mesh.h_layer == ref_li
+        layer_eids = np.nonzero(layer_edge_mask)[0]
+        if len(layer_eids) == 0:
+            out.append(
+                (
+                    np.zeros(0, dtype=np.int32),
+                    np.zeros(0, dtype=np.float64),
+                    np.zeros(0, dtype=np.float64),
+                    np.zeros(0, dtype=np.int32),
+                )
+            )
+            continue
+
+        mx_l = emx[layer_eids]
+        my_l = emy[layer_eids]
+        ux_l = eux[layer_eids]
+        uy_l = euy[layer_eids]
+
+        mut_l_edge = np.zeros(len(layer_eids), dtype=np.float64)
+        for p0, p1 in zip(agg.trace_path_mm[:-1], agg.trace_path_mm[1:], strict=False):
+            sx, sy = p1[0] - p0[0], p1[1] - p0[1]
+            slen = math.hypot(sx, sy)
+            if slen < 1.0e-6:
+                continue
+            tx, ty = sx / slen, sy / slen
+            # Project edge midpoints onto trace segment [p0, p1].
+            px = mx_l - p0[0]
+            py = my_l - p0[1]
+            proj = px * tx + py * ty
+            in_span = (proj >= -0.5 * mesh.dx_mm) & (proj <= slen + 0.5 * mesh.dx_mm)
+            if not np.any(in_span):
+                continue
+            perp = np.abs(px[in_span] * (-ty) + py[in_span] * tx)
+            close = perp <= corridor_mm
+            if not np.any(close):
+                continue
+            idxs = np.nonzero(in_span)[0][close]
+            # Exact image-return Lorentzian kernel h^2 / (h^2 + r^2) projected along trace tangent.
+            r_perp = perp[close]
+            kernel = (h_mm * h_mm) / (h_mm * h_mm + r_perp * r_perp)
+            align = -(ux_l[idxs] * tx + uy_l[idxs] * ty)  # Return flows opposite to forward trace!
+            # Mutual inductance density scaled by sheet inductance per cell.
+            l_sq = MU_0 * mesh.layer_h_eff_m[ref_li]
+            mut_l_edge[idxs] += 0.65 * l_sq * kernel * align
+
+        nz = np.abs(mut_l_edge) > 1.0e-15
+        sel_eids = layer_eids[nz]
+        sel_lmut = mut_l_edge[nz]
+        out.append(
+            (
+                sel_eids.astype(np.int32),
+                np.sign(sel_lmut),
+                np.abs(sel_lmut),
+                np.full(len(sel_eids), ref_li, dtype=np.int32),
+            )
+        )
+    return out
+
+
+def _assemble_and_solve_frequency(
+    mesh: _GndMesh,
+    freq_hz: float,
+    agg_gnd_nodes: np.ndarray,
+    agg_cav_nodes: np.ndarray,
+    trace_stencils: Sequence[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
+    cfg: GndReturnScanConfig,
+) -> tuple[
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+]:
+    """Assemble complex nodal admittance ``Y(omega)`` and solve all aggressors at *freq_hz*.
+
+    Returns:
+        ``(v_gnd, v_cav, i_h_edges, i_vias, i_decaps, i_plane_c)`` where each array has
+        trailing dimension ``n_aggressors`` (1 A unit excitation per aggressor column).
+    """
+    n_agg = len(agg_gnd_nodes)
+    use_cav = mesh.has_cavity and freq_hz > 0.0
+    n_tot = mesh.n_gnd_nodes + (mesh.n_cav_nodes if use_cav else 0)
+    omega = 2.0 * math.pi * max(freq_hz, 0.0)
+
+    # Per-layer sheet impedances & edge admittances.
+    z_layers = np.array(
+        [
+            sheet_impedance_ohm_per_sq(
+                freq_hz,
+                mesh.layer_thicknesses_m[li],
+                mesh.layer_h_eff_m[li],
+                temp_c=cfg.ambient_temp_c,
+                include_skin_effect=cfg.include_skin_effect,
+                include_inductance=cfg.include_inductance,
+            )
+            for li in range(len(mesh.layer_names))
+        ],
+        dtype=np.complex128,
+    )
+    y_h = (
+        mesh.h_geom / z_layers[mesh.h_layer]
+        if len(mesh.h_u) > 0
+        else np.zeros(0, dtype=np.complex128)
+    )
+
+    # Vertical stitching via admittances.
+    if len(mesh.via_u) > 0:
+        y_via = np.array(
+            [
+                1.0
+                / via_impedance_ohm(
+                    freq_hz,
+                    float(mesh.via_drill_mm[k]),
+                    float(mesh.via_len_m[k]),
+                    float(mesh.via_plating_m[k]),
+                    temp_c=cfg.ambient_temp_c,
+                    include_skin_effect=cfg.include_skin_effect,
+                    include_inductance=cfg.include_inductance,
+                )
+                for k in range(len(mesh.via_u))
+            ],
+            dtype=np.complex128,
+        )
+    else:
+        y_via = np.zeros(0, dtype=np.complex128)
+
+    # Collect edge lists (u, v, y) for sparse COO -> CSC assembly.
+    edge_u_parts: list[np.ndarray] = []
+    edge_v_parts: list[np.ndarray] = []
+    edge_y_parts: list[np.ndarray] = []
+
+    if len(mesh.h_u) > 0:
+        edge_u_parts.append(mesh.h_u)
+        edge_v_parts.append(mesh.h_v)
+        edge_y_parts.append(y_h)
+    if len(mesh.via_u) > 0:
+        edge_u_parts.append(mesh.via_u)
+        edge_v_parts.append(mesh.via_v)
+        edge_y_parts.append(y_via)
+
+    y_gg = np.zeros(0, dtype=np.complex128)
+    if freq_hz > 0.0 and cfg.include_plane_capacitance and len(mesh.gg_u) > 0:
+        y_gg = omega * mesh.gg_cap_f * (mesh.gg_tan_delta + 1.0j)
+        edge_u_parts.append(mesh.gg_u)
+        edge_v_parts.append(mesh.gg_v)
+        edge_y_parts.append(y_gg)
+
+    y_gc = np.zeros(0, dtype=np.complex128)
+    y_decap = np.zeros(0, dtype=np.complex128)
+    if use_cav:
+        z_cav = sheet_impedance_ohm_per_sq(
+            freq_hz,
+            mesh.cav_thickness_m,
+            mesh.cav_h_eff_m,
+            temp_c=cfg.ambient_temp_c,
+            include_skin_effect=cfg.include_skin_effect,
+            include_inductance=cfg.include_inductance,
+        )
+        if len(mesh.cav_h_u) > 0:
+            edge_u_parts.append(mesh.cav_h_u)
+            edge_v_parts.append(mesh.cav_h_v)
+            edge_y_parts.append(mesh.cav_h_geom / z_cav)
+        if cfg.include_plane_capacitance and len(mesh.gc_u) > 0:
+            y_gc = omega * mesh.gc_cap_f * (mesh.gc_tan_delta + 1.0j)
+            edge_u_parts.append(mesh.gc_u)
+            edge_v_parts.append(mesh.gc_v)
+            edge_y_parts.append(y_gc)
+        if cfg.include_decaps and len(mesh.decap_u) > 0:
+            y_decap = np.array(
+                [decap_admittance_s(cap, freq_hz) for cap in mesh.decap_specs],
+                dtype=np.complex128,
+            )
+            edge_u_parts.append(mesh.decap_u)
+            edge_v_parts.append(mesh.decap_v)
+            edge_y_parts.append(y_decap)
+
+    # Assemble symmetric nodal admittance matrix Y.
+    diag = np.zeros(n_tot, dtype=np.complex128)
+    if edge_u_parts:
+        eu = np.concatenate(edge_u_parts)
+        ev = np.concatenate(edge_v_parts)
+        ey = np.concatenate(edge_y_parts)
+        np.add.at(diag, eu, ey)
+        np.add.at(diag, ev, ey)
+        rows = np.concatenate([eu, ev, np.arange(n_tot, dtype=np.int32)])
+        cols = np.concatenate([ev, eu, np.arange(n_tot, dtype=np.int32)])
+        vals = np.concatenate([-ey, -ey, diag])
+    else:
+        rows = np.arange(n_tot, dtype=np.int32)
+        cols = np.arange(n_tot, dtype=np.int32)
+        vals = np.ones(n_tot, dtype=np.complex128)
+
+    # Tiny leakage conductance (1e-9 S) prevents singularity on isolated copper islands.
+    diag_leak = 1.0e-9
+    vals[-n_tot:] += diag_leak
+
+    # Enforce 0V Dirichlet at reference anchor(s) cleanly via exact row/col elimination.
+    dir_nodes = (
+        np.concatenate([mesh.ref_gnd_nodes, mesh.ref_cav_nodes])
+        if (use_cav and len(mesh.ref_cav_nodes) > 0)
+        else mesh.ref_gnd_nodes
+    )
+    dir_mask = np.zeros(n_tot, dtype=bool)
+    dir_mask[dir_nodes] = True
+
+    keep = ~(dir_mask[rows] | dir_mask[cols])
+    rows_f = np.concatenate([rows[keep], dir_nodes])
+    cols_f = np.concatenate([cols[keep], dir_nodes])
+    vals_f = np.concatenate([vals[keep], np.ones(len(dir_nodes), dtype=np.complex128)])
+
+    # Build multi-column unit-current RHS B (shape: n_tot x n_agg).
+    rhs = np.zeros((n_tot, n_agg), dtype=np.complex128)
+    for m in range(n_agg):
+        g_idx = int(agg_gnd_nodes[m])
+        if not dir_mask[g_idx]:
+            rhs[g_idx, m] += 1.0
+        if use_cav:
+            c_idx = int(agg_cav_nodes[m])
+            if 0 <= c_idx < n_tot and not dir_mask[c_idx]:
+                rhs[c_idx, m] -= 1.0
+
+        # Add KCL-conserving trace mutual-inductance Norton currents (strictly zero at DC).
+        if cfg.include_trace_mutual and cfg.include_inductance and freq_hz > 0.0:
+            eids, signs, lmut_abs, _ = trace_stencils[m]
+            if len(eids) > 0:
+                v_emf = 1.0j * omega * signs * lmut_abs
+                i_norton = y_h[eids] * v_emf
+                eu_m = mesh.h_u[eids]
+                ev_m = mesh.h_v[eids]
+                ok_u = ~dir_mask[eu_m]
+                ok_v = ~dir_mask[ev_m]
+                np.add.at(rhs[:, m], eu_m[ok_u], i_norton[ok_u])
+                np.add.at(rhs[:, m], ev_m[ok_v], -i_norton[ok_v])
+
+    if freq_hz == 0.0:
+        # Pure real DC solve (identical arithmetic to real SPD FVM).
+        y_real = csc_matrix(
+            (np.ascontiguousarray(vals_f.real, dtype=np.float64), (rows_f, cols_f)),
+            shape=(n_tot, n_tot),
+        )
+        lu_real = splu(y_real)
+        sol = lu_real.solve(np.ascontiguousarray(rhs.real, dtype=np.float64)).astype(np.complex128)
+    else:
+        y_mat = csc_matrix(
+            (np.ascontiguousarray(vals_f, dtype=np.complex128), (rows_f, cols_f)),
+            shape=(n_tot, n_tot),
+        )
+        lu_c = splu(y_mat)
+        sol = lu_c.solve(np.ascontiguousarray(rhs, dtype=np.complex128))
+
+    v_gnd = sol[: mesh.n_gnd_nodes, :]
+    v_cav = sol[mesh.n_gnd_nodes :, :] if use_cav else np.zeros((0, n_agg), dtype=np.complex128)
+
+    # Recover branch currents (A per 1 A injected) for layer share & via/decap diagnostics.
+    if len(mesh.h_u) > 0:
+        i_h = (v_gnd[mesh.h_u, :] - v_gnd[mesh.h_v, :]) * y_h[:, None]
+        if cfg.include_trace_mutual and cfg.include_inductance and freq_hz > 0.0:
+            for m in range(n_agg):
+                eids, signs, lmut_abs, _ = trace_stencils[m]
+                if len(eids) > 0:
+                    i_h[eids, m] -= y_h[eids] * (1.0j * omega * signs * lmut_abs)
+    else:
+        i_h = np.zeros((0, n_agg), dtype=np.complex128)
+
+    i_vias = (
+        (v_gnd[mesh.via_u, :] - v_gnd[mesh.via_v, :]) * y_via[:, None]
+        if len(mesh.via_u) > 0
+        else np.zeros((0, n_agg), dtype=np.complex128)
+    )
+    i_decaps = (
+        (v_gnd[mesh.decap_u, :] - sol[mesh.decap_v, :]) * y_decap[:, None]
+        if (use_cav and len(mesh.decap_u) > 0 and len(y_decap) > 0)
+        else np.zeros((0, n_agg), dtype=np.complex128)
+    )
+    i_plane_c = (
+        (v_gnd[mesh.gc_u, :] - sol[mesh.gc_v, :]) * y_gc[:, None]
+        if (use_cav and len(mesh.gc_u) > 0 and len(y_gc) > 0)
+        else np.zeros((0, n_agg), dtype=np.complex128)
+    )
+    return v_gnd, v_cav, i_h, i_vias, i_decaps, i_plane_c
+
+
+# ---------------------------------------------------------------------------
+# Field map downsampling & spatial profile helpers
+# ---------------------------------------------------------------------------
+
+
+def _compute_2d_fields_for_freq(
+    mesh: _GndMesh,
+    v_gnd_col: np.ndarray,
+    i_h_col: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Build per-layer ``(|V_gnd|_mv, |J_gnd|_a_mm2, Jx_dir, Jy_dir)`` 3D arrays."""
+    n_layers = len(mesh.layer_names)
+    ny, nx = len(mesh.y_coords_mm), len(mesh.x_coords_mm)
+    v_mag_mv = np.full((n_layers, ny, nx), np.nan, dtype=np.float64)
+    v_mag_mv[mesh.active_mask] = np.abs(v_gnd_col) * 1.0e3
+
+    jx = np.zeros((n_layers, ny, nx), dtype=np.float64)
+    jy = np.zeros((n_layers, ny, nx), dtype=np.float64)
+    cx_cnt = np.zeros((n_layers, ny, nx), dtype=np.float64)
+    cy_cnt = np.zeros((n_layers, ny, nx), dtype=np.float64)
+
+    if len(mesh.h_u) > 0:
+        u_rc = mesh.active_coords[mesh.h_u]
+        v_rc = mesh.active_coords[mesh.h_v]
+        t_mm = np.array(mesh.layer_thicknesses_m, dtype=np.float64) * 1.0e3
+        # Convert edge current to signed phasor-projected A/mm^2 along dominant phase.
+        i_mag = np.abs(i_h_col)
+        # Keep direction sign from real component (or imaginary if mostly reactive).
+        dom_sign = np.where(
+            np.abs(np.real(i_h_col)) >= np.abs(np.imag(i_h_col)),
+            np.where(np.real(i_h_col) >= 0.0, 1.0, -1.0),
+            np.where(np.imag(i_h_col) >= 0.0, 1.0, -1.0),
+        )
+        i_dir = i_mag * dom_sign
+
+        x_edges = mesh.h_axis == 0
+        if np.any(x_edges):
+            li_x = mesh.h_layer[x_edges]
+            area_x = mesh.dy_mm * t_mm[li_x]
+            j_val = i_dir[x_edges] / np.maximum(area_x, 1.0e-9)
+            ur = u_rc[x_edges]
+            vr = v_rc[x_edges]
+            np.add.at(jx, (ur[:, 0], ur[:, 1], ur[:, 2]), j_val)
+            np.add.at(cx_cnt, (ur[:, 0], ur[:, 1], ur[:, 2]), 1.0)
+            np.add.at(jx, (vr[:, 0], vr[:, 1], vr[:, 2]), j_val)
+            np.add.at(cx_cnt, (vr[:, 0], vr[:, 1], vr[:, 2]), 1.0)
+
+        y_edges = mesh.h_axis == 1
+        if np.any(y_edges):
+            li_y = mesh.h_layer[y_edges]
+            area_y = mesh.dx_mm * t_mm[li_y]
+            j_val = i_dir[y_edges] / np.maximum(area_y, 1.0e-9)
+            ur = u_rc[y_edges]
+            vr = v_rc[y_edges]
+            np.add.at(jy, (ur[:, 0], ur[:, 1], ur[:, 2]), j_val)
+            np.add.at(cy_cnt, (ur[:, 0], ur[:, 1], ur[:, 2]), 1.0)
+            np.add.at(jy, (vr[:, 0], vr[:, 1], vr[:, 2]), j_val)
+            np.add.at(cy_cnt, (vr[:, 0], vr[:, 1], vr[:, 2]), 1.0)
+
+    jx = np.where(cx_cnt > 0.0, jx / np.maximum(cx_cnt, 1.0), 0.0)
+    jy = np.where(cy_cnt > 0.0, jy / np.maximum(cy_cnt, 1.0), 0.0)
+    j_mag = np.where(mesh.active_mask, np.hypot(jx, jy), np.nan)
+    return v_mag_mv, j_mag, jx, jy
+
+
+def _downsample_grid_2d(
+    arr: np.ndarray, max_dim: int = MAX_SNAPSHOT_DIM
+) -> tuple[list[list[float | None]], int]:
+    ny, nx = arr.shape
+    step = max(1, int(math.ceil(max(ny, nx) / float(max_dim))))
+    sub = arr[::step, ::step]
+    rows: list[list[float | None]] = []
+    for r in range(sub.shape[0]):
+        row: list[float | None] = []
+        for c in range(sub.shape[1]):
+            val = float(sub[r, c])
+            row.append(round(val, 4) if math.isfinite(val) else None)
+        rows.append(row)
+    return rows, step
+
+
+def _extract_flow_vectors(
+    mesh: _GndMesh,
+    j_mag_layer: np.ndarray,
+    jx_layer: np.ndarray,
+    jy_layer: np.ndarray,
+    max_vectors: int = 80,
+) -> list[dict[str, float]]:
+    """Sample representative return-current flow arrows on one copper layer."""
+    ny, nx = j_mag_layer.shape
+    valid = np.isfinite(j_mag_layer) & (j_mag_layer > 0.0)
+    if not np.any(valid):
+        return []
+    peak_j = float(np.nanmax(j_mag_layer))
+    if peak_j <= 1.0e-12:
+        return []
+    stride = max(1, int(math.ceil(math.sqrt(max(ny * nx, 1) / float(max_vectors)))))
+    vecs: list[dict[str, float]] = []
+    for r in range(stride // 2, ny, stride):
+        for c in range(stride // 2, nx, stride):
+            jm = float(j_mag_layer[r, c])
+            if not math.isfinite(jm) or jm < 0.06 * peak_j:
+                continue
+            vx = float(jx_layer[r, c])
+            vy = float(jy_layer[r, c])
+            norm = math.hypot(vx, vy)
+            if norm <= 1.0e-12:
+                continue
+            vecs.append(
+                {
+                    "x_mm": round(float(mesh.x_coords_mm[c]), 2),
+                    "y_mm": round(float(mesh.y_coords_mm[r]), 2),
+                    "ux": round(vx / norm, 3),
+                    "uy": round(vy / norm, 3),
+                    "mag": round(jm, 3),
+                }
+            )
+    vecs.sort(key=lambda item: -item["mag"])
+    return vecs[:max_vectors]
+
+
+def _sample_spatial_profile(
+    mesh: _GndMesh,
+    v_mag_mv: np.ndarray,
+    j_mag: np.ndarray,
+    path_pts_mm: Sequence[tuple[float, float]],
+    n_samples: int = 44,
+) -> tuple[list[float], list[float], list[float]]:
+    """Sample ``(dist_mm, v_mv, j_a_mm2)`` along *path_pts_mm* (max across active GND layers)."""
+    line = LineString(path_pts_mm)
+    total_len = float(line.length)
+    if total_len <= 1.0e-6:
+        return [0.0], [0.0], [0.0]
+
+    v_env = np.nanmax(np.where(np.isfinite(v_mag_mv), v_mag_mv, -1.0), axis=0)
+    j_env = np.nanmax(np.where(np.isfinite(j_mag), j_mag, -1.0), axis=0)
+    ny, nx = v_env.shape
+
+    dists: list[float] = []
+    vs: list[float] = []
+    js: list[float] = []
+    for k in range(n_samples):
+        frac = k / float(max(n_samples - 1, 1))
+        pt = line.interpolate(frac, normalized=True)
+        c = int(np.clip(np.argmin(np.abs(mesh.x_coords_mm - pt.x)), 0, nx - 1))
+        r = int(np.clip(np.argmin(np.abs(mesh.y_coords_mm - pt.y)), 0, ny - 1))
+        vv = float(v_env[r, c])
+        jv = float(j_env[r, c])
+        dists.append(round(frac * total_len, 3))
+        vs.append(round(max(vv, 0.0), 4))
+        js.append(round(max(jv, 0.0), 4))
+    return dists, vs, js
+
+
+# ---------------------------------------------------------------------------
+# Main public solver entry point
+# ---------------------------------------------------------------------------
+
+
+def build_frequency_grid(
+    f_min_hz: float = 1.0e4,
+    f_max_hz: float = 3.0e8,
+    n_points: int = 33,
+    *,
+    include_dc: bool = True,
+    extra_freqs_hz: Sequence[float] = (),
+) -> list[float]:
+    """Generate sorted frequency grid (DC + log-spaced AC points + optional resonance points)."""
+    lo = max(float(f_min_hz), 100.0)
+    hi = max(float(f_max_hz), lo * 10.0)
+    n_ac = max(4, int(n_points) - (1 if include_dc else 0))
+    ac_grid = np.geomspace(lo, hi, n_ac)
+    freqs: list[float] = [0.0] if include_dc else []
+    freqs.extend(float(f) for f in ac_grid)
+    for ef in extra_freqs_hz:
+        if lo <= float(ef) <= hi:
+            freqs.append(float(ef))
+    freqs.sort()
+    # Deduplicate points within 1.5% relative spacing.
+    deduped: list[float] = []
+    for f in freqs:
+        if not deduped:
+            deduped.append(f)
+            continue
+        prev = deduped[-1]
+        if prev == 0.0 and f == 0.0:
+            continue
+        if prev > 0.0 and abs(f - prev) / prev < 0.015:
+            continue
+        deduped.append(f)
+    return deduped
+
+
+def solve_gnd_return_noise_scan(
+    board: BoardGeometry,
+    config: GndReturnScanConfig | None = None,
+    *,
+    intent: PowerIntent | None = None,
+    pinout: ProjectPinNetlist | None = None,
+) -> GndReturnScanResult:
+    """Run full 2.5D ``R(f) + j*omega*L + j*omega*C`` copper GND return and noise coupling scan."""
+    cfg = config if config is not None else GndReturnScanConfig()
+    ident = auto_identify_gnd_noise_setup(board, gnd_net=cfg.gnd_net, intent=intent, pinout=pinout)
+    gnd_net = ident.primary_gnd_net
+
+    aggressors = list(cfg.aggressors) if cfg.aggressors is not None else list(ident.aggressors)
+    victims = list(cfg.victims) if cfg.victims is not None else list(ident.victims)
+    decaps = list(cfg.decaps) if cfg.decaps is not None else list(ident.decaps)
+
+    active_aggs = [a for a in aggressors if a.enabled]
+    if not active_aggs:
+        if aggressors:
+            aggressors[0].enabled = True
+            active_aggs = [aggressors[0]]
+        else:
+            raise ValueError("At least one aggressor port is required for GND return scan.")
+
+    active_vics = [v for v in victims if v.enabled]
+    if not active_vics and victims:
+        victims[0].enabled = True
+        active_vics = [victims[0]]
+
+    ref_anchor = dict(ident.reference_anchor)
+    if cfg.reference_point is not None:
+        ref_anchor = {
+            "label": "自定义参考地 (0V)",
+            "refdes": "",
+            "pin": "",
+            "layer": cfg.reference_point[0],
+            "x_mm": round(float(cfg.reference_point[1]), 3),
+            "y_mm": round(float(cfg.reference_point[2]), 3),
+        }
+
+    mesh = _build_gnd_mesh(board, gnd_net, decaps, ref_anchor, cfg)
+
+    # Map aggressor & victim ports onto active GND (and cavity) mesh nodes.
+    agg_gnd_nodes_l: list[int] = []
+    agg_cav_nodes_l: list[int] = []
+    for agg in active_aggs:
+        hit = _nearest_active_node(
+            mesh.active_mask,
+            mesh.node_id,
+            mesh.layer_names,
+            mesh.x_coords_mm,
+            mesh.y_coords_mm,
+            agg.layer,
+            agg.x_mm,
+            agg.y_mm,
+        )
+        if hit is None:
+            raise ValueError(f"Could not bind aggressor {agg.port_id!r} to active GND copper.")
+        g_idx, _, r_a, c_a = hit
+        agg_gnd_nodes_l.append(g_idx)
+        agg_cav_nodes_l.append(int(mesh.cav_node_id[r_a, c_a]) if mesh.has_cavity else -1)
+    agg_gnd_nodes = np.array(agg_gnd_nodes_l, dtype=np.int32)
+    agg_cav_nodes = np.array(agg_cav_nodes_l, dtype=np.int32)
+
+    vic_gnd_nodes_l: list[int] = []
+    for vic in active_vics:
+        hit = _nearest_active_node(
+            mesh.active_mask,
+            mesh.node_id,
+            mesh.layer_names,
+            mesh.x_coords_mm,
+            mesh.y_coords_mm,
+            vic.layer,
+            vic.x_mm,
+            vic.y_mm,
+        )
+        if hit is None:
+            raise ValueError(f"Could not bind victim {vic.port_id!r} to active GND copper.")
+        vic_gnd_nodes_l.append(hit[0])
+    vic_gnd_nodes = np.array(vic_gnd_nodes_l, dtype=np.int32)
+
+    trace_stencils = _build_trace_mutual_stencils(mesh, active_aggs)
+
+    # Enrich frequency sweep grid with exact analytical decap SRFs (capped to <= 6 extra points)
+    # so series resonance dips are never missed between coarse log grid steps.
+    srf_extras: list[float] = []
+    if cfg.include_decaps:
+        for cap in mesh.decap_specs:
+            f_srf = cap.srf_hz
+            if cfg.f_min_hz <= f_srf <= cfg.f_max_hz:
+                srf_extras.append(f_srf)
+    srf_extras = sorted(set(round(f, -2) for f in srf_extras))[:6]
+    if cfg.cursor_freq_hz is not None and cfg.cursor_freq_hz > 0.0:
+        srf_extras.append(float(cfg.cursor_freq_hz))
+
+    frequencies_hz = build_frequency_grid(
+        cfg.f_min_hz,
+        cfg.f_max_hz,
+        cfg.n_points,
+        include_dc=cfg.include_dc,
+        extra_freqs_hz=srf_extras,
+    )
+    n_f = len(frequencies_hz)
+    n_agg = len(active_aggs)
+    n_vic = len(active_vics)
+    n_layers = len(mesh.layer_names)
+
+    # Storage across frequencies.
+    z_self_loop = np.zeros((n_f, n_agg), dtype=np.complex128)
+    z_self_gnd = np.zeros((n_f, n_agg), dtype=np.complex128)
+    z_transfer_gnd = np.zeros((n_f, n_vic, n_agg), dtype=np.complex128)
+
+    layer_share_pct = np.zeros((n_f, n_layers), dtype=np.float64)
+    via_share_pct = np.zeros(n_f, dtype=np.float64)
+    decap_share_pct = np.zeros(n_f, dtype=np.float64)
+    plane_cap_share_pct = np.zeros(n_f, dtype=np.float64)
+
+    # Store per-frequency full GND potential & edge current only for snapshot candidate indices
+    # (lightweight: keep all for primary aggressor since n_f <= 45 and n_gnd <= 24k -> <15 MB).
+    primary_v_cols: list[np.ndarray] = []
+    primary_ih_cols: list[np.ndarray] = []
+
+    for fi, freq in enumerate(frequencies_hz):
+        v_gnd, v_cav, i_h, i_vias, i_decaps, i_plane_c = _assemble_and_solve_frequency(
+            mesh, freq, agg_gnd_nodes, agg_cav_nodes, trace_stencils, cfg
+        )
+        primary_v_cols.append(v_gnd[:, 0])
+        primary_ih_cols.append(i_h[:, 0])
+
+        for m in range(n_agg):
+            vg = v_gnd[agg_gnd_nodes[m], m]
+            z_self_gnd[fi, m] = vg
+            if mesh.has_cavity and freq > 0.0 and agg_cav_nodes[m] >= mesh.n_gnd_nodes:
+                vc = v_cav[agg_cav_nodes[m] - mesh.n_gnd_nodes, m]
+                z_self_loop[fi, m] = vg - vc
+            else:
+                z_self_loop[fi, m] = vg
+
+        if n_vic > 0:
+            z_transfer_gnd[fi, :, :] = v_gnd[vic_gnd_nodes, :]
+
+        # Layer-by-layer horizontal return current share (for primary aggressor).
+        if len(mesh.h_u) > 0:
+            ih0 = np.abs(i_h[:, 0])
+            l_sums = np.bincount(mesh.h_layer, weights=ih0, minlength=n_layers).astype(np.float64)
+            tot_h = float(np.sum(l_sums))
+            if tot_h > 1.0e-18:
+                layer_share_pct[fi, :] = 100.0 * (l_sums / tot_h)
+
+        # Vertical via & decap/plane-cap shunt percentages (normalized to 1 A port injection).
+        via_sum = float(np.sum(np.abs(i_vias[:, 0]))) if len(i_vias) > 0 else 0.0
+        decap_sum = float(np.sum(np.abs(i_decaps[:, 0]))) if len(i_decaps) > 0 else 0.0
+        pcap_sum = float(np.sum(np.abs(i_plane_c[:, 0]))) if len(i_plane_c) > 0 else 0.0
+        via_share_pct[fi] = min(100.0, 100.0 * via_sum)
+        decap_share_pct[fi] = min(100.0, 100.0 * decap_sum)
+        plane_cap_share_pct[fi] = min(100.0, 100.0 * pcap_sum)
+
+    # --- Extract Impedance Components & Characteristic Resonance Markers ---
+    z0 = z_self_loop[:, 0]
+    r_eff_mohm = np.maximum(np.real(z0), 0.0) * 1.0e3
+    x_im_mohm = np.imag(z0) * 1.0e3
+    xl_mohm = np.maximum(x_im_mohm, 0.0)
+    xc_mohm = np.maximum(-x_im_mohm, 0.0)
+    z_mag_mohm = np.abs(z0) * 1.0e3
+
+    # Find R-L crossover frequency (first AC frequency where |Im(Z)| >= Re(Z) on GND).
+    z0_gnd = z_self_gnd[:, 0]
+    rl_cross_idx: int | None = None
+    for fi in range(n_f):
+        if frequencies_hz[fi] <= 0.0:
+            continue
+        if abs(z0_gnd[fi].imag) >= max(z0_gnd[fi].real, 1.0e-12):
+            rl_cross_idx = fi
+            break
+    if rl_cross_idx is None:
+        rl_cross_idx = n_f // 2
+    rl_crossover_hz = float(frequencies_hz[rl_cross_idx])
+
+    # Find decoupling series self-resonance dip (local minimum of |Z_loop| above 100 kHz).
+    srf_idx: int | None = None
+    ac_indices = [i for i, f in enumerate(frequencies_hz) if f >= 1.0e5]
+    if len(ac_indices) >= 3 and (cfg.include_decaps and len(mesh.decap_specs) > 0):
+        best_dip_val = math.inf
+        for k in range(1, len(ac_indices) - 1):
+            i_prev, i_cur, i_next = ac_indices[k - 1], ac_indices[k], ac_indices[k + 1]
+            if (
+                z_mag_mohm[i_cur] <= z_mag_mohm[i_prev]
+                and z_mag_mohm[i_cur] <= z_mag_mohm[i_next]
+                and z_mag_mohm[i_cur] < best_dip_val
+            ):
+                best_dip_val = float(z_mag_mohm[i_cur])
+                srf_idx = i_cur
+
+    # Find highest impedance peak (parallel anti-resonance or high-frequency peak).
+    peak_idx = int(np.argmax(z_mag_mohm))
+    # Prefer true local maximum (anti-resonance) if one exists above 1 MHz.
+    anti_idx: int | None = None
+    hi_indices = [i for i, f in enumerate(frequencies_hz) if f >= 5.0e5]
+    if len(hi_indices) >= 3:
+        best_pk = -1.0
+        for k in range(1, len(hi_indices) - 1):
+            i_prev, i_cur, i_next = hi_indices[k - 1], hi_indices[k], hi_indices[k + 1]
+            if (
+                z_mag_mohm[i_cur] > z_mag_mohm[i_prev]
+                and z_mag_mohm[i_cur] >= z_mag_mohm[i_next]
+                and z_mag_mohm[i_cur] > best_pk
+            ):
+                best_pk = float(z_mag_mohm[i_cur])
+                anti_idx = i_cur
+    res_peak_idx = anti_idx if anti_idx is not None else peak_idx
+    res_peak_hz = float(frequencies_hz[res_peak_idx])
+
+    # --- Curve Group 3: Noise Injection Spectrum & Victim Coupling + t_r Parameter Sweep ---
+    inj_current_a = np.zeros((n_f, n_agg), dtype=np.float64)
+    for m, agg in enumerate(active_aggs):
+        for fi, freq in enumerate(frequencies_hz):
+            inj_current_a[fi, m] = noise_spectrum_current_a(agg, freq)
+
+    # Victim noise voltage spectrum (mV): RSS across active aggressors + per-pair breakdown.
+    vic_noise_mv = np.zeros((n_f, n_vic), dtype=np.float64)
+    pair_noise_mv = np.zeros((n_f, n_vic, n_agg), dtype=np.float64)
+    for j in range(n_vic):
+        for m in range(n_agg):
+            pair_noise_mv[:, j, m] = np.abs(z_transfer_gnd[:, j, m]) * inj_current_a[:, m] * 1.0e3
+        vic_noise_mv[:, j] = np.sqrt(np.sum(pair_noise_mv[:, j, :] ** 2, axis=1))
+
+    # Coupling matrix (all active Aggressor x Victim pairs ranked worst-first).
+    coupling_matrix: list[dict[str, Any]] = []
+    for j, vic in enumerate(active_vics):
+        for m, agg in enumerate(active_aggs):
+            z_ji_mohm = np.abs(z_transfer_gnd[:, j, m]) * 1.0e3
+            z_dc_mohm = float(z_ji_mohm[0])
+            z_pk_i = int(np.argmax(z_ji_mohm))
+            v_pk_i = int(np.argmax(pair_noise_mv[:, j, m]))
+            peak_v_mv = float(pair_noise_mv[v_pk_i, j, m])
+            ratio = peak_v_mv / max(vic.noise_budget_mv, 1.0e-3)
+            severity = "error" if ratio >= 1.5 else ("warn" if ratio >= 1.0 else "ok")
+            coupling_matrix.append(
+                {
+                    "aggressor_id": agg.port_id,
+                    "aggressor_label": agg.label,
+                    "victim_id": vic.port_id,
+                    "victim_label": vic.label,
+                    "victim_kind": vic.kind,
+                    "z_dc_mohm": round(z_dc_mohm, 3),
+                    "z_peak_mohm": round(float(z_ji_mohm[z_pk_i]), 3),
+                    "z_peak_freq_mhz": round(float(frequencies_hz[z_pk_i]) * 1.0e-6, 3),
+                    "peak_noise_mv": round(peak_v_mv, 3),
+                    "peak_noise_freq_mhz": round(float(frequencies_hz[v_pk_i]) * 1.0e-6, 3),
+                    "budget_mv": round(vic.noise_budget_mv, 2),
+                    "severity_level": severity,
+                }
+            )
+    coupling_matrix.sort(key=lambda row: (-float(row["peak_noise_mv"]), -float(row["z_peak_mohm"])))
+
+    # Slew-rate / Rise-time parameter sweep (reusing solved Z_transfer_gnd in <1 ms).
+    tr_grid_ns = [0.25, 0.5, 1.0, 2.0, 3.5, 5.0, 10.0, 20.0, 50.0]
+    tr_i_spec = np.empty((len(tr_grid_ns), n_agg, n_f), dtype=np.float64)
+    for ti, tr_val in enumerate(tr_grid_ns):
+        for m, agg in enumerate(active_aggs):
+            tmp = NoiseAggressorSpec(
+                port_id=agg.port_id,
+                label=agg.label,
+                kind=agg.kind,
+                layer=agg.layer,
+                x_mm=agg.x_mm,
+                y_mm=agg.y_mm,
+                waveform=agg.waveform,
+                current_peak_a=agg.current_peak_a,
+                fundamental_hz=agg.fundamental_hz,
+                rise_time_ns=tr_val,
+                duty_cycle=agg.duty_cycle,
+            )
+            tr_i_spec[ti, m, :] = [noise_spectrum_current_a(tmp, f) for f in frequencies_hz]
+
+    tr_series: list[dict[str, Any]] = []
+    for j, vic in enumerate(active_vics):
+        z_abs_mv = np.abs(z_transfer_gnd[:, j, :]) * 1.0e3  # (n_f, n_agg)
+        vals_tr: list[float] = []
+        for ti in range(len(tr_grid_ns)):
+            tot_sq = np.sum((z_abs_mv * tr_i_spec[ti].T) ** 2, axis=1)
+            vals_tr.append(round(float(np.max(np.sqrt(tot_sq))), 3))
+        tr_series.append(
+            {
+                "id": vic.port_id,
+                "label": vic.label,
+                "unit": "mV",
+                "values": vals_tr,
+                "budget_mv": round(vic.noise_budget_mv, 2),
+            }
+        )
+
+    # --- Select Key Field Snapshot Indices & Spatial Profile Curves ---
+    cursor_idx = res_peak_idx
+    if cfg.cursor_freq_hz is not None:
+        cursor_idx = int(np.argmin([abs(f - float(cfg.cursor_freq_hz)) for f in frequencies_hz]))
+
+    snapshot_indices = sorted(
+        {
+            0,
+            rl_cross_idx,
+            res_peak_idx,
+            cursor_idx,
+            *([] if srf_idx is None else [srf_idx]),
+            n_f - 1,
+        }
+    )
+
+    # Spatial profile path: primary aggressor trace if present, else aggressor -> worst victim.
+    worst_vic = (
+        next(
+            (
+                v
+                for v in active_vics
+                if coupling_matrix and v.port_id == coupling_matrix[0]["victim_id"]
+            ),
+            active_vics[0],
+        )
+        if active_vics
+        else None
+    )
+    if len(active_aggs[0].trace_path_mm) >= 2:
+        profile_path = list(active_aggs[0].trace_path_mm)
+        profile_label = f"沿高速/开关走线 {active_aggs[0].associated_net} 投影路径"
+    elif (
+        worst_vic is not None
+        and math.hypot(worst_vic.x_mm - active_aggs[0].x_mm, worst_vic.y_mm - active_aggs[0].y_mm)
+        > 0.5
+    ):
+        profile_path = [
+            (active_aggs[0].x_mm, active_aggs[0].y_mm),
+            (worst_vic.x_mm, worst_vic.y_mm),
+        ]
+        profile_label = f"{active_aggs[0].label} → {worst_vic.label}"
+    else:
+        profile_path = [
+            (active_aggs[0].x_mm, active_aggs[0].y_mm),
+            (float(ref_anchor["x_mm"]), float(ref_anchor["y_mm"])),
+        ]
+        profile_label = f"{active_aggs[0].label} → 参考地"
+
+    snapshots_by_key: dict[str, Any] = {}
+    profile_v_series: list[dict[str, Any]] = []
+    profile_j_series: list[dict[str, Any]] = []
+    profile_dists_mm: list[float] = []
+
+    profile_pick = [0, rl_cross_idx, res_peak_idx]
+    # Keep unique order while preserving up to 3 representative curves.
+    profile_pick_unique: list[int] = []
+    for idx in profile_pick:
+        if idx not in profile_pick_unique:
+            profile_pick_unique.append(idx)
+
+    for fi in snapshot_indices:
+        freq_val = float(frequencies_hz[fi])
+        v_mv_3d, j_3d, jx_3d, jy_3d = _compute_2d_fields_for_freq(
+            mesh, primary_v_cols[fi], primary_ih_cols[fi]
+        )
+        layers_snap: dict[str, Any] = {}
+        snap_step = 1
+        for li, lname in enumerate(mesh.layer_names):
+            v_grid, step_v = _downsample_grid_2d(v_mv_3d[li])
+            j_grid, _ = _downsample_grid_2d(j_3d[li])
+            snap_step = step_v
+            v_fin = v_mv_3d[li][np.isfinite(v_mv_3d[li])]
+            j_fin = j_3d[li][np.isfinite(j_3d[li])]
+            layers_snap[lname] = {
+                "v_mv": v_grid,
+                "j_a_mm2": j_grid,
+                "v_max_mv": round(float(np.max(v_fin)), 4) if len(v_fin) else 0.0,
+                "j_max_a_mm2": round(float(np.max(j_fin)), 4) if len(j_fin) else 0.0,
+                "vectors": _extract_flow_vectors(mesh, j_3d[li], jx_3d[li], jy_3d[li]),
+            }
+
+        snap_key = str(fi)
+        snapshots_by_key[snap_key] = {
+            "freq_index": fi,
+            "freq_hz": round(freq_val, 3),
+            "freq_label": _format_freq_label(freq_val),
+            "step": snap_step,
+            "layers": layers_snap,
+        }
+
+        if fi in profile_pick_unique:
+            dists, pv, pj = _sample_spatial_profile(mesh, v_mv_3d, j_3d, profile_path)
+            profile_dists_mm = dists
+            tag = (
+                "DC (0 Hz)"
+                if freq_val == 0.0
+                else (
+                    f"阻感交越 ({_format_freq_label(freq_val)})"
+                    if fi == rl_cross_idx
+                    else f"谐振/高频 ({_format_freq_label(freq_val)})"
+                )
+            )
+            profile_v_series.append(
+                {"id": f"prof_v_{fi}", "label": tag, "freq_hz": round(freq_val, 3), "values": pv}
+            )
+            profile_j_series.append(
+                {"id": f"prof_j_{fi}", "label": tag, "freq_hz": round(freq_val, 3), "values": pj}
+            )
+
+    # --- Structured Engineering Findings ---
+    findings: list[dict[str, Any]] = []
+    for row in coupling_matrix:
+        if row["severity_level"] != "ok":
+            vic_obj = next((v for v in active_vics if v.port_id == row["victim_id"]), None)
+            findings.append(
+                {
+                    "rule_code": "GND_NOISE_BOUNCE",
+                    "severity_level": row["severity_level"],
+                    "title": f"{row['victim_label']} 感应地弹偏高 ({row['peak_noise_mv']:.1f} mV)",
+                    "measured": (
+                        f"{row['peak_noise_mv']:.2f} mV @ {row['peak_noise_freq_mhz']:.2f} MHz"
+                    ),
+                    "limit": f"≤ {row['budget_mv']:.1f} mV",
+                    "aggressor_id": row["aggressor_id"],
+                    "victim_id": row["victim_id"],
+                    "x_mm": round(vic_obj.x_mm, 3) if vic_obj else 0.0,
+                    "y_mm": round(vic_obj.y_mm, 3) if vic_obj else 0.0,
+                    "layer": vic_obj.layer if vic_obj else mesh.layer_names[0],
+                    "explanation": (
+                        f"噪声源「{row['aggressor_label']}」在 "
+                        f"{row['peak_noise_freq_mhz']:.2f} MHz 经地铜皮公共阻抗"
+                        f"（|Z21|={row['z_peak_mohm']:.1f} mΩ）"
+                        f"耦合至「{row['victim_label']}」。"
+                    ),
+                    "fix_suggestion": (
+                        "建议在攻击源与敏感端之间补充 GND 缝合过孔、检查并弥合下方"
+                        "地平面缝隙，并在攻击源就近增加低 ESL 退耦电容。"
+                    ),
+                }
+            )
+    if anti_idx is not None and float(z_mag_mohm[anti_idx]) > max(
+        3.0 * float(z_mag_mohm[0]), 250.0
+    ):
+        findings.append(
+            {
+                "rule_code": "GND_PLANE_ANTIRESONANCE",
+                "severity_level": "warn",
+                "title": (
+                    f"地平面反谐振峰 ({res_peak_hz * 1.0e-6:.1f} MHz · "
+                    f"{z_mag_mohm[anti_idx]:.1f} mΩ)"
+                ),
+                "measured": f"{z_mag_mohm[anti_idx]:.1f} mΩ @ {res_peak_hz * 1.0e-6:.2f} MHz",
+                "limit": "建议平滑抑制高 Q 阻抗尖峰",
+                "x_mm": round(active_aggs[0].x_mm, 3),
+                "y_mm": round(active_aggs[0].y_mm, 3),
+                "layer": active_aggs[0].layer,
+                "explanation": (
+                    "去耦电容寄生电感与层间分布电容形成并联反谐振，"
+                    "导致局部地阻抗在该频点显著抬升。"
+                ),
+                "fix_suggestion": (
+                    "组合不同容值（如 100 nF + 10 nF + 1 nF）小封装电容"
+                    "并在热点处加密缝合地过孔。"
+                ),
+            }
+        )
+
+    # --- Assemble 4 Structured Curve Payloads ---
+    layer_share_curves = {
+        "x_label": "频率",
+        "x_unit": "Hz",
+        "x_scale": "log",
+        "y_label": "回流电流分流占比",
+        "y_unit": "%",
+        "frequencies_hz": [round(f, 3) for f in frequencies_hz],
+        "layer_series": [
+            {
+                "id": f"layer_{lname}",
+                "label": f"{lname} 铜层回流",
+                "layer": lname,
+                "values": [round(float(v), 2) for v in layer_share_pct[:, li]],
+            }
+            for li, lname in enumerate(mesh.layer_names)
+        ],
+        "shunt_series": [
+            {
+                "id": "via_vertical",
+                "label": "缝合过孔跨层分流",
+                "values": [round(float(v), 2) for v in via_share_pct],
+            },
+            {
+                "id": "decap_shunt",
+                "label": "去耦电容回流分流",
+                "values": [round(float(v), 2) for v in decap_share_pct],
+            },
+            {
+                "id": "plane_cap_shunt",
+                "label": "层间分布电容位移流",
+                "values": [round(float(v), 2) for v in plane_cap_share_pct],
+            },
+        ],
+    }
+
+    impedance_component_curves = {
+        "x_label": "频率",
+        "x_unit": "Hz",
+        "x_scale": "log",
+        "y_label": "等效阻抗分量",
+        "y_unit": "mΩ",
+        "y_scale": "log",
+        "aggressor_id": active_aggs[0].port_id,
+        "frequencies_hz": [round(f, 3) for f in frequencies_hz],
+        "series": [
+            {
+                "id": "z_mag",
+                "label": "|Z_eff(f)| 总阻抗",
+                "values": [round(float(v), 4) for v in z_mag_mohm],
+            },
+            {
+                "id": "r_eff",
+                "label": "R_eff(f) 电阻分量",
+                "values": [round(float(v), 4) for v in r_eff_mohm],
+            },
+            {
+                "id": "xl_eff",
+                "label": "ωL_eff(f) 感抗分量",
+                "values": [round(float(v), 4) for v in xl_mohm],
+            },
+            {
+                "id": "xc_eff",
+                "label": "(ωC_eff)⁻¹ 容抗分量",
+                "values": [round(float(v), 4) for v in xc_mohm],
+            },
+        ],
+    }
+
+    transfer_z_series: list[dict[str, Any]] = [
+        {
+            "id": f"z11_{active_aggs[0].port_id}",
+            "label": f"自阻抗 |Z11| ({active_aggs[0].label})",
+            "kind": "self",
+            "values_mohm": [round(float(v), 4) for v in z_mag_mohm],
+            "phase_deg": [round(float(math.degrees(np.angle(c))), 2) for c in z0],
+        }
+    ]
+    for j, vic in enumerate(active_vics):
+        zj = z_transfer_gnd[:, j, 0]
+        transfer_z_series.append(
+            {
+                "id": f"z21_{vic.port_id}",
+                "label": f"转移阻抗 |Z21| → {vic.label}",
+                "kind": "transfer",
+                "victim_id": vic.port_id,
+                "values_mohm": [round(float(abs(c) * 1.0e3), 4) for c in zj],
+                "phase_deg": [round(float(math.degrees(np.angle(c))), 2) for c in zj],
+            }
+        )
+
+    transfer_z_curves = {
+        "x_label": "频率",
+        "x_unit": "Hz",
+        "x_scale": "log",
+        "y_label": "端口阻抗幅值",
+        "y_unit": "mΩ",
+        "y_scale": "log",
+        "frequencies_hz": [round(f, 3) for f in frequencies_hz],
+        "series": transfer_z_series,
+    }
+
+    noise_curves = {
+        "x_label": "频率",
+        "x_unit": "Hz",
+        "x_scale": "log",
+        "y_label": "感应地弹噪声",
+        "y_unit": "mV",
+        "frequencies_hz": [round(f, 3) for f in frequencies_hz],
+        "injected_envelope_ma": [
+            {
+                "id": agg.port_id,
+                "label": f"注入谱 {agg.label}",
+                "values": [round(float(v * 1.0e3), 3) for v in inj_current_a[:, m]],
+            }
+            for m, agg in enumerate(active_aggs)
+        ],
+        "victim_series_mv": [
+            {
+                "id": vic.port_id,
+                "label": vic.label,
+                "budget_mv": round(vic.noise_budget_mv, 2),
+                "values": [round(float(v), 4) for v in vic_noise_mv[:, j]],
+            }
+            for j, vic in enumerate(active_vics)
+        ],
+    }
+
+    tr_sweep_curves = {
+        "x_label": "噪声脉冲上升时间 t_r",
+        "x_unit": "ns",
+        "x_scale": "log",
+        "y_label": "敏感端峰值地弹",
+        "y_unit": "mV",
+        "tr_ns": tr_grid_ns,
+        "series": tr_series,
+    }
+
+    spatial_profile_curves = {
+        "path_label": profile_label,
+        "path_points_mm": [[round(p[0], 3), round(p[1], 3)] for p in profile_path],
+        "x_label": "沿路径距离",
+        "x_unit": "mm",
+        "distances_mm": profile_dists_mm,
+        "voltage_mv_series": profile_v_series,
+        "current_density_series": profile_j_series,
+    }
+
+    peak_transfer_mohm = (
+        max(float(row["z_peak_mohm"]) for row in coupling_matrix) if coupling_matrix else 0.0
+    )
+    peak_victim_mv = (
+        max(float(row["peak_noise_mv"]) for row in coupling_matrix) if coupling_matrix else 0.0
+    )
+    worst_victim_label = coupling_matrix[0]["victim_label"] if coupling_matrix else ""
+    health_level = (
+        "error"
+        if any(f.get("severity_level") == "error" for f in findings)
+        else ("warn" if findings else "ok")
+    )
+
+    summary = {
+        "gnd_net": gnd_net,
+        "active_aggressors": n_agg,
+        "active_victims": n_vic,
+        "decap_count": len(mesh.decap_specs),
+        "stitching_via_count": len(mesh.via_u),
+        "z_dc_self_mohm": round(float(z_mag_mohm[0]), 3),
+        "z_peak_self_mohm": round(float(z_mag_mohm[res_peak_idx]), 3),
+        "gnd_rl_crossover_mhz": round(rl_crossover_hz * 1.0e-6, 3),
+        "gnd_peak_resonance_mhz": round(res_peak_hz * 1.0e-6, 3),
+        "gnd_srf_mhz": round(float(frequencies_hz[srf_idx]) * 1.0e-6, 3)
+        if srf_idx is not None
+        else None,
+        "peak_gnd_transfer_z_mohm": round(peak_transfer_mohm, 3),
+        "peak_victim_gnd_noise_mv": round(peak_victim_mv, 3),
+        "worst_victim_label": worst_victim_label,
+        "health_level": health_level,
+        "findings_count": len(findings),
+    }
+
+    markers = {
+        "rl_crossover_hz": round(rl_crossover_hz, 3),
+        "rl_crossover_index": int(rl_cross_idx),
+        "srf_hz": round(float(frequencies_hz[srf_idx]), 3) if srf_idx is not None else None,
+        "srf_index": int(srf_idx) if srf_idx is not None else None,
+        "antiresonance_hz": round(res_peak_hz, 3),
+        "antiresonance_index": int(res_peak_idx),
+        "default_cursor_index": int(cursor_idx),
+        "default_cursor_hz": round(float(frequencies_hz[cursor_idx]), 3),
+    }
+
+    field_snapshots = {
+        "bounds_mm": [
+            round(float(mesh.x_coords_mm[0] - 0.5 * mesh.dx_mm), 3),
+            round(float(mesh.y_coords_mm[0] - 0.5 * mesh.dy_mm), 3),
+            round(float(mesh.x_coords_mm[-1] + 0.5 * mesh.dx_mm), 3),
+            round(float(mesh.y_coords_mm[-1] + 0.5 * mesh.dy_mm), 3),
+        ],
+        "layer_names": list(mesh.layer_names),
+        "available_indices": [int(i) for i in snapshot_indices],
+        "snapshots": snapshots_by_key,
+    }
+
+    return GndReturnScanResult(
+        board_name=board.name,
+        gnd_net=gnd_net,
+        layer_names=mesh.layer_names,
+        dx_mm=mesh.dx_mm,
+        dy_mm=mesh.dy_mm,
+        active_gnd_cells=mesh.n_gnd_nodes,
+        active_cavity_cells=mesh.n_cav_nodes,
+        frequencies_hz=frequencies_hz,
+        aggressors=aggressors,
+        victims=victims,
+        decaps=list(mesh.decap_specs),
+        reference_anchor=ref_anchor,
+        summary=summary,
+        markers=markers,
+        layer_share_curves=layer_share_curves,
+        impedance_component_curves=impedance_component_curves,
+        transfer_z_curves=transfer_z_curves,
+        noise_curves=noise_curves,
+        tr_sweep_curves=tr_sweep_curves,
+        spatial_profile_curves=spatial_profile_curves,
+        coupling_matrix=coupling_matrix,
+        findings=findings,
+        field_snapshots=field_snapshots,
+        notes=list(ident.notes),
+    )
+
+
+def _parse_aggressor_dict(raw: Mapping[str, Any], idx: int) -> NoiseAggressorSpec:
+    kind_raw = str(raw.get("kind") or "custom").strip().lower()
+    kind: AggressorKind = (
+        kind_raw
+        if kind_raw in ("switching_power", "high_speed_io", "transient_load", "custom")
+        else "custom"
+    )  # type: ignore[assignment]
+    wf_raw = str(raw.get("waveform") or "trapezoid").strip().lower()
+    waveform: WaveformMode = (
+        wf_raw if wf_raw in ("trapezoid", "unit_ac", "single_tone") else "trapezoid"
+    )  # type: ignore[assignment]
+    f_hz = raw.get("fundamental_hz")
+    if f_hz is None and raw.get("fundamental_mhz") is not None:
+        f_hz = float(raw["fundamental_mhz"]) * 1.0e6
+    raw_trace = raw.get("trace_path_mm")
+    t_path: list[tuple[float, float]] = []
+    if isinstance(raw_trace, Sequence) and not isinstance(raw_trace, (str, bytes)):
+        for pt in raw_trace:
+            if isinstance(pt, Sequence) and len(pt) >= 2:
+                t_path.append((float(pt[0]), float(pt[1])))
+    return NoiseAggressorSpec(
+        port_id=str(raw.get("port_id") or f"agg_custom_{idx}"),
+        label=str(raw.get("label") or raw.get("port_id") or f"自定义注入源 {idx + 1}"),
+        kind=kind,
+        layer=str(raw.get("layer") or "TopLayer"),
+        x_mm=float(raw.get("x_mm", 0.0)),
+        y_mm=float(raw.get("y_mm", 0.0)),
+        refdes=str(raw.get("refdes") or ""),
+        pin=str(raw.get("pin") or ""),
+        associated_net=str(raw.get("associated_net") or ""),
+        enabled=bool(raw.get("enabled", True)),
+        waveform=waveform,
+        current_peak_a=max(0.0, float(raw.get("current_peak_a", 0.5))),
+        fundamental_hz=max(1.0e3, float(f_hz if f_hz is not None else 1.0e6)),
+        rise_time_ns=max(0.05, float(raw.get("rise_time_ns", 5.0))),
+        duty_cycle=min(0.95, max(0.05, float(raw.get("duty_cycle", 0.5)))),
+        confidence=float(raw.get("confidence", 1.0)),
+        reason=str(raw.get("reason") or "手动注入端口"),
+        trace_path_mm=tuple(t_path),
+        trace_layer=str(raw.get("trace_layer") or ""),
+    )
+
+
+def _parse_victim_dict(raw: Mapping[str, Any], idx: int) -> NoiseVictimSpec:
+    kind_raw = str(raw.get("kind") or "custom").strip().lower()
+    kind: VictimKind = (
+        kind_raw
+        if kind_raw in ("analog_ref", "clock_pll", "connector_cm", "digital_ref", "custom")
+        else "custom"
+    )  # type: ignore[assignment]
+    return NoiseVictimSpec(
+        port_id=str(raw.get("port_id") or f"vic_custom_{idx}"),
+        label=str(raw.get("label") or raw.get("port_id") or f"自定义敏感端 {idx + 1}"),
+        kind=kind,
+        layer=str(raw.get("layer") or "TopLayer"),
+        x_mm=float(raw.get("x_mm", 0.0)),
+        y_mm=float(raw.get("y_mm", 0.0)),
+        refdes=str(raw.get("refdes") or ""),
+        pin=str(raw.get("pin") or ""),
+        associated_net=str(raw.get("associated_net") or ""),
+        enabled=bool(raw.get("enabled", True)),
+        noise_budget_mv=max(0.1, float(raw.get("noise_budget_mv", 15.0))),
+        confidence=float(raw.get("confidence", 1.0)),
+        reason=str(raw.get("reason") or "手动观测端口"),
+    )
+
+
+def _parse_decap_dict(raw: Mapping[str, Any], idx: int) -> DecapElement:
+    c_f = raw.get("capacitance_f")
+    if c_f is None:
+        c_f = float(raw.get("capacitance_nf", 100.0)) * 1.0e-9
+    esl_h = raw.get("esl_h")
+    if esl_h is None:
+        esl_h = float(raw.get("esl_nh", 0.75)) * 1.0e-9
+    esr_ohm = raw.get("esr_ohm")
+    if esr_ohm is None:
+        esr_ohm = float(raw.get("esr_mohm", 25.0)) * 1.0e-3
+    return DecapElement(
+        refdes=str(raw.get("refdes") or f"C_EXT_{idx + 1}"),
+        power_net=str(raw.get("power_net") or "PWR"),
+        gnd_net=str(raw.get("gnd_net") or "GND"),
+        layer=str(raw.get("layer") or "TopLayer"),
+        x_mm=float(raw.get("x_mm", 0.0)),
+        y_mm=float(raw.get("y_mm", 0.0)),
+        capacitance_f=max(1.0e-13, float(c_f)),
+        esl_h=max(0.0, float(esl_h)),
+        esr_ohm=max(1.0e-4, float(esr_ohm)),
+        value_text=str(raw.get("value") or ""),
+        footprint=str(raw.get("footprint") or ""),
+    )
+
+
+def parse_gnd_scan_config(raw: Mapping[str, Any] | None) -> GndReturnScanConfig:
+    """Parse a JSON/dict payload into a validated :class:`GndReturnScanConfig`."""
+    if not raw:
+        return GndReturnScanConfig()
+
+    f_min = raw.get("f_min_hz")
+    if f_min is None and raw.get("f_min_khz") is not None:
+        f_min = float(raw["f_min_khz"]) * 1.0e3
+    f_max = raw.get("f_max_hz")
+    if f_max is None and raw.get("f_max_mhz") is not None:
+        f_max = float(raw["f_max_mhz"]) * 1.0e6
+
+    dx_val = float(raw.get("dx_mm", 1.5))
+    max_cells = int(raw.get("max_ac_cells", DEFAULT_MAX_AC_CELLS))
+    if dx_val <= 1.0 and "max_ac_cells" not in raw:
+        max_cells = max(max_cells, 8_000)
+
+    aggs: list[NoiseAggressorSpec] | None = None
+    if isinstance(raw.get("aggressors"), Sequence) and not isinstance(
+        raw["aggressors"], (str, bytes)
+    ):
+        aggs = [
+            _parse_aggressor_dict(item, i)
+            for i, item in enumerate(raw["aggressors"])
+            if isinstance(item, Mapping)
+        ]
+
+    vics: list[NoiseVictimSpec] | None = None
+    if isinstance(raw.get("victims"), Sequence) and not isinstance(raw["victims"], (str, bytes)):
+        vics = [
+            _parse_victim_dict(item, i)
+            for i, item in enumerate(raw["victims"])
+            if isinstance(item, Mapping)
+        ]
+
+    dcaps: list[DecapElement] | None = None
+    if isinstance(raw.get("decaps"), Sequence) and not isinstance(raw["decaps"], (str, bytes)):
+        dcaps = [
+            _parse_decap_dict(item, i)
+            for i, item in enumerate(raw["decaps"])
+            if isinstance(item, Mapping)
+        ]
+
+    ref_pt: tuple[str, float, float] | None = None
+    raw_ref = raw.get("reference_point")
+    if (
+        isinstance(raw_ref, Mapping)
+        and raw_ref.get("x_mm") is not None
+        and raw_ref.get("y_mm") is not None
+    ):
+        ref_pt = (
+            str(raw_ref.get("layer") or "TopLayer"),
+            float(raw_ref["x_mm"]),
+            float(raw_ref["y_mm"]),
+        )
+
+    raw_gnd = raw.get("gnd_net")
+    gnd_net = str(raw_gnd).strip() if isinstance(raw_gnd, str) and raw_gnd.strip() else None
+
+    raw_cur = raw.get("cursor_freq_hz")
+    cursor_hz = float(raw_cur) if raw_cur is not None else None
+
+    return GndReturnScanConfig(
+        gnd_net=gnd_net,
+        f_min_hz=max(100.0, float(f_min if f_min is not None else 1.0e4)),
+        f_max_hz=min(1.0e9, max(1.0e5, float(f_max if f_max is not None else 3.0e8))),
+        n_points=min(81, max(7, int(raw.get("n_points", 33)))),
+        include_dc=bool(raw.get("include_dc", True)),
+        dx_mm=min(5.0, max(0.2, dx_val)),
+        ambient_temp_c=float(raw.get("ambient_temp_c", 25.0)),
+        include_skin_effect=bool(raw.get("include_skin_effect", True)),
+        include_inductance=bool(raw.get("include_inductance", True)),
+        include_plane_capacitance=bool(raw.get("include_plane_capacitance", True)),
+        include_decaps=bool(raw.get("include_decaps", True)),
+        include_trace_mutual=bool(raw.get("include_trace_mutual", True)),
+        subtract_foreign_via_antipads=bool(raw.get("subtract_foreign_via_antipads", True)),
+        antipad_clearance_mm=max(0.0, float(raw.get("antipad_clearance_mm", 0.1))),
+        default_board_thickness_mm=max(0.2, float(raw.get("default_board_thickness_mm", 1.6))),
+        max_ac_cells=min(30_000, max(500, max_cells)),
+        cursor_freq_hz=cursor_hz,
+        aggressors=aggs,
+        victims=vics,
+        decaps=dcaps,
+        reference_point=ref_pt,
+    )
+
+
+def _format_freq_label(freq_hz: float) -> str:
+    if freq_hz <= 0.0:
+        return "DC"
+    if freq_hz >= 1.0e9:
+        return f"{freq_hz * 1.0e-9:.2f} GHz"
+    if freq_hz >= 1.0e6:
+        return f"{freq_hz * 1.0e-6:.2f} MHz"
+    if freq_hz >= 1.0e3:
+        return f"{freq_hz * 1.0e-3:.1f} kHz"
+    return f"{freq_hz:.0f} Hz"
+
+
+__all__ = [
+    "AggressorKind",
+    "DecapElement",
+    "GndNoiseIdentification",
+    "GndReturnScanConfig",
+    "GndReturnScanResult",
+    "NoiseAggressorSpec",
+    "NoiseVictimSpec",
+    "VictimKind",
+    "WaveformMode",
+    "auto_identify_gnd_noise_setup",
+    "build_frequency_grid",
+    "decap_admittance_s",
+    "noise_spectrum_current_a",
+    "parse_capacitance_farads",
+    "parse_gnd_scan_config",
+    "sheet_impedance_ohm_per_sq",
+    "skin_depth_m",
+    "solve_gnd_return_noise_scan",
+    "via_impedance_ohm",
+    "via_partial_inductance_h",
+]

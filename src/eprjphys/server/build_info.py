@@ -15,13 +15,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 BUILD_STAMP_ENV: str = "EPRJPHYS_BUILD_STAMP"
+DIST_SEAL_ENV: str = "EPRJPHYS_DIST_SEAL"
 GIT_COMMIT_ENV: str = "EPRJPHYS_GIT_COMMIT"
 BUILD_STAMP_FALLBACK: str = "source"
 NOGIT_LABEL: str = "nogit"
 DEFAULT_VERSION: str = "0.1.0"
 
-# Optional module-level constant override (e.g. injected by frozen/release builds).
+# Optional module-level constant overrides (e.g. injected by frozen/release builds).
 DEFAULT_BUILD_STAMP: str | None = None
+DEFAULT_DISTRIBUTION_SEAL: str | None = None
 
 _GIT_HEX_RE = re.compile(r"^[0-9a-fA-F]{4,40}$")
 _PYPROJECT_VERSION_RE = re.compile(r'^\s*version\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
@@ -180,31 +182,59 @@ def compute_build_stamp(
     return f"{clean_version}+{git_short}+{timestamp}"
 
 
+def get_distribution_seal() -> str | None:
+    """Return distribution watermark seal override if configured, else ``None``.
+
+    Precedence:
+    1. Module constant override `DEFAULT_DISTRIBUTION_SEAL` (if non-empty).
+    2. Environment variable `EPRJPHYS_DIST_SEAL` (if non-empty).
+    3. ``None`` when unsealed / source checkout.
+    """
+    if isinstance(DEFAULT_DISTRIBUTION_SEAL, str) and DEFAULT_DISTRIBUTION_SEAL.strip():
+        return DEFAULT_DISTRIBUTION_SEAL.strip()
+
+    env_seal = os.environ.get(DIST_SEAL_ENV, "").strip()
+    if env_seal:
+        return env_seal
+
+    return None
+
+
 def get_build_info(
     repo_root: Path | str | None = None,
     now_utc: datetime | None = None,
 ) -> dict[str, str]:
-    """Return structured build metadata (`version`, `build_stamp`, `git_commit`)."""
+    """Return structured build metadata (`version`, `build_stamp`, `git_commit`).
+
+    Includes `"distribution_seal"` when a non-empty distribution seal is configured.
+    """
     resolved_root = Path(repo_root).resolve() if repo_root is not None else _default_repo_root()
     version = _resolve_package_version(resolved_root)
     git_commit = get_git_short_hash(resolved_root)
     build_stamp = compute_build_stamp(version, repo_root=resolved_root, now_utc=now_utc)
-    return {
+    info: dict[str, str] = {
         "version": version,
         "build_stamp": build_stamp,
         "git_commit": git_commit,
     }
+    seal = get_distribution_seal()
+    if seal:
+        info["distribution_seal"] = seal
+    return info
 
 
 __all__ = [
     "BUILD_STAMP_ENV",
     "BUILD_STAMP_FALLBACK",
     "DEFAULT_BUILD_STAMP",
+    "DEFAULT_DISTRIBUTION_SEAL",
     "DEFAULT_VERSION",
+    "DIST_SEAL_ENV",
     "GIT_COMMIT_ENV",
     "NOGIT_LABEL",
     "compute_build_stamp",
     "detect_git_revision",
     "get_build_info",
+    "get_distribution_seal",
     "get_git_short_hash",
 ]

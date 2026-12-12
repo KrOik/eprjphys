@@ -362,7 +362,8 @@
       const totalSplits = counts.splits && counts.splits.total != null
         ? counts.splits.total
         : (summary.split_crossings_count != null ? summary.split_crossings_count : rows.length);
-      const metaBar = '<div class="list-meta-bar"><span>显示前 ' + rows.length + ' / 共 ' + totalSplits + ' 处跨分割（点击「定位」自动缩放聚焦）</span></div>';
+      const metaBar = '<div class="list-meta-bar"><span>显示前 ' + rows.length + ' / 共 ' + totalSplits + ' 处跨分割（点击「定位」自动缩放聚焦）</span>' +
+        '<button type="button" class="btn btn-xs btn-primary" id="btnSplitsOpenGndWb">打开独立地回流扫描台…</button></div>';
 
       body.innerHTML =
         metaBar +
@@ -390,6 +391,11 @@
             '</tr>';
         }).join('') +
         '</tbody></table>';
+
+      const btnOpenGnd = body.querySelector('#btnSplitsOpenGndWb');
+      if (btnOpenGnd && typeof GndWorkbench !== 'undefined' && GndWorkbench) {
+        btnOpenGnd.addEventListener('click', () => GndWorkbench.open({ focusSplitNet: rows[0] ? rows[0].net : '' }));
+      }
 
       const btnExpOv = body.querySelector('.btn-export-html');
       if (btnExpOv) btnExpOv.addEventListener('click', handleExportComparisonHtml);

@@ -34,6 +34,7 @@ ROOT_FILES: frozenset[str] = frozenset(
         "CONTRIBUTING.md",
         "LICENSE",
         "README.md",
+        "THIRD_PARTY_NOTICES.md",
         "pyproject.toml",
         "uv.lock",
     }

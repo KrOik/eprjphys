@@ -315,7 +315,12 @@
       }
 
       setActiveLayer(layerName) {
-        this.activeLayer = layerName || null;
+        const nextLayer = layerName || null;
+        const changed = this.activeLayer !== null && nextLayer !== null && this.activeLayer !== nextLayer;
+        this.activeLayer = nextLayer;
+        if (changed && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
+          EpTelemetry.recordCanvasInteraction('pcb_2d', 'layer');
+        }
         return this;
       }
 
@@ -379,7 +384,12 @@
       }
 
       setOverlayVisible(visible) {
-        this.overlay.visible = Boolean(visible);
+        const next = Boolean(visible);
+        const changed = this.overlay.visible !== next;
+        this.overlay.visible = next;
+        if (changed && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
+          EpTelemetry.recordCanvasInteraction('pcb_2d', 'layer');
+        }
         return this;
       }
 
@@ -410,10 +420,17 @@
       }
 
       setHighlightEnabled(category, enabled) {
+        const next = Boolean(enabled);
+        let changed = false;
         if (category === 'copperNets' || category === 'copperSegments') {
-          this.highlightEnabled.copper = Boolean(enabled);
+          changed = this.highlightEnabled.copper !== next;
+          this.highlightEnabled.copper = next;
         } else if (Object.prototype.hasOwnProperty.call(this.highlightEnabled, category)) {
-          this.highlightEnabled[category] = Boolean(enabled);
+          changed = this.highlightEnabled[category] !== next;
+          this.highlightEnabled[category] = next;
+        }
+        if (changed && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
+          EpTelemetry.recordCanvasInteraction('pcb_2d', 'highlight');
         }
         return this;
       }
@@ -1612,6 +1629,9 @@
         this._drawGrid(ctx, cw, ch, theme.grid || SUBSTRATE_STYLE.grid);
 
         if (!this.scene) {
+          if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.stampCanvasTile === 'function') {
+            EpWatermark.stampCanvasTile(ctx, cw, ch);
+          }
           return { width: cw, height: ch, hasScene: false };
         }
 
@@ -1639,6 +1659,9 @@
         this._drawModifiedPoints(ctx, theme);
         this._drawActiveTarget(ctx, theme);
         this._drawScaleBar(ctx, cw, ch);
+        if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.stampCanvasTile === 'function') {
+          EpWatermark.stampCanvasTile(ctx, cw, ch);
+        }
 
         return {
           width: cw,
@@ -1667,6 +1690,9 @@
           const sy = ev.clientY - rect.top;
           const factor = ev.deltaY < 0 ? 1.18 : 1 / 1.18;
           this.zoomAt(sx, sy, factor);
+          if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
+            EpTelemetry.recordCanvasInteraction('pcb_2d', 'zoom');
+          }
           if (typeof cb.onCameraChange === 'function') cb.onCameraChange(this.cam);
         };
 
@@ -1697,6 +1723,9 @@
           if (moved) {
             this._recentDragUntil = Date.now() + 180;
             canvas.style.cursor = 'crosshair';
+            if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
+              EpTelemetry.recordCanvasInteraction('pcb_2d', 'pan');
+            }
           }
           moved = false;
         };

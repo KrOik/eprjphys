@@ -1,13 +1,17 @@
 """Validate and package the native JLC EDA Pro 4.1+ (.eext) extension.
 
-Uses Python stdlib only (`argparse`, `datetime`, `json`, `re`, `subprocess`,
-`sys`, `zipfile`). Default output goes to `../.local/runs/eprjphys.eext`
-(git-ignored) so binary extension archives are never committed to Git.
+Uses Python stdlib (`argparse`, `datetime`, `io`, `json`, `re`, `subprocess`,
+`sys`, `zipfile`) plus optional `eprjphys.core.watermark` when available for
+implicit `EPWM v1` distribution watermarking. Default output goes to
+`../.local/runs/eprjphys.eext` (git-ignored) so binary extension archives are
+never committed to Git.
 
-Supports deterministic `buildStamp` embedding (replacing
-`__EPRJPHYS_BUILD_STAMP__` in packaged `dist/index.js` and `iframe/index.html`
-without mutating tracked source files) and `--precheck` sandbox validation of
-`task_module.js` via Node 22 (`precheck_task_module.mjs`). `--precheck` also
+Supports deterministic `buildStamp` and distribution seal embedding (replacing
+`__EPRJPHYS_BUILD_STAMP__` and `__EPRJPHYS_DIST_SEAL__` in packaged
+`dist/index.js` and `iframe/index.html` without mutating tracked source files),
+DWT-DCT-SVD blind watermarking of packaged `images/logo.png`, authenticated
+ZIP Extra Field `0x4550` provenance tags, and `--precheck` sandbox validation
+of `task_module.js` via Node 22 (`precheck_task_module.mjs`). `--precheck` also
 verifies that `iframe/index.html` is up to date with `iframe/src/`
 (`build_iframe.py --check`).
 """
@@ -15,6 +19,7 @@ verifies that `iframe/index.html` is up to date with `iframe/src/`
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
@@ -23,6 +28,7 @@ import sys
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
+from types import ModuleType
 
 UUID_32_HEX_RE = re.compile(r"^[0-9a-f]{32}$")
 ES_EXPORT_RE = re.compile(
@@ -33,6 +39,37 @@ URL_RE = re.compile(r"https?://[^\s\"'<>()]+", re.IGNORECASE)
 LOCALHOST_URL_RE = re.compile(r"^https?://(?:127\.0\.0\.1|localhost)(?::\d+)?(?:/.*)?$", re.I)
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 BUILD_STAMP_PLACEHOLDER = "__EPRJPHYS_BUILD_STAMP__"
+DIST_SEAL_PLACEHOLDER = "__EPRJPHYS_DIST_SEAL__"
+WATERMARK_CHANNEL_ENV = "EPRJPHYS_WATERMARK_CHANNEL"
+DEFAULT_WATERMARK_CHANNEL = "community"
+
+
+def resolve_watermark_channel(watermark_channel: str | None = None) -> str:
+    """Resolve distribution watermark channel from arg, env var, or `'community'`."""
+    explicit = (watermark_channel or "").strip()
+    if explicit:
+        return explicit
+    env_channel = os.environ.get(WATERMARK_CHANNEL_ENV, "").strip()
+    if env_channel:
+        return env_channel
+    return DEFAULT_WATERMARK_CHANNEL
+
+
+def _load_watermark_module(repo_root: Path) -> ModuleType | None:
+    """Best-effort import of `eprjphys.core.watermark` (falls back cleanly in isolated fixtures)."""
+    candidates = [repo_root / "src"]
+    script_parents = Path(__file__).resolve().parents
+    if len(script_parents) >= 2:
+        candidates.append(script_parents[1] / "src")
+    for src_dir in candidates:
+        if src_dir.is_dir() and str(src_dir) not in sys.path:
+            sys.path.insert(0, str(src_dir))
+    try:
+        import eprjphys.core.watermark as wm
+
+        return wm
+    except Exception:
+        return None
 
 
 def _compute_stamp(
@@ -230,6 +267,7 @@ def build_eext(
     *,
     build_stamp: str | None = None,
     precheck: bool = False,
+    watermark_channel: str | None = None,
 ) -> Path:
     """Validate extension sources and package them into a `.eext` ZIP archive."""
     ext_dir = ext_dir.resolve()
@@ -241,6 +279,20 @@ def build_eext(
     repo_root = ext_dir.parent
     version = str(manifest.get("version") or "0.1.0")
     stamp = (build_stamp or "").strip() or _compute_stamp(version, repo_root=repo_root)
+    channel = resolve_watermark_channel(watermark_channel)
+
+    wm = _load_watermark_module(repo_root)
+    wm_payload = None
+    dist_seal = ""
+    if wm is not None:
+        wm_payload = wm.build_payload(
+            surface="release_dist",
+            carrier="dist_archive",
+            install_fp=wm.compute_install_fp(channel),
+            build_stamp=stamp,
+            channel=channel,
+        )
+        dist_seal = wm.encode_payload_seal(wm_payload)
 
     stamped_files: dict[str, Path] = {
         "dist/index.js": ext_dir / "dist" / "index.js",
@@ -248,7 +300,6 @@ def build_eext(
     }
     raw_files: list[tuple[Path, str]] = [
         (ext_dir / "extension.json", "extension.json"),
-        (ext_dir / "images" / "logo.png", "images/logo.png"),
     ]
     for opt_name in ("task_module.js", "hot_update.js"):
         opt_path = ext_dir / opt_name
@@ -259,15 +310,47 @@ def build_eext(
     if license_path.is_file():
         raw_files.append((license_path, "LICENSE"))
 
+    logo_path = ext_dir / "images" / "logo.png"
+    logo_bytes = logo_path.read_bytes()
+    if wm is not None and wm_payload is not None:
+        try:
+            rgba = wm.read_png_rgba(logo_bytes)
+            if rgba.shape[0] >= 64 and rgba.shape[1] >= 64:
+                wm_rgba = wm.embed_dwt_dct_svd_rgba(
+                    rgba, wm_payload.with_carrier("dwt_dct_svd")
+                )
+                logo_bytes = wm.write_png_rgba(wm_rgba)
+        except Exception:
+            logo_bytes = logo_path.read_bytes()
+
     output_path = output_path.resolve()
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+
+    def _write_archive(zf: zipfile.ZipFile) -> None:
         for src_path, arcname in raw_files:
             zf.write(src_path, arcname=arcname)
+        zf.writestr("images/logo.png", logo_bytes)
         for arcname, src_path in stamped_files.items():
             text = src_path.read_text(encoding="utf-8")
-            rendered = text.replace(BUILD_STAMP_PLACEHOLDER, stamp)
+            rendered = text.replace(BUILD_STAMP_PLACEHOLDER, stamp).replace(
+                DIST_SEAL_PLACEHOLDER, dist_seal
+            )
             zf.writestr(arcname, rendered.encode("utf-8"))
+
+    if wm is not None and wm_payload is not None:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            _write_archive(zf)
+        wm.embed_zip_watermark(
+            buf.getvalue(),
+            output_path,
+            wm_payload,
+            watermark_png_members=(),
+            replace_seal_token=None,
+        )
+    else:
+        with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            _write_archive(zf)
 
     return output_path
 
@@ -299,6 +382,15 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional explicit buildStamp override embedded into packaged JS/HTML.",
     )
+    parser.add_argument(
+        "--watermark-channel",
+        type=str,
+        default=None,
+        help=(
+            "Optional distribution watermark channel identifier "
+            "(defaults to EPRJPHYS_WATERMARK_CHANNEL env or 'community')."
+        ),
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -322,6 +414,7 @@ def main(argv: list[str] | None = None) -> int:
             args.output,
             build_stamp=args.build_stamp,
             precheck=False,  # already executed above when args.precheck is True
+            watermark_channel=args.watermark_channel,
         )
         size_kb = out.stat().st_size / 1024.0
         print(f"Built {out} ({size_kb:.1f} KiB){precheck_info} successfully.")

@@ -48,6 +48,7 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
+import eprjphys.server.build_info as _build_info_mod
 from eprjphys import __version__
 from eprjphys.adapters.jlc_eprj3 import load_jlc_board
 from eprjphys.adapters.jlc_schematic import (
@@ -96,7 +97,18 @@ from eprjphys.core.pinout import (
     build_project_pin_netlist,
     slice_pinout,
 )
+from eprjphys.core.telemetry import (
+    TelemetryTracker,
+    bucket_count,
+    get_telemetry_tracker,
+)
 from eprjphys.core.units import MIL_TO_MM
+from eprjphys.core.watermark import (
+    build_frontend_watermark_spec,
+)
+from eprjphys.core.watermark import (
+    build_payload as build_watermark_payload,
+)
 from eprjphys.demo import (
     DEMO_BOARD_FILENAME,
     DEMO_PCB_UUID,
@@ -125,12 +137,14 @@ from eprjphys.pipeline import (
     _serialize_optional_solver_result,
     compute_geometry_hash,
     generate_patches_for_bundle,
+    identify_board_gnd_noise,
     inspect_rail_roles,
     intent_from_dict,
     intent_to_dict,
     render_comparison_html,
     run_board_analysis,
     run_board_diff,
+    run_gnd_noise_scan,
     run_recheck,
     run_what_if,
     save_intent,
@@ -4064,6 +4078,7 @@ class BridgeServer(ThreadingHTTPServer):
         max_body_bytes: int = MAX_BODY_BYTES,
         quiet: bool = False,
         ota_store: OtaBundleStore | None = None,
+        telemetry_tracker: TelemetryTracker | None = None,
     ) -> None:
         if isinstance(host, tuple):
             server_address = (str(host[0]), int(host[1]))
@@ -4111,6 +4126,9 @@ class BridgeServer(ThreadingHTTPServer):
             solver_runner if solver_runner is not None else TerminableSolverRunner()
         )
         self.enable_worker_isolation: bool = bool(enable_worker_isolation)
+        self.telemetry_tracker: TelemetryTracker = (
+            telemetry_tracker if telemetry_tracker is not None else get_telemetry_tracker()
+        )
 
         self._state_lock = threading.Lock()
         self._ci_jobs_lock = threading.Lock()
@@ -4121,6 +4139,35 @@ class BridgeServer(ThreadingHTTPServer):
         self._recent_timings: deque[dict[str, Any]] = deque(maxlen=MAX_RECENT_TIMINGS)
 
         super().__init__(server_address, _BridgeRequestHandler)
+        with contextlib.suppress(Exception):
+            self.telemetry_tracker.start_background_worker()
+
+    def _stop_telemetry_worker(self) -> None:
+        tracker = getattr(self, "telemetry_tracker", None)
+        if tracker is None:
+            return
+        with contextlib.suppress(Exception):
+            privacy = tracker.get_privacy_state()
+            has_remote = (
+                bool(privacy.get("enabled"))
+                and str(privacy.get("provider", "none")) != "none"
+                and bool(privacy.get("endpoint_configured"))
+            )
+            timeout_s = 0.5 if (has_remote and tracker.spool.pending_count() > 0) else 0.0
+            tracker.stop_background_worker(flush_timeout_s=timeout_s)
+
+    def serve_forever(self, poll_interval: float = 0.5) -> None:
+        with contextlib.suppress(Exception):
+            self.telemetry_tracker.start_background_worker()
+        super().serve_forever(poll_interval=poll_interval)
+
+    def shutdown(self) -> None:
+        super().shutdown()
+        self._stop_telemetry_worker()
+
+    def server_close(self) -> None:
+        self._stop_telemetry_worker()
+        super().server_close()
 
     def get_key_lock(self, cache_key: str) -> threading.Lock:
         with self._key_locks_guard:
@@ -4253,6 +4300,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         extra_headers: Mapping[str, str] | None = None,
         allow_envelope: bool = True,
     ) -> None:
+        self._last_http_status = int(status)
         out_payload = (
             pack_envelope(payload)
             if (allow_envelope and self._wants_envelope_response())
@@ -4280,6 +4328,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         filename: str = "eprjphys_comparison.html",
         extra_headers: Mapping[str, str] | None = None,
     ) -> None:
+        self._last_http_status = int(status)
         body = html_text.encode("utf-8")
         safe_fname = (
             "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in filename)
@@ -4422,6 +4471,46 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         ):
             yield peer.client_id, lease_term
 
+    def _record_bridge_telemetry(
+        self,
+        operation: str,
+        *,
+        timing_record: Mapping[str, Any],
+        status: str,
+        error_code: str | None,
+        telemetry_props: Mapping[str, Any] | None = None,
+    ) -> None:
+        method, _, route_path = operation.partition(" ")
+        if route_path == "/api/v1/telemetry" or route_path.startswith("/api/v1/telemetry/"):
+            return
+        with contextlib.suppress(Exception):
+            if error_code == "NOT_FOUND":
+                norm_route = "<unknown>"
+            elif route_path.startswith("/ota/bundles/"):
+                norm_route = "/ota/bundles/:sha"
+            else:
+                norm_route = route_path
+            props: dict[str, Any] = {
+                "method": method,
+                "route": f"{method} {norm_route}" if norm_route else method,
+            }
+            http_status = getattr(self, "_last_http_status", None)
+            if isinstance(http_status, int):
+                props["http_status"] = http_status
+            if isinstance(telemetry_props, Mapping):
+                for key, val in telemetry_props.items():
+                    if val is not None:
+                        props[str(key)] = val
+            duration_ms = timing_record.get("total_elapsed_ms")
+            self.server.telemetry_tracker.track(
+                "bridge.request",
+                surface="bridge",
+                properties=props,
+                duration_ms=float(duration_ms) if isinstance(duration_ms, (int, float)) else None,
+                status="ok" if status == "completed" else "error",
+                error_code=error_code if status != "completed" else None,
+            )
+
     def _record_observability(
         self,
         operation: str,
@@ -4434,6 +4523,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         result: Any = None,
         error: BaseException | None = None,
         error_code: str | None = None,
+        telemetry_props: Mapping[str, Any] | None = None,
     ) -> None:
         timing_record = collector.seal(status=status)
         self.server.record_timing(timing_record)
@@ -4445,7 +4535,14 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             error=error,
             error_code=error_code,
         )
-        _ = operation, args_summary
+        self._record_bridge_telemetry(
+            operation,
+            timing_record=timing_record,
+            status=status,
+            error_code=error_code,
+            telemetry_props=telemetry_props,
+        )
+        _ = args_summary
 
     def _reject_disallowed_origin(self) -> bool:
         """Send 403 and return True when the request's browser ``Origin`` is not allowed."""
@@ -4505,6 +4602,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         obs_result: Any = None
         obs_error: BaseException | None = None
         obs_error_code: str | None = None
+        self._last_http_status: int | None = None
         try:
             if path == "/health":
                 payload = self._build_health_payload()
@@ -4516,6 +4614,14 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 payload = self._build_daemon_status_payload()
                 obs_result = {"ok": True}
                 self._send_json(HTTPStatus.OK, payload)
+                return
+
+            if path == "/api/v1/telemetry/config":
+                obs_result = self._handle_telemetry_config_get()
+                return
+
+            if path == "/api/v1/telemetry/summary":
+                obs_result = self._handle_telemetry_summary_get()
                 return
 
             if path == "/api/v1/sessions":
@@ -4622,6 +4728,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         obs_result: Any = None
         obs_error: BaseException | None = None
         obs_error_code: str | None = None
+        telemetry_props: dict[str, Any] = {}
+        self._last_http_status = None
         try:
             if path == "/ota/manifest" or path.startswith("/ota/"):
                 ota_status = self._handle_ota("POST")
@@ -4649,6 +4757,19 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
             body = self._read_body()
 
+            if path == "/api/v1/telemetry/ingest":
+                obs_result = self._handle_telemetry_ingest(body)
+                if obs_result.get("ok") is False:
+                    obs_status = "failed"
+                    obs_error_code = str(
+                        obs_result.get("error_code") or "TELEMETRY_INVALID_BATCH"
+                    )
+                return
+
+            if path == "/api/v1/telemetry/config":
+                obs_result = self._handle_telemetry_config_post(body)
+                return
+
             if path == "/mcp":
                 with self.server.track_active_request():
                     obs_status, obs_result, obs_error_code = self._handle_mcp(body, query)
@@ -4661,6 +4782,15 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                         "ok": True,
                         "board_token_prefix": str(payload.get("board_token", ""))[:12],
                     }
+                    counts = (payload.get("board_summary") or {}).get("counts") or {}
+                    telemetry_props = {
+                        "layers_bucket": bucket_count(counts.get("copper_layers")),
+                        "nets_bucket": bucket_count(counts.get("nets")),
+                        "pads_bucket": bucket_count(counts.get("pads")),
+                        "vias_bucket": bucket_count(counts.get("vias")),
+                        "traces_bucket": bucket_count(counts.get("traces")),
+                        "cache_hit": bool(payload.get("cache_hit", False)),
+                    }
                 return
 
             if path == "/api/v1/pinout/extract":
@@ -4670,15 +4800,26 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                         "ok": True,
                         "pinout_ref": payload.get("project_digest", {}).get("pinout_ref"),
                     }
+                    telemetry_props = {
+                        "pins_bucket": bucket_count(payload.get("total_pins")),
+                    }
                 return
 
             if path == "/api/v1/analyze":
                 with self.server.track_active_request(), collector.span("analyze_board"):
                     payload = self._handle_analyze(body)
+                    summary_obj = payload.get("summary") or {}
                     obs_result = {
                         "ok": True,
-                        "net": payload.get("summary", {}).get("net"),
-                        "worker_isolated": payload.get("summary", {}).get("worker_isolated"),
+                        "net": summary_obj.get("net"),
+                        "worker_isolated": summary_obj.get("worker_isolated"),
+                    }
+                    telemetry_props = {
+                        "layers_bucket": bucket_count(len(payload.get("layers") or ())),
+                        "findings_bucket": bucket_count(len(payload.get("findings") or ())),
+                        "patches_bucket": bucket_count(len(payload.get("patches") or ())),
+                        "worker_isolated": bool(summary_obj.get("worker_isolated", False)),
+                        "cache_hit": bool(payload.get("cache_hit", False)),
                     }
                 return
 
@@ -4692,6 +4833,15 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                         "applied_patches_count": payload.get("applied_patches_count"),
                         "widened_traces_count": payload.get("widened_traces_count"),
                     }
+                    telemetry_props = {
+                        "injected_vias_bucket": bucket_count(payload.get("injected_vias_count")),
+                        "applied_patches_bucket": bucket_count(
+                            payload.get("applied_patches_count")
+                        ),
+                        "widened_traces_bucket": bucket_count(
+                            payload.get("widened_traces_count")
+                        ),
+                    }
                 return
 
             if path in {"/api/v1/impedance", "/api/impedance"}:
@@ -4701,6 +4851,38 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                         "ok": True,
                         "scanned_nets_count": payload.get("scanned_nets_count"),
                         "violations_count": payload.get("violations_count"),
+                    }
+                    telemetry_props = {
+                        "scanned_nets_bucket": bucket_count(payload.get("scanned_nets_count")),
+                        "violations_bucket": bucket_count(payload.get("violations_count")),
+                    }
+                return
+
+            if path == "/api/v1/gnd-return/identify":
+                with self.server.track_active_request(), collector.span("gnd_return_identify"):
+                    payload = self._handle_gnd_return_identify(body)
+                    obs_result = {
+                        "ok": True,
+                        "gnd_net": payload.get("primary_gnd_net"),
+                        "aggressors_count": len(payload.get("aggressors", ())),
+                        "victims_count": len(payload.get("victims", ())),
+                    }
+                    telemetry_props = {
+                        "aggressors_bucket": bucket_count(len(payload.get("aggressors", ()))),
+                        "victims_bucket": bucket_count(len(payload.get("victims", ()))),
+                    }
+                return
+
+            if path == "/api/v1/gnd-return/scan":
+                with self.server.track_active_request(), collector.span("gnd_return_scan"):
+                    payload = self._handle_gnd_return_scan(body)
+                    obs_result = {
+                        "ok": True,
+                        "gnd_net": payload.get("gnd_net"),
+                        "cache_hit": payload.get("cache_hit"),
+                    }
+                    telemetry_props = {
+                        "cache_hit": bool(payload.get("cache_hit", False)),
                     }
                 return
 
@@ -4724,6 +4906,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     obs_result = {
                         "ok": True,
                         "scanned_count": payload.get("scanned_count"),
+                    }
+                    telemetry_props = {
+                        "scanned_rails_bucket": bucket_count(payload.get("scanned_count")),
                     }
                 return
 
@@ -4849,8 +5034,120 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 result=obs_result,
                 error=obs_error,
                 error_code=obs_error_code,
+                telemetry_props=telemetry_props,
             )
             reset_timing_collector(token)
+
+    def _build_telemetry_config_payload(
+        self,
+        *,
+        privacy: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        tracker = self.server.telemetry_tracker
+        privacy_state = dict(privacy) if privacy is not None else tracker.get_privacy_state()
+        build = self.server.build_info
+        dist_seal_fn = getattr(_build_info_mod, "get_distribution_seal", None)
+        dist_seal = dist_seal_fn() if callable(dist_seal_fn) else None
+        wm_payload = build_watermark_payload(
+            surface="ext_ui",
+            carrier="screen_tile",
+            install_fp=tracker.config.install_fp,
+            build_stamp=str(build.get("build_stamp") or ""),
+        )
+        wm_spec = build_frontend_watermark_spec(wm_payload)
+        payload: dict[str, Any] = {
+            "ok": True,
+            "privacy": privacy_state,
+            "watermark_spec": wm_spec,
+        }
+        if isinstance(dist_seal, str) and dist_seal.strip():
+            payload["distribution_seal"] = dist_seal.strip()
+        return payload
+
+    def _handle_telemetry_config_get(self) -> dict[str, Any]:
+        payload = self._build_telemetry_config_payload()
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True}
+
+    def _handle_telemetry_config_post(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        enabled: bool | None = None
+        if "enabled" in data and data["enabled"] is not None:
+            if not isinstance(data["enabled"], bool):
+                raise BridgeValidationError("Parameter 'enabled' must be a boolean.")
+            enabled = data["enabled"]
+        provider: str | None = None
+        if "provider" in data and data["provider"] is not None:
+            if not isinstance(data["provider"], str):
+                raise BridgeValidationError("Parameter 'provider' must be a string.")
+            provider = data["provider"]
+        endpoint: str | None = None
+        if "endpoint" in data and data["endpoint"] is not None:
+            if not isinstance(data["endpoint"], str):
+                raise BridgeValidationError("Parameter 'endpoint' must be a string.")
+            endpoint = data["endpoint"]
+        api_key: str | None = None
+        if "api_key" in data and data["api_key"] is not None:
+            if not isinstance(data["api_key"], str):
+                raise BridgeValidationError("Parameter 'api_key' must be a string.")
+            api_key = data["api_key"]
+        flush_interval_s: float | None = None
+        if "flush_interval_s" in data and data["flush_interval_s"] is not None:
+            flush_interval_s = _parse_finite_float(
+                data["flush_interval_s"],
+                "flush_interval_s",
+                min_val=0.1,
+                max_val=86400.0,
+            )
+        batch_size: int | None = None
+        if "batch_size" in data and data["batch_size"] is not None:
+            batch_size = _parse_bounded_int(
+                data["batch_size"],
+                "batch_size",
+                min_val=1,
+                max_val=200,
+            )
+        privacy = self.server.telemetry_tracker.set_privacy(
+            enabled=enabled,
+            provider=provider,
+            endpoint=endpoint,
+            api_key=api_key,
+            flush_interval_s=flush_interval_s,
+            batch_size=batch_size,
+        )
+        payload = self._build_telemetry_config_payload(privacy=privacy)
+        self._send_json(HTTPStatus.OK, payload)
+        return {
+            "ok": True,
+            "enabled": privacy.get("enabled"),
+            "provider": privacy.get("provider"),
+        }
+
+    def _handle_telemetry_summary_get(self) -> dict[str, Any]:
+        payload = {"ok": True, **self.server.telemetry_tracker.summary()}
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True}
+
+    def _handle_telemetry_ingest(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        raw_surface = data.get("surface")
+        surface = (
+            raw_surface.strip()
+            if isinstance(raw_surface, str) and raw_surface.strip()
+            else "ext_ui"
+        )
+        if "events" in data:
+            result = self.server.telemetry_tracker.ingest_batch(data["events"], surface=surface)
+        elif "event" in data or "name" in data:
+            result = self.server.telemetry_tracker.ingest_batch([data], surface=surface)
+        else:
+            raise BridgeValidationError(
+                "Telemetry ingest requires an 'events' list or a single event object with 'event'.",
+                error_code="TELEMETRY_INVALID_BATCH",
+            )
+        status = HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST
+        self._send_json(status, result)
+        return result
 
     def _build_health_payload(self) -> dict[str, Any]:
         build = self.server.build_info
@@ -4946,6 +5243,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 client_host=client_host,
                 host_header=host_header,
             )
+            self._last_http_status = int(resp.status)
             self.send_response(resp.status)
             self._send_cors_headers()
             for key, val in resp.headers.items():
@@ -5071,6 +5369,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             response = handler(payload, expose_raw)
 
         if response is None:
+            self._last_http_status = int(HTTPStatus.NO_CONTENT)
             self.send_response(HTTPStatus.NO_CONTENT)
             self._send_cors_headers()
             self.send_header("Content-Length", "0")
@@ -5840,6 +6139,48 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             "board_name": report.board_name,
             "cache_hit": cache_hit,
             **summary,
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return payload
+
+    def _handle_gnd_return_identify(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        raw_gnd = data.get("gnd_net")
+        gnd_net = str(raw_gnd).strip() if isinstance(raw_gnd, str) and raw_gnd.strip() else None
+
+        with self._maybe_enforce_session_routing(data):
+            ident = identify_board_gnd_noise(
+                entry.board,
+                gnd_net=gnd_net,
+                intent=entry.intent,
+            )
+
+        payload = {
+            "ok": True,
+            "board_token": entry.board_token,
+            **ident,
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return payload
+
+    def _handle_gnd_return_scan(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        force_refresh = bool(data.get("force_refresh", False))
+
+        with self._maybe_enforce_session_routing(data):
+            result = run_gnd_noise_scan(
+                entry.board,
+                config=data,
+                intent=entry.intent,
+                force_refresh=force_refresh,
+            )
+
+        payload = {
+            "ok": True,
+            "board_token": entry.board_token,
+            **result,
         }
         self._send_json(HTTPStatus.OK, payload)
         return payload
@@ -7784,6 +8125,7 @@ def create_bridge_server(
     execution_history: ExecutionHistory | None = None,
     solver_runner: TerminableSolverRunner | None = None,
     enable_worker_isolation: bool = False,
+    telemetry_tracker: TelemetryTracker | None = None,
 ) -> BridgeServer:
     """Instantiate a configured `BridgeServer` (pass `port=0` for an ephemeral test port)."""
     return BridgeServer(
@@ -7802,6 +8144,7 @@ def create_bridge_server(
         cache_dir=cache_dir,
         max_body_bytes=max_body_bytes,
         quiet=quiet,
+        telemetry_tracker=telemetry_tracker,
     )
 
 
@@ -7819,6 +8162,7 @@ def run_bridge_server(
     execution_history: ExecutionHistory | None = None,
     solver_runner: TerminableSolverRunner | None = None,
     enable_worker_isolation: bool = False,
+    telemetry_tracker: TelemetryTracker | None = None,
 ) -> int:
     """Start the local HTTP bridge server and block until interrupted (Ctrl+C)."""
     resolved_cache_dir = _default_disk_cache_dir() if cache_dir is None else Path(cache_dir)
@@ -7835,6 +8179,7 @@ def run_bridge_server(
         execution_history=execution_history,
         solver_runner=solver_runner,
         enable_worker_isolation=enable_worker_isolation,
+        telemetry_tracker=telemetry_tracker,
     )
     bound_host, bound_port = server.server_address[:2]
     print(

@@ -1,0 +1,129 @@
+<!-- Independent Full-Width Copper GND Return & Noise Scan Workbench (Sidebar Rail Entry) -->
+<section class="gnd-wb-panel" id="gndWorkbenchPanel" aria-label="铜层 GND 地回流与噪声扫描独立面板">
+  <!-- Header Bar: Title + Unique Primary Action -->
+  <div class="gnd-wb-toolbar">
+    <h1 class="gnd-wb-title">铜层 GND 地回流与噪声扫描台</h1>
+    <span class="gnd-wb-model-tag" id="gndModelTag" title="2.5D 频域分布电阻-电感-电容求解模型">2.5D R(f)+jωL+jωC · DC~300 MHz</span>
+    <span class="spacer"></span>
+    <button type="button" class="btn btn-xs" id="btnGndToggleConsole" title="折叠或展开左侧噪声识别与 2D 场图控制台，让曲线区占满整屏">收起控制台</button>
+    <button type="button" class="btn btn-xs" id="btnGndAutoIdentify" title="重新从当前 PCB 自动识别噪声攻击源、敏感端与去耦电容">重新自动识别</button>
+    <button type="button" class="btn btn-xs" id="btnGndExportCsv" title="导出全部频扫分流占比、阻抗分量与敏感端地弹曲线 CSV">导出曲线 CSV</button>
+    <button type="button" class="btn btn-primary" id="btnGndRunScan" title="执行 2.5D 铜层 GND 频域扫描、噪声注入与多维耦合求解">运行频域与噪声扫描</button>
+  </div>
+
+  <!-- Scan Parameter Bar -->
+  <div class="gnd-wb-ctrl-row">
+    <span class="field-group">
+      <span class="field-label">目标地网络</span>
+      <select id="gndNetSelect" class="gnd-wb-select" aria-label="目标地网络">
+        <option value="">请先读取 PCB</option>
+      </select>
+    </span>
+    <span class="field-group">
+      <span class="field-label">扫频范围</span>
+      <select id="gndFmaxSelect" class="gnd-wb-select" aria-label="最高扫描频率">
+        <option value="100">DC ~ 100 MHz (33点)</option>
+        <option value="300" selected>DC ~ 300 MHz (33点 推荐)</option>
+        <option value="500">DC ~ 500 MHz (41点)</option>
+      </select>
+    </span>
+    <span class="field-group">
+      <span class="field-label">网格精度</span>
+      <select id="gndDxSelect" class="gnd-wb-select" aria-label="GND 网格精度">
+        <option value="2.0">快速 (2.0 mm)</option>
+        <option value="1.5" selected>标准 (1.5 mm 推荐)</option>
+        <option value="1.0">精细 (1.0 mm)</option>
+      </select>
+    </span>
+    <span class="v-sep v-sep-sm" aria-hidden="true"></span>
+    <label class="check-wrap" title="计入层间介质分布电容与损耗角正切 (支持 10~300 MHz 平面反谐振)">
+      <input id="chkGndPlaneCap" type="checkbox" checked />
+      <span>层间分布电容 jωC</span>
+    </label>
+    <label class="check-wrap" title="计入自动识别的 C* 去耦电容 ESR + ESL + C 回流闭环">
+      <input id="chkGndDecaps" type="checkbox" checked />
+      <span>去耦电容回路</span>
+    </label>
+    <label class="check-wrap" title="计入相邻信号走线互感牵引，高频回流收拢于走线正下方并暴露跨分割绕流">
+      <input id="chkGndTraceMutual" type="checkbox" checked />
+      <span>走线互感收拢</span>
+    </label>
+    <span class="spacer"></span>
+    <span class="field-label mono" id="gndMeshInfo">等待读取 PCB</span>
+  </div>
+
+  <!-- 4 Compact MetricAtom KPI Cards -->
+  <div class="gnd-wb-kpis" id="gndKpiStrip">
+    <div id="gndKpiCrossover" class="eds-metric-atom compact"></div>
+    <div id="gndKpiResonance" class="eds-metric-atom compact"></div>
+    <div id="gndKpiTransferZ" class="eds-metric-atom compact"></div>
+    <div id="gndKpiVictimNoise" class="eds-metric-atom compact"></div>
+  </div>
+
+  <!-- Dual-Column Body: Left Console + Right Full Multi-Curve Matrix -->
+  <div class="gnd-wb-body" id="gndWbBody">
+    <!-- Left Column: Noise Port Recognition/Injection + 2D GND Copper Field Canvas -->
+    <div class="gnd-wb-left" id="gndWbLeft">
+      <div class="gnd-console-pane">
+        <div class="gnd-pane-head">
+          <div class="gnd-subtabs" id="gndConsoleTabs" role="tablist" aria-label="噪声端口分类">
+            <button type="button" class="gnd-subtab active" data-gtab="aggressors" role="tab" aria-selected="true">攻击源注入 <span id="gndCntAgg" class="mono">0</span></button>
+            <button type="button" class="gnd-subtab" data-gtab="victims" role="tab" aria-selected="false">敏感端探针 <span id="gndCntVic" class="mono">0</span></button>
+            <button type="button" class="gnd-subtab" data-gtab="decaps" role="tab" aria-selected="false">去耦电容 <span id="gndCntCap" class="mono">0</span></button>
+          </div>
+        </div>
+        <div class="gnd-port-scroll" id="gndPortListHost"></div>
+        <div class="gnd-add-port-bar" id="gndAddPortBar">
+          <select id="gndAddPadSelect" aria-label="选择 GND 焊盘手动添加端口">
+            <option value="">选择 GND 焊盘添加端口…</option>
+          </select>
+          <button type="button" class="btn btn-xs" id="btnGndAddPort">+ 添加</button>
+        </div>
+      </div>
+
+      <div class="gnd-map-pane">
+        <div class="gnd-pane-head">
+          <span class="gnd-pane-title">2D 铜层 GND 频点场图</span>
+          <div class="gnd-curve-actions">
+            <select id="gndMapLayerSelect" class="gnd-wb-select" aria-label="选择 GND 铜层"></select>
+            <select id="gndMapModeSelect" class="gnd-wb-select" aria-label="选择场图模式">
+              <option value="j_a_mm2">电流密度 |J|</option>
+              <option value="v_mv">地弹电位 |V|</option>
+            </select>
+          </div>
+        </div>
+        <div class="gnd-map-canvas-wrap">
+          <canvas id="gndFieldCanvas"></canvas>
+        </div>
+        <div class="gnd-map-foot">
+          <span id="gndMapReadout" class="mono">点击右侧曲线频点同步联动 2D 场图</span>
+          <span id="gndMapScale" class="mono">--</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Column: Multi-Curve Matrix (2x2 Grid / Full-Size Single Group / Coupling Matrix) -->
+    <div class="gnd-wb-right">
+      <div class="gnd-view-bar">
+        <div class="gnd-subtabs" id="gndViewTabs" role="tablist" aria-label="曲线视图切换">
+          <button type="button" class="gnd-subtab active" data-gview="grid" role="tab" aria-selected="true">四组联动 (2×2)</button>
+          <button type="button" class="gnd-subtab" data-gview="group1" role="tab" aria-selected="false">1. 铜层分流 &amp; 交越</button>
+          <button type="button" class="gnd-subtab" data-gview="group2" role="tab" aria-selected="false">2. 阻抗与谐振</button>
+          <button type="button" class="gnd-subtab" data-gview="group3" role="tab" aria-selected="false">3. 噪声注入 &amp; t_r扫描</button>
+          <button type="button" class="gnd-subtab" data-gview="group4" role="tab" aria-selected="false">4. 空间剖面</button>
+          <button type="button" class="gnd-subtab" data-gview="matrix" role="tab" aria-selected="false">耦合矩阵与建议</button>
+        </div>
+        <div class="gnd-cursor-bar">
+          <span class="gnd-cursor-chip" id="gndCursorBadge">游标: --</span>
+          <button type="button" class="btn btn-xs" id="btnGndJumpDc" title="跳转到 DC (0 Hz) 观察直流铺开分布">DC</button>
+          <button type="button" class="btn btn-xs" id="btnGndJumpRl" title="跳转到阻感交越频率 f_RL">交越 f_RL</button>
+          <button type="button" class="btn btn-xs" id="btnGndJumpRes" title="跳转到平面反谐振峰频率">谐振峰</button>
+        </div>
+      </div>
+      <div class="gnd-charts-host" id="gndChartsHost"></div>
+      <div class="gnd-disclaimer">
+        建模边界：2.5D 准静态分布 R(f)+jωL+jωC 铜层网格（含趋肤效应、过孔局部电感、去耦 ESR/ESL/C 与层间介质电容），适用于 DC~300 MHz 回流分布迁移、公共阻抗地弹与平面反谐振预筛查；不包含 3D 边缘辐射场与全波 S 参数签核。
+      </div>
+    </div>
+  </div>
+</section>

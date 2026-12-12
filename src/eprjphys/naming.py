@@ -34,12 +34,14 @@ DOMAINS: Mapping[str, str] = MappingProxyType(
         "chronicle": "Hardware revision store (content-addressed VCS)",
         "engine": "Local engine service, daemon, and MCP channels",
         "gate": "Hardware CI signoff",
+        "hallmark": "Implicit blind watermark weaving and verification",
         "intent": "power-intent.yaml drafting and editing",
         "kit": "Tool self-information and self-checks",
         "macro": "Declarative DAG design plans",
         "power": "Power integrity / electro-thermal analysis",
         "remedy": "Patch proposal and what-if preview",
         "signal": "Signal integrity",
+        "telemetry": "Zero-PII usage telemetry, privacy settings, and export",
         "unsafe": "Opt-in raw escape hatches (hidden by default)",
         "xref": "Result references and handle resolution",
     }
@@ -151,6 +153,12 @@ COMMANDS: tuple[CommandName, ...] = (
         "signal", "impedance", _BOTH, "Quasi-static Z0 / diff-pair impedance and skew scan.",
         (("impedance",),), ("eprjphys_impedance",),
     ),
+    CommandName(
+        "signal",
+        "gndnoise",
+        _BOTH,
+        "2.5D copper GND return current, plane resonance, and noise coupling scan.",
+    ),
     # remedy
     CommandName(
         "remedy", "propose", _BOTH, "Propose (and optionally apply) DRC-gated patches.",
@@ -247,6 +255,44 @@ COMMANDS: tuple[CommandName, ...] = (
     CommandName(
         "gate", "verdict", _BOTH, "Run the multi-stage hardware CI signoff.",
         (("ci", "run"),), ("eprjphys_ci_run",),
+    ),
+    # hallmark
+    CommandName(
+        "hallmark",
+        "weave",
+        _BOTH,
+        "Embed an implicit EPWM v1 watermark into an image, report, text, or archive.",
+    ),
+    CommandName(
+        "hallmark",
+        "extract",
+        _BOTH,
+        "Blindly detect, decode, and verify an EPWM v1 implicit watermark.",
+    ),
+    # telemetry
+    CommandName(
+        "telemetry",
+        "summary",
+        _BOTH,
+        "Inspect local zero-PII telemetry rollup and spool status.",
+    ),
+    CommandName(
+        "telemetry",
+        "privacy",
+        _BOTH,
+        "Inspect or update telemetry consent and remote exporter configuration.",
+    ),
+    CommandName(
+        "telemetry",
+        "flush",
+        _CLI,
+        "Flush queued telemetry events to the configured remote backend.",
+    ),
+    CommandName(
+        "telemetry",
+        "dossier",
+        _CLI,
+        "Export an offline zero-PII telemetry analytics dossier.",
     ),
     # xref
     CommandName(

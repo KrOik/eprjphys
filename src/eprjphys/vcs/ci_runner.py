@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import hashlib
+import importlib.metadata
 import json
 import math
 import tempfile
@@ -36,6 +37,14 @@ from eprjphys.adapters import (
 )
 from eprjphys.core.envelope import canonical_json
 from eprjphys.core.ir import BoardGeometry, KeepoutRegion
+from eprjphys.core.telemetry import get_install_fingerprint
+from eprjphys.core.watermark import (
+    WatermarkPayload,
+    build_payload,
+    embed_xml_watermark,
+    seal_structured_dict,
+    weave_text_watermark,
+)
 from eprjphys.pipeline import (
     run_board_diff,
     run_impedance_scan,
@@ -2004,9 +2013,39 @@ def run_ci_pipeline(
 # ---------------------------------------------------------------------------
 # 3. Four Stdlib DevOps Emitters (JSON, SARIF 2.1.0, JUnit XML, Sticky GFM)
 # ---------------------------------------------------------------------------
+_DEFAULT_BUILD_STAMP: str = "0.1.0"
+
+
+def _resolve_build_stamp() -> str:
+    try:
+        ver = importlib.metadata.version("eprjphys").strip()
+        if ver:
+            return ver
+    except Exception:
+        pass
+    return _DEFAULT_BUILD_STAMP
+
+
+def _build_ci_watermark_payload(*, carrier: str) -> WatermarkPayload:
+    try:
+        install_fp = get_install_fingerprint()
+    except Exception:
+        install_fp = "00000000"
+    return build_payload(
+        surface="ci",
+        carrier=carrier,
+        install_fp=install_fp,
+        build_stamp=_resolve_build_stamp(),
+    )
+
+
 def emit_ci_json(result: Mapping[str, Any]) -> str:
-    """Emit deterministic canonical JSON for a CI pipeline result."""
-    return canonical_json(dict(result))
+    """Emit deterministic canonical JSON for a CI pipeline result with EPWM v1 seal."""
+    sealed = seal_structured_dict(
+        result,
+        _build_ci_watermark_payload(carrier="struct_seal"),
+    )
+    return canonical_json(sealed)
 
 
 def _sarif_level(severity: str) -> str:
@@ -2103,7 +2142,11 @@ def emit_sarif_210(result: Mapping[str, Any]) -> str:
             }
         ],
     }
-    return json.dumps(sarif_doc, indent=2, ensure_ascii=False, allow_nan=False)
+    sealed_sarif = seal_structured_dict(
+        sarif_doc,
+        _build_ci_watermark_payload(carrier="struct_seal"),
+    )
+    return json.dumps(sealed_sarif, indent=2, ensure_ascii=False, allow_nan=False)
 
 
 def emit_junit_xml(result: Mapping[str, Any]) -> str:
@@ -2203,8 +2246,12 @@ def emit_junit_xml(result: Mapping[str, Any]) -> str:
         elem.set("time", f"{total_sec:.4f}")
 
     ET.indent(testsuites, space="  ")
-    return '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(
+    raw_xml = '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(
         testsuites, encoding="unicode"
+    )
+    return embed_xml_watermark(
+        raw_xml,
+        _build_ci_watermark_payload(carrier="struct_seal"),
     )
 
 
@@ -2363,7 +2410,11 @@ def emit_pr_comment_markdown(result: Mapping[str, Any]) -> str:
             lines.append(f"- `{label}`: `{rel_name}`")
         lines.append("")
 
-    return "\n".join(lines).rstrip() + "\n"
+    rendered = "\n".join(lines).rstrip() + "\n"
+    return weave_text_watermark(
+        rendered,
+        _build_ci_watermark_payload(carrier="unicode_zw"),
+    )
 
 
 __all__ = [

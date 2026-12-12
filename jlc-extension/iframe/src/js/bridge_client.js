@@ -1,25 +1,112 @@
-  async function copyTextToClipboard(text) {
+  function isSingleLineFilesystemPath(str) {
+    if (!str || /[\r\n]/.test(str)) return false;
+    const t = str.trim();
+    return /^(?:[A-Za-z]:[\\/]|\\\\|\/[^\s]+)/.test(t);
+  }
+
+  async function copyTextToClipboard(text, opts) {
+    const rawStr = String(text == null ? '' : text);
+    const o = opts || {};
+    let outStr = rawStr;
+    if (!o.skipWatermark && !isSingleLineFilesystemPath(rawStr) &&
+        typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.weaveText === 'function') {
+      try {
+        outStr = EpWatermark.weaveText(rawStr, { maxAnchors: 4 });
+      } catch (_eWm) {
+        outStr = rawStr;
+      }
+    }
+    let copied = false;
     try {
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        await navigator.clipboard.writeText(text);
-        return true;
+        await navigator.clipboard.writeText(outStr);
+        copied = true;
       }
     } catch (_e) {
       // Fallback below
     }
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand('copy');
-      document.body.removeChild(ta);
-      return ok;
-    } catch (_e2) {
-      return false;
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = outStr;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.setInternalCopyGuard === 'function') {
+          EpWatermark.setInternalCopyGuard(true);
+        }
+        try {
+          copied = document.execCommand('copy');
+        } finally {
+          if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.setInternalCopyGuard === 'function') {
+            EpWatermark.setInternalCopyGuard(false);
+          }
+          document.body.removeChild(ta);
+        }
+      } catch (_e2) {
+        copied = false;
+      }
     }
+    if (copied && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.track === 'function') {
+      const ws = (typeof Router !== 'undefined' && Router && typeof Router.current === 'function')
+        ? Router.current()
+        : 'unknown';
+      EpTelemetry.track('artifact.copied', {
+        ws,
+        source: String(o.source || 'clipboard_helper').slice(0, 32),
+        chars_bucket: typeof EpTelemetry.bucketChars === 'function' ? EpTelemetry.bucketChars(rawStr.length) : 'unknown',
+      });
+    }
+    return copied;
+  }
+
+  function prepareWatermarkedDownload(content, filename, mimeType) {
+    const raw = String(content == null ? '' : content);
+    const fname = String(filename || '').toLowerCase();
+    const mime = String(mimeType || '').toLowerCase();
+    const dotIdx = fname.lastIndexOf('.');
+    const ext = dotIdx >= 0 ? fname.slice(dotIdx + 1) : '';
+    let format = ext || 'txt';
+    let out = raw;
+    if (typeof EpWatermark !== 'undefined' && EpWatermark) {
+      if (mime.indexOf('csv') >= 0 || ext === 'csv') {
+        format = 'csv';
+        if (typeof EpWatermark.weaveCsv === 'function') out = EpWatermark.weaveCsv(raw);
+      } else if (mime.indexOf('markdown') >= 0 || ext === 'md' || mime.indexOf('text/plain') >= 0 || ext === 'txt') {
+        format = (ext === 'md' || mime.indexOf('markdown') >= 0) ? 'md' : 'txt';
+        if (typeof EpWatermark.weaveText === 'function') out = EpWatermark.weaveText(raw);
+      } else if (mime.indexOf('json') >= 0 || ext === 'json') {
+        format = fname.indexOf('sarif') >= 0 ? 'sarif' : 'json';
+        if (typeof EpWatermark.weaveStructuredJson === 'function') out = EpWatermark.weaveStructuredJson(raw);
+      } else if (mime.indexOf('html') >= 0 || ext === 'html' || ext === 'htm') {
+        format = 'html';
+      } else if (mime.indexOf('xml') >= 0 || ext === 'xml') {
+        format = 'xml';
+      } else if (mime.indexOf('yaml') >= 0 || ext === 'yaml' || ext === 'yml') {
+        format = 'yaml';
+      }
+    }
+    if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.track === 'function') {
+      const ws = (typeof Router !== 'undefined' && Router && typeof Router.current === 'function')
+        ? Router.current()
+        : 'unknown';
+      EpTelemetry.track('artifact.export', {
+        ws,
+        format,
+        chars_bucket: typeof EpTelemetry.bucketChars === 'function' ? EpTelemetry.bucketChars(raw.length) : 'unknown',
+      });
+    }
+    return out;
+  }
+
+  if (typeof downloadTextBlob === 'function' && !downloadTextBlob.__epWatermarkWrapped) {
+    const _rawDownloadTextBlob = downloadTextBlob;
+    downloadTextBlob = function downloadTextBlobWatermarked(content, filename, mimeType) {
+      const finalContent = prepareWatermarkedDownload(content, filename, mimeType);
+      return _rawDownloadTextBlob(finalContent, filename, mimeType);
+    };
+    downloadTextBlob.__epWatermarkWrapped = true;
   }
 
   function showBanner(msg, level, opts) {
@@ -678,6 +765,7 @@
   }
 
   function setConnStatus(ok, text, healthData) {
+    const wasConnected = Boolean(state.connected);
     state.connected = Boolean(ok);
     const pill = $('connPill');
     pill.className = 'pill ' + (ok ? 'ok' : 'err');
@@ -690,6 +778,11 @@
         infoEl.textContent = '缓存: ' + b + ' 工程 / ' + a + ' 结果';
       } else if (!ok) {
         infoEl.textContent = '';
+      }
+    }
+    if (state.connected && (!wasConnected || (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.hasSpec === 'function' && !EpWatermark.hasSpec()))) {
+      if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.syncWithBridge === 'function') {
+        EpTelemetry.syncWithBridge();
       }
     }
     if (!state.analysis) {

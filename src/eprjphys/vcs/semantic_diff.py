@@ -17,6 +17,7 @@ Never imports `server`, `mcp`, or `cli`. Zero third-party dependencies beyond ex
 from __future__ import annotations
 
 import csv
+import importlib.metadata
 import io
 import math
 import re
@@ -29,6 +30,39 @@ from shapely.geometry import Polygon
 from eprjphys.core.envelope import canonical_json_fingerprint
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.payload import PREC_MM, PREC_MV, PREC_TEMP_C, quantize_float
+from eprjphys.core.telemetry import get_install_fingerprint
+from eprjphys.core.watermark import (
+    WatermarkPayload,
+    build_payload,
+    encode_zero_width_token,
+    strip_text_watermark,
+    weave_text_watermark,
+)
+
+_DEFAULT_BUILD_STAMP: str = "0.1.0"
+
+
+def _resolve_build_stamp() -> str:
+    try:
+        ver = importlib.metadata.version("eprjphys").strip()
+        if ver:
+            return ver
+    except Exception:
+        pass
+    return _DEFAULT_BUILD_STAMP
+
+
+def _build_ecn_watermark_payload(*, surface: str) -> WatermarkPayload:
+    try:
+        install_fp = get_install_fingerprint()
+    except Exception:
+        install_fp = "00000000"
+    return build_payload(
+        surface=surface,
+        carrier="unicode_zw",
+        install_fp=install_fp,
+        build_stamp=_resolve_build_stamp(),
+    )
 
 __all__ = [
     "SCHEMA_DIFF_V1",
@@ -2313,11 +2347,12 @@ def render_ecn_markdown(diff_result: Mapping[str, Any], *, max_rows: int = 50) -
                 f"| {_md_esc(cause_str)} |"
             )
 
-    return "\n".join(lines) + "\n"
+    rendered = "\n".join(lines) + "\n"
+    return weave_text_watermark(rendered, _build_ecn_watermark_payload(surface="cli"))
 
 
 def render_ecn_csv(diff_result: Mapping[str, Any]) -> str:
-    """Render ECN items as deterministic RFC 4180 CSV."""
+    """Render ECN items as deterministic RFC 4180 CSV with safe text-cell EPWM v1 watermark."""
     buf = io.StringIO()
     fieldnames = [
         "id",
@@ -2334,20 +2369,40 @@ def render_ecn_csv(diff_result: Mapping[str, Any]) -> str:
     ]
     writer = csv.DictWriter(buf, fieldnames=fieldnames, lineterminator="\n")
     writer.writeheader()
-    for item in diff_result.get("ecn_items") or []:
+    ecn_items = list(diff_result.get("ecn_items") or [])
+    zw_token = (
+        encode_zero_width_token(_build_ecn_watermark_payload(surface="visual_diff"))
+        if ecn_items
+        else ""
+    )
+    anchored = 0
+    max_anchors = 4
+    for idx, item in enumerate(ecn_items):
         bbox = item.get("bbox_mm")
         bbox_str = (
             ",".join(f"{float(v):.3f}" for v in bbox)
             if isinstance(bbox, (list, tuple)) and len(bbox) == 4
             else ""
         )
+        title_val = str(item.get("title") or "")
+        detail_val = str(item.get("detail") or "")
+        if zw_token and anchored < max_anchors:
+            if detail_val.strip():
+                detail_val = strip_text_watermark(detail_val) + zw_token
+                anchored += 1
+            elif title_val.strip():
+                title_val = strip_text_watermark(title_val) + zw_token
+                anchored += 1
+            elif idx == len(ecn_items) - 1 and anchored == 0:
+                detail_val = zw_token
+                anchored += 1
         writer.writerow(
             {
                 "id": item.get("id") or "",
                 "severity": item.get("severity") or "",
                 "category": item.get("category") or "",
-                "title": item.get("title") or "",
-                "detail": item.get("detail") or "",
+                "title": title_val,
+                "detail": detail_val,
                 "refdes": item.get("refdes") or "",
                 "net": item.get("net") or "",
                 "layer": item.get("layer") or "",

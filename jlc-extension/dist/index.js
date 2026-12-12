@@ -8,6 +8,9 @@ var edaEsbuildExportName = (() => {
   const BUILD_STAMP_TOKEN = '__EPRJPHYS_BUILD_STAMP__';
   const BUILD_STAMP =
     BUILD_STAMP_TOKEN.indexOf('__EPRJPHYS_') === 0 ? 'source' : BUILD_STAMP_TOKEN;
+  const DIST_SEAL_TOKEN = '__EPRJPHYS_DIST_SEAL__';
+  const DIST_SEAL =
+    DIST_SEAL_TOKEN.indexOf('__EPRJPHYS_') === 0 ? '' : DIST_SEAL_TOKEN;
   const LOOPBACK_ORIGIN_RE = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::([0-9]{1,5}))?\/?$/i;
 
   function getSavedBridgeUrl() {
@@ -137,6 +140,7 @@ var edaEsbuildExportName = (() => {
       clientId: CLIENT_ID,
       version: EXTENSION_VERSION,
       buildStamp: BUILD_STAMP,
+      distSeal: DIST_SEAL,
       documentUuid,
     };
   }
@@ -145,6 +149,7 @@ var edaEsbuildExportName = (() => {
     return {
       version: EXTENSION_VERSION,
       buildStamp: BUILD_STAMP,
+      distSeal: DIST_SEAL,
       clientId: CLIENT_ID,
     };
   }

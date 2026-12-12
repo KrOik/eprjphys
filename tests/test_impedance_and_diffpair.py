@@ -525,3 +525,92 @@ def test_incomplete_diff_pair_unrouted_mate_not_failing_se() -> None:
     assert "突变" in step_chk.note
     assert report.violations_count == 1
 
+
+def test_usb_diff_pair_naming_variants_target_90_ohm() -> None:
+    variant_pairs = [
+        ("D+", "D-"),
+        ("D+1", "D-1"),
+        ("D_P", "D_N"),
+        ("DP", "DN"),
+        ("D_PLUS", "D_MINUS"),
+        ("D_POS", "D_NEG"),
+        ("UD+", "UD-"),
+        ("UDP", "UDM"),
+        ("HSDP", "HSDM"),
+    ]
+    for pos, neg in variant_pairs:
+        detected = detect_differential_pairs([pos, neg])
+        assert len(detected) == 1, f"Failed to pair ({pos}, {neg}): {detected}"
+        pair_name, p_net, n_net = detected[0]
+        target = infer_target_diff_impedance_ohm(pair_name, p_net, n_net)
+        assert target == 90.0, f"Expected 90 ohm for ({pos}, {neg}), got {target}"
+
+
+def test_non_regex_typec_pinout_detects_usb_diff_pair_and_90_ohm() -> None:
+    from eprjphys.core.ir import Component, Pad
+
+    board = BoardGeometry(
+        name="typec_non_regex",
+        stackup=_stackup_4layer(4.2),
+        nets={"PA11": NetInfo("PA11"), "PA12": NetInfo("PA12")},
+        components=[
+            Component(
+                refdes="J1",
+                component_id="j1",
+                layer="TopLayer",
+                x_mm=0.0,
+                y_mm=0.0,
+                value="TYPE-C-16P",
+                footprint="USB-C-SMD_TYPE-C-16P",
+            )
+        ],
+        pads=[
+            Pad("J1", "A6", "PA12", "TopLayer", 0.0, 0.0, 0.4, 0.4),
+            Pad("J1", "A7", "PA11", "TopLayer", 0.0, 0.4, 0.4, 0.4),
+        ],
+        traces=[
+            _seg("PA12", (0.0, 0.0), (15.0, 0.0), 0.25),
+            _seg("PA11", (0.0, 0.45), (15.0, 0.45), 0.25),
+        ],
+    )
+    report = scan_board_impedance(board)
+    assert len(report.diff_pair_checks) == 1
+    dp = report.diff_pair_checks[0]
+    assert {dp.pos_net, dp.neg_net} == {"PA11", "PA12"}
+    assert dp.target_z_diff_ohm == 90.0
+
+
+def test_non_regex_shared_usb_ic_and_coupled_traces_detect_90_ohm() -> None:
+    from eprjphys.core.ir import Component, Pad
+
+    board = BoardGeometry(
+        name="ch340_coupled_non_regex",
+        stackup=_stackup_4layer(4.2),
+        nets={"NET_10": NetInfo("NET_10"), "NET_11": NetInfo("NET_11")},
+        components=[
+            Component(
+                refdes="U3",
+                component_id="u3",
+                layer="TopLayer",
+                x_mm=0.0,
+                y_mm=0.0,
+                value="CH340N",
+                footprint="SOP-8",
+            )
+        ],
+        pads=[
+            Pad("U3", "1", "NET_10", "TopLayer", 0.0, 0.0, 0.4, 0.4),
+            Pad("U3", "2", "NET_11", "TopLayer", 0.0, 0.4, 0.4, 0.4),
+        ],
+        traces=[
+            _seg("NET_10", (0.0, 0.0), (18.0, 0.0), 0.24),
+            _seg("NET_11", (0.0, 0.42), (18.0, 0.42), 0.24),
+        ],
+    )
+    report = scan_board_impedance(board)
+    assert len(report.diff_pair_checks) == 1
+    dp = report.diff_pair_checks[0]
+    assert {dp.pos_net, dp.neg_net} == {"NET_10", "NET_11"}
+    assert dp.target_z_diff_ohm == 90.0
+
+

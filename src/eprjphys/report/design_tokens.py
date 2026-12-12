@@ -225,6 +225,17 @@ _LIGHT: dict[str, _Group] = {
         ("--role-b-fg", "#FFFFFF"),
         ("--role-b-border", "#595959"),
     ),
+    "series": (
+        # Multi-series engineering curve palette (WCAG >= 4.5:1 on all light surfaces;
+        # always paired with distinct dash/marker styles for color-blind accessibility).
+        ("--series-1", "#0958D9"),
+        ("--series-2", "#C41D7F"),
+        ("--series-3", "#006D75"),
+        ("--series-4", "#AD4E00"),
+        ("--series-5", "#531DAB"),
+        ("--series-6", "#237804"),
+        ("--chart-cursor", "#CF1322"),
+    ),
     "legacy": (
         # Deprecated aliases kept so the pre-EDS stylesheet keeps rendering while it is
         # migrated. New code MUST use the verdict / interaction / pcb channels instead.
@@ -333,6 +344,15 @@ _DARK: dict[str, _Group] = {
         ("--role-b-fg", "#1F1F1F"),
         ("--role-b-border", "#D9D9D9"),
     ),
+    "series": (
+        ("--series-1", "#69B1FF"),
+        ("--series-2", "#FF85C0"),
+        ("--series-3", "#5CDBD3"),
+        ("--series-4", "#FFC069"),
+        ("--series-5", "#B37FEB"),
+        ("--series-6", "#95DE64"),
+        ("--chart-cursor", "#FF7875"),
+    ),
     "legacy": (
         ("--bg-canvas", "#1E1E1E"),
         ("--canvas-empty-cell", "#282828"),
@@ -424,6 +444,7 @@ _GROUP_ORDER: tuple[tuple[str, Mapping[str, _Group], str], ...] = (
     ("change", _LIGHT, "change"),
     ("quality", _LIGHT, "quality"),
     ("role", _LIGHT, "role"),
+    ("series", _LIGHT, "series"),
     ("heat", _INVARIANT, "heat"),
     ("pcb", _INVARIANT, "pcb"),
     ("legacy", _LIGHT, "legacy"),

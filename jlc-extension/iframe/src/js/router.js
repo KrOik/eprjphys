@@ -94,6 +94,19 @@
         if (mod && typeof mod.getPrimaryAction === 'function') {
           try { cfg = mod.getPrimaryAction(ctx); } catch (err) { console.error('[EprjPhys primaryAction]', err); }
         }
+        if (cfg && typeof cfg.onClick === 'function') {
+          const origOnClick = cfg.onClick;
+          const wsAtMount = activeWs;
+          const actionId = cfg.id || 'edsPrimaryActionBtn';
+          cfg = Object.assign({}, cfg, {
+            onClick: (ev) => {
+              if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.track === 'function') {
+                EpTelemetry.track('ui.primary_action', { ws: wsAtMount, action_id: actionId });
+              }
+              return origOnClick(ev);
+            },
+          });
+        }
         EDS.mountPrimaryAction(primSlot, cfg);
       }
     }
@@ -175,6 +188,12 @@
       }
       renderActive(lastOpts);
       Bus.emit('navigate', { ws: activeWs, prev, opts: lastOpts });
+      if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.trackWorkspaceSwitch === 'function') {
+        const trigger = (lastOpts && typeof lastOpts.trigger === 'string' && lastOpts.trigger)
+          ? lastOpts.trigger
+          : (prev === activeWs ? 'refresh' : 'navigate');
+        EpTelemetry.trackWorkspaceSwitch(prev, activeWs, trigger);
+      }
       if (activeWs === 'physics') scheduleHeatmapRender();
       return true;
     }

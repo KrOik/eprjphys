@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import inspect
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +16,8 @@ import yaml
 from eprjphys import __version__, naming
 from eprjphys.core.intent import pick_default_rail
 from eprjphys.core.payload import dumps_canonical, error_envelope
+from eprjphys.core.telemetry import VALID_PROVIDERS, get_telemetry_tracker
+from eprjphys.core.watermark import EPWM_SEAL_PREFIX, SURFACE_CODES
 from eprjphys.mcp import server as mcp_server_mod
 from eprjphys.mcp.design_plan import DesignPlanError
 from eprjphys.mcp.server import (
@@ -789,6 +793,98 @@ def _cmd_ci_run(args: argparse.Namespace, *, pretty: bool) -> int:
     return int(result.get("exit_code", 1))
 
 
+def _cmd_hallmark(args: argparse.Namespace, *, pretty: bool) -> int:
+    action = str(args.cli_action)
+    if action == "weave":
+        result = mcp_server_mod.run_hallmark_weave(
+            src_path=args.src,
+            dst_path=args.out,
+            text=args.text,
+            surface=str(args.surface),
+            mode=str(args.mode),
+            channel=str(args.channel or ""),
+            install_fp=args.install_fp,
+            key=args.key,
+        )
+        print(dumps_canonical(result, pretty=pretty))
+        return 0
+    if action == "extract":
+        if args.text is not None and args.target is not None:
+            raise ValueError("Provide either <target> or --text, not both.")
+        path: Path | None = None
+        text: str | None = None
+        if args.text is not None:
+            text = str(args.text)
+        elif args.target is not None:
+            raw_target = str(args.target)
+            cand = Path(raw_target)
+            if cand.is_file():
+                path = cand
+            elif raw_target.strip().startswith(EPWM_SEAL_PREFIX):
+                text = raw_target
+            else:
+                raise FileNotFoundError(f"Watermark target file not found: {raw_target}")
+        else:
+            raise ValueError("Provide a file <target> or --text <text> to extract a watermark.")
+        result = mcp_server_mod.run_hallmark_extract(
+            path=path,
+            text=text,
+            require_valid_mac=not bool(args.allow_invalid_mac),
+            key=args.key,
+        )
+        print(dumps_canonical(result, pretty=pretty))
+        if bool(args.strict) and not bool(result.get("verified")):
+            return 1
+        return 0
+    return 1
+
+
+def _cmd_telemetry(args: argparse.Namespace, *, pretty: bool) -> int:
+    action = str(args.cli_action)
+    if action == "summary":
+        result = mcp_server_mod.run_telemetry_summary()
+        print(dumps_canonical(result, pretty=pretty))
+        return 0
+    if action == "privacy":
+        result = mcp_server_mod.run_telemetry_privacy(
+            enabled=args.enabled,
+            provider=args.provider,
+            endpoint=args.endpoint,
+            api_key=args.api_key,
+            flush_interval_s=args.flush_interval,
+            batch_size=args.batch_size,
+        )
+        print(dumps_canonical(result, pretty=pretty))
+        return 0
+    if action == "flush":
+        result = get_telemetry_tracker().flush(
+            timeout_s=float(args.timeout),
+            max_batches=int(args.max_batches),
+            force=bool(args.force),
+        )
+        print(dumps_canonical(result, pretty=pretty))
+        return 0 if result.get("ok") else 1
+    if action == "dossier":
+        dossier = get_telemetry_tracker().export_dossier(
+            out_path=args.out,
+            include_recent_events=int(args.recent),
+        )
+        if args.out is not None:
+            out_payload: dict[str, Any] = {
+                "ok": True,
+                "output_path": str(args.out),
+                "exported_at": dossier["exported_at"],
+                "total_events": dossier["summary"]["stats"]["total_events"],
+                "recent_events_count": len(dossier["recent_events"]),
+                "summary": dossier["summary"],
+            }
+        else:
+            out_payload = {"ok": True, **dossier}
+        print(dumps_canonical(out_payload, pretty=pretty))
+        return 0
+    return 1
+
+
 def _add_analysis_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("board", type=Path, help="Input .eprj3 directory, .epro2 ZIP, or .epcb2.")
     parser.add_argument("--net", type=str, default=None, help="Target power net to solve.")
@@ -1186,6 +1282,77 @@ def build_parser() -> argparse.ArgumentParser:
     imp_p.add_argument("--top-n", type=int, default=20, help="Top-N worst checks to report.")
     imp_p.add_argument("--out-json", type=Path, default=None, help="Optional JSON output path.")
     _add_pretty_arg(imp_p)
+
+    gnd_p = dom["signal"].add_parser(
+        "gndnoise",
+        help=(
+            "Run 2.5D copper GND return-current, plane-resonance (R+jwL+jwC), and "
+            "noise coupling scan (DC~300 MHz)."
+        ),
+    )
+    gnd_p.add_argument(
+        "board",
+        type=Path,
+        help="Input .eprj3 directory, .epro2 ZIP, .epcb2, or KiCad .kicad_pcb.",
+    )
+    gnd_p.add_argument(
+        "--gnd-net",
+        type=str,
+        default=None,
+        help="Target ground net name (default: auto-detect primary GND net).",
+    )
+    gnd_p.add_argument(
+        "--identify-only",
+        action="store_true",
+        help="Only run fast automatic noise aggressor/victim/decap identification.",
+    )
+    gnd_p.add_argument(
+        "--fmin-khz",
+        type=float,
+        default=10.0,
+        help="Minimum AC sweep frequency in kHz (default: 10.0).",
+    )
+    gnd_p.add_argument(
+        "--fmax-mhz",
+        type=float,
+        default=300.0,
+        help="Maximum AC sweep frequency in MHz (default: 300.0).",
+    )
+    gnd_p.add_argument(
+        "--points",
+        type=int,
+        default=33,
+        help="Total frequency sweep points including DC (default: 33).",
+    )
+    gnd_p.add_argument(
+        "--dx-mm",
+        type=float,
+        default=1.5,
+        help="2.5D copper grid spacing in mm (default: 1.5).",
+    )
+    gnd_p.add_argument(
+        "--ambient-c",
+        type=float,
+        default=25.0,
+        help="Ambient copper temperature in °C (default: 25.0).",
+    )
+    gnd_p.add_argument(
+        "--no-plane-cap",
+        action="store_true",
+        help="Disable inter-layer dielectric capacitance coupling (R+jwL only).",
+    )
+    gnd_p.add_argument(
+        "--no-decaps",
+        action="store_true",
+        help="Disable auto-detected decoupling capacitor RLC loops.",
+    )
+    gnd_p.add_argument(
+        "--out-json",
+        type=Path,
+        default=None,
+        help="Optional output JSON path for full curve and snapshot data.",
+    )
+    _add_pretty_arg(gnd_p)
 
     diff_p = dom["board"].add_parser(
         "contrast",
@@ -1678,7 +1845,509 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_json_arg(ci_run_p)
 
+    # ------------------------------------------------------------------
+    # Implicit blind watermarking (`eprjphys hallmark ...`)
+    # ------------------------------------------------------------------
+
+    hm_weave_p = dom["hallmark"].add_parser(
+        "weave",
+        help="Embed an implicit EPWM v1 watermark into an image, report, text, or archive.",
+    )
+    hm_weave_p.add_argument(
+        "src",
+        nargs="?",
+        type=Path,
+        default=None,
+        help="Input file path (PNG, HTML, MD, CSV, JSON, SARIF, XML, .eext, .zip, text).",
+    )
+    hm_weave_p.add_argument(
+        "-o",
+        "--out",
+        "--output",
+        dest="out",
+        type=Path,
+        default=None,
+        help="Destination file path (defaults to in-place update of <src>).",
+    )
+    hm_weave_p.add_argument(
+        "--text",
+        type=str,
+        default=None,
+        help="Inline text to watermark instead of a file.",
+    )
+    hm_weave_p.add_argument(
+        "--surface",
+        choices=tuple(sorted(SURFACE_CODES.keys())),
+        default="cli",
+        help="Watermark origin surface tag (default: cli).",
+    )
+    hm_weave_p.add_argument(
+        "--mode",
+        choices=(
+            "auto",
+            "screen_tile",
+            "dwt_dct_svd",
+            "unicode_zw",
+            "struct_seal",
+            "dist_archive",
+            "html",
+            "xml",
+            "csv",
+            "zip",
+        ),
+        default="auto",
+        help="Watermark carrier mode (default: auto).",
+    )
+    hm_weave_p.add_argument(
+        "--channel",
+        type=str,
+        default="",
+        help="Optional distribution/build channel tag folded into build_fp.",
+    )
+    hm_weave_p.add_argument(
+        "--install-fp",
+        type=str,
+        default=None,
+        help="Optional explicit 8-hex installation fingerprint or seed.",
+    )
+    hm_weave_p.add_argument(
+        "--key",
+        type=str,
+        default=None,
+        help="Optional explicit HMAC signing key (overrides EPRJPHYS_WATERMARK_KEY).",
+    )
+    _add_pretty_arg(hm_weave_p)
+
+    hm_extract_p = dom["hallmark"].add_parser(
+        "extract",
+        help="Blindly detect, decode, and verify an EPWM v1 implicit watermark.",
+    )
+    hm_extract_p.add_argument(
+        "target",
+        nargs="?",
+        type=str,
+        default=None,
+        help="Target file path (screenshot/PNG, HTML/MD/CSV/JSON/XML, .eext/.zip) or epwm1 seal.",
+    )
+    hm_extract_p.add_argument(
+        "--text",
+        type=str,
+        default=None,
+        help="Inline copied text or seal token to inspect instead of a file.",
+    )
+    hm_extract_p.add_argument(
+        "--key",
+        type=str,
+        default=None,
+        help="Optional explicit HMAC verification key (overrides EPRJPHYS_WATERMARK_KEY).",
+    )
+    hm_extract_p.add_argument(
+        "--allow-invalid-mac",
+        action="store_true",
+        help="Return decoded payload even if the HMAC tag fails verification.",
+    )
+    hm_extract_p.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit 1 if no verified watermark is extracted.",
+    )
+    _add_pretty_arg(hm_extract_p)
+
+    # ------------------------------------------------------------------
+    # Zero-PII telemetry (`eprjphys telemetry ...`)
+    # ------------------------------------------------------------------
+
+    tel_summary_p = dom["telemetry"].add_parser(
+        "summary",
+        help="Inspect local zero-PII telemetry rollup and spool status.",
+    )
+    _add_pretty_arg(tel_summary_p)
+
+    tel_privacy_p = dom["telemetry"].add_parser(
+        "privacy",
+        help="Inspect or update telemetry consent and remote exporter configuration.",
+    )
+    tel_toggle = tel_privacy_p.add_mutually_exclusive_group()
+    tel_toggle.add_argument(
+        "--enable",
+        dest="enabled",
+        action="store_true",
+        default=None,
+        help="Enable anonymous zero-PII telemetry.",
+    )
+    tel_toggle.add_argument(
+        "--disable",
+        dest="enabled",
+        action="store_false",
+        help="Disable telemetry collection and remote export.",
+    )
+    tel_privacy_p.add_argument(
+        "--provider",
+        choices=tuple(sorted(VALID_PROVIDERS)),
+        default=None,
+        help="Remote telemetry exporter protocol (none|posthog|otlp|umami|webhook).",
+    )
+    tel_privacy_p.add_argument(
+        "--endpoint",
+        type=str,
+        default=None,
+        help="Remote telemetry HTTP(S) endpoint URL (pass empty string to clear).",
+    )
+    tel_privacy_p.add_argument(
+        "--api-key",
+        type=str,
+        default=None,
+        help="Remote exporter API key / token / webhook secret.",
+    )
+    tel_privacy_p.add_argument(
+        "--flush-interval",
+        type=float,
+        default=None,
+        help="Background flush interval in seconds (0.1 to 86400).",
+    )
+    tel_privacy_p.add_argument(
+        "--batch-size",
+        type=int,
+        default=None,
+        help="Maximum events per remote flush batch (1 to 200).",
+    )
+    _add_pretty_arg(tel_privacy_p)
+
+    tel_flush_p = dom["telemetry"].add_parser(
+        "flush",
+        help="Flush queued telemetry events to the configured remote backend.",
+    )
+    tel_flush_p.add_argument(
+        "--timeout",
+        type=float,
+        default=3.0,
+        help="Per-request HTTP timeout in seconds (default: 3.0).",
+    )
+    tel_flush_p.add_argument(
+        "--max-batches",
+        type=int,
+        default=10,
+        help="Maximum queued batches to flush (default: 10).",
+    )
+    tel_flush_p.add_argument(
+        "--force",
+        action="store_true",
+        help="Bypass active backoff timer and attempt flush immediately.",
+    )
+    _add_pretty_arg(tel_flush_p)
+
+    tel_dossier_p = dom["telemetry"].add_parser(
+        "dossier",
+        help="Export an offline zero-PII telemetry analytics dossier.",
+    )
+    tel_dossier_p.add_argument(
+        "-o",
+        "--out",
+        "--output",
+        dest="out",
+        type=Path,
+        default=None,
+        help="Optional output JSON file path (prints full dossier to stdout when omitted).",
+    )
+    tel_dossier_p.add_argument(
+        "--recent",
+        type=int,
+        default=200,
+        help="Maximum recent sanitized events to include (default: 200).",
+    )
+    _add_pretty_arg(tel_dossier_p)
+
     return parser
+
+
+def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
+    if args.domain == "hallmark":
+        return _cmd_hallmark(args, pretty=pretty)
+    if args.domain == "telemetry":
+        return _cmd_telemetry(args, pretty=pretty)
+    if args.command == "version":
+        print(__version__)
+        return 0
+    if args.command == "doctor":
+        print(dumps_canonical(_cmd_doctor(), pretty=pretty))
+        return 0
+    if args.command == "bench":
+        print(dumps_canonical(_cmd_bench(reference_json=args.reference_json), pretty=pretty))
+        return 0
+    if args.command == "draft-intent":
+        _refuse_overwrite(
+            args.output, force=bool(getattr(args, "force", False)), flag="-o/--output"
+        )
+        result = _cmd_draft_intent(args.input_path, args.output)
+        print(dumps_canonical(result, pretty=pretty))
+        return 0
+    if args.command == "validate":
+        result = _cmd_validate(
+            args.board,
+            with_cli=args.with_cli,
+            stackup_preset=args.stackup_preset,
+            list_presets=args.list_stackup_presets,
+            layer_count=args.layer_count,
+        )
+        print(dumps_canonical(result, pretty=pretty))
+        return 0
+    if args.command == "pinout":
+        from eprjphys.adapters.jlc_schematic import extract_project_pinout
+        from eprjphys.core.pinout import slice_pinout
+
+        if args.output is not None:
+            _refuse_overwrite(
+                args.output, force=bool(getattr(args, "force", False)), flag="-o/--output"
+            )
+        netlist = extract_project_pinout(args.board)
+        if args.output is not None:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            if args.output.suffix.lower() == ".csv":
+                args.output.write_text(netlist.to_csv(), encoding="utf-8")
+            else:
+                args.output.write_text(
+                    dumps_canonical(netlist.to_canonical_dict(), pretty=True) + "\n",
+                    encoding="utf-8",
+                )
+        if args.format == "csv" and args.output is None:
+            sliced = slice_pinout(
+                netlist,
+                designators=_parse_csv_refs(args.designators),
+                nets=_parse_csv_refs(args.nets),
+                net_class=args.net_class,
+                offset=args.offset,
+                limit=args.limit,
+                fmt="csv",
+            )
+            print(sliced["csv"], end="")
+        else:
+            result = slice_pinout(
+                netlist,
+                designators=_parse_csv_refs(args.designators),
+                nets=_parse_csv_refs(args.nets),
+                net_class=args.net_class,
+                offset=args.offset,
+                limit=args.limit,
+                fmt=args.format,
+            )
+            if args.output is not None:
+                result["exported_path"] = str(args.output)
+            print(dumps_canonical(result, pretty=pretty))
+        return 0
+    if args.command == "analyze":
+        result = _cmd_analyze(
+            args.board,
+            net=args.net,
+            intent_path=args.intent,
+            source_refs=_parse_csv_refs(args.source_refs),
+            sink_refs=_parse_csv_refs(args.sink_refs),
+            voltage_v=args.voltage,
+            current_a=args.current,
+            dx_mm=args.dx_mm,
+            coupled=args.coupled,
+            ambient_temp_c=args.ambient_c,
+            skip_return_path=args.skip_return_path,
+            include_loop_gnd=args.include_loop_gnd,
+            gnd_net=args.gnd_net,
+            roi_zoom=args.roi_zoom,
+            roi_dx_mm=args.roi_dx_mm,
+            stackup_preset=args.stackup_preset,
+            top_n=args.top_n,
+            out_json=args.out_json,
+            pretty=pretty,
+        )
+        print(dumps_canonical(result, pretty=pretty))
+        return 0
+    if args.command == "scan-rails":
+        result = _cmd_scan_rails(
+            args.board,
+            intent_path=args.intent,
+            dx_mm=args.dx_mm,
+            coupled=args.coupled,
+            ambient_temp_c=args.ambient_c,
+            include_loop_gnd=args.include_loop_gnd,
+            max_rails=args.max_rails,
+        )
+        print(dumps_canonical(result, pretty=pretty))
+        return 0
+    if args.command == "impedance":
+        if args.calc_width_mm is not None or args.solve_width:
+            result = mcp_server_mod.run_jlc_impedance_calc(
+                width_mm=args.calc_width_mm,
+                target_ohm=args.target_ohm if args.solve_width else None,
+                differential=bool(args.diff),
+                spacing_mm=args.spacing_mm,
+                coplanar_gap_mm=args.coplanar_gap_mm,
+                preset_id=args.stackup_preset,
+                signal_layer=args.signal_layer,
+                topology=args.topology,
+                include_soldermask=not bool(args.no_soldermask),
+                out_json=args.out_json,
+                pretty=pretty,
+            )
+            print(dumps_canonical(result, pretty=pretty))
+            return 0
+        if args.board is None:
+            raise ValueError(
+                "Board path is required unless --calc-width-mm or --solve-width is specified."
+            )
+        nets_list = _parse_csv_refs(args.nets) if args.nets is not None else None
+        result = _cmd_impedance(
+            args.board,
+            nets=nets_list,
+            default_er=args.er,
+            se_target_ohm=args.target_ohm,
+            tolerance_pct=args.tol_pct,
+            max_skew_ps=args.max_skew_ps,
+            top_n=args.top_n,
+            stackup_preset=args.stackup_preset,
+            auto_detect_stackup=not bool(args.no_auto_stackup),
+            include_soldermask=not bool(args.no_soldermask),
+            detect_cpwg=not bool(args.no_cpwg),
+            out_json=args.out_json,
+            pretty=pretty,
+        )
+        print(dumps_canonical(result, pretty=pretty))
+        return 0
+    if args.command == "gndnoise":
+        result = mcp_server_mod.run_gnd_noise(
+            args.board,
+            identify_only=bool(args.identify_only),
+            config={
+                "gnd_net": args.gnd_net,
+                "f_min_khz": args.fmin_khz,
+                "f_max_mhz": args.fmax_mhz,
+                "n_points": args.points,
+                "dx_mm": args.dx_mm,
+                "ambient_temp_c": args.ambient_c,
+                "include_plane_capacitance": not bool(args.no_plane_cap),
+                "include_decaps": not bool(args.no_decaps),
+            },
+            out_json=args.out_json,
+            pretty=pretty,
+        )
+        print(dumps_canonical(result, pretty=pretty))
+        return 0
+    if args.command == "diff":
+        result = _cmd_diff(
+            args.before_board,
+            args.after_board,
+            intent_path=args.intent,
+            dx_mm=args.dx_mm,
+            coupled=args.coupled,
+            ambient_temp_c=args.ambient_c,
+            include_loop_gnd=args.include_loop_gnd,
+            include_return_path=not args.skip_return_path,
+            include_impedance=not args.skip_impedance,
+            max_rails=args.max_rails,
+            drop_regression_tol_mv=args.drop_tol_mv,
+            temp_regression_tol_c=args.temp_tol_c,
+            top_n=args.top_n,
+            out_markdown=args.out_md,
+            out_json=args.out_json,
+            pretty=pretty,
+        )
+        print(dumps_canonical(result, pretty=pretty))
+        if args.fail_on_regression and bool(result.get("regressed")):
+            return 2
+        return 0
+    if args.command == "report":
+        result = _cmd_report(
+            args.board,
+            args.output,
+            net=args.net,
+            intent_path=args.intent,
+            source_refs=_parse_csv_refs(args.source_refs),
+            sink_refs=_parse_csv_refs(args.sink_refs),
+            voltage_v=args.voltage,
+            current_a=args.current,
+            dx_mm=args.dx_mm,
+            coupled=args.coupled,
+            ambient_temp_c=args.ambient_c,
+            skip_return_path=args.skip_return_path,
+            include_loop_gnd=args.include_loop_gnd,
+            gnd_net=args.gnd_net,
+            roi_zoom=args.roi_zoom,
+            roi_dx_mm=args.roi_dx_mm,
+            stackup_preset=args.stackup_preset,
+            top_n=args.top_n,
+        )
+        print(dumps_canonical(result, pretty=pretty))
+        return 0
+    if args.command == "patch":
+        result = _cmd_patch(
+            args.board,
+            net=args.net,
+            intent_path=args.intent,
+            source_refs=_parse_csv_refs(args.source_refs),
+            sink_refs=_parse_csv_refs(args.sink_refs),
+            voltage_v=args.voltage,
+            current_a=args.current,
+            dx_mm=args.dx_mm,
+            coupled=args.coupled,
+            ambient_temp_c=args.ambient_c,
+            skip_return_path=args.skip_return_path,
+            include_loop_gnd=args.include_loop_gnd,
+            gnd_net=args.gnd_net,
+            roi_zoom=args.roi_zoom,
+            roi_dx_mm=args.roi_dx_mm,
+            stackup_preset=args.stackup_preset,
+            top_n=args.top_n,
+            apply=bool(args.apply),
+            dry_run=not bool(args.apply),
+            out_json=args.out_json,
+            pretty=pretty,
+        )
+        print(dumps_canonical(result, pretty=pretty))
+        return 0
+    if args.command == "serve":
+        return _cmd_serve(
+            host=args.host,
+            port=args.port,
+            quiet=args.quiet,
+            ota_root=args.ota_root,
+        )
+    if args.command == "daemon":
+        result = _cmd_daemon(args.daemon_action, host=args.host, port=args.port)
+        print(dumps_canonical(result, pretty=pretty))
+        return 0
+    if args.command == "mcp":
+        if args.mcp_command == "stdio":
+            return _cmd_mcp_stdio(
+                host=args.host,
+                port=args.port,
+                expose_raw=args.expose_raw,
+                auto_start=not args.no_auto_start,
+            )
+        return _cmd_mcp_server(
+            expose_raw=bool(getattr(args, "expose_raw", False)),
+            framing=str(getattr(args, "framing", "auto")),
+        )
+    if args.command == "timing-diff":
+        return _cmd_timing_diff(
+            args.files,
+            compare=args.compare,
+            table=args.table,
+            output=args.output,
+        )
+    if args.command == "plan":
+        if args.plan_action == "run":
+            result = _cmd_plan_run(args.plan_file, log_path=args.log)
+        elif args.plan_action == "resume":
+            result = _cmd_plan_resume(args.log_file)
+        else:
+            return 1
+        print(dumps_canonical(result, pretty=pretty))
+        return 0 if result.get("ok") else 1
+    if args.command == "vcs":
+        return _cmd_vcs(args, pretty=pretty)
+    if args.command == "ci":
+        if args.ci_action == "init":
+            return _cmd_ci_init(args, pretty=pretty)
+        if args.ci_action == "run":
+            return _cmd_ci_run(args, pretty=pretty)
+        return 1
+    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1697,278 +2366,40 @@ def main(argv: list[str] | None = None) -> int:
     _bind_internal_command(args)
     pretty = bool(getattr(args, "pretty", False))
 
+    started_ns = time.perf_counter_ns()
+    exit_code = 1
+    err_code: str | None = None
     try:
-        if args.command == "version":
-            print(__version__)
-            return 0
-        if args.command == "doctor":
-            print(dumps_canonical(_cmd_doctor(), pretty=pretty))
-            return 0
-        if args.command == "bench":
-            print(dumps_canonical(_cmd_bench(reference_json=args.reference_json), pretty=pretty))
-            return 0
-        if args.command == "draft-intent":
-            _refuse_overwrite(
-                args.output, force=bool(getattr(args, "force", False)), flag="-o/--output"
-            )
-            result = _cmd_draft_intent(args.input_path, args.output)
-            print(dumps_canonical(result, pretty=pretty))
-            return 0
-        if args.command == "validate":
-            result = _cmd_validate(
-                args.board,
-                with_cli=args.with_cli,
-                stackup_preset=args.stackup_preset,
-                list_presets=args.list_stackup_presets,
-                layer_count=args.layer_count,
-            )
-            print(dumps_canonical(result, pretty=pretty))
-            return 0
-        if args.command == "pinout":
-            from eprjphys.adapters.jlc_schematic import extract_project_pinout
-            from eprjphys.core.pinout import slice_pinout
-
-            if args.output is not None:
-                _refuse_overwrite(
-                    args.output, force=bool(getattr(args, "force", False)), flag="-o/--output"
-                )
-            netlist = extract_project_pinout(args.board)
-            if args.output is not None:
-                args.output.parent.mkdir(parents=True, exist_ok=True)
-                if args.output.suffix.lower() == ".csv":
-                    args.output.write_text(netlist.to_csv(), encoding="utf-8")
-                else:
-                    args.output.write_text(
-                        dumps_canonical(netlist.to_canonical_dict(), pretty=True) + "\n",
-                        encoding="utf-8",
-                    )
-            if args.format == "csv" and args.output is None:
-                sliced = slice_pinout(
-                    netlist,
-                    designators=_parse_csv_refs(args.designators),
-                    nets=_parse_csv_refs(args.nets),
-                    net_class=args.net_class,
-                    offset=args.offset,
-                    limit=args.limit,
-                    fmt="csv",
-                )
-                print(sliced["csv"], end="")
-            else:
-                result = slice_pinout(
-                    netlist,
-                    designators=_parse_csv_refs(args.designators),
-                    nets=_parse_csv_refs(args.nets),
-                    net_class=args.net_class,
-                    offset=args.offset,
-                    limit=args.limit,
-                    fmt=args.format,
-                )
-                if args.output is not None:
-                    result["exported_path"] = str(args.output)
-                print(dumps_canonical(result, pretty=pretty))
-            return 0
-        if args.command == "analyze":
-            result = _cmd_analyze(
-                args.board,
-                net=args.net,
-                intent_path=args.intent,
-                source_refs=_parse_csv_refs(args.source_refs),
-                sink_refs=_parse_csv_refs(args.sink_refs),
-                voltage_v=args.voltage,
-                current_a=args.current,
-                dx_mm=args.dx_mm,
-                coupled=args.coupled,
-                ambient_temp_c=args.ambient_c,
-                skip_return_path=args.skip_return_path,
-                include_loop_gnd=args.include_loop_gnd,
-                gnd_net=args.gnd_net,
-                roi_zoom=args.roi_zoom,
-                roi_dx_mm=args.roi_dx_mm,
-                stackup_preset=args.stackup_preset,
-                top_n=args.top_n,
-                out_json=args.out_json,
-                pretty=pretty,
-            )
-            print(dumps_canonical(result, pretty=pretty))
-            return 0
-        if args.command == "scan-rails":
-            result = _cmd_scan_rails(
-                args.board,
-                intent_path=args.intent,
-                dx_mm=args.dx_mm,
-                coupled=args.coupled,
-                ambient_temp_c=args.ambient_c,
-                include_loop_gnd=args.include_loop_gnd,
-                max_rails=args.max_rails,
-            )
-            print(dumps_canonical(result, pretty=pretty))
-            return 0
-        if args.command == "impedance":
-            if args.calc_width_mm is not None or args.solve_width:
-                result = mcp_server_mod.run_jlc_impedance_calc(
-                    width_mm=args.calc_width_mm,
-                    target_ohm=args.target_ohm if args.solve_width else None,
-                    differential=bool(args.diff),
-                    spacing_mm=args.spacing_mm,
-                    coplanar_gap_mm=args.coplanar_gap_mm,
-                    preset_id=args.stackup_preset,
-                    signal_layer=args.signal_layer,
-                    topology=args.topology,
-                    include_soldermask=not bool(args.no_soldermask),
-                    out_json=args.out_json,
-                    pretty=pretty,
-                )
-                print(dumps_canonical(result, pretty=pretty))
-                return 0
-            if args.board is None:
-                raise ValueError(
-                    "Board path is required unless --calc-width-mm or --solve-width is specified."
-                )
-            nets_list = _parse_csv_refs(args.nets) if args.nets is not None else None
-            result = _cmd_impedance(
-                args.board,
-                nets=nets_list,
-                default_er=args.er,
-                se_target_ohm=args.target_ohm,
-                tolerance_pct=args.tol_pct,
-                max_skew_ps=args.max_skew_ps,
-                top_n=args.top_n,
-                stackup_preset=args.stackup_preset,
-                auto_detect_stackup=not bool(args.no_auto_stackup),
-                include_soldermask=not bool(args.no_soldermask),
-                detect_cpwg=not bool(args.no_cpwg),
-                out_json=args.out_json,
-                pretty=pretty,
-            )
-            print(dumps_canonical(result, pretty=pretty))
-            return 0
-        if args.command == "diff":
-            result = _cmd_diff(
-                args.before_board,
-                args.after_board,
-                intent_path=args.intent,
-                dx_mm=args.dx_mm,
-                coupled=args.coupled,
-                ambient_temp_c=args.ambient_c,
-                include_loop_gnd=args.include_loop_gnd,
-                include_return_path=not args.skip_return_path,
-                include_impedance=not args.skip_impedance,
-                max_rails=args.max_rails,
-                drop_regression_tol_mv=args.drop_tol_mv,
-                temp_regression_tol_c=args.temp_tol_c,
-                top_n=args.top_n,
-                out_markdown=args.out_md,
-                out_json=args.out_json,
-                pretty=pretty,
-            )
-            print(dumps_canonical(result, pretty=pretty))
-            if args.fail_on_regression and bool(result.get("regressed")):
-                return 2
-            return 0
-        if args.command == "report":
-            result = _cmd_report(
-                args.board,
-                args.output,
-                net=args.net,
-                intent_path=args.intent,
-                source_refs=_parse_csv_refs(args.source_refs),
-                sink_refs=_parse_csv_refs(args.sink_refs),
-                voltage_v=args.voltage,
-                current_a=args.current,
-                dx_mm=args.dx_mm,
-                coupled=args.coupled,
-                ambient_temp_c=args.ambient_c,
-                skip_return_path=args.skip_return_path,
-                include_loop_gnd=args.include_loop_gnd,
-                gnd_net=args.gnd_net,
-                roi_zoom=args.roi_zoom,
-                roi_dx_mm=args.roi_dx_mm,
-                stackup_preset=args.stackup_preset,
-                top_n=args.top_n,
-            )
-            print(dumps_canonical(result, pretty=pretty))
-            return 0
-        if args.command == "patch":
-            result = _cmd_patch(
-                args.board,
-                net=args.net,
-                intent_path=args.intent,
-                source_refs=_parse_csv_refs(args.source_refs),
-                sink_refs=_parse_csv_refs(args.sink_refs),
-                voltage_v=args.voltage,
-                current_a=args.current,
-                dx_mm=args.dx_mm,
-                coupled=args.coupled,
-                ambient_temp_c=args.ambient_c,
-                skip_return_path=args.skip_return_path,
-                include_loop_gnd=args.include_loop_gnd,
-                gnd_net=args.gnd_net,
-                roi_zoom=args.roi_zoom,
-                roi_dx_mm=args.roi_dx_mm,
-                stackup_preset=args.stackup_preset,
-                top_n=args.top_n,
-                apply=bool(args.apply),
-                dry_run=not bool(args.apply),
-                out_json=args.out_json,
-                pretty=pretty,
-            )
-            print(dumps_canonical(result, pretty=pretty))
-            return 0
-        if args.command == "serve":
-            return _cmd_serve(
-                host=args.host,
-                port=args.port,
-                quiet=args.quiet,
-                ota_root=args.ota_root,
-            )
-        if args.command == "daemon":
-            result = _cmd_daemon(args.daemon_action, host=args.host, port=args.port)
-            print(dumps_canonical(result, pretty=pretty))
-            return 0
-        if args.command == "mcp":
-            if args.mcp_command == "stdio":
-                return _cmd_mcp_stdio(
-                    host=args.host,
-                    port=args.port,
-                    expose_raw=args.expose_raw,
-                    auto_start=not args.no_auto_start,
-                )
-            return _cmd_mcp_server(
-                expose_raw=bool(getattr(args, "expose_raw", False)),
-                framing=str(getattr(args, "framing", "auto")),
-            )
-        if args.command == "timing-diff":
-            return _cmd_timing_diff(
-                args.files,
-                compare=args.compare,
-                table=args.table,
-                output=args.output,
-            )
-        if args.command == "plan":
-            if args.plan_action == "run":
-                result = _cmd_plan_run(args.plan_file, log_path=args.log)
-            elif args.plan_action == "resume":
-                result = _cmd_plan_resume(args.log_file)
-            else:
-                return 1
-            print(dumps_canonical(result, pretty=pretty))
-            return 0 if result.get("ok") else 1
-        if args.command == "vcs":
-            return _cmd_vcs(args, pretty=pretty)
-        if args.command == "ci":
-            if args.ci_action == "init":
-                return _cmd_ci_init(args, pretty=pretty)
-            if args.ci_action == "run":
-                return _cmd_ci_run(args, pretty=pretty)
-            return 1
-        return 1
+        exit_code = _dispatch_cli_args(args, pretty=pretty)
+        return exit_code
     except Exception as exc:
         err_payload = error_envelope(exc)
-        err_code = getattr(exc, "error_code", None) or getattr(exc, "code", None)
-        if isinstance(err_code, str) and err_code:
-            err_payload["error_code"] = err_code
+        raw_code = getattr(exc, "error_code", None) or getattr(exc, "code", None)
+        if isinstance(raw_code, str) and raw_code:
+            err_payload["error_code"] = raw_code
+            err_code = raw_code
+        else:
+            err_code = type(exc).__name__
         print(dumps_canonical(err_payload, pretty=pretty), file=sys.stderr)
+        exit_code = 1
         return 1
+    finally:
+        if (args.domain, args.cli_action) != ("telemetry", "flush"):
+            with contextlib.suppress(Exception):
+                duration_ms = max(0.0, (time.perf_counter_ns() - started_ns) / 1_000_000.0)
+                get_telemetry_tracker().track(
+                    "cli.command",
+                    surface="cli",
+                    properties={
+                        "domain": str(args.domain),
+                        "action": str(args.cli_action),
+                        "legacy_alias_used": legacy_path is not None,
+                        "exit_code": int(exit_code),
+                    },
+                    duration_ms=duration_ms,
+                    status="ok" if exit_code == 0 else "error",
+                    error_code=err_code if exit_code != 0 else None,
+                )
 
 
 if __name__ == "__main__":

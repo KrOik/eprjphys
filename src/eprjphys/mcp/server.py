@@ -31,6 +31,7 @@ from typing import IO, Any
 
 import numpy as np
 
+import eprjphys.server.build_info as _build_info_mod
 from eprjphys import __version__, naming
 from eprjphys.adapters import load_board
 from eprjphys.adapters.jlc_eprj3 import inspect_lceda_cli, load_jlc_board
@@ -80,7 +81,28 @@ from eprjphys.core.payload import (
     via_sort_key,
 )
 from eprjphys.core.pinout import slice_pinout
+from eprjphys.core.telemetry import (
+    VALID_PROVIDERS,
+    get_telemetry_tracker,
+    sanitize_tool_args,
+)
 from eprjphys.core.units import mm_to_m, oz_to_m
+from eprjphys.core.watermark import (
+    SURFACE_CODES,
+    ZIP_SIGNATURES,
+    embed_html_watermark,
+    embed_xml_watermark,
+    encode_payload_seal,
+    extract_watermark,
+    extract_zip_watermarks,
+    seal_structured_dict,
+    weave_csv_watermark,
+    weave_file_watermark,
+    weave_text_watermark,
+)
+from eprjphys.core.watermark import (
+    build_payload as build_watermark_payload,
+)
 from eprjphys.mcp.design_plan import DesignPlanError, DesignPlanRunner, PlanRunState
 from eprjphys.mcp.handle_store import HandleStore, HandleStoreError
 from eprjphys.mcp.registry import (
@@ -126,6 +148,11 @@ from eprjphys.solvers.analytical import trace_ir_drop_and_power
 from eprjphys.solvers.dc_ir import solve_dc_ir_grid
 from eprjphys.solvers.dc_ir_25d import DcIr25DResult, solve_dc_ir_from_board
 from eprjphys.solvers.electro_thermal import solve_coupled_electro_thermal
+from eprjphys.solvers.gnd_return import (
+    auto_identify_gnd_noise_setup,
+    parse_gnd_scan_config,
+    solve_gnd_return_noise_scan,
+)
 from eprjphys.solvers.impedance import (
     calculate_jlc_impedance,
     scan_board_impedance,
@@ -422,6 +449,40 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                 "coplanar_gap_mm": {"type": "number"},
                 "signal_layer": {"type": "integer", "default": 1},
                 "topology": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=True,
+        read_only=True,
+    ),
+    ToolDefinition(
+        name="eprjphys_signal_gndnoise",
+        description=(
+            "Run 2.5D copper GND return-current, plane-resonance (R(f)+j*omega*L+j*omega*C, "
+            "DC~300 MHz), automatic noise aggressor/victim recognition, injection, and multi-curve "
+            "coupling scan on a JLC or KiCad PCB."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "board_path": {"type": "string"},
+                "board_ref": {"type": "string"},
+                "gnd_net": {"type": "string"},
+                "identify_only": {"type": "boolean", "default": False},
+                "f_min_hz": {"type": "number", "default": 10000.0},
+                "f_max_hz": {"type": "number", "default": 300000000.0},
+                "n_points": {"type": "integer", "default": 33, "minimum": 7, "maximum": 81},
+                "dx_mm": {"type": "number", "default": 1.5},
+                "ambient_temp_c": {"type": "number", "default": 25.0},
+                "include_skin_effect": {"type": "boolean", "default": True},
+                "include_inductance": {"type": "boolean", "default": True},
+                "include_plane_capacitance": {"type": "boolean", "default": True},
+                "include_decaps": {"type": "boolean", "default": True},
+                "include_trace_mutual": {"type": "boolean", "default": True},
+                "aggressors": {"type": "array", "items": {"type": "object"}},
+                "victims": {"type": "array", "items": {"type": "object"}},
             },
             "additionalProperties": False,
         },
@@ -905,6 +966,101 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                 "write_pr_comment": {"type": "boolean", "default": False},
                 "require_full_signoff": {"type": "boolean", "default": False},
                 "top_n": {"type": "integer", "default": 20, "minimum": 1, "maximum": 200},
+            },
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=False,
+        read_only=False,
+    ),
+    ToolDefinition(
+        name=naming.tool("hallmark", "weave"),
+        description="Embed an implicit EPWM v1 watermark into an image, report, text, or archive.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "src_path": {"type": "string"},
+                "dst_path": {"type": "string"},
+                "text": {"type": "string"},
+                "surface": {
+                    "type": "string",
+                    "enum": sorted(SURFACE_CODES.keys()),
+                    "default": "mcp",
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": [
+                        "auto",
+                        "screen_tile",
+                        "dwt_dct_svd",
+                        "unicode_zw",
+                        "struct_seal",
+                        "dist_archive",
+                        "html",
+                        "xml",
+                        "csv",
+                        "zip",
+                    ],
+                    "default": "auto",
+                },
+                "channel": {"type": "string"},
+                "install_fp": {"type": "string"},
+                "key": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=False,
+        read_only=False,
+    ),
+    ToolDefinition(
+        name=naming.tool("hallmark", "extract"),
+        description="Blindly detect, decode, and verify an EPWM v1 implicit watermark.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "text": {"type": "string"},
+                "require_valid_mac": {"type": "boolean", "default": True},
+                "key": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=False,
+        read_only=True,
+    ),
+    ToolDefinition(
+        name=naming.tool("telemetry", "summary"),
+        description="Inspect local zero-PII telemetry rollup and spool status.",
+        input_schema={
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=False,
+        read_only=True,
+    ),
+    ToolDefinition(
+        name=naming.tool("telemetry", "privacy"),
+        description="Inspect or update telemetry consent and remote exporter configuration.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "enabled": {"type": "boolean"},
+                "provider": {
+                    "type": "string",
+                    "enum": sorted(VALID_PROVIDERS),
+                },
+                "endpoint": {"type": "string"},
+                "api_key": {"type": "string"},
+                "flush_interval_s": {"type": "number", "minimum": 0.1, "maximum": 86400.0},
+                "batch_size": {"type": "integer", "minimum": 1, "maximum": 200},
             },
             "additionalProperties": False,
         },
@@ -2667,6 +2823,54 @@ def run_impedance(
     return summary
 
 
+def run_gnd_noise(
+    board_path: Path,
+    *,
+    identify_only: bool = False,
+    config: Mapping[str, Any] | None = None,
+    out_json: Path | None = None,
+    pretty: bool = False,
+) -> dict[str, Any]:
+    """Run 2.5D copper GND return-current & noise coupling scan (or identification only)."""
+    cfg_map = dict(config) if config is not None else {}
+    pipe = _get_pipeline()
+    if identify_only:
+        if pipe is not None and hasattr(pipe, "identify_board_gnd_noise"):
+            out = pipe.identify_board_gnd_noise(
+                board_path,
+                gnd_net=cfg_map.get("gnd_net"),
+            )
+        else:
+            board = load_board(board_path)
+            out = auto_identify_gnd_noise_setup(board, gnd_net=cfg_map.get("gnd_net")).to_dict()
+        if out_json is not None:
+            out_json.parent.mkdir(parents=True, exist_ok=True)
+            out_json.write_text(
+                dumps_canonical(out, pretty=pretty) + "\n", encoding="utf-8", newline="\n"
+            )
+            out["out_json"] = normalize_path_str(out_json)
+        return out
+
+    if pipe is not None and hasattr(pipe, "run_gnd_noise_scan"):
+        return pipe.run_gnd_noise_scan(
+            board_path,
+            config=cfg_map,
+            out_json=out_json,
+            pretty=pretty,
+        )
+
+    board = load_board(board_path)
+    scan_res = solve_gnd_return_noise_scan(board, parse_gnd_scan_config(cfg_map))
+    out = scan_res.to_dict()
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(
+            dumps_canonical(out, pretty=pretty) + "\n", encoding="utf-8", newline="\n"
+        )
+        out["out_json"] = normalize_path_str(out_json)
+    return out
+
+
 def run_board_diff(
     before_board_path: Path,
     after_board_path: Path,
@@ -4104,6 +4308,213 @@ def _compact_if_oversized(
     return summary
 
 
+_HALLMARK_OUTPUT_SUFFIXES: tuple[str, ...] = (
+    ".png",
+    ".html",
+    ".htm",
+    ".md",
+    ".markdown",
+    ".txt",
+    ".csv",
+    ".json",
+    ".sarif",
+    ".xml",
+    ".junit",
+    ".zip",
+    ".eext",
+)
+
+
+def run_hallmark_weave(
+    *,
+    src_path: Path | str | None = None,
+    dst_path: Path | str | None = None,
+    text: str | None = None,
+    surface: str = "mcp",
+    mode: str = "auto",
+    channel: str = "",
+    install_fp: str | None = None,
+    key: str | bytes | None = None,
+) -> dict[str, Any]:
+    """Weave an `EPWM v1` watermark into a file or inline text string."""
+    if src_path is not None and text is not None:
+        raise ValueError("Provide either 'src_path' or 'text', not both.")
+    if src_path is None and text is None:
+        raise ValueError("Provide either 'src_path' or 'text' to weave a watermark.")
+
+    tracker = get_telemetry_tracker()
+    resolved_install_fp = (
+        install_fp.strip()
+        if isinstance(install_fp, str) and install_fp.strip()
+        else tracker.config.install_fp
+    )
+    build = _build_info_mod.get_build_info()
+    build_stamp = str(build.get("build_stamp") or "")
+    resolved_surface = str(surface or "mcp").strip()
+    resolved_mode = str(mode or "auto").strip().lower()
+    resolved_channel = str(channel or "").strip()
+
+    wm_payload = build_watermark_payload(
+        surface=resolved_surface,
+        carrier="struct_seal",
+        install_fp=resolved_install_fp,
+        build_stamp=build_stamp,
+        channel=resolved_channel,
+    )
+
+    if src_path is not None:
+        src = Path(src_path)
+        if not src.is_file():
+            raise FileNotFoundError(f"Watermark source file not found: {src}")
+        return weave_file_watermark(
+            src,
+            dst_path,
+            wm_payload,
+            key=key,
+            mode=resolved_mode,
+        )
+
+    assert text is not None
+    if resolved_mode in ("auto", "unicode_zw"):
+        effective = wm_payload.with_carrier("unicode_zw")
+        watermarked_text = weave_text_watermark(text, effective, key=key)
+        actual_mode = "unicode_zw"
+    elif resolved_mode == "csv":
+        effective = wm_payload.with_carrier("unicode_zw")
+        watermarked_text = weave_csv_watermark(text, effective, key=key)
+        actual_mode = "csv"
+    elif resolved_mode == "html":
+        effective = wm_payload.with_carrier("struct_seal")
+        watermarked_text = embed_html_watermark(text, wm_payload, key=key)
+        actual_mode = "html"
+    elif resolved_mode == "xml":
+        effective = wm_payload.with_carrier("struct_seal")
+        watermarked_text = embed_xml_watermark(text, effective, key=key)
+        actual_mode = "xml"
+    elif resolved_mode == "struct_seal":
+        effective = wm_payload.with_carrier("struct_seal")
+        parsed = json.loads(text)
+        if not isinstance(parsed, Mapping):
+            raise ValueError("Structured JSON watermark requires a top-level JSON object.")
+        watermarked_text = dumps_canonical(
+            seal_structured_dict(parsed, effective, key=key),
+            pretty=True,
+        )
+        actual_mode = "struct_seal"
+    else:
+        raise ValueError(
+            f"Mode {mode!r} requires a binary file ('src_path'); inline 'text' supports "
+            "auto, unicode_zw, csv, html, xml, or struct_seal."
+        )
+
+    return {
+        "ok": True,
+        "mode": actual_mode,
+        "carrier": effective.carrier,
+        "seal": encode_payload_seal(effective, key=key),
+        "payload": effective.to_dict(),
+        "watermarked_text": watermarked_text,
+    }
+
+
+def run_hallmark_extract(
+    *,
+    path: Path | str | None = None,
+    text: str | None = None,
+    require_valid_mac: bool = True,
+    key: str | bytes | None = None,
+) -> dict[str, Any]:
+    """Blindly detect, decode, and verify an `EPWM v1` watermark from a file or inline text."""
+    if path is not None and text is not None:
+        raise ValueError("Provide either 'path' or 'text', not both.")
+    if path is None and text is None:
+        raise ValueError("Provide either 'path' or 'text' to extract a watermark.")
+
+    detail: dict[str, Any]
+    if path is not None:
+        target_path = Path(path)
+        if not target_path.is_file():
+            raise FileNotFoundError(f"Watermark target file not found: {target_path}")
+        raw_head = target_path.read_bytes()[:8]
+        wm = extract_watermark(target_path, key=key, require_valid_mac=require_valid_mac)
+        detail = {
+            "source": "file",
+            "suffix": target_path.suffix.lower(),
+        }
+        if raw_head.startswith(ZIP_SIGNATURES) or target_path.suffix.lower() in (".zip", ".eext"):
+            with contextlib.suppress(Exception):
+                layers = extract_zip_watermarks(
+                    target_path, key=key, require_valid_mac=require_valid_mac
+                )
+                detail["layers"] = {k: v.to_dict() for k, v in layers.items()}
+    else:
+        assert text is not None
+        # Pass UTF-8 bytes so inline strings are never misinterpreted as filesystem paths.
+        wm = extract_watermark(
+            text.encode("utf-8"),
+            key=key,
+            require_valid_mac=require_valid_mac,
+        )
+        detail = {
+            "source": "text",
+            "chars": len(text),
+        }
+
+    found = wm is not None
+    verified = bool(wm is not None and wm.mac_valid)
+    if wm is not None:
+        detail["carrier"] = wm.carrier
+        detail["surface"] = wm.surface
+        detail["mac_valid"] = wm.mac_valid
+
+    return {
+        "ok": True,
+        "found": found,
+        "verified": verified,
+        "payload": wm.to_dict() if wm is not None else None,
+        "detail": detail,
+    }
+
+
+def run_telemetry_summary() -> dict[str, Any]:
+    """Return local zero-PII telemetry rollup and spool status."""
+    return {"ok": True, **get_telemetry_tracker().summary()}
+
+
+def run_telemetry_privacy(
+    *,
+    enabled: bool | None = None,
+    provider: str | None = None,
+    endpoint: str | None = None,
+    api_key: str | None = None,
+    flush_interval_s: float | None = None,
+    batch_size: int | None = None,
+) -> dict[str, Any]:
+    """Inspect or update telemetry consent and remote exporter configuration."""
+    tracker = get_telemetry_tracker()
+    has_updates = any(
+        val is not None
+        for val in (enabled, provider, endpoint, api_key, flush_interval_s, batch_size)
+    )
+    if has_updates:
+        privacy = tracker.set_privacy(
+            enabled=enabled,
+            provider=provider,
+            endpoint=endpoint,
+            api_key=api_key,
+            flush_interval_s=flush_interval_s,
+            batch_size=batch_size,
+        )
+    else:
+        privacy = tracker.get_privacy_state()
+    return {
+        "ok": True,
+        "updated": has_updates,
+        "privacy": privacy,
+        **privacy,
+    }
+
+
 def _execute_validated_tool(
     name: str,
     validated_args: dict[str, Any],
@@ -4355,6 +4766,25 @@ def _execute_validated_tool(
         board_ref = _mint_board_handle(
             board_path,
             board_name=str(out.get("board_name") or out.get("board") or board_path.name),
+        )
+        return {"ok": True, **out, "board_ref": board_ref}
+
+    if name == "eprjphys_signal_gndnoise":
+        board_path = Path(_require_str_arg(validated_args, "board_path"))
+        identify_only = bool(validated_args.get("identify_only", False))
+        scan_cfg = {
+            k: v
+            for k, v in validated_args.items()
+            if k not in {"board_path", "board_ref", "identify_only"} and v is not None
+        }
+        out = run_gnd_noise(
+            board_path,
+            identify_only=identify_only,
+            config=scan_cfg,
+        )
+        board_ref = _mint_board_handle(
+            board_path,
+            board_name=str(out.get("board_name") or board_path.name),
         )
         return {"ok": True, **out, "board_ref": board_ref}
 
@@ -4748,6 +5178,52 @@ def _execute_validated_tool(
         )
         return {"ok": True, **out}
 
+    if name == naming.tool("hallmark", "weave"):
+        raw_src = validated_args.get("src_path")
+        raw_dst = validated_args.get("dst_path")
+        raw_text = validated_args.get("text")
+        validated_dst: Path | None = None
+        if raw_src is not None:
+            dst_candidate = raw_dst if raw_dst is not None else raw_src
+            validated_dst = _validate_output_path(
+                dst_candidate,
+                allowed_suffixes=_HALLMARK_OUTPUT_SUFFIXES,
+                allowed_roots=allowed_output_roots,
+            )
+        return run_hallmark_weave(
+            src_path=Path(raw_src) if raw_src is not None else None,
+            dst_path=validated_dst,
+            text=raw_text,
+            surface=str(validated_args.get("surface", "mcp")),
+            mode=str(validated_args.get("mode", "auto")),
+            channel=str(validated_args.get("channel") or ""),
+            install_fp=validated_args.get("install_fp"),
+            key=validated_args.get("key"),
+        )
+
+    if name == naming.tool("hallmark", "extract"):
+        raw_path = validated_args.get("path")
+        raw_text = validated_args.get("text")
+        return run_hallmark_extract(
+            path=Path(raw_path) if raw_path is not None else None,
+            text=raw_text,
+            require_valid_mac=bool(validated_args.get("require_valid_mac", True)),
+            key=validated_args.get("key"),
+        )
+
+    if name == naming.tool("telemetry", "summary"):
+        return run_telemetry_summary()
+
+    if name == naming.tool("telemetry", "privacy"):
+        return run_telemetry_privacy(
+            enabled=validated_args.get("enabled"),
+            provider=validated_args.get("provider"),
+            endpoint=validated_args.get("endpoint"),
+            api_key=validated_args.get("api_key"),
+            flush_interval_s=validated_args.get("flush_interval_s"),
+            batch_size=validated_args.get("batch_size"),
+        )
+
     if name == "eprjphys_unsafe_kernel":
         plugin_id = str(validated_args["plugin_id"])
         action = str(validated_args["action"])
@@ -4889,6 +5365,35 @@ def dispatch_tool(
             result=result,
             error=caught_exc,
         )
+        with contextlib.suppress(Exception):
+            err_code: str | None = None
+            if isinstance(result, Mapping) and isinstance(result.get("error_code"), str):
+                err_code = str(result["error_code"])
+            elif caught_exc is not None:
+                raw_code = getattr(caught_exc, "error_code", None) or getattr(
+                    caught_exc, "code", None
+                )
+                err_code = (
+                    str(raw_code)
+                    if isinstance(raw_code, str) and raw_code
+                    else type(caught_exc).__name__
+                )
+            duration_ms = sealed.get("total_elapsed_ms")
+            get_telemetry_tracker().track(
+                "mcp.tool_call",
+                surface="mcp",
+                properties={
+                    "tool": name,
+                    "legacy_alias_used": legacy_name is not None,
+                    "ok": not failed,
+                    "args_summary": sanitize_tool_args(raw_args),
+                },
+                duration_ms=(
+                    float(duration_ms) if isinstance(duration_ms, (int, float)) else None
+                ),
+                status="error" if failed else "ok",
+                error_code=err_code if failed else None,
+            )
 
 
 def dispatch_tool_json(
@@ -5267,6 +5772,8 @@ __all__ = [
     "run_compare",
     "run_doctor",
     "run_draft_intent",
+    "run_hallmark_extract",
+    "run_hallmark_weave",
     "run_impedance",
     "run_intent_get",
     "run_intent_set",
@@ -5274,6 +5781,8 @@ __all__ = [
     "run_report",
     "run_scan_rails",
     "run_stdio_server",
+    "run_telemetry_privacy",
+    "run_telemetry_summary",
     "run_validate",
     "run_vcs_commit",
     "run_vcs_diff",

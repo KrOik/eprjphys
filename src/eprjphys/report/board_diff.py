@@ -8,6 +8,7 @@ Pure Python, zero external dependencies beyond `eprjphys.core`.
 
 from __future__ import annotations
 
+import importlib.metadata
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -21,6 +22,37 @@ from eprjphys.core.payload import (
     quantize_float,
     truncate_top_n,
 )
+from eprjphys.core.telemetry import get_install_fingerprint
+from eprjphys.core.watermark import (
+    WatermarkPayload,
+    build_payload,
+    weave_text_watermark,
+)
+
+_DEFAULT_BUILD_STAMP: str = "0.1.0"
+
+
+def _resolve_build_stamp() -> str:
+    try:
+        ver = importlib.metadata.version("eprjphys").strip()
+        if ver:
+            return ver
+    except Exception:
+        pass
+    return _DEFAULT_BUILD_STAMP
+
+
+def _build_diff_watermark_payload() -> WatermarkPayload:
+    try:
+        install_fp = get_install_fingerprint()
+    except Exception:
+        install_fp = "00000000"
+    return build_payload(
+        surface="cli",
+        carrier="unicode_zw",
+        install_fp=install_fp,
+        build_stamp=_resolve_build_stamp(),
+    )
 
 __all__ = [
     "BoardDiffReport",
@@ -758,4 +790,5 @@ def render_board_diff_markdown(diff: BoardDiffReport, *, max_rows: int = 20) -> 
     else:
         lines.append("- None")
 
-    return "\n".join(lines) + "\n"
+    rendered = "\n".join(lines) + "\n"
+    return weave_text_watermark(rendered, _build_diff_watermark_payload())

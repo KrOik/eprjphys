@@ -81,7 +81,7 @@
   }
 
   function passBadgeHtml(passed, isReferenceOnly) {
-    if (passed) return '<span class="badge ok">通过</span>';
+    if (passed) return '<span class="cell-sub">通过</span>';
     if (isReferenceOnly) {
       return '<span class="badge info" title="低速控制/调试信号，50 Ω 仅供参考，通常无需按高速阻抗改线">参考</span>';
     }
@@ -135,7 +135,9 @@
             '<div class="cell-sub">' + escapeHtml(formatLayerDisplay(r.layer, r.layer_display)) + (sub ? ' · ' + escapeHtml(sub) : '') + '</div></td>' +
             '<td class="mono">' + fmtNum(z0, 1) + ' / ' + fmtNum(tgt, 1) + ' Ω' +
             (step != null && step > 0 ? '<div class="cell-sub">最大突变 ' + fmtNum(step, 1) + ' Ω</div>' : '') + '</td>' +
-            '<td class="mono"><span class="badge ' + (passed ? 'ok' : (refOnly ? 'info' : 'err')) + '">' + escapeHtml(fmtSignedPct(r.deviation_pct)) + '</span></td>' +
+            '<td class="mono">' + (passed
+              ? escapeHtml(fmtSignedPct(r.deviation_pct))
+              : '<span class="badge ' + (refOnly ? 'info' : 'err') + '">' + escapeHtml(fmtSignedPct(r.deviation_pct)) + '</span>') + '</td>' +
             '<td class="mono">' + fmtNum(r.length_mm, 2) + ' mm<div class="cell-sub">' + fmtNum(r.delay_ps, 1) + ' ps</div></td>' +
             '<td>' + refNote + (r.note || r.explanation ? '<div class="cell-sub">' + escapeHtml(r.note || r.explanation) + '</div>' : '') +
             (!refOnly && r.fix_suggestion ? '<div class="cell-fix">建议：' + escapeHtml(r.fix_suggestion) + '</div>' : '') + '</td>' +
@@ -167,9 +169,13 @@
             '<div class="cell-sub">' + escapeHtml((r.pos_net || '') + (r.neg_net ? ' / ' + r.neg_net : '')) + '</div>' +
             '<div class="cell-sub">' + escapeHtml(formatLayerDisplay(r.layer, r.layer_display)) + (geo ? ' · ' + escapeHtml(geo) : '') + '</div></td>' +
             '<td class="mono">' + fmtNum(zd, 1) + ' / ' + fmtNum(tgt, 1) + ' Ω</td>' +
-            '<td class="mono"><span class="badge ' + (passed ? 'ok' : 'err') + '">' + escapeHtml(fmtSignedPct(r.deviation_pct)) + '</span></td>' +
+            '<td class="mono">' + (passed
+              ? escapeHtml(fmtSignedPct(r.deviation_pct))
+              : '<span class="badge err">' + escapeHtml(fmtSignedPct(r.deviation_pct)) + '</span>') + '</td>' +
             '<td class="mono">' + fmtNum(firstFinite(r.length_skew_mm, r.skew_mm), 3) + ' mm' +
-            '<div class="cell-sub"><span class="badge ' + (skewOk ? 'ok' : 'err') + '">' + fmtNum(skewPs, 1) + ' ps</span>' +
+            '<div class="cell-sub">' + (skewOk
+              ? (fmtNum(skewPs, 1) + ' ps')
+              : ('<span class="badge err">' + fmtNum(skewPs, 1) + ' ps</span>')) +
             (maxSkew != null ? ' ≤ ' + fmtNum(maxSkew, 1) + ' ps' : '') + '</div></td>' +
             '<td>' + (r.note || r.explanation ? '<div class="cell-sub">' + escapeHtml(r.note || r.explanation) + '</div>' : '') +
             (r.fix_suggestion ? '<div class="cell-fix">建议：' + escapeHtml(r.fix_suggestion) + '</div>' : '') + '</td>' +

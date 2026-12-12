@@ -323,6 +323,40 @@
       noteText = '缝合孔选址算法会在满足此安全间距前提下，优先选择双层铜皮直连且回流电感最低的位置。';
     }
 
+    function buildTelemetryToggleSectionHtml() {
+      if (rulesModalTopTab !== 'manage') return '';
+      const hasTel = typeof EpTelemetry !== 'undefined' && EpTelemetry;
+      const priv = hasTel && typeof EpTelemetry.getPrivacyState === 'function'
+        ? EpTelemetry.getPrivacyState()
+        : { enabled: hasTel && typeof EpTelemetry.isEnabled === 'function' ? Boolean(EpTelemetry.isEnabled()) : true, locked_by_env: false, browser_dnt: false };
+      const locked = Boolean(priv.browser_dnt || priv.locked_by_env);
+      const checkedAttr = priv.enabled ? ' checked' : '';
+      const disabledAttr = locked ? ' disabled' : '';
+      let statusLabel = priv.enabled ? '已开启' : '已关闭';
+      if (priv.browser_dnt) {
+        statusLabel = '受免追踪偏好关闭';
+      } else if (priv.locked_by_env && !priv.enabled) {
+        statusLabel = '受环境变量关闭';
+      }
+      return (
+        '<div id="rulesTelemetrySection" style="margin-top:var(--sp-3);">' +
+          '<div class="jlc-rules-sec-title">匿名使用遥测</div>' +
+          '<div style="padding:var(--sp-2) var(--sp-3);background:var(--bg-recessed);border:1px solid var(--border-control);border-radius:var(--radius);display:flex;flex-direction:column;gap:var(--sp-1);">' +
+            '<label style="display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);font-size:var(--fs-body);color:var(--text-primary);cursor:' + (locked ? 'not-allowed' : 'pointer') + ';">' +
+              '<span style="display:flex;align-items:center;gap:var(--sp-2);">' +
+                '<input id="chkRulesTelemetryEnabled" type="checkbox"' + checkedAttr + disabledAttr + ' />' +
+                '<span>启用匿名交互与功能使用遥测</span>' +
+              '</span>' +
+              '<span id="rulesTelemetryStatus" style="font-size:var(--fs-meta);color:' + (priv.enabled ? 'var(--verdict-pass-fg)' : 'var(--text-secondary)') + ';">' + escapeHtml(statusLabel) + '</span>' +
+            '</label>' +
+            '<div style="font-size:var(--fs-meta);color:var(--text-secondary);line-height:var(--lh-body);">' +
+              '仅采集匿名随机实例标识、界面交互与耗时分桶，绝不采集板卡名称、网络名、位号或本地目录；关闭后立即停止本地汇聚与上报。' +
+            '</div>' +
+          '</div>' +
+        '</div>'
+      );
+    }
+
     pane.innerHTML =
       '<div class="jlc-rules-form-row">' +
         '<span class="jlc-rules-form-label">名称:</span>' +
@@ -341,7 +375,26 @@
       '</div>' +
       '<div class="jlc-rules-sec-title">' + escapeHtml(secTitle) + '</div>' +
       tableHtml +
-      '<div class="jlc-rules-note">' + escapeHtml(noteText) + '</div>';
+      '<div class="jlc-rules-note">' + escapeHtml(noteText) + '</div>' +
+      buildTelemetryToggleSectionHtml();
+
+    const chkTel = $('chkRulesTelemetryEnabled');
+    if (chkTel) {
+      chkTel.addEventListener('change', async () => {
+        const nextEnabled = Boolean(chkTel.checked);
+        const stEl = $('rulesTelemetryStatus');
+        if (stEl) {
+          stEl.textContent = nextEnabled ? '正在开启…' : '正在关闭…';
+          stEl.style.color = 'var(--text-secondary)';
+        }
+        if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.setEnabled === 'function') {
+          const res = await EpTelemetry.setEnabled(nextEnabled);
+          syncRulesTelemetryToggleUi(res && res.privacy ? res.privacy : null);
+        } else {
+          syncRulesTelemetryToggleUi(null);
+        }
+      });
+    }
 
     const nameInp = $('rulesProfileName');
     if (nameInp) {
@@ -428,6 +481,33 @@
     showBanner('设计规则已应用（' + (activeDesignRules.activeProfileName || '自定义配置') + '），点击「同步并检查」将按新规则重算。', 'ok');
   }
 
+  function syncRulesTelemetryToggleUi(privacyOverride) {
+    const chk = $('chkRulesTelemetryEnabled');
+    const stEl = $('rulesTelemetryStatus');
+    if (!chk && !stEl) return;
+    const hasTel = typeof EpTelemetry !== 'undefined' && EpTelemetry;
+    const priv = privacyOverride || (
+      hasTel && typeof EpTelemetry.getPrivacyState === 'function'
+        ? EpTelemetry.getPrivacyState()
+        : { enabled: hasTel && typeof EpTelemetry.isEnabled === 'function' ? Boolean(EpTelemetry.isEnabled()) : true, locked_by_env: false, browser_dnt: false }
+    );
+    const locked = Boolean(priv.browser_dnt || priv.locked_by_env);
+    if (chk) {
+      chk.checked = Boolean(priv.enabled);
+      chk.disabled = locked;
+    }
+    if (stEl) {
+      if (priv.browser_dnt) {
+        stEl.textContent = '受免追踪偏好关闭';
+      } else if (priv.locked_by_env && !priv.enabled) {
+        stEl.textContent = '受环境变量关闭';
+      } else {
+        stEl.textContent = priv.enabled ? '已开启' : '已关闭';
+      }
+      stEl.style.color = priv.enabled ? 'var(--verdict-pass-fg)' : 'var(--text-secondary)';
+    }
+  }
+
   function openDesignRulesModal() {
     draftDesignRules = Object.assign({}, activeDesignRules);
     const bd = $('rulesModalBackdrop');
@@ -438,6 +518,9 @@
     renderRulesTree();
     renderRulesEditor();
     bd.classList.add('open');
+    if (state.connected && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.syncWithBridge === 'function') {
+      EpTelemetry.syncWithBridge();
+    }
   }
 
   function closeDesignRulesModal() {
@@ -529,6 +612,14 @@
           renderRulesTree();
           renderRulesEditor();
         });
+      });
+    }
+    if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
+      Bus.on('telemetry:config', (priv) => {
+        const modal = $('rulesModalBackdrop');
+        if (modal && modal.classList.contains('open') && rulesModalTopTab === 'manage') {
+          syncRulesTelemetryToggleUi(priv);
+        }
       });
     }
   }
