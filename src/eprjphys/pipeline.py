@@ -3037,7 +3037,7 @@ def bundle_to_compact_dict(
             sort_key=crossing_sort_key,
         )
         rp_block: dict[str, Any] = {
-            "evidence": "geometry_only",
+            "evidence": rp.evidence,
             "scanned_nets": len(rp.scanned_nets),
             "total_crossings": len(rp.crossings),
             "passed": rp.passed,
@@ -3047,6 +3047,7 @@ def bundle_to_compact_dict(
                     "layer": c.layer,
                     "ref_layer": c.ref_layer,
                     "kind": c.kind.value,
+                    "local_return": c.field_result or None,
                     "length_mm": quantize_float(c.length_mm, PREC_MM),
                     "suggested_stitching_via_mm": [
                         quantize_float(c.suggested_stitching_via_mm[0], PREC_MM),
@@ -4146,6 +4147,9 @@ def run_gnd_noise_scan(
                 "include_plane_capacitance": scan_cfg.include_plane_capacitance,
                 "include_decaps": scan_cfg.include_decaps,
                 "include_trace_mutual": scan_cfg.include_trace_mutual,
+                "subtract_foreign_via_antipads": scan_cfg.subtract_foreign_via_antipads,
+                "antipad_clearance_mm": scan_cfg.antipad_clearance_mm,
+                "default_board_thickness_mm": scan_cfg.default_board_thickness_mm,
                 "max_ac_cells": scan_cfg.max_ac_cells,
                 "cursor_freq_hz": scan_cfg.cursor_freq_hz,
                 "aggressors": (

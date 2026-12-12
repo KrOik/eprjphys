@@ -1,0 +1,254 @@
+"""Adjacent-plane magnetic energy and distributed dielectric branches on a copper lattice."""
+
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+from dataclasses import dataclass
+
+import numpy as np
+from shapely.geometry import Point
+from shapely.ops import unary_union
+
+from eprjphys.core.intent import is_power_net_name
+from eprjphys.core.ir import BoardGeometry
+from eprjphys.solvers.mesh_25d import (
+    CopperMesh,
+    _coerce_via_spec,
+    _rasterize_geometry,
+    _to_polygon_geom,
+    via_stencils,
+)
+
+MU_0 = 4e-7 * math.pi
+EPS_0 = 8.854_187_812_8e-12
+
+
+def is_power(board: BoardGeometry, net: str) -> bool:
+    return bool(
+        net and ((net in board.nets and board.nets[net].is_power) or is_power_net_name(net))
+    )
+
+
+@dataclass(slots=True)
+class PlaneStack:
+    """AC power pours share GND's lattice, but never share nodes across rails or layers."""
+
+    rails: list[str]
+    rail_id: np.ndarray
+    nodes: np.ndarray
+    coords: np.ndarray
+    h_u: np.ndarray
+    h_v: np.ndarray
+    h_geom: np.ndarray
+    via_u: np.ndarray
+    via_v: np.ndarray
+    via_params: np.ndarray
+    cap_u: np.ndarray
+    cap_v: np.ndarray
+    cap_f: np.ndarray
+    loss: np.ndarray
+    pairs: list[dict]
+
+    def port(self, layer: int, row: int, col: int, net: str = "") -> int:
+        """Pick a physical power node at the port. Never cross to an unrelated rail."""
+        ids = self.rail_id[:, row, col]
+        if net in self.rails:
+            ids = np.where(ids == self.rails.index(net) + 1, ids, 0)
+        choices = np.flatnonzero(ids)
+        if not len(choices):
+            return -1
+        nearest = choices[np.argmin(abs(choices - layer))]
+        return int(self.nodes[nearest, row, col])
+
+
+def build_planes(
+    board: BoardGeometry,
+    copper: CopperMesh,
+    gnd: str,
+    gaps: list[tuple[float, float, float]],
+    *,
+    enabled: bool,
+    capacitance: bool,
+    clearance_mm: float | None,
+) -> PlaneStack:
+    names = copper.layer_names
+    x, y = copper.x_coords_mm, copper.y_coords_mm
+    dx, dy = copper.dx_mm, copper.dy_mm
+    rail = np.zeros_like(copper.cell_id)
+    pours = defaultdict(list)
+    if enabled:
+        for p in board.polygons:
+            if p.layer in names and p.net != gnd and is_power(board, p.net):
+                pours[p.net, names.index(p.layer)].append(_to_polygon_geom(p))
+    rails = sorted({net for net, _ in pours})
+    for (net, li), polys in sorted(pours.items()):
+        geom = unary_union(polys)
+        if clearance_mm is not None:
+            holes = [
+                Point(v.x_mm, v.y_mm).buffer(0.5 * max(v.pad_mm, v.drill_mm) + clearance_mm)
+                for v in board.vias
+                if v.net != net
+                and v.start_layer in names
+                and v.end_layer in names
+                and min(names.index(v.start_layer), names.index(v.end_layer))
+                <= li
+                <= max(names.index(v.start_layer), names.index(v.end_layer))
+            ]
+            if holes:
+                geom = geom.difference(unary_union(holes))
+        mask = _rasterize_geometry(geom, x, y, dx, dy)
+        rail[li, mask & ~copper.copper_mask[li] & (rail[li] == 0)] = rails.index(net) + 1
+    coords = np.argwhere(rail)
+    nodes = np.full_like(rail, -1)
+    nodes[rail > 0] = len(copper.copper_coords) + np.arange(len(coords))
+    hu, hv, hg = [], [], []
+    for axis, scale in [(2, dy / dx), (1, dx / dy)]:
+        start = [slice(None)] * 3
+        end = start.copy()
+        start[axis], end[axis] = slice(None, -1), slice(1, None)
+        a, b = tuple(start), tuple(end)
+        valid = (rail[a] > 0) & (rail[a] == rail[b])
+        hu.append(nodes[a][valid])
+        hv.append(nodes[b][valid])
+        hg.append(np.full(valid.sum(), scale))
+    vu, vv, params = [], [], []
+    for ri, net in enumerate(rails, 1):
+        vias = [
+            _coerce_via_spec(v, i)
+            for i, v in enumerate(board.vias)
+            if v.net == net and v.start_layer in names and v.end_layer in names
+        ]
+        if not vias:
+            continue
+        u, v, meta = via_stencils(vias, names, copper.layer_z_mm, x, y, dx, dy, rail == ri, nodes)
+        vu.extend(u)
+        vv.extend(v)
+        for item in meta:
+            for seg in item.segments:
+                n = len(seg.u_cells)
+                params.extend([(item.via.drill_mm, seg.seg_len_m, item.via.plating_m, 1 / n)] * n)
+
+    # Each gap is stamped exactly once. The middle conductor is common to both cavities.
+    all_nodes = np.where(rail > 0, nodes, copper.cell_id)
+    cu, cv, cf, loss, pairs = [], [], [], [], []
+    for li, (h, er, td) in enumerate(gaps):
+        both = (all_nodes[li] >= 0) & (all_nodes[li + 1] >= 0)
+        area = dx * dy * 1e-6
+        c = EPS_0 * er * area / h if capacitance else 0.0
+        if c:
+            cu.extend(all_nodes[li][both])
+            cv.extend(all_nodes[li + 1][both])
+            cf.extend([c] * int(both.sum()))
+            loss.extend([td] * int(both.sum()))
+        if both.any():
+            nets = [gnd, *rails]
+            ids, counts = np.unique(rail[li : li + 2, both].T, axis=0, return_counts=True)
+            for (a, b), count in zip(ids, counts, strict=True):
+                pairs.append(
+                    dict(
+                        layers=[names[li], names[li + 1]],
+                        nets=[nets[a], nets[b]],
+                        gap_mm=h * 1e3,
+                        er=er,
+                        tan_delta=td,
+                        cells=int(count),
+                        capacitance_pf=float(count * c * 1e12),
+                        loop_nh_per_square=MU_0 * h * 1e9,
+                    )
+                )
+    return PlaneStack(
+        rails,
+        rail,
+        nodes,
+        coords,
+        np.concatenate(hu),
+        np.concatenate(hv),
+        np.concatenate(hg),
+        np.asarray(vu, int),
+        np.asarray(vv, int),
+        np.asarray(params, float).reshape(-1, 4).T,
+        np.asarray(cu, int),
+        np.asarray(cv, int),
+        np.asarray(cf),
+        np.asarray(loss),
+        pairs,
+    )
+
+
+def plane_inductance_matrix_h(gaps_m: np.ndarray) -> np.ndarray:
+    """Local sheet partial L from gap energy. Differential pairs see exactly mu0 * h.
+
+    In each gap the infinite-sheet field is (sum above - sum below)/2 per unit width.
+    For unbalanced current close the external field one stack height on either side.
+    This explicit common-mode approximation cancels from every balanced loop.
+    """
+    h = np.asarray(gaps_m, float)
+    signs = np.where(np.arange(len(h) + 1) <= np.arange(len(h))[:, None], 0.5, -0.5)
+    return MU_0 * ((signs.T * h) @ signs + 0.5 * h.sum())
+
+
+@dataclass(slots=True)
+class SheetCoupling:
+    """Precomputed parallel edge groups. Only tiny per-stack matrices vary with frequency."""
+
+    groups: list[tuple[np.ndarray, np.ndarray, np.ndarray]]
+    i: np.ndarray
+    j: np.ndarray
+    stamp_u: np.ndarray
+    stamp_v: np.ndarray
+
+    @classmethod
+    def build(cls, coords, u, v, geom, gaps):
+        # A column is identified by grid position and edge direction. Group
+        # parallel faces in NumPy so setup doesn't allocate a tuple per face.
+        layer, row, col = coords[u].T
+        stride = int(col.max(initial=0)) + 1
+        site = (row.astype(np.int64) * stride + col) * 2 + (coords[v, 2] == col)
+        order = np.lexsort((layer, site))
+        start = np.flatnonzero(np.r_[True, np.diff(site[order]) != 0])
+        counts = np.diff(np.r_[start, len(order)])
+        stacks, ii, jj = [], [], []
+        z = np.cumsum([0.0, *gaps])
+        for size in np.unique(counts[counts > 1]):
+            parallel = order[start[counts == size, None] + np.arange(size)]
+            levels = layer[parallel]
+            a, b = np.triu_indices(size, 1)
+            # Identical layer sequences share a single dense impedance inverse.
+            if np.all(levels == levels[0]):
+                groups = [parallel]
+            else:
+                _, labels = np.unique(levels, axis=0, return_inverse=True)
+                groups = [parallel[labels.ravel() == k] for k in range(labels.max() + 1)]
+            for edges in groups:
+                ii.append(edges[:, a].ravel())
+                jj.append(edges[:, b].ravel())
+                distance = np.diff(z[layer[edges[0]]])
+                stacks.append((edges, np.sqrt(geom[edges]), plane_inductance_matrix_h(distance)))
+        i = np.concatenate(ii) if ii else np.empty(0, int)
+        j = np.concatenate(jj) if jj else np.empty(0, int)
+        return cls(
+            stacks,
+            i,
+            j,
+            np.concatenate([u[i], v[i], u[i], v[i]]),
+            np.concatenate([u[j], v[j], v[j], u[j]]),
+        )
+
+    def admittance(self, omega, internal, layer, y_diag):
+        """Invert Z per stack, with width correction by symmetric congruence."""
+        mutual = []
+        for edges, scale, inductance in self.groups:
+            z = np.diag(internal[layer[edges[0]]]) + 1j * omega * inductance
+            y = np.linalg.inv(z)
+            y_diag[edges] = scale**2 * y.diagonal()
+            a, b = np.triu_indices(len(y), 1)
+            mutual.append((scale[:, a] * scale[:, b] * y[a, b]).ravel())
+        return np.concatenate(mutual) if mutual else np.empty(0, complex)
+
+    def currents(self, diag, mutual, drop):
+        currents = diag[:, None] * drop
+        if len(mutual):
+            np.add.at(currents, self.i, mutual[:, None] * drop[self.j])
+            np.add.at(currents, self.j, mutual[:, None] * drop[self.i])
+        return currents

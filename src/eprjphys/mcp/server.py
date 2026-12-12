@@ -1750,6 +1750,7 @@ def bundle_to_compact_dict(
             sort_key=crossing_sort_key,
         )
         rp_block: dict[str, Any] = {
+            "evidence": rp.evidence,
             "scanned_nets": len(rp.scanned_nets),
             "total_crossings": len(rp.crossings),
             "passed": rp.passed,
@@ -1759,6 +1760,7 @@ def bundle_to_compact_dict(
                     "layer": c.layer,
                     "ref_layer": c.ref_layer,
                     "kind": c.kind.value,
+                    "local_return": c.field_result or None,
                     "length_mm": quantize_float(c.length_mm, PREC_MM),
                     "suggested_stitching_via_mm": [
                         quantize_float(c.suggested_stitching_via_mm[0], PREC_MM),

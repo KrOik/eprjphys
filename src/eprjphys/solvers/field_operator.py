@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 from scipy.sparse import coo_matrix, csc_matrix, csr_matrix
 from scipy.sparse.linalg import LinearOperator, gmres, splu
@@ -139,11 +141,11 @@ class BranchResponse:
     Dirichlet data the caller supplies the fixed contribution to the branch drop.
     """
 
-    def __init__(self, matrix: csr_matrix, rhs: np.ndarray) -> None:
+    def __init__(self, matrix, rhs, *, inverse: Callable | None = None, base=None) -> None:
         self.matrix = matrix.tocsc()
         self.rhs = rhs.reshape(matrix.shape[0], -1)
-        self._lu = splu(self.matrix)
-        self.base = self._lu.solve(self.rhs)
+        self._solve = inverse if inverse is not None else splu(self.matrix).solve
+        self.base = self._solve(self.rhs) if base is None else base
         if not np.all(np.isfinite(self.base)):
             raise RebuildRequiredError("The baseline solve is not finite.")
         self.base.setflags(write=False)
@@ -178,7 +180,7 @@ class BranchResponse:
             signs = np.concatenate((np.ones(u_free.sum()), -np.ones(v_free.sum())))
             incidence = coo_matrix((signs, (rows, cols)), shape=(n, k)).tocsr()
             changed = self.matrix + incidence.multiply(delta) @ incidence.T
-            preconditioner = LinearOperator((n, n), matvec=self._lu.solve, dtype=x.dtype)
+            preconditioner = LinearOperator((n, n), matvec=self._solve, dtype=x.dtype)
             drop = differences(x)
             if offset is not None:
                 drop += offset[:, None]
@@ -203,7 +205,7 @@ class BranchResponse:
                 # W = A^-1 B. Cache only the most recent candidate footprint.
                 incidence = np.zeros((n, k), dtype=x.dtype)
                 scatter(incidence, np.eye(k, dtype=x.dtype))
-                self._responses = self._lu.solve(incidence)
+                self._responses = self._solve(incidence)
                 self._last_pairs = pairs
             w = self._responses
             assert w is not None

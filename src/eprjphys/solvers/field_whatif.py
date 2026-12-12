@@ -14,7 +14,6 @@ from eprjphys.core.units import CU_ALPHA_20C
 from eprjphys.solvers.dc_ir_core import CachedDCIRModel
 from eprjphys.solvers.field_operator import AdmittancePattern, BranchResponse, RebuildRequiredError
 from eprjphys.solvers.gnd_return import (
-    _LEAKAGE_S,
     GndReturnScanConfig,
     _build_frequency_pattern,
     _frequency_system,
@@ -31,6 +30,7 @@ from eprjphys.solvers.mesh_25d import (
     _CachedViaMeta,
     via_stencils,
 )
+from eprjphys.solvers.return_linear import preview_inverse
 from eprjphys.solvers.return_path import BoardReturnPathCrossing
 
 
@@ -231,7 +231,7 @@ class ReturnStudy:
                     f_srf = cap.srf_hz
                     if setup.cfg.f_min_hz <= f_srf <= setup.cfg.f_max_hz:
                         srf_extras.append(f_srf)
-            srf_extras = sorted(set(round(f, -2) for f in srf_extras))[:6]
+            srf_extras = sorted(set(srf_extras))[:6]
             if setup.cfg.cursor_freq_hz is not None and setup.cfg.cursor_freq_hz > 0.0:
                 srf_extras.append(float(setup.cfg.cursor_freq_hz))
             freqs = tuple(
@@ -339,7 +339,8 @@ class ReturnStudy:
             setup.cfg,
             pattern=pattern,
         )
-        entry = (system.fixed, BranchResponse(system.matrix, system.rhs))
+        inverse = preview_inverse(pattern, system.matrix, system.weights)
+        entry = (system.fixed, BranchResponse(system.matrix, system.rhs, inverse=inverse))
         self._systems[key] = entry
         return entry
 
@@ -410,15 +411,15 @@ class ReturnStudy:
         else:
             u, v = via_u, via_v
 
+        pattern = self._pattern_for(freq)
+        if pattern.gauges and np.any(pattern.floating[np.r_[u, v]]):
+            raise RebuildRequiredError("Edit changes a floating component's reference.")
         voltage, residual = response.evaluate(
             np.where(fixed[u], -1, u),
             np.where(fixed[v], -1, v),
             delta,
         )
         baseline = response.base
-        for field in (baseline, voltage):
-            if _LEAKAGE_S * np.max(np.sum(np.abs(field), axis=0)) > 1e-4:
-                raise RebuildRequiredError("Excessive artificial leakage in return model.")
         return ReturnPreview(
             freq,
             self._aggressor_ids,

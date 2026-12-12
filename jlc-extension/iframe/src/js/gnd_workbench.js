@@ -17,7 +17,8 @@
       consoleTab: 'aggressors', // 'aggressors' | 'victims' | 'decaps'
       viewMode: 'grid', // 'grid' | 'group1' | 'group2' | 'group3' | 'group4' | 'matrix'
       group1Sub: 'dual', // 'dual' | 'layers' | 'components'
-      group3Sub: 'spectrum', // 'spectrum' | 'tr_sweep'
+      group3Sub: 'time',
+      waveIndex: 0,
       group4Sub: 'voltage', // 'voltage' | 'current'
       busy: false,
       identifiedToken: null,
@@ -277,7 +278,7 @@
             '<div class="gnd-port-meta mono">' + escapeHtml(a.layer + ' (' + fmtNum(a.x_mm, 1) + ', ' + fmtNum(a.y_mm, 1) + ' mm)') + (a.reason ? ' · ' + escapeHtml(a.reason) : '') + '</div>' +
             '<div class="gnd-port-params">' +
               '<label class="gnd-mini-field"><span>波形</span><select class="gnd-agg-wf" data-idx="' + idx + '">' +
-                '<option value="trapezoid"' + (a.waveform === 'trapezoid' ? ' selected' : '') + '>开关脉冲包络</option>' +
+                '<option value="trapezoid"' + (a.waveform === 'trapezoid' ? ' selected' : '') + '>梯形开关脉冲</option>' +
                 '<option value="unit_ac"' + (a.waveform === 'unit_ac' ? ' selected' : '') + '>单位扫频 (平谱)</option>' +
                 '<option value="single_tone"' + (a.waveform === 'single_tone' ? ' selected' : '') + '>单频正弦</option>' +
               '</select></label>' +
@@ -408,6 +409,9 @@
                 '<div class="gnd-port-meta mono">' +
                   escapeHtml(c.power_net + ' ↔ ' + c.gnd_net + ' · ESL ' + fmtNum(c.esl_nh, 2) + ' nH · ESR ' + fmtNum(c.esr_mohm, 1) + ' mΩ · (' + fmtNum(c.x_mm, 1) + ', ' + fmtNum(c.y_mm, 1) + ' mm)') +
                 '</div>' +
+                '<div class="gnd-port-meta">' + (c.mounting_area_mm2 > 0
+                  ? '安装回路 ' + fmtNum(c.mounting_area_mm2, 3) + ' mm² · ESL 已计入安装增量 ' + fmtNum(c.mounting_esl_nh, 3) + ' nH'
+                  : '未提取安装回路，使用给定 ESL') + '</div>' +
                 '<div class="gnd-decap-edit-row">' +
                   '<span class="field-label">试算容值(nF)</span>' +
                   '<input type="number" step="1" min="0" class="gnd-decap-nf-input" data-ref="' + escapeHtml(c.refdes) + '" value="' + escapeHtml(curNf) + '" />' +
@@ -909,7 +913,21 @@
               '</div>'
             ).join('');
 
-        host.innerHTML = '<div class="gnd-matrix-wrap">' +
+        const local = res.local_returns || [];
+        const localHtml = !local.length ? '' : '<section><h3 class="gnd-pane-title">局部回流 · 单颗缝合孔试算（正值表示下降）</h3>' +
+          '<table class="gnd-table"><thead><tr><th>信号与候选孔 (mm)</th><th>频率</th><th>等效 L (nH)</th><th>局部 |Z21| (mΩ)</th><th>位移电流 (mA/A)</th></tr></thead><tbody>' +
+          local.map((r) => {
+            const change = (key, delta) => !r.before ? '—' : fmtNum(r.before[key], 3) +
+              (r.after ? ' → ' + fmtNum(r.after[key], 3) + (delta == null ? '' : ' (Δ ' + fmtNum(delta, 3) + ')') : '');
+            return '<tr><td>' + escapeHtml(r.net + ' · ' + r.layer) + '<br>' +
+              (r.suggested_stitching_via_mm || []).map((x) => fmtNum(x, 2)).join(', ') +
+              (r.reason ? '<br>无法比较 · ' + escapeHtml(r.reason) : '') + '</td><td>' +
+              fmtNum(r.frequency_hz / 1e6, 3) + ' MHz</td><td>' + change('loop_nh', r.saved_loop_nh) +
+              (r.before && r.before.loop_nh < 0 ? '（容性）' : '') + '</td><td>' +
+              change('transfer_mohm', r.saved_transfer_mohm) + '</td><td>' +
+              change('displacement_ma_per_a') + '</td></tr>';
+          }).join('') + '</tbody></table></section>';
+        host.innerHTML = '<div class="gnd-matrix-wrap">' + localHtml +
           '<section><h3 class="gnd-pane-title">攻击源 × 敏感端公共阻抗与地弹耦合矩阵</h3>' + matHtml + '</section>' +
           '<section><h3 class="gnd-pane-title">自动诊断与降噪建议</h3>' + findHtml + '</section>' +
         '</div>';
@@ -1033,7 +1051,22 @@
       const minBudget = vicSeries.length
         ? Math.min.apply(null, vicSeries.map((s) => Number(s.budget_mv || 25)))
         : null;
-      const g3Html = gndState.group3Sub === 'tr_sweep'
+      const waves = (res.time_domain && res.time_domain.waveforms) || [];
+      const wave = waves[gndState.waveIndex] || waves[0];
+      const sub3 = !wave && gndState.group3Sub === 'time' ? 'spectrum' : gndState.group3Sub;
+      const g3Html = sub3 === 'time'
+        ? '<select aria-label="地弹波形端口对" id="gndWavePair">' +
+          waves.map((w, i) => '<option value="' + i + '"' + (w === wave ? ' selected' : '') + '>' + escapeHtml(w.label) + '</option>').join('') +
+          '</select>' + GndCharts.render({
+            chartId: 'gnd_bounce_time', ariaLabel: '单周期带限地弹波形',
+            xValues: wave.time_ns, xScale: 'linear', xFormat: 'num', xUnit: '时间 (ns)',
+            yScale: 'linear', yUnit: 'mV', width: chartW, height: chartH, interactiveFreq: false,
+            cursorIndex: wave.time_ns.indexOf(wave.peak_time_ns),
+            series: [{ id: 'v_bounce', label: '峰值处地弹', values: wave.v_bounce_mv }],
+          }) + '<div class="gnd-port-meta mono">|峰值| ' + fmtNum(wave.peak_abs_mv, 3) +
+          ' mV @ ' + fmtNum(wave.peak_time_ns, 3) + ' ns · 峰峰值 ' + fmtNum(wave.peak_to_peak_mv, 3) +
+          ' mV · ' + fmtNum(wave.bandwidth_hz / 1e6, 2) + ' MHz' + (wave.includes_dc ? ' · 含直流' : ' · 仅交流') + '</div>'
+        : sub3 === 'tr_sweep'
         ? GndCharts.render({
             chartId: 'gnd_tr_sweep',
             ariaLabel: '脉冲边沿上升时间 t_r 参数扫描曲线',
@@ -1072,9 +1105,10 @@
       const card3 =
         '<article class="gnd-curve-card">' +
           '<div class="gnd-curve-head">' +
-            '<span class="gnd-curve-title">组3 · 噪声注入敏感端地弹 V_noise(f) &amp; 边沿 t_r 扫描</span>' +
+            '<span class="gnd-curve-title">组3 · 敏感端地弹</span>' +
             '<div class="gnd-curve-actions">' +
-              '<button type="button" class="gnd-subtab' + (gndState.group3Sub === 'spectrum' ? ' active' : '') + '" data-g3sub="spectrum">地弹频谱</button>' +
+              (wave ? '<button type="button" class="gnd-subtab' + (sub3 === 'time' ? ' active' : '') + '" data-g3sub="time">时域波形</button>' : '') +
+              '<button type="button" class="gnd-subtab' + (sub3 === 'spectrum' ? ' active' : '') + '" data-g3sub="spectrum">地弹频谱</button>' +
               '<button type="button" class="gnd-subtab' + (gndState.group3Sub === 'tr_sweep' ? ' active' : '') + '" data-g3sub="tr_sweep">t_r 扫描</button>' +
               '<button type="button" class="btn btn-xs" data-focus-view="' + (gndState.viewMode === 'group3' ? 'grid' : 'group3') + '">' + (gndState.viewMode === 'group3' ? '还原' : '放大') + '</button>' +
             '</div>' +
@@ -1125,6 +1159,11 @@
 
       host.innerHTML = '<div class="gnd-charts-grid' + (isSingle ? ' single-focus' : '') + '">' + cardsHtml + '</div>';
 
+      const pair = $('gndWavePair');
+      if (pair) pair.addEventListener('change', () => {
+        gndState.waveIndex = Number(pair.value);
+        renderCurveCards();
+      });
       // Bind card sub-toggles & zoom buttons
       host.querySelectorAll('[data-g1sub]').forEach((b) => {
         b.addEventListener('click', () => { gndState.group1Sub = b.getAttribute('data-g1sub'); renderCurveCards(); });
@@ -1255,6 +1294,8 @@
         if (body.board_token !== state.boardToken) return null;
         resetReturnStudyPreview();
         gndState.scanResult = data;
+        const waves = (data.time_domain && data.time_domain.waveforms) || [];
+        gndState.waveIndex = waves.reduce((best, w, i) => w.peak_abs_mv > waves[best].peak_abs_mv ? i : best, 0);
         gndState.portsDirty = false;
         gndState.cursorIndex = (data.markers && data.markers.default_cursor_index != null)
           ? Number(data.markers.default_cursor_index)
@@ -1277,6 +1318,13 @@
     function exportCsv() {
       const res = gndState.scanResult;
       if (!res || !Array.isArray(res.frequencies_hz)) return;
+      const waves = (res.time_domain && res.time_domain.waveforms) || [];
+      if (gndState.group3Sub === 'time' && gndState.viewMode === 'group3' && waves.length) {
+        const wave = waves[gndState.waveIndex] || waves[0];
+        const lines = ['time_ns,v_bounce_mv'].concat(wave.time_ns.map((t, i) => t + ',' + wave.v_bounce_mv[i]));
+        downloadTextBlob(lines.join('\n') + '\n', 'eprjphys_ground_bounce.csv', 'text/csv;charset=utf-8');
+        return;
+      }
       const freqs = res.frequencies_hz;
       const ls = (res.curves && res.curves.layer_share) || {};
       const ic = (res.curves && res.curves.impedance_components) || {};
@@ -1287,6 +1335,11 @@
       for (const s of (ls.layer_series || [])) cols.push({ name: s.label + '(%)', vals: s.values });
       for (const s of (ls.shunt_series || [])) cols.push({ name: s.label + '(%)', vals: s.values });
       for (const s of (ic.series || [])) cols.push({ name: s.label + '(mOhm)', vals: s.values });
+      for (const p of (tz.complex_pairs || [])) {
+        const key = p.aggressor_id + '→' + p.victim_id;
+        cols.push({ name: 'Re Z21 ' + key + '(mOhm)', vals: p.real_mohm });
+        cols.push({ name: 'Im Z21 ' + key + '(mOhm)', vals: p.imag_mohm });
+      }
       for (const s of (tz.series || [])) cols.push({ name: s.label + '(mOhm)', vals: s.values_mohm });
       for (const s of (nc.victim_series_mv || [])) cols.push({ name: '地弹_' + s.label + '(mV)', vals: s.values });
 
