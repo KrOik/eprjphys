@@ -807,7 +807,7 @@ def translate_bridge_error(
         raw_msg = str(exc)
         etype = "BridgeError"
 
-    low = raw_msg.lower()
+    low = raw_msg[:4096].lower()
     code = error_code
     title = user_title
     msg = user_message
@@ -815,7 +815,17 @@ def translate_bridge_error(
     rec = recoverable
 
     if code is None:
-        if etype == "BoardTokenNotFoundError" or "board_token" in low:
+        if (
+            "no open project" in low
+            or "no active project" in low
+            or "no open pcb" in low
+            or "no active pcb" in low
+            or "no active document" in low
+            or "未打开工程" in raw_msg[:4096]
+            or "未打开 pcb" in low
+        ):
+            code = "NO_OPEN_PROJECT"
+        elif etype == "BoardTokenNotFoundError" or "board_token" in low:
             code = "BOARD_TOKEN_NOT_FOUND"
         elif isinstance(exc, OverflowError) or status == 413 or "exceeds limit" in low:
             code = "PAYLOAD_TOO_LARGE"
@@ -859,6 +869,15 @@ def translate_bridge_error(
             code = "SOLVER_ERROR"
 
     defaults: dict[str, tuple[str, str, list[str], bool]] = {
+        "NO_OPEN_PROJECT": (
+            "尚未打开工程或 PCB",
+            "请先在嘉立创 EDA 中打开一个工程并切换到 PCB 页面，然后再进行同步或检查。",
+            [
+                "在嘉立创 EDA 中打开目标工程的 PCB 文档后，切回插件面板即可自动同步",
+                "也可点击「打开文件…」直接导入本地 .epro2 / .epcb2 工程文件",
+            ],
+            True,
+        ),
         "BOARD_TOKEN_NOT_FOUND": (
             "工程缓存已过期",
             "当前板卡的临时缓存已失效（可能是本地引擎刚重启或切换了多个工程），请重新读取 PCB。",
@@ -943,9 +962,9 @@ def translate_bridge_error(
     }
 
     def_title, def_msg, def_hints, def_rec = defaults.get(code, defaults["SOLVER_ERROR"])
-    final_title = title or def_title
-    final_msg = msg or def_msg
-    final_hints = out_hints or def_hints
+    final_title = sanitize_error_text(title or def_title, max_chars=80)
+    final_msg = sanitize_error_text(msg or def_msg, max_chars=280)
+    final_hints = [sanitize_error_text(h, max_chars=200) for h in (out_hints or def_hints)][:6]
     final_rec = def_rec if rec is None else rec
 
     return {
@@ -956,7 +975,7 @@ def translate_bridge_error(
         "user_title": final_title,
         "user_message": final_msg,
         "hints": final_hints,
-        "technical_detail": sanitize_error_text(raw_msg),
+        "technical_detail": sanitize_error_text(raw_msg, max_chars=800),
         "recoverable": final_rec,
     }
 

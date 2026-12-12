@@ -176,9 +176,23 @@ def _replacement_prefixes(base: Path | None = None) -> list[tuple[str, str]]:
     return pairs
 
 
-def sanitize_error_text(msg: str, *, base: Path | None = None) -> str:
-    """Replace host-specific absolute directory prefixes and temp invoke names."""
-    text = str(msg)
+MAX_ERROR_SCAN_CHARS: int = 8192
+MAX_ERROR_TEXT_CHARS: int = 800
+
+
+def sanitize_error_text(
+    msg: str,
+    *,
+    base: Path | None = None,
+    max_chars: int | None = MAX_ERROR_TEXT_CHARS,
+) -> str:
+    """Replace host-specific absolute directory prefixes, temp invoke names, and bound length."""
+    raw = str(msg)
+    orig_len = len(raw)
+    # Slice before regex substitution so oversized class dumps or parser errors cannot stall regexes.
+    text = raw[:MAX_ERROR_SCAN_CHARS] if orig_len > MAX_ERROR_SCAN_CHARS else raw
+    # Strip NUL / non-printable control characters except tab and newline.
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
     flags = re.IGNORECASE if os.name == "nt" else 0
     for prefix, token in _replacement_prefixes(base=base):
         pattern = re.compile(re.escape(prefix), flags)
@@ -190,6 +204,10 @@ def sanitize_error_text(msg: str, *, base: Path | None = None) -> str:
         text,
     )
     text = _TMP_INVOKE_JS_RE.sub("lceda_invoke_<tmp>.js", text)
+    if max_chars is not None and max_chars > 0:
+        if len(text) > max_chars or orig_len > MAX_ERROR_SCAN_CHARS:
+            kept = text[:max_chars].rstrip()
+            return f"{kept}…（已截断，原长 {orig_len} 字符）"
     return text
 
 
