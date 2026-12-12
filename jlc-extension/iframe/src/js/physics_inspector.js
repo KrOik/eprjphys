@@ -115,7 +115,7 @@
   function renderEmptyOnboarding(body) {
     const engine = state.connected
       ? '<details><summary>✓ 本地引擎已连接</summary>面板可运行 PCB 检查。</details>'
-      : '<div>连接引擎 · ' + escapeHtml(SERVE_START_CMD) + ' 面板每 2 秒自动重试。</div>';
+      : '<div><button type="button" class="btn btn-xs" id="engineGuide">配置本地引擎</button> · 可使用离线包</div>';
     const pcb = state.boardToken
       ? '<details><summary>✓ 已读取 PCB</summary>' + escapeHtml(state.filename) + '</details>'
       : '<div>读取 PCB · 在嘉立创 EDA 打开 PCB，面板会自动读取。也可以直接打开内置示例板。</div>';
@@ -128,6 +128,7 @@
         (!state.boardToken ? '<button id="btnOpenBuiltinDemo" type="button" class="btn btn-xs"' +
           (state.connected ? '' : ' disabled title="等待引擎连接"') + '>打开示例板</button>' : ''),
     }) + sampleImportHtml();
+    if ($('engineGuide')) $('engineGuide').onclick=EngineController.open;
     const demo = $('btnOpenBuiltinDemo');
     if (demo) demo.addEventListener('click', handleOpenBuiltinDemo);
     bindSampleImport(body);

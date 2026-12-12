@@ -1,0 +1,190 @@
+"""One engine per endpoint. Client lifetime is independent of board routing."""
+
+import contextlib
+import ctypes
+import hashlib
+import os
+import threading
+import time
+import uuid
+from collections import Counter
+from pathlib import Path
+
+import psutil
+
+
+@contextlib.contextmanager
+def startup_lock(port):
+    if os.name != "nt":
+        yield
+        return
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.restype = wintypes.HANDLE
+    kernel.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    user = hashlib.sha256(psutil.Process().username().lower().encode()).hexdigest()[:20]
+    handle = kernel.CreateMutexW(None, False, f"Local\\EprjPhys-{user}-{port}")
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    handle = wintypes.HANDLE(handle)
+    try:
+        if kernel.WaitForSingleObject(handle, 30000) not in (0, 128):
+            raise TimeoutError("Engine startup lock timed out")
+        try:
+            yield
+        finally:
+            kernel.ReleaseMutex(handle)
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def _session(pid):
+    value = ctypes.c_ulong()
+    if not ctypes.windll.kernel32.ProcessIdToSessionId(pid, ctypes.byref(value)):
+        raise OSError("Session unavailable")
+    return value.value
+
+
+class Host:
+    def __init__(self, proc):
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        handle = kernel.OpenProcess(0x101000, False, proc.pid)
+        if not handle:
+            raise OSError("Host unavailable")
+        self.handle = wintypes.HANDLE(handle)
+        self.kernel = kernel
+        self.proc = proc
+        if not self.alive():
+            self.close()
+            raise OSError("Host replaced")
+
+    def alive(self):
+        return self.kernel.WaitForSingleObject(self.handle, 0) == 258 and self.proc.is_running()
+
+    def close(self):
+        self.kernel.CloseHandle(self.handle)
+
+
+def identify_host(peer_port, server_port):
+    """Resolve the actual loopback peer. Never accept a PID from a request."""
+    if os.name != "nt":
+        return None
+    with contextlib.suppress(OSError, psutil.Error, StopIteration):
+        pid = next(
+            c.pid
+            for c in psutil.net_connections("tcp4")
+            if c.pid
+            and c.laddr.port == peer_port
+            and c.raddr
+            and c.raddr.port == server_port
+            and c.laddr.ip == "127.0.0.1"
+        )
+        proc = psutil.Process(pid)
+        me = psutil.Process()
+        exe = Path(proc.exe())
+        if exe.name.lower() != "lceda-pro.exe" or not exe.is_file():
+            return None
+        for candidate in [proc, *proc.parents()]:
+            if Path(candidate.exe()) != exe or candidate.username() != me.username():
+                break
+            if _session(candidate.pid) != _session(me.pid):
+                break
+            if not any(a.startswith("--type=") for a in candidate.cmdline()):
+                return Host(candidate)
+    return None
+
+
+class Lifecycle:
+    def __init__(self, managed=False, clock=time.monotonic):
+        self.lock = threading.RLock()
+        self.clock = clock
+        self.started = clock()
+        self.instance = uuid.uuid4().hex
+        self.managed = managed
+        self.clients = {}
+        self.hosts = {}
+        self.idle = None
+        self.deadline = self.started + 60
+        self.stopping = False
+        self.draining = False
+        self.active = 0
+        self.expired = set()
+
+    def _expire(self):
+        now = self.clock()
+        for pid, host in list(self.hosts.items()):
+            if not host.alive():
+                host.close()
+                del self.hosts[pid]
+                for key, (_, _, owner) in list(self.clients.items()):
+                    if owner == pid:
+                        self.expired.add(key)
+                        del self.clients[key]
+        for key, (kind, expiry, _) in list(self.clients.items()):
+            if expiry <= now:
+                if kind != "cli":
+                    self.expired.add(key)
+                del self.clients[key]
+
+    def touch(self, key, kind, peer=None, release=False):
+        if kind not in {"eda", "mcp", "cli"} or not key or len(key) > 128:
+            raise ValueError("Invalid lifecycle client")
+        with self.lock:
+            self._expire()
+            self.expired.discard(key)
+            if release:
+                self.clients.pop(key, None)
+                return
+            if self.stopping or len(self.clients) >= 512 and key not in self.clients:
+                raise ValueError("Engine unavailable")
+            pid = self.clients.get(key, (None, None, None))[2]
+            if kind == "eda" and peer and key not in self.clients:
+                host = identify_host(*peer)
+                if host:
+                    pid = host.proc.pid
+                    if pid in self.hosts:
+                        host.close()
+                    else:
+                        self.hosts[pid] = host
+            now = self.clock()
+            self.clients[key] = kind, now + 60, pid
+            self.idle = None
+            self.deadline = now + 60 if kind == "eda" and not pid else now
+
+    def retire(self, busy):
+        with self.lock:
+            self._expire()
+            if not self.managed or self.stopping or self.draining:
+                return False
+            if self.clients or self.hosts or self.active or busy:
+                self.idle = None
+                return False
+            now = self.clock()
+            if self.idle is None:
+                self.idle = now
+            self.stopping = now >= max(self.deadline, self.idle + 10)
+            return self.stopping
+
+    def snapshot(self):
+        with self.lock:
+            self._expire()
+            counts = Counter(v[0] for v in self.clients.values())
+            return dict(
+                instance_id=self.instance,
+                protocol_version=1,
+                capabilities=["leases", "jobs", "managed-start"],
+                lifecycle_state="DRAINING" if self.draining or self.stopping else "READY",
+                ownership="managed" if self.managed else "manual",
+                uptime_s=int(self.clock() - self.started),
+                clients={**counts, "hosts": len(self.hosts)},
+            )
+
+    def close(self):
+        with self.lock:
+            for host in self.hosts.values():
+                host.close()
+            self.hosts.clear()

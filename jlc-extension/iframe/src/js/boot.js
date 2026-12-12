@@ -397,63 +397,36 @@
     }
   }
 
-  let engineProbe = null;
-  function probeEngineAndAutoLoad(opts) {
-    if (engineProbe) return engineProbe;
-    const o = opts || {};
-    engineProbe = bridgeRequest('/health', 'GET', null, { timeoutMs: o.timeoutMs || 2000 })
-      .then((data) => {
-        const buildSuffix = data.build_stamp ? ' · ' + data.build_stamp : '';
-        applyDefaultOwnerFromHealth(data);
-        setConnStatus(true, '已连接 v' + (data.version || '0.1.0') + buildSuffix, data);
-        if (data && typeof data.ota_revision === 'string' && data.ota_revision.trim()) {
-          const nextOtaRev = data.ota_revision.trim();
-          if (nextOtaRev !== state.lastHealthOtaRevision) {
-            state.lastHealthOtaRevision = nextOtaRev;
-            otaController.check().catch(() => {});
-          }
-        }
-        bridgeRequest('/api/v1/metrics/catalog', 'GET', null, { timeoutMs: 6000 })
-          .then((cat) => AppStore.setMetricCatalog(cat))
-          .catch(() => { /* keep built-in fallback catalog */ });
-        if (hasEda()) {
-          // Auto-read and auto-check on open/switch is enabled by default (configurable in settings).
-          autoLoadOpenPcbIfReady({
-            auto: true,
-            silent: Boolean(o.silent),
-            autoAnalyze: Boolean(state.autoAnalyzeOnLoad),
-          });
-        } else if (state.vcs && state.vcs.repoRoot) {
-          vcsRefreshAll({ silent: true });
-        }
-        return data;
-      })
-      .catch(() => {
-        if (state.connected || !o.silent) setConnStatus(false, '未连接');
-        return null;
-      })
-      .finally(() => { engineProbe = null; });
-    return engineProbe;
-  }
+  function onEngineReady(data) {
+    applyDefaultOwnerFromHealth(data);
 
-  window.addEventListener('focus', () => {
-    const now = Date.now();
-    if (now - (state.lastFocusCheckMs || 0) < 3000) return;
-    state.lastFocusCheckMs = now;
-    if (!state.connected) {
-      probeEngineAndAutoLoad({ silent: true });
-    } else if (hasEda()) {
+    if (data && typeof data.ota_revision === 'string' && data.ota_revision.trim()) {
+      const nextOtaRev = data.ota_revision.trim();
+      if (nextOtaRev !== state.lastHealthOtaRevision) {
+        state.lastHealthOtaRevision = nextOtaRev;
+        otaController.check().catch(() => {});
+      }
+    }
+    bridgeRequest('/api/v1/metrics/catalog', 'GET', null, { timeoutMs: 6000 })
+      .then((cat) => AppStore.setMetricCatalog(cat))
+      .catch(() => { /* keep built-in fallback catalog */ });
+    if (hasEda()) {
+      // Auto-read and auto-check on open/switch is enabled by default (configurable in settings).
       autoLoadOpenPcbIfReady({
         auto: true,
-        onlyOnChange: Boolean(state.boardToken),
-        silent: false,
+        silent: true,
         autoAnalyze: Boolean(state.autoAnalyzeOnLoad),
       });
+    } else if (state.vcs && state.vcs.repoRoot) {
+      vcsRefreshAll({ silent: true });
     }
+  }
+  window.addEventListener('focus', () => {
+    if (!state.connected) EngineController.retryNow();
+    else if (hasEda()) autoLoadOpenPcbIfReady({
+      auto:true,onlyOnChange:Boolean(state.boardToken),silent:true,
+      autoAnalyze:Boolean(state.autoAnalyzeOnLoad)
+    });
   });
-
-  probeEngineAndAutoLoad({ silent: false, timeoutMs: 10000 });
-  setInterval(() => {
-    if (!state.connected) probeEngineAndAutoLoad({ silent: true });
-  }, 2000);
+  EngineController.init();
 })();

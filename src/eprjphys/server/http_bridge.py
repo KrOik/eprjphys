@@ -248,6 +248,10 @@ from eprjphys.vcs.store import (
 )
 from eprjphys.vcs.visual_diff import render_visual_diff_html
 
+from .jobs import JobRejectedError, Scheduler
+from .lifecycle import Lifecycle
+from .managed import Runtime, service
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
@@ -4145,7 +4149,10 @@ class BridgeServer(ThreadingHTTPServer):
         self._shutdown_scheduled: bool = False
         self._recent_timings: deque[dict[str, Any]] = deque(maxlen=MAX_RECENT_TIMINGS)
 
+        self.life = Lifecycle(os.environ.get("EPRJPHYS_MANAGED")=="1")
+        self.scheduler=Scheduler()
         super().__init__(server_address, _BridgeRequestHandler)
+        self.runtime=Runtime(self)
         with contextlib.suppress(Exception):
             self.telemetry_tracker.start_background_worker()
 
@@ -4172,7 +4179,14 @@ class BridgeServer(ThreadingHTTPServer):
         super().shutdown()
         self._stop_telemetry_worker()
 
+    def service_actions(self):
+        super().service_actions()
+        service(self)
+
     def server_close(self) -> None:
+        if hasattr(self,"runtime"):
+            self.runtime.close()
+        self.life.close()
         self._stop_telemetry_worker()
         super().server_close()
 
@@ -4205,7 +4219,9 @@ class BridgeServer(ThreadingHTTPServer):
     def pending_requests_count(self) -> int:
         with self._state_lock:
             active_http = self._active_requests
-        return active_http + self.lease_manager.pending_count()
+        with self._ci_jobs_lock:
+            async_ci = sum(j.get("status") == "running" for j in self.ci_jobs.values())
+        return active_http + async_ci + self.lease_manager.pending_count()
 
     def has_uncertain_state(self) -> bool:
         return self.lease_manager.has_uncertain_peers()
@@ -5114,6 +5130,25 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             reset_timing_collector(token)
 
     def do_POST(self) -> None:
+        path = urlparse(self.path).path.rstrip("/")
+        life = self.server.life
+        control = (
+            path.startswith(("/api/v1/lifecycle/", "/api/v1/jobs/", "/api/v1/sessions/"))
+            or path == "/control/stop"
+        )
+        with life.lock:
+            if life.stopping or (life.draining and not control):
+                self.close_connection = True
+                self._send_json(503, {"ok": False, "error_code": "DRAINING"})
+                return
+            life.active += 1
+        try:
+            self._serve_post()
+        finally:
+            with life.lock:
+                life.active -= 1
+
+    def _serve_post(self) -> None:
         # /control/stop has its own stricter rule (any Origin -> CSRF_FORBIDDEN).
         if urlparse(self.path).path.rstrip("/") != "/control/stop" and (
             self._reject_disallowed_origin()
@@ -5154,7 +5189,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 status_code, payload = validate_stop_request(
                     self.headers,
                     active_plans=self.server.active_plans,
-                    pending_requests=self.server.pending_requests_count(),
+                    pending_requests=self.server.pending_requests_count()
+                    + max(0, self.server.life.active - 1),
                     has_uncertain=self.server.has_uncertain_state(),
                 )
                 obs_result = payload
@@ -5167,6 +5203,37 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 return
 
             body = self._read_body()
+
+            if path.startswith(("/api/v1/lifecycle/", "/api/v1/jobs/")):
+                if not is_loopback_host(self.client_address[0]) or session_id == "default":
+                    self._send_json(403, {"ok": False, "error_code": "LOCAL_CLIENT_REQUIRED"})
+                    return
+                data = self._decode_json_object(body, allow_empty=True)
+                if path == "/api/v1/jobs/cancel":
+                    jid = data.get("id")
+                    if not isinstance(jid, str) or not jid:
+                        raise BridgeValidationError("Missing job id")
+                    self._send_json(200, {"ok": self.server.scheduler.cancel(session_id, jid)})
+                    return
+                if path in {
+                    "/api/v1/lifecycle/register",
+                    "/api/v1/lifecycle/heartbeat",
+                    "/api/v1/lifecycle/release",
+                }:
+                    release = path.endswith("/release")
+                    self.server.life.touch(
+                        session_id,
+                        str(data.get("kind", "eda")),
+                        (self.client_address[1], self.server.server_address[1]),
+                        release,
+                    )
+                    if release:
+                        self.server.scheduler.cancel(session_id)
+                elif path != "/api/v1/jobs/list":
+                    self._send_json(404, {"ok": False})
+                    return
+                self._send_json(200, {"ok": True, **self._runtime_snapshot()})
+                return
 
             if path == "/api/v1/telemetry/ingest":
                 obs_result = self._handle_telemetry_ingest(body)
@@ -5181,7 +5248,30 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if path == "/mcp":
                 with self.server.track_active_request():
-                    obs_status, obs_result, obs_error_code = self._handle_mcp(body, query)
+                    try:
+                        rpc = json.loads(body)
+                    except ValueError:
+                        rpc = None
+                    if isinstance(rpc, dict) and rpc.get("method") == "tools/call":
+                        name = (
+                            str((rpc.get("params") or {}).get("name", ""))
+                            if isinstance(rpc.get("params"), dict)
+                            else ""
+                        )
+                        lane = (
+                            "write"
+                            if any(
+                                x in name
+                                for x in ("chronicle", "amend", "macro", "unsafe", "apply")
+                            )
+                            else "normal"
+                        )
+                        obs_status, obs_result, obs_error_code = self.server.scheduler.run(
+                            session_id, "CLI" if session_id.startswith("cli-") else "MCP",
+                            lambda: self._handle_mcp(body, query), lane
+                        )
+                    else:
+                        obs_status, obs_result, obs_error_code = self._handle_mcp(body, query)
                 return
 
             if path == "/api/v1/inspect":
@@ -5234,7 +5324,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if path in {"/api/v1/what-if", "/api/what-if"}:
                 with self.server.track_active_request(), collector.span("what_if"):
-                    payload = self._handle_what_if(body)
+                    payload = self.server.scheduler.run(
+                        session_id, "what_if", lambda: self._handle_what_if(body), "interactive"
+                    )
                     obs_result = {
                         "ok": True,
                         "net": payload.get("net"),
@@ -5253,7 +5345,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if path in {"/api/v1/impedance", "/api/impedance"}:
                 with self.server.track_active_request(), collector.span("scan_impedance"):
-                    payload = self._handle_impedance(body)
+                    payload = self.server.scheduler.run(
+                        session_id, "impedance", lambda: self._handle_impedance(body), "interactive"
+                    )
                     obs_result = {
                         "ok": True,
                         "scanned_nets_count": payload.get("scanned_nets_count"),
@@ -5282,7 +5376,12 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/v1/gnd-return/scan":
                 with self.server.track_active_request(), collector.span("gnd_return_scan"):
-                    payload = self._handle_gnd_return_scan(body)
+                    payload = self.server.scheduler.run(
+                        session_id,
+                        "gnd_return_scan",
+                        lambda: self._handle_gnd_return_scan(body),
+                        "interactive",
+                    )
                     obs_result = {
                         "ok": True,
                         "gnd_net": payload.get("gnd_net"),
@@ -5297,7 +5396,10 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 dc = path == "/api/v1/study/dc-via/preview"
                 stage = "dc_via_study_preview" if dc else "return_study_preview"
                 with self.server.track_active_request(), collector.span(stage):
-                    payload = self._handle_study_preview(body, dc=dc)
+                    payload = self.server.scheduler.run(
+                        session_id, stage, lambda: self._handle_study_preview(body, dc=dc),
+                        "interactive",
+                    )
                     if not payload["ok"]:
                         obs_status = "failed"
                         obs_error_code = payload["error_code"]
@@ -5312,7 +5414,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if path in {"/api/v1/recheck", "/api/recheck"}:
                 with self.server.track_active_request(), collector.span("recheck_board"):
-                    payload = self._handle_recheck(body)
+                    payload = self.server.scheduler.run(
+                        session_id, "recheck", lambda: self._handle_recheck(body), "interactive"
+                    )
                     obs_result = {
                         "ok": True,
                         "board_token_prefix": str(payload.get("board_token", ""))[:12],
@@ -5321,12 +5425,19 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if path in {"/api/v1/report/comparison", "/api/report/comparison"}:
                 with self.server.track_active_request(), collector.span("comparison_report"):
-                    obs_result = self._handle_report_comparison(body)
+                    obs_result = self.server.scheduler.run(
+                        session_id, "对比报告", lambda: self._handle_report_comparison(body)
+                    )
                 return
 
             if path in {"/api/v1/scan-rails", "/api/scan-rails"}:
                 with self.server.track_active_request(), collector.span("scan_rails"):
-                    payload = self._handle_scan_rails(body)
+                    payload = self.server.scheduler.run(
+                        session_id,
+                        "scan_rails",
+                        lambda: self._handle_scan_rails(body),
+                        "interactive",
+                    )
                     obs_result = {
                         "ok": True,
                         "scanned_count": payload.get("scanned_count"),
@@ -5369,14 +5480,21 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path in _VCS_CI_ROUTES:
-                obs_status, obs_result, obs_error, obs_error_code = self._dispatch_vcs_or_ci(
-                    path, body, collector
+                obs_status, obs_result, obs_error, obs_error_code = self.server.scheduler.run(
+                    session_id,
+                    "工程事务",
+                    lambda: self._dispatch_vcs_or_ci(path, body, collector),
+                    "write",
                 )
                 return
 
             obs_status = "failed"
             obs_error_code = "NOT_FOUND"
             self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown endpoint: {path}", "NotFound")
+        except JobRejectedError as exc:
+            obs_status = "failed"
+            obs_error_code = str(exc)
+            self._send_json(409, {"ok": False, "error_code": str(exc), "error": str(exc)})
         except OverflowError as exc:
             obs_status = "failed"
             obs_error = exc
@@ -5573,12 +5691,20 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         self._send_json(status, result)
         return result
 
+    def _runtime_snapshot(self):
+        return {
+            **self.server.life.snapshot(),
+            "jobs": self.server.scheduler.snapshot(self._request_session_id()),
+            "update_state": self.server.runtime.state(),
+        }
+
     def _build_health_payload(self) -> dict[str, Any]:
         build = self.server.build_info
         return {
             "ok": True,
             "service": "eprjphys",
-            "version": __version__,
+            **self._runtime_snapshot(),
+            "version": build["version"],
             "build_stamp": build["build_stamp"],
             "git_commit": build["git_commit"],
             "default_owner": _default_owner_identity(),
@@ -5599,6 +5725,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             port=self.server.port,
             version=build["version"],
             extra={
+                **self._runtime_snapshot(),
                 "build_stamp": build["build_stamp"],
                 "git_commit": build["git_commit"],
                 "active_plans": self.server.active_plans,
@@ -5635,7 +5762,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         return {
             "ok": True,
             "service": "eprjphys",
-            "version": __version__,
+            **self._runtime_snapshot(),
+            "version": build["version"],
             "build_stamp": build["build_stamp"],
             "git_commit": build["git_commit"],
             "cached_boards": len(self.server.board_cache),
@@ -6373,10 +6501,14 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             coord_key = f"analyze:{canonical_json_fingerprint(key_spec)}"
 
         with self._maybe_enforce_session_routing(data):
-            payload, timing_headers = self.server.coordinator.execute(
-                coord_key,
-                _run_analysis,
-                use_cache=use_cache,
+            payload, timing_headers = self.server.scheduler.run(
+                self._request_session_id(),
+                "物理分析",
+                lambda: self.server.coordinator.execute(
+                    coord_key, _run_analysis, use_cache=use_cache
+                ),
+                "interactive",
+                coord_key or hashlib.sha256(body).hexdigest(),
             )
 
         self._send_json(HTTPStatus.OK, payload, extra_headers=timing_headers or None)
@@ -8117,8 +8249,17 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                         if isinstance(job_entry["progress"], dict):
                             job_entry["progress"]["state"] = "error"
 
+            async_owner = self._request_session_id()
+
+            def _queued_ci() -> None:
+                try:
+                    server_ref.scheduler.run(async_owner, "签核", _run_async_ci, "background")
+                except JobRejectedError as exc:
+                    with server_ref._ci_jobs_lock:
+                        job_entry.update(status="error", error=str(exc))
+
             worker = threading.Thread(
-                target=_run_async_ci,
+                target=_queued_ci,
                 name=f"eprjphys-{job_id}",
                 daemon=True,
             )
@@ -8635,7 +8776,7 @@ def run_bridge_server(
             {
                 "ok": True,
                 "service": "eprjphys",
-                "version": __version__,
+                "version": server.build_info["version"],
                 "build_stamp": server.build_info["build_stamp"],
                 "git_commit": server.build_info["git_commit"],
                 "url": f"http://{bound_host}:{bound_port}",

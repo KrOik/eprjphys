@@ -14,6 +14,7 @@ from typing import Any
 import yaml
 
 from eprjphys import __version__, naming
+from eprjphys.cli.shared_engine import run_shared
 from eprjphys.core.intent import pick_default_rail
 from eprjphys.core.payload import dumps_canonical, error_envelope
 from eprjphys.core.telemetry import VALID_PROVIDERS, get_telemetry_tracker
@@ -2153,7 +2154,8 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             print(dumps_canonical(result, pretty=pretty))
         return 0
     if args.command == "analyze":
-        result = _cmd_analyze(
+        result = run_shared(
+            "eprjphys_power_solve", _cmd_analyze,
             args.board,
             net=args.net,
             intent_path=args.intent,
@@ -2210,7 +2212,8 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
                 "Board path is required unless --calc-width-mm or --solve-width is specified."
             )
         nets_list = _parse_csv_refs(args.nets) if args.nets is not None else None
-        result = _cmd_impedance(
+        result = run_shared(
+            "eprjphys_signal_impedance", _cmd_impedance,
             args.board,
             nets=nets_list,
             default_er=args.er,

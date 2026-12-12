@@ -681,7 +681,14 @@
     const opts = options || {};
     const baseUrl = getValidatedBridgeBase();
     const url = baseUrl + path;
-    const docUuid = await refreshDocumentUuid();
+    const control = /^\/(health|status|api\/v1\/(jobs|lifecycle)\/)/.test(path);
+    if (!control && !state.connected && /^\/api\/v1\/(vcs|ci|patch|analyze|inspect|what-if)/.test(path)) {
+      EngineController.open();
+      throw Error('请先连接本地引擎。');
+    }
+    if (!control && method === 'POST' && state.connected &&
+        /analyze|impedance|what-if|study|gnd-return|ci\/run/.test(path)) EngineController.observeTask();
+    const docUuid = control ? null : await refreshDocumentUuid();
     const signal = opts.signal;
     if (signal && signal.aborted) throw new DOMException('已取消', 'AbortError');
     const extraHeaders = opts.headers || (!('timeoutMs' in opts) && !('headers' in opts) && !('signal' in opts) ? opts : {});

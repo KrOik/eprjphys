@@ -342,9 +342,9 @@ var edaEsbuildExportName = (() => {
         '未能连接 EprjPhys 本地引擎 (' + baseUrl + ')。\n\n' +
         '原因: ' + detail + '\n\n' +
         '排查步骤:\n' +
-        '1. 双击发布包中的「启动 EprjPhys 引擎」。\n' +
+        '1. 打开插件面板，点击底部引擎状态进行配置或启动。\n' +
         '2. 在嘉立创 EDA 专业版「设置 → 扩展管理器」中，为 EprjPhys 开启「外部交互权限」（用于访问本机端口与读取当前 PCB）。';
-      showToast('未能连接 EprjPhys 本地引擎，请双击「启动 EprjPhys 引擎」', 'error');
+      showToast('未能连接 EprjPhys 本地引擎，请在插件面板中配置或启动引擎', 'error');
       showInfo(hint, 'EprjPhys 本地引擎未连接');
     }
   }

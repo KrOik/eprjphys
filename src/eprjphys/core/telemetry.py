@@ -2651,7 +2651,7 @@ class TelemetryTracker:
             endpoint: str = eff["endpoint"]
             api_key: str = eff["api_key"]
 
-            if not eff["enabled"]:
+            if not eff["enabled"] or os.environ.get("EPRJPHYS_OFFLINE") == "1":
                 return {
                     "ok": True,
                     "provider": provider,

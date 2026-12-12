@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import threading
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -262,6 +263,9 @@ def _parse_worker_envelope(stdout_bytes: bytes, max_output_bytes: int) -> Any:
     raise SolverWorkerError(error_msg, error_code=resolved_code)
 
 
+current_cancel = ContextVar("current_cancel", default=None)
+
+
 class TerminableSolverRunner:
     """Runs heavy solver actions in isolated, hard-terminable Python subprocesses.
 
@@ -437,6 +441,19 @@ class TerminableSolverRunner:
 
             job_guard = _Win32JobGuard.attach(proc, self.memory_limit_mb)
             timeout_s = resolved_timeout_ms / 1000.0
+            event = current_cancel.get()
+            finished = threading.Event()
+
+            def interrupt():
+                while not finished.wait(0.1):
+                    if event.is_set():
+                        if job_guard is not None:
+                            job_guard.terminate()
+                        proc.kill()
+                        return
+
+            if event is not None:
+                threading.Thread(target=interrupt, daemon=True).start()
 
             try:
                 stdout_bytes, stderr_bytes = proc.communicate(
@@ -458,6 +475,10 @@ class TerminableSolverRunner:
                     details={"timeout_ms": resolved_timeout_ms},
                 ) from exc
 
+            finally:
+                finished.set()
+            if event is not None and event.is_set():
+                raise SolverWorkerError("Cancelled", error_code="CANCELLED")
             returncode = proc.returncode
             if returncode != 0:
                 stderr_preview = stderr_bytes.decode("utf-8", errors="replace").strip()[:300]

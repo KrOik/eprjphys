@@ -24,6 +24,7 @@ dependencies = [
     "scipy>=1.13.0",
     "shapely>=2.0.0",
     "pyyaml>=6.0.1",
+    "psutil>=6",
 ]
 
 [project.optional-dependencies]

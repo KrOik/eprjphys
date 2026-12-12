@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import threading
+import uuid
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -124,9 +126,7 @@ class StdioMcpProxy:
             self._config = config
         else:
             raw_set = (
-                frozenset(raw_tool_names)
-                if raw_tool_names is not None
-                else DEFAULT_RAW_TOOL_NAMES
+                frozenset(raw_tool_names) if raw_tool_names is not None else DEFAULT_RAW_TOOL_NAMES
             )
             self._config = StdioProxyConfig(
                 host=host,
@@ -139,9 +139,11 @@ class StdioMcpProxy:
                 agent_instructions=agent_instructions,
                 framing=framing,
             )
-        self._ensure_daemon_fn = (
-            ensure_daemon_fn if ensure_daemon_fn is not None else ensure_daemon
-        )
+        self._lease_id = "mcp-" + uuid.uuid4().hex
+        self._lease_done = threading.Event()
+        self._lease_started = False
+        self._lease_lock = threading.Lock()
+        self._ensure_daemon_fn = ensure_daemon_fn if ensure_daemon_fn is not None else ensure_daemon
         self._write_lock = threading.Lock()
 
     @property
@@ -218,6 +220,25 @@ class StdioMcpProxy:
             )
         return self.handle_message(decoded)
 
+    def _lease(self, action):
+        conn = http.client.HTTPConnection(self._config.host, self._config.port, timeout=2)
+        try:
+            conn.request(
+                "POST",
+                "/api/v1/lifecycle/" + action,
+                b'{"kind":"mcp"}',
+                {"X-EprjPhys-Client-Id": self._lease_id, "Content-Type": "application/json"},
+            )
+            conn.getresponse().read()
+        except (OSError, http.client.HTTPException):
+            pass
+        finally:
+            conn.close()
+
+    def _keepalive(self):
+        while not self._lease_done.wait(15):
+            self._lease("heartbeat")
+
     def serve(
         self,
         stdin: IO[bytes] | IO[str] | None = None,
@@ -230,12 +251,8 @@ class StdioMcpProxy:
         waits for in-flight requests to flush and exits cleanly WITHOUT
         stopping or killing the shared daemon.
         """
-        in_stream: IO[bytes] | IO[str] = (
-            default_stdin_stream() if stdin is None else stdin
-        )
-        out_stream: IO[bytes] | IO[str] = (
-            default_stdout_stream() if stdout is None else stdout
-        )
+        in_stream: IO[bytes] | IO[str] = default_stdin_stream() if stdin is None else stdin
+        out_stream: IO[bytes] | IO[str] = default_stdout_stream() if stdout is None else stdout
         configured_framing = self._config.framing
 
         futures: list[Future[None]] = []
@@ -266,19 +283,24 @@ class StdioMcpProxy:
                     framing=_reply_framing(frame.framing),
                 )
 
-        with ThreadPoolExecutor(
-            max_workers=max(1, int(self._config.max_workers)),
-            thread_name_prefix="eprjphys-stdio-proxy",
-        ) as pool:
-            while True:
-                frame = read_stdio_frame(in_stream, mode=configured_framing)
-                if frame is None:
-                    break
-                futures.append(pool.submit(_process_and_write, frame))
+        try:
+            with ThreadPoolExecutor(
+                max_workers=max(1, int(self._config.max_workers)),
+                thread_name_prefix="eprjphys-stdio-proxy",
+            ) as pool:
+                while True:
+                    frame = read_stdio_frame(in_stream, mode=configured_framing)
+                    if frame is None:
+                        break
+                    futures.append(pool.submit(_process_and_write, frame))
 
-            for fut in futures:
-                fut.result()
+                for fut in futures:
+                    fut.result()
 
+        finally:
+            self._lease_done.set()
+            if self._lease_started:
+                self._lease("release")
         return 0
 
     def _forward_to_daemon(
@@ -292,7 +314,11 @@ class StdioMcpProxy:
 
         if self._config.auto_start:
             try:
-                self._ensure_daemon_fn(self._config.resolved_daemon_config())
+                cfg = self._config.resolved_daemon_config()
+                if self._ensure_daemon_fn is ensure_daemon:
+                    ensure_daemon(cfg, env={**os.environ, "EPRJPHYS_MANAGED": "1"})
+                else:
+                    self._ensure_daemon_fn(cfg)
             except Exception as exc:
                 if not expect_response:
                     return None
@@ -307,6 +333,12 @@ class StdioMcpProxy:
                         "error_code": "DAEMON_UNAVAILABLE",
                     },
                 )
+
+        with self._lease_lock:
+            if not self._lease_started and self._ensure_daemon_fn is ensure_daemon:
+                self._lease_started = True
+                self._lease("register")
+                threading.Thread(target=self._keepalive, daemon=True).start()
 
         body = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         conn = http.client.HTTPConnection(
@@ -323,6 +355,7 @@ class StdioMcpProxy:
             headers = {
                 "Content-Type": "application/json; charset=utf-8",
                 "Accept": "application/json",
+                "X-EprjPhys-Client-Id": self._lease_id,
                 "Content-Length": str(len(body)),
             }
             if self._config.expose_raw:

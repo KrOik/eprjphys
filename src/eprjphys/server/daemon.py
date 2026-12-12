@@ -275,8 +275,10 @@ def status(
     timeout_s: float = 1.5,
 ) -> DaemonStatus:
     """Probe ``GET /status`` and distinguish running, offline, and foreign port occupant."""
-    cfg = config if config is not None else DaemonConfig(
-        host=host, port=port, status_timeout_s=timeout_s
+    cfg = (
+        config
+        if config is not None
+        else DaemonConfig(host=host, port=port, status_timeout_s=timeout_s)
     )
     if can_bind_loopback(cfg.host, cfg.port):
         return DaemonStatus(
@@ -393,8 +395,11 @@ def build_daemon_command(config: DaemonConfig) -> list[str]:
     """Build the default ``python -m eprjphys engine foreground ...`` command line."""
     return [
         config.python_executable,
-        "-m",
-        "eprjphys",
+        *(
+            []
+            if getattr(sys, "frozen", False) or "__compiled__" in globals()
+            else ["-m", "eprjphys"]
+        ),
         "engine",
         "foreground",
         "--host",
@@ -436,6 +441,23 @@ def _spawn_detached_process(
 
 
 def start(
+    config: DaemonConfig | None = None,
+    *,
+    host: str = DEFAULT_DAEMON_HOST,
+    port: int = DEFAULT_DAEMON_PORT,
+    command: Sequence[str] | None = None,
+    env: Mapping[str, str] | None = None,
+    spawner: Callable[[Sequence[str], Path, Mapping[str, str] | None], Any] | None = None,
+) -> DaemonStatus:
+    from .lifecycle import startup_lock
+
+    with startup_lock(config.port if config else port):
+        return _start_locked(
+            config, host=host, port=port, command=command, env=env, spawner=spawner
+        )
+
+
+def _start_locked(
     config: DaemonConfig | None = None,
     *,
     host: str = DEFAULT_DAEMON_HOST,

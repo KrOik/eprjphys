@@ -1,34 +1,6 @@
-  // ===== Health Check & Board Inspection =====
   async function handleCheckBridge() {
-    $('btnCheck').disabled = true;
-    try {
-      const data = await bridgeRequest('/health', 'GET', null, { timeoutMs: 8000 });
-      if (typeof applyDefaultOwnerFromHealth === 'function') {
-        applyDefaultOwnerFromHealth(data);
-      }
-      if (data && typeof data.ota_revision === 'string' && data.ota_revision.trim()) {
-        const nextOtaRev = data.ota_revision.trim();
-        if (nextOtaRev !== state.lastHealthOtaRevision) {
-          state.lastHealthOtaRevision = nextOtaRev;
-          otaController.check().catch(() => {});
-        }
-      }
-      setConnStatus(true, '已连接 v' + (data.version || '0.1.0'), data);
-      const cachedBoards = data.cached_boards != null ? data.cached_boards : 0;
-      const cachedAnalyses = data.cached_analyses != null ? data.cached_analyses : 0;
-      showBanner(
-        '本地求解引擎连接正常 (' + getValidatedBridgeBase() + ')，已缓存 ' + cachedBoards + ' 个工程、' + cachedAnalyses + ' 条检查结果。',
-        'ok'
-      );
-      if (hasEda() && !state.boardToken && typeof autoLoadOpenPcbIfReady === 'function') {
-        autoLoadOpenPcbIfReady({ auto: true, autoAnalyze: true });
-      }
-    } catch (err) {
-      setConnStatus(false, '未连接');
-      showErrorBanner(err, '检测本地引擎失败');
-    } finally {
-      $('btnCheck').disabled = false;
-    }
+    await EngineController.retryNow();
+    EngineController.open();
   }
 
   function resetBoardAnalysisState() {
