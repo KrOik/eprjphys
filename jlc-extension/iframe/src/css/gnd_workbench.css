@@ -317,7 +317,6 @@
   --plot-line: var(--field-line);
   --plot-accent: var(--field-accent);
   --plot-ink: var(--field-ink);
-  color-scheme: light;
   background: var(--field-surface);
   color: var(--plot-ink);
   font: 12px/1.4 "Segoe UI", "Microsoft YaHei UI", sans-serif;
@@ -338,11 +337,11 @@
   border-radius: 2px;
   border: 1px solid var(--field-control-line);
   color: var(--plot-ink);
-  background: white;
+  background: var(--field-control-bg);
   box-shadow: none;
 }
 .gnd-map-pane button {
-  background: linear-gradient(var(--field-white), var(--field-button-end));
+  background: linear-gradient(var(--field-control-bg), var(--field-button-end));
   cursor: pointer;
   white-space: nowrap;
 }
@@ -352,7 +351,7 @@
 .gnd-map-pane button[aria-pressed=true]:hover:enabled {
   border-color: var(--field-pressed);
   background: var(--plot-accent);
-  color: white;
+  color: var(--field-white);
 }
 .gnd-map-pane :is(button, select, input[type=number]):disabled {
   background: var(--field-disabled);
@@ -424,8 +423,8 @@
   padding: 0;
   appearance: auto;
 }
-#gndFrequencyList option { padding: 3px 7px; color: var(--field-option); background: white; }
-#gndFrequencyList option:checked { color: white; background: var(--plot-accent) linear-gradient(var(--field-accent), var(--field-accent)); }
+#gndFrequencyList option { padding: 3px 7px; color: var(--field-option); background: var(--field-control-bg); }
+#gndFrequencyList option:checked { color: var(--field-white); background: var(--plot-accent) linear-gradient(var(--field-accent), var(--field-accent)); }
 #btnGndSweep { grid-column: 1 / -1; }
 #gndResultName { margin-right: auto; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
 #gndCompare { display: flex; }
@@ -530,11 +529,23 @@
   .gnd-result-dock :is(input[type=number], select, button) { height: 23px; }
 }
 
-@media (max-width: 835px) {
-  .gnd-wb-right .gnd-freq-control { display: grid; grid-template-columns: auto auto 1fr auto; }
+@container (max-width: 835px) {
+  .gnd-wb-right .gnd-result-dock { grid-row: 1 / -2; }
+  .gnd-wb-right .gnd-freq-control { grid-column: 1 / -1; display: grid; grid-template-columns: auto auto 1fr auto; }
   .gnd-wb-right .gnd-freq-control input[type=range] { width: 100%; }
   .gnd-wb-right .gnd-freq-control #gndFrequency { grid-column: 3 / -1; }
   .gnd-wb-right .gnd-freq-control #gndPhase { text-align: left; }
+}
+@container (max-width: 550px) {
+  .gnd-wb-right .gnd-result-bar {
+    grid-column: 1 / -1;
+    height: auto;
+    min-height: 36px;
+    flex-wrap: wrap;
+    padding-block: 4px;
+  }
+  .gnd-wb-right .gnd-result-dock { grid-row: 2 / -2; }
+  .gnd-wb-right .gnd-map-pane { grid-template-columns: min(45%, 190px) minmax(0, 1fr); }
 }
 @media (max-width: 660px) {
   .gnd-map-pane #gndResultName, .gnd-map-pane #gndPlotPeak { display: none; }
@@ -567,12 +578,10 @@
 .gnd-wb-left #gndCompare button { min-width: 39px; }
 .gnd-wb-left .gnd-map-pane :is(button, select) { font-size: 11px; height: 22px; }
 @media (max-width: 1110px) {
-  .gnd-wb-body.field-expanded { position: relative; }
+  .gnd-wb-body.field-expanded .gnd-subtabs { flex-wrap: wrap; }
   .gnd-wb-body.field-expanded .gnd-wb-left {
-    position: absolute;
-    z-index: 3;
-    inset: 0 auto 0 0;
-    box-shadow: 3px 0 8px var(--field-line);
+    flex: 0 0 min(32%, 310px);
+    max-width: 32%;
   }
 }
 @media (max-height: 785px) {
@@ -581,6 +590,7 @@
 
 /* Right Pane: Dedicated Multi-Curve Matrix Area */
 .gnd-wb-right {
+  container-type: inline-size;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
@@ -588,6 +598,12 @@
   flex-direction: column;
   overflow: hidden;
   background: var(--bg-recessed);
+}
+
+.gnd-view-bar .gnd-subtabs {
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .gnd-view-bar {

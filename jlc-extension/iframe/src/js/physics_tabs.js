@@ -3,7 +3,7 @@
     if (!body) return;
     const railsHdr = $('railsTabHeader');
     if (railsHdr) {
-      railsHdr.style.display = state.activeRightTab === 'rails' ? 'flex' : 'none';
+      railsHdr.style.display = state.activeRightTab === 'rails' && state.railScanReport ? 'flex' : 'none';
     }
     updateOverviewTabBadge();
     updateRailsTabBadge();

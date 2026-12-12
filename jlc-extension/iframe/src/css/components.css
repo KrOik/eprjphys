@@ -503,7 +503,8 @@
 }
 
 .eds-empty-desc {
-  max-width: 420px;
+  text-wrap: pretty;
+  max-width: 440px;
   font-size: var(--fs-body);
   color: var(--text-secondary);
 }
@@ -514,4 +515,34 @@
   justify-content: center;
   gap: var(--sp-2);
   margin-top: var(--sp-1);
+}
+
+.eds-term-trigger, [data-term]:not(:disabled) {
+  cursor: help;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.eds-term-tip {
+  position: fixed;
+  z-index: 100000;
+  pointer-events: none;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(300px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  padding: var(--sp-2) var(--sp-3);
+  color: var(--accent-on);
+  background: var(--pcb-bg);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+}
+.eds-term-tip strong {
+  display: block;
+  font-weight: var(--fw-strong);
+  margin-bottom: var(--sp-1);
 }

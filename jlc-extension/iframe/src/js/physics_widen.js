@@ -563,11 +563,13 @@
         try {
           await runPostPatchAutoRecheck(beforeSnap, appliedEntries);
         } catch (recheckErr) {
+          const recInfo = normalizeError(recheckErr, '自动复检未能完成');
           showBanner(
-            state.lastDrcReport.message + ' 自动复检未能完成（' + (recheckErr && recheckErr.message ? recheckErr.message : recheckErr) + '），请点击右侧按钮重新读取并复检。',
+            state.lastDrcReport.message + ' 自动复检未能完成（' + recInfo.message + '），请点击右侧按钮重新读取并复检。',
             'warn',
             {
               title: '补孔已应用，等待复检',
+              detail: recInfo.detail,
               actionLabel: '重新读取并复检',
               onAction: async () => {
                 try {
@@ -588,12 +590,14 @@
           await eda.pcb_Document.rollbackCommandGroup(groupId);
           rollbackNote = '（已自动撤销未完成的修改）';
         } catch (rbErr) {
-          rollbackNote = '（注意：自动撤销异常，请手动按 Ctrl+Z 确认：' + (rbErr.message || rbErr) + '）';
+          const rbInfo = normalizeError(rbErr, '自动撤销异常');
+          rollbackNote = '（注意：自动撤销异常，请手动按 Ctrl+Z 确认：' + rbInfo.message + '）';
         }
       }
+      const errInfo = normalizeError(err, '补孔流程中止');
       state.lastDrcReport = {
         passed: false,
-        message: '补孔流程中止' + rollbackNote + '：' + (err.message || err),
+        message: '补孔流程中止' + rollbackNote + '：' + errInfo.message,
       };
       showErrorBanner(err, '一键补孔失败');
     } finally {

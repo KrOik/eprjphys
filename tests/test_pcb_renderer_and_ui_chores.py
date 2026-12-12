@@ -321,7 +321,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 require(process.argv[1]);
 const Engine = globalThis.PcbCanvasEngine;
-const fields = new Function(fs.readFileSync(process.argv[2], 'utf8') + ';return GndField;')();
+let theme = 'light';
+const fields = new Function('getCssToken', fs.readFileSync(process.argv[2], 'utf8') + ';return GndField;')(
+  name => theme + name
+);
+assert.equal(fields.getFieldPalette().paper[0], 'light--field-paper-top');
+theme = 'dark';
+assert.equal(fields.getFieldPalette().paper[0], 'dark--field-paper-top');
 assert.equal(Engine.sampleScalar([0,1,2,3],2,2,0.25,0.75),1.75);
 assert.equal(Engine.sampleScalar([0,null,2,4],2,2,0.5,0.5),2);
 assert(Number.isNaN(Engine.sampleScalar([null,NaN,null,null],2,2,0,0)));

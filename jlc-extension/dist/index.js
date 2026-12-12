@@ -337,13 +337,25 @@ var edaEsbuildExportName = (() => {
       );
       showInfo(msg, 'EprjPhys 本地引擎状态');
     } catch (err) {
-      const detail = err && err.message ? err.message : String(err);
+      const rawDetail = String((err && err.message) || err || '未知错误');
+      const truncatedDetail =
+        rawDetail.length > 220
+          ? rawDetail.slice(0, 220).trimEnd() + '…（已截断，原长 ' + rawDetail.length + ' 字符）'
+          : rawDetail;
+      const isTech =
+        /\b(?:Type|Reference|Syntax|Range|URI|Internal)Error\b|cannot read propert|is not a function|failed to fetch|econnrefused/i.test(
+          rawDetail.slice(0, 512),
+        ) || !/[\u4e00-\u9fff]/.test(rawDetail.slice(0, 512));
+      const summaryReason = isTech
+        ? '本地引擎服务尚未启动，或尚未开启「外部交互权限」。'
+        : truncatedDetail;
       const hint =
         '未能连接 EprjPhys 本地引擎 (' + baseUrl + ')。\n\n' +
-        '原因: ' + detail + '\n\n' +
+        '原因: ' + summaryReason + '\n\n' +
         '排查步骤:\n' +
         '1. 打开插件面板，点击底部引擎状态进行配置或启动。\n' +
-        '2. 在嘉立创 EDA 专业版「设置 → 扩展管理器」中，为 EprjPhys 开启「外部交互权限」（用于访问本机端口与读取当前 PCB）。';
+        '2. 在嘉立创 EDA 专业版「设置 → 扩展管理器」中，为 EprjPhys 开启「外部交互权限」（用于访问本机端口与读取当前 PCB）。' +
+        (isTech ? '\n\n技术摘要: ' + truncatedDetail : '');
       showToast('未能连接 EprjPhys 本地引擎，请在插件面板中配置或启动引擎', 'error');
       showInfo(hint, 'EprjPhys 本地引擎未连接');
     }

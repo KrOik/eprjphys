@@ -16,9 +16,10 @@
   <details id="engineSetup" open>
     <summary>部署与修复</summary>
     <p id="enginePackage">Windows x64 · 当前用户目录 · 无需管理员权限</p>
-    <p>点击「安装并启动」，保存并运行引导程序。确认部署后返回这里，插件会自动连接。</p>
+    <p id="engineInstallGuide" hidden>点击「安装并启动」，保存并运行引导程序。确认部署后返回这里，插件会自动连接。</p>
     <div class="engineActions">
-      <button class="btn btn-primary" id="engineInstall">安装并启动</button>
+      <button class="btn btn-primary" id="engineInstall" hidden>安装并启动</button>
+      <button class="btn" id="engineCopyCommand" hidden>复制后端启动命令</button>
       <button class="btn" id="engineRepair">修复引擎</button>
       <button class="btn" id="engineLater">稍后配置</button>
     </div>
@@ -27,7 +28,7 @@
     <summary>计算任务</summary>
     <div id="engineJobs">暂无运行中的任务</div>
   </details>
-  <details>
+  <details id="engineUpdates" hidden>
     <summary>更新与离线管理</summary>
     <p>联网更新由引导程序授权，仅预下载兼容版本。离线部署使用内置引擎或签名离线包。</p>
     <div class="engineActions">

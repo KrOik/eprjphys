@@ -45,10 +45,10 @@
 
     if (!hasAnalysis) {
       const waiting = '同步并检查后生成';
-      mountMetricCard('kpiCardDrop', { metricKey: 'max_drop_mv', label: '最大压降', unit: 'mV', value: null, subtext: '等待检查', missingReason: waiting });
-      mountMetricCard('kpiCardJ', { metricKey: 'peak_j_a_per_mm2', label: '峰值电流密度', unit: 'A/mm²', value: null, subtext: '等待检查', missingReason: waiting });
-      mountMetricCard('kpiCardTmax', { metricKey: 'peak_temp_c', label: '最高温度 Tmax', unit: '°C', value: null, subtext: '等待检查', missingReason: waiting });
-      mountMetricCard('kpiCardDeltaT', { metricKey: 'peak_temp_rise_c', label: '最大温升 ΔT', unit: 'K', kind: 'delta', value: null, subtext: '等待检查', missingReason: waiting });
+      mountMetricCard('kpiCardDrop', { metricKey: 'max_drop_mv', termKey: 'ir_drop', label: '最大压降', unit: 'mV', value: null, subtext: '等待检查', missingReason: waiting });
+      mountMetricCard('kpiCardJ', { metricKey: 'peak_j_a_per_mm2', termKey: 'j_mag', label: '峰值电流密度 |J|', unit: 'A/mm²', value: null, subtext: '等待检查', missingReason: waiting });
+      mountMetricCard('kpiCardTmax', { metricKey: 'peak_temp_c', termKey: 'tmax', label: '最高温度 Tmax', unit: '°C', value: null, subtext: '等待检查', missingReason: waiting });
+      mountMetricCard('kpiCardDeltaT', { metricKey: 'peak_temp_rise_c', termKey: 'delta_t', label: '最大温升 ΔT', unit: 'K', kind: 'delta', value: null, subtext: '等待检查', missingReason: waiting });
       for (const bid of ['tabCntVias', 'tabCntSplits', 'tabCntPatches']) {
         const b = $(bid);
         if (b) b.style.display = 'none';
@@ -68,7 +68,7 @@
       ? ' · 回路 ' + Number(s.loop_drop_mv).toFixed(1) + ' mV'
       : '';
     mountMetricCard('kpiCardDrop', {
-      metricKey: 'max_drop_mv',
+      metricKey: 'max_drop_mv', termKey: 'ir_drop',
       label: '最大压降',
       unit: 'mV',
       digits: 1,
@@ -85,8 +85,8 @@
     const j = s.peak_j_a_per_mm2 != null && Number.isFinite(Number(s.peak_j_a_per_mm2)) ? Number(s.peak_j_a_per_mm2) : null;
     const jSev = j == null ? null : (j >= jErrLim ? 'fail' : j >= jWarnLim ? 'warn' : 'pass');
     mountMetricCard('kpiCardJ', {
-      metricKey: 'peak_j_a_per_mm2',
-      label: '峰值电流密度',
+      metricKey: 'peak_j_a_per_mm2', termKey: 'j_mag',
+      label: '峰值电流密度 |J|',
       unit: 'A/mm²',
       digits: 1,
       value: j,
@@ -109,7 +109,7 @@
     const dtSev = rise == null ? null : ((runaway || rise >= 45) ? 'fail' : (rise >= 25 ? 'warn' : 'pass'));
 
     mountMetricCard('kpiCardTmax', {
-      metricKey: 'peak_temp_c',
+      metricKey: 'peak_temp_c', termKey: 'tmax',
       label: '最高温度 Tmax',
       unit: '°C',
       digits: 1,
@@ -122,7 +122,7 @@
     });
 
     mountMetricCard('kpiCardDeltaT', {
-      metricKey: 'peak_temp_rise_c',
+      metricKey: 'peak_temp_rise_c', termKey: 'delta_t',
       label: '最大温升 ΔT',
       unit: 'K',
       kind: 'delta',

@@ -58,6 +58,9 @@
         return data;
       }
 
+      if (!o.replayingUpload && !await VaultSecurity.sealUpload({
+        filename: data.filename || filename, base64: contentBase64, sample: o.sample, identity,
+      }, () => reqGen === state.requestGen && !o.signal?.aborted)) return data;
       const prevGeom = state.geometryHash;
       state.boardToken = data.board_token;
       TopologyWorkbench.invalidate();
@@ -66,7 +69,6 @@
       state.sample = data.sample || null;
       state.loadedBoardIdentity = identity;
       state.loadedDocumentUuid = identity && identity.documentUuid;
-      state.lastUpload = { filename: state.filename, base64: contentBase64, sample: o.sample, identity };
       state.workspaceError = data.workspace_error || '';
       state.workspaceErrorDetail = data.workspace_error_detail || '';
       state.rails = Array.isArray(data.rails) ? data.rails : [];
@@ -244,9 +246,51 @@
     return cleaned || '当前PCB';
   }
 
+  function showNoOpenProjectGuidance(edaCtx, opts, rawErr) {
+    const o = opts || {};
+    const ctx = edaCtx || {};
+    const hasProj = Boolean(ctx.hasOpenProject);
+    const level = o.auto ? 'info' : 'warn';
+    const title = hasProj ? '当前未打开 PCB 页面' : '尚未打开工程';
+    const projPart = ctx.projectName ? '「' + truncateErrorText(ctx.projectName, 48) + '」' : '';
+    const msg = (projPart ? '当前工程' + projPart + '。' : '') +
+      '未打开 PCB 文档：请先在嘉立创 EDA 中打开一个 PCB 页面后再点击「同步并检查」。';
+    const hints = hasProj
+      ? [
+          '在嘉立创 EDA 左侧工程树中双击打开 PCB 文档，切回本面板会自动加载。',
+          '也可以点击「打开文件…」直接导入本地 .epro2 / .epcb2 工程文件。',
+        ]
+      : [
+          '在嘉立创 EDA 中打开目标工程并切换到 PCB 页面后，切回本面板会自动同步。',
+          '也可以点击「打开文件…」直接导入本地 .epro2 / .epcb2 文件，或点击右侧按钮先体验示例板。',
+        ];
+    const bannerOpts = { title, hints };
+    if (rawErr && !o.auto) {
+      bannerOpts.detail = truncateErrorText(rawErr, MAX_ERROR_DETAIL_CHARS);
+    }
+    if (!state.boardToken && state.connected) {
+      bannerOpts.actionLabel = '打开示例板';
+      bannerOpts.onAction = handleOpenBuiltinDemo;
+    } else if (!state.boardToken) {
+      bannerOpts.actionLabel = '打开本地文件';
+      bannerOpts.onAction = () => {
+        if ($('fileInput')) $('fileInput').click();
+      };
+    }
+    showBanner(msg, level, bannerOpts);
+  }
+
   async function handleReadCurrentPcb(opts) {
     const o = opts && typeof opts === 'object' ? opts : {};
     if (state.txRunning) return null;
+    if (!state.connected && !o.silent) {
+      showBanner('本地后端未连接，需先启动后端后再同步 PCB。', 'warn', {
+        actionLabel: '打开后端状态',
+        onAction: () => EngineController.open(),
+      });
+      return null;
+    }
+    let edaCtx = {};
     try {
       if (!hasEda() || !eda.sys_FileManager || typeof eda.sys_FileManager.getDocumentFile !== 'function') {
         if (!o.auto && !o.silent) {
@@ -258,7 +302,18 @@
         }
         return null;
       }
-      const edaCtx = typeof readEdaProjectContext === 'function' ? await readEdaProjectContext() : {};
+      edaCtx = typeof readEdaProjectContext === 'function' ? await readEdaProjectContext() : {};
+      // Guard before calling getDocumentFile so launching the plugin without an open project/PCB
+      // shows friendly guidance instead of triggering a raw host/JS class error.
+      if (
+        (edaCtx.probedProject && !edaCtx.hasOpenProject && !edaCtx.hasOpenPcb) ||
+        ((edaCtx.probedPcb || typeof eda.dmt_Pcb?.getCurrentPcbInfo === 'function') && !edaCtx.hasOpenPcb)
+      ) {
+        if (!o.silent || o.guideIfEmpty) {
+          showNoOpenProjectGuidance(edaCtx, o);
+        }
+        return null;
+      }
       const exportBase = sanitizeExportBaseName(edaCtx.boardName || edaCtx.projectName);
       if (!o.silent) {
         showBanner(
@@ -268,16 +323,16 @@
           'info'
         );
       }
-      const docFile = await eda.sys_FileManager.getDocumentFile(exportBase, undefined, 'epro2');
+      let docFile;
+      try {
+        docFile = await eda.sys_FileManager.getDocumentFile(exportBase, undefined, 'epro2');
+      } catch (err) {
+        // The host can lose the active document between the probe and export.
+        if (err != null && err.name !== 'TypeError' && !/^TypeError:/.test(String(err))) throw err;
+      }
       if (!docFile) {
-        if (o.auto) {
-          if (!o.silent) {
-            showBanner('当前尚未打开 PCB 页面；在嘉立创 EDA 中打开 PCB 后切回面板将自动加载。', 'info');
-          }
-        } else if (!o.silent) {
-          showBanner('未获取到 PCB 文档，请先在嘉立创 EDA 中打开一个 PCB 页面后再重试。', 'warn', {
-            title: '未打开 PCB 文档',
-          });
+        if (!o.silent || o.guideIfEmpty) {
+          showNoOpenProjectGuidance(edaCtx, o);
         }
         return null;
       }
@@ -294,7 +349,11 @@
         autoAnalyze: o.autoAnalyze !== undefined ? Boolean(o.autoAnalyze) : Boolean(o.auto),
       });
     } catch (err) {
-      if (!o.silent) {
+      if (!edaCtx.hasOpenPcb) {
+        if (!o.silent || o.guideIfEmpty) {
+          showNoOpenProjectGuidance(edaCtx, o, err);
+        }
+      } else if (!o.silent) {
         showErrorBanner(err, o.auto ? '自动加载当前 PCB 失败' : '读取当前 PCB 失败');
       }
       return null;
@@ -323,6 +382,7 @@
       return await handleReadCurrentPcb({
         auto: true,
         silent: Boolean(o.silent),
+        guideIfEmpty: Boolean(o.guideIfEmpty),
         autoAnalyze: o.autoAnalyze !== undefined ? Boolean(o.autoAnalyze) : true,
       });
     } finally {

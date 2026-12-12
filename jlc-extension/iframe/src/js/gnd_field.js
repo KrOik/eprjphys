@@ -4,11 +4,14 @@
     const TAU = 2 * Math.PI;
     const clamp = (x, min, max) => Math.max(min, Math.min(max, x));
     const magnitude = (a, i) => Math.hypot(a[i + 1], a[i + 2], a[i + 3], a[i + 4]);
-    const palette = typeof getCssToken === "undefined" ? {} : {
-      paper: [getCssToken('--field-paper-top'), getCssToken('--field-paper-bottom')],
-      bg: getCssToken('--field-backdrop'), grid: 'rgba(50,78,76,0.065)', edge: getCssToken('--field-edge'),
-      cool: getCssToken('--field-cool'), warm: getCssToken('--field-warm'), ink: getCssToken('--field-plot-text'),
-    };
+    function getFieldPalette() {
+      if (typeof getCssToken === 'undefined') return {};
+      return {
+        paper: [getCssToken('--field-paper-top'), getCssToken('--field-paper-bottom')],
+        bg: getCssToken('--field-backdrop'), grid: 'rgba(50,78,76,0.065)', edge: getCssToken('--field-edge'),
+        cool: getCssToken('--field-cool'), warm: getCssToken('--field-warm'), ink: getCssToken('--field-plot-text'),
+      };
+    }
     // Uniform steps in the selected linear or logarithmic coordinate.
     const spectrum = [
       [0, 45, 226], [0, 132, 255], [0, 219, 255], [0, 232, 166],
@@ -145,7 +148,8 @@
         this.warm = true;
       }
 
-      setField(engine, field, ac, mode = 'vectors', showVias = true) {
+      setField(engine, field, ac, mode = 'vectors', showVias = true, palette = getFieldPalette()) {
+        this.palette = palette;
         this.mode = mode;
         this.showVias = showVias;
         if (this.field !== field) this.fresh = true;
@@ -309,7 +313,7 @@
         ctx.strokeStyle = 'rgba(255,255,255,0.7)';
         ctx.lineWidth = 2.4;
         ctx.stroke();
-        ctx.strokeStyle = palette.ink;
+        ctx.strokeStyle = this.palette.ink;
         ctx.lineWidth = 1.15;
         ctx.stroke();
       }
@@ -354,7 +358,7 @@
         const gain = Math.sqrt(Math.min(1, v.abs));
         const pulse = v.abs > 0 ? Math.abs(instantaneous) / v.abs : 0;
         const r = (this.height < 220 ? 3 : 5) + 3.5 * gain;
-        const color = v.candidate ? palette.warm : palette.ink;
+        const color = v.candidate ? this.palette.warm : this.palette.ink;
         const ring = radius => {
           ctx.beginPath();
           ctx.arc(v.x, v.y, radius, 0, TAU);
@@ -400,5 +404,5 @@
       }
     }
 
-    return { read, legacy, project, plotRange, Flow, palette };
+    return { read, legacy, project, plotRange, Flow, getFieldPalette };
   })();

@@ -214,6 +214,11 @@ select optgroup {
 .eds-rail-badge.fail { background: var(--verdict-fail); color: var(--verdict-fail-on); }
 .eds-rail-badge.info { background: var(--accent); color: var(--accent-on); }
 
+.eds-rail-divider {
+  width: 75%;
+  border-top: 1px solid var(--border-seam);
+}
+
 .eds-rail-foot {
   display: flex;
   flex-direction: column;
@@ -519,12 +524,16 @@ select optgroup {
 
 /* Auto-collapse overlay below 960px */
 @media (max-width: 959px) {
+  .eds-body:has(.eds-inspector:not(.collapsed)) #rightBody > .eds-empty {
+    margin-right: var(--inspector-w);
+  }
+
   .eds-inspector:not(.collapsed) {
     position: absolute;
-    top: 0;
+    top: var(--toolbar-h);
     right: 0;
     bottom: 0;
-    width: var(--inspector-w);
+    width: min(var(--inspector-w), calc(100% - 48px));
     box-shadow: var(--shadow-pop);
     z-index: 30;
   }
@@ -805,10 +814,13 @@ select:disabled {
 .banner.info { background: var(--accent-subtle); border-left-color: var(--accent); color: var(--text-primary); }
 
 .banner-body { flex: 1 1 auto; min-width: 0; }
+.banner-line { overflow-wrap: anywhere; word-break: break-word; }
 .banner-title { font-weight: var(--fw-strong); margin-right: var(--sp-1); }
-.banner-hints { margin: var(--sp-1) 0 0; padding-left: var(--sp-4); font-size: var(--fs-meta); color: var(--text-secondary); }
-.banner-details { margin-top: var(--sp-1); font-size: var(--fs-meta); }
-.banner-details pre {
+.banner-hints { margin: var(--sp-1) 0 0; padding-left: var(--sp-4); font-size: var(--fs-meta); color: var(--text-secondary); overflow-wrap: anywhere; }
+.banner-details,
+.banner-tech { margin-top: var(--sp-1); font-size: var(--fs-meta); }
+.banner-details pre,
+.banner-tech pre {
   margin: var(--sp-1) 0 0;
   padding: var(--sp-1) var(--sp-2);
   background: var(--bg-recessed);
@@ -817,8 +829,10 @@ select:disabled {
   font-family: var(--font-mono);
   font-size: var(--fs-meta);
   white-space: pre-wrap;
-  max-height: 88px;
-  overflow-y: auto;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  max-height: 96px;
+  overflow: auto;
 }
 .banner-actions { display: inline-flex; align-items: center; gap: var(--sp-1); flex-shrink: 0; }
 
@@ -964,7 +978,12 @@ table.eds-table tr.row-active,
   color: var(--text-secondary);
 }
 
-.eds-form-row input {
+.eds-form-row input[type="checkbox"] {
+  width: auto;
+  flex-shrink: 0;
+}
+
+.eds-form-row input:not([type="checkbox"]):not([type="radio"]) {
   width: 100%;
 }
 

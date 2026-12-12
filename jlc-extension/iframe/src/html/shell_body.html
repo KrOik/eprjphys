@@ -37,6 +37,7 @@
         <span class="eds-rail-label">趋势</span>
         <span class="eds-rail-badge" id="railBadgeAnalytics"></span>
       </button>
+      <div class="eds-rail-divider" role="separator"></div>
       <button class="eds-rail-item" id="btnRailGndReturn" type="button" aria-pressed="false" title="铜层 GND 地回流与噪声扫描独立面板（Alt+6）" aria-label="地回流分析">
         <span class="eds-rail-icon" aria-hidden="true">
           <svg viewBox="0 0 16 16"><path d="M8 2v4M3 6h10M4.8 9h6.4M6.6 12h2.8M2 14.5l3-2 2.5 1.5 3-3 3.5 2"/></svg>
@@ -51,6 +52,8 @@
         <span class="eds-rail-label">拓扑</span>
         <span class="eds-rail-badge" id="railBadgeTopology"></span>
       </button>
+    </div>
+    <div class="eds-rail-foot">
       <button class="eds-rail-item" id="btnRailRules" type="button" title="设计规则配置" aria-label="设计规则">
         <span class="eds-rail-icon" aria-hidden="true">
           <svg viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/><circle cx="5.5" cy="4" r="1.5"/><circle cx="10.5" cy="8" r="1.5"/><circle cx="6.5" cy="12" r="1.5"/></svg>
@@ -168,7 +171,7 @@
     <div class="eds-drawer-body">
       <p id="cfgWorkspaceModeHint">读取 PCB 后自动绑定工程。</p>
       <details class="eds-tech-details" data-eds-tech>
-        <summary>技术详情</summary>
+        <summary>手动指定工程目录与板文件</summary>
         <div class="eds-tech-details-body">
       <div class="eds-form-row">
         <label for="cfgRepoRoot">工程目录</label>
@@ -207,6 +210,17 @@
           <span>打开面板或切换 PCB 时自动运行检查</span>
         </label>
         <span class="eds-form-hint">默认开启：打开面板或切换 PCB 时自动同步工程并运行预检。</span>
+      </div>
+      <div class="eds-form-row">
+        <strong>隐私与遥测</strong>
+        <label><input id="cfgTelemetry" type="checkbox" /> 匿名使用遥测</label>
+        <span id="cfgTelemetryStatus" role="status"></span>
+        <span class="eds-form-hint">仅采集匿名随机实例标识、界面交互与耗时分桶，不采集板卡名称、网络名、位号或本地目录。更改立即生效。</span>
+      </div>
+      <div class="eds-form-group">
+        <label><input type="checkbox" id="rotateVaultKey" /> 同时轮换本地安全密钥</label>
+        <button type="button" class="btn" id="btnClearVault">清除安全缓存与托管副本</button>
+        <span class="eds-form-hint">将删除当前密钥在此引擎上的全部托管版本。轮换后将无法用新密钥打开其他引擎上的旧副本。</span>
       </div>
       <details class="eds-tech-details" data-eds-tech>
         <summary>技术详情</summary>

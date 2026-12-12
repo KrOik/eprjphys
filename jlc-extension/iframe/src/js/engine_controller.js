@@ -4,7 +4,7 @@
     const labels = {
       PROBING: '正在检测计算环境',
       PERMISSION_REQUIRED: '请开启外部交互权限',
-      UNAVAILABLE: '未检测到可用引擎',
+      UNAVAILABLE: '本地后端未连接',
       NOT_INSTALLED: '尚未安装',
       DOWNLOADING: '正在获取引擎',
       INSTALLING: '请完成部署',
@@ -92,7 +92,7 @@
               (d.ownership === 'manual' ? '手动启动' : '按需托管')
           : '',
       );
-      $('engineWake').hidden = ready || phase === 'DRAINING';
+      $('engineWake').hidden = !hasEda() || !eda.sys_Window?.open || ready || phase === 'DRAINING';
       $('engineApply').hidden = !update || phase === 'DRAINING';
       const jobs = $('engineJobs');
       jobs.replaceChildren();
@@ -126,13 +126,14 @@
       if (!jobs.childElementCount) jobs.textContent = '暂无运行中的任务';
     }
     function failure(err) {
-      text('engineHint', String(err.message || err));
+      const info = typeof normalizeError === 'function' ? normalizeError(err, '引擎操作失败') : null;
+      text('engineHint', (info && info.message) || truncateErrorText(err, 180));
     }
+    let hasBootstrapper = false;
     async function readPackage() {
       if (bundle) return bundle;
-      if (!hasEda() || !eda.sys_FileSystem) throw Error('请在嘉立创 EDA 桌面客户端中打开插件。');
-      const file = await eda.sys_FileSystem.getExtensionFile('engine/package.json');
-      if (!file) throw Error('当前扩展未包含引导程序，请使用完整构建的插件。');
+      const file = hasEda() && await eda.sys_FileSystem?.getExtensionFile?.('engine/package.json');
+      if (!file) return null;
       bundle = JSON.parse(await file.text());
       text(
         'enginePackage',
@@ -168,7 +169,7 @@
         throw Error('部署清单与当前插件不兼容。');
     }
     async function install(offline) {
-      if ($('engineInstall').disabled) return;
+      if (!hasBootstrapper || $('engineInstall').disabled) return;
       $('engineInstall').disabled = $('engineOffline').disabled = true;
       text('engineHint', '正在核验发布清单与引导程序…');
       try { await exportBootstrap(offline); }
@@ -204,13 +205,13 @@
       }
     }
     function launch(action) {
-      if (!hasEda() || !eda.sys_Window?.open) throw Error('请运行已保存的引导程序。');
+      if (!hasEda() || !eda.sys_Window?.open) throw Error(hasBootstrapper ? '请运行已保存的引导程序。' : '请手动启动本地后端。');
       if (action === 'deploy' && current?.update_state === 'OFFLINE') {
         text('engineHint', '当前是离线模式。请使用新版离线插件或签名离线包更新。');
         return;
       }
       eda.sys_Window.open('eprjphys://' + action, '_blank');
-      text('engineHint', '若系统未响应，请运行已保存的引导程序或重新导出。');
+      text('engineHint', hasBootstrapper ? '若系统未响应，请运行已保存的引导程序或重新导出。' : '若系统未响应，请手动启动本地后端。');
       if (!current) render('STARTING');
       retry = 0;
       schedule(500);
@@ -248,7 +249,9 @@
         }
         const switched = lastInstance && lastInstance !== snap.instance_id;
         if (switched) {
-          state.boardToken = null;
+          // Keep the last token for offline recovery. A fresh engine will
+          // report BOARD_TOKEN_NOT_FOUND and analysis can replay the sealed upload.
+          if (!state.lastUpload?.sealed) state.boardToken = null;
           state.analysisCache.clear();
           state.analysis = null;
           state.lastHealthOtaRevision = '';
@@ -275,10 +278,16 @@
         .catch((err) => {
           const wasOnline = !!current;
           current = null;
-          const reason = String(err.message || err);
-          const permission = /permission|权限|forbidden/i.test(reason);
-          if (permission || /端口已被/.test(reason)) {
-            render(permission ? 'PERMISSION_REQUIRED' : 'FAILED', reason);
+          const info = typeof normalizeError === 'function' ? normalizeError(err, '引擎连接异常') : null;
+          const rawReason = typeof truncateErrorText === 'function'
+            ? truncateErrorText((err && err.message) || err, 400)
+            : String((err && err.message) || err).slice(0, 400);
+          const permission = (info && info.code === 'PERMISSION_DENIED') || /permission|权限|forbidden/i.test(rawReason);
+          if (permission || /端口已被/.test(rawReason)) {
+            render(
+              permission ? 'PERMISSION_REQUIRED' : 'FAILED',
+              (info && info.message) || rawReason,
+            );
           } else {
             let managed = false;
             try {
@@ -301,9 +310,9 @@
               wasOnline ? 'RECOVERING' : 'UNAVAILABLE',
               wasOnline
                 ? '连接中断，正在尝试恢复。请勿重复提交写操作。'
-                : '首次使用请安装引擎。若已安装，请启动引擎并确认外部交互权限已开启。',
+                : '本地后端未连接，需先启动后端。',
             );
-            text('engineTechnical', reason);
+            text('engineTechnical', (info && info.detail) || rawReason);
             if (retry < later.length) schedule(later[retry++]);
           }
           $('engineSetup').open = true;
@@ -330,6 +339,10 @@
         dismissed = true;
       };
       for (const [id, fn] of Object.entries({
+        CopyCommand: async () => {
+          const ok = await copyTextToClipboard(SERVE_START_CMD);
+          text('engineHint', ok ? '已复制启动命令' : SERVE_START_CMD);
+        },
         Close: () => drawer.close(),
         Later: () => drawer.close(),
         Wake: () => launch('start'),
@@ -341,18 +354,21 @@
         Apply: () => launch('deploy'),
       }))
         $('engine' + id).onclick = () => Promise.resolve().then(fn).catch(failure);
-      if (hasEda())
-        readPackage()
-          .then((info) => {
-            if (info.dev && !info.offline) {
-              text(
-                'enginePackage',
-                'Windows x64 · ' + info.version + ' · 测试版，请选择配套的 .epengine 离线包。',
-              );
-              text('engineInstall', '安装并启动');
-            }
-          })
-          .catch(failure);
+      $('engineRepair').hidden = !hasEda() || !eda.sys_Window?.open;
+      readPackage().then((info) => {
+        hasBootstrapper = Boolean(info);
+        if (info?.dev && !info.offline) {
+          text('enginePackage', 'Windows x64 · ' + info.version + ' · 测试版，请选择配套的 .epengine 离线包。');
+        }
+      }).catch(failure).finally(() => {
+        for (const id of ['engineInstallGuide', 'engineInstall', 'engineOffline', 'engineUpdates']) {
+          $(id).hidden = !hasBootstrapper;
+        }
+        $('engineCopyCommand').hidden = hasBootstrapper;
+        if (!hasBootstrapper) {
+          text('enginePackage', '当前扩展未包含引导程序，需手动启动本地后端服务（或安装完整构建版扩展）。');
+        }
+      });
       window.addEventListener('pagehide', () => {
         closed = true;
         clearTimeout(timer);

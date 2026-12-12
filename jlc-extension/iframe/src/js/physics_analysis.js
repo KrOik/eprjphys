@@ -234,16 +234,20 @@
           firstErr.error_type === 'BoardTokenNotFoundError' ||
           firstErr.httpStatus === 404
         );
-        if (isMissingToken && state.lastUpload && (state.lastUpload.base64 || state.lastUpload.sample)) {
+        if (isMissingToken && state.lastUpload && state.lastUpload.sealed) {
+          const recovered = await VaultSecurity.openUpload();
+          if (!recovered || run.controller.signal.aborted || reqGen !== state.requestGen) return;
           showBanner('检测到本地引擎已重启，正在自动重新同步当前 PCB 工程...', 'info');
-          await inspectBoardBase64(state.lastUpload.filename, state.lastUpload.base64, {
+          await inspectBoardBase64(recovered.filename, recovered.base64, {
             silent: true,
             keepAnalysis: true,
+            replayingUpload: true,
             keepGen: true,
-            sample: state.lastUpload.sample,
-            identity: state.lastUpload.identity,
+            sample: recovered.sample,
+            identity: recovered.identity,
             signal: run.controller.signal,
           });
+          recovered.base64 = null;
           if (run.controller.signal.aborted || reqGen !== state.requestGen) return;
           data = await runRequest();
         } else {

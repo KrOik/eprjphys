@@ -147,11 +147,12 @@
         elCross.outerHTML = EDS.MetricAtom({
           id: 'gndKpiCrossover',
           metricKey: 'gnd_rl_crossover_mhz',
-          label: '阻感交越频率 f_RL',
+          termKey: 'f_rl', label: '阻感交越频率 f_RL',
           value: s.gnd_rl_crossover_mhz,
           unit: 'MHz',
           digits: 2,
           compact: true,
+          subtermKey: s.z_dc_self_mohm != null ? 'z_dc' : null,
           subtext: s.z_dc_self_mohm != null ? ('直流自阻 ' + fmtNum(s.z_dc_self_mohm, 2) + ' mΩ') : '低频→高频回流转折',
           provenance: prov,
         });
@@ -163,11 +164,12 @@
         elRes.outerHTML = EDS.MetricAtom({
           id: 'gndKpiResonance',
           metricKey: 'gnd_peak_resonance_mhz',
-          label: '主谐振峰 f_anti',
+          termKey: 'f_anti', label: '主谐振峰 f_anti',
           value: s.gnd_peak_resonance_mhz,
           unit: 'MHz',
           digits: 1,
           compact: true,
+          subtermKey: s.z_peak_self_mohm != null ? 'z_mag' : null,
           subtext: s.z_peak_self_mohm != null ? (srfTxt + '峰值 |Z| ' + fmtNum(s.z_peak_self_mohm, 1) + ' mΩ') : '含分布电容与退耦回路',
           provenance: prov,
         });
@@ -178,7 +180,7 @@
         elTz.outerHTML = EDS.MetricAtom({
           id: 'gndKpiTransferZ',
           metricKey: 'peak_gnd_transfer_z_mohm',
-          label: '最大转移阻抗 |Z21|',
+          termKey: 'z21', label: '最大转移阻抗 |Z21|',
           value: s.peak_gnd_transfer_z_mohm,
           unit: 'mΩ',
           digits: 2,
@@ -194,7 +196,7 @@
         elVn.outerHTML = EDS.MetricAtom({
           id: 'gndKpiVictimNoise',
           metricKey: 'peak_victim_gnd_noise_mv',
-          label: '敏感端峰值地弹',
+          termKey: 'v_bounce', label: '敏感端峰值地弹',
           value: s.peak_victim_gnd_noise_mv,
           unit: 'mV',
           digits: 2,
@@ -212,10 +214,7 @@
       if (!host) return;
 
       if (!state.boardToken) {
-        host.innerHTML = EDS.EmptyState({
-          title: '尚未读取 PCB',
-          description: '请先在「物理」工作空间读取当前 PCB 或加载本地板卡，再自动识别地回流噪声端口。',
-        });
+        host.textContent = '读取 PCB 后可识别回流端口。';
         if (addBar) addBar.style.display = 'none';
         return;
       }
@@ -366,7 +365,7 @@
               '<div class="gnd-port-card' + (hasOvr ? ' is-modified' : '') + '">' +
                 '<div class="gnd-port-head">' +
                   '<span class="gnd-port-name mono">' + escapeHtml(c.refdes + ' (' + (c.value || (fmtNum(c.capacitance_nf, 1) + ' nF')) + ')') + '</span>' +
-                  '<span class="gnd-port-kind mono">SRF ' + fmtNum(c.srf_mhz, 1) + ' MHz</span>' +
+                  '<span class="gnd-port-kind mono" data-term="srf" tabindex="0">SRF ' + fmtNum(c.srf_mhz, 1) + ' MHz</span>' +
                 '</div>' +
                 '<div class="gnd-port-meta mono">' +
                   escapeHtml(c.power_net + ' ↔ ' + c.gnd_net + ' · ESL ' + fmtNum(c.esl_nh, 2) + ' nH · ESR ' + fmtNum(c.esr_mohm, 1) + ' mΩ · (' + fmtNum(c.x_mm, 1) + ', ' + fmtNum(c.y_mm, 1) + ' mm)') +
@@ -508,7 +507,7 @@
         strip.innerHTML =
           '<strong>回流阻抗预览 (' + hitTag + ' · ' + fmtNum(rs.elapsed_ms, 1) + ' ms · ' + (rs.frequencies_hz || []).length + ' 频点)</strong>' +
           '<span class="mono">激励 ' + escapeHtml(rs.preview_aggressor_id || '') + ' · 游标 |Z_loop|: ' + fmtNum(curBase, 2) + ' → ' + fmtNum(curUpd, 2) + ' mΩ (Δ ' + (curSave >= 0 ? '降 ' : '升 ') + fmtNum(Math.abs(curSave || 0), 2) + ' mΩ)</span>' +
-          '<span class="mono">峰值 |Z|: ' + fmtNum(rs.peak_before_mohm, 2) + ' → ' + fmtNum(rs.peak_after_mohm, 2) + ' mΩ</span>' +
+          '<span class="mono" data-term="z_mag" tabindex="0">峰值 |Z|: ' + fmtNum(rs.peak_before_mohm, 2) + ' → ' + fmtNum(rs.peak_after_mohm, 2) + ' mΩ</span>' +
           '<span class="mono">残差 ' + (rs.max_residual != null ? Number(rs.max_residual).toExponential(1) : '--') + '</span>' +
           '<span class="spacer"></span>' +
           '<button type="button" class="btn btn-xs btn-ghost" id="btnGndResetPreview">重置预览</button>';
@@ -962,11 +961,12 @@
       const canvas = $('gndFieldCanvas');
       $('gndProbe').hidden = true;
       const plot = prepareField(currentPcbScene());
+      const palette = GndField.getFieldPalette();
       fieldViewport = renderPcbViewport(canvas, {
-        layer: gndState.mapLayer, theme: GndField.palette,
+        layer: gndState.mapLayer, theme: palette,
         plot: plot && { ...plot, visible: true, contours: $('chkGndContours').checked },
       });
-      if (fieldViewport && plot) paintField(canvas, plot);
+      if (fieldViewport && plot) paintField(canvas, plot, palette);
       else stopAnimation();
     }
 
@@ -986,6 +986,7 @@
       const view = gndState.fieldView = pair ? gndState.fieldView : 'before';
       const delta = view === 'delta';
       const voltage = mode === 'v_mv';
+      $('gndMapModeSelect').dataset.term = voltage ? 'v_bounce' : 'j_mag';
       if ($('gndMapLayerSelect').value !== layer) $('gndMapLayerSelect').value = layer || '';
       $('gndCompare').querySelectorAll('[data-field-view]').forEach(btn => {
         const key = btn.dataset.fieldView;
@@ -993,6 +994,7 @@
         btn.classList.toggle('active', key === view);
         btn.setAttribute('aria-pressed', String(key === view));
         if (key === 'delta') {
+          btn.dataset.term = voltage ? 'delta_v' : 'delta_j';
           const label = voltage ? 'Δ|V|' : 'Δ|J|';
           if (btn.textContent !== label) btn.textContent = label;
         }
@@ -1057,17 +1059,17 @@
       };
     }
 
-    function paintField(canvas, plot) {
+    function paintField(canvas, plot, palette) {
       if (!plot || document.hidden || !isFieldActive()) {
         stopAnimation();
         $('gndViaInfo').hidden = true;
         return;
       }
       const { field, hz, overlayMode, vias } = plot;
-      const labels = drawAnnotations(canvas.getContext('2d'), gndState.scanResult, GndField.palette);
+      const labels = drawAnnotations(canvas.getContext('2d'), gndState.scanResult, palette);
       if (!flow) flow = new GndField.Flow();
       flow.labels = labels;
-      flow.setField(engine, field, hz > 0, overlayMode, vias);
+      flow.setField(engine, field, hz > 0, overlayMode, vias, palette);
       const dynamic = !field.legacy && (overlayMode !== 'none' || (field.vias.length && (vias || selectedVia != null)));
       const phaseEnabled = dynamic && hz > 0;
       const canPlay = phaseEnabled || (dynamic && overlayMode === 'stream');
@@ -1266,7 +1268,7 @@
         const finds = Array.isArray(res.findings) ? res.findings : [];
         const matHtml = rows.length === 0
           ? EDS.EmptyState({ title: '暂无耦合对数据' })
-          : '<table class="gnd-table"><thead><tr><th>严重度</th><th>攻击源</th><th>敏感观测端</th><th class="num">直流 Z_DC</th><th class="num">峰值 |Z21|</th><th class="num">峰值频点</th><th class="num">感应地弹</th><th class="num">预算</th></tr></thead><tbody>' +
+          : '<table class="gnd-table"><thead><tr><th>严重度</th><th>攻击源</th><th>敏感观测端</th><th class="num">' + EDS.TermText('z_dc', '直流 Z_DC') + '</th><th class="num">' + EDS.TermText('z21', '峰值 |Z21|') + '</th><th class="num">峰值频点</th><th class="num">感应地弹</th><th class="num">预算</th></tr></thead><tbody>' +
             rows.map((r) =>
               '<tr>' +
                 '<td>' + severityBadgeHtml(r.severity_level) + '</td>' +
@@ -1297,7 +1299,7 @@
 
         const local = res.local_returns || [];
         const localHtml = !local.length ? '' : '<section><h3 class="gnd-pane-title">局部回流 · 单颗缝合孔试算（正值表示下降）</h3>' +
-          '<table class="gnd-table"><thead><tr><th>信号与候选孔 (mm)</th><th>频率</th><th>等效 L (nH)</th><th>局部 |Z21| (mΩ)</th><th>位移电流 (mA/A)</th></tr></thead><tbody>' +
+          '<table class="gnd-table"><thead><tr><th>信号与候选孔 (mm)</th><th>频率</th><th>等效 L (nH)</th><th>' + EDS.TermText('z21', '局部 |Z21| (mΩ)') + '</th><th>位移电流 (mA/A)</th></tr></thead><tbody>' +
           local.map((r) => {
             const change = (key, delta) => !r.before ? '—' : fmtNum(r.before[key], 3) +
               (r.after ? ' → ' + fmtNum(r.after[key], 3) + (delta == null ? '' : ' (Δ ' + fmtNum(delta, 3) + ')') : '');
@@ -1401,7 +1403,7 @@
       const card2 =
         '<article class="gnd-curve-card">' +
           '<div class="gnd-curve-head">' +
-            '<span class="gnd-curve-title">组2 · 端口自阻抗 |Z11(f)| 与跨端转移阻抗 |Z21(f)| 谐振谱</span>' +
+            '<span class="gnd-curve-title">组2 · ' + EDS.TermText('z11', '端口自阻抗 |Z11(f)|') + ' 与' + EDS.TermText('z21', '跨端转移阻抗 |Z21(f)|') + ' 谐振谱</span>' +
             '<div class="gnd-curve-actions">' +
               '<button type="button" class="btn btn-xs" data-focus-view="' + (gndState.viewMode === 'group2' ? 'grid' : 'group2') + '">' + (gndState.viewMode === 'group2' ? '还原' : '放大') + '</button>' +
             '</div>' +
@@ -1491,7 +1493,7 @@
             '<div class="gnd-curve-actions">' +
               (wave ? '<button type="button" class="gnd-subtab' + (sub3 === 'time' ? ' active' : '') + '" data-g3sub="time">时域波形</button>' : '') +
               '<button type="button" class="gnd-subtab' + (sub3 === 'spectrum' ? ' active' : '') + '" data-g3sub="spectrum">地弹频谱</button>' +
-              '<button type="button" class="gnd-subtab' + (gndState.group3Sub === 'tr_sweep' ? ' active' : '') + '" data-g3sub="tr_sweep">t_r 扫描</button>' +
+              '<button type="button" class="gnd-subtab' + (gndState.group3Sub === 'tr_sweep' ? ' active' : '') + '" data-term="tr_sweep" data-g3sub="tr_sweep">t_r 扫描</button>' +
               '<button type="button" class="btn btn-xs" data-focus-view="' + (gndState.viewMode === 'group3' ? 'grid' : 'group3') + '">' + (gndState.viewMode === 'group3' ? '还原' : '放大') + '</button>' +
             '</div>' +
           '</div>' +
@@ -1905,6 +1907,7 @@
       }
 
       // Close standalone GND workbench whenever the user switches back to any of the 5 workspaces.
+      Bus.on('theme', scheduleField);
       Bus.on('navigate', () => {
         if (gndState.open) close();
       });

@@ -111,7 +111,19 @@
     }
   }
 
+  function syncTelemetryToggle() {
+    const privacy = EpTelemetry.getPrivacyState();
+    const checkbox = $('cfgTelemetry');
+    checkbox.checked = Boolean(privacy.enabled);
+    checkbox.disabled = Boolean(privacy.browser_dnt || privacy.locked_by_env);
+    $('cfgTelemetryStatus').textContent = privacy.browser_dnt ? '受免追踪偏好关闭'
+      : privacy.locked_by_env ? '由环境变量控制'
+      : privacy.enabled ? '已开启' : '已关闭';
+  }
+
   function openConnectDrawer() {
+    syncTelemetryToggle();
+    if (state.connected) EpTelemetry.syncWithBridge();
     const bd = $('edsConnectBackdrop');
     if (!bd) return;
     if ($('cfgRepoRoot')) $('cfgRepoRoot').value = state.vcs.repoRoot || '';
@@ -237,7 +249,69 @@
       $('btnInspectorExpand').addEventListener('click', () => setInspectorCollapsed(false));
     }
 
+    $('edsMainCol').addEventListener('click', (event) => {
+      if (window.innerWidth < INSPECTOR_COLLAPSE_BREAKPOINT && !$('edsInspector').classList.contains('collapsed') &&
+          !event.target.closest('button, input, select, textarea, a, label, canvas, [role="button"]')) {
+        setInspectorCollapsed(true);
+      }
+    });
+    Bus.on('telemetry:config', syncTelemetryToggle);
+    $('cfgTelemetry').addEventListener('change', async (event) => {
+      const checkbox = event.currentTarget;
+      checkbox.disabled = true;
+      try {
+        await EpTelemetry.setEnabled(checkbox.checked);
+      } finally {
+        syncTelemetryToggle();
+      }
+    });
+
     // Connect Project drawer triggers
+    $('btnClearVault').addEventListener('click', async function () {
+      const rotate = $('rotateVaultKey').checked;
+      if (!window.confirm('确定删除全部托管副本及其版本历史？此操作无法撤销。')) return;
+      this.disabled = true;
+      state.clearingVault = true;
+      try {
+        await bridgeRequest('/api/v1/cache/clear', 'POST', { clear_boards: true, clear_workspaces: true });
+        ++state.requestGen;
+        VaultSecurity.clearUpload();
+        if (rotate) VaultSecurity.rotateVaultKey();
+        state.analysisCache.clear();
+        state.pcbScene = state.pcbSceneToken = state.boardToken = state.geometryHash = null;
+        state.boardSummary = state.loadedBoardIdentity = state.loadedDocumentUuid = null;
+        state.rails = [];
+        state.inspectParseWarnings = [];
+        state.highlightedNets.clear();
+        state.intentData = state.sample = null;
+        state.intentPath = '';
+        state.railRolesByNet = {};
+        state.filename = '';
+        $('boardInfo').textContent = '未加载板卡';
+        $('boardInfo').title = '';
+        $('railSelect').replaceChildren();
+        $('railSelect').disabled = true;
+        $('railHint').textContent = '';
+        AppStore.clearSelection('physics');
+        TopologyWorkbench.invalidate();
+        clearAutoWorkspaceBinding();
+        Object.assign(state.vcs, {
+          branch: null, boardStatus: null, locks: [], branches: [], tags: [],
+          activeLockToken: '', diffBaseRef: 'HEAD', diffHeadRef: '__WORKDIR__', gitRevision: null,
+          diffData: null, ciReport: null, ciProgress: null, ciJobId: null, ciEmitters: null,
+          workspaceManaged: false, conflictAlert: null,
+        });
+        state.gitRevision = null;
+        resetBoardAnalysisState();
+        closeConnectDrawer();
+        showBanner(rotate ? '已清除缓存和托管副本并轮换密钥。' : '已清除缓存和托管副本。', 'info');
+      } catch (err) {
+        showBanner('清除未完成：' + err.message, 'error');
+      } finally {
+        state.clearingVault = false;
+        this.disabled = false;
+      }
+    });
     if ($('ctxProjectBtn')) $('ctxProjectBtn').addEventListener('click', openConnectDrawer);
     if ($('btnOpenSettings')) $('btnOpenSettings').addEventListener('click', openConnectDrawer);
     if ($('btnCloseConnectDrawer')) $('btnCloseConnectDrawer').addEventListener('click', closeConnectDrawer);

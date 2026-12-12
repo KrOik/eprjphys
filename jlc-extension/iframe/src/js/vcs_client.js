@@ -262,6 +262,7 @@
   async function vcsInitRepo() {
     const repoRoot = vcsRequireRepoRoot();
     if (!repoRoot) return;
+    const stale = () => state.clearingVault || repoRoot !== String(state.vcs.repoRoot || '').trim();
     state.vcs.statusBusy = true;
     state.vcs.conflictAlert = null;
     notifyVcsUpdated('init-start');
@@ -285,6 +286,7 @@
   }
 
   async function vcsRefreshAll(opts) {
+    if (state.clearingVault) return;
     const o = opts || {};
     const repoRoot = vcsRequireRepoRoot();
     if (!repoRoot) return;
@@ -300,6 +302,7 @@
         body.board_token = state.boardToken;
       }
       const st = await bridgeRequest('/api/v1/vcs/status', 'POST', body);
+      if (stale()) return;
       state.vcs.initialized = Boolean(st.initialized);
       state.vcs.branch = st.branch || null;
       state.vcs.headCommit = st.head_commit || null;
@@ -322,12 +325,15 @@
       if (state.vcs.initialized) {
         try {
           const lg = await bridgeRequest('/api/v1/vcs/log', 'POST', { repo_root: repoRoot, limit: 30 });
+          if (stale()) return;
           state.vcs.commits = Array.isArray(lg.commits) ? lg.commits : [];
         } catch (_eLog) {
           state.vcs.commits = [];
         }
+        if (stale()) return;
         try {
           const ld = await bridgeRequest('/api/v1/vcs/ledger', 'POST', { repo_root: repoRoot, action: 'ledger', limit: 30 });
+          if (stale()) return;
           state.vcs.ledger = Array.isArray(ld.ledger) ? ld.ledger : (Array.isArray(ld.entries) ? ld.entries : []);
         } catch (_eLed) {
           state.vcs.ledger = [];

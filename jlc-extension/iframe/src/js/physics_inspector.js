@@ -115,10 +115,12 @@
   function renderEmptyOnboarding(body) {
     const engine = state.connected
       ? '<details><summary>✓ 本地引擎已连接</summary>面板可运行 PCB 检查。</details>'
-      : '<div><button type="button" class="btn btn-xs" id="engineGuide">配置本地引擎</button> · 可使用离线包</div>';
+      : '<div><button type="button" class="btn btn-xs" id="engineGuide">打开后端状态</button></div>';
     const pcb = state.boardToken
       ? '<details><summary>✓ 已读取 PCB</summary>' + escapeHtml(state.filename) + '</details>'
-      : '<div>读取 PCB · 在嘉立创 EDA 打开 PCB，面板会自动读取。也可以直接打开内置示例板。</div>';
+      : state.connected
+        ? '<div>在嘉立创 EDA 打开 PCB 后会自动读取，也可直接打开内置示例板。</div>'
+        : '<div>需先启动后端；连接后端后将自动读取当前打开的 PCB，也可打开内置示例板。</div>';
     const check = state.boardToken
       ? '核对电压和负载电流，点击「同步并检查」。'
       : '读取后可运行电源与回流检查。';
@@ -126,7 +128,7 @@
       title: '开始 PCB 检查',
       actionHtml: '<div class="empty-steps">' + engine + pcb + '<div>' + check + '</div></div>' +
         (!state.boardToken ? '<button id="btnOpenBuiltinDemo" type="button" class="btn btn-xs"' +
-          (state.connected ? '' : ' disabled title="等待引擎连接"') + '>打开示例板</button>' : ''),
+          (state.connected ? '>打开示例板' : ' disabled>打开示例板（需先启动后端）') + '</button>' : ''),
     }) + sampleImportHtml();
     if ($('engineGuide')) $('engineGuide').onclick=EngineController.open;
     const demo = $('btnOpenBuiltinDemo');

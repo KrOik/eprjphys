@@ -172,6 +172,7 @@
       if (!WS_PANEL_IDS[ws]) return false;
       const prev = activeWs;
       const prevMod = registry.get(prev);
+      if (prev !== ws && typeof hideBanner === 'function') hideBanner();
       if (prev !== ws && prevMod && typeof prevMod.unmount === 'function') {
         const prevPanel = getPanelEl(prev);
         try { prevMod.unmount(prevPanel); } catch (_e) { /* ignore */ }

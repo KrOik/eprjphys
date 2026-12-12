@@ -763,12 +763,7 @@
       },
       getPrimaryAction(ctx) {
         const v = state.vcs || {};
-        if (!ctx.project.connected) {
-          return {
-            label: '连接工程',
-            onClick: () => EDS.openConnectWizard(),
-          };
-        }
+        if (!ctx.project.connected) return null;
         if (!v.initialized) {
           return {
             label: '初始化版本库',

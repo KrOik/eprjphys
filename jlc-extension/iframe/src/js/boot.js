@@ -359,8 +359,32 @@
     eds: EDS,
     topologyWorkbench: TopologyWorkbench,
     gndWorkbench: typeof GndWorkbench !== 'undefined' ? GndWorkbench : null,
+    normalizeError,
+    truncateErrorText,
     setTheme: (t) => applyTheme(t, false),
   };
+
+  // Global uncaught error guard: translate unexpected JS/host class errors into readable guidance
+  // with truncated technical details as fallback, rate-limited to avoid flooding.
+  let lastGlobalErrAt = 0;
+  function handleUnexpectedRuntimeError(err) {
+    const now = Date.now();
+    if (now - lastGlobalErrAt < 2500) return;
+    const msg = String((err && err.message) || err || '').slice(0, 256);
+    if (!msg || /ResizeObserver loop/i.test(msg)) return;
+    lastGlobalErrAt = now;
+    try {
+      showErrorBanner(err, '页面交互异常');
+    } catch (_eBanner) {
+      // Never let error reporting itself throw
+    }
+  }
+  window.addEventListener('error', (ev) => {
+    handleUnexpectedRuntimeError((ev && ev.error) || (ev && ev.message));
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    handleUnexpectedRuntimeError(ev && ev.reason);
+  });
 
   // Initial theme, persisted bridge URL, build badge, OTA status, shell mount + silent health check
   initTheme();
@@ -415,6 +439,7 @@
       autoLoadOpenPcbIfReady({
         auto: true,
         silent: true,
+        guideIfEmpty: !state.boardToken,
         autoAnalyze: Boolean(state.autoAnalyzeOnLoad),
       });
     } else if (state.vcs && state.vcs.repoRoot) {

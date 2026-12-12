@@ -199,7 +199,8 @@
       const idAttr = o.id ? ' id="' + escapeHtml(o.id) + '"' : '';
       return '<div' + idAttr + ' class="' + cls + '" title="' + escapeHtml(tooltipParts.join(' | ')) + '">' +
         '<div class="eds-ma-head">' +
-          '<span class="eds-ma-label">' + escapeHtml(label) + '</span>' +
+          (o.termKey ? EDS.TermText(o.termKey, label, 'eds-ma-label')
+            : '<span class="eds-ma-label">' + escapeHtml(label) + '</span>') +
           deltaHtml +
         '</div>' +
         '<div class="eds-ma-value-row">' +
@@ -208,7 +209,7 @@
             ? '<span class="eds-ma-unit">' + escapeHtml(unit) + '</span>'
             : '') +
         '</div>' +
-        (o.subtext ? '<div class="eds-ma-sub">' + escapeHtml(o.subtext) + '</div>' : '') +
+        (o.subtext ? '<div class="eds-ma-sub">' + (o.subtermKey ? EDS.TermText(o.subtermKey, o.subtext) : escapeHtml(o.subtext)) + '</div>' : '') +
         (chips.length > 0 ? '<div class="eds-ma-chips">' + chips.join('') + '</div>' : '') +
       '</div>';
     }

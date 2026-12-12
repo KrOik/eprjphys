@@ -609,14 +609,14 @@ def test_jlc_extension_frontend_wires_ep_watermark_and_ep_telemetry() -> None:
             f"{filename} must record aggregated canvas telemetry"
         )
 
-    # Rules config: privacy opt-out toggle synced with EpTelemetry.
-    rules_js = (js_dir / "rules_config.js").read_text(encoding="utf-8")
+    # Settings: privacy opt-out toggle synced with EpTelemetry.
+    shell_js = (js_dir / "shell_chrome.js").read_text(encoding="utf-8")
     for token in (
         "EpTelemetry.getPrivacyState",
         "EpTelemetry.setEnabled",
         "EpTelemetry.syncWithBridge",
     ):
-        assert token in rules_js, f"rules_config.js missing {token}"
+        assert token in shell_js, f"shell_chrome.js missing {token}"
 
 
 # ---------------------------------------------------------------------------

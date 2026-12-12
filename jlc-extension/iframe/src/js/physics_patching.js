@@ -269,11 +269,14 @@
       },
       beforeSnap.overrides || {}
     );
+    const requestGen = state.requestGen;
     const rec = await bridgeRequest('/api/v1/recheck', 'POST', reqBody);
+    if (requestGen !== state.requestGen || !await VaultSecurity.sealUpload(
+      { filename: fname, base64: b64, identity }, () => requestGen === state.requestGen
+    )) return false;
     if (rec.board_token) state.boardToken = rec.board_token;
     if (rec.geometry_hash) state.geometryHash = rec.geometry_hash;
     state.filename = fname;
-    state.lastUpload = { filename: fname, base64: b64, identity };
     state.boardDirty = false;
     updateDirtyUi();
 

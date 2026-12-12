@@ -9,7 +9,7 @@
   const VCS_OVERRIDE_STORAGE_PREFIX = 'eprjphys_vcs_override_';
   const AUTO_ANALYZE_STORAGE_KEY = 'eprjphys_auto_analyze_on_load'; // default on ('0' = opt-out)
   const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:49620';
-  const SERVE_START_CMD = '打开插件面板，点击底部引擎状态进行配置或启动。';
+  const SERVE_START_CMD = 'eprjphys engine foreground';
   const GLOSSARY = {
     roi: '用更细的网格重新计算热点附近的压降。',
     loop: '同时计算电源送电和地线回流造成的压降。',
@@ -64,7 +64,7 @@
     boardToken: null,
     geometryHash: null,
     filename: '',
-    lastUpload: null, // { filename, base64 } for transparent recovery on BOARD_TOKEN_NOT_FOUND
+    lastUpload: null, // Sealed upload metadata for transparent recovery on BOARD_TOKEN_NOT_FOUND
     documentUuid: null,
     loadedDocumentUuid: null,
     projectUuid: null,

@@ -3,7 +3,7 @@
   <!-- Header Bar: Title + Unique Primary Action -->
   <div class="gnd-wb-toolbar">
     <h1 class="gnd-wb-title">铜层 GND 地回流与噪声扫描台</h1>
-    <span class="gnd-wb-model-tag" id="gndModelTag" title="2.5D 频域分布电阻-电感-电容求解模型">2.5D R(f)+jωL+jωC · DC~300 MHz</span>
+    <span class="gnd-wb-model-tag" id="gndModelTag" data-term="model_25d" tabindex="0">2.5D R(f)+jωL+jωC · DC~300 MHz</span>
     <span class="spacer"></span>
     <button type="button" class="btn btn-xs" id="btnGndToggleConsole" title="折叠或展开左侧端口与试算控制台，让曲线区占满整屏">收起控制台</button>
     <button type="button" class="btn btn-xs" id="btnGndAutoIdentify" title="重新从当前 PCB 自动识别噪声攻击源、敏感端与去耦电容">重新自动识别</button>
@@ -38,7 +38,7 @@
     <span class="v-sep v-sep-sm" aria-hidden="true"></span>
     <label class="check-wrap" title="计入层间介质分布电容与损耗角正切 (支持 10~300 MHz 平面反谐振)">
       <input id="chkGndPlaneCap" type="checkbox" checked />
-      <span>层间分布电容 jωC</span>
+      <span data-term="plane_cap" tabindex="0">层间分布电容 jωC</span>
     </label>
     <label class="check-wrap" title="计入自动识别的 C* 去耦电容 ESR + ESL + C 回流闭环">
       <input id="chkGndDecaps" type="checkbox" checked />
@@ -89,7 +89,7 @@
             <label for="gndMapLayerSelect">铜层</label>
             <select id="gndMapLayerSelect" aria-label="选择 GND 铜层"></select>
             <label for="gndMapModeSelect">场量</label>
-            <select id="gndMapModeSelect" aria-label="选择场图模式">
+            <select id="gndMapModeSelect" data-term="j_mag" aria-label="选择场图模式">
               <option value="j_a_mm2">电流密度 |J|</option>
               <option value="v_mv">地弹 |V|</option>
             </select>
@@ -133,7 +133,7 @@
           <div id="gndCompare" role="group" aria-label="试算对比">
             <button type="button" class="active" data-field-view="before" aria-pressed="true">改前</button>
             <button type="button" data-field-view="after" aria-pressed="false" disabled>改后</button>
-            <button type="button" data-field-view="delta" aria-pressed="false" disabled title="改后幅值减改前幅值，矢量、流线和过孔显示改后电流">Δ|J|</button>
+            <button type="button" data-term="delta_j" data-field-view="delta" aria-pressed="false" disabled title="改后幅值减改前幅值，矢量、流线和过孔显示改后电流">Δ|J|</button>
           </div>
           <button id="btnGndPlaceVia" type="button" aria-pressed="false" title="点击铜面试算一个通孔，孔径 0.3 mm，焊盘 0.6 mm，不写入 PCB">加孔</button>
           <button id="btnGndFit" type="button" title="双击画布也可复位">适配</button>
@@ -172,14 +172,14 @@
           <button type="button" class="gnd-subtab active" data-gview="grid" role="tab" aria-selected="true">四组联动 (2×2)</button>
           <button type="button" class="gnd-subtab" data-gview="group1" role="tab" aria-selected="false">1. 铜层分流 &amp; 交越</button>
           <button type="button" class="gnd-subtab" data-gview="group2" role="tab" aria-selected="false">2. 阻抗与谐振</button>
-          <button type="button" class="gnd-subtab" data-gview="group3" role="tab" aria-selected="false">3. 噪声注入 &amp; t_r扫描</button>
+          <button type="button" class="gnd-subtab" data-term="tr_sweep" data-gview="group3" role="tab" aria-selected="false">3. 噪声注入 &amp; t_r扫描</button>
           <button type="button" class="gnd-subtab" data-gview="group4" role="tab" aria-selected="false">4. 空间剖面</button>
           <button type="button" class="gnd-subtab" data-gview="matrix" role="tab" aria-selected="false">耦合矩阵与建议</button>
         </div>
         <div class="gnd-cursor-bar">
           <span class="gnd-cursor-chip" id="gndCursorBadge">游标: --</span>
           <button type="button" class="btn btn-xs" id="btnGndJumpDc" title="跳转到 DC (0 Hz) 观察直流铺开分布">DC</button>
-          <button type="button" class="btn btn-xs" id="btnGndJumpRl" title="跳转到阻感交越频率 f_RL">交越 f_RL</button>
+          <button type="button" class="btn btn-xs" id="btnGndJumpRl" data-term="f_rl">交越 f_RL</button>
           <button type="button" class="btn btn-xs" id="btnGndJumpRes" title="跳转到平面反谐振峰频率">谐振峰</button>
         </div>
       </div>

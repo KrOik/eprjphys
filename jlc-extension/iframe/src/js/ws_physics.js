@@ -14,10 +14,10 @@
         const tmax = edsNum(s.peak_temp_c);
         const dt = edsNum(s.peak_temp_rise_c) != null ? Number(s.peak_temp_rise_c) : (tmax != null ? tmax - amb : null);
         return EDS.InspectorSection('当前网络摘要', [
-          EDS.MetricAtom({ metricKey: 'max_drop_mv', label: '最大压降', unit: 'mV', digits: 1, value: s.max_drop_mv, provenance: prov }),
-          EDS.MetricAtom({ metricKey: 'peak_j_a_per_mm2', label: '峰值电流密度', unit: 'A/mm²', digits: 1, value: s.peak_j_a_per_mm2, provenance: prov }),
-          EDS.MetricAtom({ metricKey: 'peak_temp_c', label: '最高温度 Tmax', unit: '°C', digits: 1, value: tmax, missingReason: '未开启温升评估', provenance: prov }),
-          EDS.MetricAtom({ metricKey: 'peak_temp_rise_c', label: '最大温升 ΔT', unit: 'K', kind: 'delta', digits: 1, value: dt, subtext: '环境 ' + amb.toFixed(0) + ' °C', missingReason: '未开启温升评估', provenance: prov }),
+          EDS.MetricAtom({ metricKey: 'max_drop_mv', termKey: 'ir_drop', label: '最大压降', unit: 'mV', digits: 1, value: s.max_drop_mv, provenance: prov }),
+          EDS.MetricAtom({ metricKey: 'peak_j_a_per_mm2', termKey: 'j_mag', label: '峰值电流密度 |J|', unit: 'A/mm²', digits: 1, value: s.peak_j_a_per_mm2, provenance: prov }),
+          EDS.MetricAtom({ metricKey: 'peak_temp_c', termKey: 'tmax', label: '最高温度 Tmax', unit: '°C', digits: 1, value: tmax, missingReason: '未开启温升评估', provenance: prov }),
+          EDS.MetricAtom({ metricKey: 'peak_temp_rise_c', termKey: 'delta_t', label: '最大温升 ΔT', unit: 'K', kind: 'delta', digits: 1, value: dt, subtext: '环境 ' + amb.toFixed(0) + ' °C', missingReason: '未开启温升评估', provenance: prov }),
         ].join('')) +
         EDS.EmptyState({
           title: '选择一个具体问题',
@@ -54,10 +54,10 @@
 
       const metrics = [];
       if (edsNum(item.drop_mv) != null) {
-        metrics.push(EDS.MetricAtom({ metricKey: 'max_drop_mv', label: '局部压降', unit: 'mV', digits: 2, value: item.drop_mv, provenance: prov }));
+        metrics.push(EDS.MetricAtom({ metricKey: 'max_drop_mv', termKey: 'ir_drop', label: '局部压降', unit: 'mV', digits: 2, value: item.drop_mv, provenance: prov }));
       }
       if (edsNum(item.current_density_a_mm2) != null) {
-        metrics.push(EDS.MetricAtom({ metricKey: 'peak_j_a_per_mm2', label: '电流密度', unit: 'A/mm²', digits: 1, value: item.current_density_a_mm2, provenance: prov }));
+        metrics.push(EDS.MetricAtom({ metricKey: 'peak_j_a_per_mm2', termKey: 'j_mag', label: '电流密度', unit: 'A/mm²', digits: 1, value: item.current_density_a_mm2, provenance: prov }));
       }
       if (edsNum(item.current_a) != null) {
         metrics.push(EDS.MetricAtom({
@@ -70,7 +70,7 @@
         }));
       }
       if (edsNum(item.estimated_temp_rise_c) != null) {
-        metrics.push(EDS.MetricAtom({ metricKey: 'peak_temp_rise_c', label: '估算温升 ΔT', unit: 'K', kind: 'delta', digits: 1, value: item.estimated_temp_rise_c, provenance: prov }));
+        metrics.push(EDS.MetricAtom({ metricKey: 'peak_temp_rise_c', termKey: 'delta_t', label: '估算温升 ΔT', unit: 'K', kind: 'delta', digits: 1, value: item.estimated_temp_rise_c, provenance: prov }));
       }
       if (edsNum(item.length_mm) != null) {
         metrics.push(EDS.MetricAtom({ label: '跨分割长度', unit: 'mm', digits: 2, value: item.length_mm, provenance: buildActiveProvenance('board') }));
@@ -84,13 +84,13 @@
           const amb = edsNum(sum.ambient_temp_c) != null ? Number(sum.ambient_temp_c) : 25;
           const tm = edsNum(mObj.peak_temp_c != null ? mObj.peak_temp_c : sum.peak_temp_c);
           const dt = edsNum(mObj.temp_rise_c != null ? mObj.temp_rise_c : sum.peak_temp_rise_c);
-          if (tm != null) metrics.push(EDS.MetricAtom({ metricKey: 'peak_temp_c', label: '最高温度 Tmax', unit: '°C', digits: 1, value: tm, provenance: prov }));
-          if (dt != null) metrics.push(EDS.MetricAtom({ metricKey: 'peak_temp_rise_c', label: '最大温升 ΔT', unit: 'K', kind: 'delta', digits: 1, value: dt, subtext: '环境 ' + amb.toFixed(0) + ' °C', provenance: prov }));
+          if (tm != null) metrics.push(EDS.MetricAtom({ metricKey: 'peak_temp_c', termKey: 'tmax', label: '最高温度 Tmax', unit: '°C', digits: 1, value: tm, provenance: prov }));
+          if (dt != null) metrics.push(EDS.MetricAtom({ metricKey: 'peak_temp_rise_c', termKey: 'delta_t', label: '最大温升 ΔT', unit: 'K', kind: 'delta', digits: 1, value: dt, subtext: '环境 ' + amb.toFixed(0) + ' °C', provenance: prov }));
         } else {
           const dVal = edsNum(mObj.drop_mv != null ? mObj.drop_mv : sum.max_drop_mv);
           const jVal = edsNum(mObj.current_density_a_mm2 != null ? mObj.current_density_a_mm2 : sum.peak_j_a_per_mm2);
-          if (dVal != null) metrics.push(EDS.MetricAtom({ metricKey: 'max_drop_mv', label: '最大压降', unit: 'mV', digits: 2, value: dVal, provenance: prov }));
-          if (jVal != null) metrics.push(EDS.MetricAtom({ metricKey: 'peak_j_a_per_mm2', label: '峰值电流密度', unit: 'A/mm²', digits: 1, value: jVal, provenance: prov }));
+          if (dVal != null) metrics.push(EDS.MetricAtom({ metricKey: 'max_drop_mv', termKey: 'ir_drop', label: '最大压降', unit: 'mV', digits: 2, value: dVal, provenance: prov }));
+          if (jVal != null) metrics.push(EDS.MetricAtom({ metricKey: 'peak_j_a_per_mm2', termKey: 'j_mag', label: '峰值电流密度 |J|', unit: 'A/mm²', digits: 1, value: jVal, provenance: prov }));
         }
       }
 
@@ -160,6 +160,7 @@
             ? '自动同步当前嘉立创 EDA 打开的 PCB 并运行电热预检'
             : (ctx.board.loaded ? '使用当前参数运行电热预检' : '选择本地 .epro2 / .epcb2 / .epru / .eprj3 文件'),
           onClick: async () => {
+            if (!state.connected) return handleReadCurrentPcb();
             if (hasEda()) {
               if (!state.boardToken || state.boardDirty) {
                 const wasDirty = Boolean(state.boardDirty);
@@ -179,16 +180,6 @@
         };
       },
       renderSecondaryActions(slot) {
-        const btnRules = document.createElement('button');
-        btnRules.type = 'button';
-        btnRules.id = 'btnOpenDesignRules';
-        btnRules.className = 'btn btn-xs';
-        btnRules.textContent = '设计规则';
-        btnRules.title = '配置压降、电流密度、阻抗、缝合过孔尺寸与净空规则（支持导入/导出）';
-        btnRules.addEventListener('click', () => {
-          if (typeof openDesignRulesModal === 'function') openDesignRulesModal();
-        });
-        slot.appendChild(btnRules);
 
         const btnPinout = document.createElement('button');
         btnPinout.type = 'button';
