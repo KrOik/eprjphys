@@ -34,6 +34,7 @@ from eprjphys.core.ir import (
     TraceSegment,
     Via,
 )
+from eprjphys.core.net_classification import are_same_assigned_net, is_unassigned_net_name
 from eprjphys.core.payload import (
     PREC_MM,
     crossing_sort_key,
@@ -538,7 +539,7 @@ class _BoardSpatialIndex:
                 hws = self._tr_half_w[layer]
                 for idx in hits:
                     i = int(idx)
-                    if nets[i] == target_net:
+                    if are_same_assigned_net(nets[i], target_net):
                         continue
                     if geom.distance(lines[i]) <= hws[i] + 1.0e-9:
                         return True
@@ -550,14 +551,14 @@ class _BoardSpatialIndex:
             if len(hits) > 0:
                 nets = self._pad_nets[layer]
                 for idx in hits:
-                    if nets[int(idx)] != target_net:
+                    if not are_same_assigned_net(nets[int(idx)], target_net):
                         return True
 
         if self._pad_global_tree is not None:
             hits = self._pad_global_tree.query(geom, predicate="intersects")
             if len(hits) > 0:
                 for idx in hits:
-                    if self._pad_global_nets[int(idx)] != target_net:
+                    if not are_same_assigned_net(self._pad_global_nets[int(idx)], target_net):
                         return True
 
         # 3. Foreign vias spanning `layer`.
@@ -568,7 +569,7 @@ class _BoardSpatialIndex:
                 for idx in hits:
                     i = int(idx)
                     via = self._vias[i]
-                    if via.net == target_net or not self._via_spans(i, layer):
+                    if are_same_assigned_net(via.net, target_net) or not self._via_spans(i, layer):
                         continue
                     half_pad = max(via.pad_mm / 2.0, 1.0e-4)
                     if geom.distance(Point(via.x_mm, via.y_mm)) <= half_pad + 1.0e-9:
@@ -586,7 +587,7 @@ class _BoardSpatialIndex:
         raw_polys = self._poly_raw[layer]
         for idx in hits:
             i = int(idx)
-            if raw_polys[i].net == target_net:
+            if are_same_assigned_net(raw_polys[i].net, target_net):
                 continue
             poly_geom = self._get_poly_geom(layer, i)
             if poly_geom is not None and poly_geom.intersects(geom):
@@ -630,7 +631,7 @@ class _BoardSpatialIndex:
             if math.hypot(existing.x_mm - x_mm, existing.y_mm - y_mm) < min_center_dist - 1.0e-6:
                 reason = (
                     "foreign_via_clearance"
-                    if existing.net != net
+                    if not are_same_assigned_net(existing.net, net)
                     else "existing_same_net_via_overlap"
                 )
                 return False, reason
@@ -645,7 +646,7 @@ class _BoardSpatialIndex:
             raw_polys = self._poly_raw[layer]
             for idx in poly_tree.query(pt):
                 i = int(idx)
-                if raw_polys[i].net != net:
+                if not are_same_assigned_net(raw_polys[i].net, net):
                     continue
                 poly_geom = self._get_poly_geom(layer, i)
                 if poly_geom is not None and poly_geom.covers(pt):
@@ -659,19 +660,19 @@ class _BoardSpatialIndex:
             hws = self._tr_half_w[layer]
             for idx in tr_tree.query(search):
                 i = int(idx)
-                if nets[i] == net and pt.distance(lines[i]) <= hws[i] + 1.0e-9:
+                if are_same_assigned_net(nets[i], net) and pt.distance(lines[i]) <= hws[i] + 1.0e-9:
                     return True
 
         pad_tree = self._pad_trees.get(layer)
         if pad_tree is not None:
             nets = self._pad_nets[layer]
             for idx in pad_tree.query(pt, predicate="intersects"):
-                if nets[int(idx)] == net:
+                if are_same_assigned_net(nets[int(idx)], net):
                     return True
 
         if self._pad_global_tree is not None:
             for idx in self._pad_global_tree.query(pt, predicate="intersects"):
-                if self._pad_global_nets[int(idx)] == net:
+                if are_same_assigned_net(self._pad_global_nets[int(idx)], net):
                     return True
 
         return False
@@ -825,6 +826,8 @@ def verify_patch_clearance(
     """Independently verify whether `patch` satisfies Shapely free-space clearance rules."""
     cfg = constraints or PatchConstraints()
     index = _BoardSpatialIndex(board)
+    if is_unassigned_net_name(patch.net):
+        return False, "unassigned_net"
     if patch.kind == PatchKind.WIDEN_TRACE:
         start = tuple(patch.params["start_mm"])
         end = tuple(patch.params["end_mm"])
@@ -1014,7 +1017,7 @@ def _resolve_thermal_net(
     pads_by_ref: dict[str, list[Pad]],
     default_gnd: str,
 ) -> str:
-    if hotspot.net:
+    if hotspot.net is not None:
         return hotspot.net
     if hotspot.refdes:
         ref_pads = pads_by_ref.get(hotspot.refdes)
@@ -1053,7 +1056,7 @@ def generate_additive_patches(
 
     pads_by_ref: dict[str, list[Pad]] = defaultdict(list)
     for pad in board.pads:
-        if pad.refdes and pad.net:
+        if pad.refdes:
             pads_by_ref[pad.refdes].append(pad)
     default_gnd = next(
         (net_name for net_name, info in sorted(board.nets.items()) if info.is_ground),
@@ -1066,6 +1069,8 @@ def generate_additive_patches(
     for idx, hs in enumerate(ranked_ir, start=1):
         if widen_count >= cfg.max_patches_per_kind:
             break
+        if is_unassigned_net_name(hs.net):
+            continue
         trace = index.find_nearest_trace(hs.net, hs.layer, hs.x_mm, hs.y_mm)
         if trace is None:
             downgrades.append(
@@ -1217,6 +1222,20 @@ def generate_additive_patches(
         if thermal_count >= cfg.max_patches_per_kind:
             break
         net = _resolve_thermal_net(board, hs, pads_by_ref, default_gnd)
+        if is_unassigned_net_name(net):
+            downgrades.append(
+                DowngradedRecommendation(
+                    candidate_id=f"tvia_{idx:02d}",
+                    kind=PatchKind.ADD_THERMAL_VIA,
+                    net=net or "",
+                    layer=hs.layer,
+                    x_mm=hs.x_mm,
+                    y_mm=hs.y_mm,
+                    blocking_reason="unassigned_net",
+                    advice="Assign a net to the hot pad before adding thermal vias.",
+                )
+            )
+            continue
         candidates = [
             (hs.x_mm, hs.y_mm),
             *_ring_candidates((hs.x_mm, hs.y_mm), (0.8, 1.2, 1.6, 2.0)),
@@ -1291,6 +1310,8 @@ def generate_additive_patches(
     for idx, ov in enumerate(ranked_vias, start=1):
         if current_via_count >= cfg.max_patches_per_kind:
             break
+        if is_unassigned_net_name(ov.net):
+            continue
         span_layers = _copper_layer_span(index.ordered_layers, ov.start_layer, ov.end_layer)
         pad_mm = max(cfg.current_via_pad_mm, ov.pad_mm)
         drill_mm = max(cfg.current_via_drill_mm, ov.drill_mm)
@@ -1370,7 +1391,9 @@ def generate_additive_patches(
     for idx, cr in enumerate(ranked_rp, start=1):
         if stitch_count >= cfg.max_patches_per_kind:
             break
-        stitch_net = cr.stitching_net or "GND"
+        stitch_net = cr.stitching_net
+        if is_unassigned_net_name(stitch_net):
+            continue
         base_pt = cr.suggested_stitching_via_mm
         candidates = [base_pt, *_ring_candidates(base_pt, (0.5, 0.9, 1.3, 1.7))]
 

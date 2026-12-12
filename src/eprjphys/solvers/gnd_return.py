@@ -42,6 +42,7 @@ from eprjphys.core.intent import (
     is_power_net_name,
 )
 from eprjphys.core.ir import BoardGeometry, Component, Pad, StackupLayer, TraceSegment, Via
+from eprjphys.core.net_classification import is_unassigned_net_name, require_assigned_net
 from eprjphys.core.pinout import ProjectPinNetlist, natural_sort_key
 from eprjphys.core.units import mm_to_m
 from eprjphys.solvers.analytical import copper_resistivity, via_barrel_resistance_ohm
@@ -609,7 +610,7 @@ def _detect_gnd_nets(board: BoardGeometry, intent: PowerIntent | None = None) ->
         pad_cnt = sum(1 for p in board.pads if p.net == name)
         return (exact, -poly_cnt, -pad_cnt, name)
 
-    return sorted(found, key=_rank)
+    return sorted((n for n in found if not is_unassigned_net_name(n)), key=_rank)
 
 
 def _dielectric_between_layers(
@@ -852,6 +853,8 @@ def auto_identify_gnd_noise_setup(
     default_board_thickness_mm: float = 1.6,
 ) -> GndNoiseIdentification:
     """Deterministically identify copper GND topology, decaps, aggressors, and victims."""
+    if gnd_net is not None:
+        require_assigned_net(gnd_net)
     copper_layers = board.copper_layers()
     if not copper_layers:
         raise ValueError("BoardGeometry has no copper layers in stackup.")

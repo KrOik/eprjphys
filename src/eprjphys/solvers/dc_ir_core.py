@@ -11,6 +11,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.linalg import LinearOperator, cg, splu, spsolve
 
 from eprjphys.core.ir import BoardGeometry, Pad, Via
+from eprjphys.core.net_classification import require_assigned_net
 from eprjphys.core.units import CU_ALPHA_20C, mm_to_m
 from eprjphys.solvers.field_operator import DirichletPattern
 from eprjphys.solvers.mesh_25d import (
@@ -927,6 +928,7 @@ class CachedDCIRModel:
         discretization: BoardDiscretization | None = None,
     ) -> CachedDCIRModel:
         """Build a cached 2.5D FVM model directly from a `BoardGeometry`."""
+        require_assigned_net(net)
         if discretization is not None:
             discretization.check_board(board)
             if (

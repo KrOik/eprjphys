@@ -34,7 +34,6 @@ from eprjphys.core.ir import (
     Component,
     CopperPolygon,
     KeepoutRegion,
-    NetInfo,
     Pad,
     Point2D,
     PourRegion,
@@ -42,6 +41,7 @@ from eprjphys.core.ir import (
     TraceSegment,
     Via,
 )
+from eprjphys.core.net_classification import summarize_unassigned_copper
 from eprjphys.core.units import mm_to_m, oz_to_m
 
 if TYPE_CHECKING:
@@ -401,18 +401,6 @@ def _build_stackup(
 # --------------------------------------------------------------------------------------
 
 
-def _classify_kicad_net(name: str) -> NetInfo:
-    # Hierarchical KiCad nets look like "/power/VCC_3V3"; classify on the leaf name.
-    leaf = name.rsplit("/", 1)[-1] or name
-    info = _classify_net(leaf)
-    return NetInfo(
-        name=name,
-        is_power=info.is_power,
-        is_ground=info.is_ground,
-        is_high_speed=info.is_high_speed,
-    )
-
-
 def _net_name(node: SExpr | None, net_table: dict[str, str]) -> str:
     """Resolve `(net <id>)`, `(net <id> "<name>")` or KiCad 9+ `(net "<name>")`."""
     atoms = _atoms(node)
@@ -631,9 +619,9 @@ def _assemble_kicad_board(root: list[SExpr], *, name: str) -> BoardGeometry:
             )
 
     outline = _build_outline(root, warnings)
-    nets = {n: _classify_kicad_net(n) for n in sorted(net_names)}
+    nets = {n: _classify_net(n, net_names) for n in sorted(net_names)}
 
-    return BoardGeometry(
+    board = BoardGeometry(
         name=name,
         source_eda="kicad",
         stackup=stackup,
@@ -649,6 +637,10 @@ def _assemble_kicad_board(root: list[SExpr], *, name: str) -> BoardGeometry:
         layer_id_to_name=layer_id_to_name,
         parse_warnings=warnings,
     )
+    summary = summarize_unassigned_copper(board)
+    if summary.is_mostly_unassigned:
+        board.parse_warnings.append(summary.warning)
+    return board
 
 
 def _footprint_text(fp: list[SExpr], kind: str) -> str:

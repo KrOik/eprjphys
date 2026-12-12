@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -14,26 +13,16 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
 from eprjphys.core.ir import BoardGeometry, CopperPolygon, TraceSegment, Via
+from eprjphys.core.net_classification import (
+    are_same_assigned_net,
+    classify_high_speed_net_name,
+    is_ground_like_net,
+    is_power_or_supply_net,
+    is_unassigned_net_name,
+)
 from eprjphys.core.payload import crossing_sort_key
 
 Point2D = tuple[float, float]
-
-# High-speed / clock / differential net naming heuristics.
-_HIGH_SPEED_NET_RE = re.compile(
-    r"(?:^|[_\-\s/])(?:"
-    r"CLK|CLOCK|SCLK|MCLK|BCLK|DQS\d*|MIPI|PCIE|HDMI|USB\d*|ETH|RGMII|SGMII|GMAC|"
-    r"SDIO|SDMMC|LVDS|CSI\d*|DSI\d*|DDR\d*|QSPI|SERDES|MDIO|RMII|"
-    r"DP\d*|DM\d*|TX[PN]\d*|RX[PN]\d*|D[PN]\d*"
-    r")(?:$|[_\-\s/\d])"
-    r"|(?:_P|_N|[+-])$",
-    re.I,
-)
-_GND_NET_RE = re.compile(r"^(?:A|D|P|S)?GND\w*$|^VSS\w*$|^COM$", re.I)
-_POWER_NET_RE = re.compile(
-    r"^(?:V(?:CC|DD|BUS|BAT|IN|OUT|SYS|CORE)|[+-]?\d+(?:[._V]\d*)?V\d*|P\d+V\d*)",
-    re.I,
-)
-
 
 class ReturnPathIssueKind(StrEnum):
     SPLIT_CROSSING = "split_crossing"
@@ -199,35 +188,31 @@ def check_trace_return_path(
 
 def is_high_speed_net(net_name: str, board: BoardGeometry | None = None) -> bool:
     """Return True if `net_name` is explicitly marked or matches high-speed conventions."""
-    if not net_name:
+    info = board.nets.get(net_name) if board else None
+    if info and (info.is_ground or info.is_power):
         return False
-    if board is not None and net_name in board.nets:
-        info = board.nets[net_name]
-        if info.is_high_speed:
-            return True
-        if info.is_ground or info.is_power:
-            return False
-    if _GND_NET_RE.match(net_name) or _POWER_NET_RE.match(net_name):
-        return False
-    return bool(_HIGH_SPEED_NET_RE.search(net_name))
+    return classify_high_speed_net_name(
+        net_name, board_net_names=board.nets.keys() if board else None,
+        marked=bool(info and info.is_high_speed),
+    )
 
 
 def _is_reference_net(net_name: str, board: BoardGeometry) -> bool:
-    if not net_name:
+    if is_unassigned_net_name(net_name):
         return False
     if net_name in board.nets:
         info = board.nets[net_name]
         if info.is_ground or info.is_power:
             return True
-    return bool(_GND_NET_RE.match(net_name) or _POWER_NET_RE.match(net_name))
+    return bool(is_ground_like_net(net_name) or is_power_or_supply_net(net_name))
 
 
 def _is_ground_net(net_name: str, board: BoardGeometry) -> bool:
-    if not net_name:
+    if is_unassigned_net_name(net_name):
         return False
     if net_name in board.nets and board.nets[net_name].is_ground:
         return True
-    return bool(_GND_NET_RE.match(net_name))
+    return bool(is_ground_like_net(net_name))
 
 
 def adjacent_copper_layers(board: BoardGeometry) -> dict[str, tuple[str, ...]]:
@@ -253,7 +238,9 @@ def _build_layer_reference_geometry(
     layer: str,
 ) -> tuple[BaseGeometry | None, list[BaseGeometry], str]:
     """Build valid union of reference-plane polygons (preserving `holes_mm`) and exteriors."""
-    polys: list[CopperPolygon] = board.polygons_on_layer(layer)
+    polys: list[CopperPolygon] = [
+        p for p in board.polygons_on_layer(layer) if not is_unassigned_net_name(p.net)
+    ]
     if not polys:
         return None, [], "GND"
 
@@ -375,14 +362,14 @@ class _ForeignObstacleIndex:
         if g_tree is not None:
             for idx in g_tree.query(pt, predicate="intersects"):
                 _, net = g_entries[int(idx)]
-                if net is None or net != allowed_net:
+                if not are_same_assigned_net(net, allowed_net):
                     return True
         for layer in layers:
             l_entries, l_tree = self._ensure_layer(layer)
             if l_tree is not None:
                 for idx in l_tree.query(pt, predicate="intersects"):
                     _, net = l_entries[int(idx)]
-                    if net is None or net != allowed_net:
+                    if not are_same_assigned_net(net, allowed_net):
                         return True
         return False
 
@@ -554,7 +541,7 @@ def scan_return_geometry(
     adj_map = adjacent_copper_layers(board)
 
     if high_speed_nets is not None:
-        target_nets = sorted({net for net in high_speed_nets if net})
+        target_nets = sorted({net for net in high_speed_nets if not is_unassigned_net_name(net)})
     else:
         candidate_nets = (
             set(board.nets.keys())

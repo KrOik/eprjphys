@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 import numpy as np
 
 from eprjphys.core.ir import BoardGeometry
+from eprjphys.core.net_classification import require_assigned_net
 from eprjphys.solvers.dc_ir_core import (
     CachedDCIRModel,
     CurrentHotspot,
@@ -82,6 +83,7 @@ def solve_dc_ir_from_board(
     `sink_weights` (gracefully falling back to equal-split across sink pads when
     omitted) and optional 2-level hotspot ROI local refinement (`refine_hotspots=True`).
     """
+    require_assigned_net(net)
     model = CachedDCIRModel.from_board(
         discretization=discretization,
         board=board,

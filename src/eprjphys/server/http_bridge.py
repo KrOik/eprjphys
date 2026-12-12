@@ -70,6 +70,7 @@ from eprjphys.core.intent import (
     pick_default_rail,
 )
 from eprjphys.core.ir import TraceSegment
+from eprjphys.core.net_classification import is_unassigned_net_name, summarize_unassigned_copper
 from eprjphys.core.observability import (
     ExecutionHistory,
     TimingCollector,
@@ -1594,6 +1595,8 @@ def _inspect_board_bytes(
         "rails": rails_payload,
         "default_rail": default_rail,
     }
+    if count := summarize_unassigned_copper(board).unassigned_traces:
+        payload["board_summary"]["counts"]["unassigned_traces"] = count
     if entry.workspace_error:
         payload["workspace_error"] = entry.workspace_error
         payload["workspace_error_detail"] = entry.workspace_error_detail
@@ -1618,7 +1621,9 @@ def _resolve_cached_rail_inputs(
     net_raw = req.get("net")
     if net_raw is not None and not isinstance(net_raw, str):
         raise BridgeValidationError("Parameter 'net' must be a string.")
-    net_str = net_raw.strip() if isinstance(net_raw, str) and net_raw.strip() else None
+    if net_raw is not None and is_unassigned_net_name(net_raw):
+        raise BridgeValidationError("Parameter 'net' must be an assigned PCB net name.")
+    net_str = net_raw.strip() if net_raw is not None else None
 
     if net_str is None:
         target_net, auto_src, auto_snk, auto_v, auto_i = pick_default_rail(board, intent)

@@ -17,6 +17,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
 from eprjphys.core.ir import BoardGeometry, CopperPolygon, Pad, TraceSegment, Via
+from eprjphys.core.net_classification import require_assigned_net
 from eprjphys.core.units import CU_ALPHA_20C, mm_to_m, oz_to_m
 from eprjphys.solvers.analytical import copper_resistivity, via_barrel_resistance_ohm
 
@@ -651,6 +652,7 @@ def build_board_layer_specs(
     and adding a plated barrel via if one does not already exist at that pad.
     Optional *clip_bounds_mm* pre-filters geometry for fast local ROI extraction.
     """
+    require_assigned_net(net)
     copper_layers = board.copper_layers()
     if not copper_layers:
         raise ValueError("BoardGeometry has no copper layers in stackup.")
@@ -1424,6 +1426,7 @@ class BoardDiscretization:
             raise ValueError("Board changed. Rebuild the discretization before solving.")
 
     def copper(self, net: str) -> CopperMesh:
+        require_assigned_net(net)
         if net not in self._nets:
             layers, vias = build_board_layer_specs(self._snapshot, net)
             self._nets[net] = CopperMesh.from_specs(

@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,6 +31,13 @@ from shapely import STRtree
 from shapely.geometry import LineString, Point, Polygon
 
 from eprjphys.core.ir import BoardGeometry, StackupLayer, TraceSegment
+from eprjphys.core.net_classification import (
+    is_ground_like_net,
+    is_non_high_speed_net,
+    is_power_or_supply_net,
+    is_unassigned_net_name,
+    summarize_unassigned_copper,
+)
 from eprjphys.core.payload import (
     PREC_MM,
     PREC_RATIO,
@@ -63,17 +70,16 @@ _SAMPLE_STEP_MM: float = 0.5
 _PREC_OHM: int = 3
 _PREC_PS: int = 3
 
-_GND_NET_RE = re.compile(r"^(?:A|D|P|S)?GND\w*$|^VSS\w*$|^COM$", re.I)
-_POWER_NET_RE = re.compile(
-    r"^(?:V(?:CC|DD|BUS|BAT|IN|OUT|SYS|CORE)|[+-]?\d+(?:[._V]\d*)?V\d*|P\d+V\d*)",
-    re.I,
-)
-
 # Differential-pair naming families, evaluated in priority order.
-# Each regex exposes groups ``pre`` (pair base), ``pol`` (polarity token), ``suf`` (lane digits).
+# Groups: ``pre`` (pair base), ``pol`` (polarity token), ``suf`` (lane or port suffix).
 _DIFF_FAMILIES: tuple[tuple[str, re.Pattern[str], str, str], ...] = (
     # D+/D-, USB_D+/USB_D-, D+1/D-1, LVDS_CLK+/LVDS_CLK-
-    ("pm_sign", re.compile(r"^(?P<pre>.+?)(?P<pol>[+-])(?P<suf>(?:[_\-.]?\d+)?)$"), "+", "-"),
+    (
+        "pm_sign",
+        re.compile(r"^(?P<pre>.+?)(?P<pol>[+-])(?P<suf>(?:[_\-.]?\d+)?(?:_\w+)?)$"),
+        "+",
+        "-",
+    ),
     # D_PLUS/D_MINUS, DATA_PLUS/DATA_MINUS
     (
         "plus_minus",
@@ -100,7 +106,7 @@ _DIFF_FAMILIES: tuple[tuple[str, re.Pattern[str], str, str], ...] = (
     (
         "p_n",
         re.compile(
-            r"^(?P<pre>.*(?:[_\-.]|TX|RX|CLK|D|DQS\d*))(?P<pol>[PN])(?P<suf>\d*)$",
+            r"^(?P<pre>.+)(?P<pol>[PN])(?P<suf>\d*(?:_[A-Z0-9]+)?)$",
             re.I,
         ),
         "P",
@@ -110,7 +116,7 @@ _DIFF_FAMILIES: tuple[tuple[str, re.Pattern[str], str, str], ...] = (
 
 _USB_TOKEN_RE = re.compile(r"USB|SSTX|SSRX|OTG|HSDP|HSDM|(?:^|[_\-.])UD(?:[PMN+\-]|_[PN])", re.I)
 _HUNDRED_OHM_TOKEN_RE = re.compile(
-    r"ETH|RGMII|SGMII|HDMI|PCIE|MIPI|LVDS|CSI|DSI|DDR|SERDES", re.I
+    r"ETH|RJ45|SATA|RGMII|SGMII|HDMI|PCIE|MIPI|LVDS|CSI|DSI|DDR|SERDES", re.I
 )
 # Bare USB 2.0 data pair names: "D" (from D+/D-), "DP/DM", "DP/DN", "D_P/D_N", "<prefix>_D".
 _USB_DATA_PAIR_RE = re.compile(
@@ -130,16 +136,11 @@ _USB_COMPONENT_RE = re.compile(
 )
 _TYPEC_COMPONENT_RE = re.compile(r"TYPE[\-_ ]?C|USB[\-_ ]?C\b", re.I)
 _HUNDRED_OHM_COMPONENT_RE = re.compile(
-    r"RJ45|HR911105|LAN87\d\d|W5500|RTL82\d\d|DP83848|HDMI|MIPI|LVDS|PCIE|SATA",
+    r"RJ45|HR911105|LAN87\d\d|W5500|RTL82\d\d|DP83848|ETH|HDMI|MIPI|LVDS|PCIE|SATA",
     re.I,
 )
 _TYPEC_AUX_NET_RE = re.compile(
     r"(?:^|[_\-.])(?:CC[12]|SBU[12]|VBUS|ID|SHIELD|SHELL)(?:$|[_\-.\d])",
-    re.I,
-)
-# Active-low DC control nets ending in _N without a _P differential partner.
-_ACTIVE_LOW_CONTROL_NET_RE = re.compile(
-    r"(?:^|[_\-\s/])(?:EN|RST|RESET|INT|IRQ|CS|FAULT|PG|SHDN|ALERT|WP|OE)\d*_N$",
     re.I,
 )
 
@@ -1329,17 +1330,26 @@ def _resolve_layer_transmission_geometry(
 # Differential pair detection & targets
 # ---------------------------------------------------------------------------
 def _is_reference_like(net: str) -> bool:
-    return bool(_GND_NET_RE.match(net) or _POWER_NET_RE.match(net))
+    return is_unassigned_net_name(net) or is_ground_like_net(net) or is_power_or_supply_net(net)
 
 
-def detect_differential_pairs(net_names: Sequence[str]) -> list[tuple[str, str, str]]:
+def detect_differential_pairs(
+    net_names: Sequence[str], *, explicit: bool = False
+) -> list[tuple[str, str, str]]:
     """Pair complementary nets into sorted ``(pair_name, pos_net, neg_net)`` tuples.
 
     Supports ``_P/_N``, ``+/-``, ``DP/DM``, ``D+/D-``, ``TXP/TXN``, ``RXP/RXN``,
     ``_DP/_DN`` and ``CLKP/CLKN`` (case-insensitive). Each net is used at most once;
     power and ground nets are ignored.
     """
-    names = sorted({n for n in net_names if n and not _is_reference_like(n)})
+    names = sorted(
+        {
+            n
+            for n in net_names
+            if not _is_reference_like(n)
+            and (explicit or not is_non_high_speed_net(n, has_complementary_mate=True))
+        }
+    )
     used: set[str] = set()
     pairs: list[tuple[str, str, str]] = []
 
@@ -1380,15 +1390,17 @@ def detect_differential_pairs(net_names: Sequence[str]) -> list[tuple[str, str, 
     return pairs
 
 
-def _is_active_low_control_net(net: str) -> bool:
-    """Return True for active-low DC control nets (e.g. EN_N, RST_N, *_CS_N)."""
-    return bool(_ACTIVE_LOW_CONTROL_NET_RE.search(net.strip()))
-
-
-def _component_descriptor(comp: Any) -> str:
+def _component_model_descriptor(comp: Any) -> str:
     return " ".join(
         str(getattr(comp, attr, "") or "")
-        for attr in ("refdes", "value", "footprint", "footprint_name", "part_class")
+        for attr in ("value", "footprint", "footprint_name", "part_class")
+    )
+
+
+def _usb_ref_hint(refdes: str, pads: Iterable[Any]) -> bool:
+    """A USB designator is weak evidence when the model lacks a protocol."""
+    return bool(re.fullmatch(r"USB\d+", refdes, re.I)) and not any(
+        _HUNDRED_OHM_TOKEN_RE.search(p.net or "") for p in pads
     )
 
 
@@ -1484,10 +1496,12 @@ def detect_topology_diff_pairs(
         if pad.refdes:
             pads_by_ref.setdefault(pad.refdes, []).append(pad)
 
+    eligible = {net for net in traces_by_net if not is_non_high_speed_net(net)}
+
     # 1. USB Type-C pinout direct detection (A6/B6 = D+, A7/B7 = D-)
     for refdes in sorted(pads_by_ref):
         comp = comp_by_ref.get(refdes)
-        if comp is None or not _TYPEC_COMPONENT_RE.search(_component_descriptor(comp)):
+        if comp is None or not _TYPEC_COMPONENT_RE.search(_component_model_descriptor(comp)):
             continue
         dp_nets = sorted(
             {
@@ -1495,8 +1509,7 @@ def detect_topology_diff_pairs(
                 for p in pads_by_ref[refdes]
                 if p.net
                 and p.net not in used
-                and p.net in traces_by_net
-                and not _is_reference_like(p.net)
+                and p.net in eligible
                 and str(p.pin or "").strip().upper() in {"A6", "B6"}
             }
         )
@@ -1506,8 +1519,7 @@ def detect_topology_diff_pairs(
                 for p in pads_by_ref[refdes]
                 if p.net
                 and p.net not in used
-                and p.net in traces_by_net
-                and not _is_reference_like(p.net)
+                and p.net in eligible
                 and str(p.pin or "").strip().upper() in {"A7", "B7"}
             }
         )
@@ -1521,9 +1533,11 @@ def detect_topology_diff_pairs(
         comp = comp_by_ref.get(refdes)
         if comp is None:
             continue
-        desc = _component_descriptor(comp)
-        is_usb_comp = bool(_USB_COMPONENT_RE.search(desc))
-        is_hs_comp = is_usb_comp or bool(_HUNDRED_OHM_COMPONENT_RE.search(desc))
+        desc = _component_model_descriptor(comp)
+        hundred = bool(_HUNDRED_OHM_COMPONENT_RE.search(desc))
+        usb_ref = _usb_ref_hint(refdes, pads_by_ref[refdes])
+        is_usb_comp = not hundred and (bool(_USB_COMPONENT_RE.search(desc)) or usb_ref)
+        is_hs_comp = is_usb_comp or hundred
         if not is_hs_comp:
             continue
         sig_nets = sorted(
@@ -1532,8 +1546,7 @@ def detect_topology_diff_pairs(
                 for p in pads_by_ref[refdes]
                 if p.net
                 and p.net not in used
-                and p.net in traces_by_net
-                and not _is_reference_like(p.net)
+                and p.net in eligible
                 and not _TYPEC_AUX_NET_RE.search(p.net)
             }
         )
@@ -1570,25 +1583,29 @@ def infer_target_diff_impedance_ohm(
     name = pair_name.strip()
     pos = pos_net.strip()
     neg = neg_net.strip()
-    combined = " ".join(part for part in (name, pos, neg) if part)
-
-    # 1. Explicit protocol token in name wins when unambiguous.
-    if _USB_TOKEN_RE.search(combined):
-        return 90.0
-    if _HUNDRED_OHM_TOKEN_RE.search(combined):
-        return 100.0
+    # Actual routed names take precedence over synthetic component labels.
+    for label in (f"{pos} {neg}".strip(), re.sub(r"^USB\d+_DIFF", "", name, flags=re.I)):
+        if _HUNDRED_OHM_TOKEN_RE.search(label):
+            return 100.0
+        if _USB_TOKEN_RE.search(label):
+            return 90.0
 
     # 2. Hardware topology: shared USB / high-speed connector or transceiver.
     if board is not None and pos and neg:
         shared = _shared_components_for_pair(board, pos, neg)
         if shared:
-            descs = [_component_descriptor(c) for c in shared]
-            if any(_USB_COMPONENT_RE.search(d) for d in descs) and not (
+            descs = [_component_model_descriptor(c) for c in shared]
+            if any(_HUNDRED_OHM_COMPONENT_RE.search(d) for d in descs):
+                return 100.0
+            usb_model = any(_USB_COMPONENT_RE.search(d) for d in descs)
+            usb_hint = any(
+                _usb_ref_hint(c.refdes, (p for p in board.pads if p.refdes == c.refdes))
+                for c in shared
+            )
+            if (usb_model or usb_hint) and not (
                 _TYPEC_AUX_NET_RE.search(pos) or _TYPEC_AUX_NET_RE.search(neg)
             ):
                 return 90.0
-            if any(_HUNDRED_OHM_COMPONENT_RE.search(d) for d in descs):
-                return 100.0
 
     # 3. Bare / prefixed USB 2.0 data-pair naming variants (D+/D-, DP/DM, DP/DN, D_P/D_N...).
     if _USB_DATA_PAIR_RE.search(name):
@@ -1826,7 +1843,7 @@ class _ScanContext:
     def _build_gnd_trees(self) -> None:
         by_layer: dict[str, list[Polygon]] = {}
         for poly in self.board.polygons:
-            if not poly.net or not _GND_NET_RE.match(poly.net):
+            if not poly.net or not is_ground_like_net(poly.net):
                 continue
             if len(poly.exterior_mm) < 3:
                 continue
@@ -2384,7 +2401,7 @@ def scan_board_impedance(
 
     traces_by_net: dict[str, list[TraceSegment]] = {}
     for seg in working_board.traces:
-        if seg.net:
+        if not is_unassigned_net_name(seg.net):
             traces_by_net.setdefault(seg.net, []).append(seg)
     routed = sorted(traces_by_net)
 
@@ -2399,7 +2416,7 @@ def scan_board_impedance(
     if nets is not None:
         requested = sorted({n for n in nets if n})
         candidates = sorted({n for n in requested if n in traces_by_net})
-        pairs = detect_differential_pairs(candidates)
+        pairs = detect_differential_pairs(candidates, explicit=True)
         routed_pair_members = {n for _, p, q in pairs for n in (p, q)}
         remaining_nets = sorted(
             (set(all_board_nets) | set(requested)) - routed_pair_members
@@ -2421,10 +2438,7 @@ def scan_board_impedance(
             n for _, p, q in unrouted_mate_pairs for n in (p, q)
         }
         candidates = sorted(
-            n
-            for n in routed
-            if n in all_pair_members
-            or (is_high_speed_net(n, working_board) and not _is_active_low_control_net(n))
+            n for n in routed if n in all_pair_members or is_high_speed_net(n, working_board)
         )
 
     ctx = _ScanContext(
@@ -2498,7 +2512,10 @@ def scan_board_impedance(
     dp_kept, dp_omitted = truncate_top_n(dp_all, top_n)
     notes: list[str] = []
     if not stats_by_net:
-        notes.append("没有找到已布线的高速网络")
+        summary = summarize_unassigned_copper(working_board)
+        notes.append(
+            summary.warning if summary.is_mostly_unassigned else "没有找到已布线的高速网络"
+        )
     if se_omitted or dp_omitted:
         notes.append(f"另有 {se_omitted} 条单端线、{dp_omitted} 对差分线未列出")
 

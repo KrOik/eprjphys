@@ -91,6 +91,12 @@
   function renderImpedanceTab(body) {
     const chk = getImpedanceChecks();
     if (!chk || (chk.se.length === 0 && chk.dp.length === 0)) {
+      if (collectParseWarnings().some(isNetlistWarning) || isNetlistWarning(chk?.raw?.note)) {
+        body.innerHTML = '<div class="empty">当前 PCB 有较多走线未分配网络名，无法按名称识别这些走线中的高速线与差分对。' +
+          '请在嘉立创 EDA 执行「设计 → 从原理图更新 PCB」，或为目标走线指定网络名后再检查。' +
+          '已命名的电源网络仍可检查压降与温升。</div>';
+        return;
+      }
       const note = chk && chk.raw && (chk.raw.note || chk.raw.message)
         ? '<div class="cell-sub">' + escapeHtml(chk.raw.note || chk.raw.message) + '</div>'
         : '';

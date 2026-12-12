@@ -34,6 +34,10 @@
     return merged;
   }
 
+  function isNetlistWarning(text) {
+    return String(text || '').includes('网表同步提示');
+  }
+
   function renderParseWarningsBar() {
     const bar = $('parseWarningsBar');
     if (!bar) return;
@@ -45,10 +49,16 @@
       return;
     }
     $('parseWarningsCount').textContent = String(warnings.length);
-    const hasPourAmbiguity = warnings.some((w) => /poured-copper unit inference|10-mil/i.test(w));
-    const summaryText = hasPourAmbiguity
-      ? ('铺铜识别提示：有 ' + warnings.length + ' 处铺铜默认按 10 mil 精度解析（通常不影响检查结果，点「展开详情」可核对）')
-      : ('板卡解析存在 ' + warnings.length + ' 条提示（点「展开详情」查看原始信息）');
+    const pours = warnings.filter((w) => /poured-copper unit inference|10-mil/i.test(w));
+    const summaries = [];
+    if (warnings.some(isNetlistWarning)) {
+      summaries.push('网表同步提示：较多走线未分配网络名，已跳过这些走线的信号检查，不会将它们合并。已命名的电源与地仍可计算。');
+    }
+    if (pours.length) {
+      summaries.push('铺铜识别提示：有 ' + pours.length + ' 处铺铜默认按 10 mil 精度解析。');
+    }
+    const summaryText = (summaries.join(' ') || '板卡解析存在 ' + warnings.length + ' 条提示') +
+      '（点「展开详情」查看）';
     $('parseWarningsSummary').textContent = summaryText;
     $('parseWarningsSummary').title = warnings[0];
     $('parseWarningsList').innerHTML = warnings.map((w) => '<li>' + escapeHtml(w) + '</li>').join('');

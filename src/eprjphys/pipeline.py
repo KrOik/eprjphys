@@ -47,6 +47,7 @@ from eprjphys.core.intent import (
     pick_default_rail,
 )
 from eprjphys.core.ir import BoardGeometry, Via
+from eprjphys.core.net_classification import require_assigned_net, summarize_unassigned_copper
 from eprjphys.core.payload import (
     PREC_A,
     PREC_J,
@@ -785,6 +786,8 @@ def resolve_rail_inputs(
     current_a: float | None = None,
 ) -> tuple[str, list[str], list[str], float, float]:
     """Resolve `(target_net, source_refs, sink_refs, voltage_v, current_a)` deterministically."""
+    if net is not None:
+        require_assigned_net(net)
     if intent is None:
         if intent_path is not None:
             intent, _ = _safe_load_power_intent(intent_path)
@@ -793,6 +796,7 @@ def resolve_rail_inputs(
 
     if net is None:
         target_net, auto_src, auto_snk, auto_v, auto_i = pick_default_rail(board, intent)
+        require_assigned_net(target_net)
     else:
         target_net = net
         matching = next((r for r in intent.rails if r.net == net), None)
@@ -3496,6 +3500,7 @@ def run_validate(
         "total_stackup_layers": len(board.stackup),
         "nets": len(board.nets),
         "traces": len(board.traces),
+        "unassigned_traces": summarize_unassigned_copper(board).unassigned_traces,
         "vias": len(board.vias),
         "polygons": len(board.polygons),
         "pads": len(board.pads),
@@ -3525,6 +3530,7 @@ def run_validate(
         result,
         omit_defaults={
             "traces": 0,
+            "unassigned_traces": 0,
             "vias": 0,
             "polygons": 0,
             "pads": 0,

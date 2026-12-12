@@ -32,6 +32,12 @@ from eprjphys.core.ir import (
     TraceSegment,
     Via,
 )
+from eprjphys.core.net_classification import (
+    classify_high_speed_net_name,
+    is_ground_like_net,
+    is_power_or_supply_net,
+    summarize_unassigned_copper,
+)
 from eprjphys.core.units import (
     EPCB2_POURED_UNIT_MIL,
     EPCB2_UNIT_MIL,
@@ -90,23 +96,6 @@ _DEFAULT_LAYER_NAMES: dict[int, str] = {
 }
 _FOOTPRINT_GRAPHIC_TYPES = frozenset({"LINE", "ARC", "POLY", "FILL"})
 _FOOTPRINT_GRAPHIC_LAYERS = frozenset({3, 4, 48})  # Top/bottom silkscreen and component body
-
-_GND_NET_RE = re.compile(
-    r"^(?:[ADP]?GND(?:_|\b|$)\w*|GND\w*|VSS\w*|COM)$",
-    re.I,
-)
-_POWER_NET_RE = re.compile(
-    r"^(?:[+-]?\d+(?:[._V]\d*)?V\d*(?:_|\b|$)"
-    r"|(?:A|D|P|IO|SYS|CORE)?V(?:CC|DD|BUS|BAT|IN|OUT|SYS|CORE|REF|PP|TT|MEM|IO|REG)\w*"
-    r"|P\d+V\d*\w*"
-    r"|SYS_\d+V\w*)",
-    re.I,
-)
-_HIGH_SPEED_NET_RE = re.compile(
-    r"(?:_[PN]$|(?<![A-Z])D[PM](?![A-Z])|CLK|DQS|DQ\d|MIPI|PCIE|HDMI|USB|ETH|RGMII|SDIO|SPI|SCLK|MDIO|SERDES|LVDS|EDP|DP\d)",
-    re.I,
-)
-
 
 @dataclass(frozen=True, slots=True)
 class LcedaCliStatus:
@@ -297,11 +286,13 @@ def _parse_keyed_id(rid: Any) -> list[Any]:
     return [rid]
 
 
-def _classify_net(name: str) -> NetInfo:
-    is_ground = bool(_GND_NET_RE.match(name))
-    is_power = (not is_ground) and bool(_POWER_NET_RE.match(name))
-    is_hs = (not is_ground) and (not is_power) and bool(_HIGH_SPEED_NET_RE.search(name))
-    return NetInfo(name=name, is_power=is_power, is_ground=is_ground, is_high_speed=is_hs)
+def _classify_net(name: str, net_names: set[str] | None = None) -> NetInfo:
+    return NetInfo(
+        name=name,
+        is_ground=is_ground_like_net(name),
+        is_power=is_power_or_supply_net(name),
+        is_high_speed=classify_high_speed_net_name(name, board_net_names=net_names),
+    )
 
 
 def _tessellate_arc_mm(
@@ -1570,9 +1561,9 @@ def _assemble_board(
                 )
             )
 
-    nets = {name: _classify_net(name) for name in sorted(net_names)}
+    nets = {name: _classify_net(name, net_names) for name in sorted(net_names)}
 
-    return BoardGeometry(
+    board = BoardGeometry(
         name=board_name,
         source_eda="jlc-eprj3",
         stackup=stackup,
@@ -1589,6 +1580,10 @@ def _assemble_board(
         parse_warnings=parse_warnings,
         stackup_preset=stackup_preset,
     )
+    summary = summarize_unassigned_copper(board)
+    if summary.is_mostly_unassigned:
+        board.parse_warnings.append(summary.warning)
+    return board
 
 
 def load_jlc_board(
