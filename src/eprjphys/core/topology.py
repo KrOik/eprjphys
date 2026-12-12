@@ -27,7 +27,9 @@ from .topology_parts import (
     device_category,
     fuse_parts,
     ordered,
+    signal_bus,
     signal_direction,
+    signal_groups,
 )
 
 SCHEMA_VERSION = "eprjphys/topology/v1"
@@ -106,6 +108,7 @@ class TopologyEdge:
     series_components: tuple[PassiveAttachment, ...]
     shunt_components: tuple[PassiveAttachment, ...]
     component_counts: dict[str, int]
+    signal_groups: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -827,7 +830,7 @@ def _signal_edges(parts, signals, terminals):
                         or clock_signal(a, p.pin_name)
                         or clock_signal(b, q.pin_name)
                     )
-                    group = p.bus_group or q.bus_group
+                    group = signal_bus(a, b, p.bus_group, q.bus_group)
                     if a != b and a in oscillator_nets and b in oscillator_nets:
                         continue
                     if not (source or target) and (a in oscillator_nets or b in oscillator_nets):
@@ -980,6 +983,7 @@ def extract_board_topology(
                     shunt=len(attached),
                     total_passive=len(inline) + len(attached),
                 ),
+                signal_groups(label, nets, mates) if domain == "data" else (),
             )
         )
 

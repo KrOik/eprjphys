@@ -1,8 +1,10 @@
   function TopologyGraph(canvas, onSelect, onExpand) {
     const ctx = canvas.getContext('2d'), map = $('topoMap'), mini = map.getContext('2d');
     const interaction = kind => EpTelemetry.recordCanvasInteraction('topology',kind);
-    const styles = { power:['--series-4',[]],data:['--series-1',[7,3]],clock:['--series-3',[6,3,1,3]] };
+    const styles = { power:['--series-4',[]],data:['--series-1',[8,4]],clock:['--series-3',[2,3]] };
     const expanded = new Set();
+    let roles, drawOrder = [];
+    function setRoles(next) { roles = next; }
     let scene, selected = new Set(), chosen = new Set(), hits = [];
     let zoom = 1, dx = 0, dy = 0, drag, frame, mapView, mapDrag, fitted = true;
     function requestDraw() {
@@ -32,20 +34,45 @@
         route,vertical:$('topoVertical').checked,group:$('topoGroup').checked,expanded,
         aspect:Math.max(.5,(canvas.clientWidth-36)/Math.max(1,canvas.clientHeight-68)),
       };
-      scene = wire ? topologyBusLayout(wire) : topologyLayout(nodes,edges,options);
-      if (auto && !wire) {
+      const blocks = $('topoBlocks').checked;
+      scene = wire ? topologyBusLayout(wire) : blocks ?
+        topologyBlockLayout(nodes,edges,{...options,roles}) : topologyLayout(nodes,edges,options);
+      if (auto && !wire && !blocks) {
         const alternate = topologyLayout(nodes,edges,{...options,vertical:!options.vertical});
         const cost = view => Math.max(view.width/options.aspect,view.height);
         if (cost(alternate)<cost(scene)) scene = alternate;
         $(scene.vertical ? 'topoVertical' : 'topoHorizontal').checked = true;
       }
+      if (!scene.bus && !scene.blocks) scene.strokes = topologyHarnesses(scene.wires);
+      prepareWires();
       hits = [];
       fit();
     }
     function highlight(refs,ids) {
       selected = new Set(refs);
       chosen = new Set(ids);
+      prepareWires();
       requestDraw();
+    }
+    function prepareWires() {
+      if (!scene) return;
+      // Cache order and hit text across pan / zoom frames.
+      const front = [], back = [];
+      for (const wire of scene.strokes || scene.wires) {
+        const selectedEdge = wire.edges.find(e => chosen.has(e.edge_id));
+        const edge = selectedEdge || wire.edges[0];
+        const bundled = wire.edges.length>2;
+        const suffix = wire.edges.length>1 ? ' ×'+wire.edges.length : '';
+        const clockNet = edge.domain==='clock' && edge.nets.find(n => !n.startsWith('$'));
+        const family = {data:'数据',clock:'时钟',power:'电源'}[wire.domain];
+        const same = wire.edges.every(e => e.label===edge.label);
+        const name = wire.label || (same ? clockNet || edge.label : family)+suffix;
+        const title = wire.label || [...new Set([name,...wire.edges.flatMap(e => [e.label,...e.nets])])].slice(0,8).join(' · ');
+        const hit = { wire,edge,title:title+(wire.harness ? '\n单击查看各支路' : wire.bus && !scene.bus ? '\n双击展开连接' : '') };
+        wire.thick = bundled;
+        (selectedEdge ? front : back).push({wire,edge,active:!!selectedEdge,hit,name});
+      }
+      drawOrder = back.concat(front);
     }
     function scale(value,x=canvas.clientWidth/2,y=canvas.clientHeight/2) {
       const next = Math.max(.025,Math.min(4,value));
@@ -77,7 +104,7 @@
       mini.strokeStyle = color('--border-control-hi');
       mini.lineWidth = 1/s;
       mini.beginPath();
-      for (const wire of scene.wires) {
+      for (const wire of scene.strokes || scene.wires) {
         mini.moveTo(...wire.points[0]);
         for (const p of wire.points.slice(1)) mini.lineTo(...p);
       }
@@ -101,7 +128,11 @@
       if (!scene || !canvas.clientWidth || !canvas.clientHeight) return;
       const [w,h] = prepare(ctx);
       const css = getComputedStyle(canvas);
-      const color = name => css.getPropertyValue(name).trim();
+      const palette = new Map();
+      const color = name => {
+        if (!palette.has(name)) palette.set(name,css.getPropertyValue(name).trim());
+        return palette.get(name);
+      };
       const paper = color('--bg-recessed'), ink = color('--text-primary'), bg = color('--bg-canvas');
       const muted = color('--text-secondary'), accent = color('--accent-fg');
       const meta = parseFloat(color('--fs-meta')), ui = color('--font-ui');
@@ -141,14 +172,14 @@
       const bounds = scene.boxes.map(b => [dx+b.x*zoom,dy+b.y*zoom,b.w*zoom,b.h*zoom]);
       const occupied = bounds.slice(), annotations = [];
       const activeWire = wire => wire.edges.some(e => chosen.has(e.edge_id));
-      const wires = scene.wires.slice().sort((a,b) => Number(activeWire(a))-Number(activeWire(b)));
       const screen = ([x,y]) => [dx+x*zoom,dy+y*zoom];
-      for (const wire of wires) {
-        const active = activeWire(wire), points = wire.points.map(screen);
-        const edge = wire.edges.find(e => chosen.has(e.edge_id)) || wire.edges[0];
+      for (const {wire,edge,active,hit,name} of drawOrder) {
+        const points = wire.points.map(screen);
+        if (points.every(p => p[0]<0) || points.every(p => p[0]>w) ||
+            points.every(p => p[1]<0) || points.every(p => p[1]>h)) continue;
         const [token,dash] = styles[wire.domain], paint = color(token);
-        ctx.globalAlpha = active ? 1 : chosen.size ? .36 : .8;
-        ctx.lineWidth = (active ? 2 : 1.15)+(wire.bus ? .9 : 0);
+        ctx.globalAlpha = active ? 1 : chosen.size ? .19 : scene.wires.length>45 ? .54 : .84;
+        ctx.lineWidth = (active ? 2.6 : 1.25)+(wire.thick ? 1.65 : wire.bus ? .55 : 0);
         ctx.setLineDash(dash);
         ctx.strokeStyle = paint;
         ctx.beginPath();
@@ -162,35 +193,29 @@
         ctx.stroke();
         ctx.setLineDash([]);
         const size = Math.min(7,11*zoom);
-        function arrow([x,y],sign) {
+        function arrow([x,y],[px,py]) {
+          const sx = Math.sign(x-px), sy = Math.sign(y-py);
           ctx.beginPath();
           ctx.moveTo(x,y);
-          if (scene.vertical) {
-            ctx.lineTo(x-size*.55,y-sign*size); ctx.lineTo(x+size*.55,y-sign*size);
-          } else {
-            ctx.lineTo(x-sign*size,y-size*.55); ctx.lineTo(x-sign*size,y+size*.55);
-          }
+          ctx.lineTo(x-size*(sx+.55*sy),y-size*(sy+.55*sx));
+          ctx.lineTo(x-size*(sx-.55*sy),y-size*(sy-.55*sx));
           ctx.fillStyle = paint;
           ctx.fill();
         }
-        if (wire.startArrow) arrow(points[0],-1);
-        if (wire.endArrow) arrow(points[points.length-1],1);
+        if (wire.startArrow) arrow(points[0],points[1]);
+        if (wire.endArrow) arrow(points[points.length-1],points[points.length-2]);
         for (const point of wire.junctions || []) dot(...screen(point),Math.min(3,5*zoom),paint);
-        const suffix = !active && wire.edges.length>1 ? ' +'+(wire.edges.length-1) : '';
-        const clockNet = edge.domain==='clock' && edge.nets.find(n => !n.startsWith('$'));
-        const name = wire.label || (clockNet || edge.label) + suffix;
-        const title = wire.label || [name,...new Set(wire.edges.flatMap(e => e.nets))].join(' · ');
-        const hit = { wire, edge, title:title+(wire.bus && !scene.bus ? '\n双击展开连接' : '') };
         for (const s of segments) hits.push({...hit,x:s.x-4,y:s.y-4,w:s.w+8,h:s.h+8});
-        annotations.unshift({name,paint,active,edge,hit,segments});
+        if (wire.hideLabel || (!active && !scene.bus && (name.startsWith('$') || (scene.wires.length>40 && zoom<.65 && !wire.thick)))) continue;
+        if (active || scene.bus || ((zoom>=.4 || wire.thick) && !chosen.size)) annotations.push({name,paint,active,edge,hit,segments});
       }
       ctx.globalAlpha = 1;
       ctx.lineWidth = 1;
-      for (const {name,paint,active,edge,hit,segments} of annotations) {
-        if (!active && !scene.bus && (zoom<.42 || (chosen.size && zoom<.76))) continue;
+      for (const {name,paint,active,edge,hit,segments} of annotations.reverse()) {
         if (scene.bus && zoom < .54) continue;
         const counts = edge.component_counts;
-        const count = !scene.bus && zoom>=.55 && $('topoPassives').checked && (counts.series || counts.shunt)
+        const count = !scene.bus && hit.wire.edges.length===1 && zoom>=.55 && $('topoPassives').checked && (counts.series || counts.shunt)
+          && (edge.domain!=='power' || scene.wires.length===1)
           && (active || (zoom>.94 && hit.wire.edges.length===1)) ? '串'+counts.series+' 并'+counts.shunt : '';
         const lines = [$('topoNames').checked ? name : '',count].filter(Boolean);
         if (!lines.length) continue;
@@ -223,29 +248,41 @@
         const [x,y,bw,bh] = bounds[index];
         if (x>w || y>h || x+bw<0 || y+bh<0) return;
         const grouped = b.members.length>1, n = b.n, active = b.members.some(v => selected.has(v.refdes));
-        const category = n.category_zh || n.role_label_zh;
-        const title = grouped ? category+' · '+b.members.map(v => v.refdes).join('、')+'\n双击展开分组' :
-          [n.refdes,category,n.model,n.supplier_part,n.package || n.footprint].filter(Boolean).join(' · ')+'\n双击查看上下游';
-        hits.push({x,y,w:bw,h:bh,box:b,title});
-        const line = active ? accent : color('--border-control-hi');
+        const category = n.category_zh || n.role_label_zh, type = topoTypes[topologyType(n)];
+        const swatch = color(type[1]);
+        const title = grouped ? category+' · '+b.members.map(v => v.rail?.rail_net || v.refdes).join('、')+'\n双击展开分组' :
+          [n.rail?.rail_net || n.refdes,category,n.model,n.supplier_part,n.package || n.footprint].filter(Boolean).join(' · ')+'\n双击查看上下游';
+        hits.push({x,y,w:bw,h:bh,box:b,title:title+'\n角标 · '+type[0]});
+        const line = active ? accent : b.hub ? swatch : color('--border-control-hi');
         const tint = active ? color('--int-selected-bg') : color('--bg-header');
         if (grouped) rect(x+3,y+3,bw,bh,paper,line);
         rect(x,y,bw,bh,paper);
-        const compact = zoom < .31 && !b.pins;
-        const header = compact ? bh : Math.max(17,26*zoom);
+        const compact = bh < 28 && !b.pins;
+        const header = compact ? bh*.5 : Math.max(16,26*zoom);
         rect(x,y,bw,header,tint);
-        ctx.lineWidth = active ? 2 : 1;
+        ctx.lineWidth = active ? 2.5 : b.hub ? 2 : 1;
         ctx.strokeStyle = line; ctx.strokeRect(x,y,bw,bh);
         ctx.lineWidth = 1;
+        const corner = Math.min(18,Math.max(7,14*zoom),bh*.33);
+        ctx.fillStyle = swatch;
+        ctx.beginPath();
+        ctx.moveTo(x+bw-corner-1,y+bh-1);
+        ctx.lineTo(x+bw-1,y+bh-corner-1);
+        ctx.lineTo(x+bw-1,y+bh-1);
+        ctx.closePath(); ctx.fill();
         ctx.font = font(14,true);
-        const inset = Math.max(4,8*zoom), id = grouped ? category : n.refdes;
+        const inset = Math.max(4,8*zoom), id = grouped ? category : n.rail?.rail_net || n.refdes;
         const tag = grouped ? '×'+b.members.length : category;
         if (compact) {
-          const s = grouped ? id.slice(0,2)+'×'+b.members.length : id;
           if (bh>=meta+1 && bw>=meta*2) {
             ctx.fillStyle = active ? accent : ink;
             ctx.textAlign = 'center';
-            ctx.fillText(s,x+bw/2,y+bh/2,bw-5);
+            const two = bh>=meta*2;
+            ctx.fillText(grouped && !two ? id.slice(0,2)+tag : id,x+bw/2,y+bh*(two ? .26 : .5),bw-5);
+            if (two) {
+              ctx.font = font(11,false);
+              label(grouped ? tag : category,x+bw/2-2,y+bh*.75,bw-7,muted,'center');
+            }
           }
           return;
         }
@@ -256,11 +293,26 @@
         const inline = room>=ctx.measureText(tag).width;
         if (inline) label(tag,x+bw-inset,y+header/2,room,active ? accent : muted,'right');
         const model = n.kind === 'clock_source' ? n.value : n.model || n.value;
-        const caption = grouped ? (inline ? b.members.map(m => m.refdes).join('、') : tag) : (inline ? model : category);
-        label(caption,x+inset,y+header+Math.min((bh-header)/2,Math.max(9,14*zoom)),bw-2*inset,ink);
+        const caption = grouped ? (inline ? b.members.map(m => m.rail?.rail_net || m.refdes).join('、') : tag) :
+          (inline ? model || n.footprint : category);
+        if (b.hub) {
+          ctx.font = font(17,true);
+          const primary = n.model || category;
+          ctx.textAlign = 'center';
+          ctx.fillStyle = ink;
+          const cy = y+header+(bh-header)*(bh>=55 ? .32 : .5);
+          if (ctx.measureText(primary).width<bw*1.3) ctx.fillText(primary,x+bw/2,cy,bw-2*inset);
+          else label(primary,x+bw/2,cy,bw-2*inset,ink,'center');
+          ctx.font = font(11,false);
+          if (bh>=55) label(inline ? '中心器件' : category,x+bw/2,y+header+(bh-header)*.71,bw-2*inset,muted,'center');
+          return;
+        }
+        label(caption,x+inset,y+header+Math.min((bh-header)/2,Math.max(9,14*zoom)),bw-2*inset-3,ink);
         if (zoom<.58 && !b.pins) return;
         if (grouped) {
           label('双击展开',x+inset,y+bh*.79,bw-2*inset,muted);
+        } else if (n.rail) {
+          label('负载 '+n.rail.load_refs.length+' · 去耦 '+n.rail.decoupling_cap_refs.length,x+inset,y+bh*.79,bw-2*inset,muted);
         } else if (b.pins) {
           if (zoom>=.54 && $('topoPorts').checked) b.pins.forEach((pin,i) => {
             label(pin,x+(index ? inset : bw-inset),y+(64+i*26)*zoom,bw-2*inset,muted,index ? 'left':'right');
@@ -271,7 +323,7 @@
             [...n.output_ports,...n.bidir_ports,...n.power_ports.filter(p => p.direction === 'power_out')],
           ];
           columns.forEach((pins,i) => {
-            const px = i ? x+bw-inset : x+inset, align = i ? 'right' : 'left';
+            const px = i ? x+bw-inset-corner*.5 : x+inset, align = i ? 'right' : 'left';
             const wire = b[i ? 'outgoing' : 'incoming'].find(activeWire);
             const e = wire?.edges.find(e => chosen.has(e.edge_id));
             const group = e?.label || pins.find(p => p.bus_group)?.bus_group;
@@ -382,5 +434,5 @@
     const resize = () => fitted ? fit() : requestDraw();
     new ResizeObserver(resize).observe(canvas);
     new MutationObserver(requestDraw).observe(document.documentElement,{ attributes:true,attributeFilter:['data-theme'] });
-    return {layout,highlight,fit,resize,requestDraw,expanded,cancel:() => { endDrag(); tool('Select'); }};
+    return {layout,highlight,fit,resize,requestDraw,setRoles,expanded,cancel:() => { endDrag(); tool('Select'); }};
   }

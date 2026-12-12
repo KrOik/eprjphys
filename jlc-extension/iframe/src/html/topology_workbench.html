@@ -52,7 +52,8 @@
             <button type="button" id="btnTopoLayout" title="整理与布局" aria-expanded="false" aria-controls="topoLayoutMenu"></button>
             <div class="topo-menu" id="topoLayoutMenu" hidden>
               <button type="button" id="btnTopoArrange">自动整理</button>
-              <label><input type="radio" name="topoFlow" id="topoHorizontal" checked>横向布局</label>
+              <label><input type="radio" name="topoFlow" id="topoBlocks" checked>主控框图</label>
+              <label><input type="radio" name="topoFlow" id="topoHorizontal">横向布局</label>
               <label><input type="radio" name="topoFlow" id="topoVertical">纵向布局</label>
               <label title="按功能类目折叠三个及以上的同类器件，双击分组可展开"><input type="checkbox" id="topoGroup">折叠同类器件</label>
             </div>
@@ -64,6 +65,7 @@
               <label><input type="checkbox" id="topoNames" checked>网络名称</label>
               <label><input type="checkbox" id="topoPorts" checked>器件端口</label>
               <label><input type="checkbox" id="topoPassives" checked>串并联元件数</label>
+              <div id="topoTypes" aria-label="器件角标图例"></div>
             </div>
           </div>
           <button type="button" id="btnTopoMap" title="导航小地图" aria-pressed="false"></button>
@@ -78,7 +80,7 @@
       </div>
       <footer class="topo-bar">
         <span id="topoMetrics"></span>
-        <span class="topo-key power">电源</span><span class="topo-key data">数据</span><span class="topo-key clock">时钟</span>
+        <div id="topoLayers" role="group" aria-label="通路显示和高亮"></div>
         <span id="topoZoom">100%</span>
       </footer>
     </div>
@@ -87,7 +89,9 @@
         <button type="button" class="btn btn-xs" id="btnTopoDirectory" data-ep-track="topology_directory" aria-pressed="false">器件目录</button>
         <button type="button" class="btn btn-xs" id="btnTopoHideInspector" title="收起检查器" aria-label="收起检查器">›</button></div>
       <div id="topoPaths"></div>
-      <div class="topo-bar"><h3>选择详情</h3><button type="button" class="btn btn-xs" id="btnTopoLocate" data-ep-track="topology_locate" disabled>在 EDA 定位</button></div>
+      <div class="topo-bar"><h3>选择详情</h3>
+        <button type="button" class="btn btn-xs" id="btnTopoCenter" hidden>设为中心</button>
+        <button type="button" class="btn btn-xs" id="btnTopoLocate" data-ep-track="topology_locate" disabled>在 EDA 定位</button></div>
       <div id="topoDetails"></div>
       <details data-eds-tech><summary>解析详情</summary><div id="topoTech"></div></details>
     </aside>

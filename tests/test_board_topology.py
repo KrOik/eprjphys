@@ -20,6 +20,7 @@ from eprjphys.cli.main import main
 from eprjphys.core.intent import PowerIntent, PowerRailIntent
 from eprjphys.core.telemetry import get_telemetry_tracker, reset_default_tracker
 from eprjphys.core.topology import extract_board_topology, query_topology_paths, topology_view
+from eprjphys.core.topology_parts import bus_group, signal_bus, signal_groups
 from eprjphys.core.watermark import extract_watermark, verify_structured_dict
 from eprjphys.mcp.server import dispatch_tool
 from test_schematic_pinout import _http_json, _running_bridge, _sample_eda_netlist
@@ -149,6 +150,28 @@ def test_live_device_properties_and_category_provenance():
     assert "ignored" not in json.dumps(t.to_canonical_dict())
 
 
+@pytest.mark.parametrize(
+    ("a", "b", "pin", "expected"),
+    [
+        ("CANH", "CANH", "TX", "CAN"),
+        ("CAN1_RX_M1", "CAN1_RX_M1", "RX", "CAN1"),
+        ("PA9/USART0_TX", "PA9/USART0_TX", "TX", "UART0"),
+        ("D+", "D+", "DP", "USB"),
+        ("UD-_DOWN", "UD-_DOWN", "DN", "USB"),
+        ("GMAC0_TXD2", "$7N1346", "TXD2", "GMAC0"),
+        ("$37N1465", "PCIE20_0_TXN", "TX", "PCIE20"),
+        ("DP1_AUXN", "DP_AUX_N", "DP", "DisplayPort"),
+        ("TYPEC0_SSRX1N", "SSRX_1N", "RX", "USB SS"),
+        ("USB30_SSTXP", "USB30_SSTXP", "TX", "USB SS"),
+        ("USB1_SBU2", "USB1_SBU2", "SBU2", "USB-C SBU"),
+    ],
+)
+def test_signal_filters_use_both_sides_of_series_part(a, b, pin, expected):
+    label = signal_bus(a, b, bus_group(a, pin, {}), bus_group(b, "", {}))
+    assert label == expected
+    assert ("D+/D-" in signal_groups(label, (a, b), {})) == (expected == "USB")
+
+
 def test_gd32_tree_clocks_and_header_queries():
     t = load_project_topology(export("S02"))
     check_graph(t)
@@ -157,6 +180,9 @@ def test_gd32_tree_clocks_and_header_queries():
     assert nodes["U1"].model == "GD32E230C8T6" and nodes["U1"].category_zh == "微控制器"
     assert nodes["U2"].category_zh == "USB 转串口"
     assert nodes["U2"].model == "CH340N" and nodes["U2"].supplier_part == "C2977777"
+    usb = next(e for e in t.edges if "D+/D-" in e.signal_groups)
+    assert set(usb.signal_groups) == {"USB", "D+/D-", "差分对"}
+    assert all(not e.signal_groups for e in t.edges if e.domain != "data")
     root, rail = t.power_tree
     assert (root.rail_net, root.feeder_ref, root.decoupling_cap_refs) == (
         "+5V",
@@ -252,6 +278,12 @@ def test_rk3588_bounded_extraction():
     assert time.perf_counter() - start < 90
     assert len(t.power_tree) > 30 and len(t.nodes) > 100
     assert len(t.data_paths) <= 128
+    assert {e.label for e in t.edges if "CAN" in e.signal_groups} == {"CAN0", "CAN1"}
+    assert {e.label for e in t.edges if "UART" in e.signal_groups} == {"UART2"}
+    dp = [e for e in t.edges if "D+/D-" in e.signal_groups]
+    assert dp and all(
+        not re.search("AUX|SSTX|SSRX|SBU", net) for e in dp for net in e.nets
+    )
     check_graph(t)
 
 
@@ -397,6 +429,72 @@ for (const vertical of [false,true]) {
     )
 
 
+@pytest.mark.parametrize("board,center", [("S02", "U1"), ("C05", "U7"), ("A01", "U139")])
+def test_system_diagram_and_harnesses(board, center):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required for canvas layout checks")
+    data = load_project_topology(export(board)).to_canonical_dict()
+    js = ROOT / "jlc-extension/iframe/src/js"
+    checks = r"""
+const assert = require('node:assert/strict');
+const {nodes,edges} = data, roles = topologyRoles(nodes,edges);
+assert.equal(roles.get(center).side,'center');
+const catalog = topologyCatalog(data);
+assert.equal(catalog.rails.size, data.power_tree.length);
+assert.equal(catalog.dataIds.size, edges.filter(e => e.domain==='data').length);
+if (center==='U139') {
+  assert.ok(catalog.voltages.get('0.85 V').length>=2);
+  assert.equal(catalog.signals.get('CAN').length,4);
+  assert.equal(catalog.signals.get('UART').length,2);
+}
+if (center==='U1') {
+  assert.equal(roles.get('USB1').side,'left');
+  assert.equal(roles.get('H2').side,'right');
+  assert.equal(roles.get('LDO1').side,'bottom');
+  assert.equal(roles.get('X1').side,'top');
+  assert.equal(topologyRoles(nodes,edges,'U2').get('U2').side,'center');
+}
+for (const group of [true,false]) {
+  const {boxes,wires,strokes,width,height} = topologyBlockLayout(nodes,edges,{group,roles});
+  const hub = boxes.find(b => b.hub);
+  assert.equal(hub.n.refdes,center);
+  assert.equal(hub.members.length,1);
+  assert.ok(strokes.some(s => s.harness && s.edges.length>2));
+  assert.deepEqual(new Set(strokes.flatMap(s => s.edges)),new Set(wires.flatMap(w => w.edges)));
+  for (const b of boxes) {
+    if (b.side==='bottom') assert.ok(b.y>hub.y);
+    if (b.side==='top') assert.ok(b.y<hub.y);
+    for (const ports of Object.values(b.ports)) {
+      for (const d of ['data','power','clock']) {
+        const bank=ports.filter(p => p.wire.domain===d);
+        if (bank.length>2) assert.equal(new Set(bank.map(p => p.point.join(','))).size,1);
+      }
+    }
+  }
+  for (const s of strokes) {
+    const [[x,y],[u,v]]=s.points;
+    assert.ok(s.edges.every(e => e.domain===s.domain));
+    assert.ok(x===u || y===v);
+    assert.ok(s.points.every(([x,y]) => x>=0 && y>=0 && x<=width && y<=height));
+    for (const b of boxes) {
+      assert.ok(Math.max(x,u)<=b.x || Math.min(x,u)>=b.x+b.w ||
+                Math.max(y,v)<=b.y || Math.min(y,v)>=b.y+b.h);
+    }
+  }
+}
+"""
+    subprocess.run(
+        [node, "-"],
+        input=(js / "topology_blocks.js").read_text(encoding="utf-8")
+        + (js / "topology_filters.js").read_text(encoding="utf-8")
+        + f"\nconst data = {json.dumps(data)}, center = {json.dumps(center)};\n"
+        + checks,
+        encoding="utf-8",
+        check=True,
+    )
+
+
 def test_iframe_graph_assembly():
     html = (ROOT / "jlc-extension/iframe/index.html").read_text(encoding="utf-8")
     assert all(
@@ -416,6 +514,10 @@ def test_iframe_graph_assembly():
             "topoDisplayMenu",
             "topoLayoutMenu",
             "topoExportMenu",
+            "topoLayers",
+            "topoBlocks",
+            "topoTypes",
+            "topologyHarnesses",
             "EpWatermark.stampCanvasTile(mini)",
             "EpWatermark.stampCanvasTile(ctx)",
         )

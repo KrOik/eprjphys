@@ -49,10 +49,15 @@ _CLOCK = re.compile(
     re.I,
 )
 _BUS = re.compile(
-    r"(USB|USART|UART|SPI|I2C|CAN|ETH|RGMII|RMII|MIPI|SDIO|I2S|HDMI|TMDS|"
+    r"(USB|USART|UART|SPI|I2C|(?<![A-Z])CAN|ETH|GMAC|RGMII|RMII|MIPI|SDIO|I2S|HDMI|TMDS|"
     r"DDR|PCIE|JTAG|SWD|SWCLK|SDMMC|LVDS|QSPI)(\d*)",
     re.I,
 )
+_USB_LANE = re.compile(
+    r"(?:^|[_./-])(?:HS|U)?D_?(?:[+\-PMN]|PLUS|MINUS)\d*(?:$|[_./-])", re.I
+)
+_DISPLAYPORT = re.compile(r"(?:^|[_./-])(?:E?DP)\d*_(?:AUX|TX|RX|HPD|LANE)", re.I)
+_SUPER_SPEED = re.compile(r"(?:^|[_./-])(?:SS[TR]X|SBU)\d*", re.I)
 
 
 def ordered(values: Iterable[str]) -> tuple[str, ...]:
@@ -231,12 +236,23 @@ def fuse_parts(pinout: ProjectPinNetlist, board: BoardGeometry | None) -> dict[s
     return parts
 
 
-def bus_group(net: str, name: str, mates: dict[str, str]) -> str:
-    for text in (net.upper(), name.upper()):
+def named_bus(*names: str) -> str:
+    """Prefer an explicit protocol on either end over generic TX/RX pin names."""
+    for name in names:
+        text = name.upper()
+        if _DISPLAYPORT.search(text):
+            return "DisplayPort"
         if match := _BUS.search(text):
             prefix, channel = match.groups()
             return {"USART": "UART", "TMDS": "HDMI", "SWCLK": "SWD"}.get(prefix, prefix) + channel
-        if re.search(r"^(?:U?D[+-]|D[PMN]\d*$)", text):
+    return ""
+
+
+def bus_group(net: str, name: str, mates: dict[str, str]) -> str:
+    if group := named_bus(net, name):
+        return group
+    for text in (net.upper(), name.upper()):
+        if _USB_LANE.search(text):
             return "USB"
         if re.search(r"\b(?:MOSI|MISO|SCK)\b|_(?:MOSI|MISO|SCK)$", text):
             return "SPI"
@@ -247,6 +263,39 @@ def bus_group(net: str, name: str, mates: dict[str, str]) -> str:
     if net in mates:
         return "DIFF:" + re.sub(r"(_(?:D?[PNM]|POS|NEG|H|L)|[+-]|D[PM]|[PN])$", "", net, flags=re.I)
     return ""
+
+
+def signal_groups(label: str, nets: tuple[str, ...], mates: dict[str, str]) -> tuple[str, ...]:
+    """Filter keys for complete data connections, independent of the bounded path list."""
+    if label.startswith("DIFF:"):
+        return ("差分对",)
+    if label == "GPIO":
+        return (label,)
+    family = re.sub(r"\d+$", "", label)
+    if label in {"USB SS", "USB-C SBU"}:
+        return ("USB", label)
+    keys = [family] if family == "DisplayPort" or _BUS.fullmatch(label) else []
+    if keys and family != label:
+        keys.append(label)
+    if family == "USB" and any(_USB_LANE.search(net) for net in nets):
+        keys.append("D+/D-")
+    if any(mates.get(net) in nets for net in nets):
+        keys.append("差分对")
+    return tuple(keys) or ("其他信号",)
+
+
+def signal_bus(a: str, b: str, left: str, right: str) -> str:
+    """Keep USB 2 lanes separate from Type-C sidebands and SuperSpeed lanes."""
+    explicit = named_bus(a, b)
+    if (not explicit or explicit.startswith("USB")) and (
+        _SUPER_SPEED.search(a) or _SUPER_SPEED.search(b)
+    ):
+        return "USB-C SBU" if "SBU" in (a + b).upper() else "USB SS"
+    if explicit:
+        return explicit
+    if _USB_LANE.search(a) or _USB_LANE.search(b):
+        return "USB"
+    return left or right
 
 
 def clock_signal(net: str, name: str) -> bool:

@@ -2,7 +2,7 @@
     let graph, opened = false, data, source, currentToken, generation = 0;
     let viewNodes = [], viewEdges = [], directory = false;
     let mode = 'all', selection, rows = [], query = null, results = [];
-    let focusItem = null;
+    let focusItem = null, layers, center = '';
     const panel = $('topologyWorkbenchPanel');
     const narrow = matchMedia('(max-width: 959px)');
     const esc = escapeHtml;
@@ -45,12 +45,13 @@
       const links = edges.filter(e => e.nets.some(n => nets.includes(n)) && (rail || refs.includes(e.source_ref)));
       const title = rail ? [item.parent_rail_net, item.feeder_ref, rail].filter(Boolean).join(' → ')
                          : item.source_ref + ' → ' + item.primary_targets.join('、');
-      const info = rail ? '第 ' + (item.depth + 1) + ' 级 · 去耦 ' + item.decoupling_cap_refs.length + ' · 负载 ' + item.load_refs.length
+      const info = rail ? (item.nominal_voltage_v==null ? '电压未标明' : item.nominal_voltage_v+' V')+
+        (item.feeder_ref ? ' · 第 '+(item.depth+1)+' 级' : ' · 供电源未识别')+' · 去耦 ' + item.decoupling_cap_refs.length + ' · 负载 ' + item.load_refs.length
                         : item.source_value + ' · 负载电容 ' + item.load_cap_refs.length;
       const details = rail
         ? [['电感 / 磁珠',item.inductor_or_bead_refs],['保护',item.protection_refs],['去耦',item.decoupling_cap_refs],['负载',item.load_refs]]
         : [['时钟网络',item.nets],['负载电容',item.load_cap_refs],['阻尼电阻',item.damping_resistor_refs],['下游',item.downstream_fanout.map(f => f.target_ref)]];
-      return { title, info, refs:unique(refs), nets, ids:links.map(e => e.edge_id), details };
+      return { title, info, refs:unique(refs), nets, ids:links.map(e => e.edge_id), details,rail };
     }
     function arrange(item = null,wire = null,auto = false) {
       focusItem = item;
@@ -62,30 +63,44 @@
         const edges = viewEdges.filter(e => origins.has(e.source_ref) || origins.has(e.target_ref));
         const refs = new Set([...origins,...edges.flatMap(e => [e.source_ref,e.target_ref])]);
         graph.layout(viewNodes.filter(n => refs.has(n.refdes)),edges,[],null,auto);
-      } else if (item?.ids.length) {
+      } else if (item?.ids.length || item?.rail) {
         const edges = viewEdges.filter(e => item.ids.includes(e.edge_id));
         const refs = new Set(edges.flatMap(e => [e.source_ref, e.target_ref]));
-        graph.layout(viewNodes.filter(n => refs.has(n.refdes)),edges,item.hops,null,auto);
+        graph.layout(viewNodes.filter(n => refs.has(n.refdes) || (item.rail && n.rail?.rail_net===item.rail)),edges,item.hops,null,auto);
       } else {
         graph.layout(viewNodes,viewEdges,selection?.hops,null,auto);
       }
     }
-    function select(item, focus = false) {
+    function select(item, focus = false, keepMark = false) {
+      if (!keepMark) layers.clear();
       selection = item;
       if (focus && item) {
         if (item.node || item.group) graph.expanded.add(item.group || item.node.category_zh);
         arrange(item);
       }
-      graph.highlight(item ? item.refs : [], item ? item.ids : []);
+      const marked = layers.highlight(viewEdges);
+      const rails = layers.markedRails();
+      const markedRefs = unique([...marked.flatMap(e => [e.source_ref,e.target_ref]),
+        ...rails.flatMap(s => ['@'+s.stage_id,s.feeder_ref,...s.load_refs])]);
+      graph.highlight(layers.active() ? markedRefs : item?.refs || [],layers.active() ? marked.map(e => e.edge_id) : item?.ids || []);
       $('btnTopoFocus').disabled = !item;
-      $('btnTopoClear').disabled = !item;
-      $('btnTopoLocate').disabled = !item || !canLocateBoardInEda();
+      $('btnTopoClear').disabled = !item && !layers.active();
+      $('btnTopoCenter').hidden = !item?.node;
+      $('btnTopoLocate').disabled = !item || !!item.bundle || !canLocateBoardInEda();
       $('btnTopoLocate').title = canLocateBoardInEda() ? '定位当前选择' : '同步当前 EDA 工程后可定位';
       $('topoPaths').querySelectorAll('button').forEach((b,i) => b.setAttribute('aria-pressed',String(rows[i] === item)));
       metrics();
       let html = '选择器件查看引脚，或选择通路查看逐跳元件。';
+      if (layers.active()) html = '当前高亮 '+marked.length+' 组连接。点击连线查看网络和引脚。';
+      if (rails.length) html += rails.map(s => '<div class="topo-hop">'+esc(s.rail_net)+' · '+
+        (s.feeder_ref ? '供电 '+esc(s.feeder_ref) : '供电源未识别')+' · 负载 '+s.load_refs.length+'</div>').join('');
       if (item) {
         html = '<strong>' + esc(item.title) + '</strong><span class="topo-note">' + esc(item.info) + '</span>';
+        if (item.bundle) {
+          html += item.bundle.map((e,i) => '<button class="topo-row" type="button" data-branch="'+i+'"><strong>'+
+            esc(e.label)+'</strong> · '+esc((e.membership?.rail_net || e.source_ref)+(e.direction==='bidirectional' ? ' ↔ ' : ' → ')+e.target_ref)+
+            '<small>'+list(e.nets)+'</small></button>').join('');
+        }
         if (item.node) {
           const n = item.node;
           const basis = { catalog:'工程类目 / 功能', attributes:'器件属性匹配', model:'型号推断', pinout:'引脚或位号推断', role:'连接角色推断' };
@@ -117,17 +132,31 @@
       if (!hit) return select(null);
       if (hit.box) {
         const {n,members} = hit.box;
+        if (n.rail && members.length===1) return select(branch(n.rail,viewEdges));
+        if (n.rail) return pickBundle(viewEdges.filter(e => members.some(m => m.refdes===e.source_ref)));
         if (members.length===1) return select(asNode(n));
         return select({title:n.category_zh+' · '+members.length+' 颗',info:'双击分组展开器件',group:n.category_zh,
           refs:members.map(m => m.refdes),ids:[],nets:[],details:members.map(m => [esc(m.refdes),[m.model || m.value]])});
       }
       const edges = hit.wire.edges;
+      if (hit.wire.harness || edges.length>2) return pickBundle(edges);
+      if (hit.edge.membership) return select(branch(hit.edge.membership,viewEdges));
       if (edges.length===1) return select(asEdge(hit.edge));
       const parts = edges.map(asEdge);
       select({ title:edges.length+' 组连接',info:'双击连线展开引脚对',hops:parts.flatMap(p => p.hops),
         ids:parts.flatMap(p => p.ids),refs:unique(parts.flatMap(p => p.refs)),nets:unique(parts.flatMap(p => p.nets)) });
     }
+    function pickBundle(edges) {
+      const refs = unique(edges.flatMap(e => e.membership ? e.membership.load_refs : [e.source_ref,e.target_ref]));
+      select({title:edges.length+' 组连接',info:'选择支路查看引脚、网络和元件',bundle:edges,
+        ids:edges.map(e => e.edge_id),refs,nets:unique(edges.flatMap(e => e.nets))});
+      if (!panel.classList.contains('maximized')) inspector(true);
+    }
     function expand(hit) {
+      if (hit.wire?.harness) {
+        if (selection?.bundle) arrange(selection);
+        return;
+      }
       const boxes = hit.box ? [hit.box] : [hit.wire.a,hit.wire.b];
       const folded = boxes.filter(b => b.members.length>1);
       if (folded.length) {
@@ -138,7 +167,7 @@
       } else if (selection) select(selection,true);
     }
     function locate() {
-      if (!selection || !canLocateBoardInEda() || currentToken !== state.boardToken) return;
+      if (!selection || selection.bundle || !canLocateBoardInEda() || currentToken !== state.boardToken) return;
       const nets = selection.nets.filter(n => data.net_directory[n]?.net_class !== 'ground');
       const n = selection.node;
       EpTelemetry.recordCanvasInteraction('topology','highlight');
@@ -164,15 +193,36 @@
       let message = '读取工程后，点击「解析板级拓扑」查看器件连接。';
       if (data) {
         const queryIds = new Set(results.flatMap(p => p.edge_ids));
-        edges = data.edges.filter(e => (mode === 'all' || mode === e.domain || (mode === 'query' && queryIds.has(e.edge_id))) &&
+        edges = data.edges.filter(e => layers.accept(e) && (mode!=='query' || queryIds.has(e.edge_id)) &&
           (passSeries() || !e.series_components.length));
+        const stages = mode==='query' ? [] : data.power_tree.filter(layers.stage);
+        const extra = [];
+        // With no proven feeder, a rail is a named net with loads, never an
+        // inferred device. These view-only lines cannot seed electrical searches.
+        if (mode==='power' || layers.filters.power.size) {
+          for (const s of stages) {
+            if (s.feeder_ref && s.load_refs.length) continue;
+            const refdes = '@'+s.stage_id;
+            extra.push({refdes,rail:s,kind:'power_converter',category_zh:'电源轨',
+              model:s.feeder_ref ? '供电 '+s.feeder_ref : '供电源未识别',
+              input_ports:[],output_ports:[],bidir_ports:[],power_ports:[]});
+            for (const ref of s.load_refs) edges.push({edge_id:refdes+'/'+ref,source_ref:refdes,target_ref:ref,
+              label:s.rail_net,nets:[s.rail_net],domain:'power',membership:s,component_counts:{series:0,shunt:0},
+              pin_pairs:[],series_components:[],shunt_components:[]});
+          }
+        }
         const ids = new Set(edges.map(e => e.edge_id));
-        if (mode === 'power' || mode === 'clock') {
-          rows = data[mode+'_tree'].filter(s => passSeries() || !(s.damping_resistor_refs || []).length).map(s => branch(s,edges));
+        if (mode==='power') {
+          rows = stages.map(s => branch(s,edges)).filter(r => r.ids.length || passSeries());
+        } else if (mode==='clock') {
+          rows = data.clock_tree.map(s => branch(s,edges)).filter(r => r.ids.length);
+        } else if (mode!=='query' && (layers.filters.data.size || (mode==='all' && layers.filtered()))) {
+          rows = edges.filter(e => !e.membership).map(asEdge);
+          $('topoListTitle').textContent = directory ? '器件目录' : '筛选连接';
         } else {
           rows = (mode === 'query' ? results : data.data_paths).filter(p => p.edge_ids.every(id => ids.has(id))).map(asPath);
         }
-        if (!rows.length && mode !== 'query') rows = edges.map(asEdge);
+        if (!rows.length && mode !== 'query') rows = edges.filter(e => !e.membership).map(asEdge);
         const category = $('topoCategory').value;
         const matches = new Set(data.nodes.filter(n => (!category || n.category_zh === category) &&
           match([n.refdes,n.value,n.symbol,n.footprint,n.model,n.manufacturer,n.category_zh,n.supplier_part,n.part_name].join(' '))).map(n => n.refdes));
@@ -184,11 +234,14 @@
             match([e.label,...e.nets,...e.series_components.map(c => c.refdes),...e.shunt_components.map(c => c.refdes)].join(' ')));
         }
         const visible = new Set(edges.flatMap(e => [e.source_ref,e.target_ref]));
-        nodes = data.nodes.filter(n => visible.has(n.refdes) || (mode === 'all' && matches.has(n.refdes)));
+        nodes = data.nodes.filter(n => visible.has(n.refdes) || (mode==='all' && !layers.filtered() && matches.has(n.refdes)));
+        nodes.push(...extra.filter(n => visible.has(n.refdes) || (!n.rail.load_refs.length &&
+          passSeries() && !category && match(n.rail.rail_net))));
         if (directory) {
           rows = nodes.filter(n => matches.has(n.refdes)).sort((a,b) => a.category_zh.localeCompare(b.category_zh,'zh-CN')).map(asNode);
         }
-        message = nodes.length ? '' : mode === 'query' ? (query ? '未找到符合条件的通路' : '选择起点和终点后查找通路') : '当前视图没有匹配的器件连接';
+        message = nodes.length ? '' : !layers.visible.size ? '所有通路均已隐藏，点击底栏「全部」恢复。' :
+          mode === 'query' ? (query ? '未找到符合条件的通路' : '选择起点和终点后查找通路') : '当前视图没有匹配的器件连接';
       }
       $('topoMessage').textContent = message;
       $('topoListCount').textContent = String(rows.length);
@@ -198,13 +251,17 @@
       $('topoPaths').scrollTop = 0;
       viewNodes = nodes;
       viewEdges = edges;
-      select(rows[0]);
+      const initial = mode==='query' || ((mode==='power' || mode==='clock') && rows.length===1);
+      select(initial && !layers.active() ? rows[0] : null,false,true);
       updateMap();
       arrange();
     }
     function invalidate() {
       generation++;
       data = source = query = null;
+      center = '';
+      layers.load({edges:[],power_tree:[]});
+      graph.setRoles(null);
       results = [];
       $('topoSource').textContent = state.boardToken ? '工程已读取 · 待解析' : '等待读取工程';
       $('btnTopoExtract').disabled = false;
@@ -233,6 +290,10 @@
         const reply = await request(input);
         if (ticket !== generation || token !== state.boardToken) return;
         data = reply;
+        center = '';
+        graph.setRoles(topologyRoles(data.nodes,data.edges));
+        layers.load(data);
+        layers.reset(mode);
         graph.expanded.clear();
         $('topoGroup').checked = reply.nodes.length>24;
         $('btnTopoMap').setAttribute('aria-pressed',String(reply.nodes.length>24));
@@ -256,7 +317,10 @@
         $('topoToSelect').value = chain[chain.length-1] || '';
         render();
       } catch (err) {
-        if (ticket === generation) $('topoSource').textContent = err.message || '解析失败';
+        if (ticket === generation) {
+          const info = typeof normalizeError === 'function' ? normalizeError(err, '拓扑解析失败') : null;
+          $('topoSource').textContent = (info && info.message) || '拓扑解析失败，请先打开工程并同步当前 PCB。';
+        }
       } finally {
         if (ticket === generation) $('btnTopoExtract').disabled = false;
       }
@@ -327,7 +391,7 @@
         button.setAttribute('aria-label',button.title);
         button.innerHTML = '<svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="'+path+'"/></svg>';
       }
-      for (const btn of panel.querySelectorAll('.topo-pop > button')) {
+      for (const btn of panel.querySelectorAll('.topo-pop > button[aria-controls]')) {
         btn.addEventListener('click',() => {
           const menu = $(btn.getAttribute('aria-controls')), show = menu.hidden;
           closeMenus();
@@ -397,13 +461,44 @@
     }
     function bind() {
       graph = TopologyGraph($('topoGraphCanvas'),pick,expand);
+      layers = TopologyFilters((action,item) => {
+        EpTelemetry.recordCanvasInteraction('topology',action==='mark' ? 'highlight' : 'layer');
+        if (action==='mark') {
+          if (focusItem) arrange();
+          select(null,false,true);
+          return;
+        }
+        if (action==='only' || action==='reset') {
+          closeMenus();
+          mode = item?.domain || 'all';
+          directory = false;
+          $('topoCategory').value = $('topoSearchInput').value = '';
+        } else if (mode!=='query' && [...layers.visible].some(d => d!==mode)) mode='all';
+        render();
+      });
+      $('topoTypes').innerHTML = Object.values(topoTypes).map(([label,token]) =>
+        '<span><i style="color:var('+token+')"></i>'+esc(label)+'</span>').join('');
+      $('btnTopoCenter').addEventListener('click',() => {
+        if (!selection?.node || !data) return;
+        center = selection.node.refdes;
+        graph.setRoles(topologyRoles(data.nodes,data.edges,center));
+        $('topoBlocks').checked = true;
+        arrange();
+      });
       bindTools();
       $('btnRailTopology').addEventListener('click',() => open());
       $('btnTopoExtract').addEventListener('click',extract);
       $('btnTopoLocate').addEventListener('click',locate);
+      $('topoDetails').addEventListener('click',ev => {
+        const row = ev.target.closest('[data-branch]');
+        if (!row || !selection?.bundle) return;
+        const e = selection.bundle[Number(row.dataset.branch)];
+        select(e.membership ? branch(e.membership,viewEdges) : asEdge(e),true);
+      });
       $('topoModes').addEventListener('click',ev => {
         if (!ev.target.dataset.mode) return;
         mode = ev.target.dataset.mode;
+        layers.reset(mode);
         directory = false;
         $('topoCategory').value = '';
         EpTelemetry.track('topology.view',{ view:mode });

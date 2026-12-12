@@ -4,7 +4,8 @@
     const keep = new Set(route.flatMap(h => [h.source_ref,h.target_ref]));
     const groups = new Map(), byRef = new Map(), boxes = [];
     for (const n of nodes) {
-      const key = group && n.category_zh && !keep.has(n.refdes) && !expanded.has(n.category_zh) ? n.category_zh : n;
+      const key = group && n.category_zh && n.rail?.load_refs.length!==0 &&
+        !keep.has(n.refdes) && !expanded.has(n.category_zh) ? n.category_zh : n;
       if (!groups.has(key)) groups.set(key,[]);
       groups.get(key).push(n);
     }
@@ -123,7 +124,7 @@
         const from = side === 'outgoing', other = from ? 'b' : 'a';
         const ports = new Map();
         for (const w of b[side].sort((x,y) => x[other].row-y[other].row)) {
-          const key = from && w.net && b.members.length === 1 ? w.net : w;
+          const key = b[side].length>2 ? w.domain : from && w.net && b.members.length===1 ? w.net : w;
           if (!ports.has(key)) ports.set(key,{ wires:[] });
           ports.get(key).wires.push(w);
         }
@@ -172,7 +173,7 @@
       w.points = points.map(([u,v]) => xy(u,v));
     }
     for (const w of wires) {
-      if (w.out.wires.length<2) continue;
+      if (w.out.wires.length<2 || !w.net || !w.out.wires.every(k => k.net===w.net)) continue;
       const levels = [w.out.v,...w.out.wires.map(k => k.elbow)];
       const min = Math.min(...levels), max = Math.max(...levels);
       w.junctions = [...new Set([w.out.v,w.elbow])].filter(v => min<v && v<max).map(v => xy(w.out.u,v));
