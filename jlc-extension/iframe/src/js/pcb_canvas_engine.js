@@ -182,6 +182,112 @@
       return { modifiedPoints, components, copperNets, copperSegments, vias };
     }
 
+    // Grid origins denote the lower-left cell edge. All interpolation and contours
+    // use cell centres. Renormalize the weights at missing copper, never inject 0 V.
+    function sampleScalar(values, nx, ny, x, y) {
+      x = Math.max(0, Math.min(nx - 1, x));
+      y = Math.max(0, Math.min(ny - 1, y));
+      const col = Math.floor(x), row = Math.floor(y);
+      const tx = x - col, ty = y - row;
+      const i = row * nx + col;
+      const a = values[i], b = values[i + 1], c = values[i + nx], d = values[i + nx + 1];
+      const wa = Number.isFinite(a) ? (1 - tx) * (1 - ty) : 0;
+      const wb = Number.isFinite(b) ? tx * (1 - ty) : 0;
+      const wc = Number.isFinite(c) ? (1 - tx) * ty : 0;
+      const wd = Number.isFinite(d) ? tx * ty : 0;
+      const total = wa + wb + wc + wd;
+      return total > 0 ? ((wa ? a * wa : 0) + (wb ? b * wb : 0)
+        + (wc ? c * wc : 0) + (wd ? d * wd : 0)) / total : NaN;
+    }
+
+    // Map the interpolated physical value, keeping legend ticks and iso-levels
+    // on the very same scale. A signed difference always uses a linear axis.
+    function levelAt(min, max, logScale, fraction) {
+      return logScale && min > 0 ? min * Math.pow(max / min, fraction) : min + (max - min) * fraction;
+    }
+
+    // Upsample the scalar before applying the nonlinear colour ramp. GPU filtering
+    // handles the remaining fractional scale without allocating a board-sized bitmap.
+    function fieldTexture(hm, values, min, max, ramp, vectorMask, reuse) {
+      const { nx, ny } = hm;
+      // While dragging use a smaller intermediate texture with exactly the
+      // same cell centres and bilinear weights. Rebuild at rest for deep zoom.
+      const cap = hm.scrubbing ? 320 : 1536;
+      const factor = Math.max(1, Math.min(hm.scrubbing ? 4 : 12, Math.floor(cap / Math.max(nx, ny))));
+      const off = reuse || document.createElement('canvas');
+      if (off.width !== nx * factor) off.width = nx * factor;
+      if (off.height !== ny * factor) off.height = ny * factor;
+      const ctx = off.getContext('2d');
+      const img = ctx.createImageData(off.width, off.height);
+      const lut = Array.from({ length: 1025 }, (_, i) => ramp(i / 1024));
+      const log = hm.logScale && min > 0;
+      const scale = max > min ? 1024 / (log ? Math.log(max / min) : max - min) : 0;
+      for (let py = 0; py < off.height; py++) {
+        const y = (py + 0.5) / factor - 0.5;
+        let k = (off.height - 1 - py) * off.width * 4;
+        for (let px = 0; px < off.width; px++, k += 4) {
+          const x = (px + 0.5) / factor - 0.5;
+          if (!vectorMask && !Number.isFinite(values[Math.round(y) * nx + Math.round(x)])) continue;
+          const v = sampleScalar(values, nx, ny, x, y);
+          if (!Number.isFinite(v)) continue;
+          const t = Math.max(0, Math.min(1024, (log ? Math.log(Math.max(min, v) / min) : v - min) * scale));
+          const lo = Math.min(1023, Math.floor(t)), f = t - lo;
+          const a = lut[lo], b = lut[lo + 1];
+          img.data[k] = a[0] + (b[0] - a[0]) * f;
+          img.data[k + 1] = a[1] + (b[1] - a[1]) * f;
+          img.data[k + 2] = a[2] + (b[2] - a[2]) * f;
+          img.data[k + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+      return off;
+    }
+
+    // Marching squares in cell-centre coordinates, using the bilinear saddle
+    // determinant for ambiguous cases. A contour never bridges a missing corner.
+    function isoSegments(values, nx, ny, level) {
+      const lines = [];
+      for (let y = 0; y < ny - 1; y++) {
+        for (let x = 0; x < nx - 1; x++) {
+          const i = y * nx + x;
+          const a = values[i], b = values[i + 1], c = values[i + nx + 1], d = values[i + nx];
+          if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c) || !Number.isFinite(d)) continue;
+          const edges = [];
+          if ((a >= level) !== (b >= level)) edges.push([x + (level - a) / (b - a), y]);
+          if ((b >= level) !== (c >= level)) edges.push([x + 1, y + (level - b) / (c - b)]);
+          if ((d >= level) !== (c >= level)) edges.push([x + (level - d) / (c - d), y + 1]);
+          if ((a >= level) !== (d >= level)) edges.push([x, y + (level - a) / (d - a)]);
+          if (edges.length === 4 && (a - level) * (c - level) < (b - level) * (d - level)) {
+            edges.push(edges.shift());
+          }
+          for (let j = 0; j < edges.length; j += 2) lines.push(...edges[j], ...edges[j + 1]);
+        }
+      }
+      return lines;
+    }
+
+    function drawContours(ctx, hm, values, min, max, left, bottom, width, height) {
+      if (!(max > min)) return;
+      const sx = width / hm.nx, sy = height / hm.ny;
+      ctx.save();
+      ctx.beginPath();
+      for (let n = 1; n < 8; n++) {
+        const lines = isoSegments(values, hm.nx, hm.ny, levelAt(min, max, hm.logScale, n / 8));
+        for (let i = 0; i < lines.length; i += 4) {
+          ctx.moveTo(left + (lines[i] + 0.5) * sx, bottom - (lines[i + 1] + 0.5) * sy);
+          ctx.lineTo(left + (lines[i + 2] + 0.5) * sx, bottom - (lines[i + 3] + 0.5) * sy);
+        }
+      }
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = hm.cells ? 'rgba(255,255,255,0.66)' : 'rgba(6,12,25,0.48)';
+      ctx.stroke();
+      ctx.lineWidth = 0.85;
+      ctx.strokeStyle = hm.cells ? 'rgba(10,29,47,0.74)' : 'rgba(255,255,255,0.92)';
+      ctx.stroke();
+      ctx.restore();
+    }
+
     class Engine {
       constructor(opts) {
         const o = opts || {};
@@ -236,6 +342,7 @@
           this.edaLayerColors = { byName: {}, byId: {} };
         }
         this._layerPaletteCache.clear();
+        this._boardBaseKey = null;
         return this;
       }
 
@@ -294,11 +401,14 @@
       }
 
       setScene(scene, opts) {
+        this._maskKey = null;
+        this.overlay.offscreen = null;
         this.scene = scene && typeof scene === 'object' ? scene : null;
         this._copperLayerOrder = (this.scene && Array.isArray(this.scene.layers))
           ? this.scene.layers.map((layer) => layer.name)
           : [];
         this._layerPaletteCache.clear();
+        this._boardBaseKey = null;
         const o = opts || {};
         if (this.scene && !this.activeLayer && Array.isArray(this.scene.layers) && this.scene.layers.length > 0) {
           this.activeLayer = this.scene.layers[0].name || null;
@@ -340,6 +450,7 @@
       setHeatmapOverlay(overlayOpts) {
         if (!overlayOpts || !overlayOpts.hm) {
           this.overlay.hm = null;
+          this.overlay.net = '';
           this.overlay.fieldArr = null;
           this.overlay.cacheKey = '';
           this.overlay.offscreen = null;
@@ -347,7 +458,7 @@
         }
         const hm = overlayOpts.hm;
         const mode = overlayOpts.mode || 'drop_mv';
-        const fieldArr = Array.isArray(overlayOpts.fieldArr) ? overlayOpts.fieldArr : null;
+        const fieldArr = (Array.isArray(overlayOpts.fieldArr) || ArrayBuffer.isView(overlayOpts.fieldArr)) ? overlayOpts.fieldArr : null;
         const vmin = finiteOr(overlayOpts.vmin, 0);
         const vmax = finiteOr(overlayOpts.vmax, 1);
         const unit = overlayOpts.unit || '';
@@ -356,11 +467,11 @@
           mode,
           hm.nx || 0,
           hm.ny || 0,
-          vmin.toFixed(4),
-          vmax.toFixed(4),
+          vmin, vmax, !!hm.logScale,
           fieldArr ? fieldArr.length : 0,
         ].join('|');
-        if (key !== this.overlay.cacheKey || hm !== this.overlay.hm || fieldArr !== this.overlay.fieldArr) {
+        if (key !== this.overlay.cacheKey || hm !== this.overlay.hm || fieldArr !== this.overlay.fieldArr
+            || overlayOpts.colorRamp !== this.overlay.colorRamp) {
           this.overlay.offscreen = null;
           this.overlay.cacheKey = key;
         }
@@ -368,12 +479,11 @@
         this.overlay.net = overlayOpts.net || '';
         this.overlay.mode = mode;
         this.overlay.fieldArr = fieldArr;
+        this.overlay.contours = Boolean(overlayOpts.contours);
         this.overlay.vmin = vmin;
         this.overlay.vmax = vmax;
         this.overlay.unit = unit;
-        if (typeof overlayOpts.colorRamp === 'function') {
-          this.overlay.colorRamp = overlayOpts.colorRamp;
-        }
+        this.overlay.colorRamp = typeof overlayOpts.colorRamp === 'function' ? overlayOpts.colorRamp : null;
         if (overlayOpts.visible !== undefined) {
           this.overlay.visible = Boolean(overlayOpts.visible);
         }
@@ -654,7 +764,7 @@
         ctx.stroke();
       }
 
-      _drawSubstrate(ctx) {
+      _drawSubstrate(ctx, palette) {
         const bbox = this.getBoardBbox();
         const outline = this.scene && this.scene.outline;
         ctx.save();
@@ -666,12 +776,12 @@
               this._tracePolygonRing(ctx, outline.cutouts[i]);
             }
           }
-          ctx.fillStyle = SUBSTRATE_STYLE.fr4Fill;
+          ctx.fillStyle = palette ? palette.bg : SUBSTRATE_STYLE.fr4Fill;
           ctx.fill('evenodd');
           // Stroke exterior
           ctx.beginPath();
           this._tracePolygonRing(ctx, outline.exterior);
-          ctx.strokeStyle = SUBSTRATE_STYLE.fr4Edge;
+          ctx.strokeStyle = palette ? palette.edge : SUBSTRATE_STYLE.fr4Edge;
           ctx.lineWidth = 1.4;
           ctx.stroke();
           // Stroke cutouts
@@ -680,16 +790,16 @@
             for (let i = 0; i < outline.cutouts.length; i += 1) {
               this._tracePolygonRing(ctx, outline.cutouts[i]);
             }
-            ctx.strokeStyle = SUBSTRATE_STYLE.cutoutEdge;
+            ctx.strokeStyle = palette ? palette.edge : SUBSTRATE_STYLE.cutoutEdge;
             ctx.lineWidth = 1.0;
             ctx.stroke();
           }
         } else {
           const [x0, y0] = this.worldToScreen(bbox[0], bbox[3]);
           const [x1, y1] = this.worldToScreen(bbox[2], bbox[1]);
-          ctx.fillStyle = SUBSTRATE_STYLE.fr4Fill;
+          ctx.fillStyle = palette ? palette.bg : SUBSTRATE_STYLE.fr4Fill;
           ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-          ctx.strokeStyle = SUBSTRATE_STYLE.fr4Edge;
+          ctx.strokeStyle = palette ? palette.edge : SUBSTRATE_STYLE.fr4Edge;
           ctx.lineWidth = 1.25;
           ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
         }
@@ -698,115 +808,176 @@
 
       _buildOverlayOffscreen() {
         const ov = this.overlay;
-        const hm = ov.hm;
-        if (!hm || !hm.nx || !hm.ny || !Array.isArray(ov.fieldArr)) return null;
-        if (ov.offscreen) return ov.offscreen;
-        if (typeof document === 'undefined' || !document.createElement) return null;
-        const off = document.createElement('canvas');
-        off.width = hm.nx;
-        off.height = hm.ny;
-        const octx = off.getContext('2d');
-        if (!octx || typeof octx.createImageData !== 'function') return null;
-        const img = octx.createImageData(hm.nx, hm.ny);
-        const px = img.data;
-        const span = Math.max(1e-9, ov.vmax - ov.vmin);
-        const ramp = typeof ov.colorRamp === 'function'
-          ? ov.colorRamp
-          : (t) => [Math.round(40 + 215 * t), Math.round(30 + 180 * t * (1 - t)), Math.round(180 * (1 - t))];
-
-        for (let r = 0; r < hm.ny; r += 1) {
-          const canvasRow = hm.ny - 1 - r;
-          for (let c = 0; c < hm.nx; c += 1) {
-            const val = ov.fieldArr[r * hm.nx + c];
-            const di = (canvasRow * hm.nx + c) * 4;
-            if (val === null || val === undefined || !Number.isFinite(val)) {
-              px[di + 3] = 0;
-            } else {
-              const norm = Math.max(0, Math.min(1, (val - ov.vmin) / span));
-              const [R, G, B] = ramp(norm);
-              px[di] = R;
-              px[di + 1] = G;
-              px[di + 2] = B;
-              px[di + 3] = 255;
-            }
-          }
+        if (!ov.hm || !ov.hm.nx || !ov.hm.ny || !ov.fieldArr || typeof document === 'undefined') return null;
+        if (!ov.offscreen) {
+          const ramp = ov.colorRamp || ((t) => [40 + 215 * t, 30 + 180 * t * (1 - t), 180 * (1 - t)]);
+          ov.offscreen = fieldTexture(ov.hm, ov.fieldArr, ov.vmin, ov.vmax, ramp,
+            !this.scene.gridOnly, this._texture);
+          this._texture = ov.offscreen;
         }
-        octx.putImageData(img, 0, 0);
-        ov.offscreen = off;
-        return off;
+        return ov.offscreen;
+      }
+
+      // Union same-net primitives separately so overlaps do not XOR. Keep the
+      // resulting DPR mask intact for the transparent particle layer as well.
+      getCopperMask() {
+        if (!this.scene || this.scene.gridOnly) return null;
+        const { width, height, dpr } = this.viewport;
+        const { net, hm } = this.overlay;
+        const clearance = hm.antipad_mm === undefined ? 0.1 : hm.antipad_mm;
+        const key = JSON.stringify([width, height, dpr, this.cam.scale, this.cam.offsetX,
+          this.cam.offsetY, this.activeLayer, net, clearance]);
+        if (key === this._maskKey) return this._hmMaskCanvas;
+        const mask = this._hmMaskCanvas || document.createElement('canvas');
+        mask.width = Math.floor(width * dpr);
+        mask.height = Math.floor(height * dpr);
+        const ctx = mask.getContext('2d');
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const outline = this.scene.outline;
+        if (outline && outline.exterior && outline.exterior.length >= 3) {
+          ctx.beginPath();
+          this._tracePolygonRing(ctx, outline.exterior);
+          for (const hole of outline.cutouts || []) this._tracePolygonRing(ctx, hole);
+          ctx.clip('evenodd');
+        }
+        ctx.fillStyle = ctx.strokeStyle = SUBSTRATE_STYLE.white;
+        ctx.lineCap = ctx.lineJoin = 'round';
+        const onRail = (item) => layerMatches(item.layer, this.activeLayer) && (!net || item.net === net);
+        const disk = (item, radius) => {
+          if (!(radius > 0)) return;
+          const [x, y] = this.worldToScreen(item.x, item.y);
+          ctx.beginPath();
+          ctx.arc(x, y, radius * this.cam.scale, 0, Math.PI * 2);
+          ctx.fill();
+        };
+        for (const p of this.scene.pours || []) {
+          if (!onRail(p)) continue;
+          this._tracePour(ctx, p);
+          ctx.fill('evenodd');
+        }
+        for (const tr of this.scene.traces || []) {
+          if (onRail(tr)) this._strokeTrace(ctx, tr);
+        }
+        for (const pad of this.scene.pads || []) {
+          if (!onRail(pad)) continue;
+          this._tracePad(ctx, pad);
+          ctx.fill('evenodd');
+        }
+        for (const via of this.scene.vias || []) {
+          if (this._viaOnActiveLayer(via) && (!net || via.net === net)) disk(via, via.pad / 2);
+        }
+        ctx.globalCompositeOperation = 'destination-out';
+        for (const via of this.scene.vias || []) {
+          if (!this._viaOnActiveLayer(via)) continue;
+          const foreign = net && via.net !== net && clearance != null;
+          disk(via, foreign ? Math.max(via.pad, via.drill) / 2 + clearance : via.drill / 2);
+        }
+        for (const pad of this.scene.pads || []) {
+          if (!layerMatches(pad.layer, this.activeLayer)) continue;
+          if (pad.drill_outline && pad.drill_outline.length >= 3) {
+            ctx.beginPath();
+            this._tracePolygonRing(ctx, pad.drill_outline);
+            ctx.fill();
+          } else disk(pad, pad.drill / 2);
+        }
+        this._hmMaskCanvas = mask;
+        this._maskPixels = null;
+        this._maskKey = key;
+        return mask;
+      }
+
+      copperPixels() {
+        const mask = this.getCopperMask();
+        if (!mask) return null;
+        if (!this._maskPixels) {
+          this._maskPixels = mask.getContext('2d').getImageData(0, 0, mask.width, mask.height).data;
+        }
+        return this._maskPixels;
+      }
+
+      // Cache the parsed vector stack independently of the scalar field. The
+      // exact same geometry, highlight sets and camera feed every result mode.
+      _drawBoardBase(ctx, theme, copper, components) {
+        const draw = target => {
+          this._drawSubstrate(target, theme.paper ? theme : null);
+          target.save();
+          if (theme.paper) target.globalAlpha = 0.22;
+          this._drawPours(target, copper, copper.size > 0);
+          this._drawTraces(target, copper, copper.size > 0);
+          this._drawPads(target, components, copper, copper.size > 0);
+          target.restore();
+        };
+        if (typeof document === 'undefined') return draw(ctx);
+        const { width, height, dpr } = this.viewport;
+        const key = JSON.stringify([width, height, dpr, this.cam.scale, this.cam.offsetX, this.cam.offsetY,
+          this.activeLayer, theme.bg, theme.edge, [...copper], [...components]]);
+        const base = this._boardBase || (this._boardBase = document.createElement('canvas'));
+        if (this._boardBaseKey !== key) {
+          base.width = Math.floor(width * dpr);
+          base.height = Math.floor(height * dpr);
+          const bg = base.getContext('2d');
+          bg.scale(dpr, dpr);
+          draw(bg);
+          this._boardBaseKey = key;
+        }
+        ctx.drawImage(base, 0, 0, width, height);
+      }
+
+      // The browser composites transient marks against the stationary board.
+      // This layer has no camera, interaction handlers or geometry of its own.
+      paintMotion(paint, canvas) {
+        if (canvas) {
+          if (!this._motion) {
+            this._motion = document.createElement('canvas');
+            this._motion.setAttribute('aria-hidden', 'true');
+            this._motion.style.cssText = 'position:absolute;inset:0;pointer-events:none;width:100%;height:100%';
+          }
+          if (this._motion.previousElementSibling !== canvas) canvas.after(this._motion);
+          if (this._motion.width !== canvas.width) this._motion.width = canvas.width;
+          if (this._motion.height !== canvas.height) this._motion.height = canvas.height;
+        }
+        if (!this._motion || !this._motion.isConnected) return;
+        const ctx = this._motion.getContext('2d');
+        const { dpr } = this.viewport;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        paint(ctx);
       }
 
       _drawHeatmapOverlay(ctx) {
-        const ov = this.overlay;
-        if (!ov.visible || !ov.hm || !Array.isArray(ov.fieldArr)) return;
-        if (!layerMatches(ov.hm.layer, this.activeLayer) || !this.scene) return;
+        const ov = this.overlay, hm = ov.hm;
+        if (!ov.visible || !hm || !ov.fieldArr || !this.scene || !layerMatches(hm.layer, this.activeLayer)) return;
         const off = this._buildOverlayOffscreen();
         if (!off) return;
-        const hm = ov.hm;
-        const ox = Array.isArray(hm.origin_mm) ? finiteOr(hm.origin_mm[0], 0) : 0;
-        const oy = Array.isArray(hm.origin_mm) ? finiteOr(hm.origin_mm[1], 0) : 0;
-        const dx = finiteOr(hm.dx_mm, 0.5);
-        const rw = hm.nx * dx;
-        const rh = hm.ny * finiteOr(hm.dy_mm, dx);
-        const [x0, yTop] = this.worldToScreen(ox, oy + rh);
-        const [x1, yBot] = this.worldToScreen(ox + rw, oy);
-        const drawW = x1 - x0;
-        const drawH = yBot - yTop;
-        if (drawW <= 0 || drawH <= 0) return;
-
-        const hasExt = Array.isArray(hm.extent_mm) && hm.extent_mm.length === 2
-          && finiteOr(hm.extent_mm[0], 0) > 0 && finiteOr(hm.extent_mm[1], 0) > 0;
-        const extW = hasExt ? Number(hm.extent_mm[0]) : rw;
-        const extH = hasExt ? Number(hm.extent_mm[1]) : rh;
-        const [cx0, cy0] = this.worldToScreen(ox, oy + extH);
-        const [cx1, cy1] = this.worldToScreen(ox + extW, oy);
-
-        const cw = Math.max(1, Math.round(this.viewport.width || 800));
-        const ch = Math.max(1, Math.round(this.viewport.height || 400));
-        if (!this._hmMaskCanvas) this._hmMaskCanvas = document.createElement('canvas');
-        const mask = this._hmMaskCanvas;
-        if (mask.width !== cw || mask.height !== ch) {
-          mask.width = cw;
-          mask.height = ch;
+        const [ox, oy] = hm.origin_mm || [0, 0];
+        const rw = hm.nx * hm.dx_mm, rh = hm.ny * (hm.dy_mm || hm.dx_mm);
+        const [x, bottom] = this.worldToScreen(ox, oy);
+        const scale = this.cam.scale;
+        const w = rw * scale, h = rh * scale;
+        const [extW, extH] = hm.extent_mm || [rw, rh];
+        const { width, height, dpr } = this.viewport;
+        const surface = this._fieldSurface || (this._fieldSurface = document.createElement('canvas'));
+        if (surface.width !== Math.floor(width * dpr)) surface.width = Math.floor(width * dpr);
+        if (surface.height !== Math.floor(height * dpr)) surface.height = Math.floor(height * dpr);
+        const field = surface.getContext('2d');
+        field.clearRect(0, 0, surface.width, surface.height);
+        field.save();
+        field.scale(dpr, dpr);
+        field.beginPath();
+        field.rect(x, bottom - extH * scale, extW * scale, extH * scale);
+        field.clip();
+        field.imageSmoothingEnabled = true;
+        field.drawImage(off, x, bottom - h, w, h);
+        if (ov.contours) drawContours(field, hm, ov.fieldArr, ov.vmin, ov.vmax, x, bottom, w, h);
+        const mask = this.getCopperMask();
+        if (mask) {
+          field.globalCompositeOperation = 'destination-in';
+          field.setTransform(1, 0, 0, 1, 0, 0);
+          field.drawImage(mask, 0, 0);
         }
-        const mctx = mask.getContext('2d');
-        if (!mctx) return;
-        mctx.clearRect(0, 0, cw, ch);
-        mctx.save();
-        mctx.fillStyle = SUBSTRATE_STYLE.white;
-        mctx.strokeStyle = SUBSTRATE_STYLE.white;
-        mctx.lineCap = 'round';
-        mctx.lineJoin = 'round';
-        const onRail = (item) => layerMatches(item.layer, this.activeLayer)
-          && (!ov.net || item.net === ov.net);
-        for (const p of this.scene.pours || []) {
-          if (!onRail(p)) continue;
-          this._tracePour(mctx, p);
-          mctx.fill('evenodd');
-        }
-        for (const tr of this.scene.traces || []) {
-          if (onRail(tr)) this._strokeTrace(mctx, tr);
-        }
-        for (const p of this.scene.pads || []) {
-          if (!onRail(p)) continue;
-          this._tracePad(mctx, p);
-          mctx.fill('evenodd');
-        }
-
-        // Draw the field into the combined copper mask in one compositing pass.
-        mctx.globalCompositeOperation = 'source-in';
-        mctx.beginPath();
-        mctx.rect(cx0, cy0, cx1 - cx0, cy1 - cy0);
-        mctx.clip();
-        mctx.imageSmoothingEnabled = true;
-        mctx.drawImage(off, x0, yTop, drawW, drawH);
-        mctx.restore();
+        field.restore();
         ctx.save();
-        ctx.beginPath();
-        ctx.rect(cx0, cy0, cx1 - cx0, cy1 - cy0);
-        ctx.clip();
         ctx.globalAlpha = ov.opacity;
-        ctx.drawImage(mask, 0, 0);
+        ctx.drawImage(surface, 0, 0, width, height);
         ctx.restore();
       }
 
@@ -1584,6 +1755,10 @@
 
       render(canvasOrTarget, opts) {
         const o = opts || {};
+        if (this._motion && (!this.overlay.hm || this._motion.previousElementSibling !== canvasOrTarget)) {
+          this._motion.remove();
+        }
+        const theme = o.theme || {};
         let ctx = null;
         let dpr = 1;
         let cw = this.viewport.width;
@@ -1596,8 +1771,11 @@
             ? parent.getBoundingClientRect()
             : { width: o.width || canvas.width || cw, height: o.height || canvas.height || ch };
           cw = Math.max(200, Math.floor(rect.width || cw));
-          ch = Math.max(160, Math.floor(rect.height || ch));
+          ch = Math.max(60, Math.floor(rect.height || ch));
           dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+          // Avoid copying multiple large HiDPI surfaces on each slider input.
+          // The camera stays in CSS pixels. A settled solver sample uses full DPR.
+          if (this.overlay.hm && this.overlay.hm.scrubbing) dpr = 1;
           if (canvas.width !== Math.floor(cw * dpr) || canvas.height !== Math.floor(ch * dpr)) {
             canvas.width = Math.floor(cw * dpr);
             canvas.height = Math.floor(ch * dpr);
@@ -1616,49 +1794,46 @@
         }
 
         const sizeChanged = cw !== this.viewport.width || ch !== this.viewport.height;
+        // Keep the same world point centred when the shared camera changes panes.
+        if (sizeChanged && !this.cam.isFitted) {
+          this.cam.offsetX += (cw - this.viewport.width) / 2;
+          this.cam.offsetY += (ch - this.viewport.height) / 2;
+        }
         this.viewport.width = cw;
         this.viewport.height = ch;
         this.viewport.dpr = dpr;
-        if (this.cam.isFitted || sizeChanged && this.cam.isFitted) {
-          this.fitToBoard(cw, ch);
+        if (this.cam.isFitted) {
+          this.fitToBoard(cw, ch, theme.paper && ch >= 260 && cw >= 400 ? 48 : undefined);
         }
 
-        const theme = o.theme || {};
-        ctx.fillStyle = theme.bg || SUBSTRATE_STYLE.bg;
+        if (theme.paper) {
+          const paper = ctx.createLinearGradient(0, 0, 0, ch);
+          paper.addColorStop(0, theme.paper[0]);
+          paper.addColorStop(1, theme.paper[1]);
+          ctx.fillStyle = paper;
+        } else {
+          ctx.fillStyle = theme.bg || SUBSTRATE_STYLE.bg;
+        }
         ctx.fillRect(0, 0, cw, ch);
         this._drawGrid(ctx, cw, ch, theme.grid || SUBSTRATE_STYLE.grid);
 
-        if (!this.scene) {
-          if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.stampCanvasTile === 'function') {
-            EpWatermark.stampCanvasTile(ctx, cw, ch);
-          }
-          return { width: cw, height: ch, hasScene: false };
-        }
+        if (!this.scene) return { width: cw, height: ch, hasScene: false };
 
-        const activeCopperSet = new Set(this.highlightEnabled.copper ? this.highlights.copperNets : []);
-        const hasCopperDim = activeCopperSet.size > 0;
-        const hiCompMap = new Map();
+        const copper = new Set(this.highlightEnabled.copper ? this.highlights.copperNets : []);
+        const components = new Map();
         if (this.highlightEnabled.components) {
-          for (let i = 0; i < this.highlights.components.length; i += 1) {
-            const c = this.highlights.components[i];
-            hiCompMap.set(c.ref, c);
-          }
+          for (const component of this.highlights.components) components.set(component.ref, component);
         }
-        const hiCompSet = new Set(hiCompMap.keys());
-
-        this._drawSubstrate(ctx);
-        this._drawPours(ctx, activeCopperSet, hasCopperDim);
-        this._drawTraces(ctx, activeCopperSet, hasCopperDim);
-        this._drawPads(ctx, hiCompSet, activeCopperSet, hasCopperDim);
+        this._drawBoardBase(ctx, theme, copper, new Set(components.keys()));
         this._drawHeatmapOverlay(ctx);
         this._drawPadDrills(ctx);
-        this._drawVias(ctx, activeCopperSet, hasCopperDim);
-        this._drawComponents(ctx, hiCompMap);
+        this._drawVias(ctx, copper, copper.size > 0);
+        this._drawComponents(ctx, components);
         this._drawCopperSegmentHighlights(ctx);
         this._drawViaHighlights(ctx);
         this._drawModifiedPoints(ctx, theme);
         this._drawActiveTarget(ctx, theme);
-        this._drawScaleBar(ctx, cw, ch);
+        if (!theme.paper || (!this.cam.isFitted && ch >= 160)) this._drawScaleBar(ctx, cw, ch);
         if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.stampCanvasTile === 'function') {
           EpWatermark.stampCanvasTile(ctx, cw, ch);
         }
@@ -1756,6 +1931,11 @@
       }
     }
 
+    Engine.sampleScalar = sampleScalar;
+    Engine.levelAt = levelAt;
+    Engine.fieldTexture = fieldTexture;
+    Engine.isoSegments = isoSegments;
+    Engine.drawContours = drawContours;
     Engine.create = function create(opts) {
       return new Engine(opts);
     };

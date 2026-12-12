@@ -311,3 +311,87 @@ console.log(JSON.stringify({ ok: true, calls }));
     )
     result = json.loads(proc.stdout.strip().splitlines()[-1])
     assert result["ok"] is True
+
+
+def test_pcb_phase_interpolation_via_sign_and_contours() -> None:
+    if not (node := shutil.which("node")):
+        pytest.skip("node executable not available on PATH")
+    script = r'''
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+require(process.argv[1]);
+const Engine = globalThis.PcbCanvasEngine;
+const fields = new Function(fs.readFileSync(process.argv[2], 'utf8') + ';return GndField;')();
+assert.equal(Engine.sampleScalar([0,1,2,3],2,2,0.25,0.75),1.75);
+assert.equal(Engine.sampleScalar([0,null,2,4],2,2,0.5,0.5),2);
+assert(Number.isNaN(Engine.sampleScalar([null,NaN,null,null],2,2,0,0)));
+assert.deepEqual(Engine.isoSegments([0,2,0,2],2,2,1),[0.5,0,0.5,1]);
+assert.deepEqual(Engine.isoSegments([0,null,0,2],2,2,1),[]);
+assert.equal(Engine.isoSegments([2,-1,-1,2],2,2,0).length,8);
+const pack = data => Buffer.from(Float32Array.from(data).buffer).toString('base64');
+const frame = (v,x,y) => ({
+  layers:{Top:pack([v,x,0,0,y]),Mid:'',Bot:''}, via_a:pack([0.5,0,0.25,-0.25]),
+});
+const grid = {nx:2,ny:1,cells:{Top:[0],Mid:[],Bot:[]},via_segments:[
+  {id:1,from_layer:'Top',to_layer:'Mid'}, {id:1,from_layer:'Mid',to_layer:'Bot'},
+]};
+const pair = {grid,before:[frame(4,3,4),frame(2,1,2)],after:[frame(2,0,6),frame(1,0,3)]};
+const read = (layer,view,pos=0,mode='j_a_mm2') => fields.read(pair,layer,pos,mode,view);
+const origin = read('Top','before');
+assert.equal(origin.values[0],5);
+assert.deepEqual(fields.plotRange(origin, true), {min:0.006, max:6, logScale:true});
+assert.deepEqual(fields.plotRange(origin, false, {min:1, max:8}), {min:1, max:8, logScale:false});
+const diff = read('Top','delta');
+assert.deepEqual(fields.plotRange(diff, true, {min:0.5, max:2}), {min:-2, max:2, logScale:false});
+assert.equal(Engine.levelAt(0.1, 10, true, 0.5), 1);
+assert.equal(Engine.levelAt(-2, 2, false, 0.5), 0);
+// Geometric mid-scale is the midpoint of the ramp. Non-positive samples
+// saturate at the lowest colour without turning transparent or NaN.
+const surface = {getContext:()=>({
+  createImageData:(w,h)=>({data:new Uint8ClampedArray(w*h*4)}),
+  putImageData:image=>surface.image=image,
+})};
+Engine.fieldTexture({nx:3,ny:1,logScale:true}, [0,1,10], 0.1,10,t=>[255*t,0,0],false,surface);
+const red = x => surface.image.data[4*x];
+assert.equal(red(0),0);
+assert.equal(surface.image.data[3],255);
+assert(red(17)<128 && red(18)>128);
+assert.equal(red(35),255);
+assert(Number.isNaN(origin.values[1]));
+assert.equal(read('Top','delta').values[0],1);
+assert.equal(read('Top','delta',0,'v_mv').values[0],-2);
+assert.equal(read('Top','delta',0,'v_mv').max,2);
+const vx=[], vy=[];
+const between = read('Top','before',0.5);
+fields.project(between,0,vx,vy);
+assert.equal(vx[0],2);
+assert.equal(vy[0],0);
+fields.project(between,Math.PI/2,vx,vy);
+assert(Math.abs(vx[0]) < 1e-8);
+assert.equal(vy[0],-3);
+const mid = read('Mid','after').vias[0];
+assert.equal(mid.re,-0.25);
+assert.equal(mid.im,-0.25);
+assert.equal(read('Top','after').vias[0].re,0.5);
+assert.equal(read('Bot','after').vias[0].re,-0.25);
+'''
+    subprocess.run(
+        [node, "-e", script, str(PCB_ENGINE_JS), str(PCB_ENGINE_JS.with_name("gnd_field.js"))],
+        check=True,
+    )
+
+
+def test_pcb_pages_keep_separate_controls_and_share_viewport() -> None:
+    src = PCB_ENGINE_JS.parent.parent
+    physics = (src / "html/ws_physics.html").read_text(encoding="utf-8")
+    workbench = (src / "html/gnd_workbench.html").read_text(encoding="utf-8")
+    assert 'id="heatmapCanvas"' in physics and 'id="heatmapCanvas"' not in workbench
+    assert 'data-mode="gnd_return"' not in physics
+    for control in ("gndFieldCanvas", "gndPhaseAngle", "gndFrequency", "gndCompare"):
+        assert f'id="{control}"' in workbench
+        assert f'id="{control}"' not in physics
+    for name in ("physics_heatmap.js", "gnd_workbench.js"):
+        controller = (src / "js" / name).read_text(encoding="utf-8")
+        assert "renderPcbViewport(" in controller
+        assert "samplePcbViewport(" in controller
+        assert "engine.render(" not in controller

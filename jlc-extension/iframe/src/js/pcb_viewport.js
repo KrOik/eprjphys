@@ -1,0 +1,151 @@
+  // Both page controllers supply their own canvas, layer and field data. This
+  // module alone owns the board scene, camera, copper mask and hit coordinates.
+  const pcbEngineInstance = PcbCanvasEngine.create();
+  let pcbSceneInFlightToken = null;
+  let gridScene = null;
+
+  function getPcbCanvasEngine() {
+    return pcbEngineInstance;
+  }
+
+  function bindPcbViewport(canvas, redraw, onDblClick) {
+    pcbEngineInstance.bindInteractions(canvas, { onCameraChange: redraw, onDblClick });
+    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(redraw).observe(canvas.parentElement);
+    Bus.on('pcb-scene-ready', redraw);
+  }
+
+  async function syncEdaLayerColors() {
+    if (!hasEda() || !eda.pcb_Layer) return null;
+    const byName = {};
+    const byId = {};
+    try {
+      let layers = null;
+      if (typeof eda.pcb_Layer.getAllLayers === 'function') {
+        layers = await eda.pcb_Layer.getAllLayers();
+      }
+      if (Array.isArray(layers)) {
+        for (let i = 0; i < layers.length; i += 1) {
+          const ly = layers[i];
+          if (!ly || typeof ly !== 'object') continue;
+          const lid = ly.id != null ? ly.id : ly.layerId;
+          const name = String(ly.name || ly.layerName || ly.customName || '').trim();
+          let col = ly.color || ly.layerColor || ly.rgba || '';
+          if (!col && lid != null && typeof eda.pcb_Layer.getLayerColor === 'function') {
+            try {
+              col = await eda.pcb_Layer.getLayerColor(lid);
+            } catch (_e) { /* ignore */ }
+          }
+          if (typeof col === 'string' && col.trim()) {
+            const c = col.trim();
+            if (name) byName[name.toLowerCase()] = c;
+            if (lid != null) byId[String(lid)] = c;
+          }
+        }
+      }
+    } catch (_err) {
+      // Host API optional; falls back to .epcb2 color or JLC EDA defaults
+    }
+    const result = { byName, byId };
+    state.edaLayerColors = result;
+    const engine = getPcbCanvasEngine();
+    if (engine && typeof engine.setLayerColors === 'function') {
+      engine.setLayerColors(result);
+    }
+    return result;
+  }
+
+  function boardSceneKey(token) {
+    return token ? token + ':' + (state.geometryHash || '') : null;
+  }
+
+  async function ensureBoardScene(boardToken, opts) {
+    const token = boardToken || state.boardToken;
+    if (!token) return null;
+    const o = opts || {};
+    const key = boardSceneKey(token);
+    if (!o.force && state.pcbScene && state.pcbSceneToken === key) {
+      return state.pcbScene;
+    }
+    if (pcbSceneInFlightToken === key) return null;
+    pcbSceneInFlightToken = key;
+    try {
+      const res = await bridgeRequest(
+        '/api/v1/board/scene?board_token=' + encodeURIComponent(token),
+        'GET',
+        null,
+        { timeoutMs: 15000 },
+      );
+      if (boardSceneKey(state.boardToken) !== key) return null;
+      if (res && res.ok && res.scene && typeof res.scene === 'object') {
+        state.pcbScene = res.scene;
+        state.pcbSceneToken = key;
+        const engine = getPcbCanvasEngine();
+        if (engine) {
+          engine.setScene(res.scene, { fit: true });
+        }
+        await syncEdaLayerColors();
+        Bus.emit('pcb-scene-ready', key);
+        return res.scene;
+      }
+    } catch (_err) {
+      // Graceful fallback to heatmap-only rendering when scene endpoint is unavailable
+    } finally {
+      if (pcbSceneInFlightToken === key) {
+        pcbSceneInFlightToken = null;
+      }
+    }
+    return null;
+  }
+
+  function currentPcbScene() {
+    return state.pcbSceneToken === boardSceneKey(state.boardToken) ? state.pcbScene : null;
+  }
+
+  function renderPcbViewport(canvas, { layer, plot, theme, highlights, target }) {
+    const rect = canvas.parentElement.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) return null;
+    const engine = getPcbCanvasEngine();
+    const scene = currentPcbScene();
+    const key = boardSceneKey(state.boardToken);
+    if (state.boardToken && !scene) ensureBoardScene(state.boardToken);
+    // Solver bounds can stand in for a missing outline, with exactly the same
+    // render passes, camera transforms and bilinear sampling as vector boards.
+    if (!gridScene || gridScene.key !== key) gridScene = { gridOnly: true, key };
+    const hm = plot && plot.hm;
+    const board = scene || (hm ? gridScene : null);
+    if (engine.getScene() !== board) engine.setScene(board);
+    engine.setActiveLayer(layer || (hm && hm.layer) || null);
+    engine.setHeatmapOverlay(plot);
+    engine.setHighlights(highlights || {});
+    engine.setActiveTarget(target || null);
+    engine.render(canvas, { theme });
+    if (!board) return null;
+    return { engine, canvas, hm, fieldArr: plot && plot.fieldArr, unit: plot ? plot.unit : '' };
+  }
+
+  function samplePcbViewport(pr, ev) {
+    if (!pr) return null;
+    const rect = pr.canvas.getBoundingClientRect();
+    const px = ev.clientX - rect.left, py = ev.clientY - rect.top;
+    const { engine, hm, fieldArr, unit } = pr;
+    const [xMm, yMm] = engine.screenToWorld(px, py);
+    let val = null;
+    if (hm && fieldArr) {
+      const [ox, oy] = hm.origin_mm || [0, 0];
+      const x = (xMm - ox) / hm.dx_mm;
+      const y = (yMm - oy) / (hm.dy_mm || hm.dx_mm);
+      const mask = engine.getCopperMask();
+      const dpr = engine.viewport.dpr;
+      const pixel = mask && (Math.floor(py * dpr) * mask.width + Math.floor(px * dpr));
+      const onCopper = mask ? engine.copperPixels()[4 * pixel + 3] > 100
+        : Number.isFinite(fieldArr[Math.floor(y) * hm.nx + Math.floor(x)]);
+      if (onCopper && x >= 0 && y >= 0 && x < hm.nx && y < hm.ny) {
+        const v = PcbCanvasEngine.sampleScalar(fieldArr, hm.nx, hm.ny, x - 0.5, y - 0.5);
+        if (Number.isFinite(v)) val = v;
+      }
+    }
+    return {
+      px, py, xMm, yMm, xMil: xMm * MIL_PER_MM, yMil: yMm * MIL_PER_MM,
+      val, unit, feature: engine.hitTestFeature(px, py),
+    };
+  }

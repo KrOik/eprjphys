@@ -159,7 +159,7 @@
     wrap.innerHTML = '';
     const heatmaps = (state.analysis && state.analysis.heatmaps) || [];
     const sceneLayers = (state.pcbScene && Array.isArray(state.pcbScene.layers)) ? state.pcbScene.layers : [];
-    if (heatmaps.length === 0 && sceneLayers.length === 0) {
+    if (!heatmaps.length && !sceneLayers.length) {
       wrap.innerHTML = '<span class="tab-placeholder">开始检查后显示铜层</span>';
       return;
     }
@@ -225,27 +225,7 @@
     return (state.activeLayer ? heatmaps.find((h) => h.layer === state.activeLayer) : heatmaps[0]) || null;
   }
 
-  function drawCadGrid(ctx, cw, ch, gridColor) {
-    const step = 24;
-    ctx.strokeStyle = gridColor;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let x = step; x < cw; x += step) {
-      ctx.moveTo(x + 0.5, 0);
-      ctx.lineTo(x + 0.5, ch);
-    }
-    for (let y = step; y < ch; y += step) {
-      ctx.moveTo(0, y + 0.5);
-      ctx.lineTo(cw, y + 0.5);
-    }
-    ctx.stroke();
-  }
-
-  let pcbEngineInstance = null;
-  let pcbEngineBoundCanvas = null;
   let heatmapTelemetryBoundCanvas = null;
-  let pcbSceneInFlightToken = null;
-
   function bindHeatmapTelemetryOnce(canvas) {
     if (!canvas || heatmapTelemetryBoundCanvas === canvas || typeof canvas.addEventListener !== 'function') return;
     heatmapTelemetryBoundCanvas = canvas;
@@ -262,110 +242,6 @@
         EpTelemetry.recordCanvasInteraction('heatmap', 'zoom');
       }
     }, { passive: true });
-  }
-
-  function getPcbCanvasEngine() {
-    if (typeof PcbCanvasEngine === 'undefined' || !PcbCanvasEngine) return null;
-    if (!pcbEngineInstance) {
-      pcbEngineInstance = PcbCanvasEngine.create();
-    }
-    const canvas = $('heatmapCanvas');
-    if (canvas) {
-      bindHeatmapTelemetryOnce(canvas);
-    }
-    if (canvas && pcbEngineBoundCanvas !== canvas) {
-      pcbEngineBoundCanvas = canvas;
-      pcbEngineInstance.bindInteractions(canvas, {
-        onCameraChange: () => {
-          scheduleHeatmapRender();
-        },
-      });
-    }
-    return pcbEngineInstance;
-  }
-
-  async function syncEdaLayerColors() {
-    if (!hasEda() || !eda.pcb_Layer) return null;
-    const byName = {};
-    const byId = {};
-    try {
-      let layers = null;
-      if (typeof eda.pcb_Layer.getAllLayers === 'function') {
-        layers = await eda.pcb_Layer.getAllLayers();
-      }
-      if (Array.isArray(layers)) {
-        for (let i = 0; i < layers.length; i += 1) {
-          const ly = layers[i];
-          if (!ly || typeof ly !== 'object') continue;
-          const lid = ly.id != null ? ly.id : ly.layerId;
-          const name = String(ly.name || ly.layerName || ly.customName || '').trim();
-          let col = ly.color || ly.layerColor || ly.rgba || '';
-          if (!col && lid != null && typeof eda.pcb_Layer.getLayerColor === 'function') {
-            try {
-              col = await eda.pcb_Layer.getLayerColor(lid);
-            } catch (_e) { /* ignore */ }
-          }
-          if (typeof col === 'string' && col.trim()) {
-            const c = col.trim();
-            if (name) byName[name.toLowerCase()] = c;
-            if (lid != null) byId[String(lid)] = c;
-          }
-        }
-      }
-    } catch (_err) {
-      // Host API optional; falls back to .epcb2 color or JLC EDA defaults
-    }
-    const result = { byName, byId };
-    state.edaLayerColors = result;
-    const engine = getPcbCanvasEngine();
-    if (engine && typeof engine.setLayerColors === 'function') {
-      engine.setLayerColors(result);
-    }
-    return result;
-  }
-
-  function boardSceneKey(token) {
-    return token ? token + ':' + (state.geometryHash || '') : null;
-  }
-
-  async function ensureBoardScene(boardToken, opts) {
-    const token = boardToken || state.boardToken;
-    if (!token) return null;
-    const o = opts || {};
-    const key = boardSceneKey(token);
-    if (!o.force && state.pcbScene && state.pcbSceneToken === key) {
-      return state.pcbScene;
-    }
-    if (pcbSceneInFlightToken === key) return null;
-    pcbSceneInFlightToken = key;
-    try {
-      const res = await bridgeRequest(
-        '/api/v1/board/scene?board_token=' + encodeURIComponent(token),
-        'GET',
-        null,
-        { timeoutMs: 15000 },
-      );
-      if (boardSceneKey(state.boardToken) !== key) return null;
-      if (res && res.ok && res.scene && typeof res.scene === 'object') {
-        state.pcbScene = res.scene;
-        state.pcbSceneToken = key;
-        const engine = getPcbCanvasEngine();
-        if (engine) {
-          engine.setScene(res.scene, { fit: true });
-        }
-        await syncEdaLayerColors();
-        renderLayerTabs();
-        scheduleHeatmapRender();
-        return res.scene;
-      }
-    } catch (_err) {
-      // Graceful fallback to heatmap-only rendering when scene endpoint is unavailable
-    } finally {
-      if (pcbSceneInFlightToken === key) {
-        pcbSceneInFlightToken = null;
-      }
-    }
-    return null;
   }
 
   function fitPcbCanvasView() {
@@ -393,9 +269,9 @@
   }
 
   function setPcbOverlayVisible(visible) {
-    state.showFieldOverlay = Boolean(visible);
+    state.showHeatmapOverlay = Boolean(visible);
     const engine = getPcbCanvasEngine();
-    if (engine) engine.setOverlayVisible(state.showFieldOverlay);
+    if (engine) engine.setOverlayVisible(state.showHeatmapOverlay);
     scheduleHeatmapRender();
   }
 
@@ -606,454 +482,63 @@
     return { modifiedPoints, components, copperNets, copperSegments, vias };
   }
 
-  function renderHeatmap() {
-    const canvas = $('heatmapCanvas');
-    if (!canvas || !canvas.parentElement) return;
-    const rect = canvas.parentElement.getBoundingClientRect();
-    if (rect.width < 10 || rect.height < 10) return;
-
-    const sceneIsCurrent = state.pcbScene && state.pcbSceneToken === boardSceneKey(state.boardToken);
-    if (state.boardToken && !sceneIsCurrent) {
-      ensureBoardScene(state.boardToken);
-    }
-
-    const theme = getCanvasThemeTokens();
-    const hm = getActiveHeatmap();
-    const engine = getPcbCanvasEngine();
-
-    // Primary path: realistic 2D vector PCB canvas with optional blended physics overlay
-    if (engine && sceneIsCurrent) {
-      const fieldArr = hm && Array.isArray(hm[state.activeMode]) ? hm[state.activeMode] : null;
-      const unit = state.activeMode === 'drop_mv' ? 'mV' : state.activeMode === 'j_a_mm2' ? 'A/mm²' : '°C';
-      if (hm && fieldArr) {
-        let vmin = Infinity;
-        let vmax = -Infinity;
-        for (let i = 0; i < fieldArr.length; i += 1) {
-          const v = fieldArr[i];
-          if (v !== null && v !== undefined && Number.isFinite(v)) {
-            if (v < vmin) vmin = v;
-            if (v > vmax) vmax = v;
-          }
-        }
-        if (!Number.isFinite(vmin)) {
-          vmin = 0;
-          vmax = 1;
-        }
-        if ($('legendMin')) $('legendMin').textContent = vmin.toFixed(1) + ' ' + unit;
-        if ($('legendMax')) $('legendMax').textContent = vmax.toFixed(1) + ' ' + unit;
-        engine.setHeatmapOverlay({
-          hm,
-          net: state.analysis.summary && state.analysis.summary.net,
-          mode: state.activeMode,
-          fieldArr,
-          vmin,
-          vmax,
-          unit,
-          colorRamp,
-          visible: state.showFieldOverlay !== false,
-        });
-      } else {
-        engine.setHeatmapOverlay(null);
-        if ($('legendMin')) $('legendMin').textContent = hm ? '--' : '0';
-        if ($('legendMax')) $('legendMax').textContent = hm ? '--' : '0';
-      }
-
-      if (engine.getScene() !== state.pcbScene) {
-        engine.setScene(state.pcbScene, { fit: true });
-      }
-      engine.setActiveLayer(state.activeLayer || (hm && hm.layer) || null);
-      engine.setHighlights(buildPcbHighlightsFromState(hm));
-      engine.setActiveTarget(state.activeTarget);
-      engine.render(canvas, { theme });
-
-      state.canvasPatchHitboxes = engine.getPatchHitboxes();
-      const bbox = engine.getBoardBbox();
-      const [bx0, by0] = engine.worldToScreen(bbox[0], bbox[3]);
-      const [bx1, by1] = engine.worldToScreen(bbox[2], bbox[1]);
-      state.plotRect = {
-        engine,
-        x: bx0,
-        y: by0,
-        w: Math.max(1, bx1 - bx0),
-        h: Math.max(1, by1 - by0),
-        originX: hm && Array.isArray(hm.origin_mm) ? Number(hm.origin_mm[0]) : bbox[0],
-        originY: hm && Array.isArray(hm.origin_mm) ? Number(hm.origin_mm[1]) : bbox[1],
-        widthMm: hm && Array.isArray(hm.extent_mm) && Number(hm.extent_mm[0]) > 0
-          ? Number(hm.extent_mm[0])
-          : (hm && hm.nx ? hm.nx * Number(hm.dx_mm || 0.5) : Math.max(1e-3, bbox[2] - bbox[0])),
-        heightMm: hm && Array.isArray(hm.extent_mm) && Number(hm.extent_mm[1]) > 0
-          ? Number(hm.extent_mm[1])
-          : (hm && hm.ny ? hm.ny * Number(hm.dy_mm || 0.5) : Math.max(1e-3, bbox[3] - bbox[1])),
-        hm,
-        unit,
-      };
-      return;
-    }
-
-    // Fallback path: heatmap-only canvas when vector PCB scene is unavailable
-    const dpr = window.devicePixelRatio || 1;
-    const cw = Math.max(200, Math.floor(rect.width));
-    const ch = Math.max(160, Math.floor(rect.height));
-    canvas.width = Math.floor(cw * dpr);
-    canvas.height = Math.floor(ch * dpr);
-    const ctx = canvas.getContext('2d');
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-    ctx.fillStyle = theme.bg;
-    ctx.fillRect(0, 0, cw, ch);
-    drawCadGrid(ctx, cw, ch, theme.grid);
-
-    if (!hm || !hm.nx || !hm.ny) {
-      state.plotRect = null;
-      $('legendMin').textContent = '0';
-      $('legendMax').textContent = '0';
-      ctx.fillStyle = theme.text;
-      ctx.font = '12px "Microsoft YaHei", "Segoe UI", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('点击「同步并检查」后，此处将展示 PCB 铜层与压降电流分布', cw / 2, ch / 2);
-      if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.stampCanvasTile === 'function') {
-        EpWatermark.stampCanvasTile(ctx, cw, ch);
-      }
-      return;
-    }
-
-    const fieldArr = hm[state.activeMode];
+  function scalarPlot(hm) {
+    const mode = state.activeMode;
+    const fieldArr = hm && hm[mode];
     if (!Array.isArray(fieldArr)) {
-      state.plotRect = null;
-      ctx.fillStyle = theme.text;
-      ctx.font = '12px "Microsoft YaHei", "Segoe UI", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      const msg = state.activeMode === 'temp_c'
-        ? (hm.temp_c_null_reason || '未开启温升评估：请在上方「高级选项」中勾选「同时评估温升」后重新检查')
-        : '当前铜层无此分布数据';
-      ctx.fillText(msg, cw / 2, ch / 2);
-      $('legendMin').textContent = '--';
-      $('legendMax').textContent = '--';
-      if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.stampCanvasTile === 'function') {
-        EpWatermark.stampCanvasTile(ctx, cw, ch);
-      }
-      return;
+      $('legendMin').textContent = $('legendMax').textContent = hm ? '--' : '0';
+      return null;
     }
-
-    let vmin = Infinity;
-    let vmax = -Infinity;
-    for (let i = 0; i < fieldArr.length; i++) {
-      const v = fieldArr[i];
-      if (v !== null && v !== undefined && Number.isFinite(v)) {
-        if (v < vmin) vmin = v;
-        if (v > vmax) vmax = v;
-      }
+    let vmin = Infinity, vmax = -Infinity;
+    for (const v of fieldArr) {
+      if (!Number.isFinite(v)) continue;
+      if (v < vmin) vmin = v;
+      if (v > vmax) vmax = v;
     }
-    if (!Number.isFinite(vmin)) {
-      vmin = 0;
-      vmax = 1;
-    }
-    const span = Math.max(1e-9, vmax - vmin);
-    const unit = state.activeMode === 'drop_mv' ? 'mV' : state.activeMode === 'j_a_mm2' ? 'A/mm²' : '°C';
+    if (!Number.isFinite(vmin)) { vmin = 0; vmax = 1; }
+    const unit = mode === 'drop_mv' ? 'mV' : mode === 'j_a_mm2' ? 'A/mm²' : '°C';
     $('legendMin').textContent = vmin.toFixed(1) + ' ' + unit;
     $('legendMax').textContent = vmax.toFixed(1) + ' ' + unit;
+    return { hm, net: state.analysis.summary && state.analysis.summary.net,
+      mode, fieldArr, vmin, vmax, unit, opacity: 0.58, colorRamp };
+  }
 
-    // Use accurate extent_mm (falling back to nx*dx_mm) so downsampled heatmaps never drift
-    const rasterWidthMm = hm.nx * hm.dx_mm;
-    const rasterHeightMm = hm.ny * hm.dy_mm;
-    const hasExtent = Array.isArray(hm.extent_mm) && hm.extent_mm.length === 2
-      && Number.isFinite(Number(hm.extent_mm[0])) && Number.isFinite(Number(hm.extent_mm[1]))
-      && Number(hm.extent_mm[0]) > 0 && Number(hm.extent_mm[1]) > 0;
-    const widthMm = hasExtent ? Number(hm.extent_mm[0]) : rasterWidthMm;
-    const heightMm = hasExtent ? Number(hm.extent_mm[1]) : rasterHeightMm;
-
-    const pad = 16;
-    const scale = Math.min((cw - pad * 2) / Math.max(1e-6, widthMm), (ch - pad * 2) / Math.max(1e-6, heightMm));
-    const plotW = widthMm * scale;
-    const plotH = heightMm * scale;
-    const plotX = (cw - plotW) / 2;
-    const plotY = (ch - plotH) / 2;
-
-    const originX = Array.isArray(hm.origin_mm) ? Number(hm.origin_mm[0]) : 0;
-    const originY = Array.isArray(hm.origin_mm) ? Number(hm.origin_mm[1]) : 0;
-    state.plotRect = {
-      x: plotX,
-      y: plotY,
-      w: plotW,
-      h: plotH,
-      originX,
-      originY,
-      widthMm,
-      heightMm,
-      hm,
-      unit,
-    };
-
-    // Draw raster cells with Y-up convention, clipped to exact true extent_mm
-    const off = document.createElement('canvas');
-    off.width = hm.nx;
-    off.height = hm.ny;
-    const octx = off.getContext('2d');
-    const img = octx.createImageData(hm.nx, hm.ny);
-    const px = img.data;
-    const [eR, eG, eB] = theme.emptyCellRgb;
-    for (let r = 0; r < hm.ny; r++) {
-      const canvasRow = hm.ny - 1 - r;
-      for (let c = 0; c < hm.nx; c++) {
-        const val = fieldArr[r * hm.nx + c];
-        const di = (canvasRow * hm.nx + c) * 4;
-        if (val === null || val === undefined || !Number.isFinite(val)) {
-          px[di] = eR;
-          px[di + 1] = eG;
-          px[di + 2] = eB;
-          px[di + 3] = 255;
-        } else {
-          const [R, G, B] = colorRamp((val - vmin) / span);
-          px[di] = R;
-          px[di + 1] = G;
-          px[di + 2] = B;
-          px[di + 3] = 255;
-        }
-      }
-    }
-    octx.putImageData(img, 0, 0);
-
-    const drawW = rasterWidthMm * scale;
-    const drawH = rasterHeightMm * scale;
-    // Bottom-left of raster aligns with bottom-left of true board (plotX, plotY + plotH)
-    const drawX = plotX;
-    const drawY = plotY + plotH - drawH;
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(plotX, plotY, plotW, plotH);
-    ctx.clip();
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(off, drawX, drawY, drawW, drawH);
-    ctx.restore();
-
-    // Crisp CAD board outline
-    ctx.strokeStyle = theme.frame;
-    ctx.lineWidth = 1;
-    ctx.strokeRect(Math.round(plotX) - 0.5, Math.round(plotY) - 0.5, Math.round(plotW) + 1, Math.round(plotH) + 1);
-
-    function mmToCanvas(xMm, yMm) {
-      const u = (xMm - originX) / Math.max(1e-6, widthMm);
-      const v = (yMm - originY) / Math.max(1e-6, heightMm);
-      return [plotX + u * plotW, plotY + (1 - v) * plotH];
-    }
-
-    // Overlay hotspots on active layer
-    const hotspots = (state.analysis && state.analysis.hotspots) || [];
-    for (const hs of hotspots) {
-      if (hs.layer && hs.layer !== hm.layer) continue;
-      if (!Number.isFinite(Number(hs.x_mm)) || !Number.isFinite(Number(hs.y_mm))) continue;
-      const [cx, cy] = mmToCanvas(Number(hs.x_mm), Number(hs.y_mm));
-      ctx.beginPath();
-      ctx.arc(cx, cy, 7.5, 0, Math.PI * 2);
-      ctx.fillStyle = theme.verdictFail;
-      ctx.fill();
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = theme.accentOn;
-      ctx.stroke();
-      ctx.fillStyle = theme.accentOn;
-      ctx.font = 'bold 11px Consolas, monospace';
+  function renderHeatmap() {
+    const canvas = $('heatmapCanvas');
+    if (!canvas || !canvas.parentElement || !canvas.clientWidth || !canvas.clientHeight) return;
+    const thermal = getActiveHeatmap();
+    const plot = scalarPlot(thermal);
+    const theme = getCanvasThemeTokens();
+    const engine = getPcbCanvasEngine();
+    state.plotRect = renderPcbViewport(canvas, {
+      layer: state.activeLayer, theme, target: state.activeTarget,
+      highlights: buildPcbHighlightsFromState(thermal),
+      plot: plot && { ...plot, visible: state.showHeatmapOverlay, contours: $('chkFieldContours').checked },
+    });
+    state.canvasPatchHitboxes = state.plotRect ? engine.getPatchHitboxes() : [];
+    if (!state.plotRect) {
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = theme.text;
+      ctx.font = '12px "Microsoft YaHei", "Segoe UI", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(String(hs.rank || ''), cx, cy + 0.5);
-    }
-
-    // Overlay return-path split crossings on active layer
-    const splits = (state.analysis && state.analysis.return_path_violations) || [];
-    for (const sp of splits) {
-      if (sp.layer && sp.layer !== hm.layer) continue;
-      if (!Number.isFinite(Number(sp.x_mm)) || !Number.isFinite(Number(sp.y_mm))) continue;
-      const [cx, cy] = mmToCanvas(Number(sp.x_mm), Number(sp.y_mm));
-      ctx.beginPath();
-      ctx.moveTo(cx, cy - 5.5);
-      ctx.lineTo(cx + 5.5, cy);
-      ctx.lineTo(cx, cy + 5.5);
-      ctx.lineTo(cx - 5.5, cy);
-      ctx.closePath();
-      ctx.fillStyle = theme.accent;
-      ctx.fill();
-      ctx.lineWidth = 1.25;
-      ctx.strokeStyle = theme.accentOn;
-      ctx.stroke();
-    }
-
-    // Overlay candidate / applied stitch vias on the heatmap canvas
-    state.canvasPatchHitboxes = [];
-    const patchesOverlay = (state.analysis && state.analysis.patches) || [];
-    if (state.showPatchOverlay && patchesOverlay.length > 0) {
-      for (let i = 0; i < patchesOverlay.length; i += 1) {
-        const p = patchesOverlay[i];
-        const xMm = p.x_mm != null && Number.isFinite(Number(p.x_mm))
-          ? Number(p.x_mm)
-          : (p.x_mil != null && Number.isFinite(Number(p.x_mil)) ? Number(p.x_mil) / MIL_PER_MM : NaN);
-        const yMm = p.y_mm != null && Number.isFinite(Number(p.y_mm))
-          ? Number(p.y_mm)
-          : (p.y_mil != null && Number.isFinite(Number(p.y_mil)) ? Number(p.y_mil) / MIL_PER_MM : NaN);
-        if (!Number.isFinite(xMm) || !Number.isFinite(yMm)) continue;
-        const [vx, vy] = mmToCanvas(xMm, yMm);
-        const applied = state.appliedPatchIds.has(p.patch_id);
-        if (state.hidePassed && applied) continue;
-        const checked = isPatchSelectable(p) && state.selectedPatchIds.has(p.patch_id) && !applied;
-        const isHovered = state.hoveredPatchId != null && state.hoveredPatchId === p.patch_id;
-        const isFocused = state.activeTarget && state.activeTarget.id === ('patch_' + (p.patch_id || i));
-
-        state.canvasPatchHitboxes.push({
-          idx: i,
-          patch: p,
-          cx: vx,
-          cy: vy,
-          radius: 12,
-          xMm,
-          yMm,
-          applied,
-          checked,
-        });
-
-        ctx.save();
-        if (checked || isHovered || isFocused) {
-          ctx.beginPath();
-          ctx.arc(vx, vy, isHovered || isFocused ? 13.5 : 10.5, 0, Math.PI * 2);
-          ctx.fillStyle = applied
-            ? 'rgba(82, 196, 26, 0.25)'
-            : (isHovered || isFocused ? 'rgba(0, 229, 255, 0.30)' : 'rgba(24, 144, 255, 0.22)');
-          ctx.fill();
-        }
-        // Dashed or solid outer ring
-        ctx.beginPath();
-        ctx.setLineDash(applied ? [] : [3.5, 2.5]);
-        ctx.arc(vx, vy, 8.2, 0, Math.PI * 2);
-        ctx.lineWidth = isHovered || isFocused ? 2.4 : (checked ? 2.0 : 1.5);
-        ctx.strokeStyle = applied
-          ? theme.verdictPass
-          : (checked ? theme.accent : (p.native_supported ? theme.text : theme.verdictWarn));
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        // Inner drill circle
-        ctx.beginPath();
-        ctx.arc(vx, vy, 3.0, 0, Math.PI * 2);
-        ctx.fillStyle = applied ? theme.verdictPass : (checked ? theme.verdictWarn : theme.bg);
-        ctx.fill();
-        ctx.lineWidth = 1.1;
-        ctx.strokeStyle = theme.accentOn;
-        ctx.stroke();
-
-        // Compact index badge (P1, P2, ...)
-        const tag = (applied ? '✓P' : 'P') + (i + 1);
-        ctx.font = 'bold 11px Consolas, monospace';
-        const tw = ctx.measureText(tag).width + 6;
-        const bx = vx + 8;
-        const by = vy - 14;
-        ctx.fillStyle = applied
-          ? 'rgba(30, 82, 18, 0.90)'
-          : (checked ? 'rgba(9, 109, 217, 0.92)' : 'rgba(38, 42, 48, 0.85)');
-        ctx.fillRect(bx, by, tw, 14);
-        ctx.strokeStyle = checked ? theme.accent : 'rgba(255, 255, 255, 0.45)';
-        ctx.lineWidth = 0.8;
-        ctx.strokeRect(bx, by, tw, 14);
-        ctx.fillStyle = theme.accentOn;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(tag, bx + 3, by + 7.5);
-        ctx.restore();
+      const msg = !thermal
+        ? '点击「同步并检查」后，此处将展示 PCB 铜层与压降电流分布'
+        : state.activeMode === 'temp_c' ? thermal.temp_c_null_reason || '请在高级选项中开启温升评估后重新检查'
+          : '当前铜层无此分布数据';
+      ctx.fillText(msg, engine.viewport.width / 2, engine.viewport.height / 2);
+      // The empty-state caption is the last pass when there is no board.
+      if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.stampCanvasTile === 'function') {
+        EpWatermark.stampCanvasTile(ctx, engine.viewport.width, engine.viewport.height);
       }
-    }
-
-    // High-contrast active target crosshair so identical-net hotspots remain visually distinct
-    const tgt = state.activeTarget;
-    const tgtMatchesLayer = !tgt || !tgt.layer || tgt.layer === hm.layer || String(tgt.layer).includes('->');
-    if (tgt && tgt.xMm != null && tgt.yMm != null && tgtMatchesLayer) {
-      const [tx, ty] = mmToCanvas(tgt.xMm, tgt.yMm);
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(tx, ty, 12, 0, Math.PI * 2);
-      ctx.lineWidth = 4;
-      ctx.strokeStyle = 'rgba(0, 0, 0, 0.72)';
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(tx, ty, 12, 0, Math.PI * 2);
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = theme.accent;
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(tx - 18, ty); ctx.lineTo(tx - 8, ty);
-      ctx.moveTo(tx + 8, ty); ctx.lineTo(tx + 18, ty);
-      ctx.moveTo(tx, ty - 18); ctx.lineTo(tx, ty - 8);
-      ctx.moveTo(tx, ty + 8); ctx.lineTo(tx, ty + 18);
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(0, 0, 0, 0.72)';
-      ctx.stroke();
-      ctx.lineWidth = 1.6;
-      ctx.strokeStyle = theme.accentOn;
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.stampCanvasTile === 'function') {
-      EpWatermark.stampCanvasTile(ctx, cw, ch);
+      return;
     }
   }
 
   const renderHeatmapCanvas = renderHeatmap;
 
   function canvasEventToCoords(ev) {
-    if (!state.plotRect) return null;
-    const canvas = $('heatmapCanvas');
-    if (!canvas) return null;
-    const rect = canvas.getBoundingClientRect();
-    const px = ev.clientX - rect.left;
-    const py = ev.clientY - rect.top;
-    const pr = state.plotRect;
-
-    if (pr.engine && state.pcbScene) {
-      const [xMm, yMm] = pr.engine.screenToWorld(px, py);
-      let val = null;
-      if (pr.hm && pr.hm.nx && pr.hm.ny) {
-        const dx = Number(pr.hm.dx_mm) || (pr.widthMm / Math.max(1, pr.hm.nx));
-        const dy = Number(pr.hm.dy_mm) || (pr.heightMm / Math.max(1, pr.hm.ny));
-        const c = Math.floor((xMm - pr.originX) / dx);
-        const r = Math.floor((yMm - pr.originY) / dy);
-        if (c >= 0 && c < pr.hm.nx && r >= 0 && r < pr.hm.ny) {
-          const arr = pr.hm[state.activeMode];
-          val = Array.isArray(arr) ? arr[r * pr.hm.nx + c] : null;
-        }
-      }
-      return {
-        px,
-        py,
-        xMm,
-        yMm,
-        xMil: xMm * MIL_PER_MM,
-        yMil: yMm * MIL_PER_MM,
-        val,
-        unit: pr.unit || '',
-        feature: pr.engine.hitTestFeature(px, py),
-      };
-    }
-
-    if (px < pr.x || px > pr.x + pr.w || py < pr.y || py > pr.y + pr.h) return null;
-    const u = (px - pr.x) / pr.w;
-    const v = 1 - (py - pr.y) / pr.h; // Y-up
-    const xMm = pr.originX + u * pr.widthMm;
-    const yMm = pr.originY + v * pr.heightMm;
-    const dx = Number(pr.hm.dx_mm) || (pr.widthMm / Math.max(1, pr.hm.nx));
-    const dy = Number(pr.hm.dy_mm) || (pr.heightMm / Math.max(1, pr.hm.ny));
-    const c = Math.max(0, Math.min(pr.hm.nx - 1, Math.floor((xMm - pr.originX) / dx)));
-    const r = Math.max(0, Math.min(pr.hm.ny - 1, Math.floor((yMm - pr.originY) / dy)));
-    const arr = pr.hm[state.activeMode];
-    const val = Array.isArray(arr) ? arr[r * pr.hm.nx + c] : null;
-    return {
-      px,
-      py,
-      xMm,
-      yMm,
-      xMil: xMm * MIL_PER_MM,
-      yMil: yMm * MIL_PER_MM,
-      val,
-      unit: pr.unit,
-    };
+    return samplePcbViewport(state.plotRect, ev);
   }
 
   function hitTestCanvasPatch(px, py) {

@@ -10,6 +10,19 @@ Native JLC EDA Pro 4.1+ (`.eext`) UI extension that connects over localhost (`ht
 - **Two-tier result caching & force refresh**: In-memory client LRU cache paired with backend geometry-hash caching (`POST /api/v1/analyze`), cache-hit status indicator, **强制重算** (`force_refresh`) control, and automatic cache invalidation + dirty-board prompt after applying via patches.
 - **Transactional additive via patching**: Wraps candidate via creation (`eda.pcb_PrimitiveVia.create`), full copper repour (`eda.pcb_PrimitivePour.rebuildAllCopperRegions`), and native DRC error-fingerprint diffing (`eda.pcb_Drc.checkDetailed`) inside `beginCommandGroup` / `commitCommandGroup` / `rollbackCommandGroup` — automatically rolling back if any new DRC error is introduced (preventing duplicate via stacking and supporting single-step `Ctrl+Z` undo on commit).
 
+## Return field viewer
+
+Open **地回流** in the side rail. **返回曲线** shows the curve matrix and compact map. **展开场图** enlarges the plot, and **展开控制台** exposes port and capacitor settings. Use the wheel to zoom, drag to pan or double-click to fit the board. The fitted view includes board dimensions in mm.
+
+The **物理** workspace keeps its voltage drop, current density and temperature modes. Each workspace owns its controls, selected layer and canvas. Both use `pcb_viewport.js` and the same `PcbCanvasEngine` instance for board loading, camera transforms, rendering, copper coverage and cursor sampling. Only the return workbench supplies the phase animation and trial comparisons.
+
+- The map uses the first enabled source with a 1 A excitation. Select a solved point, step with the arrow keys or use **播放扫频** to sweep between selected limits at fixed phase. The frequency slider interpolates adjacent complex current components while dragging and snaps to a solved point on release. Scrubbing uses a 1× pixel ratio and restores device resolution on release. The solver grid determines spatial resolution.
+- The background displays magnitude. **电流矢量** shows the instantaneous current at fixed sampling sites. **电流流线** traces moving particles. **仅幅值** hides both. AC playback shows `Re(J exp(jφ))` over a six-second cycle. Dragging the phase slider pauses playback. Arrow lengths and particle speed use cube-root compression for readability. DC has fixed direction. **⊗** denotes current leaving this sheet into a via, **⊙** current entering this sheet from a via. Click a via for net amplitude, phase and percentage of the 1 A excitation. Inner layers use the signed sum of connected segment currents.
+- **色标范围** defaults to the top three decades of |J| and a linear scale for |V|. Clear **自动** to lock the range across frequencies, edit bounds and press **应用**. **等值线** draws seven levels at eighths of the selected linear or logarithmic scale. Hover over copper for an interpolated value.
+- Use **加孔** on the map or edit a capacitor in **地孔与去耦**. The trial leaves the board unchanged. **改前** and **改后** share a scale. The signed view subtracts before magnitudes from after magnitudes, with cyan for decreases, orange for increases and zero at the midpoint. Arrow and via directions follow the updated solution in this view.
+
+Use the matching local bridge for phase and trial fields. The scan's `field_snapshots.frames` follows `frequencies_hz`. A sweep preview requested with `include_fields: true` returns aligned `before` and `after` arrays. Each frame stores base64 little-endian float32 tuples in `grid.cells[layer]` order, with channels `|V| (mV), Re Jx, Im Jx, Re Jy, Im Jy` (J in A/mm²). Indices run from the bottom left, row major. The `via_a` array uses real/imaginary pairs in `grid.via_segments` order, positive from `from_layer` to `to_layer`. Older bridges display scalar snapshots only.
+
 ## Build `.eext` Package
 
 Run from the repository root (uses Python stdlib only; outputs to git-ignored `.local/runs/eprjphys.eext`):

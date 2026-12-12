@@ -5,7 +5,7 @@
     <h1 class="gnd-wb-title">铜层 GND 地回流与噪声扫描台</h1>
     <span class="gnd-wb-model-tag" id="gndModelTag" title="2.5D 频域分布电阻-电感-电容求解模型">2.5D R(f)+jωL+jωC · DC~300 MHz</span>
     <span class="spacer"></span>
-    <button type="button" class="btn btn-xs" id="btnGndToggleConsole" title="折叠或展开左侧噪声识别与 2D 场图控制台，让曲线区占满整屏">收起控制台</button>
+    <button type="button" class="btn btn-xs" id="btnGndToggleConsole" title="折叠或展开左侧端口与试算控制台，让曲线区占满整屏">收起控制台</button>
     <button type="button" class="btn btn-xs" id="btnGndAutoIdentify" title="重新从当前 PCB 自动识别噪声攻击源、敏感端与去耦电容">重新自动识别</button>
     <button type="button" class="btn btn-xs" id="btnGndExportCsv" data-ep-track="return_export" title="导出频扫曲线和当前试算的阻抗对比 CSV">导出曲线 CSV</button>
     <button type="button" class="btn btn-primary" id="btnGndRunScan" title="执行 2.5D 铜层 GND 频域扫描、噪声注入与多维耦合求解">运行频域与噪声扫描</button>
@@ -62,7 +62,7 @@
 
   <!-- Dual-Column Body: Left Console + Right Full Multi-Curve Matrix -->
   <div class="gnd-wb-body" id="gndWbBody">
-    <!-- Left Column: Noise Port Recognition/Injection + 2D GND Copper Field Canvas -->
+    <!-- Left Column: Noise Port Recognition/Injection -->
     <div class="gnd-wb-left" id="gndWbLeft">
       <div class="gnd-console-pane">
         <div class="gnd-pane-head">
@@ -81,23 +81,86 @@
         </div>
       </div>
 
-      <div class="gnd-map-pane">
-        <div class="gnd-pane-head">
-          <span class="gnd-pane-title">2D 铜层 GND 频点场图</span>
-          <div class="gnd-curve-actions">
-            <select id="gndMapLayerSelect" class="gnd-wb-select" aria-label="选择 GND 铜层"></select>
-            <select id="gndMapModeSelect" class="gnd-wb-select" aria-label="选择场图模式">
+      <div class="gnd-map-pane" id="gndMapPane">
+        <div class="gnd-result-dock">
+          <div class="gnd-result-title">回流场结果</div>
+          <fieldset class="gnd-plot-setup">
+            <legend>场图设置</legend>
+            <label for="gndMapLayerSelect">铜层</label>
+            <select id="gndMapLayerSelect" aria-label="选择 GND 铜层"></select>
+            <label for="gndMapModeSelect">场量</label>
+            <select id="gndMapModeSelect" aria-label="选择场图模式">
               <option value="j_a_mm2">电流密度 |J|</option>
-              <option value="v_mv">地弹电位 |V|</option>
+              <option value="v_mv">地弹 |V|</option>
             </select>
+            <label for="gndVectorMode">叠加</label>
+            <select id="gndVectorMode" title="底图为场量幅值，矢量和流线表示当前相位下的电流">
+              <option value="vectors">电流矢量</option>
+              <option value="stream">电流流线</option>
+              <option value="none">仅幅值</option>
+            </select>
+            <div class="gnd-checks">
+              <label><input type="checkbox" id="chkGndContours" title="按当前量程每隔 1/8 绘制等值线" />等值线</label>
+              <label><input type="checkbox" id="chkGndVias" checked />过孔</label>
+              <label><input type="checkbox" id="chkGndPins" checked />端口</label>
+            </div>
+          </fieldset>
+          <fieldset class="gnd-plot-scale">
+            <legend>色标范围</legend>
+            <div class="gnd-checks">
+              <label><input type="radio" id="gndLinear" name="gndScaleType" />线性</label>
+              <label><input type="radio" id="gndLog" name="gndScaleType" checked />对数</label>
+              <label><input type="checkbox" id="gndAuto" checked title="取消自动后，固定当前范围，可修改上下限" />自动</label>
+            </div>
+            <label for="gndMax">上限</label><input type="number" id="gndMax" step="any" disabled />
+            <label for="gndMin">下限</label><input type="number" id="gndMin" step="any" disabled />
+            <div class="gnd-range-actions">
+              <button type="button" id="btnGndScaleApply" disabled>应用</button>
+              <button type="button" id="btnGndScaleReset">恢复默认</button>
+            </div>
+            <span role="alert" id="gndScaleError" hidden></span>
+          </fieldset>
+          <fieldset class="gnd-plot-sweep">
+            <legend>求解频点</legend>
+            <select id="gndFrequencyList" size="5" aria-label="频点列表"></select>
+            <label for="gndSweepStart">起始</label><select id="gndSweepStart"></select>
+            <label for="gndSweepEnd">终止</label><select id="gndSweepEnd"></select>
+            <button type="button" id="btnGndSweep" title="沿已求解的频点插值播放，停止时定位到最近频点">播放扫频</button>
+          </fieldset>
+        </div>
+        <div class="gnd-result-bar">
+          <strong id="gndResultName">GND</strong>
+          <div id="gndCompare" role="group" aria-label="试算对比">
+            <button type="button" class="active" data-field-view="before" aria-pressed="true">改前</button>
+            <button type="button" data-field-view="after" aria-pressed="false" disabled>改后</button>
+            <button type="button" data-field-view="delta" aria-pressed="false" disabled title="改后幅值减改前幅值，矢量、流线和过孔显示改后电流">Δ|J|</button>
+          </div>
+          <button id="btnGndPlaceVia" type="button" aria-pressed="false" title="点击铜面试算一个通孔，孔径 0.3 mm，焊盘 0.6 mm，不写入 PCB">加孔</button>
+          <button id="btnGndFit" type="button" title="双击画布也可复位">适配</button>
+          <button id="btnGndExpand" type="button" aria-expanded="false">展开场图</button>
+        </div>
+        <div class="gnd-plot-window">
+          <div class="gnd-legend" id="gndColorKey" hidden>
+            <strong id="gndMapScale"></strong>
+            <div class="gnd-scale-bar" id="gndScaleBar"></div>
+            <span id="gndScaleType"></span>
+          </div>
+          <div class="gnd-map-canvas-wrap">
+            <canvas id="gndFieldCanvas" aria-label="回流场，滚轮缩放、拖拽平移、点击过孔查看分流"></canvas>
+            <output id="gndProbe" hidden></output>
+            <div id="gndViaInfo" hidden></div>
           </div>
         </div>
-        <div class="gnd-map-canvas-wrap">
-          <canvas id="gndFieldCanvas"></canvas>
-        </div>
         <div class="gnd-map-foot">
-          <span id="gndMapReadout" class="mono">点击右侧曲线频点同步联动 2D 场图</span>
-          <span id="gndMapScale" class="mono">--</span>
+          <span id="gndMapLegend"></span>
+          <span id="gndPlotPeak"></span>
+        </div>
+        <div class="gnd-freq-control">
+          <label for="gndFrequency">频率</label><output id="gndMapReadout" for="gndFrequency">—</output>
+          <input type="range" id="gndFrequency" min="0" max="1" step="0.01" value="0" disabled aria-label="场图频率，拖动插值，释放定位到求解频点" />
+          <label for="gndPhaseAngle">相位</label><output id="gndPhase" for="gndPhaseAngle">—</output>
+          <input type="range" id="gndPhaseAngle" min="0" max="360" step="1" value="0" disabled aria-label="电流相位角，手动选择时暂停播放" />
+          <button id="btnGndMotion" type="button" title="固定频率下播放电流相位，每 6 秒一周">暂停相位</button>
         </div>
       </div>
     </div>

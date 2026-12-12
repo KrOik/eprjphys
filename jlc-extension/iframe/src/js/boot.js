@@ -22,10 +22,10 @@
       if (typeof fitPcbCanvasView === 'function') fitPcbCanvasView();
     });
   }
+  $('chkFieldContours').addEventListener('change', scheduleHeatmapRender);
   if ($('chkShowHeatmapOverlay')) {
     $('chkShowHeatmapOverlay').addEventListener('change', (ev) => {
-      state.showHeatmapOverlay = Boolean(ev.target.checked);
-      if (typeof setPcbOverlayVisible === 'function') setPcbOverlayVisible(state.showHeatmapOverlay);
+      setPcbOverlayVisible(ev.target.checked);
     });
   }
   [
@@ -143,6 +143,9 @@
   });
 
   const canvas = $('heatmapCanvas');
+  bindPcbViewport(canvas, scheduleHeatmapRender);
+  bindHeatmapTelemetryOnce(canvas);
+  Bus.on('pcb-scene-ready', renderLayerTabs);
   canvas.addEventListener('mousemove', (ev) => {
     const pt = canvasEventToCoords(ev);
     if (!pt) {
@@ -338,11 +341,6 @@
       state.vcs.ttlTimerId = null;
     }
   });
-
-  if (typeof ResizeObserver !== 'undefined') {
-    const ro = new ResizeObserver(scheduleHeatmapRender);
-    ro.observe(canvas.parentElement);
-  }
 
   if (typeof MutationObserver !== 'undefined') {
     const mo = new MutationObserver(() => {

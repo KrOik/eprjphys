@@ -30,6 +30,7 @@
       cursorIndex: 0,
       mapLayer: '',
       mapMode: 'j_a_mm2', // 'j_a_mm2' | 'v_mv'
+      fieldView: 'before',
       portsDirty: false,
       capOverridesNf: {}, // { [refdes]: number }
       previewVias: [], // [{ x_mm, y_mm, drill_mm, pad_mm, start_layer, end_layer }]
@@ -44,47 +45,6 @@
       if (f >= 1e6) return (f / 1e6).toFixed(2) + ' MHz';
       if (f >= 1e3) return (f / 1e3).toFixed(1) + ' kHz';
       return f.toFixed(0) + ' Hz';
-    }
-
-    function readCssVar(name, fallback) {
-      try {
-        const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-        return v || fallback;
-      } catch (_e) {
-        return fallback;
-      }
-    }
-
-    function parseHexRgb(hex) {
-      const h = String(hex || '').replace('#', '').trim();
-      if (h.length !== 6) return [128, 128, 128];
-      return [
-        parseInt(h.slice(0, 2), 16),
-        parseInt(h.slice(2, 4), 16),
-        parseInt(h.slice(4, 6), 16),
-      ];
-    }
-
-    function getHeatStopsRgb() {
-      const stops = [];
-      for (let i = 0; i <= 8; i += 1) {
-        stops.push(parseHexRgb(readCssVar('--heat-' + i, '')));
-      }
-      return stops;
-    }
-
-    function sampleInferno(stops, t) {
-      const clamped = Math.max(0, Math.min(1, Number(t) || 0));
-      const pos = clamped * (stops.length - 1);
-      const lo = Math.floor(pos);
-      const hi = Math.min(stops.length - 1, lo + 1);
-      const frac = pos - lo;
-      const a = stops[lo];
-      const b = stops[hi];
-      return 'rgb(' +
-        Math.round(a[0] + (b[0] - a[0]) * frac) + ',' +
-        Math.round(a[1] + (b[1] - a[1]) * frac) + ',' +
-        Math.round(a[2] + (b[2] - a[2]) * frac) + ')';
     }
 
     function updateRailState() {
@@ -135,6 +95,8 @@
       if (btnId) btnId.disabled = gndState.busy || !state.boardToken;
       const btnExp = $('btnGndExportCsv');
       if (btnExp) btnExp.disabled = gndState.busy || !gndState.scanResult;
+      $('btnGndPlaceVia').disabled = gndState.busy || !gndState.scanResult;
+      scheduleField();
     }
 
     function populateGndNetAndCatalog() {
@@ -517,6 +479,12 @@
       const strip = $('gndReturnPreviewStrip');
       if (!strip) return;
       const rs = gndState.returnStudyResult;
+      if (!rs && gndState.returnStudyBusy && (gndState.previewVias.length || Object.keys(gndState.capOverridesNf).length)) {
+        strip.hidden = false;
+        strip.className = 'gnd-preview-strip';
+        strip.textContent = '正在计算改前与改后场分布…';
+        return;
+      }
       if (!rs) {
         strip.hidden = true;
         strip.innerHTML = '';
@@ -552,6 +520,12 @@
     }
 
     function resetReturnStudyPreview() {
+      selectedVia = null;
+      placing = false;
+      sweep = null;
+      position = null;
+      gndState.fieldView = 'before';
+      scheduleField();
       gndState.previewPending = false;
       gndState.capOverridesNf = {};
       gndState.previewVias = [];
@@ -560,6 +534,25 @@
       renderPortList();
       renderReturnPreviewStrip();
       renderCurveCards();
+    }
+
+    function scanParams() {
+      const fmaxMhz = Number(($('gndFmaxSelect') && $('gndFmaxSelect').value) || 300);
+      const dxMm = Number(($('gndDxSelect') && $('gndDxSelect').value) || 1.5);
+      const nPts = fmaxMhz >= 500 ? 41 : 33;
+      return {
+        board_token: state.boardToken,
+        gnd_net: ($('gndNetSelect') && $('gndNetSelect').value) || undefined,
+        f_min_khz: 10.0,
+        f_max_mhz: fmaxMhz,
+        n_points: nPts,
+        dx_mm: dxMm,
+        include_plane_capacitance: Boolean(!$('chkGndPlaneCap') || $('chkGndPlaneCap').checked),
+        include_decaps: Boolean(!$('chkGndDecaps') || $('chkGndDecaps').checked),
+        include_trace_mutual: Boolean(!$('chkGndTraceMutual') || $('chkGndTraceMutual').checked),
+        aggressors: gndState.aggressors,
+        victims: gndState.victims,
+      };
     }
 
     async function runReturnStudyPreview() {
@@ -576,33 +569,31 @@
         return null;
       }
       gndState.returnStudyBusy = true;
+      gndState.returnStudyResult = null;
+      renderReturnPreviewStrip();
+      scheduleField();
       renderPortList();
       try {
-        const fmaxMhz = Number(($('gndFmaxSelect') && $('gndFmaxSelect').value) || 300);
-        const dxMm = Number(($('gndDxSelect') && $('gndDxSelect').value) || 1.5);
-        const nPts = fmaxMhz >= 500 ? 41 : 33;
+        if (!gndState.scanResult || gndState.portsDirty) {
+          const scan = await runScan({ keepTrial: true });
+          if (!scan || version !== gndState.previewVersion) return null;
+        }
         const body = {
-          board_token: state.boardToken,
-          gnd_net: ($('gndNetSelect') && $('gndNetSelect').value) || undefined,
-          f_min_khz: 10.0,
-          f_max_mhz: fmaxMhz,
-          n_points: nPts,
-          dx_mm: dxMm,
-          include_plane_capacitance: Boolean(!$('chkGndPlaneCap') || $('chkGndPlaneCap').checked),
-          include_decaps: Boolean(!$('chkGndDecaps') || $('chkGndDecaps').checked),
-          include_trace_mutual: Boolean(!$('chkGndTraceMutual') || $('chkGndTraceMutual').checked),
-          aggressors: gndState.aggressors,
-          victims: gndState.victims,
-          full_sweep: true,
+          ...scanParams(), full_sweep: true, include_fields: true,
           capacitance_nf: gndState.capOverridesNf,
           candidate_vias: gndState.previewVias,
+          frequencies_hz: gndState.scanResult.frequencies_hz,
         };
-        if (gndState.scanResult && Array.isArray(gndState.scanResult.frequencies_hz) && gndState.scanResult.frequencies_hz.length) {
-          body.frequencies_hz = gndState.scanResult.frequencies_hz;
-        }
         const data = await bridgeRequest('/api/v1/study/return/preview', 'POST', body, { timeoutMs: 60000 });
         if (version !== gndState.previewVersion || body.board_token !== state.boardToken) return null;
         gndState.returnStudyResult = data;
+        gndState.fieldView = data.ok && data.field_snapshots ? 'delta' : 'before';
+        if (data.ok && data.field_snapshots && body.candidate_vias.length) {
+          const segments = data.field_snapshots.grid.via_segments;
+          const last = segments[segments.length - 1];
+          if (last && last.candidate) selectedVia = last.id;
+        }
+        scheduleField();
         renderReturnPreviewStrip();
         renderCurveCards();
         return data;
@@ -615,29 +606,13 @@
         return null;
       } finally {
         gndState.returnStudyBusy = false;
+        if (!gndState.returnStudyResult) renderReturnPreviewStrip();
         if (gndState.previewPending) {
           gndState.previewPending = false;
           runReturnStudyPreview();
         }
         renderPortList();
       }
-    }
-
-    function pickNearestSnapshot(res, freqIndex) {
-      const fs = res && res.field_snapshots;
-      if (!fs || !fs.snapshots) return null;
-      const avail = Array.isArray(fs.available_indices) ? fs.available_indices : [];
-      if (avail.length === 0) return null;
-      let best = avail[0];
-      let bestDist = Math.abs(avail[0] - freqIndex);
-      for (let i = 1; i < avail.length; i += 1) {
-        const d = Math.abs(avail[i] - freqIndex);
-        if (d < bestDist) {
-          bestDist = d;
-          best = avail[i];
-        }
-      }
-      return fs.snapshots[String(best)] || null;
     }
 
     function syncMapLayerSelect() {
@@ -668,175 +643,582 @@
       ).join('');
     }
 
-    function renderFieldCanvas() {
-      const canvas = $('gndFieldCanvas');
-      if (!canvas) return;
-      const wrap = canvas.parentElement;
-      const rect = wrap.getBoundingClientRect();
-      const cw = Math.max(200, Math.floor(rect.width));
-      const ch = Math.max(120, Math.floor(rect.height));
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      if (canvas.width !== Math.floor(cw * dpr) || canvas.height !== Math.floor(ch * dpr)) {
-        canvas.width = Math.floor(cw * dpr);
-        canvas.height = Math.floor(ch * dpr);
+    let engine = null;
+    let flow = null;
+    let animationId = 0, lastTime = 0;
+    let cachedField = null;
+    let currentSource = null;
+    let expanded = false, placing = false, selectedVia = null;
+    let fieldViewport = null, paintId = 0;
+    let position = null;
+    let playing = !window.matchMedia || !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    function stopAnimation() {
+      cancelAnimationFrame(animationId);
+      animationId = 0;
+      lastTime = 0;
+    }
+
+    function isFieldActive() {
+      return gndState.open && (expanded || !gndState.consoleCollapsed) && !document.hidden;
+    }
+
+    function scheduleField() {
+      if (!isFieldActive()) { stopAnimation(); return; }
+      if (paintId) return;
+      paintId = requestAnimationFrame(() => {
+        paintId = 0;
+        renderFieldCanvas();
+      });
+    }
+
+    let sweep = null, frequencyAxis = null;
+    let scaleMode = '', logScale = true, lockedRange = null, shownRange = null;
+    let legendKey = '';
+    const scalePrefs = new Map();
+
+    function showPhase() {
+      const deg = flow && flow.ac ? Math.round(flow.phase * 180 / Math.PI) : 0;
+      const label = flow && flow.ac ? deg + '°' : 'DC';
+      if ($('gndPhase').textContent !== label) {
+        $('gndPhase').textContent = label;
+        $('gndPhaseAngle').value = deg;
       }
-      const ctx = canvas.getContext('2d');
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
 
-      const bgCol = readCssVar('--pcb-bg', '');
-      const boardCol = readCssVar('--pcb-board', '');
-      const frameCol = readCssVar('--pcb-frame', '');
-      const textCol = readCssVar('--pcb-text', '');
-      const accentCol = readCssVar('--accent', '');
-      const failCol = readCssVar('--verdict-fail', '');
-      const passCol = readCssVar('--verdict-pass', '');
-      const warnCol = readCssVar('--verdict-warn', '');
+    function updateText(id, value) {
+      const element = $(id);
+      if (element.textContent !== value) element.textContent = value;
+    }
 
-      ctx.fillStyle = bgCol;
-      ctx.fillRect(0, 0, cw, ch);
+    function syncFrequencyList(freqs, pos) {
+      if (frequencyAxis !== freqs) {
+        frequencyAxis = freqs;
+        const options = freqs.map((f, i) => '<option value="' + i + '">' + formatFreqFull(f) + '</option>').join('');
+        for (const id of ['gndFrequencyList', 'gndSweepStart', 'gndSweepEnd']) $(id).innerHTML = options;
+        $('gndSweepEnd').selectedIndex = freqs.length - 1;
+      }
+      const list = $('gndFrequencyList');
+      if (freqs.length && list.selectedIndex !== Math.round(pos)) list.selectedIndex = Math.round(pos);
+      $('btnGndSweep').disabled = freqs.length < 2 || $('gndSweepStart').value === $('gndSweepEnd').value;
+      updateText('btnGndSweep', sweep ? '停止扫频' : '播放扫频');
+      $('gndSweepStart').disabled = $('gndSweepEnd').disabled = Boolean(sweep);
+    }
 
-      const res = gndState.scanResult;
-      const snap = pickNearestSnapshot(res, gndState.cursorIndex);
-      if (!res || !snap || !snap.layers) {
-        ctx.fillStyle = textCol;
-        ctx.font = '12px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('运行扫描后显示铜层 GND 频点场分布', cw / 2, ch / 2);
-        if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.stampCanvasTile === 'function') {
-          EpWatermark.stampCanvasTile(ctx, cw, ch);
+    function animate(time) {
+      animationId = 0;
+      if (!flow || !isFieldActive()) return;
+      const dt = lastTime ? Math.min(0.08, (time - lastTime) / 1000) : 1 / 60;
+      lastTime = time;
+      if (sweep) {
+        // Hold phase constant so the frequency response is directly comparable.
+        sweep.elapsed += dt;
+        const t = sweep.elapsed / sweep.duration;
+        if (t >= 1) setCursorIndex(sweep.end);
+        else {
+          position = sweep.start + (sweep.end - sweep.start) * t;
+          renderFieldCanvas();
         }
         return;
       }
+      engine.paintMotion(ctx => flow.draw(ctx, dt, selectedVia));
+      showPhase();
+      if (playing) animationId = requestAnimationFrame(animate);
+    }
 
-      const layerObj = snap.layers[gndState.mapLayer] || snap.layers[res.layer_names[0]];
-      if (!layerObj) return;
-      const grid = gndState.mapMode === 'v_mv' ? layerObj.v_mv : layerObj.j_a_mm2;
-      const vmax = gndState.mapMode === 'v_mv'
-        ? Math.max(Number(layerObj.v_max_mv || 0), 1e-6)
-        : Math.max(Number(layerObj.j_max_a_mm2 || 0), 1e-6);
+    function setConsoleCollapsed(collapsed) {
+      gndState.consoleCollapsed = collapsed;
+      $('gndWbBody').classList.toggle('left-collapsed', collapsed);
+      $('btnGndToggleConsole').textContent = collapsed ? '展开控制台' : '收起控制台';
+    }
 
-      const bounds = res.field_snapshots.bounds_mm || [0, 0, 10, 10];
-      const bx0 = Number(bounds[0]);
-      const by0 = Number(bounds[1]);
-      const bx1 = Number(bounds[2]);
-      const by1 = Number(bounds[3]);
-      const bw = Math.max(bx1 - bx0, 1);
-      const bh = Math.max(by1 - by0, 1);
+    function leaveField() {
+      stopAnimation();
+      sweep = null;
+      position = null;
+      placing = false;
+    }
 
-      const pad = 16;
-      const scale = Math.min((cw - pad * 2) / bw, (ch - pad * 2) / bh);
-      const drawW = bw * scale;
-      const drawH = bh * scale;
-      const ox = (cw - drawW) / 2;
-      const oy = (ch - drawH) / 2;
+    function expandField(value) {
+      expanded = value;
+      const pane = $('gndMapPane');
+      $('gndWbBody').classList.toggle('field-expanded', expanded);
+      $('btnGndExpand').textContent = expanded ? '返回曲线' : '展开场图';
+      $('btnGndExpand').setAttribute('aria-expanded', String(expanded));
+      setConsoleCollapsed(expanded);
+      if (expanded) {
+        const host = $('gndChartsHost');
+        host.parentElement.insertBefore(pane, host);
+        $('gndFrequencyList').selectedIndex = -1;
+      } else {
+        $('gndWbLeft').appendChild(pane);
+        if (sweep) setCursorIndex(Math.round(position));
+        renderCurveCards();
+      }
+      scheduleField();
+    }
 
-      const worldToPx = (wx, wy) => ({
-        x: ox + (wx - bx0) * scale,
-        y: oy + (by1 - wy) * scale,
-      });
+    function resetScale(mode) {
+      if (!mode) scalePrefs.clear();
+      scaleMode = mode;
+      logScale = mode === 'j_a_mm2';
+      lockedRange = null;
+      $('gndScaleError').hidden = true;
+    }
 
-      ctx.fillStyle = boardCol;
-      ctx.fillRect(ox, oy, drawW, drawH);
-
-      // Render copper heatmap cells
-      const ny = Array.isArray(grid) ? grid.length : 0;
-      const nx = ny > 0 && Array.isArray(grid[0]) ? grid[0].length : 0;
-      const stops = getHeatStopsRgb();
-      if (ny > 0 && nx > 0) {
-        const cellW = drawW / nx;
-        const cellH = drawH / ny;
-        for (let r = 0; r < ny; r += 1) {
-          const row = grid[r];
-          const py = oy + (ny - 1 - r) * cellH;
-          for (let c = 0; c < nx; c += 1) {
-            const val = row[c];
-            if (val == null || !Number.isFinite(Number(val))) continue;
-            const norm = Math.sqrt(Math.max(0, Number(val)) / vmax);
-            ctx.fillStyle = sampleInferno(stops, norm);
-            ctx.fillRect(ox + c * cellW, py, cellW + 0.6, cellH + 0.6);
+    function syncScale(field, mode) {
+      const key = (field.delta ? 'delta-' : '') + mode;
+      if (scaleMode !== key) {
+        if (scaleMode) scalePrefs.set(scaleMode, { logScale, lockedRange });
+        resetScale(key);
+        if (scalePrefs.has(key)) {
+          ({ logScale, lockedRange } = scalePrefs.get(key));
+          if (lockedRange) {
+            $('gndMax').value = lockedRange.max;
+            $('gndMin').value = lockedRange.min;
           }
         }
       }
+      const range = shownRange = GndField.plotRange(field, logScale, lockedRange);
+      field.hm.logScale = range.logScale;
+      $('gndAuto').checked = !lockedRange;
+      $('gndLog').checked = range.logScale;
+      $('gndLog').disabled = field.delta;
+      $('gndLinear').checked = !range.logScale;
+      $('btnGndScaleApply').disabled = $('gndMax').disabled = !lockedRange;
+      $('gndMin').disabled = !lockedRange || field.delta;
+      if (!lockedRange) {
+        $('gndMax').value = Number(range.max.toPrecision(6));
+        $('gndMin').value = Number(range.min.toPrecision(6));
+      }
+      return range;
+    }
 
-      // Draw spatial profile sampling path
-      const profPts = res.curves && res.curves.spatial_profile && res.curves.spatial_profile.path_points_mm;
-      if (Array.isArray(profPts) && profPts.length >= 2) {
-        ctx.save();
-        ctx.strokeStyle = accentCol;
-        ctx.lineWidth = 1.5;
-        ctx.setLineDash([4, 3]);
-        ctx.beginPath();
-        for (let i = 0; i < profPts.length; i += 1) {
-          const p = worldToPx(profPts[i][0], profPts[i][1]);
-          if (i === 0) ctx.moveTo(p.x, p.y);
-          else ctx.lineTo(p.x, p.y);
+    function applyScale() {
+      const min = $('gndMin').valueAsNumber, max = $('gndMax').valueAsNumber;
+      const delta = cachedField && cachedField.delta;
+      const error = $('gndScaleError');
+      error.hidden = delta ? max > 0 && Number.isFinite(2 * max)
+        : max > min && (logScale ? min > 0 && Number.isFinite(max / min) : min >= 0);
+      if (!error.hidden) {
+        error.textContent = delta ? '差分上限须大于 0' : logScale ? '须满足 0 < 下限 < 上限' : '须满足 0 ≤ 下限 < 上限';
+        return;
+      }
+      lockedRange = { min: delta ? -max : min, max };
+      if (delta) $('gndMin').value = -max;
+      scheduleField();
+    }
+
+    function drawLegend(field, range, voltage) {
+      const { min, max, logScale } = range;
+      const unit = voltage ? 'mV/A' : 'A/mm²';
+      const name = (field.delta ? 'Δ' : '') + (voltage ? '|V|' : '|J|');
+      $('gndColorKey').hidden = false;
+      $('gndPlotPeak').textContent = (field.delta ? '最大绝对差 ' : '峰值 ') + field.peak.toPrecision(4) + ' ' + unit;
+      const key = [name, min, max, logScale, !!lockedRange].join('/');
+      if (key === legendKey) return;
+      legendKey = key;
+      updateText('gndMapScale', name + ' [' + unit + ']');
+      updateText('gndScaleType', (logScale ? '对数' : '线性') + (lockedRange ? '  ·  固定' : '  ·  自动'));
+      const bar = $('gndScaleBar');
+      const stops = [];
+      for (let i = 0; i <= 16; i++) {
+        const t = 1 - i / 16;
+        const value = PcbCanvasEngine.levelAt(min, max, logScale, t);
+        if (!bar.children[i]) {
+          const tick = document.createElement('span');
+          tick.style.top = (100 * i / 16) + '%';
+          bar.appendChild(tick);
         }
-        ctx.stroke();
-        ctx.restore();
+        const text = value === 0 ? '0' : value.toExponential(3);
+        if (bar.children[i].textContent !== text) bar.children[i].textContent = text;
+        stops.push('rgb(' + field.ramp(t).join(',') + ')');
       }
+      bar.style.background = 'linear-gradient(to bottom,' + stops.join(',') + ')';
+    }
 
-      // Draw return-current flow arrows (in current density mode)
-      const vecs = Array.isArray(layerObj.vectors) ? layerObj.vectors : [];
-      if (gndState.mapMode === 'j_a_mm2' && vecs.length > 0) {
-        ctx.save();
-        ctx.strokeStyle = textCol;
-        ctx.lineWidth = 1.1;
-        for (let i = 0; i < Math.min(vecs.length, 48); i += 1) {
-          const v = vecs[i];
-          const p = worldToPx(v.x_mm, v.y_mm);
-          const len = Math.max(5, Math.min(12, 5 + 7 * (v.mag / vmax)));
-          const dx = v.ux * len;
-          const dy = -v.uy * len;
-          ctx.beginPath();
-          ctx.moveTo(p.x - dx * 0.4, p.y - dy * 0.4);
-          ctx.lineTo(p.x + dx * 0.6, p.y + dy * 0.6);
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-
-      // Draw Reference 0V Anchor, Aggressors, Victims
-      const drawPin = (wx, wy, fill, tag) => {
-        const p = worldToPx(wx, wy);
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, 4.5, 0, Math.PI * 2);
-        ctx.fillStyle = fill;
-        ctx.fill();
-        ctx.strokeStyle = bgCol;
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-        ctx.fillStyle = textCol;
-        ctx.font = '11px sans-serif';
-        ctx.textAlign = 'left';
-        ctx.fillText(tag, p.x + 6, p.y + 4);
-      };
-
-      if (res.reference_anchor) {
-        drawPin(res.reference_anchor.x_mm, res.reference_anchor.y_mm, passCol, '0V');
-      }
-      for (let i = 0; i < gndState.aggressors.length; i += 1) {
-        const a = gndState.aggressors[i];
-        if (a.enabled) drawPin(a.x_mm, a.y_mm, failCol, '源' + (i + 1));
-      }
-      for (let i = 0; i < gndState.victims.length; i += 1) {
-        const v = gndState.victims[i];
-        if (v.enabled) drawPin(v.x_mm, v.y_mm, warnCol, '敏' + (i + 1));
-      }
-
-      ctx.strokeStyle = frameCol;
+    function drawDimensions(ctx) {
+      if (!engine.cam.isFitted || engine.viewport.width < 400 || engine.viewport.height < 260) return;
+      const [x0, y0, x1, y1] = engine.getBoardBbox();
+      const [left, bottom] = engine.worldToScreen(x0, y0);
+      const [right, top] = engine.worldToScreen(x1, y1);
+      ctx.save();
       ctx.lineWidth = 1;
-      ctx.strokeRect(ox, oy, drawW, drawH);
+      ctx.fillStyle = ctx.strokeStyle = getCssToken('--field-warning');
+      ctx.font = '12px Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const dimension = (length, mm) => {
+        const label = Number(mm.toFixed(3)) + ' mm';
+        const gap = ctx.measureText(label).width / 2 + 6;
+        if (length < 2 * gap + 20) return;
+        ctx.beginPath();
+        for (const x of [0, length]) {
+          const dir = x ? -1 : 1;
+          ctx.moveTo(x, 4);
+          ctx.lineTo(x, 31);
+          ctx.moveTo(x, 25);
+          ctx.lineTo(length / 2 - dir * gap, 25);
+          ctx.moveTo(x + dir * 6, 22);
+          ctx.lineTo(x, 25);
+          ctx.lineTo(x + dir * 6, 28);
+        }
+        ctx.stroke();
+        ctx.fillText(label, length / 2, 25);
+      };
+      ctx.translate(left, bottom);
+      dimension(right - left, x1 - x0);
+      ctx.translate(0, top - bottom);
+      ctx.rotate(Math.PI / 2);
+      dimension(bottom - top, y1 - y0);
+      ctx.restore();
+    }
 
-      if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.stampCanvasTile === 'function') {
-        EpWatermark.stampCanvasTile(ctx, cw, ch);
+    function drawAnnotations(ctx, res, theme) {
+      const labels = [];
+      drawDimensions(ctx);
+      if (!$('chkGndPins').checked || engine.viewport.height < 160) return labels;
+      const path = res.curves && res.curves.spatial_profile && res.curves.spatial_profile.path_points_mm;
+      ctx.save();
+      if (Array.isArray(path) && path.length >= 2) {
+        ctx.strokeStyle = 'rgba(23,40,56,0.58)';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([5, 3]);
+        ctx.beginPath();
+        path.forEach(([x, y], i) => {
+          const [px, py] = engine.worldToScreen(x, y);
+          if (i) ctx.lineTo(px, py);
+          else ctx.moveTo(px, py);
+        });
+        ctx.stroke();
+        ctx.setLineDash([]);
       }
+      const pin = (p, color, label) => {
+        const [x, y] = engine.worldToScreen(p.x_mm, p.y_mm);
+        const w = ctx.measureText(label).width + 14;
+        const candidates = [[15, -31], [-15 - w, -31], [15, 13], [-15 - w, 13]];
+        const pos = candidates.find(([dx, dy]) => x + dx > 0 && x + dx + w < engine.viewport.width
+          && y + dy > 0 && y + dy + 18 < engine.viewport.height
+          && !labels.some(([lx, ly, lw]) => x + dx < lx + lw + 2 && x + dx + w + 2 > lx
+            && Math.abs(y + dy - ly) < 21));
+        const ox = x + (pos ? pos[0] : 0);
+        const oy = y + (pos ? pos[1] : 0);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        if (pos) ctx.lineTo(ox + w * 0.5, oy + 9);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(x, y, 4, 0, 2 * Math.PI);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.strokeStyle = getCssToken('--field-white');
+        ctx.lineWidth = 1.7;
+        ctx.stroke();
+        if (!pos) return;
+        labels.push([ox, oy, w, 18]);
+        ctx.beginPath();
+        ctx.rect(ox, oy, w, 18);
+        ctx.fillStyle = getCssToken('--field-overlay');
+        ctx.fill();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 0.9;
+        ctx.stroke();
+        ctx.fillStyle = color;
+        ctx.fillText(label, ox + 7, oy + 13);
+      };
+      ctx.font = 'bold 11px sans-serif';
+      ctx.textAlign = 'left';
+      if (res.reference_anchor) pin(res.reference_anchor, theme.cool, '0 V');
+      (res.aggressors || []).forEach((a, i) => { if (a.enabled) pin(a, theme.warm, '源 ' + (i + 1)); });
+      (res.victims || []).forEach((v, i) => { if (v.enabled) pin(v, theme.ink, '敏 ' + (i + 1)); });
+      ctx.restore();
+      return labels;
+    }
 
-      if ($('gndMapReadout')) {
-        $('gndMapReadout').textContent = '频点快照: ' + snap.freq_label + ' · ' + formatLayerDisplay(gndState.mapLayer);
+    function showViaInfo() {
+      const info = $('gndViaInfo');
+      const v = flow && flow.vias.find(v => v.id === selectedVia);
+      info.hidden = !placing && !v;
+      info.classList.toggle('is-trial', Boolean(placing || (v && v.candidate)));
+      if (placing) {
+        info.textContent = '点击铜面试算 0.3 mm 通孔 · 再点「加孔」取消';
+      } else if (v) {
+        const phase = Math.atan2(v.im, v.re) * 180 / Math.PI;
+        const change = gndState.fieldView === 'before' ? '' : (v.baseline * 1000).toFixed(2) + ' → ';
+        info.textContent = (v.candidate ? '候选孔' : '地孔') + ' (' + v.x_mm.toFixed(2) + ', ' + v.y_mm.toFixed(2)
+          + ') mm · ' + v.other.map(formatLayerDisplay).join(' / ') + ' · 本层入孔 ' + change
+          + (v.abs * 1000).toFixed(2) + ' mA · ' + (v.abs * 100).toFixed(2) + '%'
+          + (v.abs > 1e-10 ? ' ∠' + phase.toFixed(1) + '°' : '');
+      } else {
+        info.textContent = '';
       }
-      if ($('gndMapScale')) {
-        const unit = gndState.mapMode === 'v_mv' ? 'mV/A' : 'A/mm²';
-        $('gndMapScale').textContent = '峰值 ' + GndCharts.fmtValAuto(vmax) + ' ' + unit;
+    }
+
+    // Only the workbench owns frequency, phase, annotations and trial selection.
+    function renderFieldCanvas() {
+      if (!isFieldActive()) { stopAnimation(); return; }
+      const canvas = $('gndFieldCanvas');
+      $('gndProbe').hidden = true;
+      const plot = prepareField(currentPcbScene());
+      fieldViewport = renderPcbViewport(canvas, {
+        layer: gndState.mapLayer, theme: GndField.palette,
+        plot: plot && { ...plot, visible: true, contours: $('chkGndContours').checked },
+      });
+      if (fieldViewport && plot) paintField(canvas, plot);
+      else stopAnimation();
+    }
+
+    function prepareField(scene) {
+      const res = gndState.scanResult;
+      const preview = gndState.returnStudyResult;
+      const pair = preview && preview.ok && preview.field_snapshots;
+      const fs = pair || (res && res.field_snapshots);
+      const layer = gndState.mapLayer, mode = gndState.mapMode;
+      const pos = position == null ? gndState.cursorIndex : position;
+      const freqs = (res && res.frequencies_hz) || [];
+      syncFrequencyList(freqs, pos);
+      const slider = $('gndFrequency');
+      slider.disabled = !freqs.length;
+      slider.max = Math.max(0, freqs.length - 1);
+      slider.value = pos;
+      const view = gndState.fieldView = pair ? gndState.fieldView : 'before';
+      const delta = view === 'delta';
+      const voltage = mode === 'v_mv';
+      if ($('gndMapLayerSelect').value !== layer) $('gndMapLayerSelect').value = layer || '';
+      $('gndCompare').querySelectorAll('[data-field-view]').forEach(btn => {
+        const key = btn.dataset.fieldView;
+        btn.disabled = key !== 'before' && !pair;
+        btn.classList.toggle('active', key === view);
+        btn.setAttribute('aria-pressed', String(key === view));
+        if (key === 'delta') {
+          const label = voltage ? 'Δ|V|' : 'Δ|J|';
+          if (btn.textContent !== label) btn.textContent = label;
+        }
+      });
+      const overlayMode = $('gndVectorMode').value;
+      const vias = $('chkGndVias').checked;
+      $('btnGndPlaceVia').setAttribute('aria-pressed', String(placing));
+      const layerReady = fs && fs.grid && fs.grid.cells[layer] && fs.grid.cells[layer].length;
+      $('gndVectorMode').disabled = !layerReady;
+      $('btnGndPlaceVia').disabled = !layerReady || gndState.busy;
+      const key = [pos, layer, mode, view, position != null].join('|');
+      if (fs !== currentSource || !cachedField || cachedField.key !== key) {
+        const field = fs && fs.grid
+          ? (layerReady ? GndField.read(fs, layer, pos, mode, view) : null)
+          : GndField.legacy(fs, layer, pos, mode);
+        if (field) field.hm.scrubbing = position != null;
+        cachedField = field && { ...field, key };
+        currentSource = fs;
+      }
+      const field = cachedField;
+      if (!res || !field || !freqs.length || gndState.identifiedToken !== state.boardToken) {
+        leaveField();
+        flow = null;
+        $('gndPhase').textContent = '—';
+        $('gndMapReadout').textContent = '—';
+        $('gndResultName').textContent = !state.boardToken ? '请先同步 PCB' : gndState.busy
+          ? '正在求解地回流场…' : res ? '本层没有回流场数据' : '请在端口与曲线中运行扫描';
+        $('gndColorKey').hidden = true;
+        $('gndMapLegend').textContent = $('gndPlotPeak').textContent = '';
+        $('btnGndSweep').disabled = $('gndPhaseAngle').disabled = $('btnGndMotion').disabled = true;
+        $('gndViaInfo').hidden = true;
+        return null;
+      }
+      const { hm } = field;
+      const range = syncScale(field, mode);
+      drawLegend(field, range, voltage);
+      const f0 = freqs[Math.floor(pos)], f1 = freqs[Math.ceil(pos)];
+      const frac = pos - Math.floor(pos);
+      const hz = f0 > 0 ? f0 * Math.pow(f1 / f0, frac) : f1 * frac;
+      const label = field.legacy ? '旧快照 ' + field.legacy : (frac ? '插值 ' : '') + formatFreqFull(hz);
+      slider.setAttribute('aria-valuetext', label);
+      $('gndMapReadout').textContent = label;
+      const warning = fs.diagnostic_only ? '仅诊断 · ' : !scene ? '网格预览 · ' : '';
+      const source = (res.aggressors || []).find(a => a.enabled);
+      const name = source ? (source.label || source.id) + '  1 A' : '';
+      const resultName = [res.gnd_net, formatLayerDisplay(layer), voltage ? '地弹幅值' : '电流密度', name];
+      updateText('gndResultName', resultName.filter(Boolean).join('  /  '));
+      const legend = [];
+      if (delta) legend.push('青色下降，橙色上升');
+      if (field.legacy) legend.push('旧快照无相位');
+      else {
+        if (overlayMode !== 'none') legend.push((delta ? '改后' : '') + (hz ? '瞬时电流 Re[J exp(jφ)]' : '直流电流'));
+        if (vias) legend.push('⊗ 入孔    ⊙ 出孔');
+        if (hm.dx_mm) legend.push('网格 ' + Number(hm.dx_mm.toPrecision(4)) + ' mm');
+      }
+      updateText('gndMapLegend', warning + legend.join('　│　'));
+      return {
+        hm, net: res.gnd_net, fieldArr: field.values, mode, opacity: 1,
+        vmin: range.min, vmax: range.max, colorRamp: field.ramp,
+        unit: voltage ? 'mV/A' : 'A/mm²',
+        field, hz, overlayMode, vias,
+      };
+    }
+
+    function paintField(canvas, plot) {
+      if (!plot || document.hidden || !isFieldActive()) {
+        stopAnimation();
+        $('gndViaInfo').hidden = true;
+        return;
+      }
+      const { field, hz, overlayMode, vias } = plot;
+      const labels = drawAnnotations(canvas.getContext('2d'), gndState.scanResult, GndField.palette);
+      if (!flow) flow = new GndField.Flow();
+      flow.labels = labels;
+      flow.setField(engine, field, hz > 0, overlayMode, vias);
+      const dynamic = !field.legacy && (overlayMode !== 'none' || (field.vias.length && (vias || selectedVia != null)));
+      const phaseEnabled = dynamic && hz > 0;
+      const canPlay = phaseEnabled || (dynamic && overlayMode === 'stream');
+      $('gndPhaseAngle').disabled = !phaseEnabled || Boolean(sweep);
+      $('btnGndMotion').disabled = !canPlay || Boolean(sweep);
+      updateText('btnGndMotion', (canPlay && playing && !sweep ? '暂停' : '播放')
+        + (hz || overlayMode !== 'stream' ? '相位' : '流线'));
+      showPhase();
+      showViaInfo();
+      const run = !sweep && playing && canPlay;
+      engine.paintMotion(ctx => flow.draw(ctx, 0, selectedVia), canvas);
+      if (sweep || run) {
+        if (!animationId) animationId = requestAnimationFrame(animate);
+      } else stopAnimation();
+    }
+
+    function pickVia(x, y) {
+      if (!flow || !isFieldActive()) return false;
+      if (engine.wasRecentDrag()) return true;
+      if (placing) {
+        if (!flow.valid(x, y)) {
+          showBanner('请在当前地网络的有效铜面上选择候选孔位置。', 'warn');
+          return true;
+        }
+        const [x_mm, y_mm] = engine.screenToWorld(x, y);
+        placing = false;
+        selectedVia = null;
+        gndState.previewVias.push({ x_mm, y_mm, drill_mm: 0.3, pad_mm: 0.6 });
+        runReturnStudyPreview();
+      } else {
+        let nearest = 12;
+        const old = selectedVia;
+        selectedVia = null;
+        for (const v of flow.vias) {
+          const dist = Math.hypot(v.x - x, v.y - y);
+          if (dist < nearest) { selectedVia = v.id; nearest = dist; }
+        }
+        if (old === null && selectedVia === null) return false;
+      }
+      scheduleField();
+      return true;
+    }
+
+    function bindField() {
+      engine = getPcbCanvasEngine();
+      const canvas = $('gndFieldCanvas');
+      const fit = () => { engine.resetView(); scheduleField(); };
+      bindPcbViewport(canvas, scheduleField, fit);
+      $('btnGndFit').addEventListener('click', fit);
+      $('btnGndExpand').addEventListener('click', () => expandField(!expanded));
+      const probe = $('gndProbe');
+      canvas.addEventListener('mouseleave', () => { probe.hidden = true; });
+      canvas.addEventListener('mousemove', ev => {
+        const pt = !ev.buttons && samplePcbViewport(fieldViewport, ev);
+        probe.hidden = !pt || !Number.isFinite(pt.val);
+        if (probe.hidden) return;
+        const coords = expanded ? '(' + pt.xMm.toFixed(2) + ', ' + pt.yMm.toFixed(2) + ') mm    ' : '';
+        const delta = gndState.fieldView === 'delta';
+        probe.textContent = coords + (delta ? 'Δ ' : '') + (delta && pt.val > 0 ? '+' : '')
+          + pt.val.toPrecision(4) + ' ' + pt.unit;
+      });
+      canvas.addEventListener('click', ev => {
+        const pt = samplePcbViewport(fieldViewport, ev);
+        if (pt) pickVia(pt.px, pt.py);
+      });
+      for (const id of ['chkGndContours', 'chkGndVias', 'chkGndPins', 'gndVectorMode', 'gndSweepStart', 'gndSweepEnd']) {
+        $(id).addEventListener('change', scheduleField);
+      }
+      $('gndFrequencyList').addEventListener('change', ev => setCursorIndex(ev.target.selectedIndex));
+      $('btnGndSweep').addEventListener('click', () => {
+        if (sweep) {
+          setCursorIndex(Math.round(position));
+          return;
+        }
+        const start = $('gndSweepStart').selectedIndex, end = $('gndSweepEnd').selectedIndex;
+        if (!flow || start === end) return;
+        sweep = { start, end, elapsed: 0, duration: Math.max(2, Math.abs(end - start) * 0.3) };
+        if (!flow.ac) flow.phase = 0;
+        position = start;
+        scheduleField();
+      });
+      $('gndPhaseAngle').addEventListener('input', ev => {
+        if (!flow || sweep) return;
+        playing = false;
+        stopAnimation();
+        flow.phase = Number(ev.target.value) * Math.PI / 180;
+        flow.fresh = true;
+        scheduleField();
+      });
+      for (const id of ['gndLog', 'gndLinear']) {
+        $(id).addEventListener('change', () => {
+          logScale = $('gndLog').checked;
+          if (lockedRange && logScale && lockedRange.min <= 0) {
+            lockedRange.min = lockedRange.max / 1000;
+            $('gndMin').value = lockedRange.min;
+          }
+          $('gndScaleError').hidden = true;
+          scheduleField();
+        });
+      }
+      $('gndAuto').addEventListener('change', ev => {
+        lockedRange = ev.target.checked || !shownRange ? null : { min: shownRange.min, max: shownRange.max };
+        $('gndScaleError').hidden = true;
+        scheduleField();
+      });
+      $('btnGndScaleApply').addEventListener('click', applyScale);
+      for (const id of ['gndMax', 'gndMin']) {
+        $(id).addEventListener('keydown', ev => { if (ev.key === 'Enter') applyScale(); });
+      }
+      $('btnGndScaleReset').addEventListener('click', () => {
+        resetScale(scaleMode);
+        scheduleField();
+      });
+      $('btnGndMotion').addEventListener('click', () => {
+        playing = !playing;
+        if (!playing) stopAnimation();
+        scheduleField();
+      });
+      $('btnGndPlaceVia').addEventListener('click', () => {
+        placing = !placing;
+        scheduleField();
+      });
+      $('gndCompare').addEventListener('click', ev => {
+        if (!ev.target.dataset.fieldView || ev.target.disabled) return;
+        gndState.fieldView = ev.target.dataset.fieldView;
+        scheduleField();
+      });
+      $('gndFrequency').addEventListener('keydown', ev => {
+        const steps = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 };
+        if (!steps[ev.key]) return;
+        ev.preventDefault();
+        setCursorIndex(gndState.cursorIndex + steps[ev.key]);
+      });
+      $('gndFrequency').addEventListener('input', ev => {
+        sweep = null;
+        position = Number(ev.target.value);
+        scheduleField();
+      });
+      $('gndFrequency').addEventListener('change', ev => setCursorIndex(Math.round(Number(ev.target.value))));
+      document.addEventListener('visibilitychange', () => document.hidden ? stopAnimation() : scheduleField());
+      if (typeof ResizeObserver !== 'undefined') {
+        const list = $('gndFrequencyList');
+        new ResizeObserver(() => {
+          const row = list.options[list.selectedIndex];
+          if (!row || !list.clientHeight) return;
+          // Do not scroll the outer dock when revealing the current solve point.
+          const offset = row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+          if (offset < 0 || offset + row.offsetHeight > list.clientHeight) {
+            list.scrollTop += offset - (list.clientHeight - row.offsetHeight) / 2;
+          }
+        }).observe(list);
       }
     }
 
@@ -1192,10 +1574,12 @@
     function setCursorIndex(idx) {
       const res = gndState.scanResult;
       if (!res || !Array.isArray(res.frequencies_hz) || res.frequencies_hz.length === 0) return;
+      sweep = null;
+      position = null;
       gndState.cursorIndex = Math.max(0, Math.min(res.frequencies_hz.length - 1, Number(idx) || 0));
       renderReturnPreviewStrip();
       renderCurveCards();
-      renderFieldCanvas();
+      scheduleField();
     }
 
     function setViewMode(mode) {
@@ -1218,7 +1602,7 @@
       renderReturnPreviewStrip();
       syncMapLayerSelect();
       renderCurveCards();
-      renderFieldCanvas();
+      scheduleField();
       updateRailState();
       setBusy(gndState.busy);
     }
@@ -1237,6 +1621,7 @@
         const data = await bridgeRequest('/api/v1/gnd-return/identify', 'POST', payload, { timeoutMs: 15000 });
         if (payload.board_token !== state.boardToken) return null;
         gndState.scanResult = null;
+        resetScale('');
         resetReturnStudyPreview();
         gndState.identifiedToken = state.boardToken;
         gndState.ident = data;
@@ -1273,26 +1658,12 @@
       }
       setBusy(true, '2.5D 频域扫描中…');
       try {
-        const fmaxMhz = Number(($('gndFmaxSelect') && $('gndFmaxSelect').value) || 300);
-        const dxMm = Number(($('gndDxSelect') && $('gndDxSelect').value) || 1.5);
-        const nPts = fmaxMhz >= 500 ? 41 : 33;
-        const body = {
-          board_token: state.boardToken,
-          gnd_net: ($('gndNetSelect') && $('gndNetSelect').value) || undefined,
-          f_min_khz: 10.0,
-          f_max_mhz: fmaxMhz,
-          n_points: nPts,
-          dx_mm: dxMm,
-          include_plane_capacitance: Boolean(!$('chkGndPlaneCap') || $('chkGndPlaneCap').checked),
-          include_decaps: Boolean(!$('chkGndDecaps') || $('chkGndDecaps').checked),
-          include_trace_mutual: Boolean(!$('chkGndTraceMutual') || $('chkGndTraceMutual').checked),
-          aggressors: gndState.aggressors,
-          victims: gndState.victims,
-          force_refresh: Boolean(o.forceRefresh),
-        };
+        const body = { ...scanParams(), force_refresh: Boolean(o.forceRefresh) };
         const data = await bridgeRequest('/api/v1/gnd-return/scan', 'POST', body, { timeoutMs: 60000 });
         if (body.board_token !== state.boardToken) return null;
-        resetReturnStudyPreview();
+        if (!o.keepTrial) resetReturnStudyPreview();
+        sweep = null;
+        position = null;
         gndState.scanResult = data;
         const waves = (data.time_domain && data.time_domain.waveforms) || [];
         gndState.waveIndex = waves.reduce((best, w, i) => w.peak_abs_mv > waves[best].peak_abs_mv ? i : best, 0);
@@ -1419,6 +1790,9 @@
       const o = opts || {};
       const wasOpen = gndState.open;
       gndState.open = true;
+      if (o.focusSplitNet || o.expandField === false) expandField(false);
+      else if (o.expandField || !wasOpen) expandField(true);
+      if (state.boardToken) ensureBoardScene(state.boardToken);
       updateRailState();
       renderAll();
       if (!wasOpen && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.trackWorkspaceSwitch === 'function') {
@@ -1427,6 +1801,11 @@
           : 'physics';
         EpTelemetry.trackWorkspaceSwitch(prevWs, 'gnd_return', o.focusSplitNet ? 'split_link' : 'rail');
       }
+      ensureScan(o);
+    }
+
+    function ensureScan(o = {}) {
+      if (gndState.busy) return;
       if (state.boardToken && (!gndState.ident || gndState.identifiedToken !== state.boardToken)) {
         runAutoIdentify({ resetNet: true, autoScan: true });
       } else if (state.boardToken && !gndState.scanResult && !gndState.busy) {
@@ -1439,10 +1818,17 @@
     function close() {
       if (!gndState.open) return;
       gndState.open = false;
+      leaveField();
+      fieldViewport = null;
       updateRailState();
+      scheduleHeatmapRender();
     }
 
     function bind() {
+      bindField();
+      for (const id of ['gndDxSelect', 'gndFmaxSelect', 'chkGndPlaneCap', 'chkGndDecaps', 'chkGndTraceMutual']) {
+        $(id).addEventListener('change', () => { gndState.portsDirty = true; });
+      }
       const railBtn = $('btnRailGndReturn');
       if (railBtn) {
         railBtn.addEventListener('click', () => open());
@@ -1458,10 +1844,8 @@
       }
       if ($('btnGndToggleConsole')) {
         $('btnGndToggleConsole').addEventListener('click', () => {
-          gndState.consoleCollapsed = !gndState.consoleCollapsed;
-          const wb = $('gndWbBody');
-          if (wb) wb.classList.toggle('left-collapsed', gndState.consoleCollapsed);
-          $('btnGndToggleConsole').textContent = gndState.consoleCollapsed ? '展开控制台' : '收起控制台';
+          setConsoleCollapsed(!gndState.consoleCollapsed);
+          scheduleField();
           renderCurveCards();
         });
       }
@@ -1494,13 +1878,13 @@
       if ($('gndMapLayerSelect')) {
         $('gndMapLayerSelect').addEventListener('change', () => {
           gndState.mapLayer = $('gndMapLayerSelect').value;
-          renderFieldCanvas();
+          scheduleField();
         });
       }
       if ($('gndMapModeSelect')) {
         $('gndMapModeSelect').addEventListener('change', () => {
           gndState.mapMode = $('gndMapModeSelect').value;
-          renderFieldCanvas();
+          scheduleField();
         });
       }
       if ($('btnGndJumpDc')) {
@@ -1526,16 +1910,20 @@
 
       // Keep in sync when a new board is loaded.
       Bus.on('context', () => {
+        if (gndState.identifiedToken !== state.boardToken && gndState.scanResult) {
+          gndState.scanResult = null;
+          resetReturnStudyPreview();
+          cachedField = currentSource = flow = null;
+          stopAnimation();
+        }
         if (gndState.open && state.boardToken && gndState.identifiedToken !== state.boardToken && !gndState.busy) {
+          ensureBoardScene(state.boardToken);
           runAutoIdentify({ resetNet: true, autoScan: true });
         } else if (gndState.open) {
           setBusy(gndState.busy);
         }
       });
 
-      window.addEventListener('resize', () => {
-        if (gndState.open) renderFieldCanvas();
-      });
     }
 
     return {

@@ -83,6 +83,11 @@ def _simplify_ring(
     return [[_r3(x), _r3(y)] for x, y in simplified]
 
 
+def _copper_ring(pts: tuple[tuple[float, float], ...]) -> list[list[float]]:
+    # These rings also clip the physics overlay. A decimated edge can close a slot.
+    return [[_r3(x), _r3(y)] for x, y in pts]
+
+
 def build_pcb_scene(board: BoardGeometry) -> dict[str, Any]:
     """Build a deterministic, compact 2D vector PCB scene dictionary from ``BoardGeometry``."""
     bbox = board.bounding_box_mm() or (0.0, 0.0, 100.0, 80.0)
@@ -100,9 +105,9 @@ def build_pcb_scene(board: BoardGeometry) -> dict[str, Any]:
     outline_obj: dict[str, Any] | None = None
     if board.outline is not None and board.outline.exterior_mm:
         outline_obj = {
-            "exterior": _simplify_ring(board.outline.exterior_mm, max_pts=400),
+            "exterior": _copper_ring(board.outline.exterior_mm),
             "cutouts": [
-                _simplify_ring(ring, max_pts=200)
+                _copper_ring(ring)
                 for ring in board.outline.cutouts_mm
                 if len(ring) >= 3
             ],
@@ -112,8 +117,8 @@ def build_pcb_scene(board: BoardGeometry) -> dict[str, Any]:
         {
             "net": poly.net,
             "layer": poly.layer,
-            "ext": _simplify_ring(poly.exterior_mm),
-            "holes": [_simplify_ring(h, max_pts=240) for h in poly.holes_mm if len(h) >= 3],
+            "ext": _copper_ring(poly.exterior_mm),
+            "holes": [_copper_ring(h) for h in poly.holes_mm if len(h) >= 3],
         }
         for poly in sorted(board.polygons, key=lambda poly: poly.layer)
         if len(poly.exterior_mm) >= 3
@@ -150,11 +155,11 @@ def build_pcb_scene(board: BoardGeometry) -> dict[str, Any]:
                 "h": _r3(h),
                 "drill": _r3(pad.drill_mm),
                 **({"copper": [
-                    {"ext": _simplify_ring(poly.exterior_mm),
-                     "holes": [_simplify_ring(hole) for hole in poly.holes_mm]}
+                    {"ext": _copper_ring(poly.exterior_mm),
+                     "holes": [_copper_ring(hole) for hole in poly.holes_mm]}
                     for poly in pad.copper_polygons
                 ]} if pad.copper_polygons else {}),
-                **({"drill_outline": _simplify_ring(pad.drill_outline_mm)}
+                **({"drill_outline": _copper_ring(pad.drill_outline_mm)}
                    if pad.drill_outline_mm else {}),
             }
         )

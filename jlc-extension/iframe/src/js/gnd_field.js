@@ -1,0 +1,404 @@
+  // One complex phasor per active cell. Frequencies are solver samples; fractional
+  // slider positions interpolate the components, never wrapped phase angles.
+  const GndField = (() => {
+    const TAU = 2 * Math.PI;
+    const clamp = (x, min, max) => Math.max(min, Math.min(max, x));
+    const magnitude = (a, i) => Math.hypot(a[i + 1], a[i + 2], a[i + 3], a[i + 4]);
+    const palette = typeof getCssToken === "undefined" ? {} : {
+      paper: [getCssToken('--field-paper-top'), getCssToken('--field-paper-bottom')],
+      bg: getCssToken('--field-backdrop'), grid: 'rgba(50,78,76,0.065)', edge: getCssToken('--field-edge'),
+      cool: getCssToken('--field-cool'), warm: getCssToken('--field-warm'), ink: getCssToken('--field-plot-text'),
+    };
+    // Uniform steps in the selected linear or logarithmic coordinate.
+    const spectrum = [
+      [0, 45, 226], [0, 132, 255], [0, 219, 255], [0, 232, 166],
+      [60, 222, 43], [164, 240, 0], [255, 238, 0], [255, 126, 0], [238, 12, 0],
+    ];
+
+    function heat(t) {
+      const u = t * (spectrum.length - 1);
+      const i = Math.min(spectrum.length - 2, Math.floor(u));
+      return spectrum[i].map((v, c) => v + (spectrum[i + 1][c] - v) * (u - i));
+    }
+
+    function diverging(t) {
+      const k = Math.abs(2 * t - 1);
+      const end = t < 0.5 ? [0, 171, 202] : [245, 104, 4];
+      return [246, 247, 238].map((v, i) => v + (end[i] - v) * k);
+    }
+
+    function plotRange(field, log, locked) {
+      const max = locked ? locked.max : field.max || 1;
+      const logScale = !field.delta && log && max > 0;
+      const min = field.delta ? -max : locked ? locked.min : logScale ? max / 1000 : 0;
+      return { min, max, logScale };
+    }
+
+    function unpack(str) {
+      const binary = atob(str);
+      const view = new DataView(new ArrayBuffer(binary.length));
+      for (let i = 0; i < binary.length; i++) view.setUint8(i, binary.charCodeAt(i));
+      const floats = new Float32Array(binary.length / 4);
+      for (let i = 0; i < floats.length; i++) floats[i] = view.getFloat32(4 * i, true);
+      return floats;
+    }
+
+    function interpolate(frames, position, extract) {
+      const lo = Math.floor(position), f = position - lo;
+      const a = unpack(extract(frames[lo]));
+      if (f > 0) {
+        const b = unpack(extract(frames[lo + 1]));
+        for (let i = 0; i < a.length; i++) a[i] += f * (b[i] - a[i]);
+      }
+      return a;
+    }
+
+    function viaFlows(grid, frames, position, layer, before) {
+      const amps = interpolate(frames, position, frame => frame.via_a);
+      const base = before && interpolate(before, position, frame => frame.via_a);
+      const byBarrel = new Map();
+      // Positive is leaving the displayed sheet. On an inner plane subtract
+      // incoming barrel current from outgoing, including the relative phase.
+      grid.via_segments.forEach((seg, i) => {
+        const sign = seg.from_layer === layer ? 1 : seg.to_layer === layer ? -1 : 0;
+        if (!sign) return;
+        if (!byBarrel.has(seg.id)) {
+          byBarrel.set(seg.id, { ...seg, re: 0, im: 0, baseRe: 0, baseIm: 0, other: [] });
+        }
+        const v = byBarrel.get(seg.id);
+        v.other.push(sign > 0 ? seg.to_layer : seg.from_layer);
+        v.re += sign * amps[2 * i];
+        v.im += sign * amps[2 * i + 1];
+        if (base) {
+          v.baseRe += sign * base[2 * i];
+          v.baseIm += sign * base[2 * i + 1];
+        }
+      });
+      return Array.from(byBarrel.values(), v => ({
+        ...v, abs: Math.hypot(v.re, v.im), baseline: Math.hypot(v.baseRe, v.baseIm),
+      }));
+    }
+
+    function read(fs, layer, position, mode, view) {
+      const grid = fs.grid;
+      const cells = grid.cells[layer];
+      const before = fs.before || fs.frames;
+      const frames = view === 'before' ? before : fs.after;
+      const delta = view === 'delta';
+      const channel = f => f.layers[layer];
+      const a = interpolate(before, position, channel);
+      const b = fs.after ? interpolate(fs.after, position, channel) : a;
+      const data = view === 'before' ? a : b;
+      const hm = { ...grid, layer };
+      const values = new Float32Array(grid.nx * grid.ny).fill(NaN);
+      const components = Array.from({ length: 4 }, () => new Float32Array(values.length).fill(NaN));
+      let peak = 0, range = 0, jMax = 0;
+      for (let k = 0; k < cells.length; k++) {
+        const i = k * 5, idx = cells[k];
+        const v0 = mode === 'v_mv' ? a[i] : magnitude(a, i);
+        const v1 = mode === 'v_mv' ? b[i] : magnitude(b, i);
+        const v = delta ? v1 - v0 : view === 'before' ? v0 : v1;
+        values[idx] = v;
+        peak = Math.max(peak, Math.abs(v));
+        range = Math.max(range, v0, v1);
+        for (let c = 0; c < 4; c++) components[c][idx] = data[i + c + 1];
+        jMax = Math.max(jMax, magnitude(data, i));
+      }
+      const max = delta ? peak : range;
+      const vias = viaFlows(grid, frames, position, layer, fs.before);
+      return {
+        hm, values, components, cells, jMax, peak, max, min: delta ? -max : 0,
+        ramp: delta ? diverging : heat, delta,
+        vias: view === 'before' ? vias.filter(v => !v.candidate) : vias,
+      };
+    }
+
+    // Support old bridge results without pretending the static arrows contain phase.
+    function legacy(fs, layer, position, mode) {
+      if (!fs || !fs.available_indices || !fs.available_indices.length) return null;
+      const index = fs.available_indices.reduce((a, b) => Math.abs(a - position) <= Math.abs(b - position) ? a : b);
+      const snap = fs.snapshots[index], data = snap.layers[layer];
+      if (!data || !data[mode] || !data[mode].length) return null;
+      const ny = data[mode].length, nx = data[mode][0].length;
+      const [x, y, right, top] = fs.bounds_mm;
+      const hm = { nx, ny, layer, origin_mm: [x, y], dx_mm: (right - x) / nx, dy_mm: (top - y) / ny };
+      const values = data[mode].flat();
+      const peak = values.reduce((m, v) => Math.max(m, v || 0), 0);
+      return { hm, values, min: 0, max: peak, peak, ramp: heat, vias: [], legacy: snap.freq_label };
+    }
+
+    function project(field, phase, vx, vy) {
+      const c = Math.cos(phase), s = Math.sin(phase);
+      const [xr, xi, yr, yi] = field.components;
+      for (let k = 0; k < field.cells.length; k++) {
+        const i = field.cells[k];
+        vx[i] = xr[i] * c - xi[i] * s;
+        vy[i] = yr[i] * c - yi[i] * s;
+      }
+    }
+
+    class Flow {
+      constructor() {
+        this.phase = 0;
+        this.points = [];
+        this.labels = [];
+        this.warm = true;
+      }
+
+      setField(engine, field, ac, mode = 'vectors', showVias = true) {
+        this.mode = mode;
+        this.showVias = showVias;
+        if (this.field !== field) this.fresh = true;
+        this.field = field;
+        this.ac = ac;
+        const { width, height, dpr } = engine.viewport;
+        const { hm } = field;
+        this.width = width;
+        this.height = height;
+        const [left, bottom] = engine.worldToScreen(...hm.origin_mm);
+        const sx = hm.dx_mm * engine.cam.scale, sy = hm.dy_mm * engine.cam.scale;
+        const mask = engine.getCopperMask();
+        const key = [width, height, left, bottom, sx, sy, hm.layer, hm.nx, hm.ny, !!mask, mode].join('|');
+        this.vias = field.vias.map(v => {
+          const [x, y] = engine.worldToScreen(v.x_mm, v.y_mm);
+          return { ...v, x, y };
+        }).filter(v => v.x >= -16 && v.y >= -16 && v.x <= width + 16 && v.y <= height + 16);
+        this.dpr = dpr;
+        this.mask = mask;
+        this.coverage = engine.copperPixels();
+        if (this.key === key && this.grid === hm.cells) return;
+        this.fresh = true;
+        this.warm = true;
+        this.key = key;
+        this.grid = hm.cells;
+        this.left = left;
+        this.bottom = bottom;
+        this.sx = sx;
+        this.sy = sy;
+        this.vx = new Float32Array(hm.nx * hm.ny).fill(NaN);
+        this.vy = new Float32Array(hm.nx * hm.ny).fill(NaN);
+        this.points = [];
+        if (mode === 'none' || field.legacy) return;
+        const pitch = Math.max(clamp(height / 25, 15, 23), Math.sqrt(width * height / 2000));
+        this.speed = clamp(height * 0.28, 62, 140);
+        this.pitch = pitch;
+        // Anchor the lattice to the board so that a pan cannot change the sample sites.
+        const first = start => start + pitch * (Math.max(0, Math.ceil(-start / pitch - 0.5)) + 0.5);
+        for (let y = first(bottom - hm.ny * sy); y < Math.min(height, bottom); y += pitch) {
+          for (let x = first(left); x < Math.min(width, left + hm.nx * sx); x += pitch) {
+            if (!this.valid(x, y)) continue;
+            if (mode === 'vectors') {
+              this.points.push({ x, y });
+            } else {
+              const index = this.points.length;
+              const p = { homeX: x, homeY: y, start: 5 + (index * 17) % 21, tail: new Float32Array(126) };
+              this.seed(p);
+              this.points.push(p);
+            }
+          }
+        }
+      }
+
+      valid(x, y) {
+        if (x < 0 || y < 0 || x >= this.width || y >= this.height) return false;
+        const { hm, values } = this.field;
+        const col = Math.floor((x - this.left) / this.sx);
+        const row = Math.floor((this.bottom - y) / this.sy);
+        if (col < 0 || row < 0 || col >= hm.nx || row >= hm.ny || !Number.isFinite(values[row * hm.nx + col])) return false;
+        if (!this.mask) return true;
+        const px = Math.floor(x * this.dpr), py = Math.floor(y * this.dpr);
+        return this.coverage[4 * (py * this.mask.width + px) + 3] > 100;
+      }
+
+      seed(p) {
+        p.x = p.homeX;
+        p.y = p.homeY;
+        p.age = 0;
+        p.life = 1.15 + p.start * 0.039;
+        p.count = 0;
+        return true;
+      }
+
+      velocity(x, y) {
+        const { hm, jMax } = this.field;
+        const gx = (x - this.left) / this.sx - 0.5, gy = (this.bottom - y) / this.sy - 0.5;
+        const u = PcbCanvasEngine.sampleScalar(this.vx, hm.nx, hm.ny, gx, gy);
+        const v = -PcbCanvasEngine.sampleScalar(this.vy, hm.nx, hm.ny, gx, gy);
+        const magnitude = Math.sqrt(u * u + v * v);
+        // Compress dynamic range only for display. Retain direction and zero crossings.
+        this.strength = Math.cbrt(magnitude / jMax);
+        const scale = magnitude > 0 ? this.speed * this.strength / magnitude : 0;
+        this.u = u * scale;
+        this.v = v * scale;
+      }
+
+      // Keep a half second of world-aligned motion. A time window keeps streaks
+      // the same length on 60 Hz and high-refresh displays.
+      advance(p, dt) {
+        p.age += dt;
+        if (p.age > p.life) return this.seed(p);
+        this.velocity(p.x, p.y);
+        this.velocity(p.x + this.u * dt / 2, p.y + this.v * dt / 2);
+        const dx = this.u * dt, dy = this.v * dt;
+        if (!Number.isFinite(dx + dy)) return this.seed(p);
+        const steps = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) * this.dpr));
+        for (let k = 1; k <= steps; k++) {
+          if (!this.valid(p.x + dx * k / steps, p.y + dy * k / steps)) return this.seed(p);
+        }
+        // Drop the old tail at a direction reversal, without losing phase.
+        if (p.count && dx * (p.x - p.tail[0]) + dy * (p.y - p.tail[1]) < 0) p.count = 0;
+        if (!p.count || p.age - p.tail[2] >= 0.014) {
+          p.tail.copyWithin(3, 0, p.count);
+          p.tail[0] = p.x;
+          p.tail[1] = p.y;
+          p.tail[2] = p.age;
+          p.count = Math.min(p.tail.length, p.count + 3);
+        }
+        while (p.count && p.age - p.tail[p.count - 1] > 0.58) p.count -= 3;
+        p.x += dx;
+        p.y += dy;
+        const fade = clamp(Math.min(p.age * 1.7, p.life - p.age) / 0.32, 0, 1);
+        p.light = clamp((this.strength - 0.04) * 1.72, 0, 1) * fade * fade * (3 - 2 * fade);
+        return true;
+      }
+
+      // Fixed sampling sites show phase rotation without advecting or reseeding
+      // glyphs. Their length is compressed relative to the layer peak.
+      drawVectors(ctx) {
+        ctx.beginPath();
+        for (const p of this.points) {
+          this.velocity(p.x, p.y);
+          const s = this.strength;
+          if (!(s > 0.036)) continue;
+          const u = this.u / (this.speed * s), v = this.v / (this.speed * s);
+          const length = this.pitch * 0.84 * Math.min(1, 1.54 * s);
+          const head = Math.min(length * 0.48, 5.2);
+          const wing = head * 0.5, shaft = Math.min(0.85, length * 0.078);
+          const x = p.x + u * length * 0.5, y = p.y + v * length * 0.5;
+          const a = x - u * head, b = y - v * head;
+          const tx = x - u * length, ty = y - v * length;
+          ctx.moveTo(x, y);
+          ctx.lineTo(a - v * wing, b + u * wing);
+          ctx.lineTo(a - v * shaft, b + u * shaft);
+          ctx.lineTo(tx - v * shaft, ty + u * shaft);
+          ctx.lineTo(tx + v * shaft, ty - u * shaft);
+          ctx.lineTo(a + v * shaft, b - u * shaft);
+          ctx.lineTo(a + v * wing, b - u * wing);
+          ctx.closePath();
+        }
+        ctx.strokeStyle = 'rgba(255,255,255,0.54)';
+        ctx.lineWidth = 1.25;
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(7,20,34,0.9)';
+        ctx.fill();
+      }
+
+      drawTrail(ctx, p) {
+        if (p.count < 6 || p.light < 0.035) return;
+        const dx = p.x - p.tail[3], dy = p.y - p.tail[4];
+        const len = Math.hypot(dx, dy);
+        if (len < 0.1) return;
+        const u = dx / len, v = dy / len;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        for (let i = 0; i < p.count; i += 3) ctx.lineTo(p.tail[i], p.tail[i + 1]);
+        ctx.moveTo(p.x - 3 * u - 2.2 * v, p.y - 3 * v + 2.2 * u);
+        ctx.lineTo(p.x, p.y);
+        ctx.lineTo(p.x - 3 * u + 2.2 * v, p.y - 3 * v - 2.2 * u);
+        ctx.globalAlpha = Math.sqrt(p.light);
+        ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+        ctx.lineWidth = 2.4;
+        ctx.stroke();
+        ctx.strokeStyle = palette.ink;
+        ctx.lineWidth = 1.15;
+        ctx.stroke();
+      }
+
+      draw(ctx, dt, selected) {
+        if (this.ac) this.phase = (this.phase + dt * TAU / 6) % TAU;
+        const phase = this.ac ? this.phase : 0;
+        ctx.clearRect(0, 0, this.width, this.height);
+        if (this.mode !== 'none' && this.field.jMax > 0) {
+          project(this.field, phase, this.vx, this.vy);
+          ctx.save();
+          ctx.lineCap = ctx.lineJoin = 'round';
+          if (this.mode === 'vectors') {
+            this.drawVectors(ctx);
+          } else {
+            for (const p of this.points) {
+              if (this.warm || (!dt && this.fresh)) {
+                this.seed(p);
+                for (let i = 0; i < p.start; i++) this.advance(p, 1 / 30);
+              } else if (dt && !this.advance(p, dt)) continue;
+              this.drawTrail(ctx, p);
+            }
+          }
+          if (this.mask) {
+            ctx.globalCompositeOperation = 'destination-in';
+            ctx.globalAlpha = 1;
+            ctx.drawImage(this.mask, 0, 0, this.width, this.height);
+          }
+          ctx.restore();
+          this.warm = false;
+        }
+        this.fresh = false;
+        // Keep static port labels unobstructed by passing streamlines.
+        for (const box of this.labels) ctx.clearRect(...box);
+        for (const v of this.vias) {
+          if (this.showVias || v.id === selected) this.drawVia(ctx, v, phase, v.id === selected);
+        }
+      }
+
+      drawVia(ctx, v, phase, selected) {
+        const instantaneous = v.re * Math.cos(phase) - v.im * Math.sin(phase);
+        const gain = Math.sqrt(Math.min(1, v.abs));
+        const pulse = v.abs > 0 ? Math.abs(instantaneous) / v.abs : 0;
+        const r = (this.height < 220 ? 3 : 5) + 3.5 * gain;
+        const color = v.candidate ? palette.warm : palette.ink;
+        const ring = radius => {
+          ctx.beginPath();
+          ctx.arc(v.x, v.y, radius, 0, TAU);
+        };
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.fillStyle = ctx.strokeStyle = color;
+        ctx.globalAlpha = 0.12 + 0.18 * pulse;
+        ring(r + 1.5 + gain * 6 * pulse);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = getCssToken('--field-white');
+        ring(r);
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        if (Math.abs(instantaneous) > 1e-10) {
+          if (instantaneous > 0) {
+            const d = r * 0.42;
+            ctx.beginPath();
+            ctx.moveTo(v.x - d, v.y - d);
+            ctx.lineTo(v.x + d, v.y + d);
+            ctx.moveTo(v.x + d, v.y - d);
+            ctx.lineTo(v.x - d, v.y + d);
+            ctx.stroke();
+          } else {
+            ring(r * 0.38);
+            ctx.fillStyle = color;
+            ctx.fill();
+          }
+          const angle = phase + Math.atan2(v.im, v.re);
+          ctx.beginPath();
+          ctx.arc(v.x, v.y, r + 3, angle - 1.6, angle);
+          ctx.stroke();
+        }
+        if (selected) {
+          ctx.lineWidth = 1;
+          ctx.setLineDash([2, 3]);
+          ring(r + 6);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+
+    return { read, legacy, project, plotRange, Flow, palette };
+  })();

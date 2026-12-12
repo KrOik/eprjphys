@@ -51,6 +51,48 @@ _Group = tuple[tuple[str, str], ...]
 # ---------------------------------------------------------------------------
 
 _INVARIANT: dict[str, _Group] = {
+    "field": (
+        ("--field-line", "#b6c1cc"),
+        ("--field-accent", "#0966ae"),
+        ("--field-ink", "#182d41"),
+        ("--field-surface", "#edf1f5"),
+        ("--field-control-line", "#abb8c4"),
+        ("--field-white", "#fff"),
+        ("--field-button-end", "#e9eef3"),
+        ("--field-hover", "#ecf6ff"),
+        ("--field-pressed", "#095694"),
+        ("--field-disabled", "#e7ecf1"),
+        ("--field-disabled-text", "#758291"),
+        ("--field-disabled-line", "#c3cbd4"),
+        ("--field-focus", "#358bd3"),
+        ("--field-separator", "#a6b5c2"),
+        ("--field-dock", "#f2f4f6"),
+        ("--field-heading", "#173a5d"),
+        ("--field-header", "#dfe8f1"),
+        ("--field-group-line", "#bdc7d0"),
+        ("--field-legend", "#245178"),
+        ("--field-muted", "#374e63"),
+        ("--field-error", "#9c2f13"),
+        ("--field-option", "#1b2b40"),
+        ("--field-paper-top", "#fffef4"),
+        ("--field-paper-bottom", "#e5f3eb"),
+        ("--field-label", "#162a38"),
+        ("--field-outline", "#6e7b80"),
+        ("--field-tip-line", "#7c909d"),
+        ("--field-tip", "#fffff3f5"),
+        ("--field-tip-text", "#172d3d"),
+        ("--field-trial", "#c25600"),
+        ("--field-footer-line", "#c1cbd2"),
+        ("--field-footer", "#f9fafb"),
+        ("--field-output", "#0b538a"),
+        ("--field-backdrop", "#c6cfd5"),
+        ("--field-edge", "#6d7a83"),
+        ("--field-cool", "#005199"),
+        ("--field-warm", "#ab3509"),
+        ("--field-plot-text", "#172838"),
+        ("--field-warning", "#b12b24"),
+        ("--field-overlay", "#fffffff5"),
+    ),
     "type": (
         (
             "--font-ui",
@@ -432,6 +474,7 @@ EDS_TOKENS_LIGHT: Mapping[str, str] = MappingProxyType(_flatten(_LIGHT))
 EDS_TOKENS_DARK: Mapping[str, str] = MappingProxyType(_flatten(_DARK))
 
 _GROUP_ORDER: tuple[tuple[str, Mapping[str, _Group], str], ...] = (
+    ("field", _INVARIANT, "field"),
     ("type", _INVARIANT, "type"),
     ("space", _INVARIANT, "space"),
     ("layout", _INVARIANT, "layout"),
