@@ -30,6 +30,10 @@
       mapLayer: '',
       mapMode: 'j_a_mm2', // 'j_a_mm2' | 'v_mv'
       portsDirty: false,
+      capOverridesNf: {}, // { [refdes]: number }
+      previewVias: [], // [{ x_mm, y_mm, drill_mm, pad_mm, start_layer, end_layer }]
+      returnStudyResult: null,
+      returnStudyBusy: false,
     };
 
     function formatFreqFull(hz) {
@@ -386,25 +390,233 @@
         return;
       }
 
-      // Tab 3: Auto-detected decoupling capacitors
-      if (gndState.decaps.length === 0) {
-        host.innerHTML = EDS.EmptyState({
-          title: '未检测到跨接电源与地的去耦电容',
-          description: '当前模型将自动采用层间介质分布电容 jωC 计算高频平面腔体响应。',
+      // Tab 3: Auto-detected decoupling capacitors + ReturnStudy live full-band preview
+      const decapsHtml = gndState.decaps.length === 0
+        ? EDS.EmptyState({
+            title: '未检测到跨接电源与地的去耦电容',
+            description: '当前模型将自动采用层间介质分布电容 jωC 计算高频平面腔体响应；仍可在下方添加候选地孔进行 回流阻抗预览。',
+          })
+        : gndState.decaps.map((c) => {
+            const hasOvr = Object.prototype.hasOwnProperty.call(gndState.capOverridesNf, c.refdes);
+            const curNf = hasOvr ? gndState.capOverridesNf[c.refdes] : c.capacitance_nf;
+            return (
+              '<div class="gnd-port-card' + (hasOvr ? ' is-modified' : '') + '">' +
+                '<div class="gnd-port-head">' +
+                  '<span class="gnd-port-name mono">' + escapeHtml(c.refdes + ' (' + (c.value || (fmtNum(c.capacitance_nf, 1) + ' nF')) + ')') + '</span>' +
+                  '<span class="gnd-port-kind mono">SRF ' + fmtNum(c.srf_mhz, 1) + ' MHz</span>' +
+                '</div>' +
+                '<div class="gnd-port-meta mono">' +
+                  escapeHtml(c.power_net + ' ↔ ' + c.gnd_net + ' · ESL ' + fmtNum(c.esl_nh, 2) + ' nH · ESR ' + fmtNum(c.esr_mohm, 1) + ' mΩ · (' + fmtNum(c.x_mm, 1) + ', ' + fmtNum(c.y_mm, 1) + ' mm)') +
+                '</div>' +
+                '<div class="gnd-decap-edit-row">' +
+                  '<span class="field-label">试算容值(nF)</span>' +
+                  '<input type="number" step="1" min="0" class="gnd-decap-nf-input" data-ref="' + escapeHtml(c.refdes) + '" value="' + escapeHtml(curNf) + '" />' +
+                  '<button type="button" class="btn btn-xs gnd-decap-preset" data-ep-track="return_cap_preset" data-ref="' + escapeHtml(c.refdes) + '" data-nf="0">开路</button>' +
+                  '<button type="button" class="btn btn-xs gnd-decap-preset" data-ep-track="return_cap_preset" data-ref="' + escapeHtml(c.refdes) + '" data-nf="22">22n</button>' +
+                  '<button type="button" class="btn btn-xs gnd-decap-preset" data-ep-track="return_cap_preset" data-ref="' + escapeHtml(c.refdes) + '" data-nf="100">100n</button>' +
+                  '<button type="button" class="btn btn-xs gnd-decap-preset" data-ep-track="return_cap_preset" data-ref="' + escapeHtml(c.refdes) + '" data-nf="1000">1µ</button>' +
+                  (hasOvr ? '<button type="button" class="btn btn-xs btn-ghost gnd-decap-reset" data-ref="' + escapeHtml(c.refdes) + '">恢复</button>' : '') +
+                '</div>' +
+              '</div>'
+            );
+          }).join('');
+
+      const viaListHtml = gndState.previewVias.length
+        ? '<div class="field-label mono" style="margin-top:4px">' +
+            gndState.previewVias.map((v, i) =>
+              'V+' + (i + 1) + ' (' + fmtNum(v.x_mm, 1) + ', ' + fmtNum(v.y_mm, 1) + ' mm · Ø' + fmtNum(v.drill_mm, 2) + ') ' +
+              '<button type="button" class="btn btn-xs btn-ghost gnd-prev-via-del" data-vidx="' + i + '">✕</button>'
+            ).join(' ') +
+          '</div>'
+        : '';
+
+      const viaBoxHtml =
+        '<div class="gnd-via-preview-box">' +
+          '<div class="gnd-port-head"><span class="gnd-port-name">地孔与去耦电容试算</span>' +
+            '<button type="button" class="btn btn-xs btn-primary" id="btnGndRunReturnStudy" data-ep-track="return_preview"' + (gndState.returnStudyBusy ? ' disabled' : '') + '>' + (gndState.returnStudyBusy ? '预览中…' : '全频段试算') + '</button>' +
+          '</div>' +
+          '<div class="gnd-decap-edit-row">' +
+            '<label class="gnd-mini-field"><span>X(mm)</span><input type="number" step="0.5" id="gndPrevViaX" placeholder="10.0" /></label>' +
+            '<label class="gnd-mini-field"><span>Y(mm)</span><input type="number" step="0.5" id="gndPrevViaY" placeholder="5.0" /></label>' +
+            '<label class="gnd-mini-field"><span>孔径</span><input type="number" step="0.05" min="0.1" id="gndPrevViaDrill" value="0.3" /></label>' +
+            '<button type="button" class="btn btn-xs" id="btnGndAddPreviewVia" data-ep-track="return_add_via">+ 加孔试算</button>' +
+          '</div>' +
+          viaListHtml +
+        '</div>';
+
+      host.innerHTML = decapsHtml + viaBoxHtml;
+
+      host.querySelectorAll('.gnd-decap-nf-input').forEach((el) => {
+        el.addEventListener('change', () => {
+          const ref = el.getAttribute('data-ref');
+          const v = Number(el.value);
+          if (ref && Number.isFinite(v) && v >= 0) {
+            gndState.capOverridesNf[ref] = v;
+            renderPortList();
+            runReturnStudyPreview();
+          }
         });
+      });
+      host.querySelectorAll('.gnd-decap-preset').forEach((el) => {
+        el.addEventListener('click', () => {
+          const ref = el.getAttribute('data-ref');
+          const nf = Number(el.getAttribute('data-nf'));
+          if (ref && Number.isFinite(nf) && nf >= 0) {
+            gndState.capOverridesNf[ref] = nf;
+            renderPortList();
+            runReturnStudyPreview();
+          }
+        });
+      });
+      host.querySelectorAll('.gnd-decap-reset').forEach((el) => {
+        el.addEventListener('click', () => {
+          const ref = el.getAttribute('data-ref');
+          if (ref) {
+            delete gndState.capOverridesNf[ref];
+            renderPortList();
+            runReturnStudyPreview();
+          }
+        });
+      });
+      host.querySelectorAll('.gnd-prev-via-del').forEach((el) => {
+        el.addEventListener('click', () => {
+          const idx = Number(el.getAttribute('data-vidx'));
+          if (Number.isInteger(idx) && idx >= 0) {
+            gndState.previewVias.splice(idx, 1);
+            renderPortList();
+            runReturnStudyPreview();
+          }
+        });
+      });
+      const btnAddVia = $('btnGndAddPreviewVia');
+      if (btnAddVia) {
+        btnAddVia.addEventListener('click', () => {
+          const xVal = $('gndPrevViaX').valueAsNumber;
+          const yVal = $('gndPrevViaY').valueAsNumber;
+          const dVal = Number(($('gndPrevViaDrill') && $('gndPrevViaDrill').value) || 0.3);
+          if (!Number.isFinite(xVal) || !Number.isFinite(yVal)) {
+            showBanner('请输入有效的候选地孔 X / Y 坐标 (mm)。', 'warn');
+            return;
+          }
+          gndState.previewVias.push({ x_mm: xVal, y_mm: yVal, drill_mm: dVal > 0 ? dVal : 0.3, pad_mm: Math.max(0.6, dVal * 2) });
+          renderPortList();
+          runReturnStudyPreview();
+        });
+      }
+      const btnRunRs = $('btnGndRunReturnStudy');
+      if (btnRunRs) {
+        btnRunRs.addEventListener('click', () => runReturnStudyPreview());
+      }
+    }
+
+    function renderReturnPreviewStrip() {
+      const strip = $('gndReturnPreviewStrip');
+      if (!strip) return;
+      const rs = gndState.returnStudyResult;
+      if (!rs) {
+        strip.hidden = true;
+        strip.innerHTML = '';
         return;
       }
-      host.innerHTML = gndState.decaps.map((c) =>
-        '<div class="gnd-port-card">' +
-          '<div class="gnd-port-head">' +
-            '<span class="gnd-port-name mono">' + escapeHtml(c.refdes + ' (' + (c.value || (fmtNum(c.capacitance_nf, 1) + ' nF')) + ')') + '</span>' +
-            '<span class="gnd-port-kind mono">SRF ' + fmtNum(c.srf_mhz, 1) + ' MHz</span>' +
-          '</div>' +
-          '<div class="gnd-port-meta mono">' +
-            escapeHtml(c.power_net + ' ↔ ' + c.gnd_net + ' · ESL ' + fmtNum(c.esl_nh, 2) + ' nH · ESR ' + fmtNum(c.esr_mohm, 1) + ' mΩ · (' + fmtNum(c.x_mm, 1) + ', ' + fmtNum(c.y_mm, 1) + ' mm)') +
-          '</div>' +
-        '</div>'
-      ).join('');
+      strip.hidden = false;
+      if (rs.rebuild_required) {
+        strip.className = 'gnd-preview-strip is-warn';
+        strip.innerHTML =
+          '<strong>回流阻抗预览：需检查端口连通性</strong>' +
+          '<span class="mono">' + escapeHtml(rs.error || '存在浮空端口或超出固定晶格范围') + '</span>' +
+          '<span class="spacer"></span>' +
+          '<button type="button" class="btn btn-xs btn-ghost" id="btnGndResetPreview">清除预览</button>';
+      } else if (rs.ok) {
+        strip.className = 'gnd-preview-strip';
+        const ci = Math.max(0, Math.min(gndState.cursorIndex, (rs.frequencies_hz || []).length - 1));
+        const curBase = rs.baseline_loop_mohm && rs.baseline_loop_mohm[ci];
+        const curUpd = rs.updated_loop_mohm && rs.updated_loop_mohm[ci];
+        const curSave = rs.saved_loop_mohm && rs.saved_loop_mohm[ci];
+        const hitTag = rs.study_cache_hit ? '复用分解' : '首次全频段分解';
+        strip.innerHTML =
+          '<strong>回流阻抗预览 (' + hitTag + ' · ' + fmtNum(rs.elapsed_ms, 1) + ' ms · ' + (rs.frequencies_hz || []).length + ' 频点)</strong>' +
+          '<span class="mono">激励 ' + escapeHtml(rs.preview_aggressor_id || '') + ' · 游标 |Z_loop|: ' + fmtNum(curBase, 2) + ' → ' + fmtNum(curUpd, 2) + ' mΩ (Δ ' + (curSave >= 0 ? '降 ' : '升 ') + fmtNum(Math.abs(curSave || 0), 2) + ' mΩ)</span>' +
+          '<span class="mono">峰值 |Z|: ' + fmtNum(rs.peak_before_mohm, 2) + ' → ' + fmtNum(rs.peak_after_mohm, 2) + ' mΩ</span>' +
+          '<span class="mono">残差 ' + (rs.max_residual != null ? Number(rs.max_residual).toExponential(1) : '--') + '</span>' +
+          '<span class="spacer"></span>' +
+          '<button type="button" class="btn btn-xs btn-ghost" id="btnGndResetPreview">重置预览</button>';
+      }
+      const btnReset = $('btnGndResetPreview');
+      if (btnReset) {
+        btnReset.addEventListener('click', resetReturnStudyPreview);
+      }
+    }
+
+    function resetReturnStudyPreview() {
+      gndState.previewPending = false;
+      gndState.capOverridesNf = {};
+      gndState.previewVias = [];
+      gndState.previewVersion = (gndState.previewVersion || 0) + 1;
+      gndState.returnStudyResult = null;
+      renderPortList();
+      renderReturnPreviewStrip();
+      renderCurveCards();
+    }
+
+    async function runReturnStudyPreview() {
+      if (!state.boardToken) return null;
+      const version = gndState.previewVersion = (gndState.previewVersion || 0) + 1;
+      if (gndState.returnStudyBusy) {
+        gndState.previewPending = true;
+        return null;
+      }
+      const hasEdits = Object.keys(gndState.capOverridesNf).length > 0 || gndState.previewVias.length > 0;
+      if (!hasEdits) {
+        resetReturnStudyPreview();
+        showBanner('请先修改电容值或添加候选地孔。试算不会修改 PCB。', 'warn');
+        return null;
+      }
+      gndState.returnStudyBusy = true;
+      renderPortList();
+      try {
+        const fmaxMhz = Number(($('gndFmaxSelect') && $('gndFmaxSelect').value) || 300);
+        const dxMm = Number(($('gndDxSelect') && $('gndDxSelect').value) || 1.5);
+        const nPts = fmaxMhz >= 500 ? 41 : 33;
+        const body = {
+          board_token: state.boardToken,
+          gnd_net: ($('gndNetSelect') && $('gndNetSelect').value) || undefined,
+          f_min_khz: 10.0,
+          f_max_mhz: fmaxMhz,
+          n_points: nPts,
+          dx_mm: dxMm,
+          include_plane_capacitance: Boolean(!$('chkGndPlaneCap') || $('chkGndPlaneCap').checked),
+          include_decaps: Boolean(!$('chkGndDecaps') || $('chkGndDecaps').checked),
+          include_trace_mutual: Boolean(!$('chkGndTraceMutual') || $('chkGndTraceMutual').checked),
+          aggressors: gndState.aggressors,
+          victims: gndState.victims,
+          full_sweep: true,
+          capacitance_nf: gndState.capOverridesNf,
+          candidate_vias: gndState.previewVias,
+        };
+        if (gndState.scanResult && Array.isArray(gndState.scanResult.frequencies_hz) && gndState.scanResult.frequencies_hz.length) {
+          body.frequencies_hz = gndState.scanResult.frequencies_hz;
+        }
+        const data = await bridgeRequest('/api/v1/study/return/preview', 'POST', body, { timeoutMs: 60000 });
+        if (version !== gndState.previewVersion || body.board_token !== state.boardToken) return null;
+        gndState.returnStudyResult = data;
+        renderReturnPreviewStrip();
+        renderCurveCards();
+        return data;
+      } catch (err) {
+        if (version !== gndState.previewVersion) return null;
+        gndState.returnStudyResult = null;
+        renderReturnPreviewStrip();
+        renderCurveCards();
+        showErrorBanner(err, '回流阻抗预览失败');
+        return null;
+      } finally {
+        gndState.returnStudyBusy = false;
+        if (gndState.previewPending) {
+          gndState.previewPending = false;
+          runReturnStudyPreview();
+        }
+        renderPortList();
+      }
     }
 
     function pickNearestSnapshot(res, freqIndex) {
@@ -769,6 +981,23 @@
       // === Curve Group 2: Self & Transfer Impedance |Z11(f)| / |Z21(f)| Plane Resonance ===
       const tz = res.curves.transfer_z || {};
       const tzSeries = (tz.series || []).map((s) => ({ id: s.id, label: s.label, values: s.values_mohm || [] }));
+      const rs = gndState.returnStudyResult;
+      if (rs && rs.ok && Array.isArray(rs.updated_loop_mohm) && rs.updated_loop_mohm.length === freqs.length) {
+        tzSeries.push({
+          id: 'return_study_loop_preview',
+          label: '预览 |Z_loop|',
+          values: rs.updated_loop_mohm,
+          dashed: true,
+        });
+        if (Array.isArray(rs.updated_transfer_mohm) && rs.updated_transfer_mohm.length === freqs.length) {
+          tzSeries.push({
+            id: 'return_study_tr_preview',
+            label: '预览最大 |Z21|',
+            values: rs.updated_transfer_mohm,
+            dashed: true,
+          });
+        }
+      }
       const card2 =
         '<article class="gnd-curve-card">' +
           '<div class="gnd-curve-head">' +
@@ -925,6 +1154,7 @@
       const res = gndState.scanResult;
       if (!res || !Array.isArray(res.frequencies_hz) || res.frequencies_hz.length === 0) return;
       gndState.cursorIndex = Math.max(0, Math.min(res.frequencies_hz.length - 1, Number(idx) || 0));
+      renderReturnPreviewStrip();
       renderCurveCards();
       renderFieldCanvas();
     }
@@ -946,6 +1176,7 @@
       populateGndNetAndCatalog();
       renderKpis();
       renderPortList();
+      renderReturnPreviewStrip();
       syncMapLayerSelect();
       renderCurveCards();
       renderFieldCanvas();
@@ -965,6 +1196,9 @@
         const payload = { board_token: state.boardToken };
         if (netVal) payload.gnd_net = netVal;
         const data = await bridgeRequest('/api/v1/gnd-return/identify', 'POST', payload, { timeoutMs: 15000 });
+        if (payload.board_token !== state.boardToken) return null;
+        gndState.scanResult = null;
+        resetReturnStudyPreview();
         gndState.identifiedToken = state.boardToken;
         gndState.ident = data;
         gndState.aggressors = Array.isArray(data.aggressors) ? data.aggressors.map((a) => Object.assign({}, a)) : [];
@@ -1018,6 +1252,8 @@
           force_refresh: Boolean(o.forceRefresh),
         };
         const data = await bridgeRequest('/api/v1/gnd-return/scan', 'POST', body, { timeoutMs: 60000 });
+        if (body.board_token !== state.boardToken) return null;
+        resetReturnStudyPreview();
         gndState.scanResult = data;
         gndState.portsDirty = false;
         gndState.cursorIndex = (data.markers && data.markers.default_cursor_index != null)
@@ -1054,6 +1290,12 @@
       for (const s of (tz.series || [])) cols.push({ name: s.label + '(mOhm)', vals: s.values_mohm });
       for (const s of (nc.victim_series_mv || [])) cols.push({ name: '地弹_' + s.label + '(mV)', vals: s.values });
 
+      const preview = gndState.returnStudyResult;
+      if (preview && preview.ok && preview.frequencies_hz.length === freqs.length) {
+        cols.push({ name: '试算前回路阻抗(mOhm)', vals: preview.baseline_loop_mohm });
+        cols.push({ name: '试算后回路阻抗(mOhm)', vals: preview.updated_loop_mohm });
+        cols.push({ name: '试算后最大转移阻抗(mOhm)', vals: preview.updated_transfer_mohm });
+      }
       const esc = (v) => {
         const s = String(v == null ? '' : v);
         return /[",\n]/.test(s) ? ('"' + s.replace(/"/g, '""') + '"') : s;

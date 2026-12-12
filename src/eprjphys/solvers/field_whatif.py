@@ -1,0 +1,513 @@
+"""Fixed-lattice engineering previews. Each edit is relative to the same baseline."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+
+import numpy as np
+
+from eprjphys.core.ir import BoardGeometry
+from eprjphys.core.telemetry import get_telemetry_tracker
+from eprjphys.core.units import CU_ALPHA_20C
+from eprjphys.solvers.dc_ir_core import CachedDCIRModel
+from eprjphys.solvers.field_operator import AdmittancePattern, BranchResponse, RebuildRequiredError
+from eprjphys.solvers.gnd_return import (
+    _LEAKAGE_S,
+    GndReturnScanConfig,
+    _build_frequency_pattern,
+    _frequency_system,
+    _GndMesh,
+    _prepare_scan,
+    build_frequency_grid,
+    decap_admittance_s,
+    via_impedance_ohm,
+)
+from eprjphys.solvers.mesh_25d import (
+    BoardDiscretization,
+    CopperMesh,
+    ViaSpec,
+    _CachedViaMeta,
+    via_stencils,
+)
+from eprjphys.solvers.return_path import BoardReturnPathCrossing
+
+
+def _contacts(
+    mesh: CopperMesh | _GndMesh, vias: Sequence[ViaSpec], net: str
+) -> tuple[np.ndarray, np.ndarray, tuple[_CachedViaMeta, ...]]:
+    for via in vias:
+        if via.net and via.net != net:
+            raise RebuildRequiredError("Via belongs to another net.")
+        if (
+            not all(
+                math.isfinite(x)
+                for x in (
+                    via.x_mm,
+                    via.y_mm,
+                    via.pad_mm,
+                    via.drill_mm,
+                    via.plating_m,
+                )
+            )
+            or via.drill_mm <= 0
+            or via.plating_m <= 0
+            or via.pad_mm < 0
+        ):
+            raise ValueError("Invalid via geometry.")
+        if via.barrel_length_m is not None and (
+            not math.isfinite(via.barrel_length_m) or via.barrel_length_m <= 0
+        ):
+            raise ValueError("Invalid via length.")
+    u, v, contacts = via_stencils(
+        vias,
+        mesh.layer_names,
+        mesh.layer_z_mm,
+        mesh.x_coords_mm,
+        mesh.y_coords_mm,
+        mesh.dx_mm,
+        mesh.dy_mm,
+        mesh.copper_mask,
+        mesh.cell_id if isinstance(mesh, CopperMesh) else mesh.node_id,
+    )
+    for meta in contacts:
+        touched = {i for seg in meta.segments for i in (seg.l_a, seg.l_b)}
+        if not {meta.via.start_layer, meta.via.end_layer} <= {mesh.layer_names[i] for i in touched}:
+            raise RebuildRequiredError("Via needs new copper or a pad outside the existing mesh.")
+    return u, v, contacts
+
+
+@dataclass(frozen=True, slots=True)
+class DcPreview:
+    baseline_drop_mv: float
+    updated_drop_mv: float
+    baseline_loss_w: float
+    updated_loss_w: float
+    added_via_peak_a: tuple[float, ...]
+    existing_via_peak_a: tuple[tuple[str, float, float], ...]
+    residual: float
+
+    @property
+    def saved_mv(self) -> float:
+        return self.baseline_drop_mv - self.updated_drop_mv
+
+
+class DcViaStudy:
+    """Add barrel conductances only. No new pads, changed antipads or thermal feedback."""
+
+    def __init__(self, model: CachedDCIRModel, net: str, temp_c: float | np.ndarray = 25.0):
+        if model.net is not None and model.net != net:
+            raise RebuildRequiredError("DC model belongs to another net.")
+        if model.skipped_sinks or not model.n_unknown:
+            raise RebuildRequiredError("Preview requires a complete DC load case.")
+        self._model = model
+        self._net = net
+        self._temp = model._prepare_temp_field(temp_c)[model.copper_mask]
+        _, gx, gy, gv, _ = model.update_sigma(temp_c)
+        self._via_g = gv
+        self._g = np.concatenate((gx, gy, gv))[model.edge_active]
+        matrix, rhs = model.pattern.assemble(self._g, model.base_rhs)
+        self._response = BranchResponse(matrix, rhs)
+        self._drop, self._loss = self._metrics(self._voltages(self._response.base))
+        get_telemetry_tracker().track("solver.dc_via_study", surface="solver", status="ok")
+
+    def _voltages(self, result: np.ndarray) -> np.ndarray:
+        voltage = self._model.dirichlet_val_cell.copy()
+        voltage[self._model.unknown_cell_ids] = result[:, 0]
+        return voltage
+
+    def _metrics(self, voltage: np.ndarray) -> tuple[float, float]:
+        model = self._model
+        drop = model.v_ref - float(np.min(voltage[model.active_copper_flags]))
+        loss = float(np.sum(self._g * (voltage[model.eu] - voltage[model.ev]) ** 2))
+        return drop * 1e3, loss
+
+    def preview(self, vias: Sequence[ViaSpec]) -> DcPreview:
+        m = self._model
+        u, v, contacts = _contacts(m.mesh, vias, self._net)
+        if not np.all(m.active_copper_flags[u] & m.active_copper_flags[v]):
+            raise RebuildRequiredError("The new via changes the active island set.")
+        g = np.empty(len(u))
+        for meta in contacts:
+            for seg in meta.segments:
+                sl = slice(seg.edge_start, seg.edge_end)
+                temperature = float(np.mean((self._temp[u[sl]] + self._temp[v[sl]]) * 0.5))
+                r = seg.r_seg_20c * (1 + CU_ALPHA_20C * (temperature - 20))
+                g[sl] = 1.0 / (len(seg.u_cells) * r)
+        fixed = m.dirichlet_val_cell
+        solution, residual = self._response.evaluate(
+            m.unknown_idx[u], m.unknown_idx[v], g, fixed[u] - fixed[v]
+        )
+        voltage = self._voltages(solution)
+        drop, loss = self._metrics(voltage)
+        dv = voltage[u] - voltage[v]
+        amps = g * dv
+        peaks = tuple(
+            max(abs(float(np.sum(amps[seg.edge_start : seg.edge_end]))) for seg in meta.segments)
+            for meta in contacts
+        )
+        # Segment currents are summed over one physical barrel before taking its peak.
+        current_changes = []
+        base_voltage = self._voltages(self._response.base)
+        via_g = self._via_g
+        for meta in m.via_meta:
+            before = after = 0.0
+            for seg in meta.segments:
+                sl = slice(seg.edge_start, seg.edge_end)
+                i, j = seg.u_cells, seg.v_cells
+                active = m.active_copper_flags[i] & m.active_copper_flags[j]
+                weights = via_g[sl] * active
+                before = max(before, abs(float(weights @ (base_voltage[i] - base_voltage[j]))))
+                after = max(after, abs(float(weights @ (voltage[i] - voltage[j]))))
+            current_changes.append((meta.via.via_id, before, after))
+        return DcPreview(
+            self._drop,
+            drop,
+            self._loss,
+            loss + float(amps @ dv),
+            peaks,
+            tuple(current_changes),
+            residual,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ReturnPreview:
+    frequency_hz: float
+    aggressor_ids: tuple[str, ...]
+    victim_ids: tuple[str, ...]
+    baseline_loop_ohm: np.ndarray
+    updated_loop_ohm: np.ndarray
+    baseline_transfer_ohm: np.ndarray
+    updated_transfer_ohm: np.ndarray
+    residual: float
+
+    @property
+    def saved_loop_mohm(self) -> np.ndarray:
+        return (np.abs(self.baseline_loop_ohm) - np.abs(self.updated_loop_ohm)) * 1e3
+
+
+@dataclass(frozen=True, slots=True)
+class ReturnSweepPreview:
+    """Full-band frequency sweep preview reusing fixed sparsity graphs and factorizations."""
+
+    frequencies_hz: tuple[float, ...]
+    aggressor_ids: tuple[str, ...]
+    victim_ids: tuple[str, ...]
+    baseline_loop_ohm: np.ndarray  # (n_f, n_agg)
+    updated_loop_ohm: np.ndarray  # (n_f, n_agg)
+    baseline_transfer_ohm: np.ndarray  # (n_f, n_vic, n_agg)
+    updated_transfer_ohm: np.ndarray  # (n_f, n_vic, n_agg)
+    max_residual: float
+
+    @property
+    def saved_loop_mohm(self) -> np.ndarray:
+        return (np.abs(self.baseline_loop_ohm) - np.abs(self.updated_loop_ohm)) * 1e3
+
+
+class ReturnStudy:
+    """Reuse fixed sparsity patterns and per-frequency LU for cap swaps and stitching."""
+
+    def __init__(
+        self,
+        board: BoardGeometry,
+        frequency_hz: float | Sequence[float] | None,
+        config: GndReturnScanConfig,
+        *,
+        discretization: BoardDiscretization | None = None,
+    ):
+        setup = _prepare_scan(board, config, discretization=discretization)
+        self._setup = setup
+        mesh = setup.mesh
+        ports = np.concatenate((setup.agg_gnd_nodes, setup.vic_gnd_nodes))
+        if np.any(mesh.dc_labels[ports] != mesh.dc_labels[mesh.ref_gnd_nodes[0]]):
+            raise RebuildRequiredError("Check floating ports before ranking return-path changes.")
+
+        if frequency_hz is None:
+            srf_extras: list[float] = []
+            if setup.cfg.include_decaps:
+                for cap in mesh.decap_specs:
+                    f_srf = cap.srf_hz
+                    if setup.cfg.f_min_hz <= f_srf <= setup.cfg.f_max_hz:
+                        srf_extras.append(f_srf)
+            srf_extras = sorted(set(round(f, -2) for f in srf_extras))[:6]
+            if setup.cfg.cursor_freq_hz is not None and setup.cfg.cursor_freq_hz > 0.0:
+                srf_extras.append(float(setup.cfg.cursor_freq_hz))
+            freqs = tuple(
+                float(f)
+                for f in build_frequency_grid(
+                    setup.cfg.f_min_hz,
+                    setup.cfg.f_max_hz,
+                    setup.cfg.n_points,
+                    include_dc=setup.cfg.include_dc,
+                    extra_freqs_hz=srf_extras,
+                )
+            )
+            self._frequencies = freqs
+            self._frequency = next((f for f in freqs if f > 0.0), freqs[0])
+        elif isinstance(frequency_hz, (int, float, np.floating, np.integer)):
+            fval = float(frequency_hz)
+            if not math.isfinite(fval) or fval <= 0:
+                raise ValueError("Specify a positive finite frequency.")
+            self._frequencies = (fval,)
+            self._frequency = fval
+        else:
+            freqs = tuple(float(f) for f in frequency_hz)
+            if not freqs:
+                raise ValueError("Specify at least one frequency.")
+            for fval in freqs:
+                if not math.isfinite(fval) or fval < 0:
+                    raise ValueError("Frequencies must be finite and nonnegative.")
+            self._frequencies = freqs
+            self._frequency = next((f for f in freqs if f > 0.0), freqs[0])
+
+        self._ac_pattern: AdmittancePattern | None = None
+        self._dc_pattern: AdmittancePattern | None = None
+        self._systems: dict[float, tuple[np.ndarray, BranchResponse]] = {}
+        self._aggressor_ids = tuple(a.port_id for a in setup.aggressors if a.enabled)
+        self._victim_ids = tuple(v.port_id for v in setup.victims if v.enabled)
+
+        for freq in self._frequencies:
+            self._get_or_factor(freq)
+
+        # Backwards-compatible attributes for single-frequency introspection.
+        self._fixed, self._response = self._systems[self._frequency]
+        get_telemetry_tracker().track("solver.return_study", surface="solver", status="ok")
+
+    @classmethod
+    def for_sweep(
+        cls,
+        board: BoardGeometry,
+        config: GndReturnScanConfig,
+        *,
+        frequencies_hz: Sequence[float] | None = None,
+        discretization: BoardDiscretization | None = None,
+    ) -> ReturnStudy:
+        """Build a full-band ReturnStudy reusing one fixed sparsity pattern."""
+        return cls(board, frequencies_hz, config, discretization=discretization)
+
+    @property
+    def frequencies_hz(self) -> tuple[float, ...]:
+        return self._frequencies
+
+    @property
+    def gnd_net(self) -> str:
+        return self._setup.ident.primary_gnd_net
+
+    @property
+    def aggressor_ids(self) -> tuple[str, ...]:
+        return self._aggressor_ids
+
+    @property
+    def victim_ids(self) -> tuple[str, ...]:
+        return self._victim_ids
+
+    @property
+    def decap_refdes(self) -> tuple[str, ...]:
+        return tuple(cap.refdes for cap in self._setup.mesh.decap_specs)
+
+    def _pattern_for(self, freq_hz: float) -> AdmittancePattern:
+        mesh, cfg = self._setup.mesh, self._setup.cfg
+        if freq_hz == 0.0:
+            if self._dc_pattern is None:
+                self._dc_pattern = _build_frequency_pattern(
+                    mesh, cfg, use_cav=False, include_ac_caps=False
+                )
+            return self._dc_pattern
+        if self._ac_pattern is None:
+            self._ac_pattern = _build_frequency_pattern(
+                mesh, cfg, use_cav=mesh.has_cavity, include_ac_caps=True
+            )
+        return self._ac_pattern
+
+    def _get_or_factor(self, freq_hz: float) -> tuple[np.ndarray, BranchResponse]:
+        key = float(freq_hz)
+        cached = self._systems.get(key)
+        if cached is not None:
+            return cached
+        if not math.isfinite(key) or key < 0.0:
+            raise ValueError("Frequency must be finite and nonnegative.")
+        setup = self._setup
+        pattern = self._pattern_for(key)
+        system = _frequency_system(
+            setup.mesh,
+            key,
+            setup.agg_gnd_nodes,
+            setup.agg_cav_nodes,
+            setup.trace_stencils,
+            setup.cfg,
+            pattern=pattern,
+        )
+        entry = (system.fixed, BranchResponse(system.matrix, system.rhs))
+        self._systems[key] = entry
+        return entry
+
+    def _loop(self, voltage: np.ndarray, *, use_cav: bool) -> np.ndarray:
+        s = self._setup
+        columns = np.arange(len(s.agg_gnd_nodes))
+        loop = voltage[s.agg_gnd_nodes, columns].copy()
+        if use_cav:
+            valid = s.agg_cav_nodes >= s.mesh.n_gnd_nodes
+            loop[valid] -= voltage[s.agg_cav_nodes[valid], columns[valid]]
+        return loop
+
+    def _validate_cap_changes(
+        self, capacitance_f: Mapping[str, float] | None
+    ) -> list[tuple[int, float]]:
+        setup = self._setup
+        m, cfg = setup.mesh, setup.cfg
+        changes = capacitance_f or {}
+        validated: list[tuple[int, float]] = []
+        for ref, value in changes.items():
+            matches = [i for i, cap in enumerate(m.decap_specs) if cap.refdes == ref]
+            if len(matches) != 1 or not cfg.include_decaps:
+                raise RebuildRequiredError("Expected one enabled capacitor on the existing cavity.")
+            if not math.isfinite(value) or value < 0:
+                raise ValueError("Capacitance must be finite and nonnegative.")
+            validated.append((matches[0], float(value)))
+        return validated
+
+    def _evaluate_frequency(
+        self,
+        freq: float,
+        via_u: np.ndarray,
+        via_v: np.ndarray,
+        contacts: tuple[_CachedViaMeta, ...],
+        cap_changes: Sequence[tuple[int, float]],
+    ) -> ReturnPreview:
+        setup = self._setup
+        m, cfg = setup.mesh, setup.cfg
+        use_cav = m.has_cavity and freq > 0.0
+        fixed, response = self._get_or_factor(freq)
+
+        n_via_edges = len(via_u)
+        n_cap_edges = len(cap_changes) if use_cav else 0
+        delta = np.empty(n_via_edges + n_cap_edges, dtype=complex)
+        for meta in contacts:
+            for seg in meta.segments:
+                z = via_impedance_ohm(
+                    freq,
+                    meta.via.drill_mm,
+                    seg.seg_len_m,
+                    meta.via.plating_m,
+                    temp_c=cfg.ambient_temp_c,
+                    include_skin_effect=cfg.include_skin_effect,
+                    include_inductance=cfg.include_inductance,
+                )
+                delta[seg.edge_start : seg.edge_end] = 1.0 / (z * len(seg.u_cells))
+
+        if use_cav and n_cap_edges:
+            cap_indices = [idx for idx, _ in cap_changes]
+            for j, (idx, value) in enumerate(cap_changes, start=n_via_edges):
+                cap = m.decap_specs[idx]
+                changed = (
+                    decap_admittance_s(replace(cap, capacitance_f=value), freq) if value else 0j
+                )
+                delta[j] = changed - decap_admittance_s(cap, freq)
+            u = np.concatenate((via_u, m.decap_u[cap_indices]))
+            v = np.concatenate((via_v, m.decap_v[cap_indices]))
+        else:
+            u, v = via_u, via_v
+
+        voltage, residual = response.evaluate(
+            np.where(fixed[u], -1, u),
+            np.where(fixed[v], -1, v),
+            delta,
+        )
+        baseline = response.base
+        for field in (baseline, voltage):
+            if _LEAKAGE_S * np.max(np.sum(np.abs(field), axis=0)) > 1e-4:
+                raise RebuildRequiredError("Excessive artificial leakage in return model.")
+        return ReturnPreview(
+            freq,
+            self._aggressor_ids,
+            self._victim_ids,
+            self._loop(baseline, use_cav=use_cav),
+            self._loop(voltage, use_cav=use_cav),
+            baseline[setup.vic_gnd_nodes],
+            voltage[setup.vic_gnd_nodes],
+            residual,
+        )
+
+    def preview(
+        self,
+        *,
+        capacitance_f: Mapping[str, float] | None = None,
+        vias: Sequence[ViaSpec] = (),
+        frequency_hz: float | None = None,
+    ) -> ReturnPreview:
+        """Replace C at an existing footprint with fixed ESR/ESL. C=0 opens the branch."""
+        setup = self._setup
+        freq = self._frequency if frequency_hz is None else float(frequency_hz)
+        via_u, via_v, contacts = _contacts(setup.mesh, vias, setup.ident.primary_gnd_net)
+        cap_changes = self._validate_cap_changes(capacitance_f)
+        return self._evaluate_frequency(freq, via_u, via_v, contacts, cap_changes)
+
+    def preview_sweep(
+        self,
+        *,
+        capacitance_f: Mapping[str, float] | None = None,
+        vias: Sequence[ViaSpec] = (),
+        frequencies_hz: Sequence[float] | None = None,
+    ) -> ReturnSweepPreview:
+        """Evaluate cap swaps and stitching vias across the full sweep without re-factorizing."""
+        setup = self._setup
+        freqs = (
+            self._frequencies if frequencies_hz is None else tuple(float(f) for f in frequencies_hz)
+        )
+        if not freqs:
+            raise ValueError("Specify at least one frequency.")
+        via_u, via_v, contacts = _contacts(setup.mesh, vias, setup.ident.primary_gnd_net)
+        cap_changes = self._validate_cap_changes(capacitance_f)
+
+        n_f = len(freqs)
+        n_agg = len(self._aggressor_ids)
+        n_vic = len(self._victim_ids)
+        base_loop = np.empty((n_f, n_agg), dtype=np.complex128)
+        upd_loop = np.empty((n_f, n_agg), dtype=np.complex128)
+        base_tr = np.empty((n_f, n_vic, n_agg), dtype=np.complex128)
+        upd_tr = np.empty((n_f, n_vic, n_agg), dtype=np.complex128)
+        max_res = 0.0
+
+        for fi, freq in enumerate(freqs):
+            p = self._evaluate_frequency(freq, via_u, via_v, contacts, cap_changes)
+            base_loop[fi] = p.baseline_loop_ohm
+            upd_loop[fi] = p.updated_loop_ohm
+            base_tr[fi] = p.baseline_transfer_ohm
+            upd_tr[fi] = p.updated_transfer_ohm
+            if p.residual > max_res:
+                max_res = p.residual
+
+        return ReturnSweepPreview(
+            freqs,
+            self._aggressor_ids,
+            self._victim_ids,
+            base_loop,
+            upd_loop,
+            base_tr,
+            upd_tr,
+            max_res,
+        )
+
+    def evaluate_crossing(
+        self,
+        crossing: BoardReturnPathCrossing,
+        start_layer: str,
+        end_layer: str,
+        *,
+        drill_mm: float = 0.3,
+        pad_mm: float = 0.6,
+    ) -> ReturnPreview:
+        """Test a geometry candidate against the selected excitations and victim ports."""
+        if crossing.net not in {a.associated_net for a in self._setup.aggressors if a.enabled}:
+            raise RebuildRequiredError("No active aggressor for this crossing.")
+        via = ViaSpec(
+            *crossing.suggested_stitching_via_mm,
+            drill_mm,
+            start_layer,
+            end_layer,
+            pad_mm=pad_mm,
+            net=crossing.stitching_net,
+        )
+        return self.preview(vias=[via])

@@ -1283,6 +1283,24 @@ def build_parser() -> argparse.ArgumentParser:
     imp_p.add_argument("--out-json", type=Path, default=None, help="Optional JSON output path.")
     _add_pretty_arg(imp_p)
 
+    for domain, action, summary in (
+        ("power", "viastudy", "Preview DC drop, losses and current sharing for candidate vias."),
+        (
+            "signal",
+            "loopstudy",
+            "Preview ground via and decoupling changes at one frequency or over a sweep.",
+        ),
+    ):
+        study = dom[domain].add_parser(action, help=summary, description=summary)
+        study.add_argument("board", type=Path, help="Input JLC or KiCad board (read-only).")
+        study.add_argument(
+            "--config",
+            type=Path,
+            help="JSON object with candidate_vias and study settings. Omit for baseline.",
+        )
+        study.add_argument("--out-json", type=Path, help="Save the signed preview as JSON.")
+        _add_pretty_arg(study)
+
     gnd_p = dom["signal"].add_parser(
         "gndnoise",
         help=(
@@ -2209,6 +2227,22 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
         )
         print(dumps_canonical(result, pretty=pretty))
         return 0
+    if args.command in {"viastudy", "loopstudy"}:
+        config = json.loads(args.config.read_text(encoding="utf-8-sig")) if args.config else {}
+        result = mcp_server_mod.run_field_preview(
+            args.board, dc=args.command == "viastudy", config=config, surface="cli"
+        )
+        rendered = dumps_canonical(result, pretty=pretty)
+        if args.out_json:
+            if args.out_json.resolve() in {
+                args.board.resolve(),
+                args.config and args.config.resolve(),
+            }:
+                raise ValueError("Choose an output file distinct from the board and configuration.")
+            args.out_json.parent.mkdir(parents=True, exist_ok=True)
+            args.out_json.write_text(rendered + "\n", encoding="utf-8")
+        print(rendered)
+        return 0 if result["ok"] else 1
     if args.command == "gndnoise":
         result = mcp_server_mod.run_gnd_noise(
             args.board,

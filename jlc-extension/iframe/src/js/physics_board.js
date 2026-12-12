@@ -43,6 +43,7 @@
     state.selectedPatchIds = new Set();
     state.patchApplyConfirmPending = false;
     state.appliedPatchIds = new Set();
+    state.dcViaStudyResult = null;
     state.whatIfResult = null;
     state.whatIfStale = false;
     state.comparisonResult = null;

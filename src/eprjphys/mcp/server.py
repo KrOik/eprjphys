@@ -458,6 +458,95 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=True,
     ),
     ToolDefinition(
+        name="eprjphys_power_viastudy",
+        description=(
+            "Compare DC drop, loss and via currents with candidate vias."
+            " Read-only. Omit edits for the baseline."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "board_path": {"type": "string"},
+                "board_ref": {"type": "string"},
+                "config": {
+                    "type": "object",
+                    "properties": {
+                        "dx_mm": {"type": "number"},
+                        "ambient_temp_c": {"type": "number"},
+                        "candidate_vias": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "description": (
+                                    "x_mm, y_mm, optional drill_mm, pad_mm, start_layer, end_layer."
+                                ),
+                            },
+                        },
+                        "net": {"type": "string"},
+                        "source_refs": {"type": "array"},
+                        "sink_refs": {"type": "array"},
+                        "current_a": {"type": "number"},
+                        "voltage_v": {"type": "number"},
+                    },
+                },
+            },
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=True,
+        read_only=True,
+    ),
+    ToolDefinition(
+        name="eprjphys_signal_loopstudy",
+        description=(
+            "Compare ground loop and transfer impedance after edits."
+            " Supply frequency_hz for one point or frequencies_hz for a sweep."
+            " Read-only. Omit edits for the baseline."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "board_path": {"type": "string"},
+                "board_ref": {"type": "string"},
+                "config": {
+                    "type": "object",
+                    "properties": {
+                        "dx_mm": {"type": "number"},
+                        "ambient_temp_c": {"type": "number"},
+                        "candidate_vias": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "description": (
+                                    "x_mm, y_mm, optional drill_mm, pad_mm, start_layer, end_layer."
+                                ),
+                            },
+                        },
+                        "gnd_net": {"type": "string"},
+                        "frequency_hz": {"type": "number"},
+                        "frequencies_hz": {"type": "array"},
+                        "full_sweep": {"type": "boolean"},
+                        "capacitance_nf": {"type": "object"},
+                        "aggressors": {"type": "array"},
+                        "victims": {"type": "array"},
+                        "reference_point": {"type": "object"},
+                        "n_points": {"type": "integer"},
+                        "f_min_hz": {"type": "number"},
+                        "f_max_hz": {"type": "number"},
+                        "include_decaps": {"type": "boolean"},
+                        "include_plane_capacitance": {"type": "boolean"},
+                    },
+                },
+            },
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=True,
+        read_only=True,
+    ),
+    ToolDefinition(
         name="eprjphys_signal_gndnoise",
         description=(
             "Run 2.5D copper GND return-current, plane-resonance (R(f)+j*omega*L+j*omega*C, "
@@ -2823,6 +2912,27 @@ def run_impedance(
     return summary
 
 
+def run_field_preview(
+    board_path: Path, *, dc: bool, config: dict[str, Any], surface: str = "mcp"
+) -> dict[str, Any]:
+    from eprjphys.server.http_bridge import CachedBoardEntry, _preview_dc_via, _preview_return
+
+    if not isinstance(config, dict) or "patch_ids" in config or "board_token" in config:
+        raise ValueError("Provide a configuration object with explicit edits, without session IDs.")
+    board = load_board(board_path)
+    entry = CachedBoardEntry("", board_path.name, board, draft_power_intent_from_board(board))
+    result = _preview_dc_via(entry, config) if dc else _preview_return(entry, config)
+    result.pop("board_token", None)
+    return seal_structured_dict(
+        result,
+        build_watermark_payload(
+            surface=surface,
+            install_fp=get_telemetry_tracker().config.install_fp,
+            build_stamp=_build_info_mod.get_build_info().get("build_stamp", ""),
+        ),
+    )
+
+
 def run_gnd_noise(
     board_path: Path,
     *,
@@ -4769,6 +4879,18 @@ def _execute_validated_tool(
         )
         return {"ok": True, **out, "board_ref": board_ref}
 
+    if name in {"eprjphys_power_viastudy", "eprjphys_signal_loopstudy"}:
+        board_path = Path(_require_str_arg(validated_args, "board_path"))
+        out = run_field_preview(
+            board_path,
+            dc=name == "eprjphys_power_viastudy",
+            config=validated_args.get("config", {}),
+        )
+        return {
+            **out,
+            "board_ref": _mint_or_reuse_board_handle(board_path, board_name=board_path.name),
+        }
+
     if name == "eprjphys_signal_gndnoise":
         board_path = Path(_require_str_arg(validated_args, "board_path"))
         identify_only = bool(validated_args.get("identify_only", False))
@@ -4782,7 +4904,7 @@ def _execute_validated_tool(
             identify_only=identify_only,
             config=scan_cfg,
         )
-        board_ref = _mint_board_handle(
+        board_ref = _mint_or_reuse_board_handle(
             board_path,
             board_name=str(out.get("board_name") or board_path.name),
         )

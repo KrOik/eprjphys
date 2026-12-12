@@ -7,7 +7,7 @@
     <span class="spacer"></span>
     <button type="button" class="btn btn-xs" id="btnGndToggleConsole" title="折叠或展开左侧噪声识别与 2D 场图控制台，让曲线区占满整屏">收起控制台</button>
     <button type="button" class="btn btn-xs" id="btnGndAutoIdentify" title="重新从当前 PCB 自动识别噪声攻击源、敏感端与去耦电容">重新自动识别</button>
-    <button type="button" class="btn btn-xs" id="btnGndExportCsv" title="导出全部频扫分流占比、阻抗分量与敏感端地弹曲线 CSV">导出曲线 CSV</button>
+    <button type="button" class="btn btn-xs" id="btnGndExportCsv" data-ep-track="return_export" title="导出频扫曲线和当前试算的阻抗对比 CSV">导出曲线 CSV</button>
     <button type="button" class="btn btn-primary" id="btnGndRunScan" title="执行 2.5D 铜层 GND 频域扫描、噪声注入与多维耦合求解">运行频域与噪声扫描</button>
   </div>
 
@@ -69,7 +69,7 @@
           <div class="gnd-subtabs" id="gndConsoleTabs" role="tablist" aria-label="噪声端口分类">
             <button type="button" class="gnd-subtab active" data-gtab="aggressors" role="tab" aria-selected="true">攻击源注入 <span id="gndCntAgg" class="mono">0</span></button>
             <button type="button" class="gnd-subtab" data-gtab="victims" role="tab" aria-selected="false">敏感端探针 <span id="gndCntVic" class="mono">0</span></button>
-            <button type="button" class="gnd-subtab" data-gtab="decaps" role="tab" aria-selected="false">去耦电容 <span id="gndCntCap" class="mono">0</span></button>
+            <button type="button" class="gnd-subtab" data-gtab="decaps" role="tab" aria-selected="false">地孔与去耦 <span id="gndCntCap" class="mono">0</span></button>
           </div>
         </div>
         <div class="gnd-port-scroll" id="gndPortListHost"></div>
@@ -120,6 +120,7 @@
           <button type="button" class="btn btn-xs" id="btnGndJumpRes" title="跳转到平面反谐振峰频率">谐振峰</button>
         </div>
       </div>
+      <div class="gnd-preview-strip" id="gndReturnPreviewStrip" hidden></div>
       <div class="gnd-charts-host" id="gndChartsHost"></div>
       <div class="gnd-disclaimer">
         建模边界：2.5D 准静态分布 R(f)+jωL+jωC 铜层网格（含趋肤效应、过孔局部电感、去耦 ESR/ESL/C 与层间介质电容），适用于 DC~300 MHz 回流分布迁移、公共阻抗地弹与平面反谐振预筛查；不包含 3D 边缘辐射场与全波 S 参数签核。

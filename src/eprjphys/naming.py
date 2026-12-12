@@ -148,6 +148,8 @@ COMMANDS: tuple[CommandName, ...] = (
         "power", "heatmap", _BOTH, "Render the offline HTML heatmap report.",
         (("report",),), ("eprjphys_report",),
     ),
+    CommandName("power", "viastudy", _BOTH, "Preview via current sharing and DC voltage drop."),
+    CommandName("signal", "loopstudy", _BOTH, "Preview ground vias and decoupling changes."),
     # signal
     CommandName(
         "signal", "impedance", _BOTH, "Quasi-static Z0 / diff-pair impedance and skew scan.",

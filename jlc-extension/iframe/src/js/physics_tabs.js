@@ -451,6 +451,49 @@
     const whatIfHtml = state.whatIfResult
       ? renderComparisonCardHtml(state.whatIfResult, 'what_if')
       : '';
+    const dcStudyHtml = (() => {
+      const ds = state.dcViaStudyResult;
+      if (!ds) return '';
+      if (ds.rebuild_required) {
+        return (
+          '<div class="compare-card" id="dcViaStudyCard" style="margin-bottom:8px;border-left:3px solid var(--warn)">' +
+          '<div class="compare-card-head">' +
+          '<strong>过孔分流预览：需要完整重算</strong>' +
+          '<button type="button" class="btn btn-xs btn-ghost btn-clear-dcstudy">清除</button>' +
+          '</div>' +
+          '<div class="field-label" style="margin-top:4px">' + escapeHtml(ds.error || '该候选过孔超出固定晶格增量模型边界，请使用「先试算」。') + '</div>' +
+          '</div>'
+        );
+      }
+      if (!ds.ok) return '';
+      const addedStr = Array.isArray(ds.added_via_peak_a) && ds.added_via_peak_a.length
+        ? ds.added_via_peak_a.map((a, i) => 'V+' + (i + 1) + ': ' + fmtNum(a, 3) + ' A').join(' · ')
+        : '--';
+      const topExisting = Array.isArray(ds.existing_via_peak_a)
+        ? ds.existing_via_peak_a
+            .slice()
+            .sort((a, b) => Math.abs(b.delta_a || 0) - Math.abs(a.delta_a || 0))
+            .slice(0, 3)
+            .map((v) => v.via_id + ': ' + fmtNum(v.before_a, 2) + '→' + fmtNum(v.after_a, 2) + ' A')
+            .join(' · ')
+        : '';
+      return (
+        '<div class="compare-card" id="dcViaStudyCard" style="margin-bottom:8px;border-left:3px solid var(--accent)">' +
+        '<div class="compare-card-head">' +
+        '<strong>过孔分流预览 · ' + escapeHtml(ds.net || '') + ' (' + (ds.study_cache_hit ? '复用 LU 分解' : '首次分解') + ' · ' + fmtNum(ds.elapsed_ms, 1) + ' ms)</strong>' +
+        '<button type="button" class="btn btn-xs btn-ghost btn-clear-dcstudy">清除</button>' +
+        '</div>' +
+        '<div class="mono" style="margin-top:4px;font-size:12px">' +
+        '压降: <strong>' + fmtNum(ds.baseline_drop_mv, 2) + ' → ' + fmtNum(ds.updated_drop_mv, 2) + ' mV</strong>' +
+        ' (节省 ' + fmtNum(ds.saved_mv, 2) + ' mV / ' + fmtNum(ds.saved_pct, 1) + '%)' +
+        ' · 焦耳损耗: ' + fmtNum(ds.baseline_loss_w, 4) + ' → ' + fmtNum(ds.updated_loss_w, 4) + ' W' +
+        ' · 残差: ' + (ds.residual != null ? Number(ds.residual).toExponential(1) : '--') +
+        '</div>' +
+        '<div class="field-label mono" style="margin-top:3px">新增孔峰值电流: ' + escapeHtml(addedStr) +
+        (topExisting ? ' ｜ 原有过孔分流: ' + escapeHtml(topExisting) : '') + '</div>' +
+        '</div>'
+      );
+    })();
 
     const patchesTable = patches.length === 0
       ? EDS.EmptyState({ description: '当前网络暂无可自动添加的补孔建议。' })
@@ -555,6 +598,8 @@
       '<div class="patch-toolbar">' +
       '<span class="field-label">已选 <strong id="patchSelCount" class="patch-count">' + previewCount + '</strong> 项建议</span>' +
       '<span class="pane-head-actions">' +
+      '<button id="btnDcViaStudy" data-ep-track="dc_via_preview" class="btn" type="button"' + (state.txRunning || state.dcViaStudyRunning || !getSelectedCandidatePatches({ preview: true }).some((p) => !isWidenPatch(p)) ? ' disabled' : '') +
+      ' title="对比添加所选过孔前后的压降和电流分配，不修改 PCB">预览过孔分流</button>' +
       '<button id="btnWhatIf" class="btn" type="button"' + (state.txRunning || state.whatIfRunning || previewCount === 0 ? ' disabled' : '') +
       ' title="' + GLOSSARY.preview + '">先试算</button>' +
       '<button id="btnApplyTransaction" class="btn btn-amber" type="button"' + (state.txRunning || nativeCount === 0 || pendingConfirm ? ' disabled' : '') +
@@ -565,6 +610,7 @@
       '</div>' +
       applyConfirmHtml +
       compareHtml +
+      dcStudyHtml +
       whatIfHtml +
       drcHtml +
       patchesTable +
@@ -574,6 +620,13 @@
       '所有补孔修改均先运行嘉立创 EDA 原生 DRC 校验，若有新增错误会自动撤销；不支持高频趋肤效应、3D 全波辐射或风扇强迫风冷仿真。' +
       '</div>';
 
+    const btnDcStudy = $('btnDcViaStudy');
+    if (btnDcStudy) {
+      btnDcStudy.addEventListener('click', () => handleDcViaStudyPreview());
+    }
+    const btnStudy = $('btnDcViaStudy');
+    if (btnStudy) btnStudy.disabled = state.txRunning || state.dcViaStudyRunning ||
+      !getSelectedCandidatePatches({ preview: true }).some((p) => !isWidenPatch(p));
     const btnWi = $('btnWhatIf');
     if (btnWi) {
       btnWi.addEventListener('click', handleWhatIfPrecheck);
@@ -607,6 +660,12 @@
     body.querySelectorAll('.btn-export-html').forEach((b) => {
       b.addEventListener('click', handleExportComparisonHtml);
     });
+    body.querySelectorAll('.btn-clear-dcstudy').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.dcViaStudyResult = null;
+        renderRightPane();
+      });
+    });
     body.querySelectorAll('.btn-clear-whatif').forEach((b) => {
       b.addEventListener('click', () => {
         state.whatIfResult = null;
@@ -620,6 +679,8 @@
         const pid = chk.getAttribute('data-pid');
         if (chk.checked) state.selectedPatchIds.add(pid);
         else state.selectedPatchIds.delete(pid);
+        state.dcViaStudyResult = null;
+        if ($('dcViaStudyCard')) $('dcViaStudyCard').remove();
         if (state.whatIfResult) state.whatIfStale = true;
         if (state.patchApplyConfirmPending) {
           // Selection changed under an open confirmation: close it so the summary is never stale.

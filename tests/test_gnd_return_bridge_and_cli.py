@@ -12,12 +12,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from eprjphys.cli.main import main as cli_main
+from eprjphys.core.telemetry import TelemetryTracker
+from eprjphys.core.watermark import verify_structured_dict
 from eprjphys.demo import demo_board_bytes
 from eprjphys.mcp import server as mcp_server
 from eprjphys.server.http_bridge import create_bridge_server
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+
+    import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEMO_BOARD = REPO_ROOT / "src" / "eprjphys" / "demo" / "eprjphys_demo.epro2"
@@ -109,6 +113,172 @@ def test_http_bridge_gnd_return_identify_scan_and_cache() -> None:
         assert st_sc2 == 200 and scan_2["cache_hit"] is True
 
 
+def test_http_bridge_dc_via_study_and_return_study_preview(
+    tmp_path: Path, capsys: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[dict[str, Any]] = []
+
+    def capture(self: Any, event: str, **kwargs: Any) -> bool:
+        if event in {"cli.command", "mcp.tool_call", "bridge.request"}:
+            events.append(kwargs["properties"])
+        return True
+
+    monkeypatch.setattr(TelemetryTracker, "track", capture)
+    raw = demo_board_bytes()
+    with _running_bridge() as base_url:
+        st, inspected = _http_json(
+            f"{base_url}/api/v1/inspect?filename=demo.epro2",
+            method="POST",
+            body=raw,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        assert st == 200 and inspected["ok"] is True
+        token = inspected["board_token"]
+
+        # 1. DcViaStudy fast preview (cold build -> warm cache hit)
+        rails = inspected.get("rails") or []
+        rail_net = (
+            rails[0]["net"]
+            if rails and isinstance(rails[0], dict) and rails[0].get("net")
+            else (inspected.get("suggested_net") or "3V3")
+        )
+        dc_req = {
+            "board_token": token,
+            "net": rail_net,
+            "dx_mm": 0.5,
+            "ambient_temp_c": 25.0,
+            "candidate_vias": [],
+        }
+        st1, dc1 = _http_json(
+            f"{base_url}/api/v1/study/dc-via/preview",
+            method="POST",
+            body=json.dumps(dc_req).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st1 == 200
+        # Either ok (valid DC load case) or rebuild_required (if floating sinks on demo rail)
+        assert "study_cache_hit" in dc1
+        if dc1["ok"]:
+            assert dc1["study_cache_hit"] is False
+            assert dc1["saved_mv"] == 0.0
+            st2, dc2 = _http_json(
+                f"{base_url}/api/v1/study/dc-via/preview",
+                method="POST",
+                body=json.dumps(dc_req).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            assert st2 == 200 and dc2["ok"] is True
+            assert dc2["study_cache_hit"] is True
+
+        # 2. ReturnStudy full-band sweep preview (cold build -> warm cache hit)
+        st_id, ident = _http_json(
+            f"{base_url}/api/v1/gnd-return/identify",
+            method="POST",
+            body=json.dumps({"board_token": token}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_id == 200 and ident["ok"] is True
+        decaps = ident.get("decaps") or []
+        cap_edit = {decaps[0]["refdes"]: 22.0} if decaps else {}
+
+        # Use the dominant copper layer so ref/agg/vic share one GND island.
+        layers_info = ident.get("gnd_copper_layers") or []
+        best_layer = (
+            max(layers_info, key=lambda item: float(item.get("copper_area_mm2", 0.0)))["layer"]
+            if layers_info
+            else ident["reference_anchor"]["layer"]
+        )
+        ref = ident["reference_anchor"]
+        ret_req = {
+            "board_token": token,
+            "dx_mm": 2.0,
+            "n_points": 9,
+            "full_sweep": True,
+            "reference_point": {"layer": best_layer, "x_mm": ref["x_mm"], "y_mm": ref["y_mm"]},
+            "aggressors": [
+                {
+                    **ident["aggressors"][0],
+                    "layer": best_layer,
+                    "x_mm": ref["x_mm"] + 4.0,
+                    "y_mm": ref["y_mm"],
+                }
+            ],
+            "victims": [
+                {
+                    **ident["victims"][0],
+                    "layer": best_layer,
+                    "x_mm": ref["x_mm"] + 8.0,
+                    "y_mm": ref["y_mm"],
+                }
+            ],
+            "capacitance_nf": cap_edit,
+        }
+        sr1, r1 = _http_json(
+            f"{base_url}/api/v1/study/return/preview",
+            method="POST",
+            body=json.dumps(ret_req).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert sr1 == 200 and r1["ok"] is True, r1
+        assert r1["mode"] == "return_study_sweep"
+        assert r1["study_cache_hit"] is False
+        assert len(r1["frequencies_hz"]) >= 9
+        assert len(r1["updated_loop_mohm"]) == len(r1["frequencies_hz"])
+        assert r1["max_residual"] < 1e-8
+
+        # Second call with a different capacitance value hits cached ReturnStudy!
+        ret_req2 = dict(ret_req)
+        ret_req2["capacitance_nf"] = {decaps[0]["refdes"]: 0.0} if decaps else {}
+        sr2, r2 = _http_json(
+            f"{base_url}/api/v1/study/return/preview",
+            method="POST",
+            body=json.dumps(ret_req2).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert sr2 == 200 and r2["ok"] is True, r2
+        assert r2["study_cache_hit"] is True
+        assert r2["max_residual"] < 1e-8
+        assert verify_structured_dict(r2).surface == "ext_ui"
+        _, changed = _http_json(
+            f"{base_url}/api/v1/study/return/preview",
+            method="POST",
+            body=json.dumps({**ret_req, "ambient_temp_c": 45}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        assert changed["ok"] and not changed["study_cache_hit"]
+
+    for domain, action, request, metric in (
+        ("power", "viastudy", dc_req, "updated_drop_mv"),
+        ("signal", "loopstudy", ret_req, "updated_loop_mohm"),
+    ):
+        config = {k: v for k, v in request.items() if k != "board_token"}
+        cfg = tmp_path / "edits.json"
+        cfg.write_text(json.dumps(config), encoding="utf-8")
+        output = tmp_path / "preview.json"
+        assert (
+            cli_main(
+                [domain, action, str(DEMO_BOARD), "--config", str(cfg), "--out-json", str(output)]
+            )
+            == 0
+        )
+        cli = json.loads(capsys.readouterr().out)
+        assert cli == json.loads(output.read_text(encoding="utf-8"))
+        assert verify_structured_dict(cli).surface == "cli"
+        mcp = mcp_server.dispatch_tool(
+            f"eprjphys_{domain}_{action}", {"board_path": str(DEMO_BOARD), "config": config}
+        )
+        assert mcp["ok"] and mcp[metric] == cli[metric]
+        assert verify_structured_dict(mcp).surface == "mcp"
+        assert "board_token" not in mcp
+        assert any(e.get("action") == action for e in events)
+        assert any(e.get("tool") == f"eprjphys_{domain}_{action}" for e in events)
+
+    assert any(e.get("study_cache_hit") for e in events)
+    serialized = json.dumps(events)
+    for private in (str(DEMO_BOARD.name), token, rail_net, "capacitance_nf", "x_mm"):
+        assert private not in serialized
+
+
 def test_cli_and_mcp_signal_gndnoise(tmp_path: Path, capsys: Any) -> None:
     out_file = tmp_path / "gnd_scan.json"
     rc = cli_main(
@@ -150,6 +320,10 @@ def test_iframe_has_sidebar_gnd_workbench_and_valid_js() -> None:
         "const GndWorkbench",
         "/api/v1/gnd-return/identify",
         "/api/v1/gnd-return/scan",
+        "/api/v1/study/dc-via/preview",
+        "/api/v1/study/return/preview",
+        "btnDcViaStudy",
+        "gndReturnPreviewStrip",
         "exportCsv",
     ):
         assert marker in html, f"Missing marker in assembled iframe/index.html: {marker}"

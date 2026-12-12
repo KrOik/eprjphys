@@ -2880,6 +2880,9 @@ def bundle_to_compact_dict(
             "utilization": quantize_float(v.utilization, PREC_RATIO),
             "status": v.status,
         }
+        if v.field_loss_w is not None:
+            v_item["solved_loss_mw"] = v.field_loss_w * 1e3
+            v_item["field_connected"] = v.field_connected
         if v.recommended_additional_vias > 0:
             v_item["add_vias"] = int(v.recommended_additional_vias)
         via_items.append(v_item)
@@ -2926,6 +2929,16 @@ def bundle_to_compact_dict(
         "top_hotspots": hotspot_items,
         "via_check": via_compact,
     }
+    if ir.balance is not None:
+        data["dc_checks"] = {
+            "balance_passed": ir.balance.passed,
+            "load_complete": not ir.skipped_sinks,
+            "max_kcl_ua": ir.balance.max_node_imbalance_a * 1e6,
+            "port_error_ua": ir.balance.port_imbalance_a * 1e6,
+            "work_error_uw": ir.balance.work_error_w * 1e6,
+            "power_map_error_uw": ir.balance.power_map_error_w * 1e6,
+            "mesh_check": "local_roi" if getattr(bundle.roi_result, "rois", ()) else "unchecked",
+        }
     if dy_q != dx_q:
         data["dy_mm"] = dy_q
     if hotspots_omitted > 0:
@@ -2945,6 +2958,8 @@ def bundle_to_compact_dict(
         )
         et_block: dict[str, Any] = {
             "converged": cr.converged,
+            "boundary_converged": cr.thermal_result.boundary_converged,
+            "heat_balance_error_uw": cr.thermal_result.heat_balance_error_w * 1e6,
             "thermal_runaway_risk": cr.thermal_runaway_risk,
             "iterations": cr.iterations,
             "ambient_temp_c": quantize_float(cr.ambient_temp_c, PREC_TEMP_C),
@@ -3022,6 +3037,7 @@ def bundle_to_compact_dict(
             sort_key=crossing_sort_key,
         )
         rp_block: dict[str, Any] = {
+            "evidence": "geometry_only",
             "scanned_nets": len(rp.scanned_nets),
             "total_crossings": len(rp.crossings),
             "passed": rp.passed,

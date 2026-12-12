@@ -105,6 +105,7 @@ from eprjphys.core.telemetry import (
 from eprjphys.core.units import MIL_TO_MM
 from eprjphys.core.watermark import (
     build_frontend_watermark_spec,
+    seal_structured_dict,
 )
 from eprjphys.core.watermark import (
     build_payload as build_watermark_payload,
@@ -191,15 +192,21 @@ from eprjphys.server.ota import (
     is_loopback_host,
 )
 from eprjphys.solvers.dc_ir_25d import (
+    CachedDCIRModel,
     DcIr25DResult,
     ViaCurrentResult,
+    ViaSpec,
 )
+from eprjphys.solvers.field_operator import RebuildRequiredError
+from eprjphys.solvers.field_whatif import DcViaStudy, ReturnStudy
+from eprjphys.solvers.gnd_return import parse_gnd_scan_config
 from eprjphys.solvers.impedance import (
     BoardImpedanceReport,
     DiffPairCheck,
     ImpedanceTraceCheck,
     scan_board_impedance,
 )
+from eprjphys.solvers.mesh_25d import BoardDiscretization
 from eprjphys.solvers.plugin_contract import board_geometry_to_dict
 from eprjphys.solvers.return_path import (
     BoardReturnPathCrossing,
@@ -408,6 +415,10 @@ class CachedBoardEntry:
     intent_path: str | None = None
     last_bundles: dict[str, BoardAnalysisBundle] = field(default_factory=dict)
     last_patches: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    discretizations: dict[float, BoardDiscretization] = field(default_factory=dict)
+    dc_via_studies: dict[str, DcViaStudy] = field(default_factory=dict)
+    return_studies: dict[str, ReturnStudy] = field(default_factory=dict)
+    study_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 def _q0(val: float, decimals: int) -> float:
@@ -1583,11 +1594,7 @@ def _inspect_board_bytes(
         payload["workspace_error_detail"] = entry.workspace_error_detail
     else:
         payload["workspace"] = workspace_info
-    git_rev = (
-        detect_git_revision(entry.managed_board_path)
-        if entry.managed_board_path
-        else None
-    )
+    git_rev = detect_git_revision(entry.managed_board_path) if entry.managed_board_path else None
     if git_rev is None and entry.managed_workspace_root:
         git_rev = detect_git_revision(entry.managed_workspace_root)
     if git_rev is None:
@@ -4257,6 +4264,410 @@ class BridgeServer(ThreadingHTTPServer):
         )
 
 
+def _parse_study_via_specs(
+    raw_vias: Any,
+    *,
+    board: BoardGeometry,
+    default_net: str,
+) -> list[ViaSpec]:
+    if raw_vias is None:
+        return []
+    if not isinstance(raw_vias, list):
+        raise BridgeValidationError("Parameter 'candidate_vias' must be a list.")
+    copper_layers = [ly.name for ly in board.copper_layers()]
+    default_start = copper_layers[0] if copper_layers else "TopLayer"
+    default_end = copper_layers[-1] if len(copper_layers) >= 2 else default_start
+    specs: list[ViaSpec] = []
+    for idx, item in enumerate(raw_vias):
+        if not isinstance(item, Mapping):
+            raise BridgeValidationError(f"candidate_vias[{idx}] must be an object.")
+        if item.get("x_mm") is not None:
+            x_mm = _parse_finite_float(item.get("x_mm"), f"candidate_vias[{idx}].x_mm")
+        elif item.get("x_mil") is not None:
+            x_mm = _parse_finite_float(item.get("x_mil"), f"candidate_vias[{idx}].x_mil") * 0.0254
+        else:
+            raise BridgeValidationError(f"candidate_vias[{idx}] missing x_mm/x_mil.")
+        if item.get("y_mm") is not None:
+            y_mm = _parse_finite_float(item.get("y_mm"), f"candidate_vias[{idx}].y_mm")
+        elif item.get("y_mil") is not None:
+            y_mm = _parse_finite_float(item.get("y_mil"), f"candidate_vias[{idx}].y_mil") * 0.0254
+        else:
+            raise BridgeValidationError(f"candidate_vias[{idx}] missing y_mm/y_mil.")
+        if item.get("drill_mm") is not None:
+            drill_mm = _parse_finite_float(
+                item.get("drill_mm"),
+                f"candidate_vias[{idx}].drill_mm",
+                min_val=0.05,
+                max_val=10.0,
+            )
+        elif item.get("hole_mil") is not None:
+            drill_mm = (
+                _parse_finite_float(
+                    item.get("hole_mil"),
+                    f"candidate_vias[{idx}].hole_mil",
+                    min_val=2.0,
+                    max_val=400.0,
+                )
+                * 0.0254
+            )
+        else:
+            drill_mm = 0.3
+        if item.get("pad_mm") is not None:
+            pad_mm = _parse_finite_float(
+                item.get("pad_mm"), f"candidate_vias[{idx}].pad_mm", min_val=0.0, max_val=20.0
+            )
+        elif item.get("diameter_mil") is not None:
+            pad_mm = (
+                _parse_finite_float(
+                    item.get("diameter_mil"),
+                    f"candidate_vias[{idx}].diameter_mil",
+                    min_val=0.0,
+                    max_val=800.0,
+                )
+                * 0.0254
+            )
+        else:
+            pad_mm = max(drill_mm * 2.0, 0.6)
+        start_layer = str(item.get("start_layer") or default_start).strip() or default_start
+        end_layer = str(item.get("end_layer") or default_end).strip() or default_end
+        net = str(item.get("net") or default_net).strip() or default_net
+        via_id = str(item.get("via_id") or item.get("patch_id") or f"cand_{idx + 1}").strip()
+        specs.append(
+            ViaSpec(
+                x_mm=x_mm,
+                y_mm=y_mm,
+                drill_mm=drill_mm,
+                start_layer=start_layer,
+                end_layer=end_layer,
+                pad_mm=pad_mm,
+                via_id=via_id,
+                net=net,
+            )
+        )
+    return specs
+
+
+def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    target_net, srcs, snks, voltage_v, current_a = _resolve_cached_rail_inputs(entry, data)
+    dx_mm = _parse_finite_float(
+        data.get("dx_mm", 0.5), "dx_mm", min_val=MIN_DX_MM, max_val=MAX_DX_MM
+    )
+    ambient_temp_c = _parse_finite_float(
+        data.get("ambient_temp_c", 25.0),
+        "ambient_temp_c",
+        min_val=MIN_AMBIENT_TEMP_C,
+        max_val=MAX_AMBIENT_TEMP_C,
+    )
+
+    raw_vias: list[dict[str, Any]] = []
+    if data.get("candidate_vias") is not None:
+        if not isinstance(data.get("candidate_vias"), list):
+            raise BridgeValidationError("Parameter 'candidate_vias' must be a list.")
+        raw_vias.extend(data["candidate_vias"])
+    if data.get("patch_ids") is not None:
+        if not isinstance(data.get("patch_ids"), list):
+            raise BridgeValidationError("Parameter 'patch_ids' must be a list of strings.")
+        wanted = {str(pid).strip() for pid in data["patch_ids"] if str(pid).strip()}
+        for p_item in entry.last_patches.get(target_net) or []:
+            pid = str(p_item.get("patch_id") or "").strip()
+            if pid in wanted and p_item.get("native_supported"):
+                raw_vias.append(dict(p_item))
+
+    via_specs = _parse_study_via_specs(raw_vias, board=entry.board, default_net=target_net)
+
+    key_obj = {
+        "net": target_net,
+        "dx_mm": dx_mm,
+        "temp_c": ambient_temp_c,
+        "srcs": sorted(srcs),
+        "snks": sorted(snks),
+        "v": voltage_v,
+        "i": current_a,
+    }
+    study_key = hashlib.sha256(
+        json.dumps(key_obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:24]
+
+    study_cache_hit = False
+    try:
+        with entry.study_lock:
+            study = entry.dc_via_studies.get(study_key)
+            if study is not None:
+                study_cache_hit = True
+            else:
+                grid = entry.discretizations.get(dx_mm)
+                if grid is None:
+                    if len(entry.discretizations) >= 4:
+                        entry.discretizations.pop(next(iter(entry.discretizations)))
+                    grid = BoardDiscretization(entry.board, dx_mm=dx_mm)
+                    entry.discretizations[dx_mm] = grid
+                model = CachedDCIRModel.from_board(
+                    entry.board,
+                    net=target_net,
+                    source_refs=srcs,
+                    sink_refs=snks,
+                    v_source=voltage_v,
+                    total_current_a=current_a,
+                    dx_mm=dx_mm,
+                    discretization=grid,
+                )
+                study = DcViaStudy(model, target_net, temp_c=ambient_temp_c)
+                if len(entry.dc_via_studies) >= 6:
+                    entry.dc_via_studies.pop(next(iter(entry.dc_via_studies)))
+                entry.dc_via_studies[study_key] = study
+            trial = study.preview(via_specs)
+    except RebuildRequiredError as exc:
+        payload = {
+            "ok": False,
+            "mode": "dc_via_study",
+            "rebuild_required": True,
+            "error_code": "REBUILD_REQUIRED",
+            "error": str(exc),
+            "board_token": entry.board_token,
+            "net": target_net,
+            "study_cache_hit": study_cache_hit,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1e3, 3),
+        }
+        return payload
+
+    saved_pct = (
+        (trial.saved_mv / trial.baseline_drop_mv) * 100.0 if trial.baseline_drop_mv > 1e-12 else 0.0
+    )
+    payload = {
+        "ok": True,
+        "mode": "dc_via_study",
+        "rebuild_required": False,
+        "board_token": entry.board_token,
+        "net": target_net,
+        "dx_mm": dx_mm,
+        "temp_c": ambient_temp_c,
+        "study_cache_hit": study_cache_hit,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1e3, 3),
+        "candidate_count": len(via_specs),
+        "baseline_drop_mv": round(trial.baseline_drop_mv, 4),
+        "updated_drop_mv": round(trial.updated_drop_mv, 4),
+        "saved_mv": round(trial.saved_mv, 4),
+        "saved_pct": round(saved_pct, 2),
+        "baseline_loss_w": round(trial.baseline_loss_w, 6),
+        "updated_loss_w": round(trial.updated_loss_w, 6),
+        "added_via_peak_a": [round(float(a), 4) for a in trial.added_via_peak_a],
+        "existing_via_peak_a": [
+            {
+                "via_id": vid,
+                "before_a": round(float(before), 4),
+                "after_a": round(float(after), 4),
+                "delta_a": round(float(after - before), 4),
+            }
+            for vid, before, after in trial.existing_via_peak_a
+        ],
+        "residual": float(trial.residual),
+    }
+    return payload
+
+
+def _preview_return(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    cfg = parse_gnd_scan_config(data)
+    if "full_sweep" in data and not isinstance(data["full_sweep"], bool):
+        raise BridgeValidationError("full_sweep must be a boolean.")
+    full_sweep = bool(data.get("full_sweep", data.get("frequency_hz") is None))
+    single_freq: float | None = None
+    if not full_sweep:
+        single_freq = _parse_finite_float(
+            data.get("frequency_hz"), "frequency_hz", min_val=1.0, max_val=1.0e11
+        )
+    raw_freqs = data.get("frequencies_hz")
+    explicit_freqs: tuple[float, ...] | None = None
+    if raw_freqs is not None:
+        if not full_sweep or (isinstance(raw_freqs, list) and len(raw_freqs) > 81):
+            raise BridgeValidationError("frequencies_hz requires a sweep with at most 81 points.")
+        if not isinstance(raw_freqs, list) or not raw_freqs:
+            raise BridgeValidationError("Parameter 'frequencies_hz' must be a non-empty list.")
+        explicit_freqs = tuple(
+            _parse_finite_float(f, f"frequencies_hz[{i}]", min_val=0.0, max_val=1.0e11)
+            for i, f in enumerate(raw_freqs)
+        )
+
+    # Parse capacitance edits (accepts capacitance_f in Farads and/or capacitance_nf in nF).
+    cap_changes: dict[str, float] = {}
+    raw_cap_f = data.get("capacitance_f")
+    if raw_cap_f is not None:
+        if not isinstance(raw_cap_f, Mapping):
+            raise BridgeValidationError("Parameter 'capacitance_f' must be an object.")
+        for ref, val in raw_cap_f.items():
+            cap_changes[str(ref).strip()] = _parse_finite_float(
+                val, f"capacitance_f[{ref}]", min_val=0.0
+            )
+    raw_cap_nf = data.get("capacitance_nf")
+    if raw_cap_nf is not None:
+        if not isinstance(raw_cap_nf, Mapping):
+            raise BridgeValidationError("Parameter 'capacitance_nf' must be an object.")
+        for ref, val in raw_cap_nf.items():
+            cap_changes[str(ref).strip()] = (
+                _parse_finite_float(val, f"capacitance_nf[{ref}]", min_val=0.0) * 1.0e-9
+            )
+
+    key_obj = {
+        "config": asdict(cfg),
+        "full_sweep": full_sweep,
+        "single_freq": single_freq,
+        "explicit_freqs": explicit_freqs,
+    }
+    study_key = hashlib.sha256(
+        json.dumps(key_obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:24]
+
+    study_cache_hit = False
+    try:
+        with entry.study_lock:
+            study = entry.return_studies.get(study_key)
+            if study is not None:
+                study_cache_hit = True
+            else:
+                if full_sweep:
+                    study = ReturnStudy.for_sweep(
+                        entry.board,
+                        cfg,
+                        frequencies_hz=explicit_freqs,
+                    )
+                else:
+                    assert single_freq is not None
+                    study = ReturnStudy(entry.board, single_freq, cfg)
+                if len(entry.return_studies) >= 4:
+                    entry.return_studies.pop(next(iter(entry.return_studies)))
+                entry.return_studies[study_key] = study
+
+            if not study.aggressor_ids:
+                raise BridgeValidationError("Enable at least one aggressor for a return preview.")
+            via_specs = _parse_study_via_specs(
+                data.get("candidate_vias"),
+                board=entry.board,
+                default_net=study.gnd_net,
+            )
+            if full_sweep:
+                sweep = study.preview_sweep(
+                    capacitance_f=cap_changes or None,
+                    vias=via_specs,
+                )
+            else:
+                one = study.preview(
+                    capacitance_f=cap_changes or None,
+                    vias=via_specs,
+                )
+                sweep = None
+    except RebuildRequiredError as exc:
+        payload = {
+            "ok": False,
+            "mode": "return_study_sweep" if full_sweep else "return_study_single",
+            "rebuild_required": True,
+            "error_code": "REBUILD_REQUIRED",
+            "error": str(exc),
+            "board_token": entry.board_token,
+            "gnd_net": cfg.gnd_net or "",
+            "study_cache_hit": study_cache_hit,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1e3, 3),
+        }
+        return payload
+
+    if sweep is not None:
+        base_loop_mohm = [round(float(abs(z) * 1e3), 4) for z in sweep.baseline_loop_ohm[:, 0]]
+        upd_loop_mohm = [round(float(abs(z) * 1e3), 4) for z in sweep.updated_loop_ohm[:, 0]]
+        saved_loop_mohm = [
+            round(float(b - u), 4) for b, u in zip(base_loop_mohm, upd_loop_mohm, strict=True)
+        ]
+        if sweep.baseline_transfer_ohm.shape[1] > 0:
+            base_tr_mohm = [
+                round(float(np.max(np.abs(sweep.baseline_transfer_ohm[fi, :, 0])) * 1e3), 4)
+                for fi in range(len(sweep.frequencies_hz))
+            ]
+            upd_tr_mohm = [
+                round(float(np.max(np.abs(sweep.updated_transfer_ohm[fi, :, 0])) * 1e3), 4)
+                for fi in range(len(sweep.frequencies_hz))
+            ]
+            per_victim = {
+                vid: {
+                    "baseline_mohm": [
+                        round(float(abs(z) * 1e3), 4) for z in sweep.baseline_transfer_ohm[:, vi, 0]
+                    ],
+                    "updated_mohm": [
+                        round(float(abs(z) * 1e3), 4) for z in sweep.updated_transfer_ohm[:, vi, 0]
+                    ],
+                }
+                for vi, vid in enumerate(sweep.victim_ids)
+            }
+        else:
+            base_tr_mohm = []
+            upd_tr_mohm = []
+            per_victim = {}
+
+        peak_before = max(base_loop_mohm) if base_loop_mohm else 0.0
+        peak_after = max(upd_loop_mohm) if upd_loop_mohm else 0.0
+        payload = {
+            "ok": True,
+            "mode": "return_study_sweep",
+            "rebuild_required": False,
+            "board_token": entry.board_token,
+            "gnd_net": study.gnd_net,
+            "candidate_count": len(via_specs),
+            "study_cache_hit": study_cache_hit,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1e3, 3),
+            "frequencies_hz": [round(f, 3) for f in sweep.frequencies_hz],
+            "aggressor_ids": list(sweep.aggressor_ids),
+            "preview_aggressor_id": sweep.aggressor_ids[0],
+            "victim_ids": list(sweep.victim_ids),
+            "decap_refdes": list(study.decap_refdes),
+            "baseline_loop_mohm": base_loop_mohm,
+            "updated_loop_mohm": upd_loop_mohm,
+            "saved_loop_mohm": saved_loop_mohm,
+            "baseline_transfer_mohm": base_tr_mohm,
+            "updated_transfer_mohm": upd_tr_mohm,
+            "per_victim_transfer_mohm": per_victim,
+            "peak_before_mohm": round(peak_before, 4),
+            "peak_after_mohm": round(peak_after, 4),
+            "peak_saved_mohm": round(peak_before - peak_after, 4),
+            "max_residual": float(sweep.max_residual),
+        }
+    else:
+        assert one is not None
+        b0 = float(abs(one.baseline_loop_ohm[0]) * 1e3)
+        u0 = float(abs(one.updated_loop_ohm[0]) * 1e3)
+        payload = {
+            "ok": True,
+            "mode": "return_study_single",
+            "rebuild_required": False,
+            "board_token": entry.board_token,
+            "gnd_net": study.gnd_net,
+            "candidate_count": len(via_specs),
+            "study_cache_hit": study_cache_hit,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1e3, 3),
+            "frequencies_hz": [round(one.frequency_hz, 3)],
+            "aggressor_ids": list(one.aggressor_ids),
+            "preview_aggressor_id": one.aggressor_ids[0],
+            "victim_ids": list(one.victim_ids),
+            "decap_refdes": list(study.decap_refdes),
+            "baseline_loop_mohm": [round(b0, 4)],
+            "updated_loop_mohm": [round(u0, 4)],
+            "saved_loop_mohm": [round(b0 - u0, 4)],
+            "baseline_transfer_mohm": (
+                [round(float(np.max(np.abs(one.baseline_transfer_ohm[:, 0])) * 1e3), 4)]
+                if len(one.victim_ids) > 0
+                else []
+            ),
+            "updated_transfer_mohm": (
+                [round(float(np.max(np.abs(one.updated_transfer_ohm[:, 0])) * 1e3), 4)]
+                if len(one.victim_ids) > 0
+                else []
+            ),
+            "peak_before_mohm": round(b0, 4),
+            "peak_after_mohm": round(u0, 4),
+            "peak_saved_mohm": round(b0 - u0, 4),
+            "max_residual": float(one.residual),
+        }
+
+    return payload
+
+
 class _BridgeRequestHandler(BaseHTTPRequestHandler):
     server: BridgeServer
 
@@ -4761,9 +5172,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 obs_result = self._handle_telemetry_ingest(body)
                 if obs_result.get("ok") is False:
                     obs_status = "failed"
-                    obs_error_code = str(
-                        obs_result.get("error_code") or "TELEMETRY_INVALID_BATCH"
-                    )
+                    obs_error_code = str(obs_result.get("error_code") or "TELEMETRY_INVALID_BATCH")
                 return
 
             if path == "/api/v1/telemetry/config":
@@ -4838,9 +5247,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                         "applied_patches_bucket": bucket_count(
                             payload.get("applied_patches_count")
                         ),
-                        "widened_traces_bucket": bucket_count(
-                            payload.get("widened_traces_count")
-                        ),
+                        "widened_traces_bucket": bucket_count(payload.get("widened_traces_count")),
                     }
                 return
 
@@ -4884,6 +5291,23 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     telemetry_props = {
                         "cache_hit": bool(payload.get("cache_hit", False)),
                     }
+                return
+
+            if path in {"/api/v1/study/dc-via/preview", "/api/v1/study/return/preview"}:
+                dc = path == "/api/v1/study/dc-via/preview"
+                stage = "dc_via_study_preview" if dc else "return_study_preview"
+                with self.server.track_active_request(), collector.span(stage):
+                    payload = self._handle_study_preview(body, dc=dc)
+                    if not payload["ok"]:
+                        obs_status = "failed"
+                        obs_error_code = payload["error_code"]
+                    telemetry_props = {
+                        "study_cache_hit": bool(payload["study_cache_hit"]),
+                        "rebuild_required": bool(payload["rebuild_required"]),
+                        "candidates_bucket": bucket_count(payload.get("candidate_count", 0)),
+                        "frequencies_bucket": bucket_count(len(payload.get("frequencies_hz", []))),
+                    }
+                    obs_result = {"ok": payload["ok"], **telemetry_props}
                 return
 
             if path in {"/api/v1/recheck", "/api/recheck"}:
@@ -5741,9 +6165,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             data.get("filename") if "filename" in data else self.headers.get("X-Filename")
         )
         filename = (
-            filename_raw.strip()
-            if isinstance(filename_raw, str) and filename_raw.strip()
-            else None
+            filename_raw.strip() if isinstance(filename_raw, str) and filename_raw.strip() else None
         )
         include_pcb_parity = bool(data.get("include_pcb_parity", True))
         include_unconnected = bool(data.get("include_unconnected", True))
@@ -5900,9 +6322,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 "job_id": job["job_id"],
                 "status": job["status"],
                 "progress": (
-                    dict(job["progress"])
-                    if isinstance(job["progress"], dict)
-                    else job["progress"]
+                    dict(job["progress"]) if isinstance(job["progress"], dict) else job["progress"]
                 ),
                 "report": job["report"],
                 "provenance": job["provenance"],
@@ -6008,6 +6428,18 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 board_token=tok_clean,
                 geometry_hash=gh_clean,
             )
+        else:
+            # Clear cached interactive field studies on matching board entries.
+            with self.server.board_cache._lock:
+                for b_entry in self.server.board_cache._entries.values():
+                    if tok_clean is not None and b_entry.board_token != tok_clean:
+                        continue
+                    if gh_clean is not None and b_entry.geometry_hash != gh_clean:
+                        continue
+                    with b_entry.study_lock:
+                        b_entry.dc_via_studies.clear()
+                        b_entry.return_studies.clear()
+                        b_entry.discretizations.clear()
 
         payload = {
             "ok": True,
@@ -6182,6 +6614,22 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             "board_token": entry.board_token,
             **result,
         }
+        self._send_json(HTTPStatus.OK, payload)
+        return payload
+
+    def _handle_study_preview(self, body: bytes, *, dc: bool) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        with self._maybe_enforce_session_routing(data), self.server.solve_semaphore:
+            result = _preview_dc_via(entry, data) if dc else _preview_return(entry, data)
+        payload = seal_structured_dict(
+            result,
+            build_watermark_payload(
+                surface="ext_ui",
+                install_fp=self.server.telemetry_tracker.config.install_fp,
+                build_stamp=self.server.build_info.get("build_stamp", ""),
+            ),
+        )
         self._send_json(HTTPStatus.OK, payload)
         return payload
 

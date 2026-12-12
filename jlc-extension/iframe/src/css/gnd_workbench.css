@@ -269,6 +269,47 @@
   font-size: var(--fs-meta);
 }
 
+.gnd-preview-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--accent);
+  font-size: var(--fs-meta);
+  flex-shrink: 0;
+}
+
+.gnd-preview-strip.is-warn {
+  border-left-color: var(--warn);
+}
+
+.gnd-decap-edit-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.gnd-decap-edit-row input[type="number"] {
+  width: 68px;
+  height: 22px;
+  padding: 0 4px;
+  font-size: var(--fs-meta);
+  font-family: var(--font-mono);
+}
+
+.gnd-via-preview-box {
+  margin-top: 6px;
+  padding: 6px;
+  border: 1px dashed var(--border-subtle);
+  border-radius: 4px;
+  background: var(--bg-toolbar);
+}
+
 /* 2D GND Copper Field Map (Bottom Left) */
 .gnd-map-pane {
   flex: 1 1 46%;

@@ -161,6 +161,74 @@
     }
   }
 
+  async function handleDcViaStudyPreview(customVias) {
+    if (state.txRunning || state.dcViaStudyRunning) return;
+    if (!state.boardToken || !state.analysis) {
+      showBanner('请先完成一次电源检查，再进行 过孔分流预览。', 'warn');
+      return;
+    }
+    const viaPatches = getSelectedCandidatePatches({ preview: true }).filter((p) => !isWidenPatch(p));
+    const candidateVias = Array.isArray(customVias) && customVias.length > 0
+      ? customVias
+      : buildCandidateViaPayload(viaPatches);
+    if (candidateVias.length === 0) {
+      showBanner('请勾选至少 1 个过孔补丁后再预览。', 'warn');
+      return;
+    }
+    const net = (state.analysis.summary && state.analysis.summary.net) || $('railSelect').value;
+    const voltageV = parseFloat($('inputVoltage').value) || 3.3;
+    const currentA = parseFloat($('inputCurrent').value) || 1.0;
+    const dxMm = parseFloat($('dxSelect').value) || 0.5;
+    const overrides = getActiveBoundaryOverrides(net);
+
+    const analysis = state.analysis;
+    state.dcViaStudyRunning = true;
+    state.activeBusyTasks += 1;
+    updatePatchSelectionToolbarInPlace();
+    try {
+      const reqPayload = Object.assign(
+        {
+          board_token: state.boardToken,
+          net,
+          voltage_v: voltageV,
+          current_a: currentA,
+          dx_mm: dxMm,
+          ambient_temp_c: 25.0,
+          candidate_vias: candidateVias,
+        },
+        overrides
+      );
+      const data = await bridgeRequest('/api/v1/study/dc-via/preview', 'POST', reqPayload);
+      if (analysis !== state.analysis || reqPayload.board_token !== state.boardToken) return;
+      if (!customVias) {
+        const selected = getSelectedCandidatePatches({ preview: true }).filter((p) => !isWidenPatch(p));
+        if (selected.length !== viaPatches.length || selected.some((p, i) => p.patch_id !== viaPatches[i].patch_id)) return;
+      }
+      state.dcViaStudyResult = data;
+      if (data && data.rebuild_required) {
+        showBanner(
+          '当前修改超出固定晶格增量预览范围（' + (data.error || '需完整重算') + '），请使用「先试算」执行完整重建。',
+          'warn'
+        );
+      } else if (data && data.ok) {
+        const hitTag = data.study_cache_hit ? '复用分解' : '首次分解';
+        showBanner(
+          '过孔分流预览（' + hitTag + ' · ' + fmtNum(data.elapsed_ms, 1) + ' ms）：压降 ' +
+            fmtNum(data.baseline_drop_mv, 2) + ' → ' + fmtNum(data.updated_drop_mv, 2) +
+            ' mV（节省 ' + fmtNum(data.saved_mv, 2) + ' mV），未修改 PCB。',
+          'ok'
+        );
+      }
+      renderRightPane();
+    } catch (err) {
+      showErrorBanner(err, '过孔分流预览失败');
+    } finally {
+      state.dcViaStudyRunning = false;
+      state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
+      updatePatchSelectionToolbarInPlace();
+    }
+  }
+
   async function runPostPatchAutoRecheck(beforeSnap, appliedEntries, opts) {
     const o = opts || {};
     if (!beforeSnap || !canLocateBoardInEda()) return false;
@@ -219,6 +287,7 @@
       comparison: rec.comparison || null,
       applied_patches: appliedEntries || beforeSnap.appliedPatches || [],
     };
+    state.dcViaStudyResult = null;
     state.whatIfResult = null;
     state.whatIfStale = false;
 

@@ -35,6 +35,7 @@ from eprjphys.solvers.dc_ir_core import (
     resolve_board_terminals,
     solve_dc_ir_25d,
 )
+from eprjphys.solvers.mesh_25d import BoardDiscretization
 from eprjphys.solvers.roi_zoom import (
     RoiBcMode,
     RoiBox,
@@ -69,6 +70,7 @@ def solve_dc_ir_from_board(
     auto_coarsen: bool = False,
     solver: str = "auto",
     ignore_disconnected_sinks: bool = False,
+    discretization: BoardDiscretization | None = None,
     refine_hotspots: bool = False,
     roi_dx_mm: float | None = None,
     max_rois: int = 3,
@@ -81,6 +83,7 @@ def solve_dc_ir_from_board(
     omitted) and optional 2-level hotspot ROI local refinement (`refine_hotspots=True`).
     """
     model = CachedDCIRModel.from_board(
+        discretization=discretization,
         board=board,
         net=net,
         sources=sources,

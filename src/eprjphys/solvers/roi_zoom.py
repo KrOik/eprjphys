@@ -8,8 +8,6 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import numpy as np
-from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import connected_components
 
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.units import CU_ALPHA_20C, mm_to_m
@@ -25,6 +23,8 @@ from eprjphys.solvers.dc_ir_core import (
     build_board_layer_specs,
     resolve_board_terminals,
 )
+from eprjphys.solvers.field_operator import DirichletPattern
+from eprjphys.solvers.mesh_25d import CopperMesh, EmptyCopperError
 
 RoiBcMode = Literal["flux_matched", "dirichlet"]
 
@@ -69,9 +69,30 @@ class RoiSubmodelResult:
     fine_result: DcIr25DResult
     hotspots: list[CurrentHotspot]
 
+    @property
+    def refinement_reasons(self) -> tuple[str, ...]:
+        """Local changes are resolution indicators, not certified global error bounds."""
+        reasons = []
+        if not np.isfinite(self.fine_result.residual_norm) or self.fine_result.residual_norm > 1e-8:
+            reasons.append("linear_residual")
+        for name, a, b, rel, absolute in (
+            ("drop_mv", self.coarse_roi_drop_mv, self.fine_roi_drop_mv, 0.05, 0.01),
+            ("peak_j", self.coarse_peak_j_a_per_mm2, self.fine_peak_j_a_per_mm2, 0.1, 0.01),
+            ("loss_w", self.coarse_joule_power_w, self.fine_joule_power_w, 0.05, 1e-9),
+        ):
+            if not (
+                math.isfinite(a)
+                and math.isfinite(b)
+                and math.isclose(a, b, rel_tol=rel, abs_tol=absolute)
+            ):
+                reasons.append(name)
+        return tuple(reasons)
+
     def to_summary_dict(self) -> dict[str, Any]:
         return {
             "roi_index": self.roi_index,
+            "refine_again": bool(self.refinement_reasons),
+            "refinement_reasons": list(self.refinement_reasons),
             "bounds_mm": [
                 round(self.roi_box.xmin_mm, 3),
                 round(self.roi_box.ymin_mm, 3),
@@ -103,10 +124,12 @@ class RoiRefinedIrResult:
     refined_peak_j_a_per_mm2: float
     dx_coarse_mm: float
     dx_fine_mm: float
+    unresolved_indices: tuple[int, ...] = ()
 
     def to_summary_dict(self) -> dict[str, Any]:
         return {
             "roi_count": len(self.rois),
+            "unresolved_indices": list(self.unresolved_indices),
             "dx_coarse_mm": round(self.dx_coarse_mm, 4),
             "dx_fine_mm": round(self.dx_fine_mm, 4),
             "coarse_max_ir_drop_mv": round(self.coarse_max_ir_drop_mv, 3),
@@ -279,9 +302,7 @@ def select_hotspot_rois(
             candidates.append(rb)
 
     merged = _merge_boxes(candidates, gap_mm=0.5 * step_c)
-    merged.sort(
-        key=lambda b: (-b.coarse_peak_j_a_per_mm2, b.xmin_mm, b.ymin_mm)
-    )
+    merged.sort(key=lambda b: (-b.coarse_peak_j_a_per_mm2, b.xmin_mm, b.ymin_mm))
     return merged[:max_rois]
 
 
@@ -406,6 +427,7 @@ def _solve_single_roi(
     top_n_hotspots: int,
     solver: str,
     bc_mode: RoiBcMode,
+    max_grid_cells: int,
 ) -> RoiSubmodelResult | None:
     """Build and solve a refined local 2.5D FVM submodel on *roi_box*."""
     # Snap ROI bounds cleanly to coarse cell faces so coarse boundary flux crossings align!
@@ -477,59 +499,28 @@ def _solve_single_roi(
     # Re-adjust dfx/dfy slightly so fine grid aligns EXACTLY with snapped_box bounds.
     dfx = snapped_box.width_mm / float(nx_f)
     dfy = snapped_box.height_mm / float(ny_f)
-    xs_f = snapped_box.xmin_mm + (np.arange(nx_f, dtype=np.float64) + 0.5) * dfx
-    ys_f = snapped_box.ymin_mm + (np.arange(ny_f, dtype=np.float64) + 0.5) * dfy
-
-    # Rasterize copper on fine grid without coarse-grid supercover width bloat:
-    # _rasterize_geometry preserves true polygon/buffered-trace width; supercover only
-    # fills centerlines (which lie strictly inside buffered trace polygons when width >= dfx).
-    from shapely.geometry import Polygon
-    from shapely.ops import unary_union
-
-    from eprjphys.solvers.dc_ir_core import (
-        _extract_polygonal,
-        _rasterize_geometry,
-        _rasterize_part_boxes,
-        _rasterize_trace_supercover,
-        _to_polygon_geom,
-        _trace_to_polygon,
-    )
-
-    layer_names = tuple(spec.name for spec in layer_specs)
-    layer_index = {name: i for i, name in enumerate(layer_names)}
-    thicknesses_m = np.array([spec.thickness_m for spec in layer_specs], dtype=np.float64)
-    layer_z_mm = coarse_result.layer_z_mm
-
-    copper_mask = np.zeros((n_layers, ny_f, nx_f), dtype=bool)
-    small_x = 2.0 * dfx
-    small_y = 2.0 * dfy
-    for l_i, spec in enumerate(layer_specs):
-        parts = []
-        raw_polys = []
-        for p in spec.polygons:
-            g = _to_polygon_geom(p)
-            if not g.is_empty:
-                parts.append(g)
-                raw_polys.append(g)
-        for tr in spec.traces:
-            g = _trace_to_polygon(tr, cap_style="round")
-            if not g.is_empty:
-                parts.append(g)
-        geom = _extract_polygonal(unary_union(parts)) if parts else Polygon()
-        if not geom.is_empty:
-            copper_mask[l_i] = _rasterize_geometry(geom, xs_f, ys_f, dfx, dfy)
-        for p_geom in raw_polys:
-            p_minx, p_miny, p_maxx, p_maxy = p_geom.bounds
-            if (p_maxx - p_minx) < small_x or (p_maxy - p_miny) < small_y:
-                _rasterize_part_boxes(p_geom, copper_mask[l_i], xs_f, ys_f, dfx, dfy)
-        if spec.traces:
-            for tr in spec.traces:
-                # Only apply centerline supercover for ultra-thin traces narrower than fine cell.
-                if tr.width_mm < max(dfx, dfy):
-                    _rasterize_trace_supercover(tr, copper_mask[l_i], xs_f, ys_f, dfx, dfy)
-
-    if not np.any(copper_mask):
+    try:
+        mesh = CopperMesh.from_specs(
+            layer_specs,
+            net_vias,
+            dx_mm=dfx,
+            dy_mm=dfy,
+            bounds_mm=(
+                snapped_box.xmin_mm,
+                snapped_box.ymin_mm,
+                snapped_box.xmax_mm,
+                snapped_box.ymax_mm,
+            ),
+            default_board_thickness_mm=default_board_thickness_mm,
+            max_grid_cells=max_grid_cells,
+        )
+    except EmptyCopperError:
         return None
+    xs_f, ys_f = mesh.x_coords_mm, mesh.y_coords_mm
+    layer_names = mesh.layer_names
+    layer_index = {name: i for i, name in enumerate(layer_names)}
+    thicknesses_m, layer_z_mm = mesh.thicknesses_m, mesh.layer_z_mm
+    copper_mask = mesh.copper_mask
 
     # Compute local temperature field on fine grid.
     if np.ndim(temp_c) == 0:
@@ -539,12 +530,8 @@ def _solve_single_roi(
     else:
         temp_coarse_arr = np.asarray(temp_c, dtype=np.float64)
         # Nearest-neighbor sample coarse temperature onto fine grid.
-        r_map = np.clip(
-            np.floor((ys_f - y0_grid) / dy_c).astype(np.int64), 0, ny_c - 1
-        )
-        c_map = np.clip(
-            np.floor((xs_f - x0_grid) / dx_c).astype(np.int64), 0, nx_c - 1
-        )
+        r_map = np.clip(np.floor((ys_f - y0_grid) / dy_c).astype(np.int64), 0, ny_c - 1)
+        c_map = np.clip(np.floor((xs_f - x0_grid) / dx_c).astype(np.int64), 0, nx_c - 1)
         temp_fine = temp_coarse_arr[:, r_map, :][:, :, c_map].astype(np.float64)
 
     # Extract exact coarse boundary face fluxes crossing the 4 snapped ROI boundaries!
@@ -646,8 +633,10 @@ def _solve_single_roi(
         s1 = float(sigma_c[l_i, r_in, c_in])
         s2 = float(sigma_c[l_i, r_out, c_out])
         s_harm = (2.0 * s1 * s2) / (s1 + s2)
-        g_face = s_harm * float(thicknesses_m[l_i]) * (
-            (dy_c_m / dx_c_m) if is_x_face else (dx_c_m / dy_c_m)
+        g_face = (
+            s_harm
+            * float(thicknesses_m[l_i])
+            * ((dy_c_m / dx_c_m) if is_x_face else (dx_c_m / dy_c_m))
         )
         scale = coarse_result.conductance_scale
         if scale is not None:
@@ -743,116 +732,14 @@ def _solve_single_roi(
             return None
 
     # Build fine-grid FVM topology & solve directly (with exact Dirichlet + Neumann BCs).
-    copper_coords = np.argwhere(copper_mask)
+    copper_coords, cell_id = mesh.copper_coords, mesh.cell_id
     n_copper = len(copper_coords)
-    cell_id = np.full((n_layers, ny_f, nx_f), -1, dtype=np.int64)
-    cell_id[copper_mask] = np.arange(n_copper, dtype=np.int64)
-
-    dx_f_m = mm_to_m(dfx)
-    dy_f_m = mm_to_m(dfy)
-    sigma_f = 1.0 / (rho_20 * (1.0 + CU_ALPHA_20C * (temp_fine - 20.0)))
-    sigma_flat = sigma_f[copper_mask]
-
-    x_valid = (cell_id[:, :, :-1] >= 0) & (cell_id[:, :, 1:] >= 0)
-    u_x = cell_id[:, :, :-1][x_valid]
-    v_x = cell_id[:, :, 1:][x_valid]
-    l_x = np.broadcast_to(np.arange(n_layers)[:, None, None], (n_layers, ny_f, nx_f - 1))[x_valid]
-    s_x1 = sigma_flat[u_x]
-    s_x2 = sigma_flat[v_x]
-    g_x = ((2.0 * s_x1 * s_x2) / (s_x1 + s_x2)) * thicknesses_m[l_x] * (dy_f_m / dx_f_m)
-
-    y_valid = (cell_id[:, :-1, :] >= 0) & (cell_id[:, 1:, :] >= 0)
-    u_y = cell_id[:, :-1, :][y_valid]
-    v_y = cell_id[:, 1:, :][y_valid]
-    l_y = np.broadcast_to(np.arange(n_layers)[:, None, None], (n_layers, ny_f - 1, nx_f))[y_valid]
-    s_y1 = sigma_flat[u_y]
-    s_y2 = sigma_flat[v_y]
-    g_y = ((2.0 * s_y1 * s_y2) / (s_y1 + s_y2)) * thicknesses_m[l_y] * (dx_f_m / dy_f_m)
-
-    # Fine-grid vias inside ROI.
-    from eprjphys.solvers.analytical import via_barrel_resistance_ohm
-    from eprjphys.solvers.dc_ir_core import _coerce_via_spec
-
-    via_specs = [_coerce_via_spec(v, i) for i, v in enumerate(net_vias)]
-    via_u_list: list[int] = []
-    via_v_list: list[int] = []
-    via_g_list: list[float] = []
-    for via in via_specs:
-        if via.start_layer not in layer_index or via.end_layer not in layer_index:
-            continue
-        if not (
-            snapped_box.xmin_mm <= via.x_mm <= snapped_box.xmax_mm
-            and snapped_box.ymin_mm <= via.y_mm <= snapped_box.ymax_mm
-        ):
-            continue
-        i_lo = min(layer_index[via.start_layer], layer_index[via.end_layer])
-        i_hi = max(layer_index[via.start_layer], layer_index[via.end_layer])
-        radius_mm = max(0.5 * via.pad_mm, 0.5 * via.drill_mm, 0.0)
-        c_center = int(np.clip(np.argmin(np.abs(xs_f - via.x_mm)), 0, nx_f - 1))
-        r_center = int(np.clip(np.argmin(np.abs(ys_f - via.y_mm)), 0, ny_f - 1))
-        c_rad = int(math.ceil((radius_mm + 0.5 * dfx) / dfx))
-        r_rad = int(math.ceil((radius_mm + 0.5 * dfy) / dfy))
-        cand = []
-        rad_sq = radius_mm * radius_mm + 1.0e-12
-        for rr in range(max(0, r_center - r_rad), min(ny_f, r_center + r_rad + 1)):
-            dy_b = max(abs(float(ys_f[rr] - via.y_mm)) - 0.5 * dfy, 0.0)
-            for cc in range(max(0, c_center - c_rad), min(nx_f, c_center + c_rad + 1)):
-                dx_b = max(abs(float(xs_f[cc] - via.x_mm)) - 0.5 * dfx, 0.0)
-                if (dx_b * dx_b + dy_b * dy_b) <= rad_sq or (rr == r_center and cc == c_center):
-                    cand.append((rr, cc))
-        l_cells = {
-            l_i: [(rr, cc) for (rr, cc) in cand if copper_mask[l_i, rr, cc]]
-            for l_i in range(i_lo, i_hi + 1)
-        }
-        conn_l = sorted(k for k, v in l_cells.items() if v)
-        if len(conn_l) >= 2:
-            for l_a, l_b in zip(conn_l[:-1], conn_l[1:], strict=True):
-                seg_len_m = max(mm_to_m(abs(layer_z_mm[l_b] - layer_z_mm[l_a])), 1.0e-6)
-                common = sorted(set(l_cells[l_a]) & set(l_cells[l_b]))
-                pairs = (
-                    [(rc, rc) for rc in common]
-                    if common
-                    else [(l_cells[l_a][0], l_cells[l_b][0])]
-                )
-                seg_t = float(
-                    np.mean(
-                        [
-                            0.5
-                            * (
-                                temp_fine[l_a, a[0], a[1]]
-                                + temp_fine[l_b, b[0], b[1]]
-                            )
-                            for a, b in pairs
-                        ]
-                    )
-                )
-                r_seg = via_barrel_resistance_ohm(
-                    drill_diam_m=mm_to_m(via.drill_mm),
-                    plating_thickness_m=via.plating_m,
-                    barrel_length_m=seg_len_m,
-                    temp_c=seg_t,
-                )
-                g_pair = (1.0 / r_seg) / float(len(pairs))
-                for ca, cb in pairs:
-                    via_u_list.append(int(cell_id[l_a, ca[0], ca[1]]))
-                    via_v_list.append(int(cell_id[l_b, cb[0], cb[1]]))
-                    via_g_list.append(g_pair)
-
-    u_via = np.array(via_u_list, dtype=np.int64)
-    v_via = np.array(via_v_list, dtype=np.int64)
-    g_via = np.array(via_g_list, dtype=np.float64)
-
-    all_u = np.concatenate([u_x, u_y, u_via])
-    all_v = np.concatenate([v_x, v_y, v_via])
+    dx_f_m, dy_f_m = mm_to_m(dfx), mm_to_m(dfy)
+    sigma_f, g_x, g_y, g_via, _ = mesh.conductances(temp_fine)
+    all_u = np.concatenate([mesh.u_x, mesh.u_y, mesh.u_via])
+    all_v = np.concatenate([mesh.v_x, mesh.v_y, mesh.v_via])
     all_g = np.concatenate([g_x, g_y, g_via])
-
-    adj_rows = np.concatenate([all_u, all_v])
-    adj_cols = np.concatenate([all_v, all_u])
-    adj = coo_matrix(
-        (np.ones(len(adj_rows), dtype=np.int8), (adj_rows, adj_cols)),
-        shape=(n_copper, n_copper),
-    ).tocsr()
-    n_comp, labels = connected_components(adj, directed=False)
+    n_comp, labels = mesh.n_comp, mesh.labels
 
     # Ensure every component with outflow has a Dirichlet reference; drop unreferenced islands.
     dir_cids = cell_id[dirichlet_mask]
@@ -895,34 +782,8 @@ def _solve_single_roi(
     eu = all_u[edge_act]
     ev = all_v[edge_act]
     eg = all_g[edge_act]
-    iu = unk_idx[eu]
-    iv = unk_idx[ev]
-
-    rhs = cell_inj[unk_cids].copy()
-    diag = np.zeros(n_unk, dtype=np.float64)
-
-    both_unk = (iu >= 0) & (iv >= 0)
-    uu = iu[both_unk]
-    vv = iv[both_unk]
-    gg = eg[both_unk]
-    if len(gg) > 0:
-        np.add.at(diag, uu, gg)
-        np.add.at(diag, vv, gg)
-
-    u_vd = (iu >= 0) & (iv < 0)
-    if np.any(u_vd):
-        np.add.at(diag, iu[u_vd], eg[u_vd])
-        np.add.at(rhs, iu[u_vd], eg[u_vd] * dir_val_1d[ev[u_vd]])
-
-    v_ud = (iv >= 0) & (iu < 0)
-    if np.any(v_ud):
-        np.add.at(diag, iv[v_ud], eg[v_ud])
-        np.add.at(rhs, iv[v_ud], eg[v_ud] * dir_val_1d[eu[v_ud]])
-
-    mat_rows = np.concatenate([np.arange(n_unk, dtype=np.int64), uu, vv])
-    mat_cols = np.concatenate([np.arange(n_unk, dtype=np.int64), vv, uu])
-    mat_vals = np.concatenate([diag, -gg, -gg])
-    mat_csr = coo_matrix((mat_vals, (mat_rows, mat_cols)), shape=(n_unk, n_unk)).tocsr()
+    pattern = DirichletPattern(eu, ev, unk_idx, dir_val_1d)
+    mat_csr, rhs = pattern.assemble(eg, cell_inj[unk_cids])
 
     sol_unk, solver_used, res_norm = _solve_spd_system(
         mat_csr, rhs, solver=solver, amg_threshold=4_000
@@ -953,10 +814,7 @@ def _solve_single_roi(
     if np.any(valid_dx):
         dv_x = voltage_f[:, :, 1:] - voltage_f[:, :, :-1]
         s_hx = (
-            2.0
-            * sigma_f[:, :, :-1]
-            * sigma_f[:, :, 1:]
-            / (sigma_f[:, :, :-1] + sigma_f[:, :, 1:])
+            2.0 * sigma_f[:, :, :-1] * sigma_f[:, :, 1:] / (sigma_f[:, :, :-1] + sigma_f[:, :, 1:])
         )
         jx_e = np.where(valid_dx, -s_hx * dv_x / dx_f_m, 0.0)
         jx_sum[:, :, :-1] += jx_e
@@ -970,10 +828,7 @@ def _solve_single_roi(
     if np.any(valid_dy):
         dv_y = voltage_f[:, 1:, :] - voltage_f[:, :-1, :]
         s_hy = (
-            2.0
-            * sigma_f[:, :-1, :]
-            * sigma_f[:, 1:, :]
-            / (sigma_f[:, :-1, :] + sigma_f[:, 1:, :])
+            2.0 * sigma_f[:, :-1, :] * sigma_f[:, 1:, :] / (sigma_f[:, :-1, :] + sigma_f[:, 1:, :])
         )
         jy_e = np.where(valid_dy, -s_hy * dv_y / dy_f_m, 0.0)
         jy_sum[:, :-1, :] += jy_e
@@ -1056,6 +911,7 @@ def _solve_single_roi(
         solver_used=solver_used,
         residual_norm=res_norm,
         reference_voltage_v=coarse_result.reference_voltage_v,
+        conductance_scale=mesh.conductance_scale,
     )
 
     return RoiSubmodelResult(
@@ -1164,6 +1020,7 @@ def solve_roi_refined_ir(
     sub_results: list[RoiSubmodelResult] = []
     for idx, rb in enumerate(roi_boxes):
         sub = _solve_single_roi(
+            max_grid_cells=max_grid_cells,
             board=board,
             net=net,
             coarse_result=coarse_result,
@@ -1216,6 +1073,11 @@ def solve_roi_refined_ir(
     return RoiRefinedIrResult(
         coarse_result=coarse_result,
         rois=sub_results,
+        unresolved_indices=tuple(
+            i
+            for i in range(1, len(roi_boxes) + 1)
+            if i not in {result.roi_index for result in sub_results}
+        ),
         coarse_max_ir_drop_mv=coarse_max_drop_mv,
         refined_max_ir_drop_mv=refined_max_drop_mv,
         total_delta_v_correction_mv=total_dv_corr_mv,

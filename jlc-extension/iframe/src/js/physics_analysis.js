@@ -63,6 +63,7 @@
     if (!o.keepDrc) state.lastDrcReport = null;
     state.activeTarget = null;
     if (!o.keepApplied) state.appliedPatchIds = new Set();
+    state.dcViaStudyResult = null;
     state.whatIfResult = null;
     state.whatIfStale = false;
     state.hoveredPatchId = null;

@@ -16,6 +16,7 @@ from eprjphys.solvers.dc_ir_25d import (
     _board_layer_z_positions_mm,
     solve_dc_ir_from_board,
 )
+from eprjphys.solvers.mesh_25d import BoardDiscretization
 from eprjphys.solvers.thermal_25d import (
     HeatSourceSpec,
     Thermal25DResult,
@@ -61,6 +62,19 @@ class RailLoopResult:
     loop_ir_drop_v: float
     passed: bool
     gnd_skipped_reason: str | None = None
+    budget_mv: float = 50.0
+
+    @property
+    def component_loop_margin_mv(self) -> dict[str, float]:
+        """Signed headroom only where both feed and return share the same load."""
+        if self.gnd_result is None:
+            return {}
+        ground = self.gnd_result.component_ir_drops_mv
+        return {
+            ref: self.budget_mv - drop - ground[ref]
+            for ref, drop in self.rail_result.component_ir_drops_mv.items() if ref in ground
+        }
+
 
 
 @dataclass(slots=True)
@@ -157,50 +171,6 @@ def device_intents_to_heat_sources(
     return sources
 
 
-def _board_extent_mm(board: BoardGeometry) -> tuple[float, float, float, float]:
-    """Bounding box (mm) of outline and all copper features including widths and pad sizes."""
-    xs: list[float] = []
-    ys: list[float] = []
-    if board.outline and board.outline.exterior_mm:
-        for x, y in board.outline.exterior_mm:
-            xs.append(x)
-            ys.append(y)
-    for poly in board.polygons:
-        for x, y in poly.exterior_mm:
-            xs.append(x)
-            ys.append(y)
-    for tr in board.traces:
-        hw = 0.5 * max(tr.width_mm, 0.0)
-        for x, y in (tr.start_mm, tr.end_mm):
-            xs.extend((x - hw, x + hw))
-            ys.extend((y - hw, y + hw))
-    for pad in board.pads:
-        hw = 0.5 * max(pad.width_mm, 0.0)
-        hh = 0.5 * max(pad.height_mm, 0.0)
-        xs.extend((pad.x_mm - hw, pad.x_mm + hw))
-        ys.extend((pad.y_mm - hh, pad.y_mm + hh))
-    for via in board.vias:
-        r = 0.5 * max(via.pad_mm, via.drill_mm, 0.0)
-        xs.extend((via.x_mm - r, via.x_mm + r))
-        ys.extend((via.y_mm - r, via.y_mm + r))
-    if not xs:
-        raise ValueError("BoardGeometry has no outline or copper geometry to grid.")
-    return (min(xs), min(ys), max(xs), max(ys))
-
-
-def _common_grid(
-    board: BoardGeometry, dx_mm: float
-) -> tuple[tuple[float, float, float, float], np.ndarray, np.ndarray]:
-    """Shared grid bounds and cell centers, matching `solve_dc_ir_25d` gridding exactly."""
-    x0, y0, x1, y1 = _board_extent_mm(board)
-    bounds = (x0 - dx_mm, y0 - dx_mm, x1 + dx_mm, y1 + dx_mm)
-    nx = max(1, int(math.ceil((bounds[2] - bounds[0]) / dx_mm - 1.0e-9)))
-    ny = max(1, int(math.ceil((bounds[3] - bounds[1]) / dx_mm - 1.0e-9)))
-    xs = bounds[0] + (np.arange(nx, dtype=np.float64) + 0.5) * dx_mm
-    ys = bounds[1] + (np.arange(ny, dtype=np.float64) + 0.5) * dx_mm
-    return bounds, xs, ys
-
-
 def _gnd_skip_reason(board: BoardGeometry, ground_net: str, rail: RailSolveSpec) -> str | None:
     """Return why the GND return solve cannot run for this rail, or None if it can."""
     has_copper = (
@@ -216,9 +186,7 @@ def _gnd_skip_reason(board: BoardGeometry, ground_net: str, rail: RailSolveSpec)
     src_set = set(rail.source_refs)
     snk_set = set(rail.sink_refs)
     if not any(p.refdes in src_set for p in gnd_pads):
-        return (
-            f"No {ground_net!r} pads on source refs {sorted(src_set)} for rail {rail.net!r}."
-        )
+        return f"No {ground_net!r} pads on source refs {sorted(src_set)} for rail {rail.net!r}."
     if not any(p.refdes in snk_set for p in gnd_pads):
         return f"No {ground_net!r} pads on sink refs {sorted(snk_set)} for rail {rail.net!r}."
     return None
@@ -238,6 +206,7 @@ def solve_multirail_pdn(
     top_n: int = 10,
     max_grid_cells: int = 500_000,
     solver: str = "auto",
+    discretization: BoardDiscretization | None = None,
 ) -> MultiRailPdnResult:
     """Solve every rail's PWR IR-drop, its GND return drop, and a unified board thermal field.
 
@@ -257,14 +226,18 @@ def solve_multirail_pdn(
         if rail.max_ir_drop_mv <= 0.0:
             raise ValueError(f"Rail {rail.net!r} max_ir_drop_mv must be positive.")
 
-    bounds, x_coords, y_coords = _common_grid(board, dx_mm)
+    grid = discretization or BoardDiscretization(board, dx_mm, max_grid_cells)
+    grid.check_board(board)
+    dx_mm = grid.dx_mm
+    bounds, x_coords, y_coords = grid.bounds_mm, grid.x_coords_mm, grid.y_coords_mm
     layer_names = tuple(layer.name for layer in copper_layers)
     grid_shape = (len(layer_names), len(y_coords), len(x_coords))
     joule_total = np.zeros(grid_shape, dtype=np.float64)
-    copper_union = np.zeros(grid_shape, dtype=bool)
+    solved_copper: dict[str, DcIr25DResult] = {}
 
     def _solve_net(net: str, rail: RailSolveSpec, v_source: float) -> DcIr25DResult:
         res = solve_dc_ir_from_board(
+            discretization=grid,
             board=board,
             net=net,
             source_refs=rail.source_refs,
@@ -284,6 +257,7 @@ def solve_multirail_pdn(
             raise RuntimeError(
                 f"Net {net!r} solved on grid {res.voltage_v.shape}, expected {grid_shape}."
             )
+        solved_copper[net] = res
         return res
 
     rail_results: list[RailLoopResult] = []
@@ -298,7 +272,6 @@ def solve_multirail_pdn(
             rail_res.via_currents, ambient_temp_c=ambient_temp_c, top_n=top_n
         )
         joule_total += rail_res.joule_power_map_w
-        copper_union |= rail_res.copper_mask
         total_joule_w += rail_res.joule_power_w
 
         gnd_res: DcIr25DResult | None = None
@@ -319,7 +292,6 @@ def solve_multirail_pdn(
                     gnd_res = None
         if gnd_res is not None:
             joule_total += gnd_res.joule_power_map_w
-            copper_union |= gnd_res.copper_mask
             total_joule_w += gnd_res.joule_power_w
 
         loop_drop_v = rail_res.max_ir_drop_v + (gnd_res.max_ir_drop_v if gnd_res else 0.0)
@@ -333,6 +305,7 @@ def solve_multirail_pdn(
                 loop_ir_drop_v=float(loop_drop_v),
                 passed=bool(passed),
                 gnd_skipped_reason=skip_reason,
+                budget_mv=rail.max_ir_drop_mv,
             )
         )
 
@@ -341,9 +314,8 @@ def solve_multirail_pdn(
     thermal_res: Thermal25DResult | None = None
     if coupled_thermal:
         fill = _rasterize_board_copper_fill(
-            board, layer_names, x_coords, y_coords, dx_mm, dx_mm
+            board, layer_names, x_coords, y_coords, dx_mm, dx_mm, solved_copper
         )
-        fill = np.maximum(fill, copper_union.astype(np.float64))
         z_map = _board_layer_z_positions_mm(board)
         th_layers = [
             ThermalLayerSpec(

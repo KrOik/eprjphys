@@ -32,6 +32,8 @@ from eprjphys.solvers.dc_ir_25d import (
     solve_dc_ir_from_board,
     solve_roi_refined_ir,
 )
+from eprjphys.solvers.field_operator import branch_terms
+from eprjphys.solvers.mesh_25d import BoardDiscretization
 from eprjphys.solvers.via_check import ViaCheckReport, check_via_currents, via_barrel_area_m2
 
 STEFAN_BOLTZMANN: float = 5.670374419e-8  # W / (m^2 * K^4)
@@ -175,6 +177,10 @@ class Thermal25DResult:
     residual_norm: float
     radiation_iterations: int
     device_results: list[DeviceThermalResult] = field(default_factory=list)
+
+    ambient_heat_w: float = 0.0
+    heat_balance_error_w: float = 0.0
+    boundary_converged: bool = False
 
     def layer_temperature(self, layer: str) -> np.ndarray:
         return self.temperature_c[self.layer_names.index(layer)]
@@ -1015,9 +1021,7 @@ class CachedThermalModel:
                     raise ValueError(
                         f"HeatSourceSpec {src.name!r} theta_jb_c_per_w must be positive finite."
                     )
-                theta_jc = (
-                    float(src.theta_jc_c_per_w) if src.theta_jc_c_per_w is not None else None
-                )
+                theta_jc = float(src.theta_jc_c_per_w) if src.theta_jc_c_per_w is not None else None
                 if theta_jc is not None and (theta_jc < 0.0 or not math.isfinite(theta_jc)):
                     raise ValueError(
                         f"HeatSourceSpec {src.name!r} theta_jc_c_per_w must be non-negative finite."
@@ -1116,9 +1120,7 @@ class CachedThermalModel:
         g_y = (2.0 * kt_y1 * kt_y2 / np.maximum(kt_y1 + kt_y2, 1.0e-30)) * (dx_m / dy_m)
 
         if n_layers >= 2:
-            k_z_layer = (
-                f_cu * k_cu_arr[:, None, None] + (1.0 - f_cu) * k_diel_z_arr[:, None, None]
-            )
+            k_z_layer = f_cu * k_cu_arr[:, None, None] + (1.0 - f_cu) * k_diel_z_arr[:, None, None]
             t_diel_gap = np.maximum(dz_m - 0.5 * (t_cu[:-1] + t_cu[1:]), 1.0e-6)
             r_z_cell = (
                 (0.5 * t_cu[:-1, None, None]) / (k_z_layer[:-1] * cell_area_m2)
@@ -1169,13 +1171,7 @@ class CachedThermalModel:
         all_v = np.concatenate(edge_v_parts)
         all_g = np.concatenate(edge_g_parts)
 
-        base_diag = np.zeros(n_total, dtype=np.float64)
-        np.add.at(base_diag, all_u, all_g)
-        np.add.at(base_diag, all_v, all_g)
-
-        off_rows = np.concatenate([all_u, all_v])
-        off_cols = np.concatenate([all_v, all_u])
-        off_vals = np.concatenate([-all_g, -all_g])
+        base_diag, off_rows, off_cols, off_vals = branch_terms(n_total, all_u, all_v, all_g)
         diag_idx = np.arange(n_total, dtype=np.int64)
 
         min_sep = (
@@ -1258,6 +1254,8 @@ class CachedThermalModel:
         r_top_amb_arr = np.full(n_junc, math.inf, dtype=np.float64)
 
         mats = self.materials
+        if rad_max_iter < 1:
+            raise ValueError("rad_max_iter must be positive.")
         n_rad_loops = rad_max_iter if mats.include_radiation else 1
         temp_dep_conv = bool(mats.use_temp_dependent_convection)
         top_orient, bot_orient = "horizontal_up", "horizontal_down"
@@ -1294,9 +1292,7 @@ class CachedThermalModel:
 
             if mats.include_radiation:
                 h_rad_top = linearized_radiation_h(temp_c[0], self.ambient_temp_c, mats.emissivity)
-                h_rad_bot = linearized_radiation_h(
-                    temp_c[-1], self.ambient_temp_c, mats.emissivity
-                )
+                h_rad_bot = linearized_radiation_h(temp_c[-1], self.ambient_temp_c, mats.emissivity)
             else:
                 h_rad_top = np.zeros((self.ny, self.nx), dtype=np.float64)
                 h_rad_bot = np.zeros((self.ny, self.nx), dtype=np.float64)
@@ -1416,9 +1412,9 @@ class CachedThermalModel:
                     if junc.theta_jc_c_per_w is not None and math.isfinite(r_top_amb_arr[k]):
                         denom = junc.theta_jc_c_per_w + r_top_amb_arr[k]
                         frac = r_top_amb_arr[k] / denom if denom > 0.0 else 1.0
-                        case_temp_c[k] = self.ambient_temp_c + (
-                            junc_temp_c[k] - self.ambient_temp_c
-                        ) * frac
+                        case_temp_c[k] = (
+                            self.ambient_temp_c + (junc_temp_c[k] - self.ambient_temp_c) * frac
+                        )
                     else:
                         case_temp_c[k] = junc_temp_c[k]
 
@@ -1503,7 +1499,17 @@ class CachedThermalModel:
             min_separation_mm=self.min_hotspot_separation_mm,
         )
 
+        # Internal branches cancel. Only outer surfaces and 2R top paths reject heat.
+        rise = temp_c - self.ambient_temp_c
+        ambient_heat_w = float(
+            np.sum(h_top * rise[0])
+            + np.sum(g_bot * rise[-1])
+            + np.sum(g_top_arr * (junc_temp_c - self.ambient_temp_c))
+        )
         return Thermal25DResult(
+            ambient_heat_w=ambient_heat_w,
+            heat_balance_error_w=abs(ambient_heat_w - total_power_w),
+            boundary_converged=bool(not nonlinear_bc or max_diff <= rad_tol_c),
             layer_names=self.layer_names,
             layer_z_mm=self.layer_z_mm,
             x_coords_mm=self.x_coords_mm,
@@ -1856,6 +1862,7 @@ def _rasterize_board_copper_fill(
     y_coords_mm: np.ndarray,
     dx_mm: float,
     dy_mm: float,
+    solved_copper: Mapping[str, DcIr25DResult] | None = None,
 ) -> np.ndarray:
     """Fast rasterization of ALL nets' copper per layer for board-wide thermal fill."""
     n_layers = len(layer_names)
@@ -1863,9 +1870,31 @@ def _rasterize_board_copper_fill(
     nx = len(x_coords_mm)
     fill = np.zeros((n_layers, ny, nx), dtype=np.float64)
     layer_idx = {name: i for i, name in enumerate(layer_names)}
+    # Already discretized nets take precedence. Do not refill antipads with raw pours
+    # or count subcell traces as a whole row of copper a second time.
+    solved = solved_copper or {}
+    for result in solved.values():
+        if (
+            result.layer_names != layer_names
+            or result.dx_mm != dx_mm
+            or result.dy_mm != dy_mm
+            or not np.array_equal(result.x_coords_mm, x_coords_mm)
+            or not np.array_equal(result.y_coords_mm, y_coords_mm)
+        ):
+            raise ValueError("Thermal and electrical lattices must coincide.")
+        fraction = result.conductance_scale
+        np.maximum(
+            fill,
+            result.copper_mask
+            if fraction is None
+            else np.where(result.copper_mask, np.minimum(fraction, 1.0), 0.0),
+            out=fill,
+        )
 
     polys_by_layer: list[list[Any]] = [[] for _ in range(n_layers)]
     for poly in board.polygons:
+        if poly.net in solved:
+            continue
         l_i = layer_idx.get(poly.layer)
         if l_i is not None:
             g = _to_polygon_geom(poly)
@@ -1886,12 +1915,16 @@ def _rasterize_board_copper_fill(
     # Rasterize traces via fast integer supercover DDA (avoids buffering tens of thousands
     # of traces into Shapely polygons on dense multi-layer boards).
     for tr in board.traces:
+        if tr.net in solved:
+            continue
         l_i = layer_idx.get(tr.layer)
         if l_i is not None:
             _rasterize_trace_supercover(tr, masks[l_i], x_coords_mm, y_coords_mm, dx_mm, dy_mm)
 
     # Direct index-slice rasterization for pads.
     for pad in board.pads:
+        if pad.net in solved:
+            continue
         l_i = layer_idx.get(pad.layer)
         if l_i is None:
             continue
@@ -1903,7 +1936,7 @@ def _rasterize_board_copper_fill(
         r1 = int(np.clip(math.floor((pad.y_mm + hh - y_origin) / dy_mm), 0, ny - 1))
         masks[l_i, r0 : r1 + 1, c0 : c1 + 1] = True
 
-    fill[:] = masks.astype(np.float64)
+    fill[masks] = 1.0
     return fill
 
 
@@ -1939,6 +1972,7 @@ def solve_coupled_electro_thermal_from_board(
     solver: str = "auto",
     ignore_disconnected_sinks: bool = False,
     use_cache: bool = True,
+    discretization: BoardDiscretization | None = None,
     refine_hotspots: bool = False,
     roi_dx_mm: float | None = None,
 ) -> CoupledElectroThermal25DResult:
@@ -1994,6 +2028,7 @@ def solve_coupled_electro_thermal_from_board(
             board=board,
             net=net,
             sources=sources,
+            discretization=discretization,
             sinks=sinks,
             source_refs=eff_source_refs,
             sink_refs=eff_sink_refs,
@@ -2017,6 +2052,7 @@ def solve_coupled_electro_thermal_from_board(
             board=board,
             net=net,
             sources=sources,
+            discretization=discretization,
             sinks=sinks,
             source_refs=eff_source_refs,
             sink_refs=eff_sink_refs,
@@ -2050,8 +2086,8 @@ def solve_coupled_electro_thermal_from_board(
         ir_cold.y_coords_mm,
         ir_cold.dx_mm,
         ir_cold.dy_mm,
+        {net: ir_cold},
     )
-    board_fill = np.maximum(board_fill, ir_cold.copper_mask.astype(np.float64))
 
     all_thermal_vias: list[ThermalViaSpec | ViaSpec | Via] = list(board.vias) + list(
         extra_thermal_vias
@@ -2144,6 +2180,7 @@ def solve_coupled_electro_thermal_from_board(
             ir_res = ir_model.solve_with_temperature(temp_c=temp_field)
         else:
             ir_res = solve_dc_ir_from_board(
+                discretization=discretization,
                 board=board,
                 net=net,
                 sources=sources,
@@ -2156,7 +2193,7 @@ def solve_coupled_electro_thermal_from_board(
                 sink_weights=eff_sink_weights,
                 dx_mm=ir_cold.dx_mm,
                 dy_mm=ir_cold.dy_mm,
-                bounds_mm=grid_bounds,
+                bounds_mm=grid_bounds if discretization is None else None,
                 temp_c=temp_field,
                 default_board_thickness_mm=default_board_thickness_mm,
                 top_n_hotspots=top_n_hotspots,

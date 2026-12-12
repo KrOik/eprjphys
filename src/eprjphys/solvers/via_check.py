@@ -94,6 +94,8 @@ class ViaAssessment:
     status: ViaStatus
     recommended_additional_vias: int
     recommendation: str
+    field_loss_w: float | None = None
+    field_connected: bool | None = None
 
 
 @dataclass(slots=True)
@@ -276,6 +278,12 @@ def check_via_currents(
                     "status": status,
                     "recommended_additional_vias": add_vias,
                     "recommendation": rec,
+                    "field_loss_w": (
+                        raw_item.joule_power_w if isinstance(raw_item, ViaCurrentResult) else None
+                    ),
+                    "field_connected": (
+                        raw_item.connected if isinstance(raw_item, ViaCurrentResult) else None
+                    ),
                 },
             )
         )

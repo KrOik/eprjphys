@@ -213,6 +213,8 @@
     if (!patches.length || state.txRunning || state.whatIfRunning) return;
     state.selectedPatchIds = new Set(patches.map((p) => p.patch_id));
     state.patchApplyConfirmPending = false;
+    state.dcViaStudyResult = null;
+    if ($('dcViaStudyCard')) $('dcViaStudyCard').remove();
     if (state.whatIfResult) state.whatIfStale = true;
     switchRightTab('patches');
     if (preview) handleWhatIfPrecheck();
@@ -225,6 +227,9 @@
     if (countEl) countEl.textContent = String(previewCount);
     const btnTx = $('btnApplyTransaction');
     if (btnTx) btnTx.disabled = state.txRunning || nativeCount === 0 || Boolean(state.patchApplyConfirmPending);
+    const btnStudy = $('btnDcViaStudy');
+    if (btnStudy) btnStudy.disabled = state.txRunning || state.dcViaStudyRunning ||
+      !getSelectedCandidatePatches({ preview: true }).some((p) => !isWidenPatch(p));
     const btnWi = $('btnWhatIf');
     if (btnWi) btnWi.disabled = state.txRunning || state.whatIfRunning || previewCount === 0;
   }

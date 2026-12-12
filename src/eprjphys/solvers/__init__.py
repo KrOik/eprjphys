@@ -32,6 +32,15 @@ from eprjphys.solvers.electro_thermal import (
     ElectroThermalResult,
     solve_coupled_electro_thermal,
 )
+from eprjphys.solvers.field_operator import AdmittancePattern, RebuildRequiredError
+from eprjphys.solvers.field_verification import compare_field_reference, verify_dc_grid
+from eprjphys.solvers.field_whatif import (
+    DcPreview,
+    DcViaStudy,
+    ReturnPreview,
+    ReturnStudy,
+    ReturnSweepPreview,
+)
 from eprjphys.solvers.impedance import (
     BoardImpedanceReport,
     DiffPairCheck,
@@ -50,6 +59,7 @@ from eprjphys.solvers.loop_ir import (
     LoopIr25DResult,
     solve_loop_ir_from_board,
 )
+from eprjphys.solvers.mesh_25d import BoardDiscretization, CopperMesh
 from eprjphys.solvers.pdn_multirail import (
     MultiRailPdnResult,
     RailLoopResult,
@@ -102,6 +112,17 @@ from eprjphys.solvers.via_check import (
 )
 
 __all__ = [
+    "compare_field_reference",
+    "verify_dc_grid",
+    "AdmittancePattern",
+    "BoardDiscretization",
+    "CopperMesh",
+    "DcPreview",
+    "DcViaStudy",
+    "RebuildRequiredError",
+    "ReturnPreview",
+    "ReturnStudy",
+    "ReturnSweepPreview",
     "BoardImpedanceReport",
     "BoardReturnPathCrossing",
     "BoardReturnPathReport",

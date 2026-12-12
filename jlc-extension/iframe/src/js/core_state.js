@@ -115,6 +115,8 @@
     whatIfRunning: false,
     whatIfResult: null,
     whatIfStale: false,
+    dcViaStudyRunning: false,
+    dcViaStudyResult: null,
     comparisonResult: null,
     lastBeforeSnapshot: null,
     railScanRunning: false,
