@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tempfile
 import zipfile
 from collections.abc import Iterable
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -27,6 +29,7 @@ from eprjphys.core.envelope import canonical_json
 from eprjphys.core.ir import BoardGeometry, Point2D
 from eprjphys.core.payload import PREC_MM, quantize_float
 from eprjphys.core.units import OZ_TO_METERS
+from eprjphys.core.vault_crypto import MAGIC_EPV1, current_vault_key, open_bytes
 
 SNAPSHOT_SCHEMA_VERSION: str = "eprjphys/vcs-snapshot/v1"
 
@@ -75,6 +78,31 @@ _BOM_FALSE_VALUES: frozenset[str] = frozenset(
 )
 
 
+def read_board_bytes(path: Path, *, vault_key: bytes | None = None) -> bytes:
+    data = path.read_bytes()
+    if data.startswith(MAGIC_EPV1):
+        return open_bytes(
+            vault_key or current_vault_key(), data, aad=path.name.encode(), context=b"managed-board"
+        )
+    return data
+
+
+@contextmanager
+def materialized_board_path(board_path: str | Path, *, vault_key: bytes | None = None):
+    path = Path(board_path)
+    if path.is_file():
+        with path.open("rb") as stream:
+            sealed = stream.read(4) == MAGIC_EPV1
+        if sealed:
+            data = read_board_bytes(path, vault_key=vault_key)
+            with tempfile.TemporaryDirectory(prefix="eprjphys_board_") as folder:
+                tmp = Path(folder) / path.name
+                tmp.write_bytes(data)
+                yield tmp
+            return
+    yield path
+
+
 def compute_file_sha256(path: str | Path) -> str:
     """Compute a deterministic SHA-256 hex digest for a file or directory (read-only).
 
@@ -89,6 +117,9 @@ def compute_file_sha256(path: str | Path) -> str:
     if target.is_file():
         digest = hashlib.sha256()
         with target.open("rb") as fh:
+            if fh.read(4) == MAGIC_EPV1:
+                return hashlib.sha256(read_board_bytes(target)).hexdigest()
+            fh.seek(0)
             while True:
                 chunk = fh.read(_HASH_CHUNK_BYTES)
                 if not chunk:
@@ -150,9 +181,7 @@ def _short_id(prefix: str, key_payload: Any, seen: dict[str, int]) -> str:
 def _strip_volatile(value: Any) -> Any:
     if isinstance(value, dict):
         return {
-            k: _strip_volatile(v)
-            for k, v in value.items()
-            if k not in _CANONICAL_VOLATILE_KEYS
+            k: _strip_volatile(v) for k, v in value.items() if k not in _CANONICAL_VOLATILE_KEYS
         }
     if isinstance(value, list):
         return [_strip_volatile(item) for item in value]
@@ -635,6 +664,11 @@ def _build_geometry(board: BoardGeometry) -> dict[str, Any]:
 
 
 def extract_board_snapshot(board_path: str | Path) -> dict[str, Any]:
+    with materialized_board_path(board_path) as path:
+        return _extract_snapshot(path)
+
+
+def _extract_snapshot(board_path: str | Path) -> dict[str, Any]:
     """Extract a deterministic, canonical JSON-serializable VCS snapshot from a board.
 
     Strictly read-only on `board_path`. Supports JLC EDA Pro archives/folders/files

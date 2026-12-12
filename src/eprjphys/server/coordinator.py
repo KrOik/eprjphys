@@ -304,9 +304,11 @@ class RequestCoordinator:
         with self._lock:
             return self._cooldown_remaining_ms_locked(self._clock())
 
-    def clear_cache(self) -> None:
+    def clear_cache(self, *, prefix: str = "") -> None:
         with self._lock:
-            self._cache.clear()
+            for key in list(self._cache):
+                if key.startswith(prefix):
+                    del self._cache[key]
 
     def reset_cooldown(self) -> None:
         with self._lock:

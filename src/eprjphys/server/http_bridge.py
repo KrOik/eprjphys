@@ -3,7 +3,7 @@
 Binds by default to `127.0.0.1:49620` using Python stdlib `ThreadingHTTPServer`,
 caches parsed `BoardGeometry` instances by SHA-256 `board_token` (plus canonical
 `geometry_hash` independent of ZIP timestamps), caches per-board return-path scans
-and solver analysis results across memory LRU + optional atomic JSON disk cache,
+and solver analysis results across memory LRU + optional encrypted disk cache,
 and integrates:
 - Core analysis endpoints (`/health`, `/api/v1/inspect`, `/api/v1/analyze`,
   `/api/v1/cache/clear`).
@@ -23,12 +23,15 @@ from __future__ import annotations
 import base64
 import binascii
 import contextlib
+import contextvars
 import getpass
 import hashlib
 import importlib.util
 import json
 import math
 import os
+import re
+import shutil
 import tempfile
 import threading
 import time
@@ -105,6 +108,18 @@ from eprjphys.core.telemetry import (
 )
 from eprjphys.core.topology import BoardTopology, extract_board_topology, topology_view
 from eprjphys.core.units import MIL_TO_MM
+from eprjphys.core.vault_crypto import (
+    EphemeralSecretBox,
+    VaultDecryptionError,
+    blind_cache_id,
+    current_vault_key,
+    hkdf_sha256,
+    open_bytes,
+    process_vault_key,
+    seal_bytes,
+    vault_key_fingerprint,
+    vault_key_scope,
+)
 from eprjphys.core.watermark import (
     build_frontend_watermark_spec,
     seal_structured_dict,
@@ -221,7 +236,7 @@ from eprjphys.solvers.thermal_25d import (
 )
 from eprjphys.solvers.via_check import check_via_currents
 from eprjphys.solvers.worker_runner import SolverWorkerError, TerminableSolverRunner
-from eprjphys.vcs.archive import extract_board_snapshot
+from eprjphys.vcs.archive import extract_board_snapshot, materialized_board_path, read_board_bytes
 from eprjphys.vcs.ci_runner import (
     emit_junit_xml,
     emit_pr_comment_markdown,
@@ -316,7 +331,8 @@ def is_origin_allowed(origin: str | None) -> bool:
 _CORS_ALLOW_HEADERS: str = (
     "Content-Type, X-Filename, X-Force-Refresh, X-EprjPhys-Client-Id, X-EprjPhys-Build-Stamp, "
     "X-EprjPhys-Document-Uuid, X-EprjPhys-Expose-Raw, X-EprjPhys-Envelope, "
-    "X-EprjPhys-Target-Client-Id, X-EprjPhys-Target-Document-Uuid, X-Request-Id"
+    "X-EprjPhys-Target-Client-Id, X-EprjPhys-Target-Document-Uuid, X-Request-Id, "
+    "X-EprjPhys-Vault-Key"
 )
 _CORS_EXPOSE_HEADERS: str = (
     "X-EprjPhys-Elapsed-Ms, X-EprjPhys-Compute-Ms, X-EprjPhys-Cache-Age-S, X-EprjPhys-Computed-At"
@@ -403,6 +419,13 @@ class _KeyLock:
         self.lock = threading.Lock()
 
 
+_BOARD_BOX = EphemeralSecretBox()
+
+
+class VaultAccessDeniedError(PermissionError):
+    pass
+
+
 @dataclass(slots=True)
 class CachedBoardEntry:
     board_token: str
@@ -410,7 +433,20 @@ class CachedBoardEntry:
     board: BoardGeometry
     intent: PowerIntent
     geometry_hash: str = ""
-    raw_bytes: bytes | None = None
+    _sealed_raw: bytes | None = field(default=None, repr=False)
+    vault_fingerprint: str = field(default_factory=vault_key_fingerprint)
+    last_access: float = field(default_factory=time.monotonic)
+
+    @property
+    def raw_bytes(self) -> bytes | None:
+        if self.vault_fingerprint != vault_key_fingerprint():
+            raise VaultAccessDeniedError()
+        return (
+            _BOARD_BOX.open(self._sealed_raw, aad=self.board_token.encode())
+            if self._sealed_raw
+            else None
+        )
+
     project_uuid: str | None = None
     document_uuid: str | None = None
     workspace_error: str | None = None
@@ -450,7 +486,10 @@ class BoardCache:
     def get(self, token: str) -> CachedBoardEntry | None:
         with self._lock:
             entry = self._entries.get(token)
+            if entry and entry.vault_fingerprint != vault_key_fingerprint():
+                raise VaultAccessDeniedError()
             if entry is not None:
+                entry.last_access = time.monotonic()
                 self._entries.move_to_end(token)
             return entry
 
@@ -468,15 +507,15 @@ class BoardCache:
         geometry_hash: str | None = None,
     ) -> int:
         with self._lock:
-            if board_token is None and geometry_hash is None:
-                count = len(self._entries)
-                self._entries.clear()
-                return count
             removed = 0
-            for tok in list(self._entries.keys()):
+            for tok in list(self._entries):
                 entry = self._entries[tok]
-                if (board_token is not None and tok == board_token) or (
-                    geometry_hash is not None and entry.geometry_hash == geometry_hash
+                if entry.vault_fingerprint != vault_key_fingerprint():
+                    continue
+                if (
+                    (board_token is None and geometry_hash is None)
+                    or tok == board_token
+                    or (geometry_hash is not None and entry.geometry_hash == geometry_hash)
                 ):
                     del self._entries[tok]
                     removed += 1
@@ -497,6 +536,7 @@ class _ReturnPathCache:
 
     def get(self, geometry_hash: str) -> BoardReturnPathReport | None:
         with self._lock:
+            geometry_hash = vault_key_fingerprint() + ":" + geometry_hash
             rep = self._entries.get(geometry_hash)
             if rep is not None:
                 self._entries.move_to_end(geometry_hash)
@@ -504,6 +544,7 @@ class _ReturnPathCache:
 
     def put(self, geometry_hash: str, report: BoardReturnPathReport) -> None:
         with self._lock:
+            geometry_hash = vault_key_fingerprint() + ":" + geometry_hash
             self._entries[geometry_hash] = report
             self._entries.move_to_end(geometry_hash)
             while len(self._entries) > self._max_entries:
@@ -511,11 +552,15 @@ class _ReturnPathCache:
 
     def clear(self, geometry_hash: str | None = None) -> int:
         with self._lock:
-            if geometry_hash is None:
-                count = len(self._entries)
-                self._entries.clear()
-                return count
-            return 1 if self._entries.pop(geometry_hash, None) is not None else 0
+            prefix = vault_key_fingerprint() + ":"
+            keys = [
+                k
+                for k in self._entries
+                if k.startswith(prefix) and (geometry_hash is None or k == prefix + geometry_hash)
+            ]
+            for k in keys:
+                del self._entries[k]
+            return len(keys)
 
 
 class _ImpedanceCache:
@@ -528,6 +573,7 @@ class _ImpedanceCache:
 
     def get(self, geometry_hash: str) -> BoardImpedanceReport | None:
         with self._lock:
+            geometry_hash = vault_key_fingerprint() + ":" + geometry_hash
             rep = self._entries.get(geometry_hash)
             if rep is not None:
                 self._entries.move_to_end(geometry_hash)
@@ -535,6 +581,7 @@ class _ImpedanceCache:
 
     def put(self, geometry_hash: str, report: BoardImpedanceReport) -> None:
         with self._lock:
+            geometry_hash = vault_key_fingerprint() + ":" + geometry_hash
             self._entries[geometry_hash] = report
             self._entries.move_to_end(geometry_hash)
             while len(self._entries) > self._max_entries:
@@ -542,11 +589,25 @@ class _ImpedanceCache:
 
     def clear(self, geometry_hash: str | None = None) -> int:
         with self._lock:
-            if geometry_hash is None:
-                count = len(self._entries)
-                self._entries.clear()
-                return count
-            return 1 if self._entries.pop(geometry_hash, None) is not None else 0
+            prefix = vault_key_fingerprint() + ":"
+            keys = [
+                k
+                for k in self._entries
+                if k.startswith(prefix) and (geometry_hash is None or k == prefix + geometry_hash)
+            ]
+            for k in keys:
+                del self._entries[k]
+            return len(keys)
+
+
+def _ttl_seconds(name: str) -> float:
+    try:
+        hours = float(os.getenv(name, "168"))
+        if 0 <= hours < float("inf"):
+            return hours * 3600
+    except ValueError:
+        pass
+    return 168 * 3600
 
 
 class AnalysisCache:
@@ -562,6 +623,7 @@ class AnalysisCache:
         if max_entries <= 0:
             raise ValueError("max_entries must be positive.")
         self._max_entries = int(max_entries)
+        self._ttl = _ttl_seconds("EPRJPHYS_CACHE_TTL_HOURS")
         self._max_disk_entries = max(1, int(max_disk_entries))
         self._cache_dir: Path | None = Path(cache_dir) if cache_dir is not None else None
         self._lock = threading.Lock()
@@ -574,37 +636,63 @@ class AnalysisCache:
         if self._cache_dir is not None:
             try:
                 self._cache_dir.mkdir(parents=True, exist_ok=True)
+                self._prune_disk_locked()
             except OSError:
                 self._cache_dir = None
 
     @staticmethod
     def _is_safe_key(cache_key: str) -> bool:
-        return bool(cache_key) and all(ch in "0123456789abcdef" for ch in cache_key)
+        return 0 < len(cache_key) <= 64 and all(ch in "0123456789abcdef" for ch in cache_key)
 
     def _disk_path(self, cache_key: str) -> Path | None:
         if self._cache_dir is None or not self._is_safe_key(cache_key):
             return None
-        return self._cache_dir / f"{cache_key}.json"
+        return self._cache_dir / (blind_cache_id(current_vault_key(), cache_key) + ".enc")
 
     def _prune_disk_locked(self) -> None:
         if self._cache_dir is None:
             return
         try:
+            for legacy in self._cache_dir.glob("*.json"):
+                # Only remove files produced by the legacy cache, even in a shared directory.
+                if re.fullmatch(r"[0-9a-f]{64}", legacy.stem):
+                    legacy.unlink(missing_ok=True)
             files = sorted(
-                self._cache_dir.glob("*.json"),
+                (p for p in self._cache_dir.glob("*.enc") if re.fullmatch(r"[0-9a-f]{64}", p.stem)),
                 key=lambda p: p.stat().st_mtime,
             )
             excess = len(files) - self._max_disk_entries
-            for old_file in files[: max(0, excess)]:
+            for i, old_file in enumerate(files):
+                if i >= excess and time.time() - old_file.stat().st_mtime < self._ttl:
+                    break
                 old_file.unlink(missing_ok=True)
         except OSError:
             pass
 
+    @staticmethod
+    def _read_disk(path: Path, expected: str | None = None) -> dict[str, Any]:
+        # A separately sealed logical key lets selective clear authenticate the
+        # payload after a restart without persisting an unblinded index.
+        # Index contains a padded 64-character digest plus the EPV1 overhead.
+        data = path.read_bytes()
+        key = current_vault_key()
+        logical = (
+            open_bytes(key, data[:124], aad=path.stem.encode(), context=b"cache-index")
+            .decode()
+            .rstrip()
+        )
+        if expected is not None and expected != logical:
+            raise VaultDecryptionError("Wrong cache entry")
+        return json.loads(
+            open_bytes(key, data[124:], aad=logical.encode(), context=b"analysis-cache")
+        )
+
     def get(self, cache_key: str, *, record_miss: bool = True) -> tuple[dict[str, Any] | None, str]:
+        scoped = vault_key_fingerprint() + ":" + cache_key
         with self._lock:
-            entry = self._entries.get(cache_key)
+            entry = self._entries.get(scoped)
             if entry is not None:
-                self._entries.move_to_end(cache_key)
+                self._entries.move_to_end(scoped)
                 self._hits += 1
                 self._memory_hits += 1
                 return entry, "memory"
@@ -612,15 +700,17 @@ class AnalysisCache:
             disk_path = self._disk_path(cache_key)
             if disk_path is not None and disk_path.is_file():
                 try:
-                    loaded = json.loads(disk_path.read_text(encoding="utf-8"))
+                    if time.time() - disk_path.stat().st_mtime >= self._ttl:
+                        raise ValueError("Expired cache entry")
+                    loaded = self._read_disk(disk_path, cache_key)
                     if (
                         isinstance(loaded, dict)
                         and loaded.get("schema_version") == CACHE_SCHEMA_VERSION
                         and loaded.get("cache_key") == cache_key
                         and isinstance(loaded.get("payload"), dict)
                     ):
-                        self._entries[cache_key] = loaded
-                        self._entries.move_to_end(cache_key)
+                        self._entries[scoped] = loaded
+                        self._entries.move_to_end(scoped)
                         while len(self._entries) > self._max_entries:
                             self._entries.popitem(last=False)
                         self._hits += 1
@@ -635,9 +725,10 @@ class AnalysisCache:
             return None, "computed"
 
     def put(self, cache_key: str, entry: dict[str, Any]) -> None:
+        scoped = vault_key_fingerprint() + ":" + cache_key
         with self._lock:
-            self._entries[cache_key] = entry
-            self._entries.move_to_end(cache_key)
+            self._entries[scoped] = entry
+            self._entries.move_to_end(scoped)
             while len(self._entries) > self._max_entries:
                 self._entries.popitem(last=False)
 
@@ -645,8 +736,20 @@ class AnalysisCache:
             if disk_path is not None:
                 tmp_path = disk_path.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
                 try:
-                    data = dumps_canonical(entry)
-                    tmp_path.write_text(data, encoding="utf-8", newline="\n")
+                    key = current_vault_key()
+                    index = seal_bytes(
+                        key,
+                        cache_key.encode().ljust(64),
+                        aad=disk_path.stem.encode(),
+                        context=b"cache-index",
+                    )
+                    data = seal_bytes(
+                        key,
+                        dumps_canonical(entry).encode(),
+                        aad=cache_key.encode(),
+                        context=b"analysis-cache",
+                    )
+                    tmp_path.write_bytes(index + data)
                     os.replace(tmp_path, disk_path)
                     self._prune_disk_locked()
                 except (OSError, ValueError, TypeError):
@@ -659,45 +762,31 @@ class AnalysisCache:
         geometry_hash: str | None = None,
         board_token: str | None = None,
     ) -> int:
-        cleared_keys: set[str] = set()
+        def matches(item):
+            return (
+                (geometry_hash is None and board_token is None)
+                or (geometry_hash is not None and item.get("geometry_hash") == geometry_hash)
+                or (board_token is not None and item.get("board_token") == board_token)
+            )
+
+        removed = set()
+        prefix = vault_key_fingerprint() + ":"
         with self._lock:
-            if geometry_hash is None and board_token is None:
-                cleared_keys.update(self._entries.keys())
-                self._entries.clear()
-                if self._cache_dir is not None:
-                    try:
-                        for fp in self._cache_dir.glob("*.json"):
-                            cleared_keys.add(fp.stem)
-                            fp.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                return len(cleared_keys)
-
-            for key in list(self._entries.keys()):
-                item = self._entries[key]
-                if (geometry_hash is not None and item.get("geometry_hash") == geometry_hash) or (
-                    board_token is not None and item.get("board_token") == board_token
-                ):
+            for key, item in list(self._entries.items()):
+                if key.startswith(prefix) and matches(item):
                     del self._entries[key]
-                    cleared_keys.add(key)
-
+                    removed.add(key[len(prefix) :])
             if self._cache_dir is not None:
-                try:
-                    for fp in self._cache_dir.glob("*.json"):
-                        try:
-                            item = json.loads(fp.read_text(encoding="utf-8"))
-                        except (OSError, ValueError):
-                            continue
-                        if not isinstance(item, dict):
-                            continue
-                        if (
-                            geometry_hash is not None and item.get("geometry_hash") == geometry_hash
-                        ) or (board_token is not None and item.get("board_token") == board_token):
-                            fp.unlink(missing_ok=True)
-                            cleared_keys.add(fp.stem)
-                except OSError:
-                    pass
-        return len(cleared_keys)
+                self._prune_disk_locked()
+                for path in self._cache_dir.glob("*.enc"):
+                    try:
+                        item = self._read_disk(path)
+                        if matches(item):
+                            path.unlink(missing_ok=True)
+                            removed.add(item["cache_key"])
+                    except (OSError, ValueError, KeyError, TypeError):
+                        continue
+        return len(removed)
 
     def stats(self) -> dict[str, Any]:
         with self._lock:
@@ -1259,10 +1348,14 @@ def _managed_workspaces_root() -> Path:
     return (Path.home() / ".eprjphys" / "workspaces").resolve()
 
 
-def _atomic_write_text(target: Path, text: str) -> None:
+def _write_managed_file(target: Path, data: bytes) -> None:
     tmp_file = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
     try:
-        tmp_file.write_text(text, encoding="utf-8")
+        tmp_file.write_bytes(
+            seal_bytes(
+                current_vault_key(), data, aad=target.name.encode(), context=b"managed-board"
+            )
+        )
         os.replace(tmp_file, target)
     finally:
         with contextlib.suppress(OSError):
@@ -1290,6 +1383,56 @@ def _export_demo_board_copy(raw_bytes: bytes) -> str | None:
 
 
 _MANAGED_WORKSPACE_LOCK = threading.Lock()
+_WORKSPACE_NAME = re.compile(r"[\w-]+-[0-9a-f]{10}-[0-9a-f]{12}")
+
+
+def _managed_dirs():
+    root = _managed_workspaces_root()
+    if not root.is_dir():
+        return
+    for path in root.glob("*"):
+        if not _WORKSPACE_NAME.fullmatch(path.name) or not path.is_dir() or path.is_symlink():
+            continue
+        try:
+            if path.resolve() != path:
+                continue
+            cfg = json.loads((path / ".eprjphys/config.json").read_text(encoding="utf8"))
+            owner = cfg.get("key_fingerprint")
+            if (
+                cfg.get("encryption") == "epv1"
+                and isinstance(owner, str)
+                and path.name.endswith("-" + owner[:12])
+            ):
+                yield path, owner
+        except (OSError, ValueError, AttributeError):
+            continue
+
+
+def _remove_managed_workspace(path: Path) -> None:
+    # A short-lived Git probe can hold the directory open on Windows.
+    for delay in (0.03, 0.1, 0.3, 0.8):
+        try:
+            shutil.rmtree(path)
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in {5, 32, 145}:
+                raise
+            time.sleep(delay)
+    shutil.rmtree(path)
+
+
+def _prune_expired_managed_workspaces(ttl_seconds: float, active: set[str] | None = None) -> int:
+    removed = 0
+    with _MANAGED_WORKSPACE_LOCK:
+        for path, _ in _managed_dirs():
+            with contextlib.suppress(OSError):
+                if (
+                    str(path) not in (active or ())
+                    and time.time() - path.stat().st_mtime >= ttl_seconds
+                ):
+                    _remove_managed_workspace(path)
+                    removed += 1
+    return removed
 
 
 def _workspace_seed(
@@ -1329,34 +1472,26 @@ def _sync_managed_workspace(
     slug = "-".join(part for part in slug.split("-") if part)[:32] or "project"
     project_key = f"project-{key_hash}" if document_uuid else f"{slug}-{key_hash}"
 
+    project_key += "-" + vault_key_fingerprint()[:12]
     with _MANAGED_WORKSPACE_LOCK:
         try:
             ws_dir = _managed_workspaces_root() / project_key
             ws_dir.mkdir(parents=True, exist_ok=True)
+            if ws_dir.resolve() != ws_dir:
+                raise ValueError("Invalid workspace directory")
+            repo = HardwareRepo(ws_dir, vault_key=current_vault_key())
+            repo.init(encrypted=True)
             board_file = ws_dir / safe_name
-            desired_sha = hashlib.sha256(raw_bytes).hexdigest()
-            needs_write = True
-            if board_file.is_file():
-                with contextlib.suppress(OSError):
-                    if hashlib.sha256(board_file.read_bytes()).hexdigest() == desired_sha:
-                        needs_write = False
-            if needs_write:
-                tmp_file = ws_dir / f".{safe_name}.{uuid.uuid4().hex[:8]}.tmp"
-                try:
-                    tmp_file.write_bytes(raw_bytes)
-                    os.replace(tmp_file, board_file)
-                finally:
-                    with contextlib.suppress(OSError):
-                        if tmp_file.exists():
-                            tmp_file.unlink()
+            if board_file.is_symlink():
+                raise ValueError("Invalid managed board path")
+            if not board_file.is_file() or read_board_bytes(board_file) != raw_bytes:
+                _write_managed_file(board_file, raw_bytes)
+            os.utime(ws_dir, None)
 
             intent_file = ws_dir / "power-intent.yaml"
             if intent_text is not None and not intent_file.is_file():
-                _atomic_write_text(intent_file, intent_text)
+                _write_managed_file(intent_file, intent_text.encode())
             intent_path = str(intent_file) if intent_file.is_file() else None
-            repo = HardwareRepo(ws_dir)
-            if not repo.is_initialized():
-                repo.init()
             if not repo.log(limit=1):
                 owner = _default_owner_identity()
                 repo.commit(board_file, f"自动基线：首次读取 {Path(safe_name).stem}", author=owner)
@@ -1394,7 +1529,7 @@ def _snapshot_managed_repair(
     )
     message = f"一键修复：+{via_count} 过孔" if via_count else "一键修复：加宽走线"
     with _MANAGED_WORKSPACE_LOCK:
-        if board_file.read_bytes() != entry.raw_bytes:
+        if read_board_bytes(board_file) != entry.raw_bytes:
             raise ValueError("托管板文件已更新，请重新读取 PCB。")
         history = repo.log(limit=2)
         head = history[0]
@@ -1482,6 +1617,7 @@ def _inspect_board_bytes(
         intent_text = demo_intent_text()
     seed = _workspace_seed(safe_name, project_uuid, document_uuid, project_name)
     token_hash = hashlib.sha256(seed.encode("utf-8") + b"\0")
+    token_hash.update(vault_key_fingerprint().encode())
     token_hash.update(raw_bytes)
     board_token = token_hash.hexdigest()
 
@@ -1520,7 +1656,7 @@ def _inspect_board_bytes(
             board=board,
             intent=intent,
             geometry_hash=geometry_hash,
-            raw_bytes=raw_bytes,
+            _sealed_raw=_BOARD_BOX.seal(raw_bytes, aad=board_token.encode()),
             project_uuid=project_uuid,
             document_uuid=document_uuid,
             project_name=project_name,
@@ -1534,8 +1670,8 @@ def _inspect_board_bytes(
     else:
         if not entry.geometry_hash:
             entry.geometry_hash = compute_geometry_hash(entry.board)
-        if entry.raw_bytes is None:
-            entry.raw_bytes = raw_bytes
+        if entry._sealed_raw is None:
+            entry._sealed_raw = _BOARD_BOX.seal(raw_bytes, aad=board_token.encode())
         if project_uuid:
             entry.project_uuid = project_uuid
         if project_name:
@@ -4103,6 +4239,10 @@ class BridgeServer(ThreadingHTTPServer):
         else:
             server_address = (str(host), int(port))
 
+        self.ephemeral_vault_key = process_vault_key()
+        self._workspace_ttl = _ttl_seconds("EPRJPHYS_WORKSPACE_TTL_HOURS")
+        self._next_prune = time.monotonic() + 600
+        _prune_expired_managed_workspaces(self._workspace_ttl)
         self.board_cache: BoardCache = (
             cache if cache is not None else BoardCache(max_entries=max_cached_boards)
         )
@@ -4191,6 +4331,19 @@ class BridgeServer(ThreadingHTTPServer):
     def service_actions(self):
         super().service_actions()
         service(self)
+        if time.monotonic() >= self._next_prune and not self.life.active:
+            with self._ci_jobs_lock:
+                if any(job.get("status") == "running" for job in self.ci_jobs.values()):
+                    return
+            self._next_prune = time.monotonic() + 600
+            with self.board_cache._lock:
+                active = {
+                    e.managed_workspace_root
+                    for e in self.board_cache._entries.values()
+                    if e.managed_workspace_root
+                    and time.monotonic() - e.last_access < self._workspace_ttl
+                }
+            _prune_expired_managed_workspaces(self._workspace_ttl, active)
 
     def server_close(self) -> None:
         if hasattr(self,"runtime"):
@@ -5100,7 +5253,39 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def end_headers(self) -> None:
+        # OTA responses already supply their own no-store and nosniff headers.
+        pending = getattr(self, "_headers_buffer", ())
+        headers = {line.partition(b":")[0].lower() for line in pending}
+        if b"cache-control" not in headers:
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, private")
+        if b"x-content-type-options" not in headers:
+            self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Pragma", "no-cache")
+        super().end_headers()
+
+    def _resolve_request_vault_key(self) -> bytes:
+        values = self.headers.get_all("X-EprjPhys-Vault-Key")
+        if not values:
+            return self.server.ephemeral_vault_key
+        if len(values) != 1 or not re.fullmatch("[0-9a-fA-F]{64}", values[0]):
+            raise BridgeValidationError("Invalid vault key", error_code="INVALID_VAULT_KEY")
+        return hkdf_sha256(bytes.fromhex(values[0]), salt=b"eprjphys/v1", info=b"bridge-vault")[:32]
+
+    def _with_vault(self, handler) -> None:
+        try:
+            key = self._resolve_request_vault_key()
+        except BridgeValidationError as exc:
+            self.close_connection = True
+            self._send_error_json(400, exc)
+            return
+        with vault_key_scope(key):
+            handler()
+
     def do_GET(self) -> None:  # noqa: N802
+        self._with_vault(self._serve_get)
+
+    def _serve_get(self) -> None:
         if self._reject_disallowed_origin():
             return
         parsed = urlparse(self.path)
@@ -5192,6 +5377,11 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             obs_status = "failed"
             obs_error_code = "NOT_FOUND"
             self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown endpoint: {path}", "NotFound")
+        except (VaultAccessDeniedError, VaultDecryptionError) as exc:
+            obs_status, obs_error, obs_error_code = "failed", exc, "VAULT_ACCESS_DENIED"
+            self._send_json(
+                403, {"ok": False, "error_code": obs_error_code, "message": "Vault access denied"}
+            )
         except BoardTokenNotFoundError as exc:
             obs_status = "failed"
             obs_error = exc
@@ -5234,7 +5424,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 return
             life.active += 1
         try:
-            self._serve_post()
+            self._with_vault(self._serve_post)
         finally:
             with life.lock:
                 life.active -= 1
@@ -5555,7 +5745,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/v1/cache/clear":
-                obs_result = self._handle_cache_clear(body)
+                obs_result = self.server.scheduler.run(
+                    session_id, "清除缓存", lambda: self._handle_cache_clear(body), "write"
+                )
                 return
 
             if path == "/api/v1/sessions/register":
@@ -5597,12 +5789,28 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         except JobRejectedError as exc:
             obs_status = "failed"
             obs_error_code = str(exc)
-            self._send_json(409, {"ok": False, "error_code": str(exc), "error": str(exc)})
+            self._send_json(
+                409,
+                {
+                    "ok": False,
+                    "error_code": str(exc),
+                    "error": str(exc),
+                    "user_title": "本地引擎正忙",
+                    "user_message": "当前已有计算或工程事务正在执行，请稍候片刻再重试。",
+                    "hints": ["可在底部引擎状态面板中查看或取消正在进行的任务。"],
+                    "technical_detail": sanitize_error_text(str(exc), max_chars=400),
+                },
+            )
         except OverflowError as exc:
             obs_status = "failed"
             obs_error = exc
             obs_error_code = "PAYLOAD_TOO_LARGE"
             self._send_error_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, exc)
+        except (VaultAccessDeniedError, VaultDecryptionError) as exc:
+            obs_status, obs_error, obs_error_code = "failed", exc, "VAULT_ACCESS_DENIED"
+            self._send_json(
+                403, {"ok": False, "error_code": obs_error_code, "message": "Vault access denied"}
+            )
         except BoardTokenNotFoundError as exc:
             obs_status = "failed"
             obs_error = exc
@@ -5614,12 +5822,16 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             obs_error_code = exc.error_code
             env = make_error_envelope(
                 exc.error_code,
-                exc.detail_message,
+                sanitize_error_text(exc.detail_message, max_chars=400),
                 retry_safe=False,
                 phase="request_decode",
                 next_action="Send valid JSON inside envelope_json or send a plain JSON object.",
             )
             env["error_type"] = "EnvelopeError"
+            env["user_title"] = "请求数据格式异常"
+            env["user_message"] = "插件发送的数据格式未能被本地引擎识别，请重试或重新同步当前 PCB。"
+            env["hints"] = ["点击「同步并检查」重新读取当前 PCB 工程后再试。"]
+            env["technical_detail"] = sanitize_error_text(exc.detail_message, max_chars=800)
             self._send_json(HTTPStatus.BAD_REQUEST, env)
         except LeaseRoutingError as exc:
             obs_status = "failed"
@@ -5627,6 +5839,12 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             obs_error_code = exc.code
             payload = exc.to_dict()
             payload["error_type"] = "LeaseRoutingError"
+            payload.setdefault("user_title", "工程会话切换中")
+            payload.setdefault(
+                "user_message",
+                "当前本地引擎正在处理其他窗口或工程会话，请稍后重试。",
+            )
+            payload.setdefault("technical_detail", sanitize_error_text(str(exc), max_chars=800))
             self._send_json(_lease_error_http_status(exc.code), payload)
         except CoordinatorError as exc:
             obs_status = "failed"
@@ -5634,6 +5852,12 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             obs_error_code = exc.error_code
             payload = exc.to_envelope()
             payload["error_type"] = "CoordinatorError"
+            payload.setdefault("user_title", "本地求解调度异常")
+            payload.setdefault(
+                "user_message",
+                "本地计算调度未能在预期内完成，请稍后重试或降低检查精度。",
+            )
+            payload.setdefault("technical_detail", sanitize_error_text(str(exc), max_chars=800))
             self._send_json(_coordinator_error_http_status(exc.error_code), payload)
         except SolverWorkerError as exc:
             obs_status = "failed"
@@ -5641,7 +5865,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             obs_error_code = exc.error_code
             env = make_error_envelope(
                 exc.error_code,
-                str(exc),
+                sanitize_error_text(str(exc), max_chars=400),
                 retry_safe=exc.error_code in {"SOLVER_WORKER_BUSY", "SOLVER_WORKER_TIMEOUT"},
                 phase="solver_worker",
                 next_action=(
@@ -5650,6 +5874,25 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 details=exc.details or None,
             )
             env["error_type"] = "SolverWorkerError"
+            if exc.error_code == "SOLVER_WORKER_TIMEOUT":
+                env["user_title"] = "本地计算超时"
+                env["user_message"] = "当前板卡求解耗时超出限制，已自动中止以防卡顿。"
+                env["hints"] = [
+                    "可在「高级」选项中将检查精度调整为「标准 (0.5 mm)」或「快速 (1.0 mm)」。",
+                    "也可以先取消「同时评估温升」或「热点区域精算」后重试。",
+                ]
+            elif exc.error_code == "SOLVER_WORKER_BUSY":
+                env["user_title"] = "求解进程正忙"
+                env["user_message"] = "本地求解引擎正在处理前一个计算任务，请稍候再试。"
+                env["hints"] = ["等待当前任务完成后重试，或在引擎面板取消旧任务。"]
+            else:
+                env["user_title"] = "本地求解计算异常"
+                env["user_message"] = "本地求解进程在计算过程中异常退出，请调整精度后重试。"
+                env["hints"] = [
+                    "尝试将检查精度切换为「快速 (1.0 mm)」后重新检查。",
+                    "如持续复现，可展开下方技术详情协助排查。",
+                ]
+            env["technical_detail"] = sanitize_error_text(str(exc), max_chars=800)
             self._send_json(_worker_error_http_status(exc.error_code), env)
         except (
             BridgeValidationError,
@@ -6378,9 +6621,14 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             raise BridgeValidationError("Provide board_token, content_base64 or eda_netlist.")
         # A token covers the original archive bytes. Live netlists and changed intent
         # invalidate the snapshot independently, without reparsing the PCB on each query.
-        key = (token or hashlib.sha256(raw or b"").hexdigest(), filename, project,
-               pins.content_hash if pins else "archive",
-               hashlib.sha256(repr(intent).encode()).hexdigest())
+        key = (
+            vault_key_fingerprint(),
+            token or hashlib.sha256(raw or b"").hexdigest(),
+            filename,
+            project,
+            pins.content_hash if pins else "archive",
+            hashlib.sha256(repr(intent).encode()).hexdigest(),
+        )
         cache = self.server.topology_cache
         with self.server.topology_lock:
             snapshot = cache.get(key)
@@ -6546,7 +6794,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 or entry.project_name
                 or (Path(entry.filename).stem if entry.filename else "project")
             )
-            if entry.raw_bytes is not None:
+            if entry._sealed_raw is not None:
                 netlist = extract_project_pinout(
                     entry.raw_bytes,
                     filename=entry.filename,
@@ -6636,7 +6884,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             raise BridgeValidationError("Missing required query parameter 'job_id'.")
         with self.server._ci_jobs_lock:
             job = self.server.ci_jobs.get(job_id)
-            if job is None:
+            if job is None or job.get("vault") != vault_key_fingerprint():
                 self._send_error_json(
                     HTTPStatus.NOT_FOUND,
                     f"Unknown or expired CI job_id: {job_id}",
@@ -6696,7 +6944,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 if k not in {"coalesce", "use_cache", "target_client_id", "target_document_uuid"}
             }
             key_spec["use_worker"] = use_worker
-            coord_key = f"analyze:{canonical_json_fingerprint(key_spec)}"
+            coord_key = f"analyze:{vault_key_fingerprint()}:{canonical_json_fingerprint(key_spec)}"
 
         with self._maybe_enforce_session_routing(data):
             payload, timing_headers = self.server.scheduler.run(
@@ -6706,7 +6954,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     coord_key, _run_analysis, use_cache=use_cache
                 ),
                 "interactive",
-                coord_key or hashlib.sha256(body).hexdigest(),
+                coord_key or blind_cache_id(current_vault_key(), hashlib.sha256(body).hexdigest()),
             )
 
         self._send_json(HTTPStatus.OK, payload, extra_headers=timing_headers or None)
@@ -6733,15 +6981,30 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             else None
         )
 
-        if tok_clean is not None and gh_clean is None:
-            entry = self.server.board_cache.get(tok_clean)
-            if entry is not None and entry.geometry_hash:
-                gh_clean = entry.geometry_hash
+        if (
+            data.get("clear_workspaces") is True
+            and not tok_clean
+            and (board_token is not None or geometry_hash is not None)
+        ):
+            raise BridgeValidationError("Workspace removal requires board_token or no filter")
+        entry = self.server.board_cache.get(tok_clean) if tok_clean else None
+        if gh_clean is None and entry is not None and entry.geometry_hash:
+            gh_clean = entry.geometry_hash
 
         with self.server.topology_lock:
             for key in list(self.server.topology_cache):
-                if not tok_clean or key[0] == tok_clean:
+                if key[0] == vault_key_fingerprint() and (not tok_clean or key[1] == tok_clean):
                     del self.server.topology_cache[key]
+        cleared_workspaces = 0
+        if data.get("clear_workspaces") is True:
+            with _MANAGED_WORKSPACE_LOCK:
+                for path, owner in _managed_dirs():
+                    if owner == vault_key_fingerprint() and (
+                        not tok_clean or (entry and str(path) == entry.managed_workspace_root)
+                    ):
+                        _remove_managed_workspace(path)
+                        cleared_workspaces += 1
+        self.server.coordinator.clear_cache(prefix=f"analyze:{vault_key_fingerprint()}:")
         cleared_analyses = self.server.analysis_cache.clear(
             geometry_hash=gh_clean,
             board_token=tok_clean,
@@ -6766,6 +7029,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             # Clear cached interactive field studies on matching board entries.
             with self.server.board_cache._lock:
                 for b_entry in self.server.board_cache._entries.values():
+                    if b_entry.vault_fingerprint != vault_key_fingerprint():
+                        continue
                     if tok_clean is not None and b_entry.board_token != tok_clean:
                         continue
                     if gh_clean is not None and b_entry.geometry_hash != gh_clean:
@@ -6778,6 +7043,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         payload = {
             "ok": True,
             "cleared_analyses": cleared_analyses,
+            "cleared_workspaces": cleared_workspaces,
             "cleared_boards": cleared_boards,
             "cleared_return_paths": cleared_rp,
             "cleared_impedance": cleared_imp,
@@ -7561,11 +7827,21 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         saved_path: str | None = None
         if save_to_disk and path_str:
             target_path = Path(path_str)
-            save_intent(
-                intent_data,
-                target_path,
-                board=entry.board if entry is not None else None,
-            )
+            board = entry.board if entry is not None else None
+            if target_path.resolve().is_relative_to(_managed_workspaces_root()):
+                repo = HardwareRepo(target_path.resolve().parent)
+                if (
+                    not repo.is_initialized()
+                    or repo._encryption_key() is None
+                    or target_path.name != "power-intent.yaml"
+                ):
+                    raise VaultAccessDeniedError()
+                with tempfile.TemporaryDirectory() as folder:
+                    tmp = Path(folder) / target_path.name
+                    save_intent(intent_data, tmp, board=board)
+                    _write_managed_file(target_path, tmp.read_bytes())
+            else:
+                save_intent(intent_data, target_path, board=board)
             saved_path = str(target_path)
 
         if entry is not None:
@@ -7729,7 +8005,16 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 details=exc.details,
             )
             return "failed", None, exc, "integrity_error"
+        except VaultAccessDeniedError as exc:
+            self._send_vcs_error(403, code="VAULT_ACCESS_DENIED", message="Vault access denied")
+            return "failed", None, exc, "VAULT_ACCESS_DENIED"
+        except VaultDecryptionError as exc:
+            self._send_vcs_error(403, code="VCS_VAULT_LOCKED", message="Vault locked")
+            return "failed", None, exc, "VCS_VAULT_LOCKED"
         except VcsError as exc:
+            if exc.error_code == "VCS_VAULT_LOCKED":
+                self._send_vcs_error(403, code=exc.error_code, message=str(exc))
+                return "failed", None, exc, exc.error_code
             raw_code = exc.error_code.lower()
             if exc.error_code in {"VCS_BRANCH_EXISTS", "VCS_TAG_EXISTS"}:
                 code = raw_code.removeprefix("vcs_")
@@ -7790,7 +8075,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             return None, None
         if entry.managed_board_path and Path(entry.managed_board_path).is_file():
             return entry.managed_workspace_root, entry.managed_board_path
-        if entry.raw_bytes:
+        if entry._sealed_raw:
             ws = _sync_managed_workspace(
                 entry.raw_bytes,
                 entry.filename,
@@ -8373,6 +8658,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 "stages": [],
             }
             job_entry: dict[str, Any] = {
+                "vault": vault_key_fingerprint(),
                 "job_id": job_id,
                 "status": "running",
                 "progress": dict(initial_progress),
@@ -8461,7 +8747,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                         job_entry.update(status="error", error=str(exc))
 
             worker = threading.Thread(
-                target=_queued_ci,
+                target=contextvars.copy_context().run,
+                args=(_queued_ci,),
                 name=f"eprjphys-{job_id}",
                 daemon=True,
             )
@@ -8787,7 +9074,10 @@ def _vcs_compute_diff_bundle(
             repo_root=repo_base,
         )
 
-        with tempfile.TemporaryDirectory(prefix="eprjphys_bridge_diff_") as tmpdir:
+        with (
+            contextlib.ExitStack() as stack,
+            tempfile.TemporaryDirectory(prefix="eprjphys_bridge_diff_") as tmpdir,
+        ):
             tmp_root = Path(tmpdir)
             phys_base: Path | None = None
             phys_head: Path | None = None
@@ -8820,6 +9110,8 @@ def _vcs_compute_diff_bundle(
                 and phys_base.exists()
                 and phys_head.exists()
             ):
+                phys_base = stack.enter_context(materialized_board_path(phys_base))
+                phys_head = stack.enter_context(materialized_board_path(phys_head))
                 if solve_semaphore is not None:
                     with solve_semaphore:
                         physics_diff = run_board_diff(

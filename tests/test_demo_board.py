@@ -18,6 +18,7 @@ import pytest
 from eprjphys.adapters import load_board
 from eprjphys.demo import DEMO_BOARD_FILENAME, demo_board_bytes, demo_board_path, demo_intent_text
 from eprjphys.server.http_bridge import create_bridge_server
+from eprjphys.vcs.archive import read_board_bytes
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -109,7 +110,9 @@ def test_builtin_sample_inspect_loads_intent_and_exports_copy(demo_analysis: Any
 
     ws = inspected["workspace"]
     assert ws["managed"] is True
-    assert Path(ws["intent_path"]).read_text(encoding="utf-8") == demo_intent_text()
+    intent_path = Path(ws["intent_path"])
+    assert intent_path.read_bytes().startswith(b"EPV1")
+    assert read_board_bytes(intent_path).decode("utf-8") == demo_intent_text()
 
 
 def test_demo_board_reports_exactly_the_three_planted_problems(demo_analysis: Any) -> None:

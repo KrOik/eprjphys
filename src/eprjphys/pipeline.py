@@ -443,6 +443,13 @@ def _clean_float_map(raw: Any) -> dict[str, float]:
 
 def _safe_load_power_intent(path: Path) -> tuple[PowerIntent, dict[str, dict[str, Any]]]:
     """Load `power-intent.yaml`, preserving Phase 3 per-load fields even pre-merge."""
+    from eprjphys.vcs.archive import materialized_board_path
+
+    with materialized_board_path(path) as source:
+        return _load_intent_source(source)
+
+
+def _load_intent_source(path: Path) -> tuple[PowerIntent, dict[str, dict[str, Any]]]:
     try:
         loaded = load_power_intent(path)
         return loaded, _read_yaml_extra_rail_fields(path)
@@ -719,7 +726,9 @@ def _read_yaml_extra_rail_fields(
     if intent_path is None or not intent_path.is_file():
         return {}
     try:
-        raw = yaml.safe_load(intent_path.read_text(encoding="utf-8")) or {}
+        from eprjphys.vcs.archive import read_board_bytes
+
+        raw = yaml.safe_load(read_board_bytes(intent_path).decode("utf-8")) or {}
     except (OSError, yaml.YAMLError):
         return {}
     extras: dict[str, dict[str, dict[str, float]]] = {}

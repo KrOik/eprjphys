@@ -1145,9 +1145,8 @@ def _evaluate_physics_gates(
         raw_v = impedance_summary.get("violations_count")
         if isinstance(raw_v, (int, float)) and not isinstance(raw_v, bool):
             imp_violations = int(raw_v)
-            if (
-                gates.max_impedance_violations is not None
-                and imp_violations > int(gates.max_impedance_violations)
+            if gates.max_impedance_violations is not None and imp_violations > int(
+                gates.max_impedance_violations
             ):
                 findings.append(
                     _make_finding(
@@ -1174,9 +1173,8 @@ def _evaluate_physics_gates(
             delta_mv = rdiff.get("delta_drop_mv")
             before_mv = rdiff.get("before_drop_mv")
             if isinstance(delta_mv, (int, float)) and not isinstance(delta_mv, bool):
-                if (
-                    gates.max_ir_drop_regression_mv is not None
-                    and float(delta_mv) > float(gates.max_ir_drop_regression_mv)
+                if gates.max_ir_drop_regression_mv is not None and float(delta_mv) > float(
+                    gates.max_ir_drop_regression_mv
                 ):
                     findings.append(
                         _make_finding(
@@ -1223,9 +1221,8 @@ def _evaluate_physics_gates(
                 d_val = mdelta.get("delta")
                 if isinstance(d_val, (int, float)) and not isinstance(d_val, bool):
                     return_path_delta = int(d_val)
-                    if (
-                        gates.max_return_split_increase is not None
-                        and return_path_delta > int(gates.max_return_split_increase)
+                    if gates.max_return_split_increase is not None and return_path_delta > int(
+                        gates.max_return_split_increase
                     ):
                         findings.append(
                             _make_finding(
@@ -1279,6 +1276,44 @@ def run_ci_pipeline(
     With ``require_full_signoff=True`` an otherwise-passing run whose graded
     ``signoff.level`` is ``conditional`` or ``fail`` (a stage did not execute) exits 1.
     """
+    from eprjphys.vcs.archive import materialized_board_path
+
+    with contextlib.ExitStack() as stack:
+        board = stack.enter_context(materialized_board_path(board_path))
+        base = stack.enter_context(materialized_board_path(base_board)) if base_board else None
+        return _run_ci_pipeline(
+            board,
+            base_board=base,
+            manifest_path=manifest_path,
+            manifest=manifest,
+            target=target,
+            repo_root=repo_root,
+            base_ref=base_ref,
+            out_dir=out_dir,
+            write_visual_diff=write_visual_diff,
+            commit_id=commit_id,
+            now_date=now_date,
+            require_full_signoff=require_full_signoff,
+            on_progress=on_progress,
+        )
+
+
+def _run_ci_pipeline(
+    board_path: str | Path,
+    *,
+    manifest_path: str | Path | None = None,
+    manifest: ProjectManifest | None = None,
+    target: str = "pr-fast",
+    base_board: str | Path | None = None,
+    repo_root: str | Path | None = None,
+    base_ref: str | None = None,
+    out_dir: str | Path | None = None,
+    write_visual_diff: bool = False,
+    commit_id: str | None = None,
+    now_date: str | None = None,
+    require_full_signoff: bool = False,
+    on_progress: Any | None = None,
+) -> dict[str, Any]:
     started_at = time.perf_counter()
     board_p = Path(board_path)
 
@@ -1498,8 +1533,7 @@ def run_ci_pipeline(
                                 x_mm=float(comp_hit.x_mm),
                                 y_mm=float(comp_hit.y_mm),
                                 message=(
-                                    f"Duplicate reference designator '{ref}' "
-                                    f"({ref_counts[ref]}x)."
+                                    f"Duplicate reference designator '{ref}' ({ref_counts[ref]}x)."
                                 ),
                                 measured=ref_counts[ref],
                                 limit=1,
@@ -1647,9 +1681,8 @@ def run_ci_pipeline(
                         metrics["high_ecn"] = high_cnt
                         metrics["total_ecn_changes"] = total_changes
 
-                        if (
-                            gates.max_critical_ecn is not None
-                            and crit_cnt > int(gates.max_critical_ecn)
+                        if gates.max_critical_ecn is not None and crit_cnt > int(
+                            gates.max_critical_ecn
                         ):
                             stage_findings.append(
                                 _make_finding(
@@ -1900,8 +1933,10 @@ def run_ci_pipeline(
             waived_findings=waived_findings,
             require_full_signoff=require_full_signoff,
         )
-        if require_full_signoff and exit_code == 0 and (
-            signoff["optional_skipped"] or signoff["required_skipped"]
+        if (
+            require_full_signoff
+            and exit_code == 0
+            and (signoff["optional_skipped"] or signoff["required_skipped"])
         ):
             exit_code = 1
             signoff["exit_promoted"] = True
@@ -1946,9 +1981,8 @@ def run_ci_pipeline(
                     html_text = render_visual_diff_html(
                         semantic_diff_result,
                         title=f"EprjPhys Visual Diff — {active_manifest.project.name}",
-                        base_label=base_ref or (
-                            resolved_base_path.name if resolved_base_path else "Base"
-                        ),
+                        base_label=base_ref
+                        or (resolved_base_path.name if resolved_base_path else "Base"),
                         head_label=commit_id or board_p.name,
                         history_ledger=ledger_rows,
                     )
@@ -2197,17 +2231,13 @@ def emit_junit_xml(result: Mapping[str, Any]) -> str:
             )
         elif st_status == "fail":
             suite_failures += 1
-            st_errs = [
-                f for f in findings_by_stage.get(st_id, []) if f.get("severity") == "error"
-            ]
+            st_errs = [f for f in findings_by_stage.get(st_id, []) if f.get("severity") == "error"]
             summary_msg = (
                 st_errs[0]["message"]
                 if st_errs
                 else f"Stage {st_id} failed with status '{st_status}'."
             )
-            detail_lines = [
-                f"[{f.get('rule_id')}] {f.get('message')}" for f in st_errs
-            ]
+            detail_lines = [f"[{f.get('rule_id')}] {f.get('message')}" for f in st_errs]
             fail_el = ET.SubElement(
                 tc,
                 "failure",
@@ -2233,9 +2263,7 @@ def emit_junit_xml(result: Mapping[str, Any]) -> str:
                 err_el.text = str(f.get("message"))
             else:
                 suite_failures += 1
-                fail_el = ET.SubElement(
-                    tc, "failure", message=str(f.get("message")), type=rule_id
-                )
+                fail_el = ET.SubElement(tc, "failure", message=str(f.get("message")), type=rule_id)
                 fail_el.text = str(f.get("message"))
 
     for elem in (testsuites, testsuite):
@@ -2281,9 +2309,7 @@ def emit_pr_comment_markdown(result: Mapping[str, Any]) -> str:
         PR_COMMENT_MARKER,
         f"## EprjPhys Hardware CI Signoff — **{_status_badge(status)}**",
         "",
-        (
-            f"- **Project:** `{project}` | **Board:** `{board}` | **Target:** `{target}`"
-        ),
+        (f"- **Project:** `{project}` | **Board:** `{board}` | **Target:** `{target}`"),
         (
             f"- **Source SHA-256:** `{sha_short}` | "
             f"**Read-Only Verified:** `{'yes' if verified else 'NO'}` | "

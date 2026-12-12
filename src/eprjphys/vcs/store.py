@@ -28,7 +28,19 @@ from typing import Any
 
 from eprjphys.adapters.jlc_eprj3 import _validate_zip_member
 from eprjphys.core.envelope import canonical_json
-from eprjphys.vcs.archive import compute_file_sha256, extract_board_snapshot
+from eprjphys.core.vault_crypto import (
+    VaultDecryptionError,
+    current_vault_key,
+    is_sealed_bytes,
+    open_bytes,
+    seal_bytes,
+    vault_key_fingerprint,
+)
+from eprjphys.vcs.archive import (
+    compute_file_sha256,
+    extract_board_snapshot,
+    materialized_board_path,
+)
 
 REPO_SCHEMA_VERSION: str = "eprjphys/vcs-repo/v1"
 LOCKS_SCHEMA_VERSION: str = "eprjphys/vcs-locks/v1"
@@ -275,7 +287,8 @@ def _validate_waiver(waiver: dict[str, Any] | None) -> tuple[bool, str]:
 class HardwareRepo:
     """Content-addressed local Hardware VCS repository rooted at `<root_dir>/.eprjphys/`."""
 
-    def __init__(self, root_dir: str | Path) -> None:
+    def __init__(self, root_dir: str | Path, *, vault_key: bytes | None = None) -> None:
+        self._vault_key = vault_key
         self.root_dir: Path = Path(root_dir).resolve()
         self.vcs_dir: Path = self.root_dir / ".eprjphys"
         self.objects_dir: Path = self.vcs_dir / "objects" / "sha256"
@@ -299,11 +312,28 @@ class HardwareRepo:
     def _require_initialized(self) -> None:
         if not self.is_initialized():
             raise RepoNotInitializedError(self.root_dir)
+        self._encryption_key()
 
-    def init(self, default_branch: str = "main") -> dict[str, Any]:
+    def _encryption_key(self) -> bytes | None:
+        config = json.loads(self.config_file.read_text(encoding="utf-8"))
+        if not config.get("encryption"):
+            return None
+        key = self._vault_key or current_vault_key()
+        if config["encryption"] != "epv1" or config.get("key_fingerprint") != vault_key_fingerprint(
+            key
+        ):
+            raise VcsError("Repository vault locked", error_code="VCS_VAULT_LOCKED")
+        return key
+
+    def init(self, default_branch: str = "main", *, encrypted: bool = False) -> dict[str, Any]:
         """Initialize `.eprjphys/` repository metadata (idempotent)."""
         branch = _validate_ref_name(default_branch, kind="branch")
         already = self.is_initialized()
+        if self.config_file.exists() and self._encryption_key() is None and encrypted:
+            raise VcsError(
+                "Cannot encrypt an existing plain repository in place",
+                error_code="VCS_VAULT_LOCKED",
+            )
 
         self.objects_dir.mkdir(parents=True, exist_ok=True)
         self.commits_dir.mkdir(parents=True, exist_ok=True)
@@ -317,6 +347,14 @@ class HardwareRepo:
                     "schema_version": REPO_SCHEMA_VERSION,
                     "created_at_utc": _utc_iso(),
                     "default_branch": branch,
+                    **(
+                        {
+                            "encryption": "epv1",
+                            "key_fingerprint": vault_key_fingerprint(self._vault_key),
+                        }
+                        if encrypted
+                        else {}
+                    ),
                 },
             )
         if not self.head_file.is_file():
@@ -356,6 +394,9 @@ class HardwareRepo:
         self._require_initialized()
         digest = hashlib.sha256(data).hexdigest()
         obj_path = self._object_path(digest)
+        key = self._encryption_key()
+        if key:
+            data = seal_bytes(key, data, aad=f"vcs-blob:{digest}".encode())
         if not obj_path.is_file():
             _atomic_write_bytes(obj_path, data)
         return digest
@@ -368,6 +409,16 @@ class HardwareRepo:
         if not obj_path.is_file():
             raise IntegrityError(f"CAS object missing: {digest}")
         data = obj_path.read_bytes()
+        key = self._encryption_key()
+        if key or (is_sealed_bytes(data) and hashlib.sha256(data).hexdigest() != digest):
+            try:
+                data = open_bytes(
+                    key or self._vault_key or current_vault_key(),
+                    data,
+                    aad=f"vcs-blob:{digest}".encode(),
+                )
+            except VaultDecryptionError as exc:
+                raise VcsError("Repository vault locked", error_code="VCS_VAULT_LOCKED") from exc
         actual = hashlib.sha256(data).hexdigest()
         if actual != digest:
             raise IntegrityError(
@@ -761,7 +812,8 @@ class HardwareRepo:
         """Inspect read-only working board status relative to HEAD and active locks."""
         self._require_initialized()
         target = Path(board_path)
-        snapshot = extract_board_snapshot(target)
+        with materialized_board_path(target, vault_key=self._encryption_key()) as source:
+            snapshot = extract_board_snapshot(source)
         norm_target = self._normalize_target(target)
         head_id = self._try_resolve_head()
         branch = self.current_branch()
@@ -845,13 +897,15 @@ class HardwareRepo:
         )
 
         # Strictly read-only extraction and CAS blob storage.
-        snapshot = extract_board_snapshot(target)
-        if target.is_dir():
-            raw_bytes = _pack_directory_zip_bytes(target)
-            raw_kind = "directory_zip"
-        else:
-            raw_bytes = target.read_bytes()
-            raw_kind = "file"
+        key = self._encryption_key()
+        with materialized_board_path(target, vault_key=key) as source:
+            snapshot = extract_board_snapshot(source)
+            if source.is_dir():
+                raw_bytes = _pack_directory_zip_bytes(source)
+                raw_kind = "directory_zip"
+            else:
+                raw_bytes = source.read_bytes()
+                raw_kind = "file"
 
         raw_blob = self.put_blob(raw_bytes)
         snapshot_bytes = canonical_json(snapshot).encode("utf-8")
@@ -895,7 +949,7 @@ class HardwareRepo:
             "snapshot_blob": snapshot_blob,
             "raw_blob": raw_blob,
             "summary": {
-                "board_name": board_meta["name"],
+                **({} if key else {"board_name": board_meta["name"]}),
                 "source_format": snapshot["source_format"],
                 "layer_count": board_meta["layer_count"],
                 "component_count": board_meta["component_count"],
@@ -907,7 +961,15 @@ class HardwareRepo:
                 "raw_kind": raw_kind,
             },
             "checks": {},
-            "metadata": dict(metadata) if metadata is not None else {},
+            "metadata": (
+                {"repair_before_sha256": metadata["repair_before_sha256"]}
+                if key
+                and metadata
+                and _SHA256_RE.fullmatch(str(metadata.get("repair_before_sha256", "")))
+                else {}
+                if key
+                else dict(metadata or {})
+            ),
         }
 
         _atomic_write_json(self.commits_dir / f"{commit_id}.json", commit_record)
@@ -1052,9 +1114,7 @@ class HardwareRepo:
             checks = commit.get("checks") or {}
             if req_list:
                 missing = [c for c in req_list if c not in checks]
-                failed = [
-                    c for c in req_list if c in checks and checks[c].get("status") != "pass"
-                ]
+                failed = [c for c in req_list if c in checks and checks[c].get("status") != "pass"]
             else:
                 if not checks:
                     missing = ["<any_check>"]
@@ -1151,9 +1211,18 @@ class HardwareRepo:
                     },
                 )
         else:
-            _atomic_write_bytes(dest, raw_bytes)
+            key = self._encryption_key()
+            if key and dest.resolve().is_relative_to(self.root_dir):
+                sealed = seal_bytes(
+                    key, raw_bytes, aad=dest.name.encode(), context=b"managed-board"
+                )
+                _atomic_write_bytes(dest, sealed)
+                with materialized_board_path(dest, vault_key=key) as source:
+                    restored_sha = compute_file_sha256(source)
+            else:
+                _atomic_write_bytes(dest, raw_bytes)
+                restored_sha = compute_file_sha256(dest)
             written = len(raw_bytes)
-            restored_sha = compute_file_sha256(dest)
             if restored_sha != expected_source_sha or restored_sha != raw_blob:
                 raise IntegrityError(
                     f"Restored file SHA-256 mismatch for commit {commit['commit_id']}: "
