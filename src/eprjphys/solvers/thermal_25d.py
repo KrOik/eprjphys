@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 import numpy as np
@@ -13,7 +13,7 @@ from scipy.sparse import coo_matrix
 from shapely.ops import unary_union
 
 from eprjphys.core.intent import DevicePowerIntent, PowerIntent
-from eprjphys.core.ir import BoardGeometry, Via
+from eprjphys.core.ir import BoardGeometry, ThermalEdgeClamp, Via
 from eprjphys.core.thermal_packages import get_package_template, match_package_template
 from eprjphys.core.units import mm_to_m
 from eprjphys.solvers.dc_ir_25d import (
@@ -77,6 +77,30 @@ class ThermalMaterialProps:
     # "horizontal": top surface hot-side-up, bottom surface hot-side-down.
     # "vertical": both surfaces use the vertical-plate correlation.
     convection_orientation: str = "horizontal"
+    airflow_m_per_s: float | None = None
+    coating_top_m2k_per_w: float = 0
+    coating_bottom_m2k_per_w: float = 0
+    edge_clamps: Sequence[ThermalEdgeClamp] = ()
+
+    def __post_init__(self):
+        if self.airflow_m_per_s is not None:
+            if self.airflow_m_per_s < 0 or self.use_temp_dependent_convection:
+                raise ValueError("Use either nonnegative forced air or natural convection")
+            for side in ("top", "bottom"):
+                object.__setattr__(
+                    self, f"h_conv_{side}_w_per_m2k", 10 + 3.8 * self.airflow_m_per_s
+                )
+
+    def with_coatings(self, board):
+        resistance = [self.coating_top_m2k_per_w, self.coating_bottom_m2k_per_w]
+        for layer in board.stackup:
+            if layer.kind in {"solder_mask", "silkscreen"}:
+                k = layer.thermal_k_z_w_per_mk or (0.25 if layer.kind == "solder_mask" else 0.2)
+                side = int(layer.index > board.copper_layers()[0].index)
+                resistance[side] += layer.thickness_m * layer.coverage / k
+        return replace(
+            self, coating_top_m2k_per_w=resistance[0], coating_bottom_m2k_per_w=resistance[1]
+        )
 
 
 @dataclass(slots=True)
@@ -178,6 +202,7 @@ class Thermal25DResult:
     radiation_iterations: int
     device_results: list[DeviceThermalResult] = field(default_factory=list)
 
+    clamp_heat_w: list[float] = field(default_factory=list)
     ambient_heat_w: float = 0.0
     heat_balance_error_w: float = 0.0
     boundary_converged: bool = False
@@ -323,7 +348,7 @@ def _coerce_thermal_via(item: ThermalViaSpec | ViaSpec | Via) -> ThermalViaSpec:
             start_layer=item.start_layer,
             end_layer=item.end_layer,
             plating_m=float(item.plating_m),
-            fill_k_w_per_mk=0.0,
+            fill_k_w_per_mk=item.fill_k_w_per_mk,
             count=1,
         )
     raise TypeError(f"Unsupported thermal via type: {type(item)!r}")
@@ -1257,6 +1282,24 @@ class CachedThermalModel:
         if rad_max_iter < 1:
             raise ValueError("rad_max_iter must be positive.")
         n_rad_loops = rad_max_iter if mats.include_radiation else 1
+        clamp_ids = []
+        fixed = np.zeros(self.n_total, bool)
+        target = np.zeros(self.n_total)
+        if mats.edge_clamps:
+            xx, yy = np.meshgrid(self.x_coords_mm, self.y_coords_mm)
+            for clamp in mats.edge_clamps:
+                x, y = clamp.start_mm
+                u, v = np.subtract(clamp.end_mm, clamp.start_mm)
+                if not (u or v) or clamp.strip_width_mm <= 0:
+                    raise ValueError("Invalid clamp dimensions")
+                t = np.clip(((xx - x) * u + (yy - y) * v) / (u * u + v * v), 0, 1)
+                mask = np.hypot(xx - x - t * u, yy - y - t * v) <= clamp.strip_width_mm + 1e-10
+                ids = np.flatnonzero(np.tile(mask.ravel(), self.n_layers))
+                if not len(ids) or fixed[ids].any():
+                    raise ValueError("Empty or overlapping clamp strips")
+                fixed[ids] = True
+                target[ids] = clamp.temperature_c - self.ambient_temp_c
+                clamp_ids.append(ids)
         temp_dep_conv = bool(mats.use_temp_dependent_convection)
         top_orient, bot_orient = "horizontal_up", "horizontal_down"
         conv_len_m = 1.0
@@ -1317,6 +1360,8 @@ class CachedThermalModel:
             h_top = (h_conv_top + h_rad_top) * self.cell_area_m2
             h_bot_surf = (h_conv_bot + h_rad_bot) * self.cell_area_m2
 
+            h_top /= 1 + h_top * mats.coating_top_m2k_per_w / self.cell_area_m2
+            h_bot_surf /= 1 + h_bot_surf * mats.coating_bottom_m2k_per_w / self.cell_area_m2
             if self.n_layers == 1:
                 t_sub = mm_to_m(self.default_board_thickness_mm)
                 r_sub = t_sub / (self.k_diel_z_bot * self.cell_area_m2)
@@ -1390,13 +1435,20 @@ class CachedThermalModel:
                 if n_junc > 0
                 else (temp_c - self.ambient_temp_c).ravel()
             )
+            free = ~fixed if clamp_ids else slice(None)
+            matrix = mat_csr[free][:, free] if clamp_ids else mat_csr
+            reduced_rhs = (rhs - mat_csr @ target)[free] if clamp_ids else rhs
             delta_t_flat, solver_used, residual_norm = self._spd_solver.solve(
-                mat_csr,
-                rhs,
+                matrix,
+                reduced_rhs,
                 solver=self.solver,
                 amg_threshold=self.amg_threshold,
-                x0=x0_vec,
+                x0=x0_vec[free],
             )
+            if clamp_ids:
+                full = target.copy()
+                full[free] = delta_t_flat
+                delta_t_flat = full
             next_temp_c = self.ambient_temp_c + delta_t_flat[: self.n_grid].reshape(
                 (self.n_layers, self.ny, self.nx)
             )
@@ -1508,7 +1560,10 @@ class CachedThermalModel:
         )
         return Thermal25DResult(
             ambient_heat_w=ambient_heat_w,
-            heat_balance_error_w=abs(ambient_heat_w - total_power_w),
+            clamp_heat_w=(
+                removed := [float((rhs - mat_csr @ delta_t_flat)[ids].sum()) for ids in clamp_ids]
+            ),
+            heat_balance_error_w=abs(ambient_heat_w + sum(removed) - total_power_w),
             boundary_converged=bool(not nonlinear_bc or max_diff <= rad_tol_c),
             layer_names=self.layer_names,
             layer_z_mm=self.layer_z_mm,
@@ -1553,8 +1608,11 @@ def solve_thermal_25d(
     rad_tol_c: float = 1.0e-3,
     rad_max_iter: int = 8,
     initial_temp_c: np.ndarray | None = None,
+    edge_clamps: Sequence[ThermalEdgeClamp] = (),
 ) -> Thermal25DResult:
     """Solve steady-state 2.5D anisotropic PCB thermal conduction + convection/radiation."""
+    if edge_clamps:
+        materials = replace(materials or ThermalMaterialProps(), edge_clamps=edge_clamps)
     model = CachedThermalModel.from_specs(
         layers=layers,
         x_coords_mm=x_coords_mm,
@@ -2096,7 +2154,7 @@ def solve_coupled_electro_thermal_from_board(
         board, default_board_thickness_mm=default_board_thickness_mm
     )
     device_power_w = float(sum(max(hs.power_w, 0.0) for hs in all_heat_sources))
-    eff_mats = materials or ThermalMaterialProps()
+    eff_mats = materials = (materials or ThermalMaterialProps()).with_coatings(board)
     layer_k_map = _extract_stackup_layer_thermal_k(board, ir_cold.layer_names, eff_mats)
 
     th_layers = [

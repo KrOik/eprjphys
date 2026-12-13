@@ -53,7 +53,14 @@ def load_board(path: Path | str) -> BoardGeometry:
         has_jlc = any(target.rglob("*.epcb2")) or any(target.rglob("*.epru"))
         if not has_jlc:
             return load_kicad_board(target)
-    return load_jlc_board(target)
+    board = load_jlc_board(target)
+    if board.components and (
+        target.is_dir() or target.suffix.lower() in {".epro2", ".zip", ".epru"}
+    ):
+        from .jlc_schematic import enrich_component_fields
+
+        enrich_component_fields(board, target)
+    return board
 
 
 __all__ = [

@@ -39,6 +39,7 @@ class LayerCopperSpec:
     antipads: Sequence[Any] = ()
     z_mm: float | None = None
     copper_mask: np.ndarray | None = None
+    tcr_per_c: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +56,8 @@ class ViaSpec:
     barrel_length_m: float | None = None
     via_id: str = ""
     net: str = ""
+    fill_sigma_s_per_m: float = 0
+    fill_k_w_per_mk: float = 0
 
 
 def _extract_polygonal(geom: BaseGeometry | None) -> BaseGeometry:
@@ -169,6 +172,8 @@ def _coerce_via_spec(item: ViaSpec | Via, idx: int) -> ViaSpec:
             barrel_length_m=item.barrel_length_m,
             via_id=via_id,
             net=item.net,
+            fill_sigma_s_per_m=item.fill_sigma_s_per_m,
+            fill_k_w_per_mk=item.fill_k_w_per_mk,
         )
     if isinstance(item, Via):
         return ViaSpec(
@@ -182,6 +187,8 @@ def _coerce_via_spec(item: ViaSpec | Via, idx: int) -> ViaSpec:
             barrel_length_m=None,
             via_id=f"V{idx + 1}",
             net=item.net,
+            fill_sigma_s_per_m=item.fill_sigma_s_per_m,
+            fill_k_w_per_mk=item.fill_k_w_per_mk,
         )
     raise TypeError(f"Unsupported via specification type: {type(item)!r}")
 
@@ -816,6 +823,7 @@ def build_board_layer_specs(
             LayerCopperSpec(
                 name=layer.name,
                 thickness_m=layer.thickness_m,
+                tcr_per_c=layer.tcr_per_c,
                 polygons=polys,
                 traces=traces,
                 antipads=(),
@@ -929,6 +937,9 @@ def via_stencils(
             temp_c=20.0,
         )
 
+        if via.fill_sigma_s_per_m:
+            area = math.pi * max(0, mm_to_m(via.drill_mm) / 2 - via.plating_m) ** 2
+            r_nom_20c = 1 / (1 / r_nom_20c + via.fill_sigma_s_per_m * area / total_barrel_m)
         segments_info: list[_CachedViaSegment] = []
         if len(connected_layers) >= 2:
             for l_a, l_b in zip(connected_layers[:-1], connected_layers[1:], strict=True):
@@ -959,6 +970,8 @@ def via_stencils(
                     barrel_length_m=seg_len_m,
                     temp_c=20.0,
                 )
+                if via.fill_sigma_s_per_m:
+                    r_seg_20c = r_nom_20c * seg_len_m / total_barrel_m
                 edge_start = len(via_u_list)
                 seg_u_list: list[int] = []
                 seg_v_list: list[int] = []
@@ -1031,6 +1044,7 @@ class CopperMesh:
     n_comp: int
     labels: np.ndarray
     conductance_scale: np.ndarray | None
+    tcr: tuple[float, ...] = ()
 
     @classmethod
     def from_specs(
@@ -1323,13 +1337,15 @@ class CopperMesh:
             n_comp,
             labels,
             conductance_scale,
+            tuple(CU_ALPHA_20C if s.tcr_per_c is None else s.tcr_per_c for s in layer_specs),
         )
 
     def conductances(
         self, temp_field: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[list[float]]]:
         """Evaluate the same temperature law on global and refined grids."""
-        sigma_field = 1.0 / (copper_resistivity(20.0) * (1.0 + CU_ALPHA_20C * (temp_field - 20.0)))
+        alpha = np.array(self.tcr or [CU_ALPHA_20C])[:, None, None]
+        sigma_field = 1.0 / (copper_resistivity(20.0) * (1.0 + alpha * (temp_field - 20.0)))
         sigma_flat = sigma_field[self.copper_mask]
         if not np.all(np.isfinite(sigma_flat)) or np.any(sigma_flat <= 0.0):
             raise ValueError("Invalid temperature field produced non-positive copper conductivity.")

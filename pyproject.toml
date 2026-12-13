@@ -28,6 +28,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+mkl = ["pypardiso>=0.4.6"]
 fem = [
     "scikit-fem>=10.0.0",
     "pyamg>=5.1.0",
@@ -43,6 +44,14 @@ eprjphys = "eprjphys.cli.main:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/eprjphys"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"jlc-extension/iframe/src/css/components.css" = "eprjphys/report/integrity_assets/css/components.css"
+"jlc-extension/iframe/src/css/gnd_workbench.css" = "eprjphys/report/integrity_assets/css/gnd_workbench.css"
+"jlc-extension/iframe/src/css/integrity.css" = "eprjphys/report/integrity_assets/css/integrity.css"
+"jlc-extension/iframe/src/js/components.js" = "eprjphys/report/integrity_assets/js/components.js"
+"jlc-extension/iframe/src/js/gnd_charts.js" = "eprjphys/report/integrity_assets/js/gnd_charts.js"
+"jlc-extension/iframe/src/js/integrity.js" = "eprjphys/report/integrity_assets/js/integrity.js"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

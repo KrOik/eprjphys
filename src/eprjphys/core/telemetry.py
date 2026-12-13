@@ -880,6 +880,20 @@ class TelemetryConfig:
         cfg_path = telemetry_dir / TELEMETRY_CONFIG_FILENAME
         lock_path = telemetry_dir / TELEMETRY_LOCK_FILENAME
 
+        # A process-level opt-out should not create an identity, lock or stats file.
+        environ = os.environ if env is None else env
+        if (environ.get(ENV_DO_NOT_TRACK) or "").strip().lower() in DNT_OPTOUT_VALUES or (
+            environ.get(ENV_TELEMETRY) or ""
+        ).strip().lower() in TELEMETRY_DISABLE_VALUES:
+            if cfg_path.is_file():
+                with contextlib.suppress(OSError, ValueError):
+                    data = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        return cls._from_dict(telemetry_dir, data, in_memory_fallback=False)
+            return cls(
+                telemetry_dir=telemetry_dir, install_id="", install_salt="", in_memory_fallback=True
+            )
+
         raw_data: dict[str, Any] | None = None
         in_memory = False
         try:

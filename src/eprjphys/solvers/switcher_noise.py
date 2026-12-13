@@ -1,0 +1,578 @@
+"""Periodic converter spectra and reciprocal lossy-line receiver analysis."""
+
+from dataclasses import dataclass, field
+
+import numpy as np
+from scipy.spatial.distance import cdist
+from shapely.geometry import LineString, Point
+
+from eprjphys.core.intent import is_ground_net_name, is_power_net_name
+
+from .mesh_25d import BoardDiscretization, _board_layer_z_positions_mm, _to_polygon_geom
+from .pdn_network import _contact, _CopperBlock
+from .pdn_transient import scope_filter
+from .peec_25d import (
+    EPS,
+    MU,
+    cross_section,
+    mutual_h,
+    rectangular_mutual_h,
+    rectangular_self_h,
+    shielding,
+)
+from .power_tree import terminals
+
+
+@dataclass
+class Switcher:
+    net: str
+    topology: str = "buck"
+    vin_v: float = 5
+    vout_v: float = 1.2
+    current_a: float = 1
+    frequency_hz: float = 500e3
+    rise_ns: float = 4
+    fall_ns: float = 6
+    inductance_h: float = 2.2e-6
+    phases: int = 1
+    coss_pf: float = 150
+    copper_pf: float = 10
+    qrr_nc: float = 0
+    dead_ns: float = 5
+    loop_nh: float = 2
+    loop_ohm: float = 0.03
+    shared_ohm: float = 0
+    shielded: bool = True
+    turns: int = 3
+    coil_radius_mm: float = 1
+    winding_axis: tuple = (0, 0, 1)
+    coil_mm: list = field(default_factory=list)
+    hot_loops: list = field(default_factory=list)
+    ripple_net: str = ""
+    ripple_ref: str = ""
+
+
+def spectrum(src, harmonics):
+    if (
+        src.topology not in ("buck", "boost")
+        or not 1 <= src.phases <= 128
+        or min(
+            src.rise_ns,
+            src.fall_ns,
+            src.inductance_h,
+            src.frequency_hz,
+            src.loop_nh,
+            src.vin_v,
+            src.vout_v,
+        )
+        <= 0
+    ):
+        raise ValueError("Invalid switcher parameters")
+    buck = src.topology == "buck"
+    duty = src.vout_v / src.vin_v if buck else 1 - src.vin_v / src.vout_v
+    if not 0 < duty < 1:
+        raise ValueError("Check buck/boost conversion ratio")
+    n = np.arange(1, harmonics + 1)
+    f = n * src.frequency_hz
+    s = 2j * np.pi * f
+    interleave = np.where(n % src.phases == 0, src.phases, 0)
+    shift = np.exp(-2j * np.pi * n * duty)
+    dv = max(src.vin_v, src.vout_v)
+    cap = (src.coss_pf + src.copper_pf) * 1e-12
+    inductance = src.loop_nh * 1e-9
+    if cap <= 0:
+        raise ValueError("Need positive switch node capacitance")
+    omega = 1 / np.sqrt(inductance * cap)
+    damping = src.loop_ohm * 0.5 * np.sqrt(cap / inductance)
+    current = src.current_a / src.phases / (1 if buck else 1 - duty)
+    ripple = (
+        (src.vin_v - src.vout_v if buck else src.vin_v) * duty / src.frequency_hz / src.inductance_h
+    )
+    soft = abs(current + ripple / 2) * src.dead_ns * 1e-9 >= cap * dv
+    rr = 2 * src.qrr_nc / src.rise_ns
+
+    def edge(ns, zeta):
+        duration = ns * 1e-9
+        return (
+            np.sinc(f * duration)
+            * np.exp(-s * duration / 2)
+            / (1 + 2 * zeta * s / omega + (s / omega) ** 2)
+        )
+
+    hard = edge(src.rise_ns, max(0.12, damping))
+    falling = edge(src.fall_ns, max(0.9 if soft else 0.12, damping))
+    pulse = 2 * src.frequency_hz * (hard - shift * falling) / s
+    voltage = dv * pulse + 2 * src.frequency_hz * inductance * rr * hard
+    hot = current * pulse + 2 * src.frequency_hz * src.qrr_nc * 1e-9 * hard
+    coil = 2 * ripple * src.frequency_hz**2 * (1 - shift) / (s * s * duty * (1 - duty))
+    return (
+        f,
+        voltage * interleave,
+        hot * interleave,
+        coil * interleave,
+        dict(
+            zvs_fall=soft,
+            recovery_peak_a=rr,
+            ring_hz=omega / (2 * np.pi),
+            hard_damping=max(0.12, damping),
+            fall_damping=max(0.9 if soft else 0.12, damping),
+            loop_nh=src.loop_nh,
+            loop_ohm=src.loop_ohm,
+        ),
+    )
+
+
+def _flow(board, grid, net, start, end):
+    mesh = grid.copper(net)
+    ports = {
+        i: _contact(mesh, net, terminals(board, net, ref)) for i, ref in enumerate((start, end))
+    }
+    if ports[0].island != ports[1].island:
+        raise ValueError(f"DISCONNECTED hot loop on {net}")
+    block = _CopperBlock(mesh, ports, {0}, {ports[0].island}, 1, "spsolve")
+    amps = np.array([1.0, -1.0])
+    block.reduce(np.full(mesh.copper_mask.shape, 25.0), amps[:, None])
+    field = block.recover(np.full(mesh.copper_mask.shape, 25.0), amps, {}, 0, False, [])
+    u, v = block.model.all_u, block.model.all_v
+    values = field.voltage_v[mesh.copper_mask]
+    currents = (values[u] - values[v]) * np.concatenate(block.conductances[1:4])
+    level, y, x = mesh.copper_coords.T
+    xyz = (
+        np.column_stack(
+            [mesh.x_coords_mm[x], mesh.y_coords_mm[y], np.array(mesh.layer_z_mm)[level]]
+        )
+        * 0.001
+    )
+    keep = np.flatnonzero(abs(currents) > 1e-5)
+    return xyz[u[keep]], xyz[v[keep]], currents[keep], field.joule_power_w, field.voltage_v
+
+
+def hot_loop(board, grid, src):
+    # Each entry is a directed leg of the commutation loop, including return copper.
+    paths = []
+    resistance = 0
+    shared = None
+    for leg in src.hot_loops:
+        a, b, amps, r, field_v = _flow(board, grid, leg["net"], leg["start"], leg["end"])
+        weight = leg.get("weight", 1.0)
+        paths.append((a, b, amps * weight))
+        resistance += r * weight**2
+        if is_ground_net_name(leg["net"]):
+            shared = weight * field_v if shared is None else shared + weight * field_v
+    if not paths:
+        return None, None
+    a, b, amps = (np.concatenate(v) for v in zip(*paths, strict=True))
+    mid = (a + b) * 0.5
+    vectors = (b - a) * amps[:, None]
+    length = np.linalg.norm(b - a, axis=1)
+    # Blocked Neumann quadrature; approximate each mesh face by a strip, not a point self.
+    if len(a) > 6000:
+        raise ValueError("Hot loop too large. Increase dx_mm")
+    self_l = np.array([rectangular_self_h(round(d, 10), grid.dx_mm * 0.001, 35e-6) for d in length])
+    partial = self_l @ amps**2
+    for i in range(0, len(a), 256):
+        sub = slice(i, i + 256)
+        dist = cdist(mid[sub], mid)
+        kernel = np.divide(1e-7, dist, out=np.zeros_like(dist), where=dist > 0)
+        partial += np.sum((vectors[sub] @ vectors.T) * kernel)
+    src.loop_nh = max(0.001, float(partial) * 1e9)
+    src.loop_ohm = float(resistance)
+    return (a, b, amps), shared
+
+
+def _xyz(t, z):
+    return np.array([[*t.start_mm, z[t.layer]], [*t.end_mm, z[t.layer]]]) * 0.001
+
+
+def _scan(board, src, lines, radius, z):
+    ranking = {}
+    for t in board.traces:
+        if t.net == src.net or is_ground_net_name(t.net) or is_power_net_name(t.net):
+            continue
+        line = LineString([t.start_mm, t.end_mm])
+        distance = min(
+            np.hypot(line.distance(other), z[t.layer] - height) for other, height, _ in lines
+        )
+        if distance <= radius:
+            d = max(distance, t.width_mm)
+            # Image-plane potential coefficient, normalized by wire self-potential.
+            estimate = np.log1p((0.4 / d) ** 2) / np.log1p((0.8 / t.width_mm) ** 2)
+            ranking[t.net] = (
+                ranking.get(t.net, 0)
+                + line.length * estimate * max(src.vin_v, src.vout_v) / src.rise_ns
+            )
+    return sorted(ranking, key=ranking.get, reverse=True), ranking
+
+
+def _line_params(board, t, lines, z, src, s, flow, shared, grid, opt):
+    a, b = _xyz(t, z)
+    length = np.linalg.norm(b - a)
+    middle = (a + b) / 2
+    victim = LineString([t.start_mm, t.end_mm])
+    geom, level, width = min(
+        lines, key=lambda e: np.hypot(e[0].distance(victim), z[t.layer] - e[1])
+    )
+    d = np.hypot(geom.distance(victim), z[t.layer] - level)
+    gap = max(0.01, d - (width + t.width_mm) / 2)
+    planes = [p for p in board.polygons if is_ground_net_name(p.net) and p.layer != t.layer]
+    point = Point(*(middle[:2] * 1000))
+    nearby = [p for p in planes if _to_polygon_geom(p).covers(point)]
+    ref = min(nearby or planes, key=lambda p: abs(z[p.layer] - z[t.layer]), default=None)
+    h = abs(z[t.layer] - z[ref.layer]) if ref else opt.get("height_mm", 0.2)
+    er = np.mean(
+        [entry.permittivity or 4.2 for entry in board.stackup if entry.kind == "dielectric"]
+        or [4.2]
+    )
+    mask = (
+        sum(entry.thickness_m * 1e3 for entry in board.stackup if entry.kind == "solder_mask") / 2
+    )
+    opposite = [
+        abs(z[t.layer] - z[p.layer])
+        for p in nearby
+        if (z[p.layer] - z[t.layer]) * (z[ref.layer] - z[t.layer]) < 0
+    ]
+    upper = round(min(opposite), 5) if opposite else None
+    cs = cross_section(
+        round(t.width_mm, 5), round(h, 5), er, round(gap, 3), round(width, 4), mask, upper
+    )
+    thick = next(entry.thickness_m for entry in board.copper_layers() if entry.name == t.layer)
+    freq = s.imag / (2 * np.pi)
+    gamma, transmission = shielding(freq, 35e-6, h * 0.001)
+    between = any(min(level, z[t.layer]) < z[p.layer] < max(level, z[t.layer]) for p in nearby)
+    cm = cs["cm_f_per_m"] * length * (0 if between else 1)
+    if flow is None:
+        thicknesses = {layer.name: layer.thickness_m for layer in board.copper_layers()}
+        segments = [(*_xyz(tr, z), 1.0, tr) for tr in board.traces_on_net(src.net)]
+    else:
+        segments = ((c, e, w, None) for c, e, w in zip(*flow, strict=True))
+    mutual = 0
+    image = 0
+    for c, e, weight, trace in segments:
+        if (
+            trace is not None
+            and length > 0
+            and np.linalg.norm(e - c) > 0
+            and np.linalg.norm(np.cross(b - a, e - c)) < 1e-18
+        ):
+            axis = (b - a) / length
+            other = np.linalg.norm(e - c)
+            offset = min((c - a) @ axis, (e - a) @ axis)
+            side = abs(np.cross(axis, c - a)[2])
+            mutual += np.sign(axis @ (e - c)) * rectangular_mutual_h(
+                length,
+                t.width_mm * 0.001,
+                thick,
+                other,
+                trace.width_mm * 0.001,
+                thicknesses[trace.layer],
+                offset,
+                side,
+                abs(c[2] - a[2]),
+            )
+        else:
+            mutual += weight * mutual_h(a, b, c, e, t.width_mm * 0.00025)
+        if nearby and not between:
+            mirror = np.array([0, 0, 2 * z[ref.layer] * 0.001])
+            flip = np.array([1, 1, -1])
+            image += weight * mutual_h(
+                a, b, c * flip + mirror, e * flip + mirror, t.width_mm * 0.00025
+            )
+    magnetic = mutual * transmission if between else mutual - image * gamma
+    dipole = 0
+    if src.coil_mm:
+        axis = np.asarray(src.winding_axis, float)
+        axis /= np.linalg.norm(axis)
+        r = middle - np.asarray(src.coil_mm) * 0.001
+        moment = (
+            src.turns * np.pi * (src.coil_radius_mm * 0.001) ** 2 * (0.08 if src.shielded else 1.0)
+        )
+        dipole = (
+            1e-7
+            * moment
+            * np.cross(axis, r)
+            @ (b - a)
+            / max(np.linalg.norm(r), src.coil_radius_mm * 0.001) ** 3
+        )
+    common = src.shared_ohm
+    if shared is not None:
+
+        def sample(pt):
+            iy = np.argmin(abs(grid.y_coords_mm - pt[1]))
+            ix = np.argmin(abs(grid.x_coords_mm - pt[0]))
+            return np.nan_to_num(shared[:, iy, ix]).sum()
+
+        common = sample(t.start_mm) - sample(t.end_mm)
+    skin = np.sqrt(2 * 1.724e-8 / (MU * s.imag))
+    resistance = 1.724e-8 * length / (t.width_mm * 0.001 * np.minimum(2 * skin, thick))
+    detour = 0
+    if ref:
+        # A split near either end of a long trace is missed by a midpoint test.
+        from shapely import union_all
+
+        reference = union_all([_to_polygon_geom(p) for p in planes if p.layer == ref.layer])
+        gap_segments = victim.difference(reference)
+        detour = (
+            opt.get("split_nh", 1.0)
+            * 1e-9
+            * sum(span.length > 1e-6 for span in getattr(gap_segments, "geoms", [gap_segments]))
+        )
+    series = resistance + s * (cs["l_h_per_m"] * length + detour)
+    shunt = cs["c_f_per_m"] * length * (s + s.imag * opt.get("loss_tangent", 0.015))
+    gamma_l = np.sqrt(series * shunt)
+    yc = np.sqrt(shunt / series)
+    return yc / np.tanh(gamma_l), yc / np.sinh(gamma_l), cm, magnetic, dipole, common, length
+
+
+def _near_field(board, src, voltage, current, z, flow, height):
+    traces = board.traces_on_net(src.net)
+    segments = [(*_xyz(t, z), 1) for t in traces] if flow is None else list(zip(*flow, strict=True))
+    if height <= 0:
+        raise ValueError("Field height must be positive")
+    patches = [(_to_polygon_geom(p), z[p.layer]) for p in board.polygons if p.net == src.net]
+    coords = [_xyz(t, z) for t in traces]
+    coords.extend(
+        np.array([[x0, y0, depth], [x1, y1, depth]]) * 0.001
+        for g, depth in patches
+        for x0, y0, x1, y1 in [g.bounds]
+    )
+    points = np.vstack(coords)
+    low = points.min(axis=0) - 0.005
+    high = points.max(axis=0) + 0.005
+    x, y = np.linspace(low[0], high[0], 32), np.linspace(low[1], high[1], 24)
+    xx, yy = np.meshgrid(x, y)
+    obs = np.stack([xx, yy, np.full_like(xx, -height * 0.001)], axis=2)
+    magnetic = np.zeros_like(obs)
+    electric = np.zeros_like(obs)
+    for a, b, w in segments:
+        r = obs - (a + b) / 2
+        magnetic += (
+            w * np.cross(b - a, r) / np.linalg.norm(r, axis=2)[:, :, None] ** 3 / (4 * np.pi)
+        )
+    charges = []
+    for t in traces:
+        a, b = _xyz(t, z)
+        parts = min(128, max(1, int(np.ceil(np.linalg.norm(a - b) / max(height * 0.001, 0.0005)))))
+        for k in range(parts):
+            charges.append(
+                (a + (b - a) * (k + 0.5) / parts, np.linalg.norm(a - b) * 100e-12 / parts)
+            )
+    for polygon, depth in patches:
+        from shapely.ops import triangulate
+
+        for face in triangulate(polygon):
+            patch = face.intersection(polygon)
+            if patch.area > 0:
+                center = np.array([patch.centroid.x, patch.centroid.y, depth]) * 0.001
+                charges.append((center, EPS * 4.2 * patch.area * 1e-6 / 0.0002))
+    for center, capacitance in charges:
+        for sign in (1, -1):
+            r = obs - center - [0, 0, (1 - sign) * 0.0002]
+            electric += (
+                sign
+                * r
+                / np.linalg.norm(r, axis=2)[:, :, None] ** 3
+                * capacitance
+                / (4 * np.pi * EPS)
+            )
+    return dict(
+        x_mm=(x * 1000).tolist(),
+        y_mm=(y * 1000).tolist(),
+        height_mm=height,
+        e_v_m=(np.linalg.norm(electric, axis=2) * abs(voltage)).tolist(),
+        h_a_m=(np.linalg.norm(magnetic, axis=2) * abs(current)).tolist(),
+    )
+
+
+def _receiver(traces, params, opt, s, voltage, hot, coil, has_field, vias, z):
+    # Build a nodal multi-section line, preserving actual branches and via endpoints.
+    nodes = {}
+    edges = []
+    for t in traces:
+        edges.append(
+            [
+                nodes.setdefault((t.layer, *(round(v, 4) for v in pt)), len(nodes))
+                for pt in (t.start_mm, t.end_mm)
+            ]
+        )
+    count = len(nodes)
+    if count > 400:
+        raise ValueError("Too many receiver nodes")
+    driver = opt.get("driver", 0)
+    rx = opt.get("receiver", count - 1)
+    if not 0 <= driver < count or not 0 <= rx < count:
+        raise ValueError("Receiver and driver indices must refer to trace endpoints")
+    # Two endpoints at identical XY on different layers are independent unless
+    # the receiver net has a plated barrel spanning both layers.
+    barrels = []
+    for via in vias:
+        low_z, high_z = sorted((z[via.start_layer], z[via.end_layer]))
+        taps = sorted(
+            (z[layer], j)
+            for (layer, x, y), j in nodes.items()
+            if low_z <= z[layer] <= high_z
+            and np.hypot(x - via.x_mm, y - via.y_mm) <= via.pad_mm / 2 + 1e-5
+        )
+        for (z1, i), (z2, j) in zip(taps, taps[1:], strict=False):
+            h = (z2 - z1) * 1e-3
+            width = np.pi * max(via.drill_mm * 1e-3, 1e-6)
+            plating = max(via.plating_m, 1e-8)
+            r = 1.724e-8 * h / (width * plating)
+            inductance = rectangular_self_h(h, width, plating) if h > 0 else 0
+            barrels.append((i, j, 1 / (r + 1e-8 + s * inductance)))
+    neighbors = [set() for _ in nodes]
+    for i, j, *_ in [*edges, *barrels]:
+        neighbors[i].add(j)
+        neighbors[j].add(i)
+    seen = {driver}
+    stack = [driver]
+    while stack:
+        extra = neighbors[stack.pop()] - seen
+        seen.update(extra)
+        stack.extend(extra)
+    length = sum(p[-1] for p in params)
+    if length <= 0:
+        raise ValueError("Zero length receiver")
+    family = opt.get("family", "cmos")
+    high, low, termination = {
+        "cmos": (25, 25, 1e9),
+        "open_drain": (4700, 12, 1e9),
+        "series": (50, 50, 1e9),
+        "parallel": (25, 25, 50),
+        "lvds": (50, 50, 100),
+        "analog": (1e6, 1e6, 1e6),
+        "undriven": (1e9, 1e9, 1e9),
+    }.get(family, (None, None, None))
+    if high is None:
+        raise ValueError(f"Unsupported receiver family {family}")
+    vdd = opt.get("vdd_v", 3.3)
+    result = dict(connected=rx in seen)
+    n = 2 ** int(np.ceil(np.log2(4 * len(s) + 1)))
+    for state, drive, margin in (
+        ("high", high, opt.get("voh_v", 0.9 * vdd) - opt.get("vih_v", 0.7 * vdd)),
+        ("low", low, opt.get("vil_v", 0.3 * vdd) - opt.get("vol_v", 0.1 * vdd)),
+    ):
+        margin = opt.get(state + "_margin_mv", margin * 1000)
+        if margin <= 0:
+            raise ValueError("Check receiver logic thresholds")
+        contributions = np.zeros((len(edges), 3, len(s)), complex)
+        for k in range(len(s)):
+            matrix = np.eye(count, dtype=complex) * 1e-12
+            for (i, j), (y, transfer, *_) in zip(edges, params, strict=True):
+                matrix[i, i] += y[k]
+                matrix[j, j] += y[k]
+                matrix[i, j] -= transfer[k]
+                matrix[j, i] -= transfer[k]
+            for i, j, y in barrels:
+                matrix[i, i] += y[k]
+                matrix[j, j] += y[k]
+                matrix[i, j] -= y[k]
+                matrix[j, i] -= y[k]
+            matrix[driver, driver] += 1 / opt.get(state + "_ohm", drive)
+            matrix[rx, rx] += (
+                1 / opt.get("termination_ohm", termination) + s[k] * opt.get("input_pf", 3) * 1e-12
+            )
+            adj = np.linalg.solve(matrix.T, np.eye(count)[rx])
+            for m, ((i, j), (_, transfer, cm, magnetic, dipole, common, line_len)) in enumerate(
+                zip(edges, params, strict=True)
+            ):
+                current_gain = (adj[i] + adj[j]) * 0.5
+                voltage_gain = (adj[j] - adj[i]) * transfer[k]
+                contributions[m, :, k] = [
+                    current_gain * cm * s[k] * voltage[k],
+                    voltage_gain * s[k] * (magnetic[k] * hot[k] + dipole * coil[k]),
+                    voltage_gain * common * hot[k] * (1 if has_field else line_len / length),
+                ]
+        states = {}
+        for key, filter_ in (("full", 1), ("scope", scope_filter(s.imag / (2 * np.pi)))):
+            data = contributions * filter_ * 1000
+            combined = data.sum(axis=0)
+            combined = np.vstack([combined, combined.sum(axis=0)])
+            waves = np.fft.irfft(np.pad(combined, ((0, 0), (1, 0))), n=n, axis=1) * n / 2
+            peak = int(np.argmin(waves[-1]) if state == "high" else np.argmax(waves[-1]))
+            signed = float(waves[-1, peak])
+            phasor = np.exp(2j * np.pi * (np.arange(len(s)) + 1) * peak / n)
+            shares = (data.sum(axis=1) @ phasor).real
+            states[key] = dict(
+                peak_mv=signed,
+                peak_index=peak,
+                margin_pct=100 * (1 - abs(signed) / margin),
+                limit_mv=margin,
+                segment_mv=shares.tolist(),
+                waves_mv=waves.tolist(),
+                spectrum_mv=abs(combined).tolist(),
+            )
+        result[state] = states
+    return result
+
+
+def solve_crosstalk(board, config):
+    opts = config.get("switchers", [])
+    preview = not opts
+    if preview:
+        net = config.get("switch_net") or next(
+            (t.net for t in board.traces if is_power_net_name(t.net)), None
+        )
+        opts = [dict(net=net)]
+    output = []
+    z = _board_layer_z_positions_mm(board)
+    for data in opts:
+        src = Switcher(**data)
+        traces = board.traces_on_net(src.net)
+        lines = [(LineString([t.start_mm, t.end_mm]), z[t.layer], t.width_mm) for t in traces]
+        lines.extend(
+            (_to_polygon_geom(p), z[p.layer], max(0.01, np.sqrt(_to_polygon_geom(p).area)))
+            for p in board.polygons
+            if p.net == src.net
+        )
+        if not lines:
+            raise ValueError("Switching net requires traces or copper polygons")
+        ranking, scores = _scan(board, src, lines, config.get("scan_radius_mm", 25), z)
+        grid = BoardDiscretization(board, config.get("dx_mm", 0.5)) if src.hot_loops else None
+        flow, shared = hot_loop(board, grid, src)
+        harmonics = int(config.get("harmonics", 128))
+        if not 1 <= harmonics <= 2048:
+            raise ValueError("Harmonic count outside 1..2048")
+        f, voltage, hot, coil, info = spectrum(src, harmonics)
+        s = 2j * np.pi * f
+        victims = []
+        for net in config.get("victims") or ranking[: config.get("top_k", 3)]:
+            opt = config.get("receivers", {}).get(net, {})
+            segments = board.traces_on_net(net)
+            if not segments:
+                raise ValueError(f"No traces on {net}")
+            params = [
+                _line_params(board, t, lines, z, src, s, flow, shared, grid, opt) for t in segments
+            ]
+            vias = [via for via in board.vias if via.net == net]
+            states = _receiver(
+                segments, params, opt, s, voltage, hot, coil, shared is not None, vias, z
+            )
+            victims.append(
+                dict(
+                    net=net,
+                    segments=[
+                        dict(start=t.start_mm, end=t.end_mm, layer=t.layer) for t in segments
+                    ],
+                    **states,
+                )
+            )
+        idx = int(np.argmax(abs(voltage)))
+        field_map = _near_field(
+            board, src, voltage[idx], hot[idx], z, flow, config.get("field_height_mm", 1)
+        )
+        output.append(
+            dict(
+                net=src.net,
+                frequency_hz=f.tolist(),
+                source=info,
+                victims=victims,
+                ranking=scores,
+                field=field_map,
+                field_hz=f[idx],
+                ripple_net=src.ripple_net,
+                ripple_ref=src.ripple_ref,
+                coil_real_a=coil.real.tolist(),
+                coil_imag_a=coil.imag.tolist(),
+            )
+        )
+    return dict(sources=output, preview=preview)

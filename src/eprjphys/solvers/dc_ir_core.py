@@ -241,6 +241,18 @@ class _CachedSpdFactorSolver:
         rhs_norm = float(np.linalg.norm(rhs))
         denom = max(rhs_norm, 1.0e-30)
 
+        if solver == "pardiso":
+            try:
+                from pypardiso import spsolve as pardiso_solve
+
+                sol = pardiso_solve(mat_csr, rhs)
+                error = float(np.linalg.norm(mat_csr @ sol - rhs)) / denom
+                if error < 1e-8:
+                    return sol, "pardiso", error
+            except (ImportError, OSError, RuntimeError):
+                pass
+            solver = "spsolve"
+
         # Port sweeps own immutable matrices. Use triangular substitutions for
         # additional RHS columns, and preconditioned CG only when temperature changes.
         if immutable_operator and self._factored_operator is mat_csr:
@@ -748,7 +760,7 @@ class CachedDCIRModel:
             raise ValueError("At least one voltage source terminal is required.")
         if not sinks and not allow_empty_sinks:
             raise ValueError("At least one current sink terminal is required.")
-        if solver not in {"auto", "spsolve", "pyamg"}:
+        if solver not in {"auto", "spsolve", "pyamg", "pardiso"}:
             raise ValueError(f"Unsupported solver mode: {solver!r}")
         layer_index = {name: i for i, name in enumerate(mesh.layer_names)}
         x_coords_mm, y_coords_mm = mesh.x_coords_mm, mesh.y_coords_mm

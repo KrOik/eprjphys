@@ -16,12 +16,14 @@ import numpy as np
 
 from eprjphys.core.intent import DevicePowerIntent, PowerIntent
 from eprjphys.core.ir import (
+    AssemblyVariantSpec,
     BoardGeometry,
     BoardOutline,
     Component,
     CopperPolygon,
     FootprintGraphic,
     KeepoutRegion,
+    NetClassSpec,
     NetInfo,
     Pad,
     Point2D,
@@ -203,6 +205,7 @@ def board_geometry_to_dict(board: BoardGeometry) -> dict[str, Any]:
                 "thermal_k_xy_w_per_mk": layer.thermal_k_xy_w_per_mk,
                 "thermal_k_z_w_per_mk": layer.thermal_k_z_w_per_mk,
                 "loss_tangent": layer.loss_tangent,
+                "assumed": list(layer.assumed),
             }
             for layer in board.stackup
         ],
@@ -286,6 +289,8 @@ def board_geometry_to_dict(board: BoardGeometry) -> dict[str, Any]:
                 "value": comp.value,
                 "part_class": comp.part_class,
                 "footprint_name": comp.footprint_name,
+                "attributes": dict(comp.attributes),
+                "dnp": comp.dnp,
                 "footprint_graphics": serialize_solver_result(comp.footprint_graphics),
             }
             for comp in board.components
@@ -314,6 +319,8 @@ def board_geometry_to_dict(board: BoardGeometry) -> dict[str, Any]:
         "layer_id_to_name": {str(lid): lname for lid, lname in board.layer_id_to_name.items()},
         "parse_warnings": list(board.parse_warnings),
         "stackup_preset": board.stackup_preset,
+        "net_classes": serialize_solver_result(board.net_classes),
+        "variants": serialize_solver_result(board.variants),
         "stackup_detection": (
             None
             if board.stackup_detection is None
@@ -357,6 +364,7 @@ def board_geometry_from_dict(data: Mapping[str, Any]) -> BoardGeometry:
                     if item.get("thermal_k_z_w_per_mk") is None
                     else float(item["thermal_k_z_w_per_mk"])
                 ),
+                assumed=tuple(item.get("assumed", ())),
                 loss_tangent=(
                     None if item.get("loss_tangent") is None else float(item["loss_tangent"])
                 ),
@@ -451,6 +459,8 @@ def board_geometry_from_dict(data: Mapping[str, Any]) -> BoardGeometry:
                 value=str(item.get("value", "")),
                 part_class=str(item.get("part_class", "")),
                 footprint_name=str(item.get("footprint_name", "")),
+                attributes=dict(item.get("attributes", {})),
+                dnp=bool(item.get("dnp", False)),
                 footprint_graphics=tuple(
                     FootprintGraphic(
                         layer=str(g["layer"]),
@@ -479,6 +489,20 @@ def board_geometry_from_dict(data: Mapping[str, Any]) -> BoardGeometry:
             int(lid): str(lname) for lid, lname in data.get("layer_id_to_name", {}).items()
         },
         parse_warnings=[str(w) for w in data.get("parse_warnings", ())],
+        net_classes=[
+            NetClassSpec(**dict(c, nets=tuple(c.get("nets", ()))))
+            for c in data.get("net_classes", [])
+        ],
+        variants=[
+            AssemblyVariantSpec(
+                **dict(
+                    v,
+                    dnp_refs=tuple(v.get("dnp_refs", ())),
+                    fitted_refs=tuple(v.get("fitted_refs", ())),
+                )
+            )
+            for v in data.get("variants", [])
+        ],
         stackup_preset=(
             None if data.get("stackup_preset") is None else str(data["stackup_preset"])
         ),

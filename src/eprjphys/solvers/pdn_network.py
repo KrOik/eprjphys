@@ -5,11 +5,12 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.sparse import csc_matrix, csr_matrix
 
+from eprjphys.core.intent import RegulatorIntent
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.units import CU_ALPHA_20C
 from eprjphys.solvers.dc_ir_core import (
@@ -19,6 +20,20 @@ from eprjphys.solvers.dc_ir_core import (
     resolve_board_terminals,
 )
 from eprjphys.solvers.mesh_25d import BoardDiscretization, CopperMesh, _terminal_to_mask
+
+
+@dataclass(slots=True)
+class SmpsSpec(RegulatorIntent):
+    """Power-tree bridge with shared primary and secondary return."""
+
+    kind: str = field(default="switcher", init=False)
+
+
+@dataclass(slots=True)
+class IsolatedConverterSpec(RegulatorIntent):
+    """Power-tree bridge whose secondary has its own DC reference."""
+
+    kind: str = field(default="isolated", init=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +48,7 @@ class RailSolveSpec:
     max_ir_drop_mv: float = 50.0
     duty_cycle: float = 1.0
     return_net: str | None = None
+    sink_amps: tuple[tuple[str, float], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,7 +260,11 @@ class _CopperBlock:
             error = np.linalg.norm(self.matrix @ x - rhs) / np.linalg.norm(rhs)
         else:
             x, self.method, error = self.model._spd_solver.solve(
-                self.matrix, rhs, solver="spsolve", x0=np.zeros_like(rhs), immutable_operator=True
+                self.matrix,
+                rhs,
+                solver="pardiso" if self.model.default_solver == "pardiso" else "spsolve",
+                x0=np.zeros_like(rhs),
+                immutable_operator=True,
             )
         if not np.isfinite(error) or error > 1e-8:
             raise ValueError("Copper port reduction failed its residual check.")
@@ -424,7 +444,11 @@ class PdnNetwork:
                 if not rail.sink_refs and rail.current_a:
                     raise ValueError("A nonzero load requires sink_refs.")
                 _, _, amps = resolve_board_terminals(
-                    board, rail.net, sink_refs=rail.sink_refs, total_current_a=rail.current_a
+                    board,
+                    rail.net,
+                    sink_refs=rail.sink_refs,
+                    total_current_a=rail.current_a,
+                    sink_currents=dict(rail.sink_amps) or None,
                 )
                 for ref in dict.fromkeys(rail.sink_refs):
                     if ref not in amps:

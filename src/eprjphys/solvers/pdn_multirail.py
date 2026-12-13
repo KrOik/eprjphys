@@ -113,6 +113,7 @@ class MultiRailPdnResult:
     schur_size: int = 0
     schur_residual: float = 0.0
     coupling: CouplingStatus | None = None
+    converter_losses: list[dict] = field(default_factory=list)
 
     @property
     def converged(self) -> bool | None:
@@ -286,6 +287,7 @@ def solve_multirail_pdn(
     solver: str = "auto",
     discretization: BoardDiscretization | None = None,
     bridges: Sequence[Bridge] = (),
+    converters: Sequence = (),
     activity_correlation: np.ndarray | None = None,
     bidirectional: bool = False,
     tol_c: float = 0.01,
@@ -315,6 +317,19 @@ def solve_multirail_pdn(
         or not 0 <= spectral_steps <= 20
     ):
         raise ValueError("Invalid feedback tolerance, iteration limit, depth or probe count.")
+    losses = []
+    if converters:
+        from .pdn_ic_target import multirail_flow
+
+        rails, losses = multirail_flow(rails, converters)
+        if {s.name for s in device_heat_sources} & {c.refdes for c in converters}:
+            raise ValueError("Switcher dissipation is automatic")
+        device_heat_sources = [
+            *device_heat_sources,
+            *device_intents_to_heat_sources(
+                board, [DevicePowerIntent(r["refdes"], r["loss_w"]) for r in losses], strict=True
+            ),
+        ]
     validate_specs(rails, bridges)
     if {s.name for s in device_heat_sources} & {b.refdes for b in bridges}:
         raise ValueError("Bridge dissipation is automatic. Remove duplicate device heat sources.")
@@ -351,12 +366,20 @@ def solve_multirail_pdn(
             dx,
             heat_sources=device_heat_sources,
             thermal_vias=[
-                ThermalViaSpec(v.x_mm, v.y_mm, v.drill_mm, v.start_layer, v.end_layer, v.plating_m)
+                ThermalViaSpec(
+                    v.x_mm,
+                    v.y_mm,
+                    v.drill_mm,
+                    v.start_layer,
+                    v.end_layer,
+                    v.plating_m,
+                    v.fill_k_w_per_mk,
+                )
                 for v in board.vias
                 if v.drill_mm > 0
             ],
             ambient_temp_c=ambient_temp_c,
-            materials=props,
+            materials=props.with_coatings(board),
             top_n_hotspots=top_n,
             max_grid_cells=max_grid_cells,
             solver=solver,
@@ -421,6 +444,7 @@ def solve_multirail_pdn(
         peak_temp_c=th.peak_temp_c if th else None,
         peak_temp_rise_c=th.peak_temp_rise_c if th else None,
         net_results=dc.fields,
+        converter_losses=losses,
         bridge_results=dc.bridges,
         net_via_reports=reports,
         worst_via_current_a=via_peaks,

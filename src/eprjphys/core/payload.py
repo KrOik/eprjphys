@@ -189,7 +189,7 @@ def sanitize_error_text(
     """Replace host-specific absolute directory prefixes, temp invoke names, and bound length."""
     raw = str(msg)
     orig_len = len(raw)
-    # Slice before regex substitution so oversized class dumps or parser errors cannot stall regexes.
+    # Bound the input before regex substitution on oversized parser errors.
     text = raw[:MAX_ERROR_SCAN_CHARS] if orig_len > MAX_ERROR_SCAN_CHARS else raw
     # Strip NUL / non-printable control characters except tab and newline.
     text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
@@ -204,10 +204,10 @@ def sanitize_error_text(
         text,
     )
     text = _TMP_INVOKE_JS_RE.sub("lceda_invoke_<tmp>.js", text)
-    if max_chars is not None and max_chars > 0:
-        if len(text) > max_chars or orig_len > MAX_ERROR_SCAN_CHARS:
-            kept = text[:max_chars].rstrip()
-            return f"{kept}…（已截断，原长 {orig_len} 字符）"
+    if (max_chars is not None and max_chars > 0
+            and (len(text) > max_chars or orig_len > MAX_ERROR_SCAN_CHARS)):
+        kept = text[:max_chars].rstrip()
+        return f"{kept}…（已截断，原长 {orig_len} 字符）"
     return text
 
 
@@ -547,3 +547,14 @@ def canonical_digest(payload: Any, *, length: int = 16) -> str:
     """Return a truncated SHA-256 hex digest of the canonical JSON representation."""
     raw = dumps_canonical(payload).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[: max(1, int(length))]
+
+
+def stitch_target_sort_key(target):
+    via = target.via
+    return (target.exempt, target.served, -target.distance_mm,
+            via.net, target.connected_layers, round(via.x_mm,6), round(via.y_mm,6),
+            via.x_mm,via.y_mm,via.start_layer,via.end_layer,via.drill_mm,via.pad_mm)
+
+
+def coverage_layer_sort_key(field):
+    return (-round(field.uncovered_mm2,6),field.net,field.layer)

@@ -94,6 +94,9 @@ class LayerFieldMap:
     ir_drop_mv: np.ndarray | Sequence[Sequence[float | None]] | None = None
     current_density_a_per_mm2: np.ndarray | Sequence[Sequence[float | None]] | None = None
     temp_rise_c: np.ndarray | Sequence[Sequence[float | None]] | None = None
+    return_distance_mm: np.ndarray | None = None
+    pour_stitch_distance_mm: np.ndarray | None = None
+    unstitchable_mask: np.ndarray | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,6 +300,9 @@ def _build_embedded_payload(data: HtmlReportData) -> dict[str, Any]:
         t_g = _sanitize_grid(lm.temp_rise_c)
         if t_g is not None:
             fields["temp_rise_c"] = t_g
+        for key in ("return_distance_mm","pour_stitch_distance_mm","unstitchable_mask"):
+            if getattr(lm,key) is not None:
+                fields[key] = _sanitize_grid(getattr(lm,key))
         layer_payloads.append(
             {
                 "layer": lm.layer,
@@ -1535,3 +1541,165 @@ def write_interactive_html_report(data: HtmlReportData, out_path: Path) -> Path:
     """Write the interactive offline HTML report to `out_path` and return the path."""
     render_interactive_html_report(data, out_path=out_path)
     return out_path
+
+
+def encode_stitch_maps(audit, fields):
+    """Little-endian uint16 centi-mm. Reserve three codes for non-numeric states."""
+    from base64 import b64encode
+
+    grid = audit.scene.grid
+    maps = []
+    def encode(key, kind, values, target, blocked=None):
+        raw = np.rint(np.clip(values*100,0,65532)).astype("<u2")
+        raw[~np.isfinite(values)] = 65534
+        raw[~audit.scene.mask(key)] = 65535
+        if blocked is not None:
+            raw[blocked] = 65533
+        maps.append(dict(kind=kind,net=key[0],layer=key[1],nx=grid.shape[1],ny=grid.shape[0],
+                         dx_mm=grid.pixel_mm,origin_mm=[grid.x_min_mm,grid.y_min_mm],
+                         target_mm=target,encoding="u16le_centi_mm",
+                         data=b64encode(raw.tobytes()).decode("ascii")))
+    for key,values in audit.fields.items():
+        encode(key,"return_distance_mm",values,audit.target_distance_mm)
+    for f in fields:
+        encode((f.net,f.layer),"pour_stitch_distance_mm",f.dist_map_mm,f.target_mm,f.unstitchable)
+    return maps
+
+
+def render_stitch_report(report, *, preview=None):
+    """Offline reference-plane and pour inspector. User text is bound via textContent."""
+    from eprjphys.report.design_tokens import EDS_TOKENS_CSS
+    from eprjphys.report.stitch_canvas import STITCH_CANVAS_JS
+
+    data = dumps_canonical({**report, "preview": preview}).replace("<", "\\u003c")
+    html = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>回流距离与铺铜覆盖 · EprjPhys</title><style>""" + EDS_TOKENS_CSS + """
+body{background:var(--bg-dialog);color:var(--text-primary);font:var(--fs-section) var(--font-ui);
+max-width:1180px;margin:auto;padding:var(--sp-6);font-variant-numeric:tabular-nums}
+h1{font-size:var(--fs-display)} header,footer{display:flex;gap:var(--sp-4);align-items:center;
+flex-wrap:wrap;padding:var(--sp-3);background:var(--bg-recessed)}
+select{font:inherit;padding:var(--sp-1);background:var(--bg-control);color:inherit}
+canvas{width:100%;display:block;background:var(--pcb-bg);max-height:65vh;object-fit:contain}
+b{background:var(--heat-gradient);width:160px;height:12px}
+output{margin-left:auto}table{width:100%;border-collapse:collapse}
+td,th{text-align:left;padding:var(--sp-2);border-bottom:1px solid var(--border-seam)}
+</style></head><body>
+<h1>回流距离与铺铜覆盖</h1><p id="summary"></p>
+<section id="preview" hidden>
+<h2>虚拟方案预览</h2><p id="forecast"></p>
+<header id="switches">原板热力图上叠加</header>
+</section>
+<header><label>网络与铜层　<select id="plane"></select></label>
+<span id="target"></span>
+<label><input type="checkbox" id="fit">放大所选铜皮</label>
+<output id="probe"></output></header>
+<canvas id="field"></canvas><footer>近 <b></b> 远　紫色斜纹为无回流路径　
+灰色斜纹为不可缝合　粉色圆环为未服务换层孔
+</footer>
+<p id="warnings"></p>
+<section id="details" hidden>
+<h2>剪枝前物理试算</h2>
+<table><thead><tr><th>对象</th><th>指标</th><th>原值</th><th>预计值</th><th>减少量</th>
+</tr></thead><tbody id="benefit"></tbody></table></section>
+<section id="obstacles" hidden>
+<h2>阻塞点</h2><table><thead><tr><th>网络</th><th>位置 mm</th>
+<th>步骤</th><th>原因</th></tr></thead><tbody id="spots"></tbody></table></section>
+<h2>各层覆盖率</h2>
+<table><thead><tr><th>网络</th><th>铜层</th><th>可缝合区覆盖率</th>
+<th>待补孔 mm²</th><th>不可缝合 mm²</th></tr></thead><tbody id="layers"></tbody></table>
+<h2>未服务换层端</h2><table><thead><tr><th>网络</th><th>位置 mm</th>
+<th>信号层</th><th>参考地</th><th>距离 mm</th></tr></thead><tbody id="ends"></tbody></table>
+<script>""" + STITCH_CANVAS_JS + "const report=" + data + """;
+
+const el = id=>document.getElementById(id);
+const select=el('plane'),canvas=el('field');
+el('summary').textContent = [report.board,'未服务 '+report.unserved_count+' 个',
+  '单层或未连接豁免 '+report.exempt_count+' 个','待覆盖 '+report.uncovered_mm2.toFixed(2)+' mm²',
+  '不可缝合 '+report.unstitchable_mm2.toFixed(2)+' mm²'].join('　·　');
+if(report.warnings.length) el('warnings').textContent='板框与铜皮不相交，按铜皮范围显示。';
+function row(id,items) {
+  const tr=el(id).insertRow();
+  for (const item of items) tr.insertCell().textContent=item;
+}
+const plan=report.preview, visible=new Set();
+const roles={pad:'焊盘扇出',power:'电源缝合',return:'换层回流',ground:'地缝合'};
+function step(p) {
+  if(p.kind==='add_pad_via') return 'pad';
+  return {power_pour:'power',return_via:'return',ground_pour:'ground'}[p.params.stitch_role];
+}
+if(plan){
+  el('preview').hidden=false;
+  const next=plan.projected, ph=plan.physics||{};
+  el('forecast').textContent='拟新增 '+plan.patch_count+' 孔，阻塞 '+plan.blocked.length+
+    ' 处。预计未服务 '+next.unserved_count+' 个，待覆盖 '+next.uncovered_mm2.toFixed(2)+
+    ' mm²。结果基于虚拟布孔，实际以重铺铜和 DRC 复检为准。';
+  for (const [id,title] of Object.entries(roles)) {
+    if(!(id in plan.steps)) continue;
+    const label=document.createElement('label'), check=document.createElement('input');
+    check.type='checkbox';check.checked=true;visible.add(id);
+    check.onchange=()=>{if(check.checked)visible.add(id);else visible.delete(id);draw();};
+    label.append(check,title+' '+plan.steps[id]);el('switches').append(label);
+  }
+  const why={no_clear_fanout_or_solid_landing:'净空不足或缺少他层实铜',
+    OUTSIDE_GROUND:'参考地范围外',no_legal_stitch:'无可用缝合位置',
+    no_common_return_site:'无共用回流孔位'};
+  for(const b of plan.blocked) row('spots',[b.net,b.x_mm.toFixed(2)+' / '+b.y_mm.toFixed(2),
+      roles[b.step],why[b.reason]||b.reason]);
+  el('obstacles').hidden=!plan.blocked.length;
+  function metric(net,label,a,b) {
+    if(!Number.isFinite(a)||!Number.isFinite(b))return;
+    row('benefit',[net,label,a.toFixed(3),b.toFixed(3),(a-b).toFixed(3)]);
+    el('details').hidden=false;
+  }
+  for(const c of ph.capacitors||[])metric(c.refdes,'安装电感 nH',c.before_nh,c.after_nh);
+  for(const p of ph.power||[]) {
+    metric(p.net,'压降 mV',p.before_drop_mv,p.after_drop_mv);
+    metric(p.net,'最大过孔利用率 %',p.before_utilization*100,p.after_utilization*100);
+  }
+  for(const p of ph.return_ports||[])if(p.status==='compared'){
+    metric(p.patch_id,'回路电感 nH',p.before.loop_nh,p.after.loop_nh);
+    metric(p.patch_id,'转移阻抗 mΩ',p.before.transfer_mohm,p.after.transfer_mohm);
+  }
+}
+for(const f of report.layers) row('layers',[f.net,f.layer,f.coverage_ratio==null?'—':
+  (f.coverage_ratio*100).toFixed(1)+'%',f.uncovered_mm2.toFixed(2),f.unstitchable_mm2.toFixed(2)]);
+for(const t of report.targets) for(const e of t.ends) if(!e.served) row('ends',
+  [t.net,t.x_mm.toFixed(2)+' / '+t.y_mm.toFixed(2),e.layer,e.ref_layer?
+  e.ground_net+' · '+e.ref_layer:'参考地范围外',
+  e.distance_mm==null?'不可达':e.distance_mm.toFixed(2)]);
+for (const [i,m] of report.maps.entries()) select.add(new Option(
+  (m.kind==='return_distance_mm'?'回流测地距离':'铺铜缝合覆盖')+' · '+m.net+' / '+m.layer,i));
+let view;
+function draw(){
+  const m=report.maps[select.selectedIndex];
+  if(!m){el('target').textContent='没有可显示的参考面或多层铺铜';canvas.hidden=true;return;}
+  const b=el('fit').checked && StitchCanvas.decode(m).bounds;
+  const pad=Math.ceil(0.8/m.dx_mm);
+  const [x0,y0,x1,y1]=b?[b[0]-pad,b[1]-pad,b[2]+pad,b[3]+pad]:[0,0,m.nx,m.ny];
+  const w=x1-x0,h=y1-y0;
+  const scale=Math.min(1800/w,1200/h);
+  view={x0,y0,w,h};
+  canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));
+  el('target').textContent='阈值 '+m.target_mm.toFixed(2)+' mm';
+  const [ox,oy]=m.origin_mm;
+  const overlay=plan&&{patches:plan.patches.filter(p=>visible.has(step(p))),
+    blocked:plan.blocked.filter(b=>visible.has(b.step))};
+  StitchCanvas.draw(canvas,report,m,(x,y)=>[((x-ox)/m.dx_mm-x0)*scale,
+    canvas.height-((y-oy)/m.dx_mm-y0)*scale],overlay);
+}
+canvas.onmousemove=ev=>{
+  const m=report.maps[select.selectedIndex];
+  if(!m)return;
+  const {x0,y0,w,h}=view;
+  const r=canvas.getBoundingClientRect(),s=Math.min(r.width/w,r.height/h);
+  const x=Math.floor((ev.clientX-r.left-r.width/2)/s+w/2+x0);
+  const y=Math.floor((r.top+r.height/2-ev.clientY)/s+h/2+y0);
+  if(x<0||y<0||x>=m.nx||y>=m.ny){el('probe').textContent='';return;}
+  const u=StitchCanvas.decode(m).pixels.getUint16(2*(m.nx*y+x),true);
+  el('probe').textContent=u===65535?'无铜':u===65534?'不可达':u===65533?'不可缝合':
+    (u/100).toFixed(2)+' mm · '+(u/100>m.target_mm?'超距':'达标');
+};
+select.onchange=el('fit').onchange=draw;draw();
+</script></body></html>"""
+    return embed_html_watermark(html,_build_html_watermark_payload())

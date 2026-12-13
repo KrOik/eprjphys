@@ -314,6 +314,7 @@ def _metric(
     unit: str,
     tol: float = 0.0,
     decimals: int | None = None,
+    higher_better: bool = False,
 ) -> MetricDelta:
     """Build a lower-is-better MetricDelta with a symmetric tolerance band."""
     if before is None or after is None:
@@ -326,7 +327,7 @@ def _metric(
         before_v = quantize_float(before, decimals) or 0.0
         after_v = quantize_float(after, decimals) or 0.0
         delta = quantize_float(float(after) - float(before), decimals) or 0.0
-    raw = float(after) - float(before)
+    raw = (float(after) - float(before)) * (-1 if higher_better else 1)
     if raw > tol:
         status = "regressed"
     elif raw < -tol:
@@ -642,6 +643,27 @@ def compute_board_diff(
             unit="count",
         ),
     ]
+
+    from eprjphys.solvers.board_studies import METRIC_UNITS
+
+    for key, unit in METRIC_UNITS.items():
+        if key not in before_scan and key not in after_scan:
+            continue
+        entry = _metric(
+            key,
+            before_scan.get(key),
+            after_scan.get(key),
+            unit=unit,
+            decimals=4,
+            higher_better=key.startswith("min_"),
+        )
+        summary_deltas.append(entry)
+        if entry.status == "regressed":
+            board_regression = True
+            regression_reasons.append(f"{key} {entry.before} -> {entry.after}")
+        elif entry.status == "improved":
+            board_improvement = True
+            highlights.append(f"{key} {entry.before} -> {entry.after}")
 
     improved_rails = sum(1 for r in rail_diffs if r.status == "improved")
     regressed_rails = sum(1 for r in rail_diffs if r.status == "regressed")

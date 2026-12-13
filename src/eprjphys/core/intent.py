@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from dataclasses import asdict, dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 
@@ -207,18 +207,199 @@ class DevicePowerIntent:
 
 
 @dataclass(slots=True)
+class PhasePinSpec:
+    refdes: str
+    pins: list[str] = field(default_factory=list)
+    resistance_ohm: float = 0
+    offset_v: float = 0
+
+
+@dataclass(slots=True)
+class RegulatorIntent:
+    refdes: str
+    output_net: str
+    voltage_v: float
+    kind: Literal["source", "ldo", "switcher", "isolated"] = "source"
+    input_net: str | None = None
+    input_ground_net: str = "GND"
+    output_ground_net: str = "GND"
+    efficiency_pct: float = 100
+    efficiency_curve: list[list[float]] = field(default_factory=list)
+    quiescent_current_a: float = 0
+    dropout_v: float = 0
+    input_range_v: list[float] | None = None
+    dc_accuracy_pct_or_v: str | float | None = None
+    load_line_ohm: float = 0
+    loop_bandwidth_hz: float = 1e5
+    sense_pins: list[str] = field(default_factory=list)
+    ground_sense_pins: list[str] = field(default_factory=list)
+    mesh_sense_points: list[list[str]] = field(default_factory=list)
+    phases: list[PhasePinSpec] = field(default_factory=list)
+    confirmed: bool = False
+
+    def __post_init__(self):
+        self.phases = [PhasePinSpec(**p) if isinstance(p, dict) else p for p in self.phases]
+        if self.kind not in ("source", "ldo", "switcher", "isolated") or not self.voltage_v:
+            raise ValueError("Invalid regulator kind or voltage")
+        if self.kind != "source" and not self.input_net:
+            raise ValueError("Converter requires input_net")
+        if not 0 < self.efficiency_pct <= 100 or self.load_line_ohm < 0:
+            raise ValueError("Check efficiency and load line")
+        if self.loop_bandwidth_hz <= 0 or min(self.quiescent_current_a, self.dropout_v) < 0:
+            raise ValueError("Invalid loop bandwidth, quiescent current or dropout")
+        if any(p.resistance_ohm < 0 for p in self.phases):
+            raise ValueError("Phase resistance must be nonnegative")
+        if self.input_range_v is not None and (
+            len(self.input_range_v) != 2 or self.input_range_v[0] >= self.input_range_v[1]
+        ):
+            raise ValueError("Expected increasing input voltage limits")
+        if any(
+            len(p) != 2 or not 0 < p[1] <= 100 or p[0] < 0 for p in self.efficiency_curve
+        ) or any(
+            a[0] >= b[0]
+            for a, b in zip(self.efficiency_curve, self.efficiency_curve[1:], strict=False)
+        ):
+            raise ValueError("Expected increasing currents and efficiencies in (0, 100]")
+        if (
+            self.kind not in {"source", "isolated"}
+            and self.input_ground_net != self.output_ground_net
+        ):
+            raise ValueError("Independent returns require an isolated converter")
+
+    def accuracy_mv(self):
+        value = self.dc_accuracy_pct_or_v
+        if value is None:
+            return None
+        if str(value).endswith("%"):
+            mv = abs(self.voltage_v) * float(value[:-1]) * 10
+        else:
+            mv = float(str(value).rstrip("Vv")) * 1000
+        if not 0 <= mv < float("inf"):
+            raise ValueError("DC accuracy must be a nonnegative finite magnitude")
+        return mv
+
+
+@dataclass(slots=True)
+class PinGroup:
+    pins: list[str]
+    current_a: float
+    ground_pins: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class LoadStep:
+    step_a: float
+    slew_a_per_us: float
+
+    def __post_init__(self):
+        if not self.step_a or self.slew_a_per_us <= 0:
+            raise ValueError("Specify a nonzero load step and positive slew rate")
+
+
+@dataclass(slots=True)
+class LoadGroupIntent:
+    refdes: str
+    net: str
+    current_a: float = 0
+    ground_net: str = "GND"
+    pin_groups: list[PinGroup] = field(default_factory=list)
+    total_tolerance: float | list[float] | str | None = None
+    dc_tolerance: float | list[float] | str | None = None
+    ac_tolerance: float | list[float] | str | None = None
+    load_step: LoadStep | None = None
+    confirmed: bool = False
+
+    def __post_init__(self):
+        self.pin_groups = [PinGroup(**p) if isinstance(p, dict) else p for p in self.pin_groups]
+        if isinstance(self.load_step, dict):
+            self.load_step = LoadStep(**self.load_step)
+        if self.pin_groups:
+            self.current_a = sum(p.current_a for p in self.pin_groups)
+        if self.current_a < 0 or any(p.current_a < 0 for p in self.pin_groups):
+            raise ValueError("Specify positive load magnitudes, including on negative rails")
+
+
+def split_load_across_nets(load: LoadGroupIntent, weights: dict[str, float]):
+    total = sum(weights.values())
+    if total <= 0 or min(weights.values()) < 0:
+        raise ValueError("Need positive total load weight")
+    return [
+        replace(
+            load,
+            net=net,
+            current_a=load.current_a * w / total,
+            pin_groups=[replace(g, current_a=g.current_a * w / total) for g in load.pin_groups],
+            load_step=replace(load.load_step, step_a=load.load_step.step_a * w / total)
+            if load.load_step
+            else None,
+        )
+        for net, w in weights.items()
+        if w > 0
+    ]
+
+
+@dataclass(slots=True)
+class SeriesLinkIntent:
+    refdes: str
+    input_net: str
+    output_net: str
+    resistance_ohm: float = 0
+    esl_h: float = 0
+    spice: str | None = None
+    diode: str | None = None
+    confirmed: bool = False
+
+    def __post_init__(self):
+        if self.input_net == self.output_net or min(self.resistance_ohm, self.esl_h) < 0:
+            raise ValueError("A series link needs distinct nets and passive impedances")
+
+
+@dataclass(slots=True)
+class BuckSpec:
+    refdes: str
+    input_net: str
+    output_net: str
+    efficiency: float | None = None
+    quiescent_current_a: float = 0.0
+
+    def __post_init__(self):
+        if self.efficiency is not None and not 0 < self.efficiency <= 1:
+            raise ValueError("Efficiency must be in (0, 1]")
+        if self.quiescent_current_a < 0 or self.input_net == self.output_net:
+            raise ValueError("Invalid switching regulator")
+
+
+@dataclass(slots=True)
+class BoostSpec(BuckSpec):
+    pass
+
+
+@dataclass(slots=True)
 class PowerIntent:
-    schema_version: str = "0.1"
+    schema_version: str = "0.2"
     ambient_temp_c: float = 25.0
     ground_nets: list[str] = field(default_factory=list)
     rails: list[PowerRailIntent] = field(default_factory=list)
     devices: list[DevicePowerIntent] = field(default_factory=list)
     stackup_preset: str | None = None
 
+    regulators: list[RegulatorIntent] = field(default_factory=list)
+    loads: list[LoadGroupIntent] = field(default_factory=list)
+    series_links: list[SeriesLinkIntent] = field(default_factory=list)
+    models: dict[str, Any] = field(default_factory=dict)
+    analysis: dict[str, Any] = field(default_factory=dict)
+    provenance: list[str] = field(default_factory=list)
+    dismissed_items: dict[str, str] = field(default_factory=dict)
+    c_at_bias: dict[str, float] = field(default_factory=dict)
+    bucks: list[BuckSpec] = field(default_factory=list)
+    boosts: list[BoostSpec] = field(default_factory=list)
+
     def unconfirmed_count(self) -> int:
-        return sum(1 for r in self.rails if not r.confirmed) + sum(
-            1 for d in self.devices if not d.confirmed
-        )
+        return sum(
+            1
+            for r in (*self.rails, *self.regulators, *self.loads, *self.series_links)
+            if not r.confirmed
+        ) + sum(1 for d in self.devices if not d.confirmed)
 
     def get_rail(self, net: str) -> PowerRailIntent | None:
         """Return the PowerRailIntent matching *net*, or None if not found."""
@@ -226,6 +407,76 @@ class PowerIntent:
             if rail.net == net:
                 return rail
         return None
+
+    def with_declared_loads(self) -> PowerIntent:
+        """Project source and load declarations into a rail view for PDN studies."""
+        if not (self.regulators or self.loads):
+            return self
+        rails = {r.net: r for r in self.rails}
+        for source in self.regulators:
+            net = source.output_net
+            rail = rails.get(net, PowerRailIntent(net))
+            rails[net] = replace(
+                rail,
+                nominal_voltage_v=rail.nominal_voltage_v or source.voltage_v,
+                source_refs=rail.source_refs or [source.refdes],
+                return_gnd_net=rail.return_gnd_net or source.output_ground_net,
+            )
+        currents: dict[str, dict[str, float]] = {}
+        for load in self.loads:
+            sinks = currents.setdefault(load.net, {})
+            sinks[load.refdes] = sinks.get(load.refdes, 0.0) + load.current_a
+        for net, sinks in currents.items():
+            rail = rails.get(net, PowerRailIntent(net))
+            declared = {**sinks, **rail.sink_currents}
+            rails[net] = replace(
+                rail,
+                max_current_a=rail.max_current_a or sum(declared.values()),
+                load_refs=sorted(set(rail.load_refs) | set(declared)),
+                sink_currents=declared,
+            )
+        bucks = list(self.bucks)
+        boosts = list(self.boosts)
+        explicit_outputs = {c.output_net for c in (*bucks, *boosts)}
+        switchers = [
+            s
+            for s in self.regulators
+            if s.kind == "switcher"
+            and s.input_net
+            and s.input_net != s.output_net
+            and s.output_net not in explicit_outputs
+            and s.input_net in rails
+            and s.output_net in rails
+        ]
+        if switchers:
+            loaded = {n for n, r in rails.items() if r.max_current_a is not None}
+            loaded |= {c.input_net for c in (*bucks, *boosts)}
+            changed = True
+            while changed:
+                changed = False
+                for s in switchers:
+                    if s.output_net in loaded and s.input_net not in loaded:
+                        loaded.add(s.input_net)
+                        changed = True
+            seen_outputs = set(explicit_outputs)
+            for s in switchers:
+                if s.output_net not in loaded or s.output_net in seen_outputs:
+                    continue
+                vin = abs(rails[s.input_net].nominal_voltage_v or 0.0)
+                vout = abs(rails[s.output_net].nominal_voltage_v or 0.0)
+                if not vin or not vout or vin == vout:
+                    continue
+                spec_cls = BoostSpec if vout > vin else BuckSpec
+                spec = spec_cls(
+                    refdes=s.refdes,
+                    input_net=s.input_net,
+                    output_net=s.output_net,
+                    efficiency=s.efficiency_pct / 100.0,
+                    quiescent_current_a=s.quiescent_current_a,
+                )
+                (boosts if vout > vin else bucks).append(spec)
+                seen_outputs.add(s.output_net)
+        return replace(self, rails=list(rails.values()), bucks=bucks, boosts=boosts)
 
     def device_powers_dict(self) -> dict[str, float]:
         """Return `{refdes: dissipation_w}` for all devices with positive dissipation."""
@@ -264,6 +515,15 @@ class PowerIntent:
                 d.to_compact_dict(include_notes=include_notes)
                 for d in sorted(self.devices, key=lambda item: item.refdes)
             ]
+        for key in ("regulators", "loads", "series_links", "bucks", "boosts"):
+            if entries := getattr(self, key):
+                out[key] = [
+                    {k: v for k, v in asdict(e).items() if v is not None and v != []}
+                    for e in entries
+                ]
+        for key in ("models", "analysis", "provenance", "dismissed_items", "c_at_bias"):
+            if data := getattr(self, key):
+                out[key] = data
         return out
 
 
@@ -297,7 +557,7 @@ def _guess_voltage_from_net_name(net: str) -> float | None:
                 val = float(match.group(1))
         except ValueError:
             continue
-        return val if 0.3 <= val <= 100.0 else None
+        return (-val if upper.startswith("-") else val) if 0.3 <= val <= 100.0 else None
     for pattern, volts in _NAMED_RAIL_VOLTAGES:
         if pattern.search(upper):
             return volts
@@ -561,6 +821,10 @@ def _parse_device_intent(item: dict[str, Any]) -> DevicePowerIntent:
 def load_power_intent(path: Path) -> PowerIntent:
     """Load PowerIntent from a YAML file."""
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return power_intent_from_dict(raw)
+
+
+def power_intent_from_dict(raw: dict[str, Any]) -> PowerIntent:
     rails = [_parse_rail_intent(item) for item in raw.get("rails", [])]
     devices = [_parse_device_intent(item) for item in raw.get("devices", [])]
     raw_preset = raw.get("stackup_preset")
@@ -574,6 +838,16 @@ def load_power_intent(path: Path) -> PowerIntent:
         rails=rails,
         devices=devices,
         stackup_preset=stackup_preset,
+        regulators=[RegulatorIntent(**i) for i in raw.get("regulators", [])],
+        loads=[LoadGroupIntent(**i) for i in raw.get("loads", [])],
+        series_links=[SeriesLinkIntent(**i) for i in raw.get("series_links", [])],
+        models=raw.get("models", {}),
+        analysis=raw.get("analysis", {}),
+        provenance=raw.get("provenance", []),
+        dismissed_items=dict(raw.get("dismissed_items", {})),
+        c_at_bias={k: float(v) for k, v in raw.get("c_at_bias", {}).items()},
+        bucks=[BuckSpec(**i) for i in raw.get("bucks", [])],
+        boosts=[BoostSpec(**i) for i in raw.get("boosts", [])],
     )
 
 
