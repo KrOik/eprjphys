@@ -67,7 +67,17 @@
       <input id="chkRoiZoom" type="checkbox" />
       <span>热点区域精算</span>
     </label>
-    <span class="adv-tip">大电流/高热板建议勾选「同时评估温升」或「含地回路压降」。</span>
+    <span class="field-group" title="双向耦合精算会同步更新全局压降与分流；单向局部加密仅在热点子域内重算">
+      <select id="selRoiBcMode" class="dx-select" aria-label="热点精算模式">
+        <option value="schur" selected>双向耦合精算（推荐）</option>
+        <option value="flux_matched">单向局部加密</option>
+      </select>
+    </span>
+    <label class="check-wrap" title="校准过孔与端口自响应接触电阻，提升过孔密集区的压降精度">
+      <input id="chkCalibrateVias" type="checkbox" />
+      <span>过孔接触校准</span>
+    </label>
+    <span class="adv-tip">大电流/高热板建议勾选「同时评估温升」或「双向耦合精算」。</span>
   </div>
 
   <!-- Collapsible Visual Boundary Condition & Power Intent Editor -->

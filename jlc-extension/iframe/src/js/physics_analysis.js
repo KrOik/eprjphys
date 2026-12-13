@@ -1,5 +1,15 @@
+  function getT1SolverOptions() {
+    const roiZoom = Boolean($('chkRoiZoom') && $('chkRoiZoom').checked);
+    const calibrateVias = Boolean($('chkCalibrateVias') && $('chkCalibrateVias').checked);
+    const rawMode = ($('selRoiBcMode') && $('selRoiBcMode').value) || 'schur';
+    const roiBcMode = (roiZoom && calibrateVias)
+      ? 'schur'
+      : (rawMode === 'flux_matched' ? 'flux_matched' : 'schur');
+    return { roiZoom, roiBcMode, calibrateVias };
+  }
+
   // ===== Bug 3: Client-side LRU Cache + Force Refresh + Auto-Recovery =====
-  function buildClientCacheKey(geomKey, net, voltageV, currentA, dxMm, coupled, loopGnd, roiZoom, overrides) {
+  function buildClientCacheKey(geomKey, net, voltageV, currentA, dxMm, coupled, loopGnd, roiZoom, overrides, t1Opts) {
     let ovSig = '';
     if (overrides && Object.keys(overrides).length > 0) {
       try {
@@ -8,6 +18,9 @@
         ovSig = '';
       }
     }
+    const t1 = t1Opts || {};
+    const roiModeTag = roiZoom ? String(t1.roiBcMode || 'schur') : '';
+    const calViaTag = t1.calibrateVias ? '1' : '0';
     return [
       String(geomKey || ''),
       String(net || ''),
@@ -17,6 +30,8 @@
       coupled ? '1' : '0',
       loopGnd ? '1' : '0',
       roiZoom ? '1' : '0',
+      roiModeTag,
+      calViaTag,
       String(DEFAULT_TOP_N),
       ovSig,
     ].join('|');
@@ -64,6 +79,7 @@
     state.activeTarget = null;
     if (!o.keepApplied) state.appliedPatchIds = new Set();
     state.dcViaStudyResult = null;
+    state.jointSynthesisResult = null;
     state.whatIfResult = null;
     state.whatIfStale = false;
     state.hoveredPatchId = null;
@@ -119,7 +135,18 @@
     const loopNote = s.loop_drop_mv != null && Number.isFinite(Number(s.loop_drop_mv))
       ? ' · 回路总压降 ' + fmtNum(s.loop_drop_mv, 1) + ' mV'
       : '';
-    const roiNote = data.roi_refinement ? ' · 已完成热点区域精算' : '';
+    let roiNote = '';
+    if (data.roi_refinement && typeof data.roi_refinement === 'object') {
+      const rr = data.roi_refinement;
+      const isCoupled = rr.bc_mode === 'schur' || rr.coupled_sink_drop_mv != null;
+      if (isCoupled && rr.coarse_sink_drop_mv != null && rr.coupled_sink_drop_mv != null) {
+        roiNote = ' · 已完成双向耦合精算（负载均压降 ' + fmtNum(rr.coarse_sink_drop_mv, 1) + ' → ' + fmtNum(rr.coupled_sink_drop_mv, 1) + ' mV）';
+      } else if (isCoupled) {
+        roiNote = ' · 已完成双向耦合精算';
+      } else {
+        roiNote = ' · 已完成热点区域精算';
+      }
+    }
     const vPct = computeDropPct(s);
     const pctStr = vPct != null ? ' (' + vPct.toFixed(1) + '%)' : '';
     const level = s.health_level === 'error' ? 'warn' : 'ok';
@@ -147,7 +174,8 @@
     const dxMm = parseFloat($('dxSelect').value);
     const coupled = Boolean($('chkCoupled').checked);
     const includeLoopGnd = Boolean($('chkLoopGnd') && $('chkLoopGnd').checked);
-    const roiZoom = Boolean($('chkRoiZoom') && $('chkRoiZoom').checked);
+    const t1 = getT1SolverOptions();
+    const roiZoom = t1.roiZoom;
     const overrides = getActiveBoundaryOverrides(net);
 
     if (!Number.isFinite(voltageV) || voltageV <= 0) {
@@ -166,7 +194,7 @@
     }
 
     const geomKey = state.geometryHash || state.boardToken;
-    const cacheKey = buildClientCacheKey(geomKey, net, voltageV, currentA, dxMm, coupled, includeLoopGnd, roiZoom, overrides);
+    const cacheKey = buildClientCacheKey(geomKey, net, voltageV, currentA, dxMm, coupled, includeLoopGnd, roiZoom, overrides, t1);
 
     // 1. Check client-side LRU cache first (unless forceRefresh or boardDirty)
     if (!forceRefresh && !state.boardDirty) {
@@ -191,7 +219,8 @@
     const modeTags = [];
     if (coupled) modeTags.push('含温升');
     if (includeLoopGnd) modeTags.push('回路压降');
-    if (roiZoom) modeTags.push('热点区域精算');
+    if (roiZoom) modeTags.push(t1.roiBcMode === 'schur' ? '双向耦合精算' : '热点区域精算');
+    if (t1.calibrateVias) modeTags.push('过孔接触校准');
     showBanner(
       (forceRefresh ? '正在强制重新计算' : '正在检查') + '「' + net + '」' +
       (modeTags.length ? '（' + modeTags.join(' + ') + '）' : '') + '，请稍候...',
@@ -210,6 +239,8 @@
           coupled,
           include_loop_gnd: includeLoopGnd,
           roi_zoom: roiZoom,
+          roi_bc_mode: roiZoom ? t1.roiBcMode : undefined,
+          calibrate_vias: t1.calibrateVias,
           skip_return_path: false,
           top_n: DEFAULT_TOP_N,
           force_refresh: forceRefresh,
@@ -262,7 +293,7 @@
         state.geometryHash = data.geometry_hash;
       }
       const finalGeomKey = state.geometryHash || state.boardToken;
-      const finalCacheKey = buildClientCacheKey(finalGeomKey, net, voltageV, currentA, dxMm, coupled, includeLoopGnd, roiZoom, overrides);
+      const finalCacheKey = buildClientCacheKey(finalGeomKey, net, voltageV, currentA, dxMm, coupled, includeLoopGnd, roiZoom, overrides, t1);
       cachePut(finalCacheKey, data);
 
       const cacheInfo = data.cache || {};

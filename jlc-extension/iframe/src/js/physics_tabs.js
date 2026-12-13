@@ -77,10 +77,13 @@
       }
       if (state.analysis.roi_refinement && typeof state.analysis.roi_refinement === 'object') {
         const rr = state.analysis.roi_refinement;
+        const isCoupled = rr.bc_mode === 'schur' || rr.coupled_sink_drop_mv != null;
+        const cVal = isCoupled && rr.coarse_sink_drop_mv != null ? rr.coarse_sink_drop_mv : rr.coarse_max_ir_drop_mv;
+        const rVal = isCoupled && rr.coupled_sink_drop_mv != null ? rr.coupled_sink_drop_mv : rr.refined_max_ir_drop_mv;
         p3Parts.push(
-          '<span class="badge info">热点区域精算</span> ' +
-          '粗网格 ' + fmtNum(rr.coarse_max_ir_drop_mv, 1) + ' mV → 局部细网格 <strong>' +
-          fmtNum(rr.refined_max_ir_drop_mv, 1) + ' mV</strong>' +
+          '<span class="badge info">' + (isCoupled ? '双向耦合精算' : '热点区域精算') + '</span> ' +
+          '粗网格 ' + fmtNum(cVal, 1) + ' mV → ' + (isCoupled ? '耦合后 ' : '局部细网格 ') + '<strong>' +
+          fmtNum(rVal, 1) + ' mV</strong>' +
           (rr.dx_fine_mm ? ' (dx=' + fmtNum(rr.dx_fine_mm, 2) + ' mm)' : '')
         );
       }
@@ -451,6 +454,212 @@
     const whatIfHtml = state.whatIfResult
       ? renderComparisonCardHtml(state.whatIfResult, 'what_if')
       : '';
+    const jointForm = state.jointSynthForm || {
+      K: 2,
+      W: 2,
+      M: 1,
+      dropMv: '',
+      includeReturnDc: false,
+      includePdn: true,
+    };
+    const jointDrawerHtml = state.jointDrawerOpen
+      ? '<div id="jointSynthDrawer" class="section-box" style="margin-bottom:var(--sp-2);padding:var(--sp-2);background:var(--bg-recessed);border:1px solid var(--border-subtle);border-radius:var(--radius);">' +
+        '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2);font-size:var(--fs-body);">' +
+        '<label class="field-group"><span>过孔 K</span><input id="jointBudgetK" class="num-input" type="number" min="0" max="32" step="1" value="' + escapeHtml(jointForm.K) + '" aria-label="过孔上限 K" /></label>' +
+        '<label class="field-group"><span>扩线 W</span><input id="jointBudgetW" class="num-input" type="number" min="0" max="32" step="1" value="' + escapeHtml(jointForm.W) + '" aria-label="加宽走线上限 W" /></label>' +
+        '<label class="field-group"><span>换料 M</span><input id="jointBudgetM" class="num-input" type="number" min="0" max="32" step="1" value="' + escapeHtml(jointForm.M) + '" aria-label="电容换料上限 M" /></label>' +
+        '<label class="field-group"><span>目标压降 (mV)</span><input id="jointTargetDropMv" class="num-input" type="number" min="0.1" step="0.5" placeholder="可选" value="' + escapeHtml(jointForm.dropMv) + '" aria-label="目标压降毫伏" /></label>' +
+        '<label class="check-wrap"><input id="jointIncludeReturnDc" type="checkbox"' + (jointForm.includeReturnDc ? ' checked' : '') + ' /><span>计入回流地直流压降</span></label>' +
+        '<label class="check-wrap"><input id="jointIncludePdn" type="checkbox"' + (jointForm.includePdn ? ' checked' : '') + ' /><span>计入 PDN 目标频段 (100 kHz ~ 30 MHz)</span></label>' +
+        '<button id="btnRunJointSynth" class="btn btn-xs btn-primary" type="button"' + (state.txRunning || state.jointSynthesisRunning ? ' disabled' : '') + '>' +
+        (state.jointSynthesisRunning ? '寻优计算中…' : '运行联合寻优') + '</button>' +
+        '</div>' +
+        '<div style="margin-top:var(--sp-1);font-size:var(--fs-meta);color:var(--text-secondary);">在给定过孔 (K)、加宽走线 (W) 与 MLCC 换料 (M) 预算内联合搜索最优组合；电容换料仅作只读 BOM 建议，不自动改板。</div>' +
+        '</div>'
+      : '';
+
+    const jointCardHtml = (() => {
+      const js = state.jointSynthesisResult;
+      if (!js || (js.board_token && js.board_token !== state.boardToken)) return '';
+      if (js.rebuild_required || !js.ok) {
+        return (
+          '<div class="compare-card" id="jointSynthCard" style="margin-bottom:var(--sp-2);border-left:3px solid var(--verdict-warn);">' +
+          '<div class="compare-card-head">' +
+          '<strong>联合预算寻优：未生成有效方案</strong>' +
+          '<button type="button" class="btn btn-xs btn-ghost btn-clear-joint">清除</button>' +
+          '</div>' +
+          '<div class="field-label" style="margin-top:var(--sp-1);">' + escapeHtml(js.error || '当前预算或约束下未找到满足校验的联合方案，请调整参数后重试。') + '</div>' +
+          '</div>'
+        );
+      }
+
+      const prov = buildActiveProvenance('net');
+      const base = js.baseline || {};
+      const after = js.after || {};
+      const searchMeta = js.search || {};
+      const used = js.used || {};
+      const budget = js.budget || {};
+      const jsPatches = Array.isArray(js.patches) ? js.patches : [];
+      const jsSteps = Array.isArray(js.steps) ? js.steps : [];
+      const patchById = new Map(jsPatches.map((p) => [p.patch_id, p]));
+      const geomPatches = jsPatches.filter((p) => p && p.kind !== 'fit_mlcc' && p.kind !== 'replace_mlcc');
+      const mlccPatches = jsPatches.filter((p) => p && (p.kind === 'fit_mlcc' || p.kind === 'replace_mlcc'));
+
+      const certBadge = searchMeta.certified_minimum
+        ? EDS.VerdictBadge('pass', { label: '已证最小修改集' })
+        : searchMeta.certified_optimum
+          ? EDS.VerdictBadge('pass', { label: '已证预算最优' })
+          : EDS.VerdictBadge('conditional', { label: '启发式协同方案' });
+
+      const atoms = [];
+      atoms.push(EDS.MetricAtom({
+        compact: true,
+        metricKey: 'max_drop_mv',
+        label: '最大压降',
+        unit: 'mV',
+        digits: 2,
+        value: after.drop_mv,
+        baseline: base.drop_mv,
+        subtext: '原板 ' + fmtNum(base.drop_mv, 2) + ' mV',
+        provenance: prov,
+      }));
+      if (base.loss_w != null && after.loss_w != null) {
+        atoms.push(EDS.MetricAtom({
+          compact: true,
+          label: '导体损耗',
+          unit: 'mW',
+          digits: 1,
+          value: Number(after.loss_w) * 1000,
+          subtext: '原板 ' + fmtNum(Number(base.loss_w) * 1000, 1) + ' mW',
+          provenance: prov,
+        }));
+      }
+      if (after.pdn && after.pdn.peak_ohm != null) {
+        const bPdn = base.pdn && base.pdn.peak_ohm != null ? Number(base.pdn.peak_ohm) * 1000 : null;
+        atoms.push(EDS.MetricAtom({
+          compact: true,
+          label: 'PDN 阻抗峰',
+          unit: 'mΩ',
+          digits: 1,
+          value: Number(after.pdn.peak_ohm) * 1000,
+          subtext: bPdn != null ? ('原板 ' + bPdn.toFixed(1) + ' mΩ') : '',
+          provenance: prov,
+        }));
+      }
+      if (after.loop && after.loop.peak_ohm != null) {
+        const bLoop = base.loop && base.loop.peak_ohm != null ? Number(base.loop.peak_ohm) : null;
+        atoms.push(EDS.MetricAtom({
+          compact: true,
+          label: '回路阻抗峰',
+          unit: 'Ω',
+          digits: 3,
+          value: Number(after.loop.peak_ohm),
+          subtext: bLoop != null ? ('原板 ' + bLoop.toFixed(3) + ' Ω') : '',
+          provenance: prov,
+        }));
+      }
+
+      let indepHtml = '';
+      if (js.independent_top_k && typeof js.independent_top_k === 'object') {
+        const ind = js.independent_top_k;
+        const extraMv = Number(ind.extra_saved_mv || 0);
+        const objGain = Number(ind.objective_gain || 0);
+        const indDrop = ind.after && ind.after.drop_mv != null ? fmtNum(ind.after.drop_mv, 2) + ' mV' : '--';
+        const cmpMsg = extraMv > 0.005
+          ? '联合寻优比独立拼凑单点 Top-K 多节省 ' + extraMv.toFixed(2) + ' mV（独立 Top-K 压降 ' + indDrop + '）'
+          : (objGain > 1e-6
+            ? '联合寻优综合目标优于独立拼凑 Top-K（规避单点叠加引发的阻抗/阻尼回升，独立 Top-K 压降 ' + indDrop + '）'
+            : '联合寻优与独立 Top-K 压降持平（独立 Top-K 压降 ' + indDrop + '），已同步校验协同效应');
+        indepHtml =
+          '<div style="margin-top:var(--sp-2);padding:var(--sp-1) var(--sp-2);background:var(--verdict-pass-bg);border:1px solid var(--verdict-pass-border);border-radius:var(--radius);font-size:var(--fs-meta);color:var(--verdict-pass-fg);">' +
+          '<strong>协同对比：</strong>' + escapeHtml(cmpMsg) +
+          '</div>';
+      }
+
+      const stepsHtml = jsSteps.length === 0
+        ? '<div class="field-label" style="margin-top:var(--sp-2);">当前预算下未产生有效改板步骤（原板已满足目标或无可放置候选）。</div>'
+        : '<table style="margin-top:var(--sp-2);"><thead><tr><th>步</th><th>动作类型</th><th>目标与规格</th><th>边际收益</th><th>操作</th></tr></thead><tbody>' +
+          jsSteps.map((st, idx) => {
+            const p = patchById.get(st.patch_id) || {};
+            const params = (p.params && typeof p.params === 'object') ? p.params : {};
+            const isMlcc = p.kind === 'fit_mlcc' || p.kind === 'replace_mlcc';
+            const kindLabel = translatePatchKind(p.kind);
+            let spec = '';
+            if (isMlcc) {
+              const ref = params.refdes || p.patch_id || '';
+              const modelSpec = params.model_spec || params.part || params.value || '';
+              spec = (ref ? ref + ' → ' : '') + (modelSpec || '建议低 ESL 型号') + '（只读 BOM 建议）';
+            } else if (p.kind === 'widen_trace') {
+              const w0 = params.original_width_mm != null ? fmtNum(params.original_width_mm, 2) : '?';
+              const w1 = params.target_width_mm != null ? fmtNum(params.target_width_mm, 2) : '?';
+              spec = (p.net || '') + (p.layer ? ' · ' + p.layer : '') + ' · ' + w0 + ' → ' + w1 + ' mm';
+            } else {
+              spec = (p.net || '') +
+                (params.x_mm != null && params.y_mm != null ? ' @ (' + fmtNum(params.x_mm, 2) + ', ' + fmtNum(params.y_mm, 2) + ') mm' : '') +
+                (params.drill_mm != null ? ' · 孔 ' + fmtNum(params.drill_mm, 2) + ' mm' : '');
+            }
+            const gainParts = [];
+            if (st.saved_mv != null && Number.isFinite(Number(st.saved_mv))) {
+              const sv = Number(st.saved_mv);
+              gainParts.push((sv >= 0 ? '-' : '+') + Math.abs(sv).toFixed(2) + ' mV');
+            }
+            if (st.saved_peak_ohm && st.saved_peak_ohm.pdn != null && Number.isFinite(Number(st.saved_peak_ohm.pdn))) {
+              const sp = Number(st.saved_peak_ohm.pdn) * 1000;
+              if (Math.abs(sp) >= 0.05) {
+                gainParts.push('PDN ' + (sp >= 0 ? '-' : '+') + Math.abs(sp).toFixed(1) + ' mΩ');
+              }
+            }
+            const hasLoc = Boolean(
+              (params.x_mm != null && params.y_mm != null) ||
+              (Array.isArray(params.start_mm) && Array.isArray(params.end_mm)) ||
+              params.refdes
+            );
+            return '<tr>' +
+              '<td class="mono">#' + escapeHtml(st.step != null ? st.step : (idx + 1)) + '</td>' +
+              '<td><span class="badge ' + (isMlcc ? 'warn' : 'info') + '">' + escapeHtml(kindLabel) + '</span>' +
+              (isMlcc ? ' <span class="badge warn" title="电容换料仅作只读 BOM 建议，不自动修改铜皮或写入 DRC 队列">BOM 换料</span>' : '') + '</td>' +
+              '<td class="mono">' + escapeHtml(spec) + '</td>' +
+              '<td class="mono">' + escapeHtml(gainParts.join(' · ') || '—') + '</td>' +
+              '<td><button type="button" class="btn btn-xs loc-joint-step" data-step-idx="' + idx + '"' + (hasLoc ? '' : ' disabled') + '>定位</button></td>' +
+              '</tr>';
+          }).join('') +
+          '</tbody></table>';
+
+      const mlccNoteHtml = mlccPatches.length > 0
+        ? '<div style="margin-top:var(--sp-2);font-size:var(--fs-meta);color:var(--text-secondary);">' +
+          '<strong>BOM 换料建议（' + mlccPatches.length + ' 项，只读）：</strong>电容换料仅用于原理图/BOM 选型核对，绝不混入自动铜皮 DRC 写入队列。' +
+          '</div>'
+        : '';
+
+      const geomBtnHtml = geomPatches.length > 0
+        ? '<button id="btnSelectJointGeom" type="button" class="btn btn-xs">勾选方案中的几何修改（' + geomPatches.length + ' 项）</button>'
+        : '';
+
+      return (
+        '<div class="compare-card" id="jointSynthCard" style="margin-bottom:var(--sp-2);border-left:3px solid var(--accent);">' +
+        '<div class="compare-card-head" style="flex-wrap:wrap;gap:var(--sp-2);">' +
+        '<span style="display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap;">' +
+        '<strong>联合预算优化方案 · ' + escapeHtml(js.net || '') + '</strong>' +
+        certBadge +
+        '<span class="badge info">已用 K=' + escapeHtml(used.K || 0) + '/' + escapeHtml(budget.K || 0) +
+        ' · W=' + escapeHtml(used.W || 0) + '/' + escapeHtml(budget.W || 0) +
+        ' · M=' + escapeHtml(used.M || 0) + '/' + escapeHtml(budget.M || 0) + '</span>' +
+        '</span>' +
+        '<span class="pane-head-actions">' +
+        geomBtnHtml +
+        '<button type="button" class="btn btn-xs btn-ghost btn-clear-joint">清除</button>' +
+        '</span>' +
+        '</div>' +
+        '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:var(--sp-2);margin-top:var(--sp-2);">' +
+        atoms.join('') +
+        '</div>' +
+        indepHtml +
+        stepsHtml +
+        mlccNoteHtml +
+        '</div>'
+      );
+    })();
+
     const dcStudyHtml = (() => {
       const ds = state.dcViaStudyResult;
       if (!ds) return '';
@@ -597,6 +806,7 @@
     body.innerHTML =
       '<div class="patch-toolbar">' +
       '<button id="btnPatchStitch" class="btn btn-xs" type="button">四步缝合与扇出</button>' +
+      '<button id="btnJointToggle" class="btn btn-xs" type="button" aria-controls="jointSynthDrawer" aria-expanded="' + (state.jointDrawerOpen ? 'true' : 'false') + '">联合预算寻优 ▾</button>' +
       '<span class="field-label">已选 <strong id="patchSelCount" class="patch-count">' + previewCount + '</strong> 项建议</span>' +
       '<span class="pane-head-actions">' +
       '<button id="btnDcViaStudy" data-ep-track="dc_via_preview" class="btn" type="button"' + (state.txRunning || state.dcViaStudyRunning || previewCount === 0 ? ' disabled' : '') +
@@ -609,8 +819,10 @@
       ' title="导出零外链单文件交互式 HTML 对比报告">导出对比报告</button>' +
       '</span>' +
       '</div>' +
+      jointDrawerHtml +
       applyConfirmHtml +
       compareHtml +
+      jointCardHtml +
       dcStudyHtml +
       whatIfHtml +
       drcHtml +
@@ -620,6 +832,134 @@
       '<strong>使用说明：</strong>本插件为本地快速预检工具，支持「先试算 → 原生 DRC 门控补孔 → 自动重读复检 → 导出离线 HTML 对比报告」闭环；' +
       '所有补孔修改均先运行嘉立创 EDA 原生 DRC 校验，若有新增错误会自动撤销；不支持高频趋肤效应、3D 全波辐射或风扇强迫风冷仿真。' +
       '</div>';
+
+    const btnJointToggle = $('btnJointToggle');
+    if (btnJointToggle) {
+      btnJointToggle.addEventListener('click', () => {
+        state.jointDrawerOpen = !state.jointDrawerOpen;
+        renderRightPane();
+      });
+    }
+    const syncJointForm = () => {
+      if (!state.jointSynthForm) state.jointSynthForm = { K: 2, W: 2, M: 1, dropMv: '', includeReturnDc: false, includePdn: true };
+      if ($('jointBudgetK')) state.jointSynthForm.K = $('jointBudgetK').value;
+      if ($('jointBudgetW')) state.jointSynthForm.W = $('jointBudgetW').value;
+      if ($('jointBudgetM')) state.jointSynthForm.M = $('jointBudgetM').value;
+      if ($('jointTargetDropMv')) state.jointSynthForm.dropMv = $('jointTargetDropMv').value;
+      if ($('jointIncludeReturnDc')) state.jointSynthForm.includeReturnDc = Boolean($('jointIncludeReturnDc').checked);
+      if ($('jointIncludePdn')) state.jointSynthForm.includePdn = Boolean($('jointIncludePdn').checked);
+    };
+    for (const fid of ['jointBudgetK', 'jointBudgetW', 'jointBudgetM', 'jointTargetDropMv', 'jointIncludeReturnDc', 'jointIncludePdn']) {
+      const fel = $(fid);
+      if (fel) {
+        fel.addEventListener('input', syncJointForm);
+        fel.addEventListener('change', syncJointForm);
+      }
+    }
+    const btnRunJoint = $('btnRunJointSynth');
+    if (btnRunJoint) {
+      btnRunJoint.addEventListener('click', () => {
+        syncJointForm();
+        handleJointSynthesisPreview();
+      });
+    }
+    body.querySelectorAll('.btn-clear-joint').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.jointSynthesisResult = null;
+        renderRightPane();
+        scheduleHeatmapRender();
+      });
+    });
+    const btnSelJointGeom = $('btnSelectJointGeom');
+    if (btnSelJointGeom) {
+      btnSelJointGeom.addEventListener('click', () => {
+        const js = state.jointSynthesisResult;
+        if (!js || !Array.isArray(js.patches)) return;
+        const geom = js.patches.filter((p) => p && p.kind !== 'fit_mlcc' && p.kind !== 'replace_mlcc');
+        let matched = 0;
+        for (const jp of geom) {
+          const jParams = (jp.params && typeof jp.params === 'object') ? jp.params : {};
+          let targetPatch = patches.find((p) => p.patch_id === jp.patch_id && isPatchPreviewable(p) && !state.appliedPatchIds.has(p.patch_id));
+          if (!targetPatch) {
+            const jx = jParams.x_mm != null
+              ? Number(jParams.x_mm)
+              : (Array.isArray(jParams.start_mm) && Array.isArray(jParams.end_mm)
+                ? (Number(jParams.start_mm[0]) + Number(jParams.end_mm[0])) / 2
+                : NaN);
+            const jy = jParams.y_mm != null
+              ? Number(jParams.y_mm)
+              : (Array.isArray(jParams.start_mm) && Array.isArray(jParams.end_mm)
+                ? (Number(jParams.start_mm[1]) + Number(jParams.end_mm[1])) / 2
+                : NaN);
+            if (Number.isFinite(jx) && Number.isFinite(jy)) {
+              let bestD = 2.0;
+              for (const cand of patches) {
+                if (!isPatchPreviewable(cand) || state.appliedPatchIds.has(cand.patch_id)) continue;
+                if (isWidenPatch(cand) !== (jp.kind === 'widen_trace')) continue;
+                const cx = cand.x_mm != null ? Number(cand.x_mm) : (cand.x_mil != null ? Number(cand.x_mil) / MIL_PER_MM : NaN);
+                const cy = cand.y_mm != null ? Number(cand.y_mm) : (cand.y_mil != null ? Number(cand.y_mil) / MIL_PER_MM : NaN);
+                if (!Number.isFinite(cx) || !Number.isFinite(cy)) continue;
+                const d = Math.hypot(cx - jx, cy - jy);
+                if (d < bestD) {
+                  bestD = d;
+                  targetPatch = cand;
+                }
+              }
+            }
+          }
+          if (targetPatch) {
+            state.selectedPatchIds.add(targetPatch.patch_id);
+            matched += 1;
+          }
+        }
+        state.patchApplyConfirmPending = false;
+        renderRightPane();
+        scheduleHeatmapRender();
+        if (matched > 0) {
+          showBanner('已在补丁列表中勾选 ' + matched + ' 项几何修改建议（仅含过孔与加宽走线，不含只读 BOM 电容换料）。', 'ok');
+        } else {
+          showBanner('联合方案中的 ' + geom.length + ' 项几何修改已叠加到热图，请通过步骤表「定位」核对坐标。', 'info');
+        }
+      });
+    }
+    body.querySelectorAll('.loc-joint-step').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const js = state.jointSynthesisResult;
+        if (!js || !Array.isArray(js.steps)) return;
+        const st = js.steps[Number(btn.getAttribute('data-step-idx'))];
+        if (!st) return;
+        const p = (Array.isArray(js.patches) ? js.patches : []).find((x) => x.patch_id === st.patch_id);
+        if (!p) return;
+        const params = (p.params && typeof p.params === 'object') ? p.params : {};
+        let xMm = params.x_mm != null ? Number(params.x_mm) : NaN;
+        let yMm = params.y_mm != null ? Number(params.y_mm) : NaN;
+        if ((!Number.isFinite(xMm) || !Number.isFinite(yMm)) && Array.isArray(params.start_mm) && Array.isArray(params.end_mm)) {
+          xMm = (Number(params.start_mm[0]) + Number(params.end_mm[0])) / 2;
+          yMm = (Number(params.start_mm[1]) + Number(params.end_mm[1])) / 2;
+        }
+        if ((!Number.isFinite(xMm) || !Number.isFinite(yMm)) && params.refdes && state.pcbScene && Array.isArray(state.pcbScene.components)) {
+          const comp = state.pcbScene.components.find((c) => c && c.ref === params.refdes);
+          if (comp && Number.isFinite(Number(comp.x)) && Number.isFinite(Number(comp.y))) {
+            xMm = Number(comp.x);
+            yMm = Number(comp.y);
+          }
+        }
+        const target = {
+          net: p.net || js.net || netName,
+          layer: p.layer || '',
+          refdes: params.refdes || '',
+          x_mm: Number.isFinite(xMm) ? xMm : undefined,
+          y_mm: Number.isFinite(yMm) ? yMm : undefined,
+        };
+        locateTarget(target, {
+          net: target.net,
+          targetId: 'joint_' + (p.patch_id || st.step),
+          layer: target.layer,
+          label: translatePatchKind(p.kind) + (params.refdes ? ' · ' + params.refdes : ''),
+        });
+      });
+    });
 
     const btnDcStudy = $('btnDcViaStudy');
     if (btnDcStudy) {

@@ -13,22 +13,109 @@
         const amb = edsNum(s.ambient_temp_c) != null ? Number(s.ambient_temp_c) : 25;
         const tmax = edsNum(s.peak_temp_c);
         const dt = edsNum(s.peak_temp_rise_c) != null ? Number(s.peak_temp_rise_c) : (tmax != null ? tmax - amb : null);
+
+        const rr = state.analysis.roi_refinement && typeof state.analysis.roi_refinement === 'object'
+          ? state.analysis.roi_refinement
+          : null;
+        const cc = state.analysis.contact_calibration && typeof state.analysis.contact_calibration === 'object'
+          ? state.analysis.contact_calibration
+          : null;
+
+        let multiscaleHtml = '';
+        if (rr || cc) {
+          const msAtoms = [];
+          if (rr) {
+            const isCoupled = rr.bc_mode === 'schur' || edsNum(rr.coupled_sink_drop_mv) != null;
+            const coupledVal = edsNum(rr.coupled_sink_drop_mv) != null
+              ? Number(rr.coupled_sink_drop_mv)
+              : edsNum(rr.refined_max_ir_drop_mv);
+            const coarseVal = edsNum(rr.coarse_sink_drop_mv) != null
+              ? Number(rr.coarse_sink_drop_mv)
+              : edsNum(rr.coarse_max_ir_drop_mv);
+            const dxTag = edsNum(rr.dx_fine_mm) != null ? (' · 细网格 ' + Number(rr.dx_fine_mm).toFixed(2) + ' mm') : '';
+            const subParts = [];
+            if (coarseVal != null) subParts.push('粗网格 ' + coarseVal.toFixed(2) + ' mV');
+            if (dxTag) subParts.push(dxTag.slice(3));
+            msAtoms.push(EDS.MetricAtom({
+              metricKey: 'max_drop_mv',
+              label: isCoupled ? '耦合后负载压降' : '精算后最大压降',
+              unit: 'mV',
+              digits: 2,
+              value: coupledVal,
+              baseline: coarseVal,
+              subtext: subParts.join(' · '),
+              provenance: prov,
+            }));
+            const regionCnt = edsNum(rr.roi_count) != null
+              ? Number(rr.roi_count)
+              : (Array.isArray(rr.rois) ? rr.rois.length : (Array.isArray(rr.boxes_mm) ? rr.boxes_mm.length : 0));
+            msAtoms.push(EDS.MetricAtom({
+              label: '精算子域数',
+              unit: '个',
+              digits: 0,
+              value: regionCnt,
+              subtext: isCoupled ? '双向耦合精算' : '单向局部加密',
+              provenance: prov,
+            }));
+          }
+          if (cc) {
+            const viaCnt = edsNum(cc.via_contacts) != null ? Number(cc.via_contacts) : 0;
+            const portCnt = edsNum(cc.port_contacts) != null ? Number(cc.port_contacts) : 0;
+            const totalCal = viaCnt + portCnt;
+            msAtoms.push(EDS.MetricAtom({
+              label: '已校准接触数',
+              unit: '处',
+              digits: 0,
+              value: totalCal,
+              subtext: '过孔 ' + viaCnt + ' · 端口 ' + portCnt,
+              provenance: prov,
+            }));
+          }
+          if (msAtoms.length > 0) {
+            multiscaleHtml = EDS.InspectorSection('多尺度耦合与接触校验', msAtoms.join(''));
+          }
+        }
+
+        const techRows = [
+          { label: '几何指纹', value: (ctx.provenance && ctx.provenance.geometry_hash) || state.geometryHash || '' },
+          { label: '工况指纹', value: (ctx.provenance && ctx.provenance.conditions_hash) || '' },
+          { label: '结果来源', value: ctx.freshness.source || '' },
+          { label: '计算时间', value: ctx.freshness.computedAt || '' },
+        ];
+        if (rr) {
+          if (rr.bc_mode) techRows.push({ label: '耦合求解模式', value: String(rr.bc_mode) });
+          if (edsNum(rr.interface_size) != null) {
+            techRows.push({ label: 'Schur 界面未知量', value: String(rr.interface_size) });
+          }
+          if (edsNum(rr.interface_residual_a) != null) {
+            techRows.push({ label: '界面电流残差 (A)', value: Number(rr.interface_residual_a).toExponential(2) + ' A' });
+          }
+          if (edsNum(rr.max_via_delta_a) != null) {
+            techRows.push({ label: '过孔分流最大修正', value: Number(rr.max_via_delta_a).toFixed(4) + ' A' });
+          }
+        }
+        if (cc) {
+          if (cc.model) techRows.push({ label: '接触校准模型', value: String(cc.model) });
+          if (edsNum(cc.native_fallbacks) != null) {
+            techRows.push({ label: '接触回退数', value: String(cc.native_fallbacks) });
+          }
+          if (edsNum(cc.port_radius_mm) != null) {
+            techRows.push({ label: '端口等效半径', value: Number(cc.port_radius_mm).toFixed(3) + ' mm' });
+          }
+        }
+
         return EDS.InspectorSection('当前网络摘要', [
           EDS.MetricAtom({ metricKey: 'max_drop_mv', termKey: 'ir_drop', label: '最大压降', unit: 'mV', digits: 1, value: s.max_drop_mv, provenance: prov }),
           EDS.MetricAtom({ metricKey: 'peak_j_a_per_mm2', termKey: 'j_mag', label: '峰值电流密度 |J|', unit: 'A/mm²', digits: 1, value: s.peak_j_a_per_mm2, provenance: prov }),
           EDS.MetricAtom({ metricKey: 'peak_temp_c', termKey: 'tmax', label: '最高温度 Tmax', unit: '°C', digits: 1, value: tmax, missingReason: '未开启温升评估', provenance: prov }),
           EDS.MetricAtom({ metricKey: 'peak_temp_rise_c', termKey: 'delta_t', label: '最大温升 ΔT', unit: 'K', kind: 'delta', digits: 1, value: dt, subtext: '环境 ' + amb.toFixed(0) + ' °C', missingReason: '未开启温升评估', provenance: prov }),
         ].join('')) +
+        multiscaleHtml +
         EDS.EmptyState({
           title: '选择一个具体问题',
           description: '点击列表中的压降热点、过载过孔、跨分割或补孔建议以查看定位坐标与改板建议。',
         }) +
-        EDS.TechDetails('技术详情', [
-          { label: '几何指纹', value: (ctx.provenance && ctx.provenance.geometry_hash) || state.geometryHash || '' },
-          { label: '工况指纹', value: (ctx.provenance && ctx.provenance.conditions_hash) || '' },
-          { label: '结果来源', value: ctx.freshness.source || '' },
-          { label: '计算时间', value: ctx.freshness.computedAt || '' },
-        ]);
+        EDS.TechDetails('技术详情', techRows);
       }
 
       const item = sel.item;

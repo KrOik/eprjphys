@@ -112,7 +112,10 @@
     const dxMm = parseFloat($('dxSelect').value) || 0.5;
     const coupled = Boolean($('chkCoupled').checked);
     const includeLoopGnd = Boolean($('chkLoopGnd') && $('chkLoopGnd').checked);
-    const roiZoom = Boolean($('chkRoiZoom') && $('chkRoiZoom').checked);
+    const t1 = typeof getT1SolverOptions === 'function'
+      ? getT1SolverOptions()
+      : { roiZoom: Boolean($('chkRoiZoom') && $('chkRoiZoom').checked), roiBcMode: 'schur', calibrateVias: false };
+    const roiZoom = t1.roiZoom;
     const overrides = getActiveBoundaryOverrides(net);
 
     state.whatIfRunning = true;
@@ -130,6 +133,8 @@
           coupled,
           include_loop_gnd: includeLoopGnd,
           roi_zoom: roiZoom,
+          roi_bc_mode: roiZoom ? t1.roiBcMode : undefined,
+          calibrate_vias: t1.calibrateVias,
           candidate_vias: buildCandidateViaPayload(patches.filter((p) => !isWidenPatch(p))),
           include_return_path: true,
           candidate_patches: patches.filter(isWidenPatch),
@@ -230,6 +235,106 @@
     }
   }
 
+  async function handleJointSynthesisPreview() {
+    if (state.txRunning || state.jointSynthesisRunning) return;
+    if (!state.boardToken || !state.analysis) {
+      showBanner('请先完成一次电源检查，再运行联合预算寻优。', 'warn');
+      return;
+    }
+    const form = state.jointSynthForm || { K: 2, W: 2, M: 1, dropMv: '', includeReturnDc: false, includePdn: true };
+    const kVal = parseInt(form.K, 10);
+    const wVal = parseInt(form.W, 10);
+    const mVal = parseInt(form.M, 10);
+    const K = Number.isFinite(kVal) ? Math.max(0, Math.min(32, kVal)) : 0;
+    const W = Number.isFinite(wVal) ? Math.max(0, Math.min(32, wVal)) : 0;
+    const M = Number.isFinite(mVal) ? Math.max(0, Math.min(32, mVal)) : 0;
+    if (K + W + M <= 0) {
+      showBanner('请至少为过孔 (K)、加宽走线 (W) 或电容换料 (M) 设置一项大于 0 的预算。', 'warn');
+      return;
+    }
+    if (K + W + M > 48) {
+      showBanner('联合预算总数 (K + W + M) 不能超过 48。', 'warn');
+      return;
+    }
+    const dropStr = String(form.dropMv != null ? form.dropMv : '').trim();
+    let targetDropMv = null;
+    if (dropStr !== '') {
+      const parsed = parseFloat(dropStr);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        showBanner('目标压降须为大于 0 的正数 (mV)，或留空自动最小化。', 'warn');
+        return;
+      }
+      targetDropMv = parsed;
+    }
+
+    const net = (state.analysis.summary && state.analysis.summary.net) || $('railSelect').value;
+    const voltageV = parseFloat($('inputVoltage').value) || 3.3;
+    const currentA = parseFloat($('inputCurrent').value) || 1.0;
+    const dxMm = parseFloat($('dxSelect').value) || 0.5;
+    const rawOverrides = getActiveBoundaryOverrides(net) || {};
+    const safeOverrides = {};
+    for (const k of ['source_refs', 'sink_refs', 'sink_currents', 'sink_weights']) {
+      if (rawOverrides[k] !== undefined) safeOverrides[k] = rawOverrides[k];
+    }
+
+    const jointCfg = {
+      budget: { K, W, M },
+      include_return_dc: Boolean(form.includeReturnDc),
+    };
+    if (targetDropMv != null) {
+      jointCfg.targets = { drop_mv: targetDropMv };
+    }
+    if (form.includePdn) {
+      jointCfg.pdn = { band_hz: [1e5, 3e7] };
+    }
+
+    const analysisRef = state.analysis;
+    const boardTokenRef = state.boardToken;
+    state.jointSynthesisRunning = true;
+    state.activeBusyTasks += 1;
+    renderRightPane();
+    showBanner('正在执行联合预算寻优（过孔 K=' + K + ' · 扩线 W=' + W + ' · 换料 M=' + M + '）…', 'info');
+
+    try {
+      const reqPayload = Object.assign(
+        {
+          board_token: boardTokenRef,
+          net,
+          voltage_v: voltageV,
+          current_a: currentA,
+          dx_mm: dxMm,
+          ambient_temp_c: 25.0,
+          joint_synthesis: jointCfg,
+        },
+        safeOverrides
+      );
+      const data = await bridgeRequest('/api/v1/study/dc-via/preview', 'POST', reqPayload, { timeoutMs: 120000 });
+      if (analysisRef !== state.analysis || boardTokenRef !== state.boardToken) return;
+      state.jointSynthesisResult = data;
+      if (data && data.rebuild_required) {
+        showBanner('联合寻优超出固定网格校验范围：' + (data.error || '请调整预算或精度后重试。'), 'warn');
+      } else if (data && data.ok) {
+        const bDrop = data.baseline && data.baseline.drop_mv;
+        const aDrop = data.after && data.after.drop_mv;
+        const used = data.used || {};
+        showBanner(
+          '联合预算寻优完成（已用 K=' + (used.K || 0) + ' / W=' + (used.W || 0) + ' / M=' + (used.M || 0) + '）：压降 ' +
+          fmtNum(bDrop, 2) + ' → ' + fmtNum(aDrop, 2) + ' mV（节省 ' + fmtNum(data.saved_mv, 2) + ' mV），未修改 PCB。',
+          'ok'
+        );
+      }
+      renderRightPane();
+      scheduleHeatmapRender();
+      otaController.confirmTask();
+    } catch (err) {
+      showErrorBanner(err, '联合预算寻优失败');
+    } finally {
+      state.jointSynthesisRunning = false;
+      state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
+      renderRightPane();
+    }
+  }
+
   async function runPostPatchAutoRecheck(beforeSnap, appliedEntries, opts) {
     const o = opts || {};
     if (!beforeSnap || !canLocateBoardInEda()) return false;
@@ -265,6 +370,8 @@
         coupled: beforeSnap.coupled,
         include_loop_gnd: beforeSnap.includeLoopGnd,
         roi_zoom: beforeSnap.roiZoom,
+        roi_bc_mode: beforeSnap.roiZoom ? (beforeSnap.roiBcMode || ($('selRoiBcMode') && $('selRoiBcMode').value) || 'schur') : undefined,
+        calibrate_vias: beforeSnap.calibrateVias != null ? Boolean(beforeSnap.calibrateVias) : Boolean($('chkCalibrateVias') && $('chkCalibrateVias').checked),
         applied_patches: appliedEntries || beforeSnap.appliedPatches || [],
       },
       beforeSnap.overrides || {}
@@ -292,6 +399,7 @@
       applied_patches: appliedEntries || beforeSnap.appliedPatches || [],
     };
     state.dcViaStudyResult = null;
+    state.jointSynthesisResult = null;
     state.whatIfResult = null;
     state.whatIfStale = false;
 
@@ -528,6 +636,8 @@
       voltageV:parseFloat($('inputVoltage').value),currentA:parseFloat($('inputCurrent').value),
       dxMm:parseFloat($('dxSelect').value),coupled:$('chkCoupled').checked,
       includeLoopGnd:$('chkLoopGnd').checked,roiZoom:$('chkRoiZoom').checked,
+      roiBcMode:($('selRoiBcMode') && $('selRoiBcMode').value) || 'schur',
+      calibrateVias:Boolean($('chkCalibrateVias') && $('chkCalibrateVias').checked),
       overrides:net ? getActiveBoundaryOverrides(net) : {}};
     state.txRunning = true;
     setControlsLocked(true);

@@ -446,6 +446,44 @@
       }
     }
 
+    // 3b. Joint synthesis geometric patches overlay (vias & trace widenings; MLCC swaps are BOM-only)
+    const jsRes = state.jointSynthesisResult;
+    if (
+      state.showPatchOverlay &&
+      jsRes &&
+      jsRes.ok &&
+      (!jsRes.board_token || jsRes.board_token === state.boardToken) &&
+      Array.isArray(jsRes.patches)
+    ) {
+      const existingPatchIds = new Set(patchesOverlay.map((p) => p.patch_id));
+      for (let i = 0; i < jsRes.patches.length; i += 1) {
+        const jp = jsRes.patches[i];
+        if (!jp || jp.kind === 'fit_mlcc' || jp.kind === 'replace_mlcc') continue;
+        if (jp.patch_id && existingPatchIds.has(jp.patch_id)) continue;
+        const params = (jp.params && typeof jp.params === 'object') ? jp.params : {};
+        if (jp.kind === 'widen_trace' && Array.isArray(params.start_mm) && Array.isArray(params.end_mm)) {
+          const sx = Number(params.start_mm[0]);
+          const sy = Number(params.start_mm[1]);
+          const ex = Number(params.end_mm[0]);
+          const ey = Number(params.end_mm[1]);
+          if (Number.isFinite(sx) && Number.isFinite(sy) && Number.isFinite(ex) && Number.isFinite(ey)) {
+            copperSegments.push({
+              net: jp.net || '',
+              layer: jp.layer || '',
+              x1: sx,
+              y1: sy,
+              x2: ex,
+              y2: ey,
+              w: params.original_width_mm != null ? Number(params.original_width_mm) : 0.25,
+              targetW: params.target_width_mm != null ? Number(params.target_width_mm) : null,
+            });
+          }
+        } else if (Number.isFinite(Number(params.x_mm)) && Number.isFinite(Number(params.y_mm))) {
+          addVia(Number(params.x_mm), Number(params.y_mm), jp.net || '', 'info', 'J' + (i + 1));
+        }
+      }
+    }
+
     // 4. Overloaded vias -> vias
     const overloadedVias = (state.analysis && (state.analysis.overloaded_vias || state.analysis.vias)) || [];
     for (let i = 0; i < overloadedVias.length; i += 1) {
@@ -511,6 +549,94 @@
       mode, fieldArr, vmin, vmax, unit, opacity: 0.58, colorRamp };
   }
 
+  function drawRefinementBoxesOverlay(canvas, engine, theme) {
+    const rr = state.analysis && state.analysis.roi_refinement;
+    if (!rr || typeof rr !== 'object' || !engine || !canvas) return;
+    if (!state.showHeatmapOverlay) return;
+    if (state.highlightFilters && state.highlightFilters.modifiedPoints === false) return;
+
+    const rawList = Array.isArray(rr.rois) && rr.rois.length > 0
+      ? rr.rois
+      : (Array.isArray(rr.boxes_mm) ? rr.boxes_mm : []);
+    if (rawList.length === 0) return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const dpr = (engine.viewport && engine.viewport.dpr) || 1;
+    const isCoupled = rr.bc_mode === 'schur' || rr.coupled_sink_drop_mv != null;
+    const accent = (theme && theme.accent) || getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+    const accentOn = (theme && theme.accentOn) || getComputedStyle(document.documentElement).getPropertyValue('--accent-on').trim();
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.75;
+    ctx.setLineDash([6, 4]);
+    ctx.font = '600 11px "Microsoft YaHei", "Segoe UI", sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+
+    for (let i = 0; i < rawList.length; i += 1) {
+      const entry = rawList[i];
+      let bounds = null;
+      let idxLabel = i + 1;
+      let fineDx = rr.dx_fine_mm;
+      if (Array.isArray(entry) && entry.length >= 4) {
+        bounds = entry;
+      } else if (entry && typeof entry === 'object') {
+        if (Array.isArray(entry.bounds_mm) && entry.bounds_mm.length >= 4) {
+          bounds = entry.bounds_mm;
+        } else if (
+          entry.xmin_mm != null && entry.ymin_mm != null &&
+          entry.xmax_mm != null && entry.ymax_mm != null
+        ) {
+          bounds = [entry.xmin_mm, entry.ymin_mm, entry.xmax_mm, entry.ymax_mm];
+        }
+        if (entry.roi_index != null) idxLabel = entry.roi_index;
+        if (entry.dx_fine_mm != null) fineDx = entry.dx_fine_mm;
+      }
+      if (!bounds) continue;
+      const xMin = Number(bounds[0]);
+      const yMin = Number(bounds[1]);
+      const xMax = Number(bounds[2]);
+      const yMax = Number(bounds[3]);
+      if (!Number.isFinite(xMin) || !Number.isFinite(yMin) || !Number.isFinite(xMax) || !Number.isFinite(yMax)) {
+        continue;
+      }
+
+      const [sx0, sy0] = engine.worldToScreen(xMin, yMax);
+      const [sx1, sy1] = engine.worldToScreen(xMax, yMin);
+      const rx = Math.min(sx0, sx1);
+      const ry = Math.min(sy0, sy1);
+      const rw = Math.abs(sx1 - sx0);
+      const rh = Math.abs(sy1 - sy0);
+      if (rw < 2 || rh < 2) continue;
+
+      ctx.strokeRect(rx, ry, rw, rh);
+
+      const dxTag = fineDx != null && Number.isFinite(Number(fineDx))
+        ? ' ' + Number(fineDx).toFixed(2) + 'mm'
+        : '';
+      const label = (isCoupled ? '双向精算 #' : '精算区 #') + idxLabel + dxTag;
+      const padX = 5;
+      const pillH = 16;
+      const textW = ctx.measureText(label).width;
+      const pillW = Math.ceil(textW + padX * 2);
+      const pillX = rx;
+      const pillY = Math.max(2, ry - pillH - 2);
+
+      ctx.save();
+      ctx.setLineDash([]);
+      ctx.fillStyle = accent;
+      ctx.fillRect(pillX, pillY, pillW, pillH);
+      ctx.fillStyle = accentOn;
+      ctx.fillText(label, pillX + padX, pillY + pillH / 2);
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
   function renderHeatmap() {
     const canvas = $('heatmapCanvas');
     if (!canvas || !canvas.parentElement || !canvas.clientWidth || !canvas.clientHeight) return;
@@ -533,6 +659,8 @@
       StitchCanvas.draw(canvas, report, m, (x,y)=>engine.worldToScreen(x,y),
         state.stitchPlan, state.showHeatmapOverlay ? 0.72 : 0, engine.viewport.dpr);
       EpWatermark.applyToCanvas(canvas);
+    } else if (state.plotRect) {
+      drawRefinementBoxesOverlay(canvas, engine, theme);
     }
     state.canvasPatchHitboxes = state.plotRect ? engine.getPatchHitboxes() : [];
     if (!state.plotRect) {

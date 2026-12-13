@@ -117,6 +117,17 @@
     whatIfStale: false,
     dcViaStudyRunning: false,
     dcViaStudyResult: null,
+    jointSynthesisRunning: false,
+    jointSynthesisResult: null,
+    jointDrawerOpen: false,
+    jointSynthForm: {
+      K: 2,
+      W: 2,
+      M: 1,
+      dropMv: '',
+      includeReturnDc: false,
+      includePdn: true,
+    },
     comparisonResult: null,
     lastBeforeSnapshot: null,
     railScanRunning: false,
@@ -248,7 +259,9 @@
     if (k === 'add_current_via' || k === 'add_via') return '并联载流过孔';
     if (k === 'add_thermal_via') return '散热过孔';
     if (k === 'add_stitching_via') return '地回流缝合孔';
+    if (k === 'add_pad_via') return '焊盘扇出过孔';
     if (k === 'widen_trace') return '加宽走线';
+    if (k === 'fit_mlcc' || k === 'replace_mlcc') return '替换 MLCC 型号';
     return kind || '补孔建议';
   }
 
