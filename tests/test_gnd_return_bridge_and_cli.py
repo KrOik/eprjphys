@@ -75,6 +75,7 @@ def test_http_bridge_gnd_return_identify_scan_and_cache() -> None:
         )
         assert st_id == 200 and ident["ok"] is True
         assert ident["primary_gnd_net"] == "GND"
+        assert verify_structured_dict(ident).surface == "ext_ui"
         assert len(ident["aggressors"]) >= 1
         assert len(ident["victims"]) >= 1
 
@@ -96,6 +97,7 @@ def test_http_bridge_gnd_return_identify_scan_and_cache() -> None:
         )
         assert st_sc == 200 and scan_1["ok"] is True
         assert scan_1["gnd_net"] == "GND"
+        assert verify_structured_dict(scan_1).surface == "ext_ui"
         assert len(scan_1["field_snapshots"]["frames"]) == len(scan_1["frequencies_hz"])
         assert scan_1["curves"]["layer_share"]["layer_series"]
         assert scan_1["curves"]["impedance_components"]["series"]
@@ -304,6 +306,8 @@ def test_cli_and_mcp_signal_gndnoise(tmp_path: Path, capsys: Any) -> None:
     assert out_file.is_file()
     saved = json.loads(out_file.read_text(encoding="utf-8"))
     assert saved["summary"]["gnd_net"] == "GND"
+    assert verify_structured_dict(saved).surface == "cli"
+    assert verify_structured_dict(stdout_payload).surface == "cli"
 
     mcp_res = mcp_server.dispatch_tool(
         "eprjphys_signal_gndnoise",
@@ -311,7 +315,26 @@ def test_cli_and_mcp_signal_gndnoise(tmp_path: Path, capsys: Any) -> None:
     )
     assert mcp_res["ok"] is True
     assert mcp_res["primary_gnd_net"] == "GND"
+    assert verify_structured_dict(mcp_res).surface == "mcp"
     assert isinstance(mcp_res.get("board_ref"), str) and mcp_res["board_ref"].startswith("c_")
+
+    custom_intent = tmp_path / "custom-intent.yaml"
+    custom_intent.write_text(
+        DEMO_BOARD.with_name("power-intent.yaml").read_text(encoding="utf-8")
+        + "\nc_at_bias:\n  C15: 2.2e-8\n",
+        encoding="utf-8",
+    )
+    biased = mcp_server.dispatch_tool(
+        "eprjphys_signal_gndnoise",
+        {
+            "board_path": str(DEMO_BOARD),
+            "intent_path": str(custom_intent),
+            "identify_only": True,
+            "response_detail": "full",
+        },
+    )
+    c15 = next(c for c in biased["decaps"] if c["refdes"] == "C15")
+    assert abs(c15["capacitance_nf"] - 22.0) < 1e-6
 
 
 def test_iframe_has_sidebar_gnd_workbench_and_valid_js() -> None:
@@ -364,6 +387,11 @@ def test_board_study_endpoints_and_mcp(tmp_path, monkeypatch):
         )
         for cmd in BOARD_STUDIES:
             config = {"points": 65, "compare": False}
+            if cmd.action == "waveform":
+                config.update(
+                    nets=["USB_D+_PA12", "USB_D-_PA11"],
+                    profile="usb2hs", equalization="auto", rj_ps=1, dj_ps=2, dfe_taps=2,
+                )
             body = {"board_token": inspect["board_token"], "config": config}
             _, res = _http_json(
                 f"{base}/api/v1/{cmd.domain}/{cmd.action}",
@@ -378,6 +406,11 @@ def test_board_study_endpoints_and_mcp(tmp_path, monkeypatch):
                 {"board_path": str(DEMO_BOARD), "config": config, "response_detail": "full"},
             )
             assert mcp["ok"] and mcp["study"] == cmd.action, mcp.get("error")
+            if cmd.action == "waveform":
+                assert res["lanes"][0]["sbr"]["jitter_radius_ui"] > 0
+                assert res["lanes"][0]["equalization"]["mode"] == "auto"
+                assert res["lanes"][0]["mixed_mode"]["order"] == ["d1", "c1", "d2", "c2"]
+                assert res["max_lane_scd21_db"] == mcp["max_lane_scd21_db"]
         direct = mcp_server.dispatch_tool(
             "eprjphys_signal_channel",
             {"board_path": str(DEMO_BOARD), "config": config, "response_detail": "full"},

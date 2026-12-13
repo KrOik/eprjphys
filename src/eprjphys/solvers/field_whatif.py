@@ -484,8 +484,10 @@ class ReturnStudy:
                     decap_admittance_s(replace(cap, capacitance_f=value), freq) if value else 0j
                 )
                 delta[j] = changed - decap_admittance_s(cap, freq)
-            u = np.concatenate((via_u, m.decap_u[cap_indices]))
-            v = np.concatenate((via_v, m.decap_v[cap_indices]))
+            cap_u, cap_v, weighted = m.decap_ports.edits(cap_indices, delta[n_via_edges:])
+            u = np.concatenate((via_u, cap_u))
+            v = np.concatenate((via_v, cap_v))
+            delta = np.r_[delta[:n_via_edges], weighted]
         else:
             u, v = via_u, via_v
 

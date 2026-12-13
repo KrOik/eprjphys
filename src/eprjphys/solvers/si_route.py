@@ -3,7 +3,7 @@
 import math
 import re
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from shapely import STRtree
 from shapely.geometry import LineString, Point
@@ -13,8 +13,16 @@ from eprjphys.core.topology import extract_board_topology
 
 from .gnd_return import parse_capacitance_farads
 from .impedance import _resolve_layer_transmission_geometry
-from .si_line_rlgc import LineSpec
-from .si_via_ladder import via_elements, via_from_board, via_summary
+from .si_line_rlgc import C0, LineSpec
+from .si_pair import (
+    PairSection,
+    ReferenceCuts,
+    Span,
+    chain_elements,
+    corner_capacitance,
+    pair_sections,
+)
+from .si_via_ladder import via_from_board, via_summary
 
 
 @dataclass
@@ -25,6 +33,10 @@ class Lane:
     vias: list
     warnings: list
     route: list
+    # Absent for hand-built legacy odd/even networks. Routed pairs store physical
+    # chains in modes and their ordered, coupled partition in sections.
+    sections: list[PairSection] | None = None
+    partner_route: list = field(default_factory=list)
 
 
 def topology_edges(board):
@@ -105,6 +117,21 @@ def _path(board, net, edges):
     points = defaultdict(set)
     for t in traces:
         points[t.net, t.layer].update([t.start_mm, t.end_mm])
+    # A via may tap the interior of a routed segment. Restrict the split
+    # and subsequent layer links to this barrel's actual plated span.
+    layers = [layer.name for layer in board.copper_layers()]
+    barrels = []
+    for via in board.vias:
+        if via.net not in nets:
+            continue
+        if via.start_layer not in layers or via.end_layer not in layers:
+            raise ValueError("Signal via has no mapped copper span")
+        lo, hi = sorted((layers.index(via.start_layer), layers.index(via.end_layer)))
+        span = layers[lo : hi + 1]
+        barrels.append((via, span))
+        for layer in span:
+            if (via.net, layer) in points:
+                points[via.net, layer].add((via.x_mm, via.y_mm))
     indices = {}
     for group, coords in points.items():
         indices[group] = STRtree([Point(p) for p in sorted(coords)])
@@ -122,13 +149,11 @@ def _path(board, net, edges):
             connect(
                 key(t.net, t.layer, a), key(t.net, t.layer, b), replace(t, start_mm=a, end_mm=b)
             )
-    for via in board.vias:
-        if via.net not in nets:
-            continue
+    for via, span in barrels:
         hits = [
             k
-            for layer in board.copper_layers()
-            if (k := key(via.net, layer.name, (via.x_mm, via.y_mm))) in graph
+            for layer in span
+            if (k := key(via.net, layer, (via.x_mm, via.y_mm))) in graph
         ]
         for a, b in zip(hits, hits[1:], strict=False):
             connect(a, b, via)
@@ -190,107 +215,110 @@ def _path(board, net, edges):
 def build_lane(board, nets, *, roughness="hvlp", backdrill_to_layer=None, edges=None):
     if isinstance(nets, str):
         nets = (nets,)
+    if len(nets) not in (1, 2) or len(set(nets)) != len(nets):
+        raise ValueError("Select one signal or two distinct differential legs")
     edges = topology_edges(board) if edges is None else edges
-    graph, path, refs, warnings = _path(board, nets[0], edges)
     pair = len(nets) == 2
-    partner = board.traces_on_net(nets[1]) if pair else []
-    trees = {}
-    for layer in {p.layer for p in partner}:
-        group = [p for p in partner if p.layer == layer]
-        trees[layer] = (group, STRtree([LineString([p.start_mm, p.end_mm]) for p in group]))
-    vias = []
-    route = []
+    refs_map = ReferenceCuts(board) if pair else None
+    vias, warnings, routes, legs, delays = [], [], [], [], []
     tan = [
         s.loss_tangent
         for s in board.stackup
         if s.kind == "dielectric" and s.loss_tangent is not None
     ]
 
-    def primitives(a, b, mode):
-        obj = graph[a][b]
-        if hasattr(obj, "refdes"):
-            return _passive(obj)
-        if hasattr(obj, "drill_mm"):
-            pitch = (
-                min(
-                    (
-                        math.hypot(v.x_mm - obj.x_mm, v.y_mm - obj.y_mm)
-                        for v in board.vias_on_net(nets[1])
-                    ),
-                    default=None,
-                )
-                if pair
-                else None
-            )
-            spec = via_from_board(board, obj, a[1], b[1], backdrill_to_layer, pair_pitch_mm=pitch)
-            if mode <= 0:
-                vias.append(dict(via_summary(spec), point_mm=a[2:]))
+    def leg(graph, path, refs):
+        def primitives(a, b):
+            obj = graph[a][b]
+            if hasattr(obj, "refdes"):
+                return _passive(obj)
+            if hasattr(obj, "drill_mm"):
+                spec = via_from_board(board, obj, a[1], b[1], backdrill_to_layer)
+                vias.append(dict(via_summary(spec), point_mm=a[2:], net=a[0]))
                 warnings.extend(vias[-1]["warnings"])
-            return via_elements(spec, mode)
-        g = _resolve_layer_transmission_geometry(board, a[1])
-        w = obj.width_mm
-        z, eps = g.z0(w)
-        if mode and a[1] in trees:
-            others, tree = trees[a[1]]
-            mid = LineString([a[2:], b[2:]]).interpolate(0.5, normalized=True)
-            other = others[tree.nearest(mid)]
-            gap = (
-                mid.distance(LineString([other.start_mm, other.end_mm])) - (w + other.width_mm) / 2
+                return [("barrel", spec, a[2:])]
+            g = _resolve_layer_transmission_geometry(board, a[1])
+            w = obj.width_mm
+            z, eps = g.z0(w)
+            line = LineSpec(
+                math.dist(a[2:], b[2:]),
+                z,
+                eps,
+                w,
+                g.t_mm,
+                g.er,
+                sum(tan) / len(tan) if tan else 0.018,
+                roughness,
+                g.h_mm,
+                g.topology == "microstrip",
             )
-            if 0 < gap < 5 * g.h_mm:
-                even, odd, *_ = g.coupled(w, gap)
-                z = even if mode > 0 else odd
-        return [
-            (
-                "line",
-                LineSpec(
-                    math.dist(a[2:], b[2:]),
-                    z,
-                    eps,
-                    w,
-                    g.t_mm,
-                    g.er,
-                    sum(tan) / len(tan) if tan else 0.018,
-                    roughness,
-                    g.h_mm,
-                    g.topology == "microstrip",
-                ),
-            )
-        ]
+            if refs_map is None:
+                return [Span(a[2:], b[2:], g, line, False)]
+            spans = list(refs_map.split(a[2:], b[2:], g, line))
+            if any(span.void for span in spans):
+                warnings.append("local_reference_detour_estimate")
+            return spans
 
-    def taps(k, exclude, mode):
-        elements = []
-        for child in graph[k]:
-            if child in exclude:
-                continue
-            branch = primitives(k, child, mode)
-            branch.extend(taps(child, {k}, mode))
-            branch.append(("cap", 1e-12 if child in refs else 0.08e-12))
-            elements.append(("tap", branch))
-        return elements
+        def taps(k, exclude):
+            elements = []
+            for child in graph[k]:
+                if child in exclude:
+                    continue
+                branch = chain_elements(primitives(k, child))
+                branch.extend(taps(child, {k}))
+                branch.append(("cap", 1e-12 if child in refs else 0.08e-12))
+                elements.append(("tap", branch))
+            return elements
 
-    modes = []
-    for mode in (-1, 1) if pair else (0,):
         chain = []
+        last = None
         for i, k in enumerate(path):
-            chain.extend(taps(k, set(path[max(0, i - 1) : i + 2]), mode))
-            if i + 1 < len(path):
-                chain.extend(primitives(k, path[i + 1], mode))
-        modes.append(chain)
-    for k in path:
-        route.append(dict(net=k[0], layer=k[1], point_mm=k[2:], refdes=refs.get(k)))
-    skew = 0.0
-    if pair:
+            chain.extend(taps(k, set(path[max(0, i - 1) : i + 2])))
+            if i + 1 == len(path):
+                break
+            for item in primitives(k, path[i + 1]):
+                if pair and isinstance(last, Span) and isinstance(item, Span):
+                    cap = corner_capacitance(last, item)
+                    if cap:
+                        chain.append(("cap", cap))
+                chain.append(item)
+                last = item
+        return chain
 
-        def delay(name):
-            return sum(
-                math.dist(t.start_mm, t.end_mm)
-                * math.sqrt(_resolve_layer_transmission_geometry(board, t.layer).z0(t.width_mm)[1])
-                / 0.299792458
-                for t in board.traces_on_net(name)
-            )
+    for net in nets:
+        graph, path, refs, notes = _path(board, net, edges)
+        warnings.extend(notes)
+        if routes:
+            # Reference designators outrank geometry when a lane turns back on itself.
+            def alignment(order, positive=routes[0], endpoints=refs):
+                matches = sum(
+                    bool(endpoints.get(order[k])) and endpoints[order[k]] == positive[k]["refdes"]
+                    for k in (0, -1)
+                )
+                separation = sum(math.dist(order[k][2:], positive[k]["point_mm"]) for k in (0, -1))
+                return -matches, separation
 
-        skew = delay(nets[1]) - delay(nets[0])
-        if not partner:
-            raise ValueError("Missing differential partner")
-    return Lane(tuple(nets), modes, skew, vias, sorted(set(warnings)), route)
+            if alignment(path[::-1]) < alignment(path):
+                path.reverse()
+        route = [dict(net=k[0], layer=k[1], point_mm=k[2:], refdes=refs.get(k)) for k in path]
+        routes.append(route)
+        chain = leg(graph, path, refs)
+        legs.append(chain)
+        # Exclude dangling taps, isolated fragments and other nets sharing a class.
+        delay = sum(x.line.delay_s for x in chain if isinstance(x, Span))
+        delay += sum(
+            sum(x[1].spans_mm) * 1e-3 * math.sqrt(x[1].er) / C0
+            for x in chain
+            if not isinstance(x, Span) and x[0] == "barrel"
+        )
+        delays.append(delay)
+    return Lane(
+        tuple(nets),
+        [chain_elements(chain) for chain in legs],
+        float((delays[-1] - delays[0]) * 1e12),
+        vias,
+        sorted(set(warnings)),
+        routes[0],
+        pair_sections(*legs) if pair else None,
+        routes[1] if pair else [],
+    )

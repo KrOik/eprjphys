@@ -33,15 +33,16 @@ from typing import Any, Literal
 
 import numpy as np
 from scipy.sparse import csc_matrix, csr_matrix
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString
 
+from eprjphys.core.accuracy_catalog import tags
 from eprjphys.core.intent import (
     PowerIntent,
     draft_power_intent_from_board,
     is_ground_net_name,
     is_power_net_name,
 )
-from eprjphys.core.ir import BoardGeometry, Component, Pad, StackupLayer, TraceSegment, Via
+from eprjphys.core.ir import BoardGeometry, Component, Pad, StackupLayer, TraceSegment
 from eprjphys.core.net_classification import is_unassigned_net_name, require_assigned_net
 from eprjphys.core.pinout import ProjectPinNetlist, natural_sort_key
 from eprjphys.core.units import mm_to_m
@@ -51,6 +52,8 @@ from eprjphys.solvers.dc_ir_core import (
     _to_polygon_geom,
     build_board_layer_specs,
 )
+from eprjphys.solvers.decap_mounting import extract_mountings
+from eprjphys.solvers.decap_ports import DecapPorts, contacts
 from eprjphys.solvers.mesh_25d import (
     BoardDiscretization,
     CopperMesh,
@@ -140,6 +143,7 @@ class DecapElement:
     power_contact: tuple[str, float, float] | None = None
     ground_contact: tuple[str, float, float] | None = None
     derating: dict | None = field(default=None, hash=False)
+    mounting: dict | None = field(default=None, hash=False)
 
     @property
     def srf_hz(self) -> float:
@@ -160,6 +164,7 @@ class DecapElement:
             "derating": self.derating,
             "package_esl_nh": round((self.esl_h - self.mounting_esl_h) * 1e9, 6),
             "mounting_esl_nh": round(self.mounting_esl_h * 1e9, 6),
+            "mounting": self.mounting,
             "mounting_area_mm2": round(self.mounting_area_mm2, 6),
             "power_contact": self.power_contact,
             "ground_contact": self.ground_contact,
@@ -738,54 +743,6 @@ def _collect_trace_polyline(
     return best_layer, tuple((float(p[0]), float(p[1])) for p in pts)
 
 
-def _mounting_loop(
-    power: Pad,
-    ground: Pad,
-    vias: dict[str, list[Via]],
-    pours: dict[tuple[str, str], list],
-    z: dict[str, float],
-) -> tuple[float, float, tuple | None, tuple | None]:
-    """Estimate a wire loop with the same area as the lands, fanout and via pair."""
-
-    def contact(pad):
-        if pad.layer not in z:
-            return None
-        candidates = []
-        for v in vias.get(pad.net, []):
-            if v.start_layer not in z or v.end_layer not in z:
-                continue
-            lo, hi = sorted((z[v.start_layer], z[v.end_layer]))
-            if not lo <= z[pad.layer] <= hi:
-                continue
-            dist = math.hypot(v.x_mm - pad.x_mm, v.y_mm - pad.y_mm)
-            candidates.append((dist, v.x_mm, v.y_mm, v.drill_mm, lo, hi))
-        for _, x, y, drill, lo, hi in sorted(candidates):
-            for name in sorted(z, key=lambda name: abs(z[name] - z[pad.layer])):
-                if name == pad.layer or not lo <= z[name] <= hi:
-                    continue
-                if any(poly.covers(Point(x, y)) for poly in pours.get((pad.net, name), [])):
-                    return (name, x, y), abs(z[name] - z[pad.layer]), drill
-        return None
-
-    pc, gc = contact(power), contact(ground)
-    if not pc or not gc or power.layer != ground.layer:
-        return 0.0, 0.0, None, None
-    (_, px, py), hp, dp = pc
-    (_, gx, gy), hg, dg = gc
-    # Two fanout triangles plus the vertical trapezoid down to the two plane contacts.
-    a = abs((px - power.x_mm) * (gy - power.y_mm) - (py - power.y_mm) * (gx - power.x_mm))
-    b = abs(
-        (gx - ground.x_mm) * (power.y_mm - ground.y_mm)
-        - (gy - ground.y_mm) * (power.x_mm - ground.x_mm)
-    )
-    area = 0.5 * (a + b + (hp + hg) * math.hypot(px - gx, py - gy))
-    radius = math.sqrt(area / math.pi)
-    wire = max(0.025, 0.25 * (dp + dg))
-    # Positive regularization of the thin circular loop log(8r/a)-2 at small radii.
-    delta = MU_0 * mm_to_m(radius) * math.log1p(8 * radius / (math.exp(2) * wire))
-    return delta, area, pc[0], gc[0]
-
-
 def _auto_detect_decaps(
     board: BoardGeometry,
     gnd_net: str,
@@ -801,13 +758,7 @@ def _auto_detect_decaps(
             pads_by_ref.setdefault(pad.refdes, []).append(pad)
 
     z = _board_layer_z_positions_mm(board, default_board_thickness_mm)
-    vias: dict[str, list[Via]] = {}
-    pours: dict[tuple[str, str], list] = {}
-    for via in board.vias:
-        vias.setdefault(via.net, []).append(via)
-    for poly in board.polygons:
-        if poly.net in vias:
-            pours.setdefault((poly.net, poly.layer), []).append(_to_polygon_geom(poly))
+    pad_pairs = []
     decaps: list[DecapElement] = []
     if intent is not None:
         intent = intent.with_declared_loads()
@@ -854,7 +805,7 @@ def _auto_detect_decaps(
                 c_at_bias=intent.c_at_bias.get(ref),
             )
             c_f = derating["effective_f"]
-        delta, area, pc, gc = _mounting_loop(pwr_pads[0], gpad, vias, pours, z)
+        pad_pairs.append((pwr_pads[0], gpad))
         decaps.append(
             DecapElement(
                 refdes=ref,
@@ -864,18 +815,29 @@ def _auto_detect_decaps(
                 x_mm=float(gpad.x_mm),
                 y_mm=float(gpad.y_mm),
                 capacitance_f=c_f,
-                esl_h=esl_h + delta,
+                esl_h=esl_h,
                 derating=derating,
-                mounting_esl_h=delta,
-                mounting_area_mm2=area,
-                power_contact=pc,
-                ground_contact=gc,
                 esr_ohm=esr_ohm,
                 value_text=val_txt,
                 footprint=fp_txt,
             )
         )
-    return decaps
+    if not pad_pairs:
+        return []
+    return [
+        replace(
+            cap,
+            esl_h=cap.esl_h + delta,
+            mounting_esl_h=delta,
+            mounting_area_mm2=area,
+            power_contact=pc,
+            ground_contact=gc,
+            mounting=details,
+        )
+        for cap, (delta, area, pc, gc, details) in zip(
+            decaps, extract_mountings(board, z, pad_pairs), strict=True
+        )
+    ]
 
 
 def auto_identify_gnd_noise_setup(
@@ -1557,6 +1519,7 @@ class _GndMesh:
     decap_u: np.ndarray
     decap_v: np.ndarray
     decap_specs: tuple[DecapElement, ...]
+    decap_ports: DecapPorts
     # Reference Dirichlet nodes (0 V)
     ref_gnd_nodes: np.ndarray
     ref_cav_nodes: np.ndarray
@@ -1744,6 +1707,14 @@ def _build_gnd_mesh(
         _dielectric_between_layers(board, a, b, z_map_mm)
         for a, b in zip(layer_names[:-1], layer_names[1:], strict=True)
     ]
+    trace_layers = frozenset(
+        (c.power_net, contact[0])
+        for c in decaps
+        for contact, _ in contacts(c, "power")
+        if any(
+            p.get("landing") == "trace" and p["contact"] == contact for p in c.mounting["power"]
+        )
+    )
     planes = build_planes(
         board,
         copper,
@@ -1751,6 +1722,7 @@ def _build_gnd_mesh(
         gaps,
         enabled=cfg.include_plane_capacitance or cfg.include_decaps,
         capacitance=cfg.include_plane_capacitance,
+        trace_layers=trace_layers,
         clearance_mm=cfg.antipad_clearance_mm if cfg.subtract_foreign_via_antipads else None,
     )
     ac_u, ac_v = np.r_[h_u, planes.h_u], np.r_[h_v, planes.h_v]
@@ -1759,41 +1731,93 @@ def _build_gnd_mesh(
     coupling = SheetCoupling.build(coords, ac_u, ac_v, ac_geom, [h for h, _, _ in gaps])
     bound_decaps, du, dv = [], [], []
     ideal = {}
+    rail_nodes = {}
+
+    # Bound the displacement introduced by rasterization. A missing contact
+    # is preferable to a jumper across a split to a distant, same-net island.
+    contact_radius_sq = (math.hypot(dx, dy) + 0.3) ** 2
+
+    def ground_port(cap, contact):
+        if contact is None:
+            return None
+        gl, gx, gy = contact
+        strict = bool(cap.ground_contact or cap.mounting is not None)
+        if strict and gl in layer_names:
+            layer = layer_names.index(gl)
+            # A hit at the same XY on a different layer is not a contact.
+            rr, cc = np.nonzero(active_mask[layer])
+            if len(rr):
+                d2 = (x_coords[cc] - gx) ** 2 + (y_coords[rr] - gy) ** 2
+                nearest = np.argmin(d2)
+                if d2[nearest] <= contact_radius_sq:
+                    return int(node_id[layer, rr[nearest], cc[nearest]])
+            return None
+        if strict:
+            return None
+        hit = _nearest_active_node(
+            active_mask, node_id, layer_names, x_coords, y_coords, gl, gx, gy
+        )
+        return hit[0] if hit is not None else None
+
+    def power_port(cap, contact):
+        if cap.power_net not in rail_nodes:
+            ri = planes.rails.index(cap.power_net) + 1 if cap.power_net in planes.rails else -1
+            rail_nodes[cap.power_net] = np.nonzero(planes.rail_id == ri)
+        li, rr, cc = rail_nodes[cap.power_net]
+        if not len(li):
+            if (cap.mounting or {}).get("power_status") == "disconnected_copper":
+                return None
+            # No exported plane for this rail. Keep an explicit ideal supply
+            # terminal without inventing a sheet or parallel plate capacitance.
+            return ideal.setdefault(cap.power_net, n_gnd_nodes + len(planes.coords) + len(ideal))
+        if contact is None:
+            return None
+        pl, px, py = contact
+        strict = bool(cap.power_contact or cap.mounting is not None)
+        if strict and pl not in layer_names:
+            return None
+        distance = (
+            (x_coords[cc] - px) ** 2
+            + (y_coords[rr] - py) ** 2
+            + (np.asarray(layer_z_mm)[li] - z_map_mm.get(pl, 0.0)) ** 2
+        )
+        if strict and pl in layer_names:
+            distance[li != layer_names.index(pl)] = np.inf
+        nearest = int(np.argmin(distance))
+        if not math.isfinite(distance[nearest]) or (
+            strict and distance[nearest] > contact_radius_sq
+        ):
+            return None
+        return int(planes.nodes[li[nearest], rr[nearest], cc[nearest]])
+
     if cfg.include_decaps:
         for cap in decaps:
             if cap.gnd_net != gnd_net:
                 continue
-            gl, gx, gy = cap.ground_contact or (cap.layer, cap.x_mm, cap.y_mm)
-            hit = _nearest_active_node(
-                active_mask, node_id, layer_names, x_coords, y_coords, gl, gx, gy
+            default = None if cap.mounting is not None else (cap.layer, cap.x_mm, cap.y_mm)
+            g_contact = (
+                cap.ground_contact
+                or (cap.mounting or {}).get("ground_contact")
+                or default
             )
-            if hit is None:
+            ground = ground_port(cap, g_contact)
+            if ground is None:
                 continue
-            pl, px, py = cap.power_contact or (cap.layer, cap.x_mm, cap.y_mm)
-            ri = planes.rails.index(cap.power_net) + 1 if cap.power_net in planes.rails else -1
-            li, rr, cc = np.nonzero(planes.rail_id == ri)
-            if len(li):
-                distance = (
-                    (x_coords[cc] - px) ** 2
-                    + (y_coords[rr] - py) ** 2
-                    + (np.asarray(layer_z_mm)[li] - z_map_mm.get(pl, 0.0)) ** 2
-                )
-                if cap.power_contact and pl in layer_names:
-                    distance[li != layer_names.index(pl)] = np.inf
-                nearest = int(np.argmin(distance))
-                if not math.isfinite(distance[nearest]):
-                    continue
-                port = int(planes.nodes[li[nearest], rr[nearest], cc[nearest]])
-            else:
-                # No exported plane for this rail. Keep an explicit ideal supply terminal,
-                # without inventing a copper sheet or capacitance across the board.
-                port = ideal.setdefault(
-                    cap.power_net, n_gnd_nodes + len(planes.coords) + len(ideal)
-                )
-            du.append(hit[0])
+            p_contact = (
+                cap.power_contact
+                or (cap.mounting or {}).get("power_contact")
+                or default
+            )
+            port = power_port(cap, p_contact)
+            if port is None:
+                continue
+            du.append(ground)
             dv.append(port)
             bound_decaps.append(cap)
     n_cav_nodes = len(planes.coords) + len(ideal)
+    decap_ports = DecapPorts.build(
+        bound_decaps, du, dv, copper, planes, n_gnd_nodes + n_cav_nodes, ground_port, power_port
+    )
 
     # Resolve reference 0V Dirichlet anchor on GND (and corresponding cavity node).
     ref_layer = str(ref_anchor.get("layer", layer_names[0]))
@@ -1856,6 +1880,7 @@ def _build_gnd_mesh(
         decap_u=np.asarray(du, int),
         decap_v=np.asarray(dv, int),
         decap_specs=tuple(bound_decaps),
+        decap_ports=decap_ports,
         ref_gnd_nodes=ref_gnd_nodes,
         ref_cav_nodes=ref_cav_nodes,
         active_coords=active_coords,
@@ -2071,8 +2096,8 @@ def _build_frequency_pattern(
     eu, ev = (mesh.ac_u, mesh.ac_v) if use_cav else (mesh.h_u, mesh.h_v)
     eu, ev = np.r_[eu, mesh.via_u], np.r_[ev, mesh.via_v]
     if include_ac_caps:
-        eu = np.r_[eu, p.via_u, p.cap_u, mesh.decap_u]
-        ev = np.r_[ev, p.via_v, p.cap_v, mesh.decap_v]
+        eu = np.r_[eu, p.via_u, p.cap_u, mesh.decap_ports.u]
+        ev = np.r_[ev, p.via_v, p.cap_v, mesh.decap_ports.v]
         if cfg.include_inductance:
             eu = np.r_[eu, mesh.coupling.stamp_u]
             ev = np.r_[ev, mesh.coupling.stamp_v]
@@ -2088,7 +2113,8 @@ def _build_frequency_pattern(
     caps = np.empty(0, dtype=bool)
     if include_ac_caps:
         conductors += len(p.h_u) + len(p.via_u)
-        caps = np.r_[p.cap_f > 0, [c.capacitance_f > 0 for c in mesh.decap_specs]]
+        enabled = np.asarray([c.capacitance_f > 0 for c in mesh.decap_specs], bool)
+        caps = np.r_[p.cap_f > 0, enabled[mesh.decap_ports.owner]]
     return ReturnPattern(n_tot, eu, ev, dir_mask, conductors, caps)
 
 
@@ -2202,7 +2228,9 @@ def _frequency_system(
             [decap_admittance_s(cap, freq_hz) for cap in mesh.decap_specs], dtype=complex
         )
         # Four two-node stamps per off-diagonal pair implement B_i Y_ij B_j^T + transpose.
-        parts.extend([y_pvia, y_gc, y_decap, -mutual, -mutual, mutual, mutual])
+        parts.extend(
+            [y_pvia, y_gc, mesh.decap_ports.admittances(y_decap), -mutual, -mutual, mutual, mutual]
+        )
     ey = np.concatenate(parts)
     matrix = pattern.assemble(ey)
     dir_mask = pattern.fixed
@@ -2392,7 +2420,7 @@ def _assemble_and_solve_frequency(
         else np.zeros((0, n_agg), dtype=np.complex128)
     )
     i_decaps = (
-        (v_gnd[mesh.decap_u, :] - sol[mesh.decap_v, :]) * y_decap[:, None]
+        (mesh.decap_ports.incidence @ sol) * y_decap[:, None]
         if (use_cav and len(mesh.decap_u) > 0 and len(y_decap) > 0)
         else np.zeros((0, n_agg), dtype=np.complex128)
     )
@@ -3422,8 +3450,18 @@ def solve_gnd_return_noise_scan(
         "active_aggressors": n_agg,
         "active_victims": n_vic,
         "decap_count": len(mesh.decap_specs),
+        "unbound_decaps": sorted(
+            {c.refdes for c in (ident.decaps if cfg.decaps is None else cfg.decaps)}
+            - {c.refdes for c in mesh.decap_specs}
+        ) if cfg.include_decaps else [],
+        "distributed_decaps": int(np.count_nonzero(np.diff(mesh.decap_ports.incidence.indptr) > 2)),
+        "mounting_resolved": sum(
+            (cap.mounting or {}).get("method") == "coupled_copper" for cap in mesh.decap_specs
+        ),
         "stitching_via_count": mesh.via_count,
         "cavity_pairs": mesh.planes.pairs,
+        "cavity_accuracy": tags("plane_cavity")["accuracy"],
+        "mounting_accuracy": tags("mounting_esl")["accuracy"],
         "ideal_supply_rails": list(mesh.ideal_rails),
         "balance_passed": balance_passed,
         "max_kcl_residual_a": worst_residual,
@@ -3641,6 +3679,7 @@ def _parse_decap_dict(raw: Mapping[str, Any], idx: int) -> DecapElement:
         return None
 
     return DecapElement(
+        mounting=raw["mounting"] if isinstance(raw.get("mounting"), dict) else None,
         power_contact=contact("power_contact"),
         ground_contact=contact("ground_contact"),
         mounting_esl_h=max(0.0, min(float(esl_h), float(raw.get("mounting_esl_nh", 0.0)) * 1e-9)),

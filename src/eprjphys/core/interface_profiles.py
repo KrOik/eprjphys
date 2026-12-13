@@ -25,6 +25,16 @@ class InterfaceProfile:
     min_eye_ui: float = 0.5
     swing_mv: float = 800
     budget_source: str = "estimate"
+    # Engineering search limits, not protocol compliance masks or PHY presets.
+    equalization: str = "off"
+    ctle_max_db: float = 12.0
+    dfe_taps: int = 5
+    dfe_limit: float = 0.35
+    rj_ps: float = 0.0  # receiver sampling jitter, RMS
+    dj_ps: float = 0.0  # bounded sampling jitter, peak-to-peak
+    eye_ber: float = 1e-6
+    max_scd21_db: float = -20.0
+    max_sdc21_db: float = -20.0
 
     @property
     def nyquist_hz(self):
@@ -62,6 +72,15 @@ _DATA = [
     ("qspi", "Quad SPI, example SDR", 0.1, 800, None, "QSPI|QUADSPI"),
     ("sdio", "SD Association SDR104", 0.208, 550, None, "SDIO|SDMMC"),
 ]
+# Maximum asymptotic shelf boost (dB), postcursor tap count.
+_RX_SEARCH = {
+    "pcie3": (9, 3),
+    "pcie4": (12, 5),
+    "usb32gen1": (6, 3),
+    "usb32gen2": (9, 5),
+    "10gbasekr": (12, 5),
+    "hdmi20": (9, 3),
+}
 PROFILES = {
     n: InterfaceProfile(
         n,
@@ -74,6 +93,9 @@ PROFILES = {
         rx_ohm=z / 2 if z else 1e6,
         rx_pf=0.45 if z else 3,
         max_skew_ps=min(80, 100 / r),
+        equalization="auto" if n in _RX_SEARCH else "off",
+        ctle_max_db=_RX_SEARCH.get(n, (12, 5))[0],
+        dfe_taps=_RX_SEARCH.get(n, (12, 5))[1],
     )
     for n, std, r, tr, z, _ in _DATA
 }

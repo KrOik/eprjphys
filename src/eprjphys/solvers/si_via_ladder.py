@@ -125,11 +125,18 @@ def radial_cells(spec, height_mm):
         else 3.0
     )
     h = height_mm * 0.001
-    rings = np.geomspace(r0, max(radius, r0 * 1.01), 7) * 0.001
-    return [
-        (MU0 * h / (2 * math.pi) * math.log(b / a), EPS0 * spec.er * math.pi * (b * b - a * a) / h)
-        for a, b in zip(rings, rings[1:], strict=False)
-    ]
+    # Place each annular shunt at its capacitance-weighted centroid in
+    # log r, where series L is uniform. End-stamping biases the whole sweep.
+    rings = np.geomspace(r0, max(radius, r0 * 1.01), 13) * 0.001
+    slope = MU0 * h / (2 * math.pi)
+    cells = []
+    tail = 0.0
+    for a, b in zip(rings, rings[1:], strict=False):
+        width = math.log(b / a)
+        center = width / (-math.expm1(-2 * width)) - 0.5
+        cells.append((tail + slope * center, EPS0 * spec.er * math.pi * (b * b - a * a) / h))
+        tail = slope * (width - center)
+    return [*cells, (tail, 0.0)]
 
 
 def plate_impedance(f_hz, spec, height_mm):
@@ -203,6 +210,7 @@ def via_summary(spec):
     return {
         **tags("via_ladder", "estimate", "Annular fringe and radial TEM model"),
         "pad_capacitance_f": pad_capacitance(spec),
+        "radial_accuracy": tags("radial_plate")["accuracy"],
         "return_count": len(spec.returns_mm),
         "warnings": [] if spec.returns_mm else ["open_return_no_bridge"],
         "stub_mm": length,

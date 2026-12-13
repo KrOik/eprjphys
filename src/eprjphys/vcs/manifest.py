@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
+from math import isfinite
 from pathlib import Path
 from typing import Any
 
@@ -124,6 +125,12 @@ class GatesConfig:
     # Stage names (or ids such as ``S5:native_drc``) whose skipping fails sign-off.
     # ``None`` keeps the default policy (S0-S4 required, S5 native DRC optional).
     required_stages: list[str] | None = None
+    max_lane_scd21_db: float | None = None
+    max_lane_sdc21_db: float | None = None
+    min_lane_sdd21_db: float | None = None
+    max_lane_sdd11_db: float | None = None
+    min_lane_pda_height_mv: float | None = None
+    min_lane_pda_width_ui: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -139,6 +146,12 @@ class GatesConfig:
             "max_return_split_increase": self.max_return_split_increase,
             "worst_lane_insertion_loss_db": self.worst_lane_insertion_loss_db,
             "min_lane_eye_height_mv": self.min_lane_eye_height_mv,
+            "max_lane_scd21_db": self.max_lane_scd21_db,
+            "max_lane_sdc21_db": self.max_lane_sdc21_db,
+            "min_lane_sdd21_db": self.min_lane_sdd21_db,
+            "max_lane_sdd11_db": self.max_lane_sdd11_db,
+            "min_lane_pda_height_mv": self.min_lane_pda_height_mv,
+            "min_lane_pda_width_ui": self.min_lane_pda_width_ui,
             "max_next_pct": self.max_next_pct,
             "max_fext_pct": self.max_fext_pct,
             "fab_band_violations_count": self.fab_band_violations_count,
@@ -469,6 +482,16 @@ def parse_manifest_dict(raw: Mapping[str, Any]) -> ProjectManifest:
         min_lane_eye_height_mv=_opt_float(
             g_map.get("min_lane_eye_height_mv"), "gates.min_lane_eye_height_mv"
         ),
+        max_lane_scd21_db=_opt_float(g_map.get("max_lane_scd21_db"), "gates.max_lane_scd21_db"),
+        max_lane_sdc21_db=_opt_float(g_map.get("max_lane_sdc21_db"), "gates.max_lane_sdc21_db"),
+        min_lane_sdd21_db=_opt_float(g_map.get("min_lane_sdd21_db"), "gates.min_lane_sdd21_db"),
+        max_lane_sdd11_db=_opt_float(g_map.get("max_lane_sdd11_db"), "gates.max_lane_sdd11_db"),
+        min_lane_pda_height_mv=_opt_float(
+            g_map.get("min_lane_pda_height_mv"), "gates.min_lane_pda_height_mv"
+        ),
+        min_lane_pda_width_ui=_opt_float(
+            g_map.get("min_lane_pda_width_ui"), "gates.min_lane_pda_width_ui"
+        ),
         max_next_pct=_opt_float(g_map.get("max_next_pct"), "gates.max_next_pct"),
         max_fext_pct=_opt_float(g_map.get("max_fext_pct"), "gates.max_fext_pct"),
         fab_band_violations_count=_opt_float(
@@ -667,10 +690,18 @@ def validate_manifest(manifest: ProjectManifest) -> list[str]:
         ("gates.max_return_split_increase", manifest.gates.max_return_split_increase),
         ("gates.max_impedance_violations", manifest.gates.max_impedance_violations),
         ("gates.max_temp_rise_c", manifest.gates.max_temp_rise_c),
+        ("gates.min_lane_pda_height_mv", manifest.gates.min_lane_pda_height_mv),
     )
     for field_name, val in non_neg_gates:
         if val is not None and val < 0:
             errors.append(f"{field_name} must be >= 0 (got {val}).")
+
+    for name, value in manifest.gates.to_dict().items():
+        if "_lane_" in name and value is not None and not isfinite(value):
+            errors.append(f"gates.{name} must be finite.")
+    width = manifest.gates.min_lane_pda_width_ui
+    if width is not None and not 0 <= width <= 1:
+        errors.append("gates.min_lane_pda_width_ui must be between 0 and 1.")
 
     for ref in manifest.gates.required_stages or []:
         if normalize_stage_ref(ref) is None:

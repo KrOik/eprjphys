@@ -7347,6 +7347,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         with self._maybe_enforce_session_routing(data):
             ident = identify_board_gnd_noise(
                 entry.board,
+                surface="ext_ui",
                 gnd_net=gnd_net,
                 intent=entry.intent,
             )
@@ -7417,6 +7418,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         with self._maybe_enforce_session_routing(data):
             result = run_gnd_noise_scan(
                 entry.board,
+                surface="ext_ui",
                 config=data,
                 intent=entry.intent,
                 force_refresh=force_refresh,

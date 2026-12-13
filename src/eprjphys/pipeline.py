@@ -4335,12 +4335,32 @@ _GND_RETURN_SCAN_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _GND_RETURN_CACHE_MAX = 24
 
 
+def _resolve_file_intent(
+    board_or_path: BoardGeometry | Path | str,
+    intent: PowerIntent | None,
+    intent_path: Path | str | None,
+) -> PowerIntent | None:
+    if intent is not None:
+        return intent
+    if intent_path is not None:
+        return load_power_intent(Path(intent_path))
+    if isinstance(board_or_path, (str, Path)):
+        path = Path(board_or_path)
+        folder = path if path.is_dir() else path.parent
+        sibling = folder / "power-intent.yaml"
+        if sibling.is_file():
+            return load_power_intent(sibling)
+    return None
+
+
 def identify_board_gnd_noise(
     board_or_path: BoardGeometry | Path | str,
     *,
     gnd_net: str | None = None,
     intent: PowerIntent | None = None,
+    intent_path: Path | str | None = None,
     pinout: Any = None,
+    surface: str = "cli",
 ) -> dict[str, Any]:
     """Auto-identify copper GND topology, decaps, aggressors, and victims on a board."""
     board = (
@@ -4348,13 +4368,15 @@ def identify_board_gnd_noise(
         if isinstance(board_or_path, BoardGeometry)
         else load_board_cached(Path(board_or_path))
     )
-    eff_intent = intent
+    eff_intent = _resolve_file_intent(board_or_path, intent, intent_path)
     ident: GndNoiseIdentification = auto_identify_gnd_noise_setup(
         board, gnd_net=gnd_net, intent=eff_intent, pinout=pinout
     )
+    from eprjphys.core.watermark import build_payload, seal_structured_dict
+
     out = ident.to_dict()
     out["geometry_hash"] = compute_geometry_hash(board)
-    return out
+    return seal_structured_dict(out, build_payload(surface=surface))
 
 
 def run_integrity(board_or_path, action, *, config=None, intent=None, intent_path=None):
@@ -4415,18 +4437,28 @@ def run_gnd_noise_scan(
     *,
     config: GndReturnScanConfig | Mapping[str, Any] | None = None,
     intent: PowerIntent | None = None,
+    intent_path: Path | str | None = None,
     pinout: Any = None,
     force_refresh: bool = False,
     out_json: Path | None = None,
     pretty: bool = False,
+    surface: str = "cli",
 ) -> dict[str, Any]:
     """Run 2.5D copper GND return-current & noise coupling scan with LRU caching."""
+    from eprjphys.core.watermark import build_payload, seal_structured_dict
+
+    if (
+        out_json is not None
+        and not isinstance(board_or_path, BoardGeometry)
+        and Path(board_or_path).resolve() == out_json.resolve()
+    ):
+        raise ValueError("Choose an output distinct from the board")
     board = (
         board_or_path
         if isinstance(board_or_path, BoardGeometry)
         else load_board_cached(Path(board_or_path))
     )
-    eff_intent = intent
+    eff_intent = _resolve_file_intent(board_or_path, intent, intent_path)
 
     scan_cfg = (
         config
@@ -4437,6 +4469,15 @@ def run_gnd_noise_scan(
     cfg_fingerprint = hashlib.sha256(
         dumps_canonical(
             {
+                # Geometry alone cannot distinguish assembly variants, package
+                # models, changed bias curves or the clearance used for fanout.
+                "components": [
+                    (c.refdes, c.value, c.footprint, c.footprint_name, c.dnp, c.attributes)
+                    for c in board.components
+                ],
+                "clearance": getattr(board.design_rules, "min_clearance_mm", None),
+                "intent": eff_intent,
+                "pinout": pinout,
                 "gnd_net": scan_cfg.gnd_net,
                 "f_min_hz": scan_cfg.f_min_hz,
                 "f_max_hz": scan_cfg.f_max_hz,
@@ -4467,7 +4508,7 @@ def run_gnd_noise_scan(
                     else None
                 ),
                 "decaps": (
-                    [d.to_dict() for d in scan_cfg.decaps]
+                    list(scan_cfg.decaps)
                     if scan_cfg.decaps is not None
                     else None
                 ),
@@ -4501,6 +4542,8 @@ def run_gnd_noise_scan(
             while len(_GND_RETURN_SCAN_CACHE) > _GND_RETURN_CACHE_MAX:
                 _GND_RETURN_SCAN_CACHE.popitem(last=False)
 
+    # A cached field solution must never reuse another surface's watermark.
+    payload = seal_structured_dict(payload, build_payload(surface=surface))
     payload["cache_hit"] = cached_hit
     if board.parse_warnings:
         payload["parse_warnings"] = list(board.parse_warnings)

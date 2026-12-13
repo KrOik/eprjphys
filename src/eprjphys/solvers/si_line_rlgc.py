@@ -5,6 +5,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from eprjphys.core.touchstone import MIX as MIX
+
 C0 = 299792458.0
 MU0 = 4e-7 * math.pi
 RHO = 1.724e-8
@@ -124,14 +126,12 @@ def scattering(m, ref=50.0):
 
 
 # physical port order P-in, N-in, P-out, N-out. Mixed order d-in,c-in,d-out,c-out.
-MIX = np.kron(np.eye(2), np.array([[1.0, -1], [1, 1]]) / math.sqrt(2))
-
-
-def modal_network(odd, even):
+def modal_network(odd, even, basis=MIX[:2, :2]):
     modal = np.zeros(odd.shape[:-2] + (4, 4), complex)
     modal[..., ::2, ::2] = odd
     modal[..., 1::2, 1::2] = even
-    return MIX.T @ modal @ MIX
+    transform = np.kron(np.eye(2), basis) if basis is not None else np.eye(4)
+    return transform.T @ modal @ transform
 
 
 def admittance(scattering_matrix, ref=50.0):

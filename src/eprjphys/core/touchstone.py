@@ -1,4 +1,4 @@
-"""Single-ended Touchstone networks in physical ohms."""
+"""Touchstone networks returned in physical single-ended port coordinates."""
 
 import re
 from dataclasses import dataclass
@@ -7,6 +7,10 @@ from pathlib import Path
 import numpy as np
 
 from .watermark import build_payload, encode_payload_seal
+
+# Unit power waves. Reference impedances for D/C are 2R and R/2 respectively.
+MIXED_ORDER = "D1,2 C1,2 D3,4 C3,4"
+MIX = np.kron(np.eye(2), np.array([[1.0, -1], [1, 1]]) / np.sqrt(2))
 
 
 @dataclass
@@ -58,6 +62,26 @@ class Touchstone:
         return z[:, die, die] - (z[:, die, :][:, loads][:, None, :] @ amps)[:, 0, 0]
 
 
+def _mixed_basis(order, refs):
+    """Read the declared mode permutation, port pairing and differential sign."""
+    labels = re.sub(r"\s*,\s*", ",", order).upper().split()
+    if len(refs) != 4 or len(labels) != 4:
+        raise ValueError("Mixed-mode networks require four labels and four ports")
+    basis = np.zeros((4, 4))
+    for k, label in enumerate(labels):
+        match = re.fullmatch(r"([DC])([1-4]),([1-4])", label)
+        if not match:
+            raise ValueError("Mixed-mode order requires paired D and C labels")
+        a, b = int(match[2]) - 1, int(match[3]) - 1
+        if a == b or refs[a] != refs[b]:
+            raise ValueError("Mixed-mode pair requires distinct ports with equal references")
+        basis[k, a] = 1
+        basis[k, b] = -1 if match[1] == "D" else 1
+    if not np.array_equal(basis @ basis.T, 2 * np.eye(4)):
+        raise ValueError("Mixed-mode order must contain two complete orthogonal pairs")
+    return basis / np.sqrt(2)
+
+
 def parse_touchstone(text, ports=None, *, scattering_ref=None):
     unit, kind, fmt, ref = "ghz", "s", "ma", 50
     names = {}
@@ -81,11 +105,9 @@ def parse_touchstone(text, ports=None, *, scattering_ref=None):
             key, rest = line[1:].split("]", 1)
             if key in ("noise data", "end"):
                 break
-            if key == "mixed-mode order":
-                raise ValueError("Mixed-mode parameters require conversion to single-ended")
             keywords[key] = rest.strip()
             mode = key
-        elif mode == "reference":
+        elif mode in ("reference", "mixed-mode order"):
             keywords[mode] += " " + line
         elif mode == "network data":
             values.extend(float(v) for v in line.split())
@@ -125,11 +147,22 @@ def parse_touchstone(text, ports=None, *, scattering_ref=None):
         if form != "full":
             z[:, j, i] = v[:, k]
     refs = np.broadcast_to(np.array(keywords.get("reference", str(ref)).split(), float), (n,))
-    if np.any(refs <= 0):
-        raise ValueError("Nonpositive port reference")
-    if scattering_ref is not None and kind == "s" and np.all(refs == scattering_ref):
-        # Preserve ideal through connections, whose Z matrices are singular.
-        return f, z
+    if not np.isfinite(refs).all() or np.any(refs <= 0):
+        raise ValueError("Nonpositive or nonfinite port reference")
+    if scattering_ref is not None and not (np.isfinite(scattering_ref) and scattering_ref > 0):
+        raise ValueError("Invalid scattering reference")
+    if "mixed-mode order" in keywords:
+        if kind != "s":
+            raise ValueError("Mixed-mode import supports S parameters only")
+        basis = _mixed_basis(keywords["mixed-mode order"], refs)
+        z = basis.T @ z @ basis
+    if scattering_ref is not None and kind == "s":
+        # Transform waves directly: ideal throughs have no invertible Z matrix.
+        if np.all(refs == scattering_ref):
+            return f, z
+        ratio = np.sqrt(refs / scattering_ref)
+        a, b = (ratio + 1 / ratio) / 2, (ratio - 1 / ratio) / 2
+        return f, np.linalg.solve(np.diag(a) + z * b, np.diag(b) + z * a)
     if kind == "s":
         eye = np.eye(n)
         z = np.linalg.solve(eye - z, eye + z) * np.sqrt(np.outer(refs, refs))

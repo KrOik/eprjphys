@@ -1459,6 +1459,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Disable auto-detected decoupling capacitor RLC loops.",
     )
     gnd_p.add_argument(
+        "--intent",
+        type=Path,
+        default=None,
+        help="Optional power-intent.yaml (defaults to power-intent.yaml beside the board).",
+    )
+    gnd_p.add_argument(
         "--out-json",
         type=Path,
         default=None,
@@ -2443,6 +2449,7 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
         result = mcp_server_mod.run_gnd_noise(
             args.board,
             identify_only=bool(args.identify_only),
+            intent_path=args.intent,
             config={
                 "gnd_net": args.gnd_net,
                 "f_min_khz": args.fmin_khz,
@@ -2459,7 +2466,12 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             out_json=args.out_json,
             pretty=pretty,
         )
-        print(dumps_canonical(result, pretty=pretty))
+        rendered = dumps_canonical(result, pretty=pretty)
+        try:
+            print(rendered)
+        except UnicodeEncodeError:
+            # Legacy Windows redirected stdout may not encode units such as s⁻¹.
+            print(json.dumps(json.loads(rendered), ensure_ascii=True, indent=2 if pretty else None))
         return 0
     if args.command == "diff":
         result = _cmd_diff(

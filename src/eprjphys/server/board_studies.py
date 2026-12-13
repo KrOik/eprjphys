@@ -10,7 +10,7 @@ from eprjphys.solvers.board_studies import run_study
 
 
 def study_payload(board, intent, action, config, surface):
-    result = run_study(board, intent, action, config)
+    result = run_study(board, intent, action, config, surface=surface)
     if action in {"xtalk", "fabband"}:
         result["suggested_patches"] = signal_patches(board, result)
     return seal_structured_dict(

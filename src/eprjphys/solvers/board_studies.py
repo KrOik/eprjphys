@@ -8,7 +8,11 @@ from eprjphys.core.interface_profiles import GENERIC, PROFILES, match_interface_
 from eprjphys.core.readiness import evaluate_board_readiness
 from eprjphys.core.telemetry import get_telemetry_tracker
 
-from .impedance import _resolve_layer_transmission_geometry, scan_board_impedance
+from .impedance import (
+    _resolve_layer_transmission_geometry,
+    detect_topology_diff_pairs,
+    scan_board_impedance,
+)
 from .pdn_ic_target import evaluate_pdn_targets
 from .si_channel import analyze_channel
 from .si_crosstalk import scan_crosstalk
@@ -31,8 +35,20 @@ def _profile(board, name, config):
         or GENERIC
     )
     overrides = dict(config.get("profile_overrides", {}))
-    if "rise_ps" in config:
-        overrides["rise_ps"] = config["rise_ps"]
+    for key in (
+        "rise_ps",
+        "equalization",
+        "ctle_max_db",
+        "dfe_taps",
+        "dfe_limit",
+        "rj_ps",
+        "dj_ps",
+        "eye_ber",
+        "max_scd21_db",
+        "max_sdc21_db",
+    ):
+        if key in config:
+            overrides[key] = config[key]
     if overrides:
         profile = replace(profile, **overrides, budget_source="assumption")
     if min(profile.rate_gbps, profile.rise_ps, profile.tx_ohm, profile.rx_ohm) <= 0:
@@ -43,6 +59,14 @@ def _profile(board, name, config):
 def _lanes(board, report, config):
     pairs = [(c.pos_net, c.neg_net) for c in report.diff_pair_checks]
     paired = {n for p in pairs for n in p}
+    # Explicit pin-labelled nets (e.g. the STM32 demo's D+_PA12/D-_PA11)
+    # do not have complementary suffixes. Use the same topology evidence as
+    # auto-selection, without adding any nets the caller did not request.
+    if config.get("nets") and len(set(report.scanned_nets) - paired) >= 2:
+        traces = {n: board.traces_on_net(n) for n in report.scanned_nets}
+        for _, p, n in detect_topology_diff_pairs(board, traces, paired):
+            pairs.append((p, n))
+            paired.update((p, n))
     selected = pairs + [(n,) for n in report.scanned_nets if n not in paired]
     edges = topology_edges(board)
     lanes = []
@@ -70,7 +94,7 @@ def _pick(data, keys):
     return {k: data[k] for k in keys.split() if k in data}
 
 
-def run_study(board, intent, action, config=None):
+def run_study(board, intent, action, config=None, *, surface="cli"):
     cfg = config or {}
     if not isinstance(cfg, dict):
         raise ValueError("Supply a configuration object")
@@ -89,6 +113,16 @@ def run_study(board, intent, action, config=None):
     top = cfg.get("top_n", 20)
     if not isinstance(top, int) or top < 1:
         raise ValueError("top_n must be a positive integer")
+    if action not in (
+        "readiness",
+        "pdntarget",
+        "xtalk",
+        "fabband",
+        "netlist",
+        "waveform",
+        "channel",
+    ):
+        raise ValueError(f"Unknown study {action}")
     get_telemetry_tracker().track("solver." + action, surface="solver", status="ok")
     if action == "readiness":
         return evaluate_board_readiness(board, intent, cfg.get("category", "all"))
@@ -170,17 +204,32 @@ def run_study(board, intent, action, config=None):
                 profiles,
                 np.linspace(0, fmax, points),
                 metadata,
+                surface=surface,
                 **_pick(cfg, "version ref connector_ends"),
             ),
         )
-    if action not in ("channel", "waveform"):
-        raise ValueError(f"Unknown study {action}")
     results = [
         analyze_channel(lane, p, **_pick(cfg, "points f_max_hz connector_ends spectrum ref"))
         for lane, p in zip(lanes, profiles, strict=True)
     ]
+    mixed = [r["mixed_mode"] for r in results if "mixed_mode" in r]
+    receivers = [r["equalization"]["after"] for r in results]
     return dict(
         lanes=results,
+        max_lane_scd21_db=max(
+            (m["scd21_db"] for m in mixed if m["scd21_db"] is not None), default=None
+        ),
+        max_lane_sdc21_db=max(
+            (m["sdc21_db"] for m in mixed if m["sdc21_db"] is not None), default=None
+        ),
+        min_lane_sdd21_db=min(
+            (m["sdd21_db"] for m in mixed if m["sdd21_db"] is not None), default=None
+        ),
+        max_lane_sdd11_db=max(
+            (m["sdd11_db"] for m in mixed if m["sdd11_db"] is not None), default=None
+        ),
+        min_lane_pda_height_mv=min((r["height_mv"] for r in receivers), default=None),
+        min_lane_pda_width_ui=min((r["width_ui"] for r in receivers), default=None),
         skipped=skipped,
         source="estimate",
         worst_lane_insertion_loss_db=max((r["insertion_loss_db"] for r in results), default=None),
@@ -188,9 +237,19 @@ def run_study(board, intent, action, config=None):
     )
 
 
-METRIC_UNITS = {
+CHANNEL_UNITS = {
+    "max_lane_scd21_db": "dB",
+    "max_lane_sdc21_db": "dB",
+    "min_lane_sdd21_db": "dB",
+    "max_lane_sdd11_db": "dB",
+    "min_lane_pda_height_mv": "mV",
+    "min_lane_pda_width_ui": "UI",
     "worst_lane_insertion_loss_db": "dB",
     "min_lane_eye_height_mv": "mV",
+}
+
+METRIC_UNITS = {
+    **CHANNEL_UNITS,
     "max_next_pct": "%",
     "max_fext_pct": "%",
     "fab_band_violations_count": "count",
@@ -202,7 +261,7 @@ def study_metrics(board, intent, requested=None):
     wanted = set(requested or METRIC_UNITS)
     result = {}
     for action, keys in (
-        ("channel", ("worst_lane_insertion_loss_db", "min_lane_eye_height_mv")),
+        ("channel", tuple(CHANNEL_UNITS)),
         ("fabband", ("fab_band_violations_count",)),
         ("xtalk", ("max_next_pct", "max_fext_pct")),
         ("pdntarget", ("worst_ic_pdn_ratio",)),

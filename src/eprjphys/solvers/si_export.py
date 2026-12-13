@@ -9,25 +9,34 @@ import zipfile
 import numpy as np
 from scipy.optimize import nnls
 
-from eprjphys.core.watermark import build_payload, encode_payload_seal
+from eprjphys.core.touchstone import MIXED_ORDER
+from eprjphys.core.watermark import build_payload, embed_zip_watermark, encode_payload_seal
 
-from .si_channel import chain_abcd, db, lane_scattering, prbs7
-from .si_line_rlgc import MIX, abcd, modal_network, scattering, series, series_shunt, shunt
+from .frequency_stage import frequency_stage
+from .si_channel import chain_abcd, conversion_budget, db, lane_scattering, prbs7
+from .si_line_rlgc import MIX, abcd, cascade, modal_network, scattering, series, series_shunt, shunt
 from .si_via_ladder import radial_cells
 
 
-def touchstone(f, s, names, ref=50.0, version="2.0", metadata=""):
+def touchstone(f, s, names, ref=50.0, version="2.0", metadata="", *, mixed=False, surface="cli"):
     """Touchstone 1.x / 2.0 full matrix. Only two-port order is column-major."""
     n = len(names)
     if (
         s.shape != (len(f), n, n)
+        or not np.isfinite(ref)
         or ref <= 0
+        or not np.isfinite(s).all()
+        or not np.isfinite(f).all()
         or np.any(np.diff(f) <= 0)
         or version not in ("1.1", "2.0")
     ):
         raise ValueError("Invalid Touchstone arguments")
+    if mixed:
+        if n != 4 or version != "2.0":
+            raise ValueError("Mixed mode requires a four-port Touchstone 2.0 network")
+        s = MIX @ s @ MIX.T
     lines = [
-        "! EprjPhys " + encode_payload_seal(build_payload()),
+        "! EprjPhys " + encode_payload_seal(build_payload(surface=surface)),
         "! " + " ".join(metadata.splitlines()),
     ]
     for i, name in enumerate(names, 1):
@@ -39,7 +48,12 @@ def touchstone(f, s, names, ref=50.0, version="2.0", metadata=""):
         lines.append(f"[Number of Ports] {n}")
         if n == 2:
             lines.append("[Two-Port Data Order] 21_12")
-        lines.extend([f"[Number of Frequencies] {len(f)}", "[Network Data]"])
+        lines.append(f"[Number of Frequencies] {len(f)}")
+        if mixed:
+            # These are the physical references. The differential and common
+            # reference impedances are implicitly 2R and R/2 in Touchstone 2.0.
+            lines.append("[Mixed-Mode Order] " + MIXED_ORDER)
+        lines.append("[Network Data]")
     for freq, m in zip(f, s, strict=True):
         rows = [m.T.flatten()] if n == 2 else m
         prefix = f"{freq:.14g} "
@@ -169,7 +183,7 @@ class _Circuit:
         return m
 
     def chain(self, chain, a, b):
-        result = np.eye(2)
+        result = np.broadcast_to(np.eye(2), (len(self.f), 2, 2))
         for kind, p in chain:
             out = self.node()
             if kind == "line":
@@ -186,7 +200,8 @@ class _Circuit:
                     for inductance, c in radial_cells(spec, height):
                         node = self.node()
                         self.part("L", prev, node, inductance)
-                        self.part("C", node, out, c)
+                        if c:
+                            self.part("C", node, out, c)
                         prev = node
                     self.part("R", prev, out, 0.002 / max(1, len(spec.returns_mm)))
                 elif kind == "cap":
@@ -199,35 +214,54 @@ class _Circuit:
         self.part("V", a, b, 0)
         return result
 
-    def transformer(self, side):
-        # Orthonormal voltage map with transpose current map, power conserving.
-        for m, sign in (("d", -1), ("c", 1)):
+    def transformer(self, side, nodes, basis):
+        # V_modal = B V_phys and I_phys = B^T I_modal. Give every interface
+        # a unique set of sense nodes, including intermediate modal changes.
+        if basis is None:
+            return nodes
+        p, n = nodes
+        ports = []
+        for m, (a, b) in zip("dc", basis, strict=True):
             k = side + m
             self.lines.extend(
                 [
-                    f"E{k}1 t{k} 0 p{side} 0 0.70710678118655",
-                    f"E{k}2 {k} t{k} n{side} 0 {sign * 0.70710678118655}",
+                    f"E{k}1 t{k} 0 {p} 0 {a:.16g}",
+                    f"E{k}2 {k} t{k} {n} 0 {b:.16g}",
                     f"V{k} {k} q{k} 0",
-                    f"F{k}1 p{side} 0 V{k} 0.70710678118655",
-                    f"F{k}2 n{side} 0 V{k} {sign * 0.70710678118655}",
+                    f"F{k}1 {p} 0 V{k} {a:.16g}",
+                    f"F{k}2 {n} 0 V{k} {b:.16g}",
                 ]
             )
+            ports.append("q" + k)
+        return ports
+
+    def pair(self, sections, ref):
+        left = ("pi", "ni")
+        result = None
+        for i, section in enumerate(sections):
+            right = ("po", "no") if i == len(sections) - 1 else (self.node(), self.node())
+            inputs = self.transformer(f"i{i}", left, section.basis)
+            outputs = self.transformer(f"o{i}", right, section.basis)
+            legs = [
+                scattering(self.chain(chain, a, b), ref)
+                for chain, a, b in zip(section.chains, inputs, outputs, strict=True)
+            ]
+            block = modal_network(*legs, basis=section.basis)
+            result = block if result is None else cascade(result, block)
+            left = right
+        return result
 
 
 def _compact(lane, f, reference, ref, density):
     circuit = _Circuit(f, density)
     pair = len(lane.modes) == 2
     if pair:
-        circuit.transformer("i")
-        circuit.transformer("o")
-        m = modal_network(
-            *[
-                scattering(circuit.chain(chain, "qi" + mode, "qo" + mode), ref)
-                for mode, chain in zip("dc", lane.modes, strict=True)
-            ]
-        )
+        from .si_pair import PairSection
+
+        sections = lane.sections or [PairSection(lane.modes, MIX[:2, :2])]
+        m = circuit.pair(sections, ref)
         ports = "pi ni po no"
-        if lane.skew_ps:
+        if lane.sections is None and lane.skew_ps:
             node = "no" if lane.skew_ps > 0 else "po"
             ports = ports.replace(node, "tail")
             delay = abs(lane.skew_ps) * 1e-12
@@ -290,7 +324,17 @@ def _bench(pair, ref, fmax, profile, sim, ac):
     return "\n".join([*lines, ".end", ""])
 
 
-def export_bus(lanes, profiles, f, metadata="", *, ref=50.0, version="2.0", connector_ends=()):
+def export_bus(
+    lanes,
+    profiles,
+    f,
+    metadata="",
+    *,
+    ref=50.0,
+    version="2.0",
+    connector_ends=(),
+    surface="cli",
+):
     if not lanes:
         raise ValueError("No channels selected for export")
     n = sum(len(lane.nets) * 2 for lane in lanes)
@@ -310,8 +354,19 @@ def export_bus(lanes, profiles, f, metadata="", *, ref=50.0, version="2.0", conn
             data[:, len(names) : len(names) + m, len(names) : len(names) + m] = s
             names.extend(ports)
             output.writestr(
-                prefix + f"channel.s{m}p", touchstone(f, s, ports, ref, version, metadata)
+                prefix + f"channel.s{m}p",
+                touchstone(f, s, ports, ref, version, metadata, surface=surface),
             )
+            mixed = {}
+            if m == 4:
+                with frequency_stage("si_mixed_export", len(f)):
+                    # A 1.x physical export remains 1.x. Its optional companion
+                    # is always 2.0, the first version supporting mixed modes.
+                    output.writestr(
+                        prefix + "mixed.s4p",
+                        touchstone(f, s, ports, ref, "2.0", metadata, mixed=True, surface=surface),
+                    )
+                    mixed["mixed_mode"] = conversion_budget(f, MIX @ s @ MIX.T, prof)
             lib, error = compact_spice(lane, f, ref)
             output.writestr(prefix + "lane.lib", lib)
             if len(lanes) > 1:
@@ -325,6 +380,7 @@ def export_bus(lanes, profiles, f, metadata="", *, ref=50.0, version="2.0", conn
                     max_error_db=error,
                     within_budget=error < 0.2,
                     spice_scope="board_only",
+                    **mixed,
                     external_network_in_touchstone=bool(connector_ends),
                 )
             )
@@ -337,7 +393,9 @@ def export_bus(lanes, profiles, f, metadata="", *, ref=50.0, version="2.0", conn
         if len(lanes) > 1:
             output.writestr(
                 f"bus.s{n}p",
-                touchstone(f, data, names, ref, version, metadata + " independent lanes"),
+                touchstone(
+                    f, data, names, ref, version, metadata + " independent lanes", surface=surface
+                ),
             )
             ports = " ".join(f"p{k + 1}" for k in range(n))
             output.writestr(
@@ -348,7 +406,11 @@ def export_bus(lanes, profiles, f, metadata="", *, ref=50.0, version="2.0", conn
     return dict(
         files=files,
         fidelity=metrics,
-        zip_base64=base64.b64encode(archive.getvalue()).decode(),
+        zip_base64=base64.b64encode(
+            embed_zip_watermark(
+                archive.getvalue(), None, build_payload(surface=surface), replace_seal_token=None
+            )
+        ).decode(),
         source="estimate",
         ports=names,
     )

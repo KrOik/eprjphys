@@ -8,6 +8,8 @@ from eprjphys.core.accuracy_catalog import tags
 from eprjphys.core.interface_profiles import GENERIC
 from eprjphys.core.touchstone import parse_touchstone
 
+from .frequency_stage import frequency_stage
+from .si_eye import receiver_eye
 from .si_line_rlgc import MIX, cascade, line_abcd, modal_network, scattering, series, shunt
 from .si_via_ladder import plate_impedance
 
@@ -57,16 +59,27 @@ def external_network(f, item, n, ref):
 
 
 def lane_scattering(f, lane, ref=50.0, connector_ends=()):
-    modes = [scattering(chain_abcd(f, m), ref) for m in lane.modes]
-    result = modes[0]
-    if len(modes) == 2:
-        result = modal_network(*modes)
-        # Matched output tail accounts for unequal pair lengths and mode conversion.
-        phase = np.ones((len(f), 4), complex)
-        phase[:, 3 if lane.skew_ps >= 0 else 2] = np.exp(
-            -2j * np.pi * f * abs(lane.skew_ps) * 1e-12
-        )
-        result = phase[:, :, None] * result * phase[:, None, :]
+    if lane.sections is not None:
+        with frequency_stage("si_mixed_mode", len(f)):
+            result = None
+            for section in lane.sections:
+                modes = [scattering(chain_abcd(f, m), ref) for m in section.chains]
+                stage = modal_network(*modes, basis=section.basis)
+                result = stage if result is None else cascade(result, stage)
+            if result is None:
+                raise ValueError("Empty coupled path")
+    else:
+        # Legacy hand-built odd/even networks may still supply a matched skew tail.
+        modes = [scattering(chain_abcd(f, m), ref) for m in lane.modes]
+        result = modes[0]
+        if len(modes) == 2:
+            result = modal_network(*modes)
+            # Matched output tail accounts for unequal pair lengths and mode conversion.
+            phase = np.ones((len(f), 4), complex)
+            phase[:, 3 if lane.skew_ps >= 0 else 2] = np.exp(
+                -2j * np.pi * f * abs(lane.skew_ps) * 1e-12
+            )
+            result = phase[:, :, None] * result * phase[:, None, :]
     for end in connector_ends:
         ext = external_network(f, end, result.shape[-1], ref)
         result = cascade(ext, result) if end.get("side") == "input" else cascade(result, ext)
@@ -193,12 +206,73 @@ def _time(f, reflection, transfer, profile, ref, flight, block_f=None, pair=Fals
     )
 
 
+def _band_peak(f, value, nyquist):
+    """Worst signed magnitude in the screening band, including both endpoints."""
+    upper = min(f[-1], nyquist)
+    lower = max(f[0], 0.1 * nyquist)
+    if lower > upper:
+        return None, None
+    grid = np.r_[lower, f[(f > lower) & (f < upper)], upper]
+    magnitudes = np.interp(grid, f, abs(value))
+    i = int(magnitudes.argmax())
+    return float(db(magnitudes[i])), float(grid[i])
+
+
+def conversion_budget(f, mixed, profile):
+    """Sxyij: first mode/port is response, second is stimulus."""
+    nyquist = profile.nyquist_hz
+    summary = dict(
+        order=["d1", "c1", "d2", "c2"],
+        **tags("mixed_mode", "estimate", "Power-normalized mixed S parameters"),
+        band_hz=[max(0.1 * nyquist, f[0]), min(nyquist, f[-1])],
+        nyquist_covered=bool(f[0] <= nyquist <= f[-1]),
+        sdd21_db=(
+            float(np.interp(nyquist, f, db(mixed[:, 2, 0]))) if f[0] <= nyquist <= f[-1] else None
+        ),
+        sdd11_db=_band_peak(f, mixed[:, 0, 0], nyquist)[0],
+    )
+    for key, row, col, limit in (
+        ("scd21", 3, 0, profile.max_scd21_db),
+        ("sdc21", 2, 1, profile.max_sdc21_db),
+    ):
+        if not np.isfinite(limit):
+            raise ValueError("Mode-conversion budgets must be finite")
+        peak, freq = _band_peak(f, mixed[:, row, col], nyquist)
+        summary[key + "_db"] = peak
+        summary[key + "_peak_hz"] = freq
+        summary["max_" + key + "_db"] = limit
+        summary[key + "_pass"] = bool(peak <= limit) if summary["nyquist_covered"] else None
+    return summary
+
+
+def _trace_impedance(lane, pair):
+    if lane.sections is None:
+        return [p.z0_ohm * (2 if pair else 1) for k, p in lane.modes[0] if k == "line"]
+    values = []
+    for section in lane.sections:
+        if section.basis is None:
+            # Without a shared cross-section, screen each leg against Zdiff / 2.
+            values.extend(2 * p.z0_ohm for leg in section.chains for k, p in leg if k == "line")
+        elif section.chains[0][0][0] == "line":
+            z = [leg[0][1].z0_ohm for leg in section.chains]
+            weights = (section.basis @ np.array([1.0, -1.0])) ** 2
+            values.append(float(weights @ z))
+    return values
+
+
 def analyze_channel(
     lane, profile=GENERIC, *, points=1025, f_max_hz=None, ref=50.0, connector_ends=(), spectrum=True
 ):
+    if profile.rate_gbps <= 0 or profile.rise_ps <= 0:
+        raise ValueError("Rate and rise time must be positive")
     nyquist = profile.nyquist_hz
     limit = f_max_hz or max(5 * nyquist, 1.5e12 / profile.rise_ps)
-    if not 33 <= points <= 32769 or not nyquist <= limit <= 1e12 or ref <= 0:
+    if (
+        not 33 <= points <= 32769
+        or not nyquist <= limit <= 1e12
+        or not np.isfinite(ref)
+        or ref <= 0
+    ):
         raise ValueError("Check spectrum bounds and reference impedance")
     f = np.linspace(0, limit, points)
     s = lane_scattering(f, lane, ref, connector_ends)
@@ -207,7 +281,7 @@ def analyze_channel(
     two = m[:, ::2, ::2] if pair else m
     a, c = two[:, 0, 0], two[:, 1, 0]
     h = terminated_transfer(f, m, ref, profile)
-    flight = sum(p.delay_s for k, p in lane.modes[0] if k == "line")
+    flight = min(sum(p.delay_s for k, p in chain if k == "line") for chain in lane.modes)
     inverse_cap = sum(1 / p for k, p in lane.modes[0] if k == "block")
     time = _time(
         f,
@@ -220,25 +294,44 @@ def analyze_channel(
         pair,
     )
     eye = _eye(f, h, profile)
+    sbr = receiver_eye(f, h, profile)
+    equalization = sbr.pop("equalization")
+    decision = equalization["after"]
+    # Retain the original PRBS7 screen for receivers with no equalizer configured.
+    screened = decision if profile.equalization == "auto" else eye
     singular = float(np.linalg.svd(s, compute_uv=False).max())
     il = -float(np.interp(nyquist, f, db(c)))
-    rl = -float(np.max(db(a[(f >= nyquist * 0.1) & (f <= nyquist)]), initial=-300))
+    rl = -_band_peak(f, a, nyquist)[0]
     tests = dict(
         insertion_loss=il <= profile.max_loss_db,
         return_loss=rl >= profile.min_return_db,
         skew=abs(lane.skew_ps) <= profile.max_skew_ps,
-        eye_height=eye["height_mv"] >= profile.min_eye_mv,
-        eye_width=eye["width_ui"] >= profile.min_eye_ui,
+        eye_height=screened["height_mv"] >= profile.min_eye_mv,
+        eye_width=screened["width_ui"] >= profile.min_eye_ui,
         passive=singular <= 1 + 1e-9,
         causal_screen=time["precursor_ratio"] < 0.01,
     )
     target = profile.target_zdiff_ohm if pair else profile.target_z0_ohm
-    trace_z = [p.z0_ohm * (2 if pair else 1) for k, p in lane.modes[0] if k == "line"]
+    trace_z = _trace_impedance(lane, pair)
     if target and trace_z:
         tests["impedance"] = all(
             abs(z - target) <= target * profile.tolerance_pct / 100 for z in trace_z
         )
-    warnings = list(lane.warnings)
+    warnings = [*lane.warnings, *sbr["warnings"]]
+    if profile.rj_ps or profile.dj_ps:
+        tests["jitter_eye_height"] = decision["height_mv"] >= profile.min_eye_mv
+        tests["jitter_eye_width"] = decision["width_ui"] >= profile.min_eye_ui
+    if pair:
+        mixed = conversion_budget(f, m, profile)
+        mixed["coupled_sections"] = sum(s.basis is not None for s in lane.sections or [])
+        mixed["physical_sections"] = sum(s.basis is None for s in lane.sections or [])
+        mixed["differential_ref_ohm"] = 2 * ref
+        mixed["common_ref_ohm"] = ref / 2
+        tests.update(scd21=mixed["scd21_pass"], sdc21=mixed["sdc21_pass"])
+        if not tests["scd21"]:
+            warnings.append("emi_common_mode_conversion")
+        if not tests["sdc21"]:
+            warnings.append("differential_mode_distortion")
     if not target or not trace_z:
         warnings.append("no_impedance_target_or_traces")
     if flight * 4 + profile.rise_ps * 4e-12 >= 1 / f[1]:
@@ -260,10 +353,15 @@ def analyze_channel(
         warnings=warnings,
         tdr=time,
         eye=eye,
+        sbr=sbr,
+        equalization=equalization,
+        eye_screen="pda" if profile.equalization == "auto" else "prbs7",
         route=lane.route,
         vias=lane.vias,
         **tags("linear_channel", "estimate", profile.standard, "Linear screening budgets"),
     )
+    if pair:
+        result.update(mixed_mode=mixed, partner_route=lane.partner_route)
     if spectrum:
 
         def ri(x):
@@ -271,7 +369,10 @@ def analyze_channel(
 
         data = dict(frequency_hz=f.tolist(), h=ri(h))
         if pair:
-            data.update(sdd11=ri(a), sdd21=ri(c), scd21=ri(m[:, 3, 0]), scc21=ri(m[:, 3, 1]))
+            for i, out in enumerate("dcdc"):
+                for j, stim in enumerate("dcdc"):
+                    key = f"s{out}{stim}{1 + i // 2}{1 + j // 2}"
+                    data[key] = ri(m[:, i, j])
         else:
             data.update(s11=ri(a), s21=ri(c))
         result["spectrum"] = data

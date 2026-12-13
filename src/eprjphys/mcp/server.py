@@ -722,6 +722,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
             "properties": {
                 "board_path": {"type": "string"},
                 "board_ref": {"type": "string"},
+                "intent_path": {"type": "string"},
                 "gnd_net": {"type": "string"},
                 "identify_only": {"type": "boolean", "default": False},
                 "f_min_hz": {"type": "number", "default": 10000.0},
@@ -3178,10 +3179,14 @@ def run_gnd_noise(
     *,
     identify_only: bool = False,
     config: Mapping[str, Any] | None = None,
+    intent_path: Path | None = None,
     out_json: Path | None = None,
     pretty: bool = False,
+    surface: str = "cli",
 ) -> dict[str, Any]:
     """Run 2.5D copper GND return-current & noise coupling scan (or identification only)."""
+    if out_json is not None and out_json.resolve() == board_path.resolve():
+        raise ValueError("Choose an output distinct from the board")
     cfg_map = dict(config) if config is not None else {}
     pipe = _get_pipeline()
     if identify_only:
@@ -3189,10 +3194,21 @@ def run_gnd_noise(
             out = pipe.identify_board_gnd_noise(
                 board_path,
                 gnd_net=cfg_map.get("gnd_net"),
+                intent_path=intent_path,
+                surface=surface,
             )
         else:
             board = load_board(board_path)
-            out = auto_identify_gnd_noise_setup(board, gnd_net=cfg_map.get("gnd_net")).to_dict()
+            folder = board_path if board_path.is_dir() else board_path.parent
+            sibling = folder / "power-intent.yaml"
+            source = intent_path or (sibling if sibling.is_file() else None)
+            eff_intent = load_power_intent(source) if source is not None else None
+            out = seal_structured_dict(
+                auto_identify_gnd_noise_setup(
+                    board, gnd_net=cfg_map.get("gnd_net"), intent=eff_intent
+                ).to_dict(),
+                build_watermark_payload(surface=surface),
+            )
         if out_json is not None:
             out_json.parent.mkdir(parents=True, exist_ok=True)
             out_json.write_text(
@@ -3204,14 +3220,21 @@ def run_gnd_noise(
     if pipe is not None and hasattr(pipe, "run_gnd_noise_scan"):
         return pipe.run_gnd_noise_scan(
             board_path,
+            surface=surface,
             config=cfg_map,
+            intent_path=intent_path,
             out_json=out_json,
             pretty=pretty,
         )
 
     board = load_board(board_path)
-    scan_res = solve_gnd_return_noise_scan(board, parse_gnd_scan_config(cfg_map))
-    out = scan_res.to_dict()
+    sibling = (board_path if board_path.is_dir() else board_path.parent) / "power-intent.yaml"
+    source = intent_path or (sibling if sibling.is_file() else None)
+    eff_intent = load_power_intent(source) if source is not None else None
+    scan_res = solve_gnd_return_noise_scan(
+        board, parse_gnd_scan_config(cfg_map), intent=eff_intent
+    )
+    out = seal_structured_dict(scan_res.to_dict(), build_watermark_payload(surface=surface))
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
         out_json.write_text(
@@ -4640,6 +4663,18 @@ def _compact_if_oversized(
         "passed",
         "violations_count",
         "scanned_nets_count",
+        "primary_gnd_net",
+        "integrity_seal",
+        "study",
+        "worst_lane_insertion_loss_db",
+        "min_lane_eye_height_mv",
+        "max_lane_scd21_db",
+        "max_lane_sdc21_db",
+        "min_lane_sdd21_db",
+        "max_lane_sdd11_db",
+        "min_lane_pda_height_mv",
+        "min_lane_pda_width_ui",
+        "worst_ic_pdn_ratio",
         "verdict",
         "regressed",
         "max_ir_drop_mv",
@@ -5259,14 +5294,20 @@ def _execute_validated_tool(
     if name == "eprjphys_signal_gndnoise":
         board_path = Path(_require_str_arg(validated_args, "board_path"))
         identify_only = bool(validated_args.get("identify_only", False))
+        intent_path = (
+            Path(validated_args["intent_path"]) if validated_args.get("intent_path") else None
+        )
         scan_cfg = {
             k: v
             for k, v in validated_args.items()
-            if k not in {"board_path", "board_ref", "identify_only"} and v is not None
+            if k not in {"board_path", "board_ref", "identify_only", "intent_path"}
+            and v is not None
         }
         out = run_gnd_noise(
             board_path,
             identify_only=identify_only,
+            intent_path=intent_path,
+            surface="mcp",
             config=scan_cfg,
         )
         board_ref = _mint_or_reuse_board_handle(

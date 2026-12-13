@@ -17,6 +17,7 @@ from eprjphys.solvers.mesh_25d import (
     _coerce_via_spec,
     _rasterize_geometry,
     _to_polygon_geom,
+    _trace_to_polygon,
     via_stencils,
 )
 
@@ -71,6 +72,7 @@ def build_planes(
     enabled: bool,
     capacitance: bool,
     clearance_mm: float | None,
+    trace_layers: frozenset[tuple[str, str]] = frozenset(),
 ) -> PlaneStack:
     names = copper.layer_names
     x, y = copper.x_coords_mm, copper.y_coords_mm
@@ -81,6 +83,12 @@ def build_planes(
         for p in board.polygons:
             if p.layer in names and p.net != gnd and is_power(board, p.net):
                 pours[p.net, names.index(p.layer)].append(_to_polygon_geom(p))
+        # A real via may land on a trace that then reaches a distant pour.
+        # Rasterize that conductor rather than teleporting the port to the pour.
+        # Do not include the pad-side fanout already integrated into mounting L.
+        for t in board.traces:
+            if (t.net, t.layer) in trace_layers and t.layer in names and t.net != gnd:
+                pours[t.net, names.index(t.layer)].append(_trace_to_polygon(t))
     rails = sorted({net for net, _ in pours})
     for (net, li), polys in sorted(pours.items()):
         geom = unary_union(polys)

@@ -41,6 +41,17 @@ def register_studies(dom):
             p.add_argument("--roughness", choices=["smooth", "hvlp", "standard_ed"])
             p.add_argument("--backdrill-to-layer")
             p.add_argument("--connector", type=Path, help="External output cable .s2p or .s4p")
+        if cmd.action == "waveform":
+            p.add_argument("--equalization", choices=["auto", "off"])
+            p.add_argument("--ctle-max-db", type=float)
+            p.add_argument("--dfe-taps", type=int)
+            p.add_argument("--dfe-limit", type=float)
+            p.add_argument("--rj-ps", type=float, help="Sampling random jitter, RMS (ps)")
+            p.add_argument("--dj-ps", type=float, help="Bounded sampling jitter, p-p (ps)")
+            p.add_argument("--eye-ber", type=float, help="Target conditional tail probability")
+        if cmd.action in ("waveform", "netlist"):
+            p.add_argument("--max-scd21-db", type=float)
+            p.add_argument("--max-sdc21-db", type=float)
         if cmd.action == "netlist":
             p.add_argument("--out-zip", type=Path, help="Write ZIP locally and omit inline archive")
         if cmd.action == "pdntarget":
@@ -60,6 +71,15 @@ def run(args, cmd, dumps, pretty):
         "fields",
         "backend",
         "rise_ps",
+        "equalization",
+        "ctle_max_db",
+        "dfe_taps",
+        "dfe_limit",
+        "rj_ps",
+        "dj_ps",
+        "eye_ber",
+        "max_scd21_db",
+        "max_sdc21_db",
         "points",
         "f_max_hz",
         "step_a",

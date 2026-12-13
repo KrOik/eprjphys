@@ -8,7 +8,9 @@ import numpy as np
 from eprjphys.core.accuracy_catalog import tags
 from eprjphys.core.intent import BoostSpec, PowerRailIntent
 
-from .gnd_return import _auto_detect_decaps
+from .decap_ports import contacts
+from .gnd_return import _auto_detect_decaps, _dielectric_between_layers
+from .mesh_25d import _board_layer_z_positions_mm
 
 
 def power_flow(rails, converters):
@@ -95,6 +97,37 @@ def multirail_flow(rails, converters):
     ], summary
 
 
+def _spreading_height(board, z, cap, fallback):
+    """Weighted plane separation; coplanar landings lack a parallel-plate gap."""
+    power = contacts(cap, "power")
+    ground = contacts(cap, "ground")
+    if not power or not ground:
+        return fallback
+    return sum(
+        wi
+        * wj
+        * (_dielectric_between_layers(board, p[0], g[0], z)[0] if p[0] != g[0] else fallback)
+        for p, wi in power
+        for g, wj in ground
+    )
+
+
+def _spreading(cap, pads, height):
+    """Energy distance from a load pad to the weighted power landings.
+
+    Polarize the same logarithmic sheet kernel as the source connection.
+    For one landing this reduces to the familiar point spreading inductance.
+    """
+    paths = contacts(cap, "power") or [(cap.power_contact or (cap.layer, cap.x_mm, cap.y_mm), 1.0)]
+
+    def kernel(a, b):
+        return 2e-7 * height * math.log1p(math.dist(a, b) / 0.2)
+
+    self_term = 0.5 * sum(wi * wj * kernel(a[1:], b[1:]) for a, wi in paths for b, wj in paths)
+    value = min(sum(w * kernel(a[1:], (p.x_mm, p.y_mm)) for a, w in paths) for p in pads)
+    return max(0.0, value - self_term)
+
+
 def evaluate_pdn_targets(
     board,
     intent,
@@ -122,6 +155,7 @@ def evaluate_pdn_targets(
     intent = intent.with_declared_loads()
     rails, flow = power_flow(intent.rails, [*intent.bucks, *intent.boosts])
     layers = [layer.name for layer in board.copper_layers()]
+    z_map = _board_layer_z_positions_mm(board, 1.6)
     results = []
     warnings = []
     dnp = {c.refdes for c in board.components if c.dnp}
@@ -177,7 +211,8 @@ def evaluate_pdn_targets(
             for cap in caps[gnd]:
                 if cap.power_net != rail.net:
                     continue
-                extra = spread(cap.x_mm, cap.y_mm)
+                gap = _spreading_height(board, z_map, cap, height)
+                extra = _spreading(cap, pads, gap)
                 loop = cap.esl_h + extra
                 admittance += 1 / (cap.esr_ohm + s * loop + 1 / (s * cap.capacitance_f))
                 ranking.append(
@@ -185,13 +220,15 @@ def evaluate_pdn_targets(
                         **cap.to_dict(),
                         total_loop_nh=loop * 1e9,
                         spreading_nh=extra * 1e9,
+                        spreading_gap_mm=gap * 1e3,
                         suggestion="move_closer"
                         if extra + cap.mounting_esl_h > loop * 0.5
                         else "check_bias_and_value",
                     )
                 )
             ranking.sort(key=lambda r: r["total_loop_nh"])
-            z = abs(1 / admittance)
+            complex_z = 1 / admittance
+            z = abs(complex_z)
             ratio = z / limit
             changes = np.flatnonzero(np.diff(np.r_[False, ratio > 1, False])).reshape(-1, 2)
             bands = [
@@ -210,6 +247,7 @@ def evaluate_pdn_targets(
                     step_a=delta,
                     frequency_hz=f.tolist(),
                     z_ohm=z.tolist(),
+                    z_ri_ohm=np.column_stack([complex_z.real, complex_z.imag]).tolist(),
                     target_ohm=limit.tolist(),
                     worst_ratio=float(max(ratio)),
                     violations=bands,
@@ -220,6 +258,7 @@ def evaluate_pdn_targets(
             )
     return dict(
         ics=results,
+        mounting_accuracy=tags("mounting_esl")["accuracy"],
         warnings=warnings,
         converters=flow,
         worst_ic_pdn_ratio=max((r["worst_ratio"] for r in results), default=None),
