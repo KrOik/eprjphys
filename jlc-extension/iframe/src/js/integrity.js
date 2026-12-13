@@ -3,6 +3,13 @@
     const esc = escapeHtml;
     const n = (v, d=2) => v == null ? '—' : Number(v).toFixed(d);
     const label = {PASS:'通过', FAIL:'未通过', INCOMPLETE:'输入不完整', DISCONNECTED:'断连', VRM_OUT_OF_REGULATION:'稳压失效'};
+    const missingFieldLabels = {
+      dc_accuracy_pct_or_v: '稳压精度',
+      ripple_mv: '纹波峰值',
+      total_tolerance: '总容差',
+      dc_tolerance: '直流容差',
+      ac_tolerance: '交流容差',
+    };
     const badge = s => EDS.VerdictBadge(s === 'PASS' ? 'pass' : s === 'INCOMPLETE' ? 'skipped' : 'fail', {label:label[s] || s});
     const metric = (key, value, unit, digits=2) => EDS.MetricAtom({label:key,value,unit,digits,compact:true,conditionsLabel:''});
     const panel = (title, html) => '<section class="pi-section"><h3>'+esc(title)+'</h3>'+html+'</section>';
@@ -103,6 +110,46 @@
           (wave.margin_pct>=0?'PASS':'FAIL') : p?.status||data.status);
         const sections=['<div class="pi-bar">'+badge(verdict)+tools.join('')+'</div>'];
         if (data.warnings.length) sections.push('<div class="pi-notes">'+data.warnings.map(esc).join('<br>')+'</div>');
+        if (data.inference && typeof data.inference === 'object') {
+          const inf = data.inference;
+          const cov = inf.coverage && typeof inf.coverage === 'object' ? inf.coverage : {};
+          const items = [];
+          if (inf.dx_mm != null) items.push('<span class="pi-inf-badge">自动细化网格 <strong>'+n(inf.dx_mm,3)+' mm</strong></span>');
+          if (Array.isArray(inf.primary_probe) && inf.primary_probe.length >= 2) {
+            items.push('<span class="pi-inf-badge">默认探针 <strong>'+esc(inf.primary_probe[0]+' · '+inf.primary_probe[1])+'</strong></span>');
+          }
+          if (cov.converters_seen != null || cov.converters_resolved != null) {
+            items.push('<span class="pi-inf-badge">转换级 <strong>'+esc((cov.converters_resolved??0)+'/'+(cov.converters_seen??0))+'</strong></span>');
+          }
+          if (cov.series_links != null) items.push('<span class="pi-inf-badge">串联支路 <strong>'+esc(String(cov.series_links))+'</strong></span>');
+          if (cov.loads != null) items.push('<span class="pi-inf-badge">负载 <strong>'+esc(String(cov.loads))+'</strong></span>');
+          if (cov.capacitors_modeled != null) {
+            const capTxt = cov.capacitors_seen != null ? (cov.capacitors_modeled+'/'+cov.capacitors_seen) : String(cov.capacitors_modeled);
+            items.push('<span class="pi-inf-badge">电容模型 <strong>'+esc(capTxt)+'</strong></span>');
+          }
+          if (cov.routed_switchers || cov.hot_branches) {
+            items.push('<span class="pi-inf-badge">开关热回路 <strong>'+esc((cov.routed_switchers??0)+' 路 / '+(cov.hot_branches??0)+' 支路')+'</strong></span>');
+          }
+          const diagHtml = inf.return_diagnostic
+            ? '<div class="pi-warn-callout">'+EDS.VerdictBadge('warn',{label:'回流连通性诊断'})+'<span>'+esc(String(inf.return_diagnostic))+'</span></div>'
+            : '';
+          if (items.length || diagHtml) {
+            sections.push('<section class="pi-section pi-inference-card"><h3>自动电源树初筛摘要</h3>'+
+              (items.length ? '<div class="pi-inf-badges">'+items.join('')+'</div>' : '')+
+              diagHtml+'</section>');
+          }
+        }
+        const curBudgetEntry = data.budgets?.[ui.probe];
+        const missingList = Array.isArray(curBudgetEntry?.missing_inputs) && curBudgetEntry.missing_inputs.length
+          ? curBudgetEntry.missing_inputs
+          : Array.from(new Set((data.budgets || []).flatMap(item => Array.isArray(item?.missing_inputs) ? item.missing_inputs : [])));
+        if (missingList.length) {
+          const labelsZh = missingList.map(k => '<span class="pi-missing-chip">'+esc(missingFieldLabels[k] || k)+'</span>').join('');
+          sections.push('<div class="pi-missing-callout">'+
+            EDS.VerdictBadge('skipped', { label: '待补容差参数' })+
+            '<span class="pi-missing-text">自动初筛未补齐以下容差输入，系统不伪造通过判定：</span>'+
+            '<span class="pi-missing-list">'+labelsZh+'</span></div>');
+        }
         const nums=[];
         if(p) nums.push(metric('最小阻抗裕量',p.margin_db,'dB'),metric('最差频点',p.worst_hz==null?null:p.worst_hz/1e6,'MHz',3));
         if(t) nums.push(metric('阶跃跌落',t[ui.bw].undershoot_mv,'mV'),metric('释放过冲',t[ui.bw].overshoot_mv,'mV'));
@@ -122,7 +169,25 @@
             dc.regulators.map(r=>[esc(r.refdes),esc(r.net),n(r.input_voltage_v,4),n(r.input_current_a,4),r.phase_currents_a.map(v=>n(v,4)).join(' / '),n(r.imbalance_mv),n(r.loss_w,4),badge(r.status)]))));
           if(dc.thermal) sections.push(panel('热平衡', '<div class="pi-nums">'+metric('峰值温度',dc.thermal.peak_c,'°C')+metric('热平衡误差',dc.thermal.heat_balance_error_w,'W',6)+dc.thermal.clamp_heat_w.map((v,i)=>metric('夹持边 '+(i+1),v,'W',4)).join('')+'</div>'));
         }
+        const hotLoops = Array.isArray(source?.hot_loops) && source.hot_loops.length
+          ? source.hot_loops
+          : (Array.isArray(source?.source?.hot_loops) ? source.source.hot_loops : []);
         if(source) {
+          if(hotLoops.length) {
+            sections.push(panel('开关换流热回路',
+              '<div class="pi-hotloops">'+
+              table(['支路 / 网络','器件引脚链','物理长度 mm','跨层过孔','分流权重'],
+                hotLoops.map(leg => {
+                  const branchPart = (leg.branch ? esc(leg.branch)+' · ' : '') + esc(leg.net || '—') +
+                    (leg.return_path ? ' <span class="pi-tag-ret">回流</span>' : '');
+                  const chain = esc(leg.start || '—') + (leg.start_pin ? '.'+esc(leg.start_pin) : '') +
+                    ' → ' + esc(leg.end || '—') + (leg.end_pin ? '.'+esc(leg.end_pin) : '');
+                  const wt = leg.weight != null && Number.isFinite(Number(leg.weight))
+                    ? (Number(leg.weight) * 100).toFixed(1) + '%' : '—';
+                  return [branchPart, chain, n(leg.length_mm, 2), String(leg.via_count ?? 0), wt];
+                })
+              )+'</div><div class="pi-hint">双击任意热回路行可在 PCB 画布中定位并高亮。</div>'));
+          }
           if(wave) sections.push('<div class="pi-grid">'+cursorBox('noise')+cursorBox('pulse')+'</div>');
           const details=wave?panel('峰值归因 · 红正蓝负','<canvas class="pi-path" width="800" height="240"></canvas><div class="pi-segments">'+
               table(['段号','层','起点 mm','终点 mm','贡献 mV'],victim.segments.map((v,i)=>[i+1,esc(v.layer),v.start.map(x=>n(x)).join(', '),v.end.map(x=>n(x)).join(', '),n(wave.segment_mv[i],5)]))+'</div>'):'';
@@ -154,6 +219,27 @@
           panel('负载阶跃',chart(t.time_us,[['电流',t.current_a]],'A',false,false,i,'µs'))+
           panel('闭环电压偏移',chart(t.time_us,[[ui.bw==='scope'?'20 MHz':'全带宽',t[ui.bw].voltage_mv]],'mV',false,false,i,'µs')));
         if(source) paint(root.querySelector('.pi-field'),null,null,source.field,ui.field);
+        if(hotLoops.length) {
+          const loopRows = root.querySelectorAll('.pi-hotloops [data-row]');
+          loopRows.forEach((row, j) => {
+            row.onclick = () => {
+              loopRows.forEach((r, k) => r.setAttribute('aria-selected', String(k === j)));
+            };
+            row.ondblclick = () => {
+              loopRows.forEach((r, k) => r.setAttribute('aria-selected', String(k === j)));
+              const leg = hotLoops[j];
+              if (!leg || !locate) return;
+              const pts = Array.isArray(leg.path_mm) ? leg.path_mm : [];
+              const mid = pts.length ? pts[Math.floor(pts.length / 2)] : null;
+              const target = { net: leg.net, refdes: leg.branch || leg.start };
+              if (Array.isArray(mid) && mid.length >= 2) {
+                target.x_mm = Number(mid[0]);
+                target.y_mm = Number(mid[1]);
+              }
+              locate(target);
+            };
+          });
+        }
         if(wave) {
           const titles=['容性','感性','共享地','合计'];
           const ts=wave.waves_mv[0].map((_,j)=>1e6*j/source.frequency_hz[0]/wave.waves_mv[0].length);

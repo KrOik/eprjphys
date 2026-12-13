@@ -442,7 +442,179 @@
     });
   }
 
+  function fmtAutoCurrent(amps) {
+    const v = Number(amps);
+    if (!Number.isFinite(v)) return '—';
+    if (v > 0 && v < 0.01) return (v * 1000).toFixed(2) + ' mA';
+    return v.toFixed(3) + ' A';
+  }
+
+  function parseProvenanceEntry(entry) {
+    if (entry && typeof entry === 'object') {
+      return {
+        subject: String(entry.subject || entry.refdes || '—'),
+        confidence: String(entry.confidence || 'medium').toLowerCase(),
+        reason: String(entry.reason || entry.basis || ''),
+      };
+    }
+    const raw = String(entry || '').trim();
+    const m = raw.match(/^(.+?)\s+\[confidence=(\w+)\]\s*(.*)$/i);
+    if (m) {
+      return { subject: m[1].trim(), confidence: m[2].toLowerCase(), reason: m[3].trim() };
+    }
+    return { subject: '—', confidence: 'medium', reason: raw };
+  }
+
+  function renderAutoPowerTreeSummary() {
+    const drawer = $('intentDrawer');
+    if (!drawer) return;
+    let container = $('autoPowerTreeSummary');
+    if (!container) {
+      container = document.createElement('details');
+      container.id = 'autoPowerTreeSummary';
+      container.className = 'intent-sec apt-summary';
+      container.open = true;
+      const grid = drawer.querySelector('.intent-grid');
+      if (grid) drawer.insertBefore(container, grid);
+      else drawer.appendChild(container);
+    }
+
+    const intent = state.intentData && typeof state.intentData === 'object' ? state.intentData : null;
+    const inference = intent && intent.analysis && typeof intent.analysis.inference === 'object'
+      ? intent.analysis.inference
+      : null;
+    const regulators = intent && Array.isArray(intent.regulators) ? intent.regulators : [];
+    const provenance = intent && Array.isArray(intent.provenance) ? intent.provenance : [];
+
+    if (!inference && regulators.length === 0) {
+      container.style.display = 'none';
+      container.innerHTML = '';
+      return;
+    }
+    container.style.display = '';
+
+    const cov = (inference && inference.coverage && typeof inference.coverage === 'object') ? inference.coverage : {};
+    const convSeen = cov.converters_seen != null ? cov.converters_seen : regulators.length;
+    const convResolved = cov.converters_resolved != null
+      ? cov.converters_resolved
+      : regulators.filter((r) => r && r.input_net).length;
+    const seriesCount = cov.series_links != null
+      ? cov.series_links
+      : (Array.isArray(intent.series_links) ? intent.series_links.length : 0);
+    const loadCount = cov.loads != null
+      ? cov.loads
+      : (Array.isArray(intent.loads) ? intent.loads.length : 0);
+    const capModeled = cov.capacitors_modeled != null
+      ? cov.capacitors_modeled
+      : Object.keys((intent.models && intent.models.capacitors) || {}).length;
+    const capLabel = cov.capacitors_seen != null ? (capModeled + '/' + cov.capacitors_seen) : String(capModeled);
+    const routedSw = cov.routed_switchers != null ? cov.routed_switchers : 0;
+    const hotBranches = cov.hot_branches != null ? cov.hot_branches : 0;
+
+    const badges = [
+      '<span class="apt-badge">转换级 <strong>' + escapeHtml(convResolved + '/' + convSeen) + '</strong></span>',
+      '<span class="apt-badge">串联支路 <strong>' + escapeHtml(String(seriesCount)) + '</strong></span>',
+      '<span class="apt-badge">负载 <strong>' + escapeHtml(String(loadCount)) + '</strong></span>',
+      '<span class="apt-badge">电容模型 <strong>' + escapeHtml(capLabel) + '</strong></span>',
+    ];
+    if (routedSw > 0 || hotBranches > 0 || (cov.switchers && cov.switchers > 0)) {
+      badges.push(
+        '<span class="apt-badge">开关热回路 <strong>' + escapeHtml(routedSw + ' 路 / ' + hotBranches + ' 支路') + '</strong></span>'
+      );
+    }
+    if (inference && Array.isArray(inference.primary_probe) && inference.primary_probe.length >= 2) {
+      badges.push(
+        '<span class="apt-badge apt-badge-accent">默认探针 <strong>' +
+        escapeHtml(inference.primary_probe[0] + ' · ' + inference.primary_probe[1]) +
+        '</strong></span>'
+      );
+    }
+
+    const kindMap = { ldo: 'LDO', switcher: '开关稳压', buck: 'Buck', boost: 'Boost' };
+    let regTableHtml = '';
+    if (regulators.length > 0) {
+      const regRows = regulators.map((r) => {
+        const ref = escapeHtml(r.refdes || '—');
+        const rawKind = String(r.kind || '').toLowerCase();
+        const kindLabel = escapeHtml(kindMap[rawKind] || (r.input_net ? (r.kind || '稳压器') : '电源输入'));
+        const pathLabel = r.input_net
+          ? (escapeHtml(r.input_net) + ' → ' + escapeHtml(r.output_net || '—'))
+          : ('输入源 → ' + escapeHtml(r.output_net || '—'));
+        const voltStr = r.voltage_v != null && Number.isFinite(Number(r.voltage_v))
+          ? Number(r.voltage_v).toFixed(2) + ' V'
+          : '—';
+        const effStr = r.efficiency_pct != null && Number.isFinite(Number(r.efficiency_pct))
+          ? Number(r.efficiency_pct).toFixed(0) + '%'
+          : (rawKind === 'ldo' ? '直通' : '—');
+        return '<tr><td>' + ref + '</td><td>' + kindLabel + '</td><td class="apt-mono">' + pathLabel +
+          '</td><td class="apt-num">' + escapeHtml(voltStr) + '</td><td class="apt-num">' + escapeHtml(effStr) + '</td></tr>';
+      }).join('');
+      regTableHtml =
+        '<div class="apt-block">' +
+          '<div class="apt-block-title">自动识别稳压级联</div>' +
+          '<table class="apt-table"><thead><tr><th>器件</th><th>类型</th><th>输入 → 输出</th><th class="apt-num">电压</th><th class="apt-num">效率</th></tr></thead>' +
+          '<tbody>' + regRows + '</tbody></table>' +
+        '</div>';
+    }
+
+    const loadFlow = inference && inference.load_flow_a && typeof inference.load_flow_a === 'object'
+      ? inference.load_flow_a
+      : null;
+    let flowTableHtml = '';
+    if (loadFlow && Object.keys(loadFlow).length > 0) {
+      const flowRows = Object.entries(loadFlow).map(([net, refMap]) => {
+        const entries = refMap && typeof refMap === 'object' ? Object.entries(refMap) : [];
+        const total = entries.reduce((sum, [, val]) => sum + (Number.isFinite(Number(val)) ? Number(val) : 0), 0);
+        const detail = entries.map(([ref, val]) => escapeHtml(ref) + ' ' + escapeHtml(fmtAutoCurrent(val))).join(' · ');
+        return '<tr><td class="apt-mono">' + escapeHtml(net) + '</td><td class="apt-num">' +
+          escapeHtml(fmtAutoCurrent(total)) + '</td><td class="apt-detail">' + (detail || '—') + '</td></tr>';
+      }).join('');
+      flowTableHtml =
+        '<div class="apt-block">' +
+          '<div class="apt-block-title">各轨下游折算电流</div>' +
+          '<table class="apt-table"><thead><tr><th>电源网络</th><th class="apt-num">折算合计</th><th>下游器件明细</th></tr></thead>' +
+          '<tbody>' + flowRows + '</tbody></table>' +
+        '</div>';
+    }
+
+    let provHtml = '';
+    if (provenance.length > 0) {
+      const confMeta = {
+        high: { cls: 'apt-conf-high', label: '高' },
+        medium: { cls: 'apt-conf-medium', label: '中' },
+        low: { cls: 'apt-conf-low', label: '低' },
+      };
+      const items = provenance.map((entry) => {
+        const parsed = parseProvenanceEntry(entry);
+        const cm = confMeta[parsed.confidence] || confMeta.medium;
+        return '<li class="apt-prov-item">' +
+          '<span class="apt-prov-subj apt-mono">' + escapeHtml(parsed.subject) + '</span>' +
+          '<span class="apt-conf ' + cm.cls + '">置信度：' + cm.label + '</span>' +
+          '<span class="apt-prov-reason">' + escapeHtml(parsed.reason || '—') + '</span>' +
+        '</li>';
+      }).join('');
+      provHtml =
+        '<details class="apt-prov">' +
+          '<summary>推断依据与置信度（' + provenance.length + ' 条）</summary>' +
+          '<ul class="apt-prov-list">' + items + '</ul>' +
+        '</details>';
+    }
+
+    const summaryTag = inference && inference.method ? '自动识别初筛' : (regulators.length + ' 级稳压');
+    container.innerHTML =
+      '<summary>' +
+        '<span>自动推断电源树与证据摘要</span>' +
+        '<span class="field-label">' + escapeHtml(summaryTag) + '</span>' +
+      '</summary>' +
+      '<div class="intent-sec-body apt-body">' +
+        '<div class="apt-badges">' + badges.join('') + '</div>' +
+        (regTableHtml || flowTableHtml ? '<div class="apt-grid">' + regTableHtml + flowTableHtml + '</div>' : '') +
+        provHtml +
+      '</div>';
+  }
+
   function renderIntentDrawer() {
+    renderAutoPowerTreeSummary();
     renderRoleEditor();
     renderDevicePowerEditor();
     updateIntentToggleLabel();
