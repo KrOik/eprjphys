@@ -122,10 +122,11 @@ def spectrum(src, harmonics):
     )
 
 
-def _flow(board, grid, net, start, end):
+def _flow(board, grid, net, start, end, start_pin=None, end_pin=None):
     mesh = grid.copper(net)
     ports = {
-        i: _contact(mesh, net, terminals(board, net, ref)) for i, ref in enumerate((start, end))
+        i: _contact(mesh, net, terminals(board, net, ref, [pin] if pin else ()))
+        for i, (ref, pin) in enumerate(((start, start_pin), (end, end_pin)))
     }
     if ports[0].island != ports[1].island:
         raise ValueError(f"DISCONNECTED hot loop on {net}")
@@ -147,17 +148,101 @@ def _flow(board, grid, net, start, end):
     return xyz[u[keep]], xyz[v[keep]], currents[keep], field.joule_power_w, field.voltage_v
 
 
+def _strip_edges(board, legs):
+    """Replay the geometry from the board, not arbitrary XYZ stored in an old YAML."""
+    from eprjphys.core.copper_paths import CopperPaths
+
+    refs = {}
+    for leg in legs:
+        refs.setdefault(leg["net"], set()).update((leg["start"], leg["end"]))
+    graphs = {net: CopperPaths(board, net, items) for net, items in refs.items()}
+    edges = {}
+    for leg in legs:
+        graph = graphs[leg["net"]]
+        now = graph.route(leg["start"], leg["end"])
+        if (
+            not now
+            or any(leg.get(k) != now[k] for k in ("start_pin", "end_pin"))
+            or not np.isclose(now["length_mm"], leg.get("length_mm", 0), atol=1e-5)
+        ):
+            raise ValueError("DISCONNECTED or stale hot loop. Regenerate the intent draft.")
+        weight = float(leg.get("weight", 1.0))
+        if not np.isfinite(weight) or weight <= 0:
+            raise ValueError("Invalid automatic hot loop weight")
+        nodes = now["path_mm"]
+        for p, q, w in zip(nodes[:-1], nodes[1:], now["widths_mm"], strict=True):
+            a, b = sorted((tuple(p), tuple(q)))
+            key = (leg["net"], a, b)
+            amps = edges.get(key, (0, 0))[0] + (weight if tuple(p) == a else -weight)
+            edges[key] = (amps, w)
+    # Shared sections carry the sum, not the sum of squared branch currents.
+    z = _board_layer_z_positions_mm(board)
+    t = {c.name: c.thickness_m or 35e-6 for c in board.copper_layers()}
+    start, end, current, widths = [], [], [], []
+    resistance = 0.0
+    for (_, p, q), (amps, w) in edges.items():
+        a = np.array([*p[:2], z[p[2]]]) * 1e-3
+        b = np.array([*q[:2], z[q[2]]]) * 1e-3
+        length = np.linalg.norm(b - a)
+        thick = t[p[2]] if p[2] == q[2] else 35e-6
+        resistance += 1.724e-8 * length / (thick * w * 1e-3) * amps**2
+        # Subdivide long straight runs before the midpoint Neumann quadrature.
+        count = max(1, int(np.ceil(length / 0.5e-3)))
+        if count + len(start) > 6000:
+            raise ValueError("Automatic hot loop exceeds local routing limits")
+        points = np.linspace(a, b, count + 1)
+        start.extend(points[:-1])
+        end.extend(points[1:])
+        current.extend([amps] * count)
+        widths.extend([w * 1e-3] * count)
+    return (np.asarray(start), np.asarray(end), np.asarray(current)), widths, resistance
+
+
 def hot_loop(board, grid, src):
-    # Each entry is a directed leg of the commutation loop, including return copper.
+    # Explicit historical {net,start,end,weight} legs keep their distributed mesh flow.
     paths = []
+    widths = []
     resistance = 0
     shared = None
+    routed = [leg for leg in src.hot_loops if "path_mm" in leg]
+    if routed:
+        strip, widths, resistance = _strip_edges(board, routed)
+        paths.append(strip)
     for leg in src.hot_loops:
-        a, b, amps, r, field_v = _flow(board, grid, leg["net"], leg["start"], leg["end"])
         weight = leg.get("weight", 1.0)
-        paths.append((a, b, amps * weight))
-        resistance += r * weight**2
-        if is_ground_net_name(leg["net"]):
+        ground = (
+            leg.get("return_path")
+            or is_ground_net_name(leg["net"])
+            or (leg["net"] in board.nets and board.nets[leg["net"]].is_ground)
+        )
+        if "path_mm" in leg and not ground:
+            continue
+        try:
+            a, b, amps, r, field_v = _flow(
+                board,
+                grid,
+                leg["net"],
+                leg["start"],
+                leg["end"],
+                leg.get("start_pin"),
+                leg.get("end_pin"),
+            )
+        except ValueError as exc:
+            if "path_mm" not in leg or not any(
+                s in str(exc).lower() for s in ("disconnect", "overlap", "no copper")
+            ):
+                raise
+            # The coarse DC return grid cannot always resolve a narrow trace. Keep
+            # the independently traced magnetic path, never a partial ground field.
+            shared = None
+            if len(routed) == len(src.hot_loops):
+                break
+            continue
+        if "path_mm" not in leg:
+            paths.append((a, b, amps * weight))
+            widths.extend([grid.dx_mm * 0.001] * len(a))
+            resistance += r * weight**2
+        if ground:
             shared = weight * field_v if shared is None else shared + weight * field_v
     if not paths:
         return None, None
@@ -168,7 +253,9 @@ def hot_loop(board, grid, src):
     # Blocked Neumann quadrature; approximate each mesh face by a strip, not a point self.
     if len(a) > 6000:
         raise ValueError("Hot loop too large. Increase dx_mm")
-    self_l = np.array([rectangular_self_h(round(d, 10), grid.dx_mm * 0.001, 35e-6) for d in length])
+    self_l = np.array(
+        [rectangular_self_h(round(d, 10), w, 35e-6) for d, w in zip(length, widths, strict=True)]
+    )
     partial = self_l @ amps**2
     for i in range(0, len(a), 256):
         sub = slice(i, i + 256)
@@ -184,10 +271,15 @@ def _xyz(t, z):
     return np.array([[*t.start_mm, z[t.layer]], [*t.end_mm, z[t.layer]]]) * 0.001
 
 
-def _scan(board, src, lines, radius, z):
+def _scan(board, src, lines, radius, z, supplies=()):
     ranking = {}
     for t in board.traces:
-        if t.net == src.net or is_ground_net_name(t.net) or is_power_net_name(t.net):
+        if (
+            t.net == src.net
+            or t.net in supplies
+            or is_ground_net_name(t.net)
+            or is_power_net_name(t.net)
+        ):
             continue
         line = LineString([t.start_mm, t.end_mm])
         distance = min(
@@ -526,7 +618,9 @@ def solve_crosstalk(board, config):
         )
         if not lines:
             raise ValueError("Switching net requires traces or copper polygons")
-        ranking, scores = _scan(board, src, lines, config.get("scan_radius_mm", 25), z)
+        ranking, scores = _scan(
+            board, src, lines, config.get("scan_radius_mm", 25), z, config.get("supply_nets", ())
+        )
         grid = BoardDiscretization(board, config.get("dx_mm", 0.5)) if src.hot_loops else None
         flow, shared = hot_loop(board, grid, src)
         harmonics = int(config.get("harmonics", 128))
@@ -565,6 +659,8 @@ def solve_crosstalk(board, config):
                 net=src.net,
                 frequency_hz=f.tolist(),
                 source=info,
+                hot_loops=src.hot_loops,
+                shared_return_resolved=shared is not None,
                 victims=victims,
                 ranking=scores,
                 field=field_map,

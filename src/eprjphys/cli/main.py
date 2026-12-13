@@ -1058,9 +1058,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     draft = dom["intent"].add_parser(
         "draft",
-        help="Draft power-intent.yaml from a netlist JSON or JLC .eprj3/.epro2 board.",
+        help="Draft power-intent.yaml from a netlist JSON, JLC project or KiCad board.",
     )
-    draft.add_argument("input_path", type=Path, help="Input netlist JSON or JLC board path.")
+    draft.add_argument("input_path", type=Path, help="Netlist JSON, JLC project or KiCad board.")
     draft.add_argument("-o", "--output", type=Path, required=True, help="Output YAML path.")
     draft.add_argument(
         "--force", action="store_true", help="Overwrite the output YAML if it already exists."

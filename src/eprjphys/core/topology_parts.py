@@ -7,6 +7,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 
+from .device_fields import device_attributes
 from .ir import BoardGeometry, Component
 from .net_classification import is_ground_like_net, is_power_or_supply_net, is_unassigned_net_name
 from .pinout import PinRecord, ProjectPinNetlist, is_auto_named_net, natural_sort_key
@@ -53,9 +54,7 @@ _BUS = re.compile(
     r"DDR|PCIE|JTAG|SWD|SWCLK|SDMMC|LVDS|QSPI)(\d*)",
     re.I,
 )
-_USB_LANE = re.compile(
-    r"(?:^|[_./-])(?:HS|U)?D_?(?:[+\-PMN]|PLUS|MINUS)\d*(?:$|[_./-])", re.I
-)
+_USB_LANE = re.compile(r"(?:^|[_./-])(?:HS|U)?D_?(?:[+\-PMN]|PLUS|MINUS)\d*(?:$|[_./-])", re.I)
 _DISPLAYPORT = re.compile(r"(?:^|[_./-])(?:E?DP)\d*_(?:AUX|TX|RX|HPD|LANE)", re.I)
 _SUPER_SPEED = re.compile(r"(?:^|[_./-])(?:SS[TR]X|SBU)\d*", re.I)
 
@@ -195,7 +194,14 @@ def fuse_parts(pinout: ProjectPinNetlist, board: BoardGeometry | None) -> dict[s
         )
         symbol = _clean(sch.symbol if sch else "")
         device = sch.device if sch else {}
-        raw_value = _clean(sch.value if sch else "", pcb.value if pcb else "")
+        properties = device_attributes(pcb.attributes) if pcb else {}
+        if any(
+            device.get(k) and properties.get(k) and device[k] != properties[k]
+            for k in ("supplier_part", "model")
+        ):
+            device = {}
+        device = {**device, **properties}
+        raw_value = _clean(pcb.value if pcb else "", sch.value if sch else "")
         model = _clean(device.get("model"), device.get("title"), symbol, raw_value)
         if not device.get("model"):
             model = re.sub(r"_C\d+(?:_\d+)?$|\.1$", "", model, flags=re.I)
@@ -222,11 +228,24 @@ def fuse_parts(pinout: ProjectPinNetlist, board: BoardGeometry | None) -> dict[s
                     net = candidates[0]
             if is_unassigned_net_name(net) or pin.no_connect:
                 net = ""
-            by_number[number] = replace(pin, net=net)
+            by_number[number] = replace(
+                pin,
+                net=net,
+                pin_name=pcb.pin_functions.get(number) or pin.pin_name if pcb else pin.pin_name,
+                electrical_type=(
+                    pcb.pin_types.get(number) or pin.electrical_type if pcb else pin.electrical_type
+                ),
+            )
         for number, net in pads[ref].items():
             if number not in by_number and number not in mapped:
                 by_number[number] = PinRecord(
-                    ref, number, net="" if is_unassigned_net_name(net) else net
+                    ref,
+                    number,
+                    net="" if is_unassigned_net_name(net) else net,
+                    pin_name=pcb.pin_functions.get(number, "") if pcb else "",
+                    electrical_type=pcb.pin_types.get(number, "unspecified")
+                    if pcb
+                    else "unspecified",
                 )
         pins = tuple(by_number[n] for n in ordered(by_number))
         kind = _role(ref, pins, f"{symbol} {value} {model} {footprint}".upper())

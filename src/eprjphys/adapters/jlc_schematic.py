@@ -833,6 +833,10 @@ def _board_pins(board: BoardGeometry) -> list[PinRecord]:
                 designator=pad.refdes,
                 pin_number=pad.pin,
                 net=pad.net or "",
+                pin_name=comp.pin_functions.get(pad.pin, "") if comp else "",
+                electrical_type=comp.pin_types.get(pad.pin, "unspecified")
+                if comp
+                else "unspecified",
                 footprint=comp.footprint if comp else "",
                 value=comp.value if comp else "",
             )
@@ -880,12 +884,23 @@ def enrich_component_fields(board, source):
     from dataclasses import replace
 
     devices = {}
-    _parse_jlc_schematic_documents(_iter_archive_record_streams(source), devices)
-    if devices:
+    pins, _, _ = _parse_jlc_schematic_documents(_iter_archive_record_streams(source), devices)
+    names: dict[str, dict[str, str]] = {}
+    types: dict[str, dict[str, str]] = {}
+    for pin in pins:
+        if pin.no_connect:
+            continue
+        if pin.pin_name:
+            names.setdefault(pin.designator, {})[pin.pin_number] = pin.pin_name
+        if pin.electrical_type != "unspecified":
+            types.setdefault(pin.designator, {})[pin.pin_number] = pin.electrical_type
+    if devices or names or types:
         board.components = [
             replace(
                 part,
                 attributes=devices.get(part.refdes, {}) | part.attributes,
+                pin_functions=names.get(part.refdes, {}) | part.pin_functions,
+                pin_types=types.get(part.refdes, {}) | part.pin_types,
                 value=part.value or devices.get(part.refdes, {}).get("value", ""),
             )
             for part in board.components

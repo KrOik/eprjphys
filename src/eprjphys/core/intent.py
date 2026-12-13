@@ -402,6 +402,12 @@ class PowerIntent:
     bucks: list[BuckSpec] = field(default_factory=list)
     boosts: list[BoostSpec] = field(default_factory=list)
 
+    @property
+    def auto_inferred(self) -> bool:
+        """True only for an offline draft, not for ordinary v0.1/v0.2 user declarations."""
+        inference = self.analysis.get("inference")
+        return isinstance(inference, dict) and inference.get("method") == "auto_power_v1"
+
     def unconfirmed_count(self) -> int:
         return sum(
             1
@@ -443,6 +449,15 @@ class PowerIntent:
                 load_refs=sorted(set(rail.load_refs) | set(declared)),
                 sink_currents=declared,
             )
+        if self.auto_inferred:
+            # Reflected converter and series currents are a projection, not independent sinks.
+            for net, flow in self.analysis["inference"].get("load_flow_a", {}).items():
+                rail = rails.get(net)
+                if rail is not None and not rail.confirmed:
+                    sinks = {**flow, **rail.sink_currents}
+                    rails[net] = replace(
+                        rail, max_current_a=sum(sinks.values()) or None, sink_currents=sinks
+                    )
         bucks = list(self.bucks)
         boosts = list(self.boosts)
         explicit_outputs = {c.output_net for c in (*bucks, *boosts)}
@@ -642,6 +657,41 @@ def draft_power_intent_from_netlist(
     )
 
 
+def _attach_power_tree(intent, board, parts):
+    from .power_draft import infer_power
+
+    plan = infer_power(board, parts)
+    existing = {r.net: r for r in intent.rails}
+    for row in plan.rails:
+        net = row["net"]
+        previous = existing.get(net)
+        if previous and previous.role_source in {"schematic", "pcb_topology"}:
+            row["role_source"] = previous.role_source
+        existing[net] = PowerRailIntent(**row)
+    intent.rails = [existing[n] for n in sorted(existing)]
+    intent.ground_nets = sorted(set(intent.ground_nets) | set(plan.ground_nets))
+    intent.regulators = [RegulatorIntent(**r) for r in plan.regulators]
+    intent.loads = [LoadGroupIntent(**r) for r in plan.loads]
+    intent.series_links = [SeriesLinkIntent(**r) for r in plan.series_links]
+    intent.analysis = plan.analysis
+    intent.models = plan.models
+    intent.provenance = plan.provenance
+    return intent
+
+
+def draft_power_intent_from_pinout(pinout: ProjectPinNetlist) -> PowerIntent:
+    """Draft from a named schematic, without pretending to know physical copper routes."""
+    from .topology_parts import fuse_parts
+
+    parts = fuse_parts(pinout, None)
+    mapping = {}
+    for part in parts.values():
+        for pin in part.pins:
+            if pin.net and not pin.no_connect:
+                mapping.setdefault(pin.net, []).append(part.ref)
+    return _attach_power_tree(draft_power_intent_from_netlist(mapping), None, parts)
+
+
 def draft_power_intent_from_board(
     board: BoardGeometry,
     ambient_temp_c: float = 25.0,
@@ -667,10 +717,11 @@ def draft_power_intent_from_board(
             net_to_refs[net] = []
 
     intent = draft_power_intent_from_netlist(net_to_refs, ambient_temp_c=ambient_temp_c)
-    if intent.rails and board.pads:
+    if board.pads:
         from .topology import refine_draft_boundaries
 
-        refine_draft_boundaries(board, intent, pinout)
+        parts = refine_draft_boundaries(board, intent, pinout)
+        _attach_power_tree(intent, board, parts)
 
     # Auto-draft candidate power/active devices attached to power rails with matched 2R templates.
     power_attached_refs: set[str] = set()

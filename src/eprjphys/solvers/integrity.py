@@ -51,9 +51,7 @@ def _draft(board, config):
             refs = net_refs[cand_net]
             rail = draft.get_rail(cand_net)
             cand_g = (
-                config.get("ground_net")
-                or (rail.return_gnd_net if rail else None)
-                or default_g
+                config.get("ground_net") or (rail.return_gnd_net if rail else None) or default_g
             )
             gnd_refs = set(net_refs.get(cand_g, ()))
             if config.get("source_ref"):
@@ -151,9 +149,66 @@ def _ripple(noise, profile, config, load):
     return values
 
 
+def _input_probe(intent, cfg, inference, warnings):
+    """Expose e.g. the LDO input as a preview load without also solving its children."""
+    if any(x.confirmed for x in (*intent.regulators, *intent.loads, *intent.series_links)):
+        return
+    net, ref = cfg.get("net"), cfg.get("load_ref")
+    flows = inference.get("load_flow_a") or {}
+    if ref and not net:
+        matches = [n for n, row in flows.items() if ref in row]
+        if len(matches) == 1:
+            net = cfg["net"] = matches[0]
+    if not net or any(x.net == net and (not ref or x.refdes == ref) for x in intent.loads):
+        return
+    stages = [*intent.regulators, *intent.series_links]
+    boundary = {x.refdes for x in stages if x.input_net == net}
+    projected = {k: v for k, v in flows.get(net, {}).items() if k in boundary and v > 0}
+    rail = intent.get_rail(net)
+    if not projected or not rail or (ref and ref not in projected):
+        return
+    # Preserve the rest of the tree, including sister loads on the same rail.
+    downstream = {x.output_net for x in stages if x.input_net == net}
+    for _ in stages:
+        downstream.update(x.output_net for x in stages if x.input_net in downstream)
+    intent.regulators = [x for x in intent.regulators if x.output_net not in downstream]
+    intent.series_links = [x for x in intent.series_links if x.output_net not in downstream]
+    intent.loads = [x for x in intent.loads if x.net not in downstream]
+    intent.rails = [x for x in intent.rails if x.net not in downstream]
+    for item, amps in projected.items():
+        intent.loads.append(
+            LoadGroupIntent(
+                item,
+                net,
+                amps,
+                ground_net=rail.return_gnd_net or "GND",
+                load_step=LoadStep(0.5 * amps, 5 * amps),
+            )
+        )
+    warnings.append("输入探针使用草稿折算的下游电流及 50% 阶跃，未重复加载后级。")
+
+
 def analyze(board, action, intent=None, config=None):
-    intent = deepcopy(intent or PowerIntent())
+    if intent is None:
+        auto = draft_power_intent_from_board(board)
+        # Preserve explicit one-rail preview overrides and the legacy no-pin fallback.
+        if (
+            auto.regulators
+            and (auto.loads or action == "crosstalk")
+            and not (config or {}).get("source_ref")
+        ):
+            intent = auto
+        else:
+            intent = PowerIntent(models=auto.models)
+    intent = deepcopy(intent)
     cfg = {**intent.analysis, **(config or {})}
+    inferred = intent.auto_inferred and bool(
+        intent.regulators and (intent.loads or action == "crosstalk")
+    )
+    inference = cfg.pop("inference", {}) if inferred else {}
+    explicit_switch = bool((config or {}).get("switchers") or cfg.get("switch_net"))
+    if cfg.get("switch_net") and not (config or {}).get("switchers"):
+        cfg.pop("switchers", None)
     cfg.pop("intent", None)
     board = apply_materials(board, cfg)
     metrics = {}
@@ -162,9 +217,47 @@ def analyze(board, action, intent=None, config=None):
     mode = "scope" if cfg.get("scope_20mhz") else "full"
     result["bandwidth"] = mode
     noise = {}
+    if inferred:
+        result["inference"] = inference
+        cfg.setdefault("infer_supply_pins", True)
+        warnings.append("自动推断的电源拓扑、负载与器件参数仅供初筛，请逐项核对。")
+        if action == "crosstalk" and not cfg.get("switchers") and not explicit_switch:
+            warnings.append("未识别到可追踪的开关节点，未以普通直流轨冒充开关源。")
+            result.update(status="INCOMPLETE", noise=dict(preview=True, sources=[]))
+            return result
+        # A user-provided net or probe always outranks the suggested operating point.
+        if not explicit_switch:
+            cfg.setdefault("supply_nets", [rail.net for rail in intent.rails])
+        if action != "crosstalk":
+            if not cfg.get("net") and not cfg.get("load_ref"):
+                probe = inference.get("primary_probe")
+                if probe in ([load.net, load.refdes] for load in intent.loads):
+                    cfg["net"], cfg["load_ref"] = probe
+            else:
+                _input_probe(intent, cfg, inference, warnings)
+        for entry in intent.loads:
+            if (
+                cfg.get("net", entry.net) == entry.net
+                and cfg.get("load_ref", entry.refdes) == entry.refdes
+                and cfg.get("current_a") is not None
+                and not entry.confirmed
+            ):
+                entry.current_a = float(cfg["current_a"])
+        for reg in intent.regulators:
+            if cfg.get("net") == reg.output_net and cfg.get("voltage_v") and not reg.confirmed:
+                reg.voltage_v = float(cfg["voltage_v"])
     if action == "crosstalk" or (action == "margins" and cfg.get("switchers")):
         _track("switcher_noise")
         noise = result["noise"] = solve_crosstalk(board, cfg)
+        if inferred and not explicit_switch:
+            noise["preview"] = True
+            if any(not source.get("hot_loops") for source in noise["sources"]):
+                warnings.append("部分开关源未形成闭合铜路径，仅采用默认回路寄生参数预览。")
+            if any(
+                source.get("hot_loops") and not source.get("shared_return_resolved")
+                for source in noise["sources"]
+            ):
+                warnings.append("部分回流铜路径未能在直流网格上解析，未计入其共地耦合。")
         margins = [
             v[state][mode]["margin_pct"]
             for item in noise["sources"]
@@ -172,7 +265,11 @@ def analyze(board, action, intent=None, config=None):
             for state in ("high", "low")
         ]
         if noise["preview"]:
-            warnings.append("采用示例开关参数，仅供预览。")
+            warnings.append(
+                "开关源由电源树推断，请核对回路、频率及边沿参数。"
+                if inferred and not explicit_switch
+                else "采用示例开关参数，仅供预览。"
+            )
         elif any(
             not item["victims"] or any(not v["connected"] for v in item["victims"])
             for item in noise["sources"]
@@ -221,8 +318,10 @@ def analyze(board, action, intent=None, config=None):
                     warnings.append(
                         f"草稿网络 {rail.net} 缺少焊盘 {', '.join(sorted(missing))}，已跳过。"
                     )
-                elif not rail.source_refs and not cfg.get("source_ref") and (
-                    rail.load_refs or rail.sink_currents
+                elif (
+                    not rail.source_refs
+                    and not cfg.get("source_ref")
+                    and (rail.load_refs or rail.sink_currents)
                 ):
                     warnings.append(f"草稿网络 {rail.net} 未识别到供电端，已跳过。")
                 else:
@@ -235,12 +334,7 @@ def analyze(board, action, intent=None, config=None):
             if not cfg.get("source_ref"):
                 intent.rails = [r for r in intent.rails if r.source_refs]
         for rail in intent.rails:
-            g = (
-                cfg.get("ground_net")
-                or rail.return_gnd_net
-                or intent.primary_ground_net()
-                or "GND"
-            )
+            g = cfg.get("ground_net") or rail.return_gnd_net or intent.primary_ground_net() or "GND"
             gnd_refs = set(refs.get(g, ()))
             if (
                 not cfg.get("source_ref")
@@ -248,9 +342,7 @@ def analyze(board, action, intent=None, config=None):
                 and len(rail.source_refs) > 1
             ):
                 grounded_srcs = [s for s in rail.source_refs if s in gnd_refs]
-                rail.source_refs = [
-                    grounded_srcs[0] if grounded_srcs else rail.source_refs[0]
-                ]
+                rail.source_refs = [grounded_srcs[0] if grounded_srcs else rail.source_refs[0]]
             if not cfg.get("load_ref") and rail.load_refs:
                 grounded_loads = [r for r in rail.load_refs if r in gnd_refs]
                 if grounded_loads:
@@ -258,9 +350,7 @@ def analyze(board, action, intent=None, config=None):
                     if rail.sink_weights:
                         kept = set(grounded_loads)
                         rail.sink_weights = {
-                            k: v
-                            for k, v in rail.sink_weights.items()
-                            if k.split(".", 1)[0] in kept
+                            k: v for k, v in rail.sink_weights.items() if k.split(".", 1)[0] in kept
                         }
         if (
             not cfg.get("net")
@@ -329,7 +419,7 @@ def analyze(board, action, intent=None, config=None):
     driven_nets = {r.output_net for r in [*intent.regulators, *intent.series_links]}
     loaded_nets = {x.net for x in intent.loads}
     for rail in intent.rails:
-        if rail.confirmed:
+        if rail.confirmed or (inferred and rail.net in driven_nets):
             continue
         has_rail_loads = bool(rail.load_refs or rail.sink_currents) and rail.net not in loaded_nets
         if (
@@ -367,12 +457,19 @@ def analyze(board, action, intent=None, config=None):
     intent.loads = loads
     intent.rails = [r for r in intent.rails if r.net in {item.net for item in loads}]
     dx = float(cfg.get("dx_mm", 0.5))
-    if "dx_mm" not in cfg and (draft or legacy_preview):
+    draft_preview = inferred and not any(
+        obj.confirmed for obj in (*intent.regulators, *intent.loads, *intent.series_links)
+    )
+    if "dx_mm" not in cfg and (draft or legacy_preview or draft_preview):
         bbox = board.bounding_box_mm()
         if bbox is not None:
             area_mm2 = max(1.0, (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]))
             n_cu = max(1, len(board.copper_layers()))
-            if (area_mm2 / (dx * dx)) * n_cu > 10_000.0:
+            if draft_preview:
+                # A coarse 0.5 mm grid disconnects common MCU neck-downs. Respect the
+                # explicit setting, and bound the automatic refinement on large boards.
+                dx = max(0.2, round(math.sqrt(area_mm2 * n_cu / 100_000.0), 3))
+            elif (area_mm2 / (dx * dx)) * n_cu > 10_000.0:
                 dx = max(dx, round(math.sqrt(area_mm2 * n_cu / 10_000.0), 3))
     while True:
         try:
@@ -383,11 +480,13 @@ def analyze(board, action, intent=None, config=None):
                 raise
             dx = round(dx * 1.25, 4)
     solve_cfg = cfg if "dx_mm" in cfg else {**cfg, "dx_mm": dx}
+    if inferred:
+        result["inference"] = {**inference, "dx_mm": dx}
     _track("power_tree")
     try:
         dc, fields, temp = solve_power_tree(board, intent, grid=grid, **solve_cfg)
     except ValueError as exc:
-        if not (draft or legacy_preview) or not (
+        if not (draft or legacy_preview or (draft_preview and "ideal_return" not in cfg)) or not (
             "disconnect" in str(exc).lower() or "return" in str(exc)
         ):
             if "disconnect" in str(exc).lower() or "VRM_OUT_OF_REGULATION" in str(exc):
@@ -414,10 +513,10 @@ def analyze(board, action, intent=None, config=None):
                 board, intent, grid=grid, **{**solve_cfg, "ideal_return": True}
             )
             warnings.append("地回路断连，仅预览理想回流下的供电侧响应。")
+            if inferred:
+                result["inference"]["return_diagnostic"] = str(exc)
         except ValueError as retry_exc:
-            if "disconnect" in str(retry_exc).lower() or "VRM_OUT_OF_REGULATION" in str(
-                retry_exc
-            ):
+            if "disconnect" in str(retry_exc).lower() or "VRM_OUT_OF_REGULATION" in str(retry_exc):
                 status = (
                     "VRM_OUT_OF_REGULATION"
                     if "VRM_OUT_OF_REGULATION" in str(retry_exc)
@@ -544,6 +643,19 @@ def analyze(board, action, intent=None, config=None):
                     profile.get("transient", {}).get(bw),
                     valid,
                 )
+            if draft_preview:
+                # Do not fabricate a pass margin, a setpoint accuracy, or zero input ripple.
+                budget["missing_inputs"] = [
+                    name
+                    for name, value in (
+                        ("dc_accuracy_pct_or_v", accuracy),
+                        ("ripple_mv", ripple),
+                        ("total_tolerance", load.total_tolerance),
+                        ("dc_tolerance", load.dc_tolerance),
+                        ("ac_tolerance", load.ac_tolerance),
+                    )
+                    if value is None
+                ]
             result["budgets"].append(budget)
             verdicts.append(budget[mode]["status"])
         else:

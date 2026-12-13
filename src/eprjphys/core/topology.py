@@ -733,8 +733,9 @@ def _power_tree(parts, classes, supply, shunts, intent):
 
 def refine_draft_boundaries(
     board: BoardGeometry, draft: PowerIntent, pinout: ProjectPinNetlist | None
-) -> None:
+) -> dict:
     """Reuse only the power-tree stage, without building signal paths or a UI graph."""
+    from_schematic = pinout is not None and pinout.source_kind != "pcb_pad_fallback"
     if pinout is None:
         from .pinout import build_project_pin_netlist
 
@@ -776,7 +777,8 @@ def refine_draft_boundaries(
         rail.source_refs = [source]
         rail.load_refs = onboard
         rail.optional_load_refs = optional
-        rail.role_source = "schematic" if outputs else "pcb_topology"
+        rail.role_source = "schematic" if outputs and from_schematic else "pcb_topology"
+    return parts
 
 
 def _nodes(parts, classes, mates, shunts, power):

@@ -1,53 +1,21 @@
 """Package-level MLCC estimates. A measured c_at_bias (farads) takes precedence."""
 
 import math
-import re
 
 from .ir import Component
+from .passive_fields import assumed_rating, bias_factor, capacitor_fields
 
 
 def capacitor_properties(comp: Component):
-    attrs = comp.attributes
-    text = " ".join([comp.value, comp.part_class, *map(str, attrs.values())])
-    voltage = re.search(r"(?i)(\d+(?:\.\d+)?)\s*V(?:DC)?\b", text)
-    rating = float(voltage[1]) if voltage else None
-    if rating is None:
-        for key, v in attrs.items():
-            if key.lower().replace(" ", "_") in (
-                "rated_voltage",
-                "rated_voltage_v",
-                "voltage",
-                "耐压",
-            ) and re.fullmatch(r"\d+(\.\d+)?", str(v)):
-                rating = float(v)
-    material = re.search("C0G|NP0|X[57]R|Y5V|polymer|tantal|聚合物|钽", text, re.I)
-    package = re.search(
-        "0201|0402|0603|0805|1206|1210",
-        " ".join([comp.footprint_name, comp.footprint, attrs.get("package", "")]),
-    )
-    return (
-        material[0].upper() if material else "unknown",
-        rating or None,
-        package[0] if package else "unknown",
-    )
+    cap = capacitor_fields(comp)
+    return cap.dielectric, cap.rated, cap.package
 
 
 def derate_capacitor(comp, nominal_f, voltage_v, c_at_bias=None):
     kind, rating, size = capacitor_properties(comp)
     bias = abs(voltage_v)
-    rated = rating or next(
-        (x for x in (2.5, 4, 6.3, 10, 16, 25, 50, 100) if x >= bias * 1.8), bias * 1.8
-    )
-    depth = {
-        "0201": 0.88,
-        "0402": 0.80,
-        "0603": 0.70,
-        "0805": 0.58,
-        "1206": 0.48,
-        "1210": 0.40,
-    }.get(size, 0.7)
-    scale = {"X5R": 1.05, "X7R": 0.9, "Y5V": 1.3}.get(kind, 0.0)
-    fraction = 1 - min(0.95, depth * scale * min(bias / rated, 1) ** 1.25)
+    rated = rating or assumed_rating(bias)
+    fraction = bias_factor(kind, size, bias / rated)
     effective = float(c_at_bias) if c_at_bias is not None else nominal_f * fraction
     if nominal_f <= 0 or effective <= 0 or not math.isfinite(effective):
         raise ValueError("Capacitance must be finite and positive")

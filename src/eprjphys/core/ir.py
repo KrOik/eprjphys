@@ -141,6 +141,9 @@ class Component:
     footprint_graphics: tuple[FootprintGraphic, ...] = ()
     attributes: dict[str, str] = field(default_factory=dict, hash=False)
     dnp: bool = False
+    # Pin metadata is separate from searchable supplier attributes and physical nets.
+    pin_functions: dict[str, str] = field(default_factory=dict, hash=False, repr=False)
+    pin_types: dict[str, str] = field(default_factory=dict, hash=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -324,3 +327,30 @@ class BoardGeometry:
         if not xs:
             return None
         return (min(xs), min(ys), max(xs), max(ys))
+
+
+def copper_layer_z_mm(
+    board: BoardGeometry,
+    default_board_thickness_mm: float = 1.6,
+) -> dict[str, float]:
+    """Compute copper layer Z center coordinates (mm) from BoardGeometry stackup."""
+    ordered = sorted(board.stackup, key=lambda item: item.index)
+    copper_layers = [layer for layer in ordered if layer.kind == "copper"]
+    has_dielectrics = any(layer.kind != "copper" for layer in ordered)
+
+    if not copper_layers:
+        return {}
+    if not has_dielectrics:
+        if len(copper_layers) == 1:
+            return {copper_layers[0].name: 0.0}
+        step = default_board_thickness_mm / float(len(copper_layers) - 1)
+        return {layer.name: i * step for i, layer in enumerate(copper_layers)}
+
+    z_cursor_mm = 0.0
+    z_map: dict[str, float] = {}
+    for layer in ordered:
+        t_mm = layer.thickness_m * 1.0e3
+        if layer.kind == "copper":
+            z_map[layer.name] = z_cursor_mm + 0.5 * t_mm
+        z_cursor_mm += t_mm
+    return z_map

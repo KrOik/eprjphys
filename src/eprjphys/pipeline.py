@@ -300,22 +300,21 @@ def compute_geometry_hash(board: BoardGeometry) -> str:
 def _path_signature(board_path: Path) -> tuple[str, int, int, int]:
     """Return `(resolved_path, max_mtime_ns, total_size, file_count)` for cache invalidation."""
     resolved = board_path.resolve()
-    if resolved.is_file() and resolved.suffix.lower()==".eprj3":
+    if resolved.is_file() and resolved.suffix.lower() == ".eprj3":
         resolved = resolved.parent
     if resolved.is_file():
         st = resolved.stat()
-        if resolved.suffix in {".kicad_pcb", ".kicad_pro"}:
-            peer = resolved.with_suffix(
-                ".kicad_pro" if resolved.suffix == ".kicad_pcb" else ".kicad_pcb"
+        if resolved.suffix.lower() in {".kicad_pcb", ".kicad_pro"}:
+            peers = [
+                resolved.with_suffix(ext) for ext in (".kicad_pcb", ".kicad_pro", ".kicad_sch")
+            ]
+            stats = [peer.stat() for peer in peers if peer.is_file()]
+            return (
+                str(resolved),
+                max(s.st_mtime_ns for s in stats),
+                sum(s.st_size for s in stats),
+                len(stats),
             )
-            if peer.is_file():
-                other = peer.stat()
-                return (
-                    str(resolved),
-                    max(st.st_mtime_ns, other.st_mtime_ns),
-                    st.st_size + other.st_size,
-                    2,
-                )
         return (str(resolved), int(st.st_mtime_ns), int(st.st_size), 1)
     if resolved.is_dir():
         max_mtime = int(resolved.stat().st_mtime_ns)
@@ -3599,12 +3598,19 @@ def run_draft_intent(input_path: Path, output_yaml: Path) -> dict[str, Any]:
         net_map = json.loads(input_path.read_text(encoding="utf-8"))
         if not isinstance(net_map, dict):
             raise ValueError("Netlist JSON must map net names to lists of component designators.")
-        intent = draft_power_intent_from_netlist(net_map)
-        source_kind = "netlist_json"
+        if isinstance(net_map.get("components"), dict) or "primitive_pins" in net_map:
+            from eprjphys.adapters.jlc_schematic import extract_pinout_from_eda_netlist
+            from eprjphys.core.intent import draft_power_intent_from_pinout
+
+            intent = draft_power_intent_from_pinout(extract_pinout_from_eda_netlist(net_map))
+            source_kind = "jlc_eda_netlist"
+        else:
+            intent = draft_power_intent_from_netlist(net_map)
+            source_kind = "netlist_json"
     else:
         board = load_board_cached(input_path)
         intent = draft_project_intent(board, input_path)
-        source_kind = "jlc_board"
+        source_kind = "kicad_board" if board.source_eda.startswith("kicad") else "jlc_board"
 
     dump_power_intent(intent, output_yaml)
     return compact_value(
@@ -3612,6 +3618,7 @@ def run_draft_intent(input_path: Path, output_yaml: Path) -> dict[str, Any]:
             "source_kind": source_kind,
             "output": normalize_path_str(output_yaml),
             "rails_drafted": len(intent.rails),
+            "inference_coverage": intent.analysis.get("inference", {}).get("coverage"),
             "ground_nets": sorted(intent.ground_nets),
             "unconfirmed_count": intent.unconfirmed_count(),
         },

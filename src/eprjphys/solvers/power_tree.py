@@ -7,6 +7,7 @@ import numpy as np
 
 from eprjphys.core.intent import LoadGroupIntent, PhasePinSpec, PinGroup, RegulatorIntent
 from eprjphys.core.ir import ThermalEdgeClamp, ViaPlatingRule
+from eprjphys.core.power_components import supply_contacts
 from eprjphys.core.spice_passive import DiodeModel, parse_spice
 
 from .dc_ir_core import resolve_board_terminals
@@ -67,6 +68,10 @@ def tree_entries(board, intent, *, unconfirmed_current_a: float | None = None):
     loads = list(intent.loads)
     driven = {r.output_net for r in [*regs, *intent.series_links]}
     for rail in intent.rails:
+        # Inferred rails mirror the v0.2 tree for older screens. Its inputs are
+        # already in the branch equations; injecting them again doubles the load.
+        if intent.auto_inferred and regs and loads and not rail.confirmed:
+            continue
         g = rail.return_gnd_net or intent.primary_ground_net() or "GND"
         if rail.net not in driven and rail.source_refs and rail.nominal_voltage_v:
             regs.append(
@@ -124,12 +129,14 @@ def solve_power_tree(board, intent, *, dx_mm=0.5, grid=None, ideal_return=False,
     grid = grid or BoardDiscretization(board, dx_mm)
     ports = []
     registry = {}
+    contacts = supply_contacts(board) if intent.auto_inferred else {}
     refs = set()
     tied = set()
 
     def port(net, ref, pins=(), ground=False):
         if ground and ideal_return:
             return -1
+        pins = pins or contacts.get((ref, net), ())
         terms = terminals(board, net, ref, pins, options.get("large_pad_as_copper", False))
         key = net, tuple(t.name for t in terms)
         if key not in registry:
@@ -196,7 +203,8 @@ def solve_power_tree(board, intent, *, dx_mm=0.5, grid=None, ideal_return=False,
     sinks = []
     for load in loads:
         for group in load.pin_groups or [PinGroup([], load.current_a)]:
-            terms = terminals(board, load.net, load.refdes, group.pins)
+            pins = group.pins or contacts.get((load.refdes, load.net), ())
+            terms = terminals(board, load.net, load.refdes, pins)
             for t in terms:
                 i = port(load.net, load.refdes, [t.name])
                 g = port(load.ground_net, load.refdes, group.ground_pins, True)

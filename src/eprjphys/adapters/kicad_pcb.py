@@ -559,6 +559,66 @@ def _project_data(board, root, path):
     ]
 
 
+
+def _schematic_fields(board: BoardGeometry, path: Path) -> None:
+    """Read only the matched local sheet; never follow embedded paths or infer PCB nets."""
+    from dataclasses import replace
+
+    from .device_fields import _device_attributes
+
+    if not path.is_file():
+        return
+    try:
+        parsed = parse_sexpr(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        board.parse_warnings.append("Cannot read optional KiCad schematic; using PCB properties.")
+        return
+    root = next((n for n in parsed if _head(n) == "kicad_sch"), [])
+    libs = {
+        s[1]: s
+        for s in _children(_child(root, "lib_symbols") or [], "symbol")
+        if len(s) > 1 and isinstance(s[1], str)
+    }
+    parts = {c.refdes: c for c in board.components}
+    for symbol in _children(root, "symbol"):
+        props = {a[0]: a[1] for p in _children(symbol, "property") if len(a := _atoms(p)) >= 2}
+        ref = props.get("Reference")
+        comp = parts.get(ref)
+        if not comp:
+            continue
+        # A stale schematic must not overwrite a changed PCB part.
+        attrs = _device_attributes(props)
+        pcb = _device_attributes(comp.attributes)
+        if any(
+            pcb.get(k) and attrs.get(k) and pcb[k] != attrs[k]
+            for k in ("model", "supplier_part", "value")
+        ):
+            continue
+        key = _child_str(symbol, "lib_id") or ""
+        lib = libs.get(key, [])
+        unit = _child_str(symbol, "unit") or "1"
+        names, types = {}, {}
+        for sub in [lib, *_children(lib, "symbol")]:
+            tag = next(iter(_atoms(sub)), "")
+            match = re.search(r"_(\d+)_\d+$", tag)
+            if match and match[1] not in {"0", unit}:
+                continue
+            for pin in _children(sub, "pin"):
+                number = _child_str(pin, "number")
+                if number:
+                    names[number] = _child_str(pin, "name") or ""
+                    types[number] = next(iter(_atoms(pin)), "unspecified")
+        parts[ref] = replace(
+            comp,
+            value=comp.value or attrs.get("value", ""),
+            attributes={**attrs, **pcb, **comp.attributes},
+            pin_functions=names | comp.pin_functions,
+            pin_types=types | comp.pin_types,
+            dnp=comp.dnp or _child_str(symbol, "dnp") == "yes",
+        )
+    board.components = [parts[comp.refdes] for comp in board.components]
+
+
 def load_kicad_board(path: Path | str, *, variant: str | None = None) -> BoardGeometry:
     """Load a KiCad 6/7/8 `.kicad_pcb` (or `.kicad_pro` / project dir) as `BoardGeometry`."""
     target = Path(path)
@@ -571,6 +631,7 @@ def load_kicad_board(path: Path | str, *, variant: str | None = None) -> BoardGe
     if not isinstance(root, list):
         raise ValueError(f"{source.name} is not a KiCad board: missing (kicad_pcb ...) root")
     board = _assemble_kicad_board(root, name=source.stem)
+    _schematic_fields(board, source.with_suffix(".kicad_sch"))
     _project_data(board, root, source.with_suffix(".kicad_pro"))
     return board.assembly(variant) if variant else board
 
@@ -746,8 +807,18 @@ def _parse_footprint(
     lib_id = fp[1] if len(fp) > 1 and isinstance(fp[1], str) else ""
     refdes = _footprint_text(fp, "reference") or f"FP{index + 1}"
     uuid = _child_str(fp, "uuid") or _child_str(fp, "tstamp") or f"fp_{index}"
+
+    def pin_metadata(key):
+        return {
+            a[0]: value
+            for pad in _children(fp, "pad")
+            if (a := _atoms(pad)) and (value := _child_str(pad, key))
+        }
+
     components.append(
         Component(
+            pin_functions=pin_metadata("pinfunction"),
+            pin_types=pin_metadata("pintype"),
             refdes=refdes,
             component_id=uuid,
             layer=side_cu,

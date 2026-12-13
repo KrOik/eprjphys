@@ -628,26 +628,9 @@ def _board_layer_z_positions_mm(
     default_board_thickness_mm: float = 1.6,
 ) -> dict[str, float]:
     """Compute copper layer Z center coordinates (mm) from BoardGeometry stackup."""
-    ordered = sorted(board.stackup, key=lambda item: item.index)
-    copper_layers = [layer for layer in ordered if layer.kind == "copper"]
-    has_dielectrics = any(layer.kind != "copper" for layer in ordered)
+    from eprjphys.core.ir import copper_layer_z_mm
 
-    if not copper_layers:
-        return {}
-    if not has_dielectrics:
-        if len(copper_layers) == 1:
-            return {copper_layers[0].name: 0.0}
-        step = default_board_thickness_mm / float(len(copper_layers) - 1)
-        return {layer.name: i * step for i, layer in enumerate(copper_layers)}
-
-    z_cursor_mm = 0.0
-    z_map: dict[str, float] = {}
-    for layer in ordered:
-        t_mm = layer.thickness_m * 1.0e3
-        if layer.kind == "copper":
-            z_map[layer.name] = z_cursor_mm + 0.5 * t_mm
-        z_cursor_mm += t_mm
-    return z_map
+    return copper_layer_z_mm(board, default_board_thickness_mm)
 
 
 def _is_multilayer_pad(pad: Pad, layer_idx_map: Mapping[str, int]) -> bool:

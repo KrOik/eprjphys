@@ -7,6 +7,7 @@ from scipy.spatial import cKDTree
 
 from eprjphys.core.capacitor_derating import resolve_capacitor_derating
 from eprjphys.core.component_models import CapacitorModelSpec
+from eprjphys.core.power_components import supply_contacts
 from eprjphys.core.spice_passive import parse_spice
 from eprjphys.core.touchstone import parse_touchstone
 
@@ -218,10 +219,12 @@ def sweep(
     s = 2j * np.pi * f
     gnd = load.ground_net
     ideal = dc["ideal_return"]
+    contacts = supply_contacts(board) if config.get("infer_supply_pins") else {}
 
     def contact(net, ref, pins=()):
         if ideal and net == gnd:
             return None
+        pins = pins or contacts.get((ref, net), ())
         return _contact(grid.copper(net), net, terminals(board, net, ref, pins))
 
     def pair(net, ref, pins=(), negative=()):
@@ -264,6 +267,8 @@ def sweep(
         for ref in sorted(set(refs.get(net, [])) & set(refs.get(gnd, []))):
             spec = models.get("capacitors", {}).get(ref)
             comp = values.get(ref)
+            if comp is not None and comp.dnp:
+                continue
             if spec is None:
                 if not ref.upper().startswith("C") or comp is None:
                     continue

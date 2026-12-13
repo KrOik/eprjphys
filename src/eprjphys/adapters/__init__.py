@@ -54,6 +54,8 @@ def load_board(path: Path | str) -> BoardGeometry:
         if not has_jlc:
             return load_kicad_board(target)
     board = load_jlc_board(target)
+    if target.is_file() and target.suffix.lower()==".eprj3":
+        target=target.parent
     if board.components and (
         target.is_dir() or target.suffix.lower() in {".epro2", ".zip", ".epru"}
     ):

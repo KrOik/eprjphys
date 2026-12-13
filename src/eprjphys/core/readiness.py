@@ -81,7 +81,7 @@ def evaluate_board_readiness(board, intent=None, category="all"):
             or (kind == "unknown" and re.search(r"[1-9]\d*\.?\d*\s*[uµμ]", comp.value, re.I))
         ):
             add("power", comp.refdes, "rated_voltage_v")
-    return dict(
+    report = dict(
         category=category,
         ready=not items,
         missing_count=len(items),
@@ -89,3 +89,7 @@ def evaluate_board_readiness(board, intent=None, category="all"):
         dismissed=dismissed,
         source="board",
     )
+    if intent.auto_inferred:
+        report["inference_coverage"] = intent.analysis["inference"].get("coverage", {})
+        report["requires_review"] = bool(intent.unconfirmed_count())
+    return report
