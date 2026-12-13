@@ -601,3 +601,74 @@ def test_what_if_widen_trace_reduces_ir_drop_without_mutating_cached_board() -> 
             )
             assert st_err == 400, (bad_patches, st_err, err)
             assert err["ok"] is False
+
+
+def test_analyze_schur_coupled_roi_and_contact_calibration() -> None:
+    server = BridgeServer("127.0.0.1", 0, quiet=True)
+    with _serve(server) as (_, base_url):
+        st, _, body = _http(
+            f"{base_url}/api/v1/inspect",
+            method="POST",
+            data=KICAD_V03_BOARD.encode("utf-8"),
+            headers={
+                "Content-Type": "application/octet-stream",
+                "X-Filename": "schur_bridge.kicad_pcb",
+            },
+        )
+        assert st == 200
+        token = json.loads(body.decode("utf-8"))["board_token"]
+
+        base_req = {
+            "board_token": token,
+            "net": "VCC_3V3",
+            "source_refs": ["U1"],
+            "sink_refs": ["U2"],
+            "voltage_v": 3.3,
+            "current_a": 2.0,
+            "dx_mm": 0.5,
+            "skip_return_path": True,
+        }
+        st0, res0 = _post_json(f"{base_url}/api/v1/analyze", base_req)
+        assert st0 == 200, res0
+        assert res0["roi_refinement"] is None
+        assert res0["contact_calibration"] is None
+
+        schur_req = {
+            **base_req,
+            "roi_bc_mode": "schur",
+            "calibrate_vias": True,
+            "port_radius_mm": 0.25,
+        }
+        st1, res1 = _post_json(f"{base_url}/api/v1/analyze", schur_req)
+        assert st1 == 200, res1
+        assert res1["cache"]["hit"] is False
+        assert isinstance(res1["contact_calibration"], dict)
+        roi = res1["roi_refinement"]
+        assert isinstance(roi, dict)
+        assert roi["bc_mode"] == "schur"
+        assert roi["roi_count"] >= 1
+        assert isinstance(roi["rois"], list) and len(roi["rois"]) == roi["roi_count"]
+        for key in (
+            "interface_size",
+            "interface_residual_a",
+            "coarse_sink_drop_mv",
+            "coupled_sink_drop_mv",
+        ):
+            assert key in roi, (key, roi)
+
+        # Second identical request hits cache and preserves Schur + calibration payloads.
+        st2, res2 = _post_json(f"{base_url}/api/v1/analyze", schur_req)
+        assert st2 == 200, res2
+        assert res2["cache"]["hit"] is True
+        assert res2["roi_refinement"] == roi
+        assert res2["contact_calibration"] == res1["contact_calibration"]
+
+        # Validation errors for invalid roi_bc_mode or out-of-range port_radius_mm.
+        for bad in (
+            {**base_req, "roi_bc_mode": "invalid_mode"},
+            {**base_req, "port_radius_mm": 0.001},
+            {**base_req, "port_radius_mm": 9.9},
+        ):
+            st_err, err = _post_json(f"{base_url}/api/v1/analyze", bad)
+            assert st_err == 400, (bad, st_err, err)
+            assert err["ok"] is False

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from dataclasses import dataclass, replace
 
@@ -13,9 +14,9 @@ from eprjphys.solvers.copper_preview import CopperCellEdit
 from eprjphys.solvers.dc_ir_core import CachedDCIRModel
 from eprjphys.solvers.field_operator import RebuildRequiredError
 from eprjphys.solvers.field_whatif import DcPreview, DcViaStudy, ReturnStudy, ReturnSweepPreview
+from eprjphys.solvers.decap_mounting import extract_mountings
 from eprjphys.solvers.gnd_return import (
     _board_layer_z_positions_mm,
-    _mounting_loop,
     parse_gnd_scan_config,
 )
 from eprjphys.solvers.joint_impedance import (
@@ -216,10 +217,9 @@ class JointFields:
         # If a nearer physical via changes an existing mounting pair, remove its old
         # admittance and stamp the new pair. Unrelated rail models remain untouched.
         if vias and (self.pdn or self.ac):
-            network = {net: [*group] for net, group in self.vias.items()}
-            for via in vias:
-                network.setdefault(via.net, []).append(via)
             affected = {v.net for v in vias}
+            recheck_refs = []
+            recheck_pairs = []
             for ref, site in self.caps.items():
                 cap = changed.get(ref, site)
                 # A ground barrel may also move the contact of a decap on a
@@ -229,18 +229,32 @@ class JointFields:
                 if site.power_net != self.net and not self.ac:
                     continue
                 pads = self.sites[ref]
-                delta, area, pc, gc = _mounting_loop(
-                    pads[site.power_net], pads[self.ground], network, self.pours, self.z
-                )
-                if (pc, gc) != (site.power_contact, site.ground_contact):
-                    changed[ref] = replace(
-                        cap,
-                        esl_h=cap.esl_h - cap.mounting_esl_h + delta,
-                        mounting_esl_h=delta,
-                        mounting_area_mm2=area,
-                        power_contact=pc,
-                        ground_contact=gc,
-                    )
+                recheck_refs.append(ref)
+                recheck_pairs.append((pads[site.power_net], pads[self.ground]))
+            if recheck_refs:
+                patched_board = replace(self.board, vias=[*self.board.vias, *vias])
+                for ref, (delta, area, pc, gc, details) in zip(
+                    recheck_refs,
+                    extract_mountings(patched_board, self.z, recheck_pairs),
+                    strict=True,
+                ):
+                    site = self.caps[ref]
+                    cap = changed.get(ref, site)
+                    if (
+                        (pc, gc) != (site.power_contact, site.ground_contact)
+                        or not math.isclose(
+                            delta, site.mounting_esl_h, rel_tol=1e-12, abs_tol=1e-18
+                        )
+                    ):
+                        changed[ref] = replace(
+                            cap,
+                            esl_h=cap.esl_h - cap.mounting_esl_h + delta,
+                            mounting_esl_h=delta,
+                            mounting_area_mm2=area,
+                            power_contact=pc,
+                            ground_contact=gc,
+                            mounting=details,
+                        )
         return changed
 
     def _on_solid_copper(self, via):

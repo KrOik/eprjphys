@@ -2184,7 +2184,23 @@ def _extract_phase3_request_options(
     if gnd_net is None and extra.get("return_gnd_net"):
         gnd_net = str(extra["return_gnd_net"])
 
-    roi_zoom = bool(req.get("roi_zoom", False))
+    roi_bc_raw = req.get("roi_bc_mode")
+    if roi_bc_raw is None or (isinstance(roi_bc_raw, str) and not roi_bc_raw.strip()):
+        roi_bc_mode = "flux_matched"
+    elif isinstance(roi_bc_raw, str) and roi_bc_raw.strip() in {"flux_matched", "schur"}:
+        roi_bc_mode = roi_bc_raw.strip()
+    else:
+        raise BridgeValidationError(
+            "Parameter 'roi_bc_mode' must be 'flux_matched' or 'schur'."
+        )
+    roi_zoom = bool(req.get("roi_zoom", False)) or roi_bc_mode == "schur"
+    calibrate_vias = bool(req.get("calibrate_vias", False))
+    port_radius_raw = req.get("port_radius_mm")
+    port_radius_mm = (
+        _parse_finite_float(port_radius_raw, "port_radius_mm", min_val=0.02, max_val=5.0)
+        if port_radius_raw is not None
+        else None
+    )
     roi_dx_raw = req.get("roi_dx_mm")
     roi_dx_mm = (
         _parse_finite_float(roi_dx_raw, "roi_dx_mm", min_val=0.01, max_val=MAX_DX_MM)
@@ -2198,6 +2214,9 @@ def _extract_phase3_request_options(
         "include_loop_gnd": include_loop_gnd,
         "gnd_net": gnd_net,
         "roi_zoom": roi_zoom,
+        "roi_bc_mode": roi_bc_mode,
+        "calibrate_vias": calibrate_vias,
+        "port_radius_mm": port_radius_mm,
         "roi_dx_mm": roi_dx_mm,
     }
 
@@ -2260,6 +2279,9 @@ def _build_analysis_cache_key(
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
     roi_zoom: bool = False,
+    roi_bc_mode: str = "flux_matched",
+    calibrate_vias: bool = False,
+    port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
     context: Mapping[str, Any] | None = None,
 ) -> str:
@@ -2297,6 +2319,12 @@ def _build_analysis_cache_key(
         canonical["roi_zoom"] = True
         if roi_dx_mm is not None:
             canonical["roi_dx_mm"] = round(float(roi_dx_mm), 6)
+    if roi_bc_mode != "flux_matched":
+        canonical["roi_bc_mode"] = roi_bc_mode
+    if calibrate_vias:
+        canonical["calibrate_vias"] = True
+    if port_radius_mm is not None:
+        canonical["port_radius_mm"] = round(float(port_radius_mm), 6)
     blob = json.dumps(canonical, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(
         "utf-8"
     )
@@ -2916,6 +2944,9 @@ def _compute_full_analysis_payload(
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
     roi_zoom: bool = False,
+    roi_bc_mode: str = "flux_matched",
+    calibrate_vias: bool = False,
+    port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
     rule_overrides: dict[str, Any] | None = None,
     dc_plan: DCPrecheck | None = None,
@@ -2950,6 +2981,9 @@ def _compute_full_analysis_payload(
         include_loop_gnd=include_loop_gnd,
         gnd_net=gnd_net,
         roi_zoom=roi_zoom,
+        roi_bc_mode=roi_bc_mode,
+        calibrate_vias=calibrate_vias,
+        port_radius_mm=port_radius_mm,
         roi_dx_mm=roi_dx_mm,
     )
     if not skip_return_path:
@@ -3192,6 +3226,7 @@ def _compute_full_analysis_payload(
         "roles": roles_payload,
         "loop_ir": loop_ir_payload,
         "roi_refinement": roi_payload,
+        "contact_calibration": getattr(ir_res, "contact_calibration", None),
         "impedance": impedance_payload,
         "bbox_mm": _board_bbox_list(board),
         "layers": [layer.name for layer in board.copper_layers()],
@@ -3389,6 +3424,7 @@ def _materialize_analysis_response(
         "roles": full.get("roles"),
         "loop_ir": full.get("loop_ir"),
         "roi_refinement": full.get("roi_refinement"),
+        "contact_calibration": full.get("contact_calibration"),
         "impedance": impedance_out,
         "bbox_mm": full["bbox_mm"],
         "layers": full["layers"],
@@ -3534,6 +3570,9 @@ def _analyze_cached_board_with_headers(
         include_loop_gnd=p3["include_loop_gnd"],
         gnd_net=p3["gnd_net"],
         roi_zoom=p3["roi_zoom"],
+        roi_bc_mode=p3["roi_bc_mode"],
+        calibrate_vias=p3["calibrate_vias"],
+        port_radius_mm=p3["port_radius_mm"],
         roi_dx_mm=p3["roi_dx_mm"],
     )
 
@@ -3553,6 +3592,9 @@ def _analyze_cached_board_with_headers(
             "device_powers_w": p3["device_powers_w"],
             "include_loop_gnd": p3["include_loop_gnd"] or None,
             "roi_zoom": p3["roi_zoom"] or None,
+            "roi_bc_mode": p3["roi_bc_mode"] if p3["roi_bc_mode"] != "flux_matched" else None,
+            "calibrate_vias": p3["calibrate_vias"] or None,
+            "port_radius_mm": p3["port_radius_mm"],
             "roi_dx_mm": p3["roi_dx_mm"],
         },
     )
@@ -3638,6 +3680,9 @@ def _analyze_cached_board_with_headers(
                 include_loop_gnd=p3["include_loop_gnd"],
                 gnd_net=p3["gnd_net"],
                 roi_zoom=p3["roi_zoom"],
+                roi_bc_mode=p3["roi_bc_mode"],
+                calibrate_vias=p3["calibrate_vias"],
+                port_radius_mm=p3["port_radius_mm"],
                 roi_dx_mm=p3["roi_dx_mm"],
                 rule_overrides=req.get("rule_overrides")
                 if isinstance(req.get("rule_overrides"), dict)
@@ -7624,6 +7669,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     include_loop_gnd=p3["include_loop_gnd"],
                     gnd_net=p3["gnd_net"],
                     roi_zoom=p3["roi_zoom"],
+                    roi_bc_mode=p3["roi_bc_mode"],
+                    calibrate_vias=p3["calibrate_vias"],
+                    port_radius_mm=p3["port_radius_mm"],
                     roi_dx_mm=p3["roi_dx_mm"],
                 )
                 patched_board, vsummary = apply_patches_to_geometry(entry.board, virtual_patches)
@@ -7647,6 +7695,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     include_loop_gnd=p3["include_loop_gnd"],
                     gnd_net=p3["gnd_net"],
                     roi_zoom=p3["roi_zoom"],
+                    roi_bc_mode=p3["roi_bc_mode"],
+                    calibrate_vias=p3["calibrate_vias"],
+                    port_radius_mm=p3["port_radius_mm"],
                     roi_dx_mm=p3["roi_dx_mm"],
                 )
 
@@ -7715,6 +7766,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 include_loop_gnd=p3["include_loop_gnd"],
                 gnd_net=p3["gnd_net"],
                 roi_zoom=p3["roi_zoom"],
+                roi_bc_mode=p3["roi_bc_mode"],
+                calibrate_vias=p3["calibrate_vias"],
+                port_radius_mm=p3["port_radius_mm"],
                 roi_dx_mm=p3["roi_dx_mm"],
             )
 
@@ -7793,6 +7847,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     include_loop_gnd=p3["include_loop_gnd"],
                     gnd_net=p3["gnd_net"],
                     roi_zoom=p3["roi_zoom"],
+                    roi_bc_mode=p3["roi_bc_mode"],
+                    calibrate_vias=p3["calibrate_vias"],
+                    port_radius_mm=p3["port_radius_mm"],
                     roi_dx_mm=p3["roi_dx_mm"],
                 )
         elif isinstance(data.get("before_summary"), Mapping):
@@ -7921,6 +7978,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 include_loop_gnd=p3["include_loop_gnd"],
                 gnd_net=p3["gnd_net"],
                 roi_zoom=p3["roi_zoom"],
+                roi_bc_mode=p3["roi_bc_mode"],
+                calibrate_vias=p3["calibrate_vias"],
+                port_radius_mm=p3["port_radius_mm"],
                 roi_dx_mm=p3["roi_dx_mm"],
             )
             after_entry.last_bundles[target_net] = after_bundle
@@ -7949,6 +8009,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     include_loop_gnd=p3["include_loop_gnd"],
                     gnd_net=p3["gnd_net"],
                     roi_zoom=p3["roi_zoom"],
+                    roi_bc_mode=p3["roi_bc_mode"],
+                    calibrate_vias=p3["calibrate_vias"],
+                    port_radius_mm=p3["port_radius_mm"],
                     roi_dx_mm=p3["roi_dx_mm"],
                 )
             before_obj = found_b

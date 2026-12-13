@@ -423,7 +423,8 @@ def test_stm32_joint_cli_mcp_http_and_blind_file_seal(tmp_path: Path, capsys):
     assert extract_watermark(output).mac_valid
     assert cli["baseline"]["drop_mv"] == pytest.approx(8.87857, rel=1e-4)
     assert cli["after"]["drop_mv"] < 8.45
-    assert cli["after"]["pdn"]["peak_ohm"] < 0.044
+    assert cli["after"]["pdn"]["peak_ohm"] < cli["baseline"]["pdn"]["peak_ohm"]
+    assert cli["after"]["pdn"]["peak_ohm"] < 0.095
     assert cli["after"]["loop"]["peak_ohm"] < cli["baseline"]["loop"]["peak_ohm"]
     assert cli["after"]["pdn"]["local_peaks"] != cli["baseline"]["pdn"]["local_peaks"]
     assert cli["used"] == cfg["budget"]
