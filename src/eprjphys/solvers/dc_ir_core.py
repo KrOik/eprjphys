@@ -18,6 +18,7 @@ from eprjphys.solvers.mesh_25d import (
     BoardDiscretization,
     CopperMesh,
     LayerCopperSpec,
+    NodeSet,
     Point2D,
     ViaSpec,
     _board_layer_z_positions_mm,
@@ -43,6 +44,7 @@ __all__ = [
     "DcIr25DResult",
     "DcBalance",
     "LayerCopperSpec",
+    "NodeSet",
     "TerminalSpec",
     "ViaCurrentResult",
     "ViaSpec",
@@ -59,6 +61,7 @@ __all__ = [
     "_rasterize_part_boxes",
     "_rasterize_trace_supercover",
     "_resolve_layer_z_mm",
+    "_terminal_to_mask",
     "_to_polygon_geom",
     "_trace_to_polygon",
 ]
@@ -166,12 +169,30 @@ class DcIr25DResult:
     conductance_scale: np.ndarray | None = None
 
     balance: DcBalance | None = None
+    # Voltage of every copper node (cut-cell pieces included), same sign as voltage_v.
+    node_voltage_v: np.ndarray | None = None
 
     def layer_voltage(self, layer: str) -> np.ndarray:
         return self.voltage_v[self.layer_names.index(layer)]
 
     def layer_current_density(self, layer: str) -> np.ndarray:
         return self.current_density_a_per_mm2[self.layer_names.index(layer)]
+
+
+def _has_positive_offdiag(mat_csr: csr_matrix) -> bool:
+    """Mimetic cut-cell branches may make an SPD matrix lose the M-matrix sign pattern."""
+    coo = mat_csr.tocoo()
+    off = coo.row != coo.col
+    return bool(np.any(coo.data[off] > 0.0))
+
+
+def amg_hierarchy(mat_csr: csr_matrix) -> Any:
+    """Classical AMG for M-matrices, smoothed aggregation for general SPD operators."""
+    import pyamg  # type: ignore[import-untyped]
+
+    if _has_positive_offdiag(mat_csr):
+        return pyamg.smoothed_aggregation_solver(mat_csr)
+    return pyamg.ruge_stuben_solver(mat_csr)
 
 
 def _solve_spd_system(
@@ -191,10 +212,8 @@ def _solve_spd_system(
     use_amg = solver == "pyamg" or (solver == "auto" and n >= amg_threshold)
     if use_amg:
         try:
-            import pyamg  # type: ignore[import-untyped]
-
-            ml = pyamg.ruge_stuben_solver(mat_csr)
-            sol = ml.solve(rhs, tol=1.0e-10, accel="cg", maxiter=500)
+            ml = amg_hierarchy(mat_csr)
+            sol = ml.solve(rhs, tol=1.0e-12, accel="cg", maxiter=500)
             res = float(np.linalg.norm(mat_csr @ sol - rhs)) / denom
             if np.all(np.isfinite(sol)) and res < 1.0e-8:
                 return np.asarray(sol, dtype=np.float64), "pyamg", res
@@ -262,10 +281,8 @@ class _CachedSpdFactorSolver:
         use_amg = solver == "pyamg" or (solver == "auto" and n >= amg_threshold)
         if use_amg:
             try:
-                import pyamg  # type: ignore[import-untyped]
-
-                ml = pyamg.ruge_stuben_solver(mat_csr)
-                sol = ml.solve(rhs, tol=1.0e-10, accel="cg", maxiter=500)
+                ml = amg_hierarchy(mat_csr)
+                sol = ml.solve(rhs, tol=1.0e-12, accel="cg", maxiter=500)
                 res = float(np.linalg.norm(mat_csr @ sol - rhs)) / denom
                 if np.all(np.isfinite(sol)) and res < 1.0e-8:
                     sol_arr = np.asarray(sol, dtype=np.float64)
@@ -619,6 +636,7 @@ class CachedDCIRModel:
         amg_threshold: int,
         default_top_n_hotspots: int,
         min_hotspot_separation_mm: float,
+        terminal_nodes: dict[int, tuple[TerminalSpec, np.ndarray, np.ndarray]] | None = None,
     ) -> None:
         self.mesh = mesh
         self.net: str | None = None
@@ -663,9 +681,17 @@ class CachedDCIRModel:
         self.default_top_n_hotspots = default_top_n_hotspots
         self.min_hotspot_separation_mm = min_hotspot_separation_mm
         self.conductance_scale = mesh.conductance_scale
-        self.all_u = np.concatenate([self.u_x, self.u_y, self.u_via])
-        self.all_v = np.concatenate([self.v_x, self.v_y, self.v_via])
-        self.n_inplane_edges = len(self.u_x) + len(self.u_y)
+        in_u, in_v, _, in_owner = mesh.inplane_operator()
+        self.all_u = np.concatenate([in_u, self.u_via])
+        self.all_v = np.concatenate([in_v, self.v_via])
+        # Cut-cell branches are owned by one copper piece (its sigma, its heat); -1 = shared.
+        self.all_owner = np.concatenate([in_owner, np.full(len(self.u_via), -1, dtype=np.int64)])
+        self.n_inplane_edges = len(in_u)
+        self.has_cut_cells = mesh.has_cut_cells
+        self.n_cells = int(np.count_nonzero(mesh.copper_mask))
+        self._terminal_nodes: dict[int, tuple[TerminalSpec, np.ndarray, np.ndarray]] = dict(
+            terminal_nodes or {}
+        )
 
         self.edge_active = active_copper_flags[self.all_u] & active_copper_flags[self.all_v]
         self.eu = self.all_u[self.edge_active]
@@ -678,6 +704,7 @@ class CachedDCIRModel:
         self.inplane_act_mask = self.edge_active[: self.n_inplane_edges]
         self.eu_in = self.all_u[: self.n_inplane_edges][self.inplane_act_mask]
         self.ev_in = self.all_v[: self.n_inplane_edges][self.inplane_act_mask]
+        self.owner_in = self.all_owner[: self.n_inplane_edges][self.inplane_act_mask]
 
         # Precompute active cell masks for vectorized current density |J|.
         self.valid_dx = active_mask[:, :, :-1] & active_mask[:, :, 1:]
@@ -717,6 +744,7 @@ class CachedDCIRModel:
         amg_threshold: int = 4_000,
         trace_cap_style: str = "round",
         ignore_disconnected_sinks: bool = False,
+        use_cut_cells: bool = True,
     ) -> CachedDCIRModel:
         """Build a cached 2.5D FVM model from layer specs, terminals, and vias."""
         mesh = CopperMesh.from_specs(
@@ -729,6 +757,7 @@ class CachedDCIRModel:
             max_grid_cells=max_grid_cells,
             auto_coarsen=auto_coarsen,
             trace_cap_style=trace_cap_style,
+            use_cut_cells=use_cut_cells,
         )
         return cls.from_mesh(
             mesh,
@@ -763,14 +792,13 @@ class CachedDCIRModel:
         if solver not in {"auto", "spsolve", "pyamg", "pardiso"}:
             raise ValueError(f"Unsupported solver mode: {solver!r}")
         layer_index = {name: i for i, name in enumerate(mesh.layer_names)}
-        x_coords_mm, y_coords_mm = mesh.x_coords_mm, mesh.y_coords_mm
         dx_mm, dy_mm = mesh.dx_mm, mesh.dy_mm
-        copper_mask, cell_id = mesh.copper_mask, mesh.cell_id
+        copper_mask = mesh.copper_mask
         n_layers, ny, nx = copper_mask.shape
         copper_coords, n_copper = mesh.copper_coords, len(mesh.copper_coords)
         n_comp, labels = mesh.n_comp, mesh.labels
-        source_mask = np.zeros((n_layers, ny, nx), dtype=bool)
-        source_voltage_map = np.full((n_layers, ny, nx), np.nan, dtype=np.float64)
+        is_dirichlet_cell = np.zeros(n_copper, dtype=bool)
+        dirichlet_val_cell = np.zeros(n_copper, dtype=np.float64)
         source_voltages: list[float] = []
 
         for term in sources:
@@ -781,22 +809,21 @@ class CachedDCIRModel:
             if term.voltage_v is None:
                 raise ValueError(f"Source terminal {term.name!r} must specify voltage_v.")
             l_idx = layer_index[term.layer]
-            t_mask = _terminal_to_mask(term.region, x_coords_mm, y_coords_mm, dx_mm, dy_mm)
-            overlap = t_mask & copper_mask[l_idx]
-            if not np.any(overlap):
+            nodes, _ = mesh.resolve_terminal_nodes(l_idx, term.region)
+            if not len(nodes):
                 raise ValueError(
                     f"Source terminal {term.name!r} on layer {term.layer!r} "
                     "does not overlap copper."
                 )
             if not np.isfinite(term.voltage_v):
                 raise ValueError("Source voltage must be finite.")
-            if np.any(source_mask[l_idx] & overlap & (source_voltage_map[l_idx] != term.voltage_v)):
+            if np.any(is_dirichlet_cell[nodes] & (dirichlet_val_cell[nodes] != term.voltage_v)):
                 raise ValueError("Conflicting fixed voltages on the same cell.")
-            source_mask[l_idx] |= overlap
-            source_voltage_map[l_idx, overlap] = float(term.voltage_v)
+            is_dirichlet_cell[nodes] = True
+            dirichlet_val_cell[nodes] = float(term.voltage_v)
             source_voltages.append(float(term.voltage_v))
 
-        sink_entries: list[tuple[TerminalSpec, int, np.ndarray]] = []
+        sink_entries: list[tuple[TerminalSpec, int, np.ndarray, np.ndarray]] = []
         for term in sinks:
             if term.layer not in layer_index:
                 raise ValueError(
@@ -805,22 +832,21 @@ class CachedDCIRModel:
             if term.current_a is None:
                 raise ValueError(f"Sink terminal {term.name!r} must specify current_a.")
             l_idx = layer_index[term.layer]
-            t_mask = _terminal_to_mask(term.region, x_coords_mm, y_coords_mm, dx_mm, dy_mm)
-            overlap = t_mask & copper_mask[l_idx]
-            if not np.any(overlap):
+            nodes, weights = mesh.resolve_terminal_nodes(l_idx, term.region)
+            if not len(nodes):
                 raise ValueError(
                     f"Sink terminal {term.name!r} on layer {term.layer!r} does not overlap copper."
                 )
-            if np.any(overlap & source_mask[l_idx]):
+            if np.any(is_dirichlet_cell[nodes]):
                 raise ValueError(
                     f"Sink terminal {term.name!r} overlaps a source terminal "
                     f"on layer {term.layer!r}."
                 )
             if not np.isfinite(term.current_a):
                 raise ValueError("Sink current must be finite.")
-            sink_entries.append((term, l_idx, overlap))
+            sink_entries.append((term, l_idx, nodes, weights))
 
-        src_cell_ids = cell_id[source_mask]
+        src_cell_ids = np.flatnonzero(is_dirichlet_cell)
         active_labels = set(int(labels[cid]) for cid in src_cell_ids)
         island_count = int(n_comp - len(active_labels))
 
@@ -829,18 +855,18 @@ class CachedDCIRModel:
         active_coords = copper_coords[active_copper_flags]
         active_mask[active_coords[:, 0], active_coords[:, 1], active_coords[:, 2]] = True
 
-        n_active = int(len(active_coords))
+        n_active = int(np.count_nonzero(active_copper_flags))
         island_cell_count = int(n_copper - n_active)
 
         cell_current_inj = np.zeros(n_copper, dtype=np.float64)
         active_sink_entries: list[tuple[TerminalSpec, int, np.ndarray]] = []
+        bound: list[tuple[TerminalSpec, np.ndarray, np.ndarray]] = []
         skipped_sinks: list[str] = []
-        requested_sink_current = sum(float(term.current_a) for term, _, _ in sink_entries)
+        requested_sink_current = sum(float(term.current_a) for term, _, _, _ in sink_entries)
 
-        for term, l_idx, overlap in sink_entries:
-            act_overlap = overlap & active_mask[l_idx]
-            n_sink_cells = int(np.count_nonzero(act_overlap))
-            if n_sink_cells == 0:
+        for term, l_idx, nodes, weights in sink_entries:
+            act = active_copper_flags[nodes]
+            if not np.any(act):
                 if ignore_disconnected_sinks:
                     skipped_sinks.append(term.name)
                     continue
@@ -848,7 +874,12 @@ class CachedDCIRModel:
                     f"Sink terminal {term.name!r} on layer {term.layer!r} is electrically "
                     "disconnected from all voltage sources."
                 )
-            active_sink_entries.append((term, l_idx, act_overlap))
+            nodes, weights = nodes[act], weights[act]
+            weights = weights / float(weights.sum())
+            footprint = np.zeros((ny, nx), dtype=bool)
+            footprint[copper_coords[nodes, 1], copper_coords[nodes, 2]] = True
+            active_sink_entries.append((term, l_idx, footprint))
+            bound.append((term, nodes, weights))
 
         if not active_sink_entries and not allow_empty_sinks:
             raise ValueError(
@@ -861,17 +892,8 @@ class CachedDCIRModel:
         else:
             current_scale = 1.0
 
-        for term, l_idx, act_overlap in active_sink_entries:
-            n_sink_cells = int(np.count_nonzero(act_overlap))
-            sink_cids = cell_id[l_idx, act_overlap]
-            cell_current_inj[sink_cids] -= (float(term.current_a) * current_scale) / float(
-                n_sink_cells
-            )
-
-        is_dirichlet_cell = np.zeros(n_copper, dtype=bool)
-        is_dirichlet_cell[src_cell_ids] = True
-        dirichlet_val_cell = np.zeros(n_copper, dtype=np.float64)
-        dirichlet_val_cell[src_cell_ids] = source_voltage_map[source_mask]
+        for term, nodes, weights in bound:
+            np.add.at(cell_current_inj, nodes, -(float(term.current_a) * current_scale) * weights)
 
         unknown_mask_1d = active_copper_flags & (~is_dirichlet_cell)
         unknown_cell_ids = np.flatnonzero(unknown_mask_1d)
@@ -910,6 +932,7 @@ class CachedDCIRModel:
             amg_threshold=amg_threshold,
             default_top_n_hotspots=top_n_hotspots,
             min_hotspot_separation_mm=min_sep,
+            terminal_nodes={id(term): (term, nodes, weights) for term, nodes, weights in bound},
         )
 
     @classmethod
@@ -938,6 +961,7 @@ class CachedDCIRModel:
         solver: str = "auto",
         ignore_disconnected_sinks: bool = False,
         discretization: BoardDiscretization | None = None,
+        use_cut_cells: bool = True,
     ) -> CachedDCIRModel:
         """Build a cached 2.5D FVM model directly from a `BoardGeometry`."""
         require_assigned_net(net)
@@ -987,6 +1011,7 @@ class CachedDCIRModel:
                 default_board_thickness_mm=default_board_thickness_mm,
                 max_grid_cells=max_grid_cells,
                 auto_coarsen=auto_coarsen,
+                use_cut_cells=use_cut_cells,
             )
         model = cls.from_mesh(
             mesh,
@@ -1014,8 +1039,39 @@ class CachedDCIRModel:
         self,
         temp_c: float | np.ndarray,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[list[float]]]:
-        """Recompute temperature-dependent conductivity & edge conductances without re-meshing."""
-        return self.mesh.conductances(self._prepare_temp_field(temp_c))
+        """Recompute temperature-dependent conductivity & edge conductances without re-meshing.
+
+        Returns ``(sigma, g_inplane, g_empty, g_via, seg_r)``; concatenating items 1..3 gives
+        the conductance of every branch in ``all_u``/``all_v`` order.
+        """
+        sigma, g_in, g_via, seg_r = self.mesh.dc_conductances(self._prepare_temp_field(temp_c))
+        return sigma, g_in, np.zeros(0, dtype=np.float64), g_via, seg_r
+
+    def edge_node_mean(self, node_values: np.ndarray) -> np.ndarray:
+        """Per-branch mean of a node field (owner value for cut-cell branches), all branches."""
+        values = 0.5 * (node_values[self.all_u] + node_values[self.all_v])
+        owned = self.all_owner >= 0
+        if np.any(owned):
+            values[owned] = node_values[self.all_owner[owned]]
+        return values
+
+    def terminal_nodes(
+        self, term: TerminalSpec, l_idx: int, footprint: np.ndarray | None = None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Active copper nodes and normalized weights a terminal binds to (cached)."""
+        hit = self._terminal_nodes.get(id(term))
+        if hit is not None and hit[0] is term:
+            return hit[1], hit[2]
+        nodes, weights = self.mesh.resolve_terminal_nodes(l_idx, term.region)
+        act = self.active_copper_flags[nodes] if len(nodes) else np.zeros(0, dtype=bool)
+        nodes, weights = nodes[act], weights[act]
+        if not len(nodes) and footprint is not None:
+            nodes = self.cell_id[l_idx, footprint & self.active_mask[l_idx]]
+            weights = np.ones(len(nodes))
+        if len(nodes):
+            weights = weights / float(weights.sum())
+        self._terminal_nodes[id(term)] = (term, nodes, weights)
+        return nodes, weights
 
     def solve_with_temperature(
         self,
@@ -1053,13 +1109,25 @@ class CachedDCIRModel:
         )
 
     def project_edge_power(self, edge_power: np.ndarray) -> np.ndarray:
-        """Conservative mapping for both losses and directional heat derivatives."""
+        """Conservative mapping for both losses and directional heat derivatives.
+
+        Lattice faces split 50/50 between their cells. A cut piece's condensed branches sum
+        to its non-negative local quadratic form and are credited to that piece's cell.
+        """
         n = len(self.eu_in)
         cell_joule = np.zeros(self.n_copper, dtype=np.float64)
-        np.add.at(cell_joule, self.eu_in, 0.5 * edge_power[:n])
-        np.add.at(cell_joule, self.ev_in, 0.5 * edge_power[:n])
+        inplane = edge_power[:n]
+        shared = self.owner_in < 0
+        if np.all(shared):
+            np.add.at(cell_joule, self.eu_in, 0.5 * inplane)
+            np.add.at(cell_joule, self.ev_in, 0.5 * inplane)
+        else:
+            np.add.at(cell_joule, self.eu_in[shared], 0.5 * inplane[shared])
+            np.add.at(cell_joule, self.ev_in[shared], 0.5 * inplane[shared])
+            np.add.at(cell_joule, self.owner_in[~shared], inplane[~shared])
         power = np.zeros(self.copper_mask.shape, dtype=np.float64)
-        power[self.copper_mask] = cell_joule
+        coords = self.copper_coords
+        np.add.at(power, (coords[:, 0], coords[:, 1], coords[:, 2]), cell_joule)
         if not len(self.u_via):
             return power
         barrel = np.zeros(len(self.u_via))
@@ -1100,7 +1168,13 @@ class CachedDCIRModel:
         v_ref = self.v_ref if reference_v is None else reference_v
         entries = self.active_sink_entries if terminals is None else terminals
         voltage_v = np.full((self.n_layers, self.ny, self.nx), np.nan, dtype=np.float64)
-        voltage_v[self.active_mask] = cell_voltage[self.active_copper_flags]
+        coords = self.copper_coords
+        # Extra pieces first, so a cell's largest active piece is the displayed potential.
+        extra = np.flatnonzero(self.active_copper_flags[self.n_cells :]) + self.n_cells
+        if len(extra):
+            voltage_v[coords[extra, 0], coords[extra, 1], coords[extra, 2]] = cell_voltage[extra]
+        prim = np.flatnonzero(self.active_copper_flags[: self.n_cells])
+        voltage_v[coords[prim, 0], coords[prim, 1], coords[prim, 2]] = cell_voltage[prim]
 
         edge_dv = cell_voltage[self.eu] - cell_voltage[self.ev]
         edge_power = eg * edge_dv * edge_dv
@@ -1120,37 +1194,10 @@ class CachedDCIRModel:
         joule_power_map_w = self.project_edge_power(edge_power)
 
         j_mag = np.full((self.n_layers, self.ny, self.nx), np.nan, dtype=np.float64)
-        jx_sum = np.zeros((self.n_layers, self.ny, self.nx), dtype=np.float64)
-        if np.any(self.valid_dx):
-            dv_x = voltage_v[:, :, 1:] - voltage_v[:, :, :-1]
-            s_harm_x = (
-                2.0
-                * sigma_field[:, :, :-1]
-                * sigma_field[:, :, 1:]
-                / (sigma_field[:, :, :-1] + sigma_field[:, :, 1:])
-            )
-            jx_edge = np.where(self.valid_dx, -s_harm_x * dv_x / self.dx_m, 0.0)
-            jx_sum[:, :, :-1] += jx_edge
-            jx_sum[:, :, 1:] += jx_edge
-
-        jy_sum = np.zeros((self.n_layers, self.ny, self.nx), dtype=np.float64)
-        if np.any(self.valid_dy):
-            dv_y = voltage_v[:, 1:, :] - voltage_v[:, :-1, :]
-            s_harm_y = (
-                2.0
-                * sigma_field[:, :-1, :]
-                * sigma_field[:, 1:, :]
-                / (sigma_field[:, :-1, :] + sigma_field[:, 1:, :])
-            )
-            jy_edge = np.where(self.valid_dy, -s_harm_y * dv_y / self.dy_m, 0.0)
-            jy_sum[:, :-1, :] += jy_edge
-            jy_sum[:, 1:, :] += jy_edge
-
-        jx_cell = jx_sum / self.jx_denom
-        jy_cell = jy_sum / self.jy_denom
-        j_mag[self.active_mask] = (
-            np.hypot(jx_cell[self.active_mask], jy_cell[self.active_mask]) * 1.0e-6
-        )
+        if self.has_cut_cells:
+            j_mag = self._piece_current_density(cell_voltage, sigma_field)
+        else:
+            j_mag = self._lattice_current_density(voltage_v, sigma_field)
 
         via_results: list[ViaCurrentResult] = []
         mean_t = float(np.mean(temp_field))
@@ -1208,7 +1255,7 @@ class CachedDCIRModel:
                 )
             )
 
-        ir_drops = v_ref - voltage_v[self.active_mask]
+        ir_drops = v_ref - cell_voltage[self.active_copper_flags]
         max_ir_drop_v = float(np.max(ir_drops))
 
         sink_voltages_v: dict[str, float] = {}
@@ -1218,7 +1265,11 @@ class CachedDCIRModel:
         comp_pad_count: dict[str, int] = {}
 
         for term, l_idx, act_overlap in entries:
-            v_term = float(np.mean(voltage_v[l_idx, act_overlap]))
+            t_nodes, t_weights = self.terminal_nodes(term, l_idx, act_overlap)
+            if len(t_nodes):
+                v_term = float(t_weights @ cell_voltage[t_nodes])
+            else:
+                v_term = float(np.mean(voltage_v[l_idx, act_overlap]))
             sink_voltages_v[term.name] = v_term
             ref = term.name.split(".", 1)[0] if "." in term.name else term.name
             i_eff = abs(float(term.current_a) * self.current_scale)
@@ -1344,7 +1395,89 @@ class CachedDCIRModel:
             sink_voltages_v=sink_voltages_v,
             component_ir_drops_mv=component_ir_drops_mv,
             conductance_scale=self.conductance_scale,
+            node_voltage_v=cell_voltage,
         )
+
+    def _piece_current_density(
+        self, cell_voltage: np.ndarray, sigma_field: np.ndarray
+    ) -> np.ndarray:
+        """Face-gradient |J| on cut meshes, only across faces that are open copper.
+
+        Uses the lattice view (one face per opening between two physical pieces), so the
+        potential jump across an insulating moat between two pieces never shows as current.
+        """
+        shape = (self.n_layers, self.ny, self.nx)
+        coords = self.copper_coords
+        flat = (coords[:, 0] * self.ny + coords[:, 1]) * self.nx + coords[:, 2]
+        sigma_nodes = sigma_field.reshape(-1)[flat]
+        node_area = self.mesh.node_area_mm2
+        cell_area = self.dx_mm * self.dy_mm
+        area_frac = (
+            np.clip(node_area / cell_area, 1.0e-3, 1.0)
+            if node_area is not None
+            else np.ones(self.n_copper, dtype=np.float64)
+        )
+        comps = []
+        for u, v, geom, h, aspect in (
+            (self.u_x, self.v_x, self.geom_x, self.dx_m, self.dy_mm / self.dx_mm),
+            (self.u_y, self.v_y, self.geom_y, self.dy_m, self.dx_mm / self.dy_mm),
+        ):
+            total = np.zeros(int(np.prod(shape)))
+            count = np.zeros(int(np.prod(shape)))
+            act = self.active_copper_flags[u] & self.active_copper_flags[v]
+            ua, va = u[act], v[act]
+            s1, s2 = sigma_nodes[ua], sigma_nodes[va]
+            # True in-copper flux density I_face / (t * w_cu) where w_cu = A_piece / h:
+            # scales sigma*dV/h by open_frac / area_frac (= 1 on uniform narrow traces,
+            # < 1 when a wide cell funnels into a narrow neck opening).
+            open_frac = np.minimum(geom[act] / (self.thicknesses_m[coords[ua, 0]] * aspect), 1.0)
+            j_base = -(2.0 * s1 * s2 / (s1 + s2)) * (cell_voltage[va] - cell_voltage[ua]) / h
+            for nodes in (ua, va):
+                scale = np.minimum(open_frac / area_frac[nodes], 1.0)
+                np.add.at(total, flat[nodes], j_base * scale)
+                np.add.at(count, flat[nodes], 1.0)
+            comps.append((total / np.maximum(count, 1.0)).reshape(shape))
+        j_mag = np.full(shape, np.nan, dtype=np.float64)
+        act = self.active_mask
+        j_mag[act] = np.hypot(comps[0][act], comps[1][act]) * 1.0e-6
+        return j_mag
+
+    def _lattice_current_density(
+        self, voltage_v: np.ndarray, sigma_field: np.ndarray
+    ) -> np.ndarray:
+        j_mag = np.full((self.n_layers, self.ny, self.nx), np.nan, dtype=np.float64)
+        jx_sum = np.zeros((self.n_layers, self.ny, self.nx), dtype=np.float64)
+        if np.any(self.valid_dx):
+            dv_x = voltage_v[:, :, 1:] - voltage_v[:, :, :-1]
+            s_harm_x = (
+                2.0
+                * sigma_field[:, :, :-1]
+                * sigma_field[:, :, 1:]
+                / (sigma_field[:, :, :-1] + sigma_field[:, :, 1:])
+            )
+            jx_edge = np.where(self.valid_dx, -s_harm_x * dv_x / self.dx_m, 0.0)
+            jx_sum[:, :, :-1] += jx_edge
+            jx_sum[:, :, 1:] += jx_edge
+
+        jy_sum = np.zeros((self.n_layers, self.ny, self.nx), dtype=np.float64)
+        if np.any(self.valid_dy):
+            dv_y = voltage_v[:, 1:, :] - voltage_v[:, :-1, :]
+            s_harm_y = (
+                2.0
+                * sigma_field[:, :-1, :]
+                * sigma_field[:, 1:, :]
+                / (sigma_field[:, :-1, :] + sigma_field[:, 1:, :])
+            )
+            jy_edge = np.where(self.valid_dy, -s_harm_y * dv_y / self.dy_m, 0.0)
+            jy_sum[:, :-1, :] += jy_edge
+            jy_sum[:, 1:, :] += jy_edge
+
+        jx_cell = jx_sum / self.jx_denom
+        jy_cell = jy_sum / self.jy_denom
+        j_mag[self.active_mask] = (
+            np.hypot(jx_cell[self.active_mask], jy_cell[self.active_mask]) * 1.0e-6
+        )
+        return j_mag
 
 
 def solve_dc_ir_25d(
@@ -1366,8 +1499,13 @@ def solve_dc_ir_25d(
     amg_threshold: int = 4_000,
     trace_cap_style: str = "round",
     ignore_disconnected_sinks: bool = False,
+    use_cut_cells: bool = True,
 ) -> DcIr25DResult:
-    """Solve coupled multi-layer 2.5D DC conduction with via barrels and island exclusion."""
+    """Solve coupled multi-layer 2.5D DC conduction with via barrels and island exclusion.
+
+    Polygon/trace copper uses conservative cut cells by default (``use_cut_cells``):
+    sub-cell moats stay open and oblique copper keeps its true sheet resistance.
+    """
     model = CachedDCIRModel.from_specs(
         layers=layers,
         sources=sources,
@@ -1385,5 +1523,6 @@ def solve_dc_ir_25d(
         amg_threshold=amg_threshold,
         trace_cap_style=trace_cap_style,
         ignore_disconnected_sinks=ignore_disconnected_sinks,
+        use_cut_cells=use_cut_cells,
     )
     return model.solve_with_temperature(temp_c=temp_c)

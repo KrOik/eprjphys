@@ -1,10 +1,8 @@
-"""Built-in demo board: generator determinism, planted problems, and the one-click fix loop."""
+"""Built-in official example board: package data, inspect/intent loading, and analysis loop."""
 
 from __future__ import annotations
 
 import json
-import subprocess
-import sys
 import threading
 import urllib.error
 import urllib.request
@@ -19,8 +17,6 @@ from eprjphys.adapters import load_board
 from eprjphys.demo import DEMO_BOARD_FILENAME, demo_board_bytes, demo_board_path, demo_intent_text
 from eprjphys.server.http_bridge import create_bridge_server
 from eprjphys.vcs.archive import read_board_bytes
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 @contextmanager
@@ -51,28 +47,15 @@ def _post(base: str, path: str, body: dict[str, Any]) -> tuple[int, dict[str, An
         return err.code, json.loads(err.read())
 
 
-def test_demo_generator_matches_committed_files() -> None:
-    proc = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "make_demo_board.py"), "--check"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-
-
-def test_demo_board_package_data_parses_as_four_layer_board() -> None:
+def test_demo_board_package_data_parses_official_stm32_board() -> None:
     assert demo_board_bytes()[:2] == b"PK"
-    assert "+1V2" in demo_intent_text()
+    intent = demo_intent_text()
+    assert "+5V" in intent and "3V3" in intent
     board = load_board(demo_board_path())
-    assert [layer.name for layer in board.copper_layers()] == [
-        "TopLayer",
-        "Inner1_GND",
-        "Inner2_GND",
-        "BottomLayer",
-    ]
-    assert {"+1V2", "GND", "USB_DP", "USB_DM"} <= set(board.nets)
-    assert not board.parse_warnings
+    assert len(board.copper_layers()) == 2
+    assert {"+5V", "3V3", "GND", "USB_D+_PA12", "USB_D-_PA11"} <= set(board.nets)
+    assert len(board.components) >= 30
+    assert len(board.vias) >= 100
 
 
 @pytest.fixture()
@@ -92,13 +75,19 @@ def demo_analysis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 
 def test_builtin_sample_inspect_loads_intent_and_exports_copy(demo_analysis: Any) -> None:
     _, tmp_path, inspected, _ = demo_analysis
-    assert inspected["default_rail"] == "+1V2"
-    rail = next(r for r in inspected["rails"] if r["net"] == "+1V2")
-    assert rail["nominal_voltage_v"] == pytest.approx(1.2)
-    assert rail["max_current_a"] == pytest.approx(1.5)
-    assert rail["current_is_default"] is False
-    assert rail["source_refs"] == ["U1"]
-    assert rail["load_refs"] == ["U5"]
+    assert inspected["default_rail"] == "+5V"
+    rail_5v = next(r for r in inspected["rails"] if r["net"] == "+5V")
+    assert rail_5v["nominal_voltage_v"] == pytest.approx(5.0)
+    assert rail_5v["max_current_a"] == pytest.approx(1.0)
+    assert rail_5v["current_is_default"] is False
+    assert rail_5v["source_refs"] == ["USB1"]
+    assert rail_5v["load_refs"] == ["LDO1"]
+
+    rail_3v3 = next(r for r in inspected["rails"] if r["net"] == "3V3")
+    assert rail_3v3["nominal_voltage_v"] == pytest.approx(3.3)
+    assert rail_3v3["max_current_a"] == pytest.approx(0.5)
+    assert rail_3v3["source_refs"] == ["LDO1"]
+    assert rail_3v3["load_refs"] == ["U1"]
 
     sample = inspected["sample"]
     assert sample["kind"] == "builtin"
@@ -115,77 +104,49 @@ def test_builtin_sample_inspect_loads_intent_and_exports_copy(demo_analysis: Any
     assert read_board_bytes(intent_path).decode("utf-8") == demo_intent_text()
 
 
-def test_demo_board_reports_exactly_the_three_planted_problems(demo_analysis: Any) -> None:
+def test_demo_board_analysis_reports_structured_findings_and_patches(demo_analysis: Any) -> None:
     _, _, _, analysis = demo_analysis
     findings = analysis["findings"]
-    by_rule: dict[str, list[dict[str, Any]]] = {}
+    assert findings
     for f in findings:
-        by_rule.setdefault(f["rule_code"], []).append(f)
+        assert f["headline"] and f["measured_text"] and f["limit_text"]
+        if f["category"] == "return_path" and not f["fix_patch_ids"]:
+            assert not (f["fix_steps"] or f["fix_suggestion"] or f["fix_native"])
+        else:
+            assert f["fix_steps"]
 
-    # 1) Overloaded single via on the +1V2 layer change -> one-click parallel via.
-    (via,) = by_rule["PHY_VIA_LOAD"]
-    assert via["severity_level"] == "error"
-    assert via["fix_native"] is True
-    assert via["fix_patch_ids"]
-
-    # 2) IR-drop error on the long thin neck with a concrete target width.
-    drops = [f for f in by_rule["PHY_IR_DROP"] if f["severity_level"] == "error"]
-    assert drops
-    assert any(any("从 0.6 mm 加宽到" in step for step in f["fix_steps"]) for f in drops), [
-        f["fix_steps"] for f in drops
-    ]
-
-    # 3) USB pair changes layer with no GND return via -> one-click stitching vias.
-    stitch = by_rule["SI_MISSING_STITCH"]
-    assert sorted(f["net"] for f in stitch) == ["USB_DM", "USB_DP"]
-    assert all(f["fix_native"] and f["fix_patch_ids"] for f in stitch)
-
-    assert set(by_rule) == {"PHY_VIA_LOAD", "PHY_IR_DROP", "SI_MISSING_STITCH"}
-    for f in findings:
-        assert f["headline"] and f["measured_text"] and f["limit_text"] and f["fix_steps"]
-
-    kinds = {p["kind"] for p in analysis["patches"]}
-    assert {"widen_trace", "add_current_via", "add_stitching_via"} <= kinds
-    widen = [p for p in analysis["patches"] if p["kind"] == "widen_trace"]
-    assert all(p["current_width_mm"] < p["target_width_mm"] <= 2.0 for p in widen)
-    stitching = [p for p in analysis["patches"] if p["kind"] == "add_stitching_via"]
-    assert all(p["hole_mil"] >= 12 and p["diameter_mil"] >= 25 for p in stitching)
+    patches = analysis["patches"]
+    assert patches
+    stitching = [p for p in patches if p["kind"] == "add_stitching_via"]
+    (patch,) = stitching
+    assert patch["hole_mil"] >= 12 and patch["diameter_mil"] >= 25
+    assert patch["dual_layer_copper"] and patch["signal_net"] == "PA14/SWCLK"
+    (fixed,) = (f for f in findings if patch["patch_id"] in f["fix_patch_ids"])
+    assert fixed["rule_code"] == "SI_MISSING_STITCH"
+    assert (fixed["x_mm"], fixed["y_mm"]) == (24.13, 20.066)
+    assert fixed["fix_steps"] == [patch["action_text"]]
+    for row in analysis["return_path_violations"]:
+        if row["id"] == fixed["id"]:
+            assert row["stitch_via_mil"] == {k: patch[k] for k in ("x_mil", "y_mil")}
+        else:
+            assert row["stitch_via_mil"] is None
+    assert all(p["kind"] != "add_stitching_via" for p in analysis["downgraded"])
 
 
-def test_demo_board_fix_loop_clears_all_planted_problems(demo_analysis: Any) -> None:
+def test_demo_board_what_if_patch_preview_improves_metrics(demo_analysis: Any) -> None:
     base, _, inspected, analysis = demo_analysis
-    patch_ids = [p["patch_id"] for p in analysis["patches"]]
-    status, what_if = _post(
-        base,
-        "/api/v1/what-if",
-        {"board_token": inspected["board_token"], "patch_ids": patch_ids, "coupled": True},
-    )
-    assert status == 200, what_if
-    assert not what_if["skipped_patches"]
-    before, after = what_if["before"], what_if["after"]
-    assert before["overloaded_vias_count"] == 1
-    assert before["split_crossings_count"] == 2
-    assert before["max_drop_mv"] / 1200.0 >= 0.05
-    assert after["overloaded_vias_count"] == 0
-    assert after["split_crossings_count"] == 0
-    assert after["max_drop_mv"] / 1200.0 < 0.03
-
-
-def test_demo_board_native_via_fixes_alone_clear_via_and_return_path(
-    demo_analysis: Any,
-) -> None:
-    base, _, inspected, analysis = demo_analysis
-    native_ids = [p["patch_id"] for p in analysis["patches"] if p["native_supported"]]
-    assert native_ids
+    native_ids = [p["patch_id"] for p in analysis["patches"] if p["kind"] == "add_stitching_via"]
+    assert len(native_ids) == 1
     status, what_if = _post(
         base,
         "/api/v1/what-if",
         {"board_token": inspected["board_token"], "patch_ids": native_ids, "coupled": True},
     )
     assert status == 200, what_if
-    assert what_if["after"]["overloaded_vias_count"] == 0
-    assert what_if["after"]["split_crossings_count"] == 0
-    assert what_if["delta"]["split_crossings_count"] == -2
+    assert not what_if["skipped_patches"]
+    assert what_if["injected_vias_count"] == 1
+    assert what_if["before"]["split_crossings_count"] == 102
+    assert what_if["after"]["split_crossings_count"] == 101
 
 
 def test_builtin_sample_rejects_unknown_sample_name(tmp_path: Path, monkeypatch: Any) -> None:

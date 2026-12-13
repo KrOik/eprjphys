@@ -18,6 +18,7 @@ from shapely.ops import polygonize, snap, unary_union
 from shapely.validation import make_valid
 
 from eprjphys.core.ir import (
+    BoardDesignRules,
     BoardGeometry,
     BoardOutline,
     Component,
@@ -1137,6 +1138,117 @@ def _resolve_pad_layer_id(fp_pad_layer_id: int, comp_layer_id: int) -> int:
     return fp_pad_layer_id if fp_pad_layer_id in (1, 2) else comp_layer_id
 
 
+def _positive_mil_to_mm(raw: Any, *, scale: float = 1.0) -> float | None:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    val = float(raw) * scale
+    if not math.isfinite(val) or val <= 0.0:
+        return None
+    return val * MIL_TO_MM
+
+
+def _parse_board_design_rules(rule_records: dict[str, dict[str, Any]]) -> BoardDesignRules | None:
+    """Extract default JLC EDA manufacturing/DRC rules from RULE records."""
+    if not rule_records:
+        return None
+
+    def _rule_priority(pl: dict[str, Any]) -> int:
+        state = str(pl.get("ruleState") or "").upper()
+        return 0 if state == "DEFAULT" else 1
+
+    ordered = sorted(rule_records.items(), key=lambda kv: (_rule_priority(kv[1]), kv[0]))
+
+    min_via_drill_mm: float | None = None
+    default_via_drill_mm: float | None = None
+    min_via_pad_mm: float | None = None
+    default_via_pad_mm: float | None = None
+    min_clearance_mm: float | None = None
+    hole_clearance_mm: float | None = None
+    min_trace_width_mm: float | None = None
+    default_trace_width_mm: float | None = None
+
+    for rid, pl in ordered:
+        key = _parse_keyed_id(rid)
+        category = str(key[1]).upper() if len(key) >= 2 else ""
+        ctx = pl.get("ruleContext")
+        if not isinstance(ctx, dict):
+            continue
+
+        if category == "RADIUS" and min_via_drill_mm is None and min_via_pad_mm is None:
+            # JLC viaSize stores radii in mil: minInner/defInner (hole), minRadius/defRadius (pad).
+            min_via_drill_mm = _positive_mil_to_mm(ctx.get("minInner"), scale=2.0)
+            default_via_drill_mm = _positive_mil_to_mm(ctx.get("defInner"), scale=2.0)
+            min_via_pad_mm = _positive_mil_to_mm(ctx.get("minRadius"), scale=2.0)
+            default_via_pad_mm = _positive_mil_to_mm(ctx.get("defRadius"), scale=2.0)
+        elif category == "SAFE" and min_clearance_mm is None:
+            spacing_list = ctx.get("safeSpacing")
+            if isinstance(spacing_list, list):
+                vals: list[float] = []
+                for entry in spacing_list:
+                    if not isinstance(entry, dict) or not entry.get("isOpen", True):
+                        continue
+                    matrix = entry.get("content")
+                    if not isinstance(matrix, list):
+                        continue
+                    for row in matrix:
+                        if not isinstance(row, list):
+                            continue
+                        for cell in row:
+                            mm = _positive_mil_to_mm(cell)
+                            if mm is not None:
+                                vals.append(mm)
+                if vals:
+                    vals.sort()
+                    min_clearance_mm = vals[len(vals) // 2]
+        elif category == "OTHER" and hole_clearance_mm is None:
+            hole_clearance_mm = _positive_mil_to_mm(ctx.get("holeClearance"))
+        elif category == "TRACK" and min_trace_width_mm is None:
+            track = ctx.get("track")
+            if isinstance(track, dict) and track.get("isOpen", True):
+                content = track.get("content")
+                if isinstance(content, list):
+                    for entry in content:
+                        if not isinstance(entry, dict):
+                            continue
+                        w_min = _positive_mil_to_mm(entry.get("stroMin"))
+                        w_def = _positive_mil_to_mm(entry.get("stroDef"))
+                        if w_min is not None:
+                            min_trace_width_mm = (
+                                w_min
+                                if min_trace_width_mm is None
+                                else min(min_trace_width_mm, w_min)
+                            )
+                        if w_def is not None and default_trace_width_mm is None:
+                            default_trace_width_mm = w_def
+
+    if all(
+        v is None
+        for v in (
+            min_via_drill_mm,
+            default_via_drill_mm,
+            min_via_pad_mm,
+            default_via_pad_mm,
+            min_clearance_mm,
+            hole_clearance_mm,
+            min_trace_width_mm,
+            default_trace_width_mm,
+        )
+    ):
+        return None
+
+    return BoardDesignRules(
+        min_via_drill_mm=min_via_drill_mm,
+        default_via_drill_mm=default_via_drill_mm,
+        min_via_pad_mm=min_via_pad_mm,
+        default_via_pad_mm=default_via_pad_mm,
+        min_clearance_mm=min_clearance_mm,
+        hole_clearance_mm=hole_clearance_mm,
+        min_trace_width_mm=min_trace_width_mm,
+        default_trace_width_mm=default_trace_width_mm,
+        source="jlc_rule",
+    )
+
+
 def _assemble_board(
     state: _ParsedBoardState,
     default_name: str,
@@ -1501,6 +1613,7 @@ def _assemble_board(
         fp_pads_by_num[fp_uid] = by_num
 
     # PAD_NET -> Pad (+ synthetic Via for plated THT pads)
+    fallback_pad_count = 0
     for rid, pl in state.records["PAD_NET"].items():
         key = _parse_keyed_id(rid)
         if len(key) < 3:
@@ -1534,6 +1647,7 @@ def _assemble_board(
             size = epcb2_units_to_mm(20.0)
             pad = Pad(comp.refdes, pin_num, net, comp.layer, comp.x_mm, comp.y_mm, size, size)
             is_tht = False
+            fallback_pad_count += 1
 
         pads.append(pad)
         if is_tht and net and len(copper_layers) >= 2:
@@ -1577,7 +1691,14 @@ def _assemble_board(
                 )
             )
 
+    if fallback_pad_count > 0:
+        parse_warnings.append(
+            f"Footprint library missing for {fallback_pad_count} pads; fell back to component "
+            "centers. Export a full .epro2/.eprj3 archive for accurate pad coordinates."
+        )
+
     nets = {name: _classify_net(name, net_names) for name in sorted(net_names)}
+    design_rules = _parse_board_design_rules(state.records["RULE"])
 
     board = BoardGeometry(
         name=board_name,
@@ -1595,6 +1716,7 @@ def _assemble_board(
         layer_id_to_name=layer_id_to_name,
         parse_warnings=parse_warnings,
         stackup_preset=stackup_preset,
+        design_rules=design_rules,
     )
     from eprjphys.core.interface_profiles import parse_net_class
 

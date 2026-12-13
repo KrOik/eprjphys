@@ -309,6 +309,17 @@ def via_sort_key(item: Any) -> tuple[float, float, str, str, str, float, float, 
     return (-util, -cur, net, start_l, end_l, x_mm, y_mm, via_id)
 
 
+def make_finding_id(
+    category: str, net: str, layer: str, x_mm: float, y_mm: float, extra: str = ""
+) -> str:
+    """Stable ID shared by the solver, repair planner and cached UI findings."""
+    key = (
+        f"{category}|{net}|{layer}|"
+        f"{round(float(x_mm), 2):.2f}|{round(float(y_mm), 2):.2f}|{extra}"
+    )
+    return f"{category}_{hashlib.sha256(key.encode('utf-8')).hexdigest()[:10]}"
+
+
 def crossing_sort_key(
     item: Any,
 ) -> tuple[float, str, str, str, str, float, float, float, float]:

@@ -217,16 +217,16 @@ def test_power_intent_stackup_preset_roundtrip(tmp_path: Path) -> None:
 
 def test_geometry_hash_tracks_stackup_preset() -> None:
     board = load_jlc_board(DEMO_BOARD)
-    b_7628 = apply_stackup_preset(board, "JLC04161H-7628")
-    b_3313 = apply_stackup_preset(board, "JLC04161H-3313")
-    b_2oz = apply_stackup_preset(board, "JLC04162H-7628")
+    b_1610 = apply_stackup_preset(board, "JLC021610")
+    b_1210 = apply_stackup_preset(board, "JLC021210")
+    b_2oz = apply_stackup_preset(board, "JLC021620")
 
     h_orig = compute_geometry_hash(board)
-    h_7628 = compute_geometry_hash(b_7628)
-    h_3313 = compute_geometry_hash(b_3313)
+    h_1610 = compute_geometry_hash(b_1610)
+    h_1210 = compute_geometry_hash(b_1210)
     h_2oz = compute_geometry_hash(b_2oz)
 
-    assert len({h_orig, h_7628, h_3313, h_2oz}) == 4
+    assert len({h_orig, h_1610, h_1210, h_2oz}) == 4
 
 
 def test_pipeline_validate_presets_and_power_solve_copper_weight(tmp_path: Path) -> None:
@@ -239,20 +239,32 @@ def test_pipeline_validate_presets_and_power_solve_copper_weight(tmp_path: Path)
     val = run_validate(DEMO_BOARD)
     assert val["valid_parse"] is True
     assert "stackup_detection" in val
-    assert val["stackup_detection"]["inferred_layer_count"] == 4
+    assert val["stackup_detection"]["inferred_layer_count"] == 2
 
     # 2oz outer copper preset must yield lower IR drop than 1oz outer copper preset.
-    res_1oz = run_analyze(DEMO_BOARD, stackup_preset="JLC04161H-7628", dx_mm=1.0)
-    res_2oz = run_analyze(DEMO_BOARD, stackup_preset="JLC04162H-7628", dx_mm=1.0)
-    assert res_1oz["stackup_preset"] == "JLC04161H-7628"
-    assert res_2oz["stackup_preset"] == "JLC04162H-7628"
+    res_1oz = run_analyze(
+        DEMO_BOARD, net="+5V", current_a=1.0, stackup_preset="JLC021610", dx_mm=1.0
+    )
+    res_2oz = run_analyze(
+        DEMO_BOARD, net="+5V", current_a=1.0, stackup_preset="JLC021620", dx_mm=1.0
+    )
+    assert res_1oz["stackup_preset"] == "JLC021610"
+    assert res_2oz["stackup_preset"] == "JLC021620"
     assert res_2oz["max_ir_drop_mv"] < res_1oz["max_ir_drop_mv"]
 
     # PowerIntent.stackup_preset from YAML is also honored automatically.
     intent_yaml = tmp_path / "intent.yaml"
-    dump_power_intent(PowerIntent(stackup_preset="JLC04162H-7628"), intent_yaml)
-    res_yaml = run_analyze(DEMO_BOARD, intent_path=intent_yaml, dx_mm=1.0)
-    assert res_yaml["stackup_preset"] == "JLC04162H-7628"
+    dump_power_intent(PowerIntent(stackup_preset="JLC021620"), intent_yaml)
+    res_yaml = run_analyze(
+        DEMO_BOARD,
+        net="+5V",
+        current_a=1.0,
+        source_refs=["USB1"],
+        sink_refs=["LDO1"],
+        intent_path=intent_yaml,
+        dx_mm=1.0,
+    )
+    assert res_yaml["stackup_preset"] == "JLC021620"
     assert res_yaml["max_ir_drop_mv"] == pytest.approx(res_2oz["max_ir_drop_mv"])
 
 
@@ -302,10 +314,10 @@ def test_cli_stackup_and_jlc_calculator(capsys: pytest.CaptureFixture[str]) -> N
     payload = json.loads(capsys.readouterr().out)
     assert payload["count"] >= 4
 
-    rc = cli_main(["board", "sanity", str(DEMO_BOARD), "--stackup-preset", "JLC04161H-7628"])
+    rc = cli_main(["board", "sanity", str(DEMO_BOARD), "--stackup-preset", "JLC021610"])
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["stackup_preset"] == "JLC04161H-7628"
+    assert payload["stackup_preset"] == "JLC021610"
     assert "stackup_detection" in payload
 
     rc = cli_main(
@@ -346,17 +358,20 @@ def test_cli_stackup_and_jlc_calculator(capsys: pytest.CaptureFixture[str]) -> N
             "solve",
             str(DEMO_BOARD),
             "--stackup-preset",
-            "JLC04162H-7628",
+            "JLC021620",
             "--dx-mm",
             "1.0",
         ]
     )
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["stackup_preset"] == "JLC04162H-7628"
+    assert payload["stackup_preset"] == "JLC021620"
 
 
-def test_mcp_stackup_and_jlc_calculator() -> None:
+def test_mcp_stackup_and_jlc_calculator(tmp_path: Path) -> None:
+    mcp_board = tmp_path / "demo_mcp.epro2"
+    mcp_board.write_bytes(DEMO_BOARD.read_bytes())
+
     res_list = dispatch_tool(
         "eprjphys_board_sanity",
         {"list_stackup_presets": True, "layer_count": 6},
@@ -367,10 +382,10 @@ def test_mcp_stackup_and_jlc_calculator() -> None:
 
     res_val = dispatch_tool(
         "eprjphys_board_sanity",
-        {"board_path": str(DEMO_BOARD), "stackup_preset": "JLC04161H-3313"},
+        {"board_path": str(mcp_board), "stackup_preset": "JLC021210"},
     )
-    assert res_val["ok"] is True
-    assert res_val["stackup_preset"] == "JLC04161H-3313"
+    assert res_val["ok"] is True, res_val
+    assert res_val["stackup_preset"] == "JLC021210"
     assert "stackup_detection" in res_val
 
     res_calc = dispatch_tool(
@@ -385,13 +400,15 @@ def test_mcp_stackup_and_jlc_calculator() -> None:
     assert res_calc["calculator_mode"] == "synthesize"
     assert res_calc["z0_ohm"] == pytest.approx(50.0, abs=0.5)
 
+    mcp_board_2oz = tmp_path / "demo_mcp_2oz.epro2"
+    mcp_board_2oz.write_bytes(DEMO_BOARD.read_bytes())
     res_pwr = dispatch_tool(
         "eprjphys_power_solve",
         {
-            "board_path": str(DEMO_BOARD),
-            "stackup_preset": "JLC04162H-7628",
+            "board_path": str(mcp_board_2oz),
+            "stackup_preset": "JLC021620",
             "dx_mm": 1.0,
         },
     )
     assert res_pwr["ok"] is True
-    assert res_pwr["stackup_preset"] == "JLC04162H-7628"
+    assert res_pwr["stackup_preset"] == "JLC021620"

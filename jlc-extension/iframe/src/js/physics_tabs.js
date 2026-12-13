@@ -377,7 +377,7 @@
             ? '（跨距 ' + Number(s.length_mm).toFixed(2) + ' mm）'
             : '';
           const desc = s.explanation || s.message || '高速信号下方参考铜皮不连续，回流路径变长易引发干扰。';
-          const fix = s.fix_suggestion || '调整信号走线避开缝隙，或在附近增加参考地缝合过孔。';
+          const fix = s.fix_suggestion;
           const coordText = '(' + fmtNum(s.x_mm, 1) + ', ' + fmtNum(s.y_mm, 1) + ' mm)';
           return '<tr class="row-clickable' + activeCls + '" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
             '<td>' + severityBadgeHtml(sev) + '</td>' +
@@ -386,7 +386,7 @@
             '<div class="cell-sub">参考: ' + escapeHtml(formatLayerDisplay(s.ref_layer, s.ref_layer_display)) + '</div></td>' +
             '<td><div class="cell-main">' + escapeHtml(kindLabel + lenNote) + '</div>' +
             '<div class="cell-sub">' + escapeHtml(desc) + '</div>' +
-            '<div class="cell-fix">建议：' + escapeHtml(fix) + '</div></td>' +
+            (fix ? '<div class="cell-fix">建议：' + escapeHtml(fix) + '</div>' : '') + '</td>' +
             '<td><button class="btn btn-xs loc-row" data-idx="' + i + '" type="button" title="' + escapeHtml(coordText) + '">定位</button></td>' +
             '</tr>';
         }).join('') +

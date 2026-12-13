@@ -17,9 +17,10 @@ from eprjphys.solvers.dc_ir_core import (
     CachedDCIRModel,
     DcIr25DResult,
     TerminalSpec,
+    amg_hierarchy,
     resolve_board_terminals,
 )
-from eprjphys.solvers.mesh_25d import BoardDiscretization, CopperMesh, _terminal_to_mask
+from eprjphys.solvers.mesh_25d import BoardDiscretization, CopperMesh, NodeSet
 
 
 @dataclass(slots=True)
@@ -121,22 +122,22 @@ class _Port:
 
 
 def _contact(mesh: CopperMesh, net: str, terms: list[TerminalSpec]) -> _Port:
-    """Average over pads, then over the copper footprint of each pad (reciprocal stamp)."""
+    """Average over pads, then over the copper footprint of each pad (reciprocal stamp).
+
+    On cut-cell meshes a pad binds only to the copper pieces it overlaps, weighted by area,
+    so a thermal-relief pad never shorts to the pour across its sub-cell moat.
+    """
     entries = []
     ids, weights = [], []
     for term in terms:
         layer = mesh.layer_names.index(term.layer)
-        mask = (
-            _terminal_to_mask(
-                term.region, mesh.x_coords_mm, mesh.y_coords_mm, mesh.dx_mm, mesh.dy_mm
-            )
-            & mesh.copper_mask[layer]
-        )
-        cells = mesh.cell_id[layer, mask]
+        cells, w = mesh.resolve_terminal_nodes(layer, term.region)
         if not cells.size:
             raise ValueError(f"Terminal {term.name!r} does not overlap copper on {net!r}.")
+        mask = np.zeros(mesh.copper_mask.shape[1:], dtype=bool)
+        mask[mesh.copper_coords[cells, 1], mesh.copper_coords[cells, 2]] = True
         ids.append(cells)
-        weights.append(np.full(len(cells), 1.0 / (len(terms) * len(cells))))
+        weights.append(w / len(terms))
         entries.append((term, layer, mask))
     cells = np.concatenate(ids)
     labels = np.unique(mesh.labels[cells])
@@ -163,16 +164,23 @@ class _CopperBlock:
         self.tied = [np.unique(p.cells) for i, p in ports.items() if i in tied]
         # Each island has a local zero. For a supply contact this also ties all its cells.
         # All non-reference zeros are restored as unknown common-mode voltages by Schur.
-        gauges = np.zeros_like(mesh.copper_mask)
+        gauge_nodes: list[np.ndarray] = []
         for key in self.islands:
             members = [i for i, p in ports.items() if p.island == key]
             contact = next((i for i in members if i in tied), None)
             cells = ports[contact].cells if contact is not None else ports[members[0]].cells[:1]
-            gauges[tuple(mesh.copper_coords[cells].T)] = True
+            gauge_nodes.append(np.asarray(cells, dtype=np.int64))
+        gauge = np.unique(np.concatenate(gauge_nodes)) if gauge_nodes else np.zeros(0, int)
+        gauge_layers = mesh.copper_coords[gauge, 0]
         sources = [
-            TerminalSpec("gauge", name, mask, voltage_v=0.0)
-            for name, mask in zip(mesh.layer_names, gauges, strict=True)
-            if mask.any()
+            TerminalSpec(
+                "gauge",
+                name,
+                NodeSet(tuple(int(n) for n in gauge[gauge_layers == li])),
+                voltage_v=0.0,
+            )
+            for li, name in enumerate(mesh.layer_names)
+            if np.any(gauge_layers == li)
         ]
         model = self.model = CachedDCIRModel.from_mesh(
             mesh, sources, [], allow_empty_sinks=True, top_n_hotspots=top_n, solver=solver
@@ -218,9 +226,7 @@ class _CopperBlock:
         self.matrix = matrix
         self.amg = None
         if model.default_solver == "pyamg" and matrix.shape[0]:
-            import pyamg
-
-            self.amg = pyamg.ruge_stuben_solver(matrix)
+            self.amg = amg_hierarchy(matrix)
         # Stream only nonzero excitation columns. Memory does not grow as cells x rails.
         response = np.zeros_like(currents)
         self.barrel = np.zeros((len(self.segments), currents.shape[1]))
@@ -286,9 +292,8 @@ class _CopperBlock:
         """At fixed port currents solve G dv = -dG v on the same reduced graph."""
         m = self.model
 
-        def edge_mean(field: np.ndarray) -> np.ndarray:
-            at = field[m.copper_mask]
-            values = 0.5 * (at[m.all_u] + at[m.all_v])
+        def edge_mean(node_field: np.ndarray) -> np.ndarray:
+            values = m.edge_node_mean(node_field)
             # All parallel contacts of a barrel segment use the same mean temperature.
             for _, _, seg in self.segments:
                 a = m.n_inplane_edges + seg.edge_start
@@ -297,8 +302,9 @@ class _CopperBlock:
             return values[m.edge_active]
 
         # Harmonic mean conductivity is reciprocal to the mean endpoint resistivity.
-        dg = -self.weights * edge_mean(direction) / (1 / CU_ALPHA_20C + edge_mean(temp) - 20)
-        at = voltage[m.copper_mask]
+        temp_nodes, dir_nodes = m.mesh.node_values(temp), m.mesh.node_values(direction)
+        dg = -self.weights * edge_mean(dir_nodes) / (1 / CU_ALPHA_20C + edge_mean(temp_nodes) - 20)
+        at = voltage if voltage.ndim == 1 else m.mesh.node_values(voltage)
         drop = at[m.eu] - at[m.ev]
         rhs = np.zeros(m.n_copper)
         np.add.at(rhs, m.eu, -dg * drop)
@@ -674,7 +680,8 @@ class PdnNetwork:
         local = {}
         dv = np.zeros(len(self.ports))
         for net, block in self.blocks.items():
-            v = dc.fields[net].voltage_v
+            field = dc.fields[net]
+            v = field.node_voltage_v if field.node_voltage_v is not None else field.voltage_v
             local[net] = block.linearize(temp, direction, -v if net in self.ground_nets else v)
             dv[block.ids] = block.free.T @ local[net][0]
         rhs = np.zeros(dc.schur_size)

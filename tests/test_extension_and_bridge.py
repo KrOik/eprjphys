@@ -463,7 +463,10 @@ def test_bridge_health_options_inspect_analyze_and_errors() -> None:
         assert len(an["overloaded_vias"]) >= 1
         assert len(an["return_path_violations"]) >= 1
         rp0 = an["return_path_violations"][0]
-        assert rp0["stitch_via_mil"] is not None
+        assert rp0["kind"] == "split_crossing"
+        assert rp0["stitch_via_mil"] is None
+        assert not rp0["fix_patch_ids"] and not rp0["fix_native"]
+        assert all(p["kind"] != "add_stitching_via" for p in an["patches"])
 
         assert len(an["patches"]) >= 1
         for patch in an["patches"]:
@@ -993,7 +996,7 @@ def test_bridge_enriched_findings_heatmap_extent_and_defaults() -> None:
         assert f0["id"]
         assert f0["category"] in {"ir_drop", "via", "thermal", "return_path"}
         assert f0["severity_level"] in {"error", "warn", "ok"}
-        assert f0["title"] and f0["explanation"] and f0["fix_suggestion"]
+        assert f0["title"] and f0["explanation"]
         assert f0["layer_display"]
 
         # Structured plain-language guidance (ui-spec §15): every finding is explainable.
@@ -1005,8 +1008,10 @@ def test_bridge_enriched_findings_heatmap_extent_and_defaults() -> None:
             assert f["why"]
             assert isinstance(f["fix_steps"], list)
             assert isinstance(f["fix_patch_ids"], list)
-            if f["severity_level"] != "ok":
-                assert f["fix_steps"], f
+            if f["category"] == "return_path":
+                assert not (f["fix_steps"] or f["fix_patch_ids"] or f["fix_suggestion"])
+            elif f["severity_level"] != "ok":
+                assert f["fix_steps"] and f["fix_suggestion"], f
         patch_ids = {p["patch_id"] for p in an["patches"]}
         for f in an["findings"]:
             assert set(f["fix_patch_ids"]) <= patch_ids
@@ -1044,7 +1049,7 @@ def test_bridge_enriched_findings_heatmap_extent_and_defaults() -> None:
         assert isinstance(rp0["severity"], float)
         assert rp0["severity_level"] in {"ok", "warn", "error"}
         assert rp0["kind_label"] in {"跨越铜皮缝隙", "经过过孔挖空区", "换层缺回流地孔"}
-        assert rp0["title"] and rp0["explanation"] and rp0["fix_suggestion"]
+        assert rp0["title"] and rp0["explanation"] and not rp0["fix_suggestion"]
 
         native_patches = [p for p in an["patches"] if p["native_supported"]]
         assert len(native_patches) >= 1

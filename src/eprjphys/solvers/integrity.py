@@ -1,10 +1,13 @@
 """Compose DC bias, reduced AC sweeps, coupled noise and tolerance budgets."""
 
+import math
 from copy import deepcopy
 
 import numpy as np
 
 from eprjphys.core.intent import (
+    _ACTIVE_DEVICE_REF_RE,
+    UNIT_CURRENT_A,
     LoadGroupIntent,
     LoadStep,
     PowerIntent,
@@ -27,22 +30,71 @@ def _track(stage):
 
 def _draft(board, config):
     draft = draft_power_intent_from_board(board)
-    candidates = [r for r in draft.rails if len(board.net_to_refs().get(r.net, [])) > 1]
+    net_refs = board.net_to_refs()
+    candidates = [r for r in draft.rails if len(net_refs.get(r.net, [])) > 1]
     if not candidates and not config.get("net"):
         raise ValueError("Specify supply net, source and load refs")
-    net = config.get("net") or candidates[0].net
-    refs = board.net_to_refs()[net]
-    rail = draft.get_rail(net)
-    ref = config.get("source_ref") or (
-        rail.source_refs[0] if rail and rail.source_refs else refs[0]
-    )
-    load = config.get("load_ref") or next(
-        (p for p in refs if p != ref and not p.startswith("C")), None
-    )
+    default_g = config.get("ground_net") or draft.primary_ground_net() or "GND"
+    if config.get("load_ref"):
+        net = config.get("net") or candidates[0].net
+        refs = net_refs[net]
+        rail = draft.get_rail(net)
+        ref = config.get("source_ref") or (
+            rail.source_refs[0] if rail and rail.source_refs else refs[0]
+        )
+        load = config["load_ref"]
+        g = config.get("ground_net") or (rail.return_gnd_net if rail else None) or default_g
+    else:
+        nets = [config["net"]] if config.get("net") else [r.net for r in candidates]
+        choices = []
+        for net_idx, cand_net in enumerate(nets):
+            refs = net_refs[cand_net]
+            rail = draft.get_rail(cand_net)
+            cand_g = (
+                config.get("ground_net")
+                or (rail.return_gnd_net if rail else None)
+                or default_g
+            )
+            gnd_refs = set(net_refs.get(cand_g, ()))
+            if config.get("source_ref"):
+                srcs = [config["source_ref"]]
+            elif rail and rail.source_refs:
+                srcs = [s for s in rail.source_refs if s in refs] or [refs[0]]
+            else:
+                srcs = list(refs)
+            for src_idx, cand_src in enumerate(srcs):
+                load_pool = [p for p in refs if p != cand_src and not p.startswith("C")]
+                for load_idx, cand_load in enumerate(load_pool):
+                    both_gnd = int(cand_src in gnd_refs and cand_load in gnd_refs)
+                    load_gnd = int(cand_load in gnd_refs)
+                    src_gnd = int(cand_src in gnd_refs)
+                    active_gnd = int(
+                        both_gnd and _ACTIVE_DEVICE_REF_RE.match(cand_load) is not None
+                    )
+                    choices.append(
+                        (
+                            (
+                                -both_gnd,
+                                -load_gnd,
+                                -src_gnd,
+                                -active_gnd,
+                                net_idx,
+                                src_idx,
+                                load_idx,
+                            ),
+                            cand_net,
+                            cand_src,
+                            cand_load,
+                            rail,
+                            cand_g,
+                        )
+                    )
+        if not choices:
+            raise ValueError("Select a load reference")
+        _, net, ref, load, rail, g = min(choices, key=lambda item: item[0])
     if not load:
         raise ValueError("Select a load reference")
     nominal = config.get("voltage_v") or (rail.nominal_voltage_v if rail else None) or 3.3
-    g = config.get("ground_net") or draft.primary_ground_net() or "GND"
     return PowerIntent(
         regulators=[RegulatorIntent(ref, net, nominal, output_ground_net=g)],
         loads=[
@@ -159,18 +211,112 @@ def analyze(board, action, intent=None, config=None):
         and not intent.series_links
         and not any(r.confirmed for r in intent.rails)
     )
-    if legacy_preview and intent.rails and not cfg.get("net"):
-        refs = board.net_to_refs()
-        selected = []
+    refs = board.net_to_refs()
+    if legacy_preview and intent.rails:
+        if not cfg.get("net"):
+            selected = []
+            for rail in intent.rails:
+                missing = set(rail.source_refs + rail.load_refs) - set(refs.get(rail.net, ()))
+                if missing:
+                    warnings.append(
+                        f"草稿网络 {rail.net} 缺少焊盘 {', '.join(sorted(missing))}，已跳过。"
+                    )
+                elif not rail.source_refs and not cfg.get("source_ref") and (
+                    rail.load_refs or rail.sink_currents
+                ):
+                    warnings.append(f"草稿网络 {rail.net} 未识别到供电端，已跳过。")
+                else:
+                    selected.append(rail)
+            intent.rails = selected
+        else:
+            for rail in intent.rails:
+                if not rail.source_refs and cfg.get("source_ref"):
+                    rail.source_refs = [cfg["source_ref"]]
+            if not cfg.get("source_ref"):
+                intent.rails = [r for r in intent.rails if r.source_refs]
         for rail in intent.rails:
-            missing = set(rail.source_refs + rail.load_refs) - set(refs.get(rail.net, ()))
-            if missing:
-                warnings.append(
-                    f"草稿网络 {rail.net} 缺少焊盘 {', '.join(sorted(missing))}，已跳过。"
+            g = (
+                cfg.get("ground_net")
+                or rail.return_gnd_net
+                or intent.primary_ground_net()
+                or "GND"
+            )
+            gnd_refs = set(refs.get(g, ()))
+            if (
+                not cfg.get("source_ref")
+                and rail.role_source == "heuristic"
+                and len(rail.source_refs) > 1
+            ):
+                grounded_srcs = [s for s in rail.source_refs if s in gnd_refs]
+                rail.source_refs = [
+                    grounded_srcs[0] if grounded_srcs else rail.source_refs[0]
+                ]
+            if not cfg.get("load_ref") and rail.load_refs:
+                grounded_loads = [r for r in rail.load_refs if r in gnd_refs]
+                if grounded_loads:
+                    rail.load_refs = grounded_loads
+                    if rail.sink_weights:
+                        kept = set(grounded_loads)
+                        rail.sink_weights = {
+                            k: v
+                            for k, v in rail.sink_weights.items()
+                            if k.split(".", 1)[0] in kept
+                        }
+        if (
+            not cfg.get("net")
+            and not cfg.get("load_ref")
+            and len(intent.rails) > 1
+            and all(
+                r.max_current_a is None and not r.sink_currents and not r.sink_weights
+                for r in intent.rails
+            )
+        ):
+            copper_nets = {p.net for p in board.polygons if p.net} | {
+                t.net for t in board.traces if t.net
+            }
+            ranked_rails = []
+            for rail_idx, rail in enumerate(intent.rails):
+                if not rail.source_refs or not rail.load_refs:
+                    continue
+                g = (
+                    cfg.get("ground_net")
+                    or rail.return_gnd_net
+                    or intent.primary_ground_net()
+                    or "GND"
                 )
-            else:
-                selected.append(rail)
-        intent.rails = selected
+                gnd_refs = set(refs.get(g, ()))
+                src_gnd = int(any(s in gnd_refs for s in rail.source_refs))
+                has_cu = int(rail.net in copper_nets and g in copper_nets)
+                has_v = int(bool(rail.nominal_voltage_v))
+                for load_idx, cand_load in enumerate(rail.load_refs):
+                    load_gnd = int(cand_load in gnd_refs)
+                    both_gnd = int(bool(src_gnd and load_gnd))
+                    active = int(_ACTIVE_DEVICE_REF_RE.match(cand_load) is not None)
+                    ranked_rails.append(
+                        (
+                            (
+                                -has_cu,
+                                -both_gnd,
+                                -load_gnd,
+                                -src_gnd,
+                                -active,
+                                -has_v,
+                                rail_idx,
+                                load_idx,
+                            ),
+                            rail,
+                            cand_load,
+                        )
+                    )
+            if ranked_rails:
+                total_draft_rails = len(intent.rails)
+                _, best_rail, best_load = min(ranked_rails, key=lambda item: item[0])
+                best_rail.load_refs = [best_load]
+                intent.rails = [best_rail]
+                warnings.append(
+                    f"未指定目标电源轨，从 {total_draft_rails} 条草稿电源轨中"
+                    f"优选 {best_rail.net} ({best_load}) 预览；可通过 --net 指定。"
+                )
     draft = not (intent.loads or any(r.load_refs or r.sink_currents for r in intent.rails))
     if draft:
         auto = _draft(board, cfg)
@@ -178,7 +324,31 @@ def analyze(board, action, intent=None, config=None):
         auto.c_at_bias = intent.c_at_bias
         intent = auto
         warnings.append("自动选择供电与负载，默认阶跃 0.5 A、斜率 5 A/µs。请核对后签核。")
-    regs, loads = tree_entries(board, intent)
+    fallback_i = float(cfg.get("current_a") or UNIT_CURRENT_A)
+    fallback_v = float(cfg.get("voltage_v") or 3.3)
+    driven_nets = {r.output_net for r in [*intent.regulators, *intent.series_links]}
+    loaded_nets = {x.net for x in intent.loads}
+    for rail in intent.rails:
+        if rail.confirmed:
+            continue
+        has_rail_loads = bool(rail.load_refs or rail.sink_currents) and rail.net not in loaded_nets
+        if (
+            rail.net not in driven_nets
+            and rail.source_refs
+            and has_rail_loads
+            and not rail.nominal_voltage_v
+        ):
+            rail.nominal_voltage_v = fallback_v
+            warnings.append(
+                f"草稿电源轨 {rail.net} 未指定标称电压，"
+                f"按预览电压 {fallback_v:g} V 试算；请核对后签核。"
+            )
+        if has_rail_loads and rail.max_current_a is None and not rail.sink_currents:
+            warnings.append(
+                f"草稿电源轨 {rail.net} 未指定负载电流，"
+                f"按预览电流 {fallback_i:g} A 试算；请核对后签核。"
+            )
+    regs, loads = tree_entries(board, intent, unconfirmed_current_a=fallback_i)
     for load in loads:
         if legacy_preview and load.load_step is None:
             load.load_step = LoadStep(0.5, 5)
@@ -197,10 +367,25 @@ def analyze(board, action, intent=None, config=None):
     intent.loads = loads
     intent.rails = [r for r in intent.rails if r.net in {item.net for item in loads}]
     dx = float(cfg.get("dx_mm", 0.5))
-    grid = BoardDiscretization(board, dx)
+    if "dx_mm" not in cfg and (draft or legacy_preview):
+        bbox = board.bounding_box_mm()
+        if bbox is not None:
+            area_mm2 = max(1.0, (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]))
+            n_cu = max(1, len(board.copper_layers()))
+            if (area_mm2 / (dx * dx)) * n_cu > 10_000.0:
+                dx = max(dx, round(math.sqrt(area_mm2 * n_cu / 10_000.0), 3))
+    while True:
+        try:
+            grid = BoardDiscretization(board, dx)
+            break
+        except ValueError:
+            if "dx_mm" in cfg or dx > 10.0:
+                raise
+            dx = round(dx * 1.25, 4)
+    solve_cfg = cfg if "dx_mm" in cfg else {**cfg, "dx_mm": dx}
     _track("power_tree")
     try:
-        dc, fields, temp = solve_power_tree(board, intent, grid=grid, **cfg)
+        dc, fields, temp = solve_power_tree(board, intent, grid=grid, **solve_cfg)
     except ValueError as exc:
         if not (draft or legacy_preview) or not (
             "disconnect" in str(exc).lower() or "return" in str(exc)
@@ -224,10 +409,33 @@ def analyze(board, action, intent=None, config=None):
                 )
                 return result
             raise
-        dc, fields, temp = solve_power_tree(
-            board, intent, grid=grid, **{**cfg, "ideal_return": True}
-        )
-        warnings.append("地回路断连，仅预览理想回流下的供电侧响应。")
+        try:
+            dc, fields, temp = solve_power_tree(
+                board, intent, grid=grid, **{**solve_cfg, "ideal_return": True}
+            )
+            warnings.append("地回路断连，仅预览理想回流下的供电侧响应。")
+        except ValueError as retry_exc:
+            if "disconnect" in str(retry_exc).lower() or "VRM_OUT_OF_REGULATION" in str(
+                retry_exc
+            ):
+                status = (
+                    "VRM_OUT_OF_REGULATION"
+                    if "VRM_OUT_OF_REGULATION" in str(retry_exc)
+                    else "DISCONNECTED"
+                )
+                warnings.append(str(retry_exc))
+                result.update(
+                    status=status,
+                    dc=dict(
+                        loads=[
+                            dict(refdes=entry.refdes, net=entry.net, status=status)
+                            for entry in loads
+                        ],
+                        regulators=[],
+                    ),
+                )
+                return result
+            raise
     result["dc"] = dc
     confirmed = (
         all(x.confirmed for x in [*regs, *loads, *intent.series_links]) and not dc["ideal_return"]
@@ -235,6 +443,7 @@ def analyze(board, action, intent=None, config=None):
     if not confirmed:
         warnings.append("存在未确认输入或理想回流假设，禁止用于签核。")
     verdicts = []
+    ac_disconnected = False
     for load in loads:
         if (cfg.get("load_ref") and cfg["load_ref"] != load.refdes) or (
             cfg.get("net") and cfg["net"] != load.net
@@ -248,19 +457,29 @@ def analyze(board, action, intent=None, config=None):
         upper = max(row["delta_mv"] for row in pins)
         valid = confirmed and all(row["status"] != "VRM_OUT_OF_REGULATION" for row in pins)
         _track("pdn_ac")
-        profile = sweep(
-            board,
-            grid,
-            load,
-            reg,
-            links,
-            intent.models,
-            dc,
-            fields,
-            temp,
-            cfg,
-            c_at_bias=intent.c_at_bias,
-        )
+        try:
+            profile = sweep(
+                board,
+                grid,
+                load,
+                reg,
+                links,
+                intent.models,
+                dc,
+                fields,
+                temp,
+                cfg,
+                c_at_bias=intent.c_at_bias,
+            )
+        except ValueError as exc:
+            if "disconnect" in str(exc).lower():
+                warnings.append(str(exc))
+                ac_disconnected = True
+                if len(loads) == 1 or cfg.get("load_ref"):
+                    result.update(status="DISCONNECTED")
+                    return result
+                continue
+            raise
         profile.update(net=load.net, refdes=load.refdes, status="INCOMPLETE")
         result["profiles"].append(profile)
         mask = cfg.get("mask")
@@ -330,6 +549,9 @@ def analyze(board, action, intent=None, config=None):
         else:
             verdicts.append(profile["status"])
     if not verdicts:
+        if ac_disconnected:
+            result.update(status="DISCONNECTED")
+            return result
         raise ValueError("No matching load probe")
     # A missing probe must not be hidden by a valid one on a different rail.
     for key, field in (

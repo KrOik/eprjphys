@@ -125,7 +125,7 @@ _PHYSICS_RULES: tuple[RuleInfo, ...] = (
         unit="mm",
         limit_text="高速线下方的参考地平面不能有缝隙",
         why="高速信号的回流电流紧贴在走线正下方的地平面上流动；遇到缝隙只能绕路，会产生振铃和电磁辐射。",
-        fix_hint="让走线避开地平面缝隙；改不了线时在缝隙两侧就近加地缝合过孔。",
+        fix_hint="让走线避开地平面缝隙。",
         aliases=("split_crossing",),
     ),
     RuleInfo(
@@ -135,16 +135,16 @@ _PHYSICS_RULES: tuple[RuleInfo, ...] = (
         unit="mm",
         limit_text="高速线下方的参考平面应完整，不被过孔挖空区打断",
         why="密集过孔会在地平面上挖出一片空洞，走线经过时阻抗突变，信号质量变差。",
-        fix_hint="让走线稍微绕开过孔密集区，或在附近补地过孔。",
+        fix_hint="让走线绕开过孔密集区。",
         aliases=("antipad_void",),
     ),
     RuleInfo(
         code="SI_MISSING_STITCH",
         name="换层缺回流地孔",
         group="信号",
-        limit_text="高速信号换层过孔 2 mm 内应有地过孔",
+        limit_text="换层回流路径 ≤ 2.5 mm",
         why="信号换层时回流电流也要换层；附近没有地过孔，回流只能绕远路，容易串扰和辐射超标。",
-        fix_hint="在信号换层过孔旁 1–2 mm 内加 1 个地过孔。",
+        fix_hint="检查换层处参考地的连通性。",
         aliases=("layer_transition",),
     ),
     RuleInfo(

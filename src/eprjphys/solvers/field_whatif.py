@@ -83,6 +83,7 @@ def _contacts(
         mesh.dy_mm,
         mesh.copper_mask,
         mesh.cell_id if isinstance(mesh, CopperMesh) else mesh.node_id,
+        pieces=mesh.cut_cells if isinstance(mesh, CopperMesh) else None,
     )
     for meta in contacts:
         touched = {i for seg in meta.segments for i in (seg.l_a, seg.l_b)}

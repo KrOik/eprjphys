@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import html
 import re
 from dataclasses import dataclass, field
@@ -16,6 +15,9 @@ from eprjphys.core.payload import (
     quantize_float,
     sanitize_error_text,
     truncate_top_n,
+)
+from eprjphys.core.payload import (
+    make_finding_id as make_finding_id,
 )
 from eprjphys.report.rule_catalog import (
     CURRENT_DENSITY_ERROR_A_MM2,
@@ -107,23 +109,6 @@ def layer_display_name(layer: str) -> str:
         suffix = (match.group(2) or "").strip()
         return f"内层{idx} ({suffix})" if suffix else f"内层{idx}"
     return raw
-
-
-def make_finding_id(
-    category: str,
-    net: str,
-    layer: str,
-    x_mm: float,
-    y_mm: float,
-    extra: str = "",
-) -> str:
-    """Build a deterministic finding ID so cache hits preserve UI selection and highlight state."""
-    key = (
-        f"{category}|{net}|{layer}|"
-        f"{round(float(x_mm), 2):.2f}|{round(float(y_mm), 2):.2f}|{extra}"
-    )
-    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:10]
-    return f"{category}_{digest}"
 
 
 def grade_ir_drop(drop_mv: float, nominal_voltage_v: float) -> tuple[str, float]:
@@ -494,6 +479,7 @@ def describe_return_path(
     severity_score: float,
     stitching_net: str,
     stitch_xy_mm: tuple[float, float] | None = None,
+    distance_mm: float = 2.5,
 ) -> dict[str, Any]:
     """Generate beginner-friendly Chinese explanation and fix guidance for a return-path issue."""
     sev = grade_return_path_severity(severity_score, kind)
@@ -501,10 +487,7 @@ def describe_return_path(
     layer_cn = layer_display_name(layer)
     ref_cn = layer_display_name(ref_layer)
     stitch = stitching_net or "GND"
-    stitch_pos = (
-        f"({stitch_xy_mm[0]:.1f}, {stitch_xy_mm[1]:.1f}) mm" if stitch_xy_mm is not None else ""
-    )
-
+    fix = ""
     title = f"高速线{kind_label}（{net}）"
     if kind == "split_crossing":
         headline = f"{net} 从地平面缝隙上方穿过（约 {length_mm:.1f} mm 没有参考地）"
@@ -513,54 +496,18 @@ def describe_return_path(
             f"（无参考覆铜长度约 {length_mm:.2f} mm），"
             "回流电流被迫绕行，易导致信号振铃和电磁干扰（EMI）。"
         )
-        fix = (
-            f"建议微调 {net} 走线使其全程位于完整 {stitch} 覆铜正上方；"
-            f"若无法改线，请在跨缝附近放置 {stitch} 缝合过孔或跨缝高频去耦电容（如 100nF）。"
-        )
-        ref_low = ref_layer.lower()
-        is_ref_gnd = (
-            any(tok in ref_low for tok in ("gnd", "vss", "ground", "agnd", "dgnd"))
-            or "地" in ref_cn
-        )
-        primary_step = (
-            f"首选：挪动 {net} 走线，让它全程走在 {ref_cn} 完整铜皮正上方"
-            if is_ref_gnd
-            else f"首选：将 {net} 走线换至紧邻参考地（{stitch}）的走线层，或避开 {ref_cn} 铜皮缝隙"
-        )
-        fix_steps = [
-            primary_step,
-            (
-                f"改不了线时：在 {stitch_pos} 附近加 {stitch} 缝合过孔，把缝隙两边的地连起来"
-                if stitch_pos
-                else f"改不了线时：在缝隙两侧就近加 {stitch} 缝合过孔，把两边的地连起来"
-            ),
-            "或在缝隙上跨接一颗 100 nF 电容，给回流电流搭一座桥",
-        ]
     elif kind == "antipad_void":
         headline = f"{net} 经过过孔密集区，下方地平面被挖空约 {length_mm:.1f} mm"
         explanation = (
             f"高速信号线 {net} 在{layer_cn}经过了{ref_cn}上的过孔挖空区"
             f"（长度约 {length_mm:.2f} mm），局部参考平面缺失会导致特征阻抗突变。"
         )
-        fix = f"建议让 {net} 稍微绕开密集过孔挖空区，或在附近补打 {stitch} 回流过孔改善回流连续性。"
-        fix_steps = [
-            f"让 {net} 稍微绕开过孔密集区，走在完整的 {stitch} 铜皮上方",
-            f"或在附近补 {stitch} 过孔，让回流有路可走",
-        ]
     else:
-        headline = f"{net} 换层时旁边没有地过孔"
-        explanation = (
-            f"高速信号线 {net} 在换层（{layer_cn}）附近缺少 {stitch} 回流过孔，"
-            "信号换层时回流电流无法就近切换参考层，容易引起串扰和辐射超标。"
-        )
-        fix = f"请在 {net} 换层信号过孔旁 1~2 mm 内就近添加 1 个 {stitch} 回流缝合过孔。"
-        fix_steps = [
-            (
-                f"在 {stitch_pos} 附近加 1 个 {stitch} 过孔（离信号过孔 1–2 mm 以内）"
-                if stitch_pos
-                else f"在 {net} 换层过孔旁 1–2 mm 内加 1 个 {stitch} 过孔"
-            )
-        ]
+        headline = f"{net} 换层回流超距"
+        explanation = f"{net} 在{layer_cn}换层时缺少可达的 {stitch} 回流路径。"
+        if stitch_xy_mm is not None:
+            x, y = stitch_xy_mm
+            fix = f"在 ({x:.3f}, {y:.3f}) mm 放 1 个 {stitch} 缝合过孔"
 
     rule_code = RETURN_PATH_KIND_RULE_CODES.get(kind, "SI_SPLIT_CROSSING")
     return {
@@ -572,17 +519,21 @@ def describe_return_path(
         "headline": headline,
         "explanation": explanation,
         "fix_suggestion": fix,
-        "fix_steps": fix_steps,
+        "fix_steps": [fix] if fix else [],
         **_measured_block(
             rule_code=rule_code,
             measured=length_mm if kind != "layer_transition" else None,
-            unit="mm" if kind != "layer_transition" else "",
+            unit="mm",
             measured_text=(
                 f"没有参考地的长度约 {length_mm:.1f} mm"
                 if kind != "layer_transition"
-                else "换层过孔 2 mm 内没有地过孔"
+                else f"沿铜皮 {distance_mm:g} mm 内无可达地孔"
             ),
-            limit=0.0 if kind != "layer_transition" else None,
+            limit=0.0 if kind != "layer_transition" else distance_mm,
+        ),
+        **(
+            {"limit_text": f"换层回流路径 ≤ {distance_mm:g} mm"}
+            if kind == "layer_transition" else {}
         ),
     }
 
@@ -618,11 +569,8 @@ def describe_patch(
     elif kind == "add_stitching_via":
         sig = str(params.get("signal_net") or "高速线")
         title = f"为 {sig} 添加 {net} 地回流缝合孔"
-        explanation = (
-            f"在 ({x_mm:.2f}, {y_mm:.2f}) mm 处放置 {net} 缝合过孔，"
-            f"缩短 {sig} 跨分割或换层时的回流路径。"
-        )
-        fix = "勾选后点击「一键补孔并运行 DRC 校验」，系统会自动重铺铜并核对间距。"
+        explanation = f"缩短 {sig} 换层时的回流路径。"
+        fix = ""
     else:
         orig_w = float(params.get("original_width_mm", 0.0))
         tgt_w = float(params.get("target_width_mm", 0.0))
@@ -644,7 +592,7 @@ def describe_patch(
             f"从 {_fmt_num(orig_w)} mm 加宽到 {_fmt_num(tgt_w)} mm"
         )
     elif kind == "add_stitching_via":
-        action = f"在 {pos} 放 1 个 {net} 缝合过孔"
+        action = f"在 ({x_mm:.3f}, {y_mm:.3f}) mm 放 1 个 {net} 缝合过孔"
     elif kind == "add_thermal_via":
         action = f"在 {pos} 放 1 个 {net} 散热过孔"
     else:
@@ -756,7 +704,6 @@ def build_overall_assessment(
 
     if split_crossings_count > 0:
         issues.append(f"检测到 {split_crossings_count} 处高速信号回流不连续")
-        actions.append("检查「地平面跨分割」列表，让高速线避开参考层缝隙或就近加 GND 缝合孔。")
 
     if island_count > 0:
         actions.append(f"注意：{net} 存在 {island_count} 处孤立死铜区，建议在 EDA 中检查铺铜连接。")

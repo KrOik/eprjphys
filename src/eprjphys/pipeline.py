@@ -18,7 +18,7 @@ import math
 import threading
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +35,11 @@ from eprjphys.adapters.lceda_cli import (
     LcedaCliError,
     TransactionalPatchResult,
 )
+from eprjphys.adapters.topology import complete_rail_roles, draft_project_intent
+from eprjphys.core.dc_precheck import DCPrecheck, dc_reference, resolve_precheck
 from eprjphys.core.intent import (
+    DEFAULT_MAX_IR_DROP_MV,
+    UNIT_CURRENT_A,
     DevicePowerIntent,
     PowerIntent,
     PowerRailIntent,
@@ -50,6 +54,7 @@ from eprjphys.core.ir import BoardGeometry, Via
 from eprjphys.core.net_classification import require_assigned_net, summarize_unassigned_copper
 from eprjphys.core.payload import (
     PREC_A,
+    PREC_DRC_MM,
     PREC_J,
     PREC_MM,
     PREC_MOHM,
@@ -141,8 +146,6 @@ from eprjphys.solvers.thermal_25d import (
     solve_coupled_electro_thermal_from_board,
 )
 from eprjphys.solvers.via_check import ViaCheckReport, check_via_currents
-
-DEFAULT_MAX_IR_DROP_MV: float = 50.0
 
 
 def _q0(val: float, decimals: int) -> float:
@@ -269,6 +272,13 @@ def compute_geometry_hash(board: BoardGeometry) -> str:
         "keepouts": keepouts,
         "outline": outline,
     }
+    if board.pours:
+        # A change to the zone boundary or priority can change the reference
+        # selected at a signal via even if the current copper fill is identical.
+        canonical["pours"] = sorted(
+            (p.net, p.layer, p.order, [_round_pt(pt) for pt in p.exterior_mm])
+            for p in board.pours
+        )
     if board.net_classes:
         canonical["net_classes"] = [
             (
@@ -492,16 +502,19 @@ def load_or_draft_intent(
     intent_path: Path | str | None = None,
 ) -> tuple[PowerIntent, str]:
     """Load `power-intent.yaml` if present, otherwise draft from board."""
+    if board is None and board_path is not None:
+        board = load_board_cached(board_path)
+    path = Path(board_path) if board_path is not None else None
     if intent_path is not None:
         ip = Path(intent_path)
         if ip.is_file():
             loaded, _ = _safe_load_power_intent(ip)
+            if board and any(not r.source_refs or not r.load_refs for r in loaded.rails):
+                loaded = complete_rail_roles(loaded, draft_project_intent(board, path))
             return loaded, "file"
-    if board is None and board_path is not None:
-        board = load_board_cached(board_path)
     if board is None:
         return PowerIntent(), "empty"
-    return draft_power_intent_from_board(board), "draft"
+    return draft_project_intent(board, path), "draft"
 
 
 def intent_to_dict(
@@ -524,6 +537,10 @@ def intent_to_dict(
                 quantize_float(r.max_current_a, PREC_A) if r.max_current_a is not None else None
             ),
             "max_ir_drop_mv": _q0(r.max_ir_drop_mv, PREC_MV),
+            "budget_explicit": r.has_drop_budget,
+            "role_source": r.role_source,
+            "voltage_inferred": r.voltage_inferred,
+            "optional_load_refs": list(r.optional_load_refs),
             "source_refs": list(dict.fromkeys(r.source_refs)),
             "load_refs": list(dict.fromkeys(r.load_refs)),
             "sink_refs": list(dict.fromkeys(r.load_refs)),
@@ -655,7 +672,14 @@ def intent_from_dict(
                 "max_ir_drop_mv": (
                     float(drop_raw) if drop_raw is not None else DEFAULT_MAX_IR_DROP_MV
                 ),
-                "confirmed": bool(raw_r.get("confirmed", False)),
+                "confirmed": raw_r.get("confirmed") is True,
+                "role_source": str(raw_r.get("role_source") or "intent"),
+                "voltage_inferred": raw_r.get("voltage_inferred") is True,
+                "budget_explicit": raw_r.get(
+                    "budget_explicit", raw_r.get("max_ir_drop_mv") is not None
+                )
+                is True,
+                "optional_load_refs": [str(r) for r in raw_r.get("optional_load_refs") or []],
                 "decoupling_cap_refs": list(dict.fromkeys(cap_refs)),
             }
             if raw_r.get("note"):
@@ -700,7 +724,7 @@ def intent_from_dict(
                 "refdes": ref,
                 "dissipation_w": float(p_raw) if p_raw is not None else None,
                 "theta_ja_c_per_w": float(rth_raw) if rth_raw is not None else None,
-                "confirmed": bool(raw_d.get("confirmed", False)),
+                "confirmed": raw_d.get("confirmed") is True,
             }
             if raw_d.get("note"):
                 dkw["note"] = str(raw_d["note"])
@@ -799,11 +823,11 @@ def save_intent(
 ) -> PowerIntent:
     """Save `PowerIntent` (or dict payload) cleanly to `power-intent.yaml`."""
     out_path = Path(intent_path)
-    base_intent = draft_power_intent_from_board(board) if board is not None else None
     if isinstance(intent_data, PowerIntent):
         intent = intent_data
         extra_fields: dict[str, dict[str, Any]] = {}
     else:
+        base_intent = draft_power_intent_from_board(board) if board is not None else None
         intent, extra_fields = intent_from_dict(intent_data, base_intent=base_intent)
 
     payload = intent.to_compact_dict(include_notes=include_notes)
@@ -846,7 +870,7 @@ def resolve_rail_inputs(
         if intent_path is not None:
             intent, _ = _safe_load_power_intent(intent_path)
         else:
-            intent = draft_power_intent_from_board(board)
+            intent = draft_project_intent(board)
 
     if net is None:
         target_net, auto_src, auto_snk, auto_v, auto_i = pick_default_rail(board, intent)
@@ -877,7 +901,7 @@ def resolve_rail_inputs(
         auto_i = (
             float(matching.max_current_a)
             if (matching and matching.max_current_a is not None)
-            else 1.0
+            else UNIT_CURRENT_A
         )
 
     final_src = source_refs if source_refs else auto_src
@@ -966,7 +990,7 @@ def inspect_rail_roles(
             "decoupling_cap_refs": [],
             "all_refs": [],
             "nominal_voltage_v": 3.3,
-            "max_current_a": 1.0,
+            "max_current_a": None,
             "max_ir_drop_mv": DEFAULT_MAX_IR_DROP_MV,
             "sink_currents": {},
             "sink_weights": {},
@@ -1053,7 +1077,12 @@ def inspect_rail_roles(
         "decoupling_cap_refs": cap_refs,
         "all_refs": all_refs,
         "nominal_voltage_v": _q0(nom_v, PREC_V),
-        "max_current_a": _q0(max_i, PREC_A),
+        "max_current_a": (
+            _q0(max_i, PREC_A) if matching and matching.max_current_a is not None else None
+        ),
+        "role_source": matching.role_source if matching else "heuristic",
+        "optional_load_refs": list(matching.optional_load_refs) if matching else [],
+        "confirmed": bool(matching and matching.confirmed),
         "max_ir_drop_mv": _q0(max_drop_mv, PREC_MV),
         "sink_currents": {k: _q0(v, PREC_A) for k, v in sorted(sc.items())},
         "sink_weights": {k: _q0(v, 4) for k, v in sorted(sw.items())},
@@ -1085,6 +1114,7 @@ class BoardAnalysisBundle:
     device_powers_w: dict[str, float] | None = None
     loop_ir_result: Any | None = None
     roi_result: Any | None = None
+    precheck: dict[str, Any] = field(default_factory=dict)
 
 
 def _build_device_heat_sources(
@@ -1482,7 +1512,7 @@ def run_board_analysis(
     device_powers_w: Mapping[str, float] | None = None,
     dx_mm: float = 0.5,
     coupled: bool = False,
-    ambient_temp_c: float = 25.0,
+    ambient_temp_c: float | None = None,
     skip_return_path: bool = False,
     top_n: int = 10,
     max_grid_cells: int = 500_000,
@@ -1492,19 +1522,33 @@ def run_board_analysis(
     roi_dx_mm: float | None = None,
     stackup_preset: str | None = None,
     force_refresh: bool = False,
+    analysis_mode: str = "auto",
+    max_ir_drop_mv: float | None = None,
+    dc_plan: DCPrecheck | None = None,
 ) -> BoardAnalysisBundle:
     """Run deterministic 2.5D DC IR + Via + optional Thermal / Return-Path / Loop / ROI analysis."""
     board = _ensure_board(board_or_path, force_refresh=force_refresh)
+    path = None if isinstance(board_or_path, BoardGeometry) else Path(board_or_path)
     resolved_intent = intent
+    if resolved_intent is None and intent_path is not None:
+        resolved_intent, _ = _safe_load_power_intent(intent_path)
     if resolved_intent is None:
-        if intent_path is not None:
-            resolved_intent, _ = _safe_load_power_intent(intent_path)
-        else:
-            resolved_intent = draft_power_intent_from_board(board)
+        resolved_intent = draft_project_intent(board, path)
+    elif not resolved_intent.rails or (net and not resolved_intent.get_rail(net)):
+        draft = draft_project_intent(board, path)
+        resolved_intent = replace(
+            resolved_intent, rails=[r for r in draft.rails if net is None or r.net == net]
+        )
+    elif any(
+        not r.confirmed and (not r.source_refs or not r.load_refs)
+        for r in resolved_intent.rails
+        if net is None or r.net == net
+    ):
+        resolved_intent = complete_rail_roles(resolved_intent, draft_project_intent(board, path))
 
-    effective_preset = stackup_preset or (
-        resolved_intent.stackup_preset if resolved_intent is not None else None
-    )
+    if ambient_temp_c is None:
+        ambient_temp_c = resolved_intent.ambient_temp_c
+    effective_preset = stackup_preset or resolved_intent.stackup_preset
     if effective_preset:
         board = apply_stackup_preset(board, effective_preset)
 
@@ -1529,11 +1573,24 @@ def run_board_analysis(
     if device_powers_w:
         eff_dev_powers.update(_clean_float_map(device_powers_w))
 
-    # Align total current with explicit sink_currents sum when current_a was omitted.
-    if eff_sink_currents and current_a is None:
-        assigned = sum(eff_sink_currents.get(r, 0.0) for r in snks)
-        if assigned > 0.0:
-            i_tot = assigned
+    plan = dc_plan or resolve_precheck(
+        resolved_intent.get_rail(target_net),
+        voltage_v=v_src,
+        current_a=current_a,
+        sink_currents=eff_sink_currents,
+        sink_weights=eff_sink_weights,
+        temp_c=ambient_temp_c,
+        voltage_override=voltage_v is not None,
+        source_refs=srcs,
+        sink_refs=snks,
+        sink_override=bool(sink_refs),
+        source_override=bool(source_refs),
+        loads_override=sink_currents is not None or sink_weights is not None,
+        mode=analysis_mode,
+        budget_mv=max_ir_drop_mv,
+    )
+    i_tot = plan.excitation_a
+    eff_sink_currents = plan.scaled_currents(eff_sink_currents)
 
     dc_sig = inspect.signature(solve_dc_ir_from_board).parameters
     th_sig = inspect.signature(solve_coupled_electro_thermal_from_board).parameters
@@ -1683,6 +1740,9 @@ def run_board_analysis(
         device_powers_w=eff_dev_powers or None,
         loop_ir_result=loop_res,
         roi_result=roi_res,
+        precheck=plan.result(
+            coupled_res.cold_dc if coupled_res else dc_reference(ir_res), coupled=coupled
+        ),
     )
 
 
@@ -2503,6 +2563,7 @@ class RailScanItem:
     sink_refs: list[str]
     loop_drop_mv: float | None = None
     error: str | None = None
+    precheck: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -2514,6 +2575,7 @@ class RailScanItem:
             "current_a": _q0(self.current_a, PREC_A),
             "max_drop_mv": _q0(self.max_drop_mv, PREC_MV),
             "max_drop_limit_mv": _q0(self.max_drop_limit_mv, PREC_MV),
+            "precheck": self.precheck,
             "ir_drop_ratio": _q0(self.ir_drop_ratio, PREC_RATIO),
             "voltage_drop_pct": _q0(self.voltage_drop_pct, PREC_PCT),
             "peak_temp_c": (
@@ -2568,7 +2630,11 @@ def scan_all_rails(
     """Scan all analyzable power rails on a board and rank them worst-first by severity."""
     board = _ensure_board(board_or_path)
     if intent is None:
-        intent, _ = load_or_draft_intent(board, intent_path=intent_path)
+        intent, _ = load_or_draft_intent(
+            board,
+            board_path=None if isinstance(board_or_path, BoardGeometry) else board_or_path,
+            intent_path=intent_path,
+        )
 
     copper_nets = {p.net for p in board.polygons if p.net} | {t.net for t in board.traces if t.net}
     candidate_nets: list[str] = []
@@ -2669,6 +2735,7 @@ def scan_all_rails(
                 source_refs=sorted(bundle.source_refs),
                 sink_refs=sorted(bundle.sink_refs),
                 loop_drop_mv=loop_mv,
+                precheck=bundle.precheck,
             )
         )
 
@@ -2969,6 +3036,7 @@ def bundle_to_compact_dict(
     )
 
     data: dict[str, Any] = {
+        "precheck": bundle.precheck,
         "board_name": bundle.board.name,
         "target_net": bundle.target_net,
         "source_refs": sorted(bundle.source_refs),
@@ -3096,33 +3164,24 @@ def bundle_to_compact_dict(
             top_n,
             sort_key=crossing_sort_key,
         )
+        repairs = (
+            generate_patches_for_bundle(bundle)
+            if any(c.kind.value == "layer_transition" for c in kept_cr)
+            else PatchGenerationResult()
+        )
         rp_block: dict[str, Any] = {
             "evidence": rp.evidence,
             "scanned_nets": len(rp.scanned_nets),
             "total_crossings": len(rp.crossings),
             "passed": rp.passed,
-            "top_crossings": [
-                {
-                    "net": c.net,
-                    "layer": c.layer,
-                    "ref_layer": c.ref_layer,
-                    "kind": c.kind.value,
-                    "local_return": c.field_result or None,
-                    "length_mm": quantize_float(c.length_mm, PREC_MM),
-                    "suggested_stitching_via_mm": [
-                        quantize_float(c.suggested_stitching_via_mm[0], PREC_MM),
-                        quantize_float(c.suggested_stitching_via_mm[1], PREC_MM),
-                    ],
-                }
-                for c in kept_cr
-            ],
+            "top_crossings": repairs.compact_return_crossings(kept_cr),
         }
         if cr_omitted > 0:
             rp_block["top_crossings_omitted"] = cr_omitted
         data["return_path"] = compact_value(
             rp_block,
             omit_defaults={"scanned_nets": 0},
-            keep_keys=frozenset({"passed", "total_crossings"}),
+            keep_keys=frozenset({"passed", "total_crossings", "suggested_stitching_via_mm"}),
         )
 
     loop_dict = _serialize_optional_solver_result(bundle.loop_ir_result)
@@ -3151,12 +3210,16 @@ def bundle_to_compact_dict(
                 "peak_current_density_a_per_mm2",
                 "active_cell_count",
                 "via_check",
+                "signoff",
+                "operating_current_a",
+                "roles_confirmed",
                 "electro_thermal",
                 "return_path",
                 "loop_ir",
                 "roi_refinement",
                 "passed",
                 "total_crossings",
+                "suggested_stitching_via_mm",
                 "converged",
             }
         ),
@@ -3248,6 +3311,7 @@ def build_html_report_data(
         for v in bundle.via_report.top_overloaded
     ]
 
+    positions = patch_result.return_positions() if patch_result is not None else {}
     rp_overlays = (
         [
             ReturnPathOverlay(
@@ -3258,7 +3322,7 @@ def build_html_report_data(
                 start_mm=c.start_mm,
                 end_mm=c.end_mm,
                 length_mm=c.length_mm,
-                suggested_stitching_via_mm=c.suggested_stitching_via_mm,
+                suggested_stitching_via_mm=positions.get(c.finding_id),
                 severity_score=c.severity_score,
                 note=c.note,
             )
@@ -3480,7 +3544,7 @@ def run_draft_intent(input_path: Path, output_yaml: Path) -> dict[str, Any]:
         source_kind = "netlist_json"
     else:
         board = load_board_cached(input_path)
-        intent = draft_power_intent_from_board(board)
+        intent = draft_project_intent(board, input_path)
         source_kind = "jlc_board"
 
     dump_power_intent(intent, output_yaml)
@@ -3634,7 +3698,7 @@ def run_analyze(
     device_powers_w: Mapping[str, float] | None = None,
     dx_mm: float = 0.5,
     coupled: bool = False,
-    ambient_temp_c: float = 25.0,
+    ambient_temp_c: float | None = None,
     skip_return_path: bool = False,
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
@@ -3644,9 +3708,13 @@ def run_analyze(
     top_n: int = 10,
     out_json: Path | None = None,
     pretty: bool = False,
+    analysis_mode: str = "auto",
+    max_ir_drop_mv: float | None = None,
 ) -> dict[str, Any]:
     bundle = run_board_analysis(
         board_path,
+        analysis_mode=analysis_mode,
+        max_ir_drop_mv=max_ir_drop_mv,
         net=net,
         intent_path=intent_path,
         source_refs=source_refs,
@@ -4122,6 +4190,13 @@ def run_patch(
         "downgrade_count": len(patch_res.downgrade_advice),
         "patches": [p.to_compact_dict() for p in kept_patches],
         "downgrade_advice": [d.to_compact_dict() for d in kept_downgrades],
+        "recommended_rules": build_recommended_rules(
+            bundle.board,
+            target_net=bundle.target_net,
+            current_a=bundle.current_a,
+            max_drop_mv=bundle.ir_result.max_ir_drop_v * 1000.0,
+            patches=patch_res.patches,
+        ),
     }
     if effective_apply:
         result["applied_count"] = tx_summary.get("applied_count", 0)
@@ -4152,7 +4227,7 @@ def run_patch(
                 "failed_count",
             }
         ),
-        float_decimals=PREC_MM,
+        float_decimals=PREC_DRC_MM,
     )
 
     if out_json is not None:
@@ -4568,6 +4643,73 @@ def run_signal_coverage(
     return _stitch_payload(result, surface, out_json, pretty)
 
 
+def build_recommended_rules(
+    board: BoardGeometry,
+    *,
+    target_net: str | None = None,
+    current_a: float | None = None,
+    max_drop_mv: float | None = None,
+    patches: Sequence[Any] = (),
+) -> dict[str, Any]:
+    """Build structured pre-routing / DRC rule recommendations for external MCP/EDA tools."""
+    from eprjphys.core.units import MIL_TO_MM
+    from eprjphys.patching.stitch_planner import resolve_stitch_rules
+
+    mm_to_mil = 1.0 / MIL_TO_MM
+
+    sizes, eff_clearance, eff_hole_clearance, effective_rules = resolve_stitch_rules(board)
+    board_defaults: dict[str, Any] = (
+        board.design_rules.to_compact_dict()
+        if getattr(board, "design_rules", None) is not None
+        else {"source": "default"}
+    )
+    board_defaults.setdefault("min_clearance_mm", round(eff_clearance, 4))
+    if eff_hole_clearance > 0.0:
+        board_defaults.setdefault("hole_clearance_mm", round(eff_hole_clearance, 4))
+    if sizes:
+        board_defaults.setdefault("default_via_pad_mm", sizes[0][0])
+        board_defaults.setdefault("default_via_drill_mm", sizes[0][1])
+
+    net_rules: list[dict[str, Any]] = []
+    if target_net:
+        traces = board.traces_on_net(target_net)
+        cur_min_w = min((t.width_mm for t in traces if t.width_mm > 0), default=None)
+        widen_targets = [
+            float(p.params["target_width_mm"])
+            for p in patches
+            if getattr(p, "kind", None) == PatchKind.WIDEN_TRACE
+            and isinstance(getattr(p, "params", None), dict)
+            and p.params.get("target_width_mm") is not None
+        ]
+        rec_w = 0.508
+        if current_a is not None and current_a > 0:
+            rec_w = max(rec_w, round(0.4 * float(current_a), 3))
+        if widen_targets:
+            rec_w = max(rec_w, max(widen_targets))
+        if board.design_rules and board.design_rules.min_trace_width_mm:
+            rec_w = max(rec_w, float(board.design_rules.min_trace_width_mm))
+        rec_w = round(min(rec_w, 5.0), 4)
+        entry: dict[str, Any] = {
+            "net": target_net,
+            "recommended_min_width_mm": rec_w,
+            "recommended_min_width_mil": round(rec_w * mm_to_mil, 2),
+        }
+        if cur_min_w is not None:
+            entry["current_min_width_mm"] = round(cur_min_w, 4)
+            entry["current_min_width_mil"] = round(cur_min_w * mm_to_mil, 2)
+        if current_a is not None:
+            entry["operating_current_a"] = round(float(current_a), 4)
+        if max_drop_mv is not None:
+            entry["measured_max_drop_mv"] = round(float(max_drop_mv), 3)
+        net_rules.append(entry)
+
+    return {
+        "board_defaults": board_defaults,
+        "stitch_rules": effective_rules,
+        "net_rules": net_rules,
+    }
+
+
 def run_remedy_stitch(
     board_or_path,
     *,
@@ -4630,6 +4772,7 @@ def run_remedy_stitch(
         dry_run=not apply,
         steps=counts,
         warnings=scene.warnings,
+        effective_rules=plan.effective_rules,
         patch_count=len(plan.patches),
         patches=[dataclasses.asdict(p) for p in plan.patches],
         blocked=[dataclasses.asdict(s) for s in plan.blocked],

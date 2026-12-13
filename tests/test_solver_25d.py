@@ -593,7 +593,9 @@ def test_solve_dc_ir_and_coupled_from_board_geometry() -> None:
     c_ap = int(np.argmin(np.abs(ir_res.x_coords_mm - 15.0)))
     r_ap = int(np.argmin(np.abs(ir_res.y_coords_mm - 4.0)))
     inner_idx = ir_res.layer_names.index("Inner1_PWR")
-    assert not ir_res.copper_mask[inner_idx, r_ap, c_ap]
+    # Cut cells keep the copper corners outside the r=0.5 mm antipad and carve the hole
+    # exactly, leaving ~22% copper area in this 0.5 mm cell (vs 100% uncarved).
+    assert ir_res.conductance_scale[inner_idx, r_ap, c_ap] < 0.25
 
     coupled = solve_coupled_electro_thermal_from_board(
         board,

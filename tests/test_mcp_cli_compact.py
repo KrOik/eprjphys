@@ -90,6 +90,13 @@ def _write_connected_eprj3(board_dir: Path) -> Path:
         '{"type":"FILL","ticket":81,"id":"f_gnd2"}||'
         '{"netName":"GND","layerId":2,"fillStyle":"SOLID",'
         '"path":[[650,0,"L",1200,0,1200,600,650,600,650,0]]}|',
+        # A real two-plane transition keeps the top-N truncation case meaningful.
+        '{"type":"FILL","ticket":82,"id":"top_gnd"}||'
+        '{"netName":"GND","layerId":1,"fillStyle":"SOLID",'
+        '"path":[[150,360,"L",430,360,430,550,150,550,150,360]]}|',
+        '{"type":"VIA","ticket":83,"id":"v_usb"}||'
+        '{"netName":"USB_DP","centerX":300,"centerY":450,'
+        '"holeDiameter":12,"viaDiameter":24,"viaType":"NORMAL"}|',
     ]
     (pcb_dir / "board.epcb2").write_text("\n".join(pcb_lines) + "\n", encoding="utf-8")
     return board_dir
@@ -219,6 +226,11 @@ def test_cli_compact_default_pretty_opt_in_and_determinism(
     assert "dy_mm" not in ana
     assert "skipped_sinks" not in ana
     assert "island_count" not in ana
+    crossings = {c["kind"]: c for c in ana["return_path"]["top_crossings"]}
+    assert crossings["split_crossing"]["suggested_stitching_via_mm"] is None
+    transition = crossings["layer_transition"]
+    assert transition["suggested_stitching_via_mm"]
+    assert "after" not in transition.get("local_return", {})
     assert len(ana["top_hotspots"]) <= 3
     for hs in ana["top_hotspots"]:
         assert "rank" not in hs
@@ -284,6 +296,11 @@ def test_cli_compact_default_pretty_opt_in_and_determinism(
     assert pt["proposed_count"] >= 2
     assert len(pt["patches"]) == 1
     assert pt["patches_omitted"] == pt["proposed_count"] - 1
+    (repair,) = pt["patches"]
+    assert repair["kind"] == "add_stitching_via"
+    assert [repair["params"][k] for k in ("x_mm", "y_mm")] == transition[
+        "suggested_stitching_via_mm"
+    ]
 
     # CLI error envelope is compact single-line JSON and sanitizes temp prefix.
     rc = cli_main(["board", "sanity", str(tmp_path / "missing_board.eprj3")])

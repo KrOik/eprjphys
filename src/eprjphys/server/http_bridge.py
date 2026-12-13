@@ -59,6 +59,8 @@ from eprjphys.adapters.jlc_schematic import (
     extract_project_pinout,
 )
 from eprjphys.adapters.kicad_pcb import load_kicad_board
+from eprjphys.adapters.topology import complete_rail_roles, draft_project_intent
+from eprjphys.core.dc_precheck import DCPrecheck, resolve_precheck
 from eprjphys.core.envelope import (
     EnvelopeError,
     canonical_json_fingerprint,
@@ -68,8 +70,8 @@ from eprjphys.core.envelope import (
     unpack_envelope,
 )
 from eprjphys.core.intent import (
+    UNIT_CURRENT_A,
     PowerIntent,
-    draft_power_intent_from_board,
     pick_default_rail,
 )
 from eprjphys.core.ir import TraceSegment
@@ -101,6 +103,7 @@ from eprjphys.core.pinout import (
     build_project_pin_netlist,
     slice_pinout,
 )
+from eprjphys.core.stackup_presets import apply_stackup_preset
 from eprjphys.core.telemetry import (
     TelemetryTracker,
     bucket_count,
@@ -347,7 +350,7 @@ MAX_CURRENT_A: float = 1000.0
 MIN_AMBIENT_TEMP_C: float = -50.0
 MAX_AMBIENT_TEMP_C: float = 200.0
 CACHE_ITEM_CAP: int = 200
-CACHE_SCHEMA_VERSION: str = f"{__version__}:bridge_v7"
+CACHE_SCHEMA_VERSION: str = f"{__version__}:bridge_v8"
 MAX_CONCURRENT_SOLVES: int = 2
 
 DEFAULT_IMPEDANCE_ER: float = 4.2
@@ -456,6 +459,7 @@ class CachedBoardEntry:
     managed_board_path: str | None = None
     extra_rail_fields: dict[str, dict[str, Any]] = field(default_factory=dict)
     intent_path: str | None = None
+    draft_intent: PowerIntent | None = None
     last_bundles: dict[str, BoardAnalysisBundle] = field(default_factory=dict)
     last_patches: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     discretizations: dict[float, BoardDiscretization] = field(default_factory=dict)
@@ -960,7 +964,14 @@ def _build_rails_payload(
                 "nominal_voltage_v": (
                     _q0(rail.nominal_voltage_v, PREC_V) if not v_is_default else 3.3
                 ),
-                "max_current_a": (_q0(rail.max_current_a, PREC_A) if not i_is_default else 1.0),
+                "max_current_a": (_q0(rail.max_current_a, PREC_A) if not i_is_default else None),
+                "current_state": "unknown"
+                if i_is_default
+                else ("confirmed" if rail.confirmed else "trial"),
+                "role_source": rail.role_source,
+                "optional_load_refs": list(rail.optional_load_refs),
+                "voltage_inferred": rail.voltage_inferred,
+                "confirmed": rail.confirmed,
                 "voltage_is_default": v_is_default,
                 "current_is_default": i_is_default,
                 "pad_count": len(net_pads),
@@ -983,7 +994,10 @@ def _build_rails_payload(
                         "source_refs": [pad_refs[0]],
                         "load_refs": pad_refs[1:],
                         "nominal_voltage_v": 3.3,
-                        "max_current_a": 1.0,
+                        "max_current_a": None,
+                        "current_state": "unknown",
+                        "role_source": "heuristic",
+                        "confirmed": False,
                         "voltage_is_default": True,
                         "current_is_default": True,
                         "pad_count": len(net_pads),
@@ -1594,9 +1608,47 @@ def _record_repair_trends(
         )
 
 
+def _scope_intent_review(
+    previous: PowerIntent,
+    updated: PowerIntent,
+    net: str | None,
+    device: str | None,
+) -> None:
+    # Bulk saves from older clients stamp every row confirmed. Only a named
+    # target can acquire that state. Keep other approvals for identical inputs.
+    def unchanged(old: Any, new: Any) -> bool:
+        if old is None or not old.confirmed:
+            return False
+        a, b = asdict(old), asdict(new)
+        for key in ("note", "confirmed", "budget_explicit"):
+            a.pop(key, None)
+            b.pop(key, None)
+        return a == b
+
+    for rail in updated.rails:
+        old = previous.get_rail(rail.net)
+        if rail.net != net:
+            rail.confirmed = rail.confirmed and unchanged(old, rail)
+        if old and old.nominal_voltage_v != rail.nominal_voltage_v:
+            rail.voltage_inferred = False
+        if old and (
+            set(rail.source_refs) != set(old.source_refs)
+            or set(rail.load_refs) != set(old.load_refs)
+        ):
+            rail.role_source = "intent"
+            assigned = set(rail.source_refs + rail.load_refs)
+            rail.optional_load_refs = [r for r in rail.optional_load_refs if r not in assigned]
+    old_devices = {d.refdes: d for d in previous.devices}
+    for item in updated.devices:
+        if item.refdes != device:
+            item.confirmed = item.confirmed and unchanged(old_devices.get(item.refdes), item)
+
+
 def _load_intent_into_entry(entry: CachedBoardEntry, intent_path: Path) -> None:
     intent_obj, extra_fields = _safe_load_power_intent(intent_path)
-    entry.intent = intent_obj
+    entry.intent = (
+        complete_rail_roles(intent_obj, entry.draft_intent) if entry.draft_intent else intent_obj
+    )
     entry.extra_rail_fields = extra_fields
     entry.intent_path = str(intent_path)
 
@@ -1652,13 +1704,14 @@ def _inspect_board_bytes(
                         error_code="INVALID_FILE",
                     ) from exc
                 raise
-        intent = draft_power_intent_from_board(board)
+            intent = draft_project_intent(board, tmp_path)
         geometry_hash = compute_geometry_hash(board)
         entry = CachedBoardEntry(
             board_token=board_token,
             filename=safe_name,
             board=board,
             intent=intent,
+            draft_intent=intent,
             geometry_hash=geometry_hash,
             _sealed_raw=_BOARD_BOX.seal(raw_bytes, aad=board_token.encode()),
             project_uuid=project_uuid,
@@ -1767,10 +1820,14 @@ def _resolve_cached_rail_inputs(
     net_str = net_raw.strip() if net_raw is not None else None
 
     if net_str is None:
-        target_net, auto_src, auto_snk, auto_v, auto_i = pick_default_rail(board, intent)
+        target_net, auto_src, auto_snk, auto_v, auto_i = pick_default_rail(
+            board, intent if intent.rails else entry.draft_intent
+        )
     else:
         target_net = net_str
-        matching = next((r for r in intent.rails if r.net == net_str), None)
+        matching = intent.get_rail(net_str)
+        if matching is None and entry.draft_intent:
+            matching = entry.draft_intent.get_rail(net_str)
         pad_refs = sorted(dict.fromkeys(p.refdes for p in board.pads_on_net(net_str) if p.refdes))
         auto_src = (
             [r for r in matching.source_refs if r in pad_refs] if matching is not None else []
@@ -1794,7 +1851,7 @@ def _resolve_cached_rail_inputs(
         auto_i = (
             float(matching.max_current_a)
             if (matching and matching.max_current_a is not None)
-            else 1.0
+            else UNIT_CURRENT_A
         )
 
     valid_net_refs = sorted(
@@ -2002,6 +2059,12 @@ def _format_patches_payload(patch_res: Any) -> tuple[list[dict[str, Any]], list[
             "est_loop_inductance_nh": p.params.get("est_loop_inductance_nh"),
             "est_r_reduction_pct": p.params.get("est_r_reduction_pct"),
         }
+        if p.kind == PatchKind.ADD_STITCHING_VIA:
+            # Preserve the same snapped geometry for what-if, selection and native writes.
+            patch_entry.update(
+                x_mm=px_mm, y_mm=py_mm, drill_mm=drill_mm, pad_mm=pad_mm,
+                hole_mil=drill_mm * MM_TO_MIL, diameter_mil=pad_mm * MM_TO_MIL,
+            )
         if widen_extra:
             patch_entry.update(widen_extra)
         patches_payload.append(patch_entry)
@@ -2098,10 +2161,11 @@ def _extract_phase3_request_options(
 
     # Merge cached per-board intent extras when request did not override them.
     extra = entry.extra_rail_fields.get(target_net) or {}
-    if req_sc is None and extra.get("sink_currents"):
-        req_sc = dict(extra["sink_currents"])
-    if req_sw is None and extra.get("sink_weights"):
-        req_sw = dict(extra["sink_weights"])
+    rail = entry.intent.get_rail(target_net)
+    if req_sc is None:
+        req_sc = extra.get("sink_currents") or (rail.sink_currents if rail else None)
+    if req_sw is None:
+        req_sw = extra.get("sink_weights") or (rail.sink_weights if rail else None)
 
     if req_dev is None and entry.intent.devices:
         intent_devs = {
@@ -2138,6 +2202,45 @@ def _extract_phase3_request_options(
     }
 
 
+def _dc_plan(
+    entry: CachedBoardEntry,
+    req: Mapping[str, Any],
+    target_net: str,
+    voltage_v: float,
+    current_a: float,
+    temp_c: float,
+    options: Mapping[str, Any],
+    srcs: list[str],
+    snks: list[str],
+) -> DCPrecheck:
+    rules = req.get("rule_overrides")
+    rail = entry.intent.get_rail(target_net)
+    if rail is None and entry.draft_intent:
+        rail = entry.draft_intent.get_rail(target_net)
+    try:
+        return resolve_precheck(
+            rail,
+            voltage_v=voltage_v,
+            current_a=current_a if req.get("current_a") is not None else None,
+            sink_currents=options["sink_currents"],
+            sink_weights=options["sink_weights"],
+            temp_c=temp_c,
+            voltage_override=req.get("voltage_v") is not None,
+            source_refs=srcs,
+            sink_refs=snks,
+            sink_override=bool(req.get("sink_refs")),
+            source_override=bool(req.get("source_refs")),
+            loads_override=any(
+                req.get(k) is not None for k in ("sink_currents", "sink_weights", "load_weights")
+            ),
+            mode=req.get("analysis_mode", "auto"),
+            budget_mv=req.get("max_ir_drop_mv"),
+            warn_pct=rules.get("drop_warn_pct") if isinstance(rules, dict) else None,
+        )
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise BridgeValidationError(str(exc), error_code="INVALID_PARAM") from exc
+
+
 def _build_analysis_cache_key(
     *,
     geometry_hash: str,
@@ -2158,10 +2261,12 @@ def _build_analysis_cache_key(
     gnd_net: str | None = None,
     roi_zoom: bool = False,
     roi_dx_mm: float | None = None,
+    context: Mapping[str, Any] | None = None,
 ) -> str:
     """Canonical SHA-256 cache key for `/api/v1/analyze` (intentionally excludes `top_n`)."""
     canonical: dict[str, Any] = {
         "schema": CACHE_SCHEMA_VERSION,
+        "context": context,
         "geometry_hash": geometry_hash,
         "net": target_net,
         "source_refs": sorted(srcs),
@@ -2227,13 +2332,11 @@ _FINDING_PATCH_KINDS: dict[str, frozenset[str]] = {
     "via": frozenset({"add_current_via"}),
     "ir_drop": frozenset({"widen_trace", "add_current_via"}),
     "thermal": frozenset({"add_thermal_via", "add_current_via", "widen_trace"}),
-    "return_path": frozenset({"add_stitching_via"}),
 }
 _FINDING_PATCH_RADIUS_MM: dict[str, float] = {
     "via": 3.0,
     "ir_drop": 4.0,
     "thermal": 5.0,
-    "return_path": 6.0,
 }
 
 
@@ -2275,10 +2378,8 @@ def _link_findings_to_patches(
 ) -> None:
     """Attach nearby fixing patches to each finding and turn vague advice into numbers.
 
-    A patch fixes a finding when its kind matches the finding category, it is on the same
-    net (or, for return-path findings, it is a stitching via placed for that signal), and
-    it lies within the category's radius. The first linked patch's concrete action is put
-    at the top of ``fix_steps`` so the user sees e.g. "从 0.25 mm 加宽到 0.6 mm".
+    Return-path fixes have already been attached by the planner using the
+    exact finding ID. Only power and thermal findings use a distance heuristic.
     """
     for f in findings:
         cat = str(f.get("category") or "")
@@ -2300,11 +2401,7 @@ def _link_findings_to_patches(
             if str(patch.get("kind")) not in kinds:
                 continue
             p_net = str(patch.get("net") or "")
-            if cat == "return_path":
-                sig = str(patch.get("signal_net") or "")
-                if sig and sig != f_net:
-                    continue
-            elif p_net != f_net:
+            if p_net != f_net:
                 continue
             dist = _patch_distance_mm(patch, fx, fy)
             if dist is None:
@@ -2342,17 +2439,6 @@ def _link_findings_to_patches(
                     f"在 ({float(first['x_mm']):.1f}, {float(first['y_mm']):.1f}) mm 附近"
                     f"共放 {len(vias)} 个{kind_label}{native_suffix}"
                 )
-        if cat == "return_path":
-            # Keep "move the trace" as the preferred fix; replace the generic stitching
-            # step with the concrete, pre-computed via placement.
-            merged: list[str] = []
-            for step in steps:
-                if via_text and step.startswith("改不了线时"):
-                    merged.append("改不了线时：" + via_text)
-                else:
-                    merged.append(step)
-            f["fix_steps"] = merged[:3]
-            continue
         lead = ([widen[0]] if widen else []) + ([via_text] if via_text else [])
         if cat == "via":
             # The generic "add N vias" step would contradict the concrete placement.
@@ -2712,9 +2798,9 @@ def _build_findings_list(
     for sp in splits:
         findings.append(
             {
-                "id": make_finding_id(
-                    "return_path", sp["net"], sp["layer"], sp["x_mm"], sp["y_mm"], sp["kind"]
-                ),
+                "id": sp["id"],
+                "fix_patch_ids": sp["fix_patch_ids"],
+                "fix_native": sp["fix_native"],
                 "category": "return_path",
                 "rule": "地平面回流",
                 "severity_level": sp["severity_level"],
@@ -2748,6 +2834,67 @@ def _build_findings_list(
     return findings
 
 
+def _return_violations(
+    crossings: Sequence[BoardReturnPathCrossing], patch_res: PatchGenerationResult
+) -> list[dict[str, Any]]:
+    fixes = patch_res.return_fixes()
+    rp_payload = []
+    for cr in crossings:
+        mx = 0.5 * (cr.start_mm[0] + cr.end_mm[0])
+        my = 0.5 * (cr.start_mm[1] + cr.end_mm[1])
+        patch = fixes.get(cr.finding_id)
+        stitch_pt = (patch.params["x_mm"], patch.params["y_mm"]) if patch else None
+        rdesc = describe_return_path(
+            net=cr.net,
+            layer=cr.layer,
+            ref_layer=cr.ref_layer,
+            kind=cr.kind.value,
+            length_mm=float(cr.length_mm),
+            severity_score=float(cr.severity_score),
+            stitching_net=cr.stitching_net,
+            stitch_xy_mm=stitch_pt,
+            distance_mm=cr.max_transition_via_dist_mm,
+        )
+        rp_payload.append(
+            {
+                "id": cr.finding_id,
+                "fix_patch_ids": [patch.patch_id] if patch else [],
+                "fix_native": bool(patch),
+                "net": cr.net,
+                "layer": cr.layer,
+                "layer_display": rdesc["layer_display"],
+                "ref_layer": cr.ref_layer,
+                "ref_layer_display": rdesc["ref_layer_display"],
+                "kind": cr.kind.value,
+                "kind_label": rdesc["kind_label"],
+                "length_mm": _q0(cr.length_mm, PREC_MM),
+                "stitching_net": cr.stitching_net or "GND",
+                "severity": _q0(cr.severity_score, 3),
+                "severity_level": rdesc["severity_level"],
+                "x_mm": _q0(mx, PREC_MM),
+                "y_mm": _q0(my, PREC_MM),
+                "x_mil": _mm_to_mil(mx),
+                "y_mil": _mm_to_mil(my),
+                "zoom_box_mil": _zoom_box_mil(mx, my),
+                "stitch_via_mil": (
+                    {
+                        "x_mil": _mm_to_mil(stitch_pt[0]),
+                        "y_mil": _mm_to_mil(stitch_pt[1]),
+                    }
+                    if stitch_pt is not None
+                    else None
+                ),
+                "message": rdesc["explanation"],
+                "note_raw": cr.note,
+                "title": rdesc["title"],
+                "explanation": rdesc["explanation"],
+                "fix_suggestion": rdesc["fix_suggestion"],
+                **_guidance_fields(rdesc),
+            }
+        )
+    return rp_payload
+
+
 def _compute_full_analysis_payload(
     entry: CachedBoardEntry,
     *,
@@ -2760,7 +2907,6 @@ def _compute_full_analysis_payload(
     coupled: bool,
     skip_return_path: bool,
     ambient_temp_c: float,
-    explicit_sinks: bool,
     force_refresh: bool,
     return_path_cache: _ReturnPathCache | None,
     impedance_cache: _ImpedanceCache | None = None,
@@ -2772,6 +2918,7 @@ def _compute_full_analysis_payload(
     roi_zoom: bool = False,
     roi_dx_mm: float | None = None,
     rule_overrides: dict[str, Any] | None = None,
+    dc_plan: DCPrecheck | None = None,
 ) -> tuple[dict[str, Any], float]:
     """Run 2.5D solvers via `eprjphys.pipeline` and build the full cached payload."""
     t0 = time.perf_counter()
@@ -2787,8 +2934,9 @@ def _compute_full_analysis_payload(
         board,
         net=target_net,
         intent=entry.intent,
+        dc_plan=dc_plan,
         source_refs=srcs,
-        sink_refs=snks if explicit_sinks else None,
+        sink_refs=snks,
         voltage_v=voltage_v,
         current_a=current_a,
         sink_currents=sink_currents,
@@ -2911,59 +3059,7 @@ def _compute_full_analysis_payload(
             }
         )
 
-    rp_payload = []
-    if rp_rep is not None:
-        for cr in rp_rep.crossings[:CACHE_ITEM_CAP]:
-            mx = 0.5 * (cr.start_mm[0] + cr.end_mm[0])
-            my = 0.5 * (cr.start_mm[1] + cr.end_mm[1])
-            stitch_pt = cr.suggested_stitching_via_mm
-            rdesc = describe_return_path(
-                net=cr.net,
-                layer=cr.layer,
-                ref_layer=cr.ref_layer,
-                kind=cr.kind.value,
-                length_mm=float(cr.length_mm),
-                severity_score=float(cr.severity_score),
-                stitching_net=cr.stitching_net,
-                stitch_xy_mm=(
-                    (float(stitch_pt[0]), float(stitch_pt[1])) if stitch_pt is not None else None
-                ),
-            )
-            rp_payload.append(
-                {
-                    "net": cr.net,
-                    "layer": cr.layer,
-                    "layer_display": rdesc["layer_display"],
-                    "ref_layer": cr.ref_layer,
-                    "ref_layer_display": rdesc["ref_layer_display"],
-                    "kind": cr.kind.value,
-                    "kind_label": rdesc["kind_label"],
-                    "length_mm": _q0(cr.length_mm, PREC_MM),
-                    "stitching_net": cr.stitching_net or "GND",
-                    "severity": _q0(cr.severity_score, 3),
-                    "severity_level": rdesc["severity_level"],
-                    "x_mm": _q0(mx, PREC_MM),
-                    "y_mm": _q0(my, PREC_MM),
-                    "x_mil": _mm_to_mil(mx),
-                    "y_mil": _mm_to_mil(my),
-                    "zoom_box_mil": _zoom_box_mil(mx, my),
-                    "stitch_via_mil": (
-                        {
-                            "x_mil": _mm_to_mil(stitch_pt[0]),
-                            "y_mil": _mm_to_mil(stitch_pt[1]),
-                        }
-                        if stitch_pt is not None
-                        else None
-                    ),
-                    "message": rdesc["explanation"],
-                    "note_raw": cr.note,
-                    "title": rdesc["title"],
-                    "explanation": rdesc["explanation"],
-                    "fix_suggestion": rdesc["fix_suggestion"],
-                    **_guidance_fields(rdesc),
-                }
-            )
-
+    rp_payload = _return_violations(rp_rep.crossings[:CACHE_ITEM_CAP] if rp_rep else [], patch_res)
     patches_payload, downgraded_payload = _format_patches_payload(patch_res)
 
     max_drop_mv = float(ir_res.max_ir_drop_v) * 1.0e3
@@ -3042,6 +3138,7 @@ def _compute_full_analysis_payload(
     )
     summary_dict: dict[str, Any] = {
         "net": target_net,
+        "precheck": bundle.precheck,
         "source_refs": sorted(srcs),
         "sink_refs": sorted(snks),
         "voltage_v": _q0(voltage_v, PREC_V),
@@ -3335,23 +3432,24 @@ def _constraints_from_rule_overrides(
     return PatchConstraints(**kwargs) if kwargs else None
 
 
+def _bridge_constraints(
+    entry: CachedBoardEntry, rule_overrides: dict[str, Any] | None
+) -> PatchConstraints | None:
+    if entry.project_uuid == DEMO_PROJECT_KEY_SEED or entry.document_uuid == DEMO_PCB_UUID:
+        return PatchConstraints(
+            max_trace_width_mm=2.0, stitching_via_drill_mm=0.32, stitching_via_pad_mm=0.65
+        )
+    return _constraints_from_rule_overrides(rule_overrides)
+
+
 def _generate_bridge_patches(
     entry: CachedBoardEntry,
     bundle: BoardAnalysisBundle,
     rule_overrides: dict[str, Any] | None = None,
 ) -> PatchGenerationResult:
-    if entry.project_uuid == DEMO_PROJECT_KEY_SEED or entry.document_uuid == DEMO_PCB_UUID:
-        return generate_patches_for_bundle(
-            bundle,
-            constraints=PatchConstraints(
-                max_trace_width_mm=2.0,
-                stitching_via_drill_mm=0.32,
-                stitching_via_pad_mm=0.65,
-            ),
-        )
-    custom = _constraints_from_rule_overrides(rule_overrides)
-    if custom is not None:
-        return generate_patches_for_bundle(bundle, constraints=custom)
+    constraints = _bridge_constraints(entry, rule_overrides)
+    if constraints is not None:
+        return generate_patches_for_bundle(bundle, constraints=constraints)
     return generate_patches_for_bundle(bundle)
 
 
@@ -3394,7 +3492,7 @@ def _analyze_cached_board_with_headers(
         max_val=MAX_TOP_N,
     )
     ambient_temp_c = _parse_finite_float(
-        req.get("ambient_temp_c", 25.0),
+        req.get("ambient_temp_c", entry.intent.ambient_temp_c),
         "ambient_temp_c",
         min_val=MIN_AMBIENT_TEMP_C,
         max_val=MAX_AMBIENT_TEMP_C,
@@ -3403,11 +3501,22 @@ def _analyze_cached_board_with_headers(
     include_timing = bool(req.get("include_timing", False))
     explicit_sinks = isinstance(req.get("sink_refs"), list) and len(req["sink_refs"]) > 0
     p3 = _extract_phase3_request_options(entry, req, target_net)
+    plan = _dc_plan(entry, req, target_net, voltage_v, current_a, ambient_temp_c, p3, srcs, snks)
+    current_a = plan.excitation_a
 
     geometry_hash = entry.geometry_hash or compute_geometry_hash(entry.board)
     entry.geometry_hash = geometry_hash
 
     cache_key = _build_analysis_cache_key(
+        context={
+            "precheck": plan.inputs(),
+            "stackup": entry.intent.stackup_preset,
+            "rules": req.get("rule_overrides"),
+            "board_rules": asdict(entry.board.design_rules) if entry.board.design_rules else None,
+            "patch_constraints": asdict(
+                _bridge_constraints(entry, req.get("rule_overrides")) or PatchConstraints()
+            ),
+        },
         geometry_hash=geometry_hash,
         target_net=target_net,
         srcs=srcs,
@@ -3438,6 +3547,7 @@ def _analyze_cached_board_with_headers(
         srcs=srcs,
         snks=snks,
         extra={
+            "precheck": plan.inputs(),
             "sink_currents": p3["sink_currents"],
             "sink_weights": p3["sink_weights"],
             "device_powers_w": p3["device_powers_w"],
@@ -3509,6 +3619,7 @@ def _analyze_cached_board_with_headers(
         try:
             full_payload, compute_elapsed_ms = _compute_full_analysis_payload(
                 entry,
+                dc_plan=plan,
                 target_net=target_net,
                 srcs=srcs,
                 snks=snks,
@@ -3518,7 +3629,6 @@ def _analyze_cached_board_with_headers(
                 coupled=coupled,
                 skip_return_path=skip_return_path,
                 ambient_temp_c=ambient_temp_c,
-                explicit_sinks=explicit_sinks,
                 force_refresh=force_refresh,
                 return_path_cache=return_path_cache,
                 impedance_cache=impedance_cache,
@@ -3655,6 +3765,7 @@ def _reconstruct_return_path_crossings(
                     str(layer) for layer in cr.get("reference_layers_checked", ())
                 ),
                 note=str(cr.get("note", "")),
+                max_transition_via_dist_mm=float(cr.get("max_transition_via_dist_mm", 2.5)),
             )
         )
     return out
@@ -3685,15 +3796,24 @@ def _analyze_cached_board_via_worker(
     coupled = bool(req.get("coupled", False))
     skip_return_path = bool(req.get("skip_return_path", False))
     top_n = max(1, int(req.get("top_n", 10)))
-    ambient_temp_c = float(req.get("ambient_temp_c", 25.0))
+    ambient_temp_c = float(req.get("ambient_temp_c", entry.intent.ambient_temp_c))
+    options = _extract_phase3_request_options(entry, req, target_net)
+    plan = _dc_plan(
+        entry, req, target_net, voltage_v, current_a, ambient_temp_c, options, srcs, snks
+    )
+    current_a = plan.excitation_a
     worker_timeout_raw = req.get("worker_timeout_ms")
     worker_timeout_ms = None if worker_timeout_raw is None else worker_timeout_raw
 
     board = entry.board
+    if entry.intent.stackup_preset:
+        board = apply_stackup_preset(board, entry.intent.stackup_preset)
     board_dict = board_geometry_to_dict(board)
 
     solver_payload: dict[str, Any] = {
         "board": board_dict,
+        "sink_currents": plan.scaled_currents(options["sink_currents"]),
+        "sink_weights": options["sink_weights"],
         "net": target_net,
         "source_refs": srcs,
         "sink_refs": snks,
@@ -3751,7 +3871,7 @@ def _analyze_cached_board_via_worker(
             timeout_ms=worker_timeout_ms,
         )
         rp_crossings_objs = _reconstruct_return_path_crossings(
-            list(rp_dict.get("crossings", ()))[:top_n]
+            list(rp_dict.get("crossings", ()))
         )
 
     ir_hs = [
@@ -3812,6 +3932,7 @@ def _analyze_cached_board_via_worker(
         thermal_hotspots=th_hs,
         overloaded_vias=ov_specs,
         return_path_crossings=rp_crossings_objs,
+        constraints=_bridge_constraints(entry, req.get("rule_overrides")),
     )
 
     hotspots_payload = [
@@ -3855,35 +3976,7 @@ def _analyze_cached_board_via_worker(
             }
         )
 
-    rp_payload = []
-    for cr in rp_crossings_objs[:top_n]:
-        mx = 0.5 * (cr.start_mm[0] + cr.end_mm[0])
-        my = 0.5 * (cr.start_mm[1] + cr.end_mm[1])
-        stitch_pt = cr.suggested_stitching_via_mm
-        rp_payload.append(
-            {
-                "net": cr.net,
-                "layer": cr.layer,
-                "ref_layer": cr.ref_layer,
-                "kind": cr.kind.value,
-                "severity": round(float(cr.severity_score), 3),
-                "x_mm": round(float(mx), 3),
-                "y_mm": round(float(my), 3),
-                "x_mil": _mm_to_mil(mx),
-                "y_mil": _mm_to_mil(my),
-                "zoom_box_mil": _zoom_box_mil(mx, my),
-                "stitch_via_mil": (
-                    {
-                        "x_mil": _mm_to_mil(stitch_pt[0]),
-                        "y_mil": _mm_to_mil(stitch_pt[1]),
-                    }
-                    if stitch_pt is not None
-                    else None
-                ),
-                "message": cr.note,
-            }
-        )
-
+    rp_payload = _return_violations(rp_crossings_objs[:top_n], patch_res)
     patches_payload, downgraded_payload = _format_patches_payload(patch_res)
 
     impedance_payload: dict[str, Any] | None = None
@@ -3909,6 +4002,10 @@ def _analyze_cached_board_via_worker(
         "parse_warnings": list(board.parse_warnings),
         "summary": {
             "net": target_net,
+            "precheck": plan.result(
+                coupled_dict.get("cold_dc") if coupled else ir_dict.get("dc_reference"),
+                coupled=coupled,
+            ),
             "voltage_v": round(voltage_v, 4),
             "current_a": round(current_a, 4),
             "max_drop_mv": round(max_drop_mv, 3),
@@ -3924,6 +4021,8 @@ def _analyze_cached_board_via_worker(
             "skipped_sinks": list(ir_dict.get("skipped_sinks", ())),
             "elapsed_ms": elapsed_ms,
             "worker_isolated": True,
+            "source_refs": srcs,
+            "sink_refs": snks,
         },
         "impedance": impedance_payload,
         "bbox_mm": _board_bbox_list(board),
@@ -3947,6 +4046,11 @@ def _analyze_cached_board_via_worker(
                 skip_return_path=skip_return_path,
                 srcs=srcs,
                 snks=snks,
+                extra={
+                    "precheck": plan.inputs(),
+                    "sink_currents": options["sink_currents"],
+                    "sink_weights": options["sink_weights"],
+                },
             ),
             geometry_hash=entry.geometry_hash or compute_geometry_hash(board),
             computed_at=None,
@@ -6985,6 +7089,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 if k not in {"coalesce", "use_cache", "target_client_id", "target_document_uuid"}
             }
             key_spec["use_worker"] = use_worker
+            cached_board = self.server.board_cache.get(str(data.get("board_token", "")))
+            if cached_board is not None:
+                key_spec["resolved_intent"] = cached_board.intent.to_compact_dict()
             coord_key = f"analyze:{vault_key_fingerprint()}:{canonical_json_fingerprint(key_spec)}"
 
         with self._maybe_enforce_session_routing(data):
@@ -7879,6 +7986,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             intent_obj, extra_fields = _safe_load_power_intent(intent_path)
             source = "file"
             if entry is not None:
+                if entry.draft_intent:
+                    intent_obj = complete_rail_roles(intent_obj, entry.draft_intent)
                 entry.intent = intent_obj
                 entry.extra_rail_fields = extra_fields
                 entry.intent_path = str(intent_path)
@@ -7929,6 +8038,10 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
         base_intent = entry.intent if entry is not None else None
         new_intent, extra_fields = intent_from_dict(intent_data, base_intent=base_intent)
+        if entry is not None:
+            _scope_intent_review(entry.intent, new_intent, net_str, data.get("confirm_device"))
+            if entry.draft_intent:
+                new_intent = complete_rail_roles(new_intent, entry.draft_intent)
 
         saved_path: str | None = None
         if save_to_disk and path_str:
@@ -7944,10 +8057,10 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     raise VaultAccessDeniedError()
                 with tempfile.TemporaryDirectory() as folder:
                     tmp = Path(folder) / target_path.name
-                    save_intent(intent_data, tmp, board=board)
+                    save_intent(new_intent, tmp, board=board)
                     _write_managed_file(target_path, tmp.read_bytes())
             else:
-                save_intent(intent_data, target_path, board=board)
+                save_intent(new_intent, target_path, board=board)
             saved_path = str(target_path)
 
         if entry is not None:
@@ -7956,6 +8069,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             if saved_path is not None:
                 entry.intent_path = saved_path
             # Invalidate cached analyses so updated roles/currents/powers take effect.
+            self.server.coordinator.clear_cache(prefix=f"analyze:{vault_key_fingerprint()}:")
+            entry.last_bundles.clear()
+            entry.last_patches.clear()
             self.server.analysis_cache.clear(
                 geometry_hash=entry.geometry_hash,
                 board_token=entry.board_token,

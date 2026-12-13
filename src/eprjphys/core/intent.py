@@ -8,6 +8,9 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 
+from eprjphys.core.net_classification import (
+    guess_voltage_from_net_name as _guess_voltage_from_net_name,
+)
 from eprjphys.core.payload import (
     PREC_A,
     PREC_MM,
@@ -29,6 +32,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from eprjphys.core.ir import BoardGeometry
+    from eprjphys.core.pinout import ProjectPinNetlist
 
 _GND_NET_RE = re.compile(
     r"^(?:[ADP]?GND(?:_|\b|$)\w*|GND\w*|VSS\w*|COM)$",
@@ -62,17 +66,6 @@ _SOURCE_PRIORITY: tuple[tuple[re.Pattern[str], int], ...] = (
     (re.compile(rf"^{_REGULATOR_IC_REF_PREFIX}\d+", re.I), 2),
 )
 
-_VOLT_V_FRAC_RE = re.compile(r"(?<![0-9])(\d+)V(\d+)(?![0-9])", re.I)
-_VOLT_DEC_V_RE = re.compile(r"(?<![0-9])(\d+\.\d+)V(?![A-Z0-9])", re.I)
-_VOLT_INT_V_RE = re.compile(r"(?<![0-9])(\d+)V(?![A-Z0-9])", re.I)
-
-# Canonical named rails (consulted only when no explicit numeric voltage is present).
-_NAMED_RAIL_VOLTAGES: tuple[tuple[re.Pattern[str], float], ...] = (
-    (re.compile(r"(?<![A-Z0-9])VBUS(?![A-Z])", re.I), 5.0),
-    (re.compile(r"(?<![A-Z0-9])(?:V_?BATT?|BATT?)(?![A-Z])", re.I), 3.7),
-    (re.compile(r"(?<![A-Z0-9])V(?:CC|DD)_?IO(?![A-Z])", re.I), 3.3),
-)
-
 _DEFAULT_RAIL_NOTE = "Auto-drafted from netlist; verify voltage, current, and source/load roles."
 _NO_ACTIVE_LOAD_NOTE = (
     "No active DC load ref found; load_refs fall back to passive/mechanical refs ({refs}). "
@@ -83,7 +76,8 @@ _AUTO_DRAFT_RAIL_NOTE_RE = re.compile(
     r"verify voltage, current, and source/load roles\.$"
 )
 _DEFAULT_DEVICE_NOTE = "Optional package dissipation for coupled electro-thermal estimation."
-_DEFAULT_MAX_IR_DROP_MV = 50.0
+DEFAULT_MAX_IR_DROP_MV = 50.0
+UNIT_CURRENT_A = 1.0
 
 
 @dataclass(slots=True)
@@ -93,13 +87,21 @@ class PowerRailIntent:
     max_current_a: float | None = None
     source_refs: list[str] = field(default_factory=list)
     load_refs: list[str] = field(default_factory=list)
-    max_ir_drop_mv: float = _DEFAULT_MAX_IR_DROP_MV
+    max_ir_drop_mv: float = DEFAULT_MAX_IR_DROP_MV
     confirmed: bool = False
     note: str = _DEFAULT_RAIL_NOTE
     decoupling_cap_refs: list[str] = field(default_factory=list)
     sink_currents: dict[str, float] = field(default_factory=dict)
     sink_weights: dict[str, float] = field(default_factory=dict)
     return_gnd_net: str | None = None
+    role_source: str = "intent"
+    voltage_inferred: bool = False
+    budget_explicit: bool = False
+    optional_load_refs: list[str] = field(default_factory=list)
+
+    @property
+    def has_drop_budget(self) -> bool:
+        return self.budget_explicit or self.max_ir_drop_mv != DEFAULT_MAX_IR_DROP_MV
 
     def to_compact_dict(self, *, include_notes: bool = False) -> dict[str, Any]:
         """Return a canonical, compact dict omitting null/empty/boilerplate defaults."""
@@ -137,8 +139,14 @@ class PowerRailIntent:
         if self.return_gnd_net and self.return_gnd_net.strip():
             out["return_gnd_net"] = self.return_gnd_net.strip()
         drop_q = quantize_float(self.max_ir_drop_mv, PREC_MV)
-        if drop_q is not None and drop_q != _DEFAULT_MAX_IR_DROP_MV:
+        if drop_q is not None and self.has_drop_budget:
             out["max_ir_drop_mv"] = drop_q
+        if self.role_source != "intent":
+            out["role_source"] = self.role_source
+        if self.voltage_inferred:
+            out["voltage_inferred"] = True
+        if self.optional_load_refs:
+            out["optional_load_refs"] = sorted(set(self.optional_load_refs))
         if self.confirmed:
             out["confirmed"] = True
         note_clean = self.note.strip()
@@ -540,30 +548,6 @@ def is_power_net_name(net: str) -> bool:
     return bool(_POWER_NET_RE.match(cleaned))
 
 
-def _guess_voltage_from_net_name(net: str) -> float | None:
-    upper = net.upper()
-    for pattern, is_v_frac in (
-        (_VOLT_V_FRAC_RE, True),
-        (_VOLT_DEC_V_RE, False),
-        (_VOLT_INT_V_RE, False),
-    ):
-        match = pattern.search(upper)
-        if not match:
-            continue
-        try:
-            if is_v_frac:
-                val = float(f"{match.group(1)}.{match.group(2)}")
-            else:
-                val = float(match.group(1))
-        except ValueError:
-            continue
-        return (-val if upper.startswith("-") else val) if 0.3 <= val <= 100.0 else None
-    for pattern, volts in _NAMED_RAIL_VOLTAGES:
-        if pattern.search(upper):
-            return volts
-    return None
-
-
 def _is_passive_or_mechanical_ref(ref: str) -> bool:
     """Return True for capacitors and mechanical/test pads that never act as DC loads."""
     return bool(_CAP_REF_RE.match(ref) or _MECHANICAL_OR_TEST_REF_RE.match(ref))
@@ -634,13 +618,16 @@ def draft_power_intent_from_netlist(
             if passive_loads:
                 note = _NO_ACTIVE_LOAD_NOTE.format(refs=", ".join(passive_loads))
 
+        voltage = _guess_voltage_from_net_name(net)
         rails.append(
             PowerRailIntent(
                 net=net,
-                nominal_voltage_v=_guess_voltage_from_net_name(net),
+                nominal_voltage_v=voltage,
                 max_current_a=None,
                 source_refs=source_candidates,
                 load_refs=load_candidates,
+                role_source="heuristic",
+                voltage_inferred=voltage is not None,
                 confirmed=False,
                 note=note,
                 decoupling_cap_refs=decoupling_caps,
@@ -658,6 +645,8 @@ def draft_power_intent_from_netlist(
 def draft_power_intent_from_board(
     board: BoardGeometry,
     ambient_temp_c: float = 25.0,
+    *,
+    pinout: ProjectPinNetlist | None = None,
 ) -> PowerIntent:
     """Draft an editable `PowerIntent` directly from a parsed `BoardGeometry`.
 
@@ -678,6 +667,10 @@ def draft_power_intent_from_board(
             net_to_refs[net] = []
 
     intent = draft_power_intent_from_netlist(net_to_refs, ambient_temp_c=ambient_temp_c)
+    if intent.rails and board.pads:
+        from .topology import refine_draft_boundaries
+
+        refine_draft_boundaries(board, intent, pinout)
 
     # Auto-draft candidate power/active devices attached to power rails with matched 2R templates.
     power_attached_refs: set[str] = set()
@@ -765,6 +758,10 @@ def dump_power_intent(
 
 def _parse_rail_intent(item: dict[str, Any]) -> PowerRailIntent:
     data = dict(item)
+    data["confirmed"] = data.get("confirmed") is True
+    data.setdefault("budget_explicit", data.get("max_ir_drop_mv") is not None)
+    if data.get("max_ir_drop_mv") is None:
+        data.pop("max_ir_drop_mv", None)
     # Tolerate legacy/alias field names cleanly.
     if "load_currents" in data and "sink_currents" not in data:
         data["sink_currents"] = data.pop("load_currents")
@@ -796,6 +793,7 @@ def _parse_rail_intent(item: dict[str, Any]) -> PowerRailIntent:
 
 def _parse_device_intent(item: dict[str, Any]) -> DevicePowerIntent:
     data = dict(item)
+    data["confirmed"] = data.get("confirmed") is True
     raw_fp = data.get("footprint_size_mm")
     if isinstance(raw_fp, (list, tuple)) and len(raw_fp) == 2:
         data["footprint_size_mm"] = (float(raw_fp[0]), float(raw_fp[1]))
@@ -885,14 +883,14 @@ def pick_default_rail(
                 sources,
                 sinks,
                 float(rail.nominal_voltage_v if rail.nominal_voltage_v is not None else 3.3),
-                float(rail.max_current_a if rail.max_current_a is not None else 1.0),
+                float(rail.max_current_a if rail.max_current_a is not None else UNIT_CURRENT_A),
             )
 
     # Fallback: any net with copper and >=2 unique pad refs
     for net_name in sorted(copper_nets):
         pad_refs = list(dict.fromkeys(p.refdes for p in board.pads_on_net(net_name) if p.refdes))
         if len(pad_refs) >= 2:
-            return net_name, [pad_refs[0]], pad_refs[1:], 3.3, 1.0
+            return net_name, [pad_refs[0]], pad_refs[1:], 3.3, UNIT_CURRENT_A
 
     raise ValueError(
         "Could not auto-select a power net with copper geometry and at least two pad references. "

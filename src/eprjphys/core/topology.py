@@ -11,11 +11,14 @@ import json
 import re
 from collections import defaultdict, deque
 from dataclasses import dataclass, fields, replace
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from .intent import PowerIntent, _guess_voltage_from_net_name
 from .ir import BoardGeometry
-from .net_classification import is_ground_like_net, is_power_or_supply_net
+from .net_classification import (
+    guess_voltage_from_net_name,
+    is_ground_like_net,
+    is_power_or_supply_net,
+)
 from .pinout import ProjectPinNetlist, classify_universal_net, detect_diff_pairs, natural_sort_key
 from .topology_parts import (
     ROLES,
@@ -31,6 +34,9 @@ from .topology_parts import (
     signal_direction,
     signal_groups,
 )
+
+if TYPE_CHECKING:
+    from .intent import PowerIntent
 
 SCHEMA_VERSION = "eprjphys/topology/v1"
 DOMAINS = ("all", "data", "power", "clock")
@@ -448,8 +454,11 @@ def _summary(nodes, edges, power, clock, data):
 
 def _classify(parts, board, intent):
     names = {p.net for c in parts.values() for p in c.pins if p.net}
-    gnd = {n for n in names if is_ground_like_net(n)} | set(intent.ground_nets)
-    power = {n for n in names if is_power_or_supply_net(n)} | {r.net for r in intent.rails}
+    gnd = {n for n in names if is_ground_like_net(n)}
+    power = {n for n in names if is_power_or_supply_net(n)}
+    if intent:
+        gnd.update(intent.ground_nets)
+        power.update(r.net for r in intent.rails)
     if board:
         gnd.update(n for n, v in board.nets.items() if v.is_ground)
         power.update(n for n, v in board.nets.items() if v.is_power)
@@ -545,15 +554,15 @@ def _channels(parts, classes):
 
 def _power_tree(parts, classes, supply, shunts, intent):
     rails = [n for n in classes if classes[n] == "power"]
-    specified = {r.net: r for r in intent.rails}
-    volts = {n: _guess_voltage_from_net_name(n) for n in rails}
+    specified = {r.net: r for r in intent.rails} if intent else {}
+    volts = {n: guess_voltage_from_net_name(n) for n in rails}
     members = defaultdict(dict)
     # Keep switching nodes in the pin directory, but collapse LX -> L -> rail into one stage.
     roots = {}
     switches = set()
     declared_loads = {
         rail.net: set(rail.load_refs) | set(rail.sink_currents)
-        for rail in intent.rails
+        for rail in specified.values()
         if rail.confirmed or not rail.note.startswith("Auto-drafted")
     }
     for c in parts.values():
@@ -720,6 +729,54 @@ def _power_tree(parts, classes, supply, shunts, intent):
             ),
         )
     return tuple(stages.values()), paths
+
+
+def refine_draft_boundaries(
+    board: BoardGeometry, draft: PowerIntent, pinout: ProjectPinNetlist | None
+) -> None:
+    """Reuse only the power-tree stage, without building signal paths or a UI graph."""
+    if pinout is None:
+        from .pinout import build_project_pin_netlist
+
+        pinout = build_project_pin_netlist(
+            (), project_name=board.name, source_kind="pcb_pad_fallback"
+        )
+    parts = fuse_parts(pinout, board)
+    # Do not feed the refdes guesses back into the graph as declared sources.
+    classes, _ = _classify(parts, board, None)
+    _, supply, shunts = _channels(parts, classes)
+    stages, _ = _power_tree(parts, classes, supply, shunts, None)
+    excluded = {c.refdes for c in board.components if c.dnp}
+    pads = board.net_to_refs()
+    drivers = defaultdict(set)
+    for part in parts.values():
+        for pin in part.pins:
+            if pin.electrical_type == "power_out" or (
+                part.converter and SUPPLY_OUTPUT.fullmatch(pin.pin_name)
+            ):
+                drivers[pin.net].add(part.ref)
+    for stage in stages:
+        rail = draft.get_rail(stage.rail_net)
+        source = stage.feeder_ref
+        members = set(pads.get(stage.rail_net, ())) - excluded
+        if not rail or not source or source not in members:
+            continue
+        outputs = drivers[rail.net] & members
+        if outputs and outputs != {source}:
+            rail.role_source = "conflict"
+            continue
+        # Connector priority alone cannot resolve competing source candidates.
+        if stage.feeder_kind == "connector" and rail.source_refs != [source]:
+            continue
+        loads = sorted((set(stage.load_refs) & members) - {source})
+        optional = [r for r in loads if parts[r].kind == "connector"]
+        onboard = [r for r in loads if r not in optional]
+        if not onboard:
+            continue
+        rail.source_refs = [source]
+        rail.load_refs = onboard
+        rail.optional_load_refs = optional
+        rail.role_source = "schematic" if outputs else "pcb_topology"
 
 
 def _nodes(parts, classes, mates, shunts, power):
@@ -956,7 +1013,6 @@ def extract_board_topology(
     pinout: ProjectPinNetlist, board: BoardGeometry | None = None, intent: PowerIntent | None = None
 ) -> BoardTopology:
     parts = fuse_parts(pinout, board)
-    intent = intent or PowerIntent()
     classes, mates = _classify(parts, board, intent)
     signals, supply, shunts = _channels(parts, classes)
     power, feeds = _power_tree(parts, classes, supply, shunts, intent)

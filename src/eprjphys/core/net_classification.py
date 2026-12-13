@@ -37,6 +37,42 @@ _FAST = re.compile(
 _POLARITY = re.compile(r"(?=([PN+-])\d*(?:_[A-Z0-9]+)?$)", re.I)
 
 
+_VOLT_V_FRAC_RE = re.compile(r"(?<![0-9])(\d+)V(\d+)(?![0-9])", re.I)
+_VOLT_DEC_V_RE = re.compile(r"(?<![0-9])(\d+\.\d+)V(?![A-Z0-9])", re.I)
+_VOLT_INT_V_RE = re.compile(r"(?<![0-9])(\d+)V(?![A-Z0-9])", re.I)
+
+# Canonical named rails (consulted only when no explicit numeric voltage is present).
+_NAMED_RAIL_VOLTAGES: tuple[tuple[re.Pattern[str], float], ...] = (
+    (re.compile(r"(?<![A-Z0-9])VBUS(?![A-Z])", re.I), 5.0),
+    (re.compile(r"(?<![A-Z0-9])(?:V_?BATT?|BATT?)(?![A-Z])", re.I), 3.7),
+    (re.compile(r"(?<![A-Z0-9])V(?:CC|DD)_?IO(?![A-Z])", re.I), 3.3),
+)
+
+
+def guess_voltage_from_net_name(net: str) -> float | None:
+    upper = net.upper()
+    for pattern, is_v_frac in (
+        (_VOLT_V_FRAC_RE, True),
+        (_VOLT_DEC_V_RE, False),
+        (_VOLT_INT_V_RE, False),
+    ):
+        match = pattern.search(upper)
+        if not match:
+            continue
+        try:
+            if is_v_frac:
+                val = float(f"{match.group(1)}.{match.group(2)}")
+            else:
+                val = float(match.group(1))
+        except ValueError:
+            continue
+        return (-val if upper.startswith("-") else val) if 0.3 <= val <= 100.0 else None
+    for pattern, volts in _NAMED_RAIL_VOLTAGES:
+        if pattern.search(upper):
+            return volts
+    return None
+
+
 def _leaf(name: str) -> str:
     # KiCad paths start with "/", while JLC uses "/" between aliases.
     return name.rsplit("/", 1)[-1] if name.startswith("/") else name

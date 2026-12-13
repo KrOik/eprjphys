@@ -21,8 +21,10 @@ length skew and delay skew.
 from __future__ import annotations
 
 import math
+import os
 import re
 from collections.abc import Callable, Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -1851,16 +1853,32 @@ class _ScanContext:
         self._geom: dict[str, LayerTransmissionGeometry] = {}
         self._z0: dict[tuple[str, float, float | None], tuple[float, float]] = {}
         self._gnd_trees: dict[str, tuple[STRtree, list[Polygon]]] = {}
+        self._ref_copper_index: Any = None
+        self._seg_sections: dict[tuple[int, float | None, float | None], Any] = {}
         if detect_cpwg:
             self._build_gnd_trees()
 
-    def field_section(self, seg, gap=None, partner=None):
-        from .xs_field_2d import extract_cross_section, solve_cross_section
+    def _extract_field_section(self, seg, gap=None, partner=None):
+        from .xs_field_2d import ReferenceCopperIndex, extract_cross_section
 
         if self.solver == "formula":
             return None
+        if self._ref_copper_index is None:
+            self._ref_copper_index = ReferenceCopperIndex(self.board)
         geom = self.geometry(seg.layer)
-        xs = extract_cross_section(self.board, seg, geom, gap, partner)
+        seg_key = (id(seg), gap, partner)
+        xs = self._seg_sections.get(seg_key)
+        if xs is None:
+            xs = extract_cross_section(
+                self.board,
+                seg,
+                geom,
+                gap,
+                partner,
+                copper_index=self._ref_copper_index,
+                interval_digits=3,
+            )
+            self._seg_sections[seg_key] = xs
         if xs.ignored_overlapping_pour:
             self.ignored_pours.add(seg.net)
         if self.solver == "auto" and not (
@@ -1871,9 +1889,55 @@ class _ScanContext:
             or geom.topology == "asymmetric_stripline"
         ):
             return None
+        return xs
+
+    def prefetch_field_sections(self, sections: Iterable[Any]) -> None:
+        from .xs_field_2d import solve_cross_section
+
+        if self.solver == "formula":
+            return
+        pending = [
+            xs for xs in dict.fromkeys(sections) if xs is not None and xs not in self.sections
+        ]
+        if not pending:
+            return
+        if len(pending) == 1:
+            xs = pending[0]
+            self.sections[xs] = solve_cross_section(
+                xs,
+                backend=self.field_backend,
+                resolution=self.field_resolution,
+                cache_size=0,
+            )
+            return
+        max_workers = min(len(pending), os.cpu_count() or 4, 12)
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            results = list(
+                pool.map(
+                    lambda xs: solve_cross_section(
+                        xs,
+                        backend=self.field_backend,
+                        resolution=self.field_resolution,
+                        cache_size=0,
+                    ),
+                    pending,
+                )
+            )
+        for xs, res in zip(pending, results, strict=True):
+            self.sections[xs] = res
+
+    def field_section(self, seg, gap=None, partner=None):
+        from .xs_field_2d import solve_cross_section
+
+        xs = self._extract_field_section(seg, gap, partner)
+        if xs is None:
+            return None
         if xs not in self.sections:
             self.sections[xs] = solve_cross_section(
-                xs, backend=self.field_backend, resolution=self.field_resolution
+                xs,
+                backend=self.field_backend,
+                resolution=self.field_resolution,
+                cache_size=0,
             )
         result = self.sections[xs]
         self.levels[seg.net, gap is not None] = result["accuracy"]["level"]
@@ -2213,10 +2277,12 @@ def _build_diff_check(
     worst_dev = -1.0
     worst_pt: tuple[float, float] = _midpoint(short.segments[0])
 
+    seg_samples_and_hits: list[
+        tuple[TraceSegment, list[tuple[float, float, float]], dict[int, tuple[int, float]]]
+    ] = []
+    coupled_xs_to_prefetch: list[Any] = []
     for seg, length in zip(short.segments, short.lengths, strict=True):
         samples = _sample_segment(seg, length)
-        z0_self, _ = ctx.z0(seg.layer, seg.width_mm)
-        seg_geom = ctx.geometry(seg.layer)
         window = max(5.0 * seg.width_mm, 1.5)
         partner = partner_by_layer.get(seg.layer)
 
@@ -2230,6 +2296,25 @@ def _build_diff_check(
             for (s_i, t_i), dist in zip(idx_arr.T.tolist(), dist_arr.tolist(), strict=True):
                 if s_i not in nearest_idx or dist < nearest_idx[s_i][1]:
                     nearest_idx[s_i] = (int(t_i), float(dist))
+            if ctx.solver != "formula":
+                for s_i in nearest_idx:
+                    t_i, center_dist = nearest_idx[s_i]
+                    w_partner = partner[1][t_i]
+                    w_avg = 0.5 * (seg.width_mm + w_partner)
+                    gap = max(center_dist - w_avg, 0.0)
+                    if gap > 0:
+                        coupled_xs_to_prefetch.append(
+                            ctx._extract_field_section(seg, round(gap, 3) or gap, w_partner)
+                        )
+        seg_samples_and_hits.append((seg, samples, nearest_idx))
+
+    if coupled_xs_to_prefetch:
+        ctx.prefetch_field_sections(coupled_xs_to_prefetch)
+
+    for seg, samples, nearest_idx in seg_samples_and_hits:
+        z0_self, _ = ctx.z0(seg.layer, seg.width_mm)
+        seg_geom = ctx.geometry(seg.layer)
+        partner = partner_by_layer.get(seg.layer)
 
         for s_i, (x, y, wt) in enumerate(samples):
             total_w += wt
@@ -2518,6 +2603,13 @@ def scan_board_impedance(
                 for n in c.nets
                 if n in traces_by_net
             }
+        )
+    if ctx.solver != "formula":
+        ctx.prefetch_field_sections(
+            ctx._extract_field_section(seg)
+            for net in candidates
+            for seg in traces_by_net[net]
+            if _seg_length(seg) > 1.0e-9 and seg.width_mm > 0.0
         )
     stats_by_net: dict[str, _NetStats] = {}
     for net in candidates:

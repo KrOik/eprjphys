@@ -1,14 +1,20 @@
-# EprjPhys 示例板电源意图（随示例板一起加载）
+# 立创·地阔星 STM32F103C8T6 官方示例板电源意图（随示例板一起加载）
 schema_version: 1
+ambient_temp_c: 25.0
+ground_nets:
+  - GND
 rails:
-  - net: +1V2
-    nominal_voltage_v: 1.2
-    max_current_a: 1.5
-    source_refs: [U1]
-    load_refs: [U5]
-    note: 示例：DCDC U1 给 MCU U5 内核供电，满载 1.5 A
-  - net: +5V
+  - net: "+5V"
     nominal_voltage_v: 5.0
+    max_current_a: 1.0
+    source_refs: [USB1]
+    load_refs: [LDO1]
+    decoupling_cap_refs: [C15, C23]
+    note: Type-C 接口 USB1 向 LDO1 供电，满载 1.0 A
+  - net: "3V3"
+    nominal_voltage_v: 3.3
     max_current_a: 0.5
-    source_refs: [J2]
+    source_refs: [LDO1]
     load_refs: [U1]
+    decoupling_cap_refs: [C16, C18, C19, C20, C21, C22, C24]
+    note: LDO1 向主控 STM32F103C8T6 (U1) 及外围供电，满载 0.5 A

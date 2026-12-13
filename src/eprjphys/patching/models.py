@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from eprjphys.core.payload import PREC_MM, compact_value
+from eprjphys.core.payload import PREC_DRC_MM, PREC_MM, compact_value
 
 
 class PatchKind(StrEnum):
@@ -47,7 +47,7 @@ class AdditivePatch:
             raw_params,
             omit_none=True,
             omit_empty=True,
-            float_decimals=PREC_MM,
+            float_decimals=PREC_DRC_MM if raw_params.get("resolved_finding_ids") else PREC_MM,
         )
         out: dict[str, Any] = {
             "patch_id": self.patch_id,

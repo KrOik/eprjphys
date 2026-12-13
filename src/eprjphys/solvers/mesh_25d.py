@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -15,13 +15,25 @@ from scipy.sparse.csgraph import connected_components
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
+from shapely.prepared import prep
 
 from eprjphys.core.ir import BoardGeometry, CopperPolygon, Pad, TraceSegment, Via
 from eprjphys.core.net_classification import require_assigned_net
 from eprjphys.core.units import CU_ALPHA_20C, mm_to_m, oz_to_m
 from eprjphys.solvers.analytical import copper_resistivity, via_barrel_resistance_ohm
+from eprjphys.solvers.cut_cell_2d import discretize_layer_cut_cells
 
 Point2D = tuple[float, float]
+
+# (layer, row, col) -> ((node_id, piece_polygon, area_mm2), ...) for every cut cell.
+CutCellPieces = Mapping[tuple[int, int, int], tuple[tuple[int, Polygon, float], ...]]
+
+
+@dataclass(frozen=True, slots=True)
+class NodeSet:
+    """Terminal region given directly as copper node ids of one layer."""
+
+    nodes: tuple[int, ...]
 
 _MULTILAYER_NAMES: frozenset[str] = frozenset(
     {"multi-layer", "multilayer", "multi", "all", "through", "tht"}
@@ -741,12 +753,13 @@ def build_board_layer_specs(
                 ]
             pour_geoms = [g for g in pour_geoms if not g.is_empty]
             if pour_geoms:
-                p_minx = min(g.bounds[0] for g in pour_geoms)
-                p_miny = min(g.bounds[1] for g in pour_geoms)
-                p_maxx = max(g.bounds[2] for g in pour_geoms)
-                p_maxy = max(g.bounds[3] for g in pour_geoms)
+                merged_pour = _extract_polygonal(unary_union(pour_geoms))
+                p_minx, p_miny, p_maxx, p_maxy = merged_pour.bounds
+                prepared_pour = prep(merged_pour) if not merged_pour.is_empty else None
                 layer_voids: list[BaseGeometry] = []
                 for fvia in foreign_vias:
+                    if prepared_pour is None:
+                        break
                     if fvia.start_layer in layer_idx_map and fvia.end_layer in layer_idx_map:
                         lo = min(layer_idx_map[fvia.start_layer], layer_idx_map[fvia.end_layer])
                         hi = max(layer_idx_map[fvia.start_layer], layer_idx_map[fvia.end_layer])
@@ -754,12 +767,16 @@ def build_board_layer_specs(
                             r_ap = (
                                 max(0.5 * fvia.pad_mm, 0.5 * fvia.drill_mm) + antipad_clearance_mm
                             )
-                            if (
+                            if not (
                                 p_minx - r_ap <= fvia.x_mm <= p_maxx + r_ap
                                 and p_miny - r_ap <= fvia.y_mm <= p_maxy + r_ap
                             ):
+                                continue
+                            # A coarse 4-segment disk rejects vias in empty routing areas
+                            # before paying for the 12-segment antipad and its boolean.
+                            coarse = Point(fvia.x_mm, fvia.y_mm).buffer(r_ap, 4)
+                            if prepared_pour.intersects(coarse):
                                 layer_voids.append(Point(fvia.x_mm, fvia.y_mm).buffer(r_ap, 12))
-                merged_pour = _extract_polygonal(unary_union(pour_geoms))
                 if layer_voids and not merged_pour.is_empty:
                     merged_pour = _extract_polygonal(
                         merged_pour.difference(unary_union(layer_voids))
@@ -879,8 +896,14 @@ def via_stencils(
     dy_mm: float,
     copper_mask: np.ndarray,
     cell_id: np.ndarray,
+    *,
+    pieces: CutCellPieces | None = None,
 ) -> tuple[np.ndarray, np.ndarray, tuple[_CachedViaMeta, ...]]:
-    """Project barrels only onto copper that intersects their physical footprints."""
+    """Project barrels only onto copper that intersects their physical footprints.
+
+    With cut-cell *pieces*, a barrel binds in a cut cell only to the copper piece its disk
+    overlaps most, never to another piece across an insulating moat in the same cell.
+    """
     layer_index = {name: i for i, name in enumerate(layer_names)}
     _, ny, nx = copper_mask.shape
     via_u_list: list[int] = []
@@ -918,8 +941,36 @@ def via_stencils(
                     cand_cells.append((rr, cc))
 
         layer_cells: dict[int, list[tuple[int, int]]] = {}
+        node_at: dict[tuple[int, int, int], int] = {}
+        disk: BaseGeometry | None = None
         for l_idx in range(i_lo, i_hi + 1):
-            hits = [(rr, cc) for (rr, cc) in cand_cells if copper_mask[l_idx, rr, cc]]
+            hits = []
+            for rr, cc in cand_cells:
+                if not copper_mask[l_idx, rr, cc]:
+                    continue
+                options = pieces.get((l_idx, rr, cc)) if pieces else None
+                if options:
+                    if disk is None:
+                        center = Point(via.x_mm, via.y_mm)
+                        disk = center.buffer(radius_mm, 16) if radius_mm > 0.0 else center
+                    best, best_area = -1, -1.0
+                    for node, poly, _ in options:
+                        if disk.area > 0.0:
+                            ov = poly.intersection(disk).area
+                            if ov <= 0.0:
+                                continue
+                        elif poly.distance(disk) > 1.0e-9:
+                            continue
+                        else:
+                            ov = 0.0
+                        if ov > best_area:
+                            best, best_area = int(node), ov
+                    if best < 0:
+                        continue
+                    node_at[(l_idx, rr, cc)] = best
+                else:
+                    node_at[(l_idx, rr, cc)] = int(cell_id[l_idx, rr, cc])
+                hits.append((rr, cc))
             if hits:
                 layer_cells[l_idx] = hits
 
@@ -976,8 +1027,8 @@ def via_stencils(
                 seg_u_list: list[int] = []
                 seg_v_list: list[int] = []
                 for ca, cb in pairs:
-                    u_c = int(cell_id[l_a, ca[0], ca[1]])
-                    v_c = int(cell_id[l_b, cb[0], cb[1]])
+                    u_c = node_at[(l_a, ca[0], ca[1])]
+                    v_c = node_at[(l_b, cb[0], cb[1])]
                     via_u_list.append(u_c)
                     via_v_list.append(v_c)
                     seg_u_list.append(u_c)
@@ -1020,7 +1071,17 @@ def via_stencils(
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CopperMesh:
-    """One net on a cell-centred lattice. Terminals and physics do not own connectivity."""
+    """One net on a cell-centred lattice. Terminals and physics do not own connectivity.
+
+    Nodes ``0 .. n_cells - 1`` follow ``copper_mask`` in raster order. With cut cells each
+    copper cell's node is its largest copper piece. Further disconnected pieces of split
+    cells are appended as extra physical nodes carrying their cell's ``copper_coords``.
+
+    ``u_x/u_y`` (+ ``geom_*``) is a positive lattice-aligned view of the in-plane
+    conductance used by inductive/legacy consumers. ``dc_*`` is the exact DC operator:
+    ``g = sigma * dc_geom`` with harmonic sigma for unowned faces (``dc_owner < 0``) and
+    the owning piece's sigma for condensed cut-cell branches, which may be negative.
+    """
 
     layer_names: tuple[str, ...]
     thicknesses_m: np.ndarray
@@ -1045,6 +1106,41 @@ class CopperMesh:
     labels: np.ndarray
     conductance_scale: np.ndarray | None
     tcr: tuple[float, ...] = ()
+    dc_u: np.ndarray | None = None
+    dc_v: np.ndarray | None = None
+    dc_geom: np.ndarray | None = None
+    dc_owner: np.ndarray | None = None
+    node_area_mm2: np.ndarray | None = None
+    cut_cells: CutCellPieces = field(default_factory=dict)
+
+    @property
+    def n_nodes(self) -> int:
+        return len(self.copper_coords)
+
+    @property
+    def has_cut_cells(self) -> bool:
+        return bool(self.cut_cells)
+
+    @property
+    def split_cells(self) -> dict[tuple[int, int, int], tuple[tuple[int, Polygon, float], ...]]:
+        """Cells holding two or more disconnected copper pieces."""
+        return {key: val for key, val in self.cut_cells.items() if len(val) >= 2}
+
+    def node_values(self, field_3d: np.ndarray) -> np.ndarray:
+        """Gather a ``(n_layers, ny, nx)`` field at every node, extra pieces included."""
+        coords = self.copper_coords
+        return np.asarray(field_3d)[coords[:, 0], coords[:, 1], coords[:, 2]]
+
+    def inplane_operator(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        if self.dc_u is not None:
+            return self.dc_u, self.dc_v, self.dc_geom, self.dc_owner  # type: ignore[return-value]
+        u = np.concatenate((self.u_x, self.u_y))
+        return (
+            u,
+            np.concatenate((self.v_x, self.v_y)),
+            np.concatenate((self.geom_x, self.geom_y)),
+            np.full(len(u), -1, dtype=np.int64),
+        )
 
     @classmethod
     def from_specs(
@@ -1059,7 +1155,14 @@ class CopperMesh:
         max_grid_cells: int = 500_000,
         auto_coarsen: bool = False,
         trace_cap_style: str = "round",
+        use_cut_cells: bool = False,
     ) -> CopperMesh:
+        """Build the copper graph.
+
+        ``use_cut_cells`` clips polygon/trace copper against every cell and gives each
+        disconnected sub-cell piece its own node with a mimetic face operator. Direct
+        ``copper_mask`` inputs carry no sub-cell geometry and always use the lattice.
+        """
         if not layers:
             raise ValueError("At least one copper layer is required.")
         if not all(math.isfinite(x) and x > 0 for x in (dx_mm, dy_mm)):
@@ -1191,6 +1294,18 @@ class CopperMesh:
 
             x_coords_mm = xmin + (np.arange(nx, dtype=np.float64) + 0.5) * dx_mm
             y_coords_mm = ymin + (np.arange(ny, dtype=np.float64) + 0.5) * dy_mm
+            if use_cut_cells:
+                return cls._from_cut_cells(
+                    layer_specs,
+                    layer_geoms,
+                    via_specs,
+                    layer_names,
+                    layer_z_mm,
+                    x_coords_mm,
+                    y_coords_mm,
+                    dx_mm,
+                    dy_mm,
+                )
             copper_mask = np.zeros((n_layers, ny, nx), dtype=bool)
             small_x = 2.0 * dx_mm
             small_y = 2.0 * dy_mm
@@ -1221,15 +1336,32 @@ class CopperMesh:
                             )
                 if spec.traces:
                     trace_mask = np.zeros((ny, nx), dtype=bool)
-                    for tr in spec.traces:
-                        _rasterize_trace_supercover(
-                            tr, trace_mask, x_coords_mm, y_coords_mm, dx_mm, dy_mm
-                        )
-                    if not ap_geom.is_empty:
+                    if ap_geom.is_empty:
+                        for tr in spec.traces:
+                            _rasterize_trace_supercover(
+                                tr, trace_mask, x_coords_mm, y_coords_mm, dx_mm, dy_mm
+                            )
+                    else:
                         ap_mask = _rasterize_geometry(
                             ap_geom, x_coords_mm, y_coords_mm, dx_mm, dy_mm
                         )
-                        trace_mask &= ~ap_mask
+                        clipped_mask = np.zeros((ny, nx), dtype=bool)
+                        for tr in spec.traces:
+                            ep = _trace_endpoints(tr)
+                            if ep is not None and not LineString([ep[0], ep[1]]).intersects(
+                                ap_geom
+                            ):
+                                # Trace clears all foreign antipads geometrically; preserve its
+                                # 4-connected supercover so coarse antipad cells cannot sever it.
+                                _rasterize_trace_supercover(
+                                    tr, trace_mask, x_coords_mm, y_coords_mm, dx_mm, dy_mm
+                                )
+                            else:
+                                _rasterize_trace_supercover(
+                                    tr, clipped_mask, x_coords_mm, y_coords_mm, dx_mm, dy_mm
+                                )
+                        clipped_mask &= ~ap_mask
+                        trace_mask |= clipped_mask
                     copper_mask[l_idx] |= trace_mask
 
         if not np.any(copper_mask):
@@ -1340,28 +1472,18 @@ class CopperMesh:
             tuple(CU_ALPHA_20C if s.tcr_per_c is None else s.tcr_per_c for s in layer_specs),
         )
 
-    def conductances(
-        self, temp_field: np.ndarray
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[list[float]]]:
-        """Evaluate the same temperature law on global and refined grids."""
+    def _sigma_nodes(self, temp_field: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         alpha = np.array(self.tcr or [CU_ALPHA_20C])[:, None, None]
         sigma_field = 1.0 / (copper_resistivity(20.0) * (1.0 + alpha * (temp_field - 20.0)))
-        sigma_flat = sigma_field[self.copper_mask]
+        sigma_flat = self.node_values(sigma_field)
         if not np.all(np.isfinite(sigma_flat)) or np.any(sigma_flat <= 0.0):
             raise ValueError("Invalid temperature field produced non-positive copper conductivity.")
+        return sigma_field, sigma_flat
 
-        s_x1 = sigma_flat[self.u_x]
-        s_x2 = sigma_flat[self.v_x]
-        g_x = ((2.0 * s_x1 * s_x2) / (s_x1 + s_x2)) * self.geom_x
-
-        s_y1 = sigma_flat[self.u_y]
-        s_y2 = sigma_flat[self.v_y]
-        g_y = ((2.0 * s_y1 * s_y2) / (s_y1 + s_y2)) * self.geom_y
-
-        temp_flat = temp_field[self.copper_mask]
+    def _via_conductances(self, temp_field: np.ndarray) -> tuple[np.ndarray, list[list[float]]]:
+        temp_flat = self.node_values(temp_field)
         g_via = np.empty(len(self.u_via), dtype=np.float64)
         via_seg_r: list[list[float]] = []
-
         for meta in self.via_meta:
             seg_r_list: list[float] = []
             for seg in meta.segments:
@@ -1371,8 +1493,349 @@ class CopperMesh:
                 g_via[seg.edge_start : seg.edge_end] = g_per_pair
                 seg_r_list.append(r_seg)
             via_seg_r.append(seg_r_list)
+        return g_via, via_seg_r
 
+    def conductances(
+        self, temp_field: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[list[float]]]:
+        """Evaluate the same temperature law on global and refined grids (lattice view)."""
+        sigma_field, sigma_flat = self._sigma_nodes(temp_field)
+        s_x1 = sigma_flat[self.u_x]
+        s_x2 = sigma_flat[self.v_x]
+        g_x = ((2.0 * s_x1 * s_x2) / (s_x1 + s_x2)) * self.geom_x
+        s_y1 = sigma_flat[self.u_y]
+        s_y2 = sigma_flat[self.v_y]
+        g_y = ((2.0 * s_y1 * s_y2) / (s_y1 + s_y2)) * self.geom_y
+        g_via, via_seg_r = self._via_conductances(temp_field)
         return sigma_field, g_x, g_y, g_via, via_seg_r
+
+    def dc_conductances(
+        self, temp_field: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[list[float]]]:
+        """Exact DC in-plane branch conductances in ``inplane_operator`` order, plus barrels."""
+        sigma_field, sigma_flat = self._sigma_nodes(temp_field)
+        u, v, geom, owner = self.inplane_operator()
+        s1, s2 = sigma_flat[u], sigma_flat[v]
+        sigma_edge = (2.0 * s1 * s2) / (s1 + s2)
+        owned = owner >= 0
+        if np.any(owned):
+            sigma_edge = np.where(owned, sigma_flat[np.maximum(owner, 0)], sigma_edge)
+        g_via, via_seg_r = self._via_conductances(temp_field)
+        return sigma_field, sigma_edge * geom, g_via, via_seg_r
+
+    @classmethod
+    def _from_cut_cells(
+        cls,
+        layer_specs: Sequence[LayerCopperSpec],
+        layer_geoms: Sequence[BaseGeometry],
+        via_specs: Sequence[ViaSpec],
+        layer_names: tuple[str, ...],
+        layer_z_mm: tuple[float, ...],
+        x_coords_mm: np.ndarray,
+        y_coords_mm: np.ndarray,
+        dx_mm: float,
+        dy_mm: float,
+    ) -> CopperMesh:
+        n_layers = len(layer_specs)
+        ny, nx = len(y_coords_mm), len(x_coords_mm)
+        thicknesses_m = np.array([spec.thickness_m for spec in layer_specs], dtype=np.float64)
+        parts = [
+            discretize_layer_cut_cells(geom, x_coords_mm, y_coords_mm, dx_mm, dy_mm)
+            for geom in layer_geoms
+        ]
+        copper_mask = np.zeros((n_layers, ny, nx), dtype=bool)
+        area_map = np.zeros((n_layers, ny, nx), dtype=np.float64)
+        for l_idx, d in enumerate(parts):
+            copper_mask[l_idx] = d.full
+            copper_mask[l_idx, d.piece_rows, d.piece_cols] = True
+            area_map[l_idx][d.full] = dx_mm * dy_mm
+            np.add.at(area_map[l_idx], (d.piece_rows, d.piece_cols), d.piece_areas_mm2)
+        if not np.any(copper_mask):
+            raise EmptyCopperError("Rasterized copper mask is empty on all layers.")
+
+        primary = np.argwhere(copper_mask)
+        n_cells = len(primary)
+        cell_id = np.full((n_layers, ny, nx), -1, dtype=np.int64)
+        cell_id[copper_mask] = np.arange(n_cells, dtype=np.int64)
+
+        # Map local (per-layer) node numbers to global ids. Largest piece of a cell owns the
+        # cell's raster node; further pieces become extra nodes after all cells.
+        local_maps: list[np.ndarray] = []
+        extra_coords: list[tuple[int, int, int]] = []
+        extra_area: list[float] = []
+        cut_cells: dict[tuple[int, int, int], tuple[tuple[int, Polygon, float], ...]] = {}
+        for l_idx, d in enumerate(parts):
+            fr, fc = np.nonzero(d.full)
+            mapping = np.empty(d.n_full + d.n_pieces, dtype=np.int64)
+            mapping[: d.n_full] = cell_id[l_idx, fr, fc]
+            seen: dict[tuple[int, int], list[tuple[int, Polygon, float]]] = {}
+            for k in range(d.n_pieces):
+                r, c = int(d.piece_rows[k]), int(d.piece_cols[k])
+                bucket = seen.setdefault((r, c), [])
+                if not bucket:
+                    gid = int(cell_id[l_idx, r, c])
+                else:
+                    gid = n_cells + len(extra_coords)
+                    extra_coords.append((l_idx, r, c))
+                    extra_area.append(float(d.piece_areas_mm2[k]))
+                mapping[d.n_full + k] = gid
+                bucket.append((gid, d.piece_polygons[k], float(d.piece_areas_mm2[k])))
+            for (r, c), bucket in seen.items():
+                cut_cells[(l_idx, r, c)] = tuple(bucket)
+            local_maps.append(mapping)
+
+        if extra_coords:
+            copper_coords = np.vstack((primary, np.asarray(extra_coords, dtype=np.int64)))
+        else:
+            copper_coords = primary
+        n_nodes = len(copper_coords)
+        node_area = np.empty(n_nodes, dtype=np.float64)
+        node_area[:n_cells] = dx_mm * dy_mm
+        for bucket in cut_cells.values():
+            node_area[bucket[0][0]] = bucket[0][2]
+        if extra_area:
+            node_area[n_cells:] = extra_area
+
+        aspect = (dy_mm / dx_mm, dx_mm / dy_mm)
+        lat_u: list[list[np.ndarray]] = [[], []]
+        lat_v: list[list[np.ndarray]] = [[], []]
+        lat_g: list[list[np.ndarray]] = [[], []]
+        dc_u, dc_v, dc_g, dc_o = [], [], [], []
+        for l_idx, (d, mapping) in enumerate(zip(parts, local_maps, strict=True)):
+            t = thicknesses_m[l_idx]
+            for axis in (0, 1):
+                sel = d.reg_axis == axis
+                ru, rv = mapping[d.reg_u[sel]], mapping[d.reg_v[sel]]
+                rg = np.full(len(ru), t * aspect[axis])
+                osel = d.open_axis == axis
+                lat_u[axis].append(np.concatenate((ru, mapping[d.open_u[osel]])))
+                lat_v[axis].append(np.concatenate((rv, mapping[d.open_v[osel]])))
+                lat_g[axis].append(np.concatenate((rg, t * d.open_factor[osel])))
+                dc_u.append(ru)
+                dc_v.append(rv)
+                dc_g.append(rg)
+                dc_o.append(np.full(len(ru), -1, dtype=np.int64))
+            dc_u.append(mapping[d.cut_u])
+            dc_v.append(mapping[d.cut_v])
+            dc_g.append(t * d.cut_w)
+            dc_o.append(mapping[d.cut_owner])
+
+        def cat(items: list[np.ndarray], dtype: type) -> np.ndarray:
+            return np.concatenate(items).astype(dtype) if items else np.zeros(0, dtype=dtype)
+
+        u_x, v_x, geom_x = cat(lat_u[0], np.int64), cat(lat_v[0], np.int64), cat(lat_g[0], float)
+        u_y, v_y, geom_y = cat(lat_u[1], np.int64), cat(lat_v[1], np.int64), cat(lat_g[1], float)
+        dcu, dcv = cat(dc_u, np.int64), cat(dc_v, np.int64)
+        dcg, dco = cat(dc_g, float), cat(dc_o, np.int64)
+
+        u_via, v_via, via_meta = via_stencils(
+            via_specs,
+            layer_names,
+            layer_z_mm,
+            x_coords_mm,
+            y_coords_mm,
+            dx_mm,
+            dy_mm,
+            copper_mask,
+            cell_id,
+            pieces=cut_cells,
+        )
+        all_u = np.concatenate([dcu, u_via])
+        all_v = np.concatenate([dcv, v_via])
+        adj = coo_matrix(
+            (
+                np.ones(2 * len(all_u), dtype=np.int8),
+                (np.concatenate([all_u, all_v]), np.concatenate([all_v, all_u])),
+            ),
+            shape=(n_nodes, n_nodes),
+        ).tocsr()
+        n_comp, labels = connected_components(adj, directed=False)
+
+        # Per-cell copper area fraction (thermal copper fill / legacy width factor).
+        conductance_scale = np.where(
+            copper_mask, np.clip(area_map / (dx_mm * dy_mm), 0.02, 1.0), 1.0
+        )
+        for array in (
+            thicknesses_m,
+            x_coords_mm,
+            y_coords_mm,
+            copper_mask,
+            copper_coords,
+            cell_id,
+            u_x,
+            v_x,
+            geom_x,
+            u_y,
+            v_y,
+            geom_y,
+            u_via,
+            v_via,
+            labels,
+            conductance_scale,
+            dcu,
+            dcv,
+            dcg,
+            dco,
+            node_area,
+        ):
+            array.setflags(write=False)
+        return cls(
+            layer_names,
+            thicknesses_m,
+            layer_z_mm,
+            x_coords_mm,
+            y_coords_mm,
+            dx_mm,
+            dy_mm,
+            copper_mask,
+            copper_coords,
+            cell_id,
+            u_x,
+            v_x,
+            geom_x,
+            u_y,
+            v_y,
+            geom_y,
+            u_via,
+            v_via,
+            tuple(via_meta),
+            n_comp,
+            labels,
+            conductance_scale,
+            tuple(CU_ALPHA_20C if s.tcr_per_c is None else s.tcr_per_c for s in layer_specs),
+            dcu,
+            dcv,
+            dcg,
+            dco,
+            node_area,
+            cut_cells,
+        )
+
+    def resolve_terminal_nodes(self, layer_idx: int, region: Any) -> tuple[np.ndarray, np.ndarray]:
+        """Copper nodes a terminal binds to on one layer, with normalized weights.
+
+        Without cut cells this is the legacy footprint (raster cells, uniform weights). With
+        cut cells only the pieces the region geometrically overlaps are bound, weighted by
+        overlap area, so a pad never shorts to copper across a sub-cell insulating moat.
+        """
+        if isinstance(region, NodeSet):
+            ids = np.unique(np.asarray(region.nodes, dtype=np.int64))
+            return ids, np.full(len(ids), 1.0 / max(len(ids), 1))
+        mask = (
+            _terminal_to_mask(region, self.x_coords_mm, self.y_coords_mm, self.dx_mm, self.dy_mm)
+            & self.copper_mask[layer_idx]
+        )
+        geom = None if isinstance(region, np.ndarray) else _terminal_geometry(region)
+        if not self.cut_cells or geom is None or geom.is_empty:
+            ids = self.cell_id[layer_idx, mask]
+            return ids, np.full(len(ids), 1.0 / max(len(ids), 1))
+        ids, weights = self._resolve_cut_terminal(layer_idx, geom, mask)
+        return ids, weights
+
+    def _resolve_cut_terminal(
+        self, layer_idx: int, geom: BaseGeometry, mask: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        dx, dy = self.dx_mm, self.dy_mm
+        xs, ys = self.x_coords_mm, self.y_coords_mm
+        ny, nx = mask.shape
+        x0, y0 = float(xs[0]) - 0.5 * dx, float(ys[0]) - 0.5 * dy
+        minx, miny, maxx, maxy = geom.bounds
+        c0 = max(0, int(math.floor((minx - x0) / dx)) - 1)
+        c1 = min(nx, int(math.ceil((maxx - x0) / dx)) + 1)
+        r0 = max(0, int(math.floor((miny - y0) / dy)) - 1)
+        r1 = min(ny, int(math.ceil((maxy - y0) / dy)) + 1)
+        has_area = geom.area > 0.0
+        core = geom
+        if has_area:
+            margin = min(0.05, 0.25 * min(maxx - minx, maxy - miny))
+            shrunk = geom.buffer(-margin) if margin > 0.0 else geom
+            if not shrunk.is_empty:
+                core = shrunk
+        cand = np.zeros((ny, nx), dtype=bool)
+        if c0 < c1 and r0 < r1:
+            rr, cc = np.meshgrid(np.arange(r0, r1), np.arange(c0, c1), indexing="ij")
+            boxes = shapely.box(
+                xs[cc] - 0.5 * dx, ys[rr] - 0.5 * dy, xs[cc] + 0.5 * dx, ys[rr] + 0.5 * dy
+            )
+            hit = shapely.intersects(geom, boxes)
+            cand[r0:r1, c0:c1] = hit
+        cand = (cand | mask) & self.copper_mask[layer_idx]
+        cell_area = dx * dy
+
+        def collect(test: BaseGeometry) -> tuple[list[int], list[float]]:
+            nodes: list[int] = []
+            weights: list[float] = []
+            for r, c in zip(*np.nonzero(cand), strict=True):
+                key = (layer_idx, int(r), int(c))
+                pieces = self.cut_cells.get(key)
+                cell = box(xs[c] - 0.5 * dx, ys[r] - 0.5 * dy, xs[c] + 0.5 * dx, ys[r] + 0.5 * dy)
+                options = (
+                    pieces if pieces else ((int(self.cell_id[key]), cell, cell_area),)
+                )
+                for node, poly, _ in options:
+                    if has_area:
+                        if poly.intersection(test).area <= 1.0e-9 * cell_area:
+                            continue
+                        weights.append(poly.intersection(geom).area)
+                    else:
+                        if poly.distance(test) > 1.0e-9:
+                            continue
+                        weights.append(1.0)
+                    nodes.append(int(node))
+            return nodes, weights
+
+        nodes, weights = collect(core)
+        if not nodes and core is not geom:
+            nodes, weights = collect(geom)
+        if not nodes:
+            # Zero-area or off-copper region: bind the nearest piece of each footprint cell.
+            for r, c in zip(*np.nonzero(mask), strict=True):
+                key = (layer_idx, int(r), int(c))
+                pieces = self.cut_cells.get(key)
+                if not pieces:
+                    nodes.append(int(self.cell_id[key]))
+                else:
+                    best = min(pieces, key=lambda item: item[1].distance(geom))
+                    nodes.append(int(best[0]))
+                weights.append(1.0)
+        if not nodes:
+            return np.zeros(0, dtype=np.int64), np.zeros(0)
+        ids = np.asarray(nodes, dtype=np.int64)
+        w = np.asarray(weights, dtype=np.float64)
+        uniq, inv = np.unique(ids, return_inverse=True)
+        agg = np.zeros(len(uniq))
+        np.add.at(agg, inv, w)
+        total = float(agg.sum())
+        if not np.all(agg > 0.0) or total <= 0.0:
+            agg = np.ones(len(uniq))
+            total = float(len(uniq))
+        return uniq, agg / total
+
+
+def _terminal_geometry(region: Any) -> BaseGeometry | None:
+    """Shapely geometry of a terminal region (None for raster masks)."""
+    if isinstance(region, BaseGeometry):
+        return region
+    if isinstance(region, np.ndarray):
+        return None
+    if (
+        isinstance(region, tuple)
+        and len(region) == 2
+        and all(isinstance(v, (int, float)) for v in region)
+    ):
+        return Point(float(region[0]), float(region[1]))
+    if (
+        isinstance(region, tuple)
+        and len(region) == 4
+        and all(isinstance(v, (int, float)) for v in region)
+    ):
+        cx, cy, w, h = (float(v) for v in region)
+        if w > 0.0 and h > 0.0:
+            return box(cx - 0.5 * w, cy - 0.5 * h, cx + 0.5 * w, cy + 0.5 * h)
+        return Point(cx, cy)
+    if isinstance(region, Sequence) and len(region) >= 3:
+        return _extract_polygonal(Polygon(region))
+    return None
 
 
 def _board_extent_mm(board: BoardGeometry) -> tuple[float, float, float, float]:
@@ -1424,12 +1887,20 @@ def _common_grid(
 class BoardDiscretization:
     """A bounded board snapshot with one lazily built copper graph per requested net."""
 
-    def __init__(self, board: BoardGeometry, dx_mm: float, max_grid_cells: int = 500_000):
+    def __init__(
+        self,
+        board: BoardGeometry,
+        dx_mm: float,
+        max_grid_cells: int = 500_000,
+        *,
+        use_cut_cells: bool = False,
+    ):
         if not board.copper_layers() or not math.isfinite(dx_mm) or dx_mm <= 0:
             raise ValueError("A copper stack and positive finite spacing are required.")
         self._snapshot = deepcopy(board)
         self.dx_mm = dx_mm
         self.max_grid_cells = max_grid_cells
+        self.use_cut_cells = bool(use_cut_cells)
         self.bounds_mm, self.x_coords_mm, self.y_coords_mm = _common_grid(
             board, dx_mm, max_grid_cells
         )
@@ -1452,5 +1923,6 @@ class BoardDiscretization:
                 dy_mm=self.dx_mm,
                 bounds_mm=self.bounds_mm,
                 max_grid_cells=self.max_grid_cells,
+                use_cut_cells=self.use_cut_cells,
             )
         return self._nets[net]

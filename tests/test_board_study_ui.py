@@ -70,11 +70,11 @@ const document={createElement:element}, host=element("host");
 async function bridgeRequest(path,method,body) {
   assert.equal(method,"POST");
   assert.equal(body.board_token,"demo");
-  assert.deepEqual(body.config.nets,["USB_DP","USB_DM"]);
+  assert.deepEqual(body.config.nets,["USB_D+_PA12","USB_D-_PA11"]);
   return samples[path.split("/").at(-1)];
 }
 (async()=>{
-  mountBoardStudies(host, ["USB_DP","USB_DM"]);
+  mountBoardStudies(host, ["USB_D+_PA12","USB_D-_PA11"]);
   const main=host.child.querySelector(".si-results");
   for (const b of buttons) {
     const action=b.dataset.study;
@@ -87,9 +87,9 @@ async function bridgeRequest(path,method,body) {
         section.value=v;section.onchange();
       }
       mode.value="rss";mode.onchange();
-      assert(main.querySelector("div").innerHTML.includes("USB_DP"));
+      assert(main.querySelector("div").innerHTML.includes("USB_D+_PA12"));
     }
-    if(action==="channel") assert.equal(main.innerHTML.split('class="eds-mc-svg"').length,3);
+    if(action==="channel") assert(main.innerHTML.split('class="eds-mc-svg"').length>=3);
     if(action==="pdntarget") assert(main.innerHTML.includes("<svg"));
     if(action==="xtalk"){
       main.row.onclick();

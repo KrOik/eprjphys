@@ -21,7 +21,7 @@ from eprjphys.core.net_classification import (
     is_power_or_supply_net,
     is_unassigned_net_name,
 )
-from eprjphys.core.payload import crossing_sort_key
+from eprjphys.core.payload import crossing_sort_key, make_finding_id
 from eprjphys.solvers.stitch_coverage import measure_board_return_vias
 
 Point2D = tuple[float, float]
@@ -77,6 +77,12 @@ class BoardReturnPathCrossing:
     field_result: dict = field(default_factory=dict, compare=False, hash=False)
     candidate_drill_mm: float = 0.3
     candidate_pad_mm: float = 0.6
+    max_transition_via_dist_mm: float = 2.5
+
+    @property
+    def finding_id(self) -> str:
+        x, y = ((a + b) / 2 for a, b in zip(self.start_mm, self.end_mm, strict=True))
+        return make_finding_id("return_path", self.net, self.layer, x, y, self.kind.value)
 
 
 @dataclass(slots=True)
@@ -704,7 +710,7 @@ def scan_return_geometry(
                     reference_layers_checked=adj_layers,
                     note=(
                         f"{kind.value} ({seg_len:.2f} mm) on {trace.layer} over "
-                        f"{'/'.join(adj_layers)}; place {stitching_net} stitching via at edge."
+                        f"{'/'.join(adj_layers)}."
                     ),
                 )
             )
@@ -773,6 +779,7 @@ def scan_return_geometry(
                 refs,
                 f"No {net} return within {max_transition_via_dist_mm:.2f} mm through copper.",
                 last,
+                max_transition_via_dist_mm=max_transition_via_dist_mm,
             )
             layer_transitions.append(crossing)
             all_crossings.append(crossing)
@@ -841,6 +848,7 @@ def scan_return_geometry(
             layer=f"{via.start_layer}->{via.end_layer}",
             ref_layer=ref_layer_label,
             end_ref_layer=last,
+            max_transition_via_dist_mm=max_transition_via_dist_mm,
             kind=ReturnPathIssueKind.LAYER_TRANSITION,
             start_mm=(via.x_mm, via.y_mm),
             end_mm=(via.x_mm, via.y_mm),

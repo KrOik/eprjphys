@@ -3518,7 +3518,9 @@ def solve_gnd_return_noise_scan(
                 net=c.net,
                 kind=c.kind.value,
                 layer=c.layer,
-                suggested_stitching_via_mm=list(c.suggested_stitching_via_mm),
+                suggested_stitching_via_mm=(
+                    list(c.suggested_stitching_via_mm) if row["status"] == "compared" else None
+                ),
                 **row,
             )
             for c, row in zip(selected, local, strict=True)

@@ -1,14 +1,50 @@
 """Shared project loading for the CLI, bridge and MCP topology surfaces."""
 
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from zipfile import BadZipFile
 
 from eprjphys.adapters import load_board
 from eprjphys.adapters.jlc_schematic import extract_project_pinout
+from eprjphys.core.intent import PowerIntent, draft_power_intent_from_board
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.pinout import ProjectPinNetlist
 from eprjphys.core.topology import BoardTopology, extract_board_topology
+
+
+def draft_project_intent(board: BoardGeometry, path: Path | None = None) -> PowerIntent:
+    """Use the power tree only when its terminals exist on this exact copper net."""
+    pins = None
+    if path and path.suffix.lower() in {".epro2", ".eprj3"}:
+        # Geometry remains usable when the optional schematic cannot be read.
+        with suppress(ValueError, KeyError, OSError, BadZipFile):
+            pins = extract_project_pinout(path, board=board, include_pcb_parity=False)
+    return draft_power_intent_from_board(board, pinout=pins)
+
+
+def complete_rail_roles(intent: PowerIntent, draft: PowerIntent) -> PowerIntent:
+    """Fill gaps without replacing declared roles or mutating the stored intent."""
+    rails = []
+    for rail in intent.rails:
+        inferred = draft.get_rail(rail.net)
+        if not inferred or rail.confirmed or (rail.source_refs and rail.load_refs):
+            rails.append(rail)
+            continue
+        sources = rail.source_refs or inferred.source_refs
+        specified = {k.split(".", 1)[0] for k in (*rail.sink_currents, *rail.sink_weights)}
+        loads = rail.load_refs or sorted(specified) or inferred.load_refs
+        rails.append(
+            replace(
+                rail,
+                source_refs=sources,
+                load_refs=[r for r in loads if r not in sources],
+                role_source=inferred.role_source,
+                optional_load_refs=[r for r in inferred.optional_load_refs if r not in loads],
+            )
+        )
+    return replace(intent, rails=rails)
 
 
 def topology_sources(path: Path) -> tuple[ProjectPinNetlist, BoardGeometry | None]:

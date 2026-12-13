@@ -42,6 +42,100 @@ class StitchPlan:
     blocked: list[UnfixableSpot] = field(default_factory=list)
     stages: dict = field(default_factory=dict)
     board: BoardGeometry | None = None
+    effective_rules: dict = field(default_factory=dict)
+
+
+def resolve_stitch_rules(
+    board: BoardGeometry,
+    *,
+    min_via_drill_mm: float | None = None,
+    min_via_pad_mm: float | None = None,
+    clearance_mm: float | None = None,
+    hole_clearance_mm: float | None = None,
+) -> tuple[tuple[tuple[float, float], ...], float, float, dict]:
+    """Resolve DRC-compliant via size ladder and clearances from board rules + overrides."""
+    rules = getattr(board, "design_rules", None)
+    rule_source = "default"
+    if rules is not None:
+        rule_source = rules.source
+
+    eff_min_drill = (
+        float(min_via_drill_mm)
+        if min_via_drill_mm is not None
+        else (rules.min_via_drill_mm if rules is not None else None)
+    )
+    eff_min_pad = (
+        float(min_via_pad_mm)
+        if min_via_pad_mm is not None
+        else (rules.min_via_pad_mm if rules is not None else None)
+    )
+    eff_clearance = (
+        float(clearance_mm)
+        if clearance_mm is not None
+        else max(
+            CLEARANCE,
+            float(rules.min_clearance_mm)
+            if (rules is not None and rules.min_clearance_mm is not None)
+            else CLEARANCE,
+        )
+    )
+    eff_hole_clearance = (
+        float(hole_clearance_mm)
+        if hole_clearance_mm is not None
+        else (
+            float(rules.hole_clearance_mm)
+            if (rules is not None and rules.hole_clearance_mm is not None)
+            else 0.0
+        )
+    )
+    if any(
+        v is not None
+        for v in (min_via_drill_mm, min_via_pad_mm, clearance_mm, hole_clearance_mm)
+    ):
+        rule_source = "override"
+
+    eps = 1e-6
+    candidates: list[tuple[float, float]] = []
+    if rules is not None and rules.default_via_pad_mm and rules.default_via_drill_mm:
+        def_pad = round(float(rules.default_via_pad_mm), 4)
+        def_drill = round(float(rules.default_via_drill_mm), 4)
+        if (eff_min_pad is None or def_pad >= eff_min_pad - eps) and (
+            eff_min_drill is None or def_drill >= eff_min_drill - eps
+        ):
+            candidates.append((def_pad, def_drill))
+
+    for pad, drill in SIZES:
+        if (eff_min_pad is None or pad >= eff_min_pad - eps) and (
+            eff_min_drill is None or drill >= eff_min_drill - eps
+        ):
+            candidates.append((pad, drill))
+
+    if eff_min_pad is not None or eff_min_drill is not None:
+        floor_drill = round(eff_min_drill if eff_min_drill is not None else 0.30, 4)
+        floor_pad = round(
+            max(eff_min_pad if eff_min_pad is not None else floor_drill + 0.20, floor_drill + 0.15),
+            4,
+        )
+        candidates.append((floor_pad, floor_drill))
+
+    # Deduplicate (preferring larger standard vias first)
+    seen: set[tuple[float, float]] = set()
+    sizes_list: list[tuple[float, float]] = []
+    for pad, drill in candidates:
+        key = (round(pad, 3), round(drill, 3))
+        if key not in seen:
+            seen.add(key)
+            sizes_list.append((round(pad, 4), round(drill, 4)))
+    sizes_list.sort(key=lambda s: (s[0], s[1]), reverse=True)
+    sizes = tuple(sizes_list) if sizes_list else SIZES
+
+    meta = {
+        "source": rule_source,
+        "via_sizes_mm": [{"pad_mm": p, "drill_mm": d} for p, d in sizes],
+        "clearance_mm": round(eff_clearance, 4),
+        "hole_clearance_mm": round(eff_hole_clearance, 4),
+    }
+    return sizes, eff_clearance, eff_hole_clearance, meta
 
 
 def _snap(x, y):
@@ -68,9 +162,30 @@ def _splits_foreign_pour_neck(board, net, x_mm, y_mm, antipad_radius_mm=0.45):
 class _Placement:
     """Query solid primitives by spatial index. Track new holes and lines immediately."""
 
-    def __init__(self, scene, step):
+    def __init__(
+        self,
+        scene,
+        step,
+        *,
+        min_via_drill_mm=None,
+        min_via_pad_mm=None,
+        clearance_mm=None,
+        hole_clearance_mm=None,
+    ):
         self.scene, self.step = scene, step
-        self.plan = StitchPlan()
+        (
+            self.sizes,
+            self.clearance,
+            self.hole_clearance,
+            self.effective_rules,
+        ) = resolve_stitch_rules(
+            scene.board,
+            min_via_drill_mm=min_via_drill_mm,
+            min_via_pad_mm=min_via_pad_mm,
+            clearance_mm=clearance_mm,
+            hole_clearance_mm=hole_clearance_mm,
+        )
+        self.plan = StitchPlan(effective_rules=self.effective_rules)
         self.extra = defaultdict(list)
         self.voids = defaultdict(list)
         board = scene.board
@@ -91,6 +206,11 @@ class _Placement:
         self.tree = shp.STRtree([s[0] for s in solids])
         for shape in scene.fill.values():
             shp.prepare(shape)
+
+    def via_keepout_radius(self, size):
+        pad_r = size[0] / 2 + self.clearance
+        hole_r = size[1] / 2 + self.hole_clearance if self.hole_clearance > 0 else 0.0
+        return max(pad_r, hole_r)
 
     @staticmethod
     def _bucket(xy):
@@ -113,10 +233,11 @@ class _Placement:
             return free
         depth = exact_edt_mm(free, grid.pixel_mm)
         snap = math.sqrt(2) * 0.0254 / 2
-        return depth >= min(pad for pad, _ in SIZES) / 2 + CLEARANCE - snap
+        min_radius = min(self.via_keepout_radius(s) for s in self.sizes)
+        return depth >= min_radius - snap
 
     def clear(self, net, xy, size, line=None):
-        radius = size[0] / 2 + CLEARANCE
+        radius = self.via_keepout_radius(size)
         pt = Point(xy)
         disc = pt.buffer(radius)
         if self.scene.outline is not None and not self.scene.outline.covers(disc):
@@ -124,7 +245,7 @@ class _Placement:
         checks = [(disc, None)]
         if line:
             path, layer, width = line
-            trace = LineString(path).buffer(width / 2 + CLEARANCE)
+            trace = LineString(path).buffer(width / 2 + self.clearance)
             if self.scene.outline is not None and not self.scene.outline.covers(trace):
                 return False
             checks.append((trace, layer))
@@ -170,7 +291,7 @@ class _Placement:
             stub = LineString(params["stub_points_mm"]).buffer(params["stub_width_mm"] / 2)
             self.extra[self._bucket(xy)].append((stub, net, False))
         self.extra[self._bucket(xy)].append((Point(xy).buffer(size[0] / 2), net, True))
-        disc = Point(xy).buffer(size[0] / 2 + CLEARANCE)
+        disc = Point(xy).buffer(self.via_keepout_radius(size))
         for key, g in self.scene.fill.items():
             if key[0] != net and g.intersects(disc):
                 self.voids[key, self._bucket(xy)].append(disc)
@@ -224,7 +345,7 @@ def _fanout(p, comp, place, landing, size, width):
         for step in range(1, 25):
             xy = _snap(p.x_mm + step * 0.05 * u, p.y_mm + step * 0.05 * v)
             pt = Point(xy)
-            if shape.distance(pt) < size[0] / 2 + CLEARANCE or not landing.covers(pt):
+            if shape.distance(pt) < place.via_keepout_radius(size) or not landing.covers(pt):
                 continue
             for points in _doglegs(center, xy):
                 if any(
@@ -252,9 +373,25 @@ def _fanout(p, comp, place, landing, size, width):
     return False
 
 
-def plan_pad_vias(board, *, nets=None, scene=None):
+def plan_pad_vias(
+    board,
+    *,
+    nets=None,
+    scene=None,
+    min_via_drill_mm=None,
+    min_via_pad_mm=None,
+    clearance_mm=None,
+    hole_clearance_mm=None,
+):
     scene = scene or CopperScene(board)
-    place = _Placement(scene, "pad")
+    place = _Placement(
+        scene,
+        "pad",
+        min_via_drill_mm=min_via_drill_mm,
+        min_via_pad_mm=min_via_pad_mm,
+        clearance_mm=clearance_mm,
+        hole_clearance_mm=hole_clearance_mm,
+    )
     comps = {c.refdes: c for c in board.components}
     domains = {}
 
@@ -291,7 +428,7 @@ def plan_pad_vias(board, *, nets=None, scene=None):
             ):
                 continue
         width = round(min(15, max(8, round(min(p.width_mm, p.height_mm) / 0.0254))) * 0.0254, 5)
-        for size in SIZES:
+        for size in place.sizes:
             key = p.net, p.layer, size
             if key not in domains:
                 domains[key] = shp.union_all(
@@ -363,7 +500,7 @@ def _stitch_net(place, fields, index, hot):
         point = Point(xy)
         touched = [f for f in fields if f.eligible[rc] and scene.fill[net, f.layer].covers(point)]
         if len(touched) >= 2:
-            for size in SIZES:
+            for size in place.sizes:
                 if place.clear(net, xy, size):
                     via = place.add(net, xy, size, stitch_role=place.step + "_pour")
                     for f in touched:
@@ -436,12 +573,23 @@ def plan_pour_stitching(
     via_check_report=None,
     current_limit_a_mm2=50.0,
     pixel_mm=0.1,
+    min_via_drill_mm=None,
+    min_via_pad_mm=None,
+    clearance_mm=None,
+    hole_clearance_mm=None,
     **distances,
 ):
     if stitch_class not in ("power", "ground"):
         raise ValueError("Unknown stitching class")
     scene = scene or CopperScene(board, pixel_mm, ground_nets)
-    place = _Placement(scene, stitch_class)
+    place = _Placement(
+        scene,
+        stitch_class,
+        min_via_drill_mm=min_via_drill_mm,
+        min_via_pad_mm=min_via_pad_mm,
+        clearance_mm=clearance_mm,
+        hole_clearance_mm=hole_clearance_mm,
+    )
     selected = [
         n
         for n in scene.multilayer
@@ -454,7 +602,7 @@ def plan_pour_stitching(
     return place.plan
 
 
-def _return_search(scene, v, refs, distance):
+def _return_distance(scene, v, refs, distance):
     """Reciprocity: solve once per missing reference from the signal's void edge."""
     grid = scene.grid
     sl = grid.window(v.x_mm, v.y_mm, distance + v.pad_mm + 1.0)
@@ -470,27 +618,56 @@ def _return_search(scene, v, refs, distance):
             initial_offsets=costs,
             limit_mm=distance + 0.6 + grid.pixel_mm,
         )
-        fields.append((mask, d))
+        fields.append(d)
 
-    def serves(xy, size):
-        i, j = np.subtract(grid.rc(*xy), origin)
-        r = math.ceil((size[0] / 2 + grid.pixel_mm) / grid.pixel_mm)
-        local = (slice(max(0, i - r), i + r + 1), slice(max(0, j - r), j + r + 1))
-        window = tuple(
-            slice(s.start + t.start, min(s.stop, s.start + t.stop))
-            for s, t in zip(sl, local, strict=True)
-        )
-        dist = grid.offsets(*xy, window)
-        if not dist.size:
-            return False
-        hop = np.maximum(0, dist - size[1] / 2)
-        for mask, d in fields:
-            seeds = mask[local] & (dist <= size[0] / 2 + grid.pixel_mm)
-            if np.min((d[local] + hop)[seeds], initial=np.inf) > distance + grid.pixel_mm:
-                return False
-        return True
+    def worst_path(xy, size):
+        # Use the same cell centres, annulus and barrel offsets as CopperScene.entries.
+        # Broadcast over a batch of sites, enumerating only each pad's neighbourhood.
+        points = np.asarray(xy)
+        x, y = np.atleast_2d(points).T
+        radius = size[0] / 2 + grid.pixel_mm
+        r = math.ceil(radius / grid.pixel_mm)
+        height, width = (min(2 * r + 1, s.stop - s.start) for s in sl)
+        if height <= 0 or width <= 0:
+            return math.inf if points.ndim == 1 else np.full(len(x), np.inf)
+        # Bound scratch arrays even for oversized board rules or a fine grid.
+        batch = max(1, 1_000_000 // (height * width))
+        if len(x) > batch:
+            return np.concatenate(
+                [worst_path(points[i : i + batch], size) for i in range(0, len(x), batch)]
+            )
 
-    return serves
+        def cells(coords, start, window, count):
+            first = np.floor((coords - start) / grid.pixel_mm - r)
+            first = first.clip(window.start, window.stop - count).astype(int)
+            return first[:, None] + np.arange(count)
+
+        rows = cells(y, grid.y_min_mm, sl[0], height)
+        cols = cells(x, grid.x_min_mm, sl[1], width)
+        xx, yy = grid.xy(rows, cols)
+        dist = np.hypot((xx - x[:, None])[:, None, :], (yy - y[:, None])[:, :, None])
+        hop = np.where(dist <= radius, np.maximum(0, dist - size[1] / 2), np.inf)
+        worst = np.zeros(len(x))
+        for d in fields:
+            values = d[rows[:, :, None] - origin[0], cols[:, None, :] - origin[1]]
+            worst = np.maximum(worst, (values + hop).min(axis=(1, 2)))
+        return float(worst[0]) if points.ndim == 1 else worst
+
+    return worst_path
+
+
+def _return_sites(v, distance, sizes, snap=_snap):
+    for step in range(
+        max(1, int((v.pad_mm / 2 + 0.35) / 0.05)),
+        math.ceil((distance + v.drill_mm / 2 + 0.35) / 0.05) + 1,
+    ):
+        for size in sizes:
+            for i in range(36):
+                a = math.tau * i / 36
+                yield snap(
+                    v.x_mm + step * 0.05 * math.cos(a),
+                    v.y_mm + step * 0.05 * math.sin(a),
+                ), size
 
 
 def plan_return_vias(
@@ -502,9 +679,20 @@ def plan_return_vias(
     target_distance_mm=1.5,
     scope="all_non_ground",
     nets=None,
+    min_via_drill_mm=None,
+    min_via_pad_mm=None,
+    clearance_mm=None,
+    hole_clearance_mm=None,
 ):
     scene = scene or CopperScene(board, pixel_mm, ground_nets)
-    place = _Placement(scene, "return")
+    place = _Placement(
+        scene,
+        "return",
+        min_via_drill_mm=min_via_drill_mm,
+        min_via_pad_mm=min_via_pad_mm,
+        clearance_mm=clearance_mm,
+        hole_clearance_mm=hole_clearance_mm,
+    )
     audit = measure_board_return_vias(
         board, scene=scene, target_distance_mm=target_distance_mm, scope=scope, nets=nets
     )
@@ -520,53 +708,36 @@ def plan_return_vias(
             place.block(v.net, center, "OUTSIDE_GROUND")
         for net, missing in groups.items():
             refs = list(dict.fromkeys(missing))
-            serves = _return_search(scene, v, refs, target_distance_mm)
+            path = _return_distance(scene, v, refs, target_distance_mm)
+            limit = target_distance_mm + scene.grid.pixel_mm
             if any(
-                serves(xy, size)
+                path(xy, size) <= limit
                 for xy, size in placed[net]
                 if math.dist(center, xy) < target_distance_mm + 1
             ):
                 continue
-            found = False
-            for step in range(
-                max(1, int((v.pad_mm / 2 + 0.35) / 0.05)),
-                math.ceil((target_distance_mm + v.drill_mm / 2 + 0.35) / 0.05) + 1,
-            ):
-                for size in SIZES:
-                    for i in range(36):
-                        a = math.tau * i / 36
-                        xy = _snap(
-                            center[0] + step * 0.05 * math.cos(a),
-                            center[1] + step * 0.05 * math.sin(a),
-                        )
-                        if math.dist(center, xy) < (v.pad_mm + size[0]) / 2 + CLEARANCE:
-                            continue
-                        if not all(scene.fill[k].covers(Point(xy)) for k in refs):
-                            continue
-                        if serves(xy, size) and place.clear(net, xy, size):
-                            place.add(
-                                net,
-                                xy,
-                                size,
-                                stitch_role="return_via",
-                                signal_net=v.net,
-                                signal_pad_mm=v.pad_mm,
-                                signal_xy_mm=center,
-                                signal_layers=target.connected_layers,
-                                reference_layers=list(
-                                    dict.fromkeys(
-                                        e.ref_layer for e in target.ends if e.ground_net == net
-                                    )
-                                ),
-                            )
-                            placed[net].append((xy, size))
-                            found = True
-                            break
-                    if found:
-                        break
-                if found:
+            for xy, size in _return_sites(v, target_distance_mm, place.sizes):
+                if math.dist(center, xy) < v.pad_mm / 2 + place.via_keepout_radius(size):
+                    continue
+                if not all(scene.fill[k].covers(Point(xy)) for k in refs):
+                    continue
+                if path(xy, size) <= limit and place.clear(net, xy, size):
+                    place.add(
+                        net,
+                        xy,
+                        size,
+                        stitch_role="return_via",
+                        signal_net=v.net,
+                        signal_pad_mm=v.pad_mm,
+                        signal_xy_mm=center,
+                        signal_layers=target.connected_layers,
+                        reference_layers=list(
+                            dict.fromkeys(e.ref_layer for e in target.ends if e.ground_net == net)
+                        ),
+                    )
+                    placed[net].append((xy, size))
                     break
-            if not found:
+            else:
                 place.block(net, center, "no_common_return_site", refs[0][1])
     return place.plan
 
@@ -583,19 +754,30 @@ def plan_four_step_stitch(
     dc_ir_result=None,
     via_check_report=None,
     before_power=None,
+    min_via_drill_mm=None,
+    min_via_pad_mm=None,
+    clearance_mm=None,
+    hole_clearance_mm=None,
     **distances,
 ):
     if isinstance(steps, str):
         steps = [s.strip() for s in steps.split(",")]
     if not steps or not set(steps) <= set(STEPS):
         raise ValueError("Choose one or more of pad,power,return,ground")
-    plan = StitchPlan(board=board)
+    rule_kwargs = dict(
+        min_via_drill_mm=min_via_drill_mm,
+        min_via_pad_mm=min_via_pad_mm,
+        clearance_mm=clearance_mm,
+        hole_clearance_mm=hole_clearance_mm,
+    )
+    _, _, _, effective_rules = resolve_stitch_rules(board, **rule_kwargs)
+    plan = StitchPlan(board=board, effective_rules=effective_rules)
     for step in STEPS:
         if step not in steps:
             continue
         scene = CopperScene(plan.board, pixel_mm, ground_nets)
         if step == "pad":
-            batch = plan_pad_vias(plan.board, scene=scene, nets=nets)
+            batch = plan_pad_vias(plan.board, scene=scene, nets=nets, **rule_kwargs)
         elif step == "return":
             batch = plan_return_vias(
                 plan.board,
@@ -603,6 +785,7 @@ def plan_four_step_stitch(
                 target_distance_mm=target_distance_mm,
                 scope=scope,
                 nets=nets,
+                **rule_kwargs,
             )
         else:
             if step == "power" and before_power:
@@ -614,6 +797,7 @@ def plan_four_step_stitch(
                 nets=nets,
                 dc_ir_result=dc_ir_result if step == "power" else None,
                 via_check_report=via_check_report if step == "power" else None,
+                **rule_kwargs,
                 **distances,
             )
         before = plan.board

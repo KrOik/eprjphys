@@ -132,7 +132,28 @@ def test_cli_and_mcp(tmp_path, capsys):
     )
     assert result["ok"]
     ref = result["board_ref"]
-    assert dispatch_tool("eprjphys_power_margins", {"board_ref": ref})["ok"]
+    margin_intent = tmp_path / "margins_intent.yaml"
+    margin_intent.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "ground_nets": ["GND"],
+                "rails": [
+                    {
+                        "net": "+5V",
+                        "nominal_voltage_v": 5.0,
+                        "max_current_a": 1.0,
+                        "source_refs": ["USB1"],
+                        "load_refs": ["LDO1"],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert dispatch_tool(
+        "eprjphys_power_margins", {"board_ref": ref, "intent_path": str(margin_intent)}
+    )["ok"]
     assert not (tmp_path / "private").exists()
 
 

@@ -14,6 +14,7 @@ from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 
+from eprjphys.core.dc_precheck import dc_reference
 from eprjphys.core.intent import DevicePowerIntent, PowerIntent
 from eprjphys.core.ir import (
     AssemblyVariantSpec,
@@ -728,6 +729,7 @@ def serialize_solver_result(value: Any, *, include_fields: bool = False) -> Any:
             "residual_norm": _json_safe_float(value.residual_norm),
             "reference_voltage_v": _json_safe_float(value.reference_voltage_v),
             "skipped_sinks": list(value.skipped_sinks),
+            "dc_reference": dc_reference(value),
         }
         if include_fields:
             out["x_coords_mm"] = _ndarray_to_json(value.x_coords_mm)
@@ -796,6 +798,7 @@ def serialize_solver_result(value: Any, *, include_fields: bool = False) -> Any:
             "thermal_result": serialize_solver_result(
                 value.thermal_result, include_fields=include_fields
             ),
+            "cold_dc": value.cold_dc,
             "final_ir_result": serialize_solver_result(
                 value.final_ir_result, include_fields=include_fields
             ),
@@ -860,6 +863,8 @@ class DcIr25DPlugin:
                 sinks=_coerce_terminals(payload.get("sinks")),
                 source_refs=tuple(payload.get("source_refs", ())),
                 sink_refs=tuple(payload.get("sink_refs", ())),
+                sink_currents=payload.get("sink_currents"),
+                sink_weights=payload.get("sink_weights"),
                 v_source=float(payload.get("v_source", 3.3)),
                 total_current_a=(
                     None
@@ -978,6 +983,8 @@ class Thermal25DPlugin:
                 sinks=_coerce_terminals(payload.get("sinks")),
                 source_refs=tuple(payload.get("source_refs", ())),
                 sink_refs=tuple(payload.get("sink_refs", ())),
+                sink_currents=payload.get("sink_currents"),
+                sink_weights=payload.get("sink_weights"),
                 v_source=float(payload.get("v_source", 3.3)),
                 total_current_a=(
                     None

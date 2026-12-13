@@ -14,7 +14,8 @@ from pathlib import Path
 
 import numpy as np
 from scipy import sparse
-from scipy.sparse.linalg import spsolve
+from scipy.sparse.linalg import splu, spsolve
+from shapely import STRtree
 from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
@@ -55,7 +56,66 @@ class CrossSection2D:
         return result
 
 
-def extract_cross_section(board, seg, geom, gap_mm=None, partner_width_mm=None):
+def _is_reference_polygon(board, poly) -> bool:
+    return (
+        is_ground_like_net(poly.net)
+        or is_power_or_supply_net(poly.net)
+        or (
+            poly.net in board.nets
+            and (board.nets[poly.net].is_ground or board.nets[poly.net].is_power)
+        )
+    )
+
+
+class ReferenceCopperIndex:
+    """Per-layer STRtree spatial index of pre-validated ground/power reference polygons."""
+
+    def __init__(self, board) -> None:
+        self._by_layer: dict[str, tuple[STRtree, list[Polygon]]] = {}
+        by_layer_polys: dict[str, list[Polygon]] = {}
+        for poly in board.polygons:
+            if not _is_reference_polygon(board, poly) or len(poly.exterior_mm) < 3:
+                continue
+            shp = Polygon(poly.exterior_mm, poly.holes_mm)
+            if not shp.is_valid:
+                shp = shp.buffer(0)
+            if shp.is_empty:
+                continue
+            if shp.geom_type == "Polygon":
+                by_layer_polys.setdefault(poly.layer, []).append(shp)
+            elif hasattr(shp, "geoms"):
+                by_layer_polys.setdefault(poly.layer, []).extend(
+                    g for g in shp.geoms if g.geom_type == "Polygon" and not g.is_empty
+                )
+        for layer, polys in by_layer_polys.items():
+            if polys:
+                self._by_layer[layer] = (STRtree(polys), polys)
+
+    def has_layer(self, layer: str) -> bool:
+        return layer in self._by_layer
+
+    def query_intersecting(self, layer: str, geom) -> list[Polygon]:
+        entry = self._by_layer.get(layer)
+        if entry is None:
+            return []
+        tree, polys = entry
+        idxs = tree.query(geom, predicate="intersects")
+        return [polys[int(i)] for i in idxs]
+
+
+LayerReferenceCopperIndex = ReferenceCopperIndex
+
+
+def extract_cross_section(
+    board,
+    seg,
+    geom,
+    gap_mm=None,
+    partner_width_mm=None,
+    *,
+    copper_index: ReferenceCopperIndex | None = None,
+    interval_digits: int = 6,
+):
     """Intersect actual copper with the normal at the segment midpoint."""
     start, end = map(np.asarray, (seg.start_mm, seg.end_mm))
     mid = (start + end) * 0.5
@@ -64,24 +124,53 @@ def extract_cross_section(board, seg, geom, gap_mm=None, partner_width_mm=None):
     extent = 3 * geom.h_mm + seg.width_mm + (gap_mm or 0) + (partner_width_mm or 0)
     line = LineString([mid - normal * extent, mid + normal * extent])
 
+    def _intervals_from_hit(hit):
+        raw = []
+        for part in getattr(hit, "geoms", [hit]):
+            if part.length > 1e-6:
+                xs = [
+                    round(float((np.array(p) - mid) @ normal), interval_digits)
+                    for p in part.coords
+                ]
+                lo_x, hi_x = min(xs), max(xs)
+                if hi_x > lo_x:
+                    raw.append((lo_x, hi_x))
+        if not raw:
+            return ()
+        raw.sort()
+        merged = [raw[0]]
+        for lo_x, hi_x in raw[1:]:
+            if lo_x < merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], hi_x))
+            else:
+                merged.append((lo_x, hi_x))
+        return tuple(merged)
+
     def intervals(layer, slots=False):
+        if copper_index is not None:
+            if slots and not copper_index.has_layer(layer):
+                return ()
+            polys = copper_index.query_intersecting(layer, line)
+            if not polys:
+                if not slots or 2.0 * extent <= 1e-6:
+                    return ()
+                lo_e = round(-float(extent), interval_digits)
+                hi_e = round(float(extent), interval_digits)
+                return ((lo_e, hi_e),) if hi_e > lo_e else ()
+            local_copper = polys[0] if len(polys) == 1 else unary_union(polys)
+            hit = line.difference(local_copper) if slots else line.intersection(local_copper)
+            return _intervals_from_hit(hit)
+
         polys = [
             Polygon(p.exterior_mm, p.holes_mm).buffer(0)
             for p in board.polygons_on_layer(layer)
-            if is_ground_like_net(p.net)
-            or is_power_or_supply_net(p.net)
-            or (p.net in board.nets and (board.nets[p.net].is_ground or board.nets[p.net].is_power))
+            if _is_reference_polygon(board, p)
         ]
         if not polys:
             return ()
-        copper = unary_union(polys)
+        copper = polys[0] if len(polys) == 1 else unary_union(polys)
         hit = line.difference(copper) if slots else line.intersection(copper)
-        result = []
-        for part in getattr(hit, "geoms", [hit]):
-            if part.length > 1e-6:
-                xs = [round(float((np.array(p) - mid) @ normal), 6) for p in part.coords]
-                result.append((min(xs), max(xs)))
-        return tuple(sorted(result))
+        return _intervals_from_hit(hit)
 
     refs = geom.reference_layers
     h1 = geom.h_mm
@@ -160,7 +249,61 @@ def _axis(points, h, resolution):
     return np.array(values)
 
 
-def _mesh(xs, res):
+def _section_axis(points, h, resolution, *, open_lo, open_hi, scale_fn=None, open_scale=1.6):
+    knots = sorted(set(round(v, 9) for v in points))
+    values = [knots[0]]
+    ratio = 1.0 + 2.0 / resolution
+    lr = math.log(ratio)
+    lr_open = math.log(1.0 + (2.0 * open_scale) / resolution)
+    last_idx = len(knots) - 2
+    min_cell = h / (12.0 * resolution)
+    for idx, (lo, hi) in enumerate(zip(knots, knots[1:], strict=False)):
+        span = hi - lo
+        if idx == 0 and open_lo:
+            hl = scale_fn(hi) if scale_fn is not None else h
+            n = max(1, math.ceil(math.log1p(span * 24.0 / hl) / lr_open))
+            offs = np.expm1(np.arange(1, n + 1) * lr_open) * span / np.expm1(n * lr_open)
+            values.extend((hi - offs[:-1])[::-1])
+            values.append(hi)
+        elif idx == last_idx and open_hi:
+            hl = scale_fn(lo) if scale_fn is not None else h
+            n = max(1, math.ceil(math.log1p(span * 24.0 / hl) / lr_open))
+            offs = np.expm1(np.arange(1, n + 1) * lr_open) * span / np.expm1(n * lr_open)
+            values.extend(lo + offs[:-1])
+            values.append(hi)
+        else:
+            hl_lo = scale_fn(lo) if scale_fn is not None else h
+            hl_hi = scale_fn(hi) if scale_fn is not None else h
+            if span <= min_cell:
+                values.append(hi)
+                continue
+            if abs(hl_lo - hl_hi) <= 1e-9 * max(hl_lo, hl_hi):
+                n = max(1, math.ceil(math.log1p(span * 12.0 / hl_lo) / lr))
+                offs = np.expm1(np.arange(1, n + 1) * lr) * span / 2.0 / np.expm1(n * lr)
+                values.extend(lo + offs)
+                values.extend(hi - offs[:-1][::-1])
+                values.append(hi)
+            else:
+                mid = lo + span * hl_hi / (hl_lo + hl_hi)
+                sp1 = mid - lo
+                if sp1 <= hl_lo / (12.0 * resolution):
+                    values.append(mid)
+                else:
+                    n1 = max(1, math.ceil(math.log1p(sp1 * 24.0 / hl_lo) / lr))
+                    offs1 = np.expm1(np.arange(1, n1 + 1) * lr) * sp1 / np.expm1(n1 * lr)
+                    values.extend(lo + offs1)
+                sp2 = hi - mid
+                if sp2 <= hl_hi / (12.0 * resolution):
+                    values.append(hi)
+                else:
+                    n2 = max(1, math.ceil(math.log1p(sp2 * 24.0 / hl_hi) / lr))
+                    offs2 = np.expm1(np.arange(1, n2 + 1) * lr) * sp2 / np.expm1(n2 * lr)
+                    values.extend((hi - offs2[:-1])[::-1])
+                    values.append(hi)
+    return np.array(values)
+
+
+def _mesh(xs, res, backend="fem"):
     h, t = xs.h_mm, xs.t_mm
     traces = xs.conductors()
     edges = [v for a, b, _ in traces for v in (a, b)]
@@ -169,21 +312,51 @@ def _mesh(xs, res):
         for a, b, _ in traces:
             edges.extend([a + xs.undercut_mm / 2, b - xs.undercut_mm / 2])
     pad = 10 * max(h, min(xs.width_mm, 3 * h))
-    x = _axis([min(edges) - pad, *edges, max(edges) + pad], h, res)
     top = t + (xs.upper_h_mm or pad)
-    z = _axis(
-        [
-            -h,
-            0,
-            t,
-            top,
-            t + xs.mask_mm,
-            xs.mask_base_mm,
-            *[v for a, b, _ in xs.sheets for v in (a, b)],
-            *[v for _, _, y in traces for v in (y, y + t)],
-        ],
+    z_knots = [
+        -h,
+        0,
+        t,
+        top,
+        t + xs.mask_mm,
+        xs.mask_base_mm,
+        *[v for a, b, _ in xs.sheets for v in (a, b)],
+        *[v for _, _, y in traces for v in (y, y + t)],
+    ]
+    if backend != "fem":
+        x = _axis([min(edges) - pad, *edges, max(edges) + pad], h, res)
+        z = _axis(z_knots, h, res)
+        return x, z
+
+    c_lo = min(a for a, _, _ in traces)
+    c_hi = max(b for _, b, _ in traces)
+    near = 0.5 * h
+
+    def dist_c(v):
+        if c_lo - near <= v <= c_hi + near:
+            return 0.0
+        return min(abs(v - (c_lo - near)), abs(v - (c_hi + near)))
+
+    has_pours = bool(xs.coplanar_mm or xs.slots_mm or xs.upper_slots_mm)
+    open_scale = 1.6 if has_pours else 1.0
+
+    x = _section_axis(
+        [min(edges) - pad, *edges, max(edges) + pad],
         h,
         res,
+        open_lo=True,
+        open_hi=True,
+        scale_fn=lambda v: h + 8.0 * dist_c(v),
+        open_scale=open_scale,
+    )
+    z = _section_axis(
+        z_knots,
+        h,
+        res,
+        open_lo=False,
+        open_hi=xs.upper_h_mm is None,
+        scale_fn=None,
+        open_scale=open_scale,
     )
     return x, z
 
@@ -240,35 +413,226 @@ def _volume(x, z, eps):
     ).tocsr()
 
 
-def _solve(xs, x, z, backend):
-    xx, zz = np.meshgrid(x, z)
-    if backend == "fem":
-        from skfem import Basis, ElementTriP2, MeshTri, asm
-        from skfem.models.poisson import laplace
+# Exact rational P2 Lagrange stiffness tables on a unit cell split into two right triangles
+# along (0, 0) -> (1, 1); 9 nodes ordered as ix_local * 3 + iz_local for ix, iz in {0, 1, 2}.
+_P2_S1D = np.array([[3.0, -4.0, 1.0], [-4.0, 8.0, -4.0], [1.0, -4.0, 3.0]]) / 6.0
+_P2_M1D = np.array([[8.0, -8.0], [-8.0, 8.0]]) / 6.0
+_P2_AX_LO = np.zeros((9, 9))
+_P2_AZ_LO = np.zeros((9, 9))
+_P2_AX_HI = np.zeros((9, 9))
+_P2_AZ_HI = np.zeros((9, 9))
+_P2_AX_LO[np.ix_([0, 3, 6], [0, 3, 6])] = _P2_S1D
+_P2_AX_LO[np.ix_([4, 7], [4, 7])] = _P2_M1D
+_P2_AZ_LO[np.ix_([6, 7, 8], [6, 7, 8])] = _P2_S1D
+_P2_AZ_LO[np.ix_([3, 4], [3, 4])] = _P2_M1D
+_P2_AX_HI[np.ix_([2, 5, 8], [2, 5, 8])] = _P2_S1D
+_P2_AX_HI[np.ix_([1, 4], [1, 4])] = _P2_M1D
+_P2_AZ_HI[np.ix_([0, 1, 2], [0, 1, 2])] = _P2_S1D
+_P2_AZ_HI[np.ix_([4, 5], [4, 5])] = _P2_M1D
 
-        basis = Basis(MeshTri.init_tensor(x, z), ElementTriP2())
-        labels = _labels(xs, *basis.doflocs)
+_P2_B8 = np.array([0, 1, 2, 3, 5, 6, 7, 8])
+_P2_KD = 1.7 * (1.3 * _P2_AX_LO + 0.7 * _P2_AZ_LO) + 2.3 * (1.3 * _P2_AX_HI + 0.7 * _P2_AZ_HI)
+_P2_K8D = _P2_KD[np.ix_(_P2_B8, _P2_B8)] - (
+    np.outer(_P2_KD[_P2_B8, 4], _P2_KD[4, _P2_B8]) / _P2_KD[4, 4]
+)
+_P2_R8, _P2_C8 = np.where(np.abs(_P2_K8D) > 1e-14)
+_P2_AX_LO_8 = _P2_AX_LO[_P2_B8[_P2_R8], _P2_B8[_P2_C8]]
+_P2_AZ_LO_8 = _P2_AZ_LO[_P2_B8[_P2_R8], _P2_B8[_P2_C8]]
+_P2_AX_HI_8 = _P2_AX_HI[_P2_B8[_P2_R8], _P2_B8[_P2_C8]]
+_P2_AZ_HI_8 = _P2_AZ_HI[_P2_B8[_P2_R8], _P2_B8[_P2_C8]]
+_P2_AX_LO_B4, _P2_AZ_LO_B4 = _P2_AX_LO[_P2_B8, 4], _P2_AZ_LO[_P2_B8, 4]
+_P2_AX_HI_B4, _P2_AZ_HI_B4 = _P2_AX_HI[_P2_B8, 4], _P2_AZ_HI[_P2_B8, 4]
+_P2_R9, _P2_C9 = np.where(np.abs(_P2_KD) > 1e-14)
+_P2_AX_LO_9, _P2_AZ_LO_9 = _P2_AX_LO[_P2_R9, _P2_C9], _P2_AZ_LO[_P2_R9, _P2_C9]
+_P2_AX_HI_9, _P2_AZ_HI_9 = _P2_AX_HI[_P2_R9, _P2_C9], _P2_AZ_HI[_P2_R9, _P2_C9]
 
-        def stiffness(air):
-            if air:
-                return asm(laplace, basis)
-            from skfem import BilinearForm
-            from skfem.helpers import dot, grad
 
-            @BilinearForm
-            def form(u, v, w):
-                return _dielectric(xs, *w.x) * dot(grad(u), grad(v))
+def _solve_p2_structured(xs, x, z, need_fields: bool):
+    """Vectorized P2 triangle FEM with exact Schur condensation of interior cell DOFs."""
+    nx2, nz2 = 2 * x.size - 1, 2 * z.size - 1
+    xh = np.empty(nx2)
+    xh[0::2] = x
+    xh[1::2] = 0.5 * (x[:-1] + x[1:])
+    zh = np.empty(nz2)
+    zh[0::2] = z
+    zh[1::2] = 0.5 * (z[:-1] + z[1:])
+    xx, zz = np.meshgrid(xh, zh, indexing="ij")
+    labels = _labels(xs, xx.ravel(), zz.ravel())
 
-            return asm(form, basis)
+    dx = np.diff(x)[:, None]
+    dz = np.diff(z)[None, :]
+    x0, z0_g = np.broadcast_arrays(x[:-1, None], z[None, :-1])
+    x1, z1_g = np.broadcast_arrays(x[1:, None], z[None, 1:])
+    xm, zm = 0.5 * (x0 + x1), 0.5 * (z0_g + z1_g)
+    elo = (
+        _dielectric(xs, xm, z0_g + 1e-12)
+        + _dielectric(xs, x1 - 1e-12, zm)
+        + _dielectric(xs, xm, zm)
+    ).ravel() / 3.0
+    ehi = (
+        _dielectric(xs, xm, zm)
+        + _dielectric(xs, xm, z1_g - 1e-12)
+        + _dielectric(xs, x0 + 1e-12, zm)
+    ).ravel() / 3.0
 
-        indices = basis.nodal_dofs[0].reshape(x.size, z.size).T
+    ii, jj = np.meshgrid(2 * np.arange(x.size - 1), 2 * np.arange(z.size - 1), indexing="ij")
+    base = (ii * nz2 + jj).ravel()
+    centers = ((ii + 1) * nz2 + (jj + 1)).ravel()
+    cond = labels[centers] < 0
+
+    active = np.ones(nx2 * nz2, dtype=bool)
+    active[centers[cond]] = False
+    free = (labels < 0) & active
+    free_map = np.full(nx2 * nz2, -1, dtype=np.int32)
+    n_free = int(free.sum())
+    free_map[free] = np.arange(n_free, dtype=np.int32)
+
+    wx = (dz / dx).ravel()
+    wz = (dx / dz).ravel()
+    off8 = (_P2_B8 // 3) * nz2 + (_P2_B8 % 3)
+
+    r_parts, c_parts, va_parts, vd_parts = [], [], [], []
+    if np.any(cond):
+        wxc, wzc = wx[cond][:, None], wz[cond][:, None]
+        elc, ehc = elo[cond][:, None], ehi[cond][:, None]
+        k44a = (16.0 / 6.0) * (wxc + wzc)
+        kb4a = wxc * (_P2_AX_LO_B4 + _P2_AX_HI_B4)[None, :] + wzc * (
+            _P2_AZ_LO_B4 + _P2_AZ_HI_B4
+        )[None, :]
+        v8a = (
+            wxc * (_P2_AX_LO_8 + _P2_AX_HI_8)[None, :]
+            + wzc * (_P2_AZ_LO_8 + _P2_AZ_HI_8)[None, :]
+            - (kb4a[:, _P2_R8] * kb4a[:, _P2_C8]) / k44a
+        )
+        k44d = (8.0 / 6.0) * (elc + ehc) * (wxc + wzc)
+        kb4d = (
+            elc * (wxc * _P2_AX_LO_B4[None, :] + wzc * _P2_AZ_LO_B4[None, :])
+            + ehc * (wxc * _P2_AX_HI_B4[None, :] + wzc * _P2_AZ_HI_B4[None, :])
+        )
+        v8d = (
+            elc * (wxc * _P2_AX_LO_8[None, :] + wzc * _P2_AZ_LO_8[None, :])
+            + ehc * (wxc * _P2_AX_HI_8[None, :] + wzc * _P2_AZ_HI_8[None, :])
+            - (kb4d[:, _P2_R8] * kb4d[:, _P2_C8]) / k44d
+        )
+        r_parts.append((base[cond][:, None] + off8[_P2_R8][None, :]).ravel())
+        c_parts.append((base[cond][:, None] + off8[_P2_C8][None, :]).ravel())
+        va_parts.append(v8a.ravel())
+        vd_parts.append(v8d.ravel())
+
+    if not np.all(cond):
+        off9 = (np.arange(9) // 3) * nz2 + (np.arange(9) % 3)
+        wxu, wzu = wx[~cond][:, None], wz[~cond][:, None]
+        elu, ehu = elo[~cond][:, None], ehi[~cond][:, None]
+        v9a = wxu * (_P2_AX_LO_9 + _P2_AX_HI_9)[None, :] + wzu * (
+            _P2_AZ_LO_9 + _P2_AZ_HI_9
+        )[None, :]
+        v9d = (
+            elu * (wxu * _P2_AX_LO_9[None, :] + wzu * _P2_AZ_LO_9[None, :])
+            + ehu * (wxu * _P2_AX_HI_9[None, :] + wzu * _P2_AZ_HI_9[None, :])
+        )
+        r_parts.append((base[~cond][:, None] + off9[_P2_R9][None, :]).ravel())
+        c_parts.append((base[~cond][:, None] + off9[_P2_C9][None, :]).ravel())
+        va_parts.append(v9a.ravel())
+        vd_parts.append(v9d.ravel())
+
+    rows_all = np.concatenate(r_parts) if len(r_parts) > 1 else r_parts[0]
+    cols_all = np.concatenate(c_parts) if len(c_parts) > 1 else c_parts[0]
+    vals_air = np.concatenate(va_parts) if len(va_parts) > 1 else va_parts[0]
+    vals_diel = np.concatenate(vd_parts) if len(vd_parts) > 1 else vd_parts[0]
+
+    rf_idx = free_map[rows_all]
+    cf_idx = free_map[cols_all]
+    ff_mask = (rf_idx >= 0) & (cf_idx >= 0)
+    fx_mask = (rf_idx >= 0) & (cf_idx < 0) & (labels[cols_all] > 0)
+    dd_mask = (rf_idx < 0) & (cf_idx < 0) & (labels[rows_all] > 0) & (labels[cols_all] > 0)
+
+    n_cond = len(xs.conductors())
+    phi_all = (labels[:, None] == np.arange(1, n_cond + 1)).astype(float)
+    phi_all[~active] = 0.0
+
+    ff_r, ff_c = rf_idx[ff_mask], cf_idx[ff_mask]
+    fx_r, fx_c_orig = rf_idx[fx_mask], cols_all[fx_mask]
+    dd_r_orig, dd_c_orig = rows_all[dd_mask], cols_all[dd_mask]
+
+    e_dd_air = (phi_all[dd_r_orig] * vals_air[dd_mask][:, None]).T @ phi_all[dd_c_orig]
+    e_dd_diel = (phi_all[dd_r_orig] * vals_diel[dd_mask][:, None]).T @ phi_all[dd_c_orig]
+    if n_free == 0:
+        u_air = np.zeros((0, n_cond), dtype=float)
+        u_diel = np.zeros((0, n_cond), dtype=float)
+        cap_air = EPS0 * e_dd_air
+        cap_diel = EPS0 * e_dd_diel
     else:
-        labels = _labels(xs, xx.ravel(), zz.ravel())
-        indices = np.arange(labels.size).reshape(xx.shape)
-        eps = _dielectric(xs, *np.meshgrid((x[1:] + x[:-1]) / 2, (z[1:] + z[:-1]) / 2))
+        k_air_ff = sparse.coo_matrix(
+            (vals_air[ff_mask], (ff_r, ff_c)), shape=(n_free, n_free)
+        ).tocsc()
+        rhs_air = np.zeros((n_free, n_cond), dtype=float)
+        np.add.at(rhs_air, fx_r, -vals_air[fx_mask][:, None] * phi_all[fx_c_orig])
+        lu_air = splu(
+            k_air_ff,
+            permc_spec="MMD_AT_PLUS_A",
+            diag_pivot_thresh=0.0,
+            options=dict(SymmetricMode=True),
+        )
+        u_air = lu_air.solve(rhs_air).reshape(n_free, n_cond)
+        cap_air = EPS0 * (e_dd_air - u_air.T @ rhs_air)
 
-        def stiffness(air):
-            return _volume(x, z, 1 if air else eps)
+        k_diel_ff = sparse.coo_matrix(
+            (vals_diel[ff_mask], (ff_r, ff_c)), shape=(n_free, n_free)
+        ).tocsr()
+        rhs_diel = np.zeros((n_free, n_cond), dtype=float)
+        np.add.at(rhs_diel, fx_r, -vals_diel[fx_mask][:, None] * phi_all[fx_c_orig])
+
+        tol = 1e-8 if need_fields else 1e-5
+        u_diel = u_air.copy()
+        r = rhs_diel - k_diel_ff @ u_diel
+        r_norm0 = np.maximum(np.linalg.norm(rhs_diel, axis=0), 1e-30)
+        converged = bool(np.all(np.linalg.norm(r, axis=0) <= tol * r_norm0))
+        if not converged:
+            z_p = lu_air.solve(r).reshape(n_free, n_cond)
+            p = z_p.copy()
+            rz = np.sum(r * z_p, axis=0)
+            for _ in range(25):
+                ap = k_diel_ff @ p
+                p_ap = np.sum(p * ap, axis=0)
+                alpha = np.where(p_ap > 1e-30, rz / np.maximum(p_ap, 1e-30), 0.0)
+                u_diel += p * alpha[None, :]
+                r -= ap * alpha[None, :]
+                if np.all(np.linalg.norm(r, axis=0) <= tol * r_norm0):
+                    converged = True
+                    break
+                z_p = lu_air.solve(r).reshape(n_free, n_cond)
+                rz_new = np.sum(r * z_p, axis=0)
+                beta = np.where(rz > 1e-30, rz_new / np.maximum(rz, 1e-30), 0.0)
+                p = z_p + p * beta[None, :]
+                rz = rz_new
+        if not converged:
+            u_diel = spsolve(k_diel_ff.tocsc(), rhs_diel).reshape(n_free, n_cond)
+        cap_diel = EPS0 * (
+            e_dd_diel - 2.0 * (u_diel.T @ rhs_diel) + u_diel.T @ (k_diel_ff @ u_diel)
+        )
+
+    matrices = [0.5 * (cap_air + cap_air.T), 0.5 * (cap_diel + cap_diel.T)]
+    if not need_fields:
+        return matrices, (None, None)
+    corner_idx = (2 * np.arange(x.size))[None, :] * nz2 + (2 * np.arange(z.size))[:, None]
+    fields = []
+    for u_f in (u_air, u_diel):
+        phi0 = phi_all[:, 0].copy()
+        phi0[free] = u_f[:, 0]
+        fields.append(phi0[corner_idx])
+    return matrices, fields
+
+
+def _solve(xs, x, z, backend, need_fields=False):
+    if backend == "fem":
+        return _solve_p2_structured(xs, x, z, need_fields)
+    xx, zz = np.meshgrid(x, z)
+    labels = _labels(xs, xx.ravel(), zz.ravel())
+    indices = np.arange(labels.size).reshape(xx.shape)
+    eps = _dielectric(xs, *np.meshgrid((x[1:] + x[:-1]) / 2, (z[1:] + z[:-1]) / 2))
+
+    def stiffness(air):
+        return _volume(x, z, 1 if air else eps)
 
     n = len(xs.conductors())
     free = labels < 0
@@ -286,8 +650,8 @@ def _solve(xs, x, z, backend):
 
 
 def _compute(xs, backend, res, fields):
-    x, z = _mesh(xs, res)
-    (air, cap), (vacuum, phi) = _solve(xs, x, z, backend)
+    x, z = _mesh(xs, res, backend=backend)
+    (air, cap), (vacuum, phi) = _solve(xs, x, z, backend, need_fields=bool(fields))
     inductance = np.linalg.inv(air) / C**2
 
     def mode(v):
@@ -352,7 +716,7 @@ def solve_cross_section(
         return v
 
     key = json.dumps(
-        ["v2", backend, resolution, fields, *map(quant, asdict(xs).values())], allow_nan=False
+        ["v3", backend, resolution, fields, *map(quant, asdict(xs).values())], allow_nan=False
     )
     home = Path(os.getenv("EPRJPHYS_HOME", Path.home() / ".eprjphys"))
     folder = Path(cache_dir or home / "xs_cache")

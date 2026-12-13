@@ -1,0 +1,275 @@
+import base64
+import json
+import threading
+import urllib.error
+import urllib.request
+
+import pytest
+
+from eprjphys.core.dc_precheck import resolve_precheck
+from eprjphys.core.intent import PowerIntent, PowerRailIntent, load_power_intent
+from eprjphys.demo import demo_board_bytes, demo_board_path
+from eprjphys.pipeline import (
+    load_board_cached,
+    load_or_draft_intent,
+    run_analyze,
+    run_board_analysis,
+    run_draft_intent,
+    save_intent,
+)
+from eprjphys.server.http_bridge import create_bridge_server
+
+
+@pytest.fixture
+def bridge(tmp_path, monkeypatch):
+    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspaces"))
+    server = create_bridge_server(port=0, quiet=True, cache_dir=tmp_path / "cache")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def request(route, body=None):
+        url = f"http://127.0.0.1:{server.server_port}/api/v1/{route}"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=45) as response:
+            return json.load(response)
+
+    try:
+        yield request
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+
+def raw_demo(bridge):
+    return bridge(
+        "inspect",
+        {
+            "filename": "stm32-no-intent.epro2",
+            "content_base64": base64.b64encode(demo_board_bytes()).decode(),
+        },
+    )
+
+
+def test_schematic_draft_and_explicit_override(tmp_path):
+    path = demo_board_path()
+    draft_file = tmp_path / "draft.yaml"
+    run_draft_intent(path, draft_file)
+    rail = load_power_intent(draft_file).get_rail("3V3")
+    assert rail.role_source == "schematic"
+    assert rail.source_refs == ["LDO1"] and rail.load_refs == ["U1"]
+    assert rail.optional_load_refs == ["H1", "H2", "H3", "H4", "H5"]
+    assert rail.max_current_a is None and not rail.confirmed and not rail.has_drop_budget
+    assert rail.voltage_inferred
+    draft_file.write_text("rails: [{net: 3V3, max_ir_drop_mv: 50}]", encoding="utf-8")
+    partial, _ = load_or_draft_intent(board_path=path, intent_path=draft_file)
+    assert partial.get_rail("3V3").source_refs == ["LDO1"]
+    save_intent(partial, draft_file)
+    assert load_power_intent(draft_file).get_rail("3V3").has_drop_budget
+    explicit = PowerRailIntent(
+        net="3V3",
+        source_refs=["LDO1"],
+        load_refs=["H5"],
+        nominal_voltage_v=3.3,
+        max_current_a=0.4,
+        confirmed=True,
+    )
+    bundle = run_board_analysis(
+        path, net="3V3", intent=PowerIntent(rails=[explicit]), skip_return_path=True
+    )
+    assert bundle.sink_refs == ["H5"]
+    assert bundle.precheck["current_state"] == "confirmed"
+    assert bundle.precheck["operating_current_a"] == pytest.approx(0.4)
+
+
+def test_raw_stm32_unit_response_and_budget_cache(bridge):
+    inspected = raw_demo(bridge)
+    rail = next(r for r in inspected["rails"] if r["net"] == "3V3")
+    assert rail["role_source"] == "schematic"
+    assert rail["source_refs"] == ["LDO1"] and rail["load_refs"] == ["U1"]
+    assert rail["max_current_a"] is None and rail["current_state"] == "unknown"
+    params = dict(board_token=inspected["board_token"], net="3V3", skip_return_path=True)
+    initial = bridge("analyze", params)
+    p = initial["summary"]["precheck"]
+    assert p["mode"] == "normalized" and not p["signoff"]
+    assert p["operating_current_a"] is None and p["excitation_a"] == 1.0
+    assert p["current_source"] == "unknown" and p["voltage_source"] == "net_name"
+    assert p["budget_source"] == "default"
+    # Cut-cell 2.5D DC baseline on the STM32 demo board (was 10.05664 mV/A on legacy raster).
+    assert p["max_drop_mv_per_a"] == pytest.approx(9.94879, rel=2e-4)
+    assert p["ir_limit_a"] * p["max_drop_mv_per_a"] == pytest.approx(50)
+    assert p["effective_resistance_mohm"] != p["max_drop_mv_per_a"]
+    assert p["copper_loss_w_per_a2"] * 1000 == pytest.approx(p["effective_resistance_mohm"])
+    cached = bridge("analyze", params)
+    assert cached["cache"]["hit"] and cached["summary"]["precheck"] == p
+    trial = bridge("analyze", dict(params, current_a=1.0))
+    assert trial["summary"]["precheck"]["current_state"] == "trial"
+    assert initial["cache"]["cache_key"] != trial["cache"]["cache_key"]
+    assert initial["provenance"]["conditions_hash"] != trial["provenance"]["conditions_hash"]
+    for budget in (8, 30):
+        out = bridge("analyze", dict(params, max_ir_drop_mv=budget))
+        q = out["summary"]["precheck"]
+        assert q["budget_source"] == "request"
+        assert q["ir_limit_a"] == pytest.approx(budget / p["max_drop_mv_per_a"])
+        assert not out["cache"]["hit"]
+    rules = bridge("analyze", dict(params, rule_overrides={"drop_warn_pct": 3}))
+    assert rules["summary"]["precheck"]["budget_mv"] == pytest.approx(99)
+    for bad in [0, -1, True, "nan", "inf"]:
+        with pytest.raises(urllib.error.HTTPError) as e:
+            bridge("analyze", dict(params, max_ir_drop_mv=bad))
+        assert e.value.code == 400
+
+
+def test_builtin_sample_and_cold_reference(bridge):
+    inspected = bridge("inspect", {"sample": "builtin"})
+    params = dict(board_token=inspected["board_token"], net="3V3", skip_return_path=True)
+    operating = bridge("analyze", dict(params, coupled=True))["summary"]
+    assert operating["peak_temp_c"] is not None
+    p = operating["precheck"]
+    assert p["mode"] == "operating"
+    assert p["current_source"] == "intent" and p["current_state"] == "trial"
+    assert p["operating_current_a"] == pytest.approx(0.5)
+    normalized = bridge("analyze", dict(params, analysis_mode="normalized"))["summary"]
+    assert normalized["precheck"]["excitation_a"] == 1.0
+    assert normalized["precheck"]["max_drop_mv_per_a"] == pytest.approx(
+        p["max_drop_mv_per_a"], rel=1e-6
+    )
+    assert bridge("analyze", params)["summary"]["current_a"] == 0.5
+
+
+def test_intent_save_does_not_bulk_confirm(bridge, tmp_path):
+    token = raw_demo(bridge)["board_token"]
+    payload = bridge(f"intent?board_token={token}&net=3V3")["intent"]
+    rail = next(r for r in payload["rails"] if r["net"] == "3V3")
+    rail.update(max_current_a=0.5, max_ir_drop_mv=8)
+    for item in payload["rails"]:
+        item["confirmed"] = True
+    payload["devices"] = [{"refdes": "U1", "confirmed": True, "dissipation_w": 0.1}]
+    path = tmp_path / "power-intent.yaml"
+    body = dict(board_token=token, intent=payload, intent_path=str(path), save_to_disk=True)
+    bridge("intent", body)
+    saved = load_power_intent(path)
+    assert not any(r.confirmed for r in saved.rails + saved.devices)
+    assert saved.get_rail("+5V").max_current_a is None
+    bridge("intent", dict(body, net="3V3"))
+    saved = load_power_intent(path)
+    assert [r.net for r in saved.rails if r.confirmed] == ["3V3"]
+    assert not saved.devices[0].confirmed
+    bridge(f"intent?board_token={token}&net=3V3")
+    params = dict(board_token=token, net="3V3", skip_return_path=True, use_cache=True)
+    p = bridge("analyze", params)["summary"]["precheck"]
+    assert p["current_state"] == "confirmed"
+    assert p["budget_source"] == "intent" and p["budget_mv"] == 8
+    rail["max_current_a"] = 0.25
+    bridge("intent", body)
+    q = bridge("analyze", params)["summary"]["precheck"]
+    assert q["current_state"] == "trial" and q["operating_current_a"] == 0.25
+
+
+def test_fixed_load_shares_and_worker(bridge):
+    params = dict(
+        board_token=raw_demo(bridge)["board_token"],
+        net="3V3",
+        skip_return_path=True,
+        sink_refs=["U1", "H5"],
+        sink_currents={"U1": 0.1, "H5": 0.4},
+        max_ir_drop_mv=8,
+    )
+    trial = bridge("analyze", params)["summary"]
+    assert trial["current_a"] == 0.5
+    assert trial["precheck"]["current_source"] == "sink_currents"
+    normalized = bridge("analyze", dict(params, analysis_mode="normalized"))["summary"]
+    assert normalized["precheck"]["ir_limit_a"] == pytest.approx(trial["precheck"]["ir_limit_a"])
+    assert normalized["max_drop_mv"] == pytest.approx(2 * trial["max_drop_mv"], abs=0.003)
+    worker = bridge("analyze", dict(params, use_worker=True))["summary"]["precheck"]
+    assert worker["ir_limit_a"] == pytest.approx(trial["precheck"]["ir_limit_a"], rel=1e-5)
+
+
+def test_incomplete_loads_withhold_limit():
+    result = run_analyze(
+        demo_board_path(),
+        net="3V3",
+        source_refs=["LDO1"],
+        sink_refs=["U1", "H2"],
+        skip_return_path=True,
+    )
+    assert result["skipped_sinks"]
+    assert result["precheck"]["status"] == "incomplete_loads"
+    assert "ir_limit_a" not in result["precheck"]
+
+
+def test_pcb_only_and_device_only_intent():
+    board = load_board_cached(demo_board_path())
+    intent = PowerIntent(ambient_temp_c=40.0)
+    b = run_board_analysis(board, net="3V3", intent=intent, coupled=True, skip_return_path=True)
+    assert not intent.rails
+    assert b.source_refs == ["LDO1"] and b.sink_refs == ["U1"]
+    assert b.precheck["role_source"] == "pcb_topology"
+    assert b.precheck["current_state"] == "unknown"
+    assert b.precheck["thermal_basis"] == "unit_current_trial"
+    assert b.precheck["copper_temp_c"] == 40
+    assert b.coupled_result is not None
+    assert b.precheck["max_drop_mv_per_a"] > 10.05664
+
+
+def test_default_voltage_does_not_create_a_percentage_budget():
+    rail = PowerRailIntent("VDD", role_source="conflict")
+    args = dict(
+        voltage_v=3.3,
+        current_a=None,
+        sink_currents=None,
+        sink_weights=None,
+        temp_c=25,
+        warn_pct=3,
+        sink_override=True,
+    )
+    plan = resolve_precheck(rail, **args)
+    assert plan.voltage_state == "default"
+    assert plan.budget_source == "default" and plan.budget_mv == 50
+    response = dict(status="ok", max_drop_mv_per_a=10, total_current_a=1)
+    blocked = plan.result(response)
+    assert blocked["status"] == "role_conflict" and "ir_limit_a" not in blocked
+    trial = resolve_precheck(rail, voltage_override=True, source_override=True, **args)
+    assert trial.voltage_state == "trial"
+    assert trial.result(response)["ir_limit_a"] == pytest.approx(9.9)
+    for invalid in (
+        dict(max_drop_mv_per_a=0),
+        dict(total_current_a=0.5),
+        dict(status="balance_failed"),
+    ):
+        assert "ir_limit_a" not in trial.result({**response, **invalid})
+
+
+def test_explicit_load_map_with_builtin_intent_and_budget():
+    path = demo_board_path()
+    intent_path = path.with_name("power-intent.yaml")
+    options = dict(net="3V3", intent_path=intent_path, skip_return_path=True, max_ir_drop_mv=5)
+    b = run_board_analysis(path, sink_currents={"U1": 0.25}, **options)
+    assert b.precheck["current_source"] == "sink_currents"
+    assert b.precheck["operating_current_a"] == pytest.approx(0.25)
+    limit = b.precheck["ir_limit_a"]
+    at_limit = run_board_analysis(path, current_a=limit, **options)
+    assert at_limit.ir_result.max_ir_drop_v * 1000 == pytest.approx(5, rel=1e-6)
+    assert at_limit.precheck["max_drop_mv_per_a"] == pytest.approx(b.precheck["max_drop_mv_per_a"])
+    with pytest.raises(ValueError, match="current_a"):
+        run_board_analysis(path, current_a=0.3, analysis_mode="normalized", **options)
+
+
+def test_stale_roles_and_partial_load_map_do_not_create_limits():
+    rail = PowerRailIntent("3V3", source_refs=["LDO1"], load_refs=["U1", "H5"])
+    options = dict(net="3V3", intent=PowerIntent(rails=[rail]), skip_return_path=True)
+    path = demo_board_path()
+    partial = run_board_analysis(path, sink_currents={"U1": 0.1}, **options)
+    assert partial.precheck["status"] == "incomplete_loads"
+    assert "ir_limit_a" not in partial.precheck
+    complete = run_board_analysis(path, current_a=0.5, sink_currents={"U1": 0.1}, **options)
+    assert complete.precheck["status"] == "ok"
+    rail.load_refs = ["U1", "U_missing"]
+    rail.confirmed = True
+    stale = run_board_analysis(path, **options)
+    assert stale.precheck["status"] == "role_conflict" and not stale.precheck["roles_confirmed"]
+    assert "ir_limit_a" not in stale.precheck

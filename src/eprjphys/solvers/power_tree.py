@@ -62,7 +62,7 @@ def terminals(board, net, ref, pins=(), large=False):
     return terms
 
 
-def tree_entries(board, intent):
+def tree_entries(board, intent, *, unconfirmed_current_a: float | None = None):
     regs = list(intent.regulators)
     loads = list(intent.loads)
     driven = {r.output_net for r in [*regs, *intent.series_links]}
@@ -80,11 +80,19 @@ def tree_entries(board, intent):
                 )
             )
         if (rail.load_refs or rail.sink_currents) and not any(x.net == rail.net for x in loads):
+            total_current_a = rail.max_current_a
+            if (
+                total_current_a is None
+                and not rail.confirmed
+                and not rail.sink_currents
+                and unconfirmed_current_a is not None
+            ):
+                total_current_a = unconfirmed_current_a
             _, terms, _ = resolve_board_terminals(
                 board,
                 rail.net,
                 sink_refs=rail.load_refs,
-                total_current_a=rail.max_current_a,
+                total_current_a=total_current_a,
                 sink_currents=rail.sink_currents,
                 sink_weights=rail.sink_weights,
             )

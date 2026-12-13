@@ -52,7 +52,7 @@
       const sp = splits[i];
       const sev = normalizeSeverity(sp.severity_level, sp.severity);
       out.push({
-        id: 'sp_' + i + '_' + (sp.net || ''),
+        id: sp.id || 'sp_' + i + '_' + (sp.net || ''),
         category: 'return_path',
         rule: '地平面跨分割',
         severity_level: sev,
@@ -61,7 +61,8 @@
         layer: sp.layer,
         layer_display: sp.layer_display,
         explanation: sp.explanation || sp.message || '高速信号下方参考铜皮存在缝隙，回流路径被迫绕行。',
-        fix_suggestion: sp.fix_suggestion || '调整走线避开缝隙，或在跨分割处就近增加地回流缝合过孔。',
+        fix_suggestion: sp.fix_suggestion || '',
+        fix_patch_ids: sp.fix_patch_ids || [],
         x_mm: sp.x_mm,
         y_mm: sp.y_mm,
         x_mil: sp.x_mil,

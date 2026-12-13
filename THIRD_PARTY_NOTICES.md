@@ -652,3 +652,15 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+
+## 立创·地阔星 STM32F103C8T6 开发板（Built-in Example Board）
+
+The bundled example PCB archive `src/eprjphys/demo/eprjphys_demo.epro2` is the
+official LCSC / JLCPCB open-source hardware reference design **立创·地阔星 STM32F103C8T6 开发板**
+by `li-chuang-kai-fa-ban`:
+
+- Upstream project: https://oshwhub.com/li-chuang-kai-fa-ban/lichuang-gekuo-star-stm32f103c8t6-development-board
+- License: GNU General Public License v3.0 (GPL-3.0)
+- Usage: Bundled unmodified as an example PCB dataset for onboarding demos, tutorials,
+  and integration tests. No EprjPhys source code is derived from this hardware design.

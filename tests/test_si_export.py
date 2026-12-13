@@ -19,7 +19,7 @@ DEMO = Path(__file__).parents[1] / "src" / "eprjphys" / "demo" / "eprjphys_demo.
 @pytest.mark.parametrize("version", ["1.1", "2.0"])
 def test_bus_and_spice(version):
     board = load_board(DEMO)
-    lanes = [build_lane(board, ["USB_DP", "USB_DM"]), build_lane(board, "USB_DP")]
+    lanes = [build_lane(board, ["USB_D+_PA12", "USB_D-_PA11"]), build_lane(board, "USB_D+_PA12")]
     f = np.linspace(0, 25e9, 257)
     bundle = export_bus(lanes, [GENERIC] * 2, f, version=version)
     assert max(row["max_error_db"] for row in bundle["fidelity"]) < 0.2
@@ -40,7 +40,7 @@ def test_bus_and_spice(version):
 
 def test_external_through_and_cable():
     f = np.linspace(0, 5e9, 65)
-    lane = build_lane(load_board(DEMO), "USB_DP")
+    lane = build_lane(load_board(DEMO), "USB_D+_PA12")
     network = touchstone(f, np.tile([[0, 1], [1, 0]], (len(f), 1, 1)), ["a", "b"])
     expected = lane_scattering(f, lane)
     actual = lane_scattering(f, lane, connector_ends=[dict(touchstone=network), dict(loss_db=3)])

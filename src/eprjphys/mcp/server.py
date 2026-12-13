@@ -60,6 +60,7 @@ from eprjphys.core.observability import (
 )
 from eprjphys.core.payload import (
     PREC_A,
+    PREC_DRC_MM,
     PREC_J,
     PREC_MM,
     PREC_MOHM,
@@ -1928,33 +1929,24 @@ def bundle_to_compact_dict(
             top_n,
             sort_key=crossing_sort_key,
         )
+        repairs = (
+            generate_patches_for_bundle(bundle)
+            if any(c.kind.value == "layer_transition" for c in kept_cr)
+            else PatchGenerationResult()
+        )
         rp_block: dict[str, Any] = {
             "evidence": rp.evidence,
             "scanned_nets": len(rp.scanned_nets),
             "total_crossings": len(rp.crossings),
             "passed": rp.passed,
-            "top_crossings": [
-                {
-                    "net": c.net,
-                    "layer": c.layer,
-                    "ref_layer": c.ref_layer,
-                    "kind": c.kind.value,
-                    "local_return": c.field_result or None,
-                    "length_mm": quantize_float(c.length_mm, PREC_MM),
-                    "suggested_stitching_via_mm": [
-                        quantize_float(c.suggested_stitching_via_mm[0], PREC_MM),
-                        quantize_float(c.suggested_stitching_via_mm[1], PREC_MM),
-                    ],
-                }
-                for c in kept_cr
-            ],
+            "top_crossings": repairs.compact_return_crossings(kept_cr),
         }
         if cr_omitted > 0:
             rp_block["top_crossings_omitted"] = cr_omitted
         data["return_path"] = compact_value(
             rp_block,
             omit_defaults={"scanned_nets": 0},
-            keep_keys=frozenset({"passed", "total_crossings"}),
+            keep_keys=frozenset({"passed", "total_crossings", "suggested_stitching_via_mm"}),
         )
 
     loop_ir = getattr(bundle, "loop_ir_result", None)
@@ -1991,6 +1983,7 @@ def bundle_to_compact_dict(
                 "roi_refinement",
                 "passed",
                 "total_crossings",
+                "suggested_stitching_via_mm",
                 "converged",
             }
         ),
@@ -2089,6 +2082,7 @@ def build_html_report_data(
         for v in bundle.via_report.top_overloaded
     ]
 
+    positions = patch_result.return_positions() if patch_result is not None else {}
     rp_overlays = (
         [
             ReturnPathOverlay(
@@ -2099,7 +2093,7 @@ def build_html_report_data(
                 start_mm=c.start_mm,
                 end_mm=c.end_mm,
                 length_mm=c.length_mm,
-                suggested_stitching_via_mm=c.suggested_stitching_via_mm,
+                suggested_stitching_via_mm=positions.get(c.finding_id),
                 severity_score=c.severity_score,
                 note=c.note,
             )
@@ -2714,7 +2708,7 @@ def run_patch(
                 "proposed_count",
             }
         ),
-        float_decimals=PREC_MM,
+        float_decimals=PREC_DRC_MM,
     )
 
     if out_json is not None:

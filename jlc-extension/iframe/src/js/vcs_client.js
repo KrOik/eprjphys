@@ -262,7 +262,6 @@
   async function vcsInitRepo() {
     const repoRoot = vcsRequireRepoRoot();
     if (!repoRoot) return;
-    const stale = () => state.clearingVault || repoRoot !== String(state.vcs.repoRoot || '').trim();
     state.vcs.statusBusy = true;
     state.vcs.conflictAlert = null;
     notifyVcsUpdated('init-start');
@@ -290,6 +289,7 @@
     const o = opts || {};
     const repoRoot = vcsRequireRepoRoot();
     if (!repoRoot) return;
+    const stale = () => state.clearingVault || repoRoot !== String(state.vcs.repoRoot || '').trim();
     state.vcs.statusBusy = true;
     if (!o.keepAlert) state.vcs.conflictAlert = null;
     if (!o.silent) notifyVcsUpdated('refresh-start');

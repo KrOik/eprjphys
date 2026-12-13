@@ -1210,6 +1210,10 @@ def build_parser() -> argparse.ArgumentParser:
         _add_pretty_arg(sp)
         if action == "stitch":
             sp.add_argument("--steps", default="pad,power,return,ground")
+            sp.add_argument("--min-via-drill-mm", type=float)
+            sp.add_argument("--min-via-pad-mm", type=float)
+            sp.add_argument("--clearance-mm", type=float)
+            sp.add_argument("--hole-clearance-mm", type=float)
             sp.add_argument("--with-physics", action="store_true")
             sp.add_argument("--intent", type=Path)
             sp.add_argument("--apply", action="store_true", help="Write via native LC EDA and DRC")
@@ -2184,6 +2188,14 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
                 **kwargs,
             )
         else:
+            for k in (
+                "min_via_drill_mm",
+                "min_via_pad_mm",
+                "clearance_mm",
+                "hole_clearance_mm",
+            ):
+                if getattr(args, k, None) is not None:
+                    kwargs[k] = getattr(args, k)
             result = run_remedy_stitch(
                 args.board,
                 pretty=pretty,

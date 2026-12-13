@@ -12,6 +12,7 @@ import shapely
 from scipy.sparse import coo_matrix
 from shapely.ops import unary_union
 
+from eprjphys.core.dc_precheck import dc_reference
 from eprjphys.core.intent import DevicePowerIntent, PowerIntent
 from eprjphys.core.ir import BoardGeometry, ThermalEdgeClamp, Via
 from eprjphys.core.thermal_packages import get_package_template, match_package_template
@@ -240,6 +241,7 @@ class CoupledElectroThermal25DResult:
     final_ir_result: DcIr25DResult
     via_check: ViaCheckReport
     trace: list[ElectroThermalIteration] = field(default_factory=list)
+    cold_dc: dict[str, Any] | None = None
 
 
 def linearized_radiation_h(
@@ -2224,6 +2226,7 @@ def solve_coupled_electro_thermal_from_board(
             ignore_disconnected_sinks=ignore_disconnected_sinks,
         )
 
+    cold_dc = dc_reference(ir_cold)
     temp_field = np.full_like(ir_cold.voltage_v, float(ambient_temp_c), dtype=np.float64)
     trace: list[ElectroThermalIteration] = []
     raw_diffs: list[float] = []
@@ -2324,6 +2327,7 @@ def solve_coupled_electro_thermal_from_board(
                 final_ir_result=ir_res,
                 via_check=via_report,
                 trace=trace,
+                cold_dc=cold_dc,
             )
 
         if raw_diff <= tol_c:
@@ -2343,6 +2347,7 @@ def solve_coupled_electro_thermal_from_board(
                 final_ir_result=ir_res,
                 via_check=via_report,
                 trace=trace,
+                cold_dc=cold_dc,
             )
 
         if step == 1:
@@ -2367,4 +2372,5 @@ def solve_coupled_electro_thermal_from_board(
         final_ir_result=last_ir,
         via_check=via_report,
         trace=trace,
+        cold_dc=cold_dc,
     )

@@ -753,10 +753,7 @@ def test_trace_footprint_width_catches_grazing_split_overhang() -> None:
 
 def test_patch_generator_produces_all_four_kinds_snapped_to_mil_grid() -> None:
     board = _make_4layer_board()
-    rp_report = scan_board_return_paths(board)
-    # Remove Inner2_PWR pour only around the thermal/stitching via zones? No: GND stitching via
-    # shouldn't collide with foreign VCC_3V3 pour on Inner2_PWR; keep VCC_3V3 pour localized
-    # under the VCC_3V3 routing corridor so GND vias have open free space on Inner2_PWR!
+    # Give USB3_TX_N a second ground contact, separate from the power corridor.
     board.polygons = [
         p
         for p in board.polygons
@@ -766,8 +763,14 @@ def test_patch_generator_produces_all_four_kinds_snapped_to_mil_grid() -> None:
             net="VCC_3V3",
             layer="Inner2_PWR",
             exterior_mm=((2.0, 20.0), (30.0, 20.0), (30.0, 28.0), (2.0, 28.0)),
-        )
+        ),
+        CopperPolygon(
+            net="GND",
+            layer="Inner2_PWR",
+            exterior_mm=((5, 1), (15, 1), (15, 8), (5, 8)),
+        ),
     ]
+    rp_report = scan_board_return_paths(board)
 
     result = generate_additive_patches(
         board,

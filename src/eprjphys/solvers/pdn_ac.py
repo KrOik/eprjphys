@@ -46,6 +46,32 @@ def mask_verdict(f, z, points, bandwidth_hz, upper_hz=None):
     return out
 
 
+def _edge_sites(xyz, u, v):
+    """Per-edge endpoint coordinates for SheetCoupling.
+
+    Two disconnected copper pieces of one cut cell can each own a face at the same lattice
+    site on the same layer. They are side by side, not stacked, so give the duplicates a
+    private row and let only genuinely stacked faces form inductive groups.
+    """
+    n = len(u)
+    coords = np.vstack((xyz[u], xyz[v])).astype(np.int64)
+    if n:
+        a, b = coords[:n], coords[n:]
+        key = np.column_stack((a, b[:, 2] == a[:, 2]))
+        _, first = np.unique(key, axis=0, return_index=True)
+        dup = np.ones(n, dtype=bool)
+        dup[first] = False
+        if dup.any():
+            fake = int(coords[:, 1].max()) + 2 + 2 * np.arange(int(dup.sum()))
+            coords[np.flatnonzero(dup), 1] = fake
+            coords[n + np.flatnonzero(dup), 1] = fake + (b[dup, 1] - a[dup, 1])
+    return coords, np.arange(n), n + np.arange(n)
+
+
+def _node_voltage(field):
+    return field.node_voltage_v if field.node_voltage_v is not None else field.voltage_v
+
+
 def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp):
     meshes = {net: grid.copper(net) for net in nets}
     coords = []
@@ -70,7 +96,7 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp):
     a, b = np.hstack(vertical)
     geom = np.concatenate(widths)
     gaps = np.diff(m.layer_z_mm) * 0.001
-    coupling = SheetCoupling.build(xyz, u, v, geom, gaps)
+    coupling = SheetCoupling.build(*_edge_sites(xyz, u, v), geom, gaps)
     level = xyz[u, 0]
     # Each incidence column is a differential (power, return) pad pair.
     if total * len(ports) > 20_000_000:
@@ -256,10 +282,11 @@ def sweep(
 
             def sample(port, array):
                 m = grid.copper(port.net)
-                return float(port.weights @ array[m.copper_mask][port.cells])
+                values = array if np.ndim(array) == 1 else m.node_values(array)
+                return float(port.weights @ values[port.cells])
 
-            bias = sample(p, fields[net].voltage_v) - (
-                sample(q, fields[gnd].voltage_v) if q else 0.0
+            bias = sample(p, _node_voltage(fields[net])) - (
+                sample(q, _node_voltage(fields[gnd])) if q else 0.0
             )
             temp_c = sample(p, temperature)
             derated = resolve_capacitor_derating(

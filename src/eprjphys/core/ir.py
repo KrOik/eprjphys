@@ -162,6 +162,38 @@ class AssemblyVariantSpec:
 
 
 @dataclass(frozen=True, slots=True)
+class BoardDesignRules:
+    """Board-level manufacturing and DRC constraints parsed from EDA rules."""
+
+    min_via_drill_mm: float | None = None
+    default_via_drill_mm: float | None = None
+    min_via_pad_mm: float | None = None
+    default_via_pad_mm: float | None = None
+    min_clearance_mm: float | None = None
+    hole_clearance_mm: float | None = None
+    min_trace_width_mm: float | None = None
+    default_trace_width_mm: float | None = None
+    source: str = "board"
+
+    def to_compact_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"source": self.source}
+        for key in (
+            "min_via_drill_mm",
+            "default_via_drill_mm",
+            "min_via_pad_mm",
+            "default_via_pad_mm",
+            "min_clearance_mm",
+            "hole_clearance_mm",
+            "min_trace_width_mm",
+            "default_trace_width_mm",
+        ):
+            val = getattr(self, key)
+            if val is not None:
+                out[key] = round(float(val), 4)
+        return out
+
+
+@dataclass(frozen=True, slots=True)
 class BoardOutline:
     exterior_mm: tuple[Point2D, ...]
     cutouts_mm: tuple[tuple[Point2D, ...], ...] = ()
@@ -203,6 +235,7 @@ class BoardGeometry:
 
     net_classes: list[NetClassSpec] = field(default_factory=list)
     variants: list[AssemblyVariantSpec] = field(default_factory=list)
+    design_rules: BoardDesignRules | None = None
 
     def net_class(self, net: str) -> NetClassSpec | None:
         return next((c for c in self.net_classes if net in c.nets), None)

@@ -4,7 +4,7 @@ Generates non-destructive `AdditivePatch` proposals for all four `PatchKind`s:
 - `WIDEN_TRACE`: widen neckdown bottleneck traces within available clearance
 - `ADD_THERMAL_VIA`: place thermal vias around hot pads / thermal hotspots
 - `ADD_CURRENT_VIA`: place parallel current vias near overloaded layer transitions
-- `ADD_STITCHING_VIA`: place return-path stitching vias near split/transition crossings
+- `ADD_STITCHING_VIA`: repair verified layer transitions on connected ground copper
 
 Every candidate coordinate and width is snapped to the board mil grid BEFORE
 Shapely collision verification against `KeepoutRegion`s (`REGION`), foreign-net
@@ -19,7 +19,7 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from shapely import STRtree, linestrings, make_valid, points, prepare
@@ -37,7 +37,6 @@ from eprjphys.core.ir import (
 from eprjphys.core.net_classification import are_same_assigned_net, is_unassigned_net_name
 from eprjphys.core.payload import (
     PREC_MM,
-    crossing_sort_key,
     hotspot_sort_key,
     quantize_float,
     thermal_hotspot_sort_key,
@@ -46,6 +45,7 @@ from eprjphys.core.payload import (
 )
 from eprjphys.core.units import MIL_TO_MM
 from eprjphys.patching.models import AdditivePatch, PatchKind
+from eprjphys.patching.return_repair import plan_verified_returns
 from eprjphys.solvers.return_path import (
     BoardReturnPathCrossing,
     adjacent_copper_layers,
@@ -154,6 +154,55 @@ class PatchGenerationResult:
 
     patches: list[AdditivePatch] = field(default_factory=list)
     downgrade_advice: list[DowngradedRecommendation] = field(default_factory=list)
+
+    def return_fixes(self) -> dict[str, AdditivePatch]:
+        return {
+            fid: p
+            for p in self.patches
+            if p.kind == PatchKind.ADD_STITCHING_VIA
+            for fid in p.params.get("resolved_finding_ids", ())
+        }
+
+    def return_positions(self) -> dict[str, Point2D]:
+        return {
+            fid: (p.params["x_mm"], p.params["y_mm"]) for fid, p in self.return_fixes().items()
+        }
+
+    def compact_return_crossings(
+        self, crossings: Sequence[BoardReturnPathCrossing]
+    ) -> list[dict[str, Any]]:
+        """Never attribute a different AC trial's gain to a repair coordinate."""
+        fixes = self.return_fixes()
+        rows = []
+        for c in crossings:
+            patch = fixes.get(c.finding_id)
+            pos = (patch.params["x_mm"], patch.params["y_mm"]) if patch else None
+            field = c.field_result
+            if field.get("status") == "compared" and (
+                not patch
+                or pos != c.suggested_stitching_via_mm
+                or patch.params["drill_mm"] != c.candidate_drill_mm
+                or patch.params["pad_mm"] != c.candidate_pad_mm
+            ):
+                # The separate ground-return study retains its own trial and deltas.
+                field = {
+                    k: v
+                    for k, v in field.items()
+                    if k not in {"after", "via", "saved_loop_nh", "saved_transfer_mohm"}
+                }
+                field["status"] = "baseline_only"
+            rows.append(
+                {
+                    "net": c.net,
+                    "layer": c.layer,
+                    "ref_layer": c.ref_layer,
+                    "kind": c.kind.value,
+                    "local_return": field or None,
+                    "length_mm": quantize_float(c.length_mm, PREC_MM),
+                    "suggested_stitching_via_mm": pos,
+                }
+            )
+        return rows
 
     def to_compact_dict(
         self,
@@ -639,9 +688,11 @@ class _BoardSpatialIndex:
                 return False, reason
         return True, "ok"
 
-    def point_on_same_net_copper(self, net: str, layer: str, pt: Point) -> bool:
+    def point_on_same_net_copper(
+        self, net: str, layer: str, pt: Point, *, allow_unmodelled: bool = False
+    ) -> bool:
         if (net, layer) not in self._same_net_layers:
-            return True  # No same-net copper modeled on this layer -> do not penalize.
+            return allow_unmodelled
 
         poly_tree = self._poly_trees.get(layer)
         if poly_tree is not None:
@@ -890,18 +941,23 @@ def _score_via_candidate(
     kind: PatchKind,
     ideal_radius_mm: float = 0.0,
 ) -> tuple[float, dict[str, Any]]:
-    """Score a DRC-verified via site by board-side parasitic R/C and return-loop metrics.
+    """Score an unobstructed via site by copper overlap and clearance.
 
     Higher score is better. Evaluates:
     1. Dual-layer / multi-layer same-net copper overlap (minimizes stub R and L).
     2. Extra parasitic clearance margin beyond DRC (minimizes via-to-foreign-net C_p).
-    3. Spreading resistance / return-loop inductance distance term tailored to `kind`.
+    3. Spreading resistance for thermal and current vias.
     """
     pt = Point(x_mm, y_mm)
+    # Preserve the legacy scoring of unmodelled power/thermal layers. A
+    # stitching contact, however, must have evidence on each distinct layer.
+    stitching = kind == PatchKind.ADD_STITCHING_VIA
     copper_hits = sum(
-        1 for layer in connect_layers if index.point_on_same_net_copper(net, layer, pt)
+        index.point_on_same_net_copper(net, layer, pt, allow_unmodelled=not stitching)
+        for layer in (dict.fromkeys(connect_layers) if stitching else connect_layers)
     )
-    dual_copper = copper_hits >= min(2, len(connect_layers)) and len(connect_layers) >= 1
+    needed = 2 if stitching else min(2, len(connect_layers))
+    dual_copper = bool(connect_layers) and copper_hits >= needed
 
     # Check extra 0.25 mm margin beyond minimum DRC clearance to reduce parasitic coupling C_p.
     margin_geom = pt.buffer(pad_mm / 2.0 + constraints.clearance_mm + 0.25)
@@ -935,13 +991,8 @@ def _score_via_candidate(
         )
         meta["est_r_reduction_pct"] = est_r_red_pct
     elif kind == PatchKind.ADD_STITCHING_VIA:
-        # Minimize return-path loop inductance L_loop (~0.5 nH/mm) while landing on reference
-        # copper and preserving low parasitic capacitance to neighboring signal traces.
-        est_loop_nh = round(0.5 * dist_mm + (0.35 if not dual_copper else 0.0), 2)
-        score += 55.0 if dual_copper else (18.0 * copper_hits)
-        score += 22.0 * parasitic_margin_ratio
-        score -= 18.0 * dist_mm
-        meta["est_loop_inductance_nh"] = est_loop_nh
+        # Separate SI-study suggestions only. Ordinary repairs use the geodesic planner.
+        score = (55.0 if dual_copper else 0.0) + 22.0 * parasitic_margin_ratio
     else:
         # ADD_THERMAL_VIA: maximize top/bottom copper spreader overlap & minimize spreading R_th.
         score += 50.0 if dual_copper else (18.0 * copper_hits)
@@ -1387,81 +1438,50 @@ def generate_additive_patches(
                 )
             )
 
-    # 4. ADD_STITCHING_VIA from return-path crossings (ranked by severity_score descending).
-    ranked_rp = sorted(return_path_crossings, key=crossing_sort_key)
-    stitch_count = 0
-    for idx, cr in enumerate(ranked_rp, start=1):
-        if stitch_count >= cfg.max_patches_per_kind:
-            break
-        stitch_net = cr.stitching_net
-        if is_unassigned_net_name(stitch_net):
-            continue
-        base_pt = cr.suggested_stitching_via_mm
-        candidates = [base_pt, *_ring_candidates(base_pt, (0.5, 0.9, 1.3, 1.7))]
-
-        chosen, chosen_meta, last_reason = _select_best_via_candidate(
-            index,
-            candidates=candidates,
-            anchor_mm=base_pt,
-            net=stitch_net,
-            pad_mm=cfg.stitching_via_pad_mm,
-            check_layers=all_copper_layers,
-            connect_layers=[cr.ref_layer, all_copper_layers[-1]],
-            constraints=cfg,
-            placed_vias=placed_vias,
-            kind=PatchKind.ADD_STITCHING_VIA,
+    # 4. Only forward-verified repairs belong in the automatic stitching list.
+    if return_path_crossings:
+        rules = board.design_rules
+        # Include the native editor's drill and annular minima before checking geometry.
+        drill = max(
+            cfg.stitching_via_drill_mm,
+            (rules.min_via_drill_mm if rules else None) or 0,
+            4 * MIL_TO_MM,
+        )
+        pad = max(
+            cfg.stitching_via_pad_mm,
+            (rules.min_via_pad_mm if rules else None) or 0,
+            drill + 4 * MIL_TO_MM,
+        )
+        clearance = max(cfg.clearance_mm, (rules.min_clearance_mm if rules else None) or 0)
+        stitch_cfg = replace(
+            cfg,
+            clearance_mm=clearance,
+            antipad_clearance_mm=max(clearance, cfg.antipad_clearance_mm),
         )
 
-        if chosen is not None:
-            stitch_count += 1
-            placed_vias.append((chosen[0], chosen[1], cfg.stitching_via_pad_mm))
-            est_l_nh = chosen_meta.get("est_loop_inductance_nh", 0.0)
-            patches.append(
-                AdditivePatch(
-                    patch_id=f"p_svia_{stitch_count:02d}",
-                    kind=PatchKind.ADD_STITCHING_VIA,
-                    net=stitch_net,
-                    layer=cr.ref_layer,
-                    params={
-                        "x_mm": chosen[0],
-                        "y_mm": chosen[1],
-                        "drill_mm": quantize_float(cfg.stitching_via_drill_mm, PREC_MM) or 0.0,
-                        "pad_mm": quantize_float(cfg.stitching_via_pad_mm, PREC_MM) or 0.0,
-                        "start_layer": all_copper_layers[0],
-                        "end_layer": all_copper_layers[-1],
-                        "signal_net": cr.net,
-                        "crossing_kind": cr.kind.value,
-                        "stitch_role": "split_crossing",
-                        "rc_score": chosen_meta.get("rc_score", 0.0),
-                        "dual_layer_copper": bool(chosen_meta.get("dual_layer_copper", False)),
-                        "est_loop_inductance_nh": est_l_nh,
-                    },
-                    rationale=(
-                        f"Add DRC-safe RC/loop-optimized {stitch_net} stitching via at "
-                        f"({chosen[0]:.2f}, {chosen[1]:.2f}) mm for {cr.net} {cr.kind.value} "
-                        f"over {cr.ref_layer} (est. L_loop≈{est_l_nh:.2f} nH)."
-                    ),
-                    fallback_advice=(
-                        f"Stitching via blocked for {cr.net}; reroute signal away from reference "
-                        "plane split or bridge split with a local decoupling capacitor."
-                    ),
-                )
-            )
-        else:
-            downgrades.append(
-                DowngradedRecommendation(
-                    candidate_id=f"svia_{idx:02d}",
-                    kind=PatchKind.ADD_STITCHING_VIA,
-                    net=stitch_net,
-                    layer=cr.ref_layer,
-                    x_mm=quantize_float(base_pt[0], PREC_MM) or 0.0,
-                    y_mm=quantize_float(base_pt[1], PREC_MM) or 0.0,
-                    blocking_reason=last_reason,
-                    advice=(
-                        f"Cannot place {stitch_net} stitching via for {cr.net} ({cr.kind.value}) "
-                        f"near ({base_pt[0]:.2f}, {base_pt[1]:.2f}) mm ({last_reason}); "
-                        "reroute high-speed trace over solid ground or add split-bridging cap."
-                    ),
+        def clear(net: str, xy: Point2D) -> bool:
+            return _check_via_free_space(
+                index,
+                x_mm=xy[0],
+                y_mm=xy[1],
+                net=net,
+                pad_mm=pad,
+                layers=all_copper_layers,
+                constraints=stitch_cfg,
+                placed_vias=placed_vias,
+            )[0]
+
+        if 0 < drill < pad:
+            patches.extend(
+                plan_verified_returns(
+                    board,
+                    return_path_crossings,
+                    size=(pad, drill),
+                    clearance=clearance,
+                    edge=cfg.board_edge_clearance_mm,
+                    snap=lambda x, y: snap_point_to_mil_grid((x, y), cfg.grid_snap_mil),
+                    clear=clear,
+                    max_count=cfg.max_patches_per_kind,
                 )
             )
 

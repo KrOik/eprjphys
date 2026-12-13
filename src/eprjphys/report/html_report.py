@@ -135,7 +135,7 @@ class ReturnPathOverlay:
     start_mm: tuple[float, float]
     end_mm: tuple[float, float]
     length_mm: float
-    suggested_stitching_via_mm: tuple[float, float]
+    suggested_stitching_via_mm: tuple[float, float] | None
     severity_score: float = 0.0
     note: str = ""
 
@@ -324,10 +324,10 @@ def _build_embedded_payload(data: HtmlReportData) -> dict[str, Any]:
             "start_mm": [_q0(c.start_mm[0], PREC_MM), _q0(c.start_mm[1], PREC_MM)],
             "end_mm": [_q0(c.end_mm[0], PREC_MM), _q0(c.end_mm[1], PREC_MM)],
             "length_mm": _q0(c.length_mm, PREC_MM),
-            "stitch_mm": [
-                _q0(c.suggested_stitching_via_mm[0], PREC_MM),
-                _q0(c.suggested_stitching_via_mm[1], PREC_MM),
-            ],
+            "stitch_mm": (
+                [_q0(value, PREC_MM) for value in c.suggested_stitching_via_mm]
+                if c.suggested_stitching_via_mm is not None else None
+            ),
             "severity": _q0(c.severity_score, 3),
         }
         if c.note:
@@ -1321,10 +1321,15 @@ def render_interactive_html_report(
           ctx.strokeStyle = "#f87171";
           ctx.lineWidth = 3;
           ctx.beginPath();
-          ctx.moveTo(x0, y0);
-          ctx.lineTo(x1, y1);
+          if (cr.kind === "layer_transition") {{
+            ctx.arc(x0, y0, 5, 0, Math.PI * 2);
+          }} else {{
+            ctx.moveTo(x0, y0);
+            ctx.lineTo(x1, y1);
+          }}
           ctx.stroke();
 
+          if (!cr.stitch_mm) return;
           const [sx, sy] = worldToCanvas(layerObj, cr.stitch_mm[0], cr.stitch_mm[1]);
           ctx.fillStyle = "#38bdf8";
           ctx.beginPath();
@@ -1449,7 +1454,8 @@ def render_interactive_html_report(
           let nearest = null;
           let bestDist = 3.0;
           data.crossings.forEach((cr) => {{
-            const d = Math.hypot(cr.stitch_mm[0] - xMm, cr.stitch_mm[1] - yMm);
+            const xy = cr.stitch_mm || cr.start_mm;
+            const d = Math.hypot(xy[0] - xMm, xy[1] - yMm);
             if (d < bestDist) {{
               bestDist = d;
               nearest = cr;
