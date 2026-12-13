@@ -241,6 +241,193 @@
   }
 
 
+  function formatBerLabel(ber) {
+    const n = firstFinite(ber);
+    if (n == null || n <= 0) return '—';
+    return n.toExponential(0).replace('e-0', 'e-');
+  }
+
+  function formatSignedVal(v, digits, unit) {
+    const n = firstFinite(v);
+    if (n == null) return '';
+    return (n >= 0 ? '+' : '') + n.toFixed(digits) + (unit ? ' ' + unit : '');
+  }
+
+  function laneVerdictBadge(verdict) {
+    const v = String(verdict || '').toUpperCase();
+    if (v === 'PASS') return EDS.VerdictBadge('pass', { label: '通过' });
+    if (v === 'WARN') return EDS.VerdictBadge('warn', { label: '警告' });
+    if (v === 'FAIL') return EDS.VerdictBadge('fail', { label: '超标' });
+    return EDS.VerdictBadge('skipped', { label: verdict || '未知' });
+  }
+
+  function modePassBadge(passVal) {
+    if (passVal === true) return EDS.VerdictBadge('pass', { label: '通过' });
+    if (passVal === false) return EDS.VerdictBadge('fail', { label: '超标' });
+    return EDS.VerdictBadge('skipped', { label: '未覆盖' });
+  }
+
+  function renderChannelLane(l, plot, esc, num) {
+    const eye = l.eye || null;
+    const sbr = l.sbr && typeof l.sbr === 'object' ? l.sbr : null;
+    const eq = l.equalization && typeof l.equalization === 'object' ? l.equalization : null;
+    const eqBefore = eq && eq.before && typeof eq.before === 'object' ? eq.before : null;
+    const eqAfter = eq && eq.after && typeof eq.after === 'object' ? eq.after : null;
+    const afterStat = eqAfter && eqAfter.statistical_eye && typeof eqAfter.statistical_eye === 'object'
+      ? eqAfter.statistical_eye : null;
+    const afterPda = eqAfter && eqAfter.pda && typeof eqAfter.pda === 'object' ? eqAfter.pda : null;
+    const beforePda = eqBefore && eqBefore.pda && typeof eqBefore.pda === 'object' ? eqBefore.pda : null;
+
+    const eyeHeightVal = firstFinite(afterStat && afterStat.height_mv, eqAfter && eqAfter.height_mv, eye && eye.height_mv);
+    const eyeWidthVal = firstFinite(afterStat && afterStat.width_ui, eqAfter && eqAfter.width_ui, eye && eye.width_ui);
+    const heightGain = firstFinite(eq && eq.height_gain_mv);
+    const widthGain = firstFinite(eq && eq.width_gain_ui);
+    const ctleDb = firstFinite(eqAfter && eqAfter.ctle_db);
+    const ctleSub = eq
+      ? (eq.mode === 'off' ? '均衡已关闭' : (eq.applied ? '自动寻优' : '无需增益'))
+      : '未配置均衡';
+
+    const kpiHtml = '<div class="si-kpi-row">' +
+      EDS.MetricAtom({
+        label: '奈奎斯特插损',
+        unit: 'dB',
+        digits: 2,
+        value: firstFinite(l.insertion_loss_db),
+        compact: true,
+        conditionsLabel: '',
+      }) +
+      EDS.MetricAtom({
+        label: afterStat ? '统计眼高' : '接收眼高',
+        unit: 'mV',
+        digits: 1,
+        value: eyeHeightVal,
+        subtext: heightGain != null ? ('均衡 ' + formatSignedVal(heightGain, 1, 'mV')) : '',
+        compact: true,
+        conditionsLabel: '',
+      }) +
+      EDS.MetricAtom({
+        label: afterStat ? '统计眼宽' : '接收眼宽',
+        unit: 'UI',
+        digits: 3,
+        value: eyeWidthVal,
+        subtext: widthGain != null ? ('均衡 ' + formatSignedVal(widthGain, 3, 'UI')) : '',
+        compact: true,
+        conditionsLabel: '',
+      }) +
+      EDS.MetricAtom({
+        label: '最优 CTLE 增益',
+        unit: 'dB',
+        digits: 1,
+        value: ctleDb,
+        subtext: ctleSub,
+        compact: true,
+        conditionsLabel: '',
+      }) +
+    '</div>';
+
+    let eqSummaryHtml = '';
+    if (eq || sbr) {
+      const taps = eqAfter && Array.isArray(eqAfter.dfe_taps) ? eqAfter.dfe_taps : [];
+      const tapChips = taps.length
+        ? taps.map((w, idx) => '<span class="si-tap-chip">Tap ' + (idx + 1) + ' ' + esc(formatSignedVal(w, 3, '')) + '</span>').join('')
+        : '<span class="si-tap-chip">DFE 未启用</span>';
+      const isiParts = [];
+      const preL1 = firstFinite(sbr && sbr.pre_cursor_l1);
+      const postL1 = firstFinite(sbr && sbr.post_cursor_l1);
+      const berVal = firstFinite(sbr && sbr.target_ber);
+      if (preL1 != null) isiParts.push('前游标 ISI ' + fmtNum(preL1, 3));
+      if (postL1 != null) isiParts.push('后游标 ISI ' + fmtNum(postL1, 3));
+      if (berVal != null) isiParts.push('目标 BER ' + formatBerLabel(berVal));
+      eqSummaryHtml = '<div class="si-eq-summary">' +
+        '<span class="si-eq-summary-lbl">DFE 抽头</span>' +
+        '<div class="si-tap-list">' + tapChips + '</div>' +
+        (isiParts.length ? '<div class="si-isi-meta">' + esc(isiParts.join(' · ')) + '</div>' : '') +
+      '</div>';
+    }
+
+    let mixedHtml = '';
+    const mm = l.mixed_mode && typeof l.mixed_mode === 'object' ? l.mixed_mode : null;
+    if (mm) {
+      const scdLimit = firstFinite(mm.max_scd21_db);
+      const sdcLimit = firstFinite(mm.max_sdc21_db);
+      mixedHtml = '<div class="si-mixed-card">' +
+        '<div class="si-mixed-head">差分混合模 S 参数</div>' +
+        '<div class="si-mixed-grid">' +
+          '<div class="si-mixed-item">' +
+            '<div class="si-mixed-lbl">差模插损 Sdd21</div>' +
+            '<div class="si-mixed-val">' + (firstFinite(mm.sdd21_db) != null ? (num(mm.sdd21_db) + ' dB') : '—') + '</div>' +
+          '</div>' +
+          '<div class="si-mixed-item">' +
+            '<div class="si-mixed-lbl">差模回损 Sdd11</div>' +
+            '<div class="si-mixed-val">' + (firstFinite(mm.sdd11_db) != null ? (num(mm.sdd11_db) + ' dB') : '—') + '</div>' +
+          '</div>' +
+          '<div class="si-mixed-item">' +
+            '<div class="si-mixed-lbl">共模转换 Scd21</div>' +
+            '<div class="si-mixed-val">' + (firstFinite(mm.scd21_db) != null ? (num(mm.scd21_db) + ' dB') : '—') + ' ' + modePassBadge(mm.scd21_pass) + '</div>' +
+            (scdLimit != null ? '<div class="si-mixed-sub">限值 ≤ ' + num(scdLimit) + ' dB</div>' : '') +
+          '</div>' +
+          '<div class="si-mixed-item">' +
+            '<div class="si-mixed-lbl">差模畸变 Sdc21</div>' +
+            '<div class="si-mixed-val">' + (firstFinite(mm.sdc21_db) != null ? (num(mm.sdc21_db) + ' dB') : '—') + ' ' + modePassBadge(mm.sdc21_pass) + '</div>' +
+            (sdcLimit != null ? '<div class="si-mixed-sub">限值 ≤ ' + num(sdcLimit) + ' dB</div>' : '') +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    }
+
+    const tdrChart = l.tdr && Array.isArray(l.tdr.time_ps) && l.tdr.time_ps.length >= 2
+      ? plot(l.tdr.time_ps, [['时域阻抗', l.tdr.z_ohm]], 'Ω', 'ps', { ariaLabel: '时域反射阻抗曲线' })
+      : '';
+
+    let eyeChart = '';
+    const phaseUi = sbr && Array.isArray(sbr.phase_ui) && sbr.phase_ui.length >= 2 ? sbr.phase_ui : null;
+    if (phaseUi && eq) {
+      const eyeLines = [];
+      if (beforePda && Array.isArray(beforePda.high_mv) && Array.isArray(beforePda.low_mv)) {
+        eyeLines.push(['均衡前 PDA 上界', beforePda.high_mv]);
+        eyeLines.push(['均衡前 PDA 下界', beforePda.low_mv]);
+      }
+      if (afterPda && Array.isArray(afterPda.high_mv) && Array.isArray(afterPda.low_mv)) {
+        eyeLines.push(['均衡后 PDA 上界', afterPda.high_mv]);
+        eyeLines.push(['均衡后 PDA 下界', afterPda.low_mv]);
+      }
+      if (afterStat && Array.isArray(afterStat.high_mv) && Array.isArray(afterStat.low_mv)) {
+        eyeLines.push(['统计眼图上界', afterStat.high_mv]);
+        eyeLines.push(['统计眼图下界', afterStat.low_mv]);
+      }
+      if (eyeLines.length) {
+        eyeChart = plot(phaseUi, eyeLines, 'mV', 'UI', {
+          cursorIndex: Math.floor(phaseUi.length / 2),
+          ariaLabel: '均衡前后接收机眼图轮廓',
+        });
+      }
+    }
+    if (!eyeChart && eye && Array.isArray(eye.high_mv) && eye.high_mv.length >= 2) {
+      eyeChart = plot(
+        eye.high_mv.map((_, i) => i / eye.high_mv.length),
+        [['高电平下界', eye.high_mv], ['低电平上界', eye.low_mv]],
+        'mV',
+        'UI',
+        { ariaLabel: '线性眼图轮廓' }
+      );
+    }
+
+    const profileName = l.profile && l.profile.name ? l.profile.name : '';
+    const warnings = Array.isArray(l.warnings) ? l.warnings : [];
+    return '<div class="si-lane-card">' +
+      '<div class="si-lane-head">' +
+        '<span class="si-lane-title">' + esc((l.nets || []).join(' / ')) + '</span>' +
+        laneVerdictBadge(l.verdict) +
+        (profileName ? '<span class="si-lane-profile">' + esc(profileName) + '</span>' : '') +
+      '</div>' +
+      kpiHtml +
+      eqSummaryHtml +
+      mixedHtml +
+      (warnings.length ? '<div class="cell-sub">' + esc(warnings.join(' · ')) + '</div>' : '') +
+      '<div class="si-charts-grid">' + tdrChart + eyeChart + '</div>' +
+    '</div>';
+  }
+
   function mountBoardStudies(host, selected) {
     const token = state.boardToken;
     if (!token) return;
@@ -251,32 +438,75 @@
       ...(checks?.dp || []).map(p => [p.pos_net,p.neg_net]),
       ...(checks?.se || []).map(t => [t.net])
     ];
-    const labels = {readiness:'准备度',fabband:'公差带与截面场',channel:'TDR 与线性眼图',
+    const labels = {readiness:'准备度',fabband:'公差带与截面场',channel:'TDR 与统计眼图',
       xtalk:'邻线串扰',pdntarget:'去耦与目标阻抗',netlist:'下载 S 参数与 SPICE'};
     const esc = value => escapeHtml(String(value));
     const num = value => fmtNum(value,2);
     panel.innerHTML = '<summary>信道与制板检查 <span class="badge info">准备度待查</span></summary>'+
-      '<div class="si-actions"><label>网络 <select><option value="">全部受控线</option>'+
+      '<div class="si-actions"><label>网络 <select class="si-net-picker"><option value="">全部受控线</option>'+
       groups.map((g,i)=>'<option value="'+i+'">'+esc(g.join(' / '))+'</option>').join('')+'</select></label>'+
       Object.entries(labels).map(([key,t])=>'<button type="button" class="btn btn-xs" data-study="'+key+'">'+t+'</button>').join('')+
-      '</div><div class="si-results" aria-live="polite"></div>';
+      '</div>'+
+      '<div class="si-eq-bar" aria-label="接收机均衡与抖动设置">'+
+        '<label class="si-eq-field">均衡 <select data-eq="equalization"><option value="auto" selected>自动 CTLE + DFE</option><option value="off">关闭均衡</option></select></label>'+
+        '<label class="si-eq-field">CTLE 上限 (dB) <input type="number" class="si-eq-num" data-eq="ctle_max_db" value="6" min="0" max="24" step="1"/></label>'+
+        '<label class="si-eq-field">DFE 抽头 <input type="number" class="si-eq-num" data-eq="dfe_taps" value="3" min="0" max="8" step="1"/></label>'+
+        '<label class="si-eq-field">RJ (ps) <input type="number" class="si-eq-num si-eq-opt" data-eq="rj_ps" min="0" step="0.5" placeholder="沿用规范"/></label>'+
+        '<label class="si-eq-field">DJ (ps) <input type="number" class="si-eq-num si-eq-opt" data-eq="dj_ps" min="0" step="0.5" placeholder="沿用规范"/></label>'+
+        '<label class="si-eq-field">目标误码率 <select data-eq="eye_ber"><option value="1e-12" selected>1e-12</option><option value="1e-9">1e-9</option><option value="1e-6">1e-6</option></select></label>'+
+        '<button type="button" class="btn btn-xs" data-eq-run="1">重算眼图</button>'+
+      '</div>'+
+      '<div class="si-results" aria-live="polite"></div>';
     host.prepend(panel);
-    const picker = panel.querySelector('select');
+    const picker = panel.querySelector('.si-net-picker');
     if (groups.length) picker.value = '0';
+    const eqBar = panel.querySelector('.si-eq-bar');
+    const eqModeSel = eqBar.querySelector('[data-eq="equalization"]');
+    const ctleInput = eqBar.querySelector('[data-eq="ctle_max_db"]');
+    const dfeInput = eqBar.querySelector('[data-eq="dfe_taps"]');
+    const rjInput = eqBar.querySelector('[data-eq="rj_ps"]');
+    const djInput = eqBar.querySelector('[data-eq="dj_ps"]');
+    const berSel = eqBar.querySelector('[data-eq="eye_ber"]');
+    const eqRunBtn = eqBar.querySelector('[data-eq-run="1"]');
+    const syncEqControlState = () => {
+      const off = eqModeSel.value === 'off';
+      ctleInput.disabled = off;
+      dfeInput.disabled = off;
+    };
+    eqModeSel.onchange = syncEqControlState;
+    syncEqControlState();
+    const readChannelEqConfig = () => {
+      const cfg = {
+        equalization: eqModeSel.value === 'off' ? 'off' : 'auto',
+      };
+      const ctle = firstFinite(ctleInput.value);
+      if (ctle != null) cfg.ctle_max_db = Math.max(0, Math.min(24, ctle));
+      const dfe = firstFinite(dfeInput.value);
+      if (dfe != null) cfg.dfe_taps = Math.max(0, Math.min(8, Math.round(dfe)));
+      const rj = firstFinite(rjInput.value);
+      if (rj != null && rj >= 0) cfg.rj_ps = rj;
+      const dj = firstFinite(djInput.value);
+      if (dj != null && dj >= 0) cfg.dj_ps = dj;
+      const ber = firstFinite(berSel.value);
+      if (ber != null && ber > 0 && ber < 0.5) cfg.eye_ber = ber;
+      return cfg;
+    };
     const main = panel.querySelector('.si-results');
     const badge = panel.querySelector('.badge');
     const notify = action => window.EpTelemetry?.trackPrimaryAction('physics','si_'+action);
     const grid = (headers,rows) => '<table><thead><tr>'+headers.map(h=>'<th>'+esc(h)+'</th>').join('')+
       '</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(v=>'<td>'+esc(v)+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
-    const plot = (x,lines,unit,xUnit) => GndCharts.render({xValues:x,xScale:xUnit==='Hz'?'log':'linear',
+    const plot = (x,lines,unit,xUnit,extra) => GndCharts.render(Object.assign({xValues:x,xScale:xUnit==='Hz'?'log':'linear',
       xFormat:xUnit==='Hz'?'freq':'num',xUnit,yUnit:unit,width:520,height:202,
-      series:lines.map(([label,values],i)=>({id:'si'+i,label,values}))});
+      series:lines.map(([label,values],i)=>({id:'si'+i,label,values}))}, extra || {}));
     let serial = 0;
     async function show(action) {
       const current = ++serial;
+      eqBar.classList.toggle('show', action === 'channel');
       const config = {spectrum:false};
       if (picker.value !== '') config.nets = groups[Number(picker.value)];
       if (action==='fabband') Object.assign(config,{fields:true,solver:'auto'});
+      if (action==='channel') Object.assign(config, readChannelEqConfig());
       const domain = action==='readiness'?'board':action==='pdntarget'?'power':'signal';
       notify(action);
       main.textContent = '正在计算…';
@@ -314,15 +544,11 @@
           }
           if (r.section) drawSection(main,r.section,notify);
         } else if (action==='channel') {
-          main.innerHTML = r.lanes.map(l=>{
-            const eye = l.eye;
-            return '<h4>'+esc(l.nets.join(' / '))+' · '+esc(l.verdict)+' · '+esc(l.profile.name)+'</h4>'+
-              '<div>插损 '+num(l.insertion_loss_db)+' dB · 眼高 '+num(eye.height_mv)+' mV · 眼宽 '+num(eye.width_ui)+' UI</div>'+
-              (l.warnings.length?'<div class="cell-sub">'+esc(l.warnings.join(' · '))+'</div>':'')+
-              plot(l.tdr.time_ps,[['时域阻抗',l.tdr.z_ohm]],'Ω','ps')+
-              plot(eye.high_mv.map((_,i)=>i/eye.high_mv.length),[['高电平下界',eye.high_mv],['低电平上界',eye.low_mv]],'mV','UI');
-          }).join('')+r.skipped.map(x=>'<p>'+esc(x.reason)+'</p>').join('')+
-          '<div class="disclaimer">线性模型与估算预算，仅供预检。</div>';
+          const lanes = Array.isArray(r.lanes) ? r.lanes : [];
+          const skipped = Array.isArray(r.skipped) ? r.skipped : [];
+          main.innerHTML = lanes.map(l => renderChannelLane(l, plot, esc, num)).join('') +
+            skipped.map(x=>'<p>'+esc(x.reason)+'</p>').join('') +
+            '<div class="disclaimer">线性信道、CTLE/DFE 接收机统计眼图与估算预算，仅供预检。</div>';
         } else if (action==='xtalk') {
           main.innerHTML = r.count ? grid(['受扰线','干扰线','近端 %','远端 %','重叠 mm'],
             r.segments.map(t=>[t.victim,t.aggressor,num(t.next_pct),num(t.fext_pct),num(t.length_mm)])) : '未找到相邻耦合段。';
@@ -354,6 +580,7 @@
       }
     }
     panel.querySelectorAll('[data-study]').forEach(b=>{ b.onclick=()=>show(b.dataset.study); });
+    eqRunBtn.onclick = () => show('channel');
     panel.ontoggle=()=>{ if (panel.open && !serial) show('readiness'); };
     picker.onchange=()=>{ serial++; main.textContent='请选择检查项。'; };
   }
