@@ -41,6 +41,8 @@ from eprjphys.core.pinout import (
     natural_sort_key,
 )
 
+from .device_fields import _device_attributes
+
 # Coordinate bucket resolution for schematic wire/pin tip snapping (JLC schematic units).
 _SNAP_TOLERANCE: float = 1.5
 _ELECTRICAL_TYPE_MAP: dict[str, str] = {
@@ -129,34 +131,6 @@ def _parse_json_record_line(raw_line: bytes) -> tuple[dict[str, Any], dict[str, 
 # ---------------------------------------------------------------------------
 # Path A: Live JLC EDA Host Netlist JSON (eda.sch_ManufactureData.getNetlistFile)
 # ---------------------------------------------------------------------------
-
-
-def _device_attributes(attrs: Mapping[str, Any]) -> dict[str, str]:
-    """Keep product identity, never arbitrary custom fields or links from a project."""
-    aliases = {
-        "model": ("Manufacturer Part", "Manufacturer Part Number", "MPN", "型号", "制造商料号"),
-        "manufacturer": ("Manufacturer", "Brand", "品牌", "制造商"),
-        "supplier_part": ("Supplier Part", "LCSC Part", "LCSC Part Number", "立创编号", "商品编号"),
-        "part_name": ("LCSC Part Name", "Product Name", "商品名称"),
-        "category": ("Category", "LCSC Category", "分类", "类目", "器件类型", "Function"),
-        "description": ("Description", "描述"),
-        "package": ("Supplier Footprint", "Package", "封装"),
-        "value": ("Value", "参数值"),
-    }
-    normalized = {str(k).replace(" ", "").replace("_", "").lower(): v for k, v in attrs.items()}
-    result = {}
-    for key, names in aliases.items():
-        for name in names:
-            raw = normalized.get(name.replace(" ", "").lower())
-            if not isinstance(raw, str):
-                continue
-            text = " ".join(raw.split())
-            if (not text or text in {"-", "--", "N/A"} or text.startswith(("=", "{"))
-                    or "://" in text or re.fullmatch(r"(?i)([a-f\d]{16}){1,2}", text)):
-                continue
-            result[key] = text[:512]
-            break
-    return result
 
 
 def extract_pinout_from_eda_netlist(
@@ -899,6 +873,23 @@ def _compute_pcb_parity(
         "net_mismatch_count": len(net_mismatches),
         "net_mismatches": net_mismatches[:50],
     }
+
+
+def enrich_component_fields(board, source):
+    """Join sanitized schematic fields by designator while retaining PCB overrides."""
+    from dataclasses import replace
+
+    devices = {}
+    _parse_jlc_schematic_documents(_iter_archive_record_streams(source), devices)
+    if devices:
+        board.components = [
+            replace(
+                part,
+                attributes=devices.get(part.refdes, {}) | part.attributes,
+                value=part.value or devices.get(part.refdes, {}).get("value", ""),
+            )
+            for part in board.components
+        ]
 
 
 def extract_project_pinout(

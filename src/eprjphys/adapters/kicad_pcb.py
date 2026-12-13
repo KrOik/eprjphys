@@ -322,6 +322,7 @@ def _default_stackup(
                     name=f"{DEFAULT_DIELECTRIC_MATERIAL}_{i + 1}",
                     index=index,
                     kind="dielectric",
+                    assumed=("thickness_m", "permittivity"),
                     thickness_m=mm_to_m(diel_mm),
                     material=DEFAULT_DIELECTRIC_MATERIAL,
                     permittivity=DEFAULT_DIELECTRIC_EPS_R,
@@ -382,6 +383,10 @@ def _build_stackup(
             diel_count += 1
             material = _child_str(entry, "material") or DEFAULT_DIELECTRIC_MATERIAL
             eps = _first_number(_child(entry, "epsilon_r"))
+            if not eps:
+                warnings.append("Using default permittivity for KiCad dielectric")
+            if not thick_mm:
+                warnings.append("Using default thickness_m for KiCad dielectric")
             stackup.append(
                 StackupLayer(
                     name=f"{material}_{diel_count}",
@@ -390,6 +395,7 @@ def _build_stackup(
                     thickness_m=mm_to_m(thick_mm if thick_mm > 0.0 else default_diel_mm),
                     material=material,
                     permittivity=eps if eps and eps > 0.0 else DEFAULT_DIELECTRIC_EPS_R,
+                    loss_tangent=_first_number(_child(entry, "loss_tangent")),
                 )
             )
             index += 1
@@ -494,7 +500,66 @@ def _resolve_source_path(path: Path) -> Path:
     return path
 
 
-def load_kicad_board(path: Path | str) -> BoardGeometry:
+def _project_data(board, root, path):
+    import json
+    from fnmatch import fnmatchcase
+
+    from eprjphys.core.interface_profiles import parse_net_class
+    from eprjphys.core.ir import AssemblyVariantSpec
+
+    settings = {}
+    if path.is_file():
+        try:
+            settings = json.loads(path.read_text(encoding="utf-8-sig")).get("net_settings", {})
+        except (ValueError, OSError) as exc:
+            board.parse_warnings.append(f"Invalid KiCad net settings: {exc}")
+    classes = {c["name"]: c for c in settings.get("classes") or [] if c.get("name")}
+    assigned = settings.get("netclass_assignments") or {}
+    patterns = settings.get("netclass_patterns") or []
+    members = {n: set(c.get("nets") or []) for n, c in classes.items()}
+    for net in board.nets:
+        names = assigned.get(net) or []
+        if isinstance(names, str):
+            names = [names]
+        if not names:
+            names = [
+                p["netclass"]
+                for p in patterns
+                if p.get("netclass") and fnmatchcase(net, p.get("pattern", ""))
+            ]
+        for n in names:
+            members.setdefault(n, set()).add(net)
+    for n, ns in sorted(members.items(), key=lambda x: (x[0] == "Default", x[0])):
+        if n == "Default":
+            ns.update(set(board.nets) - set().union(*members.values()))
+        board.net_classes.append(parse_net_class(n, ns, classes.get(n)))
+    variants = {}
+    for node in [root, *_children(root, "footprint")]:
+        ref = _footprint_text(node, "reference")
+        for v in [
+            *_children(node, "variant"),
+            *_children(_child(node, "variants") or [], "variant"),
+        ]:
+            name = _child_str(v, "name") or next(iter(_atoms(v)), "")
+            if not name:
+                continue
+            dnp, fitted, fields = variants.setdefault(name, ([], [], {}))
+            if not ref:
+                continue
+            if _child(v, "dnp"):
+                (dnp if _child_str(v, "dnp") != "no" else fitted).append(ref)
+            fields[ref] = {
+                _child_str(f, "name"): _child_str(f, "value") or ""
+                for f in _children(v, "field")
+                if _child_str(f, "name")
+            }
+    board.variants = [
+        AssemblyVariantSpec(name, tuple(a), tuple(b), fields)
+        for name, (a, b, fields) in sorted(variants.items())
+    ]
+
+
+def load_kicad_board(path: Path | str, *, variant: str | None = None) -> BoardGeometry:
     """Load a KiCad 6/7/8 `.kicad_pcb` (or `.kicad_pro` / project dir) as `BoardGeometry`."""
     target = Path(path)
     if not target.exists():
@@ -505,7 +570,9 @@ def load_kicad_board(path: Path | str) -> BoardGeometry:
     root = next((n for n in parsed if _head(n) == "kicad_pcb"), None)
     if not isinstance(root, list):
         raise ValueError(f"{source.name} is not a KiCad board: missing (kicad_pcb ...) root")
-    return _assemble_kicad_board(root, name=source.stem)
+    board = _assemble_kicad_board(root, name=source.stem)
+    _project_data(board, root, source.with_suffix(".kicad_pro"))
+    return board.assembly(variant) if variant else board
 
 
 def _assemble_kicad_board(root: list[SExpr], *, name: str) -> BoardGeometry:
@@ -689,6 +756,8 @@ def _parse_footprint(
             angle_deg=f_rot,
             footprint=lib_id,
             value=_footprint_text(fp, "value"),
+            attributes={a[0]: a[1] for p in _children(fp, "property") if len(a := _atoms(p)) >= 2},
+            dnp="dnp" in _atoms(_child(fp, "attr")) or _child_str(fp, "dnp") == "yes",
         )
     )
 

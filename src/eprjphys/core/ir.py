@@ -17,7 +17,7 @@ Point2D = tuple[float, float]
 class StackupLayer:
     name: str
     index: int
-    kind: str  # "copper" | "dielectric"
+    kind: str  # "copper" | "dielectric" | "solder_mask" | "silkscreen"
     thickness_m: float
     material: str = "copper"
     layer_id: int | None = None
@@ -26,6 +26,31 @@ class StackupLayer:
     thermal_k_z_w_per_mk: float | None = None
     loss_tangent: float | None = None
     color: str | None = None
+    tcr_per_c: float | None = None
+    coverage: float = 1.0
+    assumed: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ViaPlatingRule:
+    drill_min_mm: float = 0
+    drill_max_mm: float = 100
+    plating_m: float = 20e-6
+    hole_type: str = "through"
+    fill_sigma_s_per_m: float = 0
+    fill_k_w_per_mk: float = 0
+
+
+# Nominal class 2 design assumptions. Fabrication drawings take precedence.
+CLASS_2_PLATING = (ViaPlatingRule(), ViaPlatingRule(0, 0.15, 12e-6, "microvia"))
+
+
+@dataclass(frozen=True, slots=True)
+class ThermalEdgeClamp:
+    start_mm: Point2D
+    end_mm: Point2D
+    strip_width_mm: float
+    temperature_c: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +81,9 @@ class Via:
     end_layer: str
     plating_m: float = 20.0e-6
     is_tht_pad: bool = False
+    hole_type: str = "through"
+    fill_sigma_s_per_m: float = 0
+    fill_k_w_per_mk: float = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +139,26 @@ class Component:
     part_class: str = ""
     footprint_name: str = ""
     footprint_graphics: tuple[FootprintGraphic, ...] = ()
+    attributes: dict[str, str] = field(default_factory=dict, hash=False)
+    dnp: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class NetClassSpec:
+    name: str
+    target_z0_ohm: float | None = None
+    target_zdiff_ohm: float | None = None
+    interface_profile: str | None = None
+    nets: tuple[str, ...] = ()
+    source_kind: str = "board"
+
+
+@dataclass(frozen=True, slots=True)
+class AssemblyVariantSpec:
+    name: str
+    dnp_refs: tuple[str, ...] = ()
+    fitted_refs: tuple[str, ...] = ()
+    fields: dict[str, dict[str, str]] = field(default_factory=dict, hash=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +200,32 @@ class BoardGeometry:
     stackup_preset: str | None = None
     # Optional stackup auto-detection metadata (preset_id, confidence, matched_features, warnings).
     stackup_detection: dict[str, Any] | None = None
+
+    net_classes: list[NetClassSpec] = field(default_factory=list)
+    variants: list[AssemblyVariantSpec] = field(default_factory=list)
+
+    def net_class(self, net: str) -> NetClassSpec | None:
+        return next((c for c in self.net_classes if net in c.nets), None)
+
+    def assembly(self, name: str) -> BoardGeometry:
+        from dataclasses import replace
+
+        spec = next((v for v in self.variants if v.name == name), None)
+        if not spec:
+            raise ValueError(f"Unknown assembly variant {name}")
+        parts = []
+        for part in self.components:
+            fields = spec.fields.get(part.refdes, {})
+            parts.append(
+                replace(
+                    part,
+                    attributes=part.attributes | fields,
+                    value=fields.get("Value", part.value),
+                    dnp=part.refdes in spec.dnp_refs
+                    or (part.dnp and part.refdes not in spec.fitted_refs),
+                )
+            )
+        return replace(self, components=parts)
 
     def copper_layers(self) -> list[StackupLayer]:
         return sorted(

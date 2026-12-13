@@ -68,6 +68,9 @@ _PCB_RECORD_TYPES: frozenset[str] = frozenset(
         "LAYER_PHYS",
         "LAYER_FILL",
         "NET",
+        "NET_CLASS",
+        "NETCLASS",
+        "RULE",
         "LINE",
         "ARC",
         "VIA",
@@ -907,7 +910,8 @@ def _build_layers_and_stackup(
         phys_entries.append((z_index, phys_id, pl))
 
     stackup: list[StackupLayer] = []
-    if phys_entries:
+    physical = {lid: data for _, lid, data in phys_entries}
+    if phys_entries and copper_ids.issubset(physical):
         phys_entries.sort(key=lambda item: (item[0], item[1]))
         copper_z = [z for z, pid, _ in phys_entries if pid in copper_ids]
         z_min = min(copper_z) if copper_z else -1
@@ -915,7 +919,6 @@ def _build_layers_and_stackup(
 
         seq_index = 1
         diel_count = 0
-        seen_cu_ids: set[int] = set()
         for z_idx, phys_id, pl in phys_entries:
             thick_mil = float(pl.get("thickness") or 0.0)
             eps_raw = float(pl.get("permittivity") or 0.0)
@@ -923,7 +926,6 @@ def _build_layers_and_stackup(
             lt_raw = float(pl.get("lossTangent") or pl.get("loss_tangent") or 0.0)
             loss_tan = lt_raw if lt_raw > 0.0 else None
             if phys_id in copper_ids:
-                seen_cu_ids.add(phys_id)
                 if thick_mil > 0.0:
                     thick_m = mil_to_m(thick_mil)
                 else:
@@ -953,27 +955,19 @@ def _build_layers_and_stackup(
                         material=mat,
                         layer_id=phys_id,
                         permittivity=eps or 4.5,
+                        assumed=tuple(
+                            k
+                            for k, v in (("permittivity", eps), ("thickness_m", thick_mil))
+                            if not v
+                        ),
                         loss_tangent=loss_tan,
                     )
                 )
                 seq_index += 1
-
-        # Append any active copper layer absent from LAYER_PHYS cleanly.
-        for missing_lid in sorted(copper_ids - seen_cu_ids):
-            thick_m = oz_to_m(1.0) if missing_lid in (1, 2) else oz_to_m(0.5)
-            stackup.append(
-                StackupLayer(
-                    name=layer_id_to_name[missing_lid],
-                    index=seq_index,
-                    kind="copper",
-                    thickness_m=thick_m,
-                    material="copper",
-                    layer_id=missing_lid,
-                    color=layer_id_to_color.get(missing_lid),
-                )
-            )
-            seq_index += 1
     else:
+        # The editor may enable additional signal layers while retaining only
+        # the old two-layer LAYER_PHYS records. Never append an inner layer
+        # below Bottom. Retain measured foil and flag inferred spacing.
         ordered_cu: list[int] = []
         if 1 in copper_ids:
             ordered_cu.append(1)
@@ -981,9 +975,24 @@ def _build_layers_and_stackup(
         if 2 in copper_ids:
             ordered_cu.append(2)
 
+        gap_m, permittivity = 0.2e-3, 4.5
+        if 1 in physical and 2 in physical and len(ordered_cu) > 2:
+            z1, z2 = sorted((physical[1].get("zIndex", 0), physical[2].get("zIndex", 0)))
+            cores = [pl for z, pid, pl in phys_entries if z1 < z < z2 and pid not in copper_ids]
+            if len(cores) == 1:
+                core = cores[0]
+                permittivity = float(core.get("permittivity") or 4.5)
+                old_gap_m = mil_to_m(float(core.get("thickness") or 0.0))
+                new_foil_m = len(copper_ids - physical.keys()) * oz_to_m(0.5)
+                if old_gap_m > new_foil_m:
+                    gap_m = (old_gap_m - new_foil_m) / (len(ordered_cu) - 1)
+
         seq_index = 1
         for idx, lid in enumerate(ordered_cu):
-            thick_m = oz_to_m(1.0) if lid in (1, 2) else oz_to_m(0.5)
+            known_mil = float(physical.get(lid, {}).get("thickness") or 0.0)
+            thick_m = (
+                mil_to_m(known_mil) if known_mil > 0 else oz_to_m(1.0 if lid in (1, 2) else 0.5)
+            )
             stackup.append(
                 StackupLayer(
                     name=layer_id_to_name[lid],
@@ -993,6 +1002,7 @@ def _build_layers_and_stackup(
                     material="copper",
                     layer_id=lid,
                     color=layer_id_to_color.get(lid),
+                    assumed=("thickness_m",) if physical and not known_mil else (),
                 )
             )
             seq_index += 1
@@ -1002,9 +1012,10 @@ def _build_layers_and_stackup(
                         name=f"FR4_{idx + 1}",
                         index=seq_index,
                         kind="dielectric",
-                        thickness_m=0.2e-3,
+                        thickness_m=gap_m,
                         material="FR4",
-                        permittivity=4.5,
+                        permittivity=permittivity,
+                        assumed=("thickness_m", "permittivity") if physical else (),
                     )
                 )
                 seq_index += 1
@@ -1417,7 +1428,7 @@ def _assemble_board(
     for pl in state.records["ATTR"].values():
         parent_id = str(pl.get("parentId") or "")
         key_name = str(pl.get("key") or "")
-        if parent_id and key_name in ("Designator", "Footprint", "Value", "Name"):
+        if parent_id and key_name:
             comp_attrs.setdefault(parent_id, {})[key_name] = str(pl.get("value") or "")
 
     # COMPONENT -> Component
@@ -1458,7 +1469,12 @@ def _assemble_board(
             outline_graphics.append(FootprintGraphic(
                 graphic_layer, tuple(placement.transform(path) for path in paths), width, filled,
             ))
+        from .device_fields import _device_attributes
+
+        merged = {**inline_attrs, **attrs}
         comp = Component(
+            attributes=_device_attributes(merged),
+            dnp=str(merged.get("DNP", "")).lower() in {"true", "1", "yes"},
             refdes=refdes,
             component_id=comp_id,
             layer=layer_name(lid),
@@ -1466,7 +1482,7 @@ def _assemble_board(
             y_mm=placement.anchor_mm[1],
             angle_deg=placement.angle,
             footprint=fp_uid,
-            value=attrs.get("Value") or attrs.get("Name", ""),
+            value=str(merged.get("Value") or merged.get("Name") or ""),
             part_class=str(inline_attrs.get("JLCPCB Part Class") or ""),
             footprint_name=state.fp_names.get(fp_uid, ""),
             footprint_graphics=tuple(outline_graphics),
@@ -1580,6 +1596,27 @@ def _assemble_board(
         parse_warnings=parse_warnings,
         stackup_preset=stackup_preset,
     )
+    from eprjphys.core.interface_profiles import parse_net_class
+
+    groups = {}
+    rules = {}
+    for rid, pl in state.records["NET"].items():
+        key = _parse_keyed_id(rid)
+        n = pl.get("netClass") or pl.get("netClassName")
+        if isinstance(n, str) and len(key) > 1:
+            groups.setdefault(n, set()).add(key[1])
+    for kind in ("NET_CLASS", "NETCLASS", "RULE"):
+        for pl in state.records[kind].values():
+            name = pl.get("netClass") or pl.get("name")
+            if not isinstance(name, str):
+                continue
+            members = pl.get("nets") or pl.get("netNames") or []
+            if isinstance(members, list):
+                groups.setdefault(name, set()).update(n for n in members if isinstance(n, str))
+            rules.setdefault(name, {}).update(pl)
+    board.net_classes = [
+        parse_net_class(n, ns, rules.get(n)) for n, ns in sorted(groups.items()) if ns
+    ]
     summary = summarize_unassigned_copper(board)
     if summary.is_mostly_unassigned:
         board.parse_warnings.append(summary.warning)
@@ -1601,6 +1638,8 @@ def load_jlc_board(
     if not target.exists():
         raise FileNotFoundError(f"JLC EDA project path does not exist: {target}")
 
+    if target.is_file() and target.suffix.lower() == ".eprj3":
+        target = target.parent
     state = _ParsedBoardState()
     default_name = target.stem
 

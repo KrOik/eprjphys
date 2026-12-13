@@ -1919,6 +1919,8 @@ def apply_stackup_preset(board: BoardGeometry, preset_id: str) -> BoardGeometry:
         pads=list(board.pads),
         keepouts=list(board.keepouts),
         components=list(board.components),
+        net_classes=list(board.net_classes),
+        variants=list(board.variants),
         outline=board.outline,
         pours=list(board.pours),
         layer_id_to_name=dict(board.layer_id_to_name),

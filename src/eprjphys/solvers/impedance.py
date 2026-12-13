@@ -1651,6 +1651,8 @@ class ImpedanceTraceCheck:
     note: str = ""
     suggested_width_mm: float | None = None
     fix_suggestion: str = ""
+    model: dict = field(default_factory=dict)
+    fab_band: dict | None = None
 
 
 @dataclass(slots=True)
@@ -1678,6 +1680,8 @@ class DiffPairCheck:
     note: str = ""
     suggested_width_mm: float | None = None
     fix_suggestion: str = ""
+    model: dict = field(default_factory=dict)
+    fab_band: dict | None = None
 
 
 def _q_point(pt: tuple[float, float]) -> list[float | None]:
@@ -1705,6 +1709,8 @@ def _se_check_dict(c: ImpedanceTraceCheck) -> dict[str, Any]:
         "note": c.note,
         "suggested_width_mm": quantize_float(c.suggested_width_mm, PREC_MM),
         "fix_suggestion": c.fix_suggestion,
+        **c.model,
+        "fab_band": c.fab_band,
     }
 
 
@@ -1733,6 +1739,8 @@ def _dp_check_dict(c: DiffPairCheck) -> dict[str, Any]:
         "note": c.note,
         "suggested_width_mm": quantize_float(c.suggested_width_mm, PREC_MM),
         "fix_suggestion": c.fix_suggestion,
+        **c.model,
+        "fab_band": c.fab_band,
     }
 
 
@@ -1834,11 +1842,42 @@ class _ScanContext:
         self.soldermask_c3_mm = soldermask_c3_mm
         self.etch_factor = etch_factor
         self.detect_cpwg = detect_cpwg
+        self.solver = "formula"
+        self.field_backend = "auto"
+        self.field_resolution = 6
+        self.sections = {}
+        self.ignored_pours: set[str] = set()
+        self.levels = {}
         self._geom: dict[str, LayerTransmissionGeometry] = {}
         self._z0: dict[tuple[str, float, float | None], tuple[float, float]] = {}
         self._gnd_trees: dict[str, tuple[STRtree, list[Polygon]]] = {}
         if detect_cpwg:
             self._build_gnd_trees()
+
+    def field_section(self, seg, gap=None, partner=None):
+        from .xs_field_2d import extract_cross_section, solve_cross_section
+
+        if self.solver == "formula":
+            return None
+        geom = self.geometry(seg.layer)
+        xs = extract_cross_section(self.board, seg, geom, gap, partner)
+        if xs.ignored_overlapping_pour:
+            self.ignored_pours.add(seg.net)
+        if self.solver == "auto" and not (
+            xs.slots_mm
+            or xs.coplanar_mm
+            or xs.upper_slots_mm
+            or gap is not None
+            or geom.topology == "asymmetric_stripline"
+        ):
+            return None
+        if xs not in self.sections:
+            self.sections[xs] = solve_cross_section(
+                xs, backend=self.field_backend, resolution=self.field_resolution
+            )
+        result = self.sections[xs]
+        self.levels[seg.net, gap is not None] = result["accuracy"]["level"]
+        return result
 
     def _build_gnd_trees(self) -> None:
         by_layer: dict[str, list[Polygon]] = {}
@@ -1956,6 +1995,8 @@ def _net_stats(ctx: _ScanContext, net: str, segs: Sequence[TraceSegment]) -> _Ne
         if gap is not None:
             cpwg_len += length
         z0, eps_eff = ctx.z0(seg.layer, seg.width_mm, coplanar_gap_mm=gap)
+        if result := ctx.field_section(seg):
+            z0, eps_eff = result["z0_ohm"], result["eps_eff"]
         kept.append(seg)
         lengths.append(length)
         z0s.append(z0)
@@ -2137,6 +2178,9 @@ def _build_diff_check(
         pair_name, pos.net, neg.net, board=ctx.board
     )
 
+    cls = ctx.board.net_class(pos.net) or ctx.board.net_class(neg.net)
+    if cls and cls.target_zdiff_ohm:
+        target = cls.target_zdiff_ohm
     # Layer where the pair runs together the longest.
     shared_layers = sorted(set(pos.layer_lengths) & set(neg.layer_lengths))
     if shared_layers:
@@ -2196,6 +2240,8 @@ def _build_diff_check(
                 w_avg = 0.5 * (seg.width_mm + w_partner)
                 gap = max(center_dist - w_avg, 0.0)
                 z_even, z_odd, z_diff, _ = seg_geom.coupled(w_avg, gap)
+                if gap > 0 and (m := ctx.field_section(seg, round(gap, 3) or gap, w_partner)):
+                    z_even, z_odd, z_diff = m["z_even_ohm"], m["z_odd_ohm"], m["z_diff_ohm"]
                 coupled_w += wt
                 gap_acc += gap * wt
                 width_acc += w_avg * wt
@@ -2383,6 +2429,11 @@ def scan_board_impedance(
     auto_detect_stackup: bool = True,
     include_soldermask: bool = True,
     detect_cpwg: bool = True,
+    solver: str = "formula",
+    field_backend: str = "auto",
+    field_resolution: int = 6,
+    include_fab_band: bool = False,
+    process: dict | None = None,
 ) -> BoardImpedanceReport:
     """Full-board quasi-static impedance, impedance-step and diff-pair skew pre-check.
 
@@ -2452,6 +2503,22 @@ def scan_board_impedance(
         etch_factor=DEFAULT_ETCH_FACTOR if include_soldermask else None,
         detect_cpwg=detect_cpwg,
     )
+    if solver not in ("formula", "field_2d", "auto"):
+        raise ValueError("Unknown impedance solver")
+    ctx.solver = solver
+    ctx.field_backend = field_backend
+    ctx.field_resolution = field_resolution
+    if nets is None:
+        candidates = sorted(
+            set(candidates)
+            | {
+                n
+                for c in working_board.net_classes
+                if c.target_z0_ohm or c.target_zdiff_ohm or c.interface_profile
+                for n in c.nets
+                if n in traces_by_net
+            }
+        )
     stats_by_net: dict[str, _NetStats] = {}
     for net in candidates:
         st = _net_stats(ctx, net, traces_by_net[net])
@@ -2479,7 +2546,9 @@ def scan_board_impedance(
             _build_se_check(
                 ctx,
                 stats_by_net[net],
-                target=se_target_ohm,
+                target=(
+                    getattr(working_board.net_class(net), "target_z0_ohm", None) or se_target_ohm
+                ),
                 tolerance_pct=tolerance_pct,
                 diff_member=net in diff_members,
                 incomplete_diff_member=net in incomplete_diff_members,
@@ -2508,6 +2577,32 @@ def scan_board_impedance(
     dp_all = [c for c, _ in dp_ranked]
     violations = sum(1 for c in se_all if not c.passed) + sum(1 for c in dp_all if not c.passed)
 
+    from eprjphys.core.accuracy_catalog import tags
+
+    from .fab_tolerance import fab_band
+
+    for check in [*se_all, *dp_all]:
+        diff = isinstance(check, DiffPairCheck)
+        names = (check.pos_net, check.neg_net) if diff else (check.net,)
+        level = next(
+            (ctx.levels[n, diff] for n in names if (n, diff) in ctx.levels), "formula_microstrip"
+        )
+        geom = ctx.geometry(check.layer)
+        check.model = tags(
+            level,
+            "preset" if active_preset_id else "estimate" if geom.inferred else "board",
+            active_preset_id or "Board stackup",
+        )
+        if include_fab_band and (not diff or check.gap_mm is not None):
+            check.fab_band = fab_band(
+                geom,
+                check.width_mm,
+                check.target_z_diff_ohm if diff else check.target_z0_ohm,
+                nominal=check.z_diff_ohm if diff else check.z0_ohm,
+                gap_mm=check.gap_mm if diff else None,
+                tolerance_pct=tolerance_pct,
+                **(process or {}),
+            )
     se_kept, se_omitted = truncate_top_n(se_all, top_n)
     dp_kept, dp_omitted = truncate_top_n(dp_all, top_n)
     notes: list[str] = []
@@ -2515,6 +2610,11 @@ def scan_board_impedance(
         summary = summarize_unassigned_copper(working_board)
         notes.append(
             summary.warning if summary.is_mostly_unassigned else "没有找到已布线的高速网络"
+        )
+    if ctx.ignored_pours:
+        notes.append(
+            "截面忽略与信号线重叠的覆铜，请核对实际避让和短路："
+            + "、".join(sorted(ctx.ignored_pours))
         )
     if se_omitted or dp_omitted:
         notes.append(f"另有 {se_omitted} 条单端线、{dp_omitted} 对差分线未列出")
