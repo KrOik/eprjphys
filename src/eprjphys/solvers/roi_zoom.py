@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any, Literal
 
 import numpy as np
 
@@ -14,7 +12,6 @@ from eprjphys.core.units import CU_ALPHA_20C, mm_to_m
 from eprjphys.solvers.analytical import copper_resistivity
 from eprjphys.solvers.dc_ir_core import (
     CachedDCIRModel,
-    CurrentHotspot,
     DcIr25DResult,
     TerminalSpec,
     _extract_top_hotspots,
@@ -23,122 +20,16 @@ from eprjphys.solvers.dc_ir_core import (
     build_board_layer_specs,
     resolve_board_terminals,
 )
+from eprjphys.solvers.dc_types import (
+    ContactCalibration,
+    CoupledRoiConfig,
+    RoiBcMode,
+    RoiBox,
+    RoiRefinedIrResult,
+    RoiSubmodelResult,
+)
 from eprjphys.solvers.field_operator import DirichletPattern
 from eprjphys.solvers.mesh_25d import CopperMesh, EmptyCopperError
-
-RoiBcMode = Literal["flux_matched", "dirichlet"]
-
-
-@dataclass(frozen=True, slots=True)
-class RoiBox:
-    """Axis-aligned 2D region of interest in board coordinates (mm)."""
-
-    xmin_mm: float
-    ymin_mm: float
-    xmax_mm: float
-    ymax_mm: float
-    reason: str = "hotspot"
-    coarse_peak_j_a_per_mm2: float = 0.0
-    hotspot_layer: str = ""
-
-    @property
-    def width_mm(self) -> float:
-        return self.xmax_mm - self.xmin_mm
-
-    @property
-    def height_mm(self) -> float:
-        return self.ymax_mm - self.ymin_mm
-
-
-@dataclass(slots=True)
-class RoiSubmodelResult:
-    """Refined local 2.5D FVM solution for a single hotspot ROI."""
-
-    roi_index: int
-    roi_box: RoiBox
-    dx_fine_mm: float
-    dy_fine_mm: float
-    coarse_peak_j_a_per_mm2: float
-    fine_peak_j_a_per_mm2: float
-    coarse_roi_drop_mv: float
-    fine_roi_drop_mv: float
-    delta_v_correction_mv: float
-    fine_joule_power_w: float
-    coarse_joule_power_w: float
-    bc_mode: str
-    fine_result: DcIr25DResult
-    hotspots: list[CurrentHotspot]
-
-    @property
-    def refinement_reasons(self) -> tuple[str, ...]:
-        """Local changes are resolution indicators, not certified global error bounds."""
-        reasons = []
-        if not np.isfinite(self.fine_result.residual_norm) or self.fine_result.residual_norm > 1e-8:
-            reasons.append("linear_residual")
-        for name, a, b, rel, absolute in (
-            ("drop_mv", self.coarse_roi_drop_mv, self.fine_roi_drop_mv, 0.05, 0.01),
-            ("peak_j", self.coarse_peak_j_a_per_mm2, self.fine_peak_j_a_per_mm2, 0.1, 0.01),
-            ("loss_w", self.coarse_joule_power_w, self.fine_joule_power_w, 0.05, 1e-9),
-        ):
-            if not (
-                math.isfinite(a)
-                and math.isfinite(b)
-                and math.isclose(a, b, rel_tol=rel, abs_tol=absolute)
-            ):
-                reasons.append(name)
-        return tuple(reasons)
-
-    def to_summary_dict(self) -> dict[str, Any]:
-        return {
-            "roi_index": self.roi_index,
-            "refine_again": bool(self.refinement_reasons),
-            "refinement_reasons": list(self.refinement_reasons),
-            "bounds_mm": [
-                round(self.roi_box.xmin_mm, 3),
-                round(self.roi_box.ymin_mm, 3),
-                round(self.roi_box.xmax_mm, 3),
-                round(self.roi_box.ymax_mm, 3),
-            ],
-            "reason": self.roi_box.reason,
-            "hotspot_layer": self.roi_box.hotspot_layer,
-            "dx_fine_mm": round(self.dx_fine_mm, 4),
-            "coarse_peak_j_a_per_mm2": round(self.coarse_peak_j_a_per_mm2, 3),
-            "fine_peak_j_a_per_mm2": round(self.fine_peak_j_a_per_mm2, 3),
-            "coarse_roi_drop_mv": round(self.coarse_roi_drop_mv, 3),
-            "fine_roi_drop_mv": round(self.fine_roi_drop_mv, 3),
-            "delta_v_correction_mv": round(self.delta_v_correction_mv, 3),
-            "bc_mode": self.bc_mode,
-        }
-
-
-@dataclass(slots=True)
-class RoiRefinedIrResult:
-    """Two-level coarse + ROI-refined 2.5D DC IR-Drop result."""
-
-    coarse_result: DcIr25DResult
-    rois: list[RoiSubmodelResult]
-    coarse_max_ir_drop_mv: float
-    refined_max_ir_drop_mv: float
-    total_delta_v_correction_mv: float
-    coarse_peak_j_a_per_mm2: float
-    refined_peak_j_a_per_mm2: float
-    dx_coarse_mm: float
-    dx_fine_mm: float
-    unresolved_indices: tuple[int, ...] = ()
-
-    def to_summary_dict(self) -> dict[str, Any]:
-        return {
-            "roi_count": len(self.rois),
-            "unresolved_indices": list(self.unresolved_indices),
-            "dx_coarse_mm": round(self.dx_coarse_mm, 4),
-            "dx_fine_mm": round(self.dx_fine_mm, 4),
-            "coarse_max_ir_drop_mv": round(self.coarse_max_ir_drop_mv, 3),
-            "refined_max_ir_drop_mv": round(self.refined_max_ir_drop_mv, 3),
-            "total_delta_v_correction_mv": round(self.total_delta_v_correction_mv, 3),
-            "coarse_peak_j_a_per_mm2": round(self.coarse_peak_j_a_per_mm2, 3),
-            "refined_peak_j_a_per_mm2": round(self.refined_peak_j_a_per_mm2, 3),
-            "rois": [r.to_summary_dict() for r in self.rois],
-        }
 
 
 def _grid_bounds(res: DcIr25DResult) -> tuple[float, float, float, float]:
@@ -962,8 +853,38 @@ def solve_roi_refined_ir(
     solver: str = "auto",
     ignore_disconnected_sinks: bool = False,
     bc_mode: RoiBcMode = "flux_matched",
+    contact_calibration: ContactCalibration | None = None,
 ) -> RoiRefinedIrResult:
     """Run 2-level coarse + fine hotspot ROI submodel 2.5D DC IR-Drop analysis."""
+    if bc_mode == "schur":
+        # A voltage image cannot supply the missing interface algebra. Rebind the
+        # original copper and terminals, retaining an explicitly supplied lattice.
+        bounds = None
+        if coarse_result is not None:
+            dx_coarse_mm, dy_coarse_mm = coarse_result.dx_mm, coarse_result.dy_mm
+            bounds = _grid_bounds(coarse_result)
+        model = CachedDCIRModel.from_board(
+            board, net, sources, sinks, source_refs=source_refs, sink_refs=sink_refs,
+            v_source=v_source, total_current_a=total_current_a,
+            sink_currents=sink_currents, sink_weights=sink_weights,
+            dx_mm=dx_coarse_mm, dy_mm=dy_coarse_mm, bounds_mm=bounds,
+            subtract_foreign_via_antipads=subtract_foreign_via_antipads,
+            antipad_clearance_mm=antipad_clearance_mm,
+            default_board_thickness_mm=default_board_thickness_mm,
+            top_n_hotspots=top_n_hotspots, max_grid_cells=max_grid_cells,
+            auto_coarsen=auto_coarsen, solver=solver,
+            ignore_disconnected_sinks=ignore_disconnected_sinks,
+        )
+        halo = max(0, math.ceil((roi_half_size_mm or 0.)/min(model.dx_mm, model.dy_mm)-0.5))
+        cfg = CoupledRoiConfig.from_spacing(
+            model.dx_mm, model.dy_mm, dx_fine_mm, dy_fine_mm, max_rois=max_rois,
+            rois=None if rois is None else tuple(rois), halo_cells=halo,
+        )
+        return model.solve_with_temperature(
+            temp_c, coupled_roi=cfg, contact_calibration=contact_calibration
+        ).roi_refinement
+    if contact_calibration:
+        raise ValueError("Calibrated ROI requires bc_mode='schur'.")
     if bc_mode not in {"flux_matched", "dirichlet"}:
         raise ValueError(f"Unsupported bc_mode: {bc_mode!r}")
 

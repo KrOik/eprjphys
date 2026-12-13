@@ -440,7 +440,12 @@ def test_poured_unit_inference_confident_case_has_no_warning(tmp_path: Path) -> 
     epcb.write_text(_poured_epcb('[0,0,"L",200,0,200,100,0,100]'), encoding="utf-8")
     board = load_jlc_board(epcb)
     assert board.parse_warnings == []
-    assert load_jlc_board(MINI_EPRJ3).parse_warnings == []
+    # The fixture has a confident pour but no footprint references for C1/R1.
+    # Keep the independent pad fallback diagnostic; no pour warning is expected.
+    assert load_jlc_board(MINI_EPRJ3).parse_warnings == [
+        "Footprint library missing for 4 pads; fell back to component centers. "
+        "Export a full .epro2/.eprj3 archive for accurate pad coordinates."
+    ]
 
 
 def test_poured_unit_inference_uses_all_decoded_contours(tmp_path: Path) -> None:

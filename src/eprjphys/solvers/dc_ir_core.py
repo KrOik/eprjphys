@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -13,6 +12,17 @@ from scipy.sparse.linalg import LinearOperator, cg, splu, spsolve
 from eprjphys.core.ir import BoardGeometry, Pad, Via
 from eprjphys.core.net_classification import require_assigned_net
 from eprjphys.core.units import CU_ALPHA_20C, mm_to_m
+from eprjphys.solvers.adaptive_dc import AdaptiveDC
+from eprjphys.solvers.dc_types import (
+    ContactCalibration,
+    CoupledRoiConfig,
+    CurrentHotspot,
+    DcBalance,
+    DcIr25DResult,
+    TerminalSpec,
+    ViaCurrentResult,
+    _extract_top_hotspots,
+)
 from eprjphys.solvers.field_operator import DirichletPattern
 from eprjphys.solvers.mesh_25d import (
     BoardDiscretization,
@@ -65,118 +75,6 @@ __all__ = [
     "_to_polygon_geom",
     "_trace_to_polygon",
 ]
-
-
-@dataclass(frozen=True, slots=True)
-class TerminalSpec:
-    """Voltage source (Dirichlet) or current sink (Neumann) boundary terminal."""
-
-    name: str
-    layer: str
-    region: Any
-    voltage_v: float | None = None
-    current_a: float | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class ViaCurrentResult:
-    """Solved vertical current and Joule dissipation for a single via."""
-
-    via_id: str
-    net: str
-    x_mm: float
-    y_mm: float
-    start_layer: str
-    end_layer: str
-    drill_mm: float
-    pad_mm: float
-    plating_m: float
-    barrel_length_m: float
-    resistance_ohm: float
-    current_a: float
-    joule_power_w: float
-    connected: bool = True
-    segment_currents_a: dict[tuple[str, str], float] = field(default_factory=dict)
-
-    @property
-    def abs_current_a(self) -> float:
-        return abs(self.current_a)
-
-
-@dataclass(frozen=True, slots=True)
-class CurrentHotspot:
-    """Ranked local current-density bottleneck hotspot."""
-
-    rank: int
-    layer: str
-    x_mm: float
-    y_mm: float
-    current_density_a_per_mm2: float
-    voltage_v: float
-    ir_drop_mv: float
-    local_joule_w_per_mm2: float
-
-
-@dataclass(frozen=True, slots=True)
-class DcBalance:
-    """Independent KCL, terminal work and power-map checks in physical units."""
-
-    max_node_imbalance_a: float
-    port_imbalance_a: float
-    work_error_w: float
-    power_map_error_w: float
-    passed: bool
-
-
-@dataclass(slots=True)
-class DcIr25DResult:
-    """Full 2.5D multi-layer DC IR-Drop solution."""
-
-    layer_names: tuple[str, ...]
-    layer_thicknesses_m: tuple[float, ...]
-    layer_z_mm: tuple[float, ...]
-    x_coords_mm: np.ndarray
-    y_coords_mm: np.ndarray
-    dx_mm: float
-    dy_mm: float
-    copper_mask: np.ndarray
-    active_mask: np.ndarray
-    voltage_v: np.ndarray
-    current_density_a_per_mm2: np.ndarray
-    joule_power_map_w: np.ndarray
-    max_ir_drop_v: float
-    sink_avg_ir_drop_v: float
-    effective_resistance_ohm: float
-    total_current_a: float
-    source_current_a: float
-    joule_power_w: float
-    peak_current_density_a_per_mm2: float
-    active_cell_count: int
-    island_count: int
-    island_cell_count: int
-    via_currents: list[ViaCurrentResult]
-    hotspots: list[CurrentHotspot]
-    solver_used: str
-    residual_norm: float
-    reference_voltage_v: float
-    skipped_sinks: tuple[str, ...] = ()
-    sink_voltages_v: dict[str, float] = field(default_factory=dict)
-    component_ir_drops_mv: dict[str, float] = field(default_factory=dict)
-    roi_refinement: Any = None
-    # Per-cell in-plane conductance factor (1.0 = full copper cell). Width-true trace scaling
-    # stores the trace's copper width / cell size here; edge conductance between two cells is
-    # `sigma * t * harmonic_mean(scale_a, scale_b)` (times dy/dx for x edges).
-    conductance_scale: np.ndarray | None = None
-
-    balance: DcBalance | None = None
-    # Voltage of every copper node (cut-cell pieces included), same sign as voltage_v.
-    node_voltage_v: np.ndarray | None = None
-
-    def layer_voltage(self, layer: str) -> np.ndarray:
-        return self.voltage_v[self.layer_names.index(layer)]
-
-    def layer_current_density(self, layer: str) -> np.ndarray:
-        return self.current_density_a_per_mm2[self.layer_names.index(layer)]
 
 
 def _has_positive_offdiag(mat_csr: csr_matrix) -> bool:
@@ -325,68 +223,6 @@ class _CachedSpdFactorSolver:
         res_direct = float(np.linalg.norm(mat_csr @ sol_direct - rhs)) / denom
         self._last_sol = sol_direct
         return sol_direct, "spsolve", res_direct
-
-
-def _extract_top_hotspots(
-    layer_names: tuple[str, ...],
-    x_coords_mm: np.ndarray,
-    y_coords_mm: np.ndarray,
-    dx_mm: float,
-    dy_mm: float,
-    j_mag: np.ndarray,
-    voltage_v: np.ndarray,
-    joule_map_w: np.ndarray,
-    v_ref: float,
-    top_n: int,
-    min_separation_mm: float,
-) -> list[CurrentHotspot]:
-    """Extract Top-N spatially separated current-density bottleneck hotspots."""
-    if top_n <= 0:
-        return []
-    valid = np.isfinite(j_mag) & (j_mag > 0.0)
-    if not np.any(valid):
-        return []
-
-    coords = np.argwhere(valid)
-    vals = j_mag[valid]
-    order = np.lexsort((coords[:, 2], coords[:, 1], coords[:, 0], -np.round(vals, 6)))
-    cell_area_mm2 = dx_mm * dy_mm
-    sep_sq = min_separation_mm * min_separation_mm
-
-    hotspots: list[CurrentHotspot] = []
-    selected: list[tuple[int, float, float]] = []
-
-    for pos in order:
-        l_idx, r, c = int(coords[pos, 0]), int(coords[pos, 1]), int(coords[pos, 2])
-        x_val = float(x_coords_mm[c])
-        y_val = float(y_coords_mm[r])
-
-        too_close = False
-        for sl, sx, sy in selected:
-            if sl == l_idx and ((x_val - sx) ** 2 + (y_val - sy) ** 2) < sep_sq:
-                too_close = True
-                break
-        if too_close:
-            continue
-
-        v_here = float(voltage_v[l_idx, r, c])
-        hotspots.append(
-            CurrentHotspot(
-                rank=len(hotspots) + 1,
-                layer=layer_names[l_idx],
-                x_mm=x_val,
-                y_mm=y_val,
-                current_density_a_per_mm2=float(j_mag[l_idx, r, c]),
-                voltage_v=v_here,
-                ir_drop_mv=float((v_ref - v_here) * 1.0e3),
-                local_joule_w_per_mm2=float(joule_map_w[l_idx, r, c] / cell_area_mm2),
-            )
-        )
-        selected.append((l_idx, x_val, y_val))
-        if len(hotspots) >= top_n:
-            break
-
-    return hotspots
 
 
 def resolve_board_terminals(
@@ -639,6 +475,8 @@ class CachedDCIRModel:
         terminal_nodes: dict[int, tuple[TerminalSpec, np.ndarray, np.ndarray]] | None = None,
     ) -> None:
         self.mesh = mesh
+        self.source_terms: tuple[TerminalSpec, ...] = ()
+        self._adaptive_dc: AdaptiveDC | None = None
         self.net: str | None = None
         self.layer_names = mesh.layer_names
         self.thicknesses_m = mesh.thicknesses_m
@@ -911,7 +749,7 @@ class CachedDCIRModel:
             else max(2.0 * max(dx_mm, dy_mm), 1.0)
         )
 
-        return cls(
+        model = cls(
             mesh=mesh,
             active_mask=active_mask,
             active_copper_flags=active_copper_flags,
@@ -934,6 +772,8 @@ class CachedDCIRModel:
             min_hotspot_separation_mm=min_sep,
             terminal_nodes={id(term): (term, nodes, weights) for term, nodes, weights in bound},
         )
+        model.source_terms = tuple(sources)
+        return model
 
     @classmethod
     def from_board(
@@ -1079,9 +919,21 @@ class CachedDCIRModel:
         *,
         solver: str | None = None,
         top_n_hotspots: int | None = None,
+        coupled_roi: CoupledRoiConfig | None = None,
+        contact_calibration: ContactCalibration | None = None,
     ) -> DcIr25DResult:
-        """Assemble temperature-updated SPD conductance matrix and solve fast."""
+        """Solve the default graph, or the opt-in trace/contact model at this temperature.
+
+        A coupled configuration freezes the initial dual-flux marking across temperature
+        iterations. A new model or a different configuration triggers a new selection.
+        """
         temp_field = self._prepare_temp_field(temp_c)
+        if coupled_roi is not None or contact_calibration is not None:
+            adaptive = self._adaptive_dc
+            if (adaptive is None or adaptive.config != coupled_roi
+                    or adaptive.calibration != contact_calibration):
+                adaptive = self._adaptive_dc = AdaptiveDC(self, coupled_roi, contact_calibration)
+            return adaptive.solve(self, temp_field, top_n_hotspots)
         sigma_field, g_x, g_y, g_via, via_seg_r = self.update_sigma(temp_field)
 
         mat_csr, rhs = self.pattern.assemble(
@@ -1500,6 +1352,8 @@ def solve_dc_ir_25d(
     trace_cap_style: str = "round",
     ignore_disconnected_sinks: bool = False,
     use_cut_cells: bool = True,
+    coupled_roi: CoupledRoiConfig | None = None,
+    contact_calibration: ContactCalibration | None = None,
 ) -> DcIr25DResult:
     """Solve coupled multi-layer 2.5D DC conduction with via barrels and island exclusion.
 
@@ -1525,4 +1379,6 @@ def solve_dc_ir_25d(
         ignore_disconnected_sinks=ignore_disconnected_sinks,
         use_cut_cells=use_cut_cells,
     )
-    return model.solve_with_temperature(temp_c=temp_c)
+    return model.solve_with_temperature(
+        temp_c=temp_c, coupled_roi=coupled_roi, contact_calibration=contact_calibration,
+    )

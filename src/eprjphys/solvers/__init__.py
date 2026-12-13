@@ -29,6 +29,7 @@ from eprjphys.solvers.dc_ir_25d import (
     solve_dc_ir_from_board,
     solve_roi_refined_ir,
 )
+from eprjphys.solvers.dc_types import ContactCalibration, CoupledRoiConfig
 from eprjphys.solvers.electro_thermal import (
     ElectroThermalResult,
     solve_coupled_electro_thermal,
@@ -132,6 +133,8 @@ __all__ = [
     "BoardReturnPathCrossing",
     "BoardReturnPathReport",
     "CachedDCIRModel",
+    "ContactCalibration",
+    "CoupledRoiConfig",
     "CachedThermalModel",
     "ComponentLoopDrop",
     "CoupledElectroThermal25DResult",

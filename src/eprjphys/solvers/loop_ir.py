@@ -19,6 +19,7 @@ from eprjphys.solvers.dc_ir_25d import (
     solve_dc_ir_from_board,
 )
 from eprjphys.solvers.dc_ir_core import _pad_copper_layer
+from eprjphys.solvers.dc_types import ContactCalibration, CoupledRoiConfig, RoiBcMode
 from eprjphys.solvers.via_check import ViaCheckReport, check_via_currents
 
 
@@ -74,7 +75,7 @@ class LoopIr25DResult:
     notes: tuple[str, ...] = ()
 
     def to_summary_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "power_net": self.power_net,
             "gnd_net": self.gnd_net,
             "nominal_voltage_v": round(self.nominal_voltage_v, 4),
@@ -93,6 +94,11 @@ class LoopIr25DResult:
             "component_drops": [c.to_dict() for c in self.component_drops],
             "notes": list(self.notes),
         }
+        if getattr(self.power_result.roi_refinement, "coupled_result", None) is not None:
+            out["bc_mode"] = "schur"
+        if self.power_result.contact_calibration is not None:
+            out["calibrated"] = True
+        return out
 
 
 def _detect_return_gnd_net(
@@ -204,6 +210,12 @@ def solve_loop_ir_from_board(
     solver: str = "auto",
     ignore_disconnected_sinks: bool = False,
     ambient_temp_c: float = 25.0,
+    refine_hotspots: bool = False,
+    roi_dx_mm: float | None = None,
+    max_rois: int = 3,
+    roi_bc_mode: RoiBcMode = "flux_matched",
+    coupled_roi: CoupledRoiConfig | None = None,
+    contact_calibration: ContactCalibration | None = None,
 ) -> LoopIr25DResult:
     """Solve joint Power rail + Return GND network complete loop 2.5D IR-Drop.
 
@@ -270,6 +282,12 @@ def solve_loop_ir_from_board(
         auto_coarsen=auto_coarsen,
         solver=solver,
         ignore_disconnected_sinks=ignore_disconnected_sinks,
+        refine_hotspots=refine_hotspots,
+        roi_dx_mm=roi_dx_mm,
+        max_rois=max_rois,
+        roi_bc_mode=roi_bc_mode,
+        coupled_roi=coupled_roi,
+        contact_calibration=contact_calibration,
     )
 
     # Determine effective active sink component currents (excluding any skipped sinks).
@@ -464,6 +482,12 @@ def solve_loop_ir_from_board(
         auto_coarsen=auto_coarsen,
         solver=solver,
         ignore_disconnected_sinks=ignore_disconnected_sinks,
+        refine_hotspots=refine_hotspots,
+        roi_dx_mm=roi_dx_mm,
+        max_rois=max_rois,
+        roi_bc_mode=roi_bc_mode,
+        coupled_roi=coupled_roi,
+        contact_calibration=contact_calibration,
     )
 
     gnd_bounce_map_v = np.where(

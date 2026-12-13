@@ -257,6 +257,7 @@ class HtmlReportData:
     diff_pair_rows: list[DiffPairTableRow] = field(default_factory=list)
     device_junctions: list[DeviceJunctionTableRow] = field(default_factory=list)
     parse_warnings: list[str] = field(default_factory=list)
+    adaptive_dc: dict[str, Any] = field(default_factory=dict)
 
 
 def _sanitize_grid(
@@ -358,6 +359,8 @@ def _build_embedded_payload(data: HtmlReportData) -> dict[str, Any]:
         "crossings": crossings_payload,
         "hotspots": hotspots_payload,
     }
+    if data.adaptive_dc:
+        payload["adaptive_dc"] = data.adaptive_dc
     if data.patch_vias:
         sorted_pv = sorted(
             data.patch_vias,
@@ -762,6 +765,31 @@ def _sort_attr(val: float | None) -> str:
     return "" if not np.isfinite(f) else repr(_q0(f, 4))
 
 
+def _render_adaptive_dc(summary: dict[str, Any]) -> str:
+    """Compact diagnostics for the *same* coupled fields shown in the heatmap."""
+    items = []
+    roi = summary.get("roi_refinement")
+    if roi:
+        items.append(
+            f"Coupled regions: {int(roi['roi_count'])} · "
+            f"Interface unknowns: {int(roi['interface_size'])} · "
+            f"Current residual: {float(roi['interface_residual_a']):.3g} A · "
+            f"Mean load drop: {float(roi['coarse_sink_drop_mv']):.5g} → "
+            f"{float(roi['coupled_sink_drop_mv']):.5g} mV"
+        )
+    calibration = summary.get("contact_calibration")
+    if calibration:
+        items.append(
+            f"Calibrated via contacts: {int(calibration['via_contacts'])} · "
+            f"Calibrated terminals: {int(calibration['port_contacts'])} · "
+            f"Native fallbacks: {int(calibration['native_fallbacks'])}"
+        )
+    if not items:
+        return ""
+    body = "".join(f"<p>{html.escape(item)}</p>" for item in items)
+    return f'<section class="panel" id="adaptive-dc"><h2>DC field checks</h2>{body}</section>'
+
+
 def _render_parse_warnings_banner(warnings: Sequence[str]) -> str:
     items = [str(w) for w in warnings if str(w).strip()]
     if not items:
@@ -1153,6 +1181,7 @@ def render_interactive_html_report(
   </header>
 
   {parse_warnings_html}
+  {_render_adaptive_dc(data.adaptive_dc)}
 
   <section class="panel" id="heatmap-panel">
     <h2>Interactive Layer Heatmap &amp; Return-Path Inspector</h2>

@@ -36,6 +36,7 @@ from eprjphys.solvers.dc_ir_core import (
     resolve_board_terminals,
     solve_dc_ir_25d,
 )
+from eprjphys.solvers.dc_types import ContactCalibration, CoupledRoiConfig
 from eprjphys.solvers.mesh_25d import BoardDiscretization
 from eprjphys.solvers.roi_zoom import (
     RoiBcMode,
@@ -76,6 +77,8 @@ def solve_dc_ir_from_board(
     roi_dx_mm: float | None = None,
     max_rois: int = 3,
     roi_bc_mode: RoiBcMode = "flux_matched",
+    coupled_roi: CoupledRoiConfig | None = None,
+    contact_calibration: ContactCalibration | None = None,
 ) -> DcIr25DResult:
     """Build multi-layer specs from a BoardGeometry for a target net and run 2.5D DC IR-Drop.
 
@@ -108,9 +111,17 @@ def solve_dc_ir_from_board(
         solver=solver,
         ignore_disconnected_sinks=ignore_disconnected_sinks,
     )
-    res = model.solve_with_temperature(temp_c=temp_c)
+    if roi_bc_mode == "schur" and coupled_roi is None:
+        coupled_roi = CoupledRoiConfig.from_spacing(
+            model.dx_mm, model.dy_mm, roi_dx_mm, max_rois=max_rois,
+        )
+    res = model.solve_with_temperature(
+        temp_c=temp_c, coupled_roi=coupled_roi, contact_calibration=contact_calibration,
+    )
 
-    if refine_hotspots:
+    if refine_hotspots and coupled_roi is None:
+        if contact_calibration:
+            raise ValueError("Calibrated ROI requires roi_bc_mode='schur'.")
         res.roi_refinement = solve_roi_refined_ir(
             board=board,
             net=net,
@@ -143,6 +154,8 @@ def solve_dc_ir_from_board(
 
 __all__ = [
     "CachedDCIRModel",
+    "CoupledRoiConfig",
+    "ContactCalibration",
     "CurrentHotspot",
     "DcIr25DResult",
     "LayerCopperSpec",

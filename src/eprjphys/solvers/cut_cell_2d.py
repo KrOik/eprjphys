@@ -339,17 +339,14 @@ def _redundant_slivers(
     return out
 
 
-def _piece_operator(
+def open_face_operator(
     sub_p: np.ndarray,
     sub_q: np.ndarray,
     area: float,
     centroid: np.ndarray,
     kinds: np.ndarray,
-    refs: list[int],
-    extra: list[float],
-    node_k: int,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Condensed symmetric zero-row-sum matrix of one piece on its external nodes."""
+) -> np.ndarray:
+    """Map open trace-minus-centre voltages to inward flux; condense insulation only."""
     delta = sub_q - sub_p
     normals = np.column_stack((delta[:, 1], -delta[:, 0]))  # outward, includes length
     offsets = 0.5 * (sub_p + sub_q) - centroid
@@ -365,6 +362,22 @@ def _piece_operator(
         t_eff = t_eff - t_mat[np.ix_(opened, ins)] @ np.linalg.solve(
             t_mat[np.ix_(ins, ins)], t_mat[np.ix_(ins, opened)]
         )
+    return t_eff
+
+
+def _piece_operator(
+    sub_p: np.ndarray,
+    sub_q: np.ndarray,
+    area: float,
+    centroid: np.ndarray,
+    kinds: np.ndarray,
+    refs: list[int],
+    extra: list[float],
+    node_k: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Condensed symmetric zero-row-sum matrix of one piece on its external nodes."""
+    opened = np.flatnonzero(kinds > 0)
+    t_eff = open_face_operator(sub_p, sub_q, area, centroid, kinds)
     ext_nodes = [node_k] + sorted({refs[j] for j in opened})
     ext_pos = {nd: i for i, nd in enumerate(ext_nodes)}
     n_e = len(ext_nodes)

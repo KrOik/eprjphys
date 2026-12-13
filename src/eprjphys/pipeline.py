@@ -124,6 +124,7 @@ from eprjphys.solvers.dc_ir_25d import (
     TerminalSpec,
     solve_dc_ir_from_board,
 )
+from eprjphys.solvers.dc_types import dc_options
 from eprjphys.solvers.electro_thermal import solve_coupled_electro_thermal
 from eprjphys.solvers.gnd_return import (
     GndNoiseIdentification,
@@ -1369,12 +1370,20 @@ def _run_loop_ir_if_requested(
     sink_currents: dict[str, float] | None = None,
     sink_weights: dict[str, float] | None = None,
     max_grid_cells: int = 500_000,
+    refine_hotspots: bool = False,
+    roi_dx_mm: float | None = None,
+    adaptive_kwargs: Mapping[str, Any] | None = None,
 ) -> Any | None:
     """Invoke `@solver`'s `solve_loop_ir_from_board` if present, else compute a clean fallback."""
     loop_fn = _find_optional_solver_fn(
         ("eprjphys.solvers", "eprjphys.solvers.loop_ir", "eprjphys.solvers.dc_ir_25d"),
         "solve_loop_ir_from_board",
     )
+    extra = dict(adaptive_kwargs or {})
+    if refine_hotspots:
+        extra["refine_hotspots"] = True
+    if roi_dx_mm is not None:
+        extra["roi_dx_mm"] = float(roi_dx_mm)
     resolved_gnd = gnd_net or _detect_ground_net(board, intent)
     if loop_fn is not None:
         try:
@@ -1395,6 +1404,7 @@ def _run_loop_ir_if_requested(
                 max_grid_cells=max_grid_cells,
                 auto_coarsen=True,
                 ignore_disconnected_sinks=True,
+                **extra,
             )
         except Exception:
             pass
@@ -1440,6 +1450,7 @@ def _run_loop_ir_if_requested(
             max_grid_cells=max_grid_cells,
             auto_coarsen=True,
             ignore_disconnected_sinks=True,
+            **extra,
         )
         gnd_bounce_mv = float(gnd_ir.max_ir_drop_v) * 1.0e3
     except Exception:
@@ -1519,6 +1530,9 @@ def run_board_analysis(
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
     roi_zoom: bool = False,
+    roi_bc_mode: str = "flux_matched",
+    calibrate_vias: bool = False,
+    port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
     stackup_preset: str | None = None,
     force_refresh: bool = False,
@@ -1592,6 +1606,8 @@ def run_board_analysis(
     i_tot = plan.excitation_a
     eff_sink_currents = plan.scaled_currents(eff_sink_currents)
 
+    adaptive = dc_options(roi_bc_mode, calibrate_vias, port_radius_mm)
+    roi_zoom = roi_zoom or roi_bc_mode == "schur"
     dc_sig = inspect.signature(solve_dc_ir_from_board).parameters
     th_sig = inspect.signature(solve_coupled_electro_thermal_from_board).parameters
     solver_handles_weights = "sink_currents" in dc_sig or "sink_weights" in dc_sig
@@ -1638,6 +1654,7 @@ def run_board_analysis(
             th_kwargs["device_powers"] = eff_dev_powers
         if resolved_intent is not None and "intent" in th_sig:
             th_kwargs["intent"] = resolved_intent
+        th_kwargs.update(adaptive)
         if roi_zoom and "refine_hotspots" in th_sig:
             th_kwargs["refine_hotspots"] = True
         if roi_dx_mm is not None and "roi_dx_mm" in th_sig:
@@ -1670,6 +1687,7 @@ def run_board_analysis(
             dc_kwargs["sink_currents"] = eff_sink_currents
         if eff_sink_weights and "sink_weights" in dc_sig:
             dc_kwargs["sink_weights"] = eff_sink_weights
+        dc_kwargs.update(adaptive)
         if roi_zoom and "refine_hotspots" in dc_sig:
             dc_kwargs["refine_hotspots"] = True
         if roi_dx_mm is not None and "roi_dx_mm" in dc_sig:
@@ -1706,6 +1724,9 @@ def run_board_analysis(
             sink_currents=eff_sink_currents or None,
             sink_weights=eff_sink_weights or None,
             max_grid_cells=max_grid_cells,
+            refine_hotspots=roi_zoom,
+            roi_dx_mm=roi_dx_mm,
+            adaptive_kwargs=adaptive,
         )
 
     roi_res = None
@@ -2086,6 +2107,9 @@ def run_what_if(
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
     roi_zoom: bool = False,
+    roi_bc_mode: str = "flux_matched",
+    calibrate_vias: bool = False,
+    port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
 ) -> WhatIfResult:
     """Apply candidate vias/patches to an in-memory copy of `BoardGeometry` and compare."""
@@ -2112,6 +2136,9 @@ def run_what_if(
             include_loop_gnd=include_loop_gnd,
             gnd_net=gnd_net,
             roi_zoom=roi_zoom,
+            roi_bc_mode=roi_bc_mode,
+            calibrate_vias=calibrate_vias,
+            port_radius_mm=port_radius_mm,
             roi_dx_mm=roi_dx_mm,
         )
     else:
@@ -2195,6 +2222,9 @@ def run_what_if(
         include_loop_gnd=include_loop_gnd,
         gnd_net=gnd_net,
         roi_zoom=roi_zoom,
+        roi_bc_mode=roi_bc_mode,
+        calibrate_vias=calibrate_vias,
+        port_radius_mm=port_radius_mm,
         roi_dx_mm=roi_dx_mm,
     )
 
@@ -2406,6 +2436,9 @@ def run_recheck(
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
     roi_zoom: bool = False,
+    roi_bc_mode: str = "flux_matched",
+    calibrate_vias: bool = False,
+    port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
 ) -> RecheckResult:
     """Re-read an updated board (bypassing stale cache), re-solve, and assemble Before/After."""
@@ -2470,6 +2503,9 @@ def run_recheck(
             include_loop_gnd=include_loop_gnd,
             gnd_net=gnd_net,
             roi_zoom=roi_zoom,
+            roi_bc_mode=roi_bc_mode,
+            calibrate_vias=calibrate_vias,
+            port_radius_mm=port_radius_mm,
             roi_dx_mm=roi_dx_mm,
             force_refresh=True,
         )
@@ -3057,6 +3093,8 @@ def bundle_to_compact_dict(
         "top_hotspots": hotspot_items,
         "via_check": via_compact,
     }
+    if getattr(ir, "contact_calibration", None) is not None:
+        data["contact_calibration"] = ir.contact_calibration
     if ir.balance is not None:
         data["dc_checks"] = {
             "balance_passed": ir.balance.passed,
@@ -3225,6 +3263,26 @@ def bundle_to_compact_dict(
         ),
         float_decimals=6,
     )
+
+
+def _seal_pipeline_dict(result: dict[str, Any], surface: str) -> dict[str, Any]:
+    """Share the anonymous surface-aware EPWM carrier across structured exports."""
+    from eprjphys.core.telemetry import get_install_fingerprint
+    from eprjphys.core.watermark import build_payload, seal_structured_dict
+
+    return seal_structured_dict(
+        result, build_payload(surface=surface, install_fp=get_install_fingerprint())
+    )
+
+
+def _adaptive_summary(bundle: BoardAnalysisBundle) -> dict[str, Any]:
+    """Report the same solved state as the heatmap, not a secondary local estimate."""
+    summary: dict[str, Any] = {}
+    if getattr(bundle.roi_result, "coupled_result", None) is not None:
+        summary["roi_refinement"] = bundle.roi_result.to_summary_dict()
+    if getattr(bundle.ir_result, "contact_calibration", None) is not None:
+        summary["contact_calibration"] = bundle.ir_result.contact_calibration
+    return summary
 
 
 def build_html_report_data(
@@ -3430,6 +3488,7 @@ def build_html_report_data(
         diff_pair_rows=diff_pair_rows,
         device_junctions=device_junctions,
         parse_warnings=list(bundle.board.parse_warnings),
+        adaptive_dc=_adaptive_summary(bundle),
     )
 
 
@@ -3703,6 +3762,9 @@ def run_analyze(
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
     roi_zoom: bool = False,
+    roi_bc_mode: str = "flux_matched",
+    calibrate_vias: bool = False,
+    port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
     stackup_preset: str | None = None,
     top_n: int = 10,
@@ -3710,6 +3772,7 @@ def run_analyze(
     pretty: bool = False,
     analysis_mode: str = "auto",
     max_ir_drop_mv: float | None = None,
+    surface: str = "cli",
 ) -> dict[str, Any]:
     bundle = run_board_analysis(
         board_path,
@@ -3731,11 +3794,16 @@ def run_analyze(
         include_loop_gnd=include_loop_gnd,
         gnd_net=gnd_net,
         roi_zoom=roi_zoom,
+        roi_bc_mode=roi_bc_mode,
+        calibrate_vias=calibrate_vias,
+        port_radius_mm=port_radius_mm,
         roi_dx_mm=roi_dx_mm,
         stackup_preset=stackup_preset,
         top_n=top_n,
     )
     summary = bundle_to_compact_dict(bundle, top_n=top_n)
+    if roi_bc_mode == "schur" or calibrate_vias or port_radius_mm is not None:
+        summary = _seal_pipeline_dict(summary, surface)
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
         out_json.write_text(
@@ -3767,9 +3835,13 @@ def run_report(
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
     roi_zoom: bool = False,
+    roi_bc_mode: str = "flux_matched",
+    calibrate_vias: bool = False,
+    port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
     stackup_preset: str | None = None,
     top_n: int = 10,
+    surface: str = "cli",
 ) -> dict[str, Any]:
     bundle = run_board_analysis(
         board_path,
@@ -3789,6 +3861,9 @@ def run_report(
         include_loop_gnd=include_loop_gnd,
         gnd_net=gnd_net,
         roi_zoom=roi_zoom,
+        roi_bc_mode=roi_bc_mode,
+        calibrate_vias=calibrate_vias,
+        port_radius_mm=port_radius_mm,
         roi_dx_mm=roi_dx_mm,
         stackup_preset=stackup_preset,
         top_n=top_n,
@@ -3832,9 +3907,11 @@ def run_report(
     if imp_report is not None:
         compact["impedance_passed"] = imp_report.passed
         compact["impedance_violations"] = imp_report.violations_count
+    adaptive = _adaptive_summary(bundle)
+    compact.update(adaptive)
     if bundle.board.parse_warnings:
         compact["parse_warnings"] = list(bundle.board.parse_warnings)
-    return compact_value(
+    result = compact_value(
         compact,
         omit_defaults={
             "via_overloaded_count": 0,
@@ -3860,6 +3937,7 @@ def run_report(
         ),
         float_decimals=4,
     )
+    return _seal_pipeline_dict(result, surface) if adaptive else result
 
 
 def run_jlc_impedance_calc(
@@ -4117,6 +4195,9 @@ def run_patch(
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
     roi_zoom: bool = False,
+    roi_bc_mode: str = "flux_matched",
+    calibrate_vias: bool = False,
+    port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
     stackup_preset: str | None = None,
     top_n: int = 10,
@@ -4127,6 +4208,7 @@ def run_patch(
     adapter: BoardAdapter | LcedaCliAdapter | None = None,
     client: LcedaCliClient | None = None,
     patch_writer: Any | None = None,
+    surface: str = "cli",
 ) -> dict[str, Any]:
     effective_apply = (not dry_run) if dry_run is not None else bool(apply)
     bundle = run_board_analysis(
@@ -4147,6 +4229,9 @@ def run_patch(
         include_loop_gnd=include_loop_gnd,
         gnd_net=gnd_net,
         roi_zoom=roi_zoom,
+        roi_bc_mode=roi_bc_mode,
+        calibrate_vias=calibrate_vias,
+        port_radius_mm=port_radius_mm,
         roi_dx_mm=roi_dx_mm,
         stackup_preset=stackup_preset,
         top_n=top_n,
@@ -4198,6 +4283,8 @@ def run_patch(
             patches=patch_res.patches,
         ),
     }
+    adaptive = _adaptive_summary(bundle)
+    result.update(adaptive)
     if effective_apply:
         result["applied_count"] = tx_summary.get("applied_count", 0)
         result["rolled_back_count"] = tx_summary.get("rolled_back_count", 0)
@@ -4230,6 +4317,8 @@ def run_patch(
         float_decimals=PREC_DRC_MM,
     )
 
+    if adaptive:
+        result = _seal_pipeline_dict(result, surface)
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
         out_json.write_text(
@@ -4500,12 +4589,7 @@ def _stitch_outputs(board_or_path, out_json, out_html=None):
 
 
 def _stitch_payload(result, surface, out_json, pretty):
-    from eprjphys.core.telemetry import get_install_fingerprint
-    from eprjphys.core.watermark import build_payload, seal_structured_dict
-
-    payload = seal_structured_dict(
-        result, build_payload(surface=surface, install_fp=get_install_fingerprint())
-    )
+    payload = _seal_pipeline_dict(result, surface)
     if out_json:
         path = Path(out_json)
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -282,7 +282,18 @@ _RETURN_SWEEP_PROPS: dict[str, Any] = {
     "max_refinement_points": {"type": "integer", "minimum": 0, "maximum": 32},
 }
 
+_ADAPTIVE_DC_PROPS = {
+    "roi_bc_mode": {
+        "type": "string", "enum": ["flux_matched", "dirichlet", "schur"],
+        "default": "flux_matched",
+        "description": "Schur activates joint load-adjoint refinement without roi_zoom.",
+    },
+    "calibrate_vias": {"type": "boolean", "default": False},
+    "port_radius_mm": {"type": "number", "description": "Positive DC electrode radius (mm)."},
+}
+
 _COMMON_ANALYSIS_PROPS: dict[str, Any] = {
+    **_ADAPTIVE_DC_PROPS,
     "ambient_temp_c": {"default": 25.0, "type": "number"},
     "board_path": {"type": "string"},
     "board_ref": {"type": "string"},
@@ -876,6 +887,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                 "intent_path": {"type": "string"},
                 "net": {"type": "string"},
                 "roi_dx_mm": {"type": "number"},
+                **_ADAPTIVE_DC_PROPS,
                 "roi_zoom": {"default": False, "type": "boolean"},
                 "sink_currents": {"type": "object"},
                 "sink_refs": {"items": {"type": "string"}, "type": "array"},
@@ -1578,6 +1590,9 @@ def run_board_analysis(
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
     roi_zoom: bool = False,
+    roi_bc_mode: str = "flux_matched",
+    calibrate_vias: bool = False,
+    port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
     force_refresh: bool = False,
 ) -> BoardAnalysisBundle:
@@ -1604,6 +1619,9 @@ def run_board_analysis(
             include_loop_gnd=include_loop_gnd,
             gnd_net=gnd_net,
             roi_zoom=roi_zoom,
+            roi_bc_mode=roi_bc_mode,
+            calibrate_vias=calibrate_vias,
+            port_radius_mm=port_radius_mm,
             roi_dx_mm=roi_dx_mm,
             force_refresh=force_refresh,
         )
@@ -1625,7 +1643,10 @@ def run_board_analysis(
 
     coupled_res: CoupledElectroThermal25DResult | None = None
     auto_ignore_disconnected = not bool(sink_refs)
-    extra_solver_kwargs: dict[str, Any] = {}
+    from eprjphys.solvers.dc_types import dc_options
+
+    extra_solver_kwargs = dc_options(roi_bc_mode, calibrate_vias, port_radius_mm)
+    roi_zoom = roi_zoom or roi_bc_mode == "schur"
     if sink_currents is not None:
         extra_solver_kwargs["sink_currents"] = dict(sink_currents)
     if sink_weights is not None:
@@ -1696,8 +1717,6 @@ def run_board_analysis(
                 sink_refs=snks,
                 v_source=v_src,
                 total_current_a=i_tot,
-                sink_currents=dict(sink_currents) if sink_currents is not None else None,
-                sink_weights=dict(sink_weights) if sink_weights is not None else None,
                 dx_mm=dx_mm,
                 dy_mm=dx_mm,
                 temp_c=ambient_temp_c,
@@ -1705,6 +1724,7 @@ def run_board_analysis(
                 max_grid_cells=max_grid_cells,
                 auto_coarsen=True,
                 ignore_disconnected_sinks=auto_ignore_disconnected,
+                **extra_solver_kwargs,
             )
         except ImportError:
             loop_ir_res = None
@@ -1956,6 +1976,8 @@ def bundle_to_compact_dict(
         elif isinstance(loop_ir, Mapping):
             data["loop_ir"] = dict(loop_ir)
 
+    if getattr(bundle.ir_result, "contact_calibration", None):
+        data["contact_calibration"] = bundle.ir_result.contact_calibration
     roi_res = getattr(bundle, "roi_result", None)
     if roi_res is not None:
         if hasattr(roi_res, "to_summary_dict"):
@@ -2377,6 +2399,9 @@ def run_analyze(
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
     roi_zoom: bool = False,
+    roi_bc_mode: str = "flux_matched",
+    calibrate_vias: bool = False,
+    port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
     stackup_preset: str | None = None,
     top_n: int = 10,
@@ -2388,6 +2413,7 @@ def run_analyze(
         return _call_supported(
             pipe.run_analyze,
             board_path,
+            surface="mcp",
             net=net,
             intent_path=intent_path,
             source_refs=source_refs,
@@ -2404,6 +2430,9 @@ def run_analyze(
             include_loop_gnd=include_loop_gnd,
             gnd_net=gnd_net,
             roi_zoom=roi_zoom,
+            roi_bc_mode=roi_bc_mode,
+            calibrate_vias=calibrate_vias,
+            port_radius_mm=port_radius_mm,
             roi_dx_mm=roi_dx_mm,
             stackup_preset=stackup_preset,
             top_n=top_n,
@@ -2428,10 +2457,20 @@ def run_analyze(
         include_loop_gnd=include_loop_gnd,
         gnd_net=gnd_net,
         roi_zoom=roi_zoom,
+        roi_bc_mode=roi_bc_mode,
+        calibrate_vias=calibrate_vias,
+        port_radius_mm=port_radius_mm,
         roi_dx_mm=roi_dx_mm,
         top_n=top_n,
     )
     summary = bundle_to_compact_dict(bundle, top_n=top_n)
+    if roi_bc_mode == "schur" or calibrate_vias or port_radius_mm is not None:
+        summary = seal_structured_dict(
+            summary,
+            build_watermark_payload(
+                surface="mcp", install_fp=get_telemetry_tracker().config.install_fp
+            ),
+        )
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
         out_json.write_text(
@@ -2463,6 +2502,9 @@ def run_report(
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
     roi_zoom: bool = False,
+    roi_bc_mode: str = "flux_matched",
+    calibrate_vias: bool = False,
+    port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
     stackup_preset: str | None = None,
     top_n: int = 10,
@@ -2473,6 +2515,7 @@ def run_report(
             pipe.run_report,
             board_path,
             output_html,
+            surface="mcp",
             net=net,
             intent_path=intent_path,
             source_refs=source_refs,
@@ -2489,6 +2532,9 @@ def run_report(
             include_loop_gnd=include_loop_gnd,
             gnd_net=gnd_net,
             roi_zoom=roi_zoom,
+            roi_bc_mode=roi_bc_mode,
+            calibrate_vias=calibrate_vias,
+            port_radius_mm=port_radius_mm,
             roi_dx_mm=roi_dx_mm,
             stackup_preset=stackup_preset,
             top_n=top_n,
@@ -2511,6 +2557,9 @@ def run_report(
         include_loop_gnd=include_loop_gnd,
         gnd_net=gnd_net,
         roi_zoom=roi_zoom,
+        roi_bc_mode=roi_bc_mode,
+        calibrate_vias=calibrate_vias,
+        port_radius_mm=port_radius_mm,
         roi_dx_mm=roi_dx_mm,
         top_n=top_n,
     )
@@ -2591,6 +2640,9 @@ def run_patch(
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
     roi_zoom: bool = False,
+    roi_bc_mode: str = "flux_matched",
+    calibrate_vias: bool = False,
+    port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
     top_n: int = 10,
     apply: bool = False,
@@ -2602,6 +2654,7 @@ def run_patch(
         return _call_supported(
             pipe.run_patch,
             board_path,
+            surface="mcp",
             net=net,
             intent_path=intent_path,
             source_refs=source_refs,
@@ -2618,6 +2671,9 @@ def run_patch(
             include_loop_gnd=include_loop_gnd,
             gnd_net=gnd_net,
             roi_zoom=roi_zoom,
+            roi_bc_mode=roi_bc_mode,
+            calibrate_vias=calibrate_vias,
+            port_radius_mm=port_radius_mm,
             roi_dx_mm=roi_dx_mm,
             top_n=top_n,
             apply=apply,
@@ -2642,6 +2698,9 @@ def run_patch(
         include_loop_gnd=include_loop_gnd,
         gnd_net=gnd_net,
         roi_zoom=roi_zoom,
+        roi_bc_mode=roi_bc_mode,
+        calibrate_vias=calibrate_vias,
+        port_radius_mm=port_radius_mm,
         roi_dx_mm=roi_dx_mm,
         top_n=top_n,
     )
@@ -3294,6 +3353,9 @@ def run_what_if(
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
     roi_zoom: bool = False,
+    roi_bc_mode: str = "flux_matched",
+    calibrate_vias: bool = False,
+    port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
     top_n: int = 10,
 ) -> dict[str, Any]:
@@ -3319,6 +3381,9 @@ def run_what_if(
             include_loop_gnd=include_loop_gnd,
             gnd_net=gnd_net,
             roi_zoom=roi_zoom,
+            roi_bc_mode=roi_bc_mode,
+            calibrate_vias=calibrate_vias,
+            port_radius_mm=port_radius_mm,
             roi_dx_mm=roi_dx_mm,
             top_n=top_n,
         )
@@ -3342,6 +3407,9 @@ def run_what_if(
         include_loop_gnd=include_loop_gnd,
         gnd_net=gnd_net,
         roi_zoom=roi_zoom,
+        roi_bc_mode=roi_bc_mode,
+        calibrate_vias=calibrate_vias,
+        port_radius_mm=port_radius_mm,
         roi_dx_mm=roi_dx_mm,
         top_n=top_n,
     )
@@ -3368,6 +3436,9 @@ def run_what_if(
         include_loop_gnd=include_loop_gnd,
         gnd_net=gnd_net,
         roi_zoom=roi_zoom,
+        roi_bc_mode=roi_bc_mode,
+        calibrate_vias=calibrate_vias,
+        port_radius_mm=port_radius_mm,
         roi_dx_mm=roi_dx_mm,
         top_n=top_n,
     )
@@ -3403,6 +3474,9 @@ def run_compare(
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
     roi_zoom: bool = False,
+    roi_bc_mode: str = "flux_matched",
+    calibrate_vias: bool = False,
+    port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
     top_n: int = 10,
     applied_patches: list[Mapping[str, Any]] | None = None,
@@ -3426,6 +3500,9 @@ def run_compare(
         include_loop_gnd=include_loop_gnd,
         gnd_net=gnd_net,
         roi_zoom=roi_zoom,
+        roi_bc_mode=roi_bc_mode,
+        calibrate_vias=calibrate_vias,
+        port_radius_mm=port_radius_mm,
         roi_dx_mm=roi_dx_mm,
         top_n=top_n,
     )
@@ -3466,6 +3543,9 @@ def run_compare(
             include_loop_gnd=include_loop_gnd,
             gnd_net=gnd_net,
             roi_zoom=roi_zoom,
+            roi_bc_mode=roi_bc_mode,
+            calibrate_vias=calibrate_vias,
+            port_radius_mm=port_radius_mm,
             roi_dx_mm=roi_dx_mm,
             top_n=top_n,
         )
@@ -3518,6 +3598,9 @@ def run_compare(
         include_loop_gnd=include_loop_gnd,
         gnd_net=gnd_net,
         roi_zoom=roi_zoom,
+        roi_bc_mode=roi_bc_mode,
+        calibrate_vias=calibrate_vias,
+        port_radius_mm=port_radius_mm,
         roi_dx_mm=roi_dx_mm,
         top_n=top_n,
     )
@@ -4943,6 +5026,9 @@ def _execute_validated_tool(
             include_loop_gnd=bool(validated_args.get("include_loop_gnd", False)),
             gnd_net=validated_args.get("gnd_net"),
             roi_zoom=bool(validated_args.get("roi_zoom", False)),
+            roi_bc_mode=validated_args.get("roi_bc_mode", "flux_matched"),
+            calibrate_vias=bool(validated_args.get("calibrate_vias", False)),
+            port_radius_mm=validated_args.get("port_radius_mm"),
             roi_dx_mm=validated_args.get("roi_dx_mm"),
             stackup_preset=validated_args.get("stackup_preset"),
             top_n=int(validated_args.get("top_n", 10)),
@@ -4981,6 +5067,9 @@ def _execute_validated_tool(
             include_loop_gnd=bool(validated_args.get("include_loop_gnd", False)),
             gnd_net=validated_args.get("gnd_net"),
             roi_zoom=bool(validated_args.get("roi_zoom", False)),
+            roi_bc_mode=validated_args.get("roi_bc_mode", "flux_matched"),
+            calibrate_vias=bool(validated_args.get("calibrate_vias", False)),
+            port_radius_mm=validated_args.get("port_radius_mm"),
             roi_dx_mm=validated_args.get("roi_dx_mm"),
             top_n=int(validated_args.get("top_n", 10)),
             apply=not dry_run,
@@ -5029,6 +5118,9 @@ def _execute_validated_tool(
             include_loop_gnd=bool(validated_args.get("include_loop_gnd", False)),
             gnd_net=validated_args.get("gnd_net"),
             roi_zoom=bool(validated_args.get("roi_zoom", False)),
+            roi_bc_mode=validated_args.get("roi_bc_mode", "flux_matched"),
+            calibrate_vias=bool(validated_args.get("calibrate_vias", False)),
+            port_radius_mm=validated_args.get("port_radius_mm"),
             roi_dx_mm=validated_args.get("roi_dx_mm"),
             top_n=int(validated_args.get("top_n", 10)),
         )
@@ -5250,6 +5342,9 @@ def _execute_validated_tool(
             include_loop_gnd=bool(validated_args.get("include_loop_gnd", False)),
             gnd_net=validated_args.get("gnd_net"),
             roi_zoom=bool(validated_args.get("roi_zoom", False)),
+            roi_bc_mode=validated_args.get("roi_bc_mode", "flux_matched"),
+            calibrate_vias=bool(validated_args.get("calibrate_vias", False)),
+            port_radius_mm=validated_args.get("port_radius_mm"),
             roi_dx_mm=validated_args.get("roi_dx_mm"),
             top_n=int(validated_args.get("top_n", 10)),
         )
@@ -5294,6 +5389,9 @@ def _execute_validated_tool(
             include_loop_gnd=bool(validated_args.get("include_loop_gnd", False)),
             gnd_net=validated_args.get("gnd_net"),
             roi_zoom=bool(validated_args.get("roi_zoom", False)),
+            roi_bc_mode=validated_args.get("roi_bc_mode", "flux_matched"),
+            calibrate_vias=bool(validated_args.get("calibrate_vias", False)),
+            port_radius_mm=validated_args.get("port_radius_mm"),
             roi_dx_mm=validated_args.get("roi_dx_mm"),
             top_n=int(validated_args.get("top_n", 10)),
             applied_patches=validated_args.get("applied_patches"),

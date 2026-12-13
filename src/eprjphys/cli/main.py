@@ -934,6 +934,19 @@ def _add_analysis_args(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Optional fine grid spacing (mm) for hotspot ROI zoom-in refinement.",
     )
+
+    parser.add_argument(
+        "--roi-bc-mode", choices=("flux_matched", "dirichlet", "schur"), default="flux_matched",
+        help="Schur enables joint load-adjoint refinement; one-way modes require --roi-zoom.",
+    )
+    parser.add_argument(
+        "--calibrate-vias", action="store_true",
+        help="Use passive log self-response calibration on intact via contacts.",
+    )
+    parser.add_argument(
+        "--port-radius-mm", type=float, default=None,
+        help="Physical circular electrode radius for DC port calibration (mm).",
+    )
     parser.add_argument(
         "--stackup-preset",
         type=str,
@@ -2335,6 +2348,9 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             include_loop_gnd=args.include_loop_gnd,
             gnd_net=args.gnd_net,
             roi_zoom=args.roi_zoom,
+            roi_bc_mode=args.roi_bc_mode,
+            calibrate_vias=args.calibrate_vias,
+            port_radius_mm=args.port_radius_mm,
             roi_dx_mm=args.roi_dx_mm,
             stackup_preset=args.stackup_preset,
             top_n=args.top_n,
@@ -2485,6 +2501,9 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             include_loop_gnd=args.include_loop_gnd,
             gnd_net=args.gnd_net,
             roi_zoom=args.roi_zoom,
+            roi_bc_mode=args.roi_bc_mode,
+            calibrate_vias=args.calibrate_vias,
+            port_radius_mm=args.port_radius_mm,
             roi_dx_mm=args.roi_dx_mm,
             stackup_preset=args.stackup_preset,
             top_n=args.top_n,
@@ -2507,6 +2526,9 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             include_loop_gnd=args.include_loop_gnd,
             gnd_net=args.gnd_net,
             roi_zoom=args.roi_zoom,
+            roi_bc_mode=args.roi_bc_mode,
+            calibrate_vias=args.calibrate_vias,
+            port_radius_mm=args.port_radius_mm,
             roi_dx_mm=args.roi_dx_mm,
             stackup_preset=args.stackup_preset,
             top_n=args.top_n,

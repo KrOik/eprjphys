@@ -33,6 +33,7 @@ from eprjphys.solvers.dc_ir_25d import (
     solve_dc_ir_from_board,
     solve_roi_refined_ir,
 )
+from eprjphys.solvers.dc_types import ContactCalibration, CoupledRoiConfig, RoiBcMode
 from eprjphys.solvers.field_operator import branch_terms
 from eprjphys.solvers.mesh_25d import BoardDiscretization
 from eprjphys.solvers.via_check import ViaCheckReport, check_via_currents, via_barrel_area_m2
@@ -1666,6 +1667,8 @@ def solve_coupled_electro_thermal_25d(
     solver: str = "auto",
     ignore_disconnected_sinks: bool = False,
     use_cache: bool = True,
+    coupled_roi: CoupledRoiConfig | None = None,
+    contact_calibration: ContactCalibration | None = None,
 ) -> CoupledElectroThermal25DResult:
     """Bidirectionally couple 2.5D DC IR-Drop Joule heating and 2.5D anisotropic thermal FVM.
 
@@ -1757,7 +1760,9 @@ def solve_coupled_electro_thermal_25d(
 
     for step in range(1, max_iter + 1):
         if ir_model is not None and th_model is not None:
-            ir_res = ir_model.solve_with_temperature(temp_field)
+            ir_res = ir_model.solve_with_temperature(
+                temp_field, coupled_roi=coupled_roi, contact_calibration=contact_calibration,
+            )
             th_res = th_model.solve_with_joule(
                 joule_power_map_w=ir_res.joule_power_map_w,
                 initial_temp_c=temp_field if isinstance(temp_field, np.ndarray) else None,
@@ -1778,6 +1783,7 @@ def solve_coupled_electro_thermal_25d(
                 auto_coarsen=auto_coarsen if step == 1 else False,
                 solver=solver,
                 ignore_disconnected_sinks=ignore_disconnected_sinks,
+                coupled_roi=coupled_roi, contact_calibration=contact_calibration,
             )
             if step == 1:
                 actual_dx_mm = ir_res.dx_mm
@@ -2032,9 +2038,13 @@ def solve_coupled_electro_thermal_from_board(
     solver: str = "auto",
     ignore_disconnected_sinks: bool = False,
     use_cache: bool = True,
+    coupled_roi: CoupledRoiConfig | None = None,
+    contact_calibration: ContactCalibration | None = None,
     discretization: BoardDiscretization | None = None,
     refine_hotspots: bool = False,
     roi_dx_mm: float | None = None,
+    roi_bc_mode: RoiBcMode = "flux_matched",
+    max_rois: int = 3,
 ) -> CoupledElectroThermal25DResult:
     """Run bidirectionally coupled 2.5D electro-thermal solve directly on a BoardGeometry.
 
@@ -2049,6 +2059,8 @@ def solve_coupled_electro_thermal_from_board(
     if max_iter <= 0:
         raise ValueError("max_iter must be positive.")
 
+    if refine_hotspots and roi_bc_mode != "schur" and not coupled_roi and contact_calibration:
+        raise ValueError("Calibrated ROI requires roi_bc_mode='schur'.")
     # Pull rail defaults from intent if provided and caller left kwargs unset.
     eff_source_refs = list(source_refs)
     eff_sink_refs = list(sink_refs)
@@ -2106,7 +2118,13 @@ def solve_coupled_electro_thermal_from_board(
             solver=solver,
             ignore_disconnected_sinks=ignore_disconnected_sinks,
         )
-        ir_cold = ir_model.solve_with_temperature(temp_c=ambient_temp_c)
+        if roi_bc_mode == "schur" and coupled_roi is None:
+            coupled_roi = CoupledRoiConfig.from_spacing(
+                ir_model.dx_mm, ir_model.dy_mm, roi_dx_mm, max_rois=max_rois,
+            )
+        ir_cold = ir_model.solve_with_temperature(
+            temp_c=ambient_temp_c, coupled_roi=coupled_roi, contact_calibration=contact_calibration,
+        )
     else:
         ir_cold = solve_dc_ir_from_board(
             board=board,
@@ -2130,7 +2148,13 @@ def solve_coupled_electro_thermal_from_board(
             auto_coarsen=auto_coarsen,
             solver=solver,
             ignore_disconnected_sinks=ignore_disconnected_sinks,
+            roi_bc_mode=roi_bc_mode, roi_dx_mm=roi_dx_mm, max_rois=max_rois,
+            coupled_roi=coupled_roi, contact_calibration=contact_calibration,
         )
+        if roi_bc_mode == "schur" and coupled_roi is None:
+            coupled_roi = CoupledRoiConfig.from_spacing(
+                ir_cold.dx_mm, ir_cold.dy_mm, roi_dx_mm, max_rois=max_rois,
+            )
 
     grid_bounds = (
         float(ir_cold.x_coords_mm[0] - 0.5 * ir_cold.dx_mm),
@@ -2200,7 +2224,7 @@ def solve_coupled_electro_thermal_from_board(
     )
 
     def _maybe_attach_roi(ir_final: DcIr25DResult, t_final: np.ndarray) -> None:
-        if not refine_hotspots:
+        if not refine_hotspots or coupled_roi is not None:
             return
         ir_final.roi_refinement = solve_roi_refined_ir(
             board=board,
@@ -2217,6 +2241,8 @@ def solve_coupled_electro_thermal_from_board(
             dx_coarse_mm=ir_final.dx_mm,
             dy_coarse_mm=ir_final.dy_mm,
             dx_fine_mm=roi_dx_mm,
+            bc_mode=roi_bc_mode,
+            max_rois=max_rois,
             temp_c=t_final,
             default_board_thickness_mm=default_board_thickness_mm,
             top_n_hotspots=top_n_hotspots,
@@ -2238,7 +2264,9 @@ def solve_coupled_electro_thermal_from_board(
         if step == 1:
             ir_res = ir_cold
         elif ir_model is not None:
-            ir_res = ir_model.solve_with_temperature(temp_c=temp_field)
+            ir_res = ir_model.solve_with_temperature(
+                temp_c=temp_field, coupled_roi=coupled_roi, contact_calibration=contact_calibration,
+            )
         else:
             ir_res = solve_dc_ir_from_board(
                 discretization=discretization,
@@ -2262,6 +2290,7 @@ def solve_coupled_electro_thermal_from_board(
                 auto_coarsen=False,
                 solver=solver,
                 ignore_disconnected_sinks=ignore_disconnected_sinks,
+                coupled_roi=coupled_roi, contact_calibration=contact_calibration,
             )
 
         if th_model is not None:
