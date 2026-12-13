@@ -114,10 +114,19 @@ def _candidate(network, crossing, pours, obstacles, board):
     if len(covered) < 2 or crossing.ref_layer not in covered:
         raise ValueError("insufficient_ground_contacts")
     if obstacles.blocks_point(pt, gnd, mesh.layer_names) or any(
-        math.hypot(v.x_mm - x, v.y_mm - y) < 0.3 + v.pad_mm / 2 for v in board.vias
+        math.hypot(v.x_mm - x, v.y_mm - y) < (crossing.candidate_pad_mm + v.pad_mm) / 2
+        for v in board.vias
     ):
         raise ValueError("candidate_obstructed")
-    spec = ViaSpec(x, y, 0.3, covered[0], covered[-1], pad_mm=0.6, net=gnd)
+    spec = ViaSpec(
+        x,
+        y,
+        crossing.candidate_drill_mm,
+        covered[0],
+        covered[-1],
+        pad_mm=crossing.candidate_pad_mm,
+        net=gnd,
+    )
     mask = mesh.copper_mask.copy()
     for li, name in enumerate(mesh.layer_names):
         if name not in covered:
@@ -235,7 +244,12 @@ def solve_image_ports(
             result.update(
                 status="compared",
                 after=after,
-                via={"net": gnd, "layers": covered, "drill_mm": 0.3, "pad_mm": 0.6},
+                via={
+                    "net": gnd,
+                    "layers": covered,
+                    "drill_mm": crossing.candidate_drill_mm,
+                    "pad_mm": crossing.candidate_pad_mm,
+                },
                 saved_loop_nh=before["loop_nh"] - after["loop_nh"],
                 saved_transfer_mohm=before["transfer_mohm"] - after["transfer_mohm"],
             )

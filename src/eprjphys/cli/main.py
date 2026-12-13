@@ -315,6 +315,8 @@ def _cmd_impedance(
     auto_detect_stackup: bool = True,
     include_soldermask: bool = True,
     detect_cpwg: bool = True,
+    solver: str = "formula",
+    include_fab_band: bool = False,
     out_json: Path | None = None,
     pretty: bool = False,
 ) -> dict[str, Any]:
@@ -330,6 +332,8 @@ def _cmd_impedance(
         auto_detect_stackup=auto_detect_stackup,
         include_soldermask=include_soldermask,
         detect_cpwg=detect_cpwg,
+        solver=solver,
+        include_fab_band=include_fab_band,
         out_json=out_json,
         pretty=pretty,
     )
@@ -972,7 +976,11 @@ _LEGACY_ACTION_ATTR: dict[str, str] = {
 
 # Canonical (domain, action) -> internal legacy command path used by the dispatcher.
 _INTERNAL_COMMAND: dict[tuple[str, str], tuple[str, ...]] = {
-    cmd.cli_path: (cmd.legacy_cli[0] if cmd.legacy_cli else (cmd.action,))
+    cmd.cli_path: (
+        cmd.legacy_cli[0]
+        if cmd.legacy_cli and cmd.legacy_cli[0][0] not in naming.DOMAINS
+        else (cmd.action,)
+    )
     for cmd in naming.iter_cli_commands()
 }
 
@@ -1182,6 +1190,32 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_pretty_arg(scan_p)
 
+    for domain, action in (("signal", "coverage"), ("remedy", "stitch")):
+        cmd = next(c for c in naming.COMMANDS if c.cli_path == (domain, action))
+        sp = dom[domain].add_parser(action, help=cmd.summary, description=cmd.summary)
+        sp.add_argument("board", type=Path)
+        sp.add_argument("--ground-nets", help="Comma-separated reference nets")
+        sp.add_argument("--nets", help="Comma-separated target nets")
+        sp.add_argument(
+            "--scope", choices=("all_non_ground", "high_speed_only"), default="all_non_ground"
+        )
+        sp.add_argument("--pixel-mm", type=float, default=0.1)
+        sp.add_argument("--target-distance-mm", "--return-mm", type=float, default=1.5)
+        sp.add_argument("--ground-mm", type=float, default=3.0)
+        sp.add_argument("--power-mm", type=float, default=10.0)
+        sp.add_argument("--f-max-mhz", type=float)
+        sp.add_argument("--rise-time-ns", type=float)
+        sp.add_argument("--out-json", type=Path)
+        sp.add_argument("--out-html", type=Path)
+        _add_pretty_arg(sp)
+        if action == "stitch":
+            sp.add_argument("--steps", default="pad,power,return,ground")
+            sp.add_argument("--with-physics", action="store_true")
+            sp.add_argument("--intent", type=Path)
+            sp.add_argument("--apply", action="store_true", help="Write via native LC EDA and DRC")
+        else:
+            sp.add_argument("--include-fields", action="store_true")
+
     imp_p = dom["signal"].add_parser(
         "impedance",
         help=(
@@ -1292,12 +1326,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         default=None,
         help=(
-            "Optional explicit topology for standalone JLC calculator "
-            "(microstrip|stripline|cpwg)."
+            "Optional explicit topology for standalone JLC calculator (microstrip|stripline|cpwg)."
         ),
     )
     imp_p.add_argument("--top-n", type=int, default=20, help="Top-N worst checks to report.")
     imp_p.add_argument("--out-json", type=Path, default=None, help="Optional JSON output path.")
+    imp_p.add_argument("--solver", choices=["formula", "auto", "field_2d"], default="formula")
+    imp_p.add_argument("--include-fab-band", action="store_true")
     _add_pretty_arg(imp_p)
 
     for domain, action, summary in (
@@ -1318,6 +1353,13 @@ def build_parser() -> argparse.ArgumentParser:
         study.add_argument("--out-json", type=Path, help="Save the signed preview as JSON.")
         _add_pretty_arg(study)
 
+    from eprjphys.cli.integrity import register
+
+    register(dom)
+
+    from eprjphys.cli.board_studies import register_studies
+
+    register_studies(dom)
     gnd_p = dom["signal"].add_parser(
         "gndnoise",
         help=(
@@ -2114,6 +2156,46 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
+    if args.command in ("coverage", "stitch"):
+        from eprjphys.pipeline import run_remedy_stitch, run_signal_coverage
+
+        kwargs = {
+            k: getattr(args, k)
+            for k in (
+                "scope",
+                "pixel_mm",
+                "target_distance_mm",
+                "ground_mm",
+                "power_mm",
+                "f_max_mhz",
+                "rise_time_ns",
+                "out_json",
+            )
+        }
+        for k in ("ground_nets", "nets"):
+            if getattr(args, k):
+                kwargs[k] = [n.strip() for n in getattr(args, k).split(",") if n.strip()]
+        if args.command == "coverage":
+            result = run_signal_coverage(
+                args.board,
+                pretty=pretty,
+                out_html=args.out_html,
+                include_fields=args.include_fields,
+                **kwargs,
+            )
+        else:
+            result = run_remedy_stitch(
+                args.board,
+                pretty=pretty,
+                out_html=args.out_html,
+                steps=args.steps,
+                with_physics=args.with_physics,
+                apply=args.apply,
+                intent_path=args.intent,
+                **kwargs,
+            )
+        print(dumps_canonical(result, pretty=pretty))
+        return 0 if result["ok"] else 1
     if args.domain == "hallmark":
         return _cmd_hallmark(args, pretty=pretty)
     if args.domain == "telemetry":
@@ -2284,7 +2366,8 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             )
         nets_list = _parse_csv_refs(args.nets) if args.nets is not None else None
         result = run_shared(
-            "eprjphys_signal_impedance", _cmd_impedance,
+            "eprjphys_signal_impedance",
+            _cmd_impedance,
             args.board,
             nets=nets_list,
             default_er=args.er,
@@ -2296,11 +2379,18 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             auto_detect_stackup=not bool(args.no_auto_stackup),
             include_soldermask=not bool(args.no_soldermask),
             detect_cpwg=not bool(args.no_cpwg),
+            solver=args.solver,
+            include_fab_band=args.include_fab_band,
             out_json=args.out_json,
             pretty=pretty,
         )
         print(dumps_canonical(result, pretty=pretty))
         return 0
+    for study in naming.BOARD_STUDIES:
+        if args.command == study.action:
+            from eprjphys.cli.board_studies import run
+
+            return run(args, study, dumps_canonical, pretty)
     if args.command in {"viastudy", "loopstudy"}:
         config = json.loads(args.config.read_text(encoding="utf-8-sig")) if args.config else {}
         result = mcp_server_mod.run_field_preview(
@@ -2317,6 +2407,10 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             args.out_json.write_text(rendered + "\n", encoding="utf-8")
         print(rendered)
         return 0 if result["ok"] else 1
+    from eprjphys.cli.integrity import ACTIONS, dispatch
+
+    if args.command in ACTIONS:
+        return dispatch(args)
     if args.command == "gndnoise":
         result = mcp_server_mod.run_gnd_noise(
             args.board,

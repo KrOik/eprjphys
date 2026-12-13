@@ -22,7 +22,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from shapely import STRtree, make_valid, prepare
+from shapely import STRtree, linestrings, make_valid, points, prepare
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
 
@@ -286,7 +286,7 @@ class _BoardSpatialIndex:
             default=0.0,
         )
         self._via_tree: STRtree | None = (
-            STRtree([Point(v.x_mm, v.y_mm) for v in self._vias]) if self._vias else None
+            STRtree(points([(v.x_mm, v.y_mm) for v in self._vias])) if self._vias else None
         )
 
         # Keepouts indexed per layer (plus a shared global-layer keepout tree).
@@ -321,13 +321,15 @@ class _BoardSpatialIndex:
         tr_lines_by_net_layer: dict[tuple[str, str], list[LineString]] = defaultdict(list)
 
         hs_net_cache: dict[str, bool] = {}
-        for tr in board.traces:
-            if (
-                abs(tr.start_mm[0] - tr.end_mm[0]) <= 1.0e-7
-                and abs(tr.start_mm[1] - tr.end_mm[1]) <= 1.0e-7
-            ):
-                continue
-            line = LineString([tr.start_mm, tr.end_mm])
+        # Create GEOS segments in batches, keeping the original IR order for tree hits.
+        usable = [
+            tr
+            for tr in board.traces
+            if abs(tr.start_mm[0] - tr.end_mm[0]) > 1e-7
+            or abs(tr.start_mm[1] - tr.end_mm[1]) > 1e-7
+        ]
+        segments = linestrings([(tr.start_mm, tr.end_mm) for tr in usable]) if usable else []
+        for tr, line in zip(usable, segments, strict=True):
             hw = max(tr.width_mm / 2.0, 1.0e-4)
             layer = tr.layer
             tr_lines[layer].append(line)
@@ -531,8 +533,7 @@ class _BoardSpatialIndex:
         tr_tree = self._tr_trees.get(layer)
         if tr_tree is not None:
             max_hw = self._tr_max_hw[layer]
-            search = geom.buffer(max_hw) if max_hw > 0.0 else geom
-            hits = tr_tree.query(search)
+            hits = tr_tree.query(geom, predicate="dwithin", distance=max_hw + 1e-9)
             if len(hits) > 0:
                 lines = self._tr_lines[layer]
                 nets = self._tr_nets[layer]
@@ -563,8 +564,9 @@ class _BoardSpatialIndex:
 
         # 3. Foreign vias spanning `layer`.
         if not skip_vias and self._via_tree is not None:
-            search = geom.buffer(self._max_via_half_pad)
-            hits = self._via_tree.query(search)
+            hits = self._via_tree.query(
+                geom, predicate="dwithin", distance=self._max_via_half_pad + 1e-9
+            )
             if len(hits) > 0:
                 for idx in hits:
                     i = int(idx)
@@ -572,7 +574,7 @@ class _BoardSpatialIndex:
                     if are_same_assigned_net(via.net, target_net) or not self._via_spans(i, layer):
                         continue
                     half_pad = max(via.pad_mm / 2.0, 1.0e-4)
-                    if geom.distance(Point(via.x_mm, via.y_mm)) <= half_pad + 1.0e-9:
+                    if geom.distance(self._via_tree.geometries[i]) <= half_pad + 1.0e-9:
                         return True
 
         return False
@@ -654,11 +656,11 @@ class _BoardSpatialIndex:
 
         tr_tree = self._tr_trees.get(layer)
         if tr_tree is not None:
-            search = pt.buffer(self._tr_max_hw[layer])
+            radius = self._tr_max_hw[layer] + 1e-9
             lines = self._tr_lines[layer]
             nets = self._tr_nets[layer]
             hws = self._tr_half_w[layer]
-            for idx in tr_tree.query(search):
+            for idx in tr_tree.query(pt, predicate="dwithin", distance=radius):
                 i = int(idx)
                 if are_same_assigned_net(nets[i], net) and pt.distance(lines[i]) <= hws[i] + 1.0e-9:
                     return True
@@ -1429,6 +1431,7 @@ def generate_additive_patches(
                         "end_layer": all_copper_layers[-1],
                         "signal_net": cr.net,
                         "crossing_kind": cr.kind.value,
+                        "stitch_role": "split_crossing",
                         "rc_score": chosen_meta.get("rc_score", 0.0),
                         "dual_layer_copper": bool(chosen_meta.get("dual_layer_copper", False)),
                         "est_loop_inductance_nh": est_l_nh,
@@ -1463,3 +1466,82 @@ def generate_additive_patches(
             )
 
     return PatchGenerationResult(patches=patches, downgrade_advice=downgrades)
+
+
+def signal_patches(board, study, constraints=None):
+    """Read-only SI candidates. Keep clearance and both copper contacts mandatory."""
+    cfg = constraints or PatchConstraints()
+    index = _BoardSpatialIndex(board)
+    patches = []
+    occupied = []
+    layers = [layer.name for layer in board.copper_layers()]
+    ground = next((n for n, v in board.nets.items() if v.is_ground), None)
+    for row in study.get("single_ended", []):
+        target = row.get("suggested_width_mm")
+        if (
+            not target
+            or row["passed"]
+            or not row.get("accuracy", {}).get("level", "").startswith("field_2d")
+        ):
+            continue
+        trace = index.find_nearest_trace(row["net"], row["layer"], *row["worst_point_mm"])
+        if not trace or not trace.width_mm < target <= cfg.max_trace_width_mm:
+            continue
+        if _check_widen_trace_free_space(index, trace, target, cfg)[0]:
+            patches.append(
+                AdditivePatch(
+                    f"si_width_{len(patches)}",
+                    PatchKind.WIDEN_TRACE,
+                    trace.net,
+                    trace.layer,
+                    dict(
+                        start_mm=trace.start_mm,
+                        end_mm=trace.end_mm,
+                        original_width_mm=trace.width_mm,
+                        target_width_mm=target,
+                    ),
+                    "High field-solved impedance. Recheck impedance and coupling after widening.",
+                )
+            )
+    for row in study.get("segments", []):
+        if (
+            not ground
+            or not row["warning"]
+            or len(layers) < 2
+            or len(occupied) >= cfg.max_patches_per_kind
+        ):
+            continue
+        anchor = tuple((a + b) / 2 for a, b in zip(row["start_mm"], row["end_mm"], strict=True))
+        chosen, meta, _ = _select_best_via_candidate(
+            index,
+            candidates=list(_ring_candidates(anchor, (0.5, 0.9, 1.3))),
+            anchor_mm=anchor,
+            net=ground,
+            pad_mm=cfg.stitching_via_pad_mm,
+            check_layers=layers,
+            connect_layers=[layers[0], layers[-1]],
+            constraints=cfg,
+            placed_vias=occupied,
+            kind=PatchKind.ADD_STITCHING_VIA,
+        )
+        if chosen and meta.get("dual_layer_copper"):
+            occupied.append((*chosen, cfg.stitching_via_pad_mm))
+            patches.append(
+                AdditivePatch(
+                    f"si_stitch_{len(patches)}",
+                    PatchKind.ADD_STITCHING_VIA,
+                    ground,
+                    layers[0],
+                    dict(
+                        x_mm=chosen[0],
+                        y_mm=chosen[1],
+                        drill_mm=cfg.stitching_via_drill_mm,
+                        pad_mm=cfg.stitching_via_pad_mm,
+                        start_layer=layers[0],
+                        end_layer=layers[-1],
+                        signal_net=row["victim"],
+                    ),
+                    "Increase separation first. Evaluate this ground stitch.",
+                )
+            )
+    return [p.to_compact_dict(include_rationale=True) for p in patches]

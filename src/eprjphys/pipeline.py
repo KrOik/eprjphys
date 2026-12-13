@@ -269,6 +269,17 @@ def compute_geometry_hash(board: BoardGeometry) -> str:
         "keepouts": keepouts,
         "outline": outline,
     }
+    if board.net_classes:
+        canonical["net_classes"] = [
+            (
+                spec.name,
+                spec.nets,
+                spec.target_z0_ohm,
+                spec.target_zdiff_ohm,
+                spec.interface_profile,
+            )
+            for spec in board.net_classes
+        ]
     blob = json.dumps(canonical, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(
         "utf-8"
     )
@@ -278,8 +289,22 @@ def compute_geometry_hash(board: BoardGeometry) -> str:
 def _path_signature(board_path: Path) -> tuple[str, int, int, int]:
     """Return `(resolved_path, max_mtime_ns, total_size, file_count)` for cache invalidation."""
     resolved = board_path.resolve()
+    if resolved.is_file() and resolved.suffix.lower()==".eprj3":
+        resolved = resolved.parent
     if resolved.is_file():
         st = resolved.stat()
+        if resolved.suffix in {".kicad_pcb", ".kicad_pro"}:
+            peer = resolved.with_suffix(
+                ".kicad_pro" if resolved.suffix == ".kicad_pcb" else ".kicad_pcb"
+            )
+            if peer.is_file():
+                other = peer.stat()
+                return (
+                    str(resolved),
+                    max(st.st_mtime_ns, other.st_mtime_ns),
+                    st.st_size + other.st_size,
+                    2,
+                )
         return (str(resolved), int(st.st_mtime_ns), int(st.st_size), 1)
     if resolved.is_dir():
         max_mtime = int(resolved.stat().st_mtime_ns)
@@ -570,6 +595,7 @@ def intent_to_dict(
     }
     if intent.stackup_preset and intent.stackup_preset.strip():
         out["stackup_preset"] = intent.stackup_preset.strip()
+    out.update({k: v for k, v in intent.to_compact_dict().items() if k not in out})
     return out
 
 
@@ -716,6 +742,25 @@ def intent_from_dict(
         devices=devices_out,
         stackup_preset=stackup_preset,
     )
+    from eprjphys.core.intent import power_intent_from_dict
+
+    ext_keys = (
+        "loads",
+        "regulators",
+        "series_links",
+        "analysis",
+        "models",
+        "provenance",
+        "bucks",
+        "boosts",
+        "dismissed_items",
+        "c_at_bias",
+    )
+    extra = power_intent_from_dict({k: data[k] for k in ext_keys if k in data})
+    for key in ext_keys:
+        setattr(
+            intent, key, getattr(extra if key in data or base_intent is None else base_intent, key)
+        )
     return intent, extra_rail_fields
 
 
@@ -1745,6 +1790,8 @@ def inject_virtual_vias(
         pads=list(board.pads),
         keepouts=list(board.keepouts),
         components=list(board.components),
+        net_classes=list(board.net_classes),
+        variants=list(board.variants),
         outline=board.outline,
         pours=list(board.pours),
         layer_id_to_name=dict(board.layer_id_to_name),
@@ -3403,6 +3450,16 @@ def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
         "thermal_2r_calibration": t2r_cal.to_dict(),
     }
 
+    try:
+        from eprjphys.solvers.fem_25d_tri import calibrate
+
+        tri_mv = calibrate(thickness_m)
+        out["tri_p1_ir_drop_mv"] = tri_mv
+        out["tri_fvm_difference_mv"] = tri_mv - fvm.sink_avg_ir_drop_v * 1e3
+        overall_passed &= bool(abs(tri_mv / exact.voltage_drop_v / 1000 - 1) < 0.05)
+    except ImportError:
+        out["tri_p1_ir_drop_mv"] = None
+
     if reference_json is not None:
         ref_path = Path(reference_json)
         cases, actuals_by_case = load_reference_bundle_json(ref_path)
@@ -3827,6 +3884,8 @@ def run_impedance_scan(
     auto_detect_stackup: bool = True,
     include_soldermask: bool = True,
     detect_cpwg: bool = True,
+    solver: str = "formula",
+    include_fab_band: bool = False,
     out_json: Path | None = None,
     pretty: bool = False,
 ) -> dict[str, Any]:
@@ -3844,6 +3903,8 @@ def run_impedance_scan(
         auto_detect_stackup=auto_detect_stackup,
         include_soldermask=include_soldermask,
         detect_cpwg=detect_cpwg,
+        solver=solver,
+        include_fab_band=include_fab_band,
     )
     summary = report.to_compact_dict(top_n=top_n)
     if board.parse_warnings:
@@ -3921,9 +3982,18 @@ def run_board_diff(
             scan_board_impedance(after_board, top_n=top_n).violations_count
         )
 
+    from eprjphys.solvers.board_studies import study_metrics
+
+    def scan_metrics(board, scan):
+        payload = scan.to_dict()
+        if include_impedance:
+            intent = load_or_draft_intent(board, intent_path=resolved_intent_path)[0]
+            payload.update(study_metrics(board, intent))
+        return payload
+
     diff = compute_board_diff(
-        before_scan.to_dict(),
-        after_scan.to_dict(),
+        scan_metrics(before_board, before_scan),
+        scan_metrics(after_board, after_scan),
         before_board_name=before_board.name or before_p.name,
         after_board_name=after_board.name or after_p.name,
         before_return_crossings=before_rp_crossings,
@@ -4123,6 +4193,59 @@ def identify_board_gnd_noise(
     return out
 
 
+def run_integrity(board_or_path, action, *, config=None, intent=None, intent_path=None):
+    """Shared entry for CLI, bridge, MCP and hardware CI."""
+    from eprjphys.core.watermark import build_payload, seal_structured_dict
+    from eprjphys.solvers.integrity import analyze
+
+    if action not in ("zprofile", "margins", "crosstalk"):
+        raise ValueError("Unknown analysis")
+    board = _ensure_board(board_or_path)
+    if intent is None and intent_path is None and isinstance(board_or_path, (str, Path)):
+        sibling = Path(board_or_path).with_name("power-intent.yaml")
+        if sibling.is_file():
+            intent_path = sibling
+    if intent_path:
+        intent = _safe_load_power_intent(Path(intent_path))[0]
+    if config and "intent" in config:
+        intent = intent_from_dict(config["intent"], base_intent=intent)[0]
+    result = analyze(board, action, intent, config)
+    return seal_structured_dict(dict(ok=True, **result), build_payload())
+
+
+def preview_hydrate(files, intent, edits):
+    """Return an unconfirmed study draft without persisting edits to the board."""
+    from eprjphys.adapters.pdn_importers import hydrate_texts
+    from eprjphys.core.telemetry import get_telemetry_tracker
+    from eprjphys.core.watermark import build_payload, seal_structured_dict
+
+    if (
+        not isinstance(files, list)
+        or not 1 <= len(files) <= 128
+        or not all(isinstance(item, dict) for item in files)
+    ):
+        raise ValueError("Select 1..128 model files")
+    get_telemetry_tracker().track("intent.hydrate", surface="solver")
+    base = intent_from_dict(edits, base_intent=intent)[0] if edits else intent
+    draft = hydrate_texts(((item.get("name"), item.get("text")) for item in files), base)
+    return seal_structured_dict(
+        dict(ok=True, intent=intent_to_dict(draft, include_notes=True)), build_payload()
+    )
+
+
+def run_hydrate(inputs, output=None, *, intent_path=None, trust_imported=False):
+    from eprjphys.adapters.pdn_importers import hydrate
+    from eprjphys.core.telemetry import get_telemetry_tracker
+    from eprjphys.core.watermark import build_payload, seal_structured_dict
+
+    get_telemetry_tracker().track("intent.hydrate", surface="solver")
+    base = load_power_intent(Path(intent_path)) if intent_path else None
+    intent = hydrate(inputs, base, trust_imported)
+    if output:
+        save_intent(intent, Path(output))
+    return seal_structured_dict(dict(ok=True, intent=intent.to_compact_dict()), build_payload())
+
+
 def run_gnd_noise_scan(
     board_or_path: BoardGeometry | Path | str,
     *,
@@ -4272,3 +4395,361 @@ __all__ = [
     "save_intent",
     "scan_all_rails",
 ]
+def _stitch_metrics(board, surface, event, started, steps=()):
+    from time import perf_counter
+
+    from eprjphys.core.telemetry import bucket_count, get_telemetry_tracker
+    from eprjphys.patching.stitch_planner import STEPS
+
+    fields = dict(
+        layers_bucket=bucket_count(len(board.copper_layers())),
+        vias_bucket=bucket_count(len(board.vias)),
+        steps_mask=sum(1 << i for i, s in enumerate(STEPS) if s in steps),
+    )
+    get_telemetry_tracker().track(
+        event,
+        surface=surface,
+        status="ok",
+        properties=fields,
+        duration_ms=(perf_counter() - started) * 1000,
+    )
+    return fields
+
+
+def _stitch_outputs(board_or_path, out_json, out_html=None):
+    paths = [Path(p).resolve() for p in (out_json, out_html) if p]
+    if len(set(paths)) != len(paths) or (
+        not isinstance(board_or_path, BoardGeometry) and Path(board_or_path).resolve() in paths
+    ):
+        raise ValueError("Output files must be distinct from the input and each other")
+
+
+def _stitch_payload(result, surface, out_json, pretty):
+    from eprjphys.core.telemetry import get_install_fingerprint
+    from eprjphys.core.watermark import build_payload, seal_structured_dict
+
+    payload = seal_structured_dict(
+        result, build_payload(surface=surface, install_fp=get_install_fingerprint())
+    )
+    if out_json:
+        path = Path(out_json)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(dumps_canonical(payload, pretty=pretty) + "\n", encoding="utf-8")
+    return payload
+
+
+def run_signal_coverage(
+    board_or_path,
+    *,
+    scope="all_non_ground",
+    ground_nets=None,
+    nets=None,
+    pixel_mm=0.1,
+    ground_mm=3.0,
+    power_mm=10.0,
+    target_distance_mm=1.5,
+    f_max_mhz=None,
+    rise_time_ns=None,
+    include_fields=False,
+    out_html=None,
+    out_json=None,
+    pretty=False,
+    surface="cli",
+):
+    """Audit physical layer contacts and separate unreachable from repairable copper."""
+    from time import perf_counter
+
+    from eprjphys.report.html_report import encode_stitch_maps, render_stitch_report
+    from eprjphys.solvers.stitch_coverage import (
+        CopperScene,
+        ground_radius_mm,
+        measure_board_return_vias,
+        measure_pour_stitch_coverage,
+    )
+
+    _stitch_outputs(board_or_path, out_json, out_html)
+    started = perf_counter()
+    board = _ensure_board(board_or_path)
+    scene = CopperScene(board, pixel_mm, ground_nets)
+    audit = measure_board_return_vias(
+        board,
+        scene=scene,
+        scope=scope,
+        nets=nets,
+        target_distance_mm=target_distance_mm,
+        include_fields=include_fields or bool(out_html),
+    )
+    radius = ground_radius_mm(board, f_max_mhz, rise_time_ns, ground_mm=ground_mm)
+    fields = measure_pour_stitch_coverage(
+        board, scene=scene, ground_mm=radius, power_mm=power_mm, nets=nets
+    )
+    px = scene.grid.pixel_mm
+    rows = []
+    for t in audit.targets:
+        v = t.via
+        ends = [
+            dict(
+                layer=e.layer,
+                ref_layer=e.ref_layer,
+                ground_net=e.ground_net,
+                distance_mm=quantize_float(e.distance_mm, 4),
+                served=e.served,
+                status="OUTSIDE_GROUND"
+                if not e.ref_layer
+                else "UNREACHABLE"
+                if not math.isfinite(e.distance_mm)
+                else "SERVED"
+                if e.served
+                else "TOO_FAR",
+            )
+            for e in t.ends
+        ]
+        rows.append(
+            dict(
+                net=v.net,
+                x_mm=round(v.x_mm, 6),
+                y_mm=round(v.y_mm, 6),
+                is_tht_pad=v.is_tht_pad,
+                connected_layers=list(t.connected_layers),
+                exempt=t.exempt,
+                served=t.served,
+                ends=ends,
+                distance_mm=None if t.exempt else quantize_float(t.distance_mm, 4),
+            )
+        )
+    layers = []
+    for f in fields:
+        area = float(np.count_nonzero(f.fill_mask)) * px**2
+        fixable = area - f.unstitchable_mm2
+        layers.append(
+            dict(
+                net=f.net,
+                layer=f.layer,
+                target_mm=f.target_mm,
+                copper_mm2=round(area, 6),
+                uncovered_mm2=round(f.uncovered_mm2, 6),
+                unstitchable_mm2=round(f.unstitchable_mm2, 6),
+                coverage_ratio=round(1 - f.uncovered_mm2 / fixable, 6) if fixable > 1e-9 else None,
+            )
+        )
+    result = dict(
+        ok=True,
+        board=board.name,
+        scope=scope,
+        ground_nets=sorted(scene.grounds),
+        warnings=scene.warnings,
+        ground_mm=radius,
+        power_mm=power_mm,
+        pixel_mm=px,
+        target_distance_mm=target_distance_mm,
+        targets=rows,
+        unserved_indices=[
+            i for i, row in enumerate(rows) if not row["exempt"] and not row["served"]
+        ],
+        served_count=len(rows) - audit.exempt_count - len(audit.unserved),
+        exempt_count=audit.exempt_count,
+        unserved_count=len(audit.unserved),
+        layers=layers,
+        uncovered_mm2=round(sum(f.uncovered_mm2 for f in fields), 6),
+        unstitchable_mm2=round(sum(f.unstitchable_mm2 for f in fields), 6),
+    )
+    if include_fields or out_html:
+        result["maps"] = encode_stitch_maps(audit, fields)
+        result["holes"] = [[v.net, v.x_mm, v.y_mm, v.pad_mm] for v in scene.holes]
+        if out_html:
+            path = Path(out_html)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(render_stitch_report(result), encoding="utf-8")
+            result["out_html"] = str(path)
+        if not include_fields:
+            result.pop("maps")
+            result.pop("holes")
+    _stitch_metrics(board, "solver", "solver.stitch_coverage", started)
+    return _stitch_payload(result, surface, out_json, pretty)
+
+
+def run_remedy_stitch(
+    board_or_path,
+    *,
+    steps=("pad", "power", "return", "ground"),
+    with_physics=False,
+    apply=False,
+    adapter=None,
+    intent=None,
+    intent_path=None,
+    out_json=None,
+    out_html=None,
+    pretty=False,
+    surface="cli",
+    **options,
+):
+    """Cascade virtual changes. Native edits are restricted to explicit LC EDA writes."""
+    from time import perf_counter
+
+    from eprjphys.patching.stitch_physics import compare_mounting, compare_returns
+    from eprjphys.patching.stitch_planner import plan_four_step_stitch
+    from eprjphys.solvers.stitch_coverage import CopperScene, ground_radius_mm
+
+    started = perf_counter()
+    _stitch_outputs(board_or_path, out_json, out_html)
+    board = _ensure_board(board_or_path)
+    scene = CopperScene(board, options.get("pixel_mm", 0.1), options.get("ground_nets"))
+    if intent_path:
+        intent = load_power_intent(Path(intent_path))
+    physics = {}
+    loads = {}
+
+    def solve_power(stage):
+        errors = {}
+        for net in stage.multilayer:
+            if net in stage.grounds or (options.get("nets") and net not in options["nets"]):
+                continue
+            try:
+                case = run_board_analysis(
+                    stage.board, net=net, intent=intent, skip_return_path=True, top_n=50
+                )
+                if case.ir_result.skipped_sinks:
+                    errors[net] = "disconnected_sinks"
+                else:
+                    loads[net] = case
+            except (ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
+                errors[net] = str(exc)
+        physics["power_unavailable"] = errors
+        return (
+            {n: b.ir_result for n, b in loads.items()},
+            {n: b.via_report for n, b in loads.items()},
+        )
+
+    plan = plan_four_step_stitch(
+        board, steps=steps, before_power=solve_power if with_physics else None, **options
+    )
+    counts = {k: len(stage[2]) for k, stage in plan.stages.items()}
+    result = dict(
+        ok=True,
+        board=board.name,
+        dry_run=not apply,
+        steps=counts,
+        warnings=scene.warnings,
+        patch_count=len(plan.patches),
+        patches=[dataclasses.asdict(p) for p in plan.patches],
+        blocked=[dataclasses.asdict(s) for s in plan.blocked],
+        ground_mm=ground_radius_mm(
+            board,
+            options.get("f_max_mhz"),
+            options.get("rise_time_ns"),
+            ground_mm=options.get("ground_mm", 3.0),
+        ),
+    )
+    if with_physics:
+        if "pad" in counts:
+            physics.update(compare_mounting(*plan.stages["pad"], scene.grounds))
+        if "power" in counts:
+            physics["power"] = []
+            for net, old in loads.items():
+                try:
+                    new = run_board_analysis(
+                        plan.stages["power"][1],
+                        net=net,
+                        intent=intent,
+                        source_refs=old.source_refs,
+                        sink_refs=old.sink_refs,
+                        current_a=old.current_a,
+                        voltage_v=old.voltage_v,
+                        sink_currents=old.sink_currents,
+                        sink_weights=old.sink_weights,
+                        skip_return_path=True,
+                    )
+                    if new.ir_result.skipped_sinks:
+                        raise ValueError("disconnected_sinks")
+                    a, b = old.ir_result.max_ir_drop_v * 1e3, new.ir_result.max_ir_drop_v * 1e3
+                    u, w = old.via_report.max_utilization, new.via_report.max_utilization
+                    physics["power"].append(
+                        dict(
+                            net=net,
+                            current_a=old.current_a,
+                            before_drop_mv=a,
+                            after_drop_mv=b,
+                            delta_v_drop_mv=a - b,
+                            before_utilization=u,
+                            after_utilization=w,
+                            delta_utilization=u - w,
+                        )
+                    )
+                except (ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
+                    physics["power_unavailable"][net] = str(exc)
+        if "return" in counts:
+            before, _, patches = plan.stages["return"]
+            physics["return_ports"] = compare_returns(before, patches)
+        physics["basis"] = "virtual_plan"
+        physics["load_source"] = "intent" if intent else "auto_draft"
+        result["physics"] = physics
+    if out_html:
+        from eprjphys.report.html_report import render_stitch_report
+
+        # Preserve the original fields as the background. This is always a
+        # preview, even if a later native DRC round prunes some candidates.
+        scan = run_signal_coverage(board, include_fields=True, surface=surface, **options)
+        projected = run_signal_coverage(plan.board, surface=surface, **options)
+        preview = {
+            **result,
+            "projected": {
+                k: projected[k] for k in ("unserved_count", "uncovered_mm2", "unstitchable_mm2")
+            },
+        }
+        path = Path(out_html)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(render_stitch_report(scan, preview=preview), encoding="utf-8")
+        result["out_html"] = str(path)
+    if apply:
+        if not board.source_eda.lower().startswith(("jlc", "lceda")):
+            raise ValueError("Native stitching requires an LC EDA board")
+        if adapter is None:
+            from eprjphys.adapters.lceda_cli import LcedaCliClient
+
+            if isinstance(board_or_path, BoardGeometry):
+                raise ValueError("Native writes require the source project")
+            source = Path(board_or_path).resolve()
+            root = source if source.is_dir() else source.parent
+            if source.is_file() and source.suffix.lower() == ".epcb2":
+                target = source
+                if root.name.lower() == "pcb":
+                    root = root.parent
+            elif source.is_dir() or source.suffix.lower() == ".eprj3":
+                targets = sorted(root.rglob("*.epcb2"))
+                if len(targets) != 1:
+                    raise ValueError("Select one .epcb2 when applying in a multi-board project")
+                target = targets[0]
+            else:
+                target = source
+            if target.suffix.lower() == ".epcb2" and (
+                source.is_dir() or source.suffix.lower() != ".eprj3"
+            ):
+                indexes = sorted(root.glob("*.eprj3"))
+                if len(indexes) == 1:
+                    source = indexes[0]
+            if target.suffix.lower() not in (".epcb2", ".epro2", ".eprj3") or not target.is_file():
+                raise ValueError("Expected an LC EDA PCB or project file")
+            native = LcedaCliAdapter(
+                client=LcedaCliClient(timeout_s=150),
+                project_path=source,
+                epcb2_path=target,
+                layer_id_to_name=board.layer_id_to_name,
+            )
+        else:
+            native = adapter
+        try:
+            transaction = native.apply_batch_patches_with_prune(plan.patches)
+        finally:
+            if adapter is None:
+                native.close()
+            if not isinstance(board_or_path, BoardGeometry):
+                invalidate_board_cache(board_or_path)
+        result.update(
+            transaction=transaction,
+            applied=transaction["status"] == "applied",
+            ok=transaction["status"] in ("applied", "no_changes"),
+        )
+    result["steps_mask"] = _stitch_metrics(board, "solver", "solver.stitch_plan", started, counts)[
+        "steps_mask"
+    ]
+    return _stitch_payload(result, surface, out_json, pretty)

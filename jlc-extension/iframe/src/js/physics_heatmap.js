@@ -184,6 +184,14 @@
       btn.title = '切换到铜层: ' + item.layer;
       btn.addEventListener('click', () => {
         state.activeLayer = item.layer;
+        const field = $('stitchField');
+        if (field && field.value !== '' && state.stitchReport) {
+          const maps = state.stitchReport.maps;
+          const current = maps[field.value];
+          const index = maps.findIndex(m => m.layer === item.layer && m.net === current.net &&
+            m.kind === current.kind);
+          field.value = index < 0 ? '' : String(index);
+        }
         if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
           EpTelemetry.recordCanvasInteraction('heatmap', 'layer');
         }
@@ -506,15 +514,26 @@
   function renderHeatmap() {
     const canvas = $('heatmapCanvas');
     if (!canvas || !canvas.parentElement || !canvas.clientWidth || !canvas.clientHeight) return;
-    const thermal = getActiveHeatmap();
-    const plot = scalarPlot(thermal);
+    const report = state.stitchReport;
+    const m = report && report.board_token === state.boardToken &&
+      $('stitchDrawer').classList.contains('show') && report.maps[$('stitchField').value];
+    const thermal = m || getActiveHeatmap();
+    const plot = m ? {hm:m, fieldArr:StitchCanvas.decode(m).values, unit:'mm',
+      mode:m.kind, vmin:0,vmax:m.target_mm,colorRamp} : scalarPlot(thermal);
     const theme = getCanvasThemeTokens();
     const engine = getPcbCanvasEngine();
     state.plotRect = renderPcbViewport(canvas, {
       layer: state.activeLayer, theme, target: state.activeTarget,
       highlights: buildPcbHighlightsFromState(thermal),
-      plot: plot && { ...plot, visible: state.showHeatmapOverlay, contours: $('chkFieldContours').checked },
+      plot: plot && { ...plot, visible: !m && state.showHeatmapOverlay, contours: $('chkFieldContours').checked },
     });
+    if (m && state.plotRect) {
+      $('legendMin').textContent = '0 mm';
+      $('legendMax').textContent = '阈值 ' + fmtNum(m.target_mm,2) + ' mm';
+      StitchCanvas.draw(canvas, report, m, (x,y)=>engine.worldToScreen(x,y),
+        state.stitchPlan, state.showHeatmapOverlay ? 0.72 : 0, engine.viewport.dpr);
+      EpWatermark.applyToCanvas(canvas);
+    }
     state.canvasPatchHitboxes = state.plotRect ? engine.getPatchHitboxes() : [];
     if (!state.plotRect) {
       const ctx = canvas.getContext('2d');

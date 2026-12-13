@@ -89,6 +89,11 @@
   }
 
   function renderImpedanceTab(body) {
+    renderImpedanceRows(body);
+    mountBoardStudies(body);
+  }
+
+  function renderImpedanceRows(body) {
     const chk = getImpedanceChecks();
     if (!chk || (chk.se.length === 0 && chk.dp.length === 0)) {
       if (collectParseWarnings().some(isNetlistWarning) || isNetlistWarning(chk?.raw?.note)) {
@@ -235,3 +240,148 @@
     });
   }
 
+
+  function mountBoardStudies(host, selected) {
+    const token = state.boardToken;
+    if (!token) return;
+    const panel = document.createElement('details');
+    panel.className = 'si-study';
+    const checks = getImpedanceChecks();
+    const groups = selected ? [selected] : [
+      ...(checks?.dp || []).map(p => [p.pos_net,p.neg_net]),
+      ...(checks?.se || []).map(t => [t.net])
+    ];
+    const labels = {readiness:'准备度',fabband:'公差带与截面场',channel:'TDR 与线性眼图',
+      xtalk:'邻线串扰',pdntarget:'去耦与目标阻抗',netlist:'下载 S 参数与 SPICE'};
+    const esc = value => escapeHtml(String(value));
+    const num = value => fmtNum(value,2);
+    panel.innerHTML = '<summary>信道与制板检查 <span class="badge info">准备度待查</span></summary>'+
+      '<div class="si-actions"><label>网络 <select><option value="">全部受控线</option>'+
+      groups.map((g,i)=>'<option value="'+i+'">'+esc(g.join(' / '))+'</option>').join('')+'</select></label>'+
+      Object.entries(labels).map(([key,t])=>'<button type="button" class="btn btn-xs" data-study="'+key+'">'+t+'</button>').join('')+
+      '</div><div class="si-results" aria-live="polite"></div>';
+    host.prepend(panel);
+    const picker = panel.querySelector('select');
+    if (groups.length) picker.value = '0';
+    const main = panel.querySelector('.si-results');
+    const badge = panel.querySelector('.badge');
+    const notify = action => window.EpTelemetry?.trackPrimaryAction('physics','si_'+action);
+    const grid = (headers,rows) => '<table><thead><tr>'+headers.map(h=>'<th>'+esc(h)+'</th>').join('')+
+      '</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(v=>'<td>'+esc(v)+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+    const plot = (x,lines,unit,xUnit) => GndCharts.render({xValues:x,xScale:xUnit==='Hz'?'log':'linear',
+      xFormat:xUnit==='Hz'?'freq':'num',xUnit,yUnit:unit,width:520,height:202,
+      series:lines.map(([label,values],i)=>({id:'si'+i,label,values}))});
+    let serial = 0;
+    async function show(action) {
+      const current = ++serial;
+      const config = {spectrum:false};
+      if (picker.value !== '') config.nets = groups[Number(picker.value)];
+      if (action==='fabband') Object.assign(config,{fields:true,solver:'auto'});
+      const domain = action==='readiness'?'board':action==='pdntarget'?'power':'signal';
+      notify(action);
+      main.textContent = '正在计算…';
+      try {
+        const r = await bridgeRequest('/api/v1/'+domain+'/'+action,'POST',
+          {board_token:token,config},{timeoutMs:120000});
+        if (current!==serial || token!==state.boardToken || !panel.isConnected) return;
+        if (action==='readiness') {
+          badge.textContent = r.missing_count ? '待补 '+r.missing_count+' 项' : '输入齐备';
+          const reasons = {nominal_voltage_v:'额定电压',max_current_a:'最大电流',source_refs:'供电端',
+            load_refs:'负载端',loss_tangent:'损耗角正切',permittivity:'介电常数',thickness_m:'介质厚度',
+            rated_voltage_v:'电容耐压',target_ohm:'目标阻抗',interface_profile:'接口类型'};
+          main.innerHTML = r.ready ? '未发现缺失项。' : grid(['对象','待补参数'],
+            r.items.map(i=>[i.subject,reasons[i.missing]||i.missing]));
+        } else if (action==='fabband') {
+          const rows = [...(r.single_ended||[]),...(r.diff_pairs||[])].filter(c=>c.fab_band);
+          const status = {inside:'带内',band_leaves:'公差越界',nominal_outside:'标称越界'};
+          main.innerHTML = '<label>制程合成 <select><option value="wc">最坏情况</option><option value="rss">均方根</option></select></label><div></div>'+
+            '<details><summary>兼容叠层对比</summary>'+grid(['叠层','标称阻抗 Ω'],
+              r.stackups.map(s=>[s.preset,Object.entries(s.checks).map(([n,c])=>n+' '+num(c.nominal_ohm)).join(' · ')]))+'</details>';
+          const mode = main.querySelector('select');
+          mode.onchange = () => {
+            notify('band');
+            main.querySelector('div').innerHTML = grid(['网络','标称 Ω','范围 Ω','判定'],rows.map(c=>{
+              const b=c.fab_band;
+              return [c.net||c.pair_name,num(b.nominal_ohm),b[mode.value+'_range'].map(num).join(' – '),
+                status[mode.value==='wc'?b.status:b.rss_status]];
+            }));
+          };
+          mode.onchange();
+          if (r.note) {
+            const note=document.createElement('p');
+            note.textContent=r.note;
+            main.appendChild(note);
+          }
+          if (r.section) drawSection(main,r.section,notify);
+        } else if (action==='channel') {
+          main.innerHTML = r.lanes.map(l=>{
+            const eye = l.eye;
+            return '<h4>'+esc(l.nets.join(' / '))+' · '+esc(l.verdict)+' · '+esc(l.profile.name)+'</h4>'+
+              '<div>插损 '+num(l.insertion_loss_db)+' dB · 眼高 '+num(eye.height_mv)+' mV · 眼宽 '+num(eye.width_ui)+' UI</div>'+
+              (l.warnings.length?'<div class="cell-sub">'+esc(l.warnings.join(' · '))+'</div>':'')+
+              plot(l.tdr.time_ps,[['时域阻抗',l.tdr.z_ohm]],'Ω','ps')+
+              plot(eye.high_mv.map((_,i)=>i/eye.high_mv.length),[['高电平下界',eye.high_mv],['低电平上界',eye.low_mv]],'mV','UI');
+          }).join('')+r.skipped.map(x=>'<p>'+esc(x.reason)+'</p>').join('')+
+          '<div class="disclaimer">线性模型与估算预算，仅供预检。</div>';
+        } else if (action==='xtalk') {
+          main.innerHTML = r.count ? grid(['受扰线','干扰线','近端 %','远端 %','重叠 mm'],
+            r.segments.map(t=>[t.victim,t.aggressor,num(t.next_pct),num(t.fext_pct),num(t.length_mm)])) : '未找到相邻耦合段。';
+          main.querySelectorAll('tbody tr').forEach((tr,i)=>{
+            const t=r.segments[i];
+            tr.className='row-clickable';
+            tr.tabIndex=0;
+            tr.onclick=()=>{ notify('locate'); locateTarget({x_mm:t.start_mm[0],y_mm:t.start_mm[1]},
+              {net:t.victim,layer:t.layer,label:'串扰 '+t.victim}); };
+            tr.onkeydown=e=>{ if(e.key==='Enter') tr.click(); };
+          });
+        } else if (action==='pdntarget') {
+          main.innerHTML=r.ics.map(ic=>'<h4>'+esc(ic.net+' / '+ic.refdes)+' · 峰值比 '+num(ic.worst_ratio)+'</h4>'+
+            plot(ic.frequency_hz,[['负载端',ic.z_ohm],['目标',ic.target_ohm]],'Ω','Hz')+
+            grid(['去耦','有效 nF','回路 nH'],ic.capacitors.map(c=>[c.refdes,num(c.capacitance_nf),num(c.total_loop_nh)]))).join('') ||
+            '请先补充电源电压、负载位号与阶跃电流。';
+        } else {
+          const bytes=Uint8Array.from(atob(r.zip_base64),c=>c.charCodeAt(0));
+          const link=document.createElement('a');
+          link.href=URL.createObjectURL(new Blob([bytes],{type:'application/zip'}));
+          link.download='channels.zip';
+          link.click();
+          setTimeout(()=>URL.revokeObjectURL(link.href),1500);
+          main.innerHTML=grid(['网络','回算偏差 dB','预算'],r.fidelity.map(m=>[m.nets.join(' / '),
+            num(m.max_error_db),m.within_budget?'通过':'超出']));
+        }
+      } catch (err) {
+        if (current===serial) main.textContent = '检查失败 · '+err.message;
+      }
+    }
+    panel.querySelectorAll('[data-study]').forEach(b=>{ b.onclick=()=>show(b.dataset.study); });
+    panel.ontoggle=()=>{ if (panel.open && !serial) show('readiness'); };
+    picker.onchange=()=>{ serial++; main.textContent='请选择检查项。'; };
+  }
+
+  function drawSection(main,section,notify) {
+    const f=section.fields;
+    const box=document.createElement('div');
+    box.className='si-section';
+    box.innerHTML='<label>截面场 <select><option value="phi_v">电势 V</option><option value="e_v_m">电场 V/m</option>'+
+      '<option value="h_a_m">磁场 A/m</option><option value="sheet_j_a_m">表面电流 A/m</option>'+
+      '<option value="poynting_w_m2">功率密度 W/m²</option></select></label> <output></output>'+
+      '<canvas width="680" height="280" aria-label="走线横截面分布"></canvas>';
+    main.appendChild(box);
+    const picker=box.querySelector('select'), canvas=box.querySelector('canvas');
+    const ctx=canvas.getContext('2d');
+    picker.onchange=()=>{
+      notify('field');
+      const values=f[picker.value];
+      const peak=Math.max(...values.map(row=>Math.max(...row)));
+      const map=(a,n)=>a.map(v=>n*(v-a[0])/(a[a.length-1]-a[0]));
+      const xs=map(f.x_mm,canvas.width), zs=map(f.z_mm,canvas.height);
+      for(let j=0;j<zs.length-1;j++) for(let i=0;i<xs.length-1;i++) {
+        const t=Math.sqrt(Math.max(0,values[j][i])/(peak||1));
+        ctx.fillStyle='hsl('+(223-200*t)+' 78% '+(20+41*t)+'%)';
+        ctx.fillRect(xs[i],canvas.height-zs[j+1],xs[i+1]-xs[i]+1,zs[j+1]-zs[j]+1);
+      }
+      box.querySelector('output').textContent=section.net+' · '+section.backend.toUpperCase()+' · 峰值 '+peak.toPrecision(4);
+      window.EpWatermark?.applyToCanvas(canvas);
+    };
+    picker.onchange();
+  }

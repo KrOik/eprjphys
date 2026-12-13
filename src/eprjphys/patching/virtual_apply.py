@@ -25,7 +25,12 @@ DUPLICATE_VIA_TOL_MM = 0.05
 _ENDPOINT_MATCH_TOL_MM = 0.05
 
 _VIA_KINDS: frozenset[PatchKind] = frozenset(
-    {PatchKind.ADD_CURRENT_VIA, PatchKind.ADD_THERMAL_VIA, PatchKind.ADD_STITCHING_VIA}
+    {
+        PatchKind.ADD_CURRENT_VIA,
+        PatchKind.ADD_THERMAL_VIA,
+        PatchKind.ADD_STITCHING_VIA,
+        PatchKind.ADD_PAD_VIA,
+    }
 )
 
 
@@ -38,6 +43,7 @@ class VirtualPatchSummary:
     added_vias: int
     widened_traces: int
     invalidated_models: tuple[str, ...]
+    added_stub_segments: int = 0
 
 
 def _as_float(value: Any) -> float | None:
@@ -201,6 +207,29 @@ def _apply_add_via(board: BoardGeometry, patch: AdditivePatch) -> str | None:
         ):
             return "duplicate_via"
 
+    if patch.kind == PatchKind.ADD_PAD_VIA:
+        raw = params.get("stub_points_mm")
+        width = _as_float(params.get("stub_width_mm"))
+        layer = params.get("stub_layer")
+        if (
+            not isinstance(raw, (list, tuple))
+            or len(raw) not in (2, 3)
+            or not width
+            or not 0.2 <= width <= 0.4
+            or layer not in layers
+        ):
+            return "invalid_stub"
+        points = [_as_point(pt) for pt in raw]
+        if None in points or math.dist(points[-1], (x, y)) > 1e-5:
+            return "invalid_stub"
+        segments = []
+        for a, b in zip(points[:-1], points[1:], strict=True):
+            dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
+            if max(dx, dy) < 1e-6 or min(dx, dy, abs(dx - dy)) > 1e-5:
+                return "invalid_stub"
+            segments.append(TraceSegment(patch.net, layer, a, b, width))
+        board.traces.extend(segments)
+
     board.vias.append(
         Via(
             net=patch.net,
@@ -254,6 +283,7 @@ def apply_patches_to_geometry(
         applied_patch_ids=tuple(applied),
         skipped_patches=tuple(skipped),
         added_vias=added_vias,
+        added_stub_segments=len(patched.traces) - len(board.traces),
         widened_traces=widened,
         invalidated_models=tuple(sorted(invalidated)),
     )

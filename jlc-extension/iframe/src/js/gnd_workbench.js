@@ -1829,6 +1829,11 @@
 
     function bind() {
       bindField();
+      $('btnGndStitch')?.addEventListener('click', () => {
+        close();
+        Router.navigate('physics');
+        toggleStitchDrawer(true);
+      });
       for (const id of ['gndDxSelect', 'gndFmaxSelect', 'chkGndPlaneCap', 'chkGndDecaps', 'chkGndTraceMutual']) {
         $(id).addEventListener('change', () => { gndState.portsDirty = true; });
       }

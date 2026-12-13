@@ -1,0 +1,110 @@
+"""Drive the extension's panel with solver payloads and a small DOM adapter in Node."""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from eprjphys.adapters import load_board
+from eprjphys.core.intent import load_power_intent
+from eprjphys.solvers.board_studies import run_study
+
+ROOT = Path(__file__).parents[1]
+JS = ROOT / "jlc-extension" / "iframe" / "src" / "js"
+
+
+def test_signal_panel_interactions():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node unavailable")
+    board = load_board(ROOT / "src/eprjphys/demo/eprjphys_demo.epro2")
+    intent = load_power_intent(ROOT / "src/eprjphys/demo/power-intent.yaml")
+    samples = {
+        key: run_study(board, intent, key, dict(fields=True, backend="fvm", points=129))
+        for key in ("readiness", "fabband", "pdntarget", "channel", "netlist")
+    }
+    samples["xtalk"] = dict(
+        count=1,
+        segments=[
+            dict(
+                victim="A",
+                aggressor="B",
+                next_pct=5,
+                fext_pct=1,
+                layer="Top",
+                start_mm=[1, 2],
+                length_mm=6,
+            )
+        ],
+    )
+    source = "\n".join(
+        (JS / name).read_text(encoding="utf8") for name in ("gnd_charts.js", "physics_impedance.js")
+    )
+    harness = r"""
+const assert = require("node:assert/strict");
+const state = {boardToken: "demo"}, window = {};
+let count = 0, point = null, download = false;
+const buttons = Object.keys(samples).map(study=>({dataset:{study}}));
+const escapeHtml = String, fmtNum = x => x.toFixed(2);
+const locateTarget = x=>{point=x};
+function element(type) {
+  const nodes = {}, row = {};
+  return {isConnected:true, width:680, height:280, row,
+    value: type==="select" ? "wc" : "",
+    getContext:()=>({fillRect(){ count++ }}),
+    appendChild(x){ this.child=x }, prepend(x){ this.child=x },
+    querySelector(k) {
+      if(!nodes[k]) {
+        nodes[k]=element(k);
+        if(k==="select" && type==="div") nodes[k].value="phi_v";
+      }
+      return nodes[k];
+    },
+    querySelectorAll(k){return k==="[data-study]"?buttons:[row]},
+    click(){download=this.download}
+  };
+}
+const document={createElement:element}, host=element("host");
+async function bridgeRequest(path,method,body) {
+  assert.equal(method,"POST");
+  assert.equal(body.board_token,"demo");
+  assert.deepEqual(body.config.nets,["USB_DP","USB_DM"]);
+  return samples[path.split("/").at(-1)];
+}
+(async()=>{
+  mountBoardStudies(host, ["USB_DP","USB_DM"]);
+  const main=host.child.querySelector(".si-results");
+  for (const b of buttons) {
+    const action=b.dataset.study;
+    await b.onclick();
+    assert(!main.textContent.startsWith("检查失败"),action+" "+main.textContent);
+    if(action==="fabband"){
+      const section=main.child.querySelector("select"),mode=main.querySelector("select");
+      assert(count>0);
+      for(const v of ["e_v_m","h_a_m","sheet_j_a_m","poynting_w_m2"]){
+        section.value=v;section.onchange();
+      }
+      mode.value="rss";mode.onchange();
+      assert(main.querySelector("div").innerHTML.includes("USB_DP"));
+    }
+    if(action==="channel") assert.equal(main.innerHTML.split('class="eds-mc-svg"').length,3);
+    if(action==="pdntarget") assert(main.innerHTML.includes("<svg"));
+    if(action==="xtalk"){
+      main.row.onclick();
+      assert.deepEqual(point,{x_mm:1,y_mm:2});
+    }
+    if(action==="netlist") assert.equal(download,"channels.zip");
+  }
+})().catch(err=>{console.error(err);process.exitCode=1});
+"""
+    result = subprocess.run(
+        [node, "-"],
+        input=source + "\nconst samples=" + json.dumps(samples) + ";\n" + harness,
+        text=True,
+        encoding="utf8",
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr

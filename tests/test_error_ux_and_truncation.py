@@ -188,7 +188,8 @@ const {
 
 async function main() {
   // 1. Massive class-name dump (200k chars) must truncate fast and never appear in primary message
-  const hugeClasses = Array.from({ length: 5000 }, (_, i) => `Com.Example.InternalClassName_${i}`).join('.');
+  const hugeClasses = Array.from({ length: 5000 }, (_, i) =>
+    `Com.Example.InternalClassName_${i}`).join('.');
   const t0 = Date.now();
   const normHuge = normalizeError(new TypeError(hugeClasses), '解析工程失败');
   const elapsedMs = Date.now() - t0;
@@ -223,7 +224,7 @@ async function main() {
     throw new Error('Cyclic object truncation failed');
   }
 
-  // 5. Launching plugin with NO open project -> friendly guidance, NEVER calls getDocumentFile, NEVER red 'err'
+  // 5. No project open. Show guidance without calling getDocumentFile.
   bannerCalls.length = 0;
   getDocFileCalled = 0;
   mockProjectInfo = null;
@@ -233,11 +234,13 @@ async function main() {
   if (getDocFileCalled !== 0) {
     throw new Error('getDocumentFile should not be called when no project is open');
   }
-  if (bannerCalls.length !== 1 || bannerCalls[0].level !== 'info' || bannerCalls[0].opts.title !== '尚未打开工程') {
-    throw new Error('Expected friendly no-project info banner, got: ' + JSON.stringify(bannerCalls));
+  if (bannerCalls.length !== 1 || bannerCalls[0].level !== 'info' ||
+      bannerCalls[0].opts.title !== '尚未打开工程') {
+    throw new Error('Expected friendly no-project info banner, got: ' +
+      JSON.stringify(bannerCalls));
   }
 
-  // 6. Manual sync click when project is open (e.g. on schematic) but NO PCB open -> friendly warn guidance
+  // 6. Manual sync from a schematic without an open PCB should warn.
   bannerCalls.length = 0;
   getDocFileCalled = 0;
   mockProjectInfo = { uuid: 'proj-1', name: 'PowerBoard' };
@@ -253,17 +256,20 @@ async function main() {
     bannerCalls[0].opts.title !== '当前未打开 PCB 页面' ||
     !bannerCalls[0].msg.includes('PowerBoard')
   ) {
-    throw new Error('Expected friendly no-PCB warn banner, got: ' + JSON.stringify(bannerCalls));
+    throw new Error('Expected friendly no-PCB warn banner, got: ' +
+      JSON.stringify(bannerCalls));
   }
 
   // A document can close after a successful probe. The SDK sometimes rejects without an Error.
   mockPcbInfo = { uuid: 'pcb-1', name: 'Board' };
-  for (const reason of [undefined, null, new TypeError("Cannot read properties of undefined (reading 'message')")]) {
+  for (const reason of [undefined, null,
+    new TypeError("Cannot read properties of undefined (reading 'message')")]) {
     sandbox.eda.sys_FileManager.getDocumentFile = async () => { throw reason; };
     bannerCalls.length = 0;
     await handleReadCurrentPcb();
     const last = bannerCalls.at(-1);
-    if (last.level !== 'warn' || !last.msg.includes('未打开 PCB 文档') || last.msg.includes('TypeError')) {
+    if (last.level !== 'warn' || !last.msg.includes('未打开 PCB 文档') ||
+        last.msg.includes('TypeError')) {
       throw new Error('Unexpected export failure guidance: ' + JSON.stringify(last));
     }
   }
@@ -280,9 +286,11 @@ async function main() {
 
   // 7. showErrorBanner respects info.level ('warn' for EDA API unavailable)
   bannerCalls.length = 0;
-  showErrorBanner(new TypeError("Cannot read properties of undefined (reading 'getDocumentFile')"), '读取失败');
+  showErrorBanner(
+    new TypeError("Cannot read properties of undefined (reading 'getDocumentFile')"), '读取失败');
   if (bannerCalls.length !== 1 || bannerCalls[0].level !== 'warn') {
-    throw new Error('Expected warn level for EDA API unavailable, got: ' + JSON.stringify(bannerCalls));
+    throw new Error('Expected warn level for EDA API unavailable, got: ' +
+      JSON.stringify(bannerCalls));
   }
 
   console.log(JSON.stringify({ ok: true, elapsedMs }));

@@ -103,10 +103,20 @@ class GatesConfig:
 
     max_critical_ecn: int | None = 0
     max_high_ecn: int | None = None
+    min_pdn_worst_z_margin_db: float | None = None
+    max_pdn_transient_undershoot_mv: float | None = None
+    min_switcher_victim_margin_pct: float | None = None
+    min_tolerance_stack_worst_margin_mv: float | None = None
     max_ir_drop_mv: float | None = None
     max_ir_drop_regression_pct: float | None = 5.0
     max_ir_drop_regression_mv: float | None = 10.0
     max_return_split_increase: int | None = 0
+    worst_lane_insertion_loss_db: float | None = None
+    min_lane_eye_height_mv: float | None = None
+    max_next_pct: float | None = None
+    max_fext_pct: float | None = None
+    fab_band_violations_count: float | None = None
+    worst_ic_pdn_ratio: float | None = None
     max_impedance_violations: int | None = None
     max_temp_rise_c: float | None = None
     fail_on_parse_warnings: bool = False
@@ -119,10 +129,20 @@ class GatesConfig:
         out: dict[str, Any] = {
             "max_critical_ecn": self.max_critical_ecn,
             "max_high_ecn": self.max_high_ecn,
+            "min_pdn_worst_z_margin_db": self.min_pdn_worst_z_margin_db,
+            "max_pdn_transient_undershoot_mv": self.max_pdn_transient_undershoot_mv,
+            "min_switcher_victim_margin_pct": self.min_switcher_victim_margin_pct,
+            "min_tolerance_stack_worst_margin_mv": self.min_tolerance_stack_worst_margin_mv,
             "max_ir_drop_mv": self.max_ir_drop_mv,
             "max_ir_drop_regression_pct": self.max_ir_drop_regression_pct,
             "max_ir_drop_regression_mv": self.max_ir_drop_regression_mv,
             "max_return_split_increase": self.max_return_split_increase,
+            "worst_lane_insertion_loss_db": self.worst_lane_insertion_loss_db,
+            "min_lane_eye_height_mv": self.min_lane_eye_height_mv,
+            "max_next_pct": self.max_next_pct,
+            "max_fext_pct": self.max_fext_pct,
+            "fab_band_violations_count": self.fab_band_violations_count,
+            "worst_ic_pdn_ratio": self.worst_ic_pdn_ratio,
             "max_impedance_violations": self.max_impedance_violations,
             "max_temp_rise_c": self.max_temp_rise_c,
             "fail_on_parse_warnings": bool(self.fail_on_parse_warnings),
@@ -410,6 +430,19 @@ def parse_manifest_dict(raw: Mapping[str, Any]) -> ProjectManifest:
             if "max_high_ecn" in g_map
             else default_gates.max_high_ecn
         ),
+        min_pdn_worst_z_margin_db=_opt_float(
+            g_map.get("min_pdn_worst_z_margin_db"), "gates.min_pdn_worst_z_margin_db"
+        ),
+        max_pdn_transient_undershoot_mv=_opt_float(
+            g_map.get("max_pdn_transient_undershoot_mv"), "gates.max_pdn_transient_undershoot_mv"
+        ),
+        min_switcher_victim_margin_pct=_opt_float(
+            g_map.get("min_switcher_victim_margin_pct"), "gates.min_switcher_victim_margin_pct"
+        ),
+        min_tolerance_stack_worst_margin_mv=_opt_float(
+            g_map.get("min_tolerance_stack_worst_margin_mv"),
+            "gates.min_tolerance_stack_worst_margin_mv",
+        ),
         max_ir_drop_mv=(
             _opt_float(g_map["max_ir_drop_mv"], "gates.max_ir_drop_mv")
             if "max_ir_drop_mv" in g_map
@@ -430,6 +463,18 @@ def parse_manifest_dict(raw: Mapping[str, Any]) -> ProjectManifest:
             if "max_return_split_increase" in g_map
             else default_gates.max_return_split_increase
         ),
+        worst_lane_insertion_loss_db=_opt_float(
+            g_map.get("worst_lane_insertion_loss_db"), "gates.worst_lane_insertion_loss_db"
+        ),
+        min_lane_eye_height_mv=_opt_float(
+            g_map.get("min_lane_eye_height_mv"), "gates.min_lane_eye_height_mv"
+        ),
+        max_next_pct=_opt_float(g_map.get("max_next_pct"), "gates.max_next_pct"),
+        max_fext_pct=_opt_float(g_map.get("max_fext_pct"), "gates.max_fext_pct"),
+        fab_band_violations_count=_opt_float(
+            g_map.get("fab_band_violations_count"), "gates.fab_band_violations_count"
+        ),
+        worst_ic_pdn_ratio=_opt_float(g_map.get("worst_ic_pdn_ratio"), "gates.worst_ic_pdn_ratio"),
         max_impedance_violations=(
             _opt_int(g_map["max_impedance_violations"], "gates.max_impedance_violations")
             if "max_impedance_violations" in g_map

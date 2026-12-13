@@ -322,7 +322,8 @@ const fs = require('node:fs');
 require(process.argv[1]);
 const Engine = globalThis.PcbCanvasEngine;
 let theme = 'light';
-const fields = new Function('getCssToken', fs.readFileSync(process.argv[2], 'utf8') + ';return GndField;')(
+const fields = new Function('getCssToken',
+  fs.readFileSync(process.argv[2], 'utf8') + ';return GndField;')(
   name => theme + name
 );
 assert.equal(fields.getFieldPalette().paper[0], 'light--field-paper-top');

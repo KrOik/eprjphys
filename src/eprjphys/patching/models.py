@@ -13,6 +13,7 @@ class PatchKind(StrEnum):
     WIDEN_TRACE = "widen_trace"
     ADD_THERMAL_VIA = "add_thermal_via"
     ADD_CURRENT_VIA = "add_current_via"
+    ADD_PAD_VIA = "add_pad_via"
     ADD_STITCHING_VIA = "add_stitching_via"
 
 

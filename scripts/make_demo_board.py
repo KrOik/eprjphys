@@ -295,7 +295,8 @@ def build_records() -> list[str]:
             "layerId": 11,
             "width": 10,
             "polyType": "BOARD_OUTLINE",
-            "path": ["R", 0, 0, mil(BOARD_W), mil(BOARD_H), 0],
+            # The LC rectangle starts at its upper-left corner in Y-up coordinates.
+            "path": ["R", 0, mil(BOARD_H), mil(BOARD_W), mil(BOARD_H), 0],
         },
         "outline",
     )

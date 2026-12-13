@@ -920,7 +920,7 @@
       throw Error('本地后端未连接，需先启动后端。');
     }
     if (!control && method === 'POST' && state.connected &&
-        /analyze|impedance|what-if|study|gnd-return|ci\/run/.test(path)) EngineController.observeTask();
+        /analyze|impedance|what-if|study|integrity|gnd-return|ci\/run/.test(path)) EngineController.observeTask();
     const docUuid = control ? null : await refreshDocumentUuid();
     const signal = opts.signal;
     if (signal && signal.aborted) throw new DOMException('已取消', 'AbortError');

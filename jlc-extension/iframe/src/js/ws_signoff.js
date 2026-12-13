@@ -28,7 +28,18 @@
       return f.rule_name || (rule && rule.name) || '签核检查项';
     }
 
+    const INTEGRITY_GATES = {
+      GATE_MIN_PDN_WORST_Z_MARGIN_DB: {key:'pdn_worst_z_margin_db',label:'阻抗最小裕量',unit:'dB',digits:3,kind:'absolute'},
+      GATE_MAX_PDN_TRANSIENT_UNDERSHOOT_MV: {key:'pdn_transient_undershoot_mv',label:'阶跃最大跌落',unit:'mV',digits:3,kind:'absolute'},
+      GATE_MIN_SWITCHER_VICTIM_MARGIN_PCT: {key:'switcher_victim_margin_pct',label:'串扰最小裕量',unit:'%',digits:3,kind:'absolute'},
+      GATE_MIN_TOLERANCE_STACK_WORST_MARGIN_MV: {key:'tolerance_stack_worst_margin_mv',label:'容差最小裕量',unit:'mV',digits:3,kind:'absolute'},
+    };
+    function integrityMetrics(metrics, provenance, compact) {
+      return Object.values(INTEGRITY_GATES).filter(s=>edsNum(metrics[s.key])!=null)
+        .map(s=>EDS.MetricAtom({...s,metricKey:s.key,value:metrics[s.key],provenance,compact}));
+    }
     const RULE_METRIC_MAP = {
+      ...INTEGRITY_GATES,
       GATE_MAX_IR_DROP_MV: { key: 'worst_ir_drop_mv', label: '最大压降', unit: 'mV', digits: 2, kind: 'absolute' },
       GATE_MAX_TEMP_RISE_C: { key: 'worst_temp_rise_c', label: '最大温升 ΔT', unit: 'K', digits: 2, kind: 'delta' },
       PHY_TEMP_MAX: { key: 'worst_peak_temp_c', label: '最高温度 Tmax', unit: '°C', digits: 1, kind: 'absolute' },
@@ -421,7 +432,7 @@
       const m = report && report.metrics && typeof report.metrics === 'object' ? report.metrics : null;
       if (!m) return '';
       const prov = buildCiProvenance(report, ctx);
-      const atoms = [];
+      const atoms = integrityMetrics(m, prov, false);
       if (edsNum(m.worst_ir_drop_mv) != null) {
         atoms.push(EDS.MetricAtom({
           metricKey: 'worst_ir_drop_mv',
@@ -881,7 +892,7 @@
       '</dl>';
 
       const m = report.metrics || {};
-      const atoms = [];
+      const atoms = integrityMetrics(m, prov, true);
       if (edsNum(m.worst_ir_drop_mv) != null) {
         atoms.push(EDS.MetricAtom({ metricKey: 'worst_ir_drop_mv', value: m.worst_ir_drop_mv, provenance: prov, compact: true }));
       }
@@ -1104,7 +1115,7 @@
         const rep = state.vcs.ciReport;
         if (!rep) {
           const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
-          panel.innerHTML = '<div class="so-root">' +
+          panel.innerHTML = '<div class="so-root"><button class="btn" type="button" data-integrity-open="margins">电压容差预算</button>' +
             EDS.EmptyState({
               title: hasBoard ? '尚未运行硬件签核' : '请先连接工程与板文件',
               description: hasBoard
@@ -1147,7 +1158,7 @@
         const sel = AppStore.selection && AppStore.selection.ws === 'signoff' ? AppStore.selection : null;
         const liveProgressHtml = state.vcs.ciBusy ? renderLiveProgressBanner() : '';
 
-        panel.innerHTML = '<div class="so-root">' +
+        panel.innerHTML = '<div class="so-root"><button class="btn" type="button" data-integrity-open="margins">电压容差预算</button>' +
           liveProgressHtml +
           '<div class="' + (state.vcs.ciBusy ? 'so-prev-report-dimmed' : '') + '">' +
             renderVerdictBanner(rep, signoff, groups) +

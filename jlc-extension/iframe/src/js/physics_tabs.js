@@ -596,6 +596,7 @@
 
     body.innerHTML =
       '<div class="patch-toolbar">' +
+      '<button id="btnPatchStitch" class="btn btn-xs" type="button">四步缝合与扇出</button>' +
       '<span class="field-label">已选 <strong id="patchSelCount" class="patch-count">' + previewCount + '</strong> 项建议</span>' +
       '<span class="pane-head-actions">' +
       '<button id="btnDcViaStudy" data-ep-track="dc_via_preview" class="btn" type="button"' + (state.txRunning || state.dcViaStudyRunning || previewCount === 0 ? ' disabled' : '') +

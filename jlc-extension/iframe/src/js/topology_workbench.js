@@ -126,6 +126,7 @@
         }
       }
       $('topoDetails').innerHTML = html;
+      if (item?.nets?.length && state.boardToken) mountBoardStudies($('topoDetails'),item.nets);
       $('topoDetails').scrollTop = 0;
     }
     function pick(hit) {

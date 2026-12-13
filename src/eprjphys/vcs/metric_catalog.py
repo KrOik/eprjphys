@@ -85,6 +85,38 @@ def _m(
 
 
 _SPECS: tuple[MetricSpec, ...] = (
+    _m(
+        "pdn_worst_z_margin_db",
+        "最小阻抗裕量",
+        "Worst PDN mask margin",
+        "dB",
+        "higher_better",
+        digits=3,
+    ),
+    _m(
+        "pdn_transient_undershoot_mv",
+        "阶跃最大跌落",
+        "Transient undershoot",
+        "mV",
+        "lower_better",
+        digits=3,
+    ),
+    _m(
+        "switcher_victim_margin_pct",
+        "串扰最小裕量",
+        "Worst receiver margin",
+        "%",
+        "higher_better",
+        digits=3,
+    ),
+    _m(
+        "tolerance_stack_worst_margin_mv",
+        "容差最小裕量",
+        "Worst voltage tolerance margin",
+        "mV",
+        "higher_better",
+        digits=3,
+    ),
     # --- IR drop / PDN -------------------------------------------------------
     _m("worst_ir_drop_mv", "最大压降", "Worst IR Drop", "mV", "lower_better", digits=3),
     _m("worst_max_drop_mv", "最大压降", "Worst IR Drop", "mV", "lower_better", digits=3),
@@ -134,6 +166,26 @@ _SPECS: tuple[MetricSpec, ...] = (
         kind="delta",
     ),
     _m("split_crossings_count", "回流跨分割", "Return Splits", "", "lower_better", scope="net"),
+    _m(
+        "worst_lane_insertion_loss_db",
+        "最差信道插损",
+        "Worst lane loss",
+        "dB",
+        "lower_better",
+        digits=3,
+    ),
+    _m("min_lane_eye_height_mv", "最小眼高", "Minimum eye height", "mV", "higher_better", digits=3),
+    _m("max_next_pct", "最大近端串扰", "Peak NEXT", "%", "lower_better", digits=3),
+    _m("max_fext_pct", "最大远端串扰", "Peak FEXT", "%", "lower_better", digits=3),
+    _m(
+        "fab_band_violations_count",
+        "制程越界数",
+        "Fabrication violations",
+        "count",
+        "lower_better",
+        digits=3,
+    ),
+    _m("worst_ic_pdn_ratio", "最差目标阻抗比", "Peak PDN ratio", "x", "lower_better", digits=3),
     _m("impedance_violations", "阻抗违例", "Impedance Viol.", "", "lower_better"),
     _m(
         "peak_gnd_transfer_z_mohm",

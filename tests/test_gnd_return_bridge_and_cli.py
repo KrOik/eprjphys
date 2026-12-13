@@ -346,3 +346,73 @@ def test_iframe_has_sidebar_gnd_workbench_and_valid_js() -> None:
             check=False,
         )
         assert proc.returncode == 0, proc.stderr
+
+
+def test_board_study_endpoints_and_mcp(tmp_path, monkeypatch):
+    from eprjphys.core.telemetry import reset_default_tracker
+    from eprjphys.naming import BOARD_STUDIES
+
+    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
+    monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
+    reset_default_tracker()
+    with _running_bridge() as base:
+        _, inspect = _http_json(
+            base + "/api/v1/inspect?filename=demo.epro2",
+            method="POST",
+            body=demo_board_bytes(),
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        for cmd in BOARD_STUDIES:
+            config = {"points": 65, "compare": False}
+            body = {"board_token": inspect["board_token"], "config": config}
+            _, res = _http_json(
+                f"{base}/api/v1/{cmd.domain}/{cmd.action}",
+                method="POST",
+                body=json.dumps(body).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            assert res["ok"] and res["study"] == cmd.action
+            assert verify_structured_dict(res).surface == "ext_ui"
+            mcp = mcp_server.dispatch_tool(
+                cmd.mcp,
+                {"board_path": str(DEMO_BOARD), "config": config, "response_detail": "full"},
+            )
+            assert mcp["ok"] and mcp["study"] == cmd.action, mcp.get("error")
+        direct = mcp_server.dispatch_tool(
+            "eprjphys_signal_channel",
+            {"board_path": str(DEMO_BOARD), "config": config, "response_detail": "full"},
+        )
+        assert direct["ok"] and direct["lanes"][0]["eye"]["height_mv"] > 0
+        _, channel = _http_json(
+            base + "/api/v1/signal/channel",
+            method="POST",
+            body=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        assert channel["study"] == "channel"
+    reset_default_tracker()
+
+
+def test_stitch_endpoints_use_cached_board(tmp_path, monkeypatch):
+    from eprjphys.core.telemetry import reset_default_tracker
+
+    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
+    monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
+    reset_default_tracker()
+    with _running_bridge() as base:
+        _, inspect = _http_json(
+            base + "/api/v1/inspect?filename=demo.epro2", method="POST",
+            body=demo_board_bytes(), headers={"Content-Type": "application/octet-stream"},
+        )
+        for route in ("coverage", "plan"):
+            body = {"board_token": inspect["board_token"], "steps":["return"], "pixel_mm":.2}
+            _, res = _http_json(
+                f"{base}/api/v1/stitch/{route}", method="POST",
+                body=json.dumps(body).encode(), headers={"Content-Type": "application/json"},
+            )
+            assert res["ok"] and verify_structured_dict(res).surface=="ext_ui"
+            if route=="plan":
+                assert res["dry_run"] and res["steps_mask"]==4
+            else:
+                assert res["unserved_count"]>0 and res["layers"]
+    reset_default_tracker()

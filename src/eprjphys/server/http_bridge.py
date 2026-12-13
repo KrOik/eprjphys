@@ -1204,6 +1204,8 @@ def _serialize_se_impedance_check(check: ImpedanceTraceCheck) -> dict[str, Any]:
         "zoom_box_mil": _zoom_box_mil(wx, wy),
         "note": check.note,
         "suggested_width_mm": quantize_float(check.suggested_width_mm, PREC_MM),
+        **check.model,
+        "fab_band": check.fab_band,
         "fix_suggestion": check.fix_suggestion,
         "rule_code": (
             "SI_Z0_DEVIATION"
@@ -1217,6 +1219,8 @@ def _serialize_diff_pair_check(check: DiffPairCheck) -> dict[str, Any]:
     wx, wy = float(check.worst_point_mm[0]), float(check.worst_point_mm[1])
     return {
         "pair_name": check.pair_name,
+        **check.model,
+        "fab_band": check.fab_band,
         "pos_net": check.pos_net,
         "neg_net": check.neg_net,
         "layer": check.layer,
@@ -3079,8 +3083,11 @@ def _compute_full_analysis_payload(
     entry.last_bundles[target_net] = bundle
     entry.last_patches[target_net] = patches_payload
 
+    from eprjphys.core.accuracy_catalog import tags
+
     full_payload = {
         "ok": True,
+        "models": {"via": tags("via_dc"), "temperature": tags("thermal"), "pdn": tags("pdn")},
         "board_token": entry.board_token,
         "geometry_hash": geometry_hash,
         "parse_warnings": list(board.parse_warnings),
@@ -5636,6 +5643,22 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     }
                 return
 
+            from eprjphys.naming import BOARD_STUDIES
+
+            studies = {f"/api/v1/{cmd.domain}/{cmd.action}": cmd.action for cmd in BOARD_STUDIES}
+            studies["/api/v1/signal/channel"] = "channel"
+            if path in studies:
+                action = studies[path]
+                with self.server.track_active_request(), collector.span(action):
+                    self.server.scheduler.run(
+                        session_id,
+                        action,
+                        lambda: self._handle_board_study(body, action),
+                        "interactive",
+                    )
+                    obs_result = {"ok": True}
+                return
+
             if path in {"/api/v1/impedance", "/api/impedance"}:
                 with self.server.track_active_request(), collector.span("scan_impedance"):
                     payload = self.server.scheduler.run(
@@ -5665,6 +5688,24 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                         "aggressors_bucket": bucket_count(len(payload.get("aggressors", ()))),
                         "victims_bucket": bucket_count(len(payload.get("victims", ()))),
                     }
+                return
+
+            if path == "/api/v1/integrity":
+                with self.server.track_active_request(), collector.span("integrity"):
+                    self.server.scheduler.run(
+                        session_id, "integrity", lambda: self._handle_integrity(body), "interactive"
+                    )
+                    obs_result = {"ok": True}
+                return
+
+            if path in {"/api/v1/stitch/coverage", "/api/v1/stitch/plan"}:
+                plan = path.endswith("/plan")
+                stage = "stitch_plan" if plan else "stitch_coverage"
+                with self.server.track_active_request(), collector.span(stage):
+                    telemetry_props = self.server.scheduler.run(
+                        session_id, stage, lambda: self._handle_stitch(body, plan), "interactive"
+                    )
+                    obs_result = {"ok": True, **telemetry_props}
                 return
 
             if path == "/api/v1/gnd-return/scan":
@@ -7095,6 +7136,21 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         )
         return self._require_cached_entry(inspected["board_token"])
 
+    def _handle_board_study(self, body, action):
+        from .board_studies import study_payload
+
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        with self._maybe_enforce_session_routing(data), self.server.solve_semaphore:
+            try:
+                result = study_payload(
+                    entry.board, entry.intent, action, data.get("config", data), "ext_ui"
+                )
+            except (ValueError, TypeError, KeyError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, dict(result, board_token=entry.board_token))
+        return result
+
     def _handle_impedance(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
         entry = self._require_cached_entry(data.get("board_token"))
@@ -7195,6 +7251,56 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         }
         self._send_json(HTTPStatus.OK, payload)
         return payload
+
+    def _handle_integrity(self, body):
+        from eprjphys.pipeline import preview_hydrate, run_integrity
+
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        with self._maybe_enforce_session_routing(data), self.server.solve_semaphore:
+            if data.get("action") == "hydrate":
+                result = preview_hydrate(data.get("files"), entry.intent, data.get("intent"))
+            else:
+                result = run_integrity(
+                    entry.board, data.get("action"), intent=entry.intent, config=data.get("config")
+                )
+        result["board_token"] = entry.board_token
+        self._send_json(HTTPStatus.OK, result)
+        return result
+
+    def _handle_stitch(self, body, plan):
+        from eprjphys.pipeline import run_remedy_stitch, run_signal_coverage
+
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        allowed = {
+            "pixel_mm",
+            "ground_mm",
+            "power_mm",
+            "target_distance_mm",
+            "f_max_mhz",
+            "rise_time_ns",
+            "nets",
+            "ground_nets",
+            "scope",
+        }
+        allowed.update({"steps", "with_physics"} if plan else {"include_fields"})
+        options = {k: data[k] for k in allowed if data.get(k) is not None}
+        if data.get("apply"):
+            raise ValueError("Write through the native extension command group")
+        with self._maybe_enforce_session_routing(data), self.server.solve_semaphore:
+            if plan:
+                result = run_remedy_stitch(
+                    entry.board, surface="ext_ui", intent=entry.intent, **options
+                )
+            else:
+                result = run_signal_coverage(entry.board, surface="ext_ui", **options)
+        self._send_json(HTTPStatus.OK, {"board_token": entry.board_token, **result})
+        return dict(
+            layers_bucket=bucket_count(len(entry.board.copper_layers())),
+            vias_bucket=bucket_count(len(entry.board.vias)),
+            steps_mask=result.get("steps_mask", 0),
+        )
 
     def _handle_gnd_return_scan(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)

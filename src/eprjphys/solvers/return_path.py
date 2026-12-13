@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
+from typing import Literal
 
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.solvers.gnd_return import evaluate_crossings
@@ -41,6 +42,8 @@ def scan_board_return_paths(
     min_gap_mm: float = 0.05,
     max_transition_via_dist_mm: float = 2.5,
     require_all_stripline_refs: bool = False,
+    transition_metric: Literal["geodesic", "euclidean"] = "geodesic",
+    include_all_non_ground_vias: bool = False,
     field_frequency_hz: float | None = 100e6,
     max_field_crossings: int = 12,
     field_dx_mm: float = 0.5,
@@ -64,6 +67,8 @@ def scan_board_return_paths(
         min_gap_mm=min_gap_mm,
         max_transition_via_dist_mm=max_transition_via_dist_mm,
         require_all_stripline_refs=require_all_stripline_refs,
+        transition_metric=transition_metric,
+        include_all_non_ground_vias=include_all_non_ground_vias,
     )
     if field_frequency_hz is None or not report.crossings or max_field_crossings <= 0:
         return report

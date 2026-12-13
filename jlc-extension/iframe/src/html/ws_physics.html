@@ -13,20 +13,38 @@
     </span>
     <span id="railHint" class="rail-hint sr-only" title=""></span>
     <span class="field-group">
-      <input id="inputVoltage" class="num-input" type="number" step="0.1" min="0.1" value="3.3" title="额定工作电压 (V)" aria-label="电压" />
+      <input id="inputVoltage" class="num-input" type="number" step="0.1" value="3.3" title="额定工作电压 (V)" aria-label="电压" />
       <span class="unit-label">V</span>
     </span>
     <span class="field-group">
       <input id="inputCurrent" class="num-input" type="number" step="0.1" min="0.01" value="0.5" title="最大工作负载电流 (A)" aria-label="电流" />
       <span class="unit-label">A</span>
     </span>
+    <button id="btnStitchToggle" type="button" class="btn btn-xs" aria-controls="stitchDrawer" aria-expanded="false">四步缝合与扇出 ▾</button>
     <button id="btnAdvToggle" class="btn btn-xs" type="button" title="检查精度、温升、含地回路压降与热点区域精算选项">高级 ▾</button>
+    <button class="btn btn-xs" type="button" data-integrity-open="zprofile">阻抗与阶跃</button>
+    <button class="btn btn-xs" type="button" data-integrity-open="crosstalk">开关串扰</button>
     <button id="btnIntentToggle" class="btn btn-xs" type="button" title="设置供电器件、用电器件及其电流">供电与负载 ▾</button>
     <span class="spacer"></span>
     <span id="cachePill" class="cache-pill sr-only" title="当前结果缓存来源"></span>
     <button id="btnAnalyze" class="btn btn-xs sr-only" type="button" disabled>同步并检查</button>
   </div>
 
+  <div id="stitchDrawer" class="adv-bar">
+    <label><input type="checkbox" data-stitch-step="pad" checked>① 焊盘扇出与短线</label>
+    <label><input type="checkbox" data-stitch-step="power" checked>② 电源缝合</label>
+    <label><input type="checkbox" data-stitch-step="return" checked>③ 换层回流</label>
+    <label><input type="checkbox" data-stitch-step="ground" checked>④ 地缝合</label>
+    <label>最高频率 <input class="num-input" id="stitchMHz" type="number" min="0.01" step="any" placeholder="可选"> MHz</label>
+    <label>地 <input class="num-input" id="stitchGround" type="number" min="0.1" step="0.1" value="3"> mm</label>
+    <label>电源 <input class="num-input" id="stitchPower" type="number" min="0.1" step="0.1" value="10"> mm</label>
+    <label>回流 <input class="num-input" id="stitchReturn" type="number" min="0.1" step="0.1" value="1.5"> mm</label>
+    <button id="btnStitchScan" type="button" class="btn btn-xs">检查覆盖</button>
+    <button id="btnStitchPlan" type="button" class="btn btn-primary btn-xs">预览四步方案</button>
+    <button id="btnStitchApply" type="button" class="btn btn-amber btn-xs" disabled>一键 DRC 剪枝应用</button>
+    <select id="stitchField" aria-label="缝合覆盖图层"><option value="">常规物理场</option></select>
+    <span class="adv-tip" id="stitchStatus" role="status">指定最高频率后按 λ/20 限制地缝合间距。</span>
+  </div>
   <!-- Collapsible Advanced Options -->
   <div id="advBar" class="adv-bar">
     <span class="field-group" title="网格越细越精确但耗时略长；日常排查推荐「标准 (0.5 mm)」">

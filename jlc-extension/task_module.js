@@ -77,7 +77,8 @@ var eprjphysTaskModule = (() => {
     return raw;
   }
 
-  const VIA_PATCH_KINDS = ['add_current_via', 'add_thermal_via', 'add_stitching_via'];
+  const ADD_PAD_VIA_KIND = 'add_pad_via';
+  const VIA_PATCH_KINDS = [ADD_PAD_VIA_KIND, 'add_current_via', 'add_thermal_via', 'add_stitching_via'];
   const WIDEN_TRACE_KIND = 'widen_trace';
   const DEFAULT_TRACE_MATCH_TOL_MIL = 2.0;
   const MAX_TRACE_WIDTH_MIL = 2000;
@@ -407,8 +408,87 @@ var eprjphysTaskModule = (() => {
     }
     // Via creation errors propagate so the whole command group is rolled back
     // (identical to the v0.1 contract).
-    await eda.pcb_PrimitiveVia.create(p.net, x, y, hole, dia);
-    return { status: 'applied', kind };
+    const viaType = kind === 'add_stitching_via' ? 2 : 0;
+    const via = await eda.pcb_PrimitiveVia.create(p.net, x, y, hole, dia, viaType, null, null, false);
+    if (via === false || via === null ||
+        (!via && (kind === ADD_PAD_VIA_KIND || kind === 'add_stitching_via'))) {
+      throw new Error('VIA_CREATION_FAILED');
+    }
+    const id = callState(via, 'getState_PrimitiveId', ['primitiveId']);
+    return { status: 'applied', kind, primitiveIds: id == null ? [] : [id] };
+  }
+
+  async function applyPadViaPatch(p) {
+    const points = (p.stub_points_mil || []).map(readPoint);
+    const width = toFiniteNum(p.stub_width_mil);
+    const layer = resolveLayerId(p);
+    const last = points[points.length - 1];
+    if (!eda.pcb_PrimitiveLine || typeof eda.pcb_PrimitiveLine.create !== 'function' ||
+        !eda.pcb_PrimitiveVia || typeof eda.pcb_PrimitiveVia.create !== 'function' ||
+        ![1, 2].includes(layer) || !(width > 0) || ![2, 3].includes(points.length) ||
+        points.some(pt => !pt) || Math.hypot(last.x-p.x_mil, last.y-p.y_mil) > 0.01) {
+      throw new Error('INVALID_PAD_VIA_PATCH');
+    }
+    const ids = [];
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i-1], b = points[i];
+      const dx = Math.abs(a.x-b.x), dy = Math.abs(a.y-b.y);
+      if (!Math.max(dx,dy) || Math.min(dx,dy,Math.abs(dx-dy)) > 0.01) {
+        throw new Error('INVALID_STUB_ANGLE');
+      }
+      const line = await eda.pcb_PrimitiveLine.create(
+        p.net, layer, a.x, a.y, b.x, b.y, width, false);
+      if (!line) throw new Error('STUB_CREATION_FAILED');
+      const id = callState(line, 'getState_PrimitiveId', ['primitiveId']);
+      if (typeof eda.pcb_PrimitiveLine.get === 'function' &&
+          (id == null || !await eda.pcb_PrimitiveLine.get(id))) {
+        throw new Error('STUB_READBACK_FAILED');
+      }
+      if (id != null) ids.push(id);
+    }
+    const result = await applyViaPatch(p, ADD_PAD_VIA_KIND);
+    if (result.status !== 'applied') throw new Error(result.reason);
+    result.primitiveIds = ids.concat(result.primitiveIds);
+    return result;
+  }
+
+  function attributeNewErrors(before, after, patches, results, expected) {
+    const base = new Map(before.fingerprints || []);
+    const bad = new Set();
+    let count = 0;
+    const list = Array.isArray(after) ? after : (after.violations || after.errors || []);
+    for (const item of list) {
+      const fp = buildDrcFingerprint(item);
+      if (base.get(fp)) { base.set(fp, base.get(fp)-1); continue; }
+      const pt = item && readPoint(item.position || item);
+      if (!pt) return null;
+      const thermal = /thermal|spoke|热焊|连接筋/i.test(
+        [item.ruleName,item.errorType,item.explanation,item.message].join(' '));
+      let best = Infinity, victim = -1;
+      for (const res of results) {
+        if (res.status !== 'applied' || !VIA_PATCH_KINDS.includes(res.kind)) continue;
+        const p = patches[res.index];
+        let d = Math.hypot(p.x_mil-pt.x,p.y_mil-pt.y);
+        if (d <= (thermal ? 2.5/0.0254 : p.diameter_mil/2+0.5/0.0254) && d < best) {
+          best = d; victim = res.index;
+        }
+        const points = p.stub_points_mil || [];
+        for (let i = 1; i < points.length; i++) {
+          const a = readPoint(points[i-1]), b = readPoint(points[i]);
+          const dx = b.x-a.x, dy = b.y-a.y;
+          const t = Math.min(1, Math.max(0,
+            ((pt.x-a.x)*dx+(pt.y-a.y)*dy)/(dx*dx+dy*dy)));
+          d = Math.hypot(a.x+t*dx-pt.x,a.y+t*dy-pt.y);
+          if (d <= p.stub_width_mil/2+0.5/0.0254 && d < best) {
+            best = d; victim = res.index;
+          }
+        }
+      }
+      if (victim < 0) return null;
+      count++;
+      bad.add(victim);
+    }
+    return count === expected ? bad : null;
   }
 
   async function applyWidenTracePatch(p) {
@@ -725,109 +805,159 @@ var eprjphysTaskModule = (() => {
         try {
           const beforeDrc = await eda.pcb_Drc.checkDetailed();
           const beforeInfo = extractDrcInfo(beforeDrc);
-          if (beforeInfo.incomplete) {
+          const stitch = kinds.some(k => k === ADD_PAD_VIA_KIND || k === 'add_stitching_via');
+          const prune = req.pruneOnDrcError === true || (stitch && req.pruneOnDrcError !== false);
+          const excluded = new Set();
+          const missingStubs = new Set();
+          const incomplete = (raw, info) => info.incomplete || raw == null || (stitch &&
+            ((!info.fingerprints && !(raw.state === 'passed' && !info.count)) ||
+              (raw.state === 'failed' && !info.count) ||
+              Number(raw.errorCount || 0) > info.count));
+          if (incomplete(beforeDrc, beforeInfo)) {
             return packEnvelope(
               'eprjphysPatchJson',
               { ok: false, committed: false, error: 'BASELINE_DRC_INCOMPLETE' },
               false,
             );
           }
-          assertCanExecute();
-          const groupRes = await eda.pcb_Document.beginCommandGroup('EprjPhys Additive Via Patch');
-          groupId = groupRes && typeof groupRes === 'object' ? groupRes.groupId : groupRes;
-
-          for (let i = 0; i < patches.length; i += 1) {
+          for (let round = 0; ; round++) {
+            results.length = 0;
             assertCanExecute();
-            const p = patches[i] && typeof patches[i] === 'object' ? patches[i] : {};
-            const kind = kinds[i];
-            let res;
-            if (VIA_PATCH_KINDS.indexOf(kind) >= 0) {
-              res = await applyViaPatch(p, kind);
-            } else if (kind === WIDEN_TRACE_KIND) {
-              res = await applyWidenTracePatch(p);
-            } else {
-              res = { status: 'skipped', kind, reason: 'UNSUPPORTED_PATCH_KIND' };
+            const groupRes = await eda.pcb_Document.beginCommandGroup('EprjPhys Additive Via Patch');
+            groupId = groupRes && typeof groupRes === 'object' ? groupRes.groupId : groupRes;
+            if (groupId == null || groupId === false || groupId === '') {
+              groupId = null;
+              throw new Error('COMMAND_GROUP_UNAVAILABLE');
             }
-            res.index = i;
-            if (typeof p.patch_id === 'string' && p.patch_id) res.patchId = p.patch_id;
-            results.push(res);
-          }
 
-          const appliedCount = results.filter((r) => r.status === 'applied').length;
-          const skippedCount = results.length - appliedCount;
-          if (appliedCount === 0) {
-            await eda.pcb_Document.rollbackCommandGroup(groupId);
+            for (let i = 0; i < patches.length; i += 1) {
+              assertCanExecute();
+              const p = patches[i] && typeof patches[i] === 'object' ? patches[i] : {};
+              const kind = kinds[i];
+              let res;
+              if (excluded.has(i)) {
+                res = { status: 'skipped', kind,
+                  reason: missingStubs.has(i) ? 'STUB_READBACK_FAILED' : 'PRUNED_DRC' };
+              } else if (kind === ADD_PAD_VIA_KIND) {
+                try {
+                  res = await applyPadViaPatch(p);
+                } catch (err) {
+                  if (!prune || round >= 3 || err.message !== 'STUB_READBACK_FAILED') throw err;
+                  missingStubs.add(i);
+                  res = { status: 'skipped', kind, reason: err.message };
+                }
+              } else if (VIA_PATCH_KINDS.indexOf(kind) >= 0) {
+                res = await applyViaPatch(p, kind);
+              } else if (kind === WIDEN_TRACE_KIND) {
+                res = await applyWidenTracePatch(p);
+              } else {
+                res = { status: 'skipped', kind, reason: 'UNSUPPORTED_PATCH_KIND' };
+              }
+              res.index = i;
+              if (typeof p.patch_id === 'string' && p.patch_id) res.patchId = p.patch_id;
+              results.push(res);
+            }
+
+            if ([...missingStubs].some(i => !excluded.has(i))) {
+              if (await eda.pcb_Document.rollbackCommandGroup(groupId) === false) {
+                throw new Error('ROLLBACK_FAILED');
+              }
+              groupId = null;
+              missingStubs.forEach(i => excluded.add(i));
+              continue;
+            }
+            const appliedCount = results.filter((r) => r.status === 'applied').length;
+            const skippedCount = results.length - appliedCount;
+            if (appliedCount === 0) {
+              await eda.pcb_Document.rollbackCommandGroup(groupId);
+              groupId = null;
+              return packEnvelope(
+                'eprjphysPatchJson',
+                {
+                  ok: false,
+                  committed: false,
+                  rolledBack: true,
+                  error: 'NO_PATCHES_APPLIED',
+                  appliedCount: 0,
+                  skippedCount,
+                  results,
+                },
+                false,
+              );
+            }
+
+            assertCanExecute();
+            if (await eda.pcb_PrimitivePour.rebuildAllCopperRegions() === false) {
+              throw new Error('REPOUR_FAILED');
+            }
+            assertCanExecute();
+            const afterDrc = await eda.pcb_Drc.checkDetailed();
+            const afterInfo = extractDrcInfo(afterDrc);
+            const diff = diffDrcInfo(beforeInfo, afterInfo);
+
+            const invalid = incomplete(afterDrc, afterInfo);
+            if (invalid || diff.newErrors > 0) {
+              if (await eda.pcb_Document.rollbackCommandGroup(groupId) === false) {
+                throw new Error('ROLLBACK_FAILED');
+              }
+              groupId = null;
+              if (!invalid && prune && round < 3 && diff.mode === 'fingerprint') {
+                const bad = attributeNewErrors(beforeInfo, afterDrc, patches, results, diff.newErrors);
+                if (bad && bad.size && bad.size < appliedCount) {
+                  bad.forEach(i => excluded.add(i));
+                  continue;
+                }
+              }
+              return packEnvelope(
+                'eprjphysPatchJson',
+                {
+                  ok: false,
+                  committed: false,
+                  rolledBack: true,
+                  beforeErrors: beforeInfo.count,
+                  afterErrors: afterInfo.count,
+                  newErrors: diff.newErrors,
+                  resolvedErrors: diff.resolvedErrors,
+                  drcDiffMode: diff.mode,
+                  newErrorSamples: diff.samples,
+                  drcIncomplete: invalid,
+                  appliedCount: 0,
+                  skippedCount,
+                  results,
+                },
+                false,
+              );
+            }
+
+            assertCanExecute();
+            if (await eda.pcb_Document.commitCommandGroup(groupId) === false) {
+              throw new Error('COMMIT_FAILED');
+            }
             groupId = null;
             return packEnvelope(
               'eprjphysPatchJson',
               {
-                ok: false,
-                committed: false,
-                rolledBack: true,
-                error: 'NO_PATCHES_APPLIED',
-                appliedCount: 0,
+                ok: true,
+                committed: true,
+                prunedCount: excluded.size,
+                rounds: round + 1,
+                appliedCount,
                 skippedCount,
-                results,
-              },
-              false,
-            );
-          }
-
-          assertCanExecute();
-          await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
-          assertCanExecute();
-          const afterDrc = await eda.pcb_Drc.checkDetailed();
-          const afterInfo = extractDrcInfo(afterDrc);
-          const diff = diffDrcInfo(beforeInfo, afterInfo);
-
-          if (afterInfo.incomplete || diff.newErrors > 0) {
-            await eda.pcb_Document.rollbackCommandGroup(groupId);
-            groupId = null;
-            return packEnvelope(
-              'eprjphysPatchJson',
-              {
-                ok: false,
-                committed: false,
-                rolledBack: true,
                 beforeErrors: beforeInfo.count,
                 afterErrors: afterInfo.count,
-                newErrors: diff.newErrors,
+                newErrors: 0,
                 resolvedErrors: diff.resolvedErrors,
                 drcDiffMode: diff.mode,
-                newErrorSamples: diff.samples,
-                drcIncomplete: afterInfo.incomplete,
-                appliedCount: 0,
-                skippedCount,
                 results,
               },
               false,
             );
           }
-
-          await eda.pcb_Document.commitCommandGroup(groupId);
-          groupId = null;
-          return packEnvelope(
-            'eprjphysPatchJson',
-            {
-              ok: true,
-              committed: true,
-              appliedCount,
-              skippedCount,
-              beforeErrors: beforeInfo.count,
-              afterErrors: afterInfo.count,
-              newErrors: 0,
-              resolvedErrors: diff.resolvedErrors,
-              drcDiffMode: diff.mode,
-              results,
-            },
-            false,
-          );
         } catch (err) {
           let rolledBack = false;
           if (groupId != null) {
             try {
-              await eda.pcb_Document.rollbackCommandGroup(groupId);
-              rolledBack = true;
+              rolledBack = await eda.pcb_Document.rollbackCommandGroup(groupId) !== false;
             } catch (_rbErr) {
               rolledBack = false;
             }

@@ -610,3 +610,22 @@
 @media (max-width: 720px) {
   .ws-phy-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.si-study { margin:var(--sp-2) 0; padding:var(--sp-2); border:1px solid var(--border-seam); border-radius:4px; }
+.si-study summary { cursor:pointer; font-weight:600; }
+.si-actions { display:flex; gap:var(--sp-2); align-items:center; flex-wrap:wrap; margin:var(--sp-2) 0; }
+.si-study select { color:var(--text-primary); background:var(--bg-control); border:1px solid var(--border-control); font:inherit; max-width:180px; }
+.si-results { overflow:auto; max-height:55vh; }
+.si-results table { width:100%; font-variant-numeric:tabular-nums; }
+.si-section { margin-top:var(--sp-2); }
+.si-section canvas { width:100%; display:block; margin-top:var(--sp-1); }
+
+#stitchDrawer {
+  max-height: 32vh;
+  overflow-y: auto;
+}
+
+#stitchStatus {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

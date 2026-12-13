@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -492,9 +493,11 @@ def _parse_drc_result_payload(payload: Any) -> DrcReport:
         if isinstance(layer_ids, list) and layer_ids:
             sorted_lids = sorted(
                 layer_ids,
-                key=lambda lid: (0, int(lid))
-                if isinstance(lid, int) and not isinstance(lid, bool)
-                else (1, str(lid)),
+                key=lambda lid: (
+                    (0, int(lid))
+                    if isinstance(lid, int) and not isinstance(lid, bool)
+                    else (1, str(lid))
+                ),
             )
             layer_str = ",".join(str(lid) for lid in sorted_lids)
 
@@ -516,7 +519,13 @@ def _parse_drc_result_payload(payload: Any) -> DrcReport:
 
     # Per JLC EDA Pro 4.1.126 docs: `failedItems > 0` or `state == "incomplete"`
     # must NEVER be treated as passed.
-    if failed_items > 0 or state == "incomplete":
+    if (
+        failed_items > 0
+        or state == "incomplete"
+        or (state != "passed" and not issues)
+        or len(violations) != len(issues)
+        or int(payload.get("errorCount", 0) or 0) > len(issues)
+    ):
         issues.append(
             DrcIssue(
                 rule="INCOMPLETE_RESULT",
@@ -815,6 +824,7 @@ class LcedaCliClient:
         else:
             code = (
                 "const res = await eda.pcb_PrimitivePour.rebuildAllCopperRegions();\n"
+                "if (res === false) throw new Error('Copper rebuild failed');\n"
                 "return { count: Array.isArray(res) ? res.length : 0 };"
             )
             resp = self.invoke(
@@ -852,6 +862,52 @@ class LcedaCliClient:
             code="return Boolean(await eda.pcb_Document.save());",
         )
         return bool(resp.value)
+
+
+_CREATE_VIA = """
+async function createVia(p) {
+  const ids = [];
+  for (const [sx,sy,ex,ey] of p.segments) {
+    const line = await eda.pcb_PrimitiveLine.create(
+        p.net,p.layerId,sx,sy,ex,ey,p.widthMil,false);
+    if (!line) throw new Error("Stub creation failed");
+    const lineId = line.getState_PrimitiveId();
+    if (!lineId || (typeof eda.pcb_PrimitiveLine.get === "function" &&
+                    !await eda.pcb_PrimitiveLine.get(lineId))) {
+      throw new Error("Stub readback failed");
+    }
+    ids.push(lineId);
+  }
+  const via = await eda.pcb_PrimitiveVia.create(
+      p.net,p.x,p.y,p.holeDiameter,p.diameter,p.viaType,null,null,false);
+  if (!via) throw new Error("Via creation failed");
+  ids.push(via.getState_PrimitiveId());
+  return {applied:true, kind:p.kind, primitiveId:ids[ids.length-1], primitiveIds:ids};
+}
+"""
+
+
+def _culprit(issue, patches):
+    if issue.x_mm is None or issue.y_mm is None:
+        return None
+    pos = (issue.x_mm, issue.y_mm)
+    thermal = re.search("thermal|spoke|热焊|连接筋", issue.rule + " " + issue.message, re.I)
+    candidates = []
+    for patch in patches:
+        p = patch.params
+        dist = math.dist(pos, (p["x_mm"], p["y_mm"]))
+        radius = 2.5 if thermal else p["pad_mm"] / 2 + 0.5
+        if dist <= radius:
+            candidates.append((dist, patch.patch_id))
+        points = p.get("stub_points_mm", [])
+        for a, b in zip(points[:-1], points[1:], strict=True):
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            t = ((pos[0] - a[0]) * dx + (pos[1] - a[1]) * dy) / (dx * dx + dy * dy)
+            t = min(1, max(0, t))
+            d = math.dist(pos, (a[0] + t * dx, a[1] + t * dy))
+            if d <= p["stub_width_mm"] / 2 + 0.5:
+                candidates.append((d, patch.patch_id))
+    return min(candidates)[1] if candidates else None
 
 
 def _build_patch_invoke_script(
@@ -930,23 +986,46 @@ def _build_patch_invoke_script(
     pad_mil = round(_mm_to_mil(float(patch.params.get("pad_mm", 0.6))), 3)
     # EPCB_PrimitiveViaType: VIA=0, BLIND=1, SUTURE=2
     via_type = 2 if patch.kind == PatchKind.ADD_STITCHING_VIA else 0
+    extra = {"segments": []}
+    if patch.kind == PatchKind.ADD_PAD_VIA:
+        p = patch.params
+        layer = _layer_id_from_name(
+            p["stub_layer"], layer_id_to_name or {1: "TopLayer", 2: "BottomLayer"}
+        )
+        points = p["stub_points_mm"]
+        width = float(p["stub_width_mm"])
+        if (
+            len(points) not in (2, 3)
+            or not 0.2 <= width <= 0.4
+            or layer not in (1, 2)
+            or math.dist(points[-1], (p["x_mm"], p["y_mm"])) > 1e-5
+        ):
+            raise ValueError("Invalid fanout geometry")
+        for a, b in zip(points[:-1], points[1:], strict=True):
+            dx, dy = abs(a[0] - b[0]), abs(a[1] - b[1])
+            if max(dx, dy) < 1e-6 or min(dx, dy, abs(dx - dy)) > 1e-5:
+                raise ValueError("Invalid fanout angle")
+            extra["segments"].append([round(_mm_to_mil(t), 3) for t in (*a, *b)])
+        extra.update(layerId=layer, widthMil=round(_mm_to_mil(width), 3))
     code = (
-        "const { groupId } = await eda.pcb_Document.beginCommandGroup(__CLI__.args.label);\n"
-        "try {\n"
-        "  const via = await eda.pcb_PrimitiveVia.create(\n"
-        "    __CLI__.args.net, __CLI__.args.x, __CLI__.args.y,\n"
-        "    __CLI__.args.holeDiameter, __CLI__.args.diameter,\n"
-        "    __CLI__.args.viaType, null, null, false\n"
-        "  );\n"
-        "  await eda.pcb_Document.commitCommandGroup(groupId);\n"
-        "  return { applied: true, kind: __CLI__.args.kind, "
-        "primitiveId: via ? via.getState_PrimitiveId() : null };\n"
-        "} catch (err) {\n"
-        "  await eda.pcb_Document.rollbackCommandGroup(groupId);\n"
-        "  throw err;\n"
-        "}"
+        _CREATE_VIA
+        + """
+const started = await eda.pcb_Document.beginCommandGroup(__CLI__.args.label);
+const groupId = started && typeof started === 'object' ? started.groupId : started;
+if (groupId == null || groupId === false || groupId === '') throw new Error("No command group");
+try {
+  const result = await createVia(__CLI__.args);
+  const committed = await eda.pcb_Document.commitCommandGroup(groupId);
+  if (committed === false) throw new Error("Commit failed");
+  return result;
+} catch(err) {
+  await eda.pcb_Document.rollbackCommandGroup(groupId);
+  throw err;
+}
+"""
     )
     return code, {
+        **extra,
         "label": f"eprjphys:{patch.patch_id}",
         "kind": patch.kind.value,
         "net": patch.net,
@@ -956,6 +1035,32 @@ def _build_patch_invoke_script(
         "diameter": pad_mil,
         "viaType": via_type,
     }
+
+
+def _saved_stub_is_connected(board, patch):
+    """Require the full trace footprint, even if LC EDA merged overlapping lines."""
+    from shapely import LineString, union_all
+
+    params = patch.params
+    requested = LineString(params["stub_points_mm"]).buffer(params["stub_width_mm"] / 2)
+    # The editor may coalesce a fanout into a wider existing trace, or split a
+    # segment at the via centre. Only same-layer, same-net lines count here.
+    candidates = []
+    x0, y0, x1, y1 = requested.bounds
+    for trace in board.traces:
+        if trace.net != patch.net or trace.layer != params["stub_layer"]:
+            continue
+        r = trace.width_mm / 2 + 0.005
+        (ax, ay), (bx, by) = trace.start_mm, trace.end_mm
+        if (
+            min(ax, bx) > x1 + r
+            or max(ax, bx) < x0 - r
+            or min(ay, by) > y1 + r
+            or max(ay, by) < y0 - r
+        ):
+            continue
+        candidates.append(LineString([trace.start_mm, trace.end_mm]).buffer(r))
+    return bool(candidates and union_all(candidates).covers(requested))
 
 
 class LcedaCliAdapter:
@@ -1088,6 +1193,222 @@ class LcedaCliAdapter:
     def run_drc(self) -> DrcReport:
         sid = self._ensure_session()
         return self._client.run_detailed_drc(sid)
+
+    def _activate_batch_target(self, sid, snapshot):
+        """An opened project need not have an active document in headless mode."""
+        from time import sleep
+
+        uuid = None
+        if snapshot.path.suffix.lower() == ".epcb2":
+            # An exported .epcb2 can start with many library SYMBOL and FOOTPRINT
+            # documents. Only the PCB header identifies the board to be edited.
+            for line in snapshot.content.splitlines():
+                header, sep, body = line.partition(b"||")
+                if sep and b"DOCHEAD" in header:
+                    document = json.loads(body.rstrip(b"|"))
+                    if document.get("docType") != "PCB":
+                        continue
+                    if uuid is not None or not document.get("uuid"):
+                        raise LcedaValidationError("Ambiguous PCB document identity")
+                    uuid = document["uuid"]
+            if not uuid:
+                raise LcedaValidationError("Missing PCB document identity")
+        code = """
+const editor = eda.dmt_EditorControl;
+const pcbs = await eda.dmt_Pcb.getAllPcbsInfo();
+if (!pcbs || !pcbs.length) return false;
+let uuid = __CLI__.args.uuid;
+if (!uuid && pcbs.length===1) uuid=pcbs[0].uuid;
+if (!uuid) throw new Error('Cannot identify the selected PCB document');
+if (!pcbs.some(b=>b.uuid===uuid)) return false;
+const tab = await editor.openDocument(uuid);
+if (!await editor.waitForDocumentReady(tab || uuid,30000)) return false;
+const active = await eda.dmt_Pcb.getCurrentPcbInfo();
+return Boolean(active && active.uuid === uuid);
+"""
+        # CLI session creation can finish before the editor indexes its PCBs.
+        # Only retry read-only activation, never a write or command-group commit.
+        for delay in (0, 0.5, 1.5, 3):
+            if delay:
+                sleep(delay)
+            response = self.client.invoke(sid, "stitch:activate", args={"uuid": uuid}, code=code)
+            if response.value is True:
+                return
+        raise LcedaValidationError("The selected PCB document is not active")
+
+    def apply_batch_patches_with_prune(
+        self, patches, *, max_prune_rounds=3, allow_pour_splits=False
+    ):
+        """Keep each trial group open through detailed DRC. Save only the clean subset."""
+        pending = list(patches)
+        if not pending:
+            return {"status": "no_changes", "applied_ids": [], "pruned_ids": []}
+        if not self._epcb2_path or not self._epcb2_path.is_file():
+            raise ValueError("Batch write requires a snapshot of the target PCB file")
+        if len({p.patch_id for p in pending}) != len(pending) or any(
+            p.kind not in (PatchKind.ADD_STITCHING_VIA, PatchKind.ADD_PAD_VIA) for p in pending
+        ):
+            raise ValueError("Expected unique stitch and fanout patches")
+        snapshot = capture_snapshot(self._epcb2_path)
+        pruned, violations = [], []
+        group = None
+        committed = False
+        sid = self._ensure_session()
+
+        def finish(action):
+            nonlocal group
+            method = "eda.pcb_Document." + action + "CommandGroup"
+            response = self.client.invoke(
+                sid, method, args={"id": group}, code=f"return await {method}(__CLI__.args.id);"
+            )
+            if response.value is False:
+                raise LcedaCliError(f"{action} failed")
+            group = None
+
+        def detailed():
+            report = self.client.run_detailed_drc(sid)
+            if any(i.rule == "INCOMPLETE_RESULT" for i in report.issues) or (
+                not report.passed and not report.issues
+            ):
+                raise LcedaCliError("Incomplete DRC")
+            return report
+
+        try:
+            if self._owns_session:
+                self._activate_batch_target(sid, snapshot)
+            baseline = detailed()
+            for attempt in range(min(3, max(0, max_prune_rounds)) + 1):
+                args = [_build_patch_invoke_script(p, self._layer_id_to_name)[1] for p in pending]
+                # Keep large payloads in invoke's temporary --code-file, off the command line.
+                code = (
+                    _CREATE_VIA
+                    + "const batch = "
+                    + json.dumps(args, allow_nan=False)
+                    + """;
+const started = await eda.pcb_Document.beginCommandGroup("EprjPhys Stitch");
+const groupId = started && typeof started === 'object' ? started.groupId : started;
+if (groupId == null || groupId === false || groupId === '') throw new Error("No command group");
+try {
+  const missingStubs = [];
+  for (let i=0; i<batch.length; i++) {
+    try {
+      await createVia(batch[i]);
+    } catch (err) {
+      if (err.message !== "Stub readback failed") throw err;
+      missingStubs.push(i);
+    }
+  }
+  return {groupId, missingStubs};
+} catch(err) {
+  await eda.pcb_Document.rollbackCommandGroup(groupId);
+  throw err;
+}
+"""
+                )
+                response = self.client.invoke(sid, "patch:stitch_batch", code=code)
+                group = response.value.get("groupId") if isinstance(response.value, dict) else None
+                if group is None:
+                    raise LcedaCliError("Missing batch command group")
+                # LC EDA can return an object for a line that never becomes a
+                # document primitive. Roll back even its successfully created
+                # siblings before retrying the other, independent patches.
+                missing = response.value.get("missingStubs")
+                if missing:
+                    finish("rollback")
+                    ids = {pending[i].patch_id for i in missing}
+                    if len(ids) >= len(pending) or attempt >= min(3, max_prune_rounds):
+                        raise LcedaValidationError("Unconfirmed fanout lines")
+                    pruned.extend(sorted(ids))
+                    violations.extend(
+                        dict(
+                            rule="STUB_READBACK_FAILED",
+                            x_mm=p.params["x_mm"],
+                            y_mm=p.params["y_mm"],
+                        )
+                        for p in pending
+                        if p.patch_id in ids
+                    )
+                    pending = [p for p in pending if p.patch_id not in ids]
+                    continue
+                self.client.rebuild_copper_pours(sid)
+                after = detailed()
+                errors = [
+                    i for i in diff_drc_reports(baseline, after) if i.severity.lower() == "error"
+                ]
+                if not errors:
+                    finish("commit")
+                    committed = True
+                    if not self.client.save_document(sid):
+                        raise LcedaCliError("Document save failed")
+                    if (
+                        snapshot.path.suffix.lower() == ".epcb2"
+                        and not self.client.validate_format(snapshot.path).ok
+                    ):
+                        raise LcedaValidationError("Post-save format validation failed")
+                    if self._owns_session:
+                        from eprjphys.adapters.jlc_eprj3 import load_jlc_board
+
+                        reread = load_jlc_board(snapshot.path)
+                        for p in pending:
+                            xy = (p.params["x_mm"], p.params["y_mm"])
+                            if not any(
+                                v.net == p.net and math.dist(xy, (v.x_mm, v.y_mm)) < 0.01
+                                for v in reread.vias
+                            ):
+                                raise LcedaValidationError("Saved PCB lacks a requested via")
+                            if p.kind == PatchKind.ADD_PAD_VIA and not _saved_stub_is_connected(
+                                reread, p
+                            ):
+                                raise LcedaValidationError("Saved PCB lacks a requested stub")
+                    return dict(
+                        status="applied",
+                        applied_ids=[p.patch_id for p in pending],
+                        pruned_ids=pruned,
+                        new_errors=0,
+                        rounds=attempt + 1,
+                        violations=violations,
+                    )
+                finish("rollback")
+                ids = {_culprit(i, pending) for i in errors}
+                violations.extend(dict(rule=i.rule, x_mm=i.x_mm, y_mm=i.y_mm) for i in errors)
+                if (None in ids and not allow_pour_splits) or attempt >= max_prune_rounds:
+                    break
+                ids.discard(None)
+                if not ids or len(ids) == len(pending) or attempt >= 3:
+                    break
+                pruned.extend(sorted(ids))
+                pending = [p for p in pending if p.patch_id not in ids]
+            raise LcedaValidationError("New DRC violations remain")
+        except Exception as exc:
+            editor_rollback = True
+            try:
+                if group is not None:
+                    finish("rollback")
+                if committed:
+                    result = self.client.invoke(
+                        sid, LCEDA_API_METHODS["doc_undo_last_command_group"]
+                    )
+                    editor_rollback = result.value is not False
+            except Exception:
+                editor_rollback = False
+            if self._owns_session:
+                with contextlib.suppress(LcedaCliError):
+                    self.close()
+            verified = (
+                snapshot.path.is_file()
+                and compute_sha256(snapshot.path.read_bytes()) == snapshot.sha256
+            )
+            if not verified:
+                verified = restore_snapshot(snapshot)
+            return dict(
+                status="rolled_back",
+                applied_ids=[],
+                pruned_ids=pruned,
+                message=str(exc),
+                violations=violations,
+                rollback_verified=verified,
+                editor_rollback=editor_rollback,
+            )
 
     def apply_patch_transactionally(
         self,

@@ -139,6 +139,7 @@ class DecapElement:
     mounting_area_mm2: float = 0.0
     power_contact: tuple[str, float, float] | None = None
     ground_contact: tuple[str, float, float] | None = None
+    derating: dict | None = field(default=None, hash=False)
 
     @property
     def srf_hz(self) -> float:
@@ -156,6 +157,7 @@ class DecapElement:
             "y_mm": round(self.y_mm, 3),
             "capacitance_nf": round(self.capacitance_f * 1.0e9, 4),
             "esl_nh": round(self.esl_h * 1.0e9, 6),
+            "derating": self.derating,
             "package_esl_nh": round((self.esl_h - self.mounting_esl_h) * 1e9, 6),
             "mounting_esl_nh": round(self.mounting_esl_h * 1e9, 6),
             "mounting_area_mm2": round(self.mounting_area_mm2, 6),
@@ -789,6 +791,7 @@ def _auto_detect_decaps(
     gnd_net: str,
     copper_layer_names: Sequence[str],
     default_board_thickness_mm: float = 1.6,
+    intent: PowerIntent | None = None,
 ) -> list[DecapElement]:
     """Identify decoupling capacitors ``C*`` bridging a power net and *gnd_net*."""
     comp_map: dict[str, Component] = {c.refdes: c for c in board.components if c.refdes}
@@ -806,19 +809,51 @@ def _auto_detect_decaps(
         if poly.net in vias:
             pours.setdefault((poly.net, poly.layer), []).append(_to_polygon_geom(poly))
     decaps: list[DecapElement] = []
+    if intent is not None:
+        intent = intent.with_declared_loads()
     for ref in sorted(pads_by_ref, key=natural_sort_key):
         if not _CAP_REF_RE.match(ref):
             continue
         ref_pads = pads_by_ref[ref]
         gnd_pads = [p for p in ref_pads if p.net == gnd_net]
-        pwr_pads = [p for p in ref_pads if p.net and p.net != gnd_net and is_power(board, p.net)]
+        pwr_pads = [
+            p
+            for p in ref_pads
+            if p.net
+            and p.net != gnd_net
+            and (is_power(board, p.net) or (intent and intent.get_rail(p.net)))
+        ]
         if not gnd_pads or not pwr_pads:
             continue
         gpad = gnd_pads[0]
         comp = comp_map.get(ref)
+        if comp and comp.dnp:
+            continue
         val_txt = comp.value if comp is not None else ""
         fp_txt = (comp.footprint_name or comp.footprint) if comp is not None else ""
         c_f, esl_h, esr_ohm = parse_capacitance_farads(val_txt, fp_txt)
+        derating = None
+        if comp and intent:
+            from eprjphys.core.capacitor_derating import resolve_capacitor_derating
+
+            rail = intent.get_rail(pwr_pads[0].net)
+            bias = (rail.nominal_voltage_v if rail else None) or 0.0
+            model_spec = (intent.models or {}).get("capacitors", {}).get(ref)
+            if isinstance(model_spec, dict):
+                esl_h = float(model_spec.get("esl_h", esl_h))
+                esr_ohm = float(model_spec.get("esr_ohm", esr_ohm))
+            elif model_spec is not None:
+                esl_h = float(getattr(model_spec, "esl_h", esl_h))
+                esr_ohm = float(getattr(model_spec, "esr_ohm", esr_ohm))
+            derating = resolve_capacitor_derating(
+                comp,
+                c_f,
+                bias,
+                temperature_c=intent.ambient_temp_c,
+                model_spec=model_spec,
+                c_at_bias=intent.c_at_bias.get(ref),
+            )
+            c_f = derating["effective_f"]
         delta, area, pc, gc = _mounting_loop(pwr_pads[0], gpad, vias, pours, z)
         decaps.append(
             DecapElement(
@@ -830,6 +865,7 @@ def _auto_detect_decaps(
                 y_mm=float(gpad.y_mm),
                 capacitance_f=c_f,
                 esl_h=esl_h + delta,
+                derating=derating,
                 mounting_esl_h=delta,
                 mounting_area_mm2=area,
                 power_contact=pc,
@@ -897,7 +933,9 @@ def auto_identify_gnd_noise_setup(
             }
         )
 
-    decaps = _auto_detect_decaps(board, primary_gnd, layer_names, default_board_thickness_mm)
+    decaps = _auto_detect_decaps(
+        board, primary_gnd, layer_names, default_board_thickness_mm, eff_intent
+    )
     comp_map: dict[str, Component] = {c.refdes: c for c in board.components if c.refdes}
     pin_names_by_ref: dict[str, set[str]] = {}
     if pinout is not None:

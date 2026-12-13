@@ -1761,6 +1761,73 @@ def _run_ci_pipeline(
                         gates=gates,
                         stage_id=stage_id,
                     )
+                    thresholds = {
+                        k: getattr(gates, k)
+                        for k in [
+                            "min_pdn_worst_z_margin_db",
+                            "max_pdn_transient_undershoot_mv",
+                            "min_switcher_victim_margin_pct",
+                            "min_tolerance_stack_worst_margin_mv",
+                        ]
+                        if getattr(gates, k) is not None
+                    }
+                    if thresholds:
+                        from eprjphys.pipeline import run_integrity
+
+                        studies = {
+                            "crosstalk" if "switcher" in k else "margins" for k in thresholds
+                        }
+                        for action in sorted(studies):
+                            study = run_integrity(loaded, action, intent_path=intent_p)
+                            p_metrics.update(study["metrics"])
+                        for key, limit in thresholds.items():
+                            direction, metric = key.split("_", 1)
+                            value = p_metrics.get(metric)
+                            if value is None or (
+                                value > limit if direction == "max" else value < limit
+                            ):
+                                p_findings.append(
+                                    _make_finding(
+                                        rule_id="GATE_" + key.upper(),
+                                        severity="error",
+                                        stage=stage_id,
+                                        measured=value,
+                                        limit=limit,
+                                        message=(
+                                            f"{metric} = "
+                                            f"{value if value is not None else 'INCOMPLETE'} "
+                                            f"({direction} {limit})"
+                                        ),
+                                    )
+                                )
+                    from eprjphys.pipeline import load_or_draft_intent
+                    from eprjphys.solvers.board_studies import METRIC_UNITS, study_metrics
+
+                    limits = {
+                        k: getattr(gates, k) for k in METRIC_UNITS if getattr(gates, k) is not None
+                    }
+                    if limits:
+                        intent = load_or_draft_intent(loaded, intent_path=intent_p)[0]
+                        p_metrics.update(study_metrics(loaded, intent, limits))
+                        for key, limit in limits.items():
+                            value = p_metrics[key]
+                            if value is None or (
+                                value < limit if key.startswith("min_") else value > limit
+                            ):
+                                p_findings.append(
+                                    _make_finding(
+                                        rule_id="GATE_" + key.upper(),
+                                        severity="error",
+                                        stage=stage_id,
+                                        measured=value,
+                                        limit=limit,
+                                        message=(
+                                            f"{key} = "
+                                            f"{value if value is not None else 'INCOMPLETE'}, "
+                                            f"limit {limit}"
+                                        ),
+                                    )
+                                )
                     stage_findings.extend(p_findings)
                     stage_metrics = p_metrics
                     for mk, mv in p_metrics.items():

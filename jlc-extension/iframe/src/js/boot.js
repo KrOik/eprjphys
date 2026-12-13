@@ -127,8 +127,10 @@
     applyTheme(cur === 'dark' ? 'light' : 'dark', 'manual');
   });
 
+  bindStitchDrawer();
   $('modeTabs').querySelectorAll('.tab').forEach((btn) => {
     btn.addEventListener('click', () => {
+      $('stitchField').value = '';
       state.activeMode = btn.getAttribute('data-mode');
       syncModeTabs();
       renderHeatmap();

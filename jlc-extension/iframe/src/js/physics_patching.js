@@ -418,3 +418,193 @@
     renderRightPane();
   }
 
+
+  function toggleStitchDrawer(show) {
+    EpTelemetry.track('extension.stitch_drawer', {opened:show});
+    $('stitchDrawer').classList.toggle('show', show);
+    $('btnStitchToggle').setAttribute('aria-expanded', String(show));
+    scheduleHeatmapRender();
+  }
+
+  function stitchRequest() {
+    const req = {board_token: state.boardToken, ground_mm: Number($('stitchGround').value),
+      power_mm: Number($('stitchPower').value), target_distance_mm: Number($('stitchReturn').value)};
+    if ($('stitchMHz').value) req.f_max_mhz = Number($('stitchMHz').value);
+    return req;
+  }
+
+  function stitchSummary(report) {
+    return '未服务 ' + report.unserved_count + ' 孔 · 待覆盖 ' + fmtNum(report.uncovered_mm2, 2) +
+      ' mm² · 不可缝合 ' + fmtNum(report.unstitchable_mm2, 2) + ' mm²';
+  }
+
+  function stitchPhysicsSummary(plan) {
+    const ph = plan.physics || {}, info = [];
+    if (ph.delta_l_mount_nh != null) info.push('安装电感减少 ' + fmtNum(ph.delta_l_mount_nh,3) + ' nH');
+    for (const row of ph.power || []) {
+      info.push(row.net+' 压降减少 '+fmtNum(row.delta_v_drop_mv,3)+' mV，过孔利用率 '+
+        fmtNum(row.before_utilization*100,1)+'% → '+fmtNum(row.after_utilization*100,1)+'%');
+    }
+    for (const port of ph.return_ports || []) {
+      if (port.status==='compared') info.push(port.patch_id+' 回路电感减少 '+
+        fmtNum(port.saved_loop_nh,3)+' nH，转移阻抗减少 '+fmtNum(port.saved_transfer_mohm,2)+' mΩ');
+    }
+    return info.length ? info.join(' · ') : '缺少可比较的负载或参考端口';
+  }
+
+  function showStitchReport(report, plan) {
+    const field = $('stitchField'), previous = field.value;
+    state.stitchReport = report;
+    state.stitchPlan = plan;
+    field.replaceChildren(new Option('常规物理场',''));
+    report.maps.forEach((m,i)=>field.add(new Option(
+      (m.kind==='return_distance_mm'?'回流测地距离':'铺铜缝合覆盖')+' · '+m.net+' / '+m.layer, i)));
+    if (report.maps.length) {
+      field.value = report.maps[previous] ? previous : '0';
+      state.activeLayer = report.maps[field.value].layer;
+    }
+    const info = [stitchSummary(report),'地缝合半径 '+fmtNum(report.ground_mm,2)+' mm',
+      '紫纹无回流，灰纹不可缝合，粉环超距，叉号阻塞'];
+    if (plan) {
+      const counts = Object.entries({pad:'扇出',power:'电源',return:'回流',ground:'地'})
+        .filter(([key])=>key in plan.steps).map(([key,name])=>name+' '+plan.steps[key]);
+      info.push('新增 '+plan.patch_count+' 孔（'+counts.join('、')+'），阻塞 '+plan.blocked.length+' 处',
+        '预计 '+stitchPhysicsSummary(plan));
+    }
+    if (report.warnings.length) info.push('板框与铺铜不相交，请核对板框');
+    $('stitchStatus').textContent = info.join(' · ');
+    renderLayerTabs();
+    renderHeatmap();
+  }
+
+  async function runStitchPreview(preview) {
+    if (!state.boardToken || state.boardDirty) {
+      showBanner('请先同步当前 PCB。','warn');
+      return;
+    }
+    const steps = [...document.querySelectorAll('[data-stitch-step]:checked')].map(
+      el=>el.dataset.stitchStep);
+    if (preview && !steps.length) return showBanner('请至少选择一个步骤。','warn');
+    const req = stitchRequest();
+    const options = {timeoutMs:180000};
+    const version = ++state.stitchVersion;
+    state.stitchPlan = null;
+    $('btnStitchApply').disabled = true;
+    $('stitchStatus').textContent = preview ? '正在计算各步骤和物理变化…' : '正在计算铜皮内的测地距离…';
+    EpTelemetry.track(preview?'extension.stitch_plan':'extension.stitch_coverage',
+      {steps_count:steps.length});
+    try {
+      const report = await bridgeRequest('/api/v1/stitch/coverage','POST',
+        {...req,include_fields:true},options);
+      if (version!==state.stitchVersion || req.board_token!==state.boardToken) return;
+      const plan = preview ? await bridgeRequest('/api/v1/stitch/plan','POST',
+        {...req,steps,with_physics:true},options) : null;
+      if (version!==state.stitchVersion || req.board_token!==state.boardToken) return;
+      showStitchReport(report,plan);
+      $('btnStitchApply').disabled = !plan?.patch_count || !canLocateBoardInEda() || state.boardDirty;
+    } catch(err) {
+      if (version===state.stitchVersion) $('stitchStatus').textContent = err.message;
+    }
+  }
+
+  function nativeStitchPatch(p) {
+    const v = p.params;
+    return {kind:p.kind,patch_id:p.patch_id,net:p.net,x_mil:v.x_mm*MIL_PER_MM,
+      y_mil:v.y_mm*MIL_PER_MM,hole_mil:v.drill_mm*MIL_PER_MM,diameter_mil:v.pad_mm*MIL_PER_MM,
+      layer_id:v.stub_layer_id || wtLayerId({layer:(v.stub_layer||'').replace(/ /g,'')}),
+      stub_width_mil:v.stub_width_mm*MIL_PER_MM,
+      stub_points_mil:v.stub_points_mm?.map(pt=>pt.map(x=>x*MIL_PER_MM))};
+  }
+
+  async function applyStitchPlan() {
+    const plan=state.stitchPlan, before=state.stitchReport, identity=state.loadedBoardIdentity;
+    if (!plan || !identity || state.txRunning || !canLocateBoardInEda()) return;
+    const token = state.boardToken;
+    const current = ()=>plan===state.stitchPlan && token===state.boardToken && plan.board_token===token;
+    if (!current() || state.boardDirty) return showBanner('PCB 已变化，请同步并重新预览。','warn');
+    EpTelemetry.track('extension.stitch_apply',{patches_count:plan.patch_count});
+    const net = state.analysis?.summary?.net || $('railSelect').value;
+    const snap = {boardToken:token,identity,net,summary:state.analysis?.summary,
+      voltageV:parseFloat($('inputVoltage').value),currentA:parseFloat($('inputCurrent').value),
+      dxMm:parseFloat($('dxSelect').value),coupled:$('chkCoupled').checked,
+      includeLoopGnd:$('chkLoopGnd').checked,roiZoom:$('chkRoiZoom').checked,
+      overrides:net ? getActiveBoundaryOverrides(net) : {}};
+    state.txRunning = true;
+    setControlsLocked(true);
+    $('stitchDrawer').querySelectorAll('input,button').forEach(b=>b.disabled=true);
+    const status = $('stitchStatus');
+    let committed = false;
+    try {
+      const ctx = await readEdaProjectContext();
+      if (!current() || !identity.documentUuid || ctx.documentUuid!==identity.documentUuid ||
+          (identity.projectUuid && ctx.projectUuid!==identity.projectUuid)) {
+        throw new Error('请切回预览时的 PCB 并重新同步。');
+      }
+      status.textContent = '正在重铺铜并检查新增违例…';
+      eprjphysTaskModule.setOwnershipGuard(current);
+      const result = await eprjphysTaskModule.handlers['/bridge/eprjphys/apply-patches']({
+        patches:plan.patches.map(nativeStitchPatch),pruneOnDrcError:true});
+      if (!result.committed) throw new Error(result.error || '新增违例未消除，已撤销本批修改。');
+      committed = true;
+      state.stitchPlan = null;
+      state.boardDirty = true;
+      updateDirtyUi();
+      const applied = result.results.filter(r=>r.status==='applied').map(r=>plan.patches[r.index]);
+      status.textContent = '已写入，正在重读 PCB…';
+      if (net && snap.summary) {
+        if (!await runPostPatchAutoRecheck(snap,applied)) throw new Error('请重新同步 PCB。');
+      } else {
+        const file = await eda.sys_FileManager.getDocumentFile('stitch',undefined,'epro2');
+        if (!file) throw new Error('未读取到修改后的 PCB。');
+        await inspectBoardBase64(file.name || 'stitch.epro2',await fileOrBlobToBase64(file),
+          {identity,forceRefresh:true,silent:true});
+      }
+      const after = await bridgeRequest('/api/v1/stitch/coverage','POST',
+        {...stitchRequest(),include_fields:true},{timeoutMs:180000});
+      showStitchReport(after,null);
+      const comparison = state.comparisonResult;
+      const checked = comparison?.before_board_token===token &&
+        comparison?.after_board_token===state.boardToken;
+      const beforeDrop = checked ? comparison.before?.max_drop_mv : null;
+      const afterDrop = checked ? comparison.after?.max_drop_mv : null;
+      status.textContent = '已提交 '+result.appliedCount+' 孔，剔除 '+result.prunedCount+
+        ' 孔，新增违例 0。'+stitchSummary(before)+' → '+stitchSummary(after)+
+        (beforeDrop==null || afterDrop==null ? '' :
+          ' · '+net+' 压降 '+fmtNum(beforeDrop,3)+' → '+fmtNum(afterDrop,3)+' mV');
+    } catch(err) {
+      status.textContent = (committed?'已写入，复检未完成。':'未提交。')+err.message;
+    } finally {
+      eprjphysTaskModule.setOwnershipGuard(null);
+      state.txRunning=false;
+      setControlsLocked(false);
+      $('stitchDrawer').querySelectorAll('input,button').forEach(b=>b.disabled=false);
+      $('btnStitchApply').disabled=true;
+    }
+  }
+
+  function bindStitchDrawer() {
+    state.stitchVersion = 0;
+    $('btnStitchToggle').onclick = ()=>toggleStitchDrawer(!$('stitchDrawer').classList.contains('show'));
+    $('rightBody').addEventListener('click',ev=>{
+      if (ev.target.closest('#btnPatchStitch')) toggleStitchDrawer(true);
+    });
+    $('btnStitchScan').onclick=()=>runStitchPreview(false);
+    $('btnStitchPlan').onclick=()=>runStitchPreview(true);
+    $('btnStitchApply').onclick=applyStitchPlan;
+    $('stitchDrawer').addEventListener('input',ev=>{
+      if (ev.target.tagName!=='INPUT') return;
+      ++state.stitchVersion;
+      state.stitchPlan=null;
+      $('btnStitchApply').disabled=true;
+      $('stitchStatus').textContent='参数已更改，请重新预览。';
+      renderHeatmap();
+    });
+    $('stitchField').onchange=()=>{
+      EpTelemetry.track('extension.stitch_layer',{});
+      const m=state.stitchReport?.maps[$('stitchField').value];
+      if (m) state.activeLayer=m.layer;
+      renderLayerTabs();
+      renderHeatmap();
+    };
+  }
+

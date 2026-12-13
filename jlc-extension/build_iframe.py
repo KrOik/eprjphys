@@ -83,6 +83,12 @@ def _expand(path: Path, src_dir: Path, depth: int, seen: tuple[Path, ...]) -> li
             if child_text.endswith("\n"):
                 child_text = child_text[:-1]
             out.append(child_text)
+        elif line == "@@task-module":
+            out.append(_read_text_lf(EXT_DIR / "task_module.js").rstrip())
+        elif line == "@@stitch-canvas":
+            from eprjphys.report.stitch_canvas import STITCH_CANVAS_JS
+
+            out.append(STITCH_CANVAS_JS.strip())
         elif line == TOKENS_DIRECTIVE:
             css = load_eds_tokens_css()
             out.append(css[:-1] if css.endswith("\n") else css)

@@ -423,7 +423,124 @@ _LEGACY_READ_ONLY_TOOLS: frozenset[str] = frozenset(
     }
 )
 
+_INTEGRITY_COMMANDS = {
+    cmd.mcp: cmd
+    for cmd in naming.iter_mcp_commands()
+    if cmd.action in {"zprofile", "margins", "crosstalk", "hydrate"}
+}
+
+
+_BOARD_STUDIES = {cmd.mcp: cmd.action for cmd in naming.BOARD_STUDIES}
+
+_STITCH_OPTIONS = {
+    "scope": {"type": "string", "enum": ["all_non_ground", "high_speed_only"]},
+    "nets": {"type": "array", "items": {"type": "string"}},
+    "ground_nets": {"type": "array", "items": {"type": "string"}},
+    **{
+        k: {"type": "number", "exclusiveMinimum": 0}
+        for k in (
+            "pixel_mm",
+            "target_distance_mm",
+            "ground_mm",
+            "power_mm",
+            "f_max_mhz",
+            "rise_time_ns",
+        )
+    },
+}
+_STITCH_TOOLS = {
+    "eprjphys_signal_coverage": {"include_fields": {"type": "boolean"}},
+    "eprjphys_remedy_stitch": {
+        "steps": {
+            "type": "array",
+            "items": {"type": "string", "enum": ["pad", "power", "return", "ground"]},
+        },
+        "with_physics": {"type": "boolean"},
+        "apply": {"type": "boolean", "default": False},
+        "intent_path": {"type": "string"},
+    },
+}
+
 _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
+    *(
+        ToolDefinition(
+            name=c.mcp,
+            description=c.summary,
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "board_path": {"type": "string"},
+                    "board_ref": {"type": "string"},
+                    **_STITCH_OPTIONS,
+                    **_STITCH_TOOLS[c.mcp],
+                },
+                "additionalProperties": False,
+            },
+            raw=False,
+            inject_response_detail=True,
+            inject_target_params=True,
+            read_only=c.action == "coverage",
+        )
+        for c in naming.COMMANDS
+        if c.mcp in _STITCH_TOOLS
+    ),
+    *(
+        ToolDefinition(
+            name=cmd.mcp,
+            description=cmd.summary,
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "board_path": {"type": "string"},
+                    "board_ref": {"type": "string"},
+                    "intent_path": {"type": "string"},
+                    "nets": {"type": "array", "items": {"type": "string"}},
+                    "config": {
+                        "type": "object",
+                        "description": "Study options, e.g. profile, fields, rise_ps, ripple_pct.",
+                    },
+                },
+                "additionalProperties": False,
+            },
+            raw=False,
+            inject_response_detail=True,
+            inject_target_params=True,
+            read_only=True,
+        )
+        for cmd in naming.BOARD_STUDIES
+    ),
+    *(
+        ToolDefinition(
+            name=cmd.mcp,
+            description=cmd.summary,
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "intent_path": {"type": "string"},
+                    **(
+                        {
+                            "inputs": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                            "output": {"type": "string"},
+                            "trust_imported": {"type": "boolean"},
+                        }
+                        if cmd.action == "hydrate"
+                        else {
+                            "board_path": {"type": "string"},
+                            "board_ref": {"type": "string"},
+                            "config": {"type": "object"},
+                        }
+                    ),
+                },
+                "additionalProperties": False,
+                "required": ["inputs"] if cmd.action == "hydrate" else [],
+            },
+            raw=False,
+            inject_response_detail=True,
+            inject_target_params=cmd.action != "hydrate",
+            read_only=cmd.action != "hydrate",
+        )
+        for cmd in _INTEGRITY_COMMANDS.values()
+    ),
     ToolDefinition(
         name="eprjphys_power_triage",
         description=(
@@ -472,6 +589,8 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                 "auto_detect_stackup": {"type": "boolean", "default": True},
                 "include_soldermask": {"type": "boolean", "default": True},
                 "detect_cpwg": {"type": "boolean", "default": True},
+                "solver": {"type": "string", "enum": ["auto", "formula", "field_2d"]},
+                "include_fab_band": {"type": "boolean"},
                 "calc_width_mm": {"type": "number"},
                 "solve_width": {"type": "boolean", "default": False},
                 "differential": {"type": "boolean", "default": False},
@@ -2906,6 +3025,8 @@ def run_impedance(
     auto_detect_stackup: bool = True,
     include_soldermask: bool = True,
     detect_cpwg: bool = True,
+    solver: str = "formula",
+    include_fab_band: bool = False,
     out_json: Path | None = None,
     pretty: bool = False,
 ) -> dict[str, Any]:
@@ -2941,6 +3062,8 @@ def run_impedance(
             auto_detect_stackup=auto_detect_stackup,
             include_soldermask=include_soldermask,
             detect_cpwg=detect_cpwg,
+            solver=solver,
+            include_fab_band=include_fab_band,
             out_json=out_json,
             pretty=pretty,
         )
@@ -2959,6 +3082,8 @@ def run_impedance(
         auto_detect_stackup=auto_detect_stackup,
         include_soldermask=include_soldermask,
         detect_cpwg=detect_cpwg,
+        solver=solver,
+        include_fab_band=include_fab_band,
     )
     summary = report.to_compact_dict(top_n=top_n)
     if board.parse_warnings:
@@ -4446,6 +4571,9 @@ def _compact_if_oversized(
         "active_cell_count",
         "proposed_count",
         "downgrade_count",
+        "unserved_count",
+        "uncovered_mm2",
+        "unstitchable_mm2",
         "dry_run",
         "applied",
         "apply_status",
@@ -4936,6 +5064,36 @@ def _execute_validated_tool(
         )
         return {"ok": True, **out, "board_ref": board_ref}
 
+    if name in _STITCH_TOOLS:
+        from eprjphys.pipeline import run_remedy_stitch, run_signal_coverage
+
+        board_path = Path(_require_str_arg(validated_args, "board_path"))
+        options = {
+            k: validated_args[k]
+            for k in {**_STITCH_OPTIONS, **_STITCH_TOOLS[name]}
+            if k in validated_args
+        }
+        run = run_signal_coverage if name == "eprjphys_signal_coverage" else run_remedy_stitch
+        out = run(board_path, surface="mcp", **options)
+        out["board_ref"] = _mint_or_reuse_board_handle(board_path, board_name=out["board"])
+        return out
+
+    if name in _BOARD_STUDIES:
+        from eprjphys.server.board_studies import file_study
+
+        board_path = Path(_require_str_arg(validated_args, "board_path"))
+        config = dict(validated_args.get("config") or {})
+        if "nets" in validated_args:
+            config["nets"] = validated_args["nets"]
+        out = file_study(
+            board_path,
+            action=_BOARD_STUDIES[name],
+            config=config,
+            intent_path=validated_args.get("intent_path"),
+        )
+        out["board_ref"] = _mint_or_reuse_board_handle(board_path, board_name=out["board"])
+        return out
+
     if name == "eprjphys_signal_impedance":
         calc_width = validated_args.get("calc_width_mm")
         solve_width = bool(validated_args.get("solve_width", False))
@@ -4967,6 +5125,8 @@ def _execute_validated_tool(
             auto_detect_stackup=bool(validated_args.get("auto_detect_stackup", True)),
             include_soldermask=bool(validated_args.get("include_soldermask", True)),
             detect_cpwg=bool(validated_args.get("detect_cpwg", True)),
+            solver=validated_args.get("solver", "formula"),
+            include_fab_band=bool(validated_args.get("include_fab_band", False)),
         )
         board_ref = _mint_board_handle(
             board_path,
@@ -4985,6 +5145,30 @@ def _execute_validated_tool(
             **out,
             "board_ref": _mint_or_reuse_board_handle(board_path, board_name=board_path.name),
         }
+
+    if name in _INTEGRITY_COMMANDS:
+        from eprjphys.pipeline import run_hydrate, run_integrity
+
+        action = _INTEGRITY_COMMANDS[name].action
+        intent_path = validated_args.get("intent_path")
+        if action == "hydrate":
+            output = validated_args.get("output")
+            if output:
+                output = _validate_output_path(
+                    output, allowed_suffixes=(".yaml", ".yml"), allowed_roots=allowed_output_roots
+                )
+            return run_hydrate(
+                validated_args["inputs"],
+                output,
+                intent_path=intent_path,
+                trust_imported=validated_args.get("trust_imported", False),
+            )
+        board_path = Path(_require_str_arg(validated_args, "board_path"))
+        result = run_integrity(
+            board_path, action, intent_path=intent_path, config=validated_args.get("config")
+        )
+        result["board_ref"] = _mint_or_reuse_board_handle(board_path, board_name=board_path.name)
+        return result
 
     if name == "eprjphys_signal_gndnoise":
         board_path = Path(_require_str_arg(validated_args, "board_path"))

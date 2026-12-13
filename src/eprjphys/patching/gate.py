@@ -46,6 +46,7 @@ _PATCH_INVALIDATED_MODELS: dict[PatchKind, tuple[str, ...]] = {
     PatchKind.WIDEN_TRACE: ("dc_ir", "thermal", "return_path"),
     PatchKind.ADD_CURRENT_VIA: ("dc_ir", "thermal", "via_check", "return_path"),
     PatchKind.ADD_THERMAL_VIA: ("thermal", "via_check", "return_path"),
+    PatchKind.ADD_PAD_VIA: ("dc_ir", "thermal", "via_check", "return_path"),
     PatchKind.ADD_STITCHING_VIA: ("return_path", "dc_ir", "thermal"),
 }
 

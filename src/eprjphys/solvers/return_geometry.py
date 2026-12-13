@@ -6,6 +6,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Literal
 
 from shapely import STRtree, make_valid, prepare
 from shapely.geometry import LineString, MultiLineString, Point, Polygon
@@ -21,8 +22,10 @@ from eprjphys.core.net_classification import (
     is_unassigned_net_name,
 )
 from eprjphys.core.payload import crossing_sort_key
+from eprjphys.solvers.stitch_coverage import measure_board_return_vias
 
 Point2D = tuple[float, float]
+
 
 class ReturnPathIssueKind(StrEnum):
     SPLIT_CROSSING = "split_crossing"
@@ -72,6 +75,8 @@ class BoardReturnPathCrossing:
     note: str = ""
     end_ref_layer: str = ""
     field_result: dict = field(default_factory=dict, compare=False, hash=False)
+    candidate_drill_mm: float = 0.3
+    candidate_pad_mm: float = 0.6
 
 
 @dataclass(slots=True)
@@ -192,7 +197,8 @@ def is_high_speed_net(net_name: str, board: BoardGeometry | None = None) -> bool
     if info and (info.is_ground or info.is_power):
         return False
     return classify_high_speed_net_name(
-        net_name, board_net_names=board.nets.keys() if board else None,
+        net_name,
+        board_net_names=board.nets.keys() if board else None,
         marked=bool(info and info.is_high_speed),
     )
 
@@ -524,6 +530,8 @@ def scan_return_geometry(
     min_gap_mm: float = 0.05,
     max_transition_via_dist_mm: float = 2.5,
     require_all_stripline_refs: bool = False,
+    transition_metric: Literal["geodesic", "euclidean"] = "geodesic",
+    include_all_non_ground_vias: bool = False,
 ) -> BoardReturnPathReport:
     """Scan all high-speed traces and signal vias on `board` for return-path discontinuities.
 
@@ -547,6 +555,7 @@ def scan_return_geometry(
             set(board.nets.keys())
             | {t.net for t in board.traces if t.net}
             | {v.net for v in board.vias if v.net}
+            | {p.net for p in board.pads if p.drill_mm and p.plated}
         )
         target_nets = sorted(net for net in candidate_nets if is_high_speed_net(net, board))
 
@@ -714,11 +723,72 @@ def scan_return_geometry(
         )
 
     # 2. Scan high-speed signal vias (layer transitions) for nearby return-path stitching vias.
-    ref_vias = [v for v in board.vias if _is_reference_net(v.net, board)]
+    if transition_metric not in ("geodesic", "euclidean"):
+        raise ValueError("Unknown transition metric")
+    if transition_metric == "geodesic" and (include_all_non_ground_vias or target_net_set):
+        audit = measure_board_return_vias(
+            board,
+            nets=None if include_all_non_ground_vias else target_net_set,
+            target_distance_mm=max_transition_via_dist_mm,
+            # Legacy scans also accept trace-free signal port fixtures.
+            assume_unconnected_span=not include_all_non_ground_vias,
+        )
+        if include_all_non_ground_vias:
+            target_nets = sorted(target_net_set | {t.via.net for t in audit.targets})
+        for target in audit.unserved:
+            via = target.via
+            start, end = target.connected_layers[0], target.connected_layers[-1]
+            missing = next(e for e in target.ends if not e.served)
+            first = missing.ref_layer or primary_ref_by_sig.get(start, (end, "GND"))[0]
+            last = next(
+                (
+                    e.ref_layer
+                    for e in reversed(target.ends)
+                    if e.ref_layer and e.ref_layer != first
+                ),
+                primary_ref_by_sig.get(end, (start, "GND"))[0],
+            )
+            net = missing.ground_net or "GND"
+            refs = tuple(dict.fromkeys(e.ref_layer for e in target.ends if e.ref_layer))
+            pt = _suggest_transition_stitching_via(
+                via, audit.scene.fill.get((net, first)), obstacle_index, net, (start, end, *refs)
+            )
+            d = target.distance_mm
+            extra = (
+                d - max_transition_via_dist_mm if math.isfinite(d) else max_transition_via_dist_mm
+            )
+            xy = (via.x_mm, via.y_mm)
+            crossing = BoardReturnPathCrossing(
+                via.net,
+                f"{start}->{end}",
+                first,
+                ReturnPathIssueKind.LAYER_TRANSITION,
+                xy,
+                xy,
+                0.0,
+                via.pad_mm,
+                round(1.5 + 0.4 * extra, 4),
+                pt,
+                net,
+                refs,
+                f"No {net} return within {max_transition_via_dist_mm:.2f} mm through copper.",
+                last,
+            )
+            layer_transitions.append(crossing)
+            all_crossings.append(crossing)
+    ref_vias = [
+        v
+        for v in board.vias
+        if transition_metric == "euclidean" and _is_reference_net(v.net, board)
+    ]
     ref_via_spans = [_via_layer_span(rv, layer_order) for rv in ref_vias]
     ref_via_tree = STRtree([Point(rv.x_mm, rv.y_mm) for rv in ref_vias]) if ref_vias else None
-    for via in board.vias:
-        if via.net not in target_net_set:
+    for via in board.vias if transition_metric == "euclidean" else ():
+        if (
+            _is_ground_net(via.net, board)
+            if include_all_non_ground_vias
+            else via.net not in target_net_set
+        ):
             continue
         if via.start_layer == via.end_layer:
             continue
