@@ -602,6 +602,20 @@ def plan_pour_stitching(
     return place.plan
 
 
+def iter_joint_stitch_sites(scene: CopperScene, net: str):
+    """Use the existing pour-spacing planner only to propose physical sites.
+
+    The caller rechecks and rescores the proposals on the untouched source, not a
+    four-step intermediate with speculative fanout stubs and already-inserted holes.
+    """
+    kind = "ground" if net in scene.grounds else "power"
+    plan = plan_pour_stitching(scene.board, scene=scene, stitch_class=kind, nets=[net])
+    for patch in plan.patches:
+        yield {"net": net, **{k: patch.params[k] for k in (
+            "x_mm", "y_mm", "drill_mm", "pad_mm", "start_layer", "end_layer"
+        )}}
+
+
 def _return_distance(scene, v, refs, distance):
     """Reciprocity: solve once per missing reference from the signal's void edge."""
     grid = scene.grid

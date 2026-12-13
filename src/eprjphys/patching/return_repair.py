@@ -1,4 +1,4 @@
-"""Verified single-hole repairs for the ordinary return-path findings."""
+"""Verified single-hole repairs and unreserved geodesic seeds for joint synthesis."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import shapely as shp
 from eprjphys.core.ir import BoardGeometry, Point2D, Via
 from eprjphys.core.payload import make_finding_id
 from eprjphys.patching.models import AdditivePatch
-from eprjphys.patching.stitch_planner import _Placement, _return_distance, _return_sites
+from eprjphys.patching.stitch_planner import _Placement, _return_distance, _return_sites, _snap
 from eprjphys.patching.virtual_apply import apply_patches_to_geometry
 from eprjphys.solvers.return_geometry import BoardReturnPathCrossing, ReturnPathIssueKind
 from eprjphys.solvers.stitch_coverage import ReturnTarget, measure_board_return_vias
@@ -28,7 +28,7 @@ def _target_id(target: ReturnTarget) -> str:
 @dataclass
 class _Goal:
     via: Via
-    crossing: BoardReturnPathCrossing
+    crossing: BoardReturnPathCrossing | None
     refs: tuple[str, ...]
     path: Callable[[np.ndarray, tuple[float, float]], np.ndarray]
 
@@ -92,6 +92,36 @@ def _ranked_sites(place, net, goals, distance, size, border, snap):
         for j in indexes[np.argsort(worst[indexes], kind="stable")]:
             ids = tuple(key for key, ok in zip(paths, served[:, j], strict=True) if ok)
             yield ids, worst[j], (float(coords[j, 0]), float(coords[j, 1])), points[j]
+
+
+def iter_joint_return_sites(scene, net, *, distance=1.5):
+    """Expose alternatives *before* reserving holes in the legacy placement plan.
+
+    The geodesic serves only as an eligibility test here. The electrical optimizer
+    can select two different sites for the same set of unserved layer transitions.
+    """
+    if net not in scene.multilayer or net not in scene.grounds:
+        return
+    audit = measure_board_return_vias(scene.board, scene=scene, target_distance_mm=distance)
+    goals = {}
+    for target in audit.unserved:
+        refs = {(e.ground_net, e.ref_layer) for e in target.ends}
+        if not refs or any(n != net or (n, layer) not in scene.fill for n, layer in refs):
+            continue
+        missing = sorted({(net, e.ref_layer) for e in target.ends if not e.served})
+        goals[_target_id(target)] = _Goal(
+            target.via, None, tuple(sorted(layer for _, layer in refs)),
+            _return_distance(scene, target.via, missing, distance),
+        )
+    if not goals:
+        return
+    place = _Placement(scene, "return")
+    size = place.sizes[0]
+    seen = set()
+    for _, _, xy, _ in _ranked_sites(place, net, goals, distance, size, None, _snap):
+        if xy not in seen and place.clear(net, xy, size):
+            seen.add(xy)
+            yield dict(net=net, x_mm=xy[0], y_mm=xy[1], pad_mm=size[0], drill_mm=size[1])
 
 
 def plan_verified_returns(
@@ -169,6 +199,7 @@ def plan_verified_returns(
         if not place.clear(net, xy, size):
             continue
         c = groups[net][ids[0]].crossing
+        assert c is not None
         place.add(
             net,
             xy,

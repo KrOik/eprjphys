@@ -11,9 +11,10 @@ from __future__ import annotations
 import copy
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
+from eprjphys.core.capacitor_derating import capacitor_properties
 from eprjphys.core.ir import BoardGeometry, Point2D, TraceSegment, Via
 from eprjphys.patching.gate import invalidated_models_for_patch
 from eprjphys.patching.models import AdditivePatch, PatchKind
@@ -244,6 +245,70 @@ def _apply_add_via(board: BoardGeometry, patch: AdditivePatch) -> str | None:
     return None
 
 
+def _apply_mlcc(board: BoardGeometry, patch: AdditivePatch) -> str | None:
+    """A population ECO never invents footprints, copper, or a connection to a new net."""
+    p = patch.params
+    matches = [i for i, c in enumerate(board.components) if c.refdes == p.get("refdes")]
+    if len(matches) != 1:
+        return "ambiguous_bom_site"
+    idx = matches[0]
+    old = board.components[idx]
+    pads = [pad for pad in board.pads if pad.refdes == old.refdes]
+    if (
+        p.get("component_id") != old.component_id
+        or old.value != p.get("original_value")
+        or p.get("action") != ("populate" if old.dnp else "replace")
+        or capacitor_properties(old)[2] != p.get("package")
+        or len(pads) != 2
+        or {q.net for q in pads} != {patch.net, p.get("gnd_net")}
+        or not all(p.get(k) for k in ("mpn", "manufacturer", "value", "dielectric", "rated_v"))
+    ):
+        return "stale_bom_site"
+    # Preserve unrelated fields; do not carry the previous procurement code to a new MPN.
+    attrs = {
+        k: v
+        for k, v in old.attributes.items()
+        if k.lower().replace(" ", "").replace("_", "")
+        not in {
+            "model",
+            "partname",
+            "title",
+            "mpn",
+            "manufacturerpart",
+            "manufacturerpartnumber",
+            "supplierpart",
+            "lcsc",
+            "lcscpart",
+            "lcscpartnumber",
+            "manufacturer",
+            "supplier",
+            "value",
+            "dielectric",
+            "ratedvoltage",
+            "voltage",
+            "description",
+            "dnp",
+            "bom",
+            "型号",
+            "品牌",
+            "供应商编号",
+            "耐压",
+            "描述",
+        }
+    }
+    attrs.update(
+        {
+            "model": p["mpn"],
+            "manufacturer": p["manufacturer"],
+            "value": p["value"],
+            "dielectric": p["dielectric"],
+            "rated_voltage": f"{p['rated_v']}V",
+        }
+    )
+    board.components[idx] = replace(old, attributes=attrs, value=p["value"], dnp=False)
+    return None
+
+
 def apply_patches_to_geometry(
     board: BoardGeometry,
     patches: Sequence[AdditivePatch],
@@ -266,6 +331,8 @@ def apply_patches_to_geometry(
             reason = _apply_widen_trace(patched, patch)
             if reason is None:
                 widened += 1
+        elif patch.kind == PatchKind.FIT_MLCC:
+            reason = _apply_mlcc(patched, patch)
         elif patch.kind in _VIA_KINDS:
             reason = _apply_add_via(patched, patch)
             if reason is None:

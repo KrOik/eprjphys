@@ -44,6 +44,7 @@ if TYPE_CHECKING:
 
 _PATCH_INVALIDATED_MODELS: dict[PatchKind, tuple[str, ...]] = {
     PatchKind.WIDEN_TRACE: ("dc_ir", "thermal", "return_path"),
+    PatchKind.FIT_MLCC: ("pdn", "return_path", "bom"),
     PatchKind.ADD_CURRENT_VIA: ("dc_ir", "thermal", "via_check", "return_path"),
     PatchKind.ADD_THERMAL_VIA: ("thermal", "via_check", "return_path"),
     PatchKind.ADD_PAD_VIA: ("dc_ir", "thermal", "via_check", "return_path"),
@@ -152,6 +153,11 @@ class PatchGate:
         self._adapter = adapter
         self._guard = guard if guard is not None else ExecutionGuard()
         self._target_id = target_id
+
+    @property
+    def adapter(self) -> BoardAdapter:
+        """Native endpoint for verified batch transitions using this gate's guard."""
+        return self._adapter
 
     @property
     def guard(self) -> ExecutionGuard:

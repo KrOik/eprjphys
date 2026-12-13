@@ -16,15 +16,18 @@ from eprjphys.solvers.copper_preview import CopperCellEdit, CopperStencil, Retur
 from eprjphys.solvers.dc_ir_core import CachedDCIRModel
 from eprjphys.solvers.field_operator import AdmittancePattern, BranchResponse, RebuildRequiredError
 from eprjphys.solvers.gnd_return import (
+    DecapElement,
     GndReturnScanConfig,
     _build_frequency_pattern,
     _compute_2d_fields_for_freq,
     _copper_admittances,
+    _decap_pair,
     _field_grid,
     _frequency_system,
     _GndMesh,
     _horizontal_currents,
     _pack_field_frame,
+    _power_via_admittances,
     _prepare_scan,
     build_frequency_grid,
     decap_admittance_s,
@@ -233,6 +236,7 @@ class ReturnSweepPreview:
     updated_transfer_ohm: np.ndarray  # (n_f, n_vic, n_agg)
     max_residual: float
     field_snapshots: dict[str, Any] | None = None
+    via_peak_a_per_amp: dict[str, dict[str, float]] | None = None
 
     @property
     def saved_loop_mohm(self) -> np.ndarray:
@@ -430,19 +434,58 @@ class ReturnStudy:
         return loop
 
     def _validate_cap_changes(
-        self, capacitance_f: Mapping[str, float] | None
-    ) -> list[tuple[int, float]]:
+        self,
+        capacitance_f: Mapping[str, float] | None,
+        decap_models: Mapping[str, DecapElement] | None = None,
+    ) -> list[tuple[int, DecapElement, int, int]]:
         setup = self._setup
         m, cfg = setup.mesh, setup.cfg
         changes = capacitance_f or {}
-        validated: list[tuple[int, float]] = []
-        for ref, value in changes.items():
+        models = decap_models or {}
+        if changes.keys() & models.keys():
+            raise ValueError("Specify either a capacitance or a complete MLCC model per site.")
+        validated = []
+        for ref in (*changes, *models):
             matches = [i for i, cap in enumerate(m.decap_specs) if cap.refdes == ref]
             if len(matches) != 1 or not cfg.include_decaps:
                 raise RebuildRequiredError("Expected one enabled capacitor on the existing cavity.")
-            if not math.isfinite(value) or value < 0:
-                raise ValueError("Capacitance must be finite and nonnegative.")
-            validated.append((matches[0], float(value)))
+            idx = matches[0]
+            original = m.decap_specs[idx]
+            if ref in models:
+                model = models[ref]
+                site = ("refdes", "power_net", "gnd_net", "layer", "x_mm", "y_mm")
+                if any(getattr(model, key) != getattr(original, key) for key in site):
+                    raise RebuildRequiredError("A changed capacitor port requires remeshing.")
+            else:
+                model = replace(original, capacitance_f=float(changes[ref]))
+            if any(
+                not math.isfinite(v) or v < 0
+                for v in (model.capacitance_f, model.esr_ohm, model.esl_h)
+            ):
+                raise ValueError("Capacitance, ESR and ESL must be finite and nonnegative.")
+            pair = m.decap_u[idx], m.decap_v[idx]
+            if (model.ground_contact, model.power_contact) != (
+                original.ground_contact,
+                original.power_contact,
+            ):
+                pair = _decap_pair(
+                    model,
+                    m.active_mask,
+                    m.node_id,
+                    m.layer_names,
+                    m.x_coords_mm,
+                    m.y_coords_mm,
+                    dict(zip(m.layer_names, m.layer_z_mm, strict=True)),
+                    m.planes,
+                    m.n_gnd_nodes,
+                    {
+                        n: m.n_gnd_nodes + len(m.planes.coords) + i
+                        for i, n in enumerate(m.ideal_rails)
+                    },
+                )
+                if pair is None or pair[1] >= m.n_gnd_nodes + m.n_cav_nodes:
+                    raise RebuildRequiredError("New mounting pair not on the AC lattice.")
+            validated.append((idx, model, *pair))
         return validated
 
     def _evaluate_frequency(
@@ -451,18 +494,43 @@ class ReturnStudy:
         via_u: np.ndarray,
         via_v: np.ndarray,
         contacts: tuple[_CachedViaMeta, ...],
-        cap_changes: Sequence[tuple[int, float]],
+        cap_changes: Sequence[tuple[int, DecapElement, int, int]],
         fields: dict[str, Any] | None = None,
         copper: ReturnCopper | None = None,
+        power_contacts=None,
+        barrel_peaks=None,
     ) -> ReturnPreview:
         setup = self._setup
         m, cfg = setup.mesh, setup.cfg
         use_cav = m.has_cavity and freq > 0.0
         fixed, response = self._get_or_factor(freq)
 
+        if use_cav and power_contacts is not None:
+            if fields is not None:
+                raise ValueError("Ground field snapshots cannot include power barrel currents.")
+            pu, pv, extra_contacts = power_contacts
+            offset = len(via_u)
+            contacts = (
+                *contacts,
+                *(
+                    replace(
+                        meta,
+                        segments=tuple(
+                            replace(
+                                seg,
+                                edge_start=seg.edge_start + offset,
+                                edge_end=seg.edge_end + offset,
+                            )
+                            for seg in meta.segments
+                        ),
+                    )
+                    for meta in extra_contacts
+                ),
+            )
+            via_u, via_v = np.r_[via_u, pu], np.r_[via_v, pv]
+
         n_via_edges = len(via_u)
-        n_cap_edges = len(cap_changes) if use_cav else 0
-        delta = np.empty(n_via_edges + n_cap_edges, dtype=complex)
+        delta = np.empty(n_via_edges, dtype=complex)
         for meta in contacts:
             for seg in meta.segments:
                 z = via_impedance_ohm(
@@ -476,18 +544,35 @@ class ReturnStudy:
                 )
                 delta[seg.edge_start : seg.edge_end] = 1.0 / (z * len(seg.u_cells))
 
-        if use_cav and n_cap_edges:
-            cap_indices = [idx for idx, _ in cap_changes]
-            for j, (idx, value) in enumerate(cap_changes, start=n_via_edges):
-                cap = m.decap_specs[idx]
-                changed = (
-                    decap_admittance_s(replace(cap, capacitance_f=value), freq) if value else 0j
-                )
-                delta[j] = changed - decap_admittance_s(cap, freq)
-            cap_u, cap_v, weighted = m.decap_ports.edits(cap_indices, delta[n_via_edges:])
+        if use_cav and cap_changes:
+            port_indices: list[int] = []
+            port_deltas: list[complex] = []
+            moved_u: list[int] = []
+            moved_v: list[int] = []
+            moved_dy: list[complex] = []
+            for idx, model, a, b in cap_changes:
+                before = decap_admittance_s(m.decap_specs[idx], freq)
+                after = decap_admittance_s(model, freq)
+                old = (m.decap_u[idx], m.decap_v[idx])
+                if old == (a, b):
+                    port_indices.append(idx)
+                    port_deltas.append(after - before)
+                else:
+                    port_indices.append(idx)
+                    port_deltas.append(-before)
+                    moved_u.append(a)
+                    moved_v.append(b)
+                    moved_dy.append(after)
+            cap_u, cap_v, weighted = m.decap_ports.edits(
+                port_indices, np.asarray(port_deltas, dtype=complex)
+            )
+            if moved_u:
+                cap_u = np.r_[cap_u, moved_u]
+                cap_v = np.r_[cap_v, moved_v]
+                weighted = np.r_[weighted, moved_dy]
             u = np.concatenate((via_u, cap_u))
             v = np.concatenate((via_v, cap_v))
-            delta = np.r_[delta[:n_via_edges], weighted]
+            delta = np.r_[delta, weighted]
         else:
             u, v = via_u, via_v
 
@@ -511,6 +596,28 @@ class ReturnStudy:
             new_nodes=extra,
         )
         baseline = response.base
+        if barrel_peaks is not None:
+            # Peak magnitude over sampled frequencies, individual unit aggressors
+            # and barrel segments. Sum a segment's contact currents as phasors first.
+            _, y_via = _copper_admittances(m, freq, cfg)
+            existing = (voltage[m.via_u] - voltage[m.via_v]) * y_via[:, None]
+            new = (voltage[via_u] - voltage[via_v]) * delta[:n_via_edges, None]
+            if use_cav and m.planes.via_segments:
+                planes = m.planes
+                y_power = _power_via_admittances(planes, freq, cfg)
+                amps = (voltage[planes.via_u] - voltage[planes.via_v]) * y_power[:, None]
+                for net, vid, start, end in planes.via_segments:
+                    table = barrel_peaks.setdefault(net, {})
+                    current = amps[start:end].sum(axis=0)
+                    table[vid] = max(table.get(vid, 0.0), float(np.max(abs(current))))
+            for metas, amps in ((m.via_meta, existing), (contacts, new)):
+                for meta in metas:
+                    net = meta.via.net or self.gnd_net
+                    table = barrel_peaks.setdefault(net, {})
+                    vid = meta.via.via_id
+                    for seg in meta.segments:
+                        current = amps[seg.edge_start : seg.edge_end].sum(axis=0)
+                        table[vid] = max(table.get(vid, 0.0), float(np.max(abs(current))))
         if fields is not None:
             # Same references, grid and Norton terms on both sides of the comparison.
             y_h, y_via = _copper_admittances(m, freq, cfg)
@@ -542,6 +649,18 @@ class ReturnStudy:
             residual,
         )
 
+    def _power_contacts(self, vias):
+        """Stamp barrels on the same numbered power sheets as a full return solve."""
+        if not vias:
+            return None
+        m = self._setup.mesh
+        rails = {v.net for v in vias}
+        if len(rails) != 1 or vias[0].net not in m.planes.rails:
+            raise RebuildRequiredError("Expected one existing power plane for barrel edits.")
+        rail = m.planes.rails.index(vias[0].net) + 1
+        plane_mesh = replace(m, copper_mask=m.planes.rail_id == rail, node_id=m.planes.nodes)
+        return _contacts(plane_mesh, vias, vias[0].net)
+
     def _copper_changes(self, cells, widths, freqs):
         stencil = CopperStencil.build(self._setup.mesh, self.gnd_net, cells, widths)
         if not stencil.faces:
@@ -554,28 +673,40 @@ class ReturnStudy:
         self,
         *,
         capacitance_f: Mapping[str, float] | None = None,
+        decap_models: Mapping[str, DecapElement] | None = None,
         vias: Sequence[ViaSpec] = (),
+        power_vias: Sequence[ViaSpec] = (),
         frequency_hz: float | None = None,
         copper_cells: Sequence[CopperCellEdit] = (),
         trace_widths_mm: Mapping[TraceSegment, float] | None = None,
     ) -> ReturnPreview:
-        """Replace C at an existing footprint with fixed ESR/ESL. C=0 opens the branch."""
+        """Change C only (legacy) or supply a complete series model at a bound site."""
         setup = self._setup
         freq = self._frequency if frequency_hz is None else float(frequency_hz)
         via_u, via_v, contacts = _contacts(setup.mesh, vias, setup.ident.primary_gnd_net)
-        cap_changes = self._validate_cap_changes(capacitance_f)
+        cap_changes = self._validate_cap_changes(capacitance_f, decap_models)
+        power_contacts = self._power_contacts(power_vias)
         copper = self._copper_changes(copper_cells, trace_widths_mm, [freq])
         return self._evaluate_frequency(
-            freq, via_u, via_v, contacts, cap_changes, copper=copper.get(freq > 0)
+            freq,
+            via_u,
+            via_v,
+            contacts,
+            cap_changes,
+            copper=copper.get(freq > 0),
+            power_contacts=power_contacts,
         )
 
     def preview_sweep(
         self,
         *,
         capacitance_f: Mapping[str, float] | None = None,
+        decap_models: Mapping[str, DecapElement] | None = None,
         vias: Sequence[ViaSpec] = (),
+        power_vias: Sequence[ViaSpec] = (),
         frequencies_hz: Sequence[float] | None = None,
         include_fields: bool = False,
+        include_barrel_peaks: bool = False,
         copper_cells: Sequence[CopperCellEdit] = (),
         trace_widths_mm: Mapping[TraceSegment, float] | None = None,
     ) -> ReturnSweepPreview:
@@ -587,7 +718,8 @@ class ReturnStudy:
         if not freqs:
             raise ValueError("Specify at least one frequency.")
         via_u, via_v, contacts = _contacts(setup.mesh, vias, setup.ident.primary_gnd_net)
-        cap_changes = self._validate_cap_changes(capacitance_f)
+        cap_changes = self._validate_cap_changes(capacitance_f, decap_models)
+        power_contacts = self._power_contacts(power_vias)
 
         n_f = len(freqs)
         n_agg = len(self._aggressor_ids)
@@ -597,6 +729,7 @@ class ReturnStudy:
         base_tr = np.empty((n_f, n_vic, n_agg), dtype=np.complex128)
         upd_tr = np.empty((n_f, n_vic, n_agg), dtype=np.complex128)
         max_res = 0.0
+        barrel_peaks = {} if include_barrel_peaks else None
         copper = self._copper_changes(copper_cells, trace_widths_mm, freqs)
         fields = None
         if include_fields:
@@ -609,7 +742,15 @@ class ReturnStudy:
 
         for fi, freq in enumerate(freqs):
             p = self._evaluate_frequency(
-                freq, via_u, via_v, contacts, cap_changes, fields, copper.get(freq > 0)
+                freq,
+                via_u,
+                via_v,
+                contacts,
+                cap_changes,
+                fields,
+                copper.get(freq > 0),
+                power_contacts,
+                barrel_peaks,
             )
             base_loop[fi] = p.baseline_loop_ohm
             upd_loop[fi] = p.updated_loop_ohm
@@ -628,6 +769,7 @@ class ReturnStudy:
             upd_tr,
             max_res,
             fields,
+            barrel_peaks,
         )
 
     def evaluate_crossing(

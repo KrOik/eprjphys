@@ -1568,6 +1568,42 @@ def _nearest_active_node(
     return None
 
 
+def _decap_pair(
+    cap, active_mask, node_id, layer_names, x_coords, y_coords, z_map_mm, planes,
+    n_gnd_nodes, ideal,
+):
+    """Project a routed mounting pair using the same law during remesh and port edits."""
+    layer_z_mm = [z_map_mm[name] for name in layer_names]
+    gl, gx, gy = cap.ground_contact or (cap.layer, cap.x_mm, cap.y_mm)
+    hit = _nearest_active_node(
+        active_mask, node_id, layer_names, x_coords, y_coords, gl, gx, gy
+    )
+    if hit is None:
+        return None
+    pl, px, py = cap.power_contact or (cap.layer, cap.x_mm, cap.y_mm)
+    ri = planes.rails.index(cap.power_net) + 1 if cap.power_net in planes.rails else -1
+    li, rr, cc = np.nonzero(planes.rail_id == ri)
+    if len(li):
+        distance = (
+            (x_coords[cc] - px) ** 2
+            + (y_coords[rr] - py) ** 2
+            + (np.asarray(layer_z_mm)[li] - z_map_mm.get(pl, 0.0)) ** 2
+        )
+        if cap.power_contact and pl in layer_names:
+            distance[li != layer_names.index(pl)] = np.inf
+        nearest = int(np.argmin(distance))
+        if not math.isfinite(distance[nearest]):
+            return None
+        port = int(planes.nodes[li[nearest], rr[nearest], cc[nearest]])
+    else:
+        # No exported plane for this rail. Keep an explicit ideal supply terminal,
+        # without inventing a copper sheet or capacitance across the board.
+        port = ideal.setdefault(
+            cap.power_net, n_gnd_nodes + len(planes.coords) + len(ideal)
+        )
+    return hit[0], port
+
+
 def _build_gnd_mesh(
     board: BoardGeometry,
     gnd_net: str,
@@ -2185,6 +2221,20 @@ def _horizontal_currents(
     return mesh.coupling.currents(*y_h, drop)[: len(mesh.h_u)]
 
 
+def _power_via_admittances(p: PlaneStack, freq_hz: float, cfg: GndReturnScanConfig):
+    """Use the same split-contact weights for assembly and current attribution."""
+    d, length, plating, weight = p.via_params
+    return weight / _via_impedance_ohm_vec(
+        freq_hz,
+        d,
+        length,
+        plating,
+        temp_c=cfg.ambient_temp_c,
+        include_skin_effect=cfg.include_skin_effect,
+        include_inductance=cfg.include_inductance,
+    )
+
+
 def _frequency_system(
     mesh: _GndMesh,
     freq_hz: float,
@@ -2213,16 +2263,7 @@ def _frequency_system(
     y_gc = y_decap = np.empty(0, complex)
     if include_ac_caps:
         p = mesh.planes
-        d, length, plating, weight = p.via_params
-        y_pvia = weight / _via_impedance_ohm_vec(
-            freq_hz,
-            d,
-            length,
-            plating,
-            temp_c=cfg.ambient_temp_c,
-            include_skin_effect=cfg.include_skin_effect,
-            include_inductance=cfg.include_inductance,
-        )
+        y_pvia = _power_via_admittances(p, freq_hz, cfg)
         y_gc = omega * p.cap_f * (p.loss + 1j)
         y_decap = np.array(
             [decap_admittance_s(cap, freq_hz) for cap in mesh.decap_specs], dtype=complex

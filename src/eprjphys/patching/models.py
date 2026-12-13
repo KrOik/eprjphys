@@ -11,6 +11,7 @@ from eprjphys.core.payload import PREC_DRC_MM, PREC_MM, compact_value
 
 class PatchKind(StrEnum):
     WIDEN_TRACE = "widen_trace"
+    FIT_MLCC = "fit_mlcc"
     ADD_THERMAL_VIA = "add_thermal_via"
     ADD_CURRENT_VIA = "add_current_via"
     ADD_PAD_VIA = "add_pad_via"
@@ -43,11 +44,16 @@ class AdditivePatch:
             raw_params.pop("start_layer", None)
             raw_params.pop("end_layer", None)
 
-        compact_params = compact_value(
-            raw_params,
-            omit_none=True,
-            omit_empty=True,
-            float_decimals=PREC_DRC_MM if raw_params.get("resolved_finding_ids") else PREC_MM,
+        # Do not round nanohenries or microfarads to a geometric precision.
+        compact_params = (
+            raw_params
+            if self.kind == PatchKind.FIT_MLCC
+            else compact_value(
+                raw_params,
+                omit_none=True,
+                omit_empty=True,
+                float_decimals=PREC_DRC_MM if raw_params.get("resolved_finding_ids") else PREC_MM,
+            )
         )
         out: dict[str, Any] = {
             "patch_id": self.patch_id,

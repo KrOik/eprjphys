@@ -644,6 +644,15 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                             },
                         },
                         **_COPPER_EDIT_PROPS,
+                        "joint_synthesis": {
+                            "type": "object",
+                            "description": (
+                                "Joint read-only search: budget {K, W, M}, optional targets "
+                                "{drop_mv, loop_mask, transfer_mask, pdn_mask}, ac, pdn, "
+                                "candidates {vias, widths, mlcc} and catalog."
+                            ),
+                            "required": ["budget"],
+                        },
                         "net": {"type": "string"},
                         "source_refs": {"type": "array"},
                         "sink_refs": {"type": "array"},
@@ -686,7 +695,21 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                             },
                         },
                         **_COPPER_EDIT_PROPS,
+                        "joint_synthesis": {
+                            "type": "object",
+                            "description": (
+                                "Joint read-only search: budget {K, W, M}, optional targets "
+                                "{drop_mv, loop_mask, transfer_mask, pdn_mask}, ac, pdn, "
+                                "candidates {vias, widths, mlcc} and catalog."
+                            ),
+                            "required": ["budget"],
+                        },
                         **_RETURN_SWEEP_PROPS,
+                        "net": {"type": "string"},
+                        "source_refs": {"type": "array"},
+                        "sink_refs": {"type": "array"},
+                        "current_a": {"type": "number"},
+                        "voltage_v": {"type": "number"},
                         "gnd_net": {"type": "string"},
                         "frequency_hz": {"type": "number"},
                         "frequencies_hz": {"type": "array"},

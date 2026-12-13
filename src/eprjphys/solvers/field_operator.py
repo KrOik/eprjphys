@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Callable
 
 import numpy as np
@@ -181,6 +182,67 @@ def _solve_local(matrix, rhs, min_rcond):
     return result
 
 
+class _SequentialPorts:
+    """Bounded column cache and exact bordered updates for a fixed factored lattice.
+
+    T = (I + D Z)^-1 D, Z = B.T A^-1 B. Reuse the longest solved prefix,
+    eliminating those branch currents before solving for the appended block.
+    No D^-1: open, duplicate and oppositely signed ports are all legitimate.
+    """
+
+    def __init__(self, capacity):
+        self.capacity = capacity
+        self.columns = OrderedDict()
+        self.blocks = OrderedDict()
+        self.extensions = 0
+        self.column_hits = 0
+
+    def update(self, pairs, incidence, delta, drop, solve):
+        keys = tuple(zip(pairs, delta.tolist(), strict=True))
+        missing = {}
+        columns = []
+        for i, pair in enumerate(pairs):
+            if pair in self.columns:
+                self.column_hits += 1
+                self.columns.move_to_end(pair)
+            else:
+                missing.setdefault(pair, i)
+            columns.append(self.columns.get(pair))
+        if missing:
+            selector = list(missing.values())
+            responses = solve(incidence[:, selector].toarray(order="F").astype(drop.dtype))
+            for pair, col in zip(missing, responses.T, strict=True):
+                self.columns[pair] = col.copy()
+        w = np.column_stack(
+            [self.columns[p] if c is None else c for p, c in zip(pairs, columns, strict=True)]
+        )
+        while len(self.columns) > self.capacity:
+            self.columns.popitem(last=False)
+        # Use transpose, not adjoint: complex symmetric reciprocal network.
+        z = incidence.T @ w
+        k = len(keys)
+        p = next((j for j in range(k, 0, -1) if keys[:j] in self.blocks), 0)
+        if p == k:
+            t = self.blocks[keys]
+        else:
+            reduced = z[p:, p:]
+            if p:
+                old = self.blocks[keys[:p]]
+                left = old @ z[:p, p:]
+                right = z[p:, :p] @ old
+                reduced = reduced - z[p:, :p] @ left
+                self.extensions += 1
+            d = np.diag(delta[p:])
+            t = _solve_local(np.eye(k - p) + d @ reduced, d, 1e-10)
+            if p:
+                t = np.block([[old + left @ t @ right, -left @ t], [-t @ right, t]])
+            self.blocks[keys] = t
+            while len(self.blocks) > 64:
+                self.blocks.popitem(last=False)
+        self.blocks.move_to_end(keys)
+        return w @ (t @ drop)
+
+
 class BranchResponse:
     """Exact independent what-ifs about one factored, fixed-boundary linear system.
 
@@ -199,6 +261,12 @@ class BranchResponse:
         self._last_pairs = None
         self._responses: np.ndarray | None = None
         self._ports: np.ndarray | None = None
+        self.sequence: _SequentialPorts | None = None
+
+    def enable_sequential(self, cache_bytes: int) -> None:
+        """Opt into prefix reuse for a succession of joint, unordered what-if trials."""
+        size = self.base.shape[0] * self.base.itemsize
+        self.sequence = _SequentialPorts(min(128, cache_bytes // max(size, 1)))
 
     def evaluate(
         self,
@@ -296,6 +364,14 @@ class BranchResponse:
             if np.iscomplexobj(load) and not np.iscomplexobj(self.base):
                 return self._solve(load.real) + 1j * self._solve(load.imag)
             return self._solve(load)
+
+        if self.sequence is not None and not coupled and not new_nodes and (
+            k <= min(64, self.sequence.capacity) and drop.dtype == self.base.dtype
+        ):
+            pairs = tuple(zip(u.tolist(), v.tolist(), strict=True))
+            x = x - self.sequence.update(pairs, b, delta, drop, self._solve)
+            residual = self.matrix @ x - self.rhs + b @ currents(b.T @ x + off)
+            return x, self._check(residual, x)
 
         pairs = (new_nodes, rank, u.tobytes(), v.tobytes(), u.dtype, v.dtype)
         if pairs != self._last_pairs:

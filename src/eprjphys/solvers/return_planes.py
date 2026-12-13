@@ -50,6 +50,7 @@ class PlaneStack:
     cap_f: np.ndarray
     loss: np.ndarray
     pairs: list[dict]
+    via_segments: tuple[tuple[str, str, int, int], ...] = ()
 
     def port(self, layer: int, row: int, col: int, net: str = "") -> int:
         """Pick a physical power node at the port. Never cross to an unrelated rail."""
@@ -121,6 +122,7 @@ def build_planes(
         hv.append(nodes[b][valid])
         hg.append(np.full(valid.sum(), scale))
     vu, vv, params = [], [], []
+    segments = []
     for ri, net in enumerate(rails, 1):
         vias = [
             _coerce_via_spec(v, i)
@@ -130,11 +132,15 @@ def build_planes(
         if not vias:
             continue
         u, v, meta = via_stencils(vias, names, copper.layer_z_mm, x, y, dx, dy, rail == ri, nodes)
+        offset = len(vu)
         vu.extend(u)
         vv.extend(v)
         for item in meta:
             for seg in item.segments:
                 n = len(seg.u_cells)
+                segments.append(
+                    (net, item.via.via_id, offset + seg.edge_start, offset + seg.edge_end)
+                )
                 params.extend([(item.via.drill_mm, seg.seg_len_m, item.via.plating_m, 1 / n)] * n)
 
     # Each gap is stamped exactly once. The middle conductor is common to both cavities.
@@ -181,6 +187,7 @@ def build_planes(
         np.asarray(cf),
         np.asarray(loss),
         pairs,
+        tuple(segments),
     )
 
 

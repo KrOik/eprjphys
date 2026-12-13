@@ -915,6 +915,48 @@ def _build_patch_invoke_script(
     layer_id_to_name: Mapping[int, str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Build a command-group-wrapped JS snippet for a real `AdditivePatch`."""
+    if patch.kind == PatchKind.FIT_MLCC:
+        # Only populate or replace a bound footprint. No part search or remote lookup.
+        p = patch.params
+        if not p.get("component_id") or not p.get("refdes") or not p.get("mpn"):
+            raise ValueError("A native BOM edit needs a unique device ID and MPN.")
+        code = """
+const a = __CLI__.args, api = eda.pcb_PrimitiveComponent;
+const old = await api.get(a.id);
+if (!old || old.getState_Designator() !== a.ref || old.getState_PrimitiveLock()) {
+    throw new Error('Missing, ambiguous or locked BOM site');
+}
+const fields = { ...(old.getState_OtherProperty() || {}) };
+for (const k of Object.keys(fields)) {
+    const key = k.toLowerCase().replace(/[ _]/g, '');
+    if (['supplierpart','supplierpartnumber','lcscpart','lcscpartnumber','description',
+         'lcscpartname','productname','manufacturerpartnumber','voltage','temperaturecoefficient',
+         '描述','立创编号','商品编号','商品名称','型号','耐压'].includes(key)) fields[k] = '';
+}
+Object.assign(fields, {Value:a.value, MPN:a.mpn, 'Manufacturer Part':a.mpn,
+    'Rated Voltage':a.rating, Dielectric:a.dielectric, DNP:'false'});
+const {groupId} = await eda.pcb_Document.beginCommandGroup(a.label);
+try {
+    await api.modify(a.id, {addIntoBom:true, name:a.value, manufacturer:a.maker,
+        manufacturerId:a.mpn, supplier:null, supplierId:null, otherProperty:fields});
+    const now = await api.get(a.id);
+    if (!now || now.getState_Designator() !== a.ref || !now.getState_AddIntoBom() ||
+        now.getState_ManufacturerId() !== a.mpn || now.getState_Manufacturer() !== a.maker ||
+        now.getState_SupplierId() || now.getState_OtherProperty()?.Value !== a.value) {
+        throw new Error('Incomplete BOM readback');
+    }
+    await eda.pcb_Document.commitCommandGroup(groupId);
+    return {applied:true, kind:'fit_mlcc', primitiveId:a.id};
+} catch (err) {
+    await eda.pcb_Document.rollbackCommandGroup(groupId);
+    throw err;
+}
+"""
+        return code, dict(
+            label=f"eprjphys:{patch.patch_id}", id=p["component_id"], ref=p["refdes"],
+            maker=p["manufacturer"], mpn=p["mpn"], value=p["value"],
+            rating=f"{p['rated_v']}V", dielectric=p["dielectric"],
+        )
     if patch.kind == PatchKind.WIDEN_TRACE:
         line_id = str(patch.params.get("primitive_id") or "")
         target_w_mm = float(patch.params["target_width_mm"])

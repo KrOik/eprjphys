@@ -881,6 +881,13 @@ def verify_patch_clearance(
     index = _BoardSpatialIndex(board)
     if is_unassigned_net_name(patch.net):
         return False, "unassigned_net"
+    if patch.kind == PatchKind.FIT_MLCC:
+        from eprjphys.patching.virtual_apply import apply_patches_to_geometry
+
+        _, check = apply_patches_to_geometry(board, [patch])
+        if check.skipped_patches:
+            return False, check.skipped_patches[0][1]
+        return True, "ok"
     if patch.kind == PatchKind.WIDEN_TRACE:
         start = tuple(patch.params["start_mm"])
         end = tuple(patch.params["end_mm"])

@@ -4704,7 +4704,57 @@ def _study_copper_edits(board, data, net, patches=()):
     return cells, widths
 
 
+def _preview_joint(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, Any]:
+    from dataclasses import replace
+
+    from eprjphys.adapters.jlc_schematic import enrich_component_fields
+    from eprjphys.patching.joint_synthesis import plan_joint_synthesis
+
+    legacy = ("candidate_vias", "patch_ids", "candidate_patches", "copper_cells",
+              "capacitance_nf", "apply")
+    if any(k in data for k in legacy):
+        raise BridgeValidationError("Use joint_synthesis.candidates only; previews are read-only.")
+    terminals = _resolve_cached_rail_inputs(entry, data)
+    if not isinstance(data["joint_synthesis"], dict):
+        raise BridgeValidationError("joint_synthesis must be an object.")
+    cfg = dict(data["joint_synthesis"])
+    cfg.setdefault("dx_mm", data.get("dx_mm", 0.5))
+    cfg.setdefault("temp_c", data.get("ambient_temp_c", 25.0))
+    cfg.setdefault("gnd_net", data.get("gnd_net", "GND"))
+    ac = {
+        key: data[key] for key in (
+            "frequency_hz", "frequencies_hz", "f_min_hz", "f_max_hz", "n_points",
+            "reference_point", "aggressors", "victims", "include_inductance",
+            "include_skin_effect", "include_plane_capacitance", "include_decaps",
+            "include_trace_mutual", "sweep_solver", "max_ac_cells",
+        ) if key in data
+    }
+    if ac:
+        if not isinstance(cfg.get("ac", {}), dict):
+            raise BridgeValidationError("joint_synthesis.ac must be an object.")
+        cfg["ac"] = {**ac, **cfg.get("ac", {})}
+    common = dict(board_token=entry.board_token, study_cache_hit=False, mode="joint_synthesis")
+    try:
+        with entry.study_lock:
+            # CLI/MCP load_board joins schematic BOM fields. Match that here without
+            # mutating the legacy cached board, its study operators or its identity.
+            board = entry.board
+            if (board.components and Path(entry.filename).suffix.lower() in {".epro2", ".zip"}
+                    and (raw := entry.raw_bytes)):
+                board = replace(board)
+                enrich_component_fields(board, raw)
+            plan = plan_joint_synthesis(board, terminals, cfg, intent=entry.intent)
+    except RebuildRequiredError as exc:
+        return dict(ok=False, rebuild_required=True, error_code="REBUILD_REQUIRED",
+                    error=str(exc), **common)
+    except (TypeError, KeyError, ValueError, OverflowError) as exc:
+        raise BridgeValidationError(f"Invalid joint study: {exc}") from exc
+    return {**plan.report, **common, "rebuild_required": False}
+
+
 def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, Any]:
+    if "joint_synthesis" in data:
+        return _preview_joint(entry, data)
     t0 = time.perf_counter()
     target_net, srcs, snks, voltage_v, current_a = _resolve_cached_rail_inputs(entry, data)
     dx_mm = _parse_finite_float(
@@ -4828,6 +4878,8 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
 
 
 def _preview_return(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, Any]:
+    if "joint_synthesis" in data:
+        return _preview_joint(entry, data)
     t0 = time.perf_counter()
     cfg = parse_gnd_scan_config(data)
     if "full_sweep" in data and not isinstance(data["full_sweep"], bool):
