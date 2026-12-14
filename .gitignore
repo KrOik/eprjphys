@@ -11,8 +11,40 @@ runs/
 reports/
 experiments/
 measurements/
+outputs/
+references/
 tmp/
 temp/
+.claude/
+.eprjphys/
+ci-artifacts/
+docs/suisuinian/
+docs/local/
+docs/private/
+docs/drafts/
+*.local.md
+
+# ---------------------------------------------------------------------------
+# 1b. Private Keys, Certificates & Secrets (STRICTLY NEVER COMMIT)
+# ---------------------------------------------------------------------------
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.p8
+*.keystore
+*.priv
+*.asc
+*.gpg
+*.secret
+id_rsa*
+id_ed25519*
+cosign.key
+.env
+.env.*
+!.env.example
+secrets/
 
 # ---------------------------------------------------------------------------
 # 2. Private EDA Projects, Commercial Simulators & License Artifacts
@@ -38,11 +70,16 @@ license.dat
 *.s12p
 *.eprj
 *.eprj3
+*.epro2
+*.epru
 *.epcb
 *.epcb2
 *.esch
+*.kicad_pcb
 !tests/fixtures/public/**/*.eprj3
+!tests/fixtures/public/**/*.epro2
 !tests/fixtures/public/**/*.epcb2
+!src/eprjphys/demo/eprjphys_demo.epro2
 
 # ---------------------------------------------------------------------------
 # 3. Runtime Logs, Reports, Snapshots & Process Files
@@ -84,3 +121,10 @@ build/
 .idea/
 .DS_Store
 Thumbs.db
+
+# ---------------------------------------------------------------------------
+# 5. VitePress Documentation Site (Build Outputs & Node Dependencies)
+# ---------------------------------------------------------------------------
+docs/guide/node_modules/
+docs/guide/.vitepress/dist/
+docs/guide/.vitepress/cache/

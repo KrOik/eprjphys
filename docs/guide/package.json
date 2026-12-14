@@ -1,0 +1,16 @@
+{
+  "name": "eprjphys-guide",
+  "version": "0.4.0",
+  "private": true,
+  "description": "EprjPhys 官方用户指南 VitePress 静态文档站",
+  "scripts": {
+    "docs:dev": "vitepress dev .",
+    "docs:build": "vitepress build .",
+    "docs:preview": "vitepress preview ."
+  },
+  "devDependencies": {
+    "markdown-it-mathjax3": "^4.3.2",
+    "medium-zoom": "^1.1.0",
+    "vitepress": "^1.6.3"
+  }
+}

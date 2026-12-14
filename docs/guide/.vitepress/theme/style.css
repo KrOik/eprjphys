@@ -1,0 +1,102 @@
+:root {
+  --vp-c-brand-1: #2563eb;
+  --vp-c-brand-2: #3b82f6;
+  --vp-c-brand-3: #1d4ed8;
+  --vp-c-brand-soft: rgba(59, 130, 246, 0.14);
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: linear-gradient(120deg, #60a5fa 0%, #3b82f6 50%, #38bdf8 100%);
+  --vp-home-hero-image-background-image: radial-gradient(circle, rgba(59, 130, 246, 0.28) 0%, rgba(56, 189, 248, 0.08) 55%, transparent 72%);
+  --vp-home-hero-image-filter: blur(44px);
+}
+
+.dark {
+  --vp-c-brand-1: #60a5fa;
+  --vp-c-brand-2: #3b82f6;
+  --vp-c-brand-3: #93c5fd;
+  --vp-c-brand-soft: rgba(96, 165, 250, 0.16);
+}
+
+/* 教程实拍标注截图样式优化 */
+.vp-doc img {
+  border-radius: 8px;
+  border: 1px solid var(--vp-c-divider);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  cursor: zoom-in;
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.vp-doc img:hover {
+  box-shadow: 0 6px 24px rgba(59, 130, 246, 0.22);
+}
+
+/* medium-zoom 灯箱层级高于 VitePress 顶部导航栏 */
+.medium-zoom-overlay {
+  z-index: 999 !important;
+}
+
+.medium-zoom-image--opened {
+  z-index: 1000 !important;
+  cursor: zoom-out !important;
+  border-radius: 6px;
+}
+
+/* 表格在高密度参数说明中保持清晰可读 */
+.vp-doc table {
+  display: table;
+  width: 100%;
+  font-size: 13.5px;
+}
+
+.vp-doc th,
+.vp-doc td {
+  padding: 8px 12px;
+}
+
+/* 全站单页底部挂载免责声明提示条 */
+.eprj-doc-disclaimer {
+  margin-top: 28px;
+  margin-bottom: 12px;
+  padding: 12px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--vp-c-divider);
+  background-color: var(--vp-c-bg-soft);
+  color: var(--vp-c-text-2);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.eprj-doc-disclaimer strong {
+  color: var(--vp-c-text-1);
+}
+
+.eprj-doc-disclaimer-link {
+  margin-left: 6px;
+  color: var(--vp-c-brand-1);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.eprj-doc-disclaimer-link:hover {
+  text-decoration: underline;
+}
+
+/* 首页底部挂载免责声明卡片 */
+.eprj-home-disclaimer {
+  max-width: 1152px;
+  margin: 28px auto 0;
+  padding: 16px 22px;
+  border-radius: 12px;
+  border: 1px solid var(--vp-c-divider);
+  background-color: var(--vp-c-bg-soft);
+  color: var(--vp-c-text-2);
+  font-size: 13px;
+  line-height: 1.75;
+}
+
+.eprj-home-disclaimer-title {
+  color: var(--vp-c-text-1);
+  font-weight: 600;
+  font-size: 14px;
+  margin-bottom: 6px;
+}
