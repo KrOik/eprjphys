@@ -11,6 +11,8 @@ from eprjphys.core.payload import PREC_DRC_MM, PREC_MM, compact_value
 
 class PatchKind(StrEnum):
     WIDEN_TRACE = "widen_trace"
+    SHOVE_TRACE = "shove_trace"
+    ADD_COPPER_STRAP = "add_copper_strap"
     FIT_MLCC = "fit_mlcc"
     ADD_THERMAL_VIA = "add_thermal_via"
     ADD_CURRENT_VIA = "add_current_via"
@@ -47,7 +49,7 @@ class AdditivePatch:
         # Do not round nanohenries or microfarads to a geometric precision.
         compact_params = (
             raw_params
-            if self.kind == PatchKind.FIT_MLCC
+            if self.kind == PatchKind.FIT_MLCC or "routes_mm" in raw_params
             else compact_value(
                 raw_params,
                 omit_none=True,

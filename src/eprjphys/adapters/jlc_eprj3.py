@@ -1320,6 +1320,7 @@ def _assemble_board(
                 start_mm=p1,
                 end_mm=p2,
                 width_mm=width_mm,
+                editable=not (pl.get("locked") or pl.get("primitiveLock") or pl.get("lock")),
             )
         )
 
@@ -1342,7 +1343,10 @@ def _assemble_board(
         for a, b in zip(pts, pts[1:], strict=False):
             if math.hypot(b[0] - a[0], b[1] - a[1]) > 1.0e-9:
                 traces.append(
-                    TraceSegment(net=net, layer=lname, start_mm=a, end_mm=b, width_mm=width_mm)
+                    TraceSegment(
+                        net=net, layer=lname, start_mm=a, end_mm=b,
+                        width_mm=width_mm, editable=False,
+                    )
                 )
 
     # VIA -> Via
@@ -1451,6 +1455,7 @@ def _assemble_board(
                         start_mm=a,
                         end_mm=b,
                         width_mm=stroke_w_mm,
+                        editable=False,
                     )
                     for pts in paths
                     for a, b in zip(pts, pts[1:], strict=False)
@@ -1529,7 +1534,8 @@ def _assemble_board(
                     if math.hypot(b[0] - a[0], b[1] - a[1]) > 1.0e-9:
                         traces.append(
                             TraceSegment(
-                                net=net, layer=lname, start_mm=a, end_mm=b, width_mm=width_mm
+                                net=net, layer=lname, start_mm=a, end_mm=b,
+                                width_mm=width_mm, editable=False,
                             )
                         )
 

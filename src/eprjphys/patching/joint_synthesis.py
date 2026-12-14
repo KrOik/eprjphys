@@ -227,6 +227,7 @@ def _plan(board, terminals, config, intent):
         budget=search.budget,
         used={slot: counts[slot] for slot in search.budget},
         candidate_count=len(pool.items),
+        candidate_kinds=dict(Counter(c.patch.kind.value for c in pool.items)),
         blocked=dict(pool.blocked),
         targets=targets,
         targets_met=score[0] == 0 if targets else None,

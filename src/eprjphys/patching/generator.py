@@ -1,14 +1,18 @@
 """Shapely-verified free-space additive layout patch generator.
 
-Generates non-destructive `AdditivePatch` proposals for all four `PatchKind`s:
-- `WIDEN_TRACE`: widen neckdown bottleneck traces within available clearance
+Generates non-destructive `AdditivePatch` proposals:
+- `WIDEN_TRACE`: widen traces symmetrically when possible
+- `SHOVE_TRACE`: retain terminal joins while shifting toward the free side
+- `ADD_COPPER_STRAP`: reinforce a verified throat between two copper banks
 - `ADD_THERMAL_VIA`: place thermal vias around hot pads / thermal hotspots
 - `ADD_CURRENT_VIA`: place parallel current vias near overloaded layer transitions
 - `ADD_STITCHING_VIA`: repair verified layer transitions on connected ground copper
 
-Every candidate coordinate and width is snapped to the board mil grid BEFORE
-Shapely collision verification against `KeepoutRegion`s (`REGION`), foreign-net
-copper/pads/vias, and inner-plane antipad clearances. Uses per-layer
+Snap requested widths and via positions before clearance checks. Preserve
+exact route offsets and original pad anchors; rounding them for display can
+break connectivity or consume the last clearance margin. Check against
+`KeepoutRegion`s (`REGION`), foreign-net copper/pads/vias, and inner-plane
+antipad clearances. Uses per-layer
 `shapely.STRtree` indices and prepared geometries (`shapely.prepare`) for fast
 local bounding-box queries on dense multi-layer boards. Blocked candidates are
 downgraded into non-destructive engineering advice (`DowngradedRecommendation`).
@@ -43,7 +47,11 @@ from eprjphys.core.payload import (
     truncate_top_n,
     via_sort_key,
 )
+from eprjphys.core.telemetry import get_telemetry_tracker
 from eprjphys.core.units import MIL_TO_MM
+from eprjphys.patching.copper_routes import strap_patch, widen_patch
+from eprjphys.patching.corridor import Scene
+from eprjphys.patching.line_edits import is_line_plan, parse_routes
 from eprjphys.patching.models import AdditivePatch, PatchKind
 from eprjphys.patching.return_repair import plan_verified_returns
 from eprjphys.solvers.return_path import (
@@ -839,36 +847,9 @@ def _check_widen_trace_free_space(
     new_width_mm: float,
     constraints: PatchConstraints,
 ) -> tuple[bool, str]:
-    """Verify full swept widened trace `buffer(w'/2)` on both sides against obstacles."""
-    seg = LineString([trace.start_mm, trace.end_mm])
-    if seg.length <= 1.0e-6:
-        return False, "degenerate_trace"
-
-    if new_width_mm < constraints.min_trace_width_mm - 1.0e-6:
-        return False, "below_min_trace_width_rule"
-    if new_width_mm > constraints.max_trace_width_mm + 1.0e-6:
-        return False, "exceeds_max_trace_width_rule"
-
-    orig_body = seg.buffer(max(trace.width_mm, 0.05) / 2.0, cap_style="round")
-    trace_body = seg.buffer(new_width_mm / 2.0, cap_style="round")
-    if (
-        not index.violates_board_edge_clearance(orig_body, constraints.board_edge_clearance_mm)
-        and index.violates_board_edge_clearance(trace_body, constraints.board_edge_clearance_mm)
-    ):
-        return False, f"board_edge_clearance:{trace.layer}"
-
-    swept = seg.buffer(new_width_mm / 2.0 + constraints.clearance_mm, cap_style="round")
-
-    if index.intersects_keepout(trace.layer, swept):
-        return False, f"keepout_region:{trace.layer}"
-
-    if index.intersects_foreign_non_poly(trace.layer, trace.net, swept):
-        return False, f"foreign_copper_clearance:{trace.layer}"
-
-    if index.intersects_foreign_polygon(trace.layer, trace.net, swept):
-        return False, f"foreign_copper_clearance:{trace.layer}"
-
-    return True, "ok"
+    """Centered baseline with the exact same rules as the asymmetric planner."""
+    reason = Scene(index.board, constraints).centered(trace, new_width_mm)
+    return (False, reason) if reason else (True, "ok")
 
 
 def verify_patch_clearance(
@@ -878,9 +859,14 @@ def verify_patch_clearance(
 ) -> tuple[bool, str]:
     """Independently verify whether `patch` satisfies Shapely free-space clearance rules."""
     cfg = constraints or PatchConstraints()
-    index = _BoardSpatialIndex(board)
     if is_unassigned_net_name(patch.net):
         return False, "unassigned_net"
+    if is_line_plan(patch):
+        try:
+            Scene(board, constraints, params=patch.params).validate(parse_routes(patch))
+        except (TypeError, ValueError) as exc:
+            return False, str(exc)
+        return True, "ok"
     if patch.kind == PatchKind.FIT_MLCC:
         from eprjphys.patching.virtual_apply import apply_patches_to_geometry
 
@@ -888,6 +874,7 @@ def verify_patch_clearance(
         if check.skipped_patches:
             return False, check.skipped_patches[0][1]
         return True, "ok"
+    index = _BoardSpatialIndex(board)
     if patch.kind == PatchKind.WIDEN_TRACE:
         start = tuple(patch.params["start_mm"])
         end = tuple(patch.params["end_mm"])
@@ -1097,6 +1084,50 @@ def _resolve_thermal_net(
     return default_gnd
 
 
+def _repair_neck(scene, index, hs, trace, cfg, patch_id, reserved):
+    minimum = scene.limits.minimum
+    xy = (hs.x_mm, hs.y_mm)
+    near = trace is not None and trace.editable
+    if near:
+        gap = LineString([trace.start_mm, trace.end_mm]).distance(Point(xy))
+        near = gap <= trace.width_mm / 2 + 0.20
+    base = trace.width_mm if near else max(0.2, minimum)
+    desired = hs.suggested_width_mm
+    if desired is None:
+        desired = base * cfg.widen_factor if near else max(0.5, 2 * base)
+        if cfg.widen_target_j_a_per_mm2:
+            desired = max(
+                desired, base * hs.current_density_a_per_mm2 / cfg.widen_target_j_a_per_mm2
+            )
+    desired = min(max(desired, minimum), cfg.max_trace_width_mm)
+
+    def trials(start, target):
+        return dict.fromkeys(
+            snap_mm_to_mil_grid(start + part * (target - start), cfg.grid_snap_mil)
+            for part in (1, 0.65, 0.35)
+        )
+
+    reason = "no_matching_trace"
+    if near:
+        chain = index.collect_trace_chain(trace)
+        reason = "insufficient_widen_delta"
+        for width in trials(base, desired):
+            if width < max(base + cfg.min_trace_widen_delta_mm, minimum):
+                continue
+            patch, reason = widen_patch(
+                scene, chain, trace, width, patch_id, reserved=reserved
+            )
+            if patch:
+                return patch, "ok"
+    # A filled polygon or a thermal spoke is NOT an editable LINE. Require
+    # two real copper banks and an unbroken conductor under the proposed strap.
+    for width in trials(minimum, desired):
+        patch = strap_patch(scene, hs.net, hs.layer, xy, width, patch_id)
+        if patch:
+            return patch, "ok"
+    return None, reason
+
+
 def generate_additive_patches(
     board: BoardGeometry,
     *,
@@ -1106,13 +1137,13 @@ def generate_additive_patches(
     return_path_crossings: Sequence[BoardReturnPathCrossing] = (),
     constraints: PatchConstraints | None = None,
 ) -> PatchGenerationResult:
-    """Generate Shapely-verified additive patches across all 4 kinds with downgrade advice."""
+    """Generate Shapely-verified additive patches with downgrade advice for blocked sites."""
     cfg = constraints or PatchConstraints()
     index = _BoardSpatialIndex(board)
     patches: list[AdditivePatch] = []
     downgrades: list[DowngradedRecommendation] = []
     placed_vias: list[tuple[float, float, float]] = []
-    widened_traces: set[tuple[str, str, Point2D, Point2D]] = set()
+    widened_traces: set[TraceSegment] = set()
 
     pads_by_ref: dict[str, list[Pad]] = defaultdict(list)
     for pad in board.pads:
@@ -1123,156 +1154,50 @@ def generate_additive_patches(
         "GND",
     )
 
-    # 1. WIDEN_TRACE from IR-Drop neckdown hotspots (ranked by |J| descending).
-    ranked_ir = sorted(ir_hotspots, key=hotspot_sort_key)
-    widen_count = 0
-    for idx, hs in enumerate(ranked_ir, start=1):
-        if widen_count >= cfg.max_patches_per_kind:
-            break
-        if is_unassigned_net_name(hs.net):
-            continue
-        trace = index.find_nearest_trace(hs.net, hs.layer, hs.x_mm, hs.y_mm)
-        if trace is None:
-            downgrades.append(
-                DowngradedRecommendation(
-                    candidate_id=f"widen_{idx:02d}",
-                    kind=PatchKind.WIDEN_TRACE,
-                    net=hs.net,
-                    layer=hs.layer,
-                    x_mm=quantize_float(hs.x_mm, PREC_MM) or 0.0,
-                    y_mm=quantize_float(hs.y_mm, PREC_MM) or 0.0,
-                    blocking_reason="no_matching_trace",
-                    advice=(
-                        f"No modifiable trace segment near ({hs.x_mm:.2f}, {hs.y_mm:.2f}) mm "
-                        f"on {hs.net}/{hs.layer}; consider thickening copper pour or weight."
-                    ),
-                )
-            )
-            continue
-
-        trace_key = (trace.net, trace.layer, trace.start_mm, trace.end_mm)
-        if trace_key in widened_traces:
-            continue
-
-        # Collect the full continuous trace chain so we widen the whole route, not one stub segment
-        chain = index.collect_trace_chain(trace)
-        chain_keys = [(t.net, t.layer, t.start_mm, t.end_mm) for t in chain]
-        if any(k in widened_traces for k in chain_keys):
-            continue
-
-        if hs.suggested_width_mm is not None:
-            desired = min(
-                max(hs.suggested_width_mm, cfg.min_trace_width_mm),
-                cfg.max_trace_width_mm,
-            )
-        else:
-            desired = trace.width_mm * cfg.widen_factor
-            target_j = cfg.widen_target_j_a_per_mm2
-            if target_j and hs.current_density_a_per_mm2 > target_j:
-                # Same current through a wider strip: J scales with 1 / width.
-                desired = max(desired, trace.width_mm * hs.current_density_a_per_mm2 / target_j)
-            desired = min(max(desired, cfg.min_trace_width_mm), cfg.max_trace_width_mm)
-        span_w = desired - trace.width_mm
-        trial_widths = [
-            snap_mm_to_mil_grid(desired, cfg.grid_snap_mil),
-            snap_mm_to_mil_grid(trace.width_mm + 0.65 * span_w, cfg.grid_snap_mil),
-            snap_mm_to_mil_grid(trace.width_mm + 0.35 * span_w, cfg.grid_snap_mil),
-        ]
-        unique_widths: list[float] = []
-        for w in trial_widths:
-            if (
-                w >= max(trace.width_mm + cfg.min_trace_widen_delta_mm, cfg.min_trace_width_mm)
-                and w <= cfg.max_trace_width_mm + 1.0e-6
-                and w not in unique_widths
+    # Reserve each accepted route in the same geometric scene. Otherwise a
+    # second proposal (or a later via search) could consume its free side.
+    if ir_hotspots:
+        scene = Scene(board, cfg)
+        extra: list[TraceSegment] = []
+        for idx, hs in enumerate(sorted(ir_hotspots, key=hotspot_sort_key), start=1):
+            if len(patches) >= cfg.max_patches_per_kind:
+                break
+            if is_unassigned_net_name(hs.net):
+                continue
+            trace = index.find_nearest_trace(hs.net, hs.layer, hs.x_mm, hs.y_mm)
+            if trace in widened_traces and (
+                LineString([trace.start_mm, trace.end_mm]).distance(Point(hs.x_mm, hs.y_mm))
+                <= trace.width_mm / 2 + 0.20
             ):
-                unique_widths.append(w)
-
-        accepted_width: float | None = None
-        accepted_chain: list[TraceSegment] = chain
-        last_reason = "insufficient_widen_delta"
-        for cand_w in unique_widths:
-            # Prefer widening the entire chain; if a far segment hits DRC, fall back to seed
-            all_ok = True
-            for seg_item in chain:
-                ok_s, reason_s = _check_widen_trace_free_space(index, seg_item, cand_w, cfg)
-                if not ok_s:
-                    all_ok = False
-                    last_reason = reason_s
-                    break
-            if all_ok:
-                accepted_width = cand_w
-                accepted_chain = chain
-                break
-            ok_seed, reason_seed = _check_widen_trace_free_space(index, trace, cand_w, cfg)
-            if ok_seed:
-                # Collect maximal contiguous DRC-safe sub-chain containing `trace`
-                safe_chain = [
-                    seg_item
-                    for seg_item in chain
-                    if _check_widen_trace_free_space(index, seg_item, cand_w, cfg)[0]
-                ]
-                accepted_width = cand_w
-                accepted_chain = safe_chain or [trace]
-                break
-            last_reason = reason_seed
-
-        if accepted_width is not None:
-            for seg_item in accepted_chain:
-                widened_traces.add(
-                    (seg_item.net, seg_item.layer, seg_item.start_mm, seg_item.end_mm)
+                continue
+            patch_id = f"p_widen_{len(patches)+1:02d}"
+            patch, reason = _repair_neck(scene, index, hs, trace, cfg, patch_id, widened_traces)
+            if patch is None:
+                downgrades.append(
+                    DowngradedRecommendation(
+                        candidate_id=f"widen_{idx:02d}",
+                        kind=PatchKind.WIDEN_TRACE,
+                        net=hs.net,
+                        layer=hs.layer,
+                        x_mm=quantize_float(hs.x_mm, PREC_MM) or 0.0,
+                        y_mm=quantize_float(hs.y_mm, PREC_MM) or 0.0,
+                        blocking_reason=reason,
+                        advice=(
+                            f"{hs.net}（{hs.layer}）在 ({hs.x_mm:.2f}, {hs.y_mm:.2f}) mm "
+                            "没有能安全加宽或补强的铜路。请在相邻层并联供电，或调整铺铜边界。"
+                        ),
+                    )
                 )
-            widen_count += 1
-            snapped_start = snap_point_to_mil_grid(accepted_chain[0].start_mm, cfg.grid_snap_mil)
-            snapped_end = snap_point_to_mil_grid(accepted_chain[-1].end_mm, cfg.grid_snap_mil)
-            snapped_segments = [
-                [
-                    snap_point_to_mil_grid(seg_item.start_mm, cfg.grid_snap_mil),
-                    snap_point_to_mil_grid(seg_item.end_mm, cfg.grid_snap_mil),
-                ]
-                for seg_item in accepted_chain
-            ]
-            patches.append(
-                AdditivePatch(
-                    patch_id=f"p_widen_{widen_count:02d}",
-                    kind=PatchKind.WIDEN_TRACE,
-                    net=trace.net,
-                    layer=trace.layer,
-                    params={
-                        "start_mm": snapped_start,
-                        "end_mm": snapped_end,
-                        "segments_mm": snapped_segments,
-                        "segment_count": len(snapped_segments),
-                        "original_width_mm": quantize_float(trace.width_mm, PREC_MM) or 0.0,
-                        "target_width_mm": accepted_width,
-                    },
-                    rationale=(
-                        f"Widen bottleneck trace on {trace.net} ({trace.layer}) from "
-                        f"{trace.width_mm:.2f} mm to {accepted_width:.2f} mm "
-                        f"(|J|={hs.current_density_a_per_mm2:.1f} A/mm^2)."
-                    ),
-                    fallback_advice=(
-                        f"If DRC blocks trace widening on {trace.net}/{trace.layer}, "
-                        "increase copper weight (e.g. 2 oz) or parallel-route on an adjacent plane."
-                    ),
-                )
-            )
-        else:
-            downgrades.append(
-                DowngradedRecommendation(
-                    candidate_id=f"widen_{idx:02d}",
-                    kind=PatchKind.WIDEN_TRACE,
-                    net=trace.net,
-                    layer=trace.layer,
-                    x_mm=quantize_float(hs.x_mm, PREC_MM) or 0.0,
-                    y_mm=quantize_float(hs.y_mm, PREC_MM) or 0.0,
-                    blocking_reason=last_reason,
-                    advice=(
-                        f"Cannot widen {trace.net} trace on {trace.layer} at "
-                        f"({hs.x_mm:.2f}, {hs.y_mm:.2f}) mm ({last_reason}); "
-                        "increase copper weight to 2 oz or add a parallel power pour/layer."
-                    ),
-                )
-            )
+                continue
+            patches.append(patch)
+            for route in parse_routes(patch):
+                if route.source:
+                    widened_traces.add(route.source)
+                extra.extend(route.pieces)
+            scene = Scene(replace(board, traces=board.traces + extra), cfg)
+        if extra:
+            index = _BoardSpatialIndex(scene.board)
+        get_telemetry_tracker().track("solver.copper_routes", surface="solver", status="ok")
 
     # 2. ADD_THERMAL_VIA from thermal hotspots (ranked by temp_c descending).
     ranked_th = sorted(thermal_hotspots, key=thermal_hotspot_sort_key)

@@ -16,13 +16,19 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from eprjphys.adapters.base import DrcIssue, DrcReport
+from eprjphys.adapters.native_lines import (
+    LINE_SCRIPT,
+    native_args,
+    require_inverse,
+    require_lines,
+    undo_args,
+)
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.payload import (
     PREC_DRC_MM,
@@ -35,6 +41,9 @@ from eprjphys.core.payload import (
     truncate_top_n,
 )
 from eprjphys.core.units import MIL_TO_MM
+from eprjphys.patching.drc import complete_drc, diff_drc_reports, same_drc
+from eprjphys.patching.drc import drc_issue_identity as drc_issue_identity
+from eprjphys.patching.line_edits import is_line_plan
 from eprjphys.patching.models import AdditivePatch, PatchKind
 
 # Tested baseline version of JLC EDA Pro CLI.
@@ -54,6 +63,8 @@ LCEDA_API_METHODS: dict[str, str] = {
     "via_get_all": "eda.pcb_PrimitiveVia.getAll",
     "line_create": "eda.pcb_PrimitiveLine.create",
     "line_modify": "eda.pcb_PrimitiveLine.modify",
+    "line_get": "eda.pcb_PrimitiveLine.get",
+    "line_delete": "eda.pcb_PrimitiveLine.delete",
     "line_get_all": "eda.pcb_PrimitiveLine.getAll",
     "doc_begin_command_group": "eda.pcb_Document.beginCommandGroup",
     "doc_commit_command_group": "eda.pcb_Document.commitCommandGroup",
@@ -225,7 +236,7 @@ class FileSnapshot:
 @dataclass(slots=True)
 class TransactionalPatchResult:
     patch_id: str
-    status: str  # "applied" | "rolled_back" | "validation_failed" | "cli_error" | "dry_run"
+    status: str  # applied, rolled_back, validation_failed, cli_error, uncertain or dry_run
     validation_ok: bool = True
     repour_count: int = 0
     baseline_drc_errors: int = 0
@@ -322,39 +333,6 @@ def restore_snapshot(snapshot: FileSnapshot) -> bool:
         raise
     verified_digest = compute_sha256(target.read_bytes())
     return verified_digest == snapshot.sha256
-
-
-def drc_issue_identity(issue: DrcIssue) -> tuple[Any, ...]:
-    """Stable identity key for a DRC issue (independent of list order)."""
-    rx = round(issue.x_mm, 2) if issue.x_mm is not None else None
-    ry = round(issue.y_mm, 2) if issue.y_mm is not None else None
-    return (
-        issue.rule.strip().lower(),
-        issue.severity.strip().lower(),
-        rx,
-        ry,
-        (issue.layer or "").strip().lower(),
-        issue.message.strip(),
-    )
-
-
-def diff_drc_reports(baseline: DrcReport, after: DrcReport) -> list[DrcIssue]:
-    """Return DRC issues present in `after` that were NOT present in `baseline`.
-
-    Compares issues by multiset identity rather than raw `error_count` so a
-    new violation is still detected even if an unrelated pre-existing issue
-    disappears during repour.
-    """
-    base_counts = Counter(drc_issue_identity(item) for item in baseline.issues)
-    new_issues: list[DrcIssue] = []
-    for item in after.issues:
-        ident = drc_issue_identity(item)
-        if base_counts[ident] > 0:
-            base_counts[ident] -= 1
-        else:
-            new_issues.append(item)
-    new_issues.sort(key=drc_issue_sort_key)
-    return new_issues
 
 
 def _mm_to_mil(value_mm: float) -> float:
@@ -770,6 +748,10 @@ class LcedaCliClient:
         else:
             js_code = code
 
+        if js_code == LINE_SCRIPT and args and len(dumps_canonical(args)) > 5000:
+            # Large chains travel via the same temporary code-file mechanism as via batches.
+            js_code = LINE_SCRIPT.replace("__CLI__.args", json.dumps(args, allow_nan=False))
+            args = None
         cli_args: list[str] = [
             "invoke",
             "--session",
@@ -915,6 +897,13 @@ def _build_patch_invoke_script(
     layer_id_to_name: Mapping[int, str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Build a command-group-wrapped JS snippet for a real `AdditivePatch`."""
+    if is_line_plan(patch):
+        layer_id = _layer_id_from_name(
+            patch.layer, layer_id_to_name or {1: "TopLayer", 2: "BottomLayer"}
+        )
+        if layer_id not in (1, 2) and layer_id not in (layer_id_to_name or {}):
+            raise ValueError("Unknown LINE layer")
+        return LINE_SCRIPT, native_args(patch, layer_id)
     if patch.kind == PatchKind.FIT_MLCC:
         # Only populate or replace a bound footprint. No part search or remote lookup.
         p = patch.params
@@ -1105,6 +1094,25 @@ def _saved_stub_is_connected(board, patch):
     return bool(candidates and union_all(candidates).covers(requested))
 
 
+def _pcb_uuid(snapshot):
+    uuid = None
+    if snapshot.path.suffix.lower() == ".epcb2":
+        # An exported .epcb2 can start with many library SYMBOL and FOOTPRINT
+        # documents. Only the PCB header identifies the board to be edited.
+        for line in snapshot.content.splitlines():
+            header, sep, body = line.partition(b"||")
+            if sep and b"DOCHEAD" in header:
+                document = json.loads(body.rstrip(b"|"))
+                if document.get("docType") != "PCB":
+                    continue
+                if uuid is not None or not document.get("uuid"):
+                    raise LcedaValidationError("Ambiguous PCB document identity")
+                uuid = document["uuid"]
+        if not uuid:
+            raise LcedaValidationError("Missing PCB document identity")
+    return uuid
+
+
 class LcedaCliAdapter:
     """`BoardAdapter` backed by `lceda-pro 4.1.126+` with snapshot-verified rollback."""
 
@@ -1117,6 +1125,7 @@ class LcedaCliAdapter:
         session_id: str | None = None,
         headless: bool = True,
         auto_repour: bool = True,
+        line_readback: Callable[[], BoardGeometry] | None = None,
         layer_id_to_name: Mapping[int, str] | None = None,
     ) -> None:
         self._client = client or LcedaCliClient()
@@ -1127,6 +1136,10 @@ class LcedaCliAdapter:
         self._auto_repour = auto_repour
         self._owns_session = False
         self._snapshots: dict[str, FileSnapshot] = {}
+        self._line_undo: dict[str, tuple[str, str, dict]] = {}
+        self._line_digest: dict[str, str] = {}
+        self._line_readback = line_readback
+        self._line_uncertain = False
         # Board-specific layer map used to resolve patch layer names -> JLC layer IDs.
         # Populated explicitly or from the last successful `load_board()`.
         self._layer_id_to_name: dict[int, str] | None = (
@@ -1172,7 +1185,146 @@ class LcedaCliAdapter:
             self._layer_id_to_name = dict(board.layer_id_to_name)
         return board
 
+    def _apply_lines(self, patch: AdditivePatch) -> int:
+        """Bind the requested file and LINE ledger before the first mutation."""
+        from eprjphys.adapters.jlc_eprj3 import load_jlc_board
+        from eprjphys.patching.corridor import Scene
+        from eprjphys.patching.line_edits import parse_routes
+
+        key = patch.patch_id
+        if key in self._line_undo:
+            raise LcedaValidationError("LINE patch already applied")
+        path = self._epcb2_path
+        snap = capture_snapshot(path) if path and path.is_file() else None
+        if snap:
+            board = load_jlc_board(snap.path)
+        elif self._session_id and not self._owns_session and self._line_readback:
+            board = self._line_readback()
+        else:
+            raise LcedaValidationError("A PCB file or live geometry reader is required")
+        Scene(board, params=patch.params).validate(parse_routes(patch))
+        if board.layer_id_to_name:
+            self._layer_id_to_name = dict(board.layer_id_to_name)
+
+        sid = self._ensure_session()
+        if self._owns_session:
+            self._activate_batch_target(sid, snap)
+        code, args = _build_patch_invoke_script(patch, self._layer_id_to_name)
+        if snap:
+            if compute_sha256(path.read_bytes()) != snap.sha256:
+                raise LcedaValidationError("PCB changed before LINE edit")
+            args["uuid"] = _pcb_uuid(snap)
+        # Lost transport or a malformed receipt leaves the editor state
+        # unknown. Never follow it with a second write or a global undo.
+        self._line_uncertain = True
+        reply = self._client.invoke(sid, f"patch:{patch.kind.value}", args=args, code=code)
+        undo = undo_args(args, reply.value)
+        self._line_undo[key] = (sid, dumps_canonical(patch), undo)
+        self._line_uncertain = False
+        if snap:
+            self._snapshots[key] = snap
+        try:
+            repours = self._client.rebuild_copper_pours(sid) if self._auto_repour else 0
+            if not self._client.save_document(sid):
+                raise LcedaValidationError("LINE save failed")
+            if snap:
+                if path.suffix.lower() == ".epcb2" and not self._client.validate_format(path).ok:
+                    raise LcedaValidationError("Invalid PCB after LINE save")
+                require_lines(load_jlc_board(path), patch, edited=True)
+                self._line_digest[key] = compute_sha256(path.read_bytes())
+            else:
+                require_lines(self._line_readback(), patch, edited=True)
+            return repours
+        except Exception:
+            self._rollback_lines(patch)
+            raise
+
+    def _rollback_lines(self, patch: AdditivePatch) -> None:
+        key = patch.patch_id
+        if key not in self._line_undo:
+            # Never undo an unrelated editor command, even on repeated recovery.
+            return
+        if key != next(reversed(self._line_undo)):
+            raise LcedaValidationError("Rollback LINE patches in reverse order")
+        sid, recorded, args = self._line_undo[key]
+        if recorded != dumps_canonical(patch) or sid != self._session_id:
+            raise LcedaValidationError("Stale LINE journal")
+        snap = self._snapshots.get(key)
+        digest = self._line_digest.get(key)
+        if digest and compute_sha256(snap.path.read_bytes()) != digest:
+            raise LcedaValidationError("PCB changed after LINE save; reconcile first")
+        self._line_uncertain = True
+        result = self._client.invoke(sid, "patch:reverse_lines", args=args, code=LINE_SCRIPT)
+        require_inverse(args, result.value)
+        if self._auto_repour:
+            self._client.rebuild_copper_pours(sid)
+        if not self._client.save_document(sid):
+            raise LcedaValidationError("LINE recovery save failed")
+        if snap:
+            from eprjphys.adapters.jlc_eprj3 import load_jlc_board
+
+            require_lines(load_jlc_board(snap.path), patch, edited=False)
+            # The editor can re-serialize unrelated records on save. Restore the
+            # initial bytes only on the verified, exclusive file-based path.
+            if self._owns_session and not restore_snapshot(snap):
+                raise LcedaValidationError("LINE snapshot checksum mismatch")
+        else:
+            require_lines(self._line_readback(), patch, edited=False)
+        self._line_uncertain = False
+        self._snapshots.pop(key, None)
+        self._line_digest.pop(key, None)
+        self._line_undo.pop(key)
+
+    def _transactional_lines(self, patch: AdditivePatch) -> TransactionalPatchResult:
+        """Compare whole DRC multisets, not error counts; prove recovery too."""
+        result = TransactionalPatchResult(patch.patch_id, status="cli_error")
+        applied = False
+        try:
+            if self._session_id is None:
+                if not self._epcb2_path:
+                    raise LcedaValidationError("A PCB file or an active session is required")
+                self._activate_batch_target(
+                    self._ensure_session(), capture_snapshot(self._epcb2_path)
+                )
+            before = self.run_drc()
+            if not complete_drc(before):
+                raise LcedaValidationError("Incomplete baseline DRC")
+            result.baseline_drc_errors = before.error_count
+            result.repour_count = self._apply_lines(patch)
+            applied = True
+            after = self.run_drc()
+            result.after_drc_errors = after.error_count
+            result.new_drc_issues = diff_drc_reports(before, after)
+            if not complete_drc(after) or result.new_drc_issues:
+                raise LcedaValidationError("New or incomplete LINE DRC result")
+            result.status = "applied"
+        except Exception as exc:
+            result.message = sanitize_error_text(str(exc))
+            result.validation_ok = False
+            if self._line_uncertain:
+                result.status = "uncertain"
+            if applied:
+                try:
+                    self._rollback_lines(patch)
+                    restored = self.run_drc()
+                    if same_drc(before, restored):
+                        result.status = "rolled_back"
+                        result.rollback_verified = True
+                    else:
+                        result.message = "Restored DRC fingerprint mismatch"
+                except Exception as undo_error:
+                    result.message = sanitize_error_text(str(undo_error))
+                if not result.rollback_verified:
+                    self._line_uncertain = True
+                    result.status = "uncertain"
+        return result
+
     def apply_patch(self, patch: AdditivePatch) -> None:
+        if self._line_uncertain:
+            raise LcedaValidationError("Reconcile the unverified LINE edit first")
+        if is_line_plan(patch):
+            self._apply_lines(patch)
+            return
         snap: FileSnapshot | None = None
         if self._epcb2_path is not None and self._epcb2_path.is_file():
             snap = capture_snapshot(self._epcb2_path)
@@ -1213,6 +1365,11 @@ class LcedaCliAdapter:
             raise
 
     def rollback_patch(self, patch: AdditivePatch) -> None:
+        if self._line_uncertain and patch.patch_id not in self._line_undo:
+            raise LcedaValidationError("Reconcile the unverified LINE edit first")
+        if is_line_plan(patch) or patch.patch_id in self._line_undo:
+            self._rollback_lines(patch)
+            return
         snap = self._snapshots.pop(patch.patch_id, None)
         if snap is not None:
             verified = restore_snapshot(snap)
@@ -1240,21 +1397,7 @@ class LcedaCliAdapter:
         """An opened project need not have an active document in headless mode."""
         from time import sleep
 
-        uuid = None
-        if snapshot.path.suffix.lower() == ".epcb2":
-            # An exported .epcb2 can start with many library SYMBOL and FOOTPRINT
-            # documents. Only the PCB header identifies the board to be edited.
-            for line in snapshot.content.splitlines():
-                header, sep, body = line.partition(b"||")
-                if sep and b"DOCHEAD" in header:
-                    document = json.loads(body.rstrip(b"|"))
-                    if document.get("docType") != "PCB":
-                        continue
-                    if uuid is not None or not document.get("uuid"):
-                        raise LcedaValidationError("Ambiguous PCB document identity")
-                    uuid = document["uuid"]
-            if not uuid:
-                raise LcedaValidationError("Missing PCB document identity")
+        uuid = _pcb_uuid(snapshot)
         code = """
 const editor = eda.dmt_EditorControl;
 const pcbs = await eda.dmt_Pcb.getAllPcbsInfo();
@@ -1282,6 +1425,8 @@ return Boolean(active && active.uuid === uuid);
         self, patches, *, max_prune_rounds=3, allow_pour_splits=False
     ):
         """Keep each trial group open through detailed DRC. Save only the clean subset."""
+        if self._line_uncertain:
+            raise LcedaValidationError("Reconcile the unverified LINE edit first")
         pending = list(patches)
         if not pending:
             return {"status": "no_changes", "applied_ids": [], "pruned_ids": []}
@@ -1467,6 +1612,18 @@ try {
                 message=f"Dry-run preview: {patch.kind.value} on {patch.net} ({patch.layer}).",
             )
 
+        if self._line_uncertain:
+            return TransactionalPatchResult(
+                patch.patch_id, "uncertain", validation_ok=False,
+                message="Reconcile the unverified LINE edit first",
+            )
+        if is_line_plan(patch):
+            if patch_writer is not None:
+                return TransactionalPatchResult(
+                    patch.patch_id, "validation_failed", validation_ok=False,
+                    message="A custom writer cannot supply native LINE receipts",
+                )
+            return self._transactional_lines(patch)
         snapshot: FileSnapshot | None = None
         sid: str | None = None
         invoked_editor = False

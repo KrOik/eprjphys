@@ -68,6 +68,8 @@ class TraceSegment:
     start_mm: Point2D
     end_mm: Point2D
     width_mm: float
+    # ARC facets and poured strokes are copper, never addressable LINE primitives.
+    editable: bool = field(default=True, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)

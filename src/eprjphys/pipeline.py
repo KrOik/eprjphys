@@ -104,6 +104,7 @@ from eprjphys.patching.generator import (
 from eprjphys.patching.generator import (
     ThermalHotspot as PatchThermalHotspot,
 )
+from eprjphys.patching.line_edits import LINE_KINDS, is_line_plan
 from eprjphys.patching.models import AdditivePatch, PatchKind
 from eprjphys.patching.virtual_apply import VirtualPatchSummary, apply_patches_to_geometry
 from eprjphys.report.board_diff import compute_board_diff, render_board_diff_markdown
@@ -1931,6 +1932,7 @@ def inject_virtual_vias(
         pours=list(board.pours),
         layer_id_to_name=dict(board.layer_id_to_name),
         parse_warnings=list(board.parse_warnings),
+        design_rules=board.design_rules,
     )
     return cloned, injected
 
@@ -2040,6 +2042,9 @@ def _coerce_what_if_patch(
         dict(item["params"]) if isinstance(item.get("params"), Mapping) else {}
     )
     for key in (
+        "routes_mm",
+        "clearances_mm",
+        "segment_count",
         "start_mm",
         "end_mm",
         "x_mm",
@@ -2128,6 +2133,8 @@ class WhatIfResult:
         }
         if self.patch_summary is not None:
             out["applied_patch_ids"] = list(self.patch_summary.applied_patch_ids)
+            out["added_straps"] = self.patch_summary.added_straps
+            out["added_route_segments"] = self.patch_summary.added_route_segments
             if self.patch_summary.skipped_patches:
                 out["skipped_patches"] = [
                     {"patch_id": pid, "reason": reason}
@@ -2203,10 +2210,10 @@ def run_what_if(
     patches_to_apply: list[AdditivePatch] = []
     for idx, item in enumerate(candidate_vias):
         is_widen_patch = (
-            isinstance(item, AdditivePatch) and item.kind == PatchKind.WIDEN_TRACE
+            isinstance(item, AdditivePatch) and item.kind in LINE_KINDS
         ) or (
             isinstance(item, Mapping)
-            and str(item.get("kind") or "").strip().lower() == PatchKind.WIDEN_TRACE.value
+            and str(item.get("kind") or "").strip().lower() in LINE_KINDS
         )
         if is_widen_patch:
             assert isinstance(item, (AdditivePatch, Mapping))
@@ -3082,6 +3089,10 @@ def apply_patches_transactionally(
                         rolled_n += 1
                     else:
                         failed_n += 1
+                        if is_line_plan(patch):
+                            # Missing receipts or failed restoration are not safe to retry.
+                            failed_n += len(patches) - len(outcomes_dicts)
+                            break
             finally:
                 with contextlib.suppress(Exception):
                     adapter.close()
@@ -3103,6 +3114,9 @@ def apply_patches_transactionally(
                     rolled_n += 1
                 else:
                     failed_n += 1
+                    if g_out.status == "uncertain":
+                        failed_n += len(patches) - len(outcomes_dicts)
+                        break
 
         if applied_n > 0:
             invalidate_board_cache(board_path)
@@ -4515,7 +4529,12 @@ def run_patch(
         float_decimals=PREC_DRC_MM,
     )
 
-    if adaptive:
+    # A route is executable geometry, not a display measurement: preserve
+    # exact source anchors and the certified margin across JSON round trips.
+    routed = any(is_line_plan(p) for p in kept_patches)
+    if routed:
+        result["patches"] = [p.to_compact_dict() for p in kept_patches]
+    if adaptive or routed:
         result = _seal_pipeline_dict(result, surface)
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
@@ -5002,7 +5021,7 @@ def build_recommended_rules(
         widen_targets = [
             float(p.params["target_width_mm"])
             for p in patches
-            if getattr(p, "kind", None) == PatchKind.WIDEN_TRACE
+            if getattr(p, "kind", None) in LINE_KINDS
             and isinstance(getattr(p, "params", None), dict)
             and p.params.get("target_width_mm") is not None
         ]

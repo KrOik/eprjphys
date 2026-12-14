@@ -155,6 +155,7 @@ from eprjphys.patching.generator import (
 from eprjphys.patching.generator import (
     ThermalHotspot as PatchThermalHotspot,
 )
+from eprjphys.patching.line_edits import LINE_KINDS, ROUTED_KINDS, is_line_plan, parse_routes
 from eprjphys.patching.models import AdditivePatch, PatchKind
 from eprjphys.patching.virtual_apply import apply_patches_to_geometry
 from eprjphys.pipeline import (
@@ -1946,6 +1947,12 @@ def _resolve_cached_rail_inputs(
     return target_net, final_src, final_snk, voltage_v, current_a
 
 
+_LINE_KEYS = (
+    "routes_mm", "clearances_mm", "segment_count", "target_width_mm",
+    "neck_width_mm", "original_width_mm", "max_offset_mm", "start_mm", "end_mm",
+)
+
+
 def _format_patches_payload(patch_res: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     patches_payload = []
     for p in patch_res.patches:
@@ -1969,7 +1976,7 @@ def _format_patches_payload(patch_res: Any) -> tuple[list[dict[str, Any]], list[
             py_mm = 0.5 * (sy_mm + ey_mm)
             hole_mil = None
             diameter_mil = None
-            if p.kind == PatchKind.WIDEN_TRACE:
+            if p.kind in LINE_KINDS:
                 raw_cur_w = p.params.get("original_width_mm")
                 if raw_cur_w is None:
                     raw_cur_w = p.params.get("current_width_mm")
@@ -2075,6 +2082,10 @@ def _format_patches_payload(patch_res: Any) -> tuple[list[dict[str, Any]], list[
             )
         if widen_extra:
             patch_entry.update(widen_extra)
+        if is_line_plan(p):
+            # The iframe's native writer is via-only. Pass the exact geometry
+            # to the simulator, never reinterpret a shove as a centered width.
+            patch_entry.update({k: p.params[k] for k in _LINE_KEYS if k in p.params})
         patches_payload.append(patch_entry)
 
     downgraded_payload = []
@@ -2426,8 +2437,8 @@ def _guidance_fields(desc: Mapping[str, Any]) -> dict[str, Any]:
 # finding location and a patch for the patch to count as "this finding's fix".
 _FINDING_PATCH_KINDS: dict[str, frozenset[str]] = {
     "via": frozenset({"add_current_via"}),
-    "ir_drop": frozenset({"widen_trace", "add_current_via"}),
-    "thermal": frozenset({"add_thermal_via", "add_current_via", "widen_trace"}),
+    "ir_drop": frozenset({*LINE_KINDS, "add_current_via"}),
+    "thermal": frozenset({"add_thermal_via", "add_current_via", *LINE_KINDS}),
 }
 _FINDING_PATCH_RADIUS_MM: dict[str, float] = {
     "via": 3.0,
@@ -2508,7 +2519,7 @@ def _link_findings_to_patches(
         linked = [item[2] for item in scored]
         if f.get("fix_radius_mm") == 0.0:
             linked = sorted(
-                (p for p in linked if p.get("kind") == "widen_trace"),
+                (p for p in linked if p.get("kind") in LINE_KINDS),
                 key=lambda p: (float(p.get("current_width_mm") or 99.0), str(p.get("patch_id"))),
             )
         f["fix_patch_ids"] = [str(p["patch_id"]) for p in linked if p.get("patch_id")]
@@ -2517,8 +2528,8 @@ def _link_findings_to_patches(
         if not actions:
             continue
         steps = [str(s) for s in (f.get("fix_steps") or [])]
-        widen = [str(p["action_text"]) for p in linked if p.get("kind") == "widen_trace"]
-        vias = [p for p in linked if p.get("kind") != "widen_trace"]
+        widen = [str(p["action_text"]) for p in linked if p.get("kind") in LINE_KINDS]
+        vias = [p for p in linked if p.get("kind") not in LINE_KINDS]
         via_text = ""
         if vias:
             native_suffix = (
@@ -4306,7 +4317,7 @@ def _parse_point_2d_mm(raw: Any, name: str, *, scale: float = 1.0) -> tuple[floa
 def _is_widen_patch_dict(item: Mapping[str, Any]) -> bool:
     raw_kind = str(item.get("kind") or "").strip().lower()
     if raw_kind:
-        return raw_kind == PatchKind.WIDEN_TRACE.value
+        return raw_kind in LINE_KINDS
     nested = item.get("params") if isinstance(item.get("params"), Mapping) else {}
     widen_keys = (
         "target_width_mm",
@@ -4351,6 +4362,17 @@ def _parse_candidate_patch_dict(
     net = str(item.get("net") or default_net).strip() or default_net
     layer = str(item.get("layer") or default_layer).strip() or default_layer
     params: dict[str, Any] = {}
+
+    if kind in ROUTED_KINDS or "routes_mm" in merged:
+        params = {k: merged[k] for k in _LINE_KEYS if k in merged}
+        patch = AdditivePatch(patch_id, kind, net, layer, params)
+        try:
+            parse_routes(patch)
+        except ValueError as exc:
+            raise BridgeValidationError(
+                f"Invalid LINE ledger at candidate_patches[{index}]: {exc}"
+            ) from exc
+        return patch
 
     if kind == PatchKind.WIDEN_TRACE:
         if merged.get("start_mm") is not None:
@@ -7785,7 +7807,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 pid = str(p_item.get("patch_id") or "").strip()
                 if pid not in wanted_ids or pid in seen_patch_ids:
                     continue
-                if p_item.get("kind") == PatchKind.WIDEN_TRACE.value:
+                if p_item.get("kind") in LINE_KINDS:
                     seen_patch_ids.add(pid)
                     raw_patch_items.append(dict(p_item))
                 elif p_item.get("native_supported"):

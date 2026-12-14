@@ -6,6 +6,7 @@ import math
 from collections import Counter
 from itertools import combinations, product
 
+from eprjphys.patching.line_edits import line_edits
 from eprjphys.solvers.field_operator import RebuildRequiredError
 from eprjphys.solvers.joint_impedance import mask_points
 
@@ -125,8 +126,9 @@ class Search:
         group = [self.items[i] for i in selection]
         return self.fields.evaluate(
             [a.via for a in group if a.via],
-            {a.trace: a.width for a in group if a.trace},
+            {},
             {a.patch.params["refdes"]: a.patch.params for a in group if a.slot == "M"},
+            edits=tuple(edit for a in group if a.slot == "W" for edit in line_edits(a.patch)),
             curves=curves,
             sharing=sharing,
         )

@@ -16,7 +16,9 @@ from typing import Any
 
 from eprjphys.core.capacitor_derating import capacitor_properties
 from eprjphys.core.ir import BoardGeometry, Point2D, TraceSegment, Via
+from eprjphys.patching.corridor import Scene
 from eprjphys.patching.gate import invalidated_models_for_patch
+from eprjphys.patching.line_edits import is_line_plan, parse_routes
 from eprjphys.patching.models import AdditivePatch, PatchKind
 
 DEFAULT_VIA_DRILL_MM = 0.3
@@ -45,6 +47,8 @@ class VirtualPatchSummary:
     widened_traces: int
     invalidated_models: tuple[str, ...]
     added_stub_segments: int = 0
+    added_route_segments: int = 0
+    added_straps: int = 0
 
 
 def _as_float(value: Any) -> float | None:
@@ -324,10 +328,28 @@ def apply_patches_to_geometry(
     skipped: list[tuple[str, str]] = []
     added_vias = 0
     widened = 0
+    route_segments = straps = 0
     invalidated: set[str] = set()
 
     for patch in patches:
-        if patch.kind == PatchKind.WIDEN_TRACE:
+        if is_line_plan(patch):
+            # Compile and bind the entire edit ledger before mutating the
+            # clone. A stale third segment must not leave two partial edits.
+            try:
+                edits = Scene(patched, params=patch.params).validate(parse_routes(patch))
+            except (TypeError, ValueError) as exc:
+                reason = str(exc)
+            else:
+                for index, line in edits:
+                    if index is None:
+                        patched.traces.append(line)
+                        route_segments += 1
+                    else:
+                        patched.traces[index] = line
+                        widened += 1
+                straps += int(patch.kind == PatchKind.ADD_COPPER_STRAP)
+                reason = None
+        elif patch.kind == PatchKind.WIDEN_TRACE:
             reason = _apply_widen_trace(patched, patch)
             if reason is None:
                 widened += 1
@@ -350,7 +372,9 @@ def apply_patches_to_geometry(
         applied_patch_ids=tuple(applied),
         skipped_patches=tuple(skipped),
         added_vias=added_vias,
-        added_stub_segments=len(patched.traces) - len(board.traces),
+        added_stub_segments=len(patched.traces) - len(board.traces) - route_segments,
+        added_route_segments=route_segments,
+        added_straps=straps,
         widened_traces=widened,
         invalidated_models=tuple(sorted(invalidated)),
     )

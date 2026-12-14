@@ -120,6 +120,7 @@ class JointFields:
             raise ValueError("Use distinct source and load pads.")
         self.grid = BoardDiscretization(board, self.dx)
         self._geometry = {}
+        self._mountings = {}
         self._buried = {}
         self.dc = {}
         nets = [self.net]
@@ -212,13 +213,30 @@ class JointFields:
             for _, op in self.ac._systems.values():
                 op.enable_sequential(64 * 1024**2 // len(frequencies))
 
-    def _changed_caps(self, vias, parts):
+    def _edited_traces(self, widths, edits):
+        replacements = {old: new for old, new in edits if old is not None}
+        tracks = [
+            replace(t, width_mm=widths[t]) if t in widths else replacements.get(t,t)
+            for t in self.board.traces
+        ]
+        tracks.extend(new for old,new in edits if old is None)
+        return tracks
+
+    def _changed_caps(self, vias, parts, widths, edits):
         changed = {ref: install_mlcc(self.caps[ref], p) for ref, p in parts.items()}
         # If a nearer physical via changes an existing mounting pair, remove its old
         # admittance and stamp the new pair. Unrelated rail models remain untouched.
-        if vias and (self.pdn or self.ac):
-            affected = {v.net for v in vias}
+        if (vias or edits or widths) and (self.pdn or self.ac):
+            affected = {v.net for v in vias} | {t.net for _, t in edits} | {t.net for t in widths}
+            # A capacitor value changes the series model, never the physical
+            # fanout. Cache by the complete via/LINE geometry (not by net or
+            # width alone); populate only sites active in at least one trial.
+            key = (tuple(vias), frozenset(widths.items()), tuple(edits))
+            if key not in self._mountings and len(self._mountings) >= 64:
+                self._mountings.pop(next(iter(self._mountings)))
+            cached = self._mountings.setdefault(key, {})
             recheck_refs = []
+            active = []
             recheck_pairs = []
             for ref, site in self.caps.items():
                 cap = changed.get(ref, site)
@@ -228,33 +246,39 @@ class JointFields:
                     continue
                 if site.power_net != self.net and not self.ac:
                     continue
+                active.append(ref)
+                if ref in cached:
+                    continue
                 pads = self.sites[ref]
                 recheck_refs.append(ref)
                 recheck_pairs.append((pads[site.power_net], pads[self.ground]))
             if recheck_refs:
-                patched_board = replace(self.board, vias=[*self.board.vias, *vias])
-                for ref, (delta, area, pc, gc, details) in zip(
-                    recheck_refs,
-                    extract_mountings(patched_board, self.z, recheck_pairs),
-                    strict=True,
+                patched_board = replace(
+                    self.board,
+                    vias=[*self.board.vias, *vias],
+                    traces=self._edited_traces(widths, edits),
+                )
+                physical = extract_mountings(patched_board, self.z, recheck_pairs)
+                cached.update(zip(recheck_refs, physical, strict=True))
+            for ref in active:
+                delta, area, pc, gc, details = cached[ref]
+                site = self.caps[ref]
+                cap = changed.get(ref, site)
+                if (
+                    (pc, gc) != (site.power_contact, site.ground_contact)
+                    or not math.isclose(
+                        delta, site.mounting_esl_h, rel_tol=1e-12, abs_tol=1e-18
+                    )
                 ):
-                    site = self.caps[ref]
-                    cap = changed.get(ref, site)
-                    if (
-                        (pc, gc) != (site.power_contact, site.ground_contact)
-                        or not math.isclose(
-                            delta, site.mounting_esl_h, rel_tol=1e-12, abs_tol=1e-18
-                        )
-                    ):
-                        changed[ref] = replace(
-                            cap,
-                            esl_h=cap.esl_h - cap.mounting_esl_h + delta,
-                            mounting_esl_h=delta,
-                            mounting_area_mm2=area,
-                            power_contact=pc,
-                            ground_contact=gc,
-                            mounting=details,
-                        )
+                    changed[ref] = replace(
+                        cap,
+                        esl_h=cap.esl_h - cap.mounting_esl_h + delta,
+                        mounting_esl_h=delta,
+                        mounting_area_mm2=area,
+                        power_contact=pc,
+                        ground_contact=gc,
+                        mounting=details,
+                    )
         return changed
 
     def _on_solid_copper(self, via):
@@ -287,7 +311,7 @@ class JointFields:
         self._buried[via] = result
         return result
 
-    def _copper_edits(self, net, vias, widths):
+    def _copper_edits(self, net, vias, widths, edits=()):
         """Re-rasterize geometry, not an electrical solve, once per distinct layout.
 
         At junctions the production rasterizer combines both swept traces and the
@@ -296,18 +320,16 @@ class JointFields:
         """
         barrels = frozenset(v for v in vias if v.net == net and not self._on_solid_copper(v))
         traces = frozenset((tr, w) for tr, w in widths.items() if tr.net == net)
-        if not barrels and not traces:
+        routes = tuple((old,new) for old,new in edits if new.net == net)
+        if not barrels and not traces and not routes:
             return ()
-        key = net, barrels, traces
+        key = net, barrels, traces, routes
         if key in self._geometry:
             return self._geometry[key]
         baseline = self.grid.copper(net)
         trial = replace(
             self.board,
-            traces=[
-                replace(t, width_mm=widths[t]) if t.net == net and t in widths else t
-                for t in self.board.traces
-            ],
+            traces=self._edited_traces(widths, routes),
             vias=[
                 *self.board.vias,
                 *(
@@ -365,19 +387,20 @@ class JointFields:
         self._geometry[key] = cells
         return cells
 
-    def evaluate(self, vias=(), widths=None, parts=None, *, curves=False, sharing=False):
+    def evaluate(self, vias=(), widths=None, parts=None, *, edits=(), curves=False, sharing=False):
         widths = widths or {}
         dc, currents, bands = {}, {}, {}
         for net, study in self.dc.items():
             selected = [v for v in vias if v.net == net]
-            row = study.preview(selected, copper_cells=self._copper_edits(net, selected, widths))
+            cells = self._copper_edits(net, selected, widths, edits)
+            row = study.preview(selected, copper_cells=cells)
             dc[net] = row
             currents[net] = {
                 **{vid: after for vid, _, after in row.existing_via_peak_a},
                 **{v.via_id: a for v, a in zip(selected, row.added_via_peak_a, strict=True)},
             }
 
-        changed = self._changed_caps(vias, parts or {})
+        changed = self._changed_caps(vias, parts or {}, widths, edits)
         sweep = None
         if self.ac:
             # Power planes in the AC model only contain actual fills; without two
@@ -393,7 +416,7 @@ class JointFields:
             sweep = self.ac.preview_sweep(
                 vias=[v for v in vias if v.net == self.ground],
                 power_vias=plane_vias,
-                copper_cells=self._copper_edits(self.ground, vias, widths),
+                copper_cells=self._copper_edits(self.ground, vias, widths, edits),
                 decap_models=changed,
                 include_barrel_peaks=sharing,
             )

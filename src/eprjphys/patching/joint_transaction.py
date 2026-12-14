@@ -11,8 +11,10 @@ from dataclasses import asdict
 from eprjphys.core.envelope import canonical_json_fingerprint
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.telemetry import get_telemetry_tracker
+from eprjphys.patching.drc import complete_drc
 from eprjphys.patching.gate import PatchGate, invalidated_models_for_patch
 from eprjphys.patching.generator import verify_patch_clearance
+from eprjphys.patching.line_edits import is_line_plan, line_edits, same_line
 from eprjphys.patching.models import AdditivePatch, PatchKind
 from eprjphys.patching.transaction import (
     EvidenceStatus,
@@ -48,6 +50,14 @@ def _site(board, patch):
             )
             for c in matches
         )
+    if is_line_plan(patch):
+        # Use a canonical ledger index, not rounded absolute coordinates:
+        # a missing bevel, extra line or changed width must fail readback.
+        targets = [t for pair in line_edits(patch) for t in pair if t is not None]
+        return sorted(
+            (i, line.editable) for i, target in enumerate(targets)
+            for line in board.traces if same_line(target, line)
+        )
     if patch.kind == PatchKind.WIDEN_TRACE:
         a, b = p["start_mm"], p["end_mm"]
         return sorted(
@@ -69,7 +79,8 @@ def _site(board, patch):
 
 def _transitions(board, patches, constraints):
     """Replay in transaction order and require exact binding at every destination."""
-    order = sorted(patches, key=lambda p: p.kind == PatchKind.FIT_MLCC)
+    # Undo legacy groups before explicit LINE inverses can enter the native undo stack.
+    order = sorted(patches, key=lambda p: (not is_line_plan(p), p.kind == PatchKind.FIT_MLCC))
     current = {p.patch_id: _site(board, p) for p in order}
     before = current
     stages = []
@@ -82,7 +93,8 @@ def _transitions(board, patches, constraints):
             raise ValueError("Virtual batch skipped a patch.")
         name = patch.patch_id
         after = {**current, name: _site(board, patch)}
-        if len(after[name]) != 1 or after == current:
+        count = len(line_edits(patch)) if is_line_plan(patch) else 1
+        if len(after[name]) != count or after == current:
             raise ValueError("Ambiguous or ineffective virtual edit.")
         phase = (
             TransactionPhase.MIGRATE
@@ -122,6 +134,7 @@ def transact(
         for p in patches:
             gate.execute(p, dry_run=True, geometric_passed=True)
     original = snapshot(board)
+    baseline = None
     if not dry:
         gate.guard.assert_write_allowed(gate.target_id, deadline=deadline, operation="joint")
         if snapshot(read_board()) != original:
@@ -133,7 +146,7 @@ def transact(
             operation="baseline_drc",
             deadline=deadline,
         )
-        if not baseline.passed or baseline.error_count:
+        if not baseline.passed or not complete_drc(baseline):
             return dict(status="blocked", native_drc="baseline_failed"), patched
 
     attempted = False
@@ -185,6 +198,7 @@ def transact(
         write_stage=write,
         deadline=deadline,
         run_full_drc=not dry and bool(patches),
+        drc_baseline=baseline,
     )
     status = outcome.status.value
     drc = outcome.evidence.full_board_drc.status
@@ -205,6 +219,8 @@ def transact(
             read_state=read,
             write_stage=lambda s: gate.adapter.rollback_patch(by_name[s.name]),
             run_full_drc=True,
+            drc_baseline=baseline,
+            restoring=True,
             deadline=deadline,
         )
         status = (

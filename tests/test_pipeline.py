@@ -609,7 +609,26 @@ def test_transactional_patch_apply_and_rollback_never_preview_only(tmp_path: Pat
             out = {"ok": True, "value": True}
         elif sub == "invoke":
             code_arg = cmd[cmd.index("--code") + 1] if "--code" in cmd else ""
-            if "checkDetailed" in code_arg:
+            if "--code-file" in cmd:
+                code_arg = Path(cmd[cmd.index("--code-file") + 1]).read_text(encoding="utf-8")
+            if "waitForDocumentReady" in code_arg:
+                out = {"ok": True, "value": True}
+            elif "pcb_PrimitiveLine" in code_arg:
+                # A generic "applied": true is no longer proof of a LINE write.
+                args = json.loads(cmd[cmd.index("--args") + 1])
+                assert args["uuid"] == "pcb_tx_test"
+                op, = args["ops"]
+                assert op["before"][4] == 20
+                source = epcb2.read_text(encoding="utf-8")
+                width = op["after"][4]
+                epcb2.write_text(
+                    source.replace('"width":20', f'"width":{width}'), encoding="utf-8"
+                )
+                out = {"ok": True, "value": {
+                    "applied": True, "kind": args["kind"], "uuid": args["uuid"],
+                    "ops": [{"id": "l1", **op}],
+                }}
+            elif "checkDetailed" in code_arg:
                 out = {"ok": True, "value": {"state": "passed", "failedItems": 0, "violations": []}}
             elif "rebuildAllCopperRegions" in code_arg:
                 out = {"ok": True, "value": {"count": 1}}

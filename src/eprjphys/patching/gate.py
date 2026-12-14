@@ -7,7 +7,6 @@ non-atomic rule/board updates via `execute_transaction()`.
 
 from __future__ import annotations
 
-from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -18,6 +17,7 @@ from eprjphys.core.payload import (
     sanitize_error_text,
     truncate_top_n,
 )
+from eprjphys.patching.drc import complete_drc, diff_drc_reports, same_drc
 from eprjphys.patching.execution_guard import (
     ExecutionDeadline,
     ExecutionGuard,
@@ -25,6 +25,7 @@ from eprjphys.patching.execution_guard import (
     ExecutionTimeoutError,
     ExecutionUncertainError,
 )
+from eprjphys.patching.line_edits import is_line_plan, parse_routes
 from eprjphys.patching.models import AdditivePatch, PatchKind
 from eprjphys.patching.transaction import (
     EvidenceReport,
@@ -44,6 +45,8 @@ if TYPE_CHECKING:
 
 _PATCH_INVALIDATED_MODELS: dict[PatchKind, tuple[str, ...]] = {
     PatchKind.WIDEN_TRACE: ("dc_ir", "thermal", "return_path"),
+    PatchKind.SHOVE_TRACE: ("dc_ir", "thermal", "return_path", "pdn"),
+    PatchKind.ADD_COPPER_STRAP: ("dc_ir", "thermal", "return_path", "pdn"),
     PatchKind.FIT_MLCC: ("pdn", "return_path", "bom"),
     PatchKind.ADD_CURRENT_VIA: ("dc_ir", "thermal", "via_check", "return_path"),
     PatchKind.ADD_THERMAL_VIA: ("thermal", "via_check", "return_path"),
@@ -55,31 +58,6 @@ _PATCH_INVALIDATED_MODELS: dict[PatchKind, tuple[str, ...]] = {
 def invalidated_models_for_patch(patch: AdditivePatch) -> list[str]:
     """Return the solver models invalidated by mutating geometry with `patch`."""
     return list(_PATCH_INVALIDATED_MODELS.get(patch.kind, ("dc_ir", "thermal", "return_path")))
-
-
-def _drc_issue_key(issue: DrcIssue) -> tuple[object, ...]:
-    return (
-        issue.rule.strip().lower(),
-        issue.severity.strip().lower(),
-        issue.layer or "",
-        round(issue.x_mm, 3) if issue.x_mm is not None else None,
-        round(issue.y_mm, 3) if issue.y_mm is not None else None,
-        issue.message.strip(),
-    )
-
-
-def _diff_new_drc_issues(baseline: DrcReport, after: DrcReport) -> list[DrcIssue]:
-    """Return issues present in `after` beyond baseline multiset counts, canonically sorted."""
-    remaining: Counter[tuple[object, ...]] = Counter(_drc_issue_key(i) for i in baseline.issues)
-    added: list[DrcIssue] = []
-    for issue in after.issues:
-        key = _drc_issue_key(issue)
-        if remaining[key] > 0:
-            remaining[key] -= 1
-        else:
-            added.append(issue)
-    added.sort(key=drc_issue_sort_key)
-    return added
 
 
 def _compact_drc_issue(issue: DrcIssue) -> dict[str, Any]:
@@ -177,6 +155,17 @@ class PatchGate:
         geometric_passed: bool | None = None,
     ) -> GateOutcome:
         """Apply a single additive patch via lean direct execute + DRC verification."""
+        routed = is_line_plan(patch)
+        if routed:
+            try:
+                parse_routes(patch)
+                if geometric_passed is False:
+                    raise ValueError("Unsafe route geometry")
+            except ValueError as exc:
+                return GateOutcome(
+                    patch.patch_id, "blocked", advice=str(exc),
+                    evidence=EvidenceReport.from_statuses(geometric_model=EvidenceStatus.FAIL),
+                )
         if dry_run:
             return GateOutcome(
                 patch_id=patch.patch_id,
@@ -235,6 +224,9 @@ class PatchGate:
                 error=exc.to_envelope(),
             )
 
+        if routed and not complete_drc(baseline):
+            return GateOutcome(patch.patch_id, "blocked", advice="Incomplete baseline DRC.")
+
         try:
             self._guard.run_write(
                 self._target_id,
@@ -242,13 +234,14 @@ class PatchGate:
                 request_id=patch.patch_id,
                 operation=f"apply_patch:{patch.kind.value}",
                 deadline=deadline,
+                isolate_on_exception=routed,
             )
         except ExecutionUncertainError as exc:
             return GateOutcome(
                 patch_id=patch.patch_id,
                 status="uncertain",
                 advice=(
-                    f"Patch apply timed out; target '{self._target_id}' is isolated until "
+                    f"Patch apply unverified; target '{self._target_id}' is isolated until "
                     f"reconciled. {patch.fallback_advice}"
                 ),
                 evidence=EvidenceReport.from_statuses(
@@ -264,7 +257,7 @@ class PatchGate:
         try:
             after = self._adapter.run_drc()
         except Exception as exc:
-            rollback_err = self._safe_rollback(patch)
+            rollback_err = self._safe_rollback(patch, baseline)
             if rollback_err is not None:
                 return GateOutcome(
                     patch_id=patch.patch_id,
@@ -302,18 +295,19 @@ class PatchGate:
                 invalidated_models=[],
             )
 
-        new_issues = _diff_new_drc_issues(baseline, after)
-        new_errors = [i for i in new_issues if i.severity == "error"]
-        if new_errors:
-            rollback_err = self._safe_rollback(patch)
+        new_issues = diff_drc_reports(baseline, after)
+        new_errors = [i for i in new_issues if i.severity.strip().lower() == "error"]
+        blocking = new_issues if routed else new_errors
+        if blocking or (routed and not complete_drc(after)):
+            rollback_err = self._safe_rollback(patch, baseline)
             if rollback_err is not None:
                 return GateOutcome(
                     patch_id=patch.patch_id,
                     status="uncertain",
                     new_drc_errors=len(new_errors),
-                    blocking_issues=new_errors,
+                    blocking_issues=blocking,
                     advice=(
-                        f"DRC failed with {len(new_errors)} new error(s) and rollback failed; "
+                        f"DRC was incomplete or had {len(blocking)} new issue(s); rollback failed; "
                         f"target '{self._target_id}' is isolated. {patch.fallback_advice}"
                     ),
                     evidence=EvidenceReport.from_statuses(
@@ -331,7 +325,7 @@ class PatchGate:
                 patch_id=patch.patch_id,
                 status="rolled_back",
                 new_drc_errors=len(new_errors),
-                blocking_issues=new_errors,
+                blocking_issues=blocking,
                 advice=patch.fallback_advice,
                 evidence=EvidenceReport.from_statuses(
                     geometric_model=_geometric_status(geometric_passed),
@@ -342,7 +336,7 @@ class PatchGate:
                     ),
                     summaries={
                         EvidenceTier.SCOPED_DRC.value: (
-                            f"Blocked by {len(new_errors)} new DRC error(s); patch rolled back."
+                            f"DRC incomplete or {len(blocking)} new issue(s); patch rolled back."
                         ),
                     },
                 ),
@@ -382,9 +376,13 @@ class PatchGate:
             invalidated_models=invalidated_models_for_patch(patch),
         )
 
-    def _safe_rollback(self, patch: AdditivePatch) -> ExecutionUncertainError | None:
+    def _safe_rollback(
+        self, patch: AdditivePatch, baseline: DrcReport
+    ) -> ExecutionUncertainError | None:
         try:
             self._adapter.rollback_patch(patch)
+            if is_line_plan(patch) and not same_drc(baseline, self._adapter.run_drc()):
+                raise ValueError("Restored DRC fingerprint mismatch")
             return None
         except Exception as exc:
             return self._guard.record_write_uncertain(
@@ -402,6 +400,8 @@ class PatchGate:
         write_stage: Callable[[TransactionStage], None],
         deadline: ExecutionDeadline | None = None,
         run_full_drc: bool = False,
+        drc_baseline: DrcReport | None = None,
+        restoring: bool = False,
     ) -> TransactionOutcome:
         """Run a multi-stage Expand-and-Contract transaction sharing this gate's guard."""
         if transaction.guard is None:
@@ -423,7 +423,13 @@ class PatchGate:
                     f"Post-transaction DRC failed to complete: {type(exc).__name__}",
                 )
                 return outcome
-            if report.passed and report.error_count == 0:
+            clean = report.passed and report.error_count == 0
+            if drc_baseline is not None:
+                clean = clean and (
+                    same_drc(drc_baseline, report) if restoring
+                    else complete_drc(report) and not diff_drc_reports(drc_baseline, report)
+                )
+            if clean:
                 outcome.evidence.scoped_drc = TierEvidence(
                     EvidenceTier.SCOPED_DRC,
                     EvidenceStatus.PASS,
@@ -438,6 +444,6 @@ class PatchGate:
                 outcome.evidence.full_board_drc = TierEvidence(
                     EvidenceTier.FULL_BOARD_DRC,
                     EvidenceStatus.FAIL,
-                    f"Post-transaction DRC reported {report.error_count} error(s).",
+                    "Post-transaction DRC failed or did not match its required fingerprint.",
                 )
         return outcome

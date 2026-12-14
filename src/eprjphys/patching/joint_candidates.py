@@ -10,12 +10,14 @@ import numpy as np
 from shapely import LineString, Point
 
 from eprjphys.core.ir import TraceSegment
+from eprjphys.patching.copper_routes import strap_patch, widen_patch
+from eprjphys.patching.corridor import Scene
 from eprjphys.patching.generator import (
     PatchConstraints,
     _BoardSpatialIndex,
     _check_via_free_space,
-    _check_widen_trace_free_space,
 )
+from eprjphys.patching.line_edits import line_edits, same_line
 from eprjphys.patching.models import AdditivePatch, PatchKind
 from eprjphys.patching.return_repair import iter_joint_return_sites
 from eprjphys.patching.stitch_planner import _Placement, _snap, iter_joint_stitch_sites
@@ -47,19 +49,32 @@ class Candidate:
             )
         if self.trace and self.trace == other.trace:
             return True
+        if self.slot == other.slot == "W" and self.patch.layer != other.patch.layer:
+            return False
         if self.patch.net == other.patch.net:
-            return False
-        if self.trace and other.trace and self.trace.layer != other.trace.layer:
+            # Two different strap widths at one throat spend the same slot.
+            if self.slot == other.slot == "W":
+                return any(
+                    same_line(p, q) or (
+                        PatchKind.ADD_COPPER_STRAP in (self.patch.kind,other.patch.kind)
+                        and LineString((p.start_mm,p.end_mm)).distance(
+                            LineString((q.start_mm,q.end_mm))) < (p.width_mm+q.width_mm)/2
+                    )
+                    for _, p in line_edits(self.patch)
+                    for _, q in line_edits(other.patch)
+                )
             return False
 
-        def center(item):
+        def bodies(item):
             if item.via:
-                return Point(item.via.x_mm, item.via.y_mm), item.via.pad_mm / 2
-            return LineString([item.trace.start_mm, item.trace.end_mm]), item.width / 2
+                yield Point(item.via.x_mm, item.via.y_mm), item.via.pad_mm / 2
+            else:
+                for _, t in line_edits(item.patch):
+                    yield LineString((t.start_mm, t.end_mm)), t.width_mm / 2
 
-        a, r = center(self)
-        b, s = center(other)
-        return a.distance(b) < r + s + clearance
+        return any(
+            a.distance(b) < r+s+clearance for a,r in bodies(self) for b,s in bodies(other)
+        )
 
 
 def _voltage(study):
@@ -128,6 +143,38 @@ def _auto_widths(fields, factor):
         yield dict(trace_index=i, target_width_mm=traces[i].width_mm * factor)
 
 
+def _auto_straps(fields):
+    """Probe high-field cells of actual filled layers; a voltage slope alone
+    is not sufficient: the geometric planner must find a narrow chord."""
+    for net, study in fields.dc.items():
+        mesh = study._model.mesh
+        levels = {p.layer for p in fields.board.polygons if p.net == net}
+        if not levels:
+            continue
+        volts = _voltage(study)
+        for k, layer in enumerate(mesh.layer_names):
+            if layer not in levels:
+                continue
+            image = volts[k]
+            slope = np.zeros_like(image)
+            for axis in (0, 1):
+                diff = np.nan_to_num(np.abs(np.diff(image, axis=axis)))
+                current = slope if axis == 0 else slope.T
+                step = diff if axis == 0 else diff.T
+                np.maximum(current[:-1], step, out=current[:-1])
+                np.maximum(current[1:], step, out=current[1:])
+            rr, cc = np.nonzero(np.isfinite(image) & (slope > 1e-12))
+            seen = set()
+            for j in np.argsort(-slope[rr, cc], kind="stable")[:256]:
+                x, y = float(mesh.x_coords_mm[cc[j]]), float(mesh.y_coords_mm[rr[j]])
+                key = round(x*2), round(y*2)
+                if key not in seen:
+                    seen.add(key)
+                    yield dict(net=net, layer=layer, x_mm=x, y_mm=y, target_width_mm=0.6)
+                if len(seen) >= 24:
+                    break
+
+
 def _number(value):
     if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value):
         raise ValueError("Expected a finite number for candidate geometry.")
@@ -161,6 +208,7 @@ class CandidatePool:
             antipad_clearance_mm=max(0.20, self.place.clearance),
         )
         self.index = _BoardSpatialIndex(self.board)
+        self.routes = Scene(self.board, self.constraints)
         self.nets = list(fields.dc)
         if fields.ac and fields.ground not in self.nets:
             self.nets.append(fields.ground)
@@ -183,10 +231,11 @@ class CandidatePool:
 
     def _collect(self, config):
         raw = config.get("candidates", {})
-        _keys(raw, ("vias", "widths", "mlcc"))
+        _keys(raw, ("vias", "widths", "straps", "mlcc"))
         for slot, name, build in (
             ("K", "vias", self._via),
             ("W", "widths", self._width),
+            ("W", "straps", self._strap),
             ("M", "mlcc", self._cap),
         ):
             if not config["budget"].get(slot):
@@ -204,7 +253,11 @@ class CandidatePool:
                     if self.fields.ground in self.nets:
                         streams.append(iter_joint_return_sites(self.scene, self.fields.ground))
                     streams.extend(iter_joint_stitch_sites(self.scene, n) for n in self.nets)
+            elif name == "straps":
+                streams = [] if "widths" in raw else [_auto_straps(self.fields)]
             elif slot == "W":
+                if "straps" in raw:
+                    continue
                 streams = [_auto_widths(self.fields, self.constraints.widen_factor)]
             else:
                 streams = [
@@ -319,45 +372,24 @@ class CandidatePool:
             return None, "unmodelled_net"
         if w - t.width_mm < self.constraints.min_trace_widen_delta_mm - 1e-9:
             return None, "not_wider"
-        if (
-            sum(
-                x.net == t.net
-                and x.layer == t.layer
-                and min(
-                    max(math.dist(x.start_mm, a), math.dist(x.end_mm, b))
-                    for a, b in ((t.start_mm, t.end_mm), (t.end_mm, t.start_mm))
-                )
-                <= 0.0508
-                for x in self.board.traces
-            )
-            != 1
-        ):
-            return None, "ambiguous_trace"
-        ok, why = _check_widen_trace_free_space(self.index, t, w, self.constraints)
-        if not ok:
+        patch, why = widen_patch(self.routes, [t], t, w, ident)
+        if not patch:
             return None, why
-        outline = self.scene.outline
-        if outline is not None and not outline.covers(
-            LineString([t.start_mm, t.end_mm]).buffer(
-                w / 2 + self.constraints.board_edge_clearance_mm
-            )
-        ):
-            return None, "board_edge"
-        patch = AdditivePatch(
-            ident,
-            PatchKind.WIDEN_TRACE,
-            t.net,
-            t.layer,
-            dict(
-                start_mm=t.start_mm,
-                end_mm=t.end_mm,
-                original_width_mm=t.width_mm,
-                target_width_mm=w,
-                trace_index=i,
-            ),
-            fallback_advice="",
-        )
+        patch.params["trace_index"] = i
         return Candidate("W", patch, trace=t), None
+
+    def _strap(self, item, ident):
+        _keys(item, ("net", "layer", "x_mm", "y_mm", "target_width_mm"),
+              ("layer", "x_mm", "y_mm", "target_width_mm"))
+        net = item.get("net", self.fields.net)
+        layer = item["layer"]
+        if net not in self.nets or layer not in self.scene.layers:
+            return None, "unmodelled_net"
+        xy = (_number(item["x_mm"]), _number(item["y_mm"]))
+        patch = strap_patch(self.routes, net, layer, xy, _number(item["target_width_mm"]), ident)
+        if not patch:
+            return None, "no_clear_strap"
+        return Candidate("W", patch), None
 
     def _routed_pad(self, pad):
         # Scene.contacts contains the pad itself: a query against it alone would

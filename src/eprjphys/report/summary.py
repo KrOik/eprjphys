@@ -48,6 +48,8 @@ PATCH_KIND_LABELS: dict[str, str] = {
     "add_thermal_via": "散热过孔",
     "add_stitching_via": "地回流缝合孔",
     "widen_trace": "加宽走线",
+    "shove_trace": "偏心让位加宽",
+    "add_copper_strap": "细颈并联补强",
 }
 
 BLOCKING_REASON_LABELS: dict[str, str] = {
@@ -694,6 +696,22 @@ def describe_patch(
     kind_label = PATCH_KIND_LABELS.get(kind, kind)
     layer_cn = layer_display_name(layer)
 
+    if kind in {"shove_trace", "add_copper_strap"}:
+        width = _fmt_num(float(params["target_width_mm"]))
+        offset = float(params.get("max_offset_mm", 0.0))
+        if kind == "shove_trace":
+            action = f"保留原接点，向空闲侧偏移最多 {offset:.4f} mm，加宽至 {width} mm"
+        else:
+            action = f"保留原铜皮，沿细颈并联一段 {width} mm 宽的铜线"
+        return {
+            "kind_label": kind_label,
+            "layer_display": layer_cn,
+            "title": f"{net}（{layer_cn}）{kind_label}",
+            "action_text": f"{layer_cn} ({x_mm:.2f}, {y_mm:.2f}) mm：{action}",
+            "explanation": f"{action}，降低局部电流密度与压降。",
+            "fix_suggestion": "先试算，再用命令行按原生线段方案写板并运行 DRC。",
+        }
+
     if kind == "add_current_via":
         title = f"在 {net} 添加并联载流过孔"
         explanation = (
@@ -769,7 +787,7 @@ def describe_downgraded(
         f"系统在 ({x_mm:.2f}, {y_mm:.2f}) mm 附近尝试自动生成"
         f"「{kind_label}」时主动避让：{reason_cn}。"
     )
-    if kind == "widen_trace":
+    if kind in {"widen_trace", "shove_trace", "add_copper_strap"}:
         fix = "建议手动挪开周围信号线后再加宽电源走线，或改用更厚铜箔（2oz）/增加平行铺铜层。"
     elif kind == "add_stitching_via":
         fix = "建议手动将高速信号线微调至完整参考地铜皮上方，或在附近放置高频跨缝去耦电容。"
