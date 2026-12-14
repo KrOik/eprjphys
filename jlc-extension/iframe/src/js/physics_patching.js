@@ -95,6 +95,183 @@
     }));
   }
 
+  function inferShoveOffsetDirection(p) {
+    const routes = Array.isArray(p && p.routes_mm)
+      ? p.routes_mm
+      : (p && p.params && Array.isArray(p.params.routes_mm) ? p.params.routes_mm : []);
+    for (let i = 0; i < routes.length; i += 1) {
+      const r = routes[i];
+      if (!r || !Array.isArray(r.original) || r.original.length < 4 || !Array.isArray(r.points) || r.points.length < 3) {
+        continue;
+      }
+      const ox = (Number(r.original[0]) + Number(r.original[2])) / 2;
+      const oy = (Number(r.original[1]) + Number(r.original[3])) / 2;
+      let bestDx = 0;
+      let bestDy = 0;
+      let bestDist = 0;
+      for (let j = 1; j < r.points.length - 1; j += 1) {
+        const pt = r.points[j];
+        if (!Array.isArray(pt) || pt.length < 2) continue;
+        const dx = Number(pt[0]) - ox;
+        const dy = Number(pt[1]) - oy;
+        const ax = Number(r.original[2]) - Number(r.original[0]);
+        const ay = Number(r.original[3]) - Number(r.original[1]);
+        const alen = Math.hypot(ax, ay);
+        if (!(alen > 1e-6)) continue;
+        const nx = -ay / alen;
+        const ny = ax / alen;
+        const signed = (Number(pt[0]) - Number(r.original[0])) * nx + (Number(pt[1]) - Number(r.original[1])) * ny;
+        if (Math.abs(signed) > bestDist) {
+          bestDist = Math.abs(signed);
+          bestDx = signed * nx;
+          bestDy = signed * ny;
+        }
+      }
+      if (bestDist > 1e-4) {
+        if (Math.abs(bestDx) >= Math.abs(bestDy)) {
+          return bestDx >= 0 ? '+X 侧' : '-X 侧';
+        }
+        return bestDy >= 0 ? '+Y 侧' : '-Y 侧';
+      }
+    }
+    return '';
+  }
+
+  function computeStrapLengthMm(p) {
+    const routes = Array.isArray(p && p.routes_mm)
+      ? p.routes_mm
+      : (p && p.params && Array.isArray(p.params.routes_mm) ? p.params.routes_mm : []);
+    if (routes.length > 0 && routes[0] && Array.isArray(routes[0].points) && routes[0].points.length >= 2) {
+      let total = 0;
+      const pts = routes[0].points;
+      for (let i = 1; i < pts.length; i += 1) {
+        total += Math.hypot(Number(pts[i][0]) - Number(pts[i - 1][0]), Number(pts[i][1]) - Number(pts[i - 1][1]));
+      }
+      if (Number.isFinite(total) && total > 0) return total;
+    }
+    if (Array.isArray(p && p.start_mm) && Array.isArray(p && p.end_mm)) {
+      const d = Math.hypot(Number(p.end_mm[0]) - Number(p.start_mm[0]), Number(p.end_mm[1]) - Number(p.start_mm[1]));
+      if (Number.isFinite(d) && d > 0) return d;
+    }
+    return null;
+  }
+
+  function formatLinePatchSpec(p) {
+    if (!p) return '';
+    const kind = String(p.kind || '').toLowerCase();
+    const params = p.params && typeof p.params === 'object' ? p.params : {};
+    const targetMm = p.target_width_mm != null
+      ? Number(p.target_width_mm)
+      : (params.target_width_mm != null
+        ? Number(params.target_width_mm)
+        : (p.target_width_mil != null ? Number(p.target_width_mil) / MIL_PER_MM : NaN));
+    const origMm = p.original_width_mm != null
+      ? Number(p.original_width_mm)
+      : (p.current_width_mm != null
+        ? Number(p.current_width_mm)
+        : (params.original_width_mm != null ? Number(params.original_width_mm) : NaN));
+
+    if (kind === 'shove_trace') {
+      const widthPart = Number.isFinite(origMm) && Number.isFinite(targetMm)
+        ? fmtNum(origMm, 2) + ' → ' + fmtNum(targetMm, 2) + ' mm'
+        : (Number.isFinite(targetMm) ? '目标线宽 ' + fmtNum(targetMm, 2) + ' mm' : '线宽未提供');
+      const offMm = p.max_offset_mm != null
+        ? Number(p.max_offset_mm)
+        : (params.max_offset_mm != null ? Number(params.max_offset_mm) : NaN);
+      const dir = inferShoveOffsetDirection(p);
+      const offPart = Number.isFinite(offMm) && offMm > 0
+        ? ' · 偏心让位 ' + (dir ? dir + ' ' : '') + fmtNum(offMm, 2) + ' mm（45° 连续过渡）'
+        : ' · 45° 连续过渡';
+      const segCnt = Number(p.segment_count || (Array.isArray(p.routes_mm) ? p.routes_mm.length : 1));
+      const chainNote = segCnt > 1 ? ' · ' + segCnt + ' 段' : '';
+      const txNote = (typeof hasTraceApi === 'function' && hasTraceApi() && typeof hasTraceCreateApi === 'function' && hasTraceCreateApi())
+        ? '（同一 DRC 门控事务）'
+        : '（在 EDA 中手动调整）';
+      return '偏心让位加宽 · ' + widthPart + offPart + chainNote + txNote;
+    }
+
+    if (kind === 'add_copper_strap') {
+      const lenMm = computeStrapLengthMm(p);
+      const neckMm = p.neck_width_mm != null
+        ? Number(p.neck_width_mm)
+        : (params.neck_width_mm != null ? Number(params.neck_width_mm) : NaN);
+      const layerTxt = p.layer ? formatLayerDisplay(p.layer, p.layer_display) : '';
+      const parts = ['局部咽喉补铜'];
+      if (Number.isFinite(targetMm)) parts.push('补铜宽 ' + fmtNum(targetMm, 2) + ' mm');
+      if (lenMm != null) parts.push('长 ' + fmtNum(lenMm, 2) + ' mm');
+      if (layerTxt) parts.push(layerTxt);
+      if (Number.isFinite(neckMm) && neckMm > 0) parts.push('细颈 ' + fmtNum(neckMm, 2) + ' mm 补强');
+      const txNote = (typeof hasTraceCreateApi === 'function' && hasTraceCreateApi())
+        ? '（同一 DRC 门控事务）'
+        : '（在 EDA 中手动调整）';
+      return parts.join(' · ') + txNote;
+    }
+
+    const wStr = Number.isFinite(targetMm)
+      ? (Number.isFinite(origMm) ? fmtNum(origMm, 2) + ' → ' + fmtNum(targetMm, 2) + ' mm' : '目标线宽 ' + fmtNum(targetMm, 2) + ' mm')
+      : '目标线宽未提供';
+    const segCnt = Number(p.segment_count || (Array.isArray(p.segments_mm) ? p.segments_mm.length : 1));
+    const chainNote = segCnt > 1 ? ' · 整条 ' + segCnt + ' 段走线' : '';
+    const txNote = (typeof hasTraceApi === 'function' && hasTraceApi())
+      ? '（同一 DRC 门控事务）'
+      : '（在 EDA 中手动调整）';
+    return '加宽走线 · ' + wStr + chainNote + txNote;
+  }
+
+  function buildNativeApplyPatchPayload(p) {
+    const kind = String((p && p.kind) || 'add_current_via').toLowerCase();
+    if (kind === 'shove_trace' || kind === 'add_copper_strap') {
+      const params = p.params && typeof p.params === 'object' ? p.params : {};
+      return {
+        patch_id: p.patch_id,
+        kind,
+        net: p.net,
+        layer: p.layer,
+        layer_id: p.layer_id != null ? p.layer_id : wtLayerId(p),
+        routes_mm: p.routes_mm || params.routes_mm,
+        routes_mil: p.routes_mil || params.routes_mil,
+        start_mm: p.start_mm || params.start_mm,
+        end_mm: p.end_mm || params.end_mm,
+        start_mil: p.start_mil,
+        end_mil: p.end_mil,
+        target_width_mm: p.target_width_mm != null ? p.target_width_mm : params.target_width_mm,
+        target_width_mil: p.target_width_mil,
+        original_width_mm: p.original_width_mm != null ? p.original_width_mm : p.current_width_mm,
+        neck_width_mm: p.neck_width_mm != null ? p.neck_width_mm : params.neck_width_mm,
+        max_offset_mm: p.max_offset_mm != null ? p.max_offset_mm : params.max_offset_mm,
+        match_tol_mil: p.match_tol_mil,
+      };
+    }
+    if (kind === 'widen_trace') {
+      const wg = resolveWidenGeometry(p);
+      return {
+        patch_id: p.patch_id,
+        kind,
+        net: p.net,
+        layer: p.layer,
+        layer_id: p.layer_id != null ? p.layer_id : wtLayerId(p),
+        start_mil: wg.start ? [wg.start.x, wg.start.y] : p.start_mil,
+        end_mil: wg.end ? [wg.end.x, wg.end.y] : p.end_mil,
+        x_mil: wg.mid ? wg.mid.x : p.x_mil,
+        y_mil: wg.mid ? wg.mid.y : p.y_mil,
+        target_width_mil: Number.isFinite(wg.targetW) ? wg.targetW : p.target_width_mil,
+        match_tol_mil: p.match_tol_mil,
+      };
+    }
+    return {
+      patch_id: p.patch_id,
+      kind,
+      net: p.net,
+      x_mil: p.x_mil != null ? Number(p.x_mil) : (Number(p.x_mm || 0) * MIL_PER_MM),
+      y_mil: p.y_mil != null ? Number(p.y_mil) : (Number(p.y_mm || 0) * MIL_PER_MM),
+      hole_mil: p.hole_mil != null ? Number(p.hole_mil) : (Number(p.drill_mm || 0.3) * MIL_PER_MM),
+      diameter_mil: p.diameter_mil != null ? Number(p.diameter_mil) : (Number(p.pad_mm || 0.6) * MIL_PER_MM),
+      layer_id: p.layer_id,
+      stub_width_mil: p.stub_width_mil,
+      stub_points_mil: p.stub_points_mil,
+    };
+  }
+
   async function handleWhatIfPrecheck() {
     if (state.txRunning || state.whatIfRunning) return;
     if (!state.boardToken || !state.analysis) {
@@ -135,9 +312,9 @@
           roi_zoom: roiZoom,
           roi_bc_mode: roiZoom ? t1.roiBcMode : undefined,
           calibrate_vias: t1.calibrateVias,
-          candidate_vias: buildCandidateViaPayload(patches.filter((p) => !isWidenPatch(p))),
+          candidate_vias: buildCandidateViaPayload(patches.filter((p) => !isLinePatch(p))),
           include_return_path: true,
-          candidate_patches: patches.filter(isWidenPatch),
+          candidate_patches: patches.filter(isLinePatch),
         },
         overrides
       );
@@ -174,10 +351,10 @@
     }
     const custom = Array.isArray(customVias) && customVias.length > 0;
     const patches = custom ? [] : getSelectedCandidatePatches({ preview: true });
-    const widths = patches.filter(isWidenPatch);
-    const candidateVias = custom ? customVias : buildCandidateViaPayload(patches.filter((p) => !isWidenPatch(p)));
+    const widths = patches.filter(isLinePatch);
+    const candidateVias = custom ? customVias : buildCandidateViaPayload(patches.filter((p) => !isLinePatch(p)));
     if (!candidateVias.length && !widths.length) {
-      showBanner('请勾选至少 1 个加宽走线或添加过孔的建议。', 'warn');
+      showBanner('请勾选至少 1 个走线优化、咽喉补铜或添加过孔的建议。', 'warn');
       return;
     }
     const net = (state.analysis.summary && state.analysis.summary.net) || $('railSelect').value;

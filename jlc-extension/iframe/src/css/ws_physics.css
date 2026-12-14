@@ -40,6 +40,10 @@
   text-align: right;
 }
 
+.ws-phy-params .num-input.num-input-current {
+  width: 64px;
+}
+
 .rail-hint {
   display: none;
 }
@@ -789,4 +793,151 @@
 #stitchStatus {
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+/* ===== T6: Safe Current Envelope Bill Card ===== */
+.sce-card {
+  margin: var(--sp-2);
+  padding: var(--sp-2);
+  background: var(--bg-header);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+}
+.sce-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-1);
+}
+.sce-card-title {
+  font-size: var(--fs-section);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+}
+.sce-card-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-shrink: 0;
+}
+.sce-summary {
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  color: var(--text-primary);
+  margin-bottom: var(--sp-2);
+}
+.sce-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-meta);
+  font-variant-numeric: var(--num-variant);
+}
+.sce-table th,
+.sce-table td {
+  padding: var(--sp-1) var(--sp-2);
+  border-top: 1px solid var(--border-subtle);
+  text-align: left;
+  vertical-align: middle;
+}
+.sce-table th {
+  color: var(--text-secondary);
+  font-weight: var(--fw-strong);
+  background: var(--bg-recessed);
+}
+.sce-imax {
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.sce-bottleneck {
+  color: var(--text-secondary);
+}
+.sce-role-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--sp-1);
+  height: 20px;
+  border-radius: var(--radius);
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+  border: 1px solid var(--border-control);
+}
+.sce-role-onboard {
+  background: var(--bg-control);
+  color: var(--text-secondary);
+}
+.sce-role-ext {
+  background: var(--accent-subtle);
+  border-color: var(--int-selected);
+  color: var(--accent-fg);
+}
+.sce-question-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--verdict-warn-bg);
+  border: 1px solid var(--verdict-warn-border);
+  border-radius: var(--radius);
+  font-size: var(--fs-body);
+  color: var(--verdict-warn-fg);
+}
+.sce-question-text {
+  flex: 1 1 200px;
+  min-width: 0;
+  line-height: var(--lh-body);
+}
+.sce-question-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-shrink: 0;
+}
+
+/* ===== T5: Overview Findings Filter Strip & Layout Badges ===== */
+.overview-filter-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.overview-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: var(--row-h-compact);
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-control);
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.overview-filter-pill:hover {
+  color: var(--text-primary);
+  background: var(--bg-control-hover);
+}
+.overview-filter-pill.active {
+  background: var(--accent-subtle);
+  border-color: var(--int-selected);
+  color: var(--accent-fg);
+  font-weight: var(--fw-strong);
+}
+.overview-filter-cnt {
+  font-family: var(--font-mono);
+  font-variant-numeric: var(--num-variant);
+  font-size: var(--fs-meta);
+}
+.lay-cat-badge {
+  white-space: nowrap;
 }

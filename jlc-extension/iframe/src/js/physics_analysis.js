@@ -25,7 +25,7 @@
       String(geomKey || ''),
       String(net || ''),
       Number(voltageV).toFixed(6),
-      Number(currentA).toFixed(6),
+      currentA == null ? 'normalized' : Number(currentA).toFixed(6),
       Number(dxMm).toFixed(6),
       coupled ? '1' : '0',
       loopGnd ? '1' : '0',
@@ -83,6 +83,7 @@
     state.whatIfResult = null;
     state.whatIfStale = false;
     state.hoveredPatchId = null;
+    state.envelopeQuestionDismissed = false;
     hideCanvasTooltip();
 
     if (data.roles && typeof data.roles === 'object' && !state.intentDirty && !state.railRolesByNet[net]) {
@@ -150,10 +151,15 @@
     const vPct = computeDropPct(s);
     const pctStr = vPct != null ? ' (' + vPct.toFixed(1) + '%)' : '';
     const level = s.health_level === 'error' ? 'warn' : 'ok';
-    showBanner(
-      '检查完成：' + net + ' 最大压降 ' + fmtNum(s.max_drop_mv, 1) + ' mV' + pctStr + loopNote + roiNote + skipNote + coarsenNote,
-      level
-    );
+    const sce = s.safe_current_envelope;
+    if (s.health_basis === 'unit_current_trial' && sce && sce.summary_zh) {
+      showBanner('检查完成：' + sce.summary_zh + skipNote + coarsenNote, level);
+    } else {
+      showBanner(
+        '检查完成：' + net + ' 最大压降 ' + fmtNum(s.max_drop_mv, 1) + ' mV' + pctStr + loopNote + roiNote + skipNote + coarsenNote,
+        level
+      );
+    }
   }
 
   async function handleAnalyze(opts) {
@@ -170,7 +176,11 @@
       return;
     }
     const voltageV = parseFloat($('inputVoltage').value);
-    const currentA = parseFloat($('inputCurrent').value);
+    const rawCurrentStr = ($('inputCurrent') && $('inputCurrent').value != null)
+      ? String($('inputCurrent').value).trim()
+      : '';
+    const isNormalized = rawCurrentStr === '';
+    const currentA = isNormalized ? null : parseFloat(rawCurrentStr);
     const dxMm = parseFloat($('dxSelect').value);
     const coupled = Boolean($('chkCoupled').checked);
     const includeLoopGnd = Boolean($('chkLoopGnd') && $('chkLoopGnd').checked);
@@ -183,8 +193,8 @@
       $('inputVoltage').focus();
       return;
     }
-    if (!Number.isFinite(currentA) || currentA <= 0) {
-      showBanner('请填写大于 0 的负载电流（例如 1.0 或 2.0 A）。', 'warn', { title: '参数检查未通过' });
+    if (!isNormalized && (!Number.isFinite(currentA) || currentA <= 0)) {
+      showBanner('请填写大于 0 的负载电流（例如 1.0 或 2.0 A），或留空以自动反推安全承载力。', 'warn', { title: '参数检查未通过' });
       $('inputCurrent').focus();
       return;
     }
@@ -217,6 +227,7 @@
     state.activeBusyTasks += 1;
     AppStore.refresh();
     const modeTags = [];
+    if (isNormalized) modeTags.push('安全承载力反推');
     if (coupled) modeTags.push('含温升');
     if (includeLoopGnd) modeTags.push('回路压降');
     if (roiZoom) modeTags.push(t1.roiBcMode === 'schur' ? '双向耦合精算' : '热点区域精算');
@@ -229,27 +240,29 @@
 
     const runRequest = async () => {
       const ruleOverrides = typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload() : null;
-      const payload = Object.assign(
-        {
-          board_token: state.boardToken,
-          net,
-          voltage_v: voltageV,
-          current_a: currentA,
-          dx_mm: dxMm,
-          coupled,
-          include_loop_gnd: includeLoopGnd,
-          roi_zoom: roiZoom,
-          roi_bc_mode: roiZoom ? t1.roiBcMode : undefined,
-          calibrate_vias: t1.calibrateVias,
-          skip_return_path: false,
-          top_n: DEFAULT_TOP_N,
-          force_refresh: forceRefresh,
-          include_timing: true,
-          ambient_temp_c: ruleOverrides && Number.isFinite(ruleOverrides.ambient_temp_c) ? ruleOverrides.ambient_temp_c : 25.0,
-          rule_overrides: ruleOverrides || undefined,
-        },
-        overrides
-      );
+      const basePayload = {
+        board_token: state.boardToken,
+        net,
+        voltage_v: voltageV,
+        dx_mm: dxMm,
+        coupled,
+        include_loop_gnd: includeLoopGnd,
+        roi_zoom: roiZoom,
+        roi_bc_mode: roiZoom ? t1.roiBcMode : undefined,
+        calibrate_vias: t1.calibrateVias,
+        skip_return_path: false,
+        top_n: DEFAULT_TOP_N,
+        force_refresh: forceRefresh,
+        include_timing: true,
+        ambient_temp_c: ruleOverrides && Number.isFinite(ruleOverrides.ambient_temp_c) ? ruleOverrides.ambient_temp_c : 25.0,
+        rule_overrides: ruleOverrides || undefined,
+      };
+      if (isNormalized) {
+        basePayload.analysis_mode = 'normalized';
+      } else {
+        basePayload.current_a = currentA;
+      }
+      const payload = Object.assign(basePayload, overrides);
       return await bridgeRequest('/api/v1/analyze', 'POST', payload, { signal: run.controller.signal });
     };
 

@@ -255,3 +255,236 @@ def test_pipeline_validate_and_analyze_kicad_pcb_with_parse_warnings(tmp_path: P
     )
     assert res["target_net"] == "+5V"
     assert res["max_ir_drop_mv"] > 0.0
+
+
+_T8_NODE_HARNESS = r"""
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const code = fs.readFileSync(process.argv[2], 'utf8');
+const MM_TO_MIL = 1 / 0.0254;
+
+function makeLine(id, net, layer, sx, sy, ex, ey, w) {
+  return {
+    getState_PrimitiveId: () => id,
+    getState_Net: () => net,
+    getState_Layer: () => layer,
+    getState_StartX: () => sx,
+    getState_StartY: () => sy,
+    getState_EndX: () => ex,
+    getState_EndY: () => ey,
+    getState_LineWidth: () => w,
+  };
+}
+
+function makeEda(opts) {
+  const log = [];
+  const drcSeq = opts.drcSeq.slice();
+  let createSeq = 0;
+  const eda = {
+    pcb_Drc: { checkDetailed: async () => { log.push('drc'); return drcSeq.shift(); } },
+    pcb_Document: {
+      beginCommandGroup: async () => { log.push('begin'); return { groupId: 'g_t8' }; },
+      commitCommandGroup: async (g) => { log.push('commit:' + g); },
+      rollbackCommandGroup: async (g) => { log.push('rollback:' + g); },
+    },
+    pcb_PrimitiveVia: {
+      create: async (...args) => { log.push('via:' + JSON.stringify(args)); },
+    },
+    pcb_PrimitivePour: { rebuildAllCopperRegions: async () => { log.push('pour'); } },
+  };
+  if (opts.lineApi !== false) {
+    eda.pcb_PrimitiveLine = {
+      getAll: async (net, layer) => {
+        log.push('getAll:' + net + ':' + layer);
+        return opts.lines || [];
+      },
+      modify: async (id, props) => {
+        log.push('modify:' + id + ':' + Math.round(props.lineWidth));
+        return true;
+      },
+    };
+    if (opts.createApi !== false) {
+      eda.pcb_PrimitiveLine.create = async (net, layer, sx, sy, ex, ey, w) => {
+        createSeq += 1;
+        const cid = 'L_new_' + createSeq;
+        log.push('create:' + cid + ':' + net + ':' + layer + ':' + Math.round(w));
+        return { getState_PrimitiveId: () => cid };
+      };
+    }
+  }
+  return { eda, log };
+}
+
+function loadModule(eda) {
+  const ctx = vm.createContext({
+    eda, Date, JSON, Math, Number, String, Map, Set, Object, Array, Error, TypeError, Promise,
+  });
+  vm.runInContext(code + '\n;globalThis.__m = eprjphysTaskModule;', ctx);
+  return ctx.__m;
+}
+
+async function apply(mod, patches) {
+  const res = await mod.handlers['/bridge/eprjphys/apply-patches']({ patches });
+  return JSON.parse(res.eprjphysPatchJson);
+}
+
+const SHOVE_PATCH = {
+  patch_id: 'p_shove_01',
+  kind: 'shove_trace',
+  net: 'VCC_3V3',
+  layer: 'TopLayer',
+  target_width_mm: 0.6,
+  routes_mm: [
+    {
+      original: [0, 0, 10, 0, 0.25],
+      points: [[0, 0], [0.15, 0.15], [9.85, 0.15], [10, 0]],
+      widths: [0.6, 0.6, 0.6],
+    },
+  ],
+};
+
+const STRAP_PATCH = {
+  patch_id: 'p_strap_01',
+  kind: 'add_copper_strap',
+  net: 'VCC_3V3',
+  layer: 'TopLayer',
+  target_width_mm: 0.8,
+  routes_mm: [
+    {
+      points: [[2, 5], [6, 5]],
+      widths: [0.8],
+      support: [[2, 5], [6, 5]],
+    },
+  ],
+};
+
+const BASE_ERR = [
+  { rule: 'Clearance', message: 'Preexisting', layer: 1, x: 50, y: 50, primitiveId: 'e1' },
+];
+
+(async () => {
+  const out = {};
+
+  // 1) shove_trace apply + commit (2 shoulders created, main span modified).
+  {
+    const lines = [
+      makeLine('L_shove', 'VCC_3V3', 1, 0, 0, 10 * MM_TO_MIL, 0, 0.25 * MM_TO_MIL),
+    ];
+    const { eda, log } = makeEda({ lines, drcSeq: [{ errors: BASE_ERR }, { errors: BASE_ERR }] });
+    const mod = loadModule(eda);
+    const r = await apply(mod, [SHOVE_PATCH]);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.committed, true);
+    assert.equal(r.appliedCount, 1);
+    assert.equal(r.results[0].status, 'applied');
+    assert.equal(r.results[0].kind, 'shove_trace');
+    assert.equal(r.results[0].primitiveId, 'L_shove');
+    assert.equal(r.results[0].createdIds.length, 2);
+    assert.ok(log.includes('commit:g_t8'));
+    out.shoveCommitted = true;
+  }
+
+  // 2) shove_trace rollback on new DRC error.
+  {
+    const lines = [
+      makeLine('L_shove', 'VCC_3V3', 1, 0, 0, 10 * MM_TO_MIL, 0, 0.25 * MM_TO_MIL),
+    ];
+    const after = BASE_ERR.concat([
+      { rule: 'Clearance', message: 'Shove Track to Pad', layer: 1, x: 120, y: 6 },
+    ]);
+    const { eda, log } = makeEda({ lines, drcSeq: [{ errors: BASE_ERR }, { errors: after }] });
+    const mod = loadModule(eda);
+    const r = await apply(mod, [SHOVE_PATCH]);
+    assert.equal(r.ok, false, JSON.stringify(r));
+    assert.equal(r.committed, false);
+    assert.equal(r.rolledBack, true);
+    assert.equal(r.newErrors, 1);
+    assert.ok(log.includes('rollback:g_t8'));
+    out.shoveRollback = true;
+  }
+
+  // 3) add_copper_strap apply + commit.
+  {
+    const { eda, log } = makeEda({
+      lines: [], drcSeq: [{ errors: BASE_ERR }, { errors: BASE_ERR }],
+    });
+    const mod = loadModule(eda);
+    const r = await apply(mod, [STRAP_PATCH]);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.committed, true);
+    assert.equal(r.appliedCount, 1);
+    assert.equal(r.results[0].status, 'applied');
+    assert.equal(r.results[0].kind, 'add_copper_strap');
+    assert.equal(r.results[0].createdIds.length, 1);
+    assert.ok(log.some((e) => e.startsWith('create:L_new_1:VCC_3V3:1:')));
+    assert.ok(log.includes('commit:g_t8'));
+    out.strapCommitted = true;
+  }
+
+  // 4) add_copper_strap rollback on new DRC error.
+  {
+    const after = BASE_ERR.concat([
+      { rule: 'Clearance', message: 'Strap to Track', layer: 1, x: 160, y: 197 },
+    ]);
+    const { eda, log } = makeEda({ lines: [], drcSeq: [{ errors: BASE_ERR }, { errors: after }] });
+    const mod = loadModule(eda);
+    const r = await apply(mod, [STRAP_PATCH]);
+    assert.equal(r.ok, false, JSON.stringify(r));
+    assert.equal(r.committed, false);
+    assert.equal(r.rolledBack, true);
+    assert.equal(r.newErrors, 1);
+    assert.ok(log.includes('rollback:g_t8'));
+    out.strapRollback = true;
+  }
+
+  // 5) Graceful skip when pcb_PrimitiveLine.create is unavailable.
+  {
+    const { eda } = makeEda({
+      createApi: false,
+      lines: [],
+      drcSeq: [{ errors: BASE_ERR }],
+    });
+    const mod = loadModule(eda);
+    const r = await apply(mod, [SHOVE_PATCH, STRAP_PATCH]);
+    assert.equal(r.ok, false);
+    assert.equal(r.error, 'NO_PATCHES_APPLIED');
+    assert.equal(r.results[0].status, 'skipped');
+    assert.equal(r.results[0].reason, 'PRIMITIVE_LINE_API_UNAVAILABLE');
+    assert.equal(r.results[1].status, 'skipped');
+    assert.equal(r.results[1].reason, 'PRIMITIVE_LINE_API_UNAVAILABLE');
+    out.gracefulSkip = true;
+  }
+
+  process.stdout.write(JSON.stringify(out) + '\n');
+})().catch((err) => {
+  process.stderr.write(String(err && err.stack ? err.stack : err) + '\n');
+  process.exit(1);
+});
+"""
+
+
+def test_task_module_shove_trace_and_copper_strap_apply_and_rollback(tmp_path: Path) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    harness = tmp_path / "task_module_t8_harness.cjs"
+    harness.write_text(_T8_NODE_HARNESS, encoding="utf-8")
+    proc = subprocess.run(
+        [node, str(harness), str(TASK_MODULE_JS)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}"
+    result = json.loads(proc.stdout.strip())
+    assert result == {
+        "shoveCommitted": True,
+        "shoveRollback": True,
+        "strapCommitted": True,
+        "strapRollback": True,
+        "gracefulSkip": True,
+    }

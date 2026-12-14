@@ -80,6 +80,9 @@ var eprjphysTaskModule = (() => {
   const ADD_PAD_VIA_KIND = 'add_pad_via';
   const VIA_PATCH_KINDS = [ADD_PAD_VIA_KIND, 'add_current_via', 'add_thermal_via', 'add_stitching_via'];
   const WIDEN_TRACE_KIND = 'widen_trace';
+  const SHOVE_TRACE_KIND = 'shove_trace';
+  const ADD_COPPER_STRAP_KIND = 'add_copper_strap';
+  const MM_TO_MIL = 1 / 0.0254;
   const DEFAULT_TRACE_MATCH_TOL_MIL = 2.0;
   const MAX_TRACE_WIDTH_MIL = 2000;
   const DRC_COORD_ROUND_MIL = 1;
@@ -392,6 +395,79 @@ var eprjphysTaskModule = (() => {
     );
   }
 
+  function hasTraceCreateApi() {
+    return Boolean(
+      typeof eda !== 'undefined' &&
+        eda &&
+        eda.pcb_PrimitiveLine &&
+        typeof eda.pcb_PrimitiveLine.create === 'function',
+    );
+  }
+
+  function parseRouteListMil(p) {
+    const params = p && p.params && typeof p.params === 'object' ? p.params : null;
+    let rawRoutes = null;
+    let scale = 1;
+    if (Array.isArray(p.routes_mil) && p.routes_mil.length > 0) {
+      rawRoutes = p.routes_mil;
+      scale = 1;
+    } else if (Array.isArray(p.routes_mm) && p.routes_mm.length > 0) {
+      rawRoutes = p.routes_mm;
+      scale = MM_TO_MIL;
+    } else if (params && Array.isArray(params.routes_mil) && params.routes_mil.length > 0) {
+      rawRoutes = params.routes_mil;
+      scale = 1;
+    } else if (params && Array.isArray(params.routes_mm) && params.routes_mm.length > 0) {
+      rawRoutes = params.routes_mm;
+      scale = MM_TO_MIL;
+    }
+    if (!rawRoutes) return null;
+    const routes = [];
+    for (let i = 0; i < rawRoutes.length; i += 1) {
+      const raw = rawRoutes[i];
+      if (!raw || typeof raw !== 'object') return null;
+      const rawPts = raw.points;
+      const rawWidths = raw.widths;
+      if (
+        !Array.isArray(rawPts) ||
+        rawPts.length < 2 ||
+        !Array.isArray(rawWidths) ||
+        rawWidths.length !== rawPts.length - 1
+      ) {
+        return null;
+      }
+      const pts = [];
+      for (let j = 0; j < rawPts.length; j += 1) {
+        const pt = readPoint(rawPts[j]);
+        if (!pt) return null;
+        pts.push({ x: pt.x * scale, y: pt.y * scale });
+      }
+      const pieces = [];
+      for (let j = 0; j < rawWidths.length; j += 1) {
+        const w = toFiniteNum(rawWidths[j]) * scale;
+        const a = pts[j];
+        const b = pts[j + 1];
+        const len = Math.hypot(b.x - a.x, b.y - a.y);
+        if (!isFiniteNum(w) || w <= 0 || w > MAX_TRACE_WIDTH_MIL || !(len > 1e-4)) {
+          return null;
+        }
+        pieces.push({ sx: a.x, sy: a.y, ex: b.x, ey: b.y, width: w, len });
+      }
+      let original = null;
+      if (Array.isArray(raw.original) && raw.original.length >= 5) {
+        const ox1 = toFiniteNum(raw.original[0]) * scale;
+        const oy1 = toFiniteNum(raw.original[1]) * scale;
+        const ox2 = toFiniteNum(raw.original[2]) * scale;
+        const oy2 = toFiniteNum(raw.original[3]) * scale;
+        const ow = toFiniteNum(raw.original[4]) * scale;
+        if (![ox1, oy1, ox2, oy2, ow].every(isFiniteNum) || ow <= 0) return null;
+        original = { sx: ox1, sy: oy1, ex: ox2, ey: oy2, width: ow };
+      }
+      routes.push({ pieces, original });
+    }
+    return routes;
+  }
+
   async function applyViaPatch(p, kind) {
     const x = toFiniteNum(p.x_mil);
     const y = toFiniteNum(p.y_mil);
@@ -549,6 +625,186 @@ var eprjphysTaskModule = (() => {
       primitiveId: match.id,
       fromWidthMil: isFiniteNum(match.width) ? match.width : null,
       toWidthMil: targetW,
+    };
+  }
+
+  async function applyShoveTracePatch(p) {
+    const kind = SHOVE_TRACE_KIND;
+    if (!hasTraceApi() || !hasTraceCreateApi()) {
+      return { status: 'skipped', kind, reason: 'PRIMITIVE_LINE_API_UNAVAILABLE' };
+    }
+    const layerId = resolveLayerId(p);
+    if (typeof p.net !== 'string' || !p.net || layerId === undefined) {
+      return { status: 'skipped', kind, reason: 'INVALID_SHOVE_TRACE_PATCH' };
+    }
+    const routes = parseRouteListMil(p);
+    if (!routes || routes.length === 0 || routes.some((r) => !r.original)) {
+      return { status: 'skipped', kind, reason: 'INVALID_SHOVE_TRACE_PATCH' };
+    }
+    let lines;
+    try {
+      lines = await eda.pcb_PrimitiveLine.getAll(p.net, layerId);
+    } catch (err) {
+      return {
+        status: 'error',
+        kind,
+        reason: 'TRACE_LOOKUP_FAILED',
+        detail: err && err.message ? err.message : String(err),
+      };
+    }
+    const safeLines = Array.isArray(lines) ? lines : [];
+    const usedIds = new Set();
+    const matchedPlan = [];
+    for (let i = 0; i < routes.length; i += 1) {
+      const r = routes[i];
+      const probe = {
+        net: p.net,
+        start_mil: [r.original.sx, r.original.sy],
+        end_mil: [r.original.ex, r.original.ey],
+        match_tol_mil: p.match_tol_mil,
+      };
+      const remaining = safeLines.filter((ln) => {
+        const g = readLineGeometry(ln);
+        return g && !usedIds.has(g.id);
+      });
+      const match = findMatchingLine(remaining, probe, layerId);
+      if (!match) {
+        return { status: 'skipped', kind, reason: 'TRACE_SEGMENT_NOT_FOUND' };
+      }
+      usedIds.add(match.id);
+      matchedPlan.push({ route: r, match });
+    }
+
+    // Apply in line_edits order: create shoulder/extra pieces first, then modify main span.
+    const createdIds = [];
+    const modifiedIds = [];
+    let maxWidthMil = 0;
+    for (let i = 0; i < matchedPlan.length; i += 1) {
+      const { route, match } = matchedPlan[i];
+      let mainIdx = 0;
+      for (let j = 1; j < route.pieces.length; j += 1) {
+        if (route.pieces[j].len > route.pieces[mainIdx].len) mainIdx = j;
+      }
+      for (let j = 0; j < route.pieces.length; j += 1) {
+        const piece = route.pieces[j];
+        if (piece.width > maxWidthMil) maxWidthMil = piece.width;
+        if (j === mainIdx) continue;
+        const created = await eda.pcb_PrimitiveLine.create(
+          p.net,
+          layerId,
+          piece.sx,
+          piece.sy,
+          piece.ex,
+          piece.ey,
+          piece.width,
+          false,
+        );
+        if (created === false || created === null) {
+          throw new Error('SHOVE_SEGMENT_CREATE_FAILED');
+        }
+        const cid = callState(created, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+        if (cid !== undefined && cid !== null && cid !== '') createdIds.push(cid);
+      }
+      const mainPiece = route.pieces[mainIdx];
+      const modRes = await eda.pcb_PrimitiveLine.modify(match.id, {
+        startX: mainPiece.sx,
+        startY: mainPiece.sy,
+        endX: mainPiece.ex,
+        endY: mainPiece.ey,
+        lineWidth: mainPiece.width,
+      });
+      if (modRes === false) {
+        throw new Error('SHOVE_TRACE_MODIFY_FAILED');
+      }
+      modifiedIds.push(match.id);
+    }
+    return {
+      status: 'applied',
+      kind,
+      primitiveId: modifiedIds[0] || null,
+      primitiveIds: modifiedIds.concat(createdIds),
+      modifiedIds,
+      createdIds,
+      segmentCount: matchedPlan.length,
+      fromWidthMil: isFiniteNum(matchedPlan[0].match.width) ? matchedPlan[0].match.width : null,
+      toWidthMil: maxWidthMil,
+    };
+  }
+
+  async function applyCopperStrapPatch(p) {
+    const kind = ADD_COPPER_STRAP_KIND;
+    if (!hasTraceCreateApi()) {
+      return { status: 'skipped', kind, reason: 'PRIMITIVE_LINE_API_UNAVAILABLE' };
+    }
+    const layerId = resolveLayerId(p);
+    if (typeof p.net !== 'string' || !p.net || layerId === undefined) {
+      return { status: 'skipped', kind, reason: 'INVALID_COPPER_STRAP_PATCH' };
+    }
+    const pieces = [];
+    const routes = parseRouteListMil(p);
+    if (routes && routes.length > 0) {
+      for (let i = 0; i < routes.length; i += 1) {
+        for (let j = 0; j < routes[i].pieces.length; j += 1) {
+          pieces.push(routes[i].pieces[j]);
+        }
+      }
+    } else {
+      const sMil = readPoint(p.start_mil);
+      const eMil = readPoint(p.end_mil);
+      const sMm = !sMil ? readPoint(p.start_mm) : null;
+      const eMm = !eMil ? readPoint(p.end_mm) : null;
+      const a = sMil || (sMm ? { x: sMm.x * MM_TO_MIL, y: sMm.y * MM_TO_MIL } : null);
+      const b = eMil || (eMm ? { x: eMm.x * MM_TO_MIL, y: eMm.y * MM_TO_MIL } : null);
+      let wMil = toFiniteNum(
+        p.target_width_mil !== undefined ? p.target_width_mil : p.line_width_mil,
+      );
+      if (!isFiniteNum(wMil)) {
+        const wMm = toFiniteNum(
+          p.target_width_mm !== undefined
+            ? p.target_width_mm
+            : p.params && p.params.target_width_mm,
+        );
+        if (isFiniteNum(wMm)) wMil = wMm * MM_TO_MIL;
+      }
+      if (a && b && isFiniteNum(wMil) && wMil > 0 && wMil <= MAX_TRACE_WIDTH_MIL) {
+        const len = Math.hypot(b.x - a.x, b.y - a.y);
+        if (len > 1e-4) {
+          pieces.push({ sx: a.x, sy: a.y, ex: b.x, ey: b.y, width: wMil, len });
+        }
+      }
+    }
+    if (pieces.length === 0) {
+      return { status: 'skipped', kind, reason: 'INVALID_COPPER_STRAP_PATCH' };
+    }
+    const createdIds = [];
+    let maxWidthMil = 0;
+    for (let i = 0; i < pieces.length; i += 1) {
+      const piece = pieces[i];
+      if (piece.width > maxWidthMil) maxWidthMil = piece.width;
+      const created = await eda.pcb_PrimitiveLine.create(
+        p.net,
+        layerId,
+        piece.sx,
+        piece.sy,
+        piece.ex,
+        piece.ey,
+        piece.width,
+        false,
+      );
+      if (created === false || created === null) {
+        throw new Error('STRAP_CREATE_FAILED');
+      }
+      const cid = callState(created, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+      if (cid !== undefined && cid !== null && cid !== '') createdIds.push(cid);
+    }
+    return {
+      status: 'applied',
+      kind,
+      primitiveId: createdIds[0] || null,
+      primitiveIds: createdIds,
+      createdIds,
+      segmentCount: pieces.length,
+      toWidthMil: maxWidthMil,
     };
   }
 
@@ -850,6 +1106,10 @@ var eprjphysTaskModule = (() => {
                 res = await applyViaPatch(p, kind);
               } else if (kind === WIDEN_TRACE_KIND) {
                 res = await applyWidenTracePatch(p);
+              } else if (kind === SHOVE_TRACE_KIND) {
+                res = await applyShoveTracePatch(p);
+              } else if (kind === ADD_COPPER_STRAP_KIND) {
+                res = await applyCopperStrapPatch(p);
               } else {
                 res = { status: 'skipped', kind, reason: 'UNSUPPORTED_PATCH_KIND' };
               }

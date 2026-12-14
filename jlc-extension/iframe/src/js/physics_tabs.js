@@ -1,3 +1,187 @@
+  function isLayoutFinding(f) {
+    if (!f || typeof f !== 'object') return false;
+    const cat = String(f.category || '').toLowerCase();
+    if (cat === 'layout') return true;
+    const code = String(f.rule_code || f.rule_id || f.code || '');
+    return code.startsWith('LAY_');
+  }
+
+  function classifyLayoutFindingBadge(f) {
+    const code = String((f && (f.rule_code || f.rule_id || f.code)) || '');
+    if (code === 'LAY_POUR_NECK') return '铺铜细脖子';
+    if (code.startsWith('LAY_DECOUPLING_')) return '假去耦';
+    if (code.startsWith('LAY_PROTECTION_')) return '保护顺序';
+    if (code.startsWith('LAY_FEEDBACK_')) return '反馈耦合';
+    if (code === 'LAY_THERMAL_VIAS') return '散热焊盘';
+    if (code === 'LAY_SENSITIVE_CLEARANCE') return '敏感净空';
+    if (code === 'LAY_SHUNT_SHARED') return '开尔文采样';
+    if (code === 'LAY_PAD_SPOKES') return '十字花限流';
+    return '布线防翻车';
+  }
+
+  function formatEnvelopeMeshBadge(env) {
+    const meshStatus = env && env.mesh_check && env.mesh_check.status;
+    if (meshStatus === 'converged') {
+      return '<span class="badge ok">网格已收敛</span>';
+    }
+    if (meshStatus === 'unresolved' || (env && env.status === 'mesh_unresolved')) {
+      return '<span class="badge warn">网格未收敛</span>';
+    }
+    if (env && env.status === 'role_conflict') {
+      return '<span class="badge warn">方向冲突</span>';
+    }
+    if (meshStatus === 'not_required') {
+      return '<span class="badge info">常规网格</span>';
+    }
+    if (env && env.status === 'unrated') {
+      return '<span class="badge warn">暂未评级</span>';
+    }
+    return '<span class="badge info">初筛估算</span>';
+  }
+
+  function formatEnvelopeLimiterBadge(branch) {
+    const key = String((branch && (branch.limiter || branch.status)) || '');
+    if (key === 'drop') return '<span class="badge warn">压降</span>';
+    if (key === 'via') return '<span class="badge err">过孔温升</span>';
+    if (key === 'thermal_neck') return '<span class="badge warn">铜段温升</span>';
+    if (key === 'disconnected') return '<span class="badge err">未连通</span>';
+    if (key === 'terminal_overlap') return '<span class="badge warn">焊盘重叠</span>';
+    if (key === 'missing_pad') return '<span class="badge warn">缺焊盘</span>';
+    if (key === 'mesh_unresolved') return '<span class="badge warn">网格未收敛</span>';
+    return '<span class="badge info">' + escapeHtml(key || '—') + '</span>';
+  }
+
+  function formatEnvelopeBottleneck(branch) {
+    const bn = branch && branch.bottleneck;
+    if (bn && typeof bn === 'object') {
+      const parts = [];
+      if (bn.layer) parts.push(formatLayerDisplay(bn.layer));
+      if (bn.x_mm != null && bn.y_mm != null && Number.isFinite(Number(bn.x_mm)) && Number.isFinite(Number(bn.y_mm))) {
+        parts.push('(' + fmtNum(bn.x_mm, 1) + ', ' + fmtNum(bn.y_mm, 1) + ' mm)');
+      }
+      if (bn.kind === 'via') {
+        const viaTag = bn.via_id ? String(bn.via_id) : '过孔';
+        const drillTag = bn.drill_mm != null && Number.isFinite(Number(bn.drill_mm))
+          ? ' 孔 ' + fmtNum(bn.drill_mm, 2) + ' mm'
+          : '';
+        parts.push(viaTag + drillTag);
+      } else if (bn.width_mm != null && Number.isFinite(Number(bn.width_mm))) {
+        parts.push('宽 ' + fmtNum(bn.width_mm, 2) + ' mm');
+      }
+      if (parts.length > 0) return parts.join(' · ');
+    }
+    return (branch && branch.summary_zh) ? String(branch.summary_zh) : '—';
+  }
+
+  function renderSafeCurrentEnvelopeCard(env, netName) {
+    if (!env || typeof env !== 'object') return '';
+    const branches = Array.isArray(env.branches) ? env.branches : [];
+    const titleNet = env.net || netName || '';
+    const summaryText = env.summary_zh ? String(env.summary_zh) : '';
+    const meshBadge = formatEnvelopeMeshBadge(env);
+
+    const rowsHtml = branches.length > 0
+      ? '<table class="sce-table"><thead><tr><th>支路</th><th>类型</th><th>安全上限</th><th>受限项</th><th>瓶颈位置</th></tr></thead><tbody>' +
+        branches.map((b, idx) => {
+          const bn = b && b.bottleneck;
+          const canLoc = Boolean(bn && bn.x_mm != null && bn.y_mm != null && Number.isFinite(Number(bn.x_mm)) && Number.isFinite(Number(bn.y_mm)));
+          const imaxStr = (b && b.i_max_a != null && Number.isFinite(Number(b.i_max_a)))
+            ? (Number(b.i_max_a) >= 0.1 ? fmtNum(b.i_max_a, 2) : fmtNum(b.i_max_a, 3)) + ' A'
+            : '—';
+          const roleChip = b && b.external
+            ? '<span class="sce-role-chip sce-role-ext">外接</span>'
+            : '<span class="sce-role-chip sce-role-onboard">板载</span>';
+          const rowCls = canLoc ? 'row-clickable sce-branch-row' : 'sce-branch-row';
+          const rowTitle = canLoc ? ' title="双击定位瓶颈位置"' : '';
+          return '<tr class="' + rowCls + '" data-branch-idx="' + idx + '"' + rowTitle + '>' +
+            '<td class="mono">' + escapeHtml((b && b.ref) || '—') + '</td>' +
+            '<td>' + roleChip + '</td>' +
+            '<td class="mono sce-imax">' + escapeHtml(imaxStr) + '</td>' +
+            '<td>' + formatEnvelopeLimiterBadge(b) + '</td>' +
+            '<td class="mono sce-bottleneck">' + escapeHtml(formatEnvelopeBottleneck(b)) + '</td>' +
+            '</tr>';
+        }).join('') +
+        '</tbody></table>'
+      : '';
+
+    const q = env.question;
+    const questionHtml = (q && typeof q === 'object' && q.text_zh && !state.envelopeQuestionDismissed)
+      ? '<div id="sceQuestionBar" class="sce-question-bar">' +
+        '<span class="sce-question-text">' + escapeHtml(q.text_zh) + '</span>' +
+        '<span class="sce-question-actions">' +
+        '<button id="btnSceConfirmSafe" type="button" class="btn btn-xs" data-sce-action="dismiss">不超过（安全）</button>' +
+        '<button id="btnSceEnterCurrent" type="button" class="btn btn-xs btn-primary" data-sce-action="enter-current">会超过，填入电流…</button>' +
+        '</span>' +
+        '</div>'
+      : '';
+
+    return '<div id="safeCurrentEnvelopeCard" class="sce-card">' +
+      '<div class="sce-card-head">' +
+      '<span class="sce-card-title">支路安全承载力账单' + (titleNet ? ' · <span class="mono">' + escapeHtml(titleNet) + '</span>' : '') + '</span>' +
+      '<span class="sce-card-badges">' + meshBadge + '</span>' +
+      '</div>' +
+      (summaryText ? '<div class="sce-summary">' + escapeHtml(summaryText) + '</div>' : '') +
+      rowsHtml +
+      questionHtml +
+      '</div>';
+  }
+
+  function bindSafeCurrentEnvelopeCard(body, env, netName) {
+    if (!body || !env || typeof env !== 'object') return;
+    const branches = Array.isArray(env.branches) ? env.branches : [];
+    body.querySelectorAll('tr.sce-branch-row').forEach((tr) => {
+      const idx = Number(tr.getAttribute('data-branch-idx'));
+      const b = branches[idx];
+      const bn = b && b.bottleneck;
+      if (!bn || bn.x_mm == null || bn.y_mm == null) return;
+      tr.addEventListener('dblclick', (event) => {
+        if (event.target.closest('button')) return;
+        locateTarget(
+          {
+            net: bn.net || env.net || netName,
+            layer: bn.layer,
+            x_mm: bn.x_mm,
+            y_mm: bn.y_mm,
+            refdes: b.ref,
+          },
+          {
+            net: bn.net || env.net || netName,
+            targetId: 'sce_' + (b.ref || idx),
+            layer: bn.layer,
+            label: '承载力瓶颈 ' + (b.ref || ''),
+          }
+        );
+      });
+    });
+
+    const btnSafe = body.querySelector('#btnSceConfirmSafe');
+    if (btnSafe) {
+      btnSafe.addEventListener('click', () => {
+        state.envelopeQuestionDismissed = true;
+        renderRightPane();
+        showBanner('已确认外接负载不超过安全承载上限。', 'ok');
+      });
+    }
+    const btnEnter = body.querySelector('#btnSceEnterCurrent');
+    if (btnEnter) {
+      btnEnter.addEventListener('click', () => {
+        const inp = $('inputCurrent');
+        if (inp) {
+          inp.focus();
+          inp.select();
+          const onKey = (ev) => {
+            if (ev.key === 'Enter') {
+              inp.removeEventListener('keydown', onKey);
+              handleAnalyze({ forceRefresh: false });
+            }
+          };
+          inp.addEventListener('keydown', onKey);
+        }
+        showBanner('请在上方电流框填入实际工作电流 (A)，按回车或点击「重新运行检查」复算。', 'info');
+      });
+    }
+  }
+
   function renderRightPane() {
     const body = $('rightBody');
     if (!body) return;
@@ -34,20 +218,28 @@
       const allFindings = Array.isArray(state.analysis.findings)
         ? state.analysis.findings
         : buildFallbackFindings(state.analysis, netName);
-      const findings = state.hidePassed
+      const visibleFindings = state.hidePassed
         ? allFindings.filter((f) => normalizeSeverity(f.severity_level) !== 'ok')
         : allFindings;
-      const hiddenFindingsCount = allFindings.length - findings.length;
+      const hiddenFindingsCount = allFindings.length - visibleFindings.length;
+      const layoutCount = visibleFindings.filter(isLayoutFinding).length;
+      const electricalCount = visibleFindings.length - layoutCount;
+      const activeFilter = state.overviewFindingFilter || 'all';
+      const findings = activeFilter === 'layout'
+        ? visibleFindings.filter(isLayoutFinding)
+        : (activeFilter === 'electrical'
+          ? visibleFindings.filter((f) => !isLayoutFinding(f))
+          : visibleFindings);
 
       const health = summary.health_level || (
-        findings.some((f) => normalizeSeverity(f.severity_level) === 'error') ? 'error'
-        : findings.some((f) => normalizeSeverity(f.severity_level) === 'warn') ? 'warn' : 'ok'
+        visibleFindings.some((f) => normalizeSeverity(f.severity_level) === 'error') ? 'error'
+        : visibleFindings.some((f) => normalizeSeverity(f.severity_level) === 'warn') ? 'warn' : 'ok'
       );
       const healthLabel = health === 'error' ? '发现高风险项' : health === 'warn' ? '存在待优化项' : '检查通过';
       const overallText = summary.overall_summary || (
-        findings.length === 0
+        visibleFindings.length === 0
           ? '当前电源网络与高速回流未发现明显风险，可直接继续布局或打样。'
-          : '共汇总 ' + findings.length + ' 项建议关注的问题，单击查看改法，双击或点「定位」跳转到 PCB。'
+          : '共汇总 ' + visibleFindings.length + ' 项建议关注的问题，单击查看改法，双击或点「定位」跳转到 PCB。'
       );
       const topActions = Array.isArray(summary.top_actions) ? summary.top_actions : [];
       const actionsHtml = topActions.length > 0
@@ -92,7 +284,27 @@
           p3Parts.map((seg) => '<span>' + seg + '</span>').join('') + '</div>'
         : '';
 
+      const safeEnvelopeHtml = summary.safe_current_envelope
+        ? renderSafeCurrentEnvelopeCard(summary.safe_current_envelope, netName)
+        : '';
+
+      const filterPills = [
+        { key: 'all', label: '全部', count: visibleFindings.length },
+        { key: 'electrical', label: '电热与压降', count: electricalCount },
+        { key: 'layout', label: '布线防翻车', count: layoutCount },
+      ];
+      const filterStripHtml =
+        '<div id="overviewFilterStrip" class="overview-filter-strip" role="group" aria-label="问题分类筛选">' +
+        filterPills.map((fp) => {
+          const isAct = activeFilter === fp.key;
+          return '<button type="button" class="overview-filter-pill' + (isAct ? ' active' : '') +
+            '" data-overview-filter="' + fp.key + '" aria-pressed="' + (isAct ? 'true' : 'false') + '">' +
+            escapeHtml(fp.label) + '<span class="overview-filter-cnt">' + fp.count + '</span></button>';
+        }).join('') +
+        '</div>';
+
       const headHtml =
+        safeEnvelopeHtml +
         '<div class="overview-head">' +
         '<div class="overview-head-row">' +
         severityBadgeHtml(health, healthLabel) +
@@ -102,16 +314,35 @@
         '</div>' +
         phase3Html +
         compOverviewHtml + sampleImportHtml() +
-        (state.sample && findings.length ? '<button type="button" class="btn btn-xs" data-preview-all>先试算全部建议</button>' : '');
+        (state.sample && visibleFindings.length ? '<button type="button" class="btn btn-xs" data-preview-all>先试算全部建议</button>' : '') +
+        filterStripHtml;
+
+      const bindOverviewFilters = () => {
+        body.querySelectorAll('.overview-filter-pill').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            state.overviewFindingFilter = btn.getAttribute('data-overview-filter') || 'all';
+            renderRightPane();
+          });
+        });
+      };
 
       if (findings.length === 0) {
-        const emptyDesc = hiddenFindingsCount > 0
-          ? ('全部 ' + allFindings.length + ' 项检查均已通过（已隐藏 ' + hiddenFindingsCount + ' 项，取消勾选右上角「隐藏已通过」可查看明细）。')
-          : '当前未发现需要整改的压降、过孔过载或跨分割问题。';
+        let emptyDesc;
+        if (visibleFindings.length > 0 && activeFilter === 'layout') {
+          emptyDesc = '当前未检测到布线防翻车问题。';
+        } else if (visibleFindings.length > 0 && activeFilter === 'electrical') {
+          emptyDesc = '当前未检测到电热与压降问题。';
+        } else if (hiddenFindingsCount > 0) {
+          emptyDesc = '全部 ' + allFindings.length + ' 项检查均已通过（已隐藏 ' + hiddenFindingsCount + ' 项，取消勾选右上角「隐藏已通过」可查看明细）。';
+        } else {
+          emptyDesc = '当前未发现需要整改的压降、过孔过载、跨分割或布线问题。';
+        }
         body.innerHTML = headHtml + EDS.EmptyState({ description: emptyDesc });
         const btnExpOv0 = body.querySelector('.btn-export-html');
         if (btnExpOv0) btnExpOv0.addEventListener('click', handleExportComparisonHtml);
         bindSampleImport(body);
+        bindSafeCurrentEnvelopeCard(body, summary.safe_current_envelope, netName);
+        bindOverviewFilters();
         return;
       }
 
@@ -120,6 +351,7 @@
         via: '过孔载流',
         thermal: '温升风险',
         return_path: '地平面跨分割',
+        layout: '布线防翻车',
       };
 
       body.innerHTML =
@@ -129,13 +361,19 @@
           const targetId = String(f.id || ('f_' + i));
           const activeCls = state.activeTarget && state.activeTarget.id === targetId ? ' row-active' : '';
           const ruleLabel = f.rule || ruleNameMap[f.category] || '物理预检';
+          const isLay = isLayoutFinding(f);
+          const layBadge = isLay ? classifyLayoutFindingBadge(f) : '';
+          const ruleCellHtml = isLay
+            ? '<span class="badge warn lay-cat-badge">' + escapeHtml(layBadge) + '</span>' +
+              (ruleLabel && ruleLabel !== layBadge ? '<div class="cell-sub">' + escapeHtml(ruleLabel) + '</div>' : '')
+            : escapeHtml(ruleLabel);
           const layerLabel = f.layer ? formatLayerDisplay(f.layer, f.layer_display) : '跨层/通孔';
           const coordText = (f.x_mm != null && Number.isFinite(Number(f.x_mm)))
             ? '(' + fmtNum(f.x_mm, 1) + ', ' + fmtNum(f.y_mm, 1) + ')'
             : '-';
           return '<tr class="row-clickable' + activeCls + '" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
             '<td>' + severityBadgeHtml(f.severity_level) + '</td>' +
-            '<td>' + escapeHtml(ruleLabel) + '</td>' +
+            '<td>' + ruleCellHtml + '</td>' +
             '<td class="mono"><div class="cell-main">' + escapeHtml(f.net || netName) + '</div><div class="cell-sub">' + escapeHtml(layerLabel) + '</div></td>' +
             '<td>' + findingGuidanceHtml(f) + findingActionsHtml(f) + '</td>' +
             '<td class="mono">' + escapeHtml(coordText) + '</td>' +
@@ -147,16 +385,23 @@
       if (btnExpOv) btnExpOv.addEventListener('click', handleExportComparisonHtml);
 
       bindSampleImport(body);
+      bindSafeCurrentEnvelopeCard(body, summary.safe_current_envelope, netName);
+      bindOverviewFilters();
       const previewAll = body.querySelector('[data-preview-all]');
       if (previewAll) previewAll.addEventListener('click', () =>
         openSelectedRepairs((state.analysis.patches || []).filter(isPatchPreviewable), true));
       body.querySelectorAll('tr.row-clickable').forEach((tr) => {
+        if (tr.classList.contains('sce-branch-row')) return;
         const idx = Number(tr.dataset.idx);
         const f = findings[idx];
+        if (!f) return;
         const id = String(f.id || ('f_' + idx));
         const locate = bindFindingActions(tr, f, id);
         tr.addEventListener('click', (event) => {
-          if (!event.target.closest('details,button')) selectFinding(f, id, 'finding');
+          if (!event.target.closest('details,button')) {
+            selectFinding(f, id, 'finding');
+            if (typeof scheduleHeatmapRender === 'function') scheduleHeatmapRender();
+          }
         });
         tr.addEventListener('dblclick', (event) => {
           if (canLocateBoardInEda() && !event.target.closest('details,button')) locate();
@@ -715,7 +960,10 @@
           const activeCls = state.activeTarget && state.activeTarget.id === targetId ? ' row-active' : '';
           const kindLabel = p.kind_label || translatePatchKind(p.kind);
           let specLine;
-          if (isWidenPatch(p)) {
+          const customLineSpec = typeof formatLinePatchSpec === 'function' ? formatLinePatchSpec(p) : '';
+          if (customLineSpec) {
+            specLine = customLineSpec;
+          } else if (isWidenPatch(p)) {
             const wg = resolveWidenGeometry(p);
             const wStr = Number.isFinite(wg.targetW) ? '目标线宽 ' + fmtNum(wg.targetW / MIL_PER_MM, 2) + ' mm' : '目标线宽未提供';
             const segCnt = Number(p.segment_count || (Array.isArray(p.segments_mm) ? p.segments_mm.length : 1));

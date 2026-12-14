@@ -1,10 +1,24 @@
-  // ===== Native widen_trace support (mirrors task_module.js applyWidenTracePatch) =====
+  // ===== Native widen_trace / shove_trace / add_copper_strap support (mirrors task_module.js) =====
   const WIDEN_TRACE_KIND = 'widen_trace';
+  const SHOVE_TRACE_KIND = 'shove_trace';
+  const ADD_COPPER_STRAP_KIND = 'add_copper_strap';
   const DEFAULT_TRACE_MATCH_TOL_MIL = 2.0;
   const MAX_TRACE_WIDTH_MIL = 2000;
 
   function isWidenPatch(p) {
     return Boolean(p) && String(p.kind || '').toLowerCase() === WIDEN_TRACE_KIND;
+  }
+
+  function isShovePatch(p) {
+    return Boolean(p) && String(p.kind || '').toLowerCase() === SHOVE_TRACE_KIND;
+  }
+
+  function isCopperStrapPatch(p) {
+    return Boolean(p) && String(p.kind || '').toLowerCase() === ADD_COPPER_STRAP_KIND;
+  }
+
+  function isLinePatch(p) {
+    return isWidenPatch(p) || isShovePatch(p) || isCopperStrapPatch(p);
   }
 
   function hasTraceApi() {
@@ -16,13 +30,26 @@
     );
   }
 
-  /** A patch can be ticked for the native transaction: vias (server-flagged) or widen_trace when the host exposes pcb_PrimitiveLine. */
+  function hasTraceCreateApi() {
+    return Boolean(
+      hasEda() &&
+        eda.pcb_PrimitiveLine &&
+        typeof eda.pcb_PrimitiveLine.create === 'function'
+    );
+  }
+
+  /** A patch can be ticked for preview/transaction: vias (server-flagged) or line edits (widen/shove/strap). */
   function isPatchPreviewable(p) {
-    return Boolean(p && (p.native_supported || isWidenPatch(p)));
+    return Boolean(p && (p.native_supported || isLinePatch(p)));
   }
 
   function isPatchSelectable(p) {
-    return canLocateBoardInEda() && Boolean(p) && (Boolean(p.native_supported) || (isWidenPatch(p) && hasTraceApi()));
+    if (!canLocateBoardInEda() || !p) return false;
+    if (p.native_supported) return true;
+    if (isWidenPatch(p)) return hasTraceApi();
+    if (isShovePatch(p)) return hasTraceApi() && hasTraceCreateApi();
+    if (isCopperStrapPatch(p)) return hasTraceCreateApi();
+    return false;
   }
 
   function wtNum(v) {
@@ -147,10 +174,15 @@
     PRIMITIVE_LINE_API_UNAVAILABLE: '宿主缺少 pcb_PrimitiveLine 接口',
     INVALID_TARGET_WIDTH: '缺少有效目标线宽',
     INVALID_WIDEN_TRACE_PATCH: '缺少走线坐标或网络',
+    INVALID_SHOVE_TRACE_PATCH: '缺少偏心让位路径或图层信息',
+    INVALID_COPPER_STRAP_PATCH: '缺少咽喉补铜坐标或线宽信息',
     TRACE_LOOKUP_FAILED: '读取走线失败',
     TRACE_SEGMENT_NOT_FOUND: '未在画布上匹配到对应走线段',
     NOT_A_WIDENING: '当前线宽已不小于目标线宽',
     TRACE_MODIFY_FAILED: '修改线宽失败',
+    SHOVE_SEGMENT_CREATE_FAILED: '创建让位过渡段失败',
+    SHOVE_TRACE_MODIFY_FAILED: '更新让位主线段失败',
+    STRAP_CREATE_FAILED: '创建咽喉补铜线段失败',
   };
 
   /** Apply one widen_trace patch inside the caller's open command group. Never throws. */
@@ -399,11 +431,14 @@
     }
     const selected = getSelectedCandidatePatches();
     if (selected.length === 0) {
-      showBanner('请至少勾选 1 个尚未应用的推荐补孔或加宽走线建议。', 'warn');
+      showBanner('请至少勾选 1 个尚未应用的推荐补孔或走线/补铜建议。', 'warn');
       return;
     }
-    const viaPatches = selected.filter((p) => !isWidenPatch(p));
+    const viaPatches = selected.filter((p) => !isLinePatch(p));
     const widenPatches = selected.filter((p) => isWidenPatch(p));
+    const shovePatches = selected.filter((p) => isShovePatch(p));
+    const strapPatches = selected.filter((p) => isCopperStrapPatch(p));
+    const hasRoutedLinePatches = shovePatches.length > 0 || strapPatches.length > 0;
     if (
       !hasEda() ||
       !eda.pcb_Drc ||
@@ -411,12 +446,22 @@
       (viaPatches.length > 0 && !eda.pcb_PrimitiveVia) ||
       !eda.pcb_PrimitivePour
     ) {
-      showBanner('当前环境缺少嘉立创 EDA 原生改板接口（仅在嘉立创 EDA 专业版 PCB 窗口中可执行一键补孔）。', 'warn');
+      showBanner('当前环境缺少嘉立创 EDA 原生改板接口（仅在嘉立创 EDA 专业版 PCB 窗口中可执行一键改板）。', 'warn');
       return;
     }
-    if (widenPatches.length > 0 && viaPatches.length === 0 && !hasTraceApi()) {
+    if (widenPatches.length > 0 && viaPatches.length === 0 && !hasRoutedLinePatches && !hasTraceApi()) {
       showBanner('当前嘉立创 EDA 版本未提供 pcb_PrimitiveLine 走线接口，无法自动加宽走线，请按建议手动修改线宽。', 'warn');
       return;
+    }
+    if (hasRoutedLinePatches && viaPatches.length === 0 && widenPatches.length === 0) {
+      if (shovePatches.length > 0 && (!hasTraceApi() || !hasTraceCreateApi())) {
+        showBanner('当前嘉立创 EDA 版本缺少 pcb_PrimitiveLine 读写接口，无法自动执行偏心让位加宽。', 'warn');
+        return;
+      }
+      if (strapPatches.length > 0 && !hasTraceCreateApi()) {
+        showBanner('当前嘉立创 EDA 版本缺少 pcb_PrimitiveLine 创建接口，无法自动执行局部咽喉补铜。', 'warn');
+        return;
+      }
     }
     const patches = viaPatches;
 
@@ -445,6 +490,94 @@
     state.activeBusyTasks += 1;
     let groupId = null;
     try {
+      if (hasRoutedLinePatches && typeof eprjphysTaskModule !== 'undefined' && eprjphysTaskModule && eprjphysTaskModule.handlers && typeof eprjphysTaskModule.handlers['/bridge/eprjphys/apply-patches'] === 'function') {
+        const parts = [];
+        if (viaPatches.length > 0) parts.push(viaPatches.length + ' 个过孔');
+        if (widenPatches.length > 0) parts.push(widenPatches.length + ' 段加宽走线');
+        if (shovePatches.length > 0) parts.push(shovePatches.length + ' 处偏心让位加宽');
+        if (strapPatches.length > 0) parts.push(strapPatches.length + ' 处局部咽喉补铜');
+        showBanner('正在执行原生改板事务（' + parts.join('、') + '）+ 重铺铜 + DRC 校验…', 'info');
+        const txResult = await eprjphysTaskModule.handlers['/bridge/eprjphys/apply-patches']({
+          patches: selected.map(buildNativeApplyPatchPayload),
+        });
+        const resList = Array.isArray(txResult && txResult.results) ? txResult.results : [];
+        const skippedItems = resList.filter((r) => r && r.status !== 'applied');
+        const skippedNoteTx = skippedItems.length > 0
+          ? ' 已跳过 ' + skippedItems.length + ' 项（' +
+            skippedItems.map((r) => (r.patchId || ('#' + (r.index + 1))) + ': ' + (WIDEN_SKIP_REASON_LABELS[r.reason] || r.reason || '已跳过')).join('；') + '）。'
+          : '';
+        if (!txResult || !txResult.committed) {
+          const msg = txResult && txResult.error === 'NO_PATCHES_APPLIED'
+            ? '未能自动应用所选改板建议，PCB 未做修改。' + skippedNoteTx
+            : '已自动撤销本次改板！改板前 DRC 错误 ' + (txResult && txResult.beforeErrors != null ? txResult.beforeErrors : '?') +
+              ' 项，改板后 ' + (txResult && txResult.afterErrors != null ? txResult.afterErrors : '?') + ' 项' +
+              (txResult && txResult.drcIncomplete
+                ? '（DRC 检查未完整完成）'
+                : (txResult && txResult.newErrors > 0 ? '（检测到新增 ' + txResult.newErrors + ' 项 DRC 错误）' : (txResult && txResult.error ? '（' + txResult.error + '）' : ''))) +
+              '。PCB 已完整恢复至改板前状态。';
+          state.lastDrcReport = { passed: false, message: msg };
+          showBanner(msg, txResult && txResult.error === 'NO_PATCHES_APPLIED' ? 'warn' : 'err', {
+            title: txResult && txResult.error === 'NO_PATCHES_APPLIED' ? '改板建议已跳过' : 'DRC 校验未通过，已安全回滚',
+          });
+          return;
+        }
+        const appliedEntries = [];
+        for (let i = 0; i < resList.length; i += 1) {
+          const r = resList[i];
+          if (!r || r.status !== 'applied') continue;
+          const p = selected[r.index];
+          if (!p) continue;
+          state.appliedPatchIds.add(p.patch_id);
+          state.selectedPatchIds.delete(p.patch_id);
+          appliedEntries.push({
+            patch_id: p.patch_id,
+            kind: p.kind || r.kind,
+            net: p.net || activeNet,
+            layer: p.layer || '',
+            status: 'applied',
+            new_drc_errors: 0,
+            summary: isLinePatch(p)
+              ? formatLinePatchSpec(p)
+              : (p.explanation || p.description || ('已放置过孔 @ (' + fmtNum(p.x_mm, 2) + ', ' + fmtNum(p.y_mm, 2) + ') mm')),
+          });
+        }
+        invalidateBoardClientCache(state.geometryHash || state.boardToken);
+        state.boardDirty = true;
+        state.lastBeforeSnapshot = Object.assign({}, beforeSnap, { appliedPatches: appliedEntries });
+        updateDirtyUi();
+        updateCachePill(null);
+        state.lastDrcReport = {
+          passed: true,
+          message:
+            'DRC 校验通过！已成功应用 ' + appliedEntries.length + ' 项改板建议（' + parts.join('、') +
+            '）并重铺铜（改板前/后 DRC 错误：' + (txResult.beforeErrors ?? 0) + ' → ' + (txResult.afterErrors ?? 0) +
+            '，0 新增错误）。支持按 Ctrl+Z 一键整组撤销。' + skippedNoteTx,
+        };
+        try {
+          await runPostPatchAutoRecheck(beforeSnap, appliedEntries);
+        } catch (recheckErr) {
+          const recInfo = normalizeError(recheckErr, '自动复检未能完成');
+          showBanner(
+            state.lastDrcReport.message + ' 自动复检未能完成（' + recInfo.message + '），请点击右侧按钮重新读取并复检。',
+            'warn',
+            {
+              title: '改板已应用，等待复检',
+              detail: recInfo.detail,
+              actionLabel: '重新读取并复检',
+              onAction: async () => {
+                try {
+                  await runPostPatchAutoRecheck(state.lastBeforeSnapshot, appliedEntries);
+                } catch (e2) {
+                  showErrorBanner(e2, '改板复检失败');
+                }
+              },
+            }
+          );
+        }
+        otaController.confirmTask();
+        return;
+      }
+
       showBanner('步骤 1/5：正在运行改板前 DRC 基线检查...', 'info');
       const beforeDrc = await eda.pcb_Drc.checkDetailed();
       const beforeInfo = extractDrcInfo(beforeDrc);

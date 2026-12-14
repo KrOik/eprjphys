@@ -261,6 +261,8 @@
     if (k === 'add_stitching_via') return '地回流缝合孔';
     if (k === 'add_pad_via') return '焊盘扇出过孔';
     if (k === 'widen_trace') return '加宽走线';
+    if (k === 'shove_trace') return '偏心让位加宽';
+    if (k === 'add_copper_strap') return '局部咽喉补铜';
     if (k === 'fit_mlcc' || k === 'replace_mlcc') return '替换 MLCC 型号';
     return kind || '补孔建议';
   }

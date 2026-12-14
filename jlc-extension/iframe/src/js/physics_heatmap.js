@@ -461,7 +461,7 @@
         if (!jp || jp.kind === 'fit_mlcc' || jp.kind === 'replace_mlcc') continue;
         if (jp.patch_id && existingPatchIds.has(jp.patch_id)) continue;
         const params = (jp.params && typeof jp.params === 'object') ? jp.params : {};
-        if (jp.kind === 'widen_trace' && Array.isArray(params.start_mm) && Array.isArray(params.end_mm)) {
+        if ((jp.kind === 'widen_trace' || jp.kind === 'shove_trace' || jp.kind === 'add_copper_strap') && Array.isArray(params.start_mm) && Array.isArray(params.end_mm)) {
           const sx = Number(params.start_mm[0]);
           const sy = Number(params.start_mm[1]);
           const ex = Number(params.end_mm[0]);
@@ -637,6 +637,323 @@
     ctx.restore();
   }
 
+  function readEdsToken(name, fallbackName) {
+    const cs = getComputedStyle(document.documentElement);
+    const val = cs.getPropertyValue(name).trim();
+    if (val) return val;
+    if (fallbackName) {
+      const fb = cs.getPropertyValue(fallbackName).trim();
+      if (fb) return fb;
+    }
+    return '';
+  }
+
+  function layerNamesMatch(a, b) {
+    if (!a || !b) return true;
+    const norm = (s) => String(s).trim().toLowerCase().replace(/[\s_-]+/g, '');
+    const na = norm(a);
+    const nb = norm(b);
+    if (na === nb) return true;
+    if (na === 'multilayer' || na === 'all' || nb === 'multilayer' || nb === 'all') return true;
+    if ((na === 'top' || na === 'toplayer' || na === 'f.cu') && (nb === 'top' || nb === 'toplayer' || nb === 'f.cu')) return true;
+    if ((na === 'bottom' || na === 'bottomlayer' || na === 'b.cu') && (nb === 'bottom' || nb === 'bottomlayer' || nb === 'b.cu')) return true;
+    return false;
+  }
+
+  function drawLinePatchGeometryOverlay(canvas, engine, theme) {
+    if (!state.showPatchOverlay || !engine || !canvas) return;
+    if (state.highlightFilters && state.highlightFilters.modifiedPoints === false) return;
+    const patches = (state.analysis && state.analysis.patches) || [];
+    if (!patches.length) return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const dpr = (engine.viewport && engine.viewport.dpr) || 1;
+    const [ox0, oy0] = engine.worldToScreen(0, 0);
+    const [ox1, oy1] = engine.worldToScreen(1, 0);
+    const pxPerMm = Math.hypot(ox1 - ox0, oy1 - oy0) || 1;
+
+    const colRemoved = readEdsToken('--change-removed', '--verdict-warn');
+    const colAdded = readEdsToken('--change-added', '--verdict-pass');
+    const colSelected = readEdsToken('--int-selected', '--accent') || (theme && theme.accent) || colAdded;
+    const colAccentOn = readEdsToken('--accent-on', '--pcb-text') || (theme && theme.accentOn);
+    const activeLayer = state.activeLayer || '';
+
+    const sel = (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.getSelection === 'function')
+      ? AppStore.getSelection('physics')
+      : null;
+    const selPatchId = sel && sel.kind === 'patch' && sel.item ? sel.item.patch_id : null;
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    for (let i = 0; i < patches.length; i += 1) {
+      const p = patches[i];
+      if (!p) continue;
+      const kind = String(p.kind || '').toLowerCase();
+      if (kind !== 'shove_trace' && kind !== 'add_copper_strap') continue;
+      if (state.hidePassed && state.appliedPatchIds.has(p.patch_id)) continue;
+      if (activeLayer && p.layer && !layerNamesMatch(p.layer, activeLayer)) continue;
+
+      const isChecked = state.selectedPatchIds.has(p.patch_id) && !state.appliedPatchIds.has(p.patch_id);
+      const isHovered = state.hoveredPatchId != null && state.hoveredPatchId === p.patch_id;
+      const isFocused = (state.activeTarget && state.activeTarget.id === ('patch_' + (p.patch_id || i))) ||
+        (selPatchId != null && selPatchId === p.patch_id);
+      const active = isChecked || isHovered || isFocused;
+      const params = p.params && typeof p.params === 'object' ? p.params : {};
+      const routes = Array.isArray(p.routes_mm)
+        ? p.routes_mm
+        : (Array.isArray(params.routes_mm) ? params.routes_mm : []);
+
+      if (kind === 'shove_trace') {
+        for (let rIdx = 0; rIdx < routes.length; rIdx += 1) {
+          const r = routes[rIdx];
+          if (!r || typeof r !== 'object') continue;
+          // 1) Dashed original trace
+          if (Array.isArray(r.original) && r.original.length >= 5) {
+            const [sx, sy] = engine.worldToScreen(Number(r.original[0]), Number(r.original[1]));
+            const [ex, ey] = engine.worldToScreen(Number(r.original[2]), Number(r.original[3]));
+            const origW = Math.max(1.5, Number(r.original[4]) * pxPerMm * 0.65);
+            ctx.save();
+            ctx.globalAlpha = active ? 0.85 : 0.55;
+            ctx.strokeStyle = colRemoved;
+            ctx.lineWidth = Math.min(origW, 4);
+            ctx.setLineDash([6, 4]);
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.lineTo(ex, ey);
+            ctx.stroke();
+            ctx.restore();
+          }
+          // 2) Solid shifted/widened corridor (with 45° transition shoulders)
+          if (Array.isArray(r.points) && r.points.length >= 2 && Array.isArray(r.widths)) {
+            for (let j = 0; j < r.widths.length; j += 1) {
+              const a = r.points[j];
+              const b = r.points[j + 1];
+              if (!Array.isArray(a) || !Array.isArray(b)) continue;
+              const [sx, sy] = engine.worldToScreen(Number(a[0]), Number(a[1]));
+              const [ex, ey] = engine.worldToScreen(Number(b[0]), Number(b[1]));
+              const wPx = Math.max(3, Number(r.widths[j]) * pxPerMm);
+              ctx.save();
+              ctx.setLineDash([]);
+              ctx.globalAlpha = active ? 0.42 : 0.24;
+              ctx.strokeStyle = colAdded;
+              ctx.lineWidth = wPx;
+              ctx.beginPath();
+              ctx.moveTo(sx, sy);
+              ctx.lineTo(ex, ey);
+              ctx.stroke();
+
+              ctx.globalAlpha = active ? 0.95 : 0.72;
+              ctx.strokeStyle = active ? colSelected : colAdded;
+              ctx.lineWidth = active ? 2 : 1.5;
+              ctx.beginPath();
+              ctx.moveTo(sx, sy);
+              ctx.lineTo(ex, ey);
+              ctx.stroke();
+              ctx.restore();
+            }
+          }
+        }
+      } else if (kind === 'add_copper_strap') {
+        const segs = [];
+        const supports = [];
+        for (let rIdx = 0; rIdx < routes.length; rIdx += 1) {
+          const r = routes[rIdx];
+          if (!r || typeof r !== 'object') continue;
+          if (Array.isArray(r.support) && r.support.length >= 2) {
+            supports.push([r.support[0], r.support[1]]);
+          }
+          if (Array.isArray(r.points) && r.points.length >= 2 && Array.isArray(r.widths)) {
+            for (let j = 0; j < r.widths.length; j += 1) {
+              segs.push([r.points[j], r.points[j + 1], Number(r.widths[j])]);
+            }
+          }
+        }
+        if (segs.length === 0 && Array.isArray(p.start_mm) && Array.isArray(p.end_mm)) {
+          const wMm = Number(p.target_width_mm || params.target_width_mm || 0.5);
+          segs.push([p.start_mm, p.end_mm, wMm]);
+        }
+        for (let sIdx = 0; sIdx < supports.length; sIdx += 1) {
+          const [a, b] = supports[sIdx];
+          const [sx, sy] = engine.worldToScreen(Number(a[0]), Number(a[1]));
+          const [ex, ey] = engine.worldToScreen(Number(b[0]), Number(b[1]));
+          ctx.save();
+          ctx.globalAlpha = active ? 0.75 : 0.45;
+          ctx.strokeStyle = colRemoved;
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+          ctx.restore();
+        }
+        for (let sIdx = 0; sIdx < segs.length; sIdx += 1) {
+          const [a, b, wMm] = segs[sIdx];
+          const [sx, sy] = engine.worldToScreen(Number(a[0]), Number(a[1]));
+          const [ex, ey] = engine.worldToScreen(Number(b[0]), Number(b[1]));
+          const wPx = Math.max(4, wMm * pxPerMm);
+          ctx.save();
+          ctx.setLineDash([]);
+          ctx.globalAlpha = active ? 0.48 : 0.28;
+          ctx.strokeStyle = colAdded;
+          ctx.lineWidth = wPx;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+
+          ctx.globalAlpha = active ? 0.95 : 0.75;
+          ctx.strokeStyle = active ? colSelected : colAdded;
+          ctx.lineWidth = active ? 2 : 1.5;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+
+          ctx.fillStyle = active ? colSelected : colAdded;
+          ctx.beginPath();
+          ctx.arc(sx, sy, 3.2, 0, Math.PI * 2);
+          ctx.arc(ex, ey, 3.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      if (active && Number.isFinite(Number(p.x_mm)) && Number.isFinite(Number(p.y_mm))) {
+        const [lx, ly] = engine.worldToScreen(Number(p.x_mm), Number(p.y_mm));
+        const tag = kind === 'shove_trace' ? 'P' + (i + 1) + ' 偏心让位' : 'P' + (i + 1) + ' 咽喉补铜';
+        ctx.save();
+        ctx.setLineDash([]);
+        ctx.font = '600 11px "Microsoft YaHei", "Segoe UI", sans-serif';
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'left';
+        const padX = 5;
+        const pillH = 16;
+        const pillW = Math.ceil(ctx.measureText(tag).width + padX * 2);
+        const pillX = lx + 8;
+        const pillY = Math.max(2, ly - pillH - 6);
+        ctx.fillStyle = colSelected;
+        ctx.fillRect(pillX, pillY, pillW, pillH);
+        ctx.fillStyle = colAccentOn;
+        ctx.fillText(tag, pillX + padX, pillY + pillH / 2);
+        ctx.restore();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  function isLayoutPitfallFinding(f) {
+    if (!f || typeof f !== 'object') return false;
+    const ruleId = String(f.rule_id || f.ruleId || f.id || f.rule || '').trim().toUpperCase();
+    if (ruleId.startsWith('LAY_')) return true;
+    const cat = String(f.category || '').trim().toLowerCase();
+    return cat === 'layout_pitfall' || cat === 'layout';
+  }
+
+  function getSelectedLayoutFinding() {
+    const sel = (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.getSelection === 'function')
+      ? AppStore.getSelection('physics')
+      : null;
+    if (sel && sel.item && isLayoutPitfallFinding(sel.item)) {
+      return sel.item;
+    }
+    const targetId = state.activeTarget && state.activeTarget.id ? String(state.activeTarget.id) : '';
+    if (!targetId) return null;
+    const findings = (state.analysis && Array.isArray(state.analysis.findings)) ? state.analysis.findings : [];
+    for (let i = 0; i < findings.length; i += 1) {
+      const f = findings[i];
+      if (!isLayoutPitfallFinding(f)) continue;
+      if (String(f.id || ('f_' + i)) === targetId || String(f.rule_id || '') === targetId) {
+        return f;
+      }
+    }
+    const auditFindings = (state.analysis && state.analysis.layout_audit && Array.isArray(state.analysis.layout_audit.findings))
+      ? state.analysis.layout_audit.findings
+      : [];
+    for (let i = 0; i < auditFindings.length; i += 1) {
+      const f = auditFindings[i];
+      if (String(f.id || ('lay_' + i)) === targetId || String(f.rule_id || '') === targetId) {
+        return f;
+      }
+    }
+    return null;
+  }
+
+  function drawLayoutFindingOverlay(canvas, engine, theme) {
+    if (!engine || !canvas) return;
+    const f = getSelectedLayoutFinding();
+    if (!f) return;
+    const xMm = f.x_mm != null ? Number(f.x_mm) : NaN;
+    const yMm = f.y_mm != null ? Number(f.y_mm) : NaN;
+    if (!Number.isFinite(xMm) || !Number.isFinite(yMm)) return;
+    if (state.activeLayer && f.layer && !layerNamesMatch(f.layer, state.activeLayer)) return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const dpr = (engine.viewport && engine.viewport.dpr) || 1;
+    const [sx, sy] = engine.worldToScreen(xMm, yMm);
+
+    const sev = normalizeSeverity(f.severity_level || f.severity);
+    const ringColor = sev === 'error'
+      ? readEdsToken('--verdict-fail', '--accent')
+      : sev === 'warn'
+        ? readEdsToken('--verdict-warn', '--accent')
+        : readEdsToken('--int-selected', '--accent') || (theme && theme.accent);
+    const textOn = sev === 'error'
+      ? readEdsToken('--verdict-fail-on', '--accent-on')
+      : sev === 'warn'
+        ? readEdsToken('--verdict-warn-on', '--accent-on')
+        : readEdsToken('--accent-on', '--pcb-text') || (theme && theme.accentOn);
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Outer dashed indicator ring
+    ctx.strokeStyle = ringColor;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.arc(sx, sy, 16, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Inner solid crisp ring + crosshair ticks
+    ctx.setLineDash([]);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(sx, sy, 9.5, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(sx - 14, sy); ctx.lineTo(sx - 6, sy);
+    ctx.moveTo(sx + 6, sy); ctx.lineTo(sx + 14, sy);
+    ctx.moveTo(sx, sy - 14); ctx.lineTo(sx, sy - 6);
+    ctx.moveTo(sx, sy + 6); ctx.lineTo(sx, sy + 14);
+    ctx.stroke();
+
+    // Crisp EDS label pill
+    const badgeLabel = String(f.rule_id || f.rule || '布线复核');
+    ctx.font = '600 11px "Microsoft YaHei", "Segoe UI", sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    const padX = 6;
+    const pillH = 18;
+    const pillW = Math.ceil(ctx.measureText(badgeLabel).width + padX * 2);
+    const pillX = sx + 18;
+    const pillY = Math.max(4, sy - pillH - 4);
+    ctx.fillStyle = ringColor;
+    ctx.fillRect(pillX, pillY, pillW, pillH);
+    ctx.fillStyle = textOn;
+    ctx.fillText(badgeLabel, pillX + padX, pillY + pillH / 2);
+
+    ctx.restore();
+  }
+
   function renderHeatmap() {
     const canvas = $('heatmapCanvas');
     if (!canvas || !canvas.parentElement || !canvas.clientWidth || !canvas.clientHeight) return;
@@ -661,6 +978,8 @@
       EpWatermark.applyToCanvas(canvas);
     } else if (state.plotRect) {
       drawRefinementBoxesOverlay(canvas, engine, theme);
+      drawLinePatchGeometryOverlay(canvas, engine, theme);
+      drawLayoutFindingOverlay(canvas, engine, theme);
     }
     state.canvasPatchHitboxes = state.plotRect ? engine.getPatchHitboxes() : [];
     if (!state.plotRect) {
@@ -743,9 +1062,11 @@
           ? '虚拟试算预计总压降变化 ' + Number(state.whatIfResult.delta.max_drop_mv).toFixed(1) + ' mV'
           : '点击可直接定位并在右侧补孔列表高亮'
       );
-      const spec = p.hole_mil && p.diameter_mil
-        ? ' · 孔/盘 ' + fmtNum(p.hole_mil, 1) + '/' + fmtNum(p.diameter_mil, 1) + ' mil'
-        : '';
+      const spec = (typeof isLinePatch === 'function' && isLinePatch(p) && typeof formatLinePatchSpec === 'function')
+        ? ' · ' + formatLinePatchSpec(p)
+        : (p.hole_mil && p.diameter_mil
+          ? ' · 孔/盘 ' + fmtNum(p.hole_mil, 1) + '/' + fmtNum(p.diameter_mil, 1) + ' mil'
+          : '');
       tip.innerHTML =
         '<div class="canvas-tooltip-title">P' + (hb.idx + 1) + ' · ' + escapeHtml(kindLabel) + ' [' + escapeHtml(statusLabel) + ']</div>' +
         '<div class="canvas-tooltip-meta">' + escapeHtml(p.net || '') + ' @ (' + hb.xMm.toFixed(2) + ', ' + hb.yMm.toFixed(2) + ') mm' + escapeHtml(spec) + '</div>' +

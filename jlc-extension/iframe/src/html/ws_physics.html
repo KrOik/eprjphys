@@ -17,7 +17,7 @@
       <span class="unit-label">V</span>
     </span>
     <span class="field-group">
-      <input id="inputCurrent" class="num-input" type="number" step="0.1" min="0.01" value="0.5" title="最大工作负载电流 (A)" aria-label="电流" />
+      <input id="inputCurrent" class="num-input num-input-current" type="number" step="0.1" min="0.01" value="" placeholder="自动反推" title="最大工作负载电流 (A)；留空时自动反推各支路安全承载力" aria-label="电流" />
       <span class="unit-label">A</span>
     </span>
     <button id="btnStitchToggle" type="button" class="btn btn-xs" aria-controls="stitchDrawer" aria-expanded="false">四步缝合与扇出 ▾</button>
@@ -197,7 +197,7 @@
           <button class="tab" data-rtab="vias" type="button">过孔载流<span id="tabCntVias" class="tab-count" style="display:none">0</span></button>
           <button class="tab" data-rtab="splits" type="button">地平面跨分割<span id="tabCntSplits" class="tab-count" style="display:none">0</span></button>
           <button class="tab" data-rtab="impedance" type="button">阻抗与差分<span id="tabCntImpedance" class="tab-count" style="display:none">0</span></button>
-          <button class="tab" data-rtab="patches" type="button">缝合地过孔<span id="tabCntPatches" class="tab-count" style="display:none">0</span></button>
+          <button class="tab" data-rtab="patches" type="button">改板建议<span id="tabCntPatches" class="tab-count" style="display:none">0</span></button>
         </div>
         <label class="check-wrap hide-passed-toggle" title="勾选后隐藏各列表中的「通过 / 正常」条目，只聚焦需要关注或修改的项目">
           <input id="chkHidePassed" type="checkbox" checked />
