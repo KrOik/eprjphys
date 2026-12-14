@@ -39,6 +39,7 @@ from eprjphys.adapters.jlc_schematic import (
     extract_project_pinout,
 )
 from eprjphys.adapters.lceda_cli import LcedaCliClient, LcedaCliError
+from eprjphys.core.dc_precheck import screening_options
 from eprjphys.core.envelope import canonical_json_fingerprint, make_error_envelope
 from eprjphys.core.intent import (
     DevicePowerIntent,
@@ -292,6 +293,17 @@ _ADAPTIVE_DC_PROPS = {
     "port_radius_mm": {"type": "number", "description": "Positive DC electrode radius (mm)."},
 }
 
+_SCREENING_PROPS = {
+    key: {"type": "number", "exclusiveMinimum": 0, "description": description}
+    for key, description in {
+        "max_ir_drop_mv": "Explicit voltage drop budget in mV",
+        "drop_pct": "Percentage of known nominal voltage, e.g. 3 or 5",
+        "max_trace_rise_c": "Maximum copper temperature rise in °C",
+        "max_via_rise_c": "Maximum via barrel temperature rise in °C",
+        "max_density_a_mm2": "Optional current-density ceiling in A/mm²",
+    }.items()
+}
+
 _COMMON_ANALYSIS_PROPS: dict[str, Any] = {
     **_ADAPTIVE_DC_PROPS,
     "ambient_temp_c": {"default": 25.0, "type": "number"},
@@ -378,7 +390,7 @@ _RAW_TOOL_MANIFEST: tuple[dict[str, Any], ...] = (
         "description": "Run 2.5D IR-Drop, via, thermal, and return-path scan (Top-N JSON).",
         "input_schema": {
             "additionalProperties": False,
-            "properties": dict(_COMMON_ANALYSIS_PROPS),
+            "properties": {**_COMMON_ANALYSIS_PROPS, **_SCREENING_PROPS},
             "required": ["board_path"],
             "type": "object",
         },
@@ -569,7 +581,8 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                 "coupled": {"type": "boolean", "default": False},
                 "ambient_temp_c": {"type": "number", "default": 25.0},
                 "include_loop_gnd": {"type": "boolean", "default": False},
-                "max_rails": {"type": "integer", "default": 20, "minimum": 1, "maximum": 100},
+                "max_rails": {"type": "integer", "minimum": 1, "maximum": 100},
+                **_SCREENING_PROPS,
             },
             "required": ["board_path"],
             "additionalProperties": False,
@@ -2431,6 +2444,7 @@ def run_analyze(
     top_n: int = 10,
     out_json: Path | None = None,
     pretty: bool = False,
+    **limits: float,
 ) -> dict[str, Any]:
     pipe = _get_pipeline()
     if pipe is not None and hasattr(pipe, "run_analyze"):
@@ -2438,6 +2452,7 @@ def run_analyze(
             pipe.run_analyze,
             board_path,
             surface="mcp",
+            **screening_options(limits),
             net=net,
             intent_path=intent_path,
             source_refs=source_refs,
@@ -2912,13 +2927,15 @@ def run_scan_rails(
     coupled: bool = False,
     ambient_temp_c: float = 25.0,
     include_loop_gnd: bool = False,
-    max_rails: int = 20,
+    max_rails: int | None = None,
+    **limits: float,
 ) -> dict[str, Any]:
     pipe = _get_pipeline()
     if pipe is not None and hasattr(pipe, "scan_all_rails"):
         report = _call_supported(
             pipe.scan_all_rails,
             board_path,
+            **screening_options(limits),
             intent_path=intent_path,
             dx_mm=dx_mm,
             coupled=coupled,
@@ -2926,7 +2943,9 @@ def run_scan_rails(
             include_loop_gnd=include_loop_gnd,
             max_rails=max_rails,
         )
-        return report.to_dict() if hasattr(report, "to_dict") else dict(report)
+        if hasattr(report, "to_dict"):
+            return _call_supported(report.to_dict, surface="mcp")
+        return dict(report)
 
     board = load_jlc_board(board_path)
     intent = (
@@ -4747,6 +4766,24 @@ def _compact_if_oversized(
         summary["metrics"] = {
             key: val for key, val in payload["metrics"].items() if key.startswith("layout_")
         }
+    if tool_name in {"eprjphys_power_solve", "eprjphys_power_triage"} and (
+        bill := payload.get("safe_current_envelope")
+    ):
+        summary["safe_current_envelope"] = {
+            key: bill[key]
+            for key in (
+                "status",
+                "summary_zh",
+                "decision",
+                "signoff",
+                "question",
+                "rated_count",
+                "branch_count",
+            )
+            if key in bill
+        }
+        if "allocation" in bill:
+            summary["safe_current_envelope"]["worst_case"] = bill["allocation"]["worst_case"]
     if tool_name == "eprjphys_board_topology":
         summary["summary"] = payload["summary"]
         if "device_index" in payload:
@@ -5089,6 +5126,7 @@ def _execute_validated_tool(
         board_path = Path(_require_str_arg(validated_args, "board_path"))
         out = run_analyze(
             board_path,
+            **screening_options(validated_args),
             net=validated_args.get("net"),
             intent_path=(
                 Path(validated_args["intent_path"]) if validated_args.get("intent_path") else None
@@ -5216,6 +5254,7 @@ def _execute_validated_tool(
         board_path = Path(_require_str_arg(validated_args, "board_path"))
         out = run_scan_rails(
             board_path,
+            **screening_options(validated_args),
             intent_path=(
                 Path(validated_args["intent_path"]) if validated_args.get("intent_path") else None
             ),
@@ -5223,7 +5262,7 @@ def _execute_validated_tool(
             coupled=bool(validated_args.get("coupled", False)),
             ambient_temp_c=float(validated_args.get("ambient_temp_c", 25.0)),
             include_loop_gnd=bool(validated_args.get("include_loop_gnd", False)),
-            max_rails=int(validated_args.get("max_rails", 20)),
+            max_rails=validated_args.get("max_rails"),
         )
         board_ref = _mint_board_handle(
             board_path,

@@ -852,6 +852,13 @@ class DcIr25DPlugin:
         return self._METADATA
 
     def execute(self, action: str, payload: Mapping[str, Any]) -> Any:
+        if action == "safe_current_envelope":
+            from eprjphys.core.dc_precheck import EnvelopeSpec
+            from eprjphys.solvers.safe_current_envelope import solve_safe_current_envelope
+
+            return solve_safe_current_envelope(
+                _coerce_board(payload["board"]), EnvelopeSpec.from_dict(payload["spec"])
+            )
         if action in ("solve_from_board", "solve"):
             board = _coerce_board(payload.get("board"))
             bounds = payload.get("bounds_mm")

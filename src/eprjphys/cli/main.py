@@ -15,6 +15,7 @@ import yaml
 
 from eprjphys import __version__, naming
 from eprjphys.cli.shared_engine import run_shared
+from eprjphys.core.dc_precheck import screening_options
 from eprjphys.core.intent import pick_default_rail
 from eprjphys.core.payload import dumps_canonical, error_envelope
 from eprjphys.core.telemetry import VALID_PROVIDERS, get_telemetry_tracker
@@ -288,7 +289,8 @@ def _cmd_scan_rails(
     coupled: bool = False,
     ambient_temp_c: float = 25.0,
     include_loop_gnd: bool = False,
-    max_rails: int = 20,
+    max_rails: int | None = None,
+    **limits: float,
 ) -> dict[str, Any]:
     report = scan_all_rails(
         board_path,
@@ -298,8 +300,9 @@ def _cmd_scan_rails(
         ambient_temp_c=ambient_temp_c,
         include_loop_gnd=include_loop_gnd,
         max_rails=max_rails,
+        **limits,
     )
-    return report.to_dict()
+    return report.to_dict(surface="cli")
 
 
 def _cmd_impedance(
@@ -1198,9 +1201,15 @@ def build_parser() -> argparse.ArgumentParser:
     scan_p.add_argument(
         "--max-rails",
         type=int,
-        default=20,
-        help="Maximum number of candidate power rails to scan.",
+        default=None,
+        help="Maximum candidate rails to scan; default: all power rails.",
     )
+    for cmd in (analyze_p, scan_p):
+        cmd.add_argument("--max-ir-drop-mv", type=float, help="Explicit path voltage budget (mV).")
+        cmd.add_argument("--drop-pct", type=float, help="Budget as a percentage of known voltage.")
+        cmd.add_argument("--max-trace-rise-c", type=float, help="Copper temperature rise (°C).")
+        cmd.add_argument("--max-via-rise-c", type=float, help="Via barrel temperature rise (°C).")
+        cmd.add_argument("--max-density-a-mm2", type=float, help="Current density cap (A/mm²).")
     _add_pretty_arg(scan_p)
 
     for domain, action in (("signal", "coverage"), ("remedy", "stitch")):
@@ -2341,6 +2350,7 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
         result = run_shared(
             "eprjphys_power_solve", _cmd_analyze,
             args.board,
+            **screening_options(vars(args)),
             net=args.net,
             intent_path=args.intent,
             source_refs=_parse_csv_refs(args.source_refs),
@@ -2368,6 +2378,7 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
     if args.command == "scan-rails":
         result = _cmd_scan_rails(
             args.board,
+            **screening_options(vars(args)),
             intent_path=args.intent,
             dx_mm=args.dx_mm,
             coupled=args.coupled,

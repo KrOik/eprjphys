@@ -36,7 +36,17 @@ from eprjphys.adapters.lceda_cli import (
     TransactionalPatchResult,
 )
 from eprjphys.adapters.topology import complete_rail_roles, draft_project_intent
-from eprjphys.core.dc_precheck import DCPrecheck, dc_reference, resolve_precheck
+from eprjphys.core.dc_precheck import (
+    DCPrecheck,
+    EnvelopePolicy,
+    EnvelopeSpec,
+    dc_reference,
+    envelope_spec,
+    most_valuable_question,
+    nominal_loads,
+    resolve_precheck,
+    screening_options,
+)
 from eprjphys.core.intent import (
     DEFAULT_MAX_IR_DROP_MV,
     UNIT_CURRENT_A,
@@ -141,6 +151,7 @@ from eprjphys.solvers.impedance import (
     solve_jlc_trace_width,
 )
 from eprjphys.solvers.return_path import BoardReturnPathReport, scan_board_return_paths
+from eprjphys.solvers.safe_current_envelope import solve_safe_current_envelope
 from eprjphys.solvers.thermal_25d import (
     CoupledElectroThermal25DResult,
     HeatSourceSpec,
@@ -1116,6 +1127,16 @@ class BoardAnalysisBundle:
     roi_result: Any | None = None
     precheck: dict[str, Any] = field(default_factory=dict)
     layout_intent: PowerIntent | None = field(default=None, repr=False)
+    envelope_request: EnvelopeSpec | None = None
+    _envelope: dict[str, Any] | None = field(default=None, init=False, repr=False)
+
+    @property
+    def safe_current_envelope(self) -> dict[str, Any]:
+        # Inner what-if/patch loops do not consume the bill. Do the extra
+        # factorization once, when a solve or triage surface requests it.
+        if self._envelope is None and self.envelope_request is not None:
+            self._envelope = solve_safe_current_envelope(self.board, self.envelope_request)
+        return self._envelope or {}
 
 
 def _build_device_heat_sources(
@@ -1538,6 +1559,10 @@ def run_board_analysis(
     force_refresh: bool = False,
     analysis_mode: str = "auto",
     max_ir_drop_mv: float | None = None,
+    drop_pct: float | None = None,
+    max_trace_rise_c: float | None = None,
+    max_via_rise_c: float | None = None,
+    max_density_a_mm2: float | None = None,
     dc_plan: DCPrecheck | None = None,
 ) -> BoardAnalysisBundle:
     """Run deterministic 2.5D DC IR + Via + optional Thermal / Return-Path / Loop / ROI analysis."""
@@ -1587,6 +1612,8 @@ def run_board_analysis(
     if device_powers_w:
         eff_dev_powers.update(_clean_float_map(device_powers_w))
 
+    if drop_pct is not None:
+        drop_pct = screening_options({"drop_pct": drop_pct})["drop_pct"]
     plan = dc_plan or resolve_precheck(
         resolved_intent.get_rail(target_net),
         voltage_v=v_src,
@@ -1602,6 +1629,31 @@ def run_board_analysis(
         loads_override=sink_currents is not None or sink_weights is not None,
         mode=analysis_mode,
         budget_mv=max_ir_drop_mv,
+        warn_pct=drop_pct,
+    )
+    policy = EnvelopePolicy.from_options(
+        resolved_intent.analysis.get("safe_current_envelope") or {},
+        {
+            "max_trace_rise_c": max_trace_rise_c,
+            "max_via_rise_c": max_via_rise_c,
+            "max_density_a_mm2": max_density_a_mm2,
+        },
+    )
+    request = envelope_spec(
+        board,
+        resolved_intent.get_rail(target_net),
+        plan,
+        net=target_net,
+        source_refs=srcs,
+        sink_refs=snks,
+        sink_currents=eff_sink_currents,
+        sink_weights=eff_sink_weights,
+        policy=policy,
+        dx_mm=dx_mm,
+        nominal_currents=nominal_loads(resolved_intent.analysis, target_net),
+        max_grid_cells=max_grid_cells,
+        include_loop_gnd=include_loop_gnd,
+        gnd_net=gnd_net,
     )
     i_tot = plan.excitation_a
     eff_sink_currents = plan.scaled_currents(eff_sink_currents)
@@ -1762,6 +1814,7 @@ def run_board_analysis(
         loop_ir_result=loop_res,
         roi_result=roi_res,
         layout_intent=resolved_intent,
+        envelope_request=request,
         precheck=plan.result(
             coupled_res.cold_dc if coupled_res else dc_reference(ir_res), coupled=coupled
         ),
@@ -2601,6 +2654,7 @@ class RailScanItem:
     loop_drop_mv: float | None = None
     error: str | None = None
     precheck: dict[str, Any] = field(default_factory=dict)
+    safe_current_envelope: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -2613,6 +2667,10 @@ class RailScanItem:
             "max_drop_mv": _q0(self.max_drop_mv, PREC_MV),
             "max_drop_limit_mv": _q0(self.max_drop_limit_mv, PREC_MV),
             "precheck": self.precheck,
+            "safe_current_envelope": self.safe_current_envelope,
+            "health_basis": (
+                "unit_current_trial" if self.precheck.get("mode") == "normalized" else "operating"
+            ),
             "ir_drop_ratio": _q0(self.ir_drop_ratio, PREC_RATIO),
             "voltage_drop_pct": _q0(self.voltage_drop_pct, PREC_PCT),
             "peak_temp_c": (
@@ -2642,14 +2700,43 @@ class RailScanReport:
     board_name: str
     rails: list[RailScanItem] = field(default_factory=list)
     skipped_rails: list[str] = field(default_factory=list)
+    skipped_envelopes: list[dict[str, Any]] = field(default_factory=list)
 
-    def to_dict(self) -> dict[str, Any]:
+    @property
+    def safe_current_envelope(self) -> dict[str, Any]:
+        reports = [r.safe_current_envelope for r in self.rails] + self.skipped_envelopes
+        branches = [b for e in reports for b in e.get("branches", ())]
+        rated = sum(b.get("i_max_a") is not None for b in branches)
+        summary = f"识别到 {len(reports)} 条电源轨，{len(branches)} 条支路中 {rated} 条可估算电流。"
+        if any(r.precheck.get("mode") == "normalized" for r in self.rails):
+            summary += "未知电流时，1 A 只是单位激励，原有健康分级不代表实际合格或超限。"
         return {
+            "version": 1,
+            "signoff": False,
+            "branch_count": len(branches),
+            "rated_count": rated,
+            "summary_zh": summary,
+            "question": most_valuable_question(reports),
+            "skipped_rails": [
+                {k: v for k, v in r.items() if k != "question"} for r in self.skipped_envelopes
+            ],
+        }
+
+    def to_dict(self, *, surface: str | None = None) -> dict[str, Any]:
+        rows = [r.to_dict() for r in self.rails]
+        # Exactly one decision question for the board, not one per rail.
+        for row in rows:
+            row["safe_current_envelope"] = {
+                k: v for k, v in row["safe_current_envelope"].items() if k != "question"
+            }
+        result = {
             "board_name": self.board_name,
             "scanned_count": len(self.rails),
             "skipped_rails": list(self.skipped_rails),
-            "rails": [r.to_dict() for r in self.rails],
+            "rails": rows,
+            "safe_current_envelope": self.safe_current_envelope,
         }
+        return _seal_pipeline_dict(result, surface) if surface else result
 
 
 def scan_all_rails(
@@ -2662,7 +2749,12 @@ def scan_all_rails(
     ambient_temp_c: float = 25.0,
     max_grid_cells: int = 200_000,
     include_loop_gnd: bool = False,
-    max_rails: int = 20,
+    max_rails: int | None = None,
+    max_ir_drop_mv: float | None = None,
+    drop_pct: float | None = None,
+    max_trace_rise_c: float | None = None,
+    max_via_rise_c: float | None = None,
+    max_density_a_mm2: float | None = None,
 ) -> RailScanReport:
     """Scan all analyzable power rails on a board and rank them worst-first by severity."""
     board = _ensure_board(board_or_path)
@@ -2674,6 +2766,7 @@ def scan_all_rails(
         )
 
     copper_nets = {p.net for p in board.polygons if p.net} | {t.net for t in board.traces if t.net}
+    copper_nets.update(v.net for v in board.vias if v.net)
     candidate_nets: list[str] = []
     seen: set[str] = set()
 
@@ -2698,10 +2791,34 @@ def scan_all_rails(
                 candidate_nets.append(net_name)
                 seen.add(net_name)
 
+    options = screening_options(
+        {
+            "max_ir_drop_mv": max_ir_drop_mv,
+            "drop_pct": drop_pct,
+            "max_trace_rise_c": max_trace_rise_c,
+            "max_via_rise_c": max_via_rise_c,
+            "max_density_a_mm2": max_density_a_mm2,
+        }
+    )
     items: list[RailScanItem] = []
     skipped: list[str] = []
+    skipped_envelopes = []
 
-    for net_name in candidate_nets[: max(1, int(max_rails))]:
+    scan_count = len(candidate_nets) if max_rails is None else max(1, int(max_rails))
+    for rail in intent.rails:
+        if rail.net not in seen:
+            skipped_envelopes.append(
+                {
+                    "net": rail.net,
+                    "status": "unrated",
+                    "reason": "missing_copper"
+                    if rail.net not in copper_nets
+                    else "missing_terminals",
+                }
+            )
+    for net_name in candidate_nets[scan_count:]:
+        skipped_envelopes.append({"net": net_name, "status": "omitted", "reason": "max_rails"})
+    for net_name in candidate_nets[:scan_count]:
         matching = next((r for r in intent.rails if r.net == net_name), None)
         limit_mv = (
             float(matching.max_ir_drop_mv)
@@ -2721,14 +2838,58 @@ def scan_all_rails(
                 top_n=5,
                 max_grid_cells=max_grid_cells,
                 include_loop_gnd=include_loop_gnd,
+                **options,
             )
         except Exception:
             skipped.append(net_name)
+            # A disconnected legacy aggregate must not hide a valid independent
+            # connector. Preserve every unrated terminal and the legacy skipped list.
+            if matching and matching.source_refs:
+                fallback = resolve_precheck(
+                    matching,
+                    voltage_v=matching.nominal_voltage_v or 3.3,
+                    current_a=None,
+                    sink_currents=matching.sink_currents,
+                    sink_weights=matching.sink_weights,
+                    temp_c=ambient_temp_c,
+                    source_refs=matching.source_refs,
+                    sink_refs=matching.load_refs,
+                    budget_mv=max_ir_drop_mv,
+                    warn_pct=drop_pct,
+                )
+                physical = (
+                    apply_stackup_preset(board, intent.stackup_preset)
+                    if intent.stackup_preset
+                    else board
+                )
+                req = envelope_spec(
+                    physical,
+                    matching,
+                    fallback,
+                    net=net_name,
+                    source_refs=matching.source_refs,
+                    sink_refs=matching.load_refs,
+                    sink_currents=matching.sink_currents,
+                    sink_weights=matching.sink_weights,
+                    nominal_currents=nominal_loads(intent.analysis, net_name),
+                    policy=EnvelopePolicy.from_options(
+                        intent.analysis.get("safe_current_envelope") or {}, options
+                    ),
+                    dx_mm=dx_mm,
+                    max_grid_cells=max_grid_cells,
+                    include_loop_gnd=include_loop_gnd,
+                )
+                skipped_envelopes.append(solve_safe_current_envelope(physical, req))
+            else:
+                skipped_envelopes.append(
+                    {"net": net_name, "status": "unrated", "reason": "missing_roles"}
+                )
             continue
 
+        limit_mv = float(bundle.precheck.get("budget_mv", limit_mv))
         max_drop_mv = float(bundle.ir_result.max_ir_drop_v) * 1.0e3
         ir_ratio = max_drop_mv / max(limit_mv, 1e-6)
-        v_drop_pct = (max_drop_mv / max(bundle.voltage_v * 1e3, 1e-6)) * 100.0
+        v_drop_pct = (max_drop_mv / max(abs(bundle.voltage_v) * 1e3, 1e-6)) * 100.0
         peak_t = (
             float(bundle.coupled_result.peak_temp_c) if bundle.coupled_result is not None else None
         )
@@ -2773,6 +2934,7 @@ def scan_all_rails(
                 sink_refs=sorted(bundle.sink_refs),
                 loop_drop_mv=loop_mv,
                 precheck=bundle.precheck,
+                safe_current_envelope=bundle.safe_current_envelope,
             )
         )
 
@@ -2788,7 +2950,12 @@ def scan_all_rails(
     for idx, item in enumerate(items, start=1):
         item.rank = idx
 
-    return RailScanReport(board_name=board.name, rails=items, skipped_rails=skipped)
+    return RailScanReport(
+        board_name=board.name,
+        rails=items,
+        skipped_rails=skipped,
+        skipped_envelopes=skipped_envelopes,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -3234,7 +3401,7 @@ def bundle_to_compact_dict(
     if bundle.board.stackup_preset:
         data["stackup_preset"] = bundle.board.stackup_preset
 
-    return compact_value(
+    compact = compact_value(
         data,
         omit_defaults={"island_count": 0, "island_cell_count": 0},
         keep_keys=frozenset(
@@ -3264,6 +3431,10 @@ def bundle_to_compact_dict(
         ),
         float_decimals=6,
     )
+    # Preserve null/unrated values and small residuals instead of rounding them to zero.
+    if bundle.safe_current_envelope:
+        compact["safe_current_envelope"] = bundle.safe_current_envelope
+    return compact
 
 
 def _seal_pipeline_dict(result: dict[str, Any], surface: str) -> dict[str, Any]:
@@ -3791,12 +3962,20 @@ def run_analyze(
     pretty: bool = False,
     analysis_mode: str = "auto",
     max_ir_drop_mv: float | None = None,
+    drop_pct: float | None = None,
+    max_trace_rise_c: float | None = None,
+    max_via_rise_c: float | None = None,
+    max_density_a_mm2: float | None = None,
     surface: str = "cli",
 ) -> dict[str, Any]:
     bundle = run_board_analysis(
         board_path,
         analysis_mode=analysis_mode,
         max_ir_drop_mv=max_ir_drop_mv,
+        drop_pct=drop_pct,
+        max_trace_rise_c=max_trace_rise_c,
+        max_via_rise_c=max_via_rise_c,
+        max_density_a_mm2=max_density_a_mm2,
         net=net,
         intent_path=intent_path,
         source_refs=source_refs,

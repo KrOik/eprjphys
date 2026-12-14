@@ -8,6 +8,9 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from eprjphys.core.intent import DEFAULT_MAX_IR_DROP_MV, UNIT_CURRENT_A, PowerRailIntent
+from eprjphys.core.ir import BoardGeometry
+from eprjphys.core.pinout import ProjectPinNetlist
+from eprjphys.core.topology_parts import fuse_parts
 
 
 def _positive(value: Any, key: str) -> float:
@@ -189,3 +192,186 @@ def dc_reference(ir: Any) -> dict[str, Any]:
     if any(not math.isfinite(v) or v < 0 for v in metrics.values()):
         return {**out, "status": "invalid_solution"}
     return {**out, "status": "ok", **metrics}
+
+
+@dataclass(frozen=True, slots=True)
+class EnvelopePolicy:
+    """Physical screening limits; these are not operating-current assumptions."""
+
+    max_trace_rise_c: float = 20.0
+    max_via_rise_c: float = 10.0
+    max_density_a_mm2: float | None = None
+
+    def __post_init__(self) -> None:
+        for name, value in asdict(self).items():
+            if name == "max_density_a_mm2" and value is None:
+                continue
+            object.__setattr__(self, name, _positive(value, name))
+
+    @classmethod
+    def from_options(cls, *options: Mapping[str, Any]) -> EnvelopePolicy:
+        if not all(isinstance(source, Mapping) for source in options):
+            raise ValueError("safe_current_envelope")
+        return cls(
+            **{
+                key: value
+                for source in options
+                for key, value in source.items()
+                if key in cls.__dataclass_fields__ and value is not None
+            }
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class EnvelopeSpec:
+    """Serializable request shared by pipeline and isolated solver workers."""
+
+    net: str
+    sources: tuple[str, ...]
+    loads: tuple[str, ...]
+    external: tuple[str, ...]
+    primary: tuple[str, ...]
+    plan: DCPrecheck
+    policy: EnvelopePolicy
+    currents: dict[str, float]
+    weights: dict[str, float]
+    dx_mm: float
+    max_grid_cells: int
+    include_loop_gnd: bool
+    gnd_net: str | None
+    role_conflict_ref: str | None
+    nominal_currents: dict[str, float]
+
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> EnvelopeSpec:
+        data = dict(raw)
+        for key in ("sources", "loads", "external", "primary"):
+            data[key] = tuple(data[key])
+        data["plan"] = DCPrecheck(**data["plan"])
+        data["policy"] = EnvelopePolicy(**data["policy"])
+        return cls(**data)
+
+
+def envelope_spec(
+    board: BoardGeometry,
+    rail: PowerRailIntent | None,
+    plan: DCPrecheck,
+    *,
+    net: str,
+    source_refs: Sequence[str],
+    sink_refs: Sequence[str],
+    sink_currents: Mapping[str, float] | None = None,
+    sink_weights: Mapping[str, float] | None = None,
+    policy: EnvelopePolicy | None = None,
+    nominal_currents: Mapping[str, float] | None = None,
+    dx_mm: float = 0.5,
+    max_grid_cells: int = 500_000,
+    include_loop_gnd: bool = False,
+    gnd_net: str | None = None,
+) -> EnvelopeSpec:
+    """Add *possible* downstream ports without changing the original load vector."""
+    excluded = {c.refdes for c in board.components if c.dnp}
+    optional = set(rail.optional_load_refs if rail else ()) - excluded
+    sources = tuple(dict.fromkeys(source_refs))
+    assigned = {
+        k.split(".", 1)[0] for k in (*tuple(sink_currents or ()), *tuple(sink_weights or ()))
+    }
+    primary = tuple(dict.fromkeys([*sink_refs, *sorted(assigned)]))
+    parts = fuse_parts(ProjectPinNetlist("", "pcb"), board)
+    present = {p.refdes for p in board.pads_on_net(net)} - excluded
+    ports = {ref for ref in present if ref in parts and parts[ref].kind == "connector"}
+    if rail and plan.role_source in {"heuristic", "auto_power", "pcb_topology", "schematic"}:
+        # The old forward solver can fall back to a capacitor/test pad when no IC is
+        # present. It is not a continuous DC load. Never change its legacy excitation.
+        passive = {"capacitor", "test_point", "mechanical"}
+        primary = tuple(
+            r
+            for r in primary
+            if r in assigned
+            or (
+                r not in excluded
+                and r not in rail.decoupling_cap_refs
+                and (r not in parts or parts[r].kind not in passive)
+            )
+        )
+    if rail and not rail.confirmed and plan.role_source not in {"request", "conflict"}:
+        # Legacy sidecars often specify an onboard load but predate the
+        # optional-port list. Keep those loads intact while screening spare
+        # connectors; an explicitly confirmed set of terminals stays closed.
+        optional.update(ports - set(sources) - set(primary))
+    loads = tuple(dict.fromkeys([*primary, *sorted(optional - set(sources))]))
+    external = tuple(ref for ref in loads if ref in optional or ref in ports)
+    # Stale sidecars or conflicting converter outputs alone are not evidence
+    # that a connector changed direction.
+    candidates = set(sources).intersection(primary) & ports
+    if rail:
+        declared = set(rail.source_refs) | set(rail.load_refs)
+        if declared <= present and plan.role_source == "conflict":
+            candidates |= set(rail.source_refs) & ports
+        if plan.role_source == "heuristic" and len(set(sources) & ports) > 1:
+            candidates |= set(sources) & ports
+    role_conflict = min(candidates, default=None)
+    # These values only define ratios for the named onboard scenario. Never
+    # promote power-tree priors to confirmed currents or use them to ask questions.
+    nominal = {
+        r: float(i)
+        for r, i in (nominal_currents or {}).items()
+        if r in loads and math.isfinite(float(i)) and float(i) > 0.0
+    }
+    return EnvelopeSpec(
+        net,
+        sources,
+        loads,
+        external,
+        primary,
+        plan,
+        policy or EnvelopePolicy(),
+        dict(sink_currents or {}),
+        dict(sink_weights or {}),
+        _positive(dx_mm, "dx_mm"),
+        int(_positive(max_grid_cells, "max_grid_cells")),
+        include_loop_gnd,
+        gnd_net or (rail.return_gnd_net if rail else None),
+        role_conflict,
+        nominal,
+    )
+
+
+def most_valuable_question(reports: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+    """Prefer a polarity conflict, otherwise the tightest *verified* external margin."""
+    candidates = [r["question"] for r in reports if r.get("question")]
+    return min(
+        candidates,
+        key=lambda q: (
+            q["kind"] != "connector_role",
+            q.get("threshold_a", 0.0),
+            q["net"],
+            q["ref"],
+        ),
+        default=None,
+    )
+
+
+def screening_options(options: Mapping[str, Any]) -> dict[str, float]:
+    """Only accept the shared physical limits, independent of the transport."""
+    keys = ("max_ir_drop_mv", "drop_pct", *EnvelopePolicy.__dataclass_fields__)
+    out = {key: _positive(options[key], key) for key in keys if options.get(key) is not None}
+    if out.get("drop_pct", 0) > 100:
+        raise ValueError("drop_pct")
+    return out
+
+
+def nominal_loads(analysis: Mapping[str, Any], net: str) -> dict[str, float]:
+    """Read only this rail's draft priors and only from the recognized local draft format."""
+    inference = analysis.get("inference")
+    if not isinstance(inference, dict) or inference.get("method") != "auto_power_v1":
+        return {}
+    flow = inference.get("load_flow_a")
+    values = flow.get(net) if isinstance(flow, dict) else None
+    if not isinstance(values, dict):
+        return {}
+    return {
+        ref: float(i)
+        for ref, i in values.items()
+        if isinstance(i, (int, float)) and not isinstance(i, bool) and 0 < i < math.inf
+    }

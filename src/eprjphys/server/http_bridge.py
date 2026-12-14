@@ -60,7 +60,14 @@ from eprjphys.adapters.jlc_schematic import (
 )
 from eprjphys.adapters.kicad_pcb import load_kicad_board
 from eprjphys.adapters.topology import complete_rail_roles, draft_project_intent
-from eprjphys.core.dc_precheck import DCPrecheck, resolve_precheck
+from eprjphys.core.dc_precheck import (
+    DCPrecheck,
+    EnvelopePolicy,
+    envelope_spec,
+    nominal_loads,
+    resolve_precheck,
+    screening_options,
+)
 from eprjphys.core.envelope import (
     EnvelopeError,
     canonical_json_fingerprint,
@@ -2222,6 +2229,29 @@ def _extract_phase3_request_options(
     }
 
 
+def _screening_limits(req: Mapping[str, Any]) -> dict[str, float]:
+    try:
+        return screening_options(req)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise BridgeValidationError(str(exc), error_code="INVALID_PARAM") from exc
+
+
+def _screening_context(entry: CachedBoardEntry, req: Mapping[str, Any], net: str) -> dict[str, Any]:
+    rail = entry.intent.get_rail(net)
+    if rail is None and entry.draft_intent:
+        rail = entry.draft_intent.get_rail(net)
+    policy = EnvelopePolicy.from_options(
+        entry.intent.analysis.get("safe_current_envelope") or {}, _screening_limits(req)
+    )
+    return {
+        "version": 1,
+        "policy": asdict(policy),
+        "optional_load_refs": list(rail.optional_load_refs) if rail else [],
+        "return_gnd_net": rail.return_gnd_net if rail else None,
+        "nominal_currents": nominal_loads(entry.intent.analysis, net),
+    }
+
+
 def _dc_plan(
     entry: CachedBoardEntry,
     req: Mapping[str, Any],
@@ -2255,7 +2285,9 @@ def _dc_plan(
             ),
             mode=req.get("analysis_mode", "auto"),
             budget_mv=req.get("max_ir_drop_mv"),
-            warn_pct=rules.get("drop_warn_pct") if isinstance(rules, dict) else None,
+            warn_pct=req.get("drop_pct") or (
+                rules.get("drop_warn_pct") if isinstance(rules, dict) else None
+            ),
         )
     except (TypeError, ValueError, OverflowError) as exc:
         raise BridgeValidationError(str(exc), error_code="INVALID_PARAM") from exc
@@ -3001,6 +3033,7 @@ def _compute_full_analysis_payload(
     roi_dx_mm: float | None = None,
     rule_overrides: dict[str, Any] | None = None,
     dc_plan: DCPrecheck | None = None,
+    envelope_policy: Mapping[str, float] | None = None,
 ) -> tuple[dict[str, Any], float]:
     """Run 2.5D solvers via `eprjphys.pipeline` and build the full cached payload."""
     t0 = time.perf_counter()
@@ -3017,6 +3050,7 @@ def _compute_full_analysis_payload(
         net=target_net,
         intent=entry.intent,
         dc_plan=dc_plan,
+        **(envelope_policy or {}),
         source_refs=srcs,
         sink_refs=snks,
         voltage_v=voltage_v,
@@ -3223,6 +3257,8 @@ def _compute_full_analysis_payload(
         if n > 1 and f.get("measured_text"):
             f["measured_text"] = f"{f['measured_text']}（沿这段线共有 {n} 处类似热点，已合并）"
 
+    safe_current = bundle.safe_current_envelope
+    normalized = bundle.precheck.get("mode") == "normalized"
     compute_elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     loop_ir_payload = _serialize_optional_solver_result(bundle.loop_ir_result)
     roi_payload = _serialize_optional_solver_result(bundle.roi_result)
@@ -3235,6 +3271,8 @@ def _compute_full_analysis_payload(
     summary_dict: dict[str, Any] = {
         "net": target_net,
         "precheck": bundle.precheck,
+        "safe_current_envelope": safe_current,
+        "health_basis": "unit_current_trial" if normalized else "operating",
         "source_refs": sorted(srcs),
         "sink_refs": sorted(snks),
         "voltage_v": _q0(voltage_v, PREC_V),
@@ -3253,7 +3291,11 @@ def _compute_full_analysis_payload(
         "coupled_converged": coupled_converged,
         "layout_findings_count": layout["finding_count"],
         "health_level": overall["health_level"],
-        "overall_summary": overall["overall_summary"],
+        "overall_summary": (
+            safe_current["summary_zh"]
+            if normalized and safe_current
+            else overall["overall_summary"]
+        ),
         "top_actions": overall["top_actions"],
         "solver_backend": ir_res.solver_used,
         "overloaded_vias_count": int(via_rep.overloaded_count),
@@ -3614,10 +3656,12 @@ def _analyze_cached_board_with_headers(
     geometry_hash = entry.geometry_hash or compute_geometry_hash(entry.board)
     entry.geometry_hash = geometry_hash
 
+    screening = _screening_context(entry, req, target_net)
     cache_key = _build_analysis_cache_key(
         context={
             "precheck": plan.inputs(),
             "layout_v1": _layout_input_hash(entry.board, entry.intent),
+            "safe_current_envelope": screening,
             "stackup": entry.intent.stackup_preset,
             "rules": req.get("rule_overrides"),
             "board_rules": asdict(entry.board.design_rules) if entry.board.design_rules else None,
@@ -3659,6 +3703,7 @@ def _analyze_cached_board_with_headers(
         snks=snks,
         extra={
             "precheck": plan.inputs(),
+            "safe_current_envelope": screening,
             "sink_currents": p3["sink_currents"],
             "sink_weights": p3["sink_weights"],
             "device_powers_w": p3["device_powers_w"],
@@ -3734,6 +3779,7 @@ def _analyze_cached_board_with_headers(
             full_payload, compute_elapsed_ms = _compute_full_analysis_payload(
                 entry,
                 dc_plan=plan,
+                envelope_policy=screening["policy"],
                 target_net=target_net,
                 srcs=srcs,
                 snks=snks,
@@ -3919,6 +3965,7 @@ def _analyze_cached_board_via_worker(
         entry, req, target_net, voltage_v, current_a, ambient_temp_c, options, srcs, snks
     )
     current_a = plan.excitation_a
+    screening = _screening_context(entry, req, target_net)
     worker_timeout_raw = req.get("worker_timeout_ms")
     worker_timeout_ms = None if worker_timeout_raw is None else worker_timeout_raw
 
@@ -3978,6 +4025,31 @@ def _analyze_cached_board_via_worker(
         overloaded_vias_count = int(via_rep.overloaded_count)
         peak_temp_c = None
 
+    rail = entry.intent.get_rail(target_net)
+    if not rail and entry.draft_intent:
+        rail = entry.draft_intent.get_rail(target_net)
+    spec = envelope_spec(
+        board,
+        rail,
+        plan,
+        net=target_net,
+        source_refs=srcs,
+        sink_refs=snks,
+        sink_currents=options["sink_currents"],
+        sink_weights=options["sink_weights"],
+        policy=EnvelopePolicy(**screening["policy"]),
+        dx_mm=dx_mm,
+        nominal_currents=screening["nominal_currents"],
+        include_loop_gnd=options["include_loop_gnd"],
+        gnd_net=options["gnd_net"],
+    )
+    safe_current = solver_runner.run(
+        "dc_ir_25d",
+        "safe_current_envelope",
+        {"board": board_dict, "spec": asdict(spec)},
+        timeout_ms=worker_timeout_ms,
+        include_fields=False,
+    )
     rp_dict: dict[str, Any] | None = None
     rp_crossings_objs: list[BoardReturnPathCrossing] = []
     if not skip_return_path:
@@ -4124,6 +4196,9 @@ def _analyze_cached_board_via_worker(
         "parse_warnings": list(board.parse_warnings),
         "summary": {
             "net": target_net,
+            "safe_current_envelope": safe_current,
+            "health_basis": "unit_current_trial" if plan.mode == "normalized" else "operating",
+            "overall_summary": safe_current["summary_zh"],
             "precheck": plan.result(
                 coupled_dict.get("cold_dc") if coupled else ir_dict.get("dc_reference"),
                 coupled=coupled,
@@ -4171,6 +4246,7 @@ def _analyze_cached_board_via_worker(
                 snks=snks,
                 extra={
                     "precheck": plan.inputs(),
+                    "safe_current_envelope": screening,
                     "sink_currents": options["sink_currents"],
                     "sink_weights": options["sink_weights"],
                 },
@@ -7282,8 +7358,19 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 coord_key or blind_cache_id(current_vault_key(), hashlib.sha256(body).hexdigest()),
             )
 
+        payload = self._seal_power_result(payload)
         self._send_json(HTTPStatus.OK, payload, extra_headers=timing_headers or None)
         return payload
+
+    def _seal_power_result(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return seal_structured_dict(
+            payload,
+            build_watermark_payload(
+                surface="ext_ui",
+                install_fp=self.server.telemetry_tracker.config.install_fp,
+                build_stamp=self.server.build_info.get("build_stamp", ""),
+            ),
+        )
 
     def _handle_cache_clear(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body, allow_empty=True)
@@ -8136,8 +8223,10 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             max_val=MAX_AMBIENT_TEMP_C,
         )
         include_loop_gnd = bool(data.get("include_loop_gnd", False))
-        max_rails = _parse_bounded_int(
-            data.get("max_rails", 20), "max_rails", min_val=1, max_val=100
+        max_rails = (
+            _parse_bounded_int(data["max_rails"], "max_rails", min_val=1, max_val=100)
+            if "max_rails" in data
+            else None
         )
         intent_path_raw = data.get("intent_path")
         intent_path = (
@@ -8149,6 +8238,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         with self._maybe_enforce_session_routing(data), self.server.solve_semaphore:
             scan_rep = scan_all_rails(
                 entry.board,
+                **_screening_limits(data),
                 intent=None if intent_path is not None else entry.intent,
                 intent_path=intent_path,
                 dx_mm=dx_mm,
@@ -8163,6 +8253,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             "board_token": entry.board_token,
             **scan_rep.to_dict(),
         }
+        payload = self._seal_power_result(payload)
         self._send_json(HTTPStatus.OK, payload)
         return payload
 

@@ -8,6 +8,8 @@ import pytest
 
 from eprjphys.core.dc_precheck import resolve_precheck
 from eprjphys.core.intent import PowerIntent, PowerRailIntent, load_power_intent
+from eprjphys.core.telemetry import reset_default_tracker
+from eprjphys.core.watermark import verify_structured_dict
 from eprjphys.demo import demo_board_bytes, demo_board_path
 from eprjphys.pipeline import (
     load_board_cached,
@@ -22,6 +24,8 @@ from eprjphys.server.http_bridge import create_bridge_server
 
 @pytest.fixture
 def bridge(tmp_path, monkeypatch):
+    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
+    reset_default_tracker()
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspaces"))
     server = create_bridge_server(port=0, quiet=True, cache_dir=tmp_path / "cache")
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -43,6 +47,7 @@ def bridge(tmp_path, monkeypatch):
         server.shutdown()
         thread.join(timeout=5)
         server.server_close()
+        reset_default_tracker()
 
 
 def raw_demo(bridge):
@@ -129,6 +134,11 @@ def test_builtin_sample_and_cold_reference(bridge):
     params = dict(board_token=inspected["board_token"], net="3V3", skip_return_path=True)
     operating = bridge("analyze", dict(params, coupled=True))["summary"]
     assert operating["peak_temp_c"] is not None
+    # A legacy sample sidecar declares U1 only. Still screen spare headers
+    # without assigning any part of its declared half ampere to them.
+    bill = operating["safe_current_envelope"]
+    assert bill["allocation"]["requested_split"]["fractions"] == {"U1": 1.0}
+    assert {b["ref"] for b in bill["branches"] if b["external"]} == {"H1", "H2", "H3", "H4", "H5"}
     p = operating["precheck"]
     assert p["mode"] == "operating"
     assert p["current_source"] == "intent" and p["current_state"] == "trial"
@@ -273,3 +283,44 @@ def test_stale_roles_and_partial_load_map_do_not_create_limits():
     stale = run_board_analysis(path, **options)
     assert stale.precheck["status"] == "role_conflict" and not stale.precheck["roles_confirmed"]
     assert "ir_limit_a" not in stale.precheck
+
+
+def test_envelope_scan_analyze_worker_and_cache(bridge):
+    token = raw_demo(bridge)["board_token"]
+    scan = bridge("scan-rails", {"board_token":token})
+    assert verify_structured_dict(scan).surface == "ext_ui"
+    assert scan["safe_current_envelope"]["rated_count"] == 6
+    assert scan["safe_current_envelope"]["question"]["ref"] == "H5"
+    params = dict(board_token=token, net="+5V", skip_return_path=True)
+    base = bridge("analyze", params)
+    assert verify_structured_dict(base).surface == "ext_ui"
+    env = base["summary"]["safe_current_envelope"]
+    assert env["question"] == scan["safe_current_envelope"]["question"]
+    assert base["summary"]["health_basis"] == "unit_current_trial"
+    assert base["summary"]["overall_summary"] == env["summary_zh"]
+    trial = bridge("analyze", dict(params, max_trace_rise_c=5, drop_pct=3))
+    assert trial["cache"]["cache_key"] != base["cache"]["cache_key"]
+    assert trial["provenance"]["conditions_hash"] != base["provenance"]["conditions_hash"]
+    thermal = trial["summary"]["safe_current_envelope"]
+    assert thermal["limits"]["max_trace_rise_c"] == 5
+    assert thermal["limits"]["budget_mv"] == pytest.approx(150)
+    assert thermal["branches"][0]["i_max_a"] < env["branches"][0]["i_max_a"]
+    cached = bridge("analyze", dict(params, max_trace_rise_c=5, drop_pct=3))
+    assert cached["cache"]["hit"] and cached["summary"]["safe_current_envelope"] == thermal
+    worker = bridge("analyze", dict(params, max_trace_rise_c=5, drop_pct=3, use_worker=True))
+    assert verify_structured_dict(worker).surface == "ext_ui"
+    isolated = worker["summary"]["safe_current_envelope"]
+    assert isolated["limits"] == thermal["limits"]
+    assert isolated["question"]["ref"] == thermal["question"]["ref"]
+    for a, b in zip(isolated["branches"], thermal["branches"], strict=True):
+        assert a["ref"] == b["ref"] and a["limiter"] == b["limiter"]
+        assert a["i_max_a"] == pytest.approx(b["i_max_a"], rel=1e-6)
+    for bad in (
+        {"max_trace_rise_c": 0},
+        {"max_via_rise_c": True},
+        {"drop_pct": 101},
+        {"max_density_a_mm2": "nan"},
+    ):
+        with pytest.raises(urllib.error.HTTPError) as error:
+            bridge("analyze", dict(params, **bad))
+        assert error.value.code == 400

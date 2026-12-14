@@ -1095,6 +1095,8 @@ class CopperMesh:
     dc_owner: np.ndarray | None = None
     node_area_mm2: np.ndarray | None = None
     cut_cells: CutCellPieces = field(default_factory=dict)
+    open_x_lo_mm: np.ndarray | None = None
+    open_y_lo_mm: np.ndarray | None = None
 
     @property
     def n_nodes(self) -> int:
@@ -1583,6 +1585,7 @@ class CopperMesh:
         lat_u: list[list[np.ndarray]] = [[], []]
         lat_v: list[list[np.ndarray]] = [[], []]
         lat_g: list[list[np.ndarray]] = [[], []]
+        lat_lo: list[list[np.ndarray]] = [[], []]
         dc_u, dc_v, dc_g, dc_o = [], [], [], []
         for l_idx, (d, mapping) in enumerate(zip(parts, local_maps, strict=True)):
             t = thicknesses_m[l_idx]
@@ -1594,6 +1597,9 @@ class CopperMesh:
                 lat_u[axis].append(np.concatenate((ru, mapping[d.open_u[osel]])))
                 lat_v[axis].append(np.concatenate((rv, mapping[d.open_v[osel]])))
                 lat_g[axis].append(np.concatenate((rg, t * d.open_factor[osel])))
+                tangent = (y_coords_mm, x_coords_mm)[axis]
+                lo = tangent[copper_coords[ru, 1 + axis]] - 0.5 * (dy_mm, dx_mm)[axis]
+                lat_lo[axis].append(np.concatenate((lo, d.open_lo_mm[osel])))
                 dc_u.append(ru)
                 dc_v.append(rv)
                 dc_g.append(rg)
@@ -1608,6 +1614,7 @@ class CopperMesh:
 
         u_x, v_x, geom_x = cat(lat_u[0], np.int64), cat(lat_v[0], np.int64), cat(lat_g[0], float)
         u_y, v_y, geom_y = cat(lat_u[1], np.int64), cat(lat_v[1], np.int64), cat(lat_g[1], float)
+        lo_x, lo_y = cat(lat_lo[0], float), cat(lat_lo[1], float)
         dcu, dcv = cat(dc_u, np.int64), cat(dc_v, np.int64)
         dcg, dco = cat(dc_g, float), cat(dc_o, np.int64)
 
@@ -1659,6 +1666,8 @@ class CopperMesh:
             dcv,
             dcg,
             dco,
+            lo_x,
+            lo_y,
             node_area,
         ):
             array.setflags(write=False)
@@ -1692,6 +1701,8 @@ class CopperMesh:
             dco,
             node_area,
             cut_cells,
+            lo_x,
+            lo_y,
         )
 
     def resolve_terminal_nodes(self, layer_idx: int, region: Any) -> tuple[np.ndarray, np.ndarray]:

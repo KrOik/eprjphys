@@ -21,6 +21,65 @@
 | **CLI 命令** | `eprjphys power solve <板文件> [--net N] [--coupled]` | 支持 `.eprj3` `.epro2` `.epcb2` `.kicad_pcb` |
 | **MCP 工具** | `eprjphys_power_solve` | 支持复用 `board_ref` 短句柄 |
 
+## 刚布完线，不知道电流：先看承载力账单
+
+不必填写负载电流或准备意图文件。从仓库根目录运行：
+
+~~~sh
+uv run eprjphys power triage src/eprjphys/demo/eprjphys_demo.epro2 --pretty
+uv run eprjphys power solve src/eprjphys/demo/eprjphys_demo.epro2 --net +5V --include-loop-gnd --pretty
+~~~
+
+先读 `safe_current_envelope.summary_zh`，再展开每条电源轨的 `branches`。
+例如，内置 STM32 板的 +5V 从 USB1 单独供 H5，默认 50 mV 预算下约为 **0.858 A**；
+计入同一对端点的地回路后约为 **0.804 A**。这两个数字是**布线模型的筛查值，不是实板测试结果**。
+若加载示例自带的旧意图文件，并保持 LDO1 取电 1 A，H5 的剩余供电余量约为 **0.834 A**（只计供电铜路）。
+对缺少外接接口列表的旧文件，未确认角色时仍探索备用接口，但不把原有负载电流摊给它们；已确认的角色列表优先。
+不要把多个接口的上限相加，也不要据此调高稳压器或连接器的额定电流。
+旧版 `current_a` 和健康等级仍供已有调用者使用；`health_basis=unit_current_trial` 表示它们对应
+1 A 单位激励，**不代表实际电流或通过/失败**。无实际电流时账单的 `operating_current_a` 为 null。
+
+- **全板**：`power triage` 默认扫描全部候选电源轨。`rails[].safe_current_envelope` 列出各轨账单；
+  顶层只保留一个 `question`，角色冲突优先，否则选能改变结论的最低外接阈值。
+  `--max-rails` 截断项、缺少铜或端子的轨在 `safe_current_envelope.skipped_rails` 说明。
+- **单轨**：`power solve` 的 `safe_current_envelope` 包含每个负载的
+  `i_drop_a`、`i_via_a`、`i_thermal_neck_a` 和最小值 `i_max_a`。
+  无过孔通流的支路不受孔壁限制，`i_via_a` 为 null。断开、缺少回流焊盘等情况
+  单独标出且不分摊其电流。`bottleneck` 给出网络、层、坐标、铜宽或孔径，
+  `fix_for_2x` 是理想均流或同厚等比加宽下的局部改板下界，不能代替改板后复算。
+- **分流**：`allocation.nominal` 只表示板载分配场景，`external_full` 是各接口单独承担总电流，
+  `worst_case` 是任意非负分配下都不超限的最大总电流，`best_case` 是理想分流下的总上限。
+  `shared_bottleneck` 给出两条路径共同受力最大的同向铜段或孔段及互阻。若只知道总电流，
+  `decision=allocation_sensitive` 表示改变分配就可能翻转结论，而不是把均分当作真实工况。
+- **预算**：显式 `--max-ir-drop-mv` 优先于已声明的单轨 mV 预算；没有前两者时，
+  可选 `--drop-pct 3` 或 `--drop-pct 5` 取已知额定电压的百分比。电压缺失时不拿占位电压换算，回退到 50 mV。
+  铜段、孔壁温升默认分别为 20 °C、10 °C，可用 `--max-trace-rise-c`、`--max-via-rise-c` 修改。
+  `--max-density-a-mm2` 可另设局部截面平均电流密度上限。
+- **调用**：Python 的 `run_board_analysis(...).safe_current_envelope` 和
+  `scan_all_rails(...).to_dict()`、MCP 的 `eprjphys_power_solve` 与 `eprjphys_power_triage`
+  使用同一内核。Bridge 的 `POST /api/v1/analyze` 返回 `summary.safe_current_envelope`；
+  `POST /api/v1/scan-rails` 与全板 CLI 同结构。请求参数改用下划线，如 `drop_pct`。
+  也可在意图文件的 `analysis.safe_current_envelope` 下设置三个温升/密度参数。
+
+### 如何得到上限，何时不报数
+
+在固定铜温下，每个网格、每个网络只分解一次稀疏电导矩阵，逐个负载施加 1 A；
+多个已声明的电源端视为并联等电位源。传递阻抗为 `Bᵀ A⁻¹ B`，压降限值使用最不利焊盘而非平均值。
+地回路按相同位号独立求解。切割单元的凝聚支路通量按所属铜片还原到物理截面，
+保留过孔每层间孔段和铜段的电流方向，叠加后才取绝对值。以 `H` 表示限值归一化后的灵敏度算子，
+所有允许分流满足 `|H i| ≤ 1, i ≥ 0`；上界通过逐步加入违反约束的物理截面、最大化总电流得到。
+已知板载负载时按固定背景扣除余量；若接口本来就属于指定总电流，则改变占比，不重复加电流。
+
+铜段用 [Brooks 与 Adam 的 IPC-2152 曲线拟合（表 3-1）](https://mathscinotes.com/wp-content/uploads/2016/06/pcbtempr.pdf#page=15)：
+`ΔT = K I^a / (W^b t^c)`，宽和厚用 mil，外层 `K=215.3, a=2, b=1.15, c=1`；
+内层按最接近的 0.5/1/2/3 oz 档选择系数，范围取较保守的高 K，公式仍代入实际铜厚。
+孔壁沿用本项目环形截面积经验模型和 0.85 降额。局部截面温升不含相邻热源、散热环境、接触电阻或器件限流，
+不能代替电热耦合、实板验证或 IPC 认证。
+
+外接阈值发布前、实际工况距离上限不足 10% 或焊盘重叠时，自动细化网格（最多两轮）。
+复核上限变化应不超过 5%，且超限方向不能随网格改变。若分辨率受限或未稳定，
+保留试算诊断，不把试算值当作可用上限或改板依据，也不拿数值误差向工程师追问。
+
 ## 操作步骤
 
 ### 第一步：选择目标电源网络与基础工况

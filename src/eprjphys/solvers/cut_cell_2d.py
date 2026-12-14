@@ -74,6 +74,7 @@ class LayerCutDiscretization:
     open_v: np.ndarray
     open_factor: np.ndarray
     open_axis: np.ndarray
+    open_lo_mm: np.ndarray  # exact tangent start; do not merge across insulating slots
 
     @property
     def n_full(self) -> int:
@@ -463,6 +464,7 @@ def discretize_layer_cut_cells(
     open_u: list[int] = []
     open_v: list[int] = []
     open_f: list[float] = []
+    open_lo: list[float] = []
     open_axis: list[int] = []
 
     for k in range(n_pieces):
@@ -528,6 +530,7 @@ def discretize_layer_cut_cells(
                     open_v.append(hi_node)
                     open_f.append(length / flow_h)
                     open_axis.append(lattice_axis)
+                    open_lo.append(min(s0, s1))
                 else:
                     xo = lay.centroids[node - n_full]
                     mid = 0.5 * (start + end)
@@ -544,6 +547,7 @@ def discretize_layer_cut_cells(
                         open_v.append(node)
                         open_f.append(length / flow_h)
                         open_axis.append(lattice_axis)
+                        open_lo.append(min(s0, s1))
         kinds = np.asarray(kind, dtype=np.int8)
         if not np.any(kinds > 0):
             continue
@@ -590,4 +594,5 @@ def discretize_layer_cut_cells(
         open_v=np.asarray(open_v, dtype=np.int64),
         open_factor=np.asarray(open_f, dtype=np.float64),
         open_axis=np.asarray(open_axis, dtype=np.int8),
+        open_lo_mm=np.asarray(open_lo, dtype=np.float64),
     )
