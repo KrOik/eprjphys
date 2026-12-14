@@ -2,9 +2,9 @@
 
 All notable public releases of EprjPhys are listed below.
 
-## v0.3.0 (2026-12-12)
+## v0.3.0 (2026-12-14)
 
-- feat(release): publish v0.3.0
+- docs(guide): publish VitePress user guide
 
 ## v0.2.0 (2026-12-11)
 

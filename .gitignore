@@ -10,9 +10,32 @@ build/
 .pytest_cache/
 .ruff_cache/
 
+# Private keys, certificates & secrets
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+.env
+.env.*
+!.env.example
+secrets/
+
+# Local workspace, notes & logs
+.local/
+.claude/
+*.log
+STATE.md
+NOTES*.md
+
 # Downloaded release binaries
 *.eext
 *.zip
+
+# VitePress documentation build outputs & dependencies
+docs/guide/node_modules/
+docs/guide/.vitepress/dist/
+docs/guide/.vitepress/cache/
 
 # OS / editor metadata
 .DS_Store

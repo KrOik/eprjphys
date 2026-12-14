@@ -1,7 +1,7 @@
 # EprjPhys JLC EDA Pro Extension
 
 This directory contains public metadata (`extension.json`) and branding assets for
-the **EprjPhys** extension targeting **JLC EDA Pro 4.1+**.
+the **EprjPhys** extension targeting **JLC EDA Pro 4.1+** (License: `AGPL-3.0-only`).
 
 Prebuilt extension packages (`eprjphys.eext`) are published on GitHub Releases and
 verified with SHA-256 digests recorded in `../release-manifest.json`.

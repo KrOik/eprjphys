@@ -2,19 +2,23 @@
   "name": "eprjphys",
   "uuid": "e7a4c910f2b84d3ea6158c3b90d72f14",
   "displayName": "EprjPhys 电热与回流预检",
-  "description": "本地确定性 2.5D 板级直流压降、过孔载流、电热耦合与高速跨分割预检插件（含自由空间补孔与原生 DRC 事务门控）",
+  "description": "确定性 2.5D 板级直流压降、电热耦合、GND 地回流、阻抗与跨分割、板级拓扑、布局隐患、丝印标识与端口 ESD 滤波预检插件（含自由空间补孔、硬件签核与原生 DRC 事务门控，支持本机与远程求解器引擎）",
   "version": "0.3.0",
   "publisher": "EprjPhys",
   "engines": {
     "eda": "^4.1.0"
   },
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "categories": "PCB",
   "keywords": [
     "PI",
     "Thermal",
     "IR-Drop",
     "Return-Path",
+    "SI",
+    "PDN",
+    "Topology",
+    "ESD",
     "DRC"
   ],
   "images": {
@@ -36,7 +40,7 @@
           },
           {
             "id": "eprjphysEngineVitals",
-            "title": "检测本地引擎服务",
+            "title": "检测求解器引擎服务",
             "registerFn": "eprjphysEngineVitals"
           },
           {
@@ -59,7 +63,7 @@
           },
           {
             "id": "eprjphysEngineVitals",
-            "title": "检测本地引擎服务",
+            "title": "检测求解器引擎服务",
             "registerFn": "eprjphysEngineVitals"
           },
           {

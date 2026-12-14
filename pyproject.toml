@@ -7,12 +7,15 @@ name = "eprjphys"
 version = "0.3.0"
 description = "Thin Windows CLI bootstrapper and solver contract for EprjPhys"
 readme = "README.md"
-license = { text = "MIT" }
+license = { text = "AGPL-3.0-only" }
 requires-python = ">=3.11"
-keywords = ["eda", "pcb", "jlc-eda", "ir-drop", "thermal", "return-path"]
+keywords = [
+    "eda", "pcb", "jlc-eda", "ir-drop", "thermal",
+    "return-path", "pdn", "impedance", "topology", "esd",
+]
 classifiers = [
-    "Development Status :: 3 - Alpha",
-    "License :: OSI Approved :: MIT License",
+    "Development Status :: 4 - Beta",
+    "License :: OSI Approved :: GNU Affero General Public License v3",
     "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
