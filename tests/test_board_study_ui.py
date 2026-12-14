@@ -40,7 +40,8 @@ def test_signal_panel_interactions():
         ],
     )
     source = "\n".join(
-        (JS / name).read_text(encoding="utf8") for name in ("gnd_charts.js", "physics_impedance.js")
+        (JS / name).read_text(encoding="utf8")
+        for name in ("store.js", "components.js", "gnd_charts.js", "physics_impedance.js")
     )
     harness = r"""
 const assert = require("node:assert/strict");
@@ -50,8 +51,12 @@ const buttons = Object.keys(samples).map(study=>({dataset:{study}}));
 const escapeHtml = String, fmtNum = x => x.toFixed(2);
 const locateTarget = x=>{point=x};
 function element(type) {
-  const nodes = {}, row = {};
+  const nodes = {}, row = {}, classes = new Set();
   return {isConnected:true, width:680, height:280, row,
+    classList: {
+      toggle(name, on) { if(on) classes.add(name); else classes.delete(name); return on },
+      contains(name) { return classes.has(name) }
+    },
     value: type==="select" ? "wc" : "",
     getContext:()=>({fillRect(){ count++ }}),
     appendChild(x){ this.child=x }, prepend(x){ this.child=x },
@@ -79,6 +84,8 @@ async function bridgeRequest(path,method,body) {
   for (const b of buttons) {
     const action=b.dataset.study;
     await b.onclick();
+    const eqBar = host.child.querySelector(".si-eq-bar");
+    assert.equal(eqBar.classList.contains("show"), action==="channel");
     assert(!main.textContent.startsWith("检查失败"),action+" "+main.textContent);
     if(action==="fabband"){
       const section=main.child.querySelector("select"),mode=main.querySelector("select");

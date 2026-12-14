@@ -92,6 +92,7 @@ SIGNOFF_LEVELS: tuple[str, ...] = ("full", "conditional", "waived", "warn", "fai
 SIGNOFF_BLOCKING_POLICY: str = "severity>=error"
 
 _RULE_DESCRIPTIONS: dict[str, str] = {
+    "GATE_MAX_LAYOUT_FINDINGS": "Unwaived layout findings exceed the review budget.",
     "CI_CONFIG_ERROR": "Invalid CI configuration, manifest schema, target, or missing board path.",
     "INTEGRITY_SOURCE_MUTATED": "Source board SHA-256 changed during read-only CI execution.",
     "INTEGRITY_PARSE_ERROR": "Board file failed deterministic parsing.",
@@ -1087,6 +1088,34 @@ def _resolve_intent_path(
     return candidate if candidate.is_file() else None
 
 
+def _layout_checks(board, intent, stage_id):
+    """Surface the same measured rows as readiness; do not truncate at the CI boundary."""
+    from eprjphys.pipeline import run_layout_audit
+    from eprjphys.solvers.board_studies import study_board
+
+    layout = run_layout_audit(study_board(board, intent, {}), intent)
+    rows = []
+    for row in layout["findings"]:
+        finding = _make_finding(
+            rule_id=row["rule_code"],
+            severity="warning",
+            message=(
+                f"{row['headline']} {row['measured_text']}。"
+                f"{row['why']} {row['fix_suggestion']}"
+            ),
+            stage=stage_id,
+            net=row["net"],
+            refdes=row["refdes"] or None,
+        )
+        finding.update(row, fix_hint=row["fix_suggestion"])
+        rows.append(finding)
+    return rows, {
+        "layout_findings_count": layout["finding_count"],
+        "layout_skipped_count": sum(layout["skipped"].values()),
+        "layout_checks_count": sum(layout["checked"].values()),
+    }
+
+
 def _evaluate_physics_gates(
     *,
     rail_scan: Any,
@@ -1379,6 +1408,17 @@ def _run_ci_pipeline(
 
     target_cfg: TargetConfig = active_manifest.targets[target]
     gates: GatesConfig = active_manifest.gates
+    # Keep the default fast PR profile cheap. An explicit layout budget is
+    # binding there too, without starting the DC and impedance solvers.
+    layout_stage = "physics" if "physics" in target_cfg.stages else "constraints"
+    if gates.max_layout_findings is not None and layout_stage not in target_cfg.stages:
+        return _config_error_report(
+            board_path=board_p,
+            target=target,
+            project_name=active_manifest.project.name,
+            messages=["已设置布线风险数量上限，请在此方案中启用物理或约束检查。"],
+            started_at=started_at,
+        )
     required_stage_names = _resolve_required_stages(gates)
 
     # Strictly read-only pre-run SHA-256
@@ -1806,8 +1846,11 @@ def _run_ci_pipeline(
                     limits = {
                         k: getattr(gates, k) for k in METRIC_UNITS if getattr(gates, k) is not None
                     }
+                    intent = load_or_draft_intent(loaded, intent_path=intent_p)[0]
+                    layout_rows, layout_metrics = _layout_checks(loaded, intent, stage_id)
+                    p_findings.extend(layout_rows)
+                    p_metrics.update(layout_metrics)
                     if limits:
-                        intent = load_or_draft_intent(loaded, intent_path=intent_p)[0]
                         p_metrics.update(study_metrics(loaded, intent, limits))
                         for key, limit in limits.items():
                             value = p_metrics[key]
@@ -1859,6 +1902,17 @@ def _run_ci_pipeline(
                         stage_findings.append(entry)
                     stage_metrics = {"constraint_violations": len(stage_findings)}
                     metrics["constraint_violations"] = len(stage_findings)
+                    if layout_stage == "constraints" and gates.max_layout_findings is not None:
+                        from eprjphys.pipeline import load_or_draft_intent
+
+                        intent_p = _resolve_intent_path(
+                            active_manifest, manifest_path=m_path, board_path=board_p
+                        )
+                        intent = load_or_draft_intent(loaded, intent_path=intent_p)[0]
+                        rows, counts = _layout_checks(loaded, intent, stage_id)
+                        stage_findings.extend(rows)
+                        stage_metrics.update(counts)
+                        metrics.update(counts)
 
             elif stage_name == "native_drc":
                 if parse_failed:
@@ -1940,6 +1994,27 @@ def _run_ci_pipeline(
             today=ref_today,
             fail_on_expired_waivers=gates.fail_on_expired_waivers,
         )
+
+        if "layout_checks_count" in metrics:
+            count = sum(f.get("category") == "layout" for f in active_findings)
+            metrics["layout_unwaived_count"] = count
+            limit = gates.max_layout_findings
+            incomplete = bool(metrics["layout_skipped_count"] or not metrics["layout_checks_count"])
+            if limit is not None:
+                metrics["layout_limit"] = limit
+                metrics["layout_gate_failed"] = count > limit or incomplete
+            if metrics.get("layout_gate_failed"):
+                note = "存在未能核实的铜路或器件，请先补齐资料。" if incomplete else ""
+                active_findings.append(
+                    _make_finding(
+                        rule_id="GATE_MAX_LAYOUT_FINDINGS",
+                        severity="error",
+                        stage=STAGE_IDS[layout_stage],
+                        measured=count,
+                        limit=limit,
+                        message=f"尚有 {count} 处布线待复核，允许上限为 {limit} 处。{note}",
+                    )
+                )
 
         # Recompute per-stage status using post-waiver findings
         findings_by_stage: dict[str, list[dict[str, Any]]] = {}
@@ -2170,11 +2245,12 @@ def emit_sarif_210(result: Mapping[str, Any]) -> str:
         rule_id = str(finding.get("rule_id") or "EPRJPHYS_RULE")
         level = _sarif_level(str(finding.get("severity") or "warning"))
         if rule_id not in rules_by_id:
+            layout_rule = get_rule(rule_id) if rule_id.startswith("LAY_") else None
             rules_by_id[rule_id] = {
                 "id": rule_id,
                 "name": rule_id,
                 "shortDescription": {
-                    "text": _RULE_DESCRIPTIONS.get(
+                    "text": layout_rule.name if layout_rule else _RULE_DESCRIPTIONS.get(
                         rule_id, f"EprjPhys hardware signoff rule {rule_id}."
                     )
                 },
@@ -2202,6 +2278,10 @@ def emit_sarif_210(result: Mapping[str, Any]) -> str:
         props: dict[str, Any] = {}
         for key in ("stage", "net", "refdes", "layer", "x_mm", "y_mm", "measured", "limit"):
             if finding.get(key) is not None:
+                props[key] = finding[key]
+
+        if finding.get("category") == "layout":
+            for key in ("id", "pin", "unit", "comparison", "limit_text", "fix_hint"):
                 props[key] = finding[key]
 
         sarif_results.append(

@@ -19,6 +19,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from eprjphys.core.layout_limits import LAYOUT_LIMITS
+
 # Grading limits. ``summary.py`` imports these so the numbers shown to the user and the
 # numbers used to grade can never drift apart.
 IR_DROP_WARN_PCT: float = 3.0
@@ -230,6 +232,130 @@ _PHYSICS_RULES: tuple[RuleInfo, ...] = (
 )
 
 
+def _layout(code: str, name: str, subject: str, why: str, fix: str) -> RuleInfo:
+    limit = LAYOUT_LIMITS[code]
+    return RuleInfo(
+        code,
+        name,
+        "物理",
+        unit=limit.unit,
+        warn_limit=limit.value,
+        limit_text=f"{subject}{limit.label}",
+        why=why,
+        fix_hint=fix,
+    )
+
+
+_LAYOUT_RULES = (
+    _layout(
+        "LAY_PROTECTION_STUB",
+        "接口保护支线过长",
+        "绕到保护器件的单程支线",
+        "静电沿长支线泄放时，芯片脚仍可能先出现足以损坏接口的高电压。",
+        "把保护器件移到接口边，先经过保护焊盘再走向芯片，不单独拉长支线。",
+    ),
+    _layout(
+        "LAY_PROTECTION_ORDER",
+        "接口到保护器件比到芯片更远",
+        "保护路径比芯片路径多出的长度",
+        "插拔时的电压尖峰可能先到芯片，保护器件来不及把电流引到地。",
+        "删除从芯片侧折返的支线，让接口走线先经过保护焊盘再到芯片。",
+    ),
+    _layout(
+        "LAY_PROTECTION_RETURN",
+        "接口保护接地绕远",
+        "保护器件比芯片多走的接地距离",
+        "静电泄放时，过长的接地路径会抬高保护器件的地电位，减弱保护效果。",
+        "把接地过孔移到保护器件地脚旁，直接接到与接口地脚连通的整片地铜。",
+    ),
+    _layout(
+        "LAY_DECOUPLING_MISSING",
+        "电源脚缺少就地供电的小电容",
+        "同一电源与回流地之间的高频电容",
+        "芯片开关瞬间得不到电流补充，电压可能突然下降，导致复位或读数跳动。",
+        "按芯片手册选去耦电容，在该电源脚旁补放一颗，另一端就近接对应地脚。",
+    ),
+    _layout(
+        "LAY_DECOUPLING_OPEN",
+        "电容到芯片的供电回路不完整",
+        "经电容往返供电脚和地脚的铜路",
+        "电容只有一端接通时，无法在电流突变时给芯片及时补电。",
+        "重建铺铜，分别高亮电源和地网络，把断开的焊盘补线或打孔接到同网铜皮。",
+    ),
+    _layout(
+        "LAY_DECOUPLING_LENGTH",
+        "电容到电源脚的回路太长",
+        "完整供电回路长度",
+        "电流绕远会使电容来不及补电，芯片可能偶发复位或通信出错。",
+        "把电容移到供电脚与地脚旁，两端直接接短线；换层时两端各就近放一个过孔。",
+    ),
+    _layout(
+        "LAY_DECOUPLING_AREA",
+        "电容的供电线与回流线分得太开",
+        "供电回路包围面积",
+        "去、回两条路离得太远，电流变化时容易干扰周围走线，电源也更易波动。",
+        "让供电线与地线靠拢并排走，避开地铜开槽；换层时把两端的过孔放在一起。",
+    ),
+    _layout(
+        "LAY_FEEDBACK_LENGTH",
+        "稳压芯片的反馈电阻离引脚太远",
+        "反馈引脚到分压电阻的铜路",
+        "细长的反馈线容易拾取干扰，稳压芯片会误判电压，导致输出起伏。",
+        "把两颗分压电阻一起移到反馈脚旁，缩短从反馈脚到电阻中点的走线。",
+    ),
+    _layout(
+        "LAY_FEEDBACK_CLEARANCE",
+        "稳压反馈线靠近开关铜皮或电感",
+        "上下层叠看时的边缘间距",
+        "开关电压跳变和电感磁场可能扰动反馈电压，造成电源纹波或输出不稳。",
+        "叠加显示相关铜层，把反馈线移出电感正下方，并绕开开关铜皮边缘。",
+    ),
+    _layout(
+        "LAY_SHUNT_SHARED",
+        "电流检测线与大电流走线共用一段铜",
+        "焊盘外共用的铜路",
+        "大电流在线上产生的额外压降也会被测进去，电流读数会偏大，保护可能误动作。",
+        "断开从大电流线中途引出的检测线，从采样电阻两端焊盘的内侧各自单独引线。",
+    ),
+    _layout(
+        "LAY_THERMAL_VIAS",
+        "芯片底部焊盘缺少接通地铜的散热孔",
+        "焊盘下接到另一层地铜的孔",
+        "热量积在芯片底部，满载时可能降速、关断或缩短寿命。",
+        "按封装手册在裸露焊盘内布置同网散热孔，接通内层或背面地铜，核对塞孔工艺。",
+    ),
+    _layout(
+        "LAY_POUR_NECK",
+        "两大片铜皮只靠一小段窄铜连接",
+        "本层最窄连接宽度",
+        "电流挤过窄处时可能局部发热、压降变大；蚀刻偏差还可能使连接断开。",
+        "移开挤占此处的走线或过孔，放宽铺铜边界后重建铺铜；不要减小异网安全间距。",
+    ),
+    _layout(
+        "LAY_PAD_SPOKES",
+        "功率焊盘连接铜皮的细线总宽不足",
+        "焊盘四周连接线合计宽度",
+        "供电电流集中在几根细线上，焊盘附近可能发热或掉电压。",
+        "选中铺铜，在属性中加宽焊盘连接线或按焊接工艺改为全连接，再重建铺铜。",
+    ),
+    _layout(
+        "LAY_SENSITIVE_CLEARANCE",
+        "快速变化的信号靠近敏感器件",
+        "本层或相邻层的平面净距",
+        "快速变化的电压会干扰附近器件，可能让晶振起振困难或让基准电压波动。",
+        "叠加显示器件所在层与相邻层，把干扰走线移到器件投影范围以外并留出净距。",
+    ),
+    RuleInfo(
+        "GATE_MAX_LAYOUT_FINDINGS",
+        "布局风险超出允许数量",
+        "签核",
+        unit="处",
+        why="布局风险数量超出本项目允许值，或有应核对但缺少铜路证据的项目。",
+        fix_hint="逐项定位布局提示，更新封装和铺铜后重新检查，核对项目允许的风险数量。",
+    ),
+)
+
+
 _SIGNOFF_RULES: tuple[RuleInfo, ...] = (
     RuleInfo("CI_CONFIG_ERROR", "检查配置错误", "签核",
              why="签核配置、目标或板文件路径有误，检查无法运行。",
@@ -311,7 +437,9 @@ _SIGNOFF_RULES: tuple[RuleInfo, ...] = (
 )
 
 
-RULES: dict[str, RuleInfo] = {r.code: r for r in (*_PHYSICS_RULES, *_SIGNOFF_RULES)}
+RULES: dict[str, RuleInfo] = {
+    r.code: r for r in (*_PHYSICS_RULES, *_LAYOUT_RULES, *_SIGNOFF_RULES)
+}
 
 _ALIASES: dict[str, str] = {
     alias.upper(): rule.code for rule in RULES.values() for alias in rule.aliases

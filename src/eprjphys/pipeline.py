@@ -1115,6 +1115,7 @@ class BoardAnalysisBundle:
     loop_ir_result: Any | None = None
     roi_result: Any | None = None
     precheck: dict[str, Any] = field(default_factory=dict)
+    layout_intent: PowerIntent | None = field(default=None, repr=False)
 
 
 def _build_device_heat_sources(
@@ -1760,6 +1761,7 @@ def run_board_analysis(
         device_powers_w=eff_dev_powers or None,
         loop_ir_result=loop_res,
         roi_result=roi_res,
+        layout_intent=resolved_intent,
         precheck=plan.result(
             coupled_res.cold_dc if coupled_res else dc_reference(ir_res), coupled=coupled
         ),
@@ -3750,6 +3752,16 @@ def run_validate(
     )
 
 
+def run_layout_audit(
+    board: BoardGeometry, intent: PowerIntent | None = None, *, top_n: int | None = None
+) -> dict[str, Any]:
+    """One board-wide pass at the output boundary, never once per DC iteration."""
+    from eprjphys.report.summary import layout_summary
+    from eprjphys.solvers.layout_pitfalls import audit_layout
+
+    return layout_summary(audit_layout(board, intent), top_n=top_n)
+
+
 def run_analyze(
     board_path: Path,
     *,
@@ -3809,8 +3821,8 @@ def run_analyze(
         top_n=top_n,
     )
     summary = bundle_to_compact_dict(bundle, top_n=top_n)
-    if roi_bc_mode == "schur" or calibrate_vias or port_radius_mm is not None:
-        summary = _seal_pipeline_dict(summary, surface)
+    summary["layout_audit"] = run_layout_audit(bundle.board, bundle.layout_intent, top_n=top_n)
+    summary = _seal_pipeline_dict(summary, surface)
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
         out_json.write_text(

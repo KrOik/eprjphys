@@ -4731,6 +4731,22 @@ def _compact_if_oversized(
         if key in payload:
             summary[key] = payload[key]
 
+    # An audit can push an otherwise compact readiness/power reply past the
+    # byte budget. Keep the verdict and review count visible in the preview.
+    if "layout_audit" in payload:
+        layout = payload["layout_audit"]
+        summary["layout_audit"] = {
+            key: layout[key] for key in ("status", "finding_count", "counts", "skipped")
+        }
+        for key in ("ready", "missing_count"):
+            if key in payload:
+                summary[key] = payload[key]
+    if tool_name == "eprjphys_gate_verdict" and "layout_findings_count" in payload.get(
+        "metrics", {}
+    ):
+        summary["metrics"] = {
+            key: val for key, val in payload["metrics"].items() if key.startswith("layout_")
+        }
     if tool_name == "eprjphys_board_topology":
         summary["summary"] = payload["summary"]
         if "device_index" in payload:
@@ -4746,6 +4762,13 @@ def _compact_if_oversized(
         f"eprjphys_xref_slice(result_ref='{ref}', path=..., search=..., offset=0, limit=50) "
         "to inspect details, or re-run with response_detail='full'."
     )
+    if "layout_audit" in payload:
+        # Prefer trimming only the new board-wide findings. Preserve existing
+        # DC, thermal and stackup fields when they still fit the byte budget.
+        preview = {**payload, **summary}
+        encoded = json.dumps(preview, ensure_ascii=False, separators=(",", ":"))
+        if len(encoded.encode("utf-8")) <= compact_threshold_bytes:
+            return preview
     return summary
 
 

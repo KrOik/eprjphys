@@ -166,6 +166,7 @@ from eprjphys.pipeline import (
     run_board_analysis,
     run_board_diff,
     run_gnd_noise_scan,
+    run_layout_audit,
     run_recheck,
     run_what_if,
     save_intent,
@@ -2260,6 +2261,41 @@ def _dc_plan(
         raise BridgeValidationError(str(exc), error_code="INVALID_PARAM") from exc
 
 
+def _layout_input_hash(board, intent) -> str:
+    """Physical copper alone cannot distinguish a fitted cap from a DNP.
+
+    Do not persist component fields or project metadata in the cache key.
+    """
+    context = {
+        "components": [
+            [
+                c.refdes,
+                c.layer,
+                c.x_mm,
+                c.y_mm,
+                c.value,
+                c.part_class,
+                c.footprint,
+                c.footprint_name,
+                c.attributes,
+                c.dnp,
+                c.pin_functions,
+                c.pin_types,
+                c.footprint_graphics,
+            ]
+            for c in sorted(board.components, key=lambda c: c.refdes)
+        ],
+        "drills": [p.drill_outline_mm for p in board.pads if p.drill_outline_mm],
+        "grounds": sorted(intent.ground_nets),
+        "rails": [
+            [r.net, r.return_gnd_net, r.max_current_a, sorted(r.source_refs), sorted(r.load_refs)]
+            for r in intent.rails
+        ],
+        "caps": intent.models.get("capacitors"),
+    }
+    return hashlib.sha256(json.dumps(context, sort_keys=True, default=str).encode()).hexdigest()
+
+
 def _build_analysis_cache_key(
     *,
     geometry_hash: str,
@@ -2923,6 +2959,21 @@ def _return_violations(
     return rp_payload
 
 
+def _append_manual_layout_findings(findings: list[dict], layout: dict) -> None:
+    """Board-wide advisories have a zoom target but never a native DC patch."""
+    for row in layout["findings"]:
+        x, y = row["x_mm"], row["y_mm"]
+        findings.append(
+            {
+                **row,
+                "x_mil": _mm_to_mil(x),
+                "y_mil": _mm_to_mil(y),
+                "zoom_box_mil": _zoom_box_mil(x, y),
+            }
+        )
+    findings.sort(key=lambda row: SEVERITY_RANK.get(row.get("severity_level"), 2))
+
+
 def _compute_full_analysis_payload(
     entry: CachedBoardEntry,
     *,
@@ -3156,6 +3207,17 @@ def _compute_full_analysis_payload(
         findings_payload.insert(_rail_drop_insert_index(findings_payload, rail_drop), rail_drop)
     _link_findings_to_patches(findings_payload, patches_payload)
     findings_payload = _dedupe_findings_by_fix(findings_payload)
+    layout = run_layout_audit(bundle.board, bundle.layout_intent, top_n=CACHE_ITEM_CAP)
+    if layout["finding_count"]:
+        count = layout["finding_count"]
+        if overall["health_level"] == "ok":
+            overall["health_level"] = "warn"
+            overall["overall_summary"] = f"网络 {target_net} 最大压降 {max_drop_mv:.2f} mV。"
+        overall["overall_summary"] += f"全板另有 {count} 处布线需要复核。"
+        overall["top_actions"] = (
+            overall["top_actions"] + [layout["findings"][0]["fix_suggestion"]]
+        )[:5]
+        _append_manual_layout_findings(findings_payload, layout)
     for f in findings_payload:
         n = int(f.get("merged_count", 1))
         if n > 1 and f.get("measured_text"):
@@ -3189,6 +3251,7 @@ def _compute_full_analysis_payload(
         "island_count": int(ir_res.island_count),
         "thermal_runaway_risk": thermal_runaway_risk,
         "coupled_converged": coupled_converged,
+        "layout_findings_count": layout["finding_count"],
         "health_level": overall["health_level"],
         "overall_summary": overall["overall_summary"],
         "top_actions": overall["top_actions"],
@@ -3236,6 +3299,7 @@ def _compute_full_analysis_payload(
         "patches": patches_payload,
         "downgraded": downgraded_payload,
         "findings": findings_payload,
+        "layout_audit": layout,
         "heatmaps": _build_heatmaps_payload(ir_res, coupled_res, coupled_requested=coupled),
     }
     return full_payload, compute_elapsed_ms
@@ -3369,6 +3433,12 @@ def _materialize_analysis_response(
     vias = full_vias[:top_n]
     splits = full_splits[:top_n]
     findings = full_findings[: max(top_n * 3, 20)]
+    layout = dict(full.get("layout_audit") or {})
+    if layout:
+        for key, omitted in (("findings", "omitted"), ("decoupling_loops", "loops_omitted")):
+            items = layout[key]
+            layout[key] = items[:top_n]
+            layout[omitted] += len(items) - len(layout[key])
 
     elapsed_ms = _q0((time.perf_counter() - request_t0) * 1000.0, 2)
     compute_ms = _q0(float(cache_entry.get("compute_elapsed_ms", 0.0)), 2)
@@ -3435,8 +3505,9 @@ def _materialize_analysis_response(
         "downgraded": full["downgraded"],
         "findings": findings,
         "heatmaps": full["heatmaps"],
+        "layout_audit": layout,
     }
-    return payload, timing_headers
+    return seal_structured_dict(payload, build_watermark_payload(surface="ext_ui")), timing_headers
 
 
 def _constraints_from_rule_overrides(
@@ -3546,6 +3617,7 @@ def _analyze_cached_board_with_headers(
     cache_key = _build_analysis_cache_key(
         context={
             "precheck": plan.inputs(),
+            "layout_v1": _layout_input_hash(entry.board, entry.intent),
             "stackup": entry.intent.stackup_preset,
             "rules": req.get("rule_overrides"),
             "board_rules": asdict(entry.board.design_rules) if entry.board.design_rules else None,
@@ -4040,10 +4112,15 @@ def _analyze_cached_board_via_worker(
     ref_v = float(ir_dict.get("reference_voltage_v") or voltage_v)
     max_drop_mv = max_ir_drop_v * 1.0e3
     min_voltage_v = ref_v - max_ir_drop_v
+    layout = run_layout_audit(board, entry.intent, top_n=top_n)
+    findings: list[dict] = []
+    _append_manual_layout_findings(findings, layout)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
-    return {
+    payload = {
         "ok": True,
+        "layout_audit": layout,
+        "findings": findings,
         "parse_warnings": list(board.parse_warnings),
         "summary": {
             "net": target_net,
@@ -4066,6 +4143,7 @@ def _analyze_cached_board_via_worker(
             "skipped_sinks": list(ir_dict.get("skipped_sinks", ())),
             "elapsed_ms": elapsed_ms,
             "worker_isolated": True,
+            "layout_findings_count": layout["finding_count"],
             "source_refs": srcs,
             "sink_refs": snks,
         },
@@ -4102,6 +4180,7 @@ def _analyze_cached_board_via_worker(
             source="solved",
         ),
     }
+    return seal_structured_dict(payload, build_watermark_payload(surface="ext_ui"))
 
 
 def _lease_error_http_status(code: str) -> int:
@@ -7189,6 +7268,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             cached_board = self.server.board_cache.get(str(data.get("board_token", "")))
             if cached_board is not None:
                 key_spec["resolved_intent"] = cached_board.intent.to_compact_dict()
+                key_spec["layout_v1"] = _layout_input_hash(cached_board.board, cached_board.intent)
             coord_key = f"analyze:{vault_key_fingerprint()}:{canonical_json_fingerprint(key_spec)}"
 
         with self._maybe_enforce_session_routing(data):

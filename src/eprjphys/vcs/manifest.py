@@ -131,6 +131,8 @@ class GatesConfig:
     max_lane_sdd11_db: float | None = None
     min_lane_pda_height_mv: float | None = None
     min_lane_pda_width_ui: float | None = None
+    # Advisory by default; when set, apply the budget to non-waived rows.
+    max_layout_findings: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -161,6 +163,8 @@ class GatesConfig:
             "fail_on_parse_warnings": bool(self.fail_on_parse_warnings),
             "fail_on_expired_waivers": bool(self.fail_on_expired_waivers),
         }
+        if self.max_layout_findings is not None:
+            out["max_layout_findings"] = self.max_layout_findings
         if self.required_stages is not None:
             out["required_stages"] = list(self.required_stages)
         return out
@@ -489,6 +493,7 @@ def parse_manifest_dict(raw: Mapping[str, Any]) -> ProjectManifest:
         min_lane_pda_height_mv=_opt_float(
             g_map.get("min_lane_pda_height_mv"), "gates.min_lane_pda_height_mv"
         ),
+        max_layout_findings=_opt_int(g_map.get("max_layout_findings"), "gates.max_layout_findings"),
         min_lane_pda_width_ui=_opt_float(
             g_map.get("min_lane_pda_width_ui"), "gates.min_lane_pda_width_ui"
         ),
@@ -689,6 +694,7 @@ def validate_manifest(manifest: ProjectManifest) -> list[str]:
         ("gates.max_ir_drop_regression_mv", manifest.gates.max_ir_drop_regression_mv),
         ("gates.max_return_split_increase", manifest.gates.max_return_split_increase),
         ("gates.max_impedance_violations", manifest.gates.max_impedance_violations),
+        ("gates.max_layout_findings", manifest.gates.max_layout_findings),
         ("gates.max_temp_rise_c", manifest.gates.max_temp_rise_c),
         ("gates.min_lane_pda_height_mv", manifest.gates.min_lane_pda_height_mv),
     )

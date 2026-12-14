@@ -12,9 +12,9 @@ from shapely import box
 from eprjphys.core.ir import BoardGeometry, Via
 from eprjphys.solvers.copper_preview import CopperCellEdit
 from eprjphys.solvers.dc_ir_core import CachedDCIRModel
+from eprjphys.solvers.decap_mounting import extract_mountings
 from eprjphys.solvers.field_operator import RebuildRequiredError
 from eprjphys.solvers.field_whatif import DcPreview, DcViaStudy, ReturnStudy, ReturnSweepPreview
-from eprjphys.solvers.decap_mounting import extract_mountings
 from eprjphys.solvers.gnd_return import (
     _board_layer_z_positions_mm,
     parse_gnd_scan_config,

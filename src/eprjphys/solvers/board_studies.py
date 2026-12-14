@@ -94,10 +94,8 @@ def _pick(data, keys):
     return {k: data[k] for k in keys.split() if k in data}
 
 
-def run_study(board, intent, action, config=None, *, surface="cli"):
-    cfg = config or {}
-    if not isinstance(cfg, dict):
-        raise ValueError("Supply a configuration object")
+def study_board(board, intent, cfg):
+    """Apply the same assembly and physical stack to a study and its layout checks."""
     if cfg.get("variant"):
         board = board.assembly(cfg["variant"])
     preset = cfg.get("stackup_preset") or intent.stackup_preset
@@ -105,6 +103,14 @@ def run_study(board, intent, action, config=None, *, surface="cli"):
         from eprjphys.core.stackup_presets import apply_stackup_preset
 
         board = apply_stackup_preset(board, preset)
+    return board
+
+
+def run_study(board, intent, action, config=None, *, surface="cli"):
+    cfg = config or {}
+    if not isinstance(cfg, dict):
+        raise ValueError("Supply a configuration object")
+    board = study_board(board, intent, cfg)
     nets = cfg.get("nets")
     if nets is not None and (
         not isinstance(nets, list) or not all(isinstance(n, str) for n in nets)

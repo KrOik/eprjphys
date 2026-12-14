@@ -96,9 +96,9 @@ def layer_display_name(layer: str) -> str:
         return f"{parts[0]}→{parts[1]}"
 
     low = raw.lower()
-    if low in {"toplayer", "top", "f.cu", "l1_top"}:
+    if low in {"toplayer", "top layer", "top", "f.cu", "l1_top"}:
         return "顶层"
-    if low in {"bottomlayer", "bottom", "bot", "b.cu"}:
+    if low in {"bottomlayer", "bottom layer", "bottom", "bot", "b.cu"}:
         return "底层"
     if low in {"multilayer", "all", "*"}:
         return "多层"
@@ -216,6 +216,148 @@ def _measured_block(
         "measured_text": measured_text,
         "limit_text": rule_limit_text(rule_code),
         "why": rule_why(rule_code),
+    }
+
+
+def describe_layout_issue(issue) -> dict[str, Any]:
+    """Attach units, engineering limits and specific board-editing actions to a measured issue."""
+    from eprjphys.core.layout_limits import LAYOUT_LIMITS
+    from eprjphys.report.rule_catalog import get_rule
+
+    code, ev = issue.rule_code, issue.evidence
+    rule, limit = get_rule(code), LAYOUT_LIMITS[code]
+    name, net = issue.refdes, issue.net
+    x, y = issue.x_mm, issue.y_mm
+    layer = layer_display_name(issue.layer)
+    location = f"{layer} ({x:.3f}, {y:.3f}) mm"
+    item = f"{name} 的 {issue.pin} 脚" if issue.pin else name
+    subject = f"{item}（{net}）" if name else net
+    context = ""
+    instruction = rule.fix_hint
+    if code.startswith("LAY_PROTECTION_"):
+        subject = f"{ev['connector']} 接口到 {ev['protected']} 的 {net} 线上，{name}"
+        context = (
+            f"从接口到保护器件 {ev['entry_mm']:.3f} mm，"
+            f"到芯片 {ev['chip_mm']:.3f} mm，支线折算 {ev['stub_mm']:.3f} mm"
+        )
+        if "guard_return_mm" in ev:
+            context = (
+                f"回到同一接口地脚，{name} 走 {ev['guard_return_mm']:.3f} mm，"
+                f"{ev['protected']} 走 {ev['chip_return_mm']:.3f} mm"
+            )
+    elif code.startswith("LAY_DECOUPLING_"):
+        context = f"对应接地脚为 {name} 的 {ev['ground_pin']} 脚（{ev['ground_net']}）"
+        if "capacitor" in ev:
+            subject += f" 与 {ev['capacitor']} 之间"
+            context += (
+                f"；供电侧 {ev['power_mm']:.3f} mm，回流侧 {ev['return_mm']:.3f} mm，"
+                f"封装内按直线估算 {ev['connection_mm']:.3f} mm，"
+                f"全长 {ev['length_mm']:.3f} mm，包围面积约 {ev['area_mm2']:.3f} mm²"
+            )
+            instruction = instruction.replace("把电容", f"把 {ev['capacitor']} ")
+        elif "capacitors" in ev:
+            context += "；未能经下列电容闭合：" + "、".join(ev["capacitors"])
+    elif code.startswith("LAY_FEEDBACK_"):
+        subject += " 与 " + "、".join(ev["divider_refs"]) + " 之间"
+        context = f"电感为 {ev['coil']}，开关网络为 {ev['switch_net']}"
+        if "adjacent" in ev:
+            context += (
+                f"；最近的是{layer_display_name(ev['aggressor_layer'])}的 "
+                f"{ev['adjacent']}，两层高度差 {ev['separation_z_mm']:.3f} mm"
+            )
+    elif code == "LAY_SHUNT_SHARED":
+        context = (
+            f"从 {item} 到 {ev['receiver']} 的 {ev['sense_pin']} 脚，"
+            f"与通向 {ev['main_ref']} 的电流路径重叠"
+        )
+    elif code == "LAY_THERMAL_VIAS":
+        context = f"焊盘内实际钻孔 {ev['drilled']} 个，接通另一层地铜 {issue.measured:g} 个"
+    elif code == "LAY_POUR_NECK":
+        if "near_ref" in ev:
+            subject = f"{ev['near_ref']} 的 {ev['near_pin']} 脚附近的 {net}"
+        smaller = min(ev["bank_areas_mm2"])
+        context = f"断开这段窄铜后，本层分出的较小一片铜面积约 {smaller:.3f} mm²"
+    elif code == "LAY_PAD_SPOKES":
+        context = f"焊盘有 {ev['spoke_count']} 根连接线"
+        instruction += f"均分时每根至少 {limit.value / ev['spoke_count']:.3f} mm。"
+    elif code == "LAY_SENSITIVE_CLEARANCE":
+        device = "晶振" if ev["device"] == "crystal" else "基准源"
+        subject = f"{net} 与{layer_display_name(ev['device_layer'])}{device} {name} 之间"
+        context = "走线从器件投影区穿过或触及边界" if ev["crossing"] else "走线靠近器件边缘"
+    unit = limit.unit
+    estimate = code in {"LAY_DECOUPLING_LENGTH", "LAY_DECOUPLING_AREA"} or (
+        ev.get("sparse") or ev.get("inline_mm")
+    )
+    method = "按布线估算" if estimate else "图上量得"
+    measured_text = f"{method} {issue.measured:g} {unit}，{rule.limit_text}"
+    headline = f"{subject}：{rule.name}，位置在{location}。"
+    step = f"在嘉立创 EDA 中定位到{location} 的 {net}，{instruction}"
+    if code not in {"LAY_PAD_SPOKES", "LAY_SHUNT_SHARED"}:
+        step += f"复查时，{rule.limit_text}。"
+    info = _measured_block(
+        rule_code=code,
+        measured=issue.measured,
+        unit=unit,
+        measured_text=measured_text,
+        limit=limit.value,
+    )
+    pair = "|".join(ev.get(key, "") for key in ("connector", "protected", "receiver"))
+    return {
+        **info,
+        "id": make_finding_id(
+            "layout", net, issue.layer, x, y, f"{code}|{name}|{issue.pin}|{pair}"
+        ),
+        "category": "layout",
+        "rule": rule.name,
+        "rule_name": rule.name,
+        "severity_level": "warn",
+        "title": rule.name,
+        "headline": headline,
+        "net": net,
+        "refdes": name,
+        "pin": issue.pin,
+        "layer": issue.layer,
+        "layer_display": layer,
+        "x_mm": x,
+        "y_mm": y,
+        "measured": issue.measured,
+        "comparison": "ge" if limit.minimum else "le",
+        "explanation": "。".join(s for s in (context, measured_text, rule.why) if s),
+        "fix_suggestion": step,
+        "fix_steps": [step],
+        "fix_native": False,
+        "fix_patch_ids": [],
+        "evidence": ev,
+    }
+
+
+def layout_summary(audit, top_n: int | None = None) -> dict[str, Any]:
+    """Counts and gate budgets always refer to all rows, not a truncated preview."""
+    from collections import Counter
+
+    count = len(audit.findings)
+    shown = audit.findings[:top_n]
+    status = (
+        "partial"
+        if audit.skipped
+        else "review"
+        if count
+        else ("clear" if audit.checked else "not_evaluated")
+    )
+    return {
+        "status": status,
+        "finding_count": count,
+        "counts": dict(sorted(Counter(f.rule_code for f in audit.findings).items())),
+        "checked": dict(sorted(audit.checked.items())),
+        "skipped": dict(sorted(audit.skipped.items())),
+        "findings": [describe_layout_issue(f) for f in shown],
+        "omitted": count - len(shown),
+        "decoupling_loops": audit.loops[:top_n],
+        "loops_omitted": len(audit.loops) - len(audit.loops[:top_n]),
+        "scope_note": (
+            "按已识别的引脚和实际铜形预筛。长度与面积来自布板几何估算，"
+            "复杂铜面采用近似路径；不代替实测或投板签核。"
+        ),
     }
 
 
