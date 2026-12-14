@@ -238,16 +238,22 @@
         '<button type="button" class="ws-rev-cause-btn" data-cause-ecn="' + escapeHtml(c.ecn_id) + '">' +
         escapeHtml(c.ecn_id) + '</button>'
       ).join('');
+      const openBtnHtml =
+        '<button type="button" class="btn btn-xs ws-rev-open-phy" data-open-physics="' + escapeHtml(String(o.attrIndex != null ? o.attrIndex : 0)) + '">' +
+          '打开物理热图 →' +
+        '</button>';
+      const inlineItems = causeHtml + openBtnHtml;
+      const chipsIdx = atomHtml.lastIndexOf('<div class="eds-ma-chips">');
+      let cardInnerHtml;
+      if (chipsIdx !== -1 && atomHtml.endsWith('</div></div>')) {
+        cardInnerHtml = atomHtml.slice(0, -12) + inlineItems + '</div></div>';
+      } else if (atomHtml.endsWith('</div>')) {
+        cardInnerHtml = atomHtml.slice(0, -6) + '<div class="eds-ma-chips">' + inlineItems + '</div></div>';
+      } else {
+        cardInnerHtml = atomHtml + '<div class="eds-ma-chips">' + inlineItems + '</div>';
+      }
       const idxAttr = o.attrIndex != null ? ' data-attr-idx="' + o.attrIndex + '"' : '';
-      return '<div class="ws-rev-attr-card"' + idxAttr + '>' +
-        atomHtml +
-        '<div class="ws-rev-attr-actions">' +
-          '<div class="ws-rev-cause-list">' + causeHtml + '</div>' +
-          '<button type="button" class="btn btn-xs" data-open-physics="' + escapeHtml(String(o.attrIndex != null ? o.attrIndex : 0)) + '">' +
-            '打开物理热图 →' +
-          '</button>' +
-        '</div>' +
-      '</div>';
+      return '<div class="ws-rev-attr-card"' + idxAttr + '>' + cardInnerHtml + '</div>';
     }
 
     // ===== Canvas Camera & Rendering =====
@@ -1553,7 +1559,7 @@
           const btnHtml = document.createElement('button');
           btnHtml.type = 'button';
           btnHtml.className = 'btn btn-xs';
-          btnHtml.textContent = state.vcs.diffExportBusy ? '导出中…' : '离线 HTML 报告';
+          btnHtml.textContent = state.vcs.diffExportBusy ? '导出中…' : '导出离线报告';
           btnHtml.disabled = Boolean(state.vcs.diffExportBusy);
           btnHtml.addEventListener('click', () => vcsExportVisualDiffHtml());
           slot.appendChild(btnHtml);

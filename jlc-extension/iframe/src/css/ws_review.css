@@ -435,23 +435,17 @@
   gap: var(--sp-1);
 }
 
-.ws-rev-attr-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-1);
-  flex-wrap: wrap;
-}
-
-.ws-rev-cause-list {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  flex-wrap: wrap;
+.ws-rev-attr-card .ws-rev-open-phy {
+  margin-left: auto;
+  height: 18px;
+  padding: 0 6px;
+  font-size: var(--fs-meta);
+  line-height: 1;
+  flex-shrink: 0;
 }
 
 .ws-rev-cause-btn {
-  height: 20px;
+  height: 18px;
   padding: 0 6px;
   border-radius: var(--radius);
   border: 1px solid var(--border-control);
@@ -459,6 +453,7 @@
   color: var(--accent-fg);
   font-family: var(--font-mono);
   font-size: var(--fs-meta);
+  line-height: 1;
   cursor: pointer;
 }
 .ws-rev-cause-btn:hover {

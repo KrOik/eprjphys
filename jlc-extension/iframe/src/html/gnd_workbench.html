@@ -16,24 +16,24 @@
   <div class="gnd-wb-ctrl-row">
     <span class="field-group">
       <span class="field-label">目标地网络</span>
-      <select id="gndNetSelect" class="gnd-wb-select" aria-label="目标地网络">
-        <option value="">请先读取 PCB</option>
+      <select id="gndNetSelect" class="gnd-wb-select" aria-label="目标地网络" title="选择要分析的目标地网络">
+        <option value="" title="请先读取 PCB">请先读取 PCB</option>
       </select>
     </span>
     <span class="field-group">
       <span class="field-label">扫频范围</span>
-      <select id="gndFmaxSelect" class="gnd-wb-select" aria-label="最高扫描频率">
-        <option value="100">DC ~ 100 MHz (33点)</option>
-        <option value="300" selected>DC ~ 300 MHz (33点 推荐)</option>
-        <option value="500">DC ~ 500 MHz (41点)</option>
+      <select id="gndFmaxSelect" class="gnd-wb-select" aria-label="最高扫描频率" title="选择最高扫描频率范围">
+        <option value="100" title="DC ~ 100 MHz (33点)">DC ~ 100 MHz (33点)</option>
+        <option value="300" selected title="DC ~ 300 MHz (33点 推荐)">DC ~ 300 MHz (33点 推荐)</option>
+        <option value="500" title="DC ~ 500 MHz (41点)">DC ~ 500 MHz (41点)</option>
       </select>
     </span>
     <span class="field-group">
       <span class="field-label">网格精度</span>
-      <select id="gndDxSelect" class="gnd-wb-select" aria-label="GND 网格精度">
-        <option value="2.0">快速 (2.0 mm)</option>
-        <option value="1.5" selected>标准 (1.5 mm 推荐)</option>
-        <option value="1.0">精细 (1.0 mm)</option>
+      <select id="gndDxSelect" class="gnd-wb-select" aria-label="GND 网格精度" title="选择 GND 铜层网格离散精度">
+        <option value="2.0" title="快速 (2.0 mm)">快速 (2.0 mm)</option>
+        <option value="1.5" selected title="标准 (1.5 mm 推荐)">标准 (1.5 mm 推荐)</option>
+        <option value="1.0" title="精细 (1.0 mm)">精细 (1.0 mm)</option>
       </select>
     </span>
     <span class="v-sep v-sep-sm" aria-hidden="true"></span>
@@ -68,77 +68,83 @@
       <div class="gnd-console-pane">
         <div class="gnd-pane-head">
           <div class="gnd-subtabs" id="gndConsoleTabs" role="tablist" aria-label="噪声端口分类">
-            <button type="button" class="gnd-subtab active" data-gtab="aggressors" role="tab" aria-selected="true">攻击源注入 <span id="gndCntAgg" class="mono">0</span></button>
-            <button type="button" class="gnd-subtab" data-gtab="victims" role="tab" aria-selected="false">敏感端探针 <span id="gndCntVic" class="mono">0</span></button>
-            <button type="button" class="gnd-subtab" data-gtab="decaps" role="tab" aria-selected="false">地孔与去耦 <span id="gndCntCap" class="mono">0</span></button>
+            <button type="button" class="gnd-subtab active" data-gtab="aggressors" role="tab" aria-selected="true" title="管理噪声攻击源注入端口及波形参数">攻击源注入 <span id="gndCntAgg" class="mono">0</span></button>
+            <button type="button" class="gnd-subtab" data-gtab="victims" role="tab" aria-selected="false" title="管理敏感端地弹观测探针与预算">敏感端探针 <span id="gndCntVic" class="mono">0</span></button>
+            <button type="button" class="gnd-subtab" data-gtab="decaps" role="tab" aria-selected="false" title="管理去耦电容容值与候选地孔试算">地孔与去耦 <span id="gndCntCap" class="mono">0</span></button>
           </div>
         </div>
         <div class="gnd-port-scroll" id="gndPortListHost"></div>
         <div class="gnd-add-port-bar" id="gndAddPortBar">
-          <select id="gndAddPadSelect" aria-label="选择 GND 焊盘手动添加端口">
-            <option value="">选择 GND 焊盘添加端口…</option>
+          <select id="gndAddPadSelect" aria-label="选择 GND 焊盘手动添加端口" title="选择 GND 焊盘手动添加端口">
+            <option value="" title="选择 GND 焊盘添加端口…">选择 GND 焊盘添加端口…</option>
           </select>
-          <button type="button" class="btn btn-xs" id="btnGndAddPort">+ 添加</button>
+          <button type="button" class="btn btn-xs" id="btnGndAddPort" title="将所选 GND 焊盘添加为当前标签页的端口">+ 添加</button>
         </div>
       </div>
 
       <div class="gnd-map-pane" id="gndMapPane">
         <div class="gnd-result-dock">
           <div class="gnd-result-title">回流场结果</div>
-          <fieldset class="gnd-plot-setup">
-            <legend>场图设置</legend>
-            <label for="gndMapLayerSelect">铜层</label>
-            <select id="gndMapLayerSelect" aria-label="选择 GND 铜层"></select>
-            <label for="gndMapModeSelect">场量</label>
-            <select id="gndMapModeSelect" data-term="j_mag" aria-label="选择场图模式">
-              <option value="j_a_mm2">电流密度 |J|</option>
-              <option value="v_mv">地弹 |V|</option>
-            </select>
-            <label for="gndVectorMode">叠加</label>
-            <select id="gndVectorMode" title="底图为场量幅值，矢量和流线表示当前相位下的电流">
-              <option value="vectors">电流矢量</option>
-              <option value="stream">电流流线</option>
-              <option value="none">仅幅值</option>
-            </select>
-            <div class="gnd-checks">
-              <label><input type="checkbox" id="chkGndContours" title="按当前量程每隔 1/8 绘制等值线" />等值线</label>
-              <label><input type="checkbox" id="chkGndVias" checked />过孔</label>
-              <label><input type="checkbox" id="chkGndPins" checked />端口</label>
+          <section class="gnd-dock-section gnd-plot-setup" aria-label="场图设置">
+            <div class="gnd-dock-section-head">场图设置</div>
+            <div class="gnd-dock-grid">
+              <label for="gndMapLayerSelect">铜层</label>
+              <select id="gndMapLayerSelect" aria-label="选择 GND 铜层" title="选择要显示的 GND 铜层"></select>
+              <label for="gndMapModeSelect">场量</label>
+              <select id="gndMapModeSelect" data-term="j_mag" aria-label="选择场图模式" title="选择回流场显示的物理量">
+                <option value="j_a_mm2" title="电流密度 |J| (A/mm²)">电流密度 |J|</option>
+                <option value="v_mv" title="地弹 |V| (mV/A)">地弹 |V|</option>
+              </select>
+              <label for="gndVectorMode">叠加</label>
+              <select id="gndVectorMode" title="底图为场量幅值，矢量和流线表示当前相位下的电流">
+                <option value="vectors" title="电流矢量">电流矢量</option>
+                <option value="stream" title="电流流线">电流流线</option>
+                <option value="none" title="仅幅值">仅幅值</option>
+              </select>
+              <div class="gnd-checks">
+                <label title="按当前量程每隔 1/8 绘制等值线"><input type="checkbox" id="chkGndContours" title="按当前量程每隔 1/8 绘制等值线" />等值线</label>
+                <label title="显示铜层过孔与入孔/出孔电流方向"><input type="checkbox" id="chkGndVias" checked />过孔</label>
+                <label title="显示攻击源、敏感端与 0 V 参考锚点标注"><input type="checkbox" id="chkGndPins" checked />端口</label>
+              </div>
             </div>
-          </fieldset>
-          <fieldset class="gnd-plot-scale">
-            <legend>色标范围</legend>
-            <div class="gnd-checks">
-              <label><input type="radio" id="gndLinear" name="gndScaleType" />线性</label>
-              <label><input type="radio" id="gndLog" name="gndScaleType" checked />对数</label>
-              <label><input type="checkbox" id="gndAuto" checked title="取消自动后，固定当前范围，可修改上下限" />自动</label>
+          </section>
+          <section class="gnd-dock-section gnd-plot-scale" aria-label="色标范围">
+            <div class="gnd-dock-section-head">色标范围</div>
+            <div class="gnd-dock-grid">
+              <div class="gnd-checks">
+                <label title="线性色标映射"><input type="radio" id="gndLinear" name="gndScaleType" />线性</label>
+                <label title="对数色标映射"><input type="radio" id="gndLog" name="gndScaleType" checked />对数</label>
+                <label title="取消自动后，固定当前范围，可修改上下限"><input type="checkbox" id="gndAuto" checked title="取消自动后，固定当前范围，可修改上下限" />自动</label>
+              </div>
+              <label for="gndMax">上限</label><input type="number" id="gndMax" step="any" disabled title="色标上限值" />
+              <label for="gndMin">下限</label><input type="number" id="gndMin" step="any" disabled title="色标下限值" />
+              <div class="gnd-range-actions">
+                <button type="button" id="btnGndScaleApply" disabled title="应用手动设定的色标上下限">应用</button>
+                <button type="button" id="btnGndScaleReset" title="恢复默认自动色标范围">恢复默认</button>
+              </div>
+              <span role="alert" id="gndScaleError" hidden></span>
             </div>
-            <label for="gndMax">上限</label><input type="number" id="gndMax" step="any" disabled />
-            <label for="gndMin">下限</label><input type="number" id="gndMin" step="any" disabled />
-            <div class="gnd-range-actions">
-              <button type="button" id="btnGndScaleApply" disabled>应用</button>
-              <button type="button" id="btnGndScaleReset">恢复默认</button>
+          </section>
+          <section class="gnd-dock-section gnd-plot-sweep" aria-label="求解频点">
+            <div class="gnd-dock-section-head">求解频点</div>
+            <div class="gnd-dock-grid gnd-dock-sweep-grid">
+              <select id="gndFrequencyList" size="5" aria-label="频点列表" title="点击选择已求解频点"></select>
+              <label for="gndSweepStart">起始</label><select id="gndSweepStart" title="扫频播放起始频点"></select>
+              <label for="gndSweepEnd">终止</label><select id="gndSweepEnd" title="扫频播放终止频点"></select>
+              <button type="button" id="btnGndSweep" title="沿已求解的频点插值播放，停止时定位到最近频点">播放扫频</button>
             </div>
-            <span role="alert" id="gndScaleError" hidden></span>
-          </fieldset>
-          <fieldset class="gnd-plot-sweep">
-            <legend>求解频点</legend>
-            <select id="gndFrequencyList" size="5" aria-label="频点列表"></select>
-            <label for="gndSweepStart">起始</label><select id="gndSweepStart"></select>
-            <label for="gndSweepEnd">终止</label><select id="gndSweepEnd"></select>
-            <button type="button" id="btnGndSweep" title="沿已求解的频点插值播放，停止时定位到最近频点">播放扫频</button>
-          </fieldset>
+          </section>
         </div>
         <div class="gnd-result-bar">
-          <strong id="gndResultName">GND</strong>
+          <strong id="gndResultName" title="GND">GND</strong>
           <div id="gndCompare" role="group" aria-label="试算对比">
-            <button type="button" class="active" data-field-view="before" aria-pressed="true">改前</button>
-            <button type="button" data-field-view="after" aria-pressed="false" disabled>改后</button>
+            <button type="button" class="active" data-field-view="before" aria-pressed="true" title="查看修改前的回流场分布">改前</button>
+            <button type="button" data-field-view="after" aria-pressed="false" disabled title="查看试算修改后的回流场分布">改后</button>
             <button type="button" data-term="delta_j" data-field-view="delta" aria-pressed="false" disabled title="改后幅值减改前幅值，矢量、流线和过孔显示改后电流">Δ|J|</button>
           </div>
           <button id="btnGndPlaceVia" type="button" aria-pressed="false" title="点击铜面试算一个通孔，孔径 0.3 mm，焊盘 0.6 mm，不写入 PCB">加孔</button>
           <button id="btnGndFit" type="button" title="双击画布也可复位">适配</button>
-          <button id="btnGndExpand" type="button" aria-expanded="false">展开场图</button>
+          <button id="btnGndExpand" type="button" aria-expanded="false" title="展开全屏回流场图或返回四组联动曲线">展开场图</button>
         </div>
         <div class="gnd-plot-window">
           <div class="gnd-legend" id="gndColorKey" hidden>
@@ -170,25 +176,22 @@
     <div class="gnd-wb-right">
       <div class="gnd-view-bar">
         <div class="gnd-subtabs" id="gndViewTabs" role="tablist" aria-label="曲线视图切换">
-          <button type="button" class="gnd-subtab active" data-gview="grid" role="tab" aria-selected="true">四组联动 (2×2)</button>
-          <button type="button" class="gnd-subtab" data-gview="group1" role="tab" aria-selected="false">1. 铜层分流 &amp; 交越</button>
-          <button type="button" class="gnd-subtab" data-gview="group2" role="tab" aria-selected="false">2. 阻抗与谐振</button>
-          <button type="button" class="gnd-subtab" data-term="tr_sweep" data-gview="group3" role="tab" aria-selected="false">3. 噪声注入 &amp; t_r扫描</button>
-          <button type="button" class="gnd-subtab" data-gview="group4" role="tab" aria-selected="false">4. 空间剖面</button>
-          <button type="button" class="gnd-subtab" data-gview="matrix" role="tab" aria-selected="false">耦合矩阵与建议</button>
+          <button type="button" class="gnd-subtab active" data-gview="grid" role="tab" aria-selected="true" title="以 2×2 网格同时联动显示四组工程曲线">四组联动 (2×2)</button>
+          <button type="button" class="gnd-subtab" data-gview="group1" role="tab" aria-selected="false" title="组1 · 各铜层/过孔回流分流占比 (%) &amp; R/ωL/(ωC)⁻¹ 交越">1. 铜层分流 &amp; 交越</button>
+          <button type="button" class="gnd-subtab" data-gview="group2" role="tab" aria-selected="false" title="组2 · 端口自阻抗 |Z11(f)| 与跨端转移阻抗 |Z21(f)| 谐振谱">2. 阻抗与谐振</button>
+          <button type="button" class="gnd-subtab" data-term="tr_sweep" data-gview="group3" role="tab" aria-selected="false" title="组3 · 敏感端地弹时域波形、感应频谱与上升时间 t_r 扫描">3. 噪声注入 &amp; t_r扫描</button>
+          <button type="button" class="gnd-subtab" data-gview="group4" role="tab" aria-selected="false" title="组4 · 沿回流路径空间电位与电流密度剖面">4. 空间剖面</button>
+          <button type="button" class="gnd-subtab" data-gview="matrix" role="tab" aria-selected="false" title="攻击源 × 敏感端耦合矩阵与自动降噪建议">耦合矩阵与建议</button>
         </div>
         <div class="gnd-cursor-bar">
-          <span class="gnd-cursor-chip" id="gndCursorBadge">游标: --</span>
+          <span class="gnd-cursor-chip" id="gndCursorBadge" title="当前同步游标频率">游标: --</span>
           <button type="button" class="btn btn-xs" id="btnGndJumpDc" title="跳转到 DC (0 Hz) 观察直流铺开分布">DC</button>
-          <button type="button" class="btn btn-xs" id="btnGndJumpRl" data-term="f_rl">交越 f_RL</button>
+          <button type="button" class="btn btn-xs" id="btnGndJumpRl" data-term="f_rl" title="跳转到阻感交越频率 f_RL">交越 f_RL</button>
           <button type="button" class="btn btn-xs" id="btnGndJumpRes" title="跳转到平面反谐振峰频率">谐振峰</button>
         </div>
       </div>
       <div class="gnd-preview-strip" id="gndReturnPreviewStrip" hidden></div>
       <div class="gnd-charts-host" id="gndChartsHost"></div>
-      <div class="gnd-disclaimer">
-        建模边界：2.5D 准静态分布 R(f)+jωL+jωC 铜层网格（含趋肤效应、过孔局部电感、去耦 ESR/ESL/C 与层间介质电容），适用于 DC~300 MHz 回流分布迁移、公共阻抗地弹与平面反谐振预筛查；不包含 3D 边缘辐射场与全波 S 参数签核。
-      </div>
     </div>
   </div>
 </section>

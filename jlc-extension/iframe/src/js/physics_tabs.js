@@ -1064,7 +1064,7 @@
       '<button id="btnApplyTransaction" class="btn btn-amber" type="button"' + (state.txRunning || nativeCount === 0 || pendingConfirm ? ' disabled' : '') +
       ' title="在真实 PCB 中应用勾选的过孔/走线修改并执行原生 DRC 校验（不自动覆盖保存，支持 Ctrl+Z 撤销）">应用所选修改（DRC 校验）…</button>' +
       '<button id="btnExportComparisonHtmlTop" class="btn btn-xs" type="button"' + (!state.boardToken || state.exportingReport ? ' disabled' : '') +
-      ' title="导出零外链单文件交互式 HTML 对比报告">导出对比报告</button>' +
+      ' title="导出零外链单文件交互式离线对比报告">导出离线报告</button>' +
       '</span>' +
       '</div>' +
       jointDrawerHtml +
@@ -1075,11 +1075,7 @@
       whatIfHtml +
       drcHtml +
       patchesTable +
-      downgradedHtml +
-      '<div class="disclaimer">' +
-      '<strong>使用说明：</strong>本插件为本地快速预检工具，支持「先试算 → 原生 DRC 门控补孔 → 自动重读复检 → 导出离线 HTML 对比报告」闭环；' +
-      '所有补孔修改均先运行嘉立创 EDA 原生 DRC 校验，若有新增错误会自动撤销；不支持高频趋肤效应、3D 全波辐射或风扇强迫风冷仿真。' +
-      '</div>';
+      downgradedHtml;
 
     const btnJointToggle = $('btnJointToggle');
     if (btnJointToggle) {

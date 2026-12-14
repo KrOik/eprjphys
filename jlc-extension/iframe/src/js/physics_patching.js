@@ -610,7 +610,7 @@
         'ok',
         {
           title: '改板实测对比就绪',
-          actionLabel: '导出离线对比报告 (HTML)',
+          actionLabel: '导出离线报告',
           onAction: handleExportComparisonHtml,
         }
       );
@@ -636,7 +636,7 @@
     state.exportingReport = true;
     const btn = $('btnExportComparisonHtml');
     if (btn) btn.disabled = true;
-    showBanner('正在生成离线单文件 HTML 对比报告...', 'info');
+    showBanner('正在生成离线对比报告...', 'info');
     try {
       const payload = Object.assign(
         {
@@ -657,7 +657,7 @@
       const resp = await bridgeRequest('/api/v1/report/comparison', 'POST', payload);
       const htmlContent = resp && typeof resp.html === 'string' ? resp.html : '';
       if (!htmlContent) {
-        throw new Error('服务端未返回 HTML 报告内容');
+        throw new Error('服务端未返回离线报告内容');
       }
       const safeNet = String(net || 'board').replace(/[^a-zA-Z0-9._-]+/g, '_');
       const filename = (resp && resp.filename) || ('eprjphys_comparison_' + safeNet + '.html');

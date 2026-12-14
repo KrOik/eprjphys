@@ -728,14 +728,14 @@
       if (resp && typeof resp.html === 'string' && resp.html.length > 0) {
         const fname = 'eprjphys_visual_diff_' + baseLbl + '_vs_' + headLbl + '.html';
         downloadTextBlob(resp.html, fname, 'text/html;charset=utf-8');
-        showBanner('离线 2D HTML 对比报告已下载：' + fname, 'ok');
+        showBanner('离线 2D 对比报告已下载：' + fname, 'ok');
       } else if (resp && resp.out_path) {
-        showBanner('离线 2D HTML 对比报告已导出至：' + resp.out_path, 'ok');
+        showBanner('离线 2D 对比报告已导出至：' + resp.out_path, 'ok');
       } else {
-        showBanner('对比报告生成完成，但未返回 HTML 内容。', 'warn');
+        showBanner('对比报告生成完成，但未返回报告内容。', 'warn');
       }
     } catch (err) {
-      showErrorBanner(err, '导出离线 2D HTML 报告失败');
+      showErrorBanner(err, '导出离线 2D 对比报告失败');
     } finally {
       state.vcs.diffExportBusy = false;
       notifyVcsUpdated('diff-export-end');

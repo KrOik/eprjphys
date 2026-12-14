@@ -95,12 +95,13 @@
 
       const w = Number(o.width) || 520;
       const h = Number(o.height) || 196;
-      const padL = 56;
-      const padR = 16;
-      const padT = 20;
-      const padB = 30;
+      const compact = h <= 125;
+      const padL = 54;
+      const padR = 14;
+      const padT = compact ? 16 : 18;
+      const padB = compact ? 22 : 26;
       const plotW = Math.max(120, w - padL - padR);
-      const plotH = Math.max(64, h - padT - padB);
+      const plotH = Math.max(56, h - padT - padB);
 
       const xIsLog = o.xScale === 'log';
       const yIsLog = o.yScale === 'log';
@@ -307,14 +308,16 @@
         cursorSvg = '<line class="eds-mc-cursor" x1="' + cx + '" y1="' + padT + '" x2="' + cx + '" y2="' + (padT + plotH) + '"/>';
       }
 
-      // Legend with live cursor readout
+      // Legend with live cursor readout and full-text hover tooltip
       const legendHtml = '<div class="eds-mc-legend">' + series.map((s, sIdx) => {
         const readIdx = curIdx != null ? curIdx : (s.values.length - 1);
         const rv = s.values[readIdx];
         const vStr = fmtValAuto(rv, o.yDigits) + (o.yUnit ? (' ' + o.yUnit) : '');
-        return '<span class="eds-mc-leg-item">' +
+        const lbl = String(s.label || s.id || '');
+        const tip = lbl + ': ' + vStr;
+        return '<span class="eds-mc-leg-item" title="' + escapeHtml(tip) + '">' +
           legendSwatchSvg(sIdx) +
-          '<span>' + escapeHtml(s.label || s.id) + '</span>' +
+          '<span class="eds-mc-leg-label">' + escapeHtml(lbl) + '</span>' +
           '<span class="eds-mc-leg-val">' + escapeHtml(vStr) + '</span>' +
         '</span>';
       }).join('') + '</div>';

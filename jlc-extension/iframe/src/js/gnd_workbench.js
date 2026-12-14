@@ -104,13 +104,15 @@
       const netSel = $('gndNetSelect');
       if (netSel) {
         if (!ident || !Array.isArray(ident.gnd_nets) || ident.gnd_nets.length === 0) {
-          netSel.innerHTML = '<option value="">请先读取 PCB</option>';
+          netSel.innerHTML = '<option value="" title="请先读取 PCB">请先读取 PCB</option>';
           netSel.disabled = true;
+          netSel.title = '请先读取 PCB';
         } else {
           netSel.disabled = false;
           netSel.innerHTML = ident.gnd_nets.map((n) =>
-            '<option value="' + escapeHtml(n) + '"' + (n === ident.primary_gnd_net ? ' selected' : '') + '>' + escapeHtml(n) + '</option>'
+            '<option value="' + escapeHtml(n) + '" title="' + escapeHtml(n) + '"' + (n === ident.primary_gnd_net ? ' selected' : '') + '>' + escapeHtml(n) + '</option>'
           ).join('');
+          netSel.title = netSel.value || ident.primary_gnd_net || '目标地网络';
         }
       }
 
@@ -118,12 +120,15 @@
       if (padSel) {
         const pads = (ident && Array.isArray(ident.gnd_pads_catalog)) ? ident.gnd_pads_catalog : [];
         if (pads.length === 0) {
-          padSel.innerHTML = '<option value="">无可选 GND 焊盘（支持坐标点）</option>';
+          padSel.innerHTML = '<option value="" title="无可选 GND 焊盘（支持坐标点）">无可选 GND 焊盘（支持坐标点）</option>';
+          padSel.title = '无可选 GND 焊盘（支持坐标点）';
         } else {
-          padSel.innerHTML = '<option value="">选择 GND 焊盘手动添加…</option>' +
-            pads.map((p, i) =>
-              '<option value="' + i + '">' + escapeHtml(p.label + ' · ' + p.layer + ' (' + p.x_mm + ', ' + p.y_mm + ' mm)') + '</option>'
-            ).join('');
+          padSel.innerHTML = '<option value="" title="选择 GND 焊盘手动添加…">选择 GND 焊盘手动添加…</option>' +
+            pads.map((p, i) => {
+              const txt = p.label + ' · ' + p.layer + ' (' + p.x_mm + ', ' + p.y_mm + ' mm)';
+              return '<option value="' + i + '" title="' + escapeHtml(txt) + '">' + escapeHtml(txt) + '</option>';
+            }).join('');
+          padSel.title = '选择 GND 焊盘手动添加端口';
         }
       }
 
@@ -238,10 +243,10 @@
             '</div>' +
             '<div class="gnd-port-meta mono">' + escapeHtml(a.layer + ' (' + fmtNum(a.x_mm, 1) + ', ' + fmtNum(a.y_mm, 1) + ' mm)') + (a.reason ? ' · ' + escapeHtml(a.reason) : '') + '</div>' +
             '<div class="gnd-port-params">' +
-              '<label class="gnd-mini-field"><span>波形</span><select class="gnd-agg-wf" data-idx="' + idx + '">' +
-                '<option value="trapezoid"' + (a.waveform === 'trapezoid' ? ' selected' : '') + '>梯形开关脉冲</option>' +
-                '<option value="unit_ac"' + (a.waveform === 'unit_ac' ? ' selected' : '') + '>单位扫频 (平谱)</option>' +
-                '<option value="single_tone"' + (a.waveform === 'single_tone' ? ' selected' : '') + '>单频正弦</option>' +
+              '<label class="gnd-mini-field"><span>波形</span><select class="gnd-agg-wf" data-idx="' + idx + '" title="选择注入激励波形">' +
+                '<option value="trapezoid" title="梯形开关脉冲"' + (a.waveform === 'trapezoid' ? ' selected' : '') + '>梯形开关脉冲</option>' +
+                '<option value="unit_ac" title="单位扫频 (平谱)"' + (a.waveform === 'unit_ac' ? ' selected' : '') + '>单位扫频 (平谱)</option>' +
+                '<option value="single_tone" title="单频正弦"' + (a.waveform === 'single_tone' ? ' selected' : '') + '>单频正弦</option>' +
               '</select></label>' +
               '<label class="gnd-mini-field"><span>I_pk(A)</span><input type="number" step="0.05" min="0.005" class="gnd-agg-ipk" data-idx="' + idx + '" value="' + escapeHtml(a.current_peak_a) + '" /></label>' +
               '<label class="gnd-mini-field"><span>f_sw(MHz)</span><input type="number" step="0.5" min="0.01" class="gnd-agg-fsw" data-idx="' + idx + '" value="' + escapeHtml(a.fundamental_mhz) + '" /></label>' +
@@ -364,7 +369,7 @@
             return (
               '<div class="gnd-port-card' + (hasOvr ? ' is-modified' : '') + '">' +
                 '<div class="gnd-port-head">' +
-                  '<span class="gnd-port-name mono">' + escapeHtml(c.refdes + ' (' + (c.value || (fmtNum(c.capacitance_nf, 1) + ' nF')) + ')') + '</span>' +
+                  '<span class="gnd-port-name mono" title="' + escapeHtml(c.refdes + ' (' + (c.value || (fmtNum(c.capacitance_nf, 1) + ' nF')) + ')') + '">' + escapeHtml(c.refdes + ' (' + (c.value || (fmtNum(c.capacitance_nf, 1) + ' nF')) + ')') + '</span>' +
                   '<span class="gnd-port-kind mono" data-term="srf" tabindex="0">SRF ' + fmtNum(c.srf_mhz, 1) + ' MHz</span>' +
                 '</div>' +
                 '<div class="gnd-port-meta mono">' +
@@ -637,9 +642,11 @@
         }
         gndState.mapLayer = pick;
       }
-      sel.innerHTML = layers.map((ln) =>
-        '<option value="' + escapeHtml(ln) + '"' + (ln === gndState.mapLayer ? ' selected' : '') + '>' + escapeHtml(formatLayerDisplay(ln)) + '</option>'
-      ).join('');
+      sel.innerHTML = layers.map((ln) => {
+        const disp = formatLayerDisplay(ln);
+        return '<option value="' + escapeHtml(ln) + '" title="' + escapeHtml(disp) + '"' + (ln === gndState.mapLayer ? ' selected' : '') + '>' + escapeHtml(disp) + '</option>';
+      }).join('');
+      sel.title = gndState.mapLayer ? formatLayerDisplay(gndState.mapLayer) : '选择 GND 铜层';
     }
 
     let engine = null;
@@ -687,13 +694,18 @@
 
     function updateText(id, value) {
       const element = $(id);
+      if (!element) return;
       if (element.textContent !== value) element.textContent = value;
+      if (element.title !== value) element.title = value;
     }
 
     function syncFrequencyList(freqs, pos) {
       if (frequencyAxis !== freqs) {
         frequencyAxis = freqs;
-        const options = freqs.map((f, i) => '<option value="' + i + '">' + formatFreqFull(f) + '</option>').join('');
+        const options = freqs.map((f, i) => {
+          const lbl = formatFreqFull(f);
+          return '<option value="' + i + '" title="' + escapeHtml(lbl) + '">' + escapeHtml(lbl) + '</option>';
+        }).join('');
         for (const id of ['gndFrequencyList', 'gndSweepStart', 'gndSweepEnd']) $(id).innerHTML = options;
         $('gndSweepEnd').selectedIndex = freqs.length - 1;
       }
@@ -808,29 +820,67 @@
       scheduleField();
     }
 
+    function resolveFieldDisplayUnit(maxAbs, voltage) {
+      const a = Math.abs(Number(maxAbs) || 0);
+      if (voltage) {
+        if (a >= 1000) return { scale: 1e-3, unit: 'V/A' };
+        if (a > 0 && a < 0.01) return { scale: 1e3, unit: 'µV/A' };
+        return { scale: 1, unit: 'mV/A' };
+      }
+      if (a >= 1000) return { scale: 1e-3, unit: 'kA/mm²' };
+      if (a > 0 && a < 0.01) return { scale: 1e3, unit: 'mA/mm²' };
+      return { scale: 1, unit: 'A/mm²' };
+    }
+
+    function formatColorbarTick(scaledVal) {
+      const n = Number(scaledVal);
+      if (!Number.isFinite(n)) return '—';
+      const a = Math.abs(n);
+      if (a < 1e-12) return '0';
+      let digits;
+      if (a >= 100) digits = 0;
+      else if (a >= 10) digits = 1;
+      else if (a >= 1) digits = 2;
+      else if (a >= 0.01) digits = 3;
+      else digits = 4;
+      const fixed = n.toFixed(digits);
+      if (digits === 0) return fixed === '-0' ? '0' : fixed;
+      const trimmed = fixed.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+      return trimmed === '-0' ? '0' : trimmed;
+    }
+
     function drawLegend(field, range, voltage) {
       const { min, max, logScale } = range;
-      const unit = voltage ? 'mV/A' : 'A/mm²';
+      const maxAbs = Math.max(Math.abs(min), Math.abs(max), Math.abs(field.peak || 0));
+      const { scale, unit } = resolveFieldDisplayUnit(maxAbs, voltage);
       const name = (field.delta ? 'Δ' : '') + (voltage ? '|V|' : '|J|');
       $('gndColorKey').hidden = false;
-      $('gndPlotPeak').textContent = (field.delta ? '最大绝对差 ' : '峰值 ') + field.peak.toPrecision(4) + ' ' + unit;
-      const key = [name, min, max, logScale, !!lockedRange].join('/');
+      const peakText = (field.delta ? '最大绝对差 ' : '峰值 ') + formatColorbarTick((field.peak || 0) * scale) + ' ' + unit;
+      updateText('gndPlotPeak', peakText);
+      const key = [name, min, max, logScale, !!lockedRange, unit].join('/');
       if (key === legendKey) return;
       legendKey = key;
       updateText('gndMapScale', name + ' [' + unit + ']');
-      updateText('gndScaleType', (logScale ? '对数' : '线性') + (lockedRange ? '  ·  固定' : '  ·  自动'));
+      updateText('gndScaleType', (logScale ? '对数' : '线性') + (lockedRange ? ' · 固定' : ' · 自动'));
       const bar = $('gndScaleBar');
-      const stops = [];
-      for (let i = 0; i <= 16; i++) {
-        const t = 1 - i / 16;
+      const tickIntervals = 6;
+      while (bar.children.length > tickIntervals + 1) bar.lastElementChild.remove();
+      for (let i = 0; i <= tickIntervals; i++) {
+        const t = 1 - i / tickIntervals;
         const value = PcbCanvasEngine.levelAt(min, max, logScale, t);
         if (!bar.children[i]) {
           const tick = document.createElement('span');
-          tick.style.top = (100 * i / 16) + '%';
           bar.appendChild(tick);
         }
-        const text = value === 0 ? '0' : value.toExponential(3);
-        if (bar.children[i].textContent !== text) bar.children[i].textContent = text;
+        const tickEl = bar.children[i];
+        tickEl.style.top = (100 * i / tickIntervals) + '%';
+        const text = formatColorbarTick(value * scale);
+        if (tickEl.textContent !== text) tickEl.textContent = text;
+        tickEl.title = text + ' ' + unit;
+      }
+      const stops = [];
+      for (let i = 0; i <= 16; i++) {
+        const t = 1 - i / 16;
         stops.push('rgb(' + field.ramp(t).join(',') + ')');
       }
       bar.style.background = 'linear-gradient(to bottom,' + stops.join(',') + ')';
@@ -1020,8 +1070,8 @@
         flow = null;
         $('gndPhase').textContent = '—';
         $('gndMapReadout').textContent = '—';
-        $('gndResultName').textContent = !state.boardToken ? '请先同步 PCB' : gndState.busy
-          ? '正在求解地回流场…' : res ? '本层没有回流场数据' : '请在端口与曲线中运行扫描';
+        updateText('gndResultName', !state.boardToken ? '请先同步 PCB' : gndState.busy
+          ? '正在求解地回流场…' : res ? '本层没有回流场数据' : '请在端口与曲线中运行扫描');
         $('gndColorKey').hidden = true;
         $('gndMapLegend').textContent = $('gndPlotPeak').textContent = '';
         $('btnGndSweep').disabled = $('gndPhaseAngle').disabled = $('btnGndMotion').disabled = true;
@@ -1128,8 +1178,11 @@
         if (probe.hidden) return;
         const coords = expanded ? '(' + pt.xMm.toFixed(2) + ', ' + pt.yMm.toFixed(2) + ') mm    ' : '';
         const delta = gndState.fieldView === 'delta';
+        const voltage = gndState.mapMode === 'v_mv';
+        const refMax = shownRange ? Math.max(Math.abs(shownRange.min), Math.abs(shownRange.max)) : Math.abs(pt.val);
+        const { scale, unit } = resolveFieldDisplayUnit(refMax, voltage);
         probe.textContent = coords + (delta ? 'Δ ' : '') + (delta && pt.val > 0 ? '+' : '')
-          + pt.val.toPrecision(4) + ' ' + pt.unit;
+          + formatColorbarTick(pt.val * scale) + ' ' + unit;
       });
       canvas.addEventListener('click', ev => {
         const pt = samplePcbViewport(fieldViewport, ev);
@@ -1230,10 +1283,12 @@
       if (!badge) return;
       if (!res || !Array.isArray(res.frequencies_hz) || res.frequencies_hz.length === 0) {
         badge.textContent = '游标: --';
+        badge.title = '当前同步游标频率';
         return;
       }
       const f = res.frequencies_hz[Math.max(0, Math.min(res.frequencies_hz.length - 1, gndState.cursorIndex))];
       badge.textContent = '游标 f0 = ' + formatFreqFull(f);
+      badge.title = badge.textContent;
     }
 
     function renderCurveCards() {
@@ -1260,7 +1315,9 @@
 
       const isSingle = gndState.viewMode !== 'grid' && gndState.viewMode !== 'matrix';
       const chartW = isSingle ? 860 : 500;
-      const chartH = isSingle ? 250 : 176;
+      const chartH = isSingle ? 250 : 224;
+      const dualH = isSingle ? 196 : 104;
+      const timeH = isSingle ? chartH : 186;
 
       // === Matrix & Findings View ===
       if (gndState.viewMode === 'matrix') {
@@ -1289,7 +1346,7 @@
               '<div class="gnd-finding-item sev-' + escapeHtml(f.severity_level || 'warn') + '">' +
                 '<div class="gnd-port-head">' +
                   severityBadgeHtml(f.severity_level) +
-                  '<span class="gnd-port-name">' + escapeHtml(f.title) + '</span>' +
+                  '<span class="gnd-port-name" title="' + escapeHtml(f.title) + '">' + escapeHtml(f.title) + '</span>' +
                   '<span class="mono">' + escapeHtml(f.measured + ' / ' + f.limit) + '</span>' +
                 '</div>' +
                 '<div class="gnd-port-meta">' + escapeHtml(f.explanation || '') + '</div>' +
@@ -1340,7 +1397,7 @@
         markers: freqMarkers,
         cursorIndex: gndState.cursorIndex,
         width: chartW,
-        height: gndState.group1Sub === 'dual' && !isSingle ? 132 : chartH,
+        height: gndState.group1Sub === 'dual' ? dualH : chartH,
         interactiveFreq: true,
       });
       const compChartHtml = GndCharts.render({
@@ -1356,7 +1413,7 @@
         markers: freqMarkers,
         cursorIndex: gndState.cursorIndex,
         width: chartW,
-        height: gndState.group1Sub === 'dual' && !isSingle ? 132 : chartH,
+        height: gndState.group1Sub === 'dual' ? dualH : chartH,
         interactiveFreq: true,
       });
 
@@ -1366,15 +1423,16 @@
             ? compChartHtml
             : '<div class="gnd-dual-stack">' + shareChartHtml + compChartHtml + '</div>');
 
+      const g1Title = '组1 · 各铜层/过孔回流分流占比 (%) & R/ωL/(ωC)⁻¹ 交越';
       const card1 =
         '<article class="gnd-curve-card is-core">' +
           '<div class="gnd-curve-head">' +
-            '<span class="gnd-curve-title">组1 · 各铜层/过孔回流分流占比 (%) &amp; R/ωL/(ωC)⁻¹ 交越</span>' +
+            '<span class="gnd-curve-title" title="' + escapeHtml(g1Title) + '">' + escapeHtml(g1Title) + '</span>' +
             '<div class="gnd-curve-actions">' +
-              '<button type="button" class="gnd-subtab' + (gndState.group1Sub === 'dual' ? ' active' : '') + '" data-g1sub="dual">双联</button>' +
-              '<button type="button" class="gnd-subtab' + (gndState.group1Sub === 'layers' ? ' active' : '') + '" data-g1sub="layers">分流%</button>' +
-              '<button type="button" class="gnd-subtab' + (gndState.group1Sub === 'components' ? ' active' : '') + '" data-g1sub="components">交越</button>' +
-              '<button type="button" class="btn btn-xs" data-focus-view="' + (gndState.viewMode === 'group1' ? 'grid' : 'group1') + '">' + (gndState.viewMode === 'group1' ? '还原' : '放大') + '</button>' +
+              '<button type="button" class="gnd-subtab' + (gndState.group1Sub === 'dual' ? ' active' : '') + '" data-g1sub="dual" title="同时显示分流占比与阻抗分量交越">双联</button>' +
+              '<button type="button" class="gnd-subtab' + (gndState.group1Sub === 'layers' ? ' active' : '') + '" data-g1sub="layers" title="仅显示各铜层/过孔回流分流占比 (%)">分流%</button>' +
+              '<button type="button" class="gnd-subtab' + (gndState.group1Sub === 'components' ? ' active' : '') + '" data-g1sub="components" title="仅显示 R(f) / ωL(f) / (ωC)⁻¹ 交越曲线">交越</button>' +
+              '<button type="button" class="btn btn-xs" data-focus-view="' + (gndState.viewMode === 'group1' ? 'grid' : 'group1') + '" title="' + (gndState.viewMode === 'group1' ? '返回四组联动视图' : '放大查看组1曲线') + '">' + (gndState.viewMode === 'group1' ? '还原' : '放大') + '</button>' +
             '</div>' +
           '</div>' +
           '<div class="gnd-curve-body">' + g1Body + '</div>' +
@@ -1400,12 +1458,13 @@
           });
         }
       }
+      const g2Title = '组2 · 端口自阻抗 |Z11(f)| 与跨端转移阻抗 |Z21(f)| 谐振谱';
       const card2 =
         '<article class="gnd-curve-card">' +
           '<div class="gnd-curve-head">' +
-            '<span class="gnd-curve-title">组2 · ' + EDS.TermText('z11', '端口自阻抗 |Z11(f)|') + ' 与' + EDS.TermText('z21', '跨端转移阻抗 |Z21(f)|') + ' 谐振谱</span>' +
+            '<span class="gnd-curve-title" title="' + escapeHtml(g2Title) + '">组2 · ' + EDS.TermText('z11', '端口自阻抗 |Z11(f)|') + ' 与' + EDS.TermText('z21', '跨端转移阻抗 |Z21(f)|') + ' 谐振谱</span>' +
             '<div class="gnd-curve-actions">' +
-              '<button type="button" class="btn btn-xs" data-focus-view="' + (gndState.viewMode === 'group2' ? 'grid' : 'group2') + '">' + (gndState.viewMode === 'group2' ? '还原' : '放大') + '</button>' +
+              '<button type="button" class="btn btn-xs" data-focus-view="' + (gndState.viewMode === 'group2' ? 'grid' : 'group2') + '" title="' + (gndState.viewMode === 'group2' ? '返回四组联动视图' : '放大查看组2曲线') + '">' + (gndState.viewMode === 'group2' ? '还原' : '放大') + '</button>' +
             '</div>' +
           '</div>' +
           '<div class="gnd-curve-body">' +
@@ -1439,12 +1498,12 @@
       const wave = waves[gndState.waveIndex] || waves[0];
       const sub3 = !wave && gndState.group3Sub === 'time' ? 'spectrum' : gndState.group3Sub;
       const g3Html = sub3 === 'time'
-        ? '<select aria-label="地弹波形端口对" id="gndWavePair">' +
-          waves.map((w, i) => '<option value="' + i + '"' + (w === wave ? ' selected' : '') + '>' + escapeHtml(w.label) + '</option>').join('') +
+        ? '<select aria-label="地弹波形端口对" id="gndWavePair" class="gnd-wave-select" title="' + escapeHtml(wave.label || '地弹波形端口对') + '">' +
+          waves.map((w, i) => '<option value="' + i + '" title="' + escapeHtml(w.label) + '"' + (w === wave ? ' selected' : '') + '>' + escapeHtml(w.label) + '</option>').join('') +
           '</select>' + GndCharts.render({
             chartId: 'gnd_bounce_time', ariaLabel: '单周期带限地弹波形',
             xValues: wave.time_ns, xScale: 'linear', xFormat: 'num', xUnit: '时间 (ns)',
-            yScale: 'linear', yUnit: 'mV', width: chartW, height: chartH, interactiveFreq: false,
+            yScale: 'linear', yUnit: 'mV', width: chartW, height: timeH, interactiveFreq: false,
             cursorIndex: wave.time_ns.indexOf(wave.peak_time_ns),
             series: [{ id: 'v_bounce', label: '峰值处地弹', values: wave.v_bounce_mv }],
           }) + '<div class="gnd-port-meta mono">|峰值| ' + fmtNum(wave.peak_abs_mv, 3) +
@@ -1486,15 +1545,16 @@
             interactiveFreq: true,
           });
 
+      const g3Title = '组3 · 敏感端地弹（时域波形 / 感应地弹频谱 / 上升时间 t_r 扫描）';
       const card3 =
         '<article class="gnd-curve-card">' +
           '<div class="gnd-curve-head">' +
-            '<span class="gnd-curve-title">组3 · 敏感端地弹</span>' +
+            '<span class="gnd-curve-title" title="' + escapeHtml(g3Title) + '">组3 · 敏感端地弹</span>' +
             '<div class="gnd-curve-actions">' +
-              (wave ? '<button type="button" class="gnd-subtab' + (sub3 === 'time' ? ' active' : '') + '" data-g3sub="time">时域波形</button>' : '') +
-              '<button type="button" class="gnd-subtab' + (sub3 === 'spectrum' ? ' active' : '') + '" data-g3sub="spectrum">地弹频谱</button>' +
-              '<button type="button" class="gnd-subtab' + (gndState.group3Sub === 'tr_sweep' ? ' active' : '') + '" data-term="tr_sweep" data-g3sub="tr_sweep">t_r 扫描</button>' +
-              '<button type="button" class="btn btn-xs" data-focus-view="' + (gndState.viewMode === 'group3' ? 'grid' : 'group3') + '">' + (gndState.viewMode === 'group3' ? '还原' : '放大') + '</button>' +
+              (wave ? '<button type="button" class="gnd-subtab' + (sub3 === 'time' ? ' active' : '') + '" data-g3sub="time" title="查看单周期带限时域地弹波形">时域波形</button>' : '') +
+              '<button type="button" class="gnd-subtab' + (sub3 === 'spectrum' ? ' active' : '') + '" data-g3sub="spectrum" title="查看敏感端感应地弹频谱">地弹频谱</button>' +
+              '<button type="button" class="gnd-subtab' + (gndState.group3Sub === 'tr_sweep' ? ' active' : '') + '" data-term="tr_sweep" data-g3sub="tr_sweep" title="查看脉冲上升时间 t_r 敏感度扫描">t_r 扫描</button>' +
+              '<button type="button" class="btn btn-xs" data-focus-view="' + (gndState.viewMode === 'group3' ? 'grid' : 'group3') + '" title="' + (gndState.viewMode === 'group3' ? '返回四组联动视图' : '放大查看组3曲线') + '">' + (gndState.viewMode === 'group3' ? '还原' : '放大') + '</button>' +
             '</div>' +
           '</div>' +
           '<div class="gnd-curve-body">' + g3Html + '</div>' +
@@ -1505,14 +1565,15 @@
       const spSeries = gndState.group4Sub === 'current'
         ? (sp.current_density_series || [])
         : (sp.voltage_mv_series || []);
+      const g4Title = '组4 · 空间剖面 (' + (sp.path_label || '源→敏感端') + ')';
       const card4 =
         '<article class="gnd-curve-card">' +
           '<div class="gnd-curve-head">' +
-            '<span class="gnd-curve-title" title="' + escapeHtml(sp.path_label || '') + '">组4 · 空间剖面 (' + escapeHtml(sp.path_label || '源→敏感端') + ')</span>' +
+            '<span class="gnd-curve-title" title="' + escapeHtml(g4Title) + '">' + escapeHtml(g4Title) + '</span>' +
             '<div class="gnd-curve-actions">' +
-              '<button type="button" class="gnd-subtab' + (gndState.group4Sub === 'voltage' ? ' active' : '') + '" data-g4sub="voltage">地弹 |V(s)|</button>' +
-              '<button type="button" class="gnd-subtab' + (gndState.group4Sub === 'current' ? ' active' : '') + '" data-g4sub="current">电流 |J(s)|</button>' +
-              '<button type="button" class="btn btn-xs" data-focus-view="' + (gndState.viewMode === 'group4' ? 'grid' : 'group4') + '">' + (gndState.viewMode === 'group4' ? '还原' : '放大') + '</button>' +
+              '<button type="button" class="gnd-subtab' + (gndState.group4Sub === 'voltage' ? ' active' : '') + '" data-g4sub="voltage" title="沿路径查看地弹电位 |V(s)|">地弹 |V(s)|</button>' +
+              '<button type="button" class="gnd-subtab' + (gndState.group4Sub === 'current' ? ' active' : '') + '" data-g4sub="current" title="沿路径查看电流密度 |J(s)|">电流 |J(s)|</button>' +
+              '<button type="button" class="btn btn-xs" data-focus-view="' + (gndState.viewMode === 'group4' ? 'grid' : 'group4') + '" title="' + (gndState.viewMode === 'group4' ? '返回四组联动视图' : '放大查看组4曲线') + '">' + (gndState.viewMode === 'group4' ? '还原' : '放大') + '</button>' +
             '</div>' +
           '</div>' +
           '<div class="gnd-curve-body">' +
@@ -1790,6 +1851,7 @@
 
     function open(opts) {
       TopologyWorkbench.close();
+      if (typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench) SilkscreenWorkbench.close();
       const o = opts || {};
       const wasOpen = gndState.open;
       gndState.open = true;
@@ -1886,6 +1948,7 @@
       if ($('gndMapLayerSelect')) {
         $('gndMapLayerSelect').addEventListener('change', () => {
           gndState.mapLayer = $('gndMapLayerSelect').value;
+          $('gndMapLayerSelect').title = gndState.mapLayer ? formatLayerDisplay(gndState.mapLayer) : '选择 GND 铜层';
           scheduleField();
         });
       }
