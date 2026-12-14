@@ -5,7 +5,9 @@
 ---
 
 - [教程首页](README.md)
-- [网站与教程免责声明](disclaimer.md)
+- [网站与教程免责及授权声明](disclaimer.md)
+- [后端计算服务说明及合规免责声明](backend-disclaimer.md)
+- [遥测功能与零 PII 数据收集类目说明](telemetry-policy.md)
 
 ## 一、开始使用
 

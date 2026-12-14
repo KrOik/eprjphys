@@ -59,7 +59,14 @@ export default defineConfig({
           { text: '自动化与 FAQ', link: '/automation/cli-mcp-and-faq' },
         ],
       },
-      { text: '免责声明', link: '/disclaimer' },
+      {
+        text: '免责与声明',
+        items: [
+          { text: '网站与教程免责及授权声明', link: '/disclaimer' },
+          { text: '后端计算服务及其声明', link: '/backend-disclaimer' },
+          { text: '遥测与零 PII 数据收集说明', link: '/telemetry-policy' },
+        ],
+      },
     ],
 
     search: {
@@ -95,8 +102,8 @@ export default defineConfig({
 
     footer: {
       message:
-        '免责声明：本教程仅面向嘉立创 EDA（立创 EDA）及其附属产品正当教学使用，界面图片及附属产物权利归其公司、母公司及衍生产品所有；本站不含外链或隐藏注入，创作者无持续维护更新及受攻击实时防御义务，请访问者自行甄别 · <a href="/disclaimer">查看完整免责声明</a>',
-      copyright: 'EprjPhys 用户指南 · 按“现状（AS IS）”提供，保留对教程、声明与站点的随时变更权',
+        '免责与授权：非官方独立个人开发者教程，仅面向嘉立创 EDA（立创 EDA）及其附属产品正当教学引用（第三方界面与商标权利归各自权利人所有，原创文本遵循 CC BY-NC-SA 4.0）；不含商业暗链或恶意隐藏注入，无持续维护及受攻击实时防御义务，请自行甄别 · <a href="/disclaimer">网站免责及授权声明</a> · <a href="/backend-disclaimer">后端服务声明</a> · <a href="/telemetry-policy">遥测数据说明</a>',
+      copyright: 'EprjPhys 用户指南 · 按“现状（AS IS）”无偿提供，在法律允许范围内保留随时修订与关停权',
     },
 
     lastUpdated: {
@@ -116,7 +123,9 @@ export default defineConfig({
         items: [
           { text: '教程总览（README）', link: '/README' },
           { text: '70 篇完整目录（SUMMARY）', link: '/SUMMARY' },
-          { text: '网站与教程免责声明', link: '/disclaimer' },
+          { text: '网站与教程免责及授权声明', link: '/disclaimer' },
+          { text: '后端计算服务及其声明', link: '/backend-disclaimer' },
+          { text: '遥测与零 PII 数据收集说明', link: '/telemetry-policy' },
         ],
       },
       {
