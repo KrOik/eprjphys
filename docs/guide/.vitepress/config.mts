@@ -1,4 +1,5 @@
 import { defineConfig } from 'vitepress'
+import { buildLanding, hasLanding, landingDev } from './landing.mts'
 
 export default defineConfig({
   base: '/',
@@ -8,6 +9,9 @@ export default defineConfig({
   appearance: 'dark',
   lastUpdated: true,
   srcExclude: ['WRITING_GUIDE.md', '_template.md'],
+  rewrites: hasLanding ? { 'index.md': 'guide/index.md' } : {},
+  buildEnd: hasLanding ? buildLanding : undefined,
+  vite: { plugins: hasLanding ? [landingDev()] : [] },
 
   head: [
     ['link', { rel: 'icon', type: 'image/png', href: '/logo.png' }],
@@ -18,18 +22,17 @@ export default defineConfig({
   },
 
   ignoreDeadLinks: [
-    /feature-catalog/,
-    /src\/eprjphys\/naming\.py/,
     // _template.md 中的通用示例占位链接
     /^\.\/\.\.\/(README|SUMMARY)$/,
   ],
 
   themeConfig: {
     logo: '/logo.png',
+    logoLink: { link: '/', target: '_self' },
     siteTitle: 'EprjPhys 用户指南',
 
     nav: [
-      { text: '首页', link: '/' },
+      { text: '首页', link: '/', target: '_self' },
       { text: '快速上手', link: '/getting-started/quickstart' },
       { text: '全部目录', link: '/SUMMARY' },
       {
@@ -121,8 +124,9 @@ export default defineConfig({
         text: '指南入口',
         collapsed: false,
         items: [
+          ...(hasLanding ? [{ text: '指南首页', link: '/guide/' }] : []),
           { text: '教程总览（README）', link: '/README' },
-          { text: '70 篇完整目录（SUMMARY）', link: '/SUMMARY' },
+          { text: '71 篇完整目录（SUMMARY）', link: '/SUMMARY' },
           { text: '网站与教程免责及授权声明', link: '/disclaimer' },
           { text: '后端计算服务及其声明', link: '/backend-disclaimer' },
           { text: '遥测与零 PII 数据收集说明', link: '/telemetry-policy' },
@@ -136,6 +140,7 @@ export default defineConfig({
           { text: '1.2 插件安装、权限授权与 EDA 顶栏菜单', link: '/getting-started/install-and-menu' },
           { text: '1.3 快速上手：5 分钟完成首次物理预检', link: '/getting-started/quickstart' },
           { text: '1.4 全局快捷键与菜单入口速查', link: '/getting-started/shortcuts' },
+          { text: '1.5 精度实测：EprjPhys vs Ansys 2026 R1（SIwave + MAPDL）', link: '/getting-started/accuracy-and-ansys-benchmark' },
         ],
       },
       {

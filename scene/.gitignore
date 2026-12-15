@@ -1,0 +1,14 @@
+!index.html
+!style.css
+!package*.json
+!.gitignore
+node_modules/
+dist/
+Display.html
+preview.png
+preview-mobile.png
+preview-viewer*.png
+showcase.mp4
+EprjPhys-site.zip
+EprjPhys-artwork.zip
+

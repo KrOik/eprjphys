@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#e9e6df">
+  <meta name="description" content="EprjPhys 是嘉立创 EDA 专业版的 PCB 物理预检工具。在本机分析压降与温升、地回流和信号完整性，对照改版差异，完成投板前的硬件签核。">
+  <title>EprjPhys — PCB 物理预检与设计审查</title>
+  <link rel="icon" type="image/svg+xml" href="./media/mark.svg">
+  <link rel="preload" as="image" href="./media/boards/thermal.webp" fetchpriority="high">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6.4-6.5L19 12l-6.4 6.5"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m5.8 5.8 12.4 12.4m0-12.4L5.8 18.2"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M14 4h6v6m0-6-6 6M4 14v6h6m-6 0 6-6"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="book" viewBox="0 0 24 24"><path d="M12 6v14M2.5 5Q7 2 12 6q5-4 9.5-1v14Q17 16 12 20q-5-4-9.5-1Z"/></symbol>
+  </svg>
+
+  <div class="studio" aria-hidden="true">
+    <div class="sunlight"></div>
+    <svg id="contours" fill="none" stroke="currentColor" stroke-linejoin="round"><path/></svg>
+  </div>
+  <header class="masthead">
+    <h1><span class="brand"><i aria-hidden="true"></i>EprjPhys</span><span class="category">PCB 物理预检<span> · 嘉立创 EDA 专业版扩展</span></span></h1>
+    <div class="links">
+      <a class="guide-link" href="./getting-started/quickstart.html"><svg aria-hidden="true"><use href="#book"/></svg>快速上手</a>
+      <a class="repository" href="https://github.com/KrOik/eprjphys" target="_blank" rel="noopener noreferrer">GitHub<svg aria-hidden="true"><use href="#external"/></svg></a>
+      <a class="download" href="https://github.com/KrOik/eprjphys/releases" target="_blank" rel="noopener noreferrer" title="在 GitHub Releases 选择已发布的版本"><svg aria-hidden="true"><use href="#download"/></svg>立即下载</a>
+    </div>
+  </header>
+
+  <main id="display" class="glass" aria-roledescription="轮播图" aria-label="EprjPhys 的五项核心功能">
+    <i class="pin"></i><i class="pin"></i><i class="pin"></i><i class="pin"></i>
+    <div class="screen">
+      <div class="grid-paper" aria-hidden="true"></div>
+      <div class="slides" aria-live="polite" aria-atomic="false">
+        <article id="thermal" class="slide" aria-labelledby="thermal-name">
+          <div class="copy">
+            <div class="eyebrow"><span id="thermal-name">电热预检</span><small lang="en">Electrothermal</small></div>
+            <h2>打样之前，<br>看清板上热点。</h2>
+            <p>在本机计算 PCB 的压降与温升，<br>从全板热图定位到发热的走线和过孔。</p>
+          </div>
+          <figure class="art">
+            <img src="./media/boards/thermal.webp" alt="电热示意图，芯片上方的橙红色等温线展示温度分布" width="1240" height="1042" fetchpriority="high" draggable="false">
+            <figcaption><span>最高温度</span><b>35.8 <em>°C</em></b></figcaption>
+          </figure>
+          <template data-focus="0.5 0.22">
+            <img src="./media/screens/thermal.webp" width="1024" height="800" alt="+3V3 电热预检工作区，压降为 0.3 mV，最高温度为 35.8 °C">
+            <h3>+3V3 网络热点</h3>
+            <p>室温 25 °C、日常轻载 50 mA 时，最高温度为 35.8 °C（温升 +10.8 K）。检查器标出热点位置，并支持满载过载散热评估。</p>
+          </template>
+        </article>
+        <article id="return" class="slide" aria-labelledby="return-name" hidden>
+          <div class="copy">
+            <div class="eyebrow"><span id="return-name">地回流分析</span><small lang="en">Return path</small></div>
+            <h2>地孔加在哪，<br>回流更顺畅？</h2>
+            <p>沿铜层追踪回流，找出受干扰的引脚。<br>虚拟加孔后，对比回流路径和噪声。</p>
+          </div>
+          <figure class="art">
+            <img src="./media/boards/return.webp" alt="地回流示意图，两层电路板间用蓝色曲线表现电流回路" width="1240" height="1042" loading="lazy" draggable="false">
+            <figcaption><span>主谐振频率</span><b>300 <em>MHz</em></b></figcaption>
+          </figure>
+          <template data-focus="0.75 0.6">
+            <img src="./media/screens/return.webp" width="1024" height="657" alt="地回流扫描工作台，显示 300 MHz 下的电流密度分布与敏感端地弹">
+            <h3>300 MHz 主谐振峰</h3>
+            <p>Q1 注入 1 A 开关电流时，TP6 的峰值地弹为 71.29 mV。场图显示该频率下铜层的电流密度分布。</p>
+          </template>
+        </article>
+        <article id="signal" class="slide" aria-labelledby="signal-name" hidden>
+          <div class="copy">
+            <div class="eyebrow"><span id="signal-name">信号完整性</span><small lang="en">Signal integrity</small></div>
+            <h2>高速走线，<br>阻抗差多少？</h2>
+            <p>对照目标值检查单端与差分阻抗，<br>用 TDR 和统计眼图评估高速信号质量。</p>
+          </div>
+          <figure class="art">
+            <img src="./media/boards/signal.webp" alt="信号完整性示意图，紫色波形在芯片上方叠加成眼图" width="1240" height="1042" loading="lazy" draggable="false">
+            <figcaption><span>USB 差分阻抗</span><b>122.4 <em>Ω</em></b></figcaption>
+          </figure>
+          <template data-focus="0.29 0.86">
+            <img src="./media/screens/signal.webp" width="1024" height="657" alt="阻抗与差分表，USB_P 和 USB_N 的差分阻抗高于目标值 36%">
+            <h3>USB 差分对</h3>
+            <p>预估差分阻抗为 122.4 Ω，比 90 Ω 的目标值高 36%。可在表格中定位对应走线，查看线宽调整建议。</p>
+          </template>
+        </article>
+        <article id="review" class="slide" aria-labelledby="review-name" hidden>
+          <div class="copy">
+            <div class="eyebrow"><span id="review-name">版本对比</span><small lang="en">Design review</small></div>
+            <h2>两版之间，<br>改动在哪里？</h2>
+            <p>用卷帘对比两版 PCB 的走线和铺铜，<br>追溯压降变化对应的版图改动。</p>
+          </div>
+          <figure class="art">
+            <img src="./media/boards/review.webp" alt="版本对比示意图，红色和青色分别标出两版电路板的走线" width="1240" height="1042" loading="lazy" draggable="false">
+            <figcaption><span>设计变更</span><b>7 <em>项</em></b></figcaption>
+          </figure>
+          <template data-focus="0.4 0.46">
+            <img src="./media/screens/review.webp" width="1024" height="657" alt="审查工作区展示基线与目标版本的 7 项变更，当前选中 +3V3 铺铜">
+            <h3>+3V3 铺铜变更</h3>
+            <p>两版 PCB 共有 7 项变更。选中这处铺铜后，右侧可看到最大压降从 0.958 mV 降至 0.934 mV。</p>
+          </template>
+        </article>
+        <article id="signoff" class="slide" aria-labelledby="signoff-name" hidden>
+          <div class="copy">
+            <div class="eyebrow"><span id="signoff-name">硬件签核</span><small lang="en">Hardware sign-off</small></div>
+            <h2>投板之前，<br>把好最后一关。</h2>
+            <p>逐项核对网表、物理指标和项目规则，<br>定位阻断项，导出报告供团队复核。</p>
+          </div>
+          <figure class="art">
+            <img src="./media/boards/signoff.webp" alt="硬件签核示意图，绿色盾牌位于电路板中央" width="1240" height="1042" loading="lazy" draggable="false">
+            <figcaption><span>签核阶段</span><b>S0–S5</b></figcaption>
+          </figure>
+          <template data-focus="0.36 0.43">
+            <img src="./media/screens/signoff.webp" width="1024" height="800" alt="六阶段硬件签核已运行，S4 项目规则校验发现 81 项阻断违例">
+            <h3>S4 项目规则校验</h3>
+            <p>六个签核阶段均已执行，项目规则校验发现 81 项阻断违例。右侧检查器列出首个问题所在的网络、铜层和坐标。</p>
+          </template>
+        </article>
+      </div>
+      <button class="preview" aria-haspopup="dialog" aria-controls="viewer">
+        <img data-feature="thermal" src="./media/previews/thermal.webp" alt="放大电热预检软件界面" width="396" height="309" draggable="false">
+        <img data-feature="return" src="./media/previews/return.webp" alt="放大地回流分析软件界面" width="396" height="254" draggable="false" loading="lazy" hidden>
+        <img data-feature="signal" src="./media/previews/signal.webp" alt="放大信号完整性软件界面" width="396" height="254" draggable="false" loading="lazy" hidden>
+        <img data-feature="review" src="./media/previews/review.webp" alt="放大版本对比软件界面" width="396" height="254" draggable="false" loading="lazy" hidden>
+        <img data-feature="signoff" src="./media/previews/signoff.webp" alt="放大硬件签核软件界面" width="396" height="309" draggable="false" loading="lazy" hidden>
+        <svg aria-hidden="true"><use href="#expand"/></svg>
+      </button>
+      <div class="transport">
+        <div class="count" aria-hidden="true"><b>01</b><span>/</span>05</div>
+        <button class="round back" aria-label="上一项功能"><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+        <button class="round forward" aria-label="下一项功能"><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+      </div>
+    </div>
+  </main>
+
+  <footer class="controls">
+    <nav aria-label="选择功能">
+      <button data-slide="thermal" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 13.7V5a3.5 3.5 0 1 0-7 0v8.7a5 5 0 1 0 7 0Z"/><path d="M11 8v9m7-12h3m-3 4h2m-2 4h3"/><circle cx="11" cy="17.2" r="1.55" fill="currentColor"/></svg>电热预检</button>
+      <button data-slide="return" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8V7a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3v-1m-3 3 3-3 3 3"/><circle cx="5" cy="10" r="2"/><path d="M11 9h3m-3 4h3"/></svg>地回流</button>
+      <button data-slide="signal" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 12h5l3-9 5 18 3-9h6"/></svg>信号完整性</button>
+      <button data-slide="review" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4m6 0h4a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-4M12 2v20M7 9v6m10-6v6"/></svg>版本对比</button>
+      <button data-slide="signoff" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c2 1.4 5 2.5 8 3v6c0 5-3.5 9-8 11-4.5-2-8-6-8-11V5c3-.5 6-1.6 8-3Z"/><path d="m8.3 11.9 2.5 2.5 5-5"/></svg>硬件签核</button>
+    </nav>
+    <span class="hint" aria-hidden="true"><i></i>滚动切换</span>
+  </footer>
+  <div class="glove" aria-hidden="true"><canvas id="hand"></canvas></div>
+
+  <dialog id="viewer" aria-labelledby="viewer-title">
+    <header>
+      <h2 id="viewer-title"></h2>
+      <button class="round zoom" aria-label="放大截图" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5.2 5.2M7.5 10.5h6"/><path class="plus" d="M10.5 7.5v6"/></svg>
+      </button>
+      <button class="round close" aria-label="关闭界面预览" autofocus><svg aria-hidden="true"><use href="#close"/></svg></button>
+    </header>
+    <button class="photo" aria-label="放大查看截图" aria-pressed="false"></button>
+    <section class="caption" aria-labelledby="viewer-topic"></section>
+  </dialog>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

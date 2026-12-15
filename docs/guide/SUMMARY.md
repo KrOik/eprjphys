@@ -1,6 +1,6 @@
 # EprjPhys 教程目录（SUMMARY）
 
-> 本目录对标嘉立创 EDA 专业版官方教程站（`prodocs.lceda.cn`）字典式结构，按**一功能 / 一页签 / 一弹窗一专页**精细拆分为 **70 篇独立专页**，覆盖 EprjPhys 全部 9 大顶层页面（`Alt+1` – `Alt+9`）、40 个页面内子视图、10 个独立弹窗/抽屉与全部数据表及控件，可直接作为 VitePress / MkDocs / Docsify / GitBook 的左侧导航树使用。全部章节均基于**立创·DAPLINK仿真下载器**开发板实操与标注截图编写。
+> 本目录对标嘉立创 EDA 专业版官方教程站（`prodocs.lceda.cn`）字典式结构，按**一功能 / 一页签 / 一弹窗一专页**精细拆分为 **71 篇独立专页**，覆盖 EprjPhys 全部 9 大顶层页面（`Alt+1` – `Alt+9`）、40 个页面内子视图、10 个独立弹窗/抽屉与商业求解器精度对标，可直接作为 VitePress / MkDocs / Docsify / GitBook 的左侧导航树使用。全部章节均基于**立创·DAPLINK仿真下载器**开发板实操与标注截图编写。
 
 ---
 
@@ -15,6 +15,7 @@
 - [1.2 插件安装、权限授权与 EDA 顶栏菜单](getting-started/install-and-menu.md)
 - [1.3 快速上手：5 分钟完成首次物理预检](getting-started/quickstart.md)
 - [1.4 全局快捷键与菜单入口速查](getting-started/shortcuts.md)
+- [1.5 精度实测：EprjPhys vs Ansys 2026 R1（SIwave + MAPDL）](getting-started/accuracy-and-ansys-benchmark.md)
 
 ## 二、主界面、工程连接与基础配置
 

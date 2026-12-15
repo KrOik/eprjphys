@@ -62,7 +62,23 @@
 
 ## 结果解读与导出联动
 
-![顶部网络/电压/电流参数栏与「同步并检查」前置复核区特写](../assets/signal-integrity/study-sparam-spice-step-result.png)
+### 实战数据解读：立创·DAPLINK 仿真下载器 B 回算偏差实测与 `R19` 缺值排错
+
+在 **「立创·DAPLINK仿真下载器B」** 上选择 `全部受控线` 点击 **「下载 S 参数与 SPICE」**，系统自动完成打包下载 `channels.zip`，并输出回算精度验证表：
+
+| 网络 | 回算偏差 dB | 预算 | 新手工程解读 |
+| --- | --- | --- | --- |
+| **`SELF_SWCLK`** | **`0.01 dB`** | **`通过`** | 无源 SPICE 等效电路与原始 S 参数在全频段内最大误差仅 `0.01 dB`，几乎无损还原 |
+| **`T_SWCLK`** | **`0.08 dB`** | **`通过`** | 误差仅 `0.08 dB`，可直接 `.include` 导入 LTspice / HSPICE 做时域瞬态联仿 |
+
+![立创·DAPLINK 仿真下载器 B「下载 S 参数与 SPICE」回算偏差实拍图（0.01 dB / 0.08 dB，全部通过）](../assets/signal-integrity/study-sparam-spice-step-live.png)
+*图：DAPLINK B 实拍「下载 S 参数与 SPICE」回算偏差表，`SELF_SWCLK`（`0.01 dB`）与 `T_SWCLK`（`0.08 dB`）均通过精度预算并成功下载 `channels.zip`。*
+
+> [!WARNING]
+> **单独导出 `USB_P / USB_N` 提示缺少串联电阻怎么办？**  
+> 如果在 **「网络」** 下拉框单独选中 `USB_P / USB_N` 导出时弹出 **`Missing series resistance R19`** 精准错误提示，说明 USB 通道上的串联匹配电阻 **`R19`** 缺少具体阻值属性。请先在嘉立创 EDA 中给 `R19`（及配对电阻）补填规范阻值（如 **`22Ω`** / **`27Ω`** 或 **`0Ω`**），点击 **「同步并检查」** 后再重新导出 `channels.zip`。
+
+![单独导出 USB 通道缺阻值时透传真实后端错因（Missing series resistance R19）实拍](../assets/signal-integrity/v2-si-sparam-err-detail.png)
 
 - **与外部仿真器的衔接**：
   - 在 **频域/眼图仿真器**（如 ADS、Simbeor）中，直接调用 `channels.zip` 内的 Touchstone 文件即可获得零综合误差的频域响应。
