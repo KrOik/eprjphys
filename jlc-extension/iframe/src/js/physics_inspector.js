@@ -89,6 +89,10 @@
     const errCnt = findings.filter((f) => normalizeSeverity(f.severity_level) === 'error').length;
     const warnCnt = findings.filter((f) => normalizeSeverity(f.severity_level) === 'warn').length;
     const total = errCnt + warnCnt;
+    if (!total && state.analysisProgress) {
+      badge.style.display = 'none';
+      return;
+    }
     badge.style.display = 'inline-flex';
     badge.textContent = String(total);
     badge.className = 'tab-count ' + (errCnt > 0 ? 'err' : warnCnt > 0 ? 'warn' : 'ok');
@@ -257,7 +261,8 @@
     const countEl = $('patchSelCount');
     if (countEl) countEl.textContent = String(previewCount);
     const btnTx = $('btnApplyTransaction');
-    if (btnTx) btnTx.disabled = state.txRunning || nativeCount === 0 || Boolean(state.patchApplyConfirmPending);
+    if (btnTx) btnTx.disabled = Boolean(state.analysisProgress) || state.txRunning ||
+      nativeCount === 0 || Boolean(state.patchApplyConfirmPending);
     const btnStudy = $('btnDcViaStudy');
     if (btnStudy) btnStudy.disabled = state.txRunning || state.dcViaStudyRunning ||
       previewCount === 0;
@@ -282,8 +287,9 @@
     }
 
     const rawRows = rep.rails.slice();
-    if (rawRows.length === 0) {
-      body.innerHTML = '<div class="empty">当前工程未检测到可分析的电源轨。</div>';
+    if (rawRows.length === 0 && !state.railScanRunning) {
+      body.innerHTML = '<div class="empty">' +
+        (rep.incomplete ? '扫描已停止，尚无完整结果。' : '当前工程未检测到可分析的电源轨。') + '</div>';
       return;
     }
 
@@ -320,7 +326,8 @@
       '</div>';
 
     body.innerHTML =
-      metaBar +
+      (rep.incomplete ? '<div class="phy-stage-wait">扫描已中断，仅显示已完成的电源轨。</div>' : '') +
+      (rawRows.length ? metaBar : '') +
       '<table><thead><tr>' +
       '<th class="sortable" data-sort="rank"># ' + arrowFor('rank') + '</th>' +
       '<th class="sortable" data-sort="severity_score">状态' + arrowFor('severity_score') + '</th>' +
@@ -381,9 +388,10 @@
     });
 
     body.querySelectorAll('tr[data-rail-net]').forEach((tr) => {
-      tr.addEventListener('click', () => {
+      tr.addEventListener('click', async () => {
         const targetNet = tr.getAttribute('data-rail-net');
-        if (!targetNet) return;
+        if (!targetNet || state.txRunning) return;
+        const board = state.boardToken;
         switchRightTab('overview');
         if (typeof selectPhysicsRail === 'function') {
           return selectPhysicsRail(targetNet);
@@ -408,6 +416,14 @@
           syncRailInputs();
         }
         state.userPickedLayerNet = null;
+        // A second row click may arrive before the previous rail finished.
+        // Cancel only its detail job, not the independent all-rail scan.
+        const prior = state.analysisRun;
+        if (prior) {
+          prior.controller.abort();
+          await prior.finished;
+          if (board !== state.boardToken || sel?.value !== targetNet) return;
+        }
         handleAnalyze({ forceRefresh: false });
       });
     });

@@ -79,6 +79,7 @@
       victims: [],
       decaps: [],
       scanResult: null,
+      scanRun: null,
       cursorIndex: 0,
       mapLayer: '',
       userPickedLayer: false,
@@ -143,7 +144,7 @@
           const lvl = res.summary.health_level === 'error' ? 'fail' : 'warn';
           badge.textContent = String(cnt);
           badge.className = 'eds-rail-badge show ' + lvl;
-        } else if (res) {
+        } else if (res && !res.partial) {
           badge.textContent = '✓';
           badge.className = 'eds-rail-badge show pass';
         } else {
@@ -163,8 +164,10 @@
       const btnId = $('btnGndAutoIdentify');
       if (btnId) btnId.disabled = gndState.busy || !state.boardToken;
       const btnExp = $('btnGndExportCsv');
-      if (btnExp) btnExp.disabled = gndState.busy || !gndState.scanResult;
-      $('btnGndPlaceVia').disabled = gndState.busy || !gndState.scanResult;
+      const usable = gndState.scanResult && !gndState.scanResult.partial;
+      if (btnExp) btnExp.disabled = gndState.busy || !usable;
+      $('btnGndPlaceVia').disabled = gndState.busy || !usable;
+      if ($('gndNetSelect')) $('gndNetSelect').disabled = gndState.busy || !state.boardToken;
       scheduleField();
     }
 
@@ -237,6 +240,24 @@
         net: netName,
         source: res ? (res.cache_hit ? 'cache_memory' : 'computed') : 'none',
       };
+
+      if (res?.partial) {
+        // A peak among available samples is not yet a resonance diagnosis.
+        const label = res.stopped ? '未完成' : '计算中…';
+        const sampled = '已算 ' + res.frequencies_hz.length + ' 个频点';
+        const metric = (id, name, unit, value, subtext) => {
+          const el = $(id);
+          if (el) el.outerHTML = EDS.MetricAtom({
+            id, label: name, unit: value == null ? '' : unit, value, displayValue: value == null ? label : undefined,
+            digits: 2, compact: true, subtext, provenance: prov,
+          });
+        };
+        metric('gndKpiCrossover', '直流自阻', 'mΩ', s.z_dc_self_mohm, sampled);
+        metric('gndKpiResonance', '当前 |Z| 峰值', 'mΩ', s.z_peak_self_mohm, sampled);
+        metric('gndKpiTransferZ', '当前最大 |Z21|', 'mΩ', s.peak_gnd_transfer_z_mohm, sampled);
+        metric('gndKpiVictimNoise', '敏感端峰值地弹', 'mV', null, '等待完整频响');
+        return;
+      }
 
       const elCross = $('gndKpiCrossover');
       if (elCross) {
@@ -754,7 +775,7 @@
       scheduleField();
       renderPortList();
       try {
-        if (!gndState.scanResult || gndState.portsDirty) {
+        if (!gndState.scanResult || gndState.scanResult.partial || gndState.portsDirty) {
           const scan = await runScan({ keepTrial: true, perfGuard: guard });
           if (!scan || version !== gndState.previewVersion) return null;
         }
@@ -1774,6 +1795,13 @@
       if ($('gndModelTag')) {
         $('gndModelTag').textContent = '2.5D R(f)+jωL+jωC · DC~' + fmaxMhz + ' MHz';
       }
+      const waiting = res?.partial ? '<div class="phy-stage-wait">' +
+        (res.stopped ? '扫描已停止，仅显示已完成的频点。' : '计算中… 完整频响就绪后自动补全。') + '</div>' : '';
+      if (res?.partial && (res.frequencies_hz.length < 2 || gndState.viewMode === 'matrix')) {
+        updateCursorBadge();
+        host.innerHTML = waiting;
+        return;
+      }
       if (!res || !res.curves) {
         host.innerHTML = EDS.EmptyState({
           title: state.boardToken ? '已就绪，点击右上角「运行频域与噪声扫描」' : '尚未加载 PCB 板卡',
@@ -1860,7 +1888,7 @@
       const shareSeries = (ls.layer_series || []).concat((ls.shunt_series || []).filter((s) =>
         Array.isArray(s.values) && s.values.some((v) => Number(v) > 0.1)
       ));
-      const shareChartHtml = GndCharts.render({
+      const shareChartHtml = waiting || GndCharts.render({
         chartId: 'gnd_layer_share',
         ariaLabel: '各 GND 铜层与过孔去耦回流分流占比曲线',
         xValues: freqs,
@@ -1976,7 +2004,7 @@
       const waves = (res.time_domain && res.time_domain.waveforms) || [];
       const wave = waves[gndState.waveIndex] || waves[0];
       const sub3 = !wave && gndState.group3Sub === 'time' ? 'spectrum' : gndState.group3Sub;
-      const g3Html = sub3 === 'time'
+      const g3Html = waiting ? waiting : sub3 === 'time'
         ? '<select aria-label="地弹波形端口对" id="gndWavePair" class="gnd-wave-select" title="' + escapeHtml(wave.label || '地弹波形端口对') + '">' +
           waves.map((w, i) => '<option value="' + i + '" title="' + escapeHtml(w.label) + '"' + (w === wave ? ' selected' : '') + '>' + escapeHtml(w.label) + '</option>').join('') +
           '</select>' + GndCharts.render({
@@ -2056,7 +2084,7 @@
             '</div>' +
           '</div>' +
           '<div class="gnd-curve-body">' +
-            GndCharts.render({
+            (waiting || GndCharts.render({
               chartId: 'gnd_spatial_prof',
               ariaLabel: '沿地回流路径空间电位与电流密度剖面曲线',
               xValues: sp.distances_mm || [],
@@ -2070,7 +2098,7 @@
               width: chartW,
               height: chartH,
               interactiveFreq: false,
-            }) +
+            })) +
           '</div>' +
         '</article>';
 
@@ -2117,6 +2145,7 @@
       sweep = null;
       position = null;
       gndState.cursorIndex = Math.max(0, Math.min(res.frequencies_hz.length - 1, Number(idx) || 0));
+      if (gndState.scanRun) gndState.scanRun.pinnedHz = res.frequencies_hz[gndState.cursorIndex];
       renderReturnPreviewStrip();
       renderCurveCards();
       scheduleField();
@@ -2190,14 +2219,99 @@
       }
     }
 
+    function renderMeshInfo(grid, cacheHit) {
+      if (!$('gndMeshInfo') || !grid) return;
+      $('gndMeshInfo').textContent =
+        '网格 dx=' + fmtNum(grid.dx_mm, 2) + ' mm · GND ' + grid.active_gnd_cells +
+        ' 格 · 腔体 ' + grid.active_cavity_cells + ' 格' + (cacheHit ? ' (缓存)' : '');
+    }
+
+    // Adaptive anchors and parallel bands may arrive in any order. Rebuild
+    // aligned, sorted columns from unique frequencies, not array offsets.
+    function mergeFrequencyBatch(run, batch) {
+      const fields = ['z_self_loop_mohm', 'r_eff_mohm', 'xl_mohm', 'xc_mohm', 'peak_transfer_mohm'];
+      (batch.frequencies_hz || []).forEach((hz, i) => {
+        if (!Number.isFinite(hz) || hz < 0) return;
+        const row = run.points.get(hz) || {};
+        for (const key of fields) {
+          if (Array.isArray(batch[key])) row[key] = batch[key][i];
+        }
+        run.points.set(hz, row);
+      });
+      const hz = Array.from(run.points.keys()).sort((a, b) => a - b);
+      const column = (key) => hz.map((f) => run.points.get(f)[key]);
+      const zSelf = column('z_self_loop_mohm');
+      const transfer = column('peak_transfer_mohm');
+      const peak = (values) => values.reduce((best, n) =>
+        Number.isFinite(n) && (best == null || n > best) ? n : best, null);
+      run.done = Math.max(run.done, batch.completed_freqs || hz.length);
+      run.total = Math.max(run.done, batch.total_freqs || run.total);
+      return {
+        partial: true, grid: run.grid, gnd_net: run.net, frequencies_hz: hz,
+        summary: {
+          z_dc_self_mohm: run.points.get(0)?.z_self_loop_mohm,
+          z_peak_self_mohm: peak(zSelf), peak_gnd_transfer_z_mohm: peak(transfer),
+        },
+        curves: {
+          impedance_components: { series: [
+            { id: 'r_eff', label: 'R(f)', values: column('r_eff_mohm') },
+            { id: 'xl', label: 'ωL', values: column('xl_mohm') },
+            { id: 'xc', label: '1/(ωC)', values: column('xc_mohm') },
+          ] },
+          transfer_z: { series: [
+            { id: 'self_loop', label: '|Z_loop|', values_mohm: zSelf },
+            { id: 'peak_transfer', label: '最大 |Z21|', values_mohm: transfer },
+          ] },
+        },
+      };
+    }
+
+    function showScanProgress(run, progress) {
+      ProgressiveRunner.paint($('gndProgressiveBar'), progress, {
+        label: '频点扫描 ' + run.done + ' / ' + run.total, count: '',
+        onCancel: () => run.controller.abort(),
+      });
+    }
+
+    function applyScanDelta(run, delta, progress) {
+      const patch = delta.patch || {};
+      if (delta.item_key === 'gnd_scan_full') {
+        run.result = patch;
+        return;
+      }
+      if (delta.item_key === 'mesh_ports') {
+        run.grid = patch.grid || patch;
+        run.net = patch.gnd_net || run.net;
+        run.total = patch.frequencies_hz?.length || run.total;
+        renderMeshInfo(run.grid, false);
+      } else if (delta.item_key !== 'freq_batch') return;
+      if (!run.previewStarted) {
+        run.previewStarted = true;
+        sweep = position = null;
+        gndState.returnStudyResult = null;
+        renderReturnPreviewStrip();
+      }
+      const partial = mergeFrequencyBatch(run, delta.item_key === 'freq_batch' ? patch : {});
+      gndState.scanResult = partial;
+      gndState.cursorIndex = Math.max(0, partial.frequencies_hz.indexOf(run.pinnedHz));
+      showScanProgress(run, progress);
+      renderKpis();
+      renderCurveCards();
+      updateRailState();
+      scheduleField();
+    }
+
     async function runScan(opts) {
+      if (gndState.scanRun) return null;
       const o = opts || {};
       if (!state.boardToken) {
         showBanner('请先在「物理」工作空间读取当前 PCB。', 'warn');
         return null;
       }
-      if (!gndState.ident || gndState.identifiedToken !== state.boardToken) {
-        await runAutoIdentify({ resetNet: true, autoScan: false });
+      const board = state.boardToken;
+      if (!gndState.ident || gndState.identifiedToken !== board) {
+        const identified = await runAutoIdentify({ resetNet: true, autoScan: false });
+        if (!identified || board !== state.boardToken) return null;
       }
       const guard = o.perfGuard || await PerformanceGuard.confirmBeforeSolve({
         taskLabel: '铜层 GND 频域与噪声扫描',
@@ -2205,18 +2319,34 @@
         triggerSource: o.triggerSource || 'manual',
         onResume: () => runScan(Object.assign({}, o, { triggerSource: 'manual', perfGuard: undefined })),
       });
-      if (!guard.allowed) return null;
+      if (!guard.allowed || gndState.scanRun || board !== state.boardToken) return null;
       const endPerfTask = o.perfGuard ? () => {} : PerformanceGuard.beginPerfTask(guard);
+      const body = { ...scanParams(), force_refresh: Boolean(o.forceRefresh) };
+      const run = {
+        controller: new AbortController(), boardToken: body.board_token, net: body.gnd_net,
+        points: new Map(), total: body.n_points, done: 0, result: null,
+      };
+      gndState.scanRun = run;
+      const current = () => gndState.scanRun === run && state.boardToken === run.boardToken;
       setBusy(true, guard.performanceMode ? '性能模式 · 2.5D 频域扫描中…' : '2.5D 频域扫描中…');
       try {
-        const body = PerformanceGuard.applyPayload({ ...scanParams(), force_refresh: Boolean(o.forceRefresh) }, guard);
-        const data = await bridgeRequest(
-          '/api/v1/gnd-return/scan',
-          'POST',
-          body,
-          PerformanceGuard.mergeRequestOptions({ timeoutMs: 60000 }, guard)
-        );
-        if (body.board_token !== state.boardToken) return null;
+        showScanProgress(run, { percent: 0 });
+        await ProgressiveRunner.run({
+          endpoint: '/api/v1/gnd-return/scan', payload: body, guard, timeoutMs: 60000,
+          signal: run.controller.signal,
+          onProgress(progress) {
+            if (current()) showScanProgress(run, progress);
+          },
+          onDelta(delta, progress) {
+            if (current()) applyScanDelta(run, delta, progress);
+          },
+          onDone(result, { fromDirect }) {
+            if (current()) run.result = fromDirect ? result : { ...run.result, ...result };
+          },
+        });
+        if (!current()) return null;
+        const data = run.result;
+        if (!data?.curves || !Array.isArray(data.frequencies_hz)) throw new Error('未收到完整的频率响应');
         if (!o.keepTrial) resetReturnStudyPreview();
         sweep = null;
         position = null;
@@ -2224,28 +2354,37 @@
         const waves = (data.time_domain && data.time_domain.waveforms) || [];
         gndState.waveIndex = waves.reduce((best, w, i) => w.peak_abs_mv > waves[best].peak_abs_mv ? i : best, 0);
         gndState.portsDirty = false;
-        gndState.cursorIndex = (data.markers && data.markers.default_cursor_index != null)
-          ? Number(data.markers.default_cursor_index)
-          : 0;
-        if ($('gndMeshInfo') && data.grid) {
-          $('gndMeshInfo').textContent =
-            '网格 dx=' + fmtNum(data.grid.dx_mm, 2) + ' mm · GND ' + data.grid.active_gnd_cells +
-            ' 格 · 腔体 ' + data.grid.active_cavity_cells + ' 格' + (data.cache_hit ? ' (缓存)' : '');
-        }
+        const pinned = data.frequencies_hz.indexOf(run.pinnedHz);
+        gndState.cursorIndex = pinned >= 0 ? pinned : Number(data.markers?.default_cursor_index || 0);
+        renderMeshInfo(data.grid, data.cache_hit);
         renderAll();
         return data;
       } catch (err) {
-        showErrorBanner(err, '铜层 GND 频域与噪声扫描失败');
+        if (!current()) return null;
+        if (gndState.scanResult?.partial) {
+          gndState.scanResult.stopped = true;
+          renderKpis();
+          renderCurveCards();
+        }
+        if (err.cancelled || run.controller.signal.aborted) {
+          showBanner(run.points.size ? '已停止扫描，已完成频点的曲线仍可查看。' : '已停止频域扫描。', 'info');
+        } else {
+          showErrorBanner(err, '铜层 GND 频域与噪声扫描失败');
+        }
         return null;
       } finally {
         endPerfTask();
-        setBusy(false);
+        if (gndState.scanRun === run) {
+          gndState.scanRun = null;
+          ProgressiveRunner.paint($('gndProgressiveBar'), null);
+          setBusy(false);
+        }
       }
     }
 
     function exportCsv() {
       const res = gndState.scanResult;
-      if (!res || !Array.isArray(res.frequencies_hz)) return;
+      if (!res || res.partial || !Array.isArray(res.frequencies_hz)) return;
       const waves = (res.time_domain && res.time_domain.waveforms) || [];
       if (gndState.group3Sub === 'time' && gndState.viewMode === 'group3' && waves.length) {
         const wave = waves[gndState.waveIndex] || waves[0];
@@ -2513,6 +2652,9 @@
 
       // Keep in sync when a new board is loaded.
       Bus.on('context', () => {
+        if (gndState.scanRun && gndState.scanRun.boardToken !== state.boardToken) {
+          gndState.scanRun.controller.abort();
+        }
         if (gndState.layerBoardToken !== (state.boardToken || null)) {
           gndState.layerBoardToken = state.boardToken || null;
           gndState.userPickedLayer = false;
@@ -2552,6 +2694,7 @@
     }
 
     function invalidate() {
+      if (gndState.scanRun) gndState.scanRun.controller.abort();
       gndState.portsDirty = true;
       gndState.scanResult = null;
       resetReturnStudyPreview();

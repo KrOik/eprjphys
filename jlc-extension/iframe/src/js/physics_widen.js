@@ -267,6 +267,54 @@
     };
   }
 
+  function renderRailScanProgress() {
+    const run = state.railScanRun;
+    const el = $('railProgressiveBar');
+    if (!run || state.activeRightTab !== 'rails') {
+      ProgressiveRunner.paint(el, null);
+      return;
+    }
+    ProgressiveRunner.paint(el, run.progress, {
+      label: '全板电源', count: '已完成 ' + run.done + ' / ' + run.total + ' 路',
+      compact: true, onCancel: () => run.controller.abort(),
+    });
+  }
+
+  function applyRailDelta(delta, progress) {
+    const patch = delta.patch || {};
+    const run = state.railScanRun;
+    const report = state.railScanReport;
+    run.progress = progress;
+    if (delta.item_key === 'rails_init') {
+      report.board_name = patch.board_name;
+      report.skipped_envelopes = (patch.skipped_envelopes || []).slice();
+    } else if (delta.item_key === 'rail_item') {
+      const row = patch.rail || patch;
+      if (!row.net) return;
+      // Upsert by net. The source order is completion order, not risk order.
+      report.rails = report.rails.filter((r) => r.net !== row.net);
+      report.rails.push({ ...row });
+      const grade = { error: 0, warn: 1, ok: 2 };
+      report.rails.sort((a, b) =>
+        grade[normalizeSeverity(a.health_level)] - grade[normalizeSeverity(b.health_level)] ||
+        b.severity_score - a.severity_score || b.max_drop_mv - a.max_drop_mv ||
+        (a.net < b.net ? -1 : a.net > b.net ? 1 : 0));
+      report.rails.forEach((r, i) => { r.rank = i + 1; });
+    } else if (delta.item_key === 'rail_skipped') {
+      const item = patch.skipped_envelope;
+      if (item) report.skipped_envelopes.push(item);
+      run.skipped++;
+    } else if (delta.item_key === 'rails_full') {
+      // Only the final server ranking uses the unrounded solver values.
+      state.railScanReport = patch;
+      run.done = run.total;
+    } else return;
+    run.total = patch.total_rails ?? run.total;
+    run.done = Math.max(run.done, patch.done_rails ?? (report.rails.length + run.skipped));
+    updateRailsTabBadge();
+    if (state.activeRightTab === 'rails') withInspectorScroll(renderRightPane);
+  }
+
   async function handleScanAllRails() {
     if (state.txRunning || state.railScanRunning) return;
     if (!state.boardToken) {
@@ -278,17 +326,26 @@
     const includeLoopGnd = Boolean($('chkLoopGnd') && $('chkLoopGnd').checked);
     const pathInput = $('intentPathInput') ? $('intentPathInput').value.trim() : '';
 
+    const board = state.boardToken;
     const guard = await PerformanceGuard.confirmBeforeSolve({
       taskLabel: '全板电源轨扫描',
       dxMm,
       triggerSource: 'manual',
       onResume: () => handleScanAllRails(),
     });
-    if (!guard.allowed) return;
+    if (!guard.allowed || state.railScanRunning || state.txRunning || board !== state.boardToken) return;
     const endPerfTask = PerformanceGuard.beginPerfTask(guard);
-
+    const run = {
+      controller: new AbortController(), progress: { percent: 0 }, done: 0, skipped: 0,
+      total: state.rails.filter((r) => r.analyzable !== false).length,
+    };
+    state.railScanRun = run;
     state.railScanRunning = true;
+    state.railScanReport = { rails: [], skipped_envelopes: [] };
+    state.railScanSort = { key: 'rank', dir: 'asc' };
     state.activeBusyTasks += 1;
+    switchRightTab('rails');
+    AppStore.refresh();
     if ($('btnScanRails')) $('btnScanRails').disabled = true;
     showBanner(
       '正在一键扫描全板电源轨（按压降超标 / 温升 / 过孔负载排序）' +
@@ -296,36 +353,59 @@
       'info'
     );
     try {
-      const req = PerformanceGuard.applyPayload({
-        board_token: state.boardToken,
-        dx_mm: dxMm,
-        coupled,
-        include_loop_gnd: includeLoopGnd,
-      }, guard);
+      const req = { board_token: state.boardToken, dx_mm: dxMm, coupled, include_loop_gnd: includeLoopGnd };
       if (pathInput) req.intent_path = pathInput;
-      const data = await bridgeRequest('/api/v1/scan-rails', 'POST', req, PerformanceGuard.mergeRequestOptions({}, guard));
-      state.railScanReport = data;
-      state.railScanSort = { key: 'rank', dir: 'asc' };
-      updateRailsTabBadge();
-      switchRightTab('rails');
+      await ProgressiveRunner.run({
+        endpoint: '/api/v1/scan-rails', payload: req, guard, signal: run.controller.signal,
+        onProgress(progress) {
+          if (state.railScanRun !== run) return;
+          run.progress = progress;
+          renderRailScanProgress();
+        },
+        onDelta(delta, progress) {
+          if (state.railScanRun === run && state.railScanReport) applyRailDelta(delta, progress);
+        },
+        onDone(result, { fromDirect }) {
+          if (state.railScanRun !== run || run.controller.signal.aborted) return;
+          state.railScanReport = fromDirect ? result : { ...state.railScanReport, ...result };
+        },
+      });
+      const data = state.railScanReport;
+      if (!data || state.railScanRun !== run) return;
       const railsList = Array.isArray(data.rails) ? data.rails : [];
       const errCnt = railsList.filter((r) => normalizeSeverity(r.health_level) === 'error').length;
       const warnCnt = railsList.filter((r) => normalizeSeverity(r.health_level) === 'warn').length;
-      const perfTag = (guard.performanceMode || (data && data.performance_mode)) ? '（性能模式 · 全量求解）' : '';
-      showBanner(
-        '全板电源体检完成' + perfTag + '：共扫描 ' + railsList.length + ' 路电源（高风险 ' + errCnt + ' · 待优化 ' + warnCnt + '），点击任意行可立即分析该电源轨。',
-        errCnt > 0 ? 'warn' : 'ok'
-      );
+      const perfTag = (guard.performanceMode || data.performance_mode) ? '（性能模式 · 全量求解）' : '';
+      if (state.activeRightTab === 'rails') {
+        showBanner(
+          '全板电源体检完成' + perfTag + '：共扫描 ' + railsList.length + ' 路电源（高风险 ' + errCnt + ' · 待优化 ' + warnCnt + '），点击任意行可立即分析该电源轨。',
+          errCnt > 0 ? 'warn' : 'ok'
+        );
+      }
       otaController.confirmTask();
     } catch (err) {
-      showErrorBanner(err, '全板电源扫描失败');
-    } finally {
-      endPerfTask();
-      state.railScanRunning = false;
-      state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
-      if (!state.txRunning && $('btnScanRails')) {
-        $('btnScanRails').disabled = !state.boardToken || state.rails.length === 0;
+      if (state.railScanRun !== run || !state.railScanReport) return;
+      state.railScanReport.incomplete = true;
+      if (run.controller.signal.aborted || err.cancelled) {
+        showBanner('已停止扫描，已完成的电源轨仍可查看。', 'info');
+      } else {
+        showErrorBanner(err, '全板电源扫描失败');
       }
+    } finally {
+      state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
+      endPerfTask();
+      if (state.railScanRun === run) {
+        state.railScanRun = null;
+        state.railScanRunning = false;
+        renderRailScanProgress();
+        updateRailsTabBadge();
+        if (state.activeRightTab === 'rails') withInspectorScroll(renderRightPane);
+        if (!state.txRunning && $('btnScanRails')) {
+          $('btnScanRails').disabled = !state.boardToken || state.rails.length === 0;
+        }
+      }
+      AppStore.refresh();
+      EngineController.syncComputeHud();
     }
   }
 
@@ -435,10 +515,10 @@
   }
 
   async function handleApplySelectedPatches() {
-    if (state.txRunning || !canLocateBoardInEda()) return;
+    if (state.analysisProgress || state.txRunning || !canLocateBoardInEda()) return;
     const identity = state.loadedBoardIdentity;
     const ctx = await readEdaProjectContext();
-    if (state.txRunning || identity !== state.loadedBoardIdentity) return;
+    if (state.analysisProgress || state.txRunning || identity !== state.loadedBoardIdentity) return;
     if ((identity.documentUuid && ctx.documentUuid !== identity.documentUuid) ||
         (identity.projectUuid && ctx.projectUuid !== identity.projectUuid)) {
       showBanner('请切回读取时的 PCB，或重新读取当前 PCB 后再修复。', 'warn');

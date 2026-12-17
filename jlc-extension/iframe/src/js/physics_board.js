@@ -243,6 +243,10 @@
   }
 
   function clearRailAnalysisState() {
+    state.analysisProgress = null;
+    if (typeof ProgressiveRunner !== 'undefined' && ProgressiveRunner && typeof ProgressiveRunner.paint === 'function') {
+      ProgressiveRunner.paint($('phyProgressiveBar'), null);
+    }
     state.analysis = null;
     state.analyzeParseWarnings = [];
     renderParseWarningsBar();
@@ -272,6 +276,7 @@
 
   function resetBoardAnalysisState() {
     abortRailAnalysis();
+    if (state.railScanRun) state.railScanRun.controller.abort();
     clearRailAnalysisState();
     state.railSelectionVersion += 1;
     state.userPickedLayerNet = null;

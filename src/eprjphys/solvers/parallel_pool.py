@@ -17,7 +17,7 @@ import pickle
 import threading
 import time
 import weakref
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 from dataclasses import dataclass
 from multiprocessing.connection import wait
@@ -29,6 +29,7 @@ import numpy as np
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.telemetry import get_telemetry_tracker
 
+from .progressive_hooks import check_solver_cancelled
 from .worker_runner import SolverWorkerError, current_cancel
 
 _THREAD_ENV = (
@@ -206,9 +207,7 @@ class SweepPlan:
 
 
 def _check(deadline):
-    signal = current_cancel.get()
-    if signal is not None and signal.is_set():
-        raise SolverWorkerError("Cancelled", error_code="CANCELLED")
+    check_solver_cancelled()
     if deadline is not None and time.monotonic() >= deadline:
         raise SolverWorkerError("Sweep timed out", error_code="SOLVER_WORKER_TIMEOUT")
 
@@ -274,7 +273,7 @@ class _ResidentPool:
         with self.lock:
             self._stop()
 
-    def _collect(self, deadline):
+    def _collect(self, deadline, on_result=None):
         pending = {pipe: i for i, (_, pipe) in enumerate(self.workers)}
         result = [None] * len(pending)
         while pending:
@@ -290,6 +289,8 @@ class _ResidentPool:
                 if not ok:
                     raise value
                 result[idx] = value
+                if on_result is not None:
+                    on_result(idx, value)
         _check(deadline)
         return result
 
@@ -325,7 +326,7 @@ class _ResidentPool:
         self._collect(deadline)  # all interpreters and numerical libraries ready
         self.plan = plan
 
-    def run(self, plan, fn, state, batches, deadline):
+    def run(self, plan, fn, state, batches, deadline, on_result=None):
         while not self.lock.acquire(timeout=0.025):
             _check(deadline)
         try:
@@ -336,7 +337,7 @@ class _ResidentPool:
                     for (_, pipe), batch in zip(self.workers, batches, strict=True):
                         _check(deadline)
                         pipe.send((fn, shared.descriptor, batch))
-                    return self._collect(deadline)
+                    return self._collect(deadline, on_result)
                 except BaseException:
                     self._stop()
                     raise
@@ -396,8 +397,12 @@ class ParallelSweepExecutor:
             return SweepPlan("thread", workers, 1)
         return SweepPlan("serial", 1, 1)
 
-    def map_batches(self, fn, state, items, *, work_size):
-        """Call fn(state, band) for consecutive bands; return one result per band."""
+    def map_batches(self, fn, state, items, *, work_size, on_batch_done=None):
+        """Notify the parent in completion order but return bands in input order.
+
+        on_batch_done(batch, result) runs on the caller, never in a child or in
+        the pickled operator state. It must not re-enter the leased process pool.
+        """
         _check(None)
         items = list(items)
         if not items:
@@ -412,15 +417,34 @@ class ParallelSweepExecutor:
         n = plan.workers
         batches = [items[i * len(items) // n : (i + 1) * len(items) // n] for i in range(n)]
         if plan.backend == "serial":
-            return [fn(state, items)]
+            value = fn(state, items)
+            if on_batch_done is not None:
+                on_batch_done(items, value)
+            return [value]
         status = "error"
         try:
             if plan.backend == "process":
-                result = _RESIDENT.run(plan, fn, state, batches, deadline)
+                def notify(index, value):
+                    on_batch_done(batches[index], value)
+
+                result = _RESIDENT.run(
+                    plan, fn, state, batches, deadline,
+                    notify if on_batch_done is not None else None,
+                )
             else:
                 with ThreadPoolExecutor(max_workers=n) as pool:
                     jobs = [pool.submit(copy_context().run, fn, state, batch) for batch in batches]
-                    result = [job.result() for job in jobs]
+                    if on_batch_done is None:
+                        result = [job.result() for job in jobs]
+                    else:
+                        indices = {job: i for i, job in enumerate(jobs)}
+                        result = [None] * len(jobs)
+                        for job in as_completed(jobs):
+                            _check(deadline)
+                            index = indices[job]
+                            result[index] = job.result()
+                            on_batch_done(batches[index], result[index])
+                        _check(deadline)
             status = "ok"
             return result
         except SolverWorkerError as exc:

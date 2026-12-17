@@ -6,6 +6,7 @@ import uuid
 from collections import Counter, deque
 from dataclasses import dataclass, field
 
+from eprjphys.core.vault_crypto import vault_key_fingerprint
 from eprjphys.solvers.worker_runner import current_cancel
 
 
@@ -26,6 +27,7 @@ class Job:
     state: str = "QUEUED"
     error: BaseException | None = None
     result: object = None
+    vault: str | None = field(default=None, repr=False)
 
     def summary(self, owner, position=0):
         return dict(
@@ -65,6 +67,9 @@ class Scheduler:
             for job in [self.running, *self.waiting]:
                 if not job or job.lane == "write" or (job_id and job.id != job_id):
                     continue
+                # Legacy lifecycle/cancel requests must not bypass the progressive vault check.
+                if job.vault is not None and job.vault != vault_key_fingerprint():
+                    continue
                 if job.subscribers.pop(owner, None):
                     changed = True
                     if not job.subscribers:
@@ -94,7 +99,11 @@ class Scheduler:
         chosen = min(clients, key=lambda c: history.index(c) if c in history else -1)
         return next(j for j in jobs if j.lane == lane and j.client == chosen)
 
-    def run(self, owner, label, fn, lane="normal", key=None):
+    def run(self, owner, label, fn, lane="normal", key=None, *, job_id=None, cancel_event=None):
+        # Progressive jobs have individual streams. Share the event with the
+        # caller before enqueue, including cancellations racing thread startup.
+        if key and (job_id is not None or cancel_event is not None):
+            raise ValueError("An individually cancellable job cannot be coalesced.")
         with self.cv:
             if key:
                 # Never reuse results from before an intervening write.
@@ -117,6 +126,11 @@ class Scheduler:
             if len(self.waiting) >= 64:
                 raise JobRejectedError("QUEUE_FULL")
             job = Job(owner, label, lane, key)
+            if job_id is not None:
+                job.id = job_id
+            if cancel_event is not None:
+                job.cancelled = cancel_event
+                job.vault = vault_key_fingerprint()
             job.subscribers[owner] += 1
             self.waiting.append(job)
             while self.running or self._next() is not job:

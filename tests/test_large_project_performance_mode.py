@@ -720,10 +720,13 @@ def test_assembled_iframe_contains_large_project_perf_modal_and_hooks() -> None:
     assert "全力全量 95%" not in html
 
 
-def test_physics_analysis_js_contains_two_phase_progressive_solve() -> None:
+def test_physics_analysis_js_uses_one_progressive_job_for_all_sizes() -> None:
     assert PHYSICS_ANALYSIS_JS.is_file()
     js = PHYSICS_ANALYSIS_JS.read_text(encoding="utf-8")
-    assert "skip_board_audits: true" in js
-    assert "phase1Rendered" in js
+    assert js.count("await ProgressiveRunner.run(") == 1
+    assert "endpoint: '/api/v1/analyze'" in js
+    assert "skip_board_audits: true" not in js
+    assert "phase1Rendered" not in js
     assert "preserveInspectState: true" in js
-    assert "正在后台补全全板跨分割、阻抗与布线复核" in js
+    assert "applyAnalysisDelta(delta, progress)" in js
+    assert "BOARD_TOKEN_NOT_FOUND" in js

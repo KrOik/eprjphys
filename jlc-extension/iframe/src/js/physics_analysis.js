@@ -126,6 +126,121 @@
     return '';
   }
 
+  // A single poll can contain several frames. Keep a stage pending until its
+  // own frame has been merged; the snapshot can be newer than the first frame.
+  const analysisTabStages = {
+    overview: 'dc_ir_vias', hotspots: 'dc_ir_vias', vias: 'dc_ir_vias',
+    splits: 'return_path', impedance: 'impedance', patches: 'rail_patches',
+  };
+
+  function pendingAnalysisTab(tab) {
+    const pending = state.analysisProgress?.pendingItems;
+    const id = analysisTabStages[tab];
+    if (pending?.has(id)) return id;
+    // Return checks can append further patches after the rail's own scan.
+    if (tab === 'patches' && pending?.has('return_path') && !state.analysis?.patches?.length) {
+      return 'return_path';
+    }
+    return null;
+  }
+
+  function selectAnalysisMode(mode) {
+    // Choosing even the temporary voltage mode explicitly cancels auto-restore.
+    if (state.analysisRun) state.analysisRun.restoreTemperature = false;
+    state.activeMode = mode;
+    syncModeTabs();
+    renderHeatmap();
+  }
+
+  function withInspectorScroll(render) {
+    const body = $('rightBody');
+    const tab = state.activeRightTab;
+    const saved = state.analysisRun?.scrollByTab;
+    // A short waiting card can clamp scrollTop to zero. Restore the last real
+    // list position when it is replaced, not the clamped placeholder offset.
+    const position = saved?.get(tab) || { top: body?.scrollTop, left: body?.scrollLeft };
+    const focus = document.activeElement;
+    const focusId = focus && body?.contains?.(focus) ? focus.id : '';
+    render();
+    if (focusId && $(focusId) !== focus) $(focusId)?.focus({ preventScroll: true });
+    if (!body) return;
+    if (pendingAnalysisTab(tab)) saved?.set(tab, position);
+    else saved?.delete(tab);
+    body.scrollTop = position.top;
+    body.scrollLeft = position.left;
+  }
+
+  function mergeAnalysisPatch(data, patch) {
+    // Arrays (including large field buffers) are authoritative, not append-only.
+    return { ...data, ...patch, summary: { ...data?.summary, ...patch?.summary } };
+  }
+
+  function analysisProgressSnapshot(run, progress, received) {
+    const pendingItems = new Set([
+      ...(state.analysisProgress?.pendingItems || []), ...(progress.pending_items || []),
+    ]);
+    for (const stage of progress.stages || []) {
+      if ((stage.state || stage.status) === 'skipped') pendingItems.delete(stage.id);
+    }
+    if (received) run.received.add(received);
+    for (const id of run.received) pendingItems.delete(id);
+    state.analysisProgress = { ...progress, pendingItems };
+  }
+
+  function applyAnalysisDelta(delta, progress) {
+    const run = state.analysisRun;
+    const key = delta.item_key;
+    const patch = delta.patch || {};
+    analysisProgressSnapshot(run, progress, key);
+    if (!run.partial) {
+      state.dcViaStudyResult = state.jointSynthesisResult = state.whatIfResult = null;
+      state.whatIfStale = false;
+      state.lastDrcReport = null;
+      state.appliedPatchIds = new Set();
+    }
+    run.partial = mergeAnalysisPatch(run.partial, patch);
+    state.analysis = run.partial;
+    if (key === 'dc_ir_vias' && state.activeMode === 'temp_c' &&
+        !run.partial.heatmaps?.some((h) => Array.isArray(h.temp_c))) {
+      run.restoreTemperature = run.coupled;
+      state.activeMode = 'drop_mv';
+      syncModeTabs();
+    }
+    if (key === 'thermal_coupled' && run.restoreTemperature && state.activeMode === 'drop_mv') {
+      run.restoreTemperature = false;
+      state.activeMode = 'temp_c';
+      syncModeTabs();
+    }
+    // Render in place, never reset the PCB scene/camera or clear inspector
+    // selection. Unrelated frames must not unmount an active patch editor.
+    if (patch.heatmaps?.length) renderLayerTabs();
+    if (run.partial.heatmaps?.length || state.pcbScene) renderHeatmap();
+    renderKpis();
+    const tab = state.activeRightTab;
+    if (tab === 'overview' || analysisTabStages[tab] === key ||
+        (tab === 'patches' && (patch.patches || patch.downgraded || key === 'return_path')) ||
+        (key === 'thermal_coupled' && (tab === 'hotspots' || tab === 'vias'))) {
+      withInspectorScroll(renderRightPane);
+    } else {
+      updateOverviewTabBadge();
+      updateImpedanceTabBadge();
+    }
+    AppStore.refresh();
+  }
+
+  function showAnalysisProgress(run, progress) {
+    const previous = state.analysisProgress;
+    analysisProgressSnapshot(run, progress);
+    run.progress = progress;
+    ProgressiveRunner.paint($('phyProgressiveBar'), progress, { onCancel: cancelAnalysis });
+    const button = $('btnPhysicsPrimary');
+    if (button) button.textContent = analysisProgressLabel(run);
+    const pending = state.analysisProgress.pendingItems;
+    if (!previous || ((pending.has('dc_ir_vias') || pending.has('thermal_coupled')) &&
+        previous.current_detail_zh !== progress.current_detail_zh)) renderKpis();
+    if (pendingAnalysisTab(state.activeRightTab)) withInspectorScroll(renderRightPane);
+  }
+
   function applyAnalysisResult(data, origin, net, coupled, opts) {
     const o = opts || {};
     const preserveInspect = Boolean(o.preserveInspectState);
@@ -139,17 +254,20 @@
     if (data && typeof data === 'object' && !data.__edsReceivedAt) {
       data.__edsReceivedAt = new Date().toISOString();
     }
+    state.analysisProgress = null;
     state.analysis = data;
     state.lastCacheOrigin = origin;
     setParseWarnings('analyze', data && data.parse_warnings);
     if (!o.keepDrc) state.lastDrcReport = null;
     state.activeTarget = preserveInspect ? prevActiveTarget : null;
     if (!o.keepApplied) state.appliedPatchIds = new Set();
-    if (!preserveInspect) {
+    if (!o.keepApplied) {
       state.dcViaStudyResult = null;
       state.jointSynthesisResult = null;
       state.whatIfResult = null;
       state.whatIfStale = false;
+    }
+    if (!preserveInspect) {
       state.hoveredPatchId = null;
       state.envelopeQuestionDismissed = false;
       hideCanvasTooltip();
@@ -168,11 +286,12 @@
       : (Array.isArray(data.heatmaps) ? data.heatmaps.map((h) => h.layer) : []);
     // A manually selected scene layer can be absent from sparse solver heatmaps.
     if (state.userPickedLayerNet !== net || !state.activeLayer) {
-      const primary = data.summary?.primary_layer || getNetLayerProfile(net).primary_layer;
+      const primary = data.summary?.primary_layer
+        || (typeof getNetLayerProfile === 'function' ? getNetLayerProfile(net).primary_layer : null);
       if (primary && (!layers.length || layers.includes(primary))) state.activeLayer = primary;
       else if (layers.length && !layers.includes(state.activeLayer)) state.activeLayer = layers[0];
     }
-    renderRailQuickBar();
+    if (typeof renderRailQuickBar === 'function') renderRailQuickBar();
     if (prevActiveMode && (coupled || prevActiveMode !== 'temp_c')) {
       state.activeMode = prevActiveMode;
     }
@@ -180,11 +299,11 @@
       state.activeMode = 'drop_mv';
       syncModeTabs();
     }
-    // Patches start unselected unless preserving user selection from Phase-1 progressive preview.
+    // Validate selections only against the complete result, never against partial frames.
     if (prevSelectedPatchIds && prevSelectedPatchIds.size > 0) {
       const validPatchIds = new Set(
         (Array.isArray(data.patches) ? data.patches : [])
-          .map((p) => p && p.id)
+          .map((p) => p && (p.patch_id ?? p.id))
           .filter(Boolean)
       );
       state.selectedPatchIds = new Set(
@@ -202,7 +321,8 @@
     renderKpis();
     renderLayerTabs();
     renderHeatmap();
-    renderRightPane();
+    if (preserveInspect) withInspectorScroll(renderRightPane);
+    else renderRightPane();
     AppStore.refresh();
 
     const s = data.summary || {};
@@ -265,9 +385,8 @@
   }
 
   async function handleAnalyze(opts) {
-    const forceRefresh = Boolean((opts && opts.forceRefresh) || state.rulesDirty);
-    state.rulesDirty = false;
     if (state.txRunning || state.analysisRun) return;
+    const forceRefresh = Boolean((opts && opts.forceRefresh) || state.rulesDirty);
     if (!state.boardToken) {
       showBanner('请先点击右上角「同步并检查」或「打开本地文件...」导入工程。', 'warn');
       return;
@@ -308,6 +427,7 @@
     // A rail change can also supersede a solve while its confirmation is pending.
     const selection = state.railSelectionVersion;
     const generation = state.requestGen;
+    const board = state.boardToken;
     const guard = await PerformanceGuard.confirmBeforeSolve({
       taskLabel: '物理检查（' + net + '）',
       dxMm,
@@ -315,10 +435,11 @@
       onResume: () => handleAnalyze(Object.assign({}, opts || {}, { triggerSource: 'manual' })),
     });
     if (!guard.allowed || state.txRunning || state.analysisRun ||
+        board !== state.boardToken ||
         selection !== state.railSelectionVersion || generation !== state.requestGen ||
         $('railSelect').value !== net) return;
+    state.rulesDirty = false;
     const perfMode = Boolean(guard.performanceMode);
-    const isLarge = Boolean(guard && guard.assessment && guard.assessment.isLarge);
 
     const geomKey = state.geometryHash || state.boardToken;
     const cacheKey = buildClientCacheKey(geomKey, net, voltageV, currentA, dxMm, coupled, includeLoopGnd, roiZoom, overrides, t1, perfMode);
@@ -327,21 +448,27 @@
     if (!forceRefresh && !state.boardDirty) {
       const cached = cacheGet(cacheKey);
       if (cached && cached.data) {
-        applyAnalysisResult(cached.data, 'client', net, coupled);
+        applyAnalysisResult(cached.data, 'client', net, coupled, { preserveInspectState: true });
         return;
       }
     }
 
     const reqGen = ++state.requestGen;
-    const run = { net, controller: new AbortController(), started: Date.now(), phase1Rendered: false };
+    const run = {
+      net,
+      controller: new AbortController(), coupled, received: new Set(), scrollByTab: new Map(),
+      partial: null, previousProgress: state.analysisProgress, restoreTemperature: false,
+    };
+    let release;
+    run.finished = new Promise((resolve) => { release = resolve; });
     state.analysisRun = run;
     const endPerfTask = PerformanceGuard.beginPerfTask(guard);
-    const tick = () => {
-      if (state.analysisRun !== run) return;
-      const button = $('btnPhysicsPrimary');
-      if (button) button.textContent = analysisProgressLabel(run);
-    };
-    const ticker = setInterval(tick, 1000);
+    state.analysisProgress = null;
+    showAnalysisProgress(run, {
+      percent: 0, current_label_zh: '准备物理检查', current_detail_zh: '',
+      pending_items: ['grid_roles', 'dc_ir_vias', 'rail_patches', 'return_path', 'impedance',
+        'layout_audit', ...(coupled ? ['thermal_coupled'] : [])],
+    });
     if ($('btnAnalyze')) $('btnAnalyze').disabled = true;
     state.activeBusyTasks += 1;
     AppStore.refresh();
@@ -358,7 +485,7 @@
       'info'
     );
 
-    const buildAnalyzePayload = (extraFields) => {
+    const buildAnalyzePayload = () => {
       const ruleOverrides = typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload() : null;
       const adv = (t1 && t1.adv) || getPhysicsAdvSolverOptions();
       const effectiveAmb = adv.ambient_temp_c != null
@@ -393,14 +520,14 @@
       } else {
         basePayload.current_a = currentA;
       }
-      const payload = PerformanceGuard.applyPayload(Object.assign(basePayload, overrides), guard);
-      return extraFields ? Object.assign({}, payload, extraFields) : payload;
+      return Object.assign(basePayload, overrides);
     };
 
-    const runRequestWithRecovery = async (extraFields) => {
-      const reqOpts = PerformanceGuard.mergeRequestOptions({ signal: run.controller.signal }, guard);
+    const runRequestWithRecovery = async (path, method, body, reqOpts) => {
+      // A missing job is not a missing board: never repeat a solve on a poll error.
+      if (path !== '/api/v1/analyze') return bridgeRequest(path, method, body, reqOpts);
       try {
-        return await bridgeRequest('/api/v1/analyze', 'POST', buildAnalyzePayload(extraFields), reqOpts);
+        return await bridgeRequest(path, method, body, reqOpts);
       } catch (firstErr) {
         if (run.controller.signal.aborted || reqGen !== state.requestGen) throw firstErr;
         // Transparently auto-recover once if bridge restarted and lost board_token
@@ -424,7 +551,7 @@
           });
           recovered.base64 = null;
           if (run.controller.signal.aborted || reqGen !== state.requestGen) throw firstErr;
-          return await bridgeRequest('/api/v1/analyze', 'POST', buildAnalyzePayload(extraFields), reqOpts);
+          return bridgeRequest(path, method, { ...body, board_token: state.boardToken }, reqOpts);
         }
         throw firstErr;
       }
@@ -437,116 +564,74 @@
         : 'computed';
     };
 
+    const currentRun = () => reqGen === state.requestGen && !run.controller.signal.aborted;
     try {
-      if (isLarge) {
-        // Phase 1: Fast rail electro-thermal solve + rail patches (~2s), deferring board-wide audits
-        const phase1Data = await runRequestWithRecovery({
-          skip_return_path: true,
-          skip_board_audits: true,
-        });
-        if (run.controller.signal.aborted || reqGen !== state.requestGen) return;
-        if (typeof updateServerCacheInfo === 'function') {
-          updateServerCacheInfo(phase1Data);
-        }
-        if (phase1Data && phase1Data.geometry_hash) {
-          state.geometryHash = phase1Data.geometry_hash;
-        }
-        run.phase1Origin = resolveCacheOrigin(phase1Data);
-        applyAnalysisResult(phase1Data, run.phase1Origin, net, coupled, {
-          silentBanner: true,
-        });
-        run.phase1Rendered = true;
-        showBanner(
-          '当前网络「' + net + '」电热场' + (cacheHitText(run.phase1Origin) || '已就绪') +
-          '，正在后台补全全板跨分割、阻抗与布线复核…',
-          'info'
-        );
-
-        // Phase 2: Full board audits (return-path, impedance, layout) + seamless merge
-        const fullData = await runRequestWithRecovery(null);
-        if (run.controller.signal.aborted || reqGen !== state.requestGen) return;
-        if (typeof updateServerCacheInfo === 'function') {
-          updateServerCacheInfo(fullData);
-        }
-        if (fullData && fullData.geometry_hash) {
-          state.geometryHash = fullData.geometry_hash;
-        }
-        const finalGeomKey = state.geometryHash || state.boardToken;
-        const finalCacheKey = buildClientCacheKey(
-          finalGeomKey, net, voltageV, currentA, dxMm, coupled, includeLoopGnd, roiZoom, overrides, t1, perfMode
-        );
-        cachePut(finalCacheKey, fullData);
-        applyAnalysisResult(fullData, resolveCacheOrigin(fullData), net, coupled, {
-          phase1Origin: run.phase1Origin,
-          keepDrc: true,
-          keepApplied: true,
-          preserveInspectState: true,
-        });
-        otaController.confirmTask();
-      } else {
-        const data = await runRequestWithRecovery(null);
-        if (run.controller.signal.aborted || reqGen !== state.requestGen) {
-          return; // Stale response from an earlier board/request
-        }
-        if (typeof updateServerCacheInfo === 'function') {
-          updateServerCacheInfo(data);
-        }
-        if (data.geometry_hash) {
-          state.geometryHash = data.geometry_hash;
-        }
-        const finalGeomKey = state.geometryHash || state.boardToken;
-        const finalCacheKey = buildClientCacheKey(
-          finalGeomKey, net, voltageV, currentA, dxMm, coupled, includeLoopGnd, roiZoom, overrides, t1, perfMode
-        );
-        cachePut(finalCacheKey, data);
-        applyAnalysisResult(data, resolveCacheOrigin(data), net, coupled);
-        otaController.confirmTask();
-      }
+      await ProgressiveRunner.run({
+        endpoint: '/api/v1/analyze',
+        payload: buildAnalyzePayload(),
+        guard, signal: run.controller.signal, requestFn: runRequestWithRecovery,
+        onProgress(progress) {
+          if (currentRun()) showAnalysisProgress(run, progress);
+        },
+        onDelta(delta, progress) {
+          if (currentRun()) applyAnalysisDelta(delta, progress);
+        },
+        onDone(result, { fromDirect }) {
+          if (!currentRun()) return;
+          const data = fromDirect ? result : mergeAnalysisPatch(run.partial, result);
+          if (!fromDirect && !run.received.has('dc_ir_vias') && !data.heatmaps?.length) {
+            throw new Error('检查缺少直流结果，请重新计算');
+          }
+          if (typeof updateServerCacheInfo === 'function') updateServerCacheInfo(data);
+          if (data.geometry_hash) state.geometryHash = data.geometry_hash;
+          const finalCacheKey = buildClientCacheKey(
+            state.geometryHash || state.boardToken, net, voltageV, currentA, dxMm,
+            coupled, includeLoopGnd, roiZoom, overrides, t1, perfMode
+          );
+          cachePut(finalCacheKey, data);
+          applyAnalysisResult(data, resolveCacheOrigin(data), net, coupled, {
+            preserveInspectState: true, keepApplied: !!run.partial, keepDrc: !!run.partial,
+          });
+          otaController.confirmTask();
+        },
+      });
     } catch (err) {
-      if (run.controller.signal.aborted || reqGen !== state.requestGen) return;
-      if (run.phase1Rendered) {
-        const rawDetail = (err && (err.user_message || err.message))
-          ? String(err.user_message || err.message).trim()
-          : '';
-        const suffix = rawDetail ? '（' + rawDetail + '）' : '';
-        showBanner(
-          '当前网络「' + net + '」电热场' + (cacheHitText(run.phase1Origin) || '结果已保留') +
-          '；后台全板跨分割、阻抗与布线复核未完成' + suffix + '。',
-          'warn'
-        );
+      if (reqGen !== state.requestGen) return;
+      if (run.partial) {
+        state.analysisProgress = { ...state.analysisProgress, stopped: true };
+      } else {
+        state.analysisProgress = run.previousProgress;
+      }
+      renderKpis();
+      withInspectorScroll(renderRightPane);
+      if (run.controller.signal.aborted || err.cancelled) {
+        showBanner(run.partial ? '已停止剩余子项，已完成的结果仍可查看。' : '已停止本次检查。', 'info');
         return;
       }
-      const extraOpts = (err && (err.error_code === 'BOARD_TOKEN_NOT_FOUND' || err.httpStatus === 404))
-        ? { actionLabel: '重新读取 PCB', onAction: handleReadCurrentPcb }
-        : {};
-      showErrorBanner(err, '检查未能完成', extraOpts);
+      const extraOpts = err && (err.error_code === 'BOARD_TOKEN_NOT_FOUND' || err.httpStatus === 404)
+        ? { actionLabel: '重新读取 PCB', onAction: handleReadCurrentPcb } : {};
+      showErrorBanner(err, run.partial ? '检查中断，已保留已完成的结果' : '检查未能完成', extraOpts);
     } finally {
-      clearInterval(ticker);
-      endPerfTask();
+      release();
       state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
-      // An aborted request can finish after its successor is already running.
+      endPerfTask();
       if (state.analysisRun === run) {
         state.analysisRun = null;
-        if (!state.txRunning && $('btnAnalyze')) {
-          $('btnAnalyze').disabled = !state.boardToken || state.rails.length === 0;
-        }
+        ProgressiveRunner.paint($('phyProgressiveBar'), null);
+      }
+      if (!state.txRunning && reqGen === state.requestGen && $('btnAnalyze')) {
+        $('btnAnalyze').disabled = !state.boardToken || state.rails.length === 0;
       }
       AppStore.refresh();
+      EngineController.syncComputeHud();
     }
   }
 
-
   function analysisProgressLabel(run) {
-    return '求解中… ' + Math.floor((Date.now() - run.started) / 1000) + ' s';
+    const p = run.progress;
+    return p ? '求解中 ' + Math.round(p.percent || 0) + '% · ' + ProgressiveRunner.formatEta(p.eta_ms, true) : '求解中…';
   }
 
   function cancelAnalysis() {
-    if (!state.analysisRun) return;
-    const hadPhase1 = Boolean(state.analysisRun.phase1Rendered);
-    state.analysisRun.controller.abort();
-    if (hadPhase1) {
-      showBanner('已停止后台全板复核，当前网络电热场与补丁结果已保留。', 'warn');
-    } else {
-      showBanner('已取消等待。可以调整条件后重新「同步并检查」。', 'info');
-    }
+    if (state.analysisRun) state.analysisRun.controller.abort();
   }

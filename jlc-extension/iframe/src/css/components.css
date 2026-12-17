@@ -1,5 +1,63 @@
 /* ===== EDS Reusable Components (zero raw hex, >=11px floor, 4 semantic channels) ===== */
 
+/* Online solver progress. The track always has room, even in the narrow inspector. */
+.phy-progressive-bar {
+  flex: 0 0 auto;
+  min-width: 0;
+  padding: var(--sp-1) var(--sp-2);
+  border-bottom: 1px solid var(--border-seam);
+  background: var(--bg-toolbar);
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  font-variant-numeric: var(--num-variant);
+}
+.prog-row, .prog-steps {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  white-space: nowrap;
+  min-width: 0;
+}
+.prog-row + .prog-row { margin-top: var(--sp-1); }
+.prog-label, .prog-step {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.prog-label {
+  flex: 1;
+  color: var(--text-primary);
+}
+.prog-pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--int-selected);
+  animation: prog-pulse 1.6s ease-in-out infinite;
+}
+@keyframes prog-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .prog-pulse { animation: none; } }
+.prog-track {
+  flex: 1 0 18%;
+  height: 4px;
+  background: var(--border-control);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.prog-track > i {
+  display: block;
+  height: 100%;
+  background: var(--int-selected);
+  transition: width var(--dur-fast);
+}
+.prog-steps { gap: var(--sp-1); }
+.prog-step {
+  border-radius: 12px;
+  padding: 1px var(--sp-1);
+  background: var(--bg-recessed);
+}
+.prog-step.is-live { color: var(--accent-fg); background: var(--accent-subtle); }
+.prog-step.is-done { color: var(--verdict-pass-fg); background: var(--verdict-pass-bg); }
+
 /* --- 1. VerdictBadge (Verdict channel: solid fill + icon, conditional = outlined) --- */
 .eds-verdict {
   display: inline-flex;

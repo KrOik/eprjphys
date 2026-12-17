@@ -4,6 +4,15 @@
   let pcbSceneInFlightToken = null;
   let gridScene = null;
 
+  // A late vector scene can replace a grid fallback, or a token can be
+  // renewed for the same board. Only a different board needs a camera reset.
+  let viewportGeometry = null;
+  function setViewportScene(engine, scene) {
+    const geometry = state.geometryHash || state.boardToken;
+    engine.setScene(scene, { fit: !geometry || geometry !== viewportGeometry });
+    if (scene) viewportGeometry = geometry;
+  }
+
   function getPcbCanvasEngine() {
     return pcbEngineInstance;
   }
@@ -81,7 +90,7 @@
         state.pcbSceneToken = key;
         const engine = getPcbCanvasEngine();
         if (engine) {
-          engine.setScene(res.scene, { fit: true });
+          setViewportScene(engine, res.scene);
         }
         await syncEdaLayerColors();
         Bus.emit('pcb-scene-ready', key);
@@ -113,7 +122,7 @@
     if (!gridScene || gridScene.key !== key) gridScene = { gridOnly: true, key };
     const hm = plot && plot.hm;
     const board = scene || (hm ? gridScene : null);
-    if (engine.getScene() !== board) engine.setScene(board);
+    if (engine.getScene() !== board) setViewportScene(engine, board);
     const resolvedLayer = layer
       || (hm && hm.layer)
       || engine.activeLayer

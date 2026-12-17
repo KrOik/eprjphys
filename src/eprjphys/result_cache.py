@@ -294,6 +294,23 @@ class ResultCachePool:
             self._stores.popitem(last=False)[1][1].flush()
         return store
 
+    def __len__(self) -> int:
+        with self._lock:
+            return sum(len(store._entries) for _, store in self._stores.values())
+
+    def peek(
+        self,
+        key: str,
+        *,
+        cache_dir=DEFAULT_CACHE_DIR,
+        ttl_seconds=None,
+    ) -> tuple[dict[str, Any] | None, str]:
+        """Probe the active memory/disk store without triggering a compute or miss count."""
+        root, vault = _location(cache_dir)
+        with self._lock, vault_key_scope(vault):
+            store = self._store(root, ttl_seconds)
+            return store.get(key, record_miss=False)
+
     def get_or_compute(
         self,
         key: str,

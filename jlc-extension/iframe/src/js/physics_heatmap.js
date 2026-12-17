@@ -34,6 +34,16 @@
   function mountMetricCard(elId, opts) {
     const el = $(elId);
     if (!el) return;
+    const progress = state.analysisProgress;
+    const thermal = elId === 'kpiCardTmax' || elId === 'kpiCardDeltaT';
+    if (progress?.pendingItems?.has('dc_ir_vias') ||
+        (thermal && progress?.pendingItems?.has('thermal_coupled'))) {
+      opts = {
+        ...opts, value: null, unit: '', displayValue: progress.stopped ? '未完成' : '计算中…', severity: null,
+        missingReason: null, subtext: progress.stopped ? '已停止剩余子项' :
+          progress.current_detail_zh || progress.current_label_zh || '正在求解',
+      };
+    }
     el.outerHTML = EDS.MetricAtom(Object.assign({ id: elId, compact: true }, opts));
   }
 
@@ -143,6 +153,14 @@
     const setTabBadge = (id, count, cls) => {
       const b = $(id);
       if (!b) return;
+      const pendingItems = state.analysisProgress?.pendingItems;
+      if (pendingItems?.has('dc_ir_vias') ||
+          (id === 'tabCntSplits' && pendingItems?.has('return_path')) ||
+          (id === 'tabCntPatches' && (pendingItems?.has('rail_patches') ||
+            (!count && pendingItems?.has('return_path'))))) {
+        b.style.display = 'none';
+        return;
+      }
       b.style.display = 'inline-flex';
       b.textContent = String(count);
       b.className = 'tab-count ' + cls;
@@ -311,7 +329,9 @@
     const activeNet = $('railSelect')?.value || state.analysis?.summary?.net || '';
     const { primary, stats } = physicsTabProfile(activeNet, scene, layers, heatmaps);
     const displays = new Map(heatmaps.map(hm => [hm.layer, hm.layer_display]));
-    if (!layers.includes(state.activeLayer)) state.activeLayer = primary || layers[0];
+    if (!state.activeLayer || (!layers.includes(state.activeLayer) && !state.analysisProgress)) {
+      state.activeLayer = primary || layers[0];
+    }
     const engine = getPcbCanvasEngine();
     let active;
     for (const layer of layers) {
