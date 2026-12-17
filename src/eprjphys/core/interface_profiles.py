@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass
 
 from .ir import NetClassSpec
+from .net_classification import split_compound_net_segments
+from .ota_registry import get_ota_compiled, get_ota_domain
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,28 +51,90 @@ _DATA = [
     ("pcie1", "PCI-SIG PCI Express 1.0", 2.5, 95, 85, "PCIE"),
     ("usb32gen2", "USB-IF 3.2 Gen 2", 10, 32, 90, "USB(?:32?|31)GEN2|USB10G"),
     ("usb32gen1", "USB-IF 3.2 Gen 1", 5, 62, 90, "USB3|USBSS|SSTX|SSRX"),
-    ("usb2hs", "USB-IF 2.0 HS", 0.48, 500, 90, "USB|^D[MP+-]$"),
+    (
+        "usb2hs",
+        "USB-IF 2.0 HS",
+        0.48,
+        500,
+        90,
+        "USB|^U?D[MP+-]\\d*$|^UD[+-](?:UP|DOWN)$|(?:HOST|HUB|OTG|TYPEC|BT|IN)\\d*D[MP+-]",
+    ),
     ("10gbasekr", "IEEE 802.3 cl.72", 10.3125, 32, 100, "10GBASEKR|10GKR"),
     ("sgmii", "Cisco SGMII 1.8", 1.25, 150, 100, "SGMII"),
-    ("rgmii", "RGMII 2.0", 0.25, 500, None, "RGMII"),
+    (
+        "mdio",
+        "IEEE 802.3 cl.22 MDIO",
+        0.0025,
+        10000,
+        None,
+        "MDIO|(?:^|(?:G?MAC|ETH|PHY|RGMII|RMII)\\d*)MDC$",
+    ),
+    (
+        "rgmii",
+        "RGMII 2.0",
+        0.25,
+        500,
+        None,
+        "RGMII|G?MAC\\d*(?:RXD|TXD|RXCLK|TXCLK|RXCTL|TXCTL|RXDV|TXEN|MCLK)",
+    ),
+    ("rmii", "RMII 1.2", 0.05, 2000, None, "RMII"),
     (
         "1000baset",
         "IEEE 802.3 cl.40, 125 MBd (PAM5 proxy)",
         0.125,
         1200,
         100,
-        "1000BASET|MDI[0-3]|ETH",
+        "1000BASET|MDI[PN]?[0-3]|MDI[A-D][PN]|ETH|^[A-D][PN][0-7]$",
     ),
+    ("edp", "VESA DisplayPort / eDP HBR", 2.7, 100, 100, "EDP|^DP\\d*(?:AUX|TX|RX|LANE|HPD)"),
     ("hdmi20", "HDMI 2.0 TMDS", 6, 50, 100, "HDMI2"),
-    ("hdmi14", "HDMI 1.4 TMDS", 3.4, 80, 100, "HDMI|TMDS"),
+    (
+        "hdmi14",
+        "HDMI 1.4 TMDS",
+        3.4,
+        80,
+        100,
+        "HDMI|TMDS|^HTX[0-2C][PN]$|^RX(?:CLK|D[0-2])[PN]PORT$",
+    ),
     ("mipidphy", "MIPI D-PHY 1.2", 2.5, 95, 100, "MIPI|DPHY|CSI2|DSI"),
-    ("lvds", "TIA/EIA-644, example rate", 1, 250, 100, "LVDS"),
+    (
+        "serdes",
+        "High-Speed SerDes / FPGA MGT",
+        6.25,
+        50,
+        100,
+        "SERDES|GTX(?:CLK|RX|TX)|MGT(?:CLK|RX|TX)",
+    ),
+    (
+        "lvds",
+        "TIA/EIA-644, example rate",
+        1,
+        250,
+        100,
+        "LVDS|^(?:L|IO)\\d+B\\d+[PN]$|^(?:D[AB]\\d+|FCLK|LCLK)[PN]$",
+    ),
     ("ddr4addr", "JEDEC JESD79-4 DDR4-3200", 1.6, 125, None, "DDR4.*(?:A[0-9]|ADDR|CMD)"),
     ("ddr4dq", "JEDEC JESD79-4 DDR4-3200", 3.2, 90, None, "DDR4"),
     ("ddr3addr", "JEDEC JESD79-3 DDR3-1600", 0.8, 220, None, "DDR3?.*(?:A[0-9]|ADDR|CMD)"),
-    ("ddr3dq", "JEDEC JESD79-3 DDR3-1600", 1.6, 140, None, "DDR|^DQ"),
-    ("qspi", "Quad SPI, example SDR", 0.1, 800, None, "QSPI|QUADSPI"),
-    ("sdio", "SD Association SDR104", 0.208, 550, None, "SDIO|SDMMC"),
+    ("ddr3dq", "JEDEC JESD79-3 DDR3-1600", 1.6, 140, None, "DDR|^S?DQ"),
+    ("qspi", "Quad SPI, example SDR", 0.1, 800, None, "QSPI|QUADSPI|FSPI"),
+    (
+        "sdio",
+        "SD Association SDR104",
+        0.208,
+        550,
+        None,
+        "SDIO|SDMMC|EMMC|SDC\\d*-?(?:CLK|CMD|D[0-7])|^SD-?(?:CLK|CMD|D[0-7])$",
+    ),
+    (
+        "i2s",
+        "I2S / SAI Audio Bus",
+        0.0123,
+        3000,
+        None,
+        "(?<!SP)I2S|SAI\\d*(?:MCLK|SCLK|BCLK|LRCLK|SDI|SDO)|PCM-?(?:CLK|SYNC|IN|OUT|DIN|DOUT)",
+    ),
+    ("spi", "Standard SPI", 0.025, 2000, None, "SPI|SDO-?CLK"),
 ]
 # Maximum asymptotic shelf boost (dB), postcursor tap count.
 _RX_SEARCH = {
@@ -102,12 +166,74 @@ PROFILES = {
 GENERIC = InterfaceProfile("generic", "Generic NRZ estimate", 1, 150)
 
 
+def _build_profile_from_ota(entry: dict, rx_search: dict) -> InterfaceProfile:
+    n = entry["name"]
+    z = entry.get("zdiff_ohm")
+    r = entry["rate_gbps"]
+    rx_cfg = rx_search.get(n)
+    return InterfaceProfile(
+        name=n,
+        standard=entry["standard"],
+        rate_gbps=r,
+        rise_ps=entry["rise_ps"],
+        target_z0_ohm=entry.get("target_z0_ohm", (z or 100) / 2),
+        target_zdiff_ohm=z,
+        tolerance_pct=entry.get("tolerance_pct", 10),
+        tx_ohm=(z or 100) / 2,
+        rx_ohm=z / 2 if z else 1e6,
+        rx_pf=0.45 if z else 3,
+        max_loss_db=entry.get("max_loss_db", 6),
+        min_return_db=entry.get("min_return_db", 10),
+        max_skew_ps=entry.get("max_skew_ps", min(80, 100 / r)),
+        min_eye_mv=entry.get("min_eye_mv", 200),
+        min_eye_ui=entry.get("min_eye_ui", 0.5),
+        swing_mv=entry.get("swing_mv", 800),
+        equalization="auto" if rx_cfg else "off",
+        ctle_max_db=rx_cfg[0] if rx_cfg else 12.0,
+        dfe_taps=int(rx_cfg[1]) if rx_cfg else 5,
+    )
+
+
 def match_interface_profile(net="", net_class="", device=""):
+    ota = get_ota_domain("interfaces_and_nets")
+    ota_profiles = ota.get("interface_profiles") or ()
+    ota_compiled = get_ota_compiled("interfaces_and_nets").get("interface_profiles") or ()
+    ota_rx = ota.get("rx_search") or {}
+    merged_rx = {**_RX_SEARCH, **{k: tuple(v) for k, v in ota_rx.items()}} if ota_rx else _RX_SEARCH
+    ota_by_name = (
+        {p["name"]: _build_profile_from_ota(p, merged_rx) for p in ota_profiles}
+        if ota_profiles
+        else {}
+    )
+
     for text in (net_class, net, device):
-        normalized = re.sub("[^A-Z0-9+-]", "", text.upper())
-        for name, *_, pattern in _DATA:
-            if normalized == name.upper() or re.search(pattern, normalized):
-                return PROFILES[name]
+        if not text:
+            continue
+        segs = split_compound_net_segments(text)
+        candidates = (*segs, text) if len(segs) > 1 else (text,)
+        for cand in candidates:
+            normalized = re.sub("[^A-Z0-9+-]", "", cand.upper())
+            if not normalized:
+                continue
+            for name, pat in ota_compiled:
+                if normalized == name.upper() or pat.search(normalized):
+                    return ota_by_name[name]
+            for name, *_, pattern in _DATA:
+                if normalized == name.upper() or re.search(pattern, normalized):
+                    if name in ota_by_name:
+                        return ota_by_name[name]
+                    if ota_rx and name in ota_rx:
+                        base = PROFILES[name]
+                        ctle, dfe = ota_rx[name]
+                        return InterfaceProfile(
+                            **{
+                                **{f: getattr(base, f) for f in base.__dataclass_fields__},
+                                "equalization": "auto",
+                                "ctle_max_db": ctle,
+                                "dfe_taps": int(dfe),
+                            }
+                        )
+                    return PROFILES[name]
     return None
 
 

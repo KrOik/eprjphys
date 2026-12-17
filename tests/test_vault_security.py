@@ -161,3 +161,63 @@ def test_vault_http(tmp_path, monkeypatch):
         assert _prune_expired_managed_workspaces(60, {str(other_path)}) == 0
         assert _prune_expired_managed_workspaces(60) == 1
         assert not other_path.exists()
+
+
+def test_loopback_bound_host_header_guard(tmp_path):
+    import http.client
+    import json
+    import threading
+    from urllib.parse import urlparse
+
+    from eprjphys.server.http_bridge import create_bridge_server
+
+    server = create_bridge_server(
+        host="127.0.0.1", port=0, cache_dir=tmp_path / "cache", quiet=True
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        assert server.is_loopback_bound is True
+        host, port = server.server_address[:2]
+
+        def raw_req(method: str, path: str, host_hdr: str, body: bytes | None = None):
+            conn = http.client.HTTPConnection(host, port, timeout=5)
+            headers = {"Host": host_hdr}
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+            conn.request(method, path, body=body, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read()
+            hdrs = {k.lower(): v for k, v in resp.getheaders()}
+            conn.close()
+            return resp.status, hdrs, json.loads(raw.decode("utf-8")) if raw else None
+
+        # Non-loopback Host headers must be rejected with 403 HOST_FORBIDDEN (GET/POST/OPTIONS).
+        for method, path, body in (
+            ("GET", "/health", None),
+            ("GET", "/status", None),
+            ("POST", "/api/v1/inspect", b"{}"),
+            ("OPTIONS", "/api/v1/inspect", None),
+        ):
+            status, hdrs, payload = raw_req(method, path, "attacker.example:49620", body)
+            assert status == 403, (method, path, payload)
+            assert payload["error_code"] == "HOST_FORBIDDEN"
+            assert "access-control-allow-origin" not in hdrs
+
+        # Valid loopback Host headers must succeed
+        status, _, payload = raw_req("GET", "/health", f"127.0.0.1:{port}")
+        assert status == 200 and payload["ok"] is True
+        status, _, payload = raw_req("GET", "/health", f"localhost:{port}")
+        assert status == 200 and payload["ok"] is True
+        status, _, _ = raw_req("OPTIONS", "/api/v1/inspect", f"127.0.0.1:{port}")
+        assert status == 204
+
+        # Non-loopback-bound server permits remote Host headers on normal routes.
+        server.is_loopback_bound = False
+        status, _, payload = raw_req("GET", "/health", "solver.internal.example:49620")
+        assert status == 200 and payload["ok"] is True
+        _ = urlparse(f"http://{host}:{port}")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

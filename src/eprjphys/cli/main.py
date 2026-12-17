@@ -49,6 +49,8 @@ from eprjphys.pipeline import (
 )
 from eprjphys.report import timing_diff
 from eprjphys.server import daemon as daemon_mod
+from eprjphys.server.build_info import get_build_info
+from eprjphys.server.release_trust import get_runtime_build_trust
 from eprjphys.vcs import (
     HardwareRepo,
     emit_junit_xml,
@@ -76,6 +78,15 @@ _cmd_validate = run_validate
 _cmd_analyze = run_analyze
 _cmd_report = run_report
 _cmd_patch = run_patch
+
+
+def _effective_cli_version() -> str:
+    info = get_build_info()
+    trust = get_runtime_build_trust(
+        version=info.get("version") or __version__,
+        build_stamp=info.get("build_stamp") or "source",
+    )
+    return trust.effective_version
 
 
 def _parse_csv_refs(raw: str | None) -> list[str]:
@@ -156,7 +167,11 @@ def _cmd_serve(
                 {
                     "ok": True,
                     "service": daemon_mod.DAEMON_SERVICE_NAME,
-                    "version": __version__,
+                    "version": server.build_trust.effective_version,
+                    "base_version": server.build_trust.base_version,
+                    "is_dev": server.build_trust.is_dev,
+                    "build_channel": server.build_trust.channel,
+                    "build_trust": server.build_trust.to_dict(),
                     "url": f"http://{bound_host}:{bound_port}",
                     "health": f"http://{bound_host}:{bound_port}/health",
                     "status": f"http://{bound_host}:{bound_port}/status",
@@ -801,6 +816,235 @@ def _cmd_ci_run(args: argparse.Namespace, *, pretty: bool) -> int:
     return int(result.get("exit_code", 1))
 
 
+def _seal_cli_gate_json(payload: dict[str, Any]) -> dict[str, Any]:
+    """Attach an implicit EPWM v1 blind watermark to CLI gate JSON output."""
+    from eprjphys.core.telemetry import get_install_fingerprint
+    from eprjphys.core.watermark import build_payload, seal_structured_dict
+
+    wm_payload = build_payload(
+        surface="cli",
+        carrier="unicode_zw",
+        install_fp=get_install_fingerprint(),
+    )
+    return seal_structured_dict(payload, wm_payload)
+
+
+def _load_json_mapping(path: Path | None) -> dict[str, Any] | None:
+    if path is None:
+        return None
+    if not path.is_file():
+        raise FileNotFoundError(f"JSON input file not found: {path}")
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected JSON object in {path}")
+    return data
+
+
+def _cmd_gate_local(args: argparse.Namespace, *, pretty: bool) -> int:
+    """Execute local structural gates: padcheck, dfm, collision, assertions, electrical."""
+    from eprjphys.adapters import load_board
+    from eprjphys.core.gate_findings import (
+        EXIT_BLOCKING,
+        EXIT_NOT_RUNNABLE,
+        EXIT_OK,
+        not_runnable_report,
+    )
+    from eprjphys.core.gate_findings import exit_code as gate_exit_code
+
+    action = str(args.cli_action)
+    board_path: Path = args.board
+    strict = bool(getattr(args, "strict", False))
+
+    if not board_path.exists():
+        rep = _seal_cli_gate_json(
+            not_runnable_report(action, f"Input path does not exist: {board_path}")
+        )
+        print(dumps_canonical(rep, pretty=pretty))
+        return EXIT_NOT_RUNNABLE
+
+    try:
+        if action == "padcheck":
+            from eprjphys.solvers.padcheck_2d import run_padcheck
+
+            board = load_board(board_path)
+            result = run_padcheck(board, strict=strict)
+            code = gate_exit_code(result)
+            print(dumps_canonical(_seal_cli_gate_json(result), pretty=pretty))
+            return code
+
+        if action == "dfm":
+            from eprjphys.solvers.copper_dfm import run_copper_dfm
+
+            board = load_board(board_path)
+            design = _load_json_mapping(getattr(args, "design", None))
+            result = run_copper_dfm(board, design=design, strict=strict)
+            min_score = getattr(args, "min_score", None)
+            code = gate_exit_code(result, min_score=min_score)
+            print(dumps_canonical(_seal_cli_gate_json(result), pretty=pretty))
+            return code
+
+        if action == "collision":
+            from eprjphys.adapters.lceda_cli import LcedaCliClient
+            from eprjphys.adapters.obj_mesh_loader import (
+                ObjMeshExportRequiredError,
+                resolve_obj_mesh_snapshot,
+            )
+            from eprjphys.solvers.collision_3d import audit_collision_3d
+
+            board = load_board(board_path)
+
+            def _cli_exporter(proj: Path) -> Path:
+                base_dir = proj if proj.is_dir() else proj.parent
+                out_obj = base_dir / ".tmp" / "audit3d" / "board.obj"
+                client = LcedaCliClient()
+                res = client.export_3d_component_obj(proj, board.name or None, out_obj)
+                exported_path = res.get("obj_path") or res.get("out_path")
+                return Path(exported_path) if exported_path else out_obj
+
+            try:
+                mesh = resolve_obj_mesh_snapshot(
+                    obj_path=getattr(args, "obj", None),
+                    project_path=board_path,
+                    refresh_3d=bool(getattr(args, "refresh_3d", False)),
+                    exporter=_cli_exporter,
+                )
+            except (ObjMeshExportRequiredError, Exception) as exc:
+                rep = _seal_cli_gate_json(
+                    not_runnable_report("collision", f"3D OBJ mesh unavailable: {exc}")
+                )
+                print(dumps_canonical(rep, pretty=pretty))
+                return EXIT_NOT_RUNNABLE
+
+            col_res = audit_collision_3d(mesh, board=board, strict=strict)
+            payload = col_res.to_dict()
+            payload["schema"] = "eprjphys-gate-collision/1"
+            payload["gate"] = "collision"
+            payload["ok"] = bool(col_res.passed)
+            payload["runnable"] = True
+            print(dumps_canonical(_seal_cli_gate_json(payload), pretty=pretty))
+            return EXIT_OK if col_res.passed else EXIT_BLOCKING
+
+        if action == "assertions":
+            from eprjphys.adapters.jlc_schematic import extract_schematic_layout_snapshot
+            from eprjphys.solvers.declarative_assertions import run_declarative_assertions
+
+            board = load_board(board_path)
+            design = _load_json_mapping(getattr(args, "design", None))
+            placement_review: dict[str, Any] | None = None
+            design_intent: dict[str, Any] | None = None
+
+            manifest_path: Path | None = getattr(args, "manifest", None)
+            if manifest_path is not None:
+                manifest = load_manifest(manifest_path)
+                constraints = manifest.constraints
+                if design is None and constraints.design_json:
+                    cand = Path(constraints.design_json)
+                    if not cand.is_absolute():
+                        cand = manifest_path.parent / cand
+                    design = _load_json_mapping(cand)
+                if constraints.placement_review:
+                    placement_review = dict(constraints.placement_review)
+                if constraints.design_intent:
+                    design_intent = dict(constraints.design_intent)
+
+            schematic = None
+            if board_path.is_dir() or board_path.suffix.lower() in {".eprj3", ".epro2"}:
+                with contextlib.suppress(Exception):
+                    schematic = extract_schematic_layout_snapshot(board_path)
+
+            res = run_declarative_assertions(
+                board=board,
+                design=design,
+                placement_review=placement_review,
+                design_intent=design_intent,
+                schematic=schematic,
+            )
+            payload = res.to_dict()
+            summary = payload.get("summary") or {}
+            errs = int(summary.get("errors", 0) or 0)
+            warns = int(summary.get("warnings", 0) or 0)
+            blocking = errs > 0 or (strict and warns > 0)
+            payload["schema"] = "eprjphys-gate-assertions/1"
+            payload["gate"] = "assertions"
+            payload["ok"] = not blocking
+            payload["runnable"] = True
+            payload["strict"] = strict
+            payload["verdict"] = (
+                "fail"
+                if blocking
+                else ("conditional" if (warns > 0 or payload.get("skipped")) else "pass")
+            )
+            print(dumps_canonical(_seal_cli_gate_json(payload), pretty=pretty))
+            return EXIT_BLOCKING if blocking else EXIT_OK
+
+        if action == "electrical":
+            from eprjphys.adapters.jlc_schematic import extract_schematic_layout_snapshot
+            from eprjphys.solvers.electrical_audit import run_electrical_audit
+
+            design = _load_json_mapping(getattr(args, "design", None))
+            schematic = None
+            board = None
+            with contextlib.suppress(Exception):
+                schematic = extract_schematic_layout_snapshot(board_path)
+            if board_path.suffix.lower() != ".esch2":
+                with contextlib.suppress(Exception):
+                    board = load_board(board_path)
+            if schematic is None and board is None:
+                rep = _seal_cli_gate_json(
+                    not_runnable_report(
+                        "electrical",
+                        f"Could not parse schematic or PCB from {board_path}.",
+                    )
+                )
+                print(dumps_canonical(rep, pretty=pretty))
+                return EXIT_NOT_RUNNABLE
+
+            min_score = getattr(args, "min_score", None)
+            audit_out: Path | None = getattr(args, "audit_out", None)
+            res = run_electrical_audit(
+                schematic=schematic,
+                board=board,
+                design=design,
+                min_layout_score=int(min_score) if min_score is not None else 0,
+                include_audit_bundle=True,
+            )
+            payload = res.to_dict()
+            if audit_out is not None and isinstance(payload.get("audit_bundle"), dict):
+                audit_out.parent.mkdir(parents=True, exist_ok=True)
+                sealed_bundle = _seal_cli_gate_json(payload["audit_bundle"])
+                audit_out.write_text(
+                    dumps_canonical(sealed_bundle, pretty=True) + "\n",
+                    encoding="utf-8",
+                )
+                payload["audit_out"] = str(audit_out)
+
+            summary = payload.get("summary") or {}
+            errs = int(summary.get("errors", 0) or 0)
+            warns = int(summary.get("warnings", 0) or 0)
+            layout_score = summary.get("layout_score")
+            below_score = (
+                min_score is not None
+                and layout_score is not None
+                and float(layout_score) < float(min_score)
+            )
+            blocking = errs > 0 or (strict and warns > 0) or below_score
+            payload["schema"] = "eprjphys-gate-electrical/1"
+            payload["gate"] = "electrical"
+            payload["ok"] = not blocking
+            payload["runnable"] = True
+            payload["strict"] = strict
+            payload["verdict"] = "fail" if blocking else ("conditional" if warns > 0 else "pass")
+            print(dumps_canonical(_seal_cli_gate_json(payload), pretty=pretty))
+            return EXIT_BLOCKING if blocking else EXIT_OK
+
+    except Exception as exc:
+        rep = _seal_cli_gate_json(not_runnable_report(action, str(exc)))
+        print(dumps_canonical(rep, pretty=pretty))
+        return EXIT_NOT_RUNNABLE
+
+    return EXIT_NOT_RUNNABLE
+
+
 def _cmd_hallmark(args: argparse.Namespace, *, pretty: bool) -> int:
     action = str(args.cli_action)
     if action == "weave":
@@ -1034,7 +1278,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Pretty-print indented JSON output (compact single-line by default).",
     )
-    parser.add_argument("--version", action="version", version=__version__)
+    parser.add_argument("--version", action="version", version=_effective_cli_version())
     sub = parser.add_subparsers(dest="domain", required=True, metavar="<domain>")
     dom = _add_domain_parsers(sub)
     dom["kit"].add_parser("about", help="Print package version.")
@@ -1098,7 +1342,7 @@ def build_parser() -> argparse.ArgumentParser:
     validate_p.add_argument(
         "--list-stackup-presets",
         action="store_true",
-        help="List available official JLCPCB stackup presets and exit.",
+        help="List available published JLCPCB stackup reference presets and exit.",
     )
     validate_p.add_argument(
         "--layer-count",
@@ -1371,6 +1615,7 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         study = dom[domain].add_parser(action, help=summary, description=summary)
         study.add_argument("board", type=Path, help="Input JLC or KiCad board (read-only).")
+        study.add_argument("--intent", type=Path, help="Power intent YAML for the trial.")
         study.add_argument(
             "--config",
             type=Path,
@@ -1972,6 +2217,105 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_json_arg(ci_run_p)
 
+    padcheck_p = dom["gate"].add_parser(
+        "padcheck",
+        help="Run true-polygon pad, solder-mask dam, internal cutout, and body clearance checks.",
+    )
+    padcheck_p.add_argument("board", type=Path, help="Input board path (.eprj3/.epro2/.epcb2).")
+    padcheck_p.add_argument(
+        "--strict", action="store_true", help="Promote warnings to blocking errors (exit 1)."
+    )
+    _add_pretty_arg(padcheck_p)
+
+    dfm_p = dom["gate"].add_parser(
+        "dfm",
+        help=(
+            "Run local copper DRC and JLCPCB DFM prechecks (D001-D014) "
+            "with pour-coverage verification."
+        ),
+    )
+    dfm_p.add_argument("board", type=Path, help="Input board path (.eprj3/.epro2/.epcb2).")
+    dfm_p.add_argument(
+        "--design", type=Path, default=None, help="Optional design.json path (pcb.rules)."
+    )
+    dfm_p.add_argument(
+        "--min-score",
+        type=float,
+        default=None,
+        help="Minimum required DFM score (0-100); exit 1 if below.",
+    )
+    dfm_p.add_argument(
+        "--strict", action="store_true", help="Promote warnings to blocking errors (exit 1)."
+    )
+    _add_pretty_arg(dfm_p)
+
+    collision_p = dom["gate"].add_parser(
+        "collision",
+        help="Run local 3D component-body OBJ mesh collision and float/sink height checks.",
+    )
+    collision_p.add_argument("board", type=Path, help="Input board/project path.")
+    collision_p.add_argument(
+        "--obj", type=Path, default=None, help="Optional pre-exported .obj or .zip 3D mesh path."
+    )
+    collision_p.add_argument(
+        "--refresh-3d",
+        action="store_true",
+        help="Force fresh headless lceda-pro 3D OBJ export instead of cached board.obj.",
+    )
+    collision_p.add_argument(
+        "--strict",
+        action="store_true",
+        help="Promote NO_3D_MODEL/TOUCH/HEIGHT/OUT_OF_BOARD/UNMAPPED warnings to errors.",
+    )
+    _add_pretty_arg(collision_p)
+
+    assertions_p = dom["gate"].add_parser(
+        "assertions",
+        help=(
+            "Verify declarative placement/routing intents (pcb.review) "
+            "and electrical design intents."
+        ),
+    )
+    assertions_p.add_argument("board", type=Path, help="Input board/project path.")
+    assertions_p.add_argument(
+        "--design", type=Path, default=None, help="Optional design.json path (pcb.review/expect)."
+    )
+    assertions_p.add_argument(
+        "--manifest", type=Path, default=None, help="Optional eprjphys.yaml manifest path."
+    )
+    assertions_p.add_argument(
+        "--strict", action="store_true", help="Promote warnings to blocking errors (exit 1)."
+    )
+    _add_pretty_arg(assertions_p)
+
+    electrical_p = dom["gate"].add_parser(
+        "electrical",
+        help=(
+            "Run schematic ERC, schematic-to-PCB pin parity netcheck, "
+            "layout lint, and netlist audit bundle."
+        ),
+    )
+    electrical_p.add_argument("board", type=Path, help="Input project/schematic/board path.")
+    electrical_p.add_argument(
+        "--design", type=Path, default=None, help="Optional design.json path."
+    )
+    electrical_p.add_argument(
+        "--min-score",
+        type=float,
+        default=None,
+        help="Minimum required schematic layout lint score (0-100); exit 1 if below.",
+    )
+    electrical_p.add_argument(
+        "--audit-out",
+        type=Path,
+        default=None,
+        help="Optional output JSON path for eprj3-netlist-audit/1 independent review bundle.",
+    )
+    electrical_p.add_argument(
+        "--strict", action="store_true", help="Promote warnings to blocking errors (exit 1)."
+    )
+    _add_pretty_arg(electrical_p)
+
     # ------------------------------------------------------------------
     # Implicit blind watermarking (`eprjphys hallmark ...`)
     # ------------------------------------------------------------------
@@ -2240,8 +2584,16 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
         return _cmd_hallmark(args, pretty=pretty)
     if args.domain == "telemetry":
         return _cmd_telemetry(args, pretty=pretty)
+    if args.domain == "gate" and args.cli_action in {
+        "padcheck",
+        "dfm",
+        "collision",
+        "assertions",
+        "electrical",
+    }:
+        return _cmd_gate_local(args, pretty=pretty)
     if args.command == "version":
-        print(__version__)
+        print(_effective_cli_version())
         return 0
     if args.command == "doctor":
         print(dumps_canonical(_cmd_doctor(), pretty=pretty))
@@ -2264,6 +2616,14 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             list_presets=args.list_stackup_presets,
             layer_count=args.layer_count,
         )
+        if (
+            args.board is not None
+            and not args.list_stackup_presets
+            and args.board.suffix.lower() in {".eprj3", ".epro2"}
+        ):
+            from eprjphys.adapters.jlc_format_audit import audit_jlc_project_format
+
+            result["format_audit"] = audit_jlc_project_format(args.board).to_compact_dict(top_n=20)
         print(dumps_canonical(result, pretty=pretty))
         return 0
     if args.command == "topology":
@@ -2439,13 +2799,16 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
     if args.command in {"viastudy", "loopstudy"}:
         config = json.loads(args.config.read_text(encoding="utf-8-sig")) if args.config else {}
         result = mcp_server_mod.run_field_preview(
-            args.board, dc=args.command == "viastudy", config=config, surface="cli"
+            args.board, dc=args.command == "viastudy", config=config, surface="cli",
+            intent_path=args.intent,
         )
         rendered = dumps_canonical(result, pretty=pretty)
         if args.out_json:
             if args.out_json.resolve() in {
                 args.board.resolve(),
                 args.config and args.config.resolve(),
+                args.intent and args.intent.resolve(),
+                config.get("intent_path") and Path(config["intent_path"]).resolve(),
             }:
                 raise ValueError("Choose an output file distinct from the board and configuration.")
             args.out_json.parent.mkdir(parents=True, exist_ok=True)

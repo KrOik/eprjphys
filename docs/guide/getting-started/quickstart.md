@@ -17,7 +17,7 @@
 | **扩展面板** | `顶部菜单 → EprjPhys → 打开电热与回流预检面板` | 打开后默认进入「物理」工作空间（`Alt+1`） |
 | **主操作按钮** | `物理工作空间右上角 → 同步并检查` | 读取当前 PCB 并立即运行电热预检 |
 | **本地文件导入** | `物理工作空间工具栏 → 打开文件…` | 无打开 PCB 时可直接导入 `.epro2` / `.epcb2` / `.epru` / `.eprj3` |
-| **CLI 快速体验** | `uv run eprjphys power solve <板文件>` | 命令行一键求解本地 `.epro2` / `.eprj3` 板文件 |
+| **CLI 快速体验** | `eprjphys power solve <板文件>` | 命令行一键求解本地 `.epro2` / `.eprj3` 板文件 |
 | **MCP 工具** | `eprjphys_power_solve` | 供 AI Agent 自动化调用 |
 
 ## 操作步骤
@@ -74,16 +74,16 @@
 
 ## 结果解读与导出联动
 
-- **CLI 离线快速体验**：若已有导出的板卡文件，可在终端执行：
+- **CLI 离线快速体验**：通过 Wheel 安装后，可在任意终端直接执行（源码开发环境在命令前加 `uv run`）：
   ```powershell
   # 1. 校验板卡叠层与结构
-  uv run eprjphys board sanity daplink.epro2 --pretty
+  eprjphys board sanity daplink.epro2 --pretty
 
   # 2. 全板电源轨批量初筛（按最差风险优先排序）
-  uv run eprjphys power triage daplink.epro2 --coupled --pretty
+  eprjphys power triage daplink.epro2 --coupled --pretty
 
   # 3. 求解指定网络并导出零外链离线 HTML 热力图
-  uv run eprjphys power heatmap daplink.epro2 --net 3V3 --voltage 3.3 --current 0.5 --coupled -o report.html
+  eprjphys power heatmap daplink.epro2 --net 3V3 --voltage 3.3 --current 0.5 --coupled -o report.html
   ```
 - **一键导出引脚表**：点击工具栏次按钮 **「导出引脚表」** 可打开预览弹窗并下载 UTF-8 CSV 或 JSON。
 

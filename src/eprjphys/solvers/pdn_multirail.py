@@ -36,7 +36,6 @@ from eprjphys.solvers.thermal_25d import (
     ThermalMaterialProps,
     ThermalViaSpec,
     _extract_stackup_layer_thermal_k,
-    _rasterize_board_copper_fill,
 )
 from eprjphys.solvers.via_check import ViaCheckReport, check_via_currents
 
@@ -344,7 +343,7 @@ def solve_multirail_pdn(
     if coupled_thermal:
         names = tuple(_copper_layer_names(board))
         x, y, dx = grid.x_coords_mm, grid.y_coords_mm, grid.dx_mm
-        fill = _rasterize_board_copper_fill(board, names, x, y, dx, dx, dc.fields)
+        fill = grid.board_copper_fill(dc.fields)
         z = _board_layer_z_positions_mm(board)
         props = thermal_props or ThermalMaterialProps()
         conductivity = _extract_stackup_layer_thermal_k(board, names, props)

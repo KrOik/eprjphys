@@ -142,6 +142,26 @@ def _contact(mesh: CopperMesh, net: str, terms: list[TerminalSpec]) -> _Port:
     cells = np.concatenate(ids)
     labels = np.unique(mesh.labels[cells])
     if len(labels) != 1:
+        if len(terms) > 1:
+            # Multi-pin IC/regulator ports can have one auxiliary pin (e.g. VDDA) land on a
+            # small sub-island at coarse dx while the remaining supply pins sit on the main plane.
+            # Bind the port to the largest connected copper island spanned by its pins.
+            dominant = max(labels, key=lambda lbl: int(np.count_nonzero(mesh.labels == lbl)))
+            kept_ids, kept_weights, kept_entries = [], [], []
+            for c_arr, w_arr, entry in zip(ids, weights, entries, strict=True):
+                sel = mesh.labels[c_arr] == dominant
+                if np.any(sel):
+                    c_keep = c_arr[sel]
+                    w_keep = w_arr[sel]
+                    w_sum = float(np.sum(w_keep))
+                    kept_ids.append(c_keep)
+                    kept_weights.append(w_keep / w_sum if w_sum > 0 else w_keep)
+                    kept_entries.append(entry)
+            if kept_ids:
+                n_kept = float(len(kept_ids))
+                cells = np.concatenate(kept_ids)
+                weights_out = np.concatenate([w / n_kept for w in kept_weights])
+                return _Port(net, cells, weights_out, (net, int(dominant)), kept_entries)
         raise ValueError(f"Port {terms[0].name!r} spans disconnected copper on {net!r}.")
     return _Port(net, cells, np.concatenate(weights), (net, int(labels[0])), entries)
 

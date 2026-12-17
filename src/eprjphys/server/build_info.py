@@ -70,6 +70,8 @@ def get_git_short_hash(repo_root: Path | str | None = None) -> str:
         proc = subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"],
             cwd=str(cwd),
+            # A live MCP reader owns stdin. Git for Windows may block on that pipe.
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=2.0,
@@ -101,6 +103,7 @@ def detect_git_revision(path: Path | str | None = None) -> dict[str, object] | N
         sha_proc = subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"],
             cwd=str(cwd),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=2.0,
@@ -115,6 +118,7 @@ def detect_git_revision(path: Path | str | None = None) -> dict[str, object] | N
         branch_proc = subprocess.run(
             ["git", "rev-parse", "--abbrev-ref", "HEAD"],
             cwd=str(cwd),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=2.0,
@@ -126,6 +130,7 @@ def detect_git_revision(path: Path | str | None = None) -> dict[str, object] | N
         st_proc = subprocess.run(
             ["git", "status", "--porcelain"],
             cwd=str(cwd),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=2.0,

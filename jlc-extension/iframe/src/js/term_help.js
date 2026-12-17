@@ -31,12 +31,14 @@
     tip.id = 'edsTermTip';
     tip.setAttribute('role', 'tooltip');
     tip.hidden = true;
+    tip.setAttribute('popover', 'manual'); // top layer: stays above any showModal() dialog
     document.body.appendChild(tip);
     let active, timer;
     function hide() {
       clearTimeout(timer);
       active?.removeAttribute('aria-describedby');
       active = null;
+      try { if (tip.matches(':popover-open')) tip.hidePopover(); } catch (_) {}
       tip.hidden = true;
     }
     function show(trigger) {
@@ -52,6 +54,7 @@
       }
       trigger.setAttribute('aria-describedby', tip.id);
       tip.hidden = false;
+      try { if (!tip.matches(':popover-open')) tip.showPopover(); } catch (_) {}
       const rect = trigger.getBoundingClientRect();
       const x = (rect.left + rect.right - tip.offsetWidth) / 2;
       const y = rect.bottom + tip.offsetHeight + 16 <= innerHeight ? rect.bottom + 8 : rect.top - tip.offsetHeight - 8;

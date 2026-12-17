@@ -11,6 +11,58 @@
       custom: '自定义',
     };
 
+    const LOCAL_RETURN_REASON_LABELS = {
+      missing_reference_transition: '缺少参考层切换信息',
+      no_local_reference: '局部无有效参考平面',
+      unresolved_image_ports: '镜像回流端口重合或未解析',
+      no_ground_probe: '缺少地平面观测探针',
+      probe_outside_copper: '观测探针超出地铜皮范围',
+      floating_reference: '参考平面处于浮空状态',
+      not_ground_stitch: '候选孔非当前地网络',
+      insufficient_ground_contacts: '可用地层铜皮不足（需≥2层有效重叠）',
+      candidate_obstructed: '候选孔位置被异网铜皮或已有过孔阻挡',
+      unresolved_via_contacts: '无法建立完整层间过孔接触',
+      too_many_via_contacts: '候选孔接触节点过多',
+      floating_via_contact: '候选孔接触到浮空地孤岛',
+      ill_conditioned_via: '候选孔矩阵病态无法求解',
+      unbalanced_via: '候选孔电流平衡校验未通过',
+    };
+
+    function localizeLocalReturnReason(reason) {
+      const key = String(reason || '').trim();
+      if (!key) return '';
+      if (Object.prototype.hasOwnProperty.call(LOCAL_RETURN_REASON_LABELS, key)) {
+        return LOCAL_RETURN_REASON_LABELS[key];
+      }
+      return key;
+    }
+
+    function formatReturnPreviewError(rs) {
+      if (!rs || typeof rs !== 'object') return '虚拟地孔试算失败，请调整落点位置后重试。';
+      const raw = String(rs.error || '').trim();
+      const code = String(rs.error_code || '').trim().toUpperCase();
+      if (/outside the existing mesh|needs new copper|outside the study lattice/i.test(raw)) {
+        return '落点超出已有铜皮/网格区域，请将虚拟地孔放在有效参考地铜皮内（上下参考层均有 GND 铜皮重叠处）。';
+      }
+      if (/changes the active island|floating/i.test(raw)) {
+        return '落点涉及浮空孤岛或改变了有效连通域，请在主参考地连续铜皮区域内放置虚拟地孔。';
+      }
+      if (/belongs to another net/i.test(raw)) {
+        return '虚拟地孔归属网络与当前目标地网络不一致，请检查地网络选择。';
+      }
+      if (/residual|converge|singular|ill-conditioned|nonfinite/i.test(raw)) {
+        return '该落点局部求解未收敛或矩阵病态，请略微调整虚拟地孔坐标后重试。';
+      }
+      if (/remeshing|capacitor port|mounting pair|cavity/i.test(raw)) {
+        return '修改的电容端口超出当前固定网格范围，请重新运行频域扫描后再试算。';
+      }
+      if (rs.rebuild_required || code === 'REBUILD_REQUIRED') {
+        return '落点超出已有铜皮/网格区域，请将虚拟地孔放在有效参考地铜皮内，或重新运行扫频重建网格。';
+      }
+      if (raw && /[\u4e00-\u9fff]/.test(raw)) return raw;
+      return '虚拟地孔试算未通过，请调整落点至有效参考地铜皮内后重试。';
+    }
+
     const gndState = {
       open: false,
       consoleCollapsed: false,
@@ -29,14 +81,31 @@
       scanResult: null,
       cursorIndex: 0,
       mapLayer: '',
+      userPickedLayer: false,
+      layerBoardToken: null,
+      _lastScanLayerRes: null,
+      _lastLayerSelectKey: '',
       mapMode: 'j_a_mm2', // 'j_a_mm2' | 'v_mv'
       fieldView: 'before',
       portsDirty: false,
       capOverridesNf: {}, // { [refdes]: number }
+      capEsrOverridesMohm: {}, // { [refdes]: number }
+      capEslOverridesNh: {}, // { [refdes]: number }
       previewVias: [], // [{ x_mm, y_mm, drill_mm, pad_mm, start_layer, end_layer }]
       returnStudyResult: null,
       returnStudyBusy: false,
     };
+
+    function getDefaultTrialViaSpec() {
+      const rules = typeof getActiveDesignRules === 'function' ? getActiveDesignRules() : {};
+      const drill = Number.isFinite(Number(rules.stitchViaDrillMm)) && Number(rules.stitchViaDrillMm) > 0
+        ? Number(rules.stitchViaDrillMm)
+        : 0.3;
+      const pad = Number.isFinite(Number(rules.stitchViaPadMm)) && Number(rules.stitchViaPadMm) > drill
+        ? Number(rules.stitchViaPadMm)
+        : Math.max(0.6, drill * 2);
+      return { drill_mm: drill, pad_mm: pad };
+    }
 
     function formatFreqFull(hz) {
       const f = Number(hz);
@@ -99,6 +168,15 @@
       scheduleField();
     }
 
+    function padCatalogPriority(pad) {
+      const ref = String((pad && (pad.refdes || pad.label)) || '').trim();
+      if (/^(U|J|CN|USB|FPC)(?:[^A-Za-z]|$)/i.test(ref) || /^(U|J|CN|USB|FPC)\d/i.test(ref)) return 0;
+      if (/^(IC|CON|HDMI|ETH|RJ|BTB|PCIE|SD|SIM|P|VR|Q|SW|Y|X)\d/i.test(ref)) return 1;
+      if (/^(L|FB|D|TP|R)\d/i.test(ref)) return 2;
+      if (/^C\d/i.test(ref)) return 3;
+      return 4;
+    }
+
     function populateGndNetAndCatalog() {
       const ident = gndState.ident;
       const netSel = $('gndNetSelect');
@@ -123,10 +201,23 @@
           padSel.innerHTML = '<option value="" title="无可选 GND 焊盘（支持坐标点）">无可选 GND 焊盘（支持坐标点）</option>';
           padSel.title = '无可选 GND 焊盘（支持坐标点）';
         } else {
-          padSel.innerHTML = '<option value="" title="选择 GND 焊盘手动添加…">选择 GND 焊盘手动添加…</option>' +
-            pads.map((p, i) => {
+          const MAX_PAD_OPTIONS = 300;
+          let displayEntries;
+          if (pads.length > MAX_PAD_OPTIONS) {
+            displayEntries = pads
+              .map((p, i) => ({ pad: p, idx: i, prio: padCatalogPriority(p) }))
+              .sort((a, b) => (a.prio - b.prio) || (a.idx - b.idx))
+              .slice(0, MAX_PAD_OPTIONS);
+          } else {
+            displayEntries = pads.map((p, i) => ({ pad: p, idx: i }));
+          }
+          const promptText = pads.length > MAX_PAD_OPTIONS
+            ? '选择 GND 焊盘手动添加（优先展示前 ' + MAX_PAD_OPTIONS + ' 个芯片/接口焊盘）…'
+            : '选择 GND 焊盘手动添加…';
+          padSel.innerHTML = '<option value="" title="' + escapeHtml(promptText) + '">' + escapeHtml(promptText) + '</option>' +
+            displayEntries.map(({ pad: p, idx }) => {
               const txt = p.label + ' · ' + p.layer + ' (' + p.x_mm + ', ' + p.y_mm + ' mm)';
-              return '<option value="' + i + '" title="' + escapeHtml(txt) + '">' + escapeHtml(txt) + '</option>';
+              return '<option value="' + idx + '" title="' + escapeHtml(txt) + '">' + escapeHtml(txt) + '</option>';
             }).join('');
           padSel.title = '选择 GND 焊盘手动添加端口';
         }
@@ -262,6 +353,7 @@
               gndState.aggressors[i].enabled = Boolean(el.checked);
               gndState.portsDirty = true;
               renderPortList();
+              scheduleField();
             }
           });
         });
@@ -276,6 +368,7 @@
             gndState.portsDirty = true;
             populateGndNetAndCatalog();
             renderPortList();
+            scheduleField();
           });
         });
         host.querySelectorAll('.gnd-agg-wf').forEach((el) => {
@@ -331,7 +424,7 @@
         host.querySelectorAll('.gnd-vic-chk').forEach((el) => {
           el.addEventListener('change', () => {
             const i = Number(el.getAttribute('data-idx'));
-            if (gndState.victims[i]) { gndState.victims[i].enabled = Boolean(el.checked); gndState.portsDirty = true; renderPortList(); }
+            if (gndState.victims[i]) { gndState.victims[i].enabled = Boolean(el.checked); gndState.portsDirty = true; renderPortList(); scheduleField(); }
           });
         });
         host.querySelectorAll('.gnd-vic-del').forEach((el) => {
@@ -345,6 +438,7 @@
             gndState.portsDirty = true;
             populateGndNetAndCatalog();
             renderPortList();
+            scheduleField();
           });
         });
         host.querySelectorAll('.gnd-vic-bud').forEach((el) => {
@@ -364,8 +458,12 @@
             description: '当前模型将自动采用层间介质分布电容 jωC 计算高频平面腔体响应；仍可在下方添加候选地孔进行 回流阻抗预览。',
           })
         : gndState.decaps.map((c) => {
-            const hasOvr = Object.prototype.hasOwnProperty.call(gndState.capOverridesNf, c.refdes);
-            const curNf = hasOvr ? gndState.capOverridesNf[c.refdes] : c.capacitance_nf;
+            const hasOvr = Object.prototype.hasOwnProperty.call(gndState.capOverridesNf, c.refdes)
+              || Object.prototype.hasOwnProperty.call(gndState.capEsrOverridesMohm, c.refdes)
+              || Object.prototype.hasOwnProperty.call(gndState.capEslOverridesNh, c.refdes);
+            const curNf = Object.prototype.hasOwnProperty.call(gndState.capOverridesNf, c.refdes) ? gndState.capOverridesNf[c.refdes] : c.capacitance_nf;
+            const curEsr = Object.prototype.hasOwnProperty.call(gndState.capEsrOverridesMohm, c.refdes) ? gndState.capEsrOverridesMohm[c.refdes] : c.esr_mohm;
+            const curEsl = Object.prototype.hasOwnProperty.call(gndState.capEslOverridesNh, c.refdes) ? gndState.capEslOverridesNh[c.refdes] : c.esl_nh;
             return (
               '<div class="gnd-port-card' + (hasOvr ? ' is-modified' : '') + '">' +
                 '<div class="gnd-port-head">' +
@@ -387,19 +485,24 @@
                   '<button type="button" class="btn btn-xs gnd-decap-preset" data-ep-track="return_cap_preset" data-ref="' + escapeHtml(c.refdes) + '" data-nf="1000">1µ</button>' +
                   (hasOvr ? '<button type="button" class="btn btn-xs btn-ghost gnd-decap-reset" data-ref="' + escapeHtml(c.refdes) + '">恢复</button>' : '') +
                 '</div>' +
+                '<div class="gnd-decap-edit-row" style="margin-top:3px;">' +
+                  '<label class="gnd-mini-field"><span>ESR(mΩ)</span><input type="number" step="1" min="0" class="gnd-decap-esr-input" style="width:54px;" data-ref="' + escapeHtml(c.refdes) + '" value="' + escapeHtml(curEsr != null ? Number(curEsr).toFixed(1) : '') + '" /></label>' +
+                  '<label class="gnd-mini-field"><span>ESL(nH)</span><input type="number" step="0.05" min="0" class="gnd-decap-esl-input" style="width:54px;" data-ref="' + escapeHtml(c.refdes) + '" value="' + escapeHtml(curEsl != null ? Number(curEsl).toFixed(2) : '') + '" /></label>' +
+                '</div>' +
               '</div>'
             );
           }).join('');
 
       const viaListHtml = gndState.previewVias.length
-        ? '<div class="field-label mono" style="margin-top:4px">' +
+        ? '<div class="gnd-prev-via-list mono">' +
             gndState.previewVias.map((v, i) =>
-              'V+' + (i + 1) + ' (' + fmtNum(v.x_mm, 1) + ', ' + fmtNum(v.y_mm, 1) + ' mm · Ø' + fmtNum(v.drill_mm, 2) + ') ' +
-              '<button type="button" class="btn btn-xs btn-ghost gnd-prev-via-del" data-vidx="' + i + '">✕</button>'
-            ).join(' ') +
+              '<span class="gnd-prev-via-chip">V+' + (i + 1) + ' (' + fmtNum(v.x_mm, 1) + ', ' + fmtNum(v.y_mm, 1) + ' mm · Ø' + fmtNum(v.drill_mm, 2) + ')' +
+              '<button type="button" class="btn btn-xs btn-ghost gnd-prev-via-del" data-vidx="' + i + '" title="移除虚拟孔">✕</button></span>'
+            ).join('') +
           '</div>'
         : '';
 
+      const defTrialVia = getDefaultTrialViaSpec();
       const viaBoxHtml =
         '<div class="gnd-via-preview-box">' +
           '<div class="gnd-port-head"><span class="gnd-port-name">地孔与去耦电容试算</span>' +
@@ -408,7 +511,7 @@
           '<div class="gnd-decap-edit-row">' +
             '<label class="gnd-mini-field"><span>X(mm)</span><input type="number" step="0.5" id="gndPrevViaX" placeholder="10.0" /></label>' +
             '<label class="gnd-mini-field"><span>Y(mm)</span><input type="number" step="0.5" id="gndPrevViaY" placeholder="5.0" /></label>' +
-            '<label class="gnd-mini-field"><span>孔径</span><input type="number" step="0.05" min="0.1" id="gndPrevViaDrill" value="0.3" /></label>' +
+            '<label class="gnd-mini-field"><span>孔径(mm)</span><input type="number" step="0.05" min="0.1" id="gndPrevViaDrill" value="' + escapeHtml(defTrialVia.drill_mm) + '" placeholder="' + escapeHtml(defTrialVia.drill_mm) + '" aria-label="虚拟孔孔径 (mm)" /></label>' +
             '<button type="button" class="btn btn-xs" id="btnGndAddPreviewVia" data-ep-track="return_add_via">+ 加孔试算</button>' +
           '</div>' +
           viaListHtml +
@@ -443,6 +546,30 @@
           const ref = el.getAttribute('data-ref');
           if (ref) {
             delete gndState.capOverridesNf[ref];
+            delete gndState.capEsrOverridesMohm[ref];
+            delete gndState.capEslOverridesNh[ref];
+            renderPortList();
+            runReturnStudyPreview();
+          }
+        });
+      });
+      host.querySelectorAll('.gnd-decap-esr-input').forEach((el) => {
+        el.addEventListener('change', () => {
+          const ref = el.getAttribute('data-ref');
+          const v = Number(el.value);
+          if (ref && Number.isFinite(v) && v >= 0) {
+            gndState.capEsrOverridesMohm[ref] = v;
+            renderPortList();
+            runReturnStudyPreview();
+          }
+        });
+      });
+      host.querySelectorAll('.gnd-decap-esl-input').forEach((el) => {
+        el.addEventListener('change', () => {
+          const ref = el.getAttribute('data-ref');
+          const v = Number(el.value);
+          if (ref && Number.isFinite(v) && v >= 0) {
+            gndState.capEslOverridesNh[ref] = v;
             renderPortList();
             runReturnStudyPreview();
           }
@@ -463,12 +590,15 @@
         btnAddVia.addEventListener('click', () => {
           const xVal = $('gndPrevViaX').valueAsNumber;
           const yVal = $('gndPrevViaY').valueAsNumber;
-          const dVal = Number(($('gndPrevViaDrill') && $('gndPrevViaDrill').value) || 0.3);
+          const defSpec = getDefaultTrialViaSpec();
+          const dVal = Number(($('gndPrevViaDrill') && $('gndPrevViaDrill').value) || defSpec.drill_mm);
           if (!Number.isFinite(xVal) || !Number.isFinite(yVal)) {
             showBanner('请输入有效的候选地孔 X / Y 坐标 (mm)。', 'warn');
             return;
           }
-          gndState.previewVias.push({ x_mm: xVal, y_mm: yVal, drill_mm: dVal > 0 ? dVal : 0.3, pad_mm: Math.max(0.6, dVal * 2) });
+          const finalDrill = dVal > 0 ? dVal : defSpec.drill_mm;
+          const finalPad = Math.max(defSpec.pad_mm, finalDrill * 2);
+          gndState.previewVias.push({ x_mm: xVal, y_mm: yVal, drill_mm: finalDrill, pad_mm: finalPad });
           renderPortList();
           runReturnStudyPreview();
         });
@@ -495,15 +625,18 @@
         return;
       }
       strip.hidden = false;
-      if (rs.rebuild_required) {
+      if (rs.rebuild_required || rs.ok === false) {
+        const msg = formatReturnPreviewError(rs);
         strip.className = 'gnd-preview-strip is-warn';
+        strip.setAttribute('role', 'alert');
         strip.innerHTML =
-          '<strong>回流阻抗预览：需检查端口连通性</strong>' +
-          '<span class="mono">' + escapeHtml(rs.error || '存在浮空端口或超出固定晶格范围') + '</span>' +
+          '<strong>虚拟地孔试算失败</strong>' +
+          '<span>' + escapeHtml(msg) + '</span>' +
           '<span class="spacer"></span>' +
-          '<button type="button" class="btn btn-xs btn-ghost" id="btnGndResetPreview">清除预览</button>';
+          '<button type="button" class="btn btn-xs btn-ghost" id="btnGndResetPreview">清除试算</button>';
       } else if (rs.ok) {
         strip.className = 'gnd-preview-strip';
+        strip.removeAttribute('role');
         const ci = Math.max(0, Math.min(gndState.cursorIndex, (rs.frequencies_hz || []).length - 1));
         const curBase = rs.baseline_loop_mohm && rs.baseline_loop_mohm[ci];
         const curUpd = rs.updated_loop_mohm && rs.updated_loop_mohm[ci];
@@ -532,6 +665,8 @@
       scheduleField();
       gndState.previewPending = false;
       gndState.capOverridesNf = {};
+      gndState.capEsrOverridesMohm = {};
+      gndState.capEslOverridesNh = {};
       gndState.previewVias = [];
       gndState.previewVersion = (gndState.previewVersion || 0) + 1;
       gndState.returnStudyResult = null;
@@ -541,16 +676,46 @@
     }
 
     function scanParams() {
-      const fmaxMhz = Number(($('gndFmaxSelect') && $('gndFmaxSelect').value) || 300);
-      const dxMm = Number(($('gndDxSelect') && $('gndDxSelect').value) || 1.5);
-      const nPts = fmaxMhz >= 500 ? 41 : 33;
+      const rules = typeof getActiveDesignRules === 'function' ? getActiveDesignRules() : {};
+      const fminHzRaw = $('gndAdvFminHz') && $('gndAdvFminHz').value.trim() ? Number($('gndAdvFminHz').value) : null;
+      const fminHz = fminHzRaw != null && Number.isFinite(fminHzRaw) && fminHzRaw > 0 ? fminHzRaw : 10000.0;
+      const fmaxHzRaw = $('gndAdvFmaxHz') && $('gndAdvFmaxHz').value.trim() ? Number($('gndAdvFmaxHz').value) : null;
+      const fmaxMhz = (fmaxHzRaw != null && Number.isFinite(fmaxHzRaw) && fmaxHzRaw > fminHz)
+        ? (fmaxHzRaw / 1e6)
+        : Number(($('gndFmaxSelect') && $('gndFmaxSelect').value) || 300);
+      const dxCustom = $('gndAdvDxMm') && $('gndAdvDxMm').value.trim() ? Number($('gndAdvDxMm').value) : null;
+      const dxMm = (dxCustom != null && Number.isFinite(dxCustom) && dxCustom >= 0.2)
+        ? dxCustom
+        : Number(($('gndDxSelect') && $('gndDxSelect').value) || 1.5);
+      const nPtsCustom = $('gndAdvNPoints') && $('gndAdvNPoints').value.trim() ? Math.round(Number($('gndAdvNPoints').value)) : null;
+      const nPts = (nPtsCustom != null && Number.isFinite(nPtsCustom) && nPtsCustom >= 5)
+        ? Math.min(201, nPtsCustom)
+        : (fmaxMhz >= 500 ? 41 : 33);
+      const ambCustom = $('gndAdvAmbientTempC') && $('gndAdvAmbientTempC').value.trim() ? Number($('gndAdvAmbientTempC').value) : null;
+      const ambTemp = (ambCustom != null && Number.isFinite(ambCustom))
+        ? ambCustom
+        : (Number.isFinite(Number(rules.ambientTempC)) ? Number(rules.ambientTempC) : 25.0);
+      const antiCustom = $('gndAdvAntipadClearanceMm') && $('gndAdvAntipadClearanceMm').value.trim() ? Number($('gndAdvAntipadClearanceMm').value) : null;
+      const antipadClearance = (antiCustom != null && Number.isFinite(antiCustom) && antiCustom >= 0)
+        ? antiCustom
+        : (Number.isFinite(Number(rules.antipadClearanceMm)) ? Number(rules.antipadClearanceMm) : 0.2);
+      const sweepSolver = ($('gndAdvSweepSolver') && $('gndAdvSweepSolver').value) || 'auto';
       return {
         board_token: state.boardToken,
         gnd_net: ($('gndNetSelect') && $('gndNetSelect').value) || undefined,
-        f_min_khz: 10.0,
+        f_min_hz: fminHz,
+        f_min_khz: fminHz / 1000.0,
+        f_max_hz: fmaxMhz * 1e6,
         f_max_mhz: fmaxMhz,
         n_points: nPts,
         dx_mm: dxMm,
+        ambient_temp_c: ambTemp,
+        include_dc: Boolean(!$('chkGndAdvIncludeDc') || $('chkGndAdvIncludeDc').checked),
+        include_skin_effect: Boolean(!$('chkGndAdvSkinEffect') || $('chkGndAdvSkinEffect').checked),
+        include_inductance: Boolean(!$('chkGndAdvInductance') || $('chkGndAdvInductance').checked),
+        subtract_foreign_via_antipads: Boolean(!$('chkGndAdvSubtractAntipads') || $('chkGndAdvSubtractAntipads').checked),
+        antipad_clearance_mm: antipadClearance,
+        sweep_solver: sweepSolver,
         include_plane_capacitance: Boolean(!$('chkGndPlaneCap') || $('chkGndPlaneCap').checked),
         include_decaps: Boolean(!$('chkGndDecaps') || $('chkGndDecaps').checked),
         include_trace_mutual: Boolean(!$('chkGndTraceMutual') || $('chkGndTraceMutual').checked),
@@ -566,12 +731,23 @@
         gndState.previewPending = true;
         return null;
       }
-      const hasEdits = Object.keys(gndState.capOverridesNf).length > 0 || gndState.previewVias.length > 0;
+      const hasEdits = Object.keys(gndState.capOverridesNf).length > 0
+        || Object.keys(gndState.capEsrOverridesMohm).length > 0
+        || Object.keys(gndState.capEslOverridesNh).length > 0
+        || gndState.previewVias.length > 0;
       if (!hasEdits) {
         resetReturnStudyPreview();
         showBanner('请先修改电容值或添加候选地孔。试算不会修改 PCB。', 'warn');
         return null;
       }
+      const guard = await PerformanceGuard.confirmBeforeSolve({
+        taskLabel: '地回流阻抗预览',
+        dxMm: scanParams().dx_mm,
+        triggerSource: 'manual',
+        onResume: () => runReturnStudyPreview(),
+      });
+      if (!guard.allowed) return null;
+      const endPerfTask = PerformanceGuard.beginPerfTask(guard);
       gndState.returnStudyBusy = true;
       gndState.returnStudyResult = null;
       renderReturnPreviewStrip();
@@ -579,24 +755,38 @@
       renderPortList();
       try {
         if (!gndState.scanResult || gndState.portsDirty) {
-          const scan = await runScan({ keepTrial: true });
+          const scan = await runScan({ keepTrial: true, perfGuard: guard });
           if (!scan || version !== gndState.previewVersion) return null;
         }
-        const body = {
+        const body = PerformanceGuard.applyPayload({
           ...scanParams(), full_sweep: true, include_fields: true,
           capacitance_nf: gndState.capOverridesNf,
+          esr_mohm: Object.keys(gndState.capEsrOverridesMohm).length ? gndState.capEsrOverridesMohm : undefined,
+          esl_nh: Object.keys(gndState.capEslOverridesNh).length ? gndState.capEslOverridesNh : undefined,
           candidate_vias: gndState.previewVias,
           frequencies_hz: gndState.scanResult.frequencies_hz,
-        };
-        const data = await bridgeRequest('/api/v1/study/return/preview', 'POST', body, { timeoutMs: 60000 });
+        }, guard);
+        const data = await bridgeRequest(
+          '/api/v1/study/return/preview',
+          'POST',
+          body,
+          PerformanceGuard.mergeRequestOptions({ timeoutMs: 60000 }, guard)
+        );
         if (version !== gndState.previewVersion || body.board_token !== state.boardToken) return null;
         gndState.returnStudyResult = data;
         gndState.fieldView = data.ok && data.field_snapshots ? 'delta' : 'before';
-        if (data.ok && data.field_snapshots && body.candidate_vias.length) {
+        if (data.ok === false || data.rebuild_required) {
+          const friendlyMsg = formatReturnPreviewError(data);
+          showBanner(friendlyMsg, 'warn', {
+            title: '虚拟地孔试算失败',
+            detail: [data.error_code, data.error].filter(Boolean).join(': '),
+          });
+        } else if (data.ok && data.field_snapshots && body.candidate_vias.length) {
           const segments = data.field_snapshots.grid.via_segments;
           const last = segments[segments.length - 1];
           if (last && last.candidate) selectedVia = last.id;
         }
+        syncTrialBar();
         scheduleField();
         renderReturnPreviewStrip();
         renderCurveCards();
@@ -609,6 +799,7 @@
         showErrorBanner(err, '回流阻抗预览失败');
         return null;
       } finally {
+        endPerfTask();
         gndState.returnStudyBusy = false;
         if (!gndState.returnStudyResult) renderReturnPreviewStrip();
         if (gndState.previewPending) {
@@ -619,33 +810,83 @@
       }
     }
 
+    function extractLayerNames(rawLayers) {
+      if (!Array.isArray(rawLayers)) return [];
+      const out = [];
+      for (let i = 0; i < rawLayers.length; i += 1) {
+        const item = rawLayers[i];
+        const name = typeof item === 'string'
+          ? item.trim()
+          : (item && typeof item === 'object' ? String(item.name || item.layer || '').trim() : '');
+        if (name && !out.includes(name)) out.push(name);
+      }
+      return out;
+    }
+
+    function resolveAvailableBoardLayers() {
+      const summaryLayers = extractLayerNames(state.boardSummary && state.boardSummary.layers);
+      if (summaryLayers.length > 0) return summaryLayers;
+      const sc = typeof currentPcbScene === 'function' ? currentPcbScene() : null;
+      return extractLayerNames(sc && sc.layers);
+    }
+
     function syncMapLayerSelect() {
+      const curToken = state.boardToken || null;
+      if (gndState.layerBoardToken !== curToken) {
+        gndState.layerBoardToken = curToken;
+        gndState.userPickedLayer = false;
+        gndState._lastScanLayerRes = null;
+        gndState.mapLayer = '';
+      }
       const sel = $('gndMapLayerSelect');
-      if (!sel) return;
-      const res = gndState.scanResult;
-      const layers = (res && Array.isArray(res.layer_names)) ? res.layer_names : [];
+      const res = (gndState.scanResult && gndState.identifiedToken === state.boardToken)
+        ? gndState.scanResult
+        : null;
+      const scanLayers = (res && Array.isArray(res.layer_names)) ? extractLayerNames(res.layer_names) : [];
+      const layers = scanLayers.length > 0 ? scanLayers : resolveAvailableBoardLayers();
       if (layers.length === 0) {
-        sel.innerHTML = '<option value="">无铜层</option>';
+        if (sel && gndState._lastLayerSelectKey !== '__empty__') {
+          sel.innerHTML = '<option value="">无铜层</option>';
+          gndState._lastLayerSelectKey = '__empty__';
+        }
         return;
       }
-      if (!gndState.mapLayer || !layers.includes(gndState.mapLayer)) {
-        // Default to the layer carrying the highest DC/mid-freq share.
-        const ls = res.curves && res.curves.layer_share && res.curves.layer_share.layer_series;
-        let pick = layers[0];
-        if (Array.isArray(ls) && ls.length > 0) {
-          let bestShare = -1;
-          for (let i = 0; i < ls.length; i += 1) {
-            const vals = ls[i].values || [];
-            const avg = vals.length ? vals.reduce((a, b) => a + Number(b || 0), 0) / vals.length : 0;
-            if (avg > bestShare) { bestShare = avg; pick = ls[i].layer || layers[0]; }
+      if (res && scanLayers.length > 0) {
+        const needScanAutoPick = (!gndState.mapLayer || !layers.includes(gndState.mapLayer))
+          || (!gndState.userPickedLayer && gndState._lastScanLayerRes !== res);
+        if (needScanAutoPick) {
+          // Default to the layer carrying the highest DC/mid-freq share.
+          const ls = res.curves && res.curves.layer_share && res.curves.layer_share.layer_series;
+          let pick = layers.find((ln) => /gnd/i.test(ln)) || layers[0];
+          if (Array.isArray(ls) && ls.length > 0) {
+            let bestShare = -1;
+            for (let i = 0; i < ls.length; i += 1) {
+              const vals = ls[i].values || [];
+              const avg = vals.length ? vals.reduce((a, b) => a + Number(b || 0), 0) / vals.length : 0;
+              if (avg > bestShare && ls[i].layer && layers.includes(ls[i].layer)) {
+                bestShare = avg;
+                pick = ls[i].layer;
+              }
+            }
           }
+          gndState.mapLayer = pick;
         }
-        gndState.mapLayer = pick;
+        gndState._lastScanLayerRes = res;
+      } else if (!gndState.mapLayer || !layers.includes(gndState.mapLayer)) {
+        gndState.mapLayer = layers.find((ln) => /gnd/i.test(ln)) || layers[0];
       }
-      sel.innerHTML = layers.map((ln) => {
-        const disp = formatLayerDisplay(ln);
-        return '<option value="' + escapeHtml(ln) + '" title="' + escapeHtml(disp) + '"' + (ln === gndState.mapLayer ? ' selected' : '') + '>' + escapeHtml(disp) + '</option>';
-      }).join('');
+
+      if (!sel) return;
+      const selectKey = layers.join('\0');
+      if (gndState._lastLayerSelectKey !== selectKey) {
+        sel.innerHTML = layers.map((ln) => {
+          const disp = formatLayerDisplay(ln);
+          return '<option value="' + escapeHtml(ln) + '" title="' + escapeHtml(disp) + '"' + (ln === gndState.mapLayer ? ' selected' : '') + '>' + escapeHtml(disp) + '</option>';
+        }).join('');
+        gndState._lastLayerSelectKey = selectKey;
+      } else if (sel.value !== gndState.mapLayer) {
+        sel.value = gndState.mapLayer;
+      }
       sel.title = gndState.mapLayer ? formatLayerDisplay(gndState.mapLayer) : '选择 GND 铜层';
     }
 
@@ -923,10 +1164,14 @@
       ctx.restore();
     }
 
-    function drawAnnotations(ctx, res, theme) {
+    function drawAnnotations(ctx, res, theme, field) {
       const labels = [];
       drawDimensions(ctx);
       if (!$('chkGndPins').checked || engine.viewport.height < 160) return labels;
+      const screenVias = (field && Array.isArray(field.vias) ? field.vias : []).map(v => {
+        const [vx, vy] = engine.worldToScreen(v.x_mm, v.y_mm);
+        return { x: vx, y: vy };
+      });
       const path = res.curves && res.curves.spatial_profile && res.curves.spatial_profile.path_points_mm;
       ctx.save();
       if (Array.isArray(path) && path.length >= 2) {
@@ -945,18 +1190,15 @@
       const pin = (p, color, label) => {
         const [x, y] = engine.worldToScreen(p.x_mm, p.y_mm);
         const w = ctx.measureText(label).width + 14;
-        const candidates = [[15, -31], [-15 - w, -31], [15, 13], [-15 - w, 13]];
-        const pos = candidates.find(([dx, dy]) => x + dx > 0 && x + dx + w < engine.viewport.width
-          && y + dy > 0 && y + dy + 18 < engine.viewport.height
-          && !labels.some(([lx, ly, lw]) => x + dx < lx + lw + 2 && x + dx + w + 2 > lx
-            && Math.abs(y + dy - ly) < 21));
+        const h = 18;
+        const pos = GndField.placePortLabel(x, y, w, h, engine.viewport, labels, screenVias);
         const ox = x + (pos ? pos[0] : 0);
         const oy = y + (pos ? pos[1] : 0);
         ctx.strokeStyle = color;
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(x, y);
-        if (pos) ctx.lineTo(ox + w * 0.5, oy + 9);
+        if (pos) ctx.lineTo(ox + w * 0.5, oy + h * 0.5);
         ctx.stroke();
         ctx.beginPath();
         ctx.arc(x, y, 4, 0, 2 * Math.PI);
@@ -966,9 +1208,9 @@
         ctx.lineWidth = 1.7;
         ctx.stroke();
         if (!pos) return;
-        labels.push([ox, oy, w, 18]);
+        labels.push([ox, oy, w, h]);
         ctx.beginPath();
-        ctx.rect(ox, oy, w, 18);
+        ctx.rect(ox, oy, w, h);
         ctx.fillStyle = getCssToken('--field-overlay');
         ctx.fill();
         ctx.strokeStyle = color;
@@ -982,18 +1224,73 @@
       if (res.reference_anchor) pin(res.reference_anchor, theme.cool, '0 V');
       (res.aggressors || []).forEach((a, i) => { if (a.enabled) pin(a, theme.warm, '源 ' + (i + 1)); });
       (res.victims || []).forEach((v, i) => { if (v.enabled) pin(v, theme.ink, '敏 ' + (i + 1)); });
+      if (Array.isArray(gndState.previewVias) && gndState.previewVias.length > 0) {
+        gndState.previewVias.forEach((pv, i) => {
+          const [vx, vy] = engine.worldToScreen(pv.x_mm, pv.y_mm);
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(vx, vy, 7, 0, 2 * Math.PI);
+          ctx.setLineDash([3, 2]);
+          ctx.strokeStyle = getCssToken('--field-warning');
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = getCssToken('--field-overlay');
+          ctx.fillRect(vx + 9, vy - 9, 32, 16);
+          ctx.strokeStyle = getCssToken('--field-warning');
+          ctx.lineWidth = 1;
+          ctx.strokeRect(vx + 9, vy - 9, 32, 16);
+          ctx.fillStyle = getCssToken('--field-warning');
+          ctx.font = 'bold 11px Consolas, monospace';
+          ctx.fillText('V+' + (i + 1), vx + 13, vy + 3);
+          labels.push([vx + 9, vy - 9, 32, 16]);
+          ctx.restore();
+        });
+      }
       ctx.restore();
       return labels;
     }
 
+    function syncTrialBar() {
+      const bar = $('gndTrialBar');
+      const canvas = $('gndFieldCanvas');
+      if (canvas) canvas.classList.toggle('is-placing', Boolean(placing));
+      if (!bar) return;
+      const viaCnt = Array.isArray(gndState.previewVias) ? gndState.previewVias.length : 0;
+      const capCnt = Object.keys(gndState.capOverridesNf || {}).length;
+      const rs = gndState.returnStudyResult;
+      const hasFailedPreview = Boolean(rs && (rs.ok === false || rs.rebuild_required));
+      const showBar = Boolean(placing || viaCnt > 0 || hasFailedPreview);
+      bar.hidden = !showBar;
+      bar.classList.toggle('is-error', hasFailedPreview);
+      const hint = $('gndTrialHint');
+      if (hint) {
+        if (hasFailedPreview && !placing) {
+          hint.textContent = '试算失败：' + formatReturnPreviewError(rs);
+        } else {
+          hint.textContent = placing
+            ? ('试算模式：在下方铜皮上点击放置虚拟地过孔（已放 ' + viaCnt + ' 颗，不改原板）')
+            : ('已放置 ' + viaCnt + ' 颗虚拟地过孔，可点击「运行加孔对比」或切换 改前/改后/Δ 查看效果');
+        }
+      }
+      const btnRun = $('btnGndTrialRun');
+      if (btnRun) {
+        btnRun.disabled = Boolean(gndState.returnStudyBusy || gndState.busy || (viaCnt === 0 && capCnt === 0));
+        btnRun.textContent = gndState.returnStudyBusy ? '对比计算中…' : '运行加孔对比';
+      }
+      const btnUndo = $('btnGndTrialUndo');
+      if (btnUndo) btnUndo.disabled = Boolean(gndState.returnStudyBusy || viaCnt === 0);
+      const btnClear = $('btnGndTrialClear');
+      if (btnClear) btnClear.disabled = Boolean(gndState.returnStudyBusy || (viaCnt === 0 && capCnt === 0 && !gndState.returnStudyResult));
+    }
+
     function showViaInfo() {
+      syncTrialBar();
       const info = $('gndViaInfo');
       const v = flow && flow.vias.find(v => v.id === selectedVia);
-      info.hidden = !placing && !v;
-      info.classList.toggle('is-trial', Boolean(placing || (v && v.candidate)));
-      if (placing) {
-        info.textContent = '点击铜面试算 0.3 mm 通孔 · 再点「加孔」取消';
-      } else if (v) {
+      info.hidden = !v;
+      info.classList.toggle('is-trial', Boolean(v && v.candidate));
+      if (v) {
         const phase = Math.atan2(v.im, v.re) * 180 / Math.PI;
         const change = gndState.fieldView === 'before' ? '' : (v.baseline * 1000).toFixed(2) + ' → ';
         info.textContent = (v.candidate ? '候选孔' : '地孔') + ' (' + v.x_mm.toFixed(2) + ', ' + v.y_mm.toFixed(2)
@@ -1005,23 +1302,73 @@
       }
     }
 
+    function resolveFocusGndNet(res) {
+      return (res && res.gnd_net)
+        || ($('gndNetSelect') && $('gndNetSelect').value)
+        || (gndState.ident && gndState.ident.primary_gnd_net)
+        || 'GND';
+    }
+
+    function collectFocusComponentRefs(res) {
+      const refs = new Set();
+      const pushRef = (r) => {
+        const s = String(r || '').trim();
+        if (s) refs.add(s);
+      };
+      (gndState.aggressors || []).forEach((a) => { if (a && a.enabled) pushRef(a.refdes); });
+      (gndState.victims || []).forEach((v) => { if (v && v.enabled) pushRef(v.refdes); });
+      if (res) {
+        (res.aggressors || []).forEach((a) => { if (a && a.enabled) pushRef(a.refdes); });
+        (res.victims || []).forEach((v) => { if (v && v.enabled) pushRef(v.refdes); });
+        if (res.reference_anchor) pushRef(res.reference_anchor.refdes);
+      }
+      if (gndState.ident && gndState.ident.reference_anchor) {
+        pushRef(gndState.ident.reference_anchor.refdes);
+      }
+      for (const map of [gndState.capOverridesNf, gndState.capEsrOverridesMohm, gndState.capEslOverridesNh]) {
+        if (map && typeof map === 'object') {
+          Object.keys(map).forEach(pushRef);
+        }
+      }
+      return Array.from(refs).sort();
+    }
+
     // Only the workbench owns frequency, phase, annotations and trial selection.
     function renderFieldCanvas() {
       if (!isFieldActive()) { stopAnimation(); return; }
       const canvas = $('gndFieldCanvas');
       $('gndProbe').hidden = true;
-      const plot = prepareField(currentPcbScene());
+      syncMapLayerSelect();
+      const scene = currentPcbScene();
+      const plot = prepareField(scene);
+      const activeRes = (gndState.scanResult && gndState.identifiedToken === state.boardToken)
+        ? gndState.scanResult
+        : null;
+      const focusNet = resolveFocusGndNet(activeRes);
+      const viewOptions = {
+        profile: 'gnd_field',
+        focusNet,
+        showReferenceTraces: Boolean($('chkGndRefTraces') && $('chkGndRefTraces').checked),
+        showComponentOutlines: Boolean($('chkGndCompOutlines') && $('chkGndCompOutlines').checked),
+        focusComponentRefs: collectFocusComponentRefs(activeRes),
+        suppressBaseVias: Boolean(plot),
+      };
       const palette = GndField.getFieldPalette();
       fieldViewport = renderPcbViewport(canvas, {
-        layer: gndState.mapLayer, theme: palette,
+        layer: gndState.mapLayer,
+        theme: palette,
         plot: plot && { ...plot, visible: true, contours: $('chkGndContours').checked },
+        viewOptions,
       });
       if (fieldViewport && plot) paintField(canvas, plot, palette);
       else stopAnimation();
     }
 
     function prepareField(scene) {
+      syncMapLayerSelect();
       const res = gndState.scanResult;
+      const activeRes = (res && gndState.identifiedToken === state.boardToken) ? res : null;
+      const focusNet = resolveFocusGndNet(activeRes);
       const preview = gndState.returnStudyResult;
       const pair = preview && preview.ok && preview.field_snapshots;
       const fs = pair || (res && res.field_snapshots);
@@ -1070,8 +1417,20 @@
         flow = null;
         $('gndPhase').textContent = '—';
         $('gndMapReadout').textContent = '—';
-        updateText('gndResultName', !state.boardToken ? '请先同步 PCB' : gndState.busy
-          ? '正在求解地回流场…' : res ? '本层没有回流场数据' : '请在端口与曲线中运行扫描');
+        if (scene && state.boardToken) {
+          const previewStatus = gndState.busy
+            ? '正在求解地回流场…'
+            : (activeRes ? '本层没有回流场数据' : '地平面铜皮预览（运行扫描查看回流场）');
+          updateText(
+            'gndResultName',
+            [focusNet, gndState.mapLayer ? formatLayerDisplay(gndState.mapLayer) : '', previewStatus]
+              .filter(Boolean)
+              .join('  /  '),
+          );
+        } else {
+          updateText('gndResultName', !state.boardToken ? '请先同步 PCB' : gndState.busy
+            ? '正在求解地回流场…' : res ? '本层没有回流场数据' : '请在端口与曲线中运行扫描');
+        }
         $('gndColorKey').hidden = true;
         $('gndMapLegend').textContent = $('gndPlotPeak').textContent = '';
         $('btnGndSweep').disabled = $('gndPhaseAngle').disabled = $('btnGndMotion').disabled = true;
@@ -1089,7 +1448,12 @@
       $('gndMapReadout').textContent = label;
       const warning = fs.diagnostic_only ? '仅诊断 · ' : !scene ? '网格预览 · ' : '';
       const source = (res.aggressors || []).find(a => a.enabled);
-      const name = source ? (source.label || source.id) + '  1 A' : '';
+      const uiSrc = (gndState.aggressors || []).find(a => a && a.enabled && (!source || a.id === source.id)) || source;
+      const ipk = uiSrc && Number.isFinite(Number(uiSrc.current_peak_a))
+        ? Number(uiSrc.current_peak_a)
+        : (source && Number.isFinite(Number(source.current_peak_a)) ? Number(source.current_peak_a) : 1);
+      const ipkLabel = Number.isFinite(ipk) ? (Number(ipk.toFixed(3)) + ' A') : '1 A';
+      const name = source ? (source.label || source.id) + '  ' + ipkLabel : '';
       const resultName = [res.gnd_net, formatLayerDisplay(layer), voltage ? '地弹幅值' : '电流密度', name];
       updateText('gndResultName', resultName.filter(Boolean).join('  /  '));
       const legend = [];
@@ -1097,7 +1461,7 @@
       if (field.legacy) legend.push('旧快照无相位');
       else {
         if (overlayMode !== 'none') legend.push((delta ? '改后' : '') + (hz ? '瞬时电流 Re[J exp(jφ)]' : '直流电流'));
-        if (vias) legend.push('⊗ 入孔    ⊙ 出孔');
+        if (vias) legend.push('白点 = GND 回流孔 · 黑金环 = 异网过孔 · ⊗ 入孔 ○ 出孔');
         if (hm.dx_mm) legend.push('网格 ' + Number(hm.dx_mm.toPrecision(4)) + ' mm');
       }
       updateText('gndMapLegend', warning + legend.join('　│　'));
@@ -1116,7 +1480,7 @@
         return;
       }
       const { field, hz, overlayMode, vias } = plot;
-      const labels = drawAnnotations(canvas.getContext('2d'), gndState.scanResult, palette);
+      const labels = drawAnnotations(canvas.getContext('2d'), gndState.scanResult, palette, field);
       if (!flow) flow = new GndField.Flow();
       flow.labels = labels;
       flow.setField(engine, field, hz > 0, overlayMode, vias, palette);
@@ -1145,10 +1509,15 @@
           return true;
         }
         const [x_mm, y_mm] = engine.screenToWorld(x, y);
-        placing = false;
         selectedVia = null;
-        gndState.previewVias.push({ x_mm, y_mm, drill_mm: 0.3, pad_mm: 0.6 });
-        runReturnStudyPreview();
+        if (gndState.returnStudyResult && (gndState.returnStudyResult.ok === false || gndState.returnStudyResult.rebuild_required)) {
+          gndState.returnStudyResult = null;
+          renderReturnPreviewStrip();
+        }
+        const defSpec = getDefaultTrialViaSpec();
+        gndState.previewVias.push({ x_mm, y_mm, drill_mm: defSpec.drill_mm, pad_mm: defSpec.pad_mm });
+        renderPortList();
+        syncTrialBar();
       } else {
         let nearest = 12;
         const old = selectedVia;
@@ -1170,26 +1539,94 @@
       bindPcbViewport(canvas, scheduleField, fit);
       $('btnGndFit').addEventListener('click', fit);
       $('btnGndExpand').addEventListener('click', () => expandField(!expanded));
+      const findHoveredVia = (px, py) => {
+        const res = gndState.scanResult;
+        const gndNet = (res && res.gnd_net) || 'GND';
+        if (flow && Array.isArray(flow.vias)) {
+          let best = null;
+          let bestDist = 12;
+          for (const v of flow.vias) {
+            const d = Math.hypot(v.x - px, v.y - py);
+            if (d < bestDist) { bestDist = d; best = v; }
+          }
+          if (best) {
+            const phase = flow.ac ? flow.phase : 0;
+            const inst = best.re * Math.cos(phase) - best.im * Math.sin(phase);
+            const dirLabel = Math.abs(inst) <= 1e-10 ? '极小分流' : (inst > 0 ? '入孔 ⊗' : '出孔 ○');
+            const kindLabel = best.candidate ? '虚拟试算孔' : 'GND 回流过孔';
+            return kindLabel + ' (' + gndNet + ') · ' + dirLabel + ' · ' + (best.abs * 1000).toFixed(2) + ' mA · ('
+              + Number(best.x_mm).toFixed(2) + ', ' + Number(best.y_mm).toFixed(2) + ') mm';
+          }
+        }
+        const scene = typeof currentPcbScene === 'function' ? currentPcbScene() : null;
+        if (scene && Array.isArray(scene.vias) && engine && typeof engine.worldToScreen === 'function' && typeof engine.screenToWorld === 'function') {
+          const [wx, wy] = engine.screenToWorld(px, py);
+          const scale = Math.max(1e-6, (engine.cam && engine.cam.scale) || 1);
+          const tolMm = 12 / scale + 0.8;
+          const activeVias = typeof engine.getActiveLayerVias === 'function'
+            ? engine.getActiveLayerVias()
+            : scene.vias;
+          let best = null;
+          let bestDist = 12;
+          for (let i = 0; i < activeVias.length; i += 1) {
+            const sv = activeVias[i];
+            if (sv == null || sv.x == null || sv.y == null) continue;
+            const vx = Number(sv.x);
+            const vy = Number(sv.y);
+            if (Math.abs(vx - wx) > tolMm || Math.abs(vy - wy) > tolMm) continue;
+            if (typeof engine._viaOnActiveLayer === 'function' && !engine._viaOnActiveLayer(sv)) continue;
+            const [sx, sy] = engine.worldToScreen(vx, vy);
+            const d = Math.hypot(sx - px, sy - py);
+            if (d < bestDist) { bestDist = d; best = sv; }
+          }
+          if (best) {
+            const netName = String(best.net || '').trim();
+            const isGnd = netName && gndNet && netName.toUpperCase() === String(gndNet).toUpperCase();
+            const kindLabel = isGnd ? 'GND 回流过孔' : '异网/信号过孔';
+            return kindLabel + (netName ? ' (' + netName + ')' : '') + ' · ('
+              + Number(best.x).toFixed(2) + ', ' + Number(best.y).toFixed(2) + ') mm';
+          }
+        }
+        return '';
+      };
+
       const probe = $('gndProbe');
       canvas.addEventListener('mouseleave', () => { probe.hidden = true; });
       canvas.addEventListener('mousemove', ev => {
-        const pt = !ev.buttons && samplePcbViewport(fieldViewport, ev);
-        probe.hidden = !pt || !Number.isFinite(pt.val);
-        if (probe.hidden) return;
+        const pt = !ev.buttons && samplePcbViewport(fieldViewport, ev, { hitTest: false });
+        if (!pt) { probe.hidden = true; return; }
+        const viaTip = findHoveredVia(pt.px, pt.py);
+        if (viaTip) {
+          probe.hidden = false;
+          probe.textContent = viaTip;
+          return;
+        }
+        if (!Number.isFinite(pt.val)) {
+          probe.hidden = true;
+          return;
+        }
+        probe.hidden = false;
         const coords = expanded ? '(' + pt.xMm.toFixed(2) + ', ' + pt.yMm.toFixed(2) + ') mm    ' : '';
         const delta = gndState.fieldView === 'delta';
         const voltage = gndState.mapMode === 'v_mv';
         const refMax = shownRange ? Math.max(Math.abs(shownRange.min), Math.abs(shownRange.max)) : Math.abs(pt.val);
         const { scale, unit } = resolveFieldDisplayUnit(refMax, voltage);
+        const isHot = !placing && !delta && shownRange && Math.abs(shownRange.max) > 0
+          && Math.abs(pt.val) >= Math.abs(shownRange.max) * 0.65;
+        const hotTip = isHot ? ' · 点击上方「虚拟加孔试算」可在此处试算加地孔效果' : '';
         probe.textContent = coords + (delta ? 'Δ ' : '') + (delta && pt.val > 0 ? '+' : '')
-          + formatColorbarTick(pt.val * scale) + ' ' + unit;
+          + formatColorbarTick(pt.val * scale) + ' ' + unit + hotTip;
       });
       canvas.addEventListener('click', ev => {
-        const pt = samplePcbViewport(fieldViewport, ev);
+        const pt = samplePcbViewport(fieldViewport, ev, { hitTest: false });
         if (pt) pickVia(pt.px, pt.py);
       });
-      for (const id of ['chkGndContours', 'chkGndVias', 'chkGndPins', 'gndVectorMode', 'gndSweepStart', 'gndSweepEnd']) {
-        $(id).addEventListener('change', scheduleField);
+      for (const id of [
+        'chkGndContours', 'chkGndVias', 'chkGndPins',
+        'chkGndRefTraces', 'chkGndCompOutlines',
+        'gndVectorMode', 'gndSweepStart', 'gndSweepEnd',
+      ]) {
+        if ($(id)) $(id).addEventListener('change', scheduleField);
       }
       $('gndFrequencyList').addEventListener('change', ev => setCursorIndex(ev.target.selectedIndex));
       $('btnGndSweep').addEventListener('click', () => {
@@ -1243,8 +1680,46 @@
       });
       $('btnGndPlaceVia').addEventListener('click', () => {
         placing = !placing;
+        syncTrialBar();
         scheduleField();
       });
+      if ($('btnGndTrialRun')) {
+        $('btnGndTrialRun').addEventListener('click', () => {
+          placing = false;
+          syncTrialBar();
+          runReturnStudyPreview();
+        });
+      }
+      if ($('btnGndTrialUndo')) {
+        $('btnGndTrialUndo').addEventListener('click', () => {
+          if (gndState.previewVias.length > 0) {
+            gndState.previewVias.pop();
+            if (gndState.returnStudyResult && (gndState.returnStudyResult.ok === false || gndState.returnStudyResult.rebuild_required)) {
+              gndState.returnStudyResult = null;
+              renderReturnPreviewStrip();
+            }
+            renderPortList();
+            syncTrialBar();
+            scheduleField();
+          }
+        });
+      }
+      if ($('btnGndTrialClear')) {
+        $('btnGndTrialClear').addEventListener('click', () => {
+          const keepPlacing = placing;
+          resetReturnStudyPreview();
+          placing = keepPlacing;
+          syncTrialBar();
+          scheduleField();
+        });
+      }
+      if ($('btnGndTrialExit')) {
+        $('btnGndTrialExit').addEventListener('click', () => {
+          placing = false;
+          syncTrialBar();
+          scheduleField();
+        });
+      }
       $('gndCompare').addEventListener('click', ev => {
         if (!ev.target.dataset.fieldView || ev.target.disabled) return;
         gndState.fieldView = ev.target.dataset.fieldView;
@@ -1295,11 +1770,15 @@
       const host = $('gndChartsHost');
       if (!host) return;
       const res = gndState.scanResult;
+      const fmaxMhz = Number(($('gndFmaxSelect') && $('gndFmaxSelect').value) || 300);
+      if ($('gndModelTag')) {
+        $('gndModelTag').textContent = '2.5D R(f)+jωL+jωC · DC~' + fmaxMhz + ' MHz';
+      }
       if (!res || !res.curves) {
         host.innerHTML = EDS.EmptyState({
           title: state.boardToken ? '已就绪，点击右上角「运行频域与噪声扫描」' : '尚未加载 PCB 板卡',
           description: state.boardToken
-            ? '将自动识别铜层 GND 攻击源与敏感端，执行 DC ~ 300 MHz 分布 R(f)+jωL+jωC 求解并生成四组同步联动工程曲线。'
+            ? ('将自动识别铜层 GND 攻击源与敏感端，执行 DC ~ ' + fmaxMhz + ' MHz 分布 R(f)+jωL+jωC 求解并生成四组同步联动工程曲线。')
             : '请先在左侧「物理」工作空间读取嘉立创 PCB 或导入本地板文件，再切换至此独立工作台。',
         });
         return;
@@ -1316,7 +1795,7 @@
       const isSingle = gndState.viewMode !== 'grid' && gndState.viewMode !== 'matrix';
       const chartW = isSingle ? 860 : 500;
       const chartH = isSingle ? 250 : 224;
-      const dualH = isSingle ? 196 : 104;
+      const dualH = isSingle ? 196 : 114;
       const timeH = isSingle ? chartH : 186;
 
       // === Matrix & Findings View ===
@@ -1362,7 +1841,7 @@
               (r.after ? ' → ' + fmtNum(r.after[key], 3) + (delta == null ? '' : ' (Δ ' + fmtNum(delta, 3) + ')') : '');
             return '<tr><td>' + escapeHtml(r.net + ' · ' + r.layer) + '<br>' +
               (r.suggested_stitching_via_mm || []).map((x) => fmtNum(x, 2)).join(', ') +
-              (r.reason ? '<br>无法比较 · ' + escapeHtml(r.reason) : '') + '</td><td>' +
+              (r.reason ? '<br><span class="gnd-reason-note">无法比较 · ' + escapeHtml(localizeLocalReturnReason(r.reason)) + '</span>' : '') + '</td><td>' +
               fmtNum(r.frequency_hz / 1e6, 3) + ' MHz</td><td>' + change('loop_nh', r.saved_loop_nh) +
               (r.before && r.before.loop_nh < 0 ? '（容性）' : '') + '</td><td>' +
               change('transfer_mohm', r.saved_transfer_mohm) + '</td><td>' +
@@ -1625,12 +2104,10 @@
         });
       });
 
-      // Bind synchronized frequency cursor clicks across all frequency-domain SVG charts
-      host.querySelectorAll('[data-gnd-freq-hit="1"]').forEach((rectEl) => {
-        rectEl.addEventListener('click', (ev) => {
-          const idx = GndCharts.clientXToFreqIndex(rectEl, ev.clientX, freqs);
-          setCursorIndex(idx);
-        });
+      // Bind brush drag-to-zoom, double-click reset, hover crosshair/tooltip, click-to-pin & synced frequency cursor
+      GndCharts.bindInteractions(host, {
+        onFreqCursor: (idx) => setCursorIndex(idx),
+        onRerender: () => renderCurveCards(),
       });
     }
 
@@ -1684,6 +2161,9 @@
         const data = await bridgeRequest('/api/v1/gnd-return/identify', 'POST', payload, { timeoutMs: 15000 });
         if (payload.board_token !== state.boardToken) return null;
         gndState.scanResult = null;
+        if (typeof GndCharts !== 'undefined' && GndCharts && typeof GndCharts.resetAll === 'function') {
+          GndCharts.resetAll();
+        }
         resetScale('');
         resetReturnStudyPreview();
         gndState.identifiedToken = state.boardToken;
@@ -1699,7 +2179,7 @@
         }
         renderAll();
         if (o.autoScan) {
-          await runScan({ forceRefresh: false });
+          await runScan({ forceRefresh: false, triggerSource: 'auto' });
         }
         return data;
       } catch (err) {
@@ -1719,10 +2199,23 @@
       if (!gndState.ident || gndState.identifiedToken !== state.boardToken) {
         await runAutoIdentify({ resetNet: true, autoScan: false });
       }
-      setBusy(true, '2.5D 频域扫描中…');
+      const guard = o.perfGuard || await PerformanceGuard.confirmBeforeSolve({
+        taskLabel: '铜层 GND 频域与噪声扫描',
+        dxMm: scanParams().dx_mm,
+        triggerSource: o.triggerSource || 'manual',
+        onResume: () => runScan(Object.assign({}, o, { triggerSource: 'manual', perfGuard: undefined })),
+      });
+      if (!guard.allowed) return null;
+      const endPerfTask = o.perfGuard ? () => {} : PerformanceGuard.beginPerfTask(guard);
+      setBusy(true, guard.performanceMode ? '性能模式 · 2.5D 频域扫描中…' : '2.5D 频域扫描中…');
       try {
-        const body = { ...scanParams(), force_refresh: Boolean(o.forceRefresh) };
-        const data = await bridgeRequest('/api/v1/gnd-return/scan', 'POST', body, { timeoutMs: 60000 });
+        const body = PerformanceGuard.applyPayload({ ...scanParams(), force_refresh: Boolean(o.forceRefresh) }, guard);
+        const data = await bridgeRequest(
+          '/api/v1/gnd-return/scan',
+          'POST',
+          body,
+          PerformanceGuard.mergeRequestOptions({ timeoutMs: 60000 }, guard)
+        );
         if (body.board_token !== state.boardToken) return null;
         if (!o.keepTrial) resetReturnStudyPreview();
         sweep = null;
@@ -1745,6 +2238,7 @@
         showErrorBanner(err, '铜层 GND 频域与噪声扫描失败');
         return null;
       } finally {
+        endPerfTask();
         setBusy(false);
       }
     }
@@ -1801,7 +2295,8 @@
       const sel = $('gndAddPadSelect');
       const ident = gndState.ident;
       if (!sel || !ident || !Array.isArray(ident.gnd_pads_catalog)) return;
-      const idx = Number(sel.value);
+      const rawVal = String(sel.value || '').trim();
+      const idx = rawVal === '' ? NaN : Number(rawVal);
       if (!Number.isInteger(idx) || idx < 0 || idx >= ident.gnd_pads_catalog.length) {
         showBanner('请先在下拉框中选择一个 GND 焊盘。', 'warn');
         return;
@@ -1852,6 +2347,7 @@
     function open(opts) {
       TopologyWorkbench.close();
       if (typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench) SilkscreenWorkbench.close();
+      if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) FilterWorkbench.close();
       const o = opts || {};
       const wasOpen = gndState.open;
       gndState.open = true;
@@ -1891,13 +2387,47 @@
 
     function bind() {
       bindField();
+      const wbBody = $('gndWbBody');
+      const wbLeft = $('gndWbLeft');
+      if (wbBody && wbLeft && !$('gndSplitHandle') && typeof EDS !== 'undefined' && EDS && typeof EDS.attachSplitter === 'function') {
+        const handle = document.createElement('div');
+        handle.id = 'gndSplitHandle';
+        handle.className = 'eds-splitter eds-splitter-h';
+        handle.title = '拖动调整控制台与曲线区宽度（双击恢复默认）';
+        wbLeft.insertAdjacentElement('afterend', handle);
+        EDS.attachSplitter(handle, {
+          direction: 'horizontal',
+          targetEl: wbLeft,
+          cssVar: '--gnd-left-w',
+          min: 240,
+          max: () => Math.max(320, Math.floor((wbBody.clientWidth || 960) * 0.58)),
+          storageKey: 'eds.split.gndLeft',
+          onResize: () => {
+            scheduleField();
+          },
+        });
+      }
       $('btnGndStitch')?.addEventListener('click', () => {
         close();
         Router.navigate('physics');
         toggleStitchDrawer(true);
       });
-      for (const id of ['gndDxSelect', 'gndFmaxSelect', 'chkGndPlaneCap', 'chkGndDecaps', 'chkGndTraceMutual']) {
-        $(id).addEventListener('change', () => { gndState.portsDirty = true; });
+      for (const id of [
+        'gndDxSelect', 'gndFmaxSelect', 'chkGndPlaneCap', 'chkGndDecaps', 'chkGndTraceMutual',
+        'gndAdvFminHz', 'gndAdvFmaxHz', 'gndAdvNPoints', 'gndAdvDxMm', 'gndAdvAmbientTempC',
+        'gndAdvAntipadClearanceMm', 'gndAdvSweepSolver', 'chkGndAdvIncludeDc', 'chkGndAdvSkinEffect',
+        'chkGndAdvInductance', 'chkGndAdvSubtractAntipads',
+      ]) {
+        const el = $(id);
+        if (!el) continue;
+        el.addEventListener('change', () => {
+          gndState.portsDirty = true;
+          if (id === 'gndFmaxSelect' || id === 'gndAdvFmaxHz') {
+            const sp = scanParams();
+            if ($('gndModelTag')) $('gndModelTag').textContent = '2.5D R(f)+jωL+jωC · DC~' + Math.round(sp.f_max_mhz) + ' MHz';
+            if (!gndState.scanResult) renderCurveCards();
+          }
+        });
       }
       const railBtn = $('btnRailGndReturn');
       if (railBtn) {
@@ -1948,6 +2478,7 @@
       if ($('gndMapLayerSelect')) {
         $('gndMapLayerSelect').addEventListener('change', () => {
           gndState.mapLayer = $('gndMapLayerSelect').value;
+          gndState.userPickedLayer = Boolean(gndState.mapLayer);
           $('gndMapLayerSelect').title = gndState.mapLayer ? formatLayerDisplay(gndState.mapLayer) : '选择 GND 铜层';
           scheduleField();
         });
@@ -1982,6 +2513,12 @@
 
       // Keep in sync when a new board is loaded.
       Bus.on('context', () => {
+        if (gndState.layerBoardToken !== (state.boardToken || null)) {
+          gndState.layerBoardToken = state.boardToken || null;
+          gndState.userPickedLayer = false;
+          gndState._lastScanLayerRes = null;
+          gndState.mapLayer = '';
+        }
         if (gndState.identifiedToken !== state.boardToken && gndState.scanResult) {
           gndState.scanResult = null;
           resetReturnStudyPreview();
@@ -1990,18 +2527,41 @@
         }
         if (gndState.open && state.boardToken && gndState.identifiedToken !== state.boardToken && !gndState.busy) {
           ensureBoardScene(state.boardToken);
+          syncMapLayerSelect();
+          scheduleField();
           runAutoIdentify({ resetNet: true, autoScan: true });
         } else if (gndState.open) {
+          syncMapLayerSelect();
           setBusy(gndState.busy);
         }
       });
 
+      if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.registerHandler === 'function') {
+        EpConfigBus.registerHandler('gnd', {
+          domains: ['design_rules', 'power_intent', 'gnd_config'],
+          isActive: () => gndState.open,
+          onInvalidate: () => {
+            gndState.portsDirty = true;
+          },
+          onReload: () => {
+            if (!gndState.open || !state.boardToken || gndState.busy) return;
+            runScan({ forceRefresh: true });
+          },
+        });
+      }
+    }
+
+    function invalidate() {
+      gndState.portsDirty = true;
+      gndState.scanResult = null;
+      resetReturnStudyPreview();
     }
 
     return {
       bind,
       open,
       close,
+      invalidate,
       isOpen: () => gndState.open,
       renderFieldCanvas,
       runAutoIdentify,

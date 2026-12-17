@@ -17,22 +17,39 @@
     viaErrorUtilPct: 100.0,
     ambientTempC: 25.0,
     minThermalViaRiseC: 5.0,
+    tempWarnC: 60.0,
+    tempErrorC: 85.0,
+    tempRiseWarnC: 25.0,
+    tempRiseErrorC: 45.0,
+    gndNoiseAnalogWarnMv: 10.0,
+    gndNoiseAnalogErrorMv: 25.0,
+    gndNoiseDigitalWarnMv: 30.0,
+    gndNoiseDigitalErrorMv: 60.0,
     // 3. 高速与回流
     seTargetZ0Ohm: 50.0,
     dpTargetZdiffOhm: 90.0,
     impedanceTolPct: 10.0,
     maxSkewPs: 15.0,
+    returnPathErrorScore: 5.0,
+    defaultEr: 4.5,
+    minCoupledRatio: 0.5,
+    detectCpwg: true,
+    includeSoldermask: true,
+    lowSpeedNetPattern: '',
     // 4. 缝合过孔与净空 (stored canonically in mm)
     stitchViaDrillMm: 0.25,
     stitchViaPadMm: 0.50,
     currentViaDrillMm: 0.30,
     currentViaPadMm: 0.60,
     clearanceMm: 0.15,
+    holeClearanceMm: 0.20,
     antipadClearanceMm: 0.20,
     boardEdgeClearanceMm: 0.25,
     minTraceWidthMm: 0.158,
     defaultTraceWidthMm: 0.254,
     maxTraceWidthMm: 3.0,
+    widenFactor: 1.5,
+    maxPatchesPerKind: 10,
   };
 
   const DESIGN_RULE_PRESETS = {
@@ -65,6 +82,71 @@
     }),
   };
 
+  const OTA_DESIGN_RULE_KEY_MAP = {
+    drop_warn_pct: 'dropWarnPct',
+    drop_error_pct: 'dropErrorPct',
+    j_warn_a_mm2: 'jWarnAMm2',
+    j_error_a_mm2: 'jErrorAMm2',
+    via_target_temp_rise_c: 'viaTargetTempRiseC',
+    via_warn_util_pct: 'viaWarnUtilPct',
+    via_error_util_pct: 'viaErrorUtilPct',
+    ambient_temp_c: 'ambientTempC',
+    min_thermal_via_rise_c: 'minThermalViaRiseC',
+    temp_warn_c: 'tempWarnC',
+    temp_error_c: 'tempErrorC',
+    temp_rise_warn_c: 'tempRiseWarnC',
+    temp_rise_error_c: 'tempRiseErrorC',
+    gnd_noise_analog_warn_mv: 'gndNoiseAnalogWarnMv',
+    gnd_noise_analog_error_mv: 'gndNoiseAnalogErrorMv',
+    gnd_noise_digital_warn_mv: 'gndNoiseDigitalWarnMv',
+    gnd_noise_digital_error_mv: 'gndNoiseDigitalErrorMv',
+    se_target_ohm: 'seTargetZ0Ohm',
+    dp_target_ohm: 'dpTargetZdiffOhm',
+    tolerance_pct: 'impedanceTolPct',
+    max_skew_ps: 'maxSkewPs',
+    return_path_error_score: 'returnPathErrorScore',
+    default_er: 'defaultEr',
+    min_coupled_ratio: 'minCoupledRatio',
+    detect_cpwg: 'detectCpwg',
+    include_soldermask: 'includeSoldermask',
+    stitch_via_drill_mm: 'stitchViaDrillMm',
+    stitch_via_pad_mm: 'stitchViaPadMm',
+    current_via_drill_mm: 'currentViaDrillMm',
+    current_via_pad_mm: 'currentViaPadMm',
+    clearance_mm: 'clearanceMm',
+    hole_clearance_mm: 'holeClearanceMm',
+    antipad_clearance_mm: 'antipadClearanceMm',
+    board_edge_clearance_mm: 'boardEdgeClearanceMm',
+    min_trace_width_mm: 'minTraceWidthMm',
+    default_trace_width_mm: 'defaultTraceWidthMm',
+    max_trace_width_mm: 'maxTraceWidthMm',
+    widen_factor: 'widenFactor',
+    max_patches_per_kind: 'maxPatchesPerKind',
+  };
+
+  function getEffectiveDefaultDesignRules() {
+    const base = Object.assign({}, DEFAULT_DESIGN_RULES);
+    if (typeof EpOtaCatalogs === 'undefined' || !EpOtaCatalogs || typeof EpOtaCatalogs.getDomain !== 'function') {
+      return base;
+    }
+    const otaRules = EpOtaCatalogs.getDomain('design_rules');
+    if (!otaRules || typeof otaRules !== 'object' || Array.isArray(otaRules)) {
+      return base;
+    }
+    for (const [rawKey, rawVal] of Object.entries(otaRules)) {
+      const targetKey = Object.prototype.hasOwnProperty.call(DEFAULT_DESIGN_RULES, rawKey)
+        ? rawKey
+        : OTA_DESIGN_RULE_KEY_MAP[rawKey];
+      if (!targetKey) continue;
+      if (typeof DEFAULT_DESIGN_RULES[targetKey] === 'boolean' && typeof rawVal === 'boolean') {
+        base[targetKey] = rawVal;
+      } else if (typeof DEFAULT_DESIGN_RULES[targetKey] === 'number' && typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+        base[targetKey] = rawVal;
+      }
+    }
+    return base;
+  }
+
   function loadStoredDesignRules() {
     try {
       const raw = window.localStorage && window.localStorage.getItem(DESIGN_RULES_STORAGE_KEY);
@@ -77,11 +159,12 @@
     } catch (_e) {
       // Ignore storage errors
     }
-    return copyDesignRules(DEFAULT_DESIGN_RULES);
+    return copyDesignRules({});
   }
 
   function copyDesignRules(source) {
-    return { ...DEFAULT_DESIGN_RULES,...source,topologyStyle:TopologyStyles.normalize(source.topologyStyle) };
+    const src = source && typeof source === 'object' ? source : {};
+    return { ...getEffectiveDefaultDesignRules(), ...src, topologyStyle: TopologyStyles.normalize(src.topologyStyle) };
   }
 
   // Copper presets and display profiles share storage, but are independent choices.
@@ -102,8 +185,20 @@
 
   let activeDesignRules = loadStoredDesignRules();
   let draftDesignRules = copyDesignRules(activeDesignRules);
+  if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.registerHandler === 'function') {
+    EpConfigBus.registerHandler('rules_config_ota_sync', {
+      domains: ['ota_catalogs'],
+      isActive: () => true,
+      onInvalidate: () => {
+        activeDesignRules = loadStoredDesignRules();
+        draftDesignRules = copyDesignRules(activeDesignRules);
+      },
+    });
+  }
   let rulesModalTopTab = 'manage';
   let rulesModalSelectedNode = 'dc_ir';
+  const collapsedRuleGroups = new Set();
+  const collapsedRuleSubs = new Set();
 
   function getActiveDesignRules() {
     return activeDesignRules;
@@ -111,24 +206,57 @@
 
   function buildRuleOverridesPayload() {
     const r = activeDesignRules;
-    return {
+    const out = {
       drop_warn_pct: Number(r.dropWarnPct),
       drop_error_pct: Number(r.dropErrorPct),
       j_warn_a_mm2: Number(r.jWarnAMm2),
       j_error_a_mm2: Number(r.jErrorAMm2),
       via_target_temp_rise_c: Number(r.viaTargetTempRiseC),
+      via_warn_util_pct: Number(r.viaWarnUtilPct),
+      via_error_util_pct: Number(r.viaErrorUtilPct),
       ambient_temp_c: Number(r.ambientTempC),
       min_thermal_via_rise_c: Number(r.minThermalViaRiseC),
+      temp_warn_c: Number(r.tempWarnC),
+      temp_error_c: Number(r.tempErrorC),
+      temp_rise_warn_c: Number(r.tempRiseWarnC),
+      temp_rise_error_c: Number(r.tempRiseErrorC),
+      gnd_noise_analog_warn_mv: Number(r.gndNoiseAnalogWarnMv),
+      gnd_noise_analog_error_mv: Number(r.gndNoiseAnalogErrorMv),
+      gnd_noise_digital_warn_mv: Number(r.gndNoiseDigitalWarnMv),
+      gnd_noise_digital_error_mv: Number(r.gndNoiseDigitalErrorMv),
+      se_target_ohm: Number(r.seTargetZ0Ohm),
+      dp_target_ohm: Number(r.dpTargetZdiffOhm),
+      tolerance_pct: Number(r.impedanceTolPct),
+      max_skew_ps: Number(r.maxSkewPs),
+      return_path_error_score: Number(r.returnPathErrorScore),
+      default_er: Number(r.defaultEr),
+      min_coupled_ratio: Number(r.minCoupledRatio),
+      detect_cpwg: Boolean(r.detectCpwg),
+      include_soldermask: Boolean(r.includeSoldermask),
       stitch_via_drill_mm: Number(r.stitchViaDrillMm),
       stitch_via_pad_mm: Number(r.stitchViaPadMm),
       current_via_drill_mm: Number(r.currentViaDrillMm),
       current_via_pad_mm: Number(r.currentViaPadMm),
       clearance_mm: Number(r.clearanceMm),
+      hole_clearance_mm: Number(r.holeClearanceMm),
       antipad_clearance_mm: Number(r.antipadClearanceMm),
       board_edge_clearance_mm: Number(r.boardEdgeClearanceMm),
       min_trace_width_mm: Number(r.minTraceWidthMm),
+      default_trace_width_mm: Number(r.defaultTraceWidthMm),
       max_trace_width_mm: Number(r.maxTraceWidthMm),
+      widen_factor: Number(r.widenFactor),
+      max_patches_per_kind: Math.max(1, Math.round(Number(r.maxPatchesPerKind) || 10)),
     };
+    if (r.lowSpeedNetPattern && String(r.lowSpeedNetPattern).trim()) {
+      out.low_speed_net_pattern = String(r.lowSpeedNetPattern).trim();
+    }
+    if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && typeof ManifestRulesEditor.getLayoutLimitsPayload === 'function') {
+      const ll = ManifestRulesEditor.getLayoutLimitsPayload();
+      if (ll && Object.keys(ll).length > 0) {
+        out.layout_limits = ll;
+      }
+    }
+    return out;
   }
 
   const RULES_TREE_GROUPS = [
@@ -156,6 +284,7 @@
           label: '过孔载流与温升',
           items: [
             { id: 'via_thermal', label: '过孔载流与温升', isDefault: true, tab: 'power' },
+            { id: 'temp_gnd', label: '板温与地弹噪声', isDefault: false, tab: 'power' },
           ],
         },
       ],
@@ -169,6 +298,7 @@
           label: '阻抗与差分对',
           items: [
             { id: 'impedance', label: '单端与差分阻抗', isDefault: true, tab: 'signal' },
+            { id: 'return_path_si', label: '回流与阻抗求解参数', isDefault: false, tab: 'signal' },
           ],
         },
       ],
@@ -186,9 +316,60 @@
         },
         {
           id: 'sub_clear',
-          label: '安全间距',
+          label: '安全间距与补丁',
           items: [
             { id: 'clearance', label: '安全间距与反焊盘', isDefault: true, tab: 'via' },
+            { id: 'patch_limits', label: '补丁与加宽约束', isDefault: false, tab: 'via' },
+          ],
+        },
+      ],
+    },
+    {
+      id: 'grp_layout',
+      label: '版图审查',
+      subs: [
+        {
+          id: 'sub_layout_limits',
+          label: '工程审查触发器',
+          items: [
+            { id: 'mf_layout_limits', label: '17 项版图审查阈值', isDefault: true, tab: 'layout' },
+          ],
+        },
+      ],
+    },
+    {
+      id: 'grp_signoff',
+      label: '项目签核 (eprjphys.yaml)',
+      subs: [
+        {
+          id: 'sub_mf_core',
+          label: '工程与目标',
+          items: [
+            { id: 'mf_project', label: '工程与分支保护', isDefault: true, tab: 'signoff' },
+            { id: 'mf_targets', label: '签核目标方案', isDefault: false, tab: 'signoff' },
+          ],
+        },
+        {
+          id: 'sub_mf_rules',
+          label: '规则、判定线与豁免',
+          items: [
+            { id: 'mf_constraints', label: 'S4 几何与 BOM 规则', isDefault: false, tab: 'signoff' },
+            { id: 'mf_gates', label: '28 项签核判定线', isDefault: false, tab: 'signoff' },
+            { id: 'mf_waivers', label: '规则豁免清单', isDefault: false, tab: 'signoff' },
+            { id: 'mf_yaml', label: 'YAML 源码编辑', isDefault: false, tab: 'signoff' },
+          ],
+        },
+      ],
+    },
+    {
+      id: 'grp_intent',
+      label: '电源意图',
+      subs: [
+        {
+          id: 'sub_pi_full',
+          label: 'power-intent.yaml',
+          items: [
+            { id: 'pi_intent_full', label: '电源意图全量编辑', isDefault: true, tab: 'intent' },
           ],
         },
       ],
@@ -211,11 +392,13 @@
     const tree = $('rulesTreePane');
     if (!tree) return;
     const html = RULES_TREE_GROUPS.map((grp) => {
+      const grpCollapsed = collapsedRuleGroups.has(grp.id);
       const subsHtml = grp.subs.map((sub) => {
         const filteredItems = rulesModalTopTab === 'manage'
           ? sub.items
           : sub.items.filter((it) => it.tab === rulesModalTopTab);
         if (filteredItems.length === 0) return '';
+        const subCollapsed = collapsedRuleSubs.has(sub.id);
         const itemsHtml = filteredItems.map((it) => {
           const act = rulesModalSelectedNode === it.id ? ' active' : '';
           const defTag = it.isDefault ? '<span class="jlc-tree-default-tag">[默认]</span>' : '';
@@ -223,12 +406,44 @@
             (it.presetKey ? (' data-rule-preset="' + it.presetKey + '"') : '') + '>' +
             '<span>' + escapeHtml(it.label) + '</span>' + defTag + '</button>';
         }).join('');
-        return '<div class="jlc-tree-sub-hdr"><span>▾ ' + escapeHtml(sub.label) + '</span></div>' + itemsHtml;
+        return '<div class="jlc-tree-sub' + (subCollapsed ? ' collapsed' : '') + '">' +
+          '<button type="button" class="jlc-tree-sub-hdr" data-rule-sub="' + escapeHtml(sub.id) + '" aria-expanded="' + (subCollapsed ? 'false' : 'true') + '">' +
+            '<span class="jlc-tree-chevron" aria-hidden="true">' + (subCollapsed ? '▸' : '▾') + '</span>' +
+            '<span>' + escapeHtml(sub.label) + '</span>' +
+          '</button>' +
+          '<div class="jlc-tree-sub-body">' + itemsHtml + '</div>' +
+        '</div>';
       }).join('');
       if (!subsHtml) return '';
-      return '<div class="jlc-tree-group"><div class="jlc-tree-group-hdr">▾ ' + escapeHtml(grp.label) + '</div>' + subsHtml + '</div>';
+      return '<div class="jlc-tree-group' + (grpCollapsed ? ' collapsed' : '') + '">' +
+        '<button type="button" class="jlc-tree-group-hdr" data-rule-group="' + escapeHtml(grp.id) + '" aria-expanded="' + (grpCollapsed ? 'false' : 'true') + '">' +
+          '<span class="jlc-tree-chevron" aria-hidden="true">' + (grpCollapsed ? '▸' : '▾') + '</span>' +
+          '<span>' + escapeHtml(grp.label) + '</span>' +
+        '</button>' +
+        '<div class="jlc-tree-group-body">' + subsHtml + '</div>' +
+      '</div>';
     }).join('');
     tree.innerHTML = html;
+
+    tree.querySelectorAll('.jlc-tree-group-hdr[data-rule-group]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const gid = btn.getAttribute('data-rule-group');
+        if (!gid) return;
+        if (collapsedRuleGroups.has(gid)) collapsedRuleGroups.delete(gid);
+        else collapsedRuleGroups.add(gid);
+        renderRulesTree();
+      });
+    });
+
+    tree.querySelectorAll('.jlc-tree-sub-hdr[data-rule-sub]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sid = btn.getAttribute('data-rule-sub');
+        if (!sid) return;
+        if (collapsedRuleSubs.has(sid)) collapsedRuleSubs.delete(sid);
+        else collapsedRuleSubs.add(sid);
+        renderRulesTree();
+      });
+    });
 
     tree.querySelectorAll('.jlc-tree-item').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -248,13 +463,19 @@
     const pane = $('rulesEditorPane');
     if (!pane) return;
     const d = draftDesignRules;
-    const styling = rulesModalSelectedNode==='topo_cards' || rulesModalSelectedNode==='topo_lines';
+    const styling = rulesModalSelectedNode === 'topo_cards' || rulesModalSelectedNode === 'topo_lines';
+    const isManifest = typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && ManifestRulesEditor.isManifestNode(rulesModalSelectedNode);
     $('rulesStyleNote').hidden = $('rulesStyleProfile').hidden = !styling;
-    $('rulesPhysicalNote').hidden = $('rulesPresetSelect').hidden = styling;
+    $('rulesPhysicalNote').hidden = styling;
+    $('rulesPresetSelect').hidden = styling || isManifest;
     $('btnRulesResetDefault').textContent = styling ? '恢复默认样式' : '恢复默认';
     TopologyStyles.preview(d.topologyStyle);
     if (styling) {
-      renderTopologyEditor(pane,d.topologyStyle,rulesModalSelectedNode==='topo_lines');
+      renderTopologyEditor(pane, d.topologyStyle, rulesModalSelectedNode === 'topo_lines');
+      return;
+    }
+    if (isManifest) {
+      ManifestRulesEditor.renderNode(pane, rulesModalSelectedNode);
       return;
     }
     const u = d.unit || 'mm';
@@ -296,6 +517,9 @@
         '<tr><td>过孔负载率警告线</td>' +
           '<td><input type="number" step="5" min="30" class="jlc-rules-cell-input" data-rkey="viaWarnUtilPct" value="' + Number(d.viaWarnUtilPct).toFixed(0) + '" /></td>' +
           '<td class="mono">%</td></tr>' +
+        '<tr><td>过孔负载率严重线</td>' +
+          '<td><input type="number" step="5" min="50" class="jlc-rules-cell-input" data-rkey="viaErrorUtilPct" value="' + Number(d.viaErrorUtilPct).toFixed(0) + '" /></td>' +
+          '<td class="mono">%</td></tr>' +
         '<tr><td>环境温度 (Ambient)</td>' +
           '<td><input type="number" step="5" min="0" class="jlc-rules-cell-input" data-rkey="ambientTempC" value="' + Number(d.ambientTempC).toFixed(0) + '" /></td>' +
           '<td class="mono">°C</td></tr>' +
@@ -304,6 +528,28 @@
           '<td class="mono">°C</td></tr>' +
         '</tbody></table>';
       noteText = '当板卡估算温升低于「最小温升」时，不自动推荐无意义的散热过孔。';
+    } else if (rulesModalSelectedNode === 'temp_gnd') {
+      secTitle = '板温与地弹噪声判定线';
+      tableHtml =
+        '<table class="jlc-rules-table"><thead><tr><th>检查项</th><th>警告阈值</th><th>严重阈值</th><th>单位</th></tr></thead><tbody>' +
+        '<tr><td>绝对板温 (Tmax)</td>' +
+          '<td><input type="number" step="5" min="20" class="jlc-rules-cell-input" data-rkey="tempWarnC" value="' + Number(d.tempWarnC).toFixed(1) + '" /></td>' +
+          '<td><input type="number" step="5" min="30" class="jlc-rules-cell-input" data-rkey="tempErrorC" value="' + Number(d.tempErrorC).toFixed(1) + '" /></td>' +
+          '<td class="mono">°C</td></tr>' +
+        '<tr><td>相对温升 (ΔT)</td>' +
+          '<td><input type="number" step="2" min="5" class="jlc-rules-cell-input" data-rkey="tempRiseWarnC" value="' + Number(d.tempRiseWarnC).toFixed(1) + '" /></td>' +
+          '<td><input type="number" step="2" min="10" class="jlc-rules-cell-input" data-rkey="tempRiseErrorC" value="' + Number(d.tempRiseErrorC).toFixed(1) + '" /></td>' +
+          '<td class="mono">K</td></tr>' +
+        '<tr><td>模拟地弹噪声</td>' +
+          '<td><input type="number" step="1" min="1" class="jlc-rules-cell-input" data-rkey="gndNoiseAnalogWarnMv" value="' + Number(d.gndNoiseAnalogWarnMv).toFixed(1) + '" /></td>' +
+          '<td><input type="number" step="1" min="2" class="jlc-rules-cell-input" data-rkey="gndNoiseAnalogErrorMv" value="' + Number(d.gndNoiseAnalogErrorMv).toFixed(1) + '" /></td>' +
+          '<td class="mono">mV</td></tr>' +
+        '<tr><td>数字地弹噪声</td>' +
+          '<td><input type="number" step="2" min="2" class="jlc-rules-cell-input" data-rkey="gndNoiseDigitalWarnMv" value="' + Number(d.gndNoiseDigitalWarnMv).toFixed(1) + '" /></td>' +
+          '<td><input type="number" step="2" min="5" class="jlc-rules-cell-input" data-rkey="gndNoiseDigitalErrorMv" value="' + Number(d.gndNoiseDigitalErrorMv).toFixed(1) + '" /></td>' +
+          '<td class="mono">mV</td></tr>' +
+        '</tbody></table>';
+      noteText = '用于电热耦合与地回流噪声分级评估，修改后立即重新评级所有热点与地噪声结果。';
     } else if (rulesModalSelectedNode === 'impedance') {
       secTitle = '单端与差分阻抗规则';
       tableHtml =
@@ -318,6 +564,29 @@
           '<td class="mono">Ω / ps</td></tr>' +
         '</tbody></table>';
       noteText = 'USB 差分对目标通常为 90 Ω，以太网/PCIe/HDMI 为 100 Ω；低速控制/调试线仅作参考。';
+    } else if (rulesModalSelectedNode === 'return_path_si') {
+      secTitle = '回流跨分割与阻抗求解参数';
+      tableHtml =
+        '<table class="jlc-rules-table"><thead><tr><th>参数项</th><th>配置值</th><th>单位 / 说明</th></tr></thead><tbody>' +
+        '<tr><td>跨分割严重度判定线</td>' +
+          '<td><input type="number" step="0.5" min="0.5" class="jlc-rules-cell-input" data-rkey="returnPathErrorScore" value="' + Number(d.returnPathErrorScore).toFixed(1) + '" /></td>' +
+          '<td class="mono">分</td></tr>' +
+        '<tr><td>默认介电常数 (εr)</td>' +
+          '<td><input type="number" step="0.1" min="1.0" max="20" class="jlc-rules-cell-input" data-rkey="defaultEr" value="' + Number(d.defaultEr).toFixed(2) + '" /></td>' +
+          '<td class="mono">FR-4 常用 4.2–4.6</td></tr>' +
+        '<tr><td>差分对最小耦合比例</td>' +
+          '<td><input type="number" step="0.05" min="0.05" max="1.0" class="jlc-rules-cell-input" data-rkey="minCoupledRatio" value="' + Number(d.minCoupledRatio).toFixed(2) + '" /></td>' +
+          '<td class="mono">0..1</td></tr>' +
+        '<tr><td>自动检测共面波导 (CPWG)</td>' +
+          '<td><label class="jlc-mf-chk"><input type="checkbox" data-rbool="detectCpwg"' + (d.detectCpwg !== false ? ' checked' : '') + ' /><span>启用</span></label></td>' +
+          '<td class="mono">开关</td></tr>' +
+        '<tr><td>阻抗计入阻焊层影响</td>' +
+          '<td><label class="jlc-mf-chk"><input type="checkbox" data-rbool="includeSoldermask"' + (d.includeSoldermask !== false ? ' checked' : '') + ' /><span>启用</span></label></td>' +
+          '<td class="mono">开关</td></tr>' +
+        '<tr><td>低速参考网络匹配正则</td>' +
+          '<td colspan="2"><input type="text" class="jlc-mf-input-wide mono" data-rstr="lowSpeedNetPattern" placeholder="留空使用内置低速过滤规则，如 ^(LED|BTN|I2C)" value="' + escapeHtml(d.lowSpeedNetPattern || '') + '" /></td></tr>' +
+        '</tbody></table>';
+      noteText = '修改介电常数、阻焊层或耦合比例后，阻抗扫描与信号完整性评估将自动采用新参数。';
     } else if (rulesModalSelectedNode === 'via_size') {
       secTitle = '缝合与并联过孔尺寸';
       tableHtml =
@@ -332,12 +601,27 @@
           '<td class="mono">' + dimUnit + '</td></tr>' +
         '</tbody></table>';
       noteText = '自动生成的缝合过孔与并联过孔均会严格遵循此尺寸并在放置前进行 DRC 净空校验。';
+    } else if (rulesModalSelectedNode === 'patch_limits') {
+      secTitle = '自动补丁与加宽约束';
+      tableHtml =
+        '<table class="jlc-rules-table"><thead><tr><th>参数项</th><th>默认 / 阈值</th><th>单位</th></tr></thead><tbody>' +
+        '<tr><td>走线加宽目标倍率</td>' +
+          '<td><input type="number" step="0.1" min="1.05" max="5.0" class="jlc-rules-cell-input" data-rkey="widenFactor" value="' + Number(d.widenFactor).toFixed(2) + '" /></td>' +
+          '<td class="mono">x</td></tr>' +
+        '<tr><td>单类补丁最大推荐数量</td>' +
+          '<td><input type="number" step="1" min="1" max="50" class="jlc-rules-cell-input" data-rkey="maxPatchesPerKind" value="' + Number(d.maxPatchesPerKind).toFixed(0) + '" /></td>' +
+          '<td class="mono">条</td></tr>' +
+        '</tbody></table>';
+      noteText = '控制自动生成的加宽走线倍率与每类补丁建议的数量上限。';
     } else {
       secTitle = '安全间距与反焊盘净空';
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>净空项</th><th>最小安全距离</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>外层铜皮 / 走线安全间距</td>' +
           '<td><input type="number" step="0.02" min="0.08" class="jlc-rules-cell-input" data-rdim="clearanceMm" value="' + toDisplayDim(d.clearanceMm, u) + '" /></td>' +
+          '<td class="mono">' + dimUnit + '</td></tr>' +
+        '<tr><td>钻孔到铜皮安全间距 (Hole Clearance)</td>' +
+          '<td><input type="number" step="0.02" min="0.08" class="jlc-rules-cell-input" data-rdim="holeClearanceMm" value="' + toDisplayDim(d.holeClearanceMm, u) + '" /></td>' +
           '<td class="mono">' + dimUnit + '</td></tr>' +
         '<tr><td>' + EDS.TermText('antipad', '内层反焊盘净空 (Antipad)') + '</td>' +
           '<td><input type="number" step="0.02" min="0.10" class="jlc-rules-cell-input" data-rdim="antipadClearanceMm" value="' + toDisplayDim(d.antipadClearanceMm, u) + '" /></td>' +
@@ -452,31 +736,112 @@
         }
       });
     });
+    pane.querySelectorAll('[data-rbool]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const k = cb.getAttribute('data-rbool');
+        if (k) {
+          draftDesignRules[k] = Boolean(cb.checked);
+          draftDesignRules.preset = 'custom';
+          if ($('rulesPresetSelect')) $('rulesPresetSelect').value = 'custom';
+        }
+      });
+    });
+    pane.querySelectorAll('[data-rstr]').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const k = inp.getAttribute('data-rstr');
+        if (k) {
+          draftDesignRules[k] = inp.value.trim();
+          draftDesignRules.preset = 'custom';
+          if ($('rulesPresetSelect')) $('rulesPresetSelect').value = 'custom';
+        }
+      });
+    });
   }
 
-  function applyDraftDesignRules(closeAfter) {
-    const physicalChanged = Object.keys(DEFAULT_DESIGN_RULES).some(k =>
-      k!=='topologyStyle' && activeDesignRules[k]!==draftDesignRules[k]);
+  async function applyDraftDesignRules(closeAfter) {
+    const physicalChanged = Object.keys(DEFAULT_DESIGN_RULES).some((k) =>
+      k !== 'topologyStyle' && activeDesignRules[k] !== draftDesignRules[k]
+    );
     activeDesignRules = copyDesignRules(draftDesignRules);
     saveStoredDesignRules(activeDesignRules);
-    if (closeAfter) closeDesignRulesModal();
-    if (!physicalChanged) {
-      showBanner('已应用设计规则，拓扑样式为「'+TopologyStyles.selected(activeDesignRules.topologyStyle).name+'」。','ok');
+
+    const changedDomains = [];
+    if (physicalChanged) changedDomains.push('design_rules');
+
+    try {
+      if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor) {
+        const mfRes = await ManifestRulesEditor.saveManifestIfDirty();
+        if (mfRes && mfRes.saved && Array.isArray(mfRes.changedDomains)) {
+          mfRes.changedDomains.forEach((d) => { if (changedDomains.indexOf(d) < 0) changedDomains.push(d); });
+        }
+        const piRes = await ManifestRulesEditor.saveIntentIfDirty();
+        if (piRes && piRes.saved && Array.isArray(piRes.changedDomains)) {
+          piRes.changedDomains.forEach((d) => { if (changedDomains.indexOf(d) < 0) changedDomains.push(d); });
+        }
+      }
+    } catch (err) {
+      showErrorBanner(err, '保存项目配置失败');
+      if (!closeAfter) renderRulesEditor();
       return;
     }
+
+    if (closeAfter) closeDesignRulesModal();
+    if (changedDomains.length === 0) {
+      showBanner('已应用设计规则，拓扑样式为「' + TopologyStyles.selected(activeDesignRules.topologyStyle).name + '」。', 'ok');
+      return;
+    }
+
     state.rulesDirty = true;
     invalidateBoardClientCache(state.geometryHash || state.boardToken);
-    renderKpis();
-    renderRightPane();
-    scheduleHeatmapRender();
-    showBanner('设计规则已应用（' + (activeDesignRules.activeProfileName || '自定义配置') + '），点击「同步并检查」将按新规则重算。', 'ok');
+    if (typeof renderKpis === 'function') renderKpis();
+    if (typeof renderRightPane === 'function') renderRightPane();
+    if (typeof scheduleHeatmapRender === 'function') scheduleHeatmapRender();
+    if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
+      EpConfigBus.emitChange(changedDomains, { source: 'rules_modal' });
+    }
+    const autoOn = typeof EpConfigBus !== 'undefined' && EpConfigBus && EpConfigBus.isAutoReloadEnabled();
+    showBanner(
+      autoOn
+        ? '配置已保存并应用，正在自动热重载当前视图…'
+        : ('设计规则已应用（' + (activeDesignRules.activeProfileName || '自定义配置') + '），点击「同步并检查」将按新规则重算。'),
+      'ok'
+    );
   }
 
+  function findTabForRuleNode(nodeId) {
+    for (let i = 0; i < RULES_TREE_GROUPS.length; i += 1) {
+      const grp = RULES_TREE_GROUPS[i];
+      for (let j = 0; j < grp.subs.length; j += 1) {
+        const sub = grp.subs[j];
+        for (let k = 0; k < sub.items.length; k += 1) {
+          if (sub.items[k].id === nodeId) return sub.items[k].tab || 'manage';
+        }
+      }
+    }
+    return 'manage';
+  }
 
-  function openDesignRulesModal() {
+  function openDesignRulesModal(initialNode, opts) {
     draftDesignRules = copyDesignRules(activeDesignRules);
     const bd = $('rulesModalBackdrop');
     if (!bd) return;
+    const o = opts && typeof opts === 'object' ? opts : {};
+    if (typeof initialNode === 'string' && initialNode.trim()) {
+      rulesModalSelectedNode = initialNode.trim();
+      rulesModalTopTab = findTabForRuleNode(rulesModalSelectedNode);
+    }
+    if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor) {
+      ManifestRulesEditor.resetIntentDraftFromState();
+      if (o.prefillWaiver) {
+        ManifestRulesEditor.prefillWaiver(o.prefillWaiver);
+      }
+    }
+    const topTabs = $('rulesTopTabs');
+    if (topTabs) {
+      topTabs.querySelectorAll('.jlc-rules-tab').forEach((b) => {
+        b.classList.toggle('active', (b.getAttribute('data-ruletab') || 'manage') === rulesModalTopTab);
+      });
+    }
     if ($('rulesPresetSelect')) {
       $('rulesPresetSelect').value = DESIGN_RULE_PRESETS[draftDesignRules.preset] ? draftDesignRules.preset : 'custom';
     }
@@ -484,6 +849,13 @@
     renderRulesEditor();
     bd.classList.add('open');
 
+    if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && typeof ManifestRulesEditor.loadManifestFromBridge === 'function') {
+      ManifestRulesEditor.loadManifestFromBridge().then(() => {
+        if (bd.classList.contains('open') && ManifestRulesEditor.isManifestNode(rulesModalSelectedNode)) {
+          renderRulesEditor();
+        }
+      }).catch(() => {});
+    }
   }
 
   function closeDesignRulesModal() {
@@ -589,6 +961,9 @@
           if (rulesModalTopTab === 'power') rulesModalSelectedNode = 'dc_ir';
           else if (rulesModalTopTab === 'signal') rulesModalSelectedNode = 'impedance';
           else if (rulesModalTopTab === 'via') rulesModalSelectedNode = 'via_size';
+          else if (rulesModalTopTab === 'layout') rulesModalSelectedNode = 'mf_layout_limits';
+          else if (rulesModalTopTab === 'signoff') rulesModalSelectedNode = 'mf_project';
+          else if (rulesModalTopTab === 'intent') rulesModalSelectedNode = 'pi_intent_full';
           else if (rulesModalTopTab === 'topology') rulesModalSelectedNode = 'topo_cards';
           renderRulesTree();
           renderRulesEditor();

@@ -1,6 +1,6 @@
 """Joint conservative Schur replacement and load-adjoint selection.
 
-Only the small interface is dense. The coarse LU is shared by the primal, adjoint
+Only the small interface is dense. The coarse solver is shared by the primal, adjoint
 and batched flexibility columns; the full board is never refined or re-factored
 to apply the correction. Voltages here are shifted by the highest source voltage.
 """
@@ -16,7 +16,9 @@ from scipy.linalg import block_diag
 from scipy.sparse import bmat, csr_matrix
 from scipy.sparse.linalg import splu
 
+from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.solvers.dc_types import CoupledRoiConfig
+from eprjphys.solvers.parallel_linalg import ParallelSpdSolver, rhs_block_size, solve_multi_rhs
 from eprjphys.solvers.roi_mesh import Window, build_traces, merge_windows
 from eprjphys.solvers.roi_network import Network, Operator
 
@@ -31,24 +33,45 @@ def _factor(matrix):
         raise ValueError("Unanchored copper component or dependent interface constraint.") from exc
 
 
-def _batch(n: int) -> int:
-    # At most two ~8 MiB dense work arrays per sparse solve.
-    return max(1, min(32, 1_048_576 // max(1, n)))
-
-
 class CoarseSolve:
-    def __init__(self, op: Operator):
+    @staticmethod
+    def uses_cache(net: Network) -> bool:
+        return current_performance_budget() is not None and np.count_nonzero(net.free) >= 4_000
+
+    def __init__(self, op: Operator, *, cache: ParallelSpdSolver | None = None):
         self.op = op
         net = op.network
         self.free = free = net.free
         self.voltage = net.fixed.copy()
         self.lookup = np.full(len(free), -1, dtype=np.int64)
         self.lookup[free] = np.arange(free.sum())
-        self.factor = _factor(op.matrix[free][:, free])
+        # The reciprocal coarse operator is SPD. On large performance-mode jobs
+        # share a hierarchy for all columns instead of forcing a fill-heavy LU.
+        matrix = op.matrix[free][:, free]
+        use_cache = self.uses_cache(net)
+        if use_cache:
+            # Sparse products often arrive unsorted. Normalize once so all
+            # streamed columns can reuse the very same immutable operator.
+            matrix.sum_duplicates()
+        self._matrix = matrix if use_cache else None
+        self._cache = (cache or ParallelSpdSolver(track_stage=False)) if use_cache else None
+        self.factor = None if use_cache else _factor(matrix)
         rhs = net.load[free] - op.matrix[free][:, ~free] @ self.voltage[~free]
-        self.voltage[free] = self.factor.solve(rhs)
+        self.voltage[free] = self._solve(rhs)
+        self.backend = self._cache.last_method if use_cache else "lu"
+        if self.backend == "spsolve":
+            self.backend = "lu"
         if not np.isfinite(self.voltage).all():
             raise ValueError("Non-finite DC solution.")
+
+    def _solve(self, rhs, *, adjoint=False):
+        if self.factor is not None:
+            return self.factor.solve(rhs, trans="T" if adjoint else "N")
+        # A.T = A; a different excitation should start cold.
+        sol, _, _ = self._cache.solve(
+            self._matrix, rhs, x0=np.zeros_like(rhs), immutable_operator=True
+        )
+        return sol
 
     def adjoint(self) -> np.ndarray:
         load = self.op.network.load
@@ -56,7 +79,7 @@ class CoarseSolve:
         if abs(total) < 1e-15:
             raise ValueError("Automatic ROI requires nonzero net load current.")
         z = np.zeros_like(load)
-        z[self.free] = self.factor.solve(load[self.free] / total, trans="T")
+        z[self.free] = self._solve(load[self.free] / total, adjoint=True)
         return z
 
     def correct(
@@ -71,15 +94,18 @@ class CoarseSolve:
             raise ValueError("Interface must consist of free traces.")
         n = int(self.free.sum())
         z = np.empty((m, m))
-        for a in range(0, m, _batch(n)):
-            b = min(a + _batch(n), m)
+        width = rhs_block_size(n)
+        for a in range(0, m, width):
+            b = min(a + width, m)
             rhs = np.zeros((n, b - a), order="F")
             rhs[idx[a:b], np.arange(b - a)] = 1.0
-            z[:, a:b] = self.factor.solve(rhs)[idx]
+            z[:, a:b] = solve_multi_rhs(
+                self._matrix, rhs, cache=self._cache, factor=self.factor, immutable_operator=True
+            )[idx]
         correction = np.linalg.solve(np.eye(m) + delta @ z, residual)
         rhs = np.bincount(idx, weights=correction, minlength=n)
         updated = self.voltage.copy()
-        updated[self.free] += self.factor.solve(rhs)
+        updated[self.free] += self._solve(rhs)
         mismatch = correction + delta @ (updated[interface] - self.voltage[interface]) - residual
         return updated, float(np.max(abs(mismatch), initial=0.0))
 
@@ -114,11 +140,14 @@ class LocalResponse:
 
     def stiffness(self) -> np.ndarray:
         s = np.empty((self.m, self.m))
-        for a in range(0, self.m, _batch(len(self.rhs))):
-            b = min(a + _batch(len(self.rhs)), self.m)
+        width = rhs_block_size(len(self.rhs))
+        for a in range(0, self.m, width):
+            b = min(a + width, self.m)
             rhs = np.zeros((len(self.rhs), b - a), order="F")
             rhs[self.n + np.arange(a, b), np.arange(b - a)] = self.scale
-            s[:, a:b] = self.scale * self.factor.solve(rhs)[self.n :]
+            # This KKT matrix is not SPD. Reuse the pivoted LU, never run CG on it.
+            response = solve_multi_rhs(None, rhs, factor=self.factor)
+            s[:, a:b] = self.scale * response[self.n :]
         return s
 
 

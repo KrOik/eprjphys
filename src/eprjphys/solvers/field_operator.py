@@ -22,36 +22,114 @@ def branch_terms(
 
 
 class DirichletPattern:
-    """Eliminate fixed potentials once, including branches with only one free end."""
+    """Fixed, canonical CSC graph of a reciprocal two-terminal network.
+
+    Every free node has a diagonal slot (also for isolated vertices). Precompute
+    both directions, including collisions from parallel, reversed and self edges.
+    A symmetric stamp has identical CSR and CSC storage; no per-step conversion
+    or sort is necessary. The immutable graph is shared, numeric buffers are not.
+    """
 
     def __init__(
         self, u: np.ndarray, v: np.ndarray, free_index: np.ndarray, fixed: np.ndarray
     ) -> None:
         iu, iv = free_index[u], free_index[v]
-        self.n = int(np.count_nonzero(free_index >= 0))
-        self.interior = (iu >= 0) & (iv >= 0)
-        self.uu, self.vv = iu[self.interior], iv[self.interior]
+        self.n = n = int(np.count_nonzero(free_index >= 0))
+        self.shape = (n, n)
+        interior = (iu >= 0) & (iv >= 0)
+        self._interior = slice(None) if interior.all() else interior
+        self._num_edges = len(u)
         self.boundary = []
         for i, j, end in ((iu, iv, v), (iv, iu, u)):
-            mask = (i >= 0) & (j < 0)
-            self.boundary.append((mask, i[mask], fixed[end[mask]]))
-        ids = np.arange(self.n)
-        self.rows = np.concatenate((ids, self.uu, self.vv))
-        self.cols = np.concatenate((ids, self.vv, self.uu))
+            edges = np.flatnonzero((i >= 0) & (j < 0))
+            if len(edges):
+                self.boundary.append((edges, i[edges], fixed[end[edges]]))
+
+        # Reproduce COO's stable row grouping, then use the same SciPy column
+        # sort as CSR.sum_duplicates(). Ties can move in high-degree rows:
+        # at kS-scale even a different addition order is visible at 1e-13.
+        # Sort *stamp IDs*, not weights, to retain that order across all solves.
+        a, b = iu[self._interior], iv[self._interior]
+        m = len(a)
+        index = np.int32 if n + 2 * m <= np.iinfo(np.int32).max else np.int64
+        ids = np.arange(n, dtype=index)
+        rows = np.concatenate((ids, a, b), dtype=index)
+        ptr = np.empty(n + 1, dtype=index)
+        ptr[0] = 0
+        np.cumsum(np.bincount(rows, minlength=n), out=ptr[1:])
+        order = rows.argsort(kind="stable").astype(index, copy=False)
+        del rows
+        cols = np.concatenate((ids, b, a), dtype=index)[order]
+        pattern = csr_matrix((order, cols, ptr), shape=self.shape, copy=False)
+        pattern.sort_indices()
+        order, cols = pattern.data, pattern.indices
+        first = np.ones(len(cols), dtype=bool)
+        first[1:] = cols[1:] != cols[:-1]
+        first[ptr[:-1]] = True  # every row contains a diagonal
+        slots = np.empty(len(cols), dtype=index)
+        self._repeated = None
+        if first.all():
+            slots[order] = np.arange(len(cols), dtype=index)
+            self.indices, self.indptr = cols, ptr
+        else:
+            canonical = np.cumsum(first, dtype=index) - 1
+            slots[order] = canonical
+            self.indices = cols[first]
+            self.indptr = np.empty_like(ptr)
+            self.indptr[:-1] = canonical[ptr[:-1]]
+            self.indptr[-1] = len(self.indices)
+            # Only repeated slots need a reduction. For CSC target their
+            # transposes, since reciprocal sums may differ by a rounding bit.
+            repeated = ~first
+            repeated[:-1] |= repeated[1:]
+            source = order[repeated]
+            transpose = np.where(
+                source < n, source, np.where(source < n + m, source + m, source - m)
+            )
+            diag = np.flatnonzero(source < n).astype(index, copy=False)
+            self._repeated = (slots[source], slots[transpose], (source - n) % m, diag)
+        self.nnz = len(self.indices)
+        self.indptr.flags.writeable = self.indices.flags.writeable = False
+        self._diag = slots[:n]
+        self._uv = slots[n : n + m]
+        self._vu = slots[n + m :]
+        self._diag_u, self._diag_v = self._diag[a], self._diag[b]
+
+    def assemble_values(
+        self, weights: np.ndarray, loads: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return fresh (CSC data, reduced RHS), retaining the canonical graph."""
+        return self._fill(weights, loads, csc=True)
+
+    def _fill(self, weights: np.ndarray, loads: np.ndarray, *, csc: bool):
+        if weights.shape != (self._num_edges,) or loads.shape != (self.n,):
+            raise ValueError("Expected one weight per edge and one load per free node.")
+        rhs = loads.copy()
+        data = np.zeros(self.nnz, dtype=weights.dtype)
+        interior = weights[self._interior]
+        np.add.at(data, self._diag_u, interior)
+        np.add.at(data, self._diag_v, interior)
+        for edges, ids, voltage in self.boundary:
+            g = weights[edges]
+            np.add.at(data, self._diag[ids], g)
+            np.add.at(rhs, ids, g * voltage)
+        if self._repeated is not None:
+            forward, transposed, edges, diag = self._repeated
+            targets = transposed if csc else forward
+            values = -interior[edges]
+            values[diag] = data[targets[diag]]  # a self-edge shares its diagonal
+        data[self._uv] = data[self._vu] = -interior
+        if self._repeated is not None:
+            data[targets] = 0
+            np.add.at(data, targets, values)
+        return data, rhs
 
     def assemble(self, weights: np.ndarray, loads: np.ndarray) -> tuple[csr_matrix, np.ndarray]:
-        rhs = loads.copy()
-        diag = np.zeros(self.n, dtype=weights.dtype)
-        interior = weights[self.interior]
-        np.add.at(diag, self.uu, interior)
-        np.add.at(diag, self.vv, interior)
-        for mask, ids, voltage in self.boundary:
-            g = weights[mask]
-            np.add.at(diag, ids, g)
-            np.add.at(rhs, ids, g * voltage)
-        values = np.concatenate((diag, -interior, -interior))
-        matrix = coo_matrix((values, (self.rows, self.cols)), shape=(self.n, self.n))
-        return matrix.tocsr(), rhs
+        """Return the original CSR API using a zero-copy view of the CSC pattern."""
+        data, rhs = self._fill(weights, loads, csc=False)
+        matrix = csr_matrix((data, self.indices, self.indptr), shape=self.shape, copy=False)
+        matrix.has_canonical_format = True
+        return matrix, rhs
 
 
 class AdmittancePattern:

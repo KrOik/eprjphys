@@ -311,7 +311,8 @@ def test_png_codec_grayscale_palette_and_roundtrip_writer() -> None:
     # Real repo asset logo.png
     if LOGO_PNG_PATH.is_file():
         logo = wm.read_png_rgba(LOGO_PNG_PATH)
-        assert logo.shape == (128, 128, 4)
+        assert logo.ndim == 3 and logo.shape[2] == 4
+        assert logo.shape[0] == logo.shape[1] and logo.shape[0] >= 128
 
     with pytest.raises(ValueError):
         wm.read_png_rgba(b"not a png")

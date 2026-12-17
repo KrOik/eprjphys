@@ -362,7 +362,29 @@ def test_vcs_lifecycle_branches_tags_locks_and_checkout(tmp_path: Path) -> None:
         c2 = c2_res["commit"]
         assert c2["parent_ids"] == [c1["commit_id"]]
 
-        # Now HEAD moved to c2, while alice_lock is still pinned to c1's base_sha256 -> stale_base!
+        # After Alice's commit, her lock base automatically advances to c2 (BUG-07).
+        st, _, locks_after_c2 = _post_json(
+            base_url,
+            "/api/v1/vcs/locks",
+            {"repo_root": str(repo_root), "action": "list"},
+        )
+        assert st == 200
+        assert locks_after_c2["locks"][0]["base_sha256"] == c2["source_sha256"]
+
+        # Re-pinning the lock to an outdated base_sha256 (c1) still triggers HTTP 409 stale_base.
+        st, _, stale_lock_res = _post_json(
+            base_url,
+            "/api/v1/vcs/locks",
+            {
+                "repo_root": str(repo_root),
+                "action": "acquire",
+                "target": "board.kicad_pcb",
+                "owner": "human:alice",
+                "base_sha256": c1["source_sha256"],
+            },
+        )
+        assert st == 200
+        alice_lock = stale_lock_res["lock"]
         st, _, stale_res = _post_json(
             base_url,
             "/api/v1/vcs/commit",

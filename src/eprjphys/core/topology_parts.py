@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from .device_fields import device_attributes
 from .ir import BoardGeometry, Component
 from .net_classification import is_ground_like_net, is_power_or_supply_net, is_unassigned_net_name
+from .ota_registry import get_ota_compiled, get_ota_domain
 from .pinout import PinRecord, ProjectPinNetlist, is_auto_named_net, natural_sort_key
 
 PASSIVES = {
@@ -17,11 +18,16 @@ PASSIVES = {
     "RN": "resistor",
     "RA": "resistor",
     "RP": "resistor",
+    "NTC": "resistor",
+    "RT": "resistor",
     "C": "capacitor",
+    "CX": "capacitor",
     "L": "inductor_bead",
     "FB": "inductor_bead",
+    "BL": "inductor_bead",
     "F": "fuse",
     "FU": "fuse",
+    "FH": "fuse",
     "PTC": "fuse",
     "D": "diode_esd",
     "TVS": "diode_esd",
@@ -110,35 +116,155 @@ class Part:
                 yield a.net, b.net
 
 
+_MECHANICAL_RE = re.compile(
+    r"铜柱|散热器|散热片|定位孔|安装孔|螺丝|螺柱|"
+    r"\b(?:STANDOFF|MOUNT(?:ING)?(?:_?HOLE)?|FIDUCIAL|HEATSINK|HEAT_?SINK|SPACER|SCREW)\b|"
+    r"(?:^|[ _-])M[2-6]\s*[*×xX]\s*\d",
+    re.I,
+)
+_CONNECTOR_PREFIXES = {
+    "H",
+    "J",
+    "CN",
+    "CNT",
+    "CON",
+    "USB",
+    "USBC",
+    "P",
+    "FPC",
+    "BAT",
+    "BT",
+    "DC",
+    "RJ",
+    "HDMI",
+    "PWR",
+    "CARD",
+    "TF",
+    "AUDIO",
+    "JK",
+    "RF",
+    "LCD",
+    "IPSLCD",
+    "OLED",
+    "ANT",
+}
+_CONNECTOR_RE = re.compile(
+    r"(?:^|[ :])(?:CONN|USB|HDMI|RJ45|FPC|HDR|TYPE-?C|PZ254)[-_ ]|"
+    r"TF-?PUSH|TF-?SMD|SIM-?SMD|PJ-?393|PJ-?327|AUDIO-?SMD|"
+    r"DC-?005|DC-?044|DC-?IN-(?:TH|SMD)|KH-?BNC|\bBNC\d*|IPEX|U\.FL-?R-?SMT|"
+    r"WAFER|TFT|OLED|ANT-?SMD|PCI-?SMD|KH-?TYPE-?C",
+    re.I,
+)
+_DISCRETE_PREFIXES = {
+    "Q",
+    "M",
+    "LED",
+    "LEDPWR",
+    "LEDSTATUS",
+    "SW",
+    "K",
+    "KEY",
+    "BZ",
+    "BUZZER",
+    "MIC",
+    "S",
+}
+_POWER_SWITCH_RE = re.compile(
+    r"\b(?:MT9700|SY6280|LPW520\d|TPS255\d|SGM255\d|SGM259\d)",
+    re.I,
+)
+
+
+def designator_prefix(ref: str) -> str:
+    """Return normalized alphabetic designator prefix, stripping trailing '?' and digits."""
+    head = re.split(r"[\d?]", ref.strip().upper(), maxsplit=1)[0]
+    return head.rstrip("_ -?")
+
+
+def is_mechanical_part(ref: str, description: str) -> bool:
+    """Detect standoffs, heatsinks, fiducials, and unannotated mounting pads."""
+    prefix = designator_prefix(ref)
+    if prefix in {"FID", "MH", "MOUNT", "HOLE", "STANDOFF", "HS", "MECH"}:
+        return True
+    if prefix == "PAD" and not re.search(r"CONN|HDR|USB|UART|SPI|I2C", description):
+        return True
+    return bool(_MECHANICAL_RE.search(description))
+
+
+def _passive_or_discrete_from_features(
+    pins: tuple[PinRecord, ...], description: str
+) -> str | None:
+    """Identify passives/discretes by footprint or part features before IC fallbacks."""
+    if re.search(r"\bNFM\d{2}[A-Z]{2}|三端滤波电容|穿心电容|FEEDTHROUGH CAP", description):
+        return "capacitor"
+    n = len(pins)
+    if n <= 4:
+        if re.search(
+            r"IND-?SMD|BLM1[58]|BLM21|\bL_?0[468]0[235]\b|\bL1206\b",
+            description,
+        ):
+            return "inductor_bead"
+        if re.search(r"CAP-?TH|CAP-?SMD|\bC0[2468]0[1235]\b", description):
+            return "capacitor"
+        if re.search(r"FUSE-?(?:SMD|TH)|\bF(?:1206|1812|0805|0603)\b", description):
+            return "fuse"
+        if re.search(r"SMAJ|SMBJ|SMFJ|BAT54|PSUR\d|SM712", description):
+            return "diode_esd"
+    if n <= 2 and re.search(r"\bR0[2468]0[1235]\b|\bR1206\b", description):
+        return "resistor"
+    if n <= 8:
+        if re.search(
+            r"LED-?SMD|LED0[468]0[235]|LED-0[468]0[235]|WS2812|NCD0[68]0[35]|XL-1[06]\d\d",
+            description,
+        ):
+            return "active_discrete"
+        if re.search(
+            r"SW-?(?:SMD|TH)|KEY-?(?:SMD|TH)|MIC-?(?:SMD|TH)|BUZ-?(?:SMD|TH)", description
+        ):
+            return "active_discrete"
+    return None
+
+
 def _role(ref: str, pins: tuple[PinRecord, ...], description: str) -> str:
-    prefix = re.split(r"\d", ref.upper(), maxsplit=1)[0]
+    prefix = designator_prefix(ref)
+    ota = get_ota_domain("topology_parts")
+    passives = {**PASSIVES, **ota["passives"]} if ota.get("passives") else PASSIVES
+    conn_prefixes = (
+        _CONNECTOR_PREFIXES | set(ota["connector_prefixes"])
+        if ota.get("connector_prefixes")
+        else _CONNECTOR_PREFIXES
+    )
+    disc_prefixes = (
+        _DISCRETE_PREFIXES | set(ota["discrete_prefixes"])
+        if ota.get("discrete_prefixes")
+        else _DISCRETE_PREFIXES
+    )
+    if is_mechanical_part(ref, description):
+        return "mechanical"
     if len(pins) == 1 or re.search("测试点|TEST[ _-]?POINT", description):
         return "test_point"
-    if re.search(r"USBLC|RCLAMP|TVS|ESD\d|ESD[ _-]|静电保护|静电防护", description):
+    if re.search(
+        r"USBLC|RCLAMP|TVS|ESD\d|ESD[ _-]|0402ESDA|SRV05|PESD|SM712|静电保护|静电防护",
+        description,
+    ):
         return "diode_esd"
-    if prefix in PASSIVES:
-        return PASSIVES[prefix]
-    if prefix in {
-        "H",
-        "J",
-        "CN",
-        "CON",
-        "USB",
-        "P",
-        "FPC",
-        "BAT",
-        "BT",
-        "DC",
-        "RJ",
-        "HDMI",
-        "PWR",
-    } or re.search(r"(?:^|[ :])(?:CONN|USB|HDMI|RJ45|FPC|HDR|TYPE-C|PZ254)[-_ ]", description):
+    if prefix == "E" and re.search(r"ESD|TVS|D0[246]0[123]", description):
+        return "diode_esd"
+    if prefix in passives:
+        return passives[prefix]
+    if prefix in conn_prefixes or _CONNECTOR_RE.search(description):
         return "connector"
     if prefix in {"X", "Y", "OSC", "XTAL"} or re.search(
-        "CRYSTAL|振荡器|晶振|CLOCK GENERATOR", description
+        r"CRYSTAL|振荡器|晶振|CLOCK GENERATOR|OSC-?SMD", description
     ):
         return "clock_source"
+    if prefix in disc_prefixes:
+        return "active_discrete"
+    if featured := _passive_or_discrete_from_features(pins, description):
+        return featured
     names = {p.pin_name.upper() for p in pins}
+    if _POWER_SWITCH_RE.search(description):
+        return "power_switch"
     if (
         prefix in {"LDO", "VR", "REG", "PMIC"}
         or (
@@ -152,12 +278,14 @@ def _role(ref: str, pins: tuple[PinRecord, ...], description: str) -> str:
                 )
             )
         )
-        or re.search(r"\b(?:LDO|BUCK|BOOST|PMIC|AMS1117|LM78\d+)", description)
+        or re.search(
+            r"\b(?:LDO|BUCK|BOOST|PMIC|AMS1117|LM78\d+|TP5108|TPRT9013|LP5907|XC6210|"
+            r"TPS82130|MP8759|SC8701|F\d{4}S)",
+            description,
+        )
     ):
         return "power_switch" if {"ST", "OC", "FAULT", "FLAG"} & names else "power_converter"
-    if prefix in {"Q", "LED", "SW", "K", "KEY", "BZ", "S"}:
-        return "active_discrete"
-    if len(pins) >= 32 or re.search(r"MCU|STM32|GD32|FPGA|ESP32|SOC\b", description):
+    if len(pins) >= 32 or re.search(r"MCU|STM32|GD32|AT32|FPGA|ESP32|SOC\b", description):
         return "mcu_soc"
     if prefix in {"U", "IC", "OP", "A"} or len(pins) >= 4:
         return "transceiver_ic"
@@ -350,30 +478,78 @@ def signal_direction(part: Part, pin: PinRecord) -> str:
 _FUNCTIONS = (
     (r"USB.{0,10}(?:转串口|转UART|UART|SERIAL)|CH34[01]|CP210\d|FT232", "USB 转串口"),
     (r"USB.{0,12}隔离|CH31[57]|ADUM316", "USB 隔离控制"),
-    (r"USB.{0,8}(?:集线器|HUB)", "USB 集线器"),
+    (r"USB.{0,8}(?:集线器|HUB)|FE[12]\.1|GL850|SL2\.1", "USB 集线器"),
+    (r"USB.?PD|FUSB302|CH224|TPS6598|LDR602", "USB PD 控制器"),
     (r"光耦|光电耦合|OPTOCOUPLER|6N13[567]|PC817", "光耦"),
     (r"数字隔离|DIGITAL ISOLATOR", "数字隔离器"),
-    (r"理想二极管|IDEAL DIODE", "理想二极管"),
-    (r"隔离.{0,15}(?:电源|DC/DC)|ISOLATED DC", "隔离电源"),
-    (r"升降压|BUCK.BOOST", "升降压转换器"),
-    (r"降压|BUCK|STEP.DOWN", "降压转换器"),
+    (r"理想二极管|IDEAL DIODE|LM66200|LM74700", "理想二极管"),
+    (
+        r"限流开关|负载开关|LOAD SWITCH|MT9700|SY6280|LPW520\d|TPS255\d|SGM255\d|SGM259\d",
+        "限流开关",
+    ),
+    (r"隔离.{0,15}(?:电源|DC/DC)|ISOLATED DC|\b[BF]\d{4}S", "隔离电源"),
+    (r"升降压|BUCK.BOOST|SC8701|SC8815|TPS630\d\d", "升降压转换器"),
+    (
+        r"降压|BUCK|STEP.DOWN|TPS82130|MP8759|XL7005|EA3036|SY808[89]|SY8113|"
+        r"TPS543\d\d|TPS563\d\d|RY8310|ETA3410|JW5068",
+        "降压转换器",
+    ),
     (r"升压|BOOST|STEP.UP", "升压转换器"),
-    (r"线性稳压|低压差|LDO", "LDO 稳压器"),
+    (r"XD7660|ICL7660|MAX7660", "电荷泵"),
+    (
+        r"线性稳压|低压差|LDO|TP5108|TPRT9013|RT9013|LP5907|XC6210|XC6206|"
+        r"AMS1117|ME621[12]|SGM2019|SGM2036|TLV757|TMI6050|HE9073|BL9198",
+        "LDO 稳压器",
+    ),
+    (r"电压基准|REF30\d\d|TL431|LM4040", "电压基准"),
     (r"DDR.{0,4}终端|TPS51200", "DDR 终端稳压器"),
-    (r"电源管理芯片|PMIC|RK80[5689]", "电源管理"),
+    (r"电源管理芯片|PMIC|RK80[5689]|AXP\d{3}|TPS2372", "电源管理"),
+    (r"复位监控|MAX809|MAX810|IMP809|SGM809", "复位监控"),
     (r"FPGA|可编程门阵列|\bGW[125]\w*-|XC[67][ASZK]", "FPGA"),
-    (r"SDRAM|LPDDR|DDR[2345]|MT4[01][A-Z]", "DDR 存储器"),
+    (r"SDRAM|LPDDR|DDR[2345]|MT4[01][A-Z]|K4E[68]E", "DDR 存储器"),
+    (r"EMMC|KLM[48A]G\d", "eMMC 存储器"),
     (r"EEPROM|AT24C", "EEPROM"),
-    (r"微控制器|单片机|CORTEX.M|MCU|(?:GD|STM|ESP|CH)32|ATMEGA", "微控制器"),
+    (
+        r"微控制器|单片机|CORTEX.M|MCU|(?:GD|STM|ESP|CH|AT)32|CH5[789]\d|"
+        r"ATMEGA|STC89C|STC8[AFGH]|AC6328|NRF52",
+        "微控制器",
+    ),
     (r"FLASH|闪存|W25[QN]|GD25[QL]", "闪存"),
-    (r"应用处理器|微处理器|\bSOC\b|RK35\d\d", "SoC 处理器"),
-    (r"以太网|ETHERNET|RTL82\d", "以太网接口"),
+    (r"应用处理器|微处理器|\bSOC\b|RK35\d\d|ALLWINNER", "SoC 处理器"),
+    (r"以太网|ETHERNET|RTL82\d|RTL837\d", "以太网接口"),
+    (r"AP62\d\d|VG6328|ESP-?12", "无线通信模块"),
     (r"CAN.{0,4}(?:收发|TRANSCEIVER)", "CAN 收发器"),
     (r"RS.?485|MAX485", "RS-485 收发器"),
-    (r"运算放大器|OP.AMP", "运算放大器"),
-    (r"电平转换|LEVEL SHIFT", "电平转换"),
-    (r"音频编解码|AUDIO CODEC", "音频编解码"),
+    (r"音频编解码|AUDIO CODEC|ES838[89]|WM8978|WM8960|TLV320", "音频编解码"),
+    (r"音频功放|HT6872|NS4150|PAM8403|TPA311\d|MAX98357|CS8508", "音频功放"),
+    (r"电流检测|INA226|INA219|INA240|INA180|INA199|ACS712", "电流检测"),
+    (r"MCP472[58]|DAC\d{4}", "数模转换器"),
+    (r"EG3112|EG2104|IR2104|FD6288|MX16171|DRV83\d\d", "半桥驱动"),
+    (
+        r"运算放大器|OP.AMP|GS8558|LM358|LM324|LM321|TL07[24]|OPA192|OPA2\d{3}|"
+        r"RS6334|LM393|LMV331",
+        "运算放大器",
+    ),
+    (r"电平转换|LEVEL SHIFT|SN74AVC\d+T\d+|TXS010|TXB010", "电平转换"),
+    (r"74LVC|74HC|74HCT|SN74|CD74|GS4157", "逻辑门 / 缓冲器"),
+    (
+        r"传感器|SHT40|SHT3[01]|MPU6050|QMI8658|BMP280|BME280|MT6835|IRM-?V838",
+        "传感器",
+    ),
+    (r"BM8563|HYM8563|PCF8563|DS1302|DS3231", "实时时钟"),
+    (r"PI6C557", "时钟缓冲器"),
+    (r"AGM6014|FDC3612|AO34\d\d|SI23\d\d|IRF\d{3,4}", "MOSFET"),
     (r"充电管理|BATTERY CHARGER", "充电管理"),
+)
+
+_MOSFET_MODEL_RE = re.compile(
+    r"AO34\d\d|SI23\d\d|2N7002|2SK3018|WNM\d{4}|WPM\d{4}|NTZD\d+|AGM6014|FDC3612|"
+    r"AP30P30|CJ23\d\d|SK23\d\d|NCE\d{4}|WSD\d+|CJAC\d+|IRF\d{3,4}|BSN20|MOSFET",
+    re.I,
+)
+_BJT_MODEL_RE = re.compile(
+    r"MMBT\d{4}|MMDT\d{4}|S8050|SS8050|MMS8050|S8550|SS8550|FMMT\d+|2N390[46]|2N2222|BC8[45]\d",
+    re.I,
 )
 
 
@@ -381,35 +557,85 @@ def device_category(part: Part) -> tuple[str, str]:
     """Return a concise category and its evidence, keeping inferred labels explicit."""
     info = part.device
     identity = " ".join((part.model, part.footprint, info.get("part_name", ""))).upper()
+    prefix = designator_prefix(part.ref)
+    if part.kind == "mechanical":
+        return "机械件", "role"
     if part.kind == "connector":
         for token, label in [
-            (r"TYPE.?C|USB.C", "USB-C 接口"),
+            (r"TYPE.?C|USB.C|KH-?TYPE-?C|MC-312D-C", "USB-C 接口"),
             (r"TYPE.?A|USB.A", "USB-A 接口"),
             ("HDMI", "HDMI 接口"),
             ("RJ45", "网口"),
             ("FPC", "FPC 接口"),
+            (r"TF-?PUSH|TF-?SMD|TF-?01A|TF-?15", "TF 卡座"),
+            (r"SIM-?SMD|SMN-304", "SIM 卡座"),
+            (r"PJ-?393|PJ-?327|AUDIO-?SMD", "音频接口"),
+            (r"TFT|OLED|LCD", "显示屏接口"),
+            (r"BAT-?TH|BAT-?SMD|MY-2032|MY-1220", "电池座"),
+            (r"DC-?005|DC-?044|DC-?007|DC-?IN-|XT30|MR30", "电源接口"),
+            (r"BNC|IPEX|SMA-?KE|U\.FL", "射频接口"),
+            (r"ANT-?SMD|ANT3216", "天线"),
             ("HDR-F|排母", "排母"),
-            ("HDR|PZ254|排针", "排针"),
+            (r"HDR|PZ254|排针|2\.54-1\*", "排针"),
+            (
+                r"WAFER|GH1\.25|GH125|SH1\.0|MX1\.25|PH2\.0|XH2\.54|X(?:1251|8821|9821|6521)|"
+                r"HC-?1\.25|HC-?GH|FX8-|PCI-?SMD|APCI|CONN-(?:SMD|TH)|焊接座|M2510V|1\.25-4P",
+                "接插件",
+            ),
         ]:
             if re.search(token, identity):
                 return label, "attributes"
+        if prefix in {"CARD", "TF"}:
+            return "TF 卡座", "pinout"
+        if prefix == "AUDIO":
+            return "音频接口", "pinout"
+        if prefix == "RF":
+            return "射频接口", "pinout"
+        if prefix == "ANT":
+            return "天线", "pinout"
+        if prefix in {"LCD", "IPSLCD", "OLED"}:
+            return "显示屏接口", "pinout"
+        if prefix in {"BAT", "BT"}:
+            return "电池座", "pinout"
+        if prefix == "DC":
+            return "电源接口", "pinout"
+        if prefix == "USBC":
+            return "USB-C 接口", "pinout"
     if part.kind == "clock_source":
         active = any(p.pin_name.upper() in {"VDD", "VCC", "OUTPUT"} for p in part.pins)
         return ("有源晶振" if active else "晶振"), "pinout"
     if part.kind == "active_discrete":
-        if part.ref.upper().startswith("LED"):
+        if prefix in {"LED", "LEDPWR", "LEDSTATUS"} or re.search(
+            r"LED-?SMD|LED0[468]0[235]|LED-0[468]0[235]|WS2812|NCD0[68]0[35]|XL-1[06]\d\d",
+            identity,
+        ):
             return "指示灯", "pinout"
-        if part.ref.upper().startswith(("SW", "KEY")):
+        if prefix in {"SW", "KEY", "K"} or re.search(
+            r"SW-?(?:SMD|TH)|KEY-?(?:SMD|TH)|EC11", identity
+        ):
             return "开关 / 按键", "pinout"
+        if prefix == "MIC" or re.search(r"MIC-?(?:SMD|TH)", identity):
+            return "麦克风", "pinout"
+        if prefix in {"BZ", "BUZZER"} or re.search(r"BUZ-?(?:SMD|TH)", identity):
+            return "蜂鸣器", "pinout"
+        if prefix == "M" or _MOSFET_MODEL_RE.search(identity):
+            return "MOSFET", "model" if _MOSFET_MODEL_RE.search(identity) else "pinout"
+        if _BJT_MODEL_RE.search(identity):
+            return "三极管", "model"
     if part.kind in {"power_converter", "power_switch", "mcu_soc", "transceiver_ic"}:
+        ota_funcs = get_ota_compiled("topology_parts").get("functions") or ()
         for key, text in [
             ("catalog", info.get("category", "")),
             ("attributes", info.get("part_name", "")),
             ("model", part.model),
             ("attributes", info.get("description", "")),
+            ("attributes", part.footprint),
         ]:
             if not text:
                 continue
+            for pat, label in ota_funcs:
+                if pat.search(text):
+                    return label, key
             for pattern, label in _FUNCTIONS:
                 if re.search(pattern, text, re.I):
                     return label, key
@@ -424,4 +650,6 @@ def device_category(part: Part) -> tuple[str, str]:
             return "开关稳压器", "pinout"
     if info.get("category") and len(info["category"]) <= 16:
         return info["category"], "catalog"
-    return ROLES[part.kind], "role"
+    ota_roles = get_ota_domain("topology_parts").get("roles")
+    roles = {**ROLES, **ota_roles} if ota_roles else ROLES
+    return roles.get(part.kind, part.kind), "role"

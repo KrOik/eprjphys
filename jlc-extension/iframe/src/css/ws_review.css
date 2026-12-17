@@ -10,33 +10,35 @@
   background: var(--bg-dialog);
 }
 
-/* Top Revision & Mode Bar (32px) */
+/* Top Revision & Mode Bar (wraps cleanly at 1080px without clipping controls) */
 .ws-rev-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-2);
-  height: var(--toolbar-h);
-  padding: 0 var(--sp-2);
+  flex-wrap: wrap;
+  row-gap: var(--sp-1);
+  column-gap: var(--sp-2);
+  min-height: var(--toolbar-h);
+  padding: var(--sp-1) var(--sp-2);
   background: var(--bg-toolbar);
   border-bottom: 1px solid var(--border-seam);
-  flex: 0 0 var(--toolbar-h);
-  overflow-x: auto;
-  scrollbar-width: none;
+  flex: 0 0 auto;
+  overflow: visible;
 }
-.ws-rev-bar::-webkit-scrollbar { display: none; }
 
 .ws-rev-group {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ws-rev-select {
   height: var(--row-h-compact);
-  min-width: 108px;
-  max-width: 156px;
+  min-width: 96px;
+  max-width: 148px;
   padding: 0 var(--sp-1);
   border-radius: var(--radius);
   border: 1px solid var(--border-control);

@@ -11,6 +11,7 @@ import numpy as np
 from eprjphys.core.capacitor_derating import capacitor_properties, resolve_capacitor_derating
 from eprjphys.core.component_models import CapacitorModelSpec
 from eprjphys.core.ir import BoardGeometry
+from eprjphys.core.ota_registry import get_ota_domain
 from eprjphys.solvers.gnd_return import DecapElement, _auto_detect_decaps, parse_capacitance_farads
 
 # Engineering fits to TDK's characterization plots, not guaranteed vendor parameters.
@@ -51,7 +52,10 @@ def series_model(mpn, supplied, component, volts, temp):
     """Resolve the selected manufacturer's model; never inherit a prior BOM's derating."""
     if not isinstance(mpn, str) or not mpn.strip() or len(mpn) > 128:
         raise ValueError("An MLCC must have a specific MPN.")
-    raw = supplied.get(mpn, TDK_FITS.get(mpn))
+    ota_fits = get_ota_domain("passive_models").get("vendor_fits", {})
+    raw = supplied.get(mpn)
+    if raw is None:
+        raw = ota_fits.get(mpn.strip().upper(), TDK_FITS.get(mpn))
     if not isinstance(raw, Mapping):
         raise ValueError(f"Missing MLCC model: {mpn}")
     spec = dict(raw)

@@ -8,6 +8,7 @@ Clean-architecture dependency rule:
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import dataclasses
 import hashlib
 import importlib
@@ -15,9 +16,12 @@ import importlib.util
 import inspect
 import json
 import math
+import struct
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -47,6 +51,13 @@ from eprjphys.core.dc_precheck import (
     resolve_precheck,
     screening_options,
 )
+from eprjphys.core.evidence import (
+    compare_metrics,
+    evidence_summary,
+    parameter_sources,
+    prediction_vs_actual,
+    rail_origins,
+)
 from eprjphys.core.intent import (
     DEFAULT_MAX_IR_DROP_MV,
     UNIT_CURRENT_A,
@@ -60,7 +71,7 @@ from eprjphys.core.intent import (
     load_power_intent,
     pick_default_rail,
 )
-from eprjphys.core.ir import BoardGeometry, Via
+from eprjphys.core.ir import BoardGeometry, CopperPolygon, Via
 from eprjphys.core.net_classification import require_assigned_net, summarize_unassigned_copper
 from eprjphys.core.payload import (
     PREC_A,
@@ -86,6 +97,7 @@ from eprjphys.core.payload import (
     truncate_top_n,
     via_sort_key,
 )
+from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.stackup_presets import (
     apply_stackup_preset,
     detect_stackup_preset,
@@ -151,6 +163,8 @@ from eprjphys.solvers.impedance import (
     scan_board_impedance,
     solve_jlc_trace_width,
 )
+from eprjphys.solvers.mesh_25d import BoardDiscretization
+from eprjphys.solvers.operator_cache import CachedDiscretization
 from eprjphys.solvers.return_path import BoardReturnPathReport, scan_board_return_paths
 from eprjphys.solvers.safe_current_envelope import solve_safe_current_envelope
 from eprjphys.solvers.thermal_25d import (
@@ -175,138 +189,282 @@ def _round_pt(pt: tuple[float, float]) -> list[float]:
 # ---------------------------------------------------------------------------
 
 
+_RING_PACKERS: dict[int, Any] = {
+    n: struct.Struct(f"<{2 * n}q").pack for n in range(1, 17)
+}
+_PACK_5Q = struct.Struct("<5q").pack
+
+
+def _ring_bytes_5(pts: Sequence[tuple[float, float]]) -> bytes:
+    n = len(pts)
+    if n == 0:
+        return b""
+    packer = _RING_PACKERS.get(n)
+    if packer is not None:
+        _r = round
+        try:
+            flat: list[int] = []
+            for x, y in pts:
+                flat.append(int(_r(x * 100_000.0)))
+                flat.append(int(_r(y * 100_000.0)))
+            return packer(*flat)
+        except (TypeError, ValueError, OverflowError):
+            _fin = math.isfinite
+            safe_flat: list[int] = []
+            for x, y in pts:
+                fx, fy = float(x), float(y)
+                safe_flat.append(int(_r(fx * 100_000.0)) if _fin(fx) else 0)
+                safe_flat.append(int(_r(fy * 100_000.0)) if _fin(fy) else 0)
+            return packer(*safe_flat)
+    arr = np.asarray(pts, dtype=np.float64)
+    if not np.all(np.isfinite(arr)):
+        arr = np.where(np.isfinite(arr), arr, 0.0)
+    return np.rint(arr * 100_000.0).astype("<i8").tobytes()
+
+
+def _iq_scaled(val: float, scale: float) -> int:
+    try:
+        return int(round(val * scale))
+    except (TypeError, ValueError, OverflowError):
+        fval = float(val)
+        return int(round(fval * scale)) if math.isfinite(fval) else 0
+
+
+def _feed_canonical_hash(update: Any, obj: Any) -> None:
+    if obj is None:
+        update(b"N")
+    elif isinstance(obj, bool):
+        update(b"T" if obj else b"F")
+    elif isinstance(obj, bytes):
+        update(b"B" + len(obj).to_bytes(4, "little") + obj)
+    elif isinstance(obj, str):
+        raw = obj.encode("utf-8")
+        update(b"S" + len(raw).to_bytes(4, "little") + raw)
+    elif isinstance(obj, int):
+        update(b"I" + str(obj).encode("ascii") + b";")
+    elif isinstance(obj, float):
+        qf = _q0(obj, 9)
+        update(b"D" + repr(qf).encode("ascii") + b";")
+    elif isinstance(obj, (list, tuple)):
+        update(b"L" + len(obj).to_bytes(4, "little"))
+        for item in obj:
+            _feed_canonical_hash(update, item)
+    else:
+        raw = str(obj).encode("utf-8")
+        update(b"S" + len(raw).to_bytes(4, "little") + raw)
+
+
 def compute_geometry_hash(board: BoardGeometry) -> str:
     """Compute a deterministic SHA-256 hash of solver-relevant `BoardGeometry`."""
+    _rb = _ring_bytes_5
+    _iq = _iq_scaled
+    _p5 = _PACK_5Q
+
     stackup = [
-        [
+        (
             layer.name,
             int(layer.index),
             layer.kind,
-            round(float(layer.thickness_m), 9),
+            _iq(layer.thickness_m, 1_000_000_000.0),
             layer.material,
-            round(float(layer.permittivity), 6) if layer.permittivity is not None else None,
-            round(float(layer.loss_tangent), 6) if layer.loss_tangent is not None else None,
+            _iq(layer.permittivity, 1_000_000.0) if layer.permittivity is not None else None,
+            _iq(layer.loss_tangent, 1_000_000.0) if layer.loss_tangent is not None else None,
             (
-                round(float(layer.thermal_k_xy_w_per_mk), 6)
+                _iq(layer.thermal_k_xy_w_per_mk, 1_000_000.0)
                 if layer.thermal_k_xy_w_per_mk is not None
                 else None
             ),
             (
-                round(float(layer.thermal_k_z_w_per_mk), 6)
+                _iq(layer.thermal_k_z_w_per_mk, 1_000_000.0)
                 if layer.thermal_k_z_w_per_mk is not None
                 else None
             ),
-        ]
+        )
         for layer in sorted(board.stackup, key=lambda item: (item.index, item.name))
     ]
     nets = [
-        [name, bool(info.is_power), bool(info.is_ground), bool(info.is_high_speed)]
+        (name, bool(info.is_power), bool(info.is_ground), bool(info.is_high_speed))
         for name, info in sorted(board.nets.items())
     ]
     polygons = sorted(
-        [
+        (
             p.layer,
             p.net,
-            [_round_pt(pt) for pt in p.exterior_mm],
-            sorted([_round_pt(pt) for pt in hole] for hole in p.holes_mm),
-        ]
+            _rb(p.exterior_mm),
+            tuple(sorted(_rb(hole) for hole in p.holes_mm)) if p.holes_mm else (),
+        )
         for p in board.polygons
     )
-    traces = sorted(
-        [
-            t.layer,
-            t.net,
-            min(_round_pt(t.start_mm), _round_pt(t.end_mm)),
-            max(_round_pt(t.start_mm), _round_pt(t.end_mm)),
-            round(float(t.width_mm), 5),
-        ]
-        for t in board.traces
-    )
+
+    traces_raw: list[tuple[str, str, bytes]] = []
+    _r = round
+    try:
+        for t in board.traces:
+            sx = int(_r(t.start_mm[0] * 100_000.0))
+            sy = int(_r(t.start_mm[1] * 100_000.0))
+            ex = int(_r(t.end_mm[0] * 100_000.0))
+            ey = int(_r(t.end_mm[1] * 100_000.0))
+            iw = int(_r(t.width_mm * 100_000.0))
+            if (sx, sy) <= (ex, ey):
+                traces_raw.append((t.layer, t.net, _p5(sx, sy, ex, ey, iw)))
+            else:
+                traces_raw.append((t.layer, t.net, _p5(ex, ey, sx, sy, iw)))
+    except (TypeError, ValueError, OverflowError):
+        traces_raw = []
+        for t in board.traces:
+            p0 = (_iq(t.start_mm[0], 100_000.0), _iq(t.start_mm[1], 100_000.0))
+            p1 = (_iq(t.end_mm[0], 100_000.0), _iq(t.end_mm[1], 100_000.0))
+            lo, hi = (p0, p1) if p0 <= p1 else (p1, p0)
+            traces_raw.append(
+                (t.layer, t.net, _p5(lo[0], lo[1], hi[0], hi[1], _iq(t.width_mm, 100_000.0)))
+            )
+    traces = sorted(traces_raw)
+
     vias = sorted(
-        [
+        (
             v.net,
-            round(float(v.x_mm), 5),
-            round(float(v.y_mm), 5),
-            round(float(v.drill_mm), 5),
-            round(float(v.pad_mm), 5),
             v.start_layer,
             v.end_layer,
-            round(float(v.plating_m), 9),
             bool(v.is_tht_pad),
-        ]
+            _p5(
+                _iq(v.x_mm, 100_000.0),
+                _iq(v.y_mm, 100_000.0),
+                _iq(v.drill_mm, 100_000.0),
+                _iq(v.pad_mm, 100_000.0),
+                _iq(v.plating_m, 1_000_000_000.0),
+            ),
+        )
         for v in board.vias
     )
     pads = sorted(
-        [
+        (
             p.refdes,
             p.pin,
             p.net,
             p.layer,
-            round(float(p.x_mm), 5),
-            round(float(p.y_mm), 5),
-            round(float(p.width_mm), 5),
-            round(float(p.height_mm), 5),
-            round(float(p.drill_mm), 5),
             bool(p.plated),
-            sorted(
-                [[_round_pt(pt) for pt in poly.exterior_mm],
-                 sorted([_round_pt(pt) for pt in hole] for hole in poly.holes_mm)]
-                for poly in p.copper_polygons
+            _p5(
+                _iq(p.x_mm, 100_000.0),
+                _iq(p.y_mm, 100_000.0),
+                _iq(p.width_mm, 100_000.0),
+                _iq(p.height_mm, 100_000.0),
+                _iq(p.drill_mm, 100_000.0),
             ),
-        ]
+            tuple(
+                sorted(
+                    (
+                        _rb(poly.exterior_mm),
+                        tuple(sorted(_rb(hole) for hole in poly.holes_mm))
+                        if poly.holes_mm
+                        else (),
+                    )
+                    for poly in p.copper_polygons
+                )
+            )
+            if p.copper_polygons
+            else (),
+        )
         for p in board.pads
     )
     keepouts = sorted(
-        [
+        (
             k.layer,
             k.reason,
-            sorted(k.prohibit_types),
-            [_round_pt(pt) for pt in k.exterior_mm],
-        ]
+            tuple(sorted(k.prohibit_types)),
+            _rb(k.exterior_mm),
+        )
         for k in board.keepouts
     )
     outline = (
-        {
-            "exterior": [_round_pt(pt) for pt in board.outline.exterior_mm],
-            "cutouts": sorted([_round_pt(pt) for pt in c] for c in board.outline.cutouts_mm),
-        }
+        (
+            _rb(board.outline.exterior_mm),
+            tuple(sorted(_rb(c) for c in board.outline.cutouts_mm)),
+        )
         if board.outline is not None
         else None
     )
-
-    canonical = {
-        "stackup": stackup,
-        "stackup_preset": board.stackup_preset,
-        "nets": nets,
-        "polygons": polygons,
-        "traces": traces,
-        "vias": vias,
-        "pads": pads,
-        "keepouts": keepouts,
-        "outline": outline,
-    }
-    if board.pours:
-        # A change to the zone boundary or priority can change the reference
-        # selected at a signal via even if the current copper fill is identical.
-        canonical["pours"] = sorted(
-            (p.net, p.layer, p.order, [_round_pt(pt) for pt in p.exterior_mm])
+    pours = (
+        sorted(
+            (p.net, p.layer, int(p.order), _rb(p.exterior_mm))
             for p in board.pours
         )
-    if board.net_classes:
-        canonical["net_classes"] = [
+        if board.pours
+        else None
+    )
+    net_classes = (
+        [
             (
                 spec.name,
-                spec.nets,
+                tuple(spec.nets),
                 spec.target_z0_ohm,
                 spec.target_zdiff_ohm,
                 spec.interface_profile,
             )
             for spec in board.net_classes
         ]
-    blob = json.dumps(canonical, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(
-        "utf-8"
+        if board.net_classes
+        else None
     )
-    return hashlib.sha256(blob).hexdigest()
+
+    h = hashlib.sha256(b"eprjphys:geom:v2\0")
+    _feed_canonical_hash(
+        h.update,
+        (
+            stackup,
+            board.stackup_preset,
+            nets,
+            polygons,
+            traces,
+            vias,
+            pads,
+            keepouts,
+            outline,
+            pours,
+            net_classes,
+        ),
+    )
+    return h.hexdigest()
+
+
+def _revision_parts(board: BoardGeometry) -> tuple[str, str]:
+    """Include exact, ordered LINE anchors because public trace indexes are positional."""
+    geometry = hashlib.sha256(compute_geometry_hash(board).encode("ascii"))
+    _feed_canonical_hash(geometry.update, [
+        (t.net, t.layer, t.start_mm, t.end_mm, t.width_mm, t.editable) for t in board.traces
+    ])
+    _feed_canonical_hash(geometry.update, sorted(
+        (c.refdes, c.component_id, c.layer, c.x_mm, c.y_mm, c.angle_deg) for c in board.components
+    ))
+    _feed_canonical_hash(geometry.update, board.design_rules)
+    bom = hashlib.sha256(b"eprjphys:bom:v1")
+    _feed_canonical_hash(bom.update, sorted(
+        (c.refdes, c.component_id, c.layer, c.footprint, c.footprint_name, c.value, c.dnp,
+         tuple(sorted((str(k).strip().casefold(), str(v).strip())
+                      for k, v in c.attributes.items())))
+        for c in board.components
+    ))
+    return geometry.hexdigest(), bom.hexdigest()
+
+
+def _revision_digest(parts: tuple[str, str]) -> str:
+    return hashlib.sha256("".join(parts).encode("ascii")).hexdigest()
+
+
+def compute_board_revision_fingerprint(board: BoardGeometry) -> str:
+    """A source revision is independent of the filename and the caller's simulation settings."""
+    return _revision_digest(_revision_parts(board))
+
+
+def _revision_comparison(before, after):
+    a, b = _revision_parts(before), _revision_parts(after)
+    data = dict(
+        evaluation_kind="actual_board_recheck", board_modified_on_disk=False,
+        before_board_fingerprint=_revision_digest(a), after_board_fingerprint=_revision_digest(b),
+        board_changed=a != b, geometry_changed=a[0] != b[0], bom_changed=a[1] != b[1],
+    )
+    if a == b:
+        data["recheck_notice"] = "unchanged_board_snapshot"
+    return data
 
 
 def _path_signature(board_path: Path) -> tuple[str, int, int, int]:
@@ -430,7 +588,45 @@ def load_board_cached(
     force_refresh: bool = False,
 ) -> BoardGeometry:
     """Load `BoardGeometry` using the process-wide path/mtime-keyed cache."""
-    return _BOARD_GEOMETRY_CACHE.get_or_load(board_path, force_refresh=force_refresh)
+    t0_ns = time.perf_counter_ns()
+    p = Path(board_path)
+    raw_ext = p.suffix.lower().lstrip(".") if p.suffix else ("dir" if p.is_dir() else "unknown")
+    safe_fmt = raw_ext if raw_ext in {
+        "epro2", "eprj3", "eprj", "epcb2", "epcb", "kicad_pcb", "json", "dir"
+    } else "other"
+    try:
+        board = _BOARD_GEOMETRY_CACHE.get_or_load(board_path, force_refresh=force_refresh)
+    except Exception as exc:
+        with contextlib.suppress(Exception):
+            from eprjphys.core.telemetry import get_telemetry_tracker
+
+            dur_ms = max(0.0, (time.perf_counter_ns() - t0_ns) / 1_000_000.0)
+            get_telemetry_tracker().track(
+                "board.import",
+                surface="solver",
+                properties={"format": safe_fmt, "force_refresh": bool(force_refresh)},
+                duration_ms=dur_ms,
+                status="error",
+                error_code=type(exc).__name__,
+            )
+        raise
+    with contextlib.suppress(Exception):
+        from eprjphys.core.telemetry import bucket_count, get_telemetry_tracker
+
+        dur_ms = max(0.0, (time.perf_counter_ns() - t0_ns) / 1_000_000.0)
+        get_telemetry_tracker().track(
+            "board.import",
+            surface="solver",
+            properties={
+                "format": safe_fmt,
+                "force_refresh": bool(force_refresh),
+                "layers_bucket": bucket_count(len(board.layers)),
+                "nets_bucket": bucket_count(len(board.nets)),
+            },
+            duration_ms=dur_ms,
+            status="ok",
+        )
+    return board
 
 
 def invalidate_board_cache(board_path: Path | str | None = None) -> int:
@@ -864,6 +1060,19 @@ def save_intent(
     return intent
 
 
+def resolve_rail_inputs_with_provenance(board, **kwargs):
+    """Return the original five rail inputs and a separate source map for the same solve."""
+    path = kwargs.get("intent_path")
+    intent = kwargs.get("intent")
+    if intent is None:
+        intent = _safe_load_power_intent(path)[0] if path else draft_project_intent(board)
+    args = {k: kwargs[k] for k in ("net", "source_refs", "sink_refs", "voltage_v", "current_a")
+            if k in kwargs}
+    values = resolve_rail_inputs(board, intent=intent, **args)
+    origins = rail_origins(intent, *values[:3], kwargs, from_file=path is not None)
+    return values, parameter_sources(origins)
+
+
 def resolve_rail_inputs(
     board: BoardGeometry,
     *,
@@ -1107,6 +1316,60 @@ def inspect_rail_roles(
 # ---------------------------------------------------------------------------
 
 
+def _prepare_envelope_board(board: BoardGeometry, spec: EnvelopeSpec) -> BoardGeometry:
+    """Slice large multilayer boards to target rail copper for auxiliary cut-cell screening."""
+    if len(board.copper_layers()) < 6 or (len(board.traces) + len(board.vias)) < 10_000:
+        return board
+    keep_nets = {spec.net}
+    if spec.include_loop_gnd:
+        if spec.gnd_net:
+            keep_nets.add(spec.gnd_net)
+        else:
+            keep_nets.update(
+                name
+                for name, info in board.nets.items()
+                if info.is_ground or is_ground_net_name(name)
+            )
+
+    def _keep_large_hole(hole: Sequence[tuple[float, float]]) -> bool:
+        xs = [pt[0] for pt in hole]
+        ys = [pt[1] for pt in hole]
+        return (max(xs) - min(xs) > 2.5) or (max(ys) - min(ys) > 2.5)
+
+    polys = [
+        CopperPolygon(
+            net=p.net,
+            layer=p.layer,
+            exterior_mm=p.exterior_mm,
+            holes_mm=(
+                tuple(h for h in p.holes_mm if _keep_large_hole(h))
+                if len(p.holes_mm) >= 16
+                else p.holes_mm
+            ),
+        )
+        for p in board.polygons
+        if p.net in keep_nets
+    ]
+    return replace(
+        board,
+        nets={k: v for k, v in board.nets.items() if k in keep_nets},
+        polygons=polys,
+        traces=[t for t in board.traces if t.net in keep_nets],
+        pads=[p for p in board.pads if p.net in keep_nets],
+        vias=[v for v in board.vias if v.net in keep_nets],
+        components=[],
+        silkscreen_texts=[],
+        pours=[],
+        keepouts=[],
+        outline=None,
+        layer_id_to_name={},
+        parse_warnings=[],
+        stackup_detection=None,
+        net_classes=[],
+        variants=[],
+    )
+
+
 @dataclass(slots=True)
 class BoardAnalysisBundle:
     """Combined deterministic physics outputs for one board & target rail."""
@@ -1129,6 +1392,9 @@ class BoardAnalysisBundle:
     precheck: dict[str, Any] = field(default_factory=dict)
     layout_intent: PowerIntent | None = field(default=None, repr=False)
     envelope_request: EnvelopeSpec | None = None
+    input_sources: dict[str, Any] = field(default_factory=dict, repr=False)
+    # Keep the imported revision independent of the assumed stack-up used for the solve.
+    source_board: BoardGeometry | None = field(default=None, repr=False)
     _envelope: dict[str, Any] | None = field(default=None, init=False, repr=False)
 
     @property
@@ -1136,7 +1402,8 @@ class BoardAnalysisBundle:
         # Inner what-if/patch loops do not consume the bill. Do the extra
         # factorization once, when a solve or triage surface requests it.
         if self._envelope is None and self.envelope_request is not None:
-            self._envelope = solve_safe_current_envelope(self.board, self.envelope_request)
+            env_board = _prepare_envelope_board(self.board, self.envelope_request)
+            self._envelope = solve_safe_current_envelope(env_board, self.envelope_request)
         return self._envelope or {}
 
 
@@ -1533,6 +1800,7 @@ def _run_roi_refinement_if_requested(
 def run_board_analysis(
     board_or_path: BoardGeometry | Path | str,
     *,
+    discretization: BoardDiscretization | None = None,
     net: str | None = None,
     intent: PowerIntent | None = None,
     intent_path: Path | None = None,
@@ -1567,28 +1835,53 @@ def run_board_analysis(
     dc_plan: DCPrecheck | None = None,
 ) -> BoardAnalysisBundle:
     """Run deterministic 2.5D DC IR + Via + optional Thermal / Return-Path / Loop / ROI analysis."""
+    _study_t0_ns = time.perf_counter_ns()
+    _envelope_max_grid_cells = max_grid_cells
+    _perf_budget = current_performance_budget()
+    if _perf_budget is not None and max_grid_cells == 500_000:
+        max_grid_cells = max(max_grid_cells, _perf_budget.max_grid_cells)
     board = _ensure_board(board_or_path, force_refresh=force_refresh)
+    if (
+        _perf_budget is not None
+        and _envelope_max_grid_cells == 500_000
+        and len(board.copper_layers()) >= 6
+    ):
+        _envelope_max_grid_cells = min(_envelope_max_grid_cells, 12_000)
     path = None if isinstance(board_or_path, BoardGeometry) else Path(board_or_path)
     resolved_intent = intent
     if resolved_intent is None and intent_path is not None:
         resolved_intent, _ = _safe_load_power_intent(intent_path)
+    supplied_intent = resolved_intent
+    has_explicit_endpoints = bool(source_refs) and bool(sink_refs)
     if resolved_intent is None:
         resolved_intent = draft_project_intent(board, path)
-    elif not resolved_intent.rails or (net and not resolved_intent.get_rail(net)):
-        draft = draft_project_intent(board, path)
-        resolved_intent = replace(
-            resolved_intent, rails=[r for r in draft.rails if net is None or r.net == net]
-        )
-    elif any(
-        not r.confirmed and (not r.source_refs or not r.load_refs)
-        for r in resolved_intent.rails
-        if net is None or r.net == net
-    ):
-        resolved_intent = complete_rail_roles(resolved_intent, draft_project_intent(board, path))
+    elif not has_explicit_endpoints or (net is None and not resolved_intent.rails):
+        target_rail = resolved_intent.get_rail(net) if net else None
+        if not resolved_intent.rails or (net and target_rail is None):
+            draft = draft_project_intent(board, path)
+            resolved_intent = replace(
+                resolved_intent, rails=[r for r in draft.rails if net is None or r.net == net]
+            )
+        elif target_rail is not None:
+            if not target_rail.confirmed and (
+                not target_rail.source_refs or not target_rail.load_refs
+            ):
+                resolved_intent = complete_rail_roles(
+                    resolved_intent, draft_project_intent(board, path)
+                )
+        elif any(
+            not r.confirmed and (not r.source_refs or not r.load_refs)
+            for r in resolved_intent.rails
+        ):
+            resolved_intent = complete_rail_roles(
+                resolved_intent, draft_project_intent(board, path)
+            )
 
+    requested_temp = ambient_temp_c
     if ambient_temp_c is None:
         ambient_temp_c = resolved_intent.ambient_temp_c
     effective_preset = stackup_preset or resolved_intent.stackup_preset
+    source_board = board
     if effective_preset:
         board = apply_stackup_preset(board, effective_preset)
 
@@ -1607,8 +1900,19 @@ def run_board_analysis(
         target_net,
         intent_path=intent_path,
     )
-    eff_sink_currents = _clean_float_map(sink_currents) if sink_currents is not None else intent_sc
-    eff_sink_weights = _clean_float_map(sink_weights) if sink_weights is not None else intent_sw
+    if sink_currents is not None or sink_weights is not None:
+        # An explicit distribution replaces the file's distribution as a unit. An inherited
+        # absolute current would otherwise silently override newly supplied weights.
+        eff_sink_currents = _clean_float_map(sink_currents)
+        eff_sink_weights = _clean_float_map(sink_weights)
+    elif current_a is not None and intent_sc and set(snks) <= intent_sc.keys():
+        total = sum(intent_sc.values())
+        if total <= 0:
+            raise ValueError("Cannot scale an empty intent current distribution.")
+        eff_sink_currents = {ref: val * current_a / total for ref, val in intent_sc.items()}
+        eff_sink_weights = {}
+    else:
+        eff_sink_currents, eff_sink_weights = intent_sc, intent_sw
     eff_dev_powers = dict(intent_dev_w)
     if device_powers_w:
         eff_dev_powers.update(_clean_float_map(device_powers_w))
@@ -1652,7 +1956,7 @@ def run_board_analysis(
         policy=policy,
         dx_mm=dx_mm,
         nominal_currents=nominal_loads(resolved_intent.analysis, target_net),
-        max_grid_cells=max_grid_cells,
+        max_grid_cells=_envelope_max_grid_cells,
         include_loop_gnd=include_loop_gnd,
         gnd_net=gnd_net,
     )
@@ -1678,6 +1982,15 @@ def run_board_analysis(
 
     coupled_res: CoupledElectroThermal25DResult | None = None
     auto_ignore_disconnected = True
+    if isinstance(discretization, CachedDiscretization):
+        if (dx_mm, max_grid_cells) != (
+            discretization.requested_dx_mm, discretization.max_grid_cells
+        ):
+            raise ValueError("Incompatible analysis grid budget or spacing.")
+        discretization.check_board(board)
+        discretization = discretization.power_grid(target_net, coupled)
+    # An explicit lattice has already resolved any coarsening. The core solver
+    # rejects re-coarsening because it would invalidate the cached topology.
 
     if coupled:
         solver_handles_dev_powers = "device_powers" in th_sig
@@ -1696,7 +2009,8 @@ def run_board_analysis(
             "heat_sources": heat_sources,
             "top_n_hotspots": top_n,
             "max_grid_cells": max_grid_cells,
-            "auto_coarsen": True,
+            "auto_coarsen": discretization is None,
+            "discretization": discretization,
             "ignore_disconnected_sinks": auto_ignore_disconnected,
         }
         if eff_sink_currents and "sink_currents" in th_sig:
@@ -1733,7 +2047,8 @@ def run_board_analysis(
             "temp_c": ambient_temp_c,
             "top_n_hotspots": top_n,
             "max_grid_cells": max_grid_cells,
-            "auto_coarsen": True,
+            "auto_coarsen": discretization is None,
+            "discretization": discretization,
             "ignore_disconnected_sinks": auto_ignore_disconnected,
         }
         if eff_sink_currents and "sink_currents" in dc_sig:
@@ -1798,6 +2113,30 @@ def run_board_analysis(
                 ambient_temp_c=ambient_temp_c,
             )
 
+    with contextlib.suppress(Exception):
+        from eprjphys.core.telemetry import bucket_count, bucket_rss_mb, get_telemetry_tracker
+
+        _study_ms = max(0.0, (time.perf_counter_ns() - _study_t0_ns) / 1_000_000.0)
+        solver_backend = str(getattr(ir_res, "solver_backend", "") or "fem_25d")
+        get_telemetry_tracker().track(
+            "solver.study",
+            surface="solver",
+            properties={
+                "study": "board_analysis",
+                "solver_backend": solver_backend,
+                "coupled": bool(coupled),
+                "roi_zoom": bool(roi_zoom),
+                "include_loop_gnd": bool(include_loop_gnd),
+                "skip_return_path": bool(skip_return_path),
+                "analysis_mode": str(analysis_mode or "auto"),
+                "layers_bucket": bucket_count(len(board.layers)),
+                "nets_bucket": bucket_count(len(board.nets)),
+                "peak_rss_mb_bucket": bucket_rss_mb(),
+            },
+            duration_ms=_study_ms,
+            status="ok",
+        )
+
     return BoardAnalysisBundle(
         board=board,
         target_net=target_net,
@@ -1815,6 +2154,14 @@ def run_board_analysis(
         loop_ir_result=loop_res,
         roi_result=roi_res,
         layout_intent=resolved_intent,
+        source_board=source_board if effective_preset else None,
+        input_sources=rail_origins(
+            supplied_intent or resolved_intent, target_net, srcs, snks,
+            dict(net=net, voltage_v=voltage_v, current_a=current_a, source_refs=source_refs,
+                 sink_refs=sink_refs, sink_currents=sink_currents, sink_weights=sink_weights,
+                 ambient_temp_c=requested_temp, stackup_preset=stackup_preset),
+            from_file=intent_path is not None,
+        ),
         envelope_request=request,
         precheck=plan.result(
             coupled_res.cold_dc if coupled_res else dc_reference(ir_res), coupled=coupled
@@ -1937,6 +2284,48 @@ def inject_virtual_vias(
     return cloned, injected
 
 
+def _trial_values(bundle: BoardAnalysisBundle) -> dict[str, Any]:
+    return {
+        "source_refs": sorted(bundle.source_refs), "sink_refs": sorted(bundle.sink_refs),
+        "sink_currents": bundle.sink_currents, "sink_weights": bundle.sink_weights,
+        "ambient_temp_c": bundle.precheck.get("copper_temp_c"),
+        "coupled": bundle.coupled_result is not None,
+        "device_powers_w": bundle.device_powers_w if bundle.coupled_result else None,
+        "current_a": bundle.current_a, "voltage_v": bundle.voltage_v,
+        "dx_mm": bundle.ir_result.dx_mm, "stackup_preset": bundle.board.stackup_preset,
+        "mesh_check": "local_roi" if getattr(bundle.roi_result, "rois", ()) else "unchecked",
+        "return_path_checked": bundle.return_path_report is not None,
+        "loop_drop_computed": bundle.loop_ir_result is not None,
+        "skipped_sinks": sorted(bundle.ir_result.skipped_sinks),
+    }
+
+
+def _trial_conditions(bundle, requested_dx_mm, *, kind="virtual_prediction", geometry="skipped"):
+    """Record effective inputs, without copying local paths into the report."""
+    origins = bundle.input_sources
+    ir = bundle.ir_result
+    refined = bool(getattr(bundle.roi_result, "rois", ()))
+    reasons = []
+    if not origins.get("rail_confirmed"):
+        reasons.append("unconfirmed_rail")
+    if ir.skipped_sinks:
+        reasons.append("skipped_sinks")
+    if bundle.precheck.get("mode") == "normalized":
+        reasons.append("normalized_unit_current")
+    evidence = evidence_summary(
+        kind, sources=parameter_sources(origins), requested_dx_mm=requested_dx_mm,
+        effective_dx_mm=ir.dx_mm, refined=refined, geometry=geometry, reasons=reasons,
+        numerical={"balance_passed": ir.balance.passed if ir.balance else None},
+    )
+    return {
+        "evaluation_kind": kind, "board_modified_on_disk": False,
+        "input_sources": origins, "evidence_summary": evidence,
+        "review_required": evidence["requires_engineering_review"],
+        "review_reasons": reasons,
+        "trial_conditions": _trial_values(bundle),
+    }
+
+
 def _bundle_metrics_dict(bundle: BoardAnalysisBundle) -> dict[str, Any]:
     ir = bundle.ir_result
     max_drop_mv = float(ir.max_ir_drop_v) * 1.0e3
@@ -2043,6 +2432,7 @@ def _coerce_what_if_patch(
     )
     for key in (
         "routes_mm",
+        "trace_index",
         "clearances_mm",
         "segment_count",
         "start_mm",
@@ -2107,6 +2497,9 @@ class WhatIfResult:
     applied_patches_count: int = 0
     widened_traces_count: int = 0
     patch_summary: VirtualPatchSummary | None = None
+    preview: dict[str, Any] | None = None
+    conditions: dict[str, Any] | None = None
+    pdn_preview: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -2140,6 +2533,51 @@ class WhatIfResult:
                     {"patch_id": pid, "reason": reason}
                     for pid, reason in self.patch_summary.skipped_patches
                 ]
+        if self.preview is not None:
+            out["preview"] = self.preview
+            out.update(self.conditions or {})
+            skipped = [*self.preview["rejected"], *out.get("skipped_patches", [])]
+            out["skipped_patches"] = skipped
+            out["requested_count"] = self.preview["requested"]
+            out["skipped_patches_count"] = len(skipped)
+            out["complete"] = not skipped and (
+                self.applied_patches_count == self.preview["requested"]
+            )
+            out["status"] = "complete" if out["complete"] else (
+                "partial" if self.applied_patches_count else "blocked"
+            )
+            out["whatif_status"] = {
+                "complete": "all_applied", "partial": "partial_applied", "blocked": "none_applied",
+            }[out["status"]]
+            out.update(compare_metrics(self.before_metrics, self.after_metrics))
+            if self.pdn_preview:
+                out["pdn_preview"] = self.pdn_preview
+                out["metrics_comparison"].update(self.pdn_preview["metrics_comparison"])
+                for k in ("improved_metrics", "degraded_metrics"):
+                    out[k].extend(self.pdn_preview[k])
+            reasons = list(out.get("review_reasons", []))
+            if out["degraded_metrics"]:
+                reasons.append("metric_regression")
+            if not out["complete"]:
+                reasons.append("incomplete_preview")
+            if self.preview["legacy_vias_unchecked"]:
+                reasons.append("unchecked_legacy_vias")
+            evidence = out["evidence_summary"]
+            geometry = {"complete": "pass", "partial": "partial", "blocked": "fail"}[out["status"]]
+            if self.preview["legacy_vias_unchecked"]:
+                geometry = "skipped" if not self.preview["patches"] else "partial"
+            evidence["evidence_levels"]["geometric_check"] = geometry
+            evidence["skipped_or_blocked"] = {"skipped_count": len(skipped)}
+            evidence["unconfirmed_assumptions"] = list(dict.fromkeys(
+                [*evidence["unconfirmed_assumptions"], *reasons]
+            ))
+            if reasons or evidence["review_items"]:
+                evidence.update(
+                    requires_engineering_review=True, physical_confidence="review_required"
+                )
+            out.update(
+                review_required=evidence["requires_engineering_review"], review_reasons=reasons
+            )
         return out
 
 
@@ -2147,7 +2585,13 @@ def run_what_if(
     board_or_path: BoardGeometry | Path | str,
     candidate_vias: Sequence[Mapping[str, Any] | AdditivePatch | Via] = (),
     *,
+    discretization: BoardDiscretization | None = None,
     candidate_patches: Sequence[AdditivePatch | Mapping[str, Any]] | None = None,
+    geometry_requests: Sequence[Mapping[str, Any]] | None = None,
+    catalog: Mapping[str, Any] | None = None,
+    include_pdn_preview: bool = False,
+    pdn: Mapping[str, Any] | None = None,
+    stackup_preset: str | None = None,
     baseline_bundle: BoardAnalysisBundle | None = None,
     net: str | None = None,
     intent: PowerIntent | None = None,
@@ -2161,7 +2605,7 @@ def run_what_if(
     device_powers_w: Mapping[str, float] | None = None,
     dx_mm: float = 0.5,
     coupled: bool = False,
-    ambient_temp_c: float = 25.0,
+    ambient_temp_c: float | None = None,
     skip_return_path: bool = True,
     top_n: int = 10,
     max_grid_cells: int = 500_000,
@@ -2174,10 +2618,15 @@ def run_what_if(
     roi_dx_mm: float | None = None,
 ) -> WhatIfResult:
     """Apply candidate vias/patches to an in-memory copy of `BoardGeometry` and compare."""
-    board = _ensure_board(board_or_path)
+    _perf_budget = current_performance_budget()
+    if _perf_budget is not None and max_grid_cells == 500_000:
+        max_grid_cells = max(max_grid_cells, _perf_budget.max_grid_cells)
     if baseline_bundle is None:
+        # The virtual board below must always get a freshly built graph.
         before_bundle = run_board_analysis(
-            board,
+            board_or_path,
+            discretization=discretization,
+            stackup_preset=stackup_preset,
             net=net,
             intent=intent,
             intent_path=intent_path,
@@ -2207,6 +2656,7 @@ def run_what_if(
 
     default_layer, _ = _default_via_span(before_bundle.board)
     via_only_items: list[Mapping[str, Any] | AdditivePatch | Via] = []
+    legacy_lines: list[AdditivePatch] = []
     patches_to_apply: list[AdditivePatch] = []
     for idx, item in enumerate(candidate_vias):
         is_widen_patch = (
@@ -2217,17 +2667,32 @@ def run_what_if(
         )
         if is_widen_patch:
             assert isinstance(item, (AdditivePatch, Mapping))
-            patches_to_apply.append(
-                _coerce_what_if_patch(
-                    item,
-                    default_net=before_bundle.target_net,
-                    default_layer=default_layer,
-                    index=idx,
-                )
+            line = _coerce_what_if_patch(
+                item,
+                default_net=before_bundle.target_net,
+                default_layer=default_layer,
+                index=idx,
             )
+            if geometry_requests is not None:
+                # Older clients sent LINEs through candidate_vias, sometimes in mils.
+                # Keep these out of the unchecked via path and validate them like new requests.
+                legacy_lines.append(line)
+            else:
+                patches_to_apply.append(line)
         else:
             via_only_items.append(item)
 
+    if geometry_requests is None and candidate_patches:
+        # Preserve the internal AdditivePatch and legacy endpoint-based interfaces.
+        semantic = [
+            p for p in candidate_patches if isinstance(p, Mapping) and (
+                "trace_index" in p or p.get("kind") == PatchKind.FIT_MLCC
+                or ("params" not in p and "start_mm" not in p and "start_mil" not in p)
+            )
+        ]
+        if semantic:
+            geometry_requests = semantic
+            candidate_patches = [p for p in candidate_patches if p not in semantic]
     if candidate_patches:
         offset = len(patches_to_apply)
         for idx, patch_item in enumerate(candidate_patches):
@@ -2246,7 +2711,7 @@ def run_what_if(
     widened_traces_count = 0
     applied_patches_count = 0
 
-    if via_only_items or not patches_to_apply:
+    if via_only_items or (not patches_to_apply and not geometry_requests):
         work_board, injected = inject_virtual_vias(
             work_board,
             via_only_items,
@@ -2254,6 +2719,39 @@ def run_what_if(
         )
         applied_patches_count += len(injected)
 
+    preview = None
+    ground = gnd_net or (
+        before_bundle.layout_intent and before_bundle.layout_intent.primary_ground_net()
+    ) or "GND"
+    temp_c = ambient_temp_c if ambient_temp_c is not None else (
+        before_bundle.layout_intent.ambient_temp_c if before_bundle.layout_intent else 25.0
+    )
+    if geometry_requests is None and (
+        include_pdn_preview or any(p.kind == PatchKind.FIT_MLCC for p in patches_to_apply)
+    ):
+        geometry_requests = []
+    if geometry_requests is not None:
+        from eprjphys.patching.semantic_candidates import (
+            compile_semantic_candidates,
+            describe_patch,
+        )
+
+        requested = len(candidate_vias) + len(candidate_patches or []) + len(geometry_requests)
+        patches_to_apply, rejected = compile_semantic_candidates(
+            work_board, [*legacy_lines, *geometry_requests],
+            default_net=before_bundle.target_net, default_gnd_net=ground,
+            voltage_v=before_bundle.voltage_v, temp_c=temp_c, existing=patches_to_apply,
+            intent=before_bundle.layout_intent, catalog=catalog,
+        )
+        preview = {
+            "requested": requested,
+            "patches": [describe_patch(work_board, p) for p in patches_to_apply],
+            "rejected": rejected,
+            "legacy_vias_unchecked": len(via_only_items),
+            "native_drc": "skipped",
+            "native_readback": "skipped",
+            "physical_verification": "unverified",
+        }
     if patches_to_apply:
         vias_before_n = len(work_board.vias)
         work_board, patch_summary = apply_patches_to_geometry(work_board, patches_to_apply)
@@ -2262,10 +2760,21 @@ def run_what_if(
         widened_traces_count = int(patch_summary.widened_traces)
         applied_patches_count += len(patch_summary.applied_patch_ids)
 
+    applied = [
+        p for p in patches_to_apply
+        if patch_summary and p.patch_id in patch_summary.applied_patch_ids
+    ]
+    after_intent = before_bundle.layout_intent or intent
+    has_mlcc = any(p.kind == PatchKind.FIT_MLCC for p in applied)
+    if has_mlcc:
+        from eprjphys.patching.joint_synthesis import updated_bom_intent
+
+        after_intent = updated_bom_intent(after_intent, applied)
     after_bundle = run_board_analysis(
         work_board,
+        stackup_preset=stackup_preset,
         net=before_bundle.target_net,
-        intent=intent,
+        intent=after_intent,
         intent_path=intent_path,
         source_refs=before_bundle.source_refs,
         sink_refs=before_bundle.sink_refs,
@@ -2292,6 +2801,19 @@ def run_what_if(
     before_m = _bundle_metrics_dict(before_bundle)
     after_m = _bundle_metrics_dict(after_bundle)
     delta_m = _compute_delta_metrics(before_m, after_m)
+    conditions = _trial_conditions(before_bundle, dx_mm) if preview is not None else None
+    pdn_preview = None
+    if has_mlcc or include_pdn_preview:
+        from eprjphys.patching.semantic_candidates import compare_pdn
+
+        pdn_preview, reviews = compare_pdn(
+            before_bundle, after_bundle, ground=ground, temp_c=temp_c,
+            options=dict(pdn or {}), applied=applied,
+        )
+        assert conditions is not None
+        conditions["evidence_summary"]["review_items"] = reviews
+        if has_mlcc:
+            conditions["review_reasons"].append("confirm_bom_and_model")
     return WhatIfResult(
         before_bundle=before_bundle,
         after_bundle=after_bundle,
@@ -2302,6 +2824,9 @@ def run_what_if(
         applied_patches_count=applied_patches_count,
         widened_traces_count=widened_traces_count,
         patch_summary=patch_summary,
+        preview=preview,
+        conditions=conditions,
+        pdn_preview=pdn_preview,
     )
 
 
@@ -2455,9 +2980,12 @@ class RecheckResult:
     after_metrics: dict[str, Any]
     delta_metrics: dict[str, Any]
     comparison: BeforeAfterComparison
+    revision: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            **self.revision,
+            **compare_metrics(self.before_metrics, self.after_metrics),
             "board_name": self.after_bundle.board.name,
             "net": self.after_bundle.target_net,
             "before": dict(self.before_metrics),
@@ -2476,6 +3004,8 @@ def run_recheck(
     updated_board_or_path: BoardGeometry | Path | str,
     *,
     after_bundle: BoardAnalysisBundle | None = None,
+    expected_prediction: Mapping[str, Any] | None = None,
+    stackup_preset: str | None = None,
     patch_entries: Sequence[PatchStatusEntry | Mapping[str, Any]] = (),
     downgrade_advice: Sequence[DowngradedRecommendation] = (),
     net: str | None = None,
@@ -2490,7 +3020,7 @@ def run_recheck(
     device_powers_w: Mapping[str, float] | None = None,
     dx_mm: float = 0.5,
     coupled: bool = False,
-    ambient_temp_c: float = 25.0,
+    ambient_temp_c: float | None = None,
     skip_return_path: bool = False,
     top_n: int = 10,
     max_grid_cells: int = 500_000,
@@ -2503,6 +3033,9 @@ def run_recheck(
     roi_dx_mm: float | None = None,
 ) -> RecheckResult:
     """Re-read an updated board (bypassing stale cache), re-solve, and assemble Before/After."""
+    _perf_budget = current_performance_budget()
+    if _perf_budget is not None and max_grid_cells == 500_000:
+        max_grid_cells = max(max_grid_cells, _perf_budget.max_grid_cells)
     if isinstance(before_bundle_or_summary, BoardAnalysisBundle):
         before_m = _bundle_metrics_dict(before_bundle_or_summary)
         net = net or before_bundle_or_summary.target_net
@@ -2545,6 +3078,7 @@ def run_recheck(
     if after_bundle is None:
         after_bundle = run_board_analysis(
             updated_board_or_path,
+            stackup_preset=stackup_preset,
             net=net,
             intent=intent,
             intent_path=intent_path,
@@ -2579,12 +3113,41 @@ def run_recheck(
         downgrade_advice=downgrade_advice,
         comparison_mode="post_patch",
     )
+    revision = (
+        _revision_comparison(
+            before_bundle_or_summary.source_board or before_bundle_or_summary.board,
+            after_bundle.source_board or after_bundle.board,
+        )
+        if isinstance(before_bundle_or_summary, BoardAnalysisBundle)
+        else dict(
+            evaluation_kind="actual_board_recheck", board_modified_on_disk=False,
+            board_changed=None, geometry_changed=None, bom_changed=None,
+            before_board_fingerprint=before_bundle_or_summary.get("board_fingerprint"),
+            after_board_fingerprint=compute_board_revision_fingerprint(
+                after_bundle.source_board or after_bundle.board
+            ),
+            recheck_notice="unknown_before_snapshot",
+        )
+    )
+    conditions = _trial_conditions(
+        before_bundle_or_summary if isinstance(before_bundle_or_summary, BoardAnalysisBundle)
+        else after_bundle, dx_mm, kind="actual_board_recheck",
+    )
+    revision.update(conditions)
+    if expected_prediction is not None:
+        revision["prediction_vs_actual"] = prediction_vs_actual(
+            expected_prediction, revision, net=after_bundle.target_net,
+            actual_mv=delta_m["max_drop_mv"], baseline_mv=before_m["max_drop_mv"],
+            conditions=conditions["trial_conditions"],
+            after_conditions=_trial_values(after_bundle),
+        )
     return RecheckResult(
         after_bundle=after_bundle,
         before_metrics=before_m,
         after_metrics=after_m,
         delta_metrics=delta_m,
         comparison=comparison,
+        revision=revision,
     )
 
 
@@ -2662,6 +3225,8 @@ class RailScanItem:
     error: str | None = None
     precheck: dict[str, Any] = field(default_factory=dict)
     safe_current_envelope: dict[str, Any] = field(default_factory=dict)
+    trial_conditions: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    input_sources: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -2749,11 +3314,12 @@ class RailScanReport:
 def scan_all_rails(
     board_or_path: BoardGeometry | Path | str,
     *,
+    discretization: BoardDiscretization | None = None,
     intent: PowerIntent | None = None,
     intent_path: Path | None = None,
     dx_mm: float = 0.5,
     coupled: bool = False,
-    ambient_temp_c: float = 25.0,
+    ambient_temp_c: float | None = 25.0,
     max_grid_cells: int = 200_000,
     include_loop_gnd: bool = False,
     max_rails: int | None = None,
@@ -2764,6 +3330,12 @@ def scan_all_rails(
     max_density_a_mm2: float | None = None,
 ) -> RailScanReport:
     """Scan all analyzable power rails on a board and rank them worst-first by severity."""
+    _perf_budget = current_performance_budget()
+    if _perf_budget is not None:
+        if max_grid_cells == 200_000:
+            max_grid_cells = max(max_grid_cells, _perf_budget.max_grid_cells)
+        if max_rails == 20 and _perf_budget.max_rails is None:
+            max_rails = None
     board = _ensure_board(board_or_path)
     if intent is None:
         intent, _ = load_or_draft_intent(
@@ -2825,7 +3397,8 @@ def scan_all_rails(
             )
     for net_name in candidate_nets[scan_count:]:
         skipped_envelopes.append({"net": net_name, "status": "omitted", "reason": "max_rails"})
-    for net_name in candidate_nets[:scan_count]:
+
+    def _scan_one_rail(net_name: str) -> tuple[str, Any]:
         matching = next((r for r in intent.rails if r.net == net_name), None)
         limit_mv = (
             float(matching.max_ir_drop_mv)
@@ -2835,6 +3408,7 @@ def scan_all_rails(
         try:
             bundle = run_board_analysis(
                 board,
+                discretization=discretization,
                 net=net_name,
                 intent=intent,
                 intent_path=intent_path,
@@ -2848,7 +3422,6 @@ def scan_all_rails(
                 **options,
             )
         except Exception:
-            skipped.append(net_name)
             # A disconnected legacy aggregate must not hide a valid independent
             # connector. Preserve every unrated terminal and the legacy skipped list.
             if matching and matching.source_refs:
@@ -2858,7 +3431,7 @@ def scan_all_rails(
                     current_a=None,
                     sink_currents=matching.sink_currents,
                     sink_weights=matching.sink_weights,
-                    temp_c=ambient_temp_c,
+                    temp_c=ambient_temp_c if ambient_temp_c is not None else intent.ambient_temp_c,
                     source_refs=matching.source_refs,
                     sink_refs=matching.load_refs,
                     budget_mv=max_ir_drop_mv,
@@ -2886,12 +3459,11 @@ def scan_all_rails(
                     max_grid_cells=max_grid_cells,
                     include_loop_gnd=include_loop_gnd,
                 )
-                skipped_envelopes.append(solve_safe_current_envelope(physical, req))
-            else:
-                skipped_envelopes.append(
-                    {"net": net_name, "status": "unrated", "reason": "missing_roles"}
-                )
-            continue
+                return ("skip", (net_name, solve_safe_current_envelope(physical, req)))
+            return (
+                "skip",
+                (net_name, {"net": net_name, "status": "unrated", "reason": "missing_roles"}),
+            )
 
         limit_mv = float(bundle.precheck.get("budget_mv", limit_mv))
         max_drop_mv = float(bundle.ir_result.max_ir_drop_v) * 1.0e3
@@ -2921,7 +3493,8 @@ def scan_all_rails(
         else:
             health = "ok"
 
-        items.append(
+        return (
+            "ok",
             RailScanItem(
                 rank=0,
                 net=net_name,
@@ -2942,8 +3515,30 @@ def scan_all_rails(
                 loop_drop_mv=loop_mv,
                 precheck=bundle.precheck,
                 safe_current_envelope=bundle.safe_current_envelope,
-            )
+                trial_conditions=_trial_values(bundle),
+                input_sources=bundle.input_sources,
+            ),
         )
+
+    target_nets = candidate_nets[:scan_count]
+    if _perf_budget is not None and len(target_nets) > 1 and _perf_budget.cpu_threads > 1:
+        n_workers = min(len(target_nets), _perf_budget.cpu_threads)
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            futures = [
+                pool.submit(contextvars.copy_context().run, _scan_one_rail, net_name)
+                for net_name in target_nets
+            ]
+            rail_results = [fut.result() for fut in futures]
+    else:
+        rail_results = [_scan_one_rail(net_name) for net_name in target_nets]
+
+    for kind, payload in rail_results:
+        if kind == "ok":
+            items.append(payload)
+        else:
+            net_name, env_entry = payload
+            skipped.append(net_name)
+            skipped_envelopes.append(env_entry)
 
     health_rank = {"error": 0, "warn": 1, "ok": 2}
     items.sort(
@@ -2973,6 +3568,13 @@ def scan_all_rails(
 def generate_patches_for_bundle(
     bundle: BoardAnalysisBundle, *, constraints: PatchConstraints | None = None
 ) -> PatchGenerationResult:
+    _perf_b = current_performance_budget()
+    max_per_kind = int(getattr(constraints, "max_patches_per_kind", 5) or 5)
+    candidate_cap = (
+        max(5, max_per_kind)
+        if (_perf_b is not None and len(bundle.board.copper_layers()) >= 6)
+        else max(12, max_per_kind * 2)
+    )
     ir_hs = [
         IrDropHotspot(
             net=bundle.target_net,
@@ -2982,7 +3584,7 @@ def generate_patches_for_bundle(
             current_density_a_per_mm2=h.current_density_a_per_mm2,
             ir_drop_mv=h.ir_drop_mv,
         )
-        for h in bundle.ir_result.hotspots
+        for h in bundle.ir_result.hotspots[:candidate_cap]
     ]
     th_hs = (
         [
@@ -2996,7 +3598,7 @@ def generate_patches_for_bundle(
             )
             for h in bundle.coupled_result.thermal_result.hotspots
             if float(h.temp_rise_c) >= 5.0
-        ]
+        ][:candidate_cap]
         if bundle.coupled_result is not None
         else []
     )
@@ -3020,17 +3622,22 @@ def generate_patches_for_bundle(
         )
         for v in bundle.via_report.top_overloaded
         if v.status in {"WARNING", "OVERLOAD"}
-    ]
+    ][:candidate_cap]
     rp_crossings = (
         bundle.return_path_report.crossings if bundle.return_path_report is not None else ()
     )
+    patch_kwargs: dict[str, Any] = {
+        "ir_hotspots": ir_hs,
+        "thermal_hotspots": th_hs,
+        "overloaded_vias": ov_vias,
+        "return_path_crossings": rp_crossings,
+        "constraints": constraints,
+    }
+    if "via_audit" in inspect.signature(generate_additive_patches).parameters:
+        patch_kwargs["via_audit"] = getattr(bundle.return_path_report, "via_audit", None)
     return generate_additive_patches(
         bundle.board,
-        ir_hotspots=ir_hs,
-        thermal_hotspots=th_hs,
-        overloaded_vias=ov_vias,
-        return_path_crossings=rp_crossings,
-        constraints=constraints,
+        **patch_kwargs,
     )
 
 
@@ -3822,7 +4429,7 @@ def list_stackup_presets_summary(
     prepreg_family: str | None = None,
     substrate_type: str | None = None,
 ) -> dict[str, Any]:
-    """Return a compact, deterministic catalog listing of official JLCPCB stackup presets."""
+    """Return a compact, deterministic listing of published JLCPCB stackup reference presets."""
     presets = list_stackup_presets(
         layer_count=layer_count,
         board_thickness_mm=board_thickness_mm,
@@ -4014,6 +4621,16 @@ def run_analyze(
         top_n=top_n,
     )
     summary = bundle_to_compact_dict(bundle, top_n=top_n)
+    if surface == "mcp":
+        from eprjphys.patching.semantic_candidates import link_hotspots
+
+        summary.update(_trial_conditions(bundle, dx_mm, kind="baseline_diagnosis"))
+        summary["editable_targets"] = link_hotspots(
+            bundle.board, bundle.target_net, summary.get("top_hotspots", []), bundle.ir_result
+        )
+        summary["editable_candidates_hint"] = (
+            "Nearby objects only. Width ranges are trial inputs, pending clearance and re-solve."
+        )
     summary["layout_audit"] = run_layout_audit(bundle.board, bundle.layout_intent, top_n=top_n)
     summary = _seal_pipeline_dict(summary, surface)
     if out_json is not None:
@@ -4248,6 +4865,7 @@ def run_impedance_scan(
     pretty: bool = False,
 ) -> dict[str, Any]:
     """Run full-board quasi-static SI impedance & differential-pair skew scan."""
+    _study_t0_ns = time.perf_counter_ns()
     board = load_board_cached(Path(board_path))
     report = scan_board_impedance(
         board,
@@ -4264,6 +4882,25 @@ def run_impedance_scan(
         solver=solver,
         include_fab_band=include_fab_band,
     )
+    with contextlib.suppress(Exception):
+        from eprjphys.core.telemetry import bucket_count, bucket_rss_mb, get_telemetry_tracker
+
+        _study_ms = max(0.0, (time.perf_counter_ns() - _study_t0_ns) / 1_000_000.0)
+        get_telemetry_tracker().track(
+            "solver.study",
+            surface="solver",
+            properties={
+                "study": "impedance_scan",
+                "solver_backend": str(solver or "formula"),
+                "include_fab_band": bool(include_fab_band),
+                "detect_cpwg": bool(detect_cpwg),
+                "layers_bucket": bucket_count(len(board.layers)),
+                "nets_bucket": bucket_count(len(board.nets)),
+                "peak_rss_mb_bucket": bucket_rss_mb(),
+            },
+            duration_ms=_study_ms,
+            status="ok",
+        )
     summary = report.to_compact_dict(top_n=top_n)
     if board.parse_warnings:
         summary["parse_warnings"] = list(board.parse_warnings)
@@ -4283,10 +4920,11 @@ def run_board_diff(
     before_board_path: Path | str,
     after_board_path: Path | str,
     *,
+    expected_prediction: Mapping[str, Any] | None = None,
     intent_path: Path | str | None = None,
     dx_mm: float = 0.5,
     coupled: bool = False,
-    ambient_temp_c: float = 25.0,
+    ambient_temp_c: float | None = None,
     include_loop_gnd: bool = False,
     include_return_path: bool = True,
     include_impedance: bool = True,
@@ -4301,9 +4939,13 @@ def run_board_diff(
     """Compare two board revisions across rails, return-path splits, and SI impedance."""
     before_p = Path(before_board_path)
     after_p = Path(after_board_path)
-    before_board = load_board_cached(before_p)
-    after_board = load_board_cached(after_p)
+    before_board = load_board_cached(before_p, force_refresh=True)
+    after_board = load_board_cached(after_p, force_refresh=True)
     resolved_intent_path = Path(intent_path) if intent_path is not None else None
+    _perf_budget = current_performance_budget()
+    effective_max_rails: int | None = max_rails
+    if _perf_budget is not None and max_rails == 20 and _perf_budget.max_rails is None:
+        effective_max_rails = None
 
     before_scan = scan_all_rails(
         before_board,
@@ -4312,7 +4954,7 @@ def run_board_diff(
         coupled=coupled,
         ambient_temp_c=ambient_temp_c,
         include_loop_gnd=include_loop_gnd,
-        max_rails=max_rails,
+        max_rails=effective_max_rails,
     )
     after_scan = scan_all_rails(
         after_board,
@@ -4321,7 +4963,7 @@ def run_board_diff(
         coupled=coupled,
         ambient_temp_c=ambient_temp_c,
         include_loop_gnd=include_loop_gnd,
-        max_rails=max_rails,
+        max_rails=effective_max_rails,
     )
 
     before_rp_crossings: int | None = None
@@ -4364,6 +5006,32 @@ def run_board_diff(
         temp_regression_tol_c=temp_regression_tol_c,
     )
     summary = diff.to_compact_dict(top_n=top_n)
+    summary.update(_revision_comparison(before_board, after_board))
+    summary["evidence_summary"] = evidence_summary(
+        "actual_board_recheck", requested_dx_mm=dx_mm,
+        reasons=["unchanged_board_snapshot"] if not summary["board_changed"] else [],
+    )
+    if expected_prediction is not None:
+        rail = expected_prediction.get("net")
+        if not rail:
+            raise ValueError("Specify the expected_delta.net for a multi-rail board comparison.")
+        row = next((r for r in diff.rail_diffs if r.net == rail), None)
+        before = next((r for r in before_scan.rails if r.net == rail), None)
+        after = next((r for r in after_scan.rails if r.net == rail), None)
+        if before:
+            summary["trial_conditions"] = before.trial_conditions
+            summary["input_sources"] = before.input_sources
+            summary["evidence_summary"] = evidence_summary(
+                "actual_board_recheck", sources=parameter_sources(before.input_sources),
+                requested_dx_mm=dx_mm, effective_dx_mm=before.trial_conditions.get("dx_mm"),
+                reasons=["unchanged_board_snapshot"] if not summary["board_changed"] else [],
+            )
+        summary["prediction_vs_actual"] = prediction_vs_actual(
+            expected_prediction, summary, net=rail, actual_mv=row.delta_drop_mv if row else None,
+            baseline_mv=row.before_drop_mv if row else None,
+            conditions=before.trial_conditions if before else None,
+            after_conditions=after.trial_conditions if after else None,
+        )
 
     if out_markdown is not None:
         md_path = Path(out_markdown)
@@ -4402,7 +5070,7 @@ def run_patch(
     device_powers_w: Mapping[str, float] | None = None,
     dx_mm: float = 0.5,
     coupled: bool = False,
-    ambient_temp_c: float = 25.0,
+    ambient_temp_c: float | None = None,
     skip_return_path: bool = False,
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
@@ -4532,9 +5200,17 @@ def run_patch(
     # A route is executable geometry, not a display measurement: preserve
     # exact source anchors and the certified margin across JSON round trips.
     routed = any(is_line_plan(p) for p in kept_patches)
-    if routed:
+    if surface == "mcp":
+        from eprjphys.patching.semantic_candidates import describe_patch
+
+        if not effective_apply:
+            result.update(_trial_conditions(
+                bundle, dx_mm, geometry="pass" if kept_patches else "skipped"
+            ))
+        result["patches"] = [describe_patch(bundle.board, p) for p in kept_patches]
+    elif routed:
         result["patches"] = [p.to_compact_dict() for p in kept_patches]
-    if adaptive or routed:
+    if adaptive or routed or surface == "mcp":
         result = _seal_pipeline_dict(result, surface)
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
@@ -4649,9 +5325,18 @@ def run_hydrate(inputs, output=None, *, intent_path=None, trust_imported=False):
     return seal_structured_dict(dict(ok=True, intent=intent.to_compact_dict()), build_payload())
 
 
+def clear_gnd_scan_cache(geometry_hash: str | None = None) -> None:
+    """Drop field snapshots as well as the bridge's cached native AC mesh."""
+    with _GND_RETURN_CACHE_LOCK:
+        for key in list(_GND_RETURN_SCAN_CACHE):
+            if geometry_hash is None or key.startswith(geometry_hash + ":"):
+                del _GND_RETURN_SCAN_CACHE[key]
+
+
 def run_gnd_noise_scan(
     board_or_path: BoardGeometry | Path | str,
     *,
+    discretization: BoardDiscretization | None = None,
     config: GndReturnScanConfig | Mapping[str, Any] | None = None,
     intent: PowerIntent | None = None,
     intent_path: Path | str | None = None,
@@ -4683,6 +5368,14 @@ def run_gnd_noise_scan(
         else parse_gnd_scan_config(config if isinstance(config, Mapping) else None)
     )
     geom_hash = compute_geometry_hash(board)
+    budget = current_performance_budget()
+    lattice = None
+    if discretization is not None:
+        discretization.check_board(board)
+        if not isinstance(discretization, CachedDiscretization):
+            lattice = (
+                discretization.bounds_mm, discretization.dx_mm, discretization.use_cut_cells
+            )
     cfg_fingerprint = hashlib.sha256(
         dumps_canonical(
             {
@@ -4696,6 +5389,8 @@ def run_gnd_noise_scan(
                 "intent": eff_intent,
                 "pinout": pinout,
                 "gnd_net": scan_cfg.gnd_net,
+                "lattice": lattice,
+                "sweep_cpu_threads": budget.cpu_threads if budget else None,
                 "f_min_hz": scan_cfg.f_min_hz,
                 "f_max_hz": scan_cfg.f_max_hz,
                 "n_points": scan_cfg.n_points,
@@ -4749,7 +5444,7 @@ def run_gnd_noise_scan(
 
     if payload is None:
         result: GndReturnScanResult = solve_gnd_return_noise_scan(
-            board, scan_cfg, intent=eff_intent, pinout=pinout
+            board, scan_cfg, intent=eff_intent, pinout=pinout, discretization=discretization
         )
         payload = result.to_dict()
         payload["geometry_hash"] = geom_hash

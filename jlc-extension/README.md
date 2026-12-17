@@ -1,61 +1,99 @@
-# EprjPhys JLC EDA Pro 4.1+ Extension (`jlc-extension`)
+### 1. 哪段走线压降大？哪里最热？
 
-Native JLC EDA Pro 4.1+ (`.eext`) UI extension that connects over localhost (`http://127.0.0.1:49620`) to the deterministic `eprjphys engine foreground` 2.5D physics bridge — zero cloud upload, pure offline HTML/Canvas panel, interactive PCB viewport jumping, and transactional native DRC-gated via patching.
+EprjPhys 在 PCB 上显示压降、电流密度和温度。双击热点即可定位。
 
-## Features
+![示例板 3V3 底层的同一片区域，依次显示压降、电流密度和温度。右上方 C20 附近压降较大，下方 C18 附近温度较高](images/preview-thermal.png)
 
-- **One-click board import & 5-minute onboarding**: Reads the currently open PCB directly via `eda.sys_FileManager.getDocumentFile(..., 'epro2')` (with a local `.epro2`/`.epcb2`/`.epru` file picker fallback), uses native EasyEDA Pro / PCB terminology, and guides first-time users in 3 steps with structured Chinese error diagnostics.
-- **2.5D physics pre-check & DRC-style overview**: Runs DC IR-Drop (graded by relative voltage drop percentage), current density `|J|`, optional coupled electro-thermal temperature rise, via current-carrying checks, high-speed return-path split scanning, and free-space via patching — summarized in an EasyEDA Pro DRC-style **问题总览** list with plain-language explanations and concrete fix suggestions.
-- **Interactive Canvas heatmap & clean highlight sync**: Per-layer / per-field (`drop_mv`, `j_a_mm2`, `temp_c`) offline heatmap with accurate `extent_mm` coordinate mapping, dark/light JLCEDA Pro theme support, active crosshair marker, and click-to-locate that automatically clears previous canvas highlights (`unhighlightAllNets` + fallback `unhighlightNet` / `clearSelected`) before focusing the new target (plus a manual **清除高亮** button).
-- **Two-tier result caching & force refresh**: In-memory client LRU cache paired with backend geometry-hash caching (`POST /api/v1/analyze`), cache-hit status indicator, **强制重算** (`force_refresh`) control, and automatic cache invalidation + dirty-board prompt after applying via patches.
-- **Transactional additive via patching**: Wraps candidate via creation (`eda.pcb_PrimitiveVia.create`), full copper repour (`eda.pcb_PrimitivePour.rebuildAllCopperRegions`), and native DRC error-fingerprint diffing (`eda.pcb_Drc.checkDetailed`) inside `beginCommandGroup` / `commitCommandGroup` / `rollbackCommandGroup` — automatically rolling back if any new DRC error is introduced (preventing duplicate via stacking and supporting single-step `Ctrl+Z` undo on commit).
+### 2. 加一颗地孔，回流怎么变？
 
-## Return field viewer
+右图红圈是虚拟地孔。对照两图的箭头看回流变化，试算不改动原板。
 
-Open **地回流** in the side rail. **返回曲线** shows the curve matrix and compact map. **展开场图** enlarges the plot, and **展开控制台** exposes port and capacitor settings. Use the wheel to zoom, drag to pan or double-click to fit the board. The fitted view includes board dimensions in mm.
+![同一频率、相位和色标下的改前与改后对照。300 MHz 时，虚拟地孔的本层入孔电流从 0 增至 105.32 mA](images/preview-gnd-return.png)
 
-The **物理** workspace keeps its voltage drop, current density and temperature modes. Each workspace owns its controls, selected layer and canvas. Both use `pcb_viewport.js` and the same `PcbCanvasEngine` instance for board loading, camera transforms, rendering, copper coverage and cursor sampling. Only the return workbench supplies the phase animation and trial comparisons.
+### 3. 负载突变，电压跌多少？（PI）
 
-- The map uses the first enabled source with a 1 A excitation. Select a solved point, step with the arrow keys or use **播放扫频** to sweep between selected limits at fixed phase. The frequency slider interpolates adjacent complex current components while dragging and snaps to a solved point on release. Scrubbing uses a 1× pixel ratio and restores device resolution on release. The solver grid determines spatial resolution.
-- The background displays magnitude. **电流矢量** shows the instantaneous current at fixed sampling sites. **电流流线** traces moving particles. **仅幅值** hides both. AC playback shows `Re(J exp(jφ))` over a six-second cycle. Dragging the phase slider pauses playback. Arrow lengths and particle speed use cube-root compression for readability. DC has fixed direction. **⊗** denotes current leaving this sheet into a via, **⊙** current entering this sheet from a via. Click a via for net amplitude, phase and percentage of the 1 A excitation. Inner layers use the signed sum of connected segment currents.
-- **色标范围** defaults to the top three decades of |J| and a linear scale for |V|. Clear **自动** to lock the range across frequencies, edit bounds and press **应用**. **等值线** draws seven levels at eighths of the selected linear or logarithmic scale. Hover over copper for an interpolated value.
-- Use **加孔** on the map or edit a capacitor in **地孔与去耦**. The trial leaves the board unchanged. **改前** and **改后** share a scale. The signed view subtracts before magnitudes from after magnitudes, with cyan for decreases, orange for increases and zero at the midpoint. Arrow and via directions follow the updated solution in this view.
+模拟负载阶跃，读出电压跌落和过冲，核对去耦电容的有效容值。
 
-Use the matching local bridge for phase and trial fields. The scan's `field_snapshots.frames` follows `frequencies_hz`. A sweep preview requested with `include_fields: true` returns aligned `before` and `after` arrays. Each frame stores base64 little-endian float32 tuples in `grid.cells[layer]` order, with channels `|V| (mV), Re Jx, Im Jx, Re Jy, Im Jy` (J in A/mm²). Indices run from the bottom left, row major. The `via_a` array uses real/imaginary pairs in `grid.via_segments` order, positive from `from_layer` to `to_layer`. Older bridges display scalar snapshots only.
+![3V3 上的 U1 加载 150 mA 时电压下探，卸载时上冲。阶跃跌落和释放过冲均为 25.83 mV](images/preview-pi.png)
 
-## Build `.eext` Package
+### 4. USB 差分阻抗达标吗？（SI）
 
-Run from the repository root (uses Python stdlib only; outputs to git-ignored `.local/runs/eprjphys.eext`):
+目标 90 Ω，估算 139.2 Ω。用反射曲线查阻抗突变，再看统计眼图。
 
-```bash
-python jlc-extension/build_eext.py
-```
+![示例板 USB 差分阻抗估算值比目标高 54.7%，统计眼图的眼高为 778.2 mV，眼宽为 0.927 UI](images/preview-si.png)
 
-Or specify a custom output path:
+### 5. USB 的 D+ 和 D− 接到哪只脚？
 
-```bash
-python jlc-extension/build_eext.py --output /path/to/eprjphys.eext
-```
+在 **拓扑** 里选 USB1 和 U1 查通路。双击连线，展开网络名和两端引脚。
 
-Validate sources without creating an archive:
+![USB1 到主控 U1 的连接图和引脚对。D+ 接 PA12，D− 接 PA11](images/preview-topology.png)
 
-```bash
-python jlc-extension/build_eext.py --check-only
-```
+### 6. 两版 PCB 改了哪段线？
 
-## Install & Run in JLC EDA Pro 4.1+
+拖动卷帘看改动，点选走线查线宽。还能对比 BOM 和网表。
 
-1. **Start the local solver bridge** on your machine:
-   ```bash
-   eprjphys engine foreground --host 127.0.0.1 --port 49620
-   ```
-2. **Install the extension**:
-   - Open JLC EDA Pro 4.1+ -> **设置 / 扩展管理器 (Extension Manager)** -> **导入扩展 (Import `.eext`)** -> select `.local/runs/eprjphys.eext`.
-3. **Grant external interaction permission**:
-   - In the Extension Manager, enable **外部交互权限 (External Interaction Permission)** for `EprjPhys` so the panel can reach `127.0.0.1:49620` and read the active `.epro2` document.
-4. **Launch**:
-   - Click **EprjPhys -> 打开电热与回流预检面板** from the top menu bar (available in both Home and PCB views).
+![审查视图高亮示例板的两段 3V3 走线，检查器显示选中线段从 0.254 mm 加宽到 0.406 mm](images/preview-diff.png)
 
-## Modeling Boundary Disclaimer
+### 7. Logo 做成丝印，放哪儿合适？
 
-EprjPhys is a deterministic local **pre-check / screening** tool (steady-state DC conduction, quasi-static return-path geometry, and 2.5D natural convection + linearized radiation thermal screening). It does not model AC skin effect, full-wave 3D EM radiation, or 3D CFD airflow, and does not replace commercial sign-off simulation.
+图片转丝印后可拖动、缩放和旋转。另有 37 个内置标识可组合。
+
+![左侧是导入的 EprjPhys 原图，右侧是底层丝印预览，可拖动蓝色边框的手柄调整大小和角度](images/preview-silkscreen.png)
+
+### 8. 算 RC 滤波参数，选 ESD 器件
+
+按截止频率匹配标准阻容值。识别 USB 等接口，推荐 ESD 器件。
+
+![一阶 RC 低通目标为 10 kHz，选用 1.6 kΩ 和 10 nF 后约为 9.95 kHz。下方是 USB 2.0 的两路低容 ESD 阵列建议](images/preview-filter-esd.png)
+
+*以上为插件实拍，局部已放大或并排对照。仿真结果仅供预检，电源阶跃示例中的器件参数仍需核实。*
+
+---
+
+## 怎么用
+
+### 第 1 步　启用扩展，打开面板
+
+在嘉立创 EDA 专业版 4.1 及以上版本中，打开 **高级 → 扩展管理器**，安装并启用 **EprjPhys**。已有 `.eext` 包可点 **导入**。
+
+进入 **配置**，勾选 **允许外部交互** 和 **显示在顶部菜单**。前者用于连接本机引擎。
+
+点击 **EprjPhys → 打开电热与回流预检面板**。窗口较窄时，可在 **帮助** 右侧的下拉菜单里找 **EprjPhys**。
+
+![依次打开高级菜单里的扩展管理器，在配置页勾选两项，再从 EprjPhys 菜单打开电热与回流预检面板](images/preview-setup.png)
+
+### 第 2 步　连接本机引擎
+
+左下角显示 **就绪** 时，直接跳到第 3 步。未连接时，点击左下角的引擎状态，展开 **部署与修复**。
+
+在 Windows x64 上，用 PowerShell 逐条执行从面板复制的命令。
+
+1. 如果还没装 `uv`，点 **复制安装 uv**，执行后重开 PowerShell。
+2. 点 **复制引擎安装命令** 并执行。安装完成后，点 **复制启动命令** 并执行。
+3. 回到面板，点 **重新连接**，确认左下角显示 **就绪**。
+
+![部署与修复中的复制命令按钮、重新连接按钮，以及连接成功后的绿色就绪状态](images/preview-engine.png)
+
+下载提示 404 时，请到[版本下载页](https://github.com/KrOik/eprjphys/releases)查找同一版本的插件和引擎。
+
+### 第 3 步　跑一次检查
+
+**没有现成的 PCB？** 点 **打开示例板**，插件会自动检查。图中是示例板 +5V 网络在 1 A 负载下的结果。
+
+**检查自己的板**　在嘉立创 EDA 打开 PCB，等面板读出网络。选好电源网络，核对电压和负载电流，点右上角的 **同步并检查**。双击热点可在 PCB 中定位并高亮。
+
+![上方为两个检查入口。内置示例板选中 +5V 网络，负载电流为 1 A，检查完成后显示最大压降 9.3 mV](images/preview-quickstart.png)
+
+**复现首图**　在示例板选 **3V3**，电流填 **0.5 A**。展开 **高级**，选 **精细（0.25 mm）**，勾选 **同时评估温升**。点 **同步并检查**，切到 **底层**，放大 C18 至 C21 所在区域，切换压降、电流密度和温度。
+
+---
+
+## 详细使用教程与反馈
+
+[安装图解](https://eprjphys.netlify.app/getting-started/install-and-menu) · [首次检查](https://eprjphys.netlify.app/getting-started/quickstart) · [完整教程](https://eprjphys.netlify.app/SUMMARY)
+
+[项目主页](https://github.com/KrOik/eprjphys) · [版本下载](https://github.com/KrOik/eprjphys/releases)
+
+哪一步卡住了？还想检查什么？欢迎[反馈问题或建议](https://github.com/KrOik/eprjphys/issues)。
+
+反馈故障时，请附上插件和引擎版本、操作步骤、预期与实际结果。截图请先遮住项目敏感信息。

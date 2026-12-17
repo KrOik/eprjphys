@@ -159,6 +159,7 @@
   function formatLinePatchSpec(p) {
     if (!p) return '';
     const kind = String(p.kind || '').toLowerCase();
+    if (kind !== 'widen_trace' && kind !== 'shove_trace' && kind !== 'add_copper_strap') return '';
     const params = p.params && typeof p.params === 'object' ? p.params : {};
     const targetMm = p.target_width_mm != null
       ? Number(p.target_width_mm)
@@ -180,13 +181,13 @@
         : (params.max_offset_mm != null ? Number(params.max_offset_mm) : NaN);
       const dir = inferShoveOffsetDirection(p);
       const offPart = Number.isFinite(offMm) && offMm > 0
-        ? ' · 偏心让位 ' + (dir ? dir + ' ' : '') + fmtNum(offMm, 2) + ' mm（45° 连续过渡）'
-        : ' · 45° 连续过渡';
+        ? ' · 偏心让位 ' + (dir ? dir + ' ' : '') + fmtNum(offMm, 2) + ' mm · 45° 过渡'
+        : ' · 45° 过渡';
       const segCnt = Number(p.segment_count || (Array.isArray(p.routes_mm) ? p.routes_mm.length : 1));
       const chainNote = segCnt > 1 ? ' · ' + segCnt + ' 段' : '';
       const txNote = (typeof hasTraceApi === 'function' && hasTraceApi() && typeof hasTraceCreateApi === 'function' && hasTraceCreateApi())
-        ? '（同一 DRC 门控事务）'
-        : '（在 EDA 中手动调整）';
+        ? ' · DRC 校验应用'
+        : ' · 手动调整';
       return '偏心让位加宽 · ' + widthPart + offPart + chainNote + txNote;
     }
 
@@ -202,8 +203,8 @@
       if (layerTxt) parts.push(layerTxt);
       if (Number.isFinite(neckMm) && neckMm > 0) parts.push('细颈 ' + fmtNum(neckMm, 2) + ' mm 补强');
       const txNote = (typeof hasTraceCreateApi === 'function' && hasTraceCreateApi())
-        ? '（同一 DRC 门控事务）'
-        : '（在 EDA 中手动调整）';
+        ? ' · DRC 校验应用'
+        : ' · 手动调整';
       return parts.join(' · ') + txNote;
     }
 
@@ -213,8 +214,8 @@
     const segCnt = Number(p.segment_count || (Array.isArray(p.segments_mm) ? p.segments_mm.length : 1));
     const chainNote = segCnt > 1 ? ' · 整条 ' + segCnt + ' 段走线' : '';
     const txNote = (typeof hasTraceApi === 'function' && hasTraceApi())
-      ? '（同一 DRC 门控事务）'
-      : '（在 EDA 中手动调整）';
+      ? ' · DRC 校验应用'
+      : ' · 手动调整';
     return '加宽走线 · ' + wStr + chainNote + txNote;
   }
 
@@ -295,12 +296,22 @@
     const roiZoom = t1.roiZoom;
     const overrides = getActiveBoundaryOverrides(net);
 
+    const guard = await PerformanceGuard.confirmBeforeSolve({
+      taskLabel: '虚拟预演试算（' + net + '）',
+      dxMm,
+      triggerSource: 'manual',
+      onResume: () => handleWhatIfPrecheck(),
+    });
+    if (!guard.allowed) return;
+    const endPerfTask = PerformanceGuard.beginPerfTask(guard);
+
     state.whatIfRunning = true;
     state.activeBusyTasks += 1;
     updatePatchSelectionToolbarInPlace();
-    showBanner('正在试算 ' + patches.length + ' 项改板建议…', 'info');
+    showBanner('正在试算 ' + patches.length + ' 项改板建议' + (guard.performanceMode ? '（性能模式 · 全量求解）' : '') + '…', 'info');
     try {
-      const reqPayload = Object.assign(
+      const ruleOverrides = typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload() : null;
+      const reqPayload = PerformanceGuard.applyPayload(Object.assign(
         {
           board_token: state.boardToken,
           net,
@@ -315,10 +326,11 @@
           candidate_vias: buildCandidateViaPayload(patches.filter((p) => !isLinePatch(p))),
           include_return_path: true,
           candidate_patches: patches.filter(isLinePatch),
+          rule_overrides: ruleOverrides || undefined,
         },
         overrides
-      );
-      const data = await bridgeRequest('/api/v1/what-if', 'POST', reqPayload);
+      ), guard);
+      const data = await bridgeRequest('/api/v1/what-if', 'POST', reqPayload, PerformanceGuard.mergeRequestOptions({}, guard));
       state.whatIfResult = data;
       state.whatIfStale = false;
       const bDrop = data.before && data.before.max_drop_mv;
@@ -337,6 +349,7 @@
     } catch (err) {
       showErrorBanner(err, '试算失败');
     } finally {
+      endPerfTask();
       state.whatIfRunning = false;
       state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
       updatePatchSelectionToolbarInPlace();
@@ -363,12 +376,21 @@
     const dxMm = parseFloat($('dxSelect').value) || 0.5;
     const overrides = getActiveBoundaryOverrides(net);
 
+    const guard = await PerformanceGuard.confirmBeforeSolve({
+      taskLabel: '直流过孔压降预览（' + net + '）',
+      dxMm,
+      triggerSource: 'manual',
+      onResume: () => handleDcViaStudyPreview(customVias),
+    });
+    if (!guard.allowed) return;
+    const endPerfTask = PerformanceGuard.beginPerfTask(guard);
+
     const analysis = state.analysis;
     state.dcViaStudyRunning = true;
     state.activeBusyTasks += 1;
     updatePatchSelectionToolbarInPlace();
     try {
-      const reqPayload = Object.assign(
+      const reqPayload = PerformanceGuard.applyPayload(Object.assign(
         {
           board_token: state.boardToken,
           net,
@@ -380,8 +402,8 @@
           candidate_patches: widths,
         },
         overrides
-      );
-      const data = await bridgeRequest('/api/v1/study/dc-via/preview', 'POST', reqPayload);
+      ), guard);
+      const data = await bridgeRequest('/api/v1/study/dc-via/preview', 'POST', reqPayload, PerformanceGuard.mergeRequestOptions({}, guard));
       if (analysis !== state.analysis || reqPayload.board_token !== state.boardToken) return;
       if (!custom) {
         const selected = getSelectedCandidatePatches({ preview: true });
@@ -406,6 +428,7 @@
     } catch (err) {
       showErrorBanner(err, '压降预览失败');
     } finally {
+      endPerfTask();
       state.dcViaStudyRunning = false;
       state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
       updatePatchSelectionToolbarInPlace();
@@ -458,34 +481,112 @@
       budget: { K, W, M },
       include_return_dc: Boolean(form.includeReturnDc),
     };
-    if (targetDropMv != null) {
-      jointCfg.targets = { drop_mv: targetDropMv };
+    const targets = {};
+    if (targetDropMv != null) targets.drop_mv = targetDropMv;
+    const parseMaskVal = (raw) => {
+      const s = String(raw || '').trim();
+      if (!s) return null;
+      if (s.startsWith('[') || s.startsWith('{')) {
+        try { return JSON.parse(s); } catch (_e) { return null; }
+      }
+      const n = Number(s);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    };
+    const loopMask = parseMaskVal(form.loopMask);
+    if (loopMask != null) targets.loop_mask = loopMask;
+    const transferMask = parseMaskVal(form.transferMask);
+    if (transferMask != null) targets.transfer_mask = transferMask;
+    const pdnMask = parseMaskVal(form.pdnMask);
+    if (pdnMask != null) targets.pdn_mask = pdnMask;
+    if (Object.keys(targets).length > 0) jointCfg.targets = targets;
+
+    const weights = {};
+    for (const [fk, tk] of [['wDrop', 'dc_drop'], ['wLoss', 'loss'], ['wLoop', 'loop'], ['wTransfer', 'transfer'], ['wPdn', 'pdn']]) {
+      const v = String(form[fk] != null ? form[fk] : '').trim();
+      if (v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0) weights[tk] = Number(v);
     }
-    if (form.includePdn) {
-      jointCfg.pdn = { band_hz: [1e5, 3e7] };
+    if (Object.keys(weights).length > 0) jointCfg.weights = weights;
+
+    const acCfg = {};
+    const acMin = parseFloat(form.acFminHz);
+    const acMax = parseFloat(form.acFmaxHz);
+    if (Number.isFinite(acMin) && acMin > 0 && Number.isFinite(acMax) && acMax > acMin) {
+      acCfg.band_hz = [acMin, acMax];
     }
+    if (Object.keys(acCfg).length > 0) jointCfg.ac = acCfg;
+
+    if (form.includePdn || pdnMask != null || String(form.sourceRMohm || '').trim() || String(form.sourceLNh || '').trim()) {
+      const pdnFmin = parseFloat(form.pdnFminHz);
+      const pdnFmax = parseFloat(form.pdnFmaxHz);
+      const pdnCfg = {
+        band_hz: [
+          Number.isFinite(pdnFmin) && pdnFmin > 0 ? pdnFmin : 1e5,
+          Number.isFinite(pdnFmax) && pdnFmax > 0 ? pdnFmax : 3e7,
+        ],
+      };
+      const srcR = parseFloat(form.sourceRMohm);
+      const srcL = parseFloat(form.sourceLNh);
+      if (Number.isFinite(srcR) && srcR >= 0) pdnCfg.source_r_mohm = srcR;
+      if (Number.isFinite(srcL) && srcL >= 0) pdnCfg.source_l_nh = srcL;
+      jointCfg.pdn = pdnCfg;
+    }
+    if (form.viaSource && form.viaSource !== 'auto') jointCfg.via_source = form.viaSource;
+    const swPasses = parseInt(form.swapPasses, 10);
+    if (Number.isFinite(swPasses) && swPasses >= 0) jointCfg.swap_passes = swPasses;
+    const catRaw = String(form.mlccCatalogJson || '').trim();
+    if (catRaw) {
+      try {
+        const parsedCat = JSON.parse(catRaw);
+        if (Array.isArray(parsedCat) && parsedCat.length > 0) jointCfg.catalog = parsedCat;
+      } catch (_e) {
+        showBanner('自定义 MLCC 料库 JSON 格式无效，请检查后重试。', 'warn');
+        return;
+      }
+    }
+
+    const ruleOverrides = typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload() : null;
+    const ambTemp = ruleOverrides && Number.isFinite(ruleOverrides.ambient_temp_c) ? ruleOverrides.ambient_temp_c : 25.0;
+
+    const guard = await PerformanceGuard.confirmBeforeSolve({
+      taskLabel: '联合预算寻优（' + net + '）',
+      dxMm,
+      triggerSource: 'manual',
+      onResume: () => handleJointSynthesisPreview(),
+    });
+    if (!guard.allowed) return;
+    const endPerfTask = PerformanceGuard.beginPerfTask(guard);
 
     const analysisRef = state.analysis;
     const boardTokenRef = state.boardToken;
     state.jointSynthesisRunning = true;
     state.activeBusyTasks += 1;
     renderRightPane();
-    showBanner('正在执行联合预算寻优（过孔 K=' + K + ' · 扩线 W=' + W + ' · 换料 M=' + M + '）…', 'info');
+    showBanner(
+      '正在执行联合预算寻优（过孔 K=' + K + ' · 扩线 W=' + W + ' · 换料 M=' + M + '）' +
+      (guard.performanceMode ? '（性能模式 · 全量求解）' : '') + '…',
+      'info'
+    );
 
     try {
-      const reqPayload = Object.assign(
+      const reqPayload = PerformanceGuard.applyPayload(Object.assign(
         {
           board_token: boardTokenRef,
           net,
           voltage_v: voltageV,
           current_a: currentA,
           dx_mm: dxMm,
-          ambient_temp_c: 25.0,
+          ambient_temp_c: ambTemp,
           joint_synthesis: jointCfg,
+          rule_overrides: ruleOverrides || undefined,
         },
         safeOverrides
+      ), guard);
+      const data = await bridgeRequest(
+        '/api/v1/study/dc-via/preview',
+        'POST',
+        reqPayload,
+        PerformanceGuard.mergeRequestOptions({ timeoutMs: 120000 }, guard)
       );
-      const data = await bridgeRequest('/api/v1/study/dc-via/preview', 'POST', reqPayload, { timeoutMs: 120000 });
       if (analysisRef !== state.analysis || boardTokenRef !== state.boardToken) return;
       state.jointSynthesisResult = data;
       if (data && data.rebuild_required) {
@@ -506,9 +607,55 @@
     } catch (err) {
       showErrorBanner(err, '联合预算寻优失败');
     } finally {
+      endPerfTask();
       state.jointSynthesisRunning = false;
       state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
       renderRightPane();
+    }
+  }
+
+  async function handleWriteJointMlccToIntent() {
+    const js = state.jointSynthesisResult;
+    if (!state.boardToken || !js) return;
+    let nextIntent = js.updated_intent && typeof js.updated_intent === 'object'
+      ? JSON.parse(JSON.stringify(js.updated_intent))
+      : (typeof buildIntentPayloadForSave === 'function'
+          ? buildIntentPayloadForSave()
+          : JSON.parse(JSON.stringify(state.intentData || { schema_version: '0.2' })));
+    if (!js.updated_intent && Array.isArray(js.patches)) {
+      const mlccList = js.patches.filter((p) => p && (p.kind === 'fit_mlcc' || p.kind === 'replace_mlcc'));
+      if (!nextIntent.models || typeof nextIntent.models !== 'object') nextIntent.models = {};
+      if (!nextIntent.models.capacitors || typeof nextIntent.models.capacitors !== 'object') nextIntent.models.capacitors = {};
+      for (const p of mlccList) {
+        const params = p.params && typeof p.params === 'object' ? p.params : {};
+        const ref = String(params.refdes || '').trim();
+        if (!ref) continue;
+        nextIntent.models.capacitors[ref] = Object.assign({}, nextIntent.models.capacitors[ref] || {}, {
+          part: params.part || params.model_spec || params.value || undefined,
+          c_nf: params.c_nf != null ? Number(params.c_nf) : undefined,
+          esr_mohm: params.esr_mohm != null ? Number(params.esr_mohm) : undefined,
+          esl_nh: params.esl_nh != null ? Number(params.esl_nh) : undefined,
+        });
+      }
+    }
+    try {
+      const body = { board_token: state.boardToken, intent: nextIntent, save_to_disk: true };
+      const pathInput = $('intentPathInput') ? $('intentPathInput').value.trim() : '';
+      if (pathInput) body.intent_path = pathInput;
+      const resp = await bridgeRequest('/api/v1/intent', 'POST', body, { timeoutMs: 15000 });
+      if (resp && resp.intent) state.intentData = resp.intent;
+      if (resp && resp.saved_path) state.intentPath = resp.saved_path;
+      state.intentDirty = false;
+      if (typeof renderIntentDrawer === 'function') renderIntentDrawer();
+      if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.track === 'function') {
+        EpTelemetry.track('extension.joint_write_intent', {});
+      }
+      if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
+        EpConfigBus.emitChange(['power_intent'], { source: 'joint_synthesis', reason: 'write_mlcc_selection' });
+      }
+      showBanner('已将电容选型写回电源意图' + (resp && resp.saved_path ? '（' + resp.saved_path + '）' : '') + '。', 'ok');
+    } catch (err) {
+      showErrorBanner(err, '写回电容选型至电源意图失败');
     }
   }
 
@@ -531,7 +678,15 @@
     }
     const fname = (docFile && docFile.name) ? docFile.name : (exportBase + '.epro2');
     const b64 = await fileOrBlobToBase64(docFile);
-    const reqBody = Object.assign(
+    const guard = await PerformanceGuard.confirmBeforeSolve({
+      taskLabel: '改板后自动复检（' + (beforeSnap.net || 'PCB') + '）',
+      dxMm: beforeSnap.dxMm,
+      triggerSource: 'manual',
+      onResume: () => runPostPatchAutoRecheck(beforeSnap, appliedEntries, opts),
+    });
+    if (!guard.allowed) return false;
+    const endPerfTask = PerformanceGuard.beginPerfTask(guard);
+    const reqBody = PerformanceGuard.applyPayload(Object.assign(
       {
         before_board_token: beforeSnap.boardToken,
         before_summary: beforeSnap.summary || undefined,
@@ -550,11 +705,17 @@
         roi_bc_mode: beforeSnap.roiZoom ? (beforeSnap.roiBcMode || ($('selRoiBcMode') && $('selRoiBcMode').value) || 'schur') : undefined,
         calibrate_vias: beforeSnap.calibrateVias != null ? Boolean(beforeSnap.calibrateVias) : Boolean($('chkCalibrateVias') && $('chkCalibrateVias').checked),
         applied_patches: appliedEntries || beforeSnap.appliedPatches || [],
+        rule_overrides: typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload() : undefined,
       },
       beforeSnap.overrides || {}
-    );
+    ), guard);
     const requestGen = state.requestGen;
-    const rec = await bridgeRequest('/api/v1/recheck', 'POST', reqBody);
+    let rec;
+    try {
+      rec = await bridgeRequest('/api/v1/recheck', 'POST', reqBody, PerformanceGuard.mergeRequestOptions({}, guard));
+    } finally {
+      endPerfTask();
+    }
     if (requestGen !== state.requestGen || !await VaultSecurity.sealUpload(
       { filename: fname, base64: b64, identity }, () => requestGen === state.requestGen
     )) return false;
@@ -650,6 +811,7 @@
           dx_mm: dxMm,
           coupled,
           applied_patches: (comp && comp.applied_patches) || [],
+          rule_overrides: typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload() : undefined,
           format: 'json',
         },
         overrides
@@ -712,9 +874,34 @@
   }
 
   function stitchRequest() {
-    const req = {board_token: state.boardToken, ground_mm: Number($('stitchGround').value),
-      power_mm: Number($('stitchPower').value), target_distance_mm: Number($('stitchReturn').value)};
-    if ($('stitchMHz').value) req.f_max_mhz = Number($('stitchMHz').value);
+    const req = {
+      board_token: state.boardToken,
+      ground_mm: Number($('stitchGround').value),
+      power_mm: Number($('stitchPower').value),
+      target_distance_mm: Number($('stitchReturn').value),
+    };
+    if ($('stitchMHz') && $('stitchMHz').value) req.f_max_mhz = Number($('stitchMHz').value);
+    if ($('stitchRiseNs') && $('stitchRiseNs').value) {
+      const rt = Number($('stitchRiseNs').value);
+      if (Number.isFinite(rt) && rt > 0) req.rise_time_ns = rt;
+    }
+    if ($('stitchPixelMm') && $('stitchPixelMm').value) {
+      const px = Number($('stitchPixelMm').value);
+      if (Number.isFinite(px) && px > 0) req.pixel_mm = px;
+    }
+    if ($('stitchScope') && $('stitchScope').value) req.scope = $('stitchScope').value;
+    const parseNetList = (id) => {
+      const el = $(id);
+      if (!el || !String(el.value || '').trim()) return null;
+      const arr = String(el.value).split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+      return arr.length > 0 ? arr : null;
+    };
+    const nets = parseNetList('stitchNets');
+    if (nets) req.nets = nets;
+    const gndNets = parseNetList('stitchGroundNets');
+    if (gndNets) req.ground_nets = gndNets;
+    const ruleOverrides = typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload() : null;
+    if (ruleOverrides) req.rule_overrides = ruleOverrides;
     return req;
   }
 
@@ -771,24 +958,36 @@
       el=>el.dataset.stitchStep);
     if (preview && !steps.length) return showBanner('请至少选择一个步骤。','warn');
     const req = stitchRequest();
-    const options = {timeoutMs:180000};
+    const guard = await PerformanceGuard.confirmBeforeSolve({
+      taskLabel: preview ? '缝合孔规划与物理评估' : '铺铜缝合覆盖率扫描',
+      dxMm: req.pixel_mm || undefined,
+      triggerSource: 'manual',
+      onResume: () => runStitchPreview(preview),
+    });
+    if (!guard.allowed) return;
+    const endPerfTask = PerformanceGuard.beginPerfTask(guard);
+    const options = PerformanceGuard.mergeRequestOptions({timeoutMs:180000}, guard);
     const version = ++state.stitchVersion;
     state.stitchPlan = null;
     $('btnStitchApply').disabled = true;
-    $('stitchStatus').textContent = preview ? '正在计算各步骤和物理变化…' : '正在计算铜皮内的测地距离…';
+    $('stitchStatus').textContent = (guard.performanceMode ? '性能模式 · ' : '') +
+      (preview ? '正在计算各步骤和物理变化…' : '正在计算铜皮内的测地距离…');
     EpTelemetry.track(preview?'extension.stitch_plan':'extension.stitch_coverage',
       {steps_count:steps.length});
     try {
       const report = await bridgeRequest('/api/v1/stitch/coverage','POST',
-        {...req,include_fields:true},options);
+        PerformanceGuard.applyPayload({...req,include_fields:true}, guard),options);
       if (version!==state.stitchVersion || req.board_token!==state.boardToken) return;
+      const withPhysics = !$('chkStitchPhysics') || Boolean($('chkStitchPhysics').checked);
       const plan = preview ? await bridgeRequest('/api/v1/stitch/plan','POST',
-        {...req,steps,with_physics:true},options) : null;
+        PerformanceGuard.applyPayload({...req,steps,with_physics:withPhysics}, guard),options) : null;
       if (version!==state.stitchVersion || req.board_token!==state.boardToken) return;
       showStitchReport(report,plan);
       $('btnStitchApply').disabled = !plan?.patch_count || !canLocateBoardInEda() || state.boardDirty;
     } catch(err) {
       if (version===state.stitchVersion) $('stitchStatus').textContent = err.message;
+    } finally {
+      endPerfTask();
     }
   }
 
@@ -878,14 +1077,17 @@
     $('btnStitchScan').onclick=()=>runStitchPreview(false);
     $('btnStitchPlan').onclick=()=>runStitchPreview(true);
     $('btnStitchApply').onclick=applyStitchPlan;
-    $('stitchDrawer').addEventListener('input',ev=>{
-      if (ev.target.tagName!=='INPUT') return;
+    const onStitchParamChange = (ev) => {
+      if (ev.target.id === 'stitchField') return;
+      if (ev.target.tagName !== 'INPUT' && ev.target.tagName !== 'SELECT') return;
       ++state.stitchVersion;
-      state.stitchPlan=null;
-      $('btnStitchApply').disabled=true;
-      $('stitchStatus').textContent='参数已更改，请重新预览。';
+      state.stitchPlan = null;
+      $('btnStitchApply').disabled = true;
+      $('stitchStatus').textContent = '参数已更改，请重新预览。';
       renderHeatmap();
-    });
+    };
+    $('stitchDrawer').addEventListener('input', onStitchParamChange);
+    $('stitchDrawer').addEventListener('change', onStitchParamChange);
     $('stitchField').onchange=()=>{
       EpTelemetry.track('extension.stitch_layer',{});
       const m=state.stitchReport?.maps[$('stitchField').value];

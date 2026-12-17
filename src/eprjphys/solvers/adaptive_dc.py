@@ -12,6 +12,7 @@ import numpy as np
 from eprjphys.core.observability import get_active_timing_collector
 from eprjphys.core.telemetry import bucket_count, get_telemetry_tracker
 from eprjphys.solvers.dc_types import ContactCalibration, CoupledRoiConfig, DcIr25DResult
+from eprjphys.solvers.parallel_linalg import ParallelSpdSolver
 from eprjphys.solvers.roi_fields import recover_result
 from eprjphys.solvers.roi_mesh import CopperGrid, build_traces
 from eprjphys.solvers.roi_network import Network
@@ -66,6 +67,8 @@ class AdaptiveDC:
         else:
             self.coarse = Network(model, traces, None)
         self.selection = None
+        # One immutable trace topology, new numeric stamps at each temperature.
+        self._coarse_solver = ParallelSpdSolver(track_stage=False)
 
     def solve(
         self,
@@ -76,8 +79,11 @@ class AdaptiveDC:
         temp = model.mesh.node_values(temp_field)
         _, sigma = model.mesh._sigma_nodes(temp_field)
         sheet = sigma * model.thicknesses_m[model.copper_coords[:, 0]]
-        with _stage("solver.dc_trace_lu", self.coarse.n_dofs):
-            base = CoarseSolve(self.coarse.evaluate(temp, sheet))
+        stage = (
+            "solver.dc_trace_spd" if CoarseSolve.uses_cache(self.coarse) else "solver.dc_trace_lu"
+        )
+        with _stage(stage, self.coarse.n_dofs):
+            base = CoarseSolve(self.coarse.evaluate(temp, sheet), cache=self._coarse_solver)
         reason = None
         patches, probes, indicators = [], 0, ()
         if self.config is not None:

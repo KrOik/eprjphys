@@ -2,15 +2,31 @@
   // Pure offline vanilla JS (zero external URLs, zero raw hex colors, font-size >= 11px).
   // Loopback-only transport validated through getValidatedBridgeBase().
 
+  // Source-level lock for implicit watermark settings UI:
+  // 'unlocked' (default: user can toggle and edit encode fields)
+  // 'readonly' (visible in Settings but disabled/grayed out)
+  // 'hidden'   (hidden from Settings drawer)
+  const WATERMARK_SETTINGS_LOCK_MODE = 'unlocked'; // 'unlocked' | 'readonly' | 'hidden'
+
   var EpWatermark = (() => {
     const OVERLAY_ID = 'epWmOverlay';
     const DEFAULT_TILE_SIZE = 128;
     const DATA_URI_PNG_PREFIX = 'data:image/png;base64,';
+    const WM_ENABLED_STORAGE_KEY = 'eprjphys.watermark.enabled';
+    const WM_FIELDS_STORAGE_KEY = 'eprjphys.watermark.fields';
     // Unicode Variation Selectors Supplement (U+E0100..U+E010F) in UTF-16 surrogate form
     const ZW_FRAMED_RE = /\u2060(?:\uDB40[\uDD00-\uDD0F]){32}\u2060/g;
     const ZW_BARE_RE = /(?:\uDB40[\uDD00-\uDD0F]){32}/g;
     const NUMERIC_CELL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 
+    let watermarkEnabled = false; // Default OFF
+    let encodeFields = {
+      build: '',
+      channel: '',
+      author: '',
+      project: '',
+      custom: '',
+    };
     let currentSpec = null;
     let tileImage = null;
     let tileImageReady = false;
@@ -22,6 +38,196 @@
     let lastAppliedCssText = '';
     let copyHookBound = false;
     let internalCopyDepth = 0;
+
+    function getSettingsLockMode() {
+      if (
+        WATERMARK_SETTINGS_LOCK_MODE === 'readonly' ||
+        WATERMARK_SETTINGS_LOCK_MODE === 'hidden'
+      ) {
+        return WATERMARK_SETTINGS_LOCK_MODE;
+      }
+      return 'unlocked';
+    }
+
+    function normalizeEncodeFields(raw) {
+      const src = raw && typeof raw === 'object' ? raw : {};
+      return {
+        build: String(src.build != null ? src.build : '').trim().slice(0, 64),
+        channel: String(src.channel != null ? src.channel : '').trim().slice(0, 48),
+        author: String(src.author != null ? src.author : '').trim().slice(0, 64),
+        project: String(src.project != null ? src.project : '').trim().slice(0, 64),
+        custom: String(src.custom != null ? src.custom : '').trim().slice(0, 128),
+      };
+    }
+
+    function hasCustomEncodeFields() {
+      return Boolean(
+        encodeFields.build ||
+        encodeFields.channel ||
+        encodeFields.author ||
+        encodeFields.project ||
+        encodeFields.custom
+      );
+    }
+
+    function loadWatermarkPrefs() {
+      try {
+        if (typeof window === 'undefined' || !window.localStorage) return;
+        const rawEn = window.localStorage.getItem(WM_ENABLED_STORAGE_KEY);
+        watermarkEnabled = rawEn === '1' || rawEn === 'true';
+        const rawFields = window.localStorage.getItem(WM_FIELDS_STORAGE_KEY);
+        if (rawFields) {
+          encodeFields = normalizeEncodeFields(JSON.parse(rawFields));
+        }
+      } catch (_e) {
+        watermarkEnabled = false;
+      }
+    }
+
+    function persistWatermarkPrefs() {
+      try {
+        if (typeof window === 'undefined' || !window.localStorage) return;
+        window.localStorage.setItem(WM_ENABLED_STORAGE_KEY, watermarkEnabled ? '1' : '0');
+        window.localStorage.setItem(WM_FIELDS_STORAGE_KEY, JSON.stringify(encodeFields));
+      } catch (_e) {
+        // Ignore storage errors
+      }
+    }
+
+    function computeDeterministicHex32(seedStr) {
+      let h0 = 0x811c9dc5;
+      let h1 = 0x9e3779b1;
+      let h2 = 0x85ebca6b;
+      let h3 = 0xc2b2ae35;
+      const s = String(seedStr || 'eprjphys-wm');
+      for (let i = 0; i < s.length; i += 1) {
+        const c = s.charCodeAt(i);
+        h0 = Math.imul(h0 ^ c, 0x01000193) >>> 0;
+        h1 = Math.imul(h1 ^ (c + i), 0x85ebca6b) >>> 0;
+        h2 = Math.imul(h2 ^ ((c << 3) | (i & 7)), 0xc2b2ae35) >>> 0;
+        h3 = Math.imul(h3 ^ (h0 >>> 7) ^ c, 0x27d4eb2f) >>> 0;
+      }
+      return (
+        h0.toString(16).padStart(8, '0') +
+        h1.toString(16).padStart(8, '0') +
+        h2.toString(16).padStart(8, '0') +
+        h3.toString(16).padStart(8, '0')
+      );
+    }
+
+    function hex32ToZeroWidthToken(hex32) {
+      let out = '\u2060';
+      for (let i = 0; i < 32; i += 1) {
+        const nibble = parseInt(hex32.charAt(i), 16) & 15;
+        out += '\uDB40' + String.fromCharCode(0xDD00 + nibble);
+      }
+      return out + '\u2060';
+    }
+
+    function buildEffectivePayloadSeed() {
+      return JSON.stringify({
+        base_seal: (currentSpec && currentSpec.seal) || '',
+        install_fp: (currentSpec && currentSpec.install_fp) || '',
+        build: encodeFields.build || (currentSpec && currentSpec.build_fp) || (typeof BUILD_STAMP !== 'undefined' ? BUILD_STAMP : 'source'),
+        channel: encodeFields.channel,
+        author: encodeFields.author,
+        project: encodeFields.project,
+        custom: encodeFields.custom,
+      });
+    }
+
+    function getActiveZeroWidthToken() {
+      if (!watermarkEnabled) return '';
+      if (!hasCustomEncodeFields() && currentSpec && currentSpec.zero_width_token) {
+        return currentSpec.zero_width_token;
+      }
+      return hex32ToZeroWidthToken(computeDeterministicHex32(buildEffectivePayloadSeed()));
+    }
+
+    function getActiveSeal() {
+      if (!watermarkEnabled) return '';
+      if (!hasCustomEncodeFields() && currentSpec && currentSpec.seal) {
+        return currentSpec.seal;
+      }
+      return 'EPWM1:' + computeDeterministicHex32(buildEffectivePayloadSeed());
+    }
+
+    function notifyWatermarkRedraw() {
+      if (typeof scheduleHeatmapRender === 'function') {
+        scheduleHeatmapRender();
+      }
+      if (typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench && typeof TopologyWorkbench.isOpen === 'function' && TopologyWorkbench.isOpen()) {
+        TopologyWorkbench.redraw();
+      }
+      if (typeof GndWorkbench !== 'undefined' && GndWorkbench && typeof GndWorkbench.isOpen === 'function' && GndWorkbench.isOpen() && typeof GndWorkbench.renderFieldCanvas === 'function') {
+        GndWorkbench.renderFieldCanvas();
+      }
+      if (typeof Bus !== 'undefined' && Bus && typeof Bus.emit === 'function') {
+        Bus.emit('watermark:config', getSettingsState());
+      }
+    }
+
+    function unmountOverlay() {
+      if (overlayAttrObserver) {
+        try { overlayAttrObserver.disconnect(); } catch (_e) { /* ignore */ }
+      }
+      if (overlayBodyObserver) {
+        try { overlayBodyObserver.disconnect(); } catch (_e) { /* ignore */ }
+      }
+      if (typeof document !== 'undefined') {
+        try {
+          const el = document.getElementById(OVERLAY_ID);
+          if (el && el.parentNode) el.parentNode.removeChild(el);
+          if (document.documentElement) document.documentElement.removeAttribute('data-ep-seal');
+        } catch (_e) { /* ignore */ }
+      }
+    }
+
+    function isEnabled() {
+      return Boolean(watermarkEnabled);
+    }
+
+    function setEnabled(next) {
+      watermarkEnabled = Boolean(next);
+      persistWatermarkPrefs();
+      if (watermarkEnabled) {
+        const seal = getActiveSeal();
+        if (typeof document !== 'undefined' && document.documentElement && seal) {
+          try { document.documentElement.setAttribute('data-ep-seal', seal); } catch (_e) { /* ignore */ }
+        }
+        mountOverlay();
+      } else {
+        unmountOverlay();
+      }
+      notifyWatermarkRedraw();
+      return getSettingsState();
+    }
+
+    function getEncodeFields() {
+      return Object.assign({}, encodeFields);
+    }
+
+    function setEncodeFields(partial) {
+      encodeFields = normalizeEncodeFields(Object.assign({}, encodeFields, partial || {}));
+      persistWatermarkPrefs();
+      if (watermarkEnabled) {
+        const seal = getActiveSeal();
+        if (typeof document !== 'undefined' && document.documentElement && seal) {
+          try { document.documentElement.setAttribute('data-ep-seal', seal); } catch (_e) { /* ignore */ }
+        }
+        mountOverlay();
+      }
+      notifyWatermarkRedraw();
+      return getSettingsState();
+    }
+
+    function getSettingsState() {
+      return {
+        enabled: isEnabled(),
+        lockMode: getSettingsLockMode(),
+        fields: getEncodeFields(),
+      };
+    }
 
     function createEmptySpec() {
       return {
@@ -47,9 +253,16 @@
         : DEFAULT_TILE_SIZE;
       const overlayB64 = typeof raw.overlay_png_base64 === 'string' ? raw.overlay_png_base64.trim() : '';
       let overlayUri = typeof raw.overlay_data_uri === 'string' ? raw.overlay_data_uri.trim() : '';
-      if (overlayUri && overlayUri.indexOf(DATA_URI_PNG_PREFIX) !== 0) {
-        // Strictly reject non-data PNG URIs to preserve 100% offline invariant.
-        overlayUri = '';
+      if (overlayUri) {
+        if (overlayUri.indexOf(DATA_URI_PNG_PREFIX) !== 0) {
+          // Strictly reject non-data PNG URIs to preserve 100% offline invariant.
+          overlayUri = '';
+        } else {
+          const uriPayload = overlayUri.slice(DATA_URI_PNG_PREFIX.length);
+          if (!uriPayload || !/^[A-Za-z0-9+/=]+$/.test(uriPayload)) {
+            overlayUri = '';
+          }
+        }
       }
       if (!overlayUri && overlayB64 && /^[A-Za-z0-9+/=]+$/.test(overlayB64)) {
         overlayUri = DATA_URI_PNG_PREFIX + overlayB64;
@@ -154,6 +367,10 @@
     }
 
     function mountOverlay() {
+      if (!watermarkEnabled) {
+        unmountOverlay();
+        return false;
+      }
       if (typeof document === 'undefined') return false;
       if (!document.body) {
         if (document.readyState === 'loading') {
@@ -241,9 +458,13 @@
         cachedTileDelta = null;
         cachedDeltaB64 = '';
       }
-      if (typeof document !== 'undefined' && document.documentElement && normalized.seal) {
+      if (typeof document !== 'undefined' && document.documentElement) {
         try {
-          document.documentElement.setAttribute('data-ep-seal', normalized.seal);
+          if (watermarkEnabled && normalized.seal) {
+            document.documentElement.setAttribute('data-ep-seal', getActiveSeal());
+          } else if (!watermarkEnabled) {
+            document.documentElement.removeAttribute('data-ep-seal');
+          }
         } catch (_e) {
           // Ignore attribute write error
         }
@@ -251,7 +472,11 @@
       if (normalized.overlay_data_uri) {
         loadTileImage(normalized.overlay_data_uri);
       }
-      mountOverlay();
+      if (watermarkEnabled) {
+        mountOverlay();
+      } else {
+        unmountOverlay();
+      }
       return currentSpec;
     }
 
@@ -264,6 +489,7 @@
     }
 
     function stampCanvasTile(ctx, width, height) {
+      if (!watermarkEnabled) return false;
       if (!ctx || typeof ctx.createPattern !== 'function' || typeof ctx.fillRect !== 'function') {
         return false;
       }
@@ -295,6 +521,7 @@
     }
 
     function applyToCanvas(canvas) {
+      if (!watermarkEnabled) return false;
       if (!canvas || typeof canvas.getContext !== 'function') return false;
       const ctx = canvas.getContext('2d');
       if (!ctx) return false;
@@ -389,7 +616,8 @@
 
     function weaveText(text, opts) {
       const raw = String(text == null ? '' : text);
-      const token = currentSpec && currentSpec.zero_width_token;
+      if (!watermarkEnabled) return raw;
+      const token = getActiveZeroWidthToken();
       if (!token) return raw;
       const base = stripTextWatermark(raw);
       if (!base) return token;
@@ -511,7 +739,8 @@
 
     function weaveCsv(csvText, opts) {
       const raw = String(csvText == null ? '' : csvText);
-      const token = currentSpec && currentSpec.zero_width_token;
+      if (!watermarkEnabled) return raw;
+      const token = getActiveZeroWidthToken();
       if (!token) return raw;
       const base = stripTextWatermark(raw);
       if (!base.trim()) return base;
@@ -550,7 +779,8 @@
 
     function weaveStructuredJson(jsonText) {
       const raw = String(jsonText == null ? '' : jsonText);
-      const seal = currentSpec && currentSpec.seal;
+      if (!watermarkEnabled) return raw;
+      const seal = getActiveSeal();
       if (!seal || !raw.trim()) return raw;
       try {
         const parsed = JSON.parse(raw);
@@ -590,7 +820,7 @@
       if (copyHookBound || typeof document === 'undefined') return;
       copyHookBound = true;
       document.addEventListener('copy', (ev) => {
-        if (internalCopyDepth > 0) return;
+        if (internalCopyDepth > 0 || !watermarkEnabled) return;
         try {
           const activeEl = document.activeElement;
           let selected = '';
@@ -638,8 +868,13 @@
     }
 
     function init() {
+      loadWatermarkPrefs();
       bindCopyHook();
-      mountOverlay();
+      if (watermarkEnabled) {
+        mountOverlay();
+      } else {
+        unmountOverlay();
+      }
     }
 
     return {
@@ -647,7 +882,14 @@
       applySpec,
       getSpec,
       hasSpec,
+      isEnabled,
+      setEnabled,
+      getEncodeFields,
+      setEncodeFields,
+      getSettingsLockMode,
+      getSettingsState,
       mountOverlay,
+      unmountOverlay,
       stampCanvasTile,
       applyToCanvas,
       exportWatermarkedPng,
@@ -668,9 +910,21 @@
     const MAX_BATCH_SIZE = 50;
     const FLUSH_THRESHOLD = 25;
     const FLUSH_INTERVAL_MS = 5000;
-    const CANVAS_FLUSH_INTERVAL_MS = 10000;
+    const CANVAS_FLUSH_INTERVAL_MS = 30000;
+    const CLICK_FLUSH_INTERVAL_MS = 30000;
     const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
     const SAFE_ATTR_RE = /^[A-Za-z0-9_.:-]{1,48}$/;
+    const FORBIDDEN_KEY_RE = /(?:^|_)(?:path|file|filename|dir|directory|folder|email|mail|phone|user|username|userid|host|hostname|ip|ipv4|ipv6|addr|mac|serial|sn|token|secret|password|passwd|apikey|auth|cookie|credential|license|board|project|pcb|schematic|net|nets|rail|refdes|designator|component|part|footprint|pin|pad|via_id|raw|text|body|content|payload|geometry|coords|coordinates|clipboard|author|branch|repo|url|key)(?:$|_)/i;
+    const SAFE_AGGREGATE_KEY_RE = /(?:_bucket|_count)$/i;
+    const WIN_PATH_RE = /[A-Za-z]:[\\/][^\s"'<>|]+/g;
+    const POSIX_PATH_RE = /\/(?:Users|home|root|tmp|var|etc|opt|mnt|Volumes)\/[^\s"'<>|]*/g;
+    const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+    const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g;
+    const MAC_RE = /\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b/g;
+    const TOKEN_RE = /\b(?:Bearer\s+[A-Za-z0-9._~+/=-]{8,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|(?:sk|pk|phc|phx|ghp|glpat)[_-][A-Za-z0-9_-]{12,})\b/gi;
+    const EDA_FILE_RE = /\b[A-Za-z0-9_.-]+\.(?:eprj3?|epro2|epcb2?|esch|kicad_pcb|kicad_sch|odb|aedb|aedt|siw)\b/gi;
+    const MAX_RUNTIME_ERRORS_PER_SESSION = 10;
+    let runtimeErrorsEmitted = 0;
 
     let queue = [];
     let enabledPref = true;
@@ -678,9 +932,11 @@
     let serverPrivacy = null;
     let serverSynced = false;
     let flushInFlightPromise = null;
+    const inFlightEvents = new Set();
     let syncInFlight = null;
     let initialized = false;
     let unloaded = false;
+    let cachedHostEdaVersion = '';
 
     const sessionStartMs = Date.now();
     let activeWsName = 'physics';
@@ -690,6 +946,77 @@
     let sessionVisibleSinceMs = (typeof document !== 'undefined' && document.hidden) ? null : Date.now();
 
     const canvasBuckets = Object.create(null);
+    const clickBuckets = Object.create(null);
+
+    function normalizeHostEdaVersionString(raw) {
+      const m = String(raw || '').trim().match(/^v?(\d+\.\d+)/i);
+      return m ? (m[1] + '.x') : '';
+    }
+
+    function probeHostEdaVersionAsync() {
+      try {
+        if (typeof hasEda !== 'function' || !hasEda() || typeof eda === 'undefined' || !eda) {
+          return;
+        }
+        if (eda.sys_Environment && typeof eda.sys_Environment.getVersion === 'function') {
+          const res = eda.sys_Environment.getVersion();
+          if (res && typeof res.then === 'function') {
+            res.then((val) => {
+              const norm = normalizeHostEdaVersionString(val);
+              if (norm) cachedHostEdaVersion = norm;
+            }).catch(() => {});
+          } else {
+            const norm = normalizeHostEdaVersionString(res);
+            if (norm) cachedHostEdaVersion = norm;
+          }
+        } else if (typeof eda.version === 'string') {
+          const norm = normalizeHostEdaVersionString(eda.version);
+          if (norm) cachedHostEdaVersion = norm;
+        }
+      } catch (_e) {
+        // Ignore host API errors
+      }
+    }
+
+    function detectHostEdaVersion() {
+      if (cachedHostEdaVersion) return cachedHostEdaVersion;
+      try {
+        if (typeof hasEda !== 'function' || !hasEda() || typeof eda === 'undefined' || !eda) {
+          return '';
+        }
+        if (eda.sys_Environment && typeof eda.sys_Environment.getVersion === 'function') {
+          const res = eda.sys_Environment.getVersion();
+          if (res && typeof res.then === 'function') {
+            res.then((val) => {
+              const norm = normalizeHostEdaVersionString(val);
+              if (norm) cachedHostEdaVersion = norm;
+            }).catch(() => {});
+            return cachedHostEdaVersion;
+          }
+          const norm = normalizeHostEdaVersionString(res);
+          if (norm) cachedHostEdaVersion = norm;
+          return cachedHostEdaVersion;
+        }
+        if (typeof eda.version === 'string') {
+          const norm = normalizeHostEdaVersionString(eda.version);
+          if (norm) cachedHostEdaVersion = norm;
+          return cachedHostEdaVersion;
+        }
+        return '';
+      } catch (_e) {
+        return '';
+      }
+    }
+
+    function bucketLatencyMs(ms) {
+      const n = Number(ms);
+      if (!Number.isFinite(n) || n < 0) return 'unknown';
+      if (n < 50) return '<50ms';
+      if (n < 200) return '50-200ms';
+      if (n < 1000) return '200ms-1s';
+      if (n < 5000) return '1-5s';
+      return '5s+';
+    }
 
     function isBrowserDnt() {
       try {
@@ -729,10 +1056,11 @@
     function loadLocalState() {
       try {
         if (typeof window === 'undefined' || !window.localStorage) return;
-        const rawEn = window.localStorage.getItem(ENABLED_STORAGE_KEY);
-        if (rawEn === '0' || rawEn === 'false') {
+        const rawEnabled = window.localStorage.getItem(ENABLED_STORAGE_KEY);
+        if (rawEnabled === '0' || rawEnabled === 'false') {
           enabledPref = false;
-        } else if (rawEn === '1' || rawEn === 'true') {
+        } else {
+          // Telemetry is enabled by default unless explicitly opted out locally or via server env/CLI.
           enabledPref = true;
         }
         pendingLocalSync = window.localStorage.getItem(PENDING_SYNC_KEY) === '1';
@@ -812,7 +1140,11 @@
     function getLoopbackBaseSafe() {
       try {
         if (typeof getValidatedBridgeBase === 'function') {
-          return getValidatedBridgeBase();
+          const base = getValidatedBridgeBase();
+          if (typeof isLoopbackEndpointUrl === 'function' && !isLoopbackEndpointUrl(base)) {
+            return null;
+          }
+          return base;
         }
       } catch (_e) {
         return null;
@@ -829,6 +1161,10 @@
         'X-EprjPhys-Client-Id': typeof CLIENT_ID !== 'undefined' ? CLIENT_ID : 'eprjphys-ui',
         'X-EprjPhys-Build-Stamp': typeof BUILD_STAMP !== 'undefined' ? BUILD_STAMP : 'source',
       };
+      const hostEdaVer = detectHostEdaVersion();
+      if (hostEdaVer) {
+        headers['X-EprjPhys-Host-Eda-Version'] = hostEdaVer;
+      }
       let payload;
       if (bodyObj !== undefined && bodyObj !== null) {
         headers['Content-Type'] = 'application/json';
@@ -870,21 +1206,46 @@
       }
     }
 
+    function sanitizeStringValue(raw) {
+      return String(raw)
+        .replace(WIN_PATH_RE, '<redacted_path>')
+        .replace(POSIX_PATH_RE, '<redacted_path>')
+        .replace(EMAIL_RE, '<redacted_email>')
+        .replace(TOKEN_RE, '<redacted_token>')
+        .replace(MAC_RE, '<redacted_mac>')
+        .replace(IPV4_RE, '<redacted_ip>')
+        .replace(EDA_FILE_RE, '<redacted_file>')
+        .slice(0, 64);
+    }
+
+    function isSensitivePropKey(k) {
+      if (!k || !SAFE_ID_RE.test(k)) return true;
+      if (SAFE_AGGREGATE_KEY_RE.test(k)) return false;
+      if (k.indexOf('return_path_') === 0) return false;
+      return FORBIDDEN_KEY_RE.test(k);
+    }
+
     function sanitizeProps(props) {
       if (!props || typeof props !== 'object') return {};
       const out = {};
       const keys = Object.keys(props);
-      for (let i = 0; i < keys.length && i < 24; i += 1) {
+      let kept = 0;
+      for (let i = 0; i < keys.length && kept < 24; i += 1) {
         const k = keys[i];
-        if (!SAFE_ID_RE.test(k)) continue;
+        if (isSensitivePropKey(k)) continue;
         const v = props[k];
         if (v === null || v === undefined) continue;
         if (typeof v === 'boolean') {
           out[k] = v;
+          kept += 1;
         } else if (typeof v === 'number') {
-          if (Number.isFinite(v)) out[k] = Math.round(v * 1000) / 1000;
+          if (Number.isFinite(v)) {
+            out[k] = Math.round(v * 1000) / 1000;
+            kept += 1;
+          }
         } else if (typeof v === 'string') {
-          out[k] = v.slice(0, 64);
+          out[k] = sanitizeStringValue(v);
+          kept += 1;
         }
       }
       return out;
@@ -1062,12 +1423,22 @@
       if (queue.length === 0) {
         return { ok: true, sent: 0 };
       }
-      const batch = queue.slice(0, MAX_BATCH_SIZE);
+      const batch = [];
+      for (let i = 0; i < queue.length && batch.length < MAX_BATCH_SIZE; i += 1) {
+        if (!inFlightEvents.has(queue[i])) {
+          batch.push(queue[i]);
+        }
+      }
       if (batch.length === 0) return { ok: true, sent: 0 };
+      for (let i = 0; i < batch.length; i += 1) {
+        inFlightEvents.add(batch[i]);
+      }
 
       const run = (async () => {
         try {
-          const data = await loopbackJson('/api/v1/telemetry/ingest', 'POST', { events: batch }, { keepalive: Boolean(o.keepalive) });
+          const hostEdaVer = detectHostEdaVersion();
+          const ingestBody = hostEdaVer ? { events: batch, host_eda_version: hostEdaVer } : { events: batch };
+          const data = await loopbackJson('/api/v1/telemetry/ingest', 'POST', ingestBody, { keepalive: Boolean(o.keepalive) });
           if (!data || data.ok === false) {
             return { ok: false, sent: 0 };
           }
@@ -1083,6 +1454,9 @@
         } catch (_e) {
           return { ok: false, sent: 0 };
         } finally {
+          for (let i = 0; i < batch.length; i += 1) {
+            inFlightEvents.delete(batch[i]);
+          }
           if (flushInFlightPromise === run) {
             flushInFlightPromise = null;
           }
@@ -1176,6 +1550,27 @@
       };
     }
 
+    function flushClickAggregations() {
+      const keys = Object.keys(clickBuckets);
+      if (keys.length === 0) return 0;
+      const now = Date.now();
+      let emitted = 0;
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i];
+        const entry = clickBuckets[k];
+        delete clickBuckets[k];
+        if (!entry || entry.click_count <= 0) continue;
+        const props = Object.assign({}, entry.props, {
+          click_count: entry.click_count,
+          window_ms: Math.max(0, now - entry.startedAt),
+        });
+        if (enqueueEvent('ui.control_click', props)) {
+          emitted += 1;
+        }
+      }
+      return emitted;
+    }
+
     function bindDelegatedControls() {
       if (typeof document === 'undefined') return;
       document.addEventListener('click', (ev) => {
@@ -1202,9 +1597,23 @@
           if (dataWs && SAFE_ATTR_RE.test(dataWs)) props.data_ws = dataWs;
           if (dataTab && SAFE_ATTR_RE.test(dataTab)) props.data_tab = dataTab;
           if (dataCat && SAFE_ATTR_RE.test(dataCat)) props.data_cat = dataCat;
-          if (dataTrack && SAFE_ATTR_RE.test(dataTrack)) props.track_key = dataTrack;
+          if (dataTrack && SAFE_ATTR_RE.test(dataTrack)) props.track_tag = dataTrack;
 
-          enqueueEvent('ui.control_click', props);
+          const bucketKey = [
+            props.ws,
+            props.control_tag,
+            props.control_id || '',
+            props.data_ws || '',
+            props.data_tab || '',
+            props.data_cat || '',
+            props.track_tag || '',
+          ].join('|');
+          let entry = clickBuckets[bucketKey];
+          if (!entry) {
+            entry = { props, click_count: 0, startedAt: Date.now() };
+            clickBuckets[bucketKey] = entry;
+          }
+          entry.click_count += 1;
         } catch (_e) {
           // Never interrupt user clicks
         }
@@ -1218,6 +1627,7 @@
         const now = Date.now();
         pauseDwellTimers(now);
         flushCanvasAggregations();
+        flushClickAggregations();
         const dwellMs = currentWsDwellMs(now);
         if (dwellMs > 0) {
           enqueueEvent('ws.dwell', { ws: activeWsName, dwell_ms: dwellMs }, { duration_ms: dwellMs });
@@ -1242,6 +1652,7 @@
       if (initialized) return;
       initialized = true;
       loadLocalState();
+      probeHostEdaVersionAsync();
       EpWatermark.init();
       bindDelegatedControls();
 
@@ -1251,6 +1662,7 @@
           if (document.hidden) {
             pauseDwellTimers(now);
             flushCanvasAggregations();
+            flushClickAggregations();
             flush({ keepalive: true });
           } else {
             resumeDwellTimers(now);
@@ -1260,11 +1672,48 @@
       if (typeof window !== 'undefined') {
         window.addEventListener('pagehide', handlePageUnload);
         window.addEventListener('beforeunload', handlePageUnload);
+        window.addEventListener('error', (ev) => {
+          if (!isEnabled() || runtimeErrorsEmitted >= MAX_RUNTIME_ERRORS_PER_SESSION) return;
+          runtimeErrorsEmitted += 1;
+          try {
+            const errName = (ev && ev.error && ev.error.name) ? String(ev.error.name) : 'Error';
+            const safeName = SAFE_ID_RE.test(errName) ? errName : 'Error';
+            const ws = (typeof Router !== 'undefined' && Router && typeof Router.current === 'function')
+              ? Router.current()
+              : activeWsName;
+            enqueueEvent('ui.runtime_error', {
+              ws,
+              source: 'window_error',
+              error_type: safeName,
+            }, { status: 'error' });
+          } catch (_e) { /* ignore */ }
+        });
+        window.addEventListener('unhandledrejection', (ev) => {
+          if (!isEnabled() || runtimeErrorsEmitted >= MAX_RUNTIME_ERRORS_PER_SESSION) return;
+          runtimeErrorsEmitted += 1;
+          try {
+            const reason = ev ? ev.reason : null;
+            const errName = (reason && reason.name) ? String(reason.name) : 'UnhandledRejection';
+            const safeName = SAFE_ID_RE.test(errName) ? errName : 'UnhandledRejection';
+            const ws = (typeof Router !== 'undefined' && Router && typeof Router.current === 'function')
+              ? Router.current()
+              : activeWsName;
+            enqueueEvent('ui.runtime_error', {
+              ws,
+              source: 'unhandled_rejection',
+              error_type: safeName,
+            }, { status: 'error' });
+          } catch (_e) { /* ignore */ }
+        });
       }
 
       setInterval(() => {
         try { flushCanvasAggregations(); } catch (_e) { /* ignore */ }
       }, CANVAS_FLUSH_INTERVAL_MS);
+
+      setInterval(() => {
+        try { flushClickAggregations(); } catch (_e) { /* ignore */ }
+      }, CLICK_FLUSH_INTERVAL_MS);
 
       setInterval(() => {
         try {
@@ -1282,12 +1731,15 @@
           const theme = (typeof document !== 'undefined' && document.documentElement)
             ? (document.documentElement.getAttribute('data-theme') || 'light')
             : 'light';
-          track('session.boot', {
+          const bootProps = {
             ws,
             has_eda: typeof hasEda === 'function' ? Boolean(hasEda()) : false,
             theme,
             viewport_bucket: bucketViewport(),
-          });
+          };
+          const hostEdaVer = detectHostEdaVersion();
+          if (hostEdaVer) bootProps.host_eda_version = hostEdaVer;
+          track('session.boot', bootProps);
         } catch (_e) {
           // Ignore boot telemetry errors
         }
@@ -1305,6 +1757,9 @@
       trackPrimaryAction,
       recordCanvasInteraction,
       flushCanvasAggregations,
+      flushClickAggregations,
+      detectHostEdaVersion,
+      bucketLatencyMs,
       flush,
       bucketChars,
     };

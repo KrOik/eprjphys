@@ -1,10 +1,35 @@
+  function matchOtaTopologyRule(n) {
+    if (typeof EpOtaCatalogs === 'undefined' || !EpOtaCatalogs || typeof EpOtaCatalogs.getDomain !== 'function') {
+      return null;
+    }
+    const rules = EpOtaCatalogs.getDomain('topology_block_rules');
+    if (!Array.isArray(rules) || rules.length === 0) return null;
+    const haystack = [n && n.category_zh, n && n.role_label_zh, n && n.kind, n && n.model].filter(Boolean).join(' ');
+    if (!haystack) return null;
+    for (let i = 0; i < rules.length; i += 1) {
+      const r = rules[i];
+      if (!r || typeof r.pattern !== 'string' || !r.pattern) continue;
+      try {
+        if (new RegExp(r.pattern, 'i').test(haystack)) {
+          return r;
+        }
+      } catch (_e) {
+        // Skip invalid OTA regex safely
+      }
+    }
+    return null;
+  }
+
   function topologyType(n) {
-    if (n.kind==='clock_source') return 'clock';
+    const otaRule = matchOtaTopologyRule(n);
+    if (otaRule && otaRule.block_type) return otaRule.block_type;
+    if (n.kind==='clock_source' || /时钟缓冲|实时时钟/.test(n.category_zh)) return 'clock';
     if (n.kind==='connector') return 'io';
-    if (/电源管理|充电管理|稳压器|降压转换|升压转换/.test(n.category_zh) || n.kind.startsWith('power_')) return 'supply';
+    if (/电源管理|充电管理|稳压器|降压转换|升压转换|升降压|隔离电源|理想二极管|限流开关|负载开关|电荷泵|电压基准|复位监控/.test(n.category_zh) || n.kind.startsWith('power_')) return 'supply';
     if (/存储|闪存|EEPROM/.test(n.category_zh)) return 'storage';
-    if (/以太网|收发器|集线器/.test(n.category_zh)) return 'link';
+    if (/以太网|收发器|集线器|USB 转串口|USB 隔离|USB PD|无线通信|光耦|数字隔离|电平转换|音频编解码/.test(n.category_zh)) return 'link';
     if (n.kind==='mcu_soc' || /微控制器|FPGA|SoC/.test(n.category_zh)) return 'chip';
+    if (/音频功放|半桥驱动|传感器|电流检测|运算放大器|数模转换|逻辑门/.test(n.category_zh)) return 'discrete';
     if (n.kind==='transceiver_ic') return 'link';
     return 'discrete';
   }
@@ -37,10 +62,12 @@
       if (r===hub) continue;
       const {n,type,links} = r;
       const data = links.filter(l => l.e.domain==='data');
-      if (type==='clock') r.side = 'top';
+      const otaRule = matchOtaTopologyRule(n);
+      if (otaRule && otaRule.side && ['top','bottom','left','right'].includes(otaRule.side)) r.side = otaRule.side;
+      else if (type==='clock') r.side = 'top';
       else if (type==='supply' || (!data.length && links.some(l => l.e.domain==='power' && l.sign===1))) r.side = 'bottom';
-      else if (/指示灯|HDMI 接口|USB-A 接口/.test(n.category_zh)) r.side = 'right';
-      else if (/按键|USB-C 接口/.test(n.category_zh)) r.side = 'left';
+      else if (/指示灯|HDMI 接口|USB-A 接口|显示屏接口|音频功放|蜂鸣器/.test(n.category_zh)) r.side = 'right';
+      else if (/按键|USB-C 接口|电源接口|电池座|麦克风|传感器/.test(n.category_zh)) r.side = 'left';
       else {
         const near = data.filter(l => l.other.distance<r.distance);
         const inherited = near.find(l => ['left','right'].includes(l.other.side));

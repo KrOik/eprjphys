@@ -570,11 +570,24 @@ def test_svn_lock_conflict_expiry_force_and_stale_base(tmp_path: Path) -> None:
     )
     assert c2["parent_ids"] == [c1["commit_id"]]
 
-    # Now HEAD moved to c2, so Alice's old lock (still pinned to c1) detects stale base!
+    # After Alice's own commit, her active lock automatically advances its base_sha256 to c2
+    # so she can continue committing under the same lock without releasing/re-acquiring (BUG-07).
+    verified_lock = repo.verify_lock_for_write(
+        "main_board.epro2", "alice", lock_token=lock_a["lock_id"]
+    )
+    assert verified_lock is not None
+    assert verified_lock["base_sha256"] == c2["source_sha256"]
+
+    # Supplying an outdated base_sha256 (c1) against the updated lock (c2) still raises StaleBaseError.
     with pytest.raises(StaleBaseError) as stale_exc:
-        repo.verify_lock_for_write("main_board.epro2", "alice", lock_token=lock_a["lock_id"])
-    assert stale_exc.value.expected_sha256 == c1["source_sha256"]
-    assert stale_exc.value.actual_sha256 == c2["source_sha256"]
+        repo.verify_lock_for_write(
+            "main_board.epro2",
+            "alice",
+            base_sha256=c1["source_sha256"],
+            lock_token=lock_a["lock_id"],
+        )
+    assert stale_exc.value.expected_sha256 == c2["source_sha256"]
+    assert stale_exc.value.actual_sha256 == c1["source_sha256"]
 
     # Force-steal by Bob succeeds and records stolen_from.
     lock_b = repo.acquire_lock(

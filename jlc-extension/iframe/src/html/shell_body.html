@@ -16,7 +16,7 @@
         <span class="eds-rail-label">审查</span>
         <span class="eds-rail-badge" id="railBadgeReview"></span>
       </button>
-      <button class="eds-rail-item" type="button" role="tab" aria-selected="false" data-ws="signoff" title="签核门禁（Alt+3）" aria-label="签核门禁">
+      <button class="eds-rail-item" type="button" role="tab" aria-selected="false" data-ws="signoff" title="硬件签核（Alt+3）" aria-label="硬件签核">
         <span class="eds-rail-icon" aria-hidden="true">
           <svg viewBox="0 0 16 16"><path d="M8 1.5l5.5 2.2v4.3c0 3.3-2.3 5.5-5.5 6.5-3.2-1-5.5-3.2-5.5-6.5V3.7L8 1.5z"/><path d="M5.5 8l1.7 1.7L10.7 6"/></svg>
         </span>
@@ -51,6 +51,20 @@
         </span>
         <span class="eds-rail-label">拓扑</span>
         <span class="eds-rail-badge" id="railBadgeTopology"></span>
+      </button>
+      <button class="eds-rail-item" id="btnRailSilkscreen" type="button" aria-pressed="false" title="合规认证与丝印标识（Alt+8）" aria-label="合规认证与丝印标识">
+        <span class="eds-rail-icon" aria-hidden="true">
+          <svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M5 7h2.5M5 9.5h6M10 6.5l1 1 2-2"/></svg>
+        </span>
+        <span class="eds-rail-label">丝印</span>
+        <span class="eds-rail-badge" id="railBadgeSilkscreen"></span>
+      </button>
+      <button class="eds-rail-item" id="btnRailFilter" type="button" aria-pressed="false" title="滤波计算与端口 ESD 防护（Alt+9）" aria-label="滤波与端口防护">
+        <span class="eds-rail-icon" aria-hidden="true">
+          <svg viewBox="0 0 16 16"><path d="M1.5 11.5h3l2-7 3 7h5"/><path d="M10.5 3.5l3 1v2.2c0 1.6-1.1 2.8-3 3.4-1.9-.6-3-1.8-3-3.4V4.5l3-1z"/></svg>
+        </span>
+        <span class="eds-rail-label">端口</span>
+        <span class="eds-rail-badge" id="railBadgeFilter"></span>
       </button>
     </div>
     <div class="eds-rail-foot">
@@ -126,7 +140,7 @@
 @@include html/ws_physics.html
         </section>
         <section class="eds-ws-panel" id="wsPanelReview" data-ws="review" aria-label="设计审查工作空间"></section>
-        <section class="eds-ws-panel" id="wsPanelSignoff" data-ws="signoff" aria-label="签核门禁工作空间"></section>
+        <section class="eds-ws-panel" id="wsPanelSignoff" data-ws="signoff" aria-label="硬件签核工作空间"></section>
         <section class="eds-ws-panel" id="wsPanelVersions" data-ws="versions" aria-label="版本管理工作空间"></section>
         <section class="eds-ws-panel" id="wsPanelAnalytics" data-ws="analytics" aria-label="质量趋势工作空间"></section>
       </div>
@@ -135,7 +149,10 @@
     <!-- Zone 4: Collapsible Right Inspector (320px / 360px wide, auto-collapses <960px) -->
     <aside class="eds-inspector" id="edsInspector" aria-label="对象检查器">
       <button type="button" class="eds-inspector-handle" id="btnInspectorExpand" title="展开检查器" aria-label="展开检查器">
-        <span>‹ 检查器</span>
+        <span class="eds-inspector-handle-icon" aria-hidden="true">
+          <svg viewBox="0 0 16 16"><path d="M10.25 3.5L5.75 8l4.5 4.5"/></svg>
+        </span>
+        <span class="eds-inspector-handle-label">检查器</span>
       </button>
       <div class="eds-inspector-inner">
         <div class="eds-inspector-head">
@@ -149,15 +166,30 @@
     <!-- Independent Full-Width Copper GND Return & Noise Scan Workbench -->
 @@include html/gnd_workbench.html
 @@include html/topology_workbench.html
+@@include html/silkscreen_workbench.html
+@@include html/filter_workbench.html
   </div>
 
   <!-- Zone 5: Bottom StatusBar (22px, Meta 11px only) -->
   <footer class="eds-statusbar" id="edsStatusBar" aria-label="系统运行状态">
     <span id="connPill" class="pill">引擎未检测</span>
+    <span id="buildChannelPill" class="pill warn" style="display:none" title="当前为未通过官方发布签名校验的开发构建（-dev）">DEV</span>
     <span class="v-sep v-sep-sm" aria-hidden="true"></span>
     <span id="serverCacheInfo">缓存: --</span>
+    <span id="edsComputeHudSep" class="v-sep v-sep-sm" aria-hidden="true" style="display:none"></span>
+    <span id="edsComputeHud" class="eds-status-compute" role="status" aria-live="polite" style="display:none">
+      <span class="eds-loader-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span id="edsComputeHudText">正在计算…</span>
+    </span>
+    <button id="perfModeStatusPill" class="pill eds-perf-status-pill" type="button" style="display:none" title="大型工程性能模式与暂缓求解状态"></button>
     <span class="spacer"></span>
-    <button id="btnOpenSettings" class="eds-status-btn" type="button" title="连接工程、引擎地址与界面主题设置">设置</button>
+    <span class="eds-ui-zoom" role="group" aria-label="界面缩放" style="display:inline-flex;align-items:center;gap:2px;margin-right:var(--sp-1);">
+      <button id="btnUiZoomOut" class="eds-status-btn" type="button" title="缩小界面（Ctrl+-）" aria-label="缩小界面">−</button>
+      <button id="btnUiZoomReset" class="eds-status-btn mono" type="button" title="重置界面缩放至 100%（Ctrl+0）" aria-label="重置界面缩放">100%</button>
+      <button id="btnUiZoomIn" class="eds-status-btn" type="button" title="放大界面（Ctrl++）" aria-label="放大界面">+</button>
+    </span>
+    <span class="v-sep v-sep-sm" aria-hidden="true"></span>
+    <button id="btnOpenSettings" class="eds-status-btn" type="button" title="连接工程、求解器引擎端口与界面主题设置">设置</button>
   </footer>
 </div>
 
@@ -165,35 +197,67 @@
 <div class="eds-drawer-backdrop" id="edsConnectBackdrop" role="dialog" aria-modal="true" aria-labelledby="edsConnectTitle">
   <div class="eds-drawer">
     <div class="eds-drawer-head">
-      <h2 id="edsConnectTitle">连接工程与本地引擎</h2>
+      <h2 id="edsConnectTitle">连接工程与求解器引擎</h2>
       <button type="button" class="btn btn-xs btn-ghost" id="btnCloseConnectDrawer" aria-label="关闭">✕</button>
     </div>
     <div class="eds-drawer-body">
+      <div class="eds-form-row" id="cfgBuildTrustRow" style="padding:var(--sp-2);border:1px solid var(--border-control);border-radius:var(--radius);">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:var(--sp-1);">
+          <strong>版本与发布签名</strong>
+          <span id="cfgBuildChannelBadge" class="pill warn">开发构建 (DEV)</span>
+        </div>
+        <div id="cfgBuildVersionText" class="mono" style="font-size:var(--fs-meta);">v0.4.0-dev</div>
+        <span class="eds-form-hint" id="cfgBuildTrustDetail">未通过官方发布密钥签名校验，当前强制标记为开发构建（-dev）。</span>
+      </div>
       <p id="cfgWorkspaceModeHint">读取 PCB 后自动绑定工程。</p>
       <details class="eds-tech-details" data-eds-tech>
         <summary>手动指定工程目录与板文件</summary>
         <div class="eds-tech-details-body">
+          <div style="display:flex;gap:var(--sp-1);align-items:center;margin-bottom:var(--sp-2);">
+            <button type="button" class="btn btn-xs" id="btnTogglePathLock" aria-pressed="false" title="解锁后才可手动修改工程目录与板文件">解锁手动修改</button>
+            <button type="button" class="btn btn-xs btn-ghost" id="btnResetPathDefault" title="恢复默认自动绑定" aria-label="恢复默认自动绑定" style="display:inline-flex;align-items:center;gap:4px;">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a5 5 0 1 0 1.4-3.5L3 6"/><path d="M3 2.5V6h3.5"/></svg>
+              <span>恢复默认</span>
+            </button>
+          </div>
       <div class="eds-form-row">
         <label for="cfgRepoRoot">工程目录</label>
-        <input id="cfgRepoRoot" type="text" placeholder="例如 . 或本地工程文件夹路径" spellcheck="false" />
+        <div style="display:flex;gap:var(--sp-1);align-items:center;">
+          <input id="cfgRepoRoot" class="eds-path-masked" type="text" readonly placeholder="例如 . 或本地工程文件夹路径" title="默认遮罩保护，点击右侧眼睛图标查看明文" spellcheck="false" style="flex:1;" />
+          <button type="button" class="btn btn-xs btn-ghost" id="btnToggleRepoMask" aria-pressed="false" title="显示或隐藏工程目录明文" aria-label="显示或隐藏工程目录明文">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.4-4 6.5-4 6.5 4 6.5 4-2.4 4-6.5 4-6.5-4-6.5-4z"/><circle cx="8" cy="8" r="1.8"/></svg>
+          </button>
+          <button type="button" class="btn btn-xs btn-ghost" id="btnResetRepoPath" title="恢复默认工程目录" aria-label="恢复默认工程目录">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a5 5 0 1 0 1.4-3.5L3 6"/><path d="M3 2.5V6h3.5"/></svg>
+          </button>
+        </div>
       </div>
       <div class="eds-form-row">
         <label for="cfgBoardPath">板文件</label>
-        <input id="cfgBoardPath" type="text" placeholder="例如 board.eprj3 或相对工程目录的路径" spellcheck="false" />
+        <div style="display:flex;gap:var(--sp-1);align-items:center;">
+          <input id="cfgBoardPath" class="eds-path-masked" type="text" readonly placeholder="例如 board.eprj3 或相对工程目录的路径" title="默认遮罩保护，点击右侧眼睛图标查看明文" spellcheck="false" style="flex:1;" />
+          <button type="button" class="btn btn-xs btn-ghost" id="btnToggleBoardMask" aria-pressed="false" title="显示或隐藏板文件明文" aria-label="显示或隐藏板文件明文">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.4-4 6.5-4 6.5 4 6.5 4-2.4 4-6.5 4-6.5-4-6.5-4z"/><circle cx="8" cy="8" r="1.8"/></svg>
+          </button>
+          <button type="button" class="btn btn-xs btn-ghost" id="btnResetBoardPath" title="恢复默认板文件" aria-label="恢复默认板文件">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a5 5 0 1 0 1.4-3.5L3 6"/><path d="M3 2.5V6h3.5"/></svg>
+          </button>
+        </div>
       </div>
         </div>
       </details>
       <div class="eds-form-row">
         <label for="cfgOwner">协作者标识</label>
-        <input id="cfgOwner" type="text" placeholder="例如 engineer" spellcheck="false" />
-        <span class="eds-form-hint">用于二进制文件加锁与快照提交署名。</span>
+        <input id="cfgOwner" type="text" placeholder="默认自动读取当前客编/账号" spellcheck="false" />
+        <span class="eds-form-hint">用于二进制文件加锁与快照提交署名（默认自动读取当前客编/账号）。</span>
       </div>
       <div class="eds-form-row">
-        <label for="bridgeUrl">本地求解引擎地址</label>
+        <label for="bridgeUrl">求解器引擎端口</label>
         <div style="display:flex;gap:var(--sp-1);align-items:center;">
-          <input id="bridgeUrl" type="text" value="http://127.0.0.1:49620" spellcheck="false" style="flex:1;" title="仅支持本机回环地址" />
+          <input id="bridgeUrl" type="text" value="http://127.0.0.1:49620" placeholder="http://127.0.0.1:49620 或 http(s)://host:port" spellcheck="false" style="flex:1;" title="支持本机 127.0.0.1:49620 或远程 http(s)://host:port 求解器引擎地址" />
           <button id="btnCheck" class="btn" type="button">检测服务</button>
         </div>
+        <span class="eds-form-hint">默认本机回环（数据不离机）；填写外部/第三方地址需二次确认，仅本次会话有效且暂停自动上传。</span>
       </div>
       <div class="eds-form-row">
         <label for="cfgThemeMode">界面主题</label>
@@ -204,30 +268,82 @@
         </select>
       </div>
       <div class="eds-form-row">
-        <label for="cfgAutoAnalyze">自动检查</label>
+        <label for="cfgAutoAnalyze">自动检查与热重载</label>
         <label style="display:flex;gap:var(--sp-1);align-items:center;">
           <input id="cfgAutoAnalyze" type="checkbox" checked />
           <span>打开面板或切换 PCB 时自动运行检查</span>
         </label>
-        <span class="eds-form-hint">默认开启：打开面板或切换 PCB 时自动同步工程并运行预检。</span>
+        <label style="display:flex;gap:var(--sp-1);align-items:center;margin-top:4px;">
+          <input id="cfgAutoHotReload" type="checkbox" checked />
+          <span>修改规则后自动热重载当前视图</span>
+        </label>
+        <span class="eds-form-hint">默认开启：修改设计规则、版图阈值、项目签核或电源意图后，自动重算当前工作区并在切换标签时刷新后台视图。</span>
       </div>
       <div class="eds-form-row">
-        <strong>隐私与遥测</strong>
-        <label><input id="cfgTelemetry" type="checkbox" /> 匿名使用遥测</label>
-        <span id="cfgTelemetryStatus" role="status"></span>
-        <span class="eds-form-hint">仅采集匿名随机实例标识、界面交互与耗时分桶，不采集板卡名称、网络名、位号或本地目录。更改立即生效。</span>
+        <label for="cfgBridgeTimeoutSec">求解请求超时 (秒)</label>
+        <input id="cfgBridgeTimeoutSec" type="number" min="15" max="600" step="15" value="120" style="width:110px;" />
+        <span class="eds-form-hint">单次物理求解或签核 HTTP 请求的等待上限（15–600 秒，默认 120 秒）。</span>
       </div>
-      <div class="eds-form-group">
-        <label><input type="checkbox" id="rotateVaultKey" /> 同时轮换本地安全密钥</label>
-        <button type="button" class="btn" id="btnClearVault">清除安全缓存与托管副本</button>
-        <span class="eds-form-hint">将删除当前密钥在此引擎上的全部托管版本。轮换后将无法用新密钥打开其他引擎上的旧副本。</span>
+      <div class="eds-form-row" id="cfgPerfModeRow">
+        <label for="cfgPerfModeEnabled">性能模式</label>
+        <label style="display:flex;gap:var(--sp-1);align-items:center;">
+          <input id="cfgPerfModeEnabled" type="checkbox" />
+          <span>开启性能模式（默认关闭）</span>
+        </label>
+        <span class="eds-form-hint">作用：解除大型工程的网格自动粗化、全电源轨与跨分割扫描截断，以原生精度执行全量求解。架构：采用固定稀疏槽位组装、多层预条件子复用、多核向量化并行光栅化及常驻进程池共享内存零拷贝调度，充分调动主机算力与内存配额。加速效果：同等精度下核心计算实测提速约 2–4 倍，同板卡跨请求网格复用近乎零耗时。</span>
+      </div>
+      <div class="eds-form-row" id="cfgWatermarkSection">
+        <strong>隐式水印</strong>
+        <label><input id="cfgWatermarkEnabled" type="checkbox" /> 嵌入隐式水印</label>
+        <span id="cfgWatermarkStatus" role="status"></span>
+        <span class="eds-form-hint" id="cfgWatermarkHint">默认关闭。开启后将实时生效于剪贴板、导出文件与画布覆盖层。</span>
+        <div id="cfgWatermarkFields" style="display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-1);margin-top:var(--sp-1);">
+          <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
+            <span>构建标识</span>
+            <input id="cfgWmBuild" type="text" placeholder="默认当前构建" spellcheck="false" disabled />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
+            <span>分发渠道</span>
+            <input id="cfgWmChannel" type="text" placeholder="例如 internal / release" spellcheck="false" disabled />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
+            <span>作者署名</span>
+            <input id="cfgWmAuthor" type="text" placeholder="例如 engineer" spellcheck="false" disabled />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
+            <span>工程标识</span>
+            <input id="cfgWmProject" type="text" placeholder="例如 rev-a" spellcheck="false" disabled />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);grid-column:1 / -1;">
+            <span>自定义载荷</span>
+            <input id="cfgWmCustom" type="text" placeholder="可选附加编码信息" spellcheck="false" disabled />
+          </label>
+        </div>
+      </div>
+      <div class="eds-form-row">
+        <strong>本地缓存</strong>
+        <div style="display:flex;flex-wrap:wrap;gap:var(--sp-2);align-items:center;margin:4px 0;">
+          <label style="display:inline-flex;gap:4px;align-items:center;font-size:var(--fs-meta);">
+            <input id="cfgClearBoards" type="checkbox" checked />
+            <span>含板卡缓存</span>
+          </label>
+          <label style="display:inline-flex;gap:4px;align-items:center;font-size:var(--fs-meta);">
+            <input id="cfgClearWorkspaces" type="checkbox" checked />
+            <span>含临时工作区</span>
+          </label>
+        </div>
+        <div>
+          <button type="button" class="btn" id="btnClearVault">清理本地缓存</button>
+        </div>
+        <span class="eds-form-hint">清理当前引擎的缓存与托管副本，不影响原始工程文件。</span>
       </div>
       <details class="eds-tech-details" data-eds-tech>
         <summary>技术详情</summary>
         <div class="eds-tech-details-body">
           <div>参数映射：工程目录 → repo_root · 板文件 → board_path · 锁租期 → TTL</div>
-          <div id="cfgTechSummary">引擎地址：http://127.0.0.1:49620</div>
+          <div id="cfgTechSummary">求解器引擎端口：http://127.0.0.1:49620</div>
           <div>构建标识：<span id="buildStampBadge" class="mono"></span></div>
+          <div>签名指纹：<span id="buildAttestationBadge" class="mono">--</span></div>
         </div>
       </details>
     </div>
@@ -240,4 +356,52 @@
     </div>
   </div>
 </div>
+<!-- Reusable Secondary Confirmation Modal for Settings Actions -->
+<div class="eds-drawer-backdrop" id="edsConfirmBackdrop" role="alertdialog" aria-modal="true" aria-labelledby="edsConfirmTitle" aria-describedby="edsConfirmBody" style="z-index:1200;align-items:center;justify-content:center;">
+  <div class="eds-drawer" style="width:min(420px,92vw);height:auto;max-height:80vh;border-radius:var(--radius);border:1px solid var(--border-control);">
+    <div class="eds-drawer-head">
+      <h2 id="edsConfirmTitle">确认操作</h2>
+      <button type="button" class="btn btn-xs btn-ghost" id="btnCloseConfirmModal" aria-label="关闭">✕</button>
+    </div>
+    <div class="eds-drawer-body" style="padding:var(--sp-3);">
+      <p id="edsConfirmBody" style="margin:0;font-size:var(--fs-body);line-height:var(--lh-body);color:var(--text-primary);white-space:pre-line;"></p>
+    </div>
+    <div class="eds-drawer-foot">
+      <span class="spacer"></span>
+      <button type="button" class="btn" id="btnConfirmCancel">取消</button>
+      <button type="button" class="btn btn-primary" id="btnConfirmOk">确认</button>
+    </div>
+  </div>
+</div>
+<!-- Large Project Secondary Confirmation Modal (strict two-option native top-layer dialog) -->
+<dialog id="edsPerfConfirmDialog" class="eds-perf-dialog" aria-labelledby="edsPerfConfirmTitle" aria-describedby="edsPerfConfirmDesc">
+  <div class="eds-perf-dialog-head">
+    <div class="eds-perf-dialog-title-wrap">
+      <span class="eds-perf-warn-badge" aria-hidden="true">!</span>
+      <h2 id="edsPerfConfirmTitle" class="eds-perf-dialog-title">检测到大型工程 · 请确认求解模式</h2>
+    </div>
+    <button type="button" class="btn btn-xs btn-ghost" id="btnPerfDialogClose" aria-label="关闭并暂缓求解" title="关闭并暂缓求解 (Esc)">✕</button>
+  </div>
+  <div class="eds-perf-dialog-body">
+    <p id="edsPerfConfirmDesc" class="eds-perf-dialog-desc"></p>
+    <div class="eds-perf-card">
+      <div class="eds-perf-card-title">工程规模与触发原因</div>
+      <div class="eds-perf-metrics" id="edsPerfMetricsGrid"></div>
+      <ul class="eds-perf-reasons" id="edsPerfReasonsList"></ul>
+    </div>
+    <div class="eds-perf-card eds-perf-card-mode">
+      <div class="eds-perf-card-title">性能模式说明</div>
+      <p class="eds-perf-mode-text" id="edsPerfHostProfileText">
+        开启后将充分调动本机多核线程与内存配额，通过固定稀疏槽位、预条件子复用、并行光栅化与常驻进程池解除网格自动粗化与扫描截断，执行全量求解（同等精度实测提速约 2–4 倍）。
+      </p>
+      <p class="eds-perf-mode-hint">
+        求解期间系统 CPU 占用与风扇转速将显著升高；若当前正在编辑原理图或 PCB，建议先选择「暂缓求解」，准备好后再随时发起。
+      </p>
+    </div>
+  </div>
+  <div class="eds-perf-dialog-foot">
+    <button type="button" class="btn" id="btnPerfDeferSolve">暂缓求解</button>
+    <button type="button" class="btn btn-primary" id="btnPerfConfirm95">开启性能模式</button>
+  </div>
+</dialog>
 @@include html/rules_modal.html

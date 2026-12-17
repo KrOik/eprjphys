@@ -86,6 +86,9 @@ class Via:
     hole_type: str = "through"
     fill_sigma_s_per_m: float = 0
     fill_k_w_per_mk: float = 0
+    # Per-via solder-mask expansion (mm). Negative values tent the via; None
+    # falls back to BoardDesignRules.via_solder_mask_expansion_mm.
+    solder_mask_expansion_mm: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +105,10 @@ class Pad:
     plated: bool = True
     copper_polygons: tuple[CopperPolygon, ...] = ()
     drill_outline_mm: tuple[Point2D, ...] = ()
+    # Per-pad mask expansions (mm); None falls back to board rules
+    # (BoardDesignRules.solder_mask_expansion_mm, JLC default 2 mil = 0.0508 mm).
+    solder_mask_expansion_mm: float | None = None
+    paste_mask_expansion_mm: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +136,28 @@ class FootprintGraphic:
 
 
 @dataclass(frozen=True, slots=True)
+class Model3DBinding:
+    """Device 3D model metadata (``3D Model`` / ``3D Model Title`` / ``3D Model Transform``)."""
+
+    uuid: str
+    title: str = ""
+    transform: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class SilkscreenText:
+    """Free silkscreen string; anchor is Y-up mm, ``origin`` is the EDA alignment code."""
+
+    layer: str
+    text: str
+    x_mm: float
+    y_mm: float
+    font_size_mm: float
+    angle_deg: float = 0.0
+    origin: str = "L"
+
+
+@dataclass(frozen=True, slots=True)
 class Component:
     refdes: str
     component_id: str
@@ -146,6 +175,7 @@ class Component:
     # Pin metadata is separate from searchable supplier attributes and physical nets.
     pin_functions: dict[str, str] = field(default_factory=dict, hash=False, repr=False)
     pin_types: dict[str, str] = field(default_factory=dict, hash=False, repr=False)
+    model_3d: Model3DBinding | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,6 +209,11 @@ class BoardDesignRules:
     min_trace_width_mm: float | None = None
     default_trace_width_mm: float | None = None
     source: str = "board"
+    edge_clearance_mm: float | None = None
+    min_annular_ring_mm: float | None = None
+    solder_mask_expansion_mm: float | None = None
+    via_solder_mask_expansion_mm: float | None = None
+    min_track_angle_deg: float | None = None
 
     def to_compact_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"source": self.source}
@@ -191,6 +226,11 @@ class BoardDesignRules:
             "hole_clearance_mm",
             "min_trace_width_mm",
             "default_trace_width_mm",
+            "edge_clearance_mm",
+            "min_annular_ring_mm",
+            "solder_mask_expansion_mm",
+            "via_solder_mask_expansion_mm",
+            "min_track_angle_deg",
         ):
             val = getattr(self, key)
             if val is not None:
@@ -241,6 +281,7 @@ class BoardGeometry:
     net_classes: list[NetClassSpec] = field(default_factory=list)
     variants: list[AssemblyVariantSpec] = field(default_factory=list)
     design_rules: BoardDesignRules | None = None
+    silkscreen_texts: list[SilkscreenText] = field(default_factory=list)
 
     def net_class(self, net: str) -> NetClassSpec | None:
         return next((c for c in self.net_classes if net in c.nets), None)

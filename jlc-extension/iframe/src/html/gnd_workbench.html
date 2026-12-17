@@ -2,7 +2,7 @@
 <section class="gnd-wb-panel" id="gndWorkbenchPanel" aria-label="铜层 GND 地回流与噪声扫描独立面板">
   <!-- Header Bar: Title + Unique Primary Action -->
   <div class="gnd-wb-toolbar">
-    <h1 class="gnd-wb-title">铜层 GND 地回流与噪声扫描台</h1>
+    <h1 class="gnd-wb-title">铜层 GND 地回流与噪声扫描</h1>
     <span class="gnd-wb-model-tag" id="gndModelTag" data-term="model_25d" tabindex="0">2.5D R(f)+jωL+jωC · DC~300 MHz</span>
     <span class="spacer"></span>
     <button type="button" class="btn btn-xs" id="btnGndToggleConsole" title="折叠或展开左侧端口与试算控制台，让曲线区占满整屏">收起控制台</button>
@@ -52,6 +52,22 @@
     <span class="spacer"></span>
     <span class="field-label mono" id="gndMeshInfo">等待读取 PCB</span>
   </div>
+  <details id="gndAdvSolverDrawer" style="padding:2px 10px 4px;font-size:var(--fs-meta);border-bottom:1px solid var(--border-subtle);background:var(--bg-recessed);">
+    <summary style="cursor:pointer;color:var(--text-secondary);">高级交流求解参数</summary>
+    <div style="display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:4px 0;">
+      <label class="field-group"><span>起始频率</span><input id="gndAdvFminHz" class="num-input" type="number" step="any" min="1" placeholder="10000" style="width:72px;" /><span>Hz</span></label>
+      <label class="field-group"><span>自定义终止频率</span><input id="gndAdvFmaxHz" class="num-input" type="number" step="any" min="1000" placeholder="沿用下拉" style="width:84px;" /><span>Hz</span></label>
+      <label class="field-group"><span>频点数</span><input id="gndAdvNPoints" class="num-input" type="number" step="1" min="5" max="201" placeholder="自动" style="width:52px;" /></label>
+      <label class="field-group"><span>自定义网格</span><input id="gndAdvDxMm" class="num-input" type="number" step="0.1" min="0.2" max="10" placeholder="沿用下拉" style="width:62px;" /><span>mm</span></label>
+      <label class="field-group"><span>环境温度</span><input id="gndAdvAmbientTempC" class="num-input" type="number" step="1" min="-40" max="150" placeholder="规则默认" style="width:58px;" /><span>°C</span></label>
+      <label class="field-group"><span>反焊盘净空</span><input id="gndAdvAntipadClearanceMm" class="num-input" type="number" step="0.05" min="0" max="5" placeholder="规则默认" style="width:58px;" /><span>mm</span></label>
+      <label class="field-group"><span>扫频求解器</span><select id="gndAdvSweepSolver" class="gnd-wb-select" aria-label="扫频求解器"><option value="auto" selected>自动</option><option value="direct">直接稀疏 LU</option><option value="iterative">迭代法</option></select></label>
+      <label class="check-wrap"><input id="chkGndAdvIncludeDc" type="checkbox" checked /><span>含 DC 频点</span></label>
+      <label class="check-wrap"><input id="chkGndAdvSkinEffect" type="checkbox" checked /><span>趋肤效应</span></label>
+      <label class="check-wrap"><input id="chkGndAdvInductance" type="checkbox" checked /><span>计入电感 jωL</span></label>
+      <label class="check-wrap"><input id="chkGndAdvSubtractAntipads" type="checkbox" checked /><span>扣除异网过孔反焊盘</span></label>
+    </div>
+  </details>
 
   <!-- 4 Compact MetricAtom KPI Cards -->
   <div class="gnd-wb-kpis" id="gndKpiStrip">
@@ -105,6 +121,8 @@
                 <label title="按当前量程每隔 1/8 绘制等值线"><input type="checkbox" id="chkGndContours" title="按当前量程每隔 1/8 绘制等值线" />等值线</label>
                 <label title="显示铜层过孔与入孔/出孔电流方向"><input type="checkbox" id="chkGndVias" checked />过孔</label>
                 <label title="显示攻击源、敏感端与 0 V 参考锚点标注"><input type="checkbox" id="chkGndPins" checked />端口</label>
+                <label title="以低对比度细线按需叠加本层异网参考走线"><input type="checkbox" id="chkGndRefTraces" />参考走线</label>
+                <label title="按缩放级别叠加本层主要器件简化外框（隐藏繁杂丝印）"><input type="checkbox" id="chkGndCompOutlines" />器件轮廓</label>
               </div>
             </div>
           </section>
@@ -142,8 +160,8 @@
             <button type="button" data-field-view="after" aria-pressed="false" disabled title="查看试算修改后的回流场分布">改后</button>
             <button type="button" data-term="delta_j" data-field-view="delta" aria-pressed="false" disabled title="改后幅值减改前幅值，矢量、流线和过孔显示改后电流">Δ|J|</button>
           </div>
-          <button id="btnGndPlaceVia" type="button" aria-pressed="false" title="点击铜面试算一个通孔，孔径 0.3 mm，焊盘 0.6 mm，不写入 PCB">加孔</button>
-          <button id="btnGndFit" type="button" title="双击画布也可复位">适配</button>
+          <button id="btnGndPlaceVia" type="button" aria-pressed="false" title="在铜皮上点击放置虚拟地过孔，对比加孔前后的回流电流密度与阻抗变化（仅试算，不修改原 PCB）">虚拟加孔试算</button>
+          <button id="btnGndFit" type="button" title="双击画布也可复位">适配视图</button>
           <button id="btnGndExpand" type="button" aria-expanded="false" title="展开全屏回流场图或返回四组联动曲线">展开场图</button>
         </div>
         <div class="gnd-plot-window">
@@ -153,9 +171,20 @@
             <span id="gndScaleType"></span>
           </div>
           <div class="gnd-map-canvas-wrap">
-            <canvas id="gndFieldCanvas" aria-label="回流场，滚轮缩放、拖拽平移、点击过孔查看分流"></canvas>
-            <output id="gndProbe" hidden></output>
-            <div id="gndViaInfo" hidden></div>
+            <div class="gnd-trial-bar" id="gndTrialBar" hidden>
+              <span class="gnd-trial-hint" id="gndTrialHint">试算模式：在下方铜皮上点击放置虚拟地过孔（已放 0 颗，不改原板）</span>
+              <span class="gnd-trial-actions">
+                <button type="button" id="btnGndTrialRun" class="btn btn-xs btn-primary" disabled>运行加孔对比</button>
+                <button type="button" id="btnGndTrialUndo" class="btn btn-xs" disabled>撤销</button>
+                <button type="button" id="btnGndTrialClear" class="btn btn-xs" disabled>清空</button>
+                <button type="button" id="btnGndTrialExit" class="btn btn-xs btn-ghost">退出试算</button>
+              </span>
+            </div>
+            <div class="gnd-map-canvas-inner">
+              <canvas id="gndFieldCanvas" aria-label="回流场，滚轮缩放、拖拽平移、点击过孔查看分流"></canvas>
+              <output id="gndProbe" hidden></output>
+              <div id="gndViaInfo" hidden></div>
+            </div>
           </div>
         </div>
         <div class="gnd-map-foot">

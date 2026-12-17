@@ -319,7 +319,7 @@ class OtaBundleStore:
         code: str | bytes,
         *,
         abi: int = OTA_ABI_VERSION,
-        version: str = "0.1.0",
+        version: str = "0.4.0",
         build_stamp: str | None = None,
         precheck: Callable[[bytes], Any] | None = None,
     ) -> dict[str, Any]:
@@ -344,7 +344,7 @@ class OtaBundleStore:
             "abi": abi,
             "sha256": sha256,
             "bytes": len(raw),
-            "version": str(version).strip() or "0.1.0",
+            "version": str(version).strip() or "0.4.0",
             "url": f"/ota/bundles/{sha256}.js",
             "published_at": _utc_iso_now(),
         }
@@ -410,7 +410,7 @@ class OtaBundleStore:
                 "abi": self._allowed_abi,
                 "sha256": target_sha256,
                 "bytes": len(raw),
-                "version": str(resolved_version or "0.1.0"),
+                "version": str(resolved_version or "0.4.0"),
                 "url": f"/ota/bundles/{target_sha256}.js",
                 "published_at": _utc_iso_now(),
                 "rolled_back": True,

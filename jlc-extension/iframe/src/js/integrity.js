@@ -96,7 +96,8 @@
       const ui={probe:0,source:0,victim:0,state:'high',bw:data.bandwidth,field:'e_v_m',segment:0};
       const render=()=>{
         const p=data.profiles[ui.probe],b=data.budgets[ui.probe]?.[ui.bw],dc=data.dc;
-        const sources=data.noise?.sources||[],source=sources[ui.source],victim=source?.victims[ui.victim];
+        const showNoise = data.action === 'crosstalk' || (!p && !b && !dc && Array.isArray(data.noise?.sources) && data.noise.sources.length > 0);
+        const sources=showNoise ? (data.noise?.sources||[]) : [],source=sources[ui.source],victim=source?.victims[ui.victim];
         const wave=victim?.[ui.state][ui.bw],t=p?.transient;
         const tools=[
           data.profiles.length?select('probe','负载',data.profiles.map((q,i)=>[i,q.net+' · '+q.refdes]),ui.probe):'',

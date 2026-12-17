@@ -14,6 +14,10 @@ import sys
 from pathlib import Path
 
 MAX_FILE_BYTES = 2 * 1024 * 1024  # 2 MiB
+ALLOWED_LARGE_FILES: dict[str, int] = {
+    # Intentional single-file compiled JLC EDA Pro iframe bundle (verified by test_build_iframe.py).
+    "jlc-extension/iframe/index.html": 3 * 1024 * 1024,
+}
 
 FORBIDDEN_DIR_PREFIXES = (
     ".local/",
@@ -23,8 +27,18 @@ FORBIDDEN_DIR_PREFIXES = (
     "reports/",
     "experiments/",
     "measurements/",
+    "outputs/",
+    "references/",
     "tmp/",
     "temp/",
+    ".claude/",
+    ".eprjphys/",
+    "ci-artifacts/",
+    "docs/suisuinian/",
+    "docs/local/",
+    "docs/private/",
+    "docs/drafts/",
+    "secrets/",
 )
 
 FORBIDDEN_EXTENSIONS = {
@@ -38,6 +52,11 @@ FORBIDDEN_EXTENSIONS = {
     ".log",
     ".bak",
     ".tmp",
+    ".eext",
+    ".zip",
+    ".db",
+    ".sqlite",
+    ".sqlite3",
     ".s1p",
     ".s2p",
     ".s3p",
@@ -48,8 +67,34 @@ FORBIDDEN_EXTENSIONS = {
     ".s12p",
 }
 
-FORBIDDEN_EDA_EXTS = {".eprj", ".eprj3", ".epcb", ".epcb2", ".esch"}
+FORBIDDEN_SECRET_EXTENSIONS = {
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".jks",
+    ".p8",
+    ".keystore",
+    ".priv",
+    ".asc",
+    ".gpg",
+    ".secret",
+}
+
+FORBIDDEN_EDA_EXTS = {
+    ".eprj",
+    ".eprj3",
+    ".epro2",
+    ".epru",
+    ".epcb",
+    ".epcb2",
+    ".esch",
+    ".kicad_pcb",
+}
 ALLOWED_PUBLIC_FIXTURE_PREFIX = "tests/fixtures/public/"
+ALLOWED_PUBLIC_EDA_FILES = {
+    "src/eprjphys/demo/eprjphys_demo.epro2",
+}
 
 # Patterns assembled from fragments to avoid self-matching this script.
 SENSITIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -60,6 +105,20 @@ SENSITIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Private key block", re.compile(r"BEGIN (?:RSA |EC |OPENSSH )?" + r"PRIVATE KEY")),
     ("Local Windows user path", re.compile(r"[A-Za-z]:[/\\]Users[/\\][A-Za-z0-9._-]+[/\\]")),
     ("Local macOS user path", re.compile(r"/Users/[A-Za-z0-9._-]+/")),
+    ("Local Linux user path", re.compile(r"/home/[A-Za-z0-9._-]+/")),
+    ("Personal QQ email", re.compile(r"[A-Za-z0-9._%+-]+@" + r"qq\.com\b", re.I)),
+    (
+        "Hardcoded API token",
+        re.compile(
+            r"\b(?:"
+            + r"ghp_[A-Za-z0-9]{20,}|"
+            + r"github_pat_[A-Za-z0-9_]{20,}|"
+            + r"sk-[A-Za-z0-9]{20,}|"
+            + r"AKIA[0-9A-Z]{16}|"
+            + r"xox[baprs]-[A-Za-z0-9-]+)\b"
+        ),
+    ),
+    ("Sealed telemetry endpoint blob", re.compile(r"\bepseal1" + r"\.[A-Za-z0-9_-]{10,}")),
     (
         "Private workspace or remote host identifier",
         re.compile(
@@ -78,12 +137,25 @@ SENSITIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 
+# Synthetic path/token fixtures are expected in unit tests that verify redaction.
+TEST_ALLOWED_SENSITIVE_LABELS: frozenset[str] = frozenset(
+    {
+        "Local Linux user path",
+        "Hardcoded API token",
+        "Sealed telemetry endpoint blob",
+    }
+)
+
 TEXT_EXTENSIONS = {
     ".py",
     ".js",
     ".mjs",
     ".cjs",
+    ".ts",
+    ".mts",
+    ".cts",
     ".html",
+    ".css",
     ".md",
     ".txt",
     ".toml",
@@ -94,6 +166,10 @@ TEXT_EXTENSIONS = {
     ".cfg",
     ".sh",
     ".ps1",
+    ".sql",
+    ".conf",
+    ".svg",
+    ".xml",
 }
 
 
@@ -130,12 +206,31 @@ def check_paths(repo_root: Path, rel_paths: list[str]) -> list[str]:
 
         path = repo_root / norm
         suffix = path.suffix.lower()
+        name_low = path.name.lower()
 
-        if suffix in FORBIDDEN_EXTENSIONS or path.name.lower() in {"license.dat", "state.md"}:
+        if (
+            suffix in FORBIDDEN_SECRET_EXTENSIONS
+            or (name_low == ".env" or (name_low.startswith(".env.") and name_low != ".env.example"))
+            or name_low.startswith(("id_rsa", "id_ed25519"))
+            or name_low == "cosign.key"
+        ):
+            violations.append(f"[FORBIDDEN_SECRET] {norm} is a private key, certificate, or secret")
+            continue
+
+        if (
+            suffix in FORBIDDEN_EXTENSIONS
+            or name_low in {"license.dat", "state.md"}
+            or (name_low.startswith("notes") and name_low.endswith(".md"))
+            or name_low.endswith(".local.md")
+        ):
             violations.append(f"[FORBIDDEN_FILE] {norm} is a runtime/private/commercial artifact")
             continue
 
-        if suffix in FORBIDDEN_EDA_EXTS and not low.startswith(ALLOWED_PUBLIC_FIXTURE_PREFIX):
+        if (
+            suffix in FORBIDDEN_EDA_EXTS
+            and not low.startswith(ALLOWED_PUBLIC_FIXTURE_PREFIX)
+            and low not in ALLOWED_PUBLIC_EDA_FILES
+        ):
             violations.append(
                 f"[PRIVATE_EDA] {norm} outside {ALLOWED_PUBLIC_FIXTURE_PREFIX} cannot be committed"
             )
@@ -145,16 +240,21 @@ def check_paths(repo_root: Path, rel_paths: list[str]) -> list[str]:
             continue
 
         size = path.stat().st_size
-        if size > MAX_FILE_BYTES:
+        max_bytes = ALLOWED_LARGE_FILES.get(low, MAX_FILE_BYTES)
+        if size > max_bytes:
             mib = size / (1024 * 1024)
-            violations.append(f"[FILE_TOO_LARGE] {norm} is {mib:.2f} MiB (> 2 MiB)")
+            limit_mib = max_bytes / (1024 * 1024)
+            violations.append(f"[FILE_TOO_LARGE] {norm} is {mib:.2f} MiB (> {limit_mib:.0f} MiB)")
 
         if suffix in TEXT_EXTENSIONS:
             try:
                 content = path.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
+            is_test_file = low.startswith("tests/")
             for label, pattern in SENSITIVE_PATTERNS:
+                if is_test_file and label in TEST_ALLOWED_SENSITIVE_LABELS:
+                    continue
                 if pattern.search(content):
                     violations.append(f"[SENSITIVE_CONTENT] {norm} matched {label}")
 

@@ -16,10 +16,13 @@ Design goals (see ``docs/design/ui-spec.md`` §15):
 
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from eprjphys.core.layout_limits import LAYOUT_LIMITS
+from eprjphys.core.layout_limits import LAYOUT_LIMITS, LayoutLimit
+from eprjphys.core.ota_registry import get_ota_domain
 
 # Grading limits. ``summary.py`` imports these so the numbers shown to the user and the
 # numbers used to grade can never drift apart.
@@ -40,6 +43,88 @@ GND_NOISE_ANALOG_WARN_MV: float = 10.0
 GND_NOISE_ANALOG_ERROR_MV: float = 25.0
 GND_NOISE_DIGITAL_WARN_MV: float = 30.0
 GND_NOISE_DIGITAL_ERROR_MV: float = 60.0
+VIA_TARGET_TEMP_RISE_C: float = 10.0
+MIN_THERMAL_VIA_RISE_C: float = 5.0
+
+
+_THRESHOLD_KEY_ALIASES: dict[str, tuple[str, ...]] = {
+    "drop_warn_pct": ("drop_warn_pct", "dropWarnPct", "ir_drop_warn_pct"),
+    "drop_error_pct": ("drop_error_pct", "dropErrorPct", "ir_drop_error_pct"),
+    "j_warn_a_mm2": ("j_warn_a_mm2", "jWarnAMm2", "current_density_warn_a_mm2"),
+    "j_error_a_mm2": ("j_error_a_mm2", "jErrorAMm2", "current_density_error_a_mm2"),
+    "via_warn_util_pct": ("via_warn_util_pct", "viaWarnUtilPct", "via_load_warn_pct"),
+    "via_error_util_pct": ("via_error_util_pct", "viaErrorUtilPct", "via_load_error_pct"),
+    "via_target_temp_rise_c": ("via_target_temp_rise_c", "viaTargetTempRiseC"),
+    "min_thermal_via_rise_c": ("min_thermal_via_rise_c", "minThermalViaRiseC"),
+    "temp_warn_c": ("temp_warn_c", "tempWarnC"),
+    "temp_error_c": ("temp_error_c", "tempErrorC"),
+    "temp_rise_warn_c": ("temp_rise_warn_c", "tempRiseWarnC"),
+    "temp_rise_error_c": ("temp_rise_error_c", "tempRiseErrorC"),
+    "return_path_error_score": ("return_path_error_score", "returnPathErrorScore"),
+    "gnd_noise_analog_warn_mv": ("gnd_noise_analog_warn_mv", "gndNoiseAnalogWarnMv"),
+    "gnd_noise_analog_error_mv": ("gnd_noise_analog_error_mv", "gndNoiseAnalogErrorMv"),
+    "gnd_noise_digital_warn_mv": ("gnd_noise_digital_warn_mv", "gndNoiseDigitalWarnMv"),
+    "gnd_noise_digital_error_mv": ("gnd_noise_digital_error_mv", "gndNoiseDigitalErrorMv"),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class RuleThresholds:
+    """Dynamic grading thresholds with backward-compatible defaults."""
+
+    drop_warn_pct: float = IR_DROP_WARN_PCT
+    drop_error_pct: float = IR_DROP_ERROR_PCT
+    j_warn_a_mm2: float = CURRENT_DENSITY_WARN_A_MM2
+    j_error_a_mm2: float = CURRENT_DENSITY_ERROR_A_MM2
+    via_warn_util_pct: float = VIA_LOAD_WARN_PCT
+    via_error_util_pct: float = VIA_LOAD_ERROR_PCT
+    via_target_temp_rise_c: float = VIA_TARGET_TEMP_RISE_C
+    min_thermal_via_rise_c: float = MIN_THERMAL_VIA_RISE_C
+    temp_warn_c: float = TEMP_WARN_C
+    temp_error_c: float = TEMP_ERROR_C
+    temp_rise_warn_c: float = TEMP_RISE_WARN_C
+    temp_rise_error_c: float = TEMP_RISE_ERROR_C
+    return_path_error_score: float = RETURN_PATH_ERROR_SCORE
+    gnd_noise_analog_warn_mv: float = GND_NOISE_ANALOG_WARN_MV
+    gnd_noise_analog_error_mv: float = GND_NOISE_ANALOG_ERROR_MV
+    gnd_noise_digital_warn_mv: float = GND_NOISE_DIGITAL_WARN_MV
+    gnd_noise_digital_error_mv: float = GND_NOISE_DIGITAL_ERROR_MV
+
+    @property
+    def via_warn_util_ratio(self) -> float:
+        return self.via_warn_util_pct / 100.0
+
+    @property
+    def via_error_util_ratio(self) -> float:
+        return self.via_error_util_pct / 100.0
+
+    @classmethod
+    def from_overrides(
+        cls,
+        mapping: Mapping[str, Any] | RuleThresholds | None = None,
+    ) -> RuleThresholds:
+        """Build RuleThresholds from OTA defaults plus snake_case/camelCase overrides."""
+        if isinstance(mapping, cls):
+            return mapping
+        kwargs: dict[str, float] = {}
+        ota_thresholds = get_ota_domain("numeric_rules").get("rule_thresholds")
+        for layer in (ota_thresholds, mapping):
+            if not layer:
+                continue
+            for field_name, aliases in _THRESHOLD_KEY_ALIASES.items():
+                for alias in aliases:
+                    if alias in layer and layer[alias] is not None:
+                        raw = layer[alias]
+                        if isinstance(raw, bool):
+                            continue
+                        val = float(raw)
+                        if math.isfinite(val) and val > 0.0:
+                            kwargs[field_name] = val
+                        break
+        return cls(**kwargs)
+
+    def to_dict(self) -> dict[str, float]:
+        return asdict(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -345,6 +430,32 @@ _LAYOUT_RULES = (
         "快速变化的电压会干扰附近器件，可能让晶振起振困难或让基准电压波动。",
         "叠加显示器件所在层与相邻层，把干扰走线移到器件投影范围以外并留出净距。",
     ),
+    _layout(
+        "BATTERY_B_MINUS_DIRECT_GND_SHORT",
+        "电池负极 B- 直接与系统 GND 共地/短接风险",
+        "B- 直连系统地处数",
+        "电池负极 B- 直接与板卡系统 GND 共地会旁路锂电保护芯片（如 DW01/XB 等）的"
+        "过放/过流/短路保护，接入外部端口或排针时存在短路与反灌风险。",
+        "断开 B- 与系统 GND 的直连，使电池负极 B- 经保护管或采样电阻后再接入系统 GND。",
+    ),
+    _layout(
+        "EXTERNAL_PORT_MISSING_ESD_PROTECTION",
+        "外部端口/排针缺少 ESD/TVS 防护",
+        "未防护接口信号线数",
+        "外部接口或排针信号线直接暴露在板边，缺少 ESD/TVS 二极管或串联限流保护时"
+        "容易在插拔静电放电中击穿芯片引脚。",
+        "在接口 2 mm 以内就近增加低寄生电容 TVS/ESD 阵列，并在「滤波防护」选型器中"
+        "生成选型搜索关键词。",
+    ),
+    _layout(
+        "EXTERNAL_HEADER_UNPROTECTED_POWER",
+        "外部排针直出电源轨缺少过流/防反接保护",
+        "直出未保护电源轨数",
+        "外部排针直接引出电源轨且缺少保险丝、自恢复 PTC、防反接二极管或限流开关时，"
+        "外部误短接或反接可能拉塌系统供电或烧毁走线。",
+        "在电源支路靠近排针处串联自恢复保险丝（PTC）、防反接二极管或限流开关芯片，"
+        "并在丝印上标注极性。",
+    ),
     RuleInfo(
         "GATE_MAX_LAYOUT_FINDINGS",
         "布局风险超出允许数量",
@@ -403,42 +514,685 @@ _SIGNOFF_RULES: tuple[RuleInfo, ...] = (
     RuleInfo("GATE_MAX_TEMP_RISE_C", "温升超出预算", "签核", unit="°C",
              why="电源网络最高温升超过了签核方案设定的上限。",
              fix_hint="在物理空间打开温度视图，扩大发热区域铺铜并加散热过孔。"),
-    RuleInfo("CONSTRAINT_BOARD_SIZE_WIDTH", "板宽超限", "签核", unit="mm",
-             why="板子宽度超过了约束中允许的最大值，可能装不进外壳。",
-             fix_hint="缩小板框，或与结构工程师确认尺寸约束。"),
-    RuleInfo("CONSTRAINT_BOARD_SIZE_HEIGHT", "板高超限", "签核", unit="mm",
-             why="板子高度超过了约束中允许的最大值，可能装不进外壳。",
-             fix_hint="缩小板框，或与结构工程师确认尺寸约束。"),
-    RuleInfo("CONSTRAINT_EDGE_CLEARANCE", "离板边太近", "签核", unit="mm",
-             why="铜皮或器件离板边太近，分板时可能被切到。",
-             fix_hint="把靠近板边的对象向内移动到约束距离以内。"),
-    RuleInfo("CONSTRAINT_MIN_TRACE_WIDTH", "走线过细", "签核", unit="mm",
-             why="走线宽度低于约束中的最小线宽，可能超出工厂工艺能力或载流不足。",
-             fix_hint="把这段走线加宽到最小线宽以上。",
-             aliases=("DRC_MIN_TRACE_WIDTH",)),
-    RuleInfo("CONSTRAINT_MIN_VIA_COUNT", "过孔数量不足", "签核",
-             why="该网络的过孔数量少于约束要求，载流或散热可能不足。",
-             fix_hint="在该网络上补充过孔。"),
-    RuleInfo("CONSTRAINT_KEEPOUT_OVERLAP", "进入禁止区域", "签核",
-             why="铜皮或走线进入了禁止布线区域。",
-             fix_hint="把相关对象移出禁止区域。"),
-    RuleInfo("CONSTRAINT_REQUIRED_BOM_FIELD", "BOM 字段缺失", "签核",
-             why="缺少约束要求的 BOM 字段。",
-             fix_hint="在器件属性中补全缺失字段。"),
-    RuleInfo("CONSTRAINT_DISALLOWED_DNP_NET", "不贴器件接在禁止网络", "签核",
-             why="标记为不贴的器件连接在不允许的网络上。",
-             fix_hint="确认该器件是否需要贴装，或调整约束。"),
+    RuleInfo(
+        "CONSTRAINT_BOARD_SIZE_WIDTH",
+        "板宽超限",
+        "签核",
+        unit="mm",
+        limit_text="PCB 外框宽度不得超过项目规则设定的最大允许板宽",
+        why=(
+            "板宽超出设定上限会导致装入外壳时发生机械结构干涉、"
+            "超出导轨或测试治具夹持范围，或跨入更高一档的制板打样计价尺寸区间。"
+        ),
+        fix_hint="在嘉立创 EDA 板框层缩小板外形宽度，或在 S4 项目规则中更新最大允许板宽。",
+    ),
+    RuleInfo(
+        "CONSTRAINT_BOARD_SIZE_HEIGHT",
+        "板高超限",
+        "签核",
+        unit="mm",
+        limit_text="PCB 外框高度不得超过项目规则设定的最大允许板高",
+        why=(
+            "板高超出设定上限会导致装入外壳时发生机械结构干涉、"
+            "超出导轨或测试治具夹持范围，或跨入更高一档的制板打样计价尺寸区间。"
+        ),
+        fix_hint="在嘉立创 EDA 板框层缩小板外形高度，或在 S4 项目规则中更新最大允许板高。",
+    ),
+    RuleInfo(
+        "CONSTRAINT_EDGE_CLEARANCE",
+        "离板边太近",
+        "签核",
+        unit="mm",
+        limit_text="走线、过孔、铺铜及普通器件焊盘距板框边缘应不小于设定净空（压边接口焊盘自动豁免）",
+        why=(
+            "数控铣刀分板公差通常要求 0.20–0.30 mm 净空，V-CUT 割槽分板要求 ≥ 0.40 mm 净空；"
+            "铜皮或过孔距板边过近在分板时易产生铜丝毛刺、板边基材分层，"
+            "或造成侧边露铜与金属外壳短接。"
+        ),
+        fix_hint=(
+            "将靠近板边的走线或过孔向板内平移，或内缩铺铜边框并按 Shift+B 重建铺铜；"
+            "也可按实际拼板分板工艺在 S4 项目规则中调整板边最小净空。"
+        ),
+    ),
+    RuleInfo(
+        "CONSTRAINT_MIN_TRACE_WIDTH",
+        "走线过细",
+        "签核",
+        unit="mm",
+        limit_text="铜走线宽度应不小于全局最小线宽或该网络的专属最小线宽",
+        why=(
+            "过细走线在药水蚀刻公差下容易出现侧蚀过窄甚至断线开路；"
+            "电源或地走线偏细还会显著增大直流电阻，引起额外压降与焦耳发热。"
+        ),
+        fix_hint=(
+            "在嘉立创 EDA 中加宽高亮定位的走线段，"
+            "或在 S4 项目规则中调整全局或按网络的最小线宽要求。"
+        ),
+        aliases=("DRC_MIN_TRACE_WIDTH",),
+    ),
+    RuleInfo(
+        "CONSTRAINT_MIN_VIA_COUNT",
+        "过孔数量不足",
+        "签核",
+        unit="个",
+        limit_text="指定网络的过孔总数应不少于项目规则设定的下限",
+        why=(
+            "单个过孔孔壁镀铜厚度通常仅约 20 µm，安全载流能力有限且伴随约 0.5–1 nH 寄生电感；"
+            "并联过孔数量不足会导致局部孔壁过热、层间压降偏大，或削弱地平面的回流缝合效果。"
+        ),
+        fix_hint=(
+            "在大电流引脚附近连接同网络铜皮的位置并联补充缝合过孔，"
+            "或在 S4 项目规则中调整该网络的最少过孔数量。"
+        ),
+    ),
+    RuleInfo(
+        "CONSTRAINT_KEEPOUT_OVERLAP",
+        "进入禁止区域",
+        "签核",
+        unit="mm²",
+        limit_text="受限图元与对应类型禁布区的重叠面积须为 0 mm²",
+        why=(
+            "禁布区用于保障天线射频净空以防频偏失谐、留出高压隔离与爬电开槽距离、"
+            "挖空电感正下方铜皮以避免涡流损耗发热，或预留安装孔与屏蔽罩机械避让空间；"
+            "其中仅勾选禁铺铜的区域只限制覆铜多边形填充，勾选禁布线或禁过孔的区域则分别限制走线与过孔侵入。"
+        ),
+        fix_hint=(
+            "在嘉立创 EDA 中将高亮走线、过孔或焊盘移出禁布区边界，"
+            "或内缩覆铜轮廓后按 Shift+B 重建铺铜；"
+            "若该区域原本仅需避让铺铜，可在 EDA 禁布区属性中调整禁止对象勾选项，"
+            "或在检查器中添加豁免、修改 S4 项目规则。"
+        ),
+    ),
+    RuleInfo(
+        "CONSTRAINT_REQUIRED_BOM_FIELD",
+        "BOM 字段缺失",
+        "签核",
+        limit_text="所有参与贴装的元器件均应填写项目规则要求的 BOM 必填属性字段",
+        why=(
+            "缺少制造商料号、商城编号或规格值等必填 BOM 字段时，"
+            "SMT 备料采购与贴片机编程容易发生漏买、错料或人工核对停线。"
+        ),
+        fix_hint=(
+            "在嘉立创 EDA 器件属性面板或 BOM 表中补全缺失字段，"
+            "或在 S4 项目规则中调整必填 BOM 字段清单。"
+        ),
+    ),
+    RuleInfo(
+        "CONSTRAINT_DISALLOWED_DNP_NET",
+        "不贴器件接在禁止网络",
+        "签核",
+        limit_text="禁止不贴（DNP）网络列表中的关键通路不得连接标记为不贴装的串联或核心器件",
+        why=(
+            "关键供电轨、时钟线或复位通路上若误将串联电阻、磁珠、电感或核心芯片标为不贴装，"
+            "SMT 贴片后将直接造成供电断路或系统无法起振工作。"
+        ),
+        fix_hint=(
+            "在嘉立创 EDA 器件属性中取消误设的不贴装标记以恢复正常贴片；"
+            "若为预留调试旁路支路，可在检查器中按位号添加豁免，"
+            "或在 S4 项目规则中调整禁止不贴网络列表。"
+        ),
+    ),
     RuleInfo("WAIVER_EXPIRED", "豁免已过期", "签核",
              why="之前批准的豁免已经过期，相关问题重新计为未通过。",
              fix_hint="修复对应问题，或重新申请豁免。"),
     RuleInfo("NATIVE_DRC_VIOLATION", "DRC 违规", "签核",
              why="嘉立创 EDA 自带的设计规则检查发现了违规。",
              fix_hint="在嘉立创 EDA 中打开 DRC 面板逐条处理。"),
+    RuleInfo("GATE_MAX_PADCHECK_ERRORS", "焊盘与阻焊检查错误超限", "签核", unit="处",
+             why="真多边形焊盘、阻焊桥、挖槽或体下露铜错误数量超过了项目允许值。",
+             fix_hint="逐项定位重叠焊盘、缺失阻焊桥或挖槽干涉位置并调整布局封装。"),
+    RuleInfo("GATE_MIN_DFM_SCORE", "制造预检评分低于要求", "签核", unit="分",
+             why="局部铜皮与制造预检综合得分低于签核方案设定的最低分。",
+             fix_hint="优先处理线宽、间距、孔环、丝印压焊盘和锐角折弯等扣分项。"),
+    RuleInfo("GATE_3D_COLLISION", "三维器件实体干涉", "签核", unit="处",
+             why="三维模型核验发现器件实体发生穿透或浮高异常，可能无法正常贴装或合壳。",
+             fix_hint="拉开干涉器件间距、调整器件高度或补全缺失的三维封装模型。"),
+)
+
+
+_ELECTRICAL_RULES: tuple[RuleInfo, ...] = (
+    # Schematic ERC (E001-E008, W001-W003)
+    RuleInfo(
+        "E001", "电源引脚未连接", "签核",
+        limit_text="所有电源与接地引脚均应接入对应供电或地网络",
+        why="芯片电源或地引脚悬空会导致器件无法上电、逻辑紊乱，甚至经输入保护二极管倒灌烧毁。",
+        fix_hint="将悬空的电源或地引脚连接到对应的电源符号或地网络。",
+    ),
+    RuleInfo(
+        "E002", "输出引脚直连冲突", "签核",
+        limit_text="同一网络不应存在多个推挽输出引脚直接驱动",
+        why="多个输出端在同一网络同时驱动高低电平时会产生总线争用和大短路电流，损坏驱动口。",
+        fix_hint="核对网络标签是否误重名，必要时改用开漏输出、三态控制或加入隔离缓冲。",
+    ),
+    RuleInfo(
+        "E003", "未连接引脚缺少悬空标记", "签核",
+        limit_text="未使用的器件引脚应放置不连接标记",
+        why="未连线且未标注悬空的引脚难以区分是有意空置还是漏连，容易遗漏关键控制线。",
+        fix_hint="确认该引脚无需使用后放置不连接标记，若为漏连则补接对应网络。",
+    ),
+    RuleInfo(
+        "E004", "单引脚孤立网络", "签核",
+        limit_text="有效信号或电源网络至少应连接两个引脚",
+        why="仅连接单个引脚的网络通常源于网络标签拼写不一致、大小写差异或漏接对端器件。",
+        fix_hint="检查同名网络标签的拼写与页面作用域，补齐缺失的连接端点。",
+    ),
+    RuleInfo(
+        "E005", "不同电源或电源对地短接", "签核",
+        limit_text="不同电压轨之间及电源与地之间不得直接短接",
+        why="不同电源轨或电源与地直接短接会在上电瞬间引发过流短路，烧毁稳压芯片或铜皮。",
+        fix_hint="检查电源符号、网络端口和跨页标签，断开误连的电源或地网络。",
+    ),
+    RuleInfo(
+        "E006", "原理图导线端点悬空", "签核",
+        limit_text="每段导线端点应准确落到引脚、节点或网络标签上",
+        why="导线未对准引脚尖端时在视觉上看似相连、实则断路，导出网表后会丢失该连接。",
+        fix_hint="放大原理图将导线端点拖动吸附至引脚尖端或交点，删除多余碎线。",
+    ),
+    RuleInfo(
+        "E007", "原理图位号重复", "签核",
+        limit_text="同一工程内每个器件位号应唯一",
+        why="多个符号共用同一位号会导致网表合并错乱、PCB 封装冲突及贴片错料。",
+        fix_hint="在原理图中执行重新编号，确保每个器件位号唯一。",
+    ),
+    RuleInfo(
+        "E008", "器件封装或引脚映射异常", "签核",
+        limit_text="原理图符号引脚号应与绑定封装焊盘号一一对应",
+        why="缺少封装或引脚编号不匹配会导致导入 PCB 时丢失器件或引脚错接。",
+        fix_hint="为器件绑定正确的封装，并核对符号引脚号与封装焊盘号的对应关系。",
+    ),
+    RuleInfo(
+        "W001", "输入引脚悬空提示", "签核",
+        limit_text="数字或模拟输入引脚应接驱动源或确定上下拉电平",
+        why="高阻输入引脚悬空时易受干扰产生随机翻转、增大静态功耗或引起逻辑误触发。",
+        fix_hint="按芯片手册为闲置输入引脚加上拉/下拉电阻或接至固定电平。",
+    ),
+    RuleInfo(
+        "W002", "孤立网络标签或未引用端口", "签核",
+        limit_text="网络标签和端口应与至少一处有效引脚连通",
+        why="仅出现一次的标签或未匹配端口往往表示拼写笔误或删线残留，可能隐藏断连。",
+        fix_hint="核对标签名称是否与其他页面或器件匹配，无用标签应及时清理。",
+    ),
+    RuleInfo(
+        "W003", "电源网络缺少驱动源标识", "签核",
+        limit_text="供电网络应连接电源输出引脚或电源驱动标识",
+        why="仅连接电源输入脚而无明确电源输出源时，无法确认该电压轨是否已由稳压器或接口供电。",
+        fix_hint="检查该电压轨是否已接入电源芯片输出端或供电接口，必要时补充电源标识。",
+    ),
+    # Schematic-to-PCB parity netcheck
+    RuleInfo(
+        "PAD_NET", "焊盘网络归属异常", "签核",
+        why="PCB 焊盘记录的网络与网表预期不一致，可能导致电路连通错误。",
+        fix_hint="在嘉立创 EDA 中执行从原理图更新 PCB，重新同步网络归属。",
+        aliases=("NETCHECK_PAD_NET",),
+    ),
+    RuleInfo(
+        "NET_MISMATCH", "原理图与 PCB 引脚网络不一致", "签核",
+        why="同一器件引脚在原理图与 PCB 中归属不同网络，制板后会出现功能失效或短路。",
+        fix_hint="比对原理图与 PCB 引脚网络，更新导入变更并重新核对布线。",
+        aliases=("NETCHECK_NET_MISMATCH",),
+    ),
+    RuleInfo(
+        "NO_PAD", "原理图引脚在 PCB 中缺少对应焊盘", "签核",
+        why="原理图已连接的引脚在 PCB 封装中找不到对应焊盘，导出制造文件后会开路。",
+        fix_hint="检查封装焊盘编号是否与符号引脚号一致，修正封装后重新更新 PCB。",
+        aliases=("NETCHECK_NO_PAD",),
+    ),
+    RuleInfo(
+        "EXTRA_PAD", "PCB 存在原理图未定义的多余焊盘", "签核",
+        why="PCB 封装多出的焊盘可能未受原理图约束，容易误连网络或遗漏接地。",
+        fix_hint="确认多余焊盘是否为固定脚或散热焊盘，并在原理图符号中补齐映射。",
+        aliases=("NETCHECK_EXTRA_PAD",),
+    ),
+    RuleInfo(
+        "NO_FOOTPRINT", "原理图器件在 PCB 中缺少封装", "签核",
+        why="原理图中的有效器件未出现在 PCB 版面上，打样后将缺少该元器件。",
+        fix_hint="为器件指定有效封装并执行导入变更，将其放置到 PCB 板内。",
+        aliases=("NETCHECK_NO_FOOTPRINT",),
+    ),
+    RuleInfo(
+        "NO_SYMBOL", "PCB 存在原理图未定义的器件", "签核",
+        why="PCB 上多出的器件未在原理图中登记，容易造成 BOM 漏料或网表失配。",
+        fix_hint="确认该器件是否需保留；若需保留请在原理图中补建符号，否则删除多余封装。",
+        aliases=("NETCHECK_NO_SYMBOL",),
+    ),
+    RuleInfo(
+        "PAD_NO_NET", "已连引脚对应的 PCB 焊盘无网络", "签核",
+        why="原理图引脚已接入网络，但对应 PCB 焊盘为空网络，铺铜和布线无法与之连通。",
+        fix_hint="同步原理图变更至 PCB，为该焊盘恢复正确的网络分配。",
+        aliases=("NETCHECK_PAD_NO_NET",),
+    ),
+    RuleInfo(
+        "PIN_FLOATING", "原理图引脚悬空且 PCB 焊盘未连通", "签核",
+        why="未标注不连接的引脚既无原理图连线也无 PCB 网络，存在漏连风险。",
+        fix_hint="确认该引脚是否应接入网络；确需悬空请在原理图中放置不连接标记。",
+        aliases=("NETCHECK_PIN_FLOATING",),
+    ),
+    # Schematic layout readability lint (L001-L010)
+    RuleInfo(
+        "L001", "原理图符号重叠", "签核",
+        why="两个器件符号相互遮挡会导致引脚连接关系难以辨认，评审时容易看错网络。",
+        fix_hint="拉开重叠的原理图符号间距，保持清晰的引脚引出空间。",
+    ),
+    RuleInfo(
+        "L002", "导线穿越器件符号本体", "签核",
+        why="导线横穿符号内部容易让人误判该线与符号引脚相连，降低原理图可读性。",
+        fix_hint="调整导线绕行路径，使其从符号外侧绕过。",
+    ),
+    RuleInfo(
+        "L003", "网络标签与符号或文本重叠", "签核",
+        why="网络标签被器件或文字遮挡后无法直接读出网络名，易引发核对失误。",
+        fix_hint="平移网络标签或拉长引出短线，避开符号边框与其他文字。",
+    ),
+    RuleInfo(
+        "L004", "原理图标注文本重叠", "签核",
+        why="位号、器件值或注释相互叠字会造成打印和审图信息模糊。",
+        fix_hint="调整位号和器件值文字的位置与对齐方式，消除文字重叠。",
+    ),
+    RuleInfo(
+        "L005", "原理图图元超出图框边界", "签核",
+        why="超出图框的器件或导线在导出 PDF 或打印时可能被裁切丢失。",
+        fix_hint="将越界图元移回图框内部，或切换更大尺寸的原理图图幅。",
+    ),
+    RuleInfo(
+        "L006", "原理图存在非正交斜线", "签核",
+        why="非水平/垂直的斜向导线容易与其他引脚产生视觉错觉，影响版面整洁度。",
+        fix_hint="将斜向导线改画为横平竖直的正交折线。",
+    ),
+    RuleInfo(
+        "L007", "导线十字交叉连接歧义", "签核",
+        why="四向十字交叉在缩放或打印后不易分辨是否电气相连，审图极易误判。",
+        fix_hint="把四向十字交点拆分为两个错开的 T 形分支，避免十字直交。",
+    ),
+    RuleInfo(
+        "L008", "网络标签方向或位置不规范", "签核",
+        why="标签倒置、未贴合导线端点或偏离对齐基准会影响快速阅读网表意图。",
+        fix_hint="统一网络标签朝向为正向水平，并将其锚点对准导线端点。",
+    ),
+    RuleInfo(
+        "L009", "电源或地符号朝向不规范", "签核",
+        why="电源符号朝下或地符号朝上违背通用读图习惯，容易在评审时看反极性。",
+        fix_hint="按惯例将正电源符号朝上摆放、接地符号朝下摆放。",
+    ),
+    RuleInfo(
+        "L010", "原理图局部过密或对齐失衡", "签核",
+        why="器件堆挤或缺乏功能分区会显著增加原理图查错与维护成本。",
+        fix_hint="按电源、主控、接口等功能模块分区排布，留出适度留白与对齐通道。",
+    ),
+)
+
+
+_DFM_RULES: tuple[RuleInfo, ...] = (
+    RuleInfo(
+        "D001", "异网铜间距不足或同封装焊盘短路", "签核", unit="mm",
+        limit_text="异网铜皮、走线与焊盘净距需满足工艺最小间距且不得重叠",
+        why="异网铜距过小或同封装内异网焊盘重叠会在蚀刻或回流焊时发生桥连短路。",
+        fix_hint="增大异网走线与焊盘间距，检查异常封装焊盘位置并重新铺铜。",
+    ),
+    RuleInfo(
+        "D002", "走线宽度低于最小线宽", "签核", unit="mm",
+        limit_text="所有走线宽度应不小于全局及分网络最小线宽要求",
+        why="过细走线在蚀刻公差下易发生断线或局部电阻过大导致发热。",
+        fix_hint="加宽偏细走线至工艺允许线宽以上，大电流网络按载流需求进一步加宽。",
+    ),
+    RuleInfo(
+        "D003", "铜皮或走线距板边过近", "签核", unit="mm",
+        limit_text="外层铜皮与走线距板框边缘应保留工艺安全净距",
+        why="铜皮紧贴板边在铣边或 V 割分板时容易露铜毛刺，甚至切断表层走线。",
+        fix_hint="将靠近板边的走线向内收缩，并调大铺铜对板边的内缩间距。",
+    ),
+    RuleInfo(
+        "D004", "多焊盘网络未完全连通", "签核",
+        limit_text="同一网络的所有焊盘应通过走线、过孔或已填充覆铜可靠连通",
+        why="存在未连入网络的飞线焊盘或仅有空覆铜框未实际填充，会导致电路断路。",
+        fix_hint="补齐未布通走线或打孔连接，并在重建铺铜后确认焊盘已被真实铜皮覆盖。",
+    ),
+    RuleInfo(
+        "D005", "板框缺失或轮廓退化", "签核",
+        limit_text="板框层应包含完整闭合且有效面积大于零的外轮廓",
+        why="缺少闭合板框或外轮廓自交退化会导致板厂无法确定加工外形尺寸。",
+        fix_hint="在板框层绘制连续闭合的板外形轮廓，清理重复或悬空边框线段。",
+    ),
+    RuleInfo(
+        "D006", "声明地网缺少覆铜区域", "签核",
+        limit_text="主参考地网络应布置连续完整的覆铜区域",
+        why="缺少地平面覆铜会显著拉长信号回流路径，引起地弹噪声与电磁干扰恶化。",
+        fix_hint="在对应信号层或内电层为地网络添加覆铜并执行重建铺铜。",
+    ),
+    RuleInfo(
+        "D007", "焊盘未分配网络", "签核",
+        limit_text="除定位孔与机械固定焊盘外，电气焊盘应分配明确网络",
+        why="漏配网络的焊盘不会参与连通性检查，可能掩盖实际漏连。",
+        fix_hint="核对器件引脚定义，为电气焊盘补齐网络或确认其为纯机械固定焊盘。",
+    ),
+    RuleInfo(
+        "D008", "过孔孔径或外径超出工艺范围", "签核", unit="mm",
+        limit_text="过孔钻孔直径与焊盘外径均应满足制板工艺上下限",
+        why="过孔外径小于钻孔或尺寸超出常规钻咀范围会导致板厂拒单或加收特种工艺费。",
+        fix_hint="将异常过孔调整为常规规格，确保外径大于钻孔并保留足够孔环。",
+    ),
+    RuleInfo(
+        "D009", "金属化钻孔孔径过小", "签核", unit="mm",
+        limit_text="常规金属化过孔钻孔直径应 ≥ 0.30 mm（12 mil）",
+        why="过小钻孔会增加钻断刀和电镀空洞风险，且超出常规经济工艺能力。",
+        fix_hint="将过小钻孔放大至 0.30 mm 及以上，或按板厂高密工艺能力重新评估。",
+    ),
+    RuleInfo(
+        "D010", "过孔或焊盘孔环宽度不足", "签核", unit="mm",
+        limit_text="单侧孔环宽度应 ≥ 0.10 mm（4 mil）",
+        why="孔环过窄在钻孔对准偏移时容易破环甚至断铜，造成层间导通失效。",
+        fix_hint="适当增大过孔或插件焊盘外径，或略微减小钻孔直径以留足孔环。",
+    ),
+    RuleInfo(
+        "D011", "丝印文字压盖露铜焊盘", "签核",
+        limit_text="顶底丝印文字与框线应避开露铜焊盘区域",
+        why="油墨印在焊盘上会阻碍焊锡润湿导致虚焊，板厂自动裁切丝印后也会使字符残缺。",
+        fix_hint="移动或缩小压在焊盘上的位号和丝印文字，使其落在阻焊绿油区域内。",
+    ),
+    RuleInfo(
+        "D012", "同网走线存在锐角折弯", "签核", unit="°",
+        limit_text="同网同层共享端点的走线夹角应 ≥ 45°",
+        why="小于 45° 的尖锐拐角容易在蚀刻时积聚药水形成酸角腐蚀，导致线宽变细甚至开路。",
+        fix_hint="将锐角拐点改为 45° 斜角或圆弧过渡，消除尖角结构。",
+    ),
+    RuleInfo(
+        "D013", "封装体包围盒重叠", "签核",
+        limit_text="同侧相邻器件的实体轮廓之间不应相互重叠",
+        why="器件外形重叠在贴片和手工焊接时会发生物理顶撞，导致立碑、歪斜或无法贴装。",
+        fix_hint="拉开重叠器件的摆放距离，或检查旋转角度与封装尺寸是否正确。",
+    ),
+    RuleInfo(
+        "D014", "封装体超出板框边界", "签核",
+        limit_text="非板边伸出型器件的封装体应位于有效板框范围以内",
+        why="器件超出板边在拼板分板或装入外壳时易发生碰撞损坏。",
+        fix_hint="将越界器件向板内平移，若是板边连接器请复核结构伸出余量。",
+    ),
+)
+
+
+_ASSERTION_RULES: tuple[RuleInfo, ...] = (
+    # Declarative placement & routing review (R001-R006, R101-R104)
+    RuleInfo(
+        "R001", "同行器件基线对齐超差", "签核", unit="mm",
+        limit_text="声明同行排布的器件中心线偏差应在容差范围内",
+        why="面板按键、指示灯或排针未对齐会影响结构开孔配合与装配一致性。",
+        fix_hint="按声明基线坐标对齐该行器件的横坐标或纵坐标。",
+    ),
+    RuleInfo(
+        "R002", "锁定器件位姿偏移超差", "签核", unit="mm",
+        limit_text="锁定器件的坐标与旋转角度偏差应满足声明容差",
+        why="定位孔、安装件或对插接口偏离结构基准会导致整机无法装壳或对插受阻。",
+        fix_hint="将锁定器件精确归位到声明的坐标和旋转角度。",
+    ),
+    RuleInfo(
+        "R003", "配套器件间距超出上限", "签核", unit="mm",
+        limit_text="去耦电容、晶振或保护器件距目标引脚焊盘边缘距离不得超限",
+        why="配套器件离主芯片引脚过远会增大寄生电感与走线阻抗，削弱滤波或保护效果。",
+        fix_hint="将配套器件移近目标器件对应引脚，缩短焊盘边缘之间的最短距离。",
+    ),
+    RuleInfo(
+        "R004", "板边器件内缩距离超限", "签核", unit="mm",
+        limit_text="声明贴边器件距指定板边的距离不应超过最大内缩值",
+        why="接口、按键或天线器件离指定板边过深会导致外壳插拔困难或按键按不到。",
+        fix_hint="将器件向声明的板边方向移动，使其内缩距离满足结构要求。",
+    ),
+    RuleInfo(
+        "R005", "声明规则引用了未知位号或网络", "签核",
+        why="布局或布线核验配置中引用了当前板上不存在的器件位号或网络名，导致规则无法落位。",
+        fix_hint="核对配置文件中的位号和网络拼写，与当前工程保持一致。",
+    ),
+    RuleInfo(
+        "R006", "同行器件等间距分布超差", "签核", unit="mm",
+        limit_text="声明等距排布的相邻器件中心距偏差应在容差范围内",
+        why="等距阵列器件步距不均会造成外壳面板开窗错位或视觉排列参差。",
+        fix_hint="按声明步距均匀重排该行器件的中心坐标。",
+    ),
+    RuleInfo(
+        "R101", "差分对走线长度偏斜超限", "签核", unit="mm",
+        limit_text="差分对正负两根线的长度差应不超过声明偏斜上限",
+        why="差分对内长度偏斜过大会将差模信号转化为共模噪声，降低眼图裕量并增加辐射。",
+        fix_hint="在较短一根差分线上就近补充等长绕线，缩小正负线长度差。",
+    ),
+    RuleInfo(
+        "R102", "等长组走线长度偏差超限", "签核", unit="mm",
+        limit_text="等长组内最长线与最短线之差应不超过声明容差",
+        why="并行总线或时钟与数据线长度偏差过大会缩小建立与保持时间裕量，导致采样误码。",
+        fix_hint="对组内较短走线补充蛇形绕线，使整组走线长度落在目标区间内。",
+    ),
+    RuleInfo(
+        "R103", "等长组存在缺失或未布通走线", "签核",
+        why="声明的等长组中有网络尚未布线或未找到铜走线，无法验证长度匹配。",
+        fix_hint="完成等长组内全部网络的走线连接后重新核验。",
+    ),
+    RuleInfo(
+        "R104", "差分对存在单端或未布通走线", "签核",
+        why="差分对中至少一侧缺少走线，无法核验对内长度偏斜。",
+        fix_hint="补全差分对正负两根线的布线后再运行核验，并结合阻抗分析复核耦合。",
+    ),
+    # Electrical design intent (I001-I008)
+    RuleInfo(
+        "I001", "极性器件正极接地反接", "签核",
+        limit_text="非钳位型极性器件的正极引脚不应直接连接至参考地网络",
+        why="电解电容、钽电容或二极管正极误接地会在上电后反向击穿、发热甚至爆裂。",
+        fix_hint="核对器件极性方向并调换连接；若是并联钳位保护管请在设计意图中标明角色。",
+    ),
+    RuleInfo(
+        "I002", "供电轨缺少对地去耦电容", "签核",
+        limit_text="声明的每个供电轨应至少配置一颗跨接至参考地的去耦电容",
+        why="供电轨缺少去耦电容会在负载瞬态跳变时引起电压跌落与高频电源噪声。",
+        fix_hint="在对应电源轨与参考地之间补充合适容值的去耦电容并就近布局。",
+    ),
+    RuleInfo(
+        "I003", "声明差分对缺失或引脚数不平衡", "签核",
+        limit_text="差分对正负网络均应存在且连接对称的引脚数",
+        why="差分对一侧漏接、命名不一致或负载不对称会破坏差分平衡导致通信失败。",
+        fix_hint="核对差分对正负网络的命名和两端连接引脚，补齐缺失连接。",
+    ),
+    RuleInfo(
+        "I004", "器件参数值超出声明范围", "签核",
+        limit_text="关键阻容器件的标称值应落在设计意图声明的上下限内",
+        why="阻容参数选错会改变滤波截止频率、限流值或上拉强度，引起电路工作异常。",
+        fix_hint="核对器件原理图参数值，将其替换为声明范围内的合适阻值或容值。",
+    ),
+    RuleInfo(
+        "I005", "分压电阻比例或反馈电压超差", "签核",
+        limit_text="分压上下臂拓扑、分压比及推算输出电压均应满足声明容差",
+        why="反馈分压电阻接错网络或阻值偏差过大会导致电源输出电压偏离目标，甚至烧毁后级芯片。",
+        fix_hint="核对上下分压电阻所接网络与标称阻值，按基准电压重新核算目标输出电压。",
+    ),
+    RuleInfo(
+        "I006", "差分对布线需复核阻抗与耦合", "信号",
+        why="网表层已确认差分对存在，但线宽线距阻抗、并行耦合与参考回流仍需版图物理场复核。",
+        fix_hint="在完成布线后运行阻抗与差分扫描，确认差分阻抗与等长耦合满足接口要求。",
+    ),
+    RuleInfo(
+        "I007", "多脚芯片内联符号缺少引脚来源说明", "签核",
+        why="自定义内联多脚芯片若未登记数据手册引脚来源，极易出现引脚编号错位风险。",
+        fix_hint="核对原厂数据手册引脚定义，并在设计说明中补充引脚核对来源记录。",
+    ),
+    RuleInfo(
+        "I008", "器件角色绑定不完整或引脚网络冲突", "签核",
+        why="关键芯片或接口的角色定义缺失对应引脚绑定，或同一角色绑定了冲突网络。",
+        fix_hint="核对器件角色配置与实际引脚连接，消除缺失或冲突的引脚映射。",
+    ),
+)
+
+
+_PADCHECK_RULES: tuple[RuleInfo, ...] = (
+    RuleInfo(
+        "PADCHECK_SAME_NET_OVERLAP", "不同器件同网焊盘重叠", "签核", unit="mm",
+        limit_text="不同器件的同网焊盘铜皮不得重叠",
+        why="两个独立器件的焊盘即便属于同一网络，铜皮重叠也会导致贴片互相顶撞、立碑或锡膏桥连。",
+        fix_hint="拉开相邻器件间距，使不同器件的焊盘多边形完全分离。",
+        aliases=("SAME_NET_OVERLAP",),
+    ),
+    RuleInfo(
+        "PADCHECK_SAME_NET_GAP", "不同器件同网焊盘间距过小", "签核", unit="mm",
+        warn_limit=0.10,
+        limit_text="不同器件同网焊盘边缘净距建议 ≥ 0.10 mm",
+        why="相邻器件同网焊盘靠得过近在回流焊时容易连锡拉偏小封装器件。",
+        fix_hint="适当增大两个器件之间的摆放间隙，为钢网开孔和焊盘留出工艺余量。",
+        aliases=("SAME_NET_GAP",),
+    ),
+    RuleInfo(
+        "PADCHECK_SHORT", "异网焊盘重叠或间距不足", "签核", unit="mm",
+        warn_limit=0.20,
+        error_limit=0.15,
+        limit_text="异网焊盘边缘净距 < 0.15 mm 为严重，< 0.20 mm 为警告",
+        why="不同网络焊盘重叠或间距不足会在制板蚀刻或焊接过程中直接造成电气短路。",
+        fix_hint="移开冲突器件或优化封装焊盘尺寸，确保异网焊盘净距大于安全下限。",
+        aliases=("SHORT",),
+    ),
+    RuleInfo(
+        "PADCHECK_PAD_VIA", "过孔铜环与异网焊盘冲突", "签核", unit="mm",
+        error_limit=0.15,
+        limit_text="过孔焊环与异网焊盘边缘净距应 ≥ 0.15 mm",
+        why="过孔铜环侵入或紧贴异网焊盘容易引发短路或焊接桥连。",
+        fix_hint="将过孔移离异网焊盘并留出充足安全净距。",
+        aliases=("PAD_VIA",),
+    ),
+    RuleInfo(
+        "PADCHECK_HOLE_PAD", "钻孔切入或过近异网铜皮", "签核", unit="mm",
+        error_limit=0.20,
+        limit_text="钻孔孔壁距异网焊盘或铜皮应 ≥ 0.20 mm",
+        why="钻孔机械偏移时可能直接钻破异网铜皮或通过孔壁金属化造成层间短路。",
+        fix_hint="移开钻孔或避让异网铜皮，保证孔壁到异网铜的安全距离。",
+        aliases=("HOLE_PAD",),
+    ),
+    RuleInfo(
+        "PADCHECK_HOLE_HOLE", "相邻钻孔孔壁间距过小", "签核", unit="mm",
+        error_limit=0.30,
+        limit_text="相邻钻孔孔壁净距应 ≥ 0.30 mm",
+        why="两孔靠得过近在钻孔时容易打穿孔壁、崩边断刀，且存在内部铜丝迁移风险。",
+        fix_hint="拉开相邻过孔或安装孔中心距，满足最小孔壁间距要求。",
+        aliases=("HOLE_HOLE",),
+    ),
+    RuleInfo(
+        "PADCHECK_MASK_MERGE", "相邻焊盘阻焊开窗合并", "签核", unit="mm",
+        limit_text="异网焊盘或开窗过孔的阻焊开窗不应合并连通",
+        why="阻焊开窗合并后中间没有绿油阻挡，回流焊时极易发生锡珠桥连短路。",
+        fix_hint="增大焊盘间距、将附近过孔设为盖油，或收窄阻焊单边扩展值。",
+        aliases=("MASK_MERGE",),
+    ),
+    RuleInfo(
+        "PADCHECK_MASK_DAM", "阻焊绿油桥宽度不足", "签核", unit="mm",
+        warn_limit=0.10,
+        limit_text="相邻开窗之间的绿油桥宽度应 ≥ 0.10 mm",
+        why="绿油桥过窄在显影冲洗时容易脱落塌陷，失去防连锡隔离作用。",
+        fix_hint="适当缩小阻焊扩展或略微加大焊盘间距，确保绿油桥达到工艺成型下限。",
+        aliases=("MASK_DAM",),
+    ),
+    RuleInfo(
+        "PADCHECK_BODY", "器件本体下方存在异件露铜", "签核",
+        limit_text="器件实体轮廓下方不应压盖其他器件的露铜焊盘或开窗过孔",
+        why="金属外壳、屏蔽罩或器件底部贴近其他露铜焊盘或开窗过孔时，容易磨破绝缘引发短路。",
+        fix_hint="将器件本体下方的开窗过孔改为盖油，或将露铜焊盘移出器件实体投影区。",
+        aliases=("BODY",),
+    ),
+    RuleInfo(
+        "PADCHECK_EDGE", "焊盘距板框边缘过近或越界", "签核", unit="mm",
+        warn_limit=0.20,
+        error_limit=0.10,
+        limit_text="焊盘距外板框边缘 < 0.10 mm 为严重，< 0.20 mm 为警告",
+        why="焊盘紧贴或超出外板框在分板切割时会被切损剥离，导致焊盘脱落。",
+        fix_hint="将靠近板边的器件向板内移动，使焊盘距外轮廓保持安全距离。",
+        aliases=("EDGE",),
+    ),
+    RuleInfo(
+        "PADCHECK_HOLE_EDGE", "钻孔距板框边缘过近", "签核", unit="mm",
+        warn_limit=0.20,
+        error_limit=0.10,
+        limit_text="钻孔孔壁距板框边缘应保留足够基材强度余量",
+        why="钻孔离板边太近在铣边或受力时容易导致板边基材开裂或破孔。",
+        fix_hint="将过孔或插件孔向板内平移，远离外板框及开槽边缘。",
+        aliases=("HOLE_EDGE",),
+    ),
+    RuleInfo(
+        "PADCHECK_CUTOUT", "焊盘或钻孔落入板内挖槽区", "签核", unit="mm",
+        limit_text="焊盘与钻孔不得落入板内挖槽或距挖槽边缘过近",
+        why="内部挖槽区域在制板时会被铣空，落入槽内或紧贴槽边的焊盘将被直接切掉。",
+        fix_hint="将干涉器件、焊盘或过孔移出内部挖槽范围并留出工艺净距。",
+        aliases=("CUTOUT",),
+    ),
+    RuleInfo(
+        "PADCHECK_TRACK_CLEAR", "异网走线真多边形净距不足", "签核", unit="mm",
+        warn_limit=0.20,
+        error_limit=0.1524,
+        limit_text="异网走线净距 < 0.1524 mm（6 mil）为严重，< 0.20 mm 为警告",
+        why="异网走线间距不足会在蚀刻偏差下出现毛刺桥连，降低耐压与绝缘可靠性。",
+        fix_hint="推挤或重布冲突走线，拉大异网走线边缘间距。",
+        aliases=("TRACK_CLEAR",),
+    ),
+    RuleInfo(
+        "PADCHECK_INTRA", "同器件相邻焊盘间距过小", "签核", unit="mm",
+        warn_limit=0.127,
+        error_limit=0.0762,
+        limit_text="同器件焊盘边缘净距 < 3 mil 为严重，< 5 mil 为警告",
+        why="同封装内部焊盘间距过小会超出常规制程与贴片防桥连能力，易引发细间距连锡。",
+        fix_hint="核对器件封装库尺寸是否符合原厂推荐焊盘，必要时适当收窄焊盘宽度。",
+        aliases=("INTRA",),
+    ),
+)
+
+
+_COLLISION3D_RULES: tuple[RuleInfo, ...] = (
+    RuleInfo(
+        "COLLISION3D_INTERSECTION", "三维器件实体穿透干涉", "签核", unit="mm³",
+        error_limit=0.001,
+        limit_text="相邻器件三维实体共享体积 > 0.001 mm³ 为严重干涉",
+        why="二维投影看似不重叠的高大器件（如电解电容、连接器、屏蔽罩）在三维空间发生穿透，实板无法装配。",
+        fix_hint="在 PCB 上拉开干涉器件间距、调整器件朝向，或更换更低矮的替代封装。",
+        aliases=("INTERSECTION",),
+    ),
+    RuleInfo(
+        "COLLISION3D_TOUCH", "三维器件实体贴合接触", "签核", unit="mm³",
+        limit_text="相邻器件三维实体表面应保留装配间隙，避免零间隙硬贴合",
+        why="器件外形零间隙贴合在考虑贴片位置公差与器件本体公差后极易演变为装配顶撞。",
+        fix_hint="将接触器件微调拉开至少 0.2 mm 以上，留出贴片与公差装配间隙。",
+        aliases=("TOUCH",),
+    ),
+    RuleInfo(
+        "COLLISION3D_NO_3D_MODEL", "器件缺少三维模型实体", "签核",
+        limit_text="参与三维核验的器件应绑定并成功导出三维封装模型",
+        why="缺少三维模型的器件无法参与空间碰撞计算，三维签核覆盖率不足可能漏检实际干涉。",
+        fix_hint="为该器件封装绑定准确的三维模型后重新导出网格；若为裸焊盘或测试点可保持豁免。",
+        aliases=("NO_3D_MODEL",),
+    ),
+    RuleInfo(
+        "COLLISION3D_HEIGHT", "器件三维模型浮空或陷入板内", "签核", unit="mm",
+        limit_text="器件底面距板面高度应在 -0.05 mm 至 +0.80 mm 合理范围内",
+        why="模型 Z 轴偏移错误会导致器件悬空或穿透 PCB 板体，使三维碰撞与限高判断失真。",
+        fix_hint="在封装属性中修正该器件三维模型的 Z 轴高度偏移与旋转变换参数。",
+        aliases=("HEIGHT",),
+    ),
+    RuleInfo(
+        "COLLISION3D_OUT_OF_BOARD", "三维器件实体超出板框范围", "签核", unit="mm",
+        limit_text="非板边伸出件的三维本体投影应位于 PCB 板体范围内",
+        why="器件顶部或悬挑部分伸出板外在装壳、拼板或运输中容易发生机械撞击。",
+        fix_hint="确认该器件是否允许悬出板边；否则将其向板内移动至板框投影范围以内。",
+        aliases=("OUT_OF_BOARD",),
+    ),
+    RuleInfo(
+        "COLLISION3D_UNMAPPED", "三维网格存在未归属位号的实体", "签核",
+        limit_text="导出的三维网格连通实体应能准确归属到板体或具体器件位号",
+        why="无法匹配位号的独立三维实体可能导致对应器件的碰撞与高度信息缺失。",
+        fix_hint="检查三维模型原点偏移是否过大，确保模型与封装焊盘中心对齐。",
+        aliases=("UNMAPPED",),
+    ),
 )
 
 
 RULES: dict[str, RuleInfo] = {
-    r.code: r for r in (*_PHYSICS_RULES, *_LAYOUT_RULES, *_SIGNOFF_RULES)
+    r.code: r
+    for r in (
+        *_PHYSICS_RULES,
+        *_LAYOUT_RULES,
+        *_SIGNOFF_RULES,
+        *_ELECTRICAL_RULES,
+        *_DFM_RULES,
+        *_ASSERTION_RULES,
+        *_PADCHECK_RULES,
+        *_COLLISION3D_RULES,
+    )
 }
 
 _ALIASES: dict[str, str] = {
@@ -481,15 +1235,89 @@ def rule_why(code: str | None) -> str:
     return rule.why if rule is not None else ""
 
 
-def rule_limit_text(code: str | None) -> str:
+def rule_limit_text(
+    code: str | None,
+    *,
+    thresholds: RuleThresholds | None = None,
+    layout_limits: Mapping[str, LayoutLimit] | None = None,
+) -> str:
     rule = get_rule(code)
-    return rule.limit_text if rule is not None else ""
+    if rule is None:
+        return ""
+    if thresholds is not None:
+        if rule.code == "PHY_IR_DROP":
+            return (
+                f"压降占电源电压 ≥{thresholds.drop_error_pct:g}% 为严重，"
+                f"{thresholds.drop_warn_pct:g}%–{thresholds.drop_error_pct:g}% 为警告"
+            )
+        if rule.code == "PHY_CURRENT_DENSITY":
+            return (
+                f"≥{thresholds.j_error_a_mm2:g} A/mm² 为严重，"
+                f"{thresholds.j_warn_a_mm2:g}–{thresholds.j_error_a_mm2:g} A/mm² 为警告"
+            )
+        if rule.code == "PHY_VIA_LOAD":
+            return (
+                f"超过单孔安全电流（负载率 ≥{thresholds.via_error_util_pct:g}%）为严重，"
+                f"≥{thresholds.via_warn_util_pct:g}% 为警告"
+            )
+        if rule.code == "PHY_TEMP":
+            return (
+                f"最高温度 ≥{thresholds.temp_error_c:g} °C 或温升 "
+                f"≥{thresholds.temp_rise_error_c:g} °C 为严重，"
+                f"≥{thresholds.temp_warn_c:g} °C 或温升 "
+                f"≥{thresholds.temp_rise_warn_c:g} °C 为警告"
+            )
+        if rule.code == "GND_NOISE_BOUNCE":
+            return (
+                f"模拟敏感端 ≥{thresholds.gnd_noise_analog_error_mv:g} mV 为严重，"
+                f"≥{thresholds.gnd_noise_analog_warn_mv:g} mV 为警告"
+                f"（数字端 {thresholds.gnd_noise_digital_warn_mv:g} / "
+                f"{thresholds.gnd_noise_digital_error_mv:g} mV）"
+            )
+    if layout_limits is not None and rule.code in layout_limits:
+        base_limit = LAYOUT_LIMITS.get(rule.code)
+        eff_limit = layout_limits[rule.code]
+        if base_limit is not None and base_limit.label in rule.limit_text:
+            return rule.limit_text.replace(base_limit.label, eff_limit.label, 1)
+    return rule.limit_text
 
 
-def rule_catalog_as_dict() -> dict[str, Any]:
+def rule_catalog_as_dict(
+    *,
+    thresholds: RuleThresholds | None = None,
+    layout_limits: Mapping[str, LayoutLimit] | None = None,
+) -> dict[str, Any]:
     """Serializable catalog for the panel (served with ``/api/v1/metrics/catalog``)."""
+    if thresholds is None and get_ota_domain("numeric_rules").get("rule_thresholds"):
+        thresholds = RuleThresholds.from_overrides(None)
+    rows: list[dict[str, Any]] = []
+    for code in sorted(RULES):
+        row = RULES[code].to_dict()
+        if thresholds is not None or layout_limits is not None:
+            row["limit_text"] = rule_limit_text(
+                code, thresholds=thresholds, layout_limits=layout_limits
+            )
+            if thresholds is not None:
+                if code == "PHY_IR_DROP":
+                    row["warn_limit"] = thresholds.drop_warn_pct
+                    row["error_limit"] = thresholds.drop_error_pct
+                elif code == "PHY_CURRENT_DENSITY":
+                    row["warn_limit"] = thresholds.j_warn_a_mm2
+                    row["error_limit"] = thresholds.j_error_a_mm2
+                elif code == "PHY_VIA_LOAD":
+                    row["warn_limit"] = thresholds.via_warn_util_pct
+                    row["error_limit"] = thresholds.via_error_util_pct
+                elif code == "PHY_TEMP":
+                    row["warn_limit"] = thresholds.temp_warn_c
+                    row["error_limit"] = thresholds.temp_error_c
+                elif code == "GND_NOISE_BOUNCE":
+                    row["warn_limit"] = thresholds.gnd_noise_analog_warn_mv
+                    row["error_limit"] = thresholds.gnd_noise_analog_error_mv
+            if layout_limits is not None and code in layout_limits:
+                row["warn_limit"] = layout_limits[code].value
+        rows.append(row)
     return {
-        "rules": [RULES[code].to_dict() for code in sorted(RULES)],
+        "rules": rows,
         "aliases": dict(sorted(_ALIASES.items())),
     }
 
@@ -504,16 +1332,19 @@ __all__ = [
     "GND_NOISE_DIGITAL_WARN_MV",
     "IR_DROP_ERROR_PCT",
     "IR_DROP_WARN_PCT",
+    "MIN_THERMAL_VIA_RISE_C",
     "RETURN_PATH_ERROR_SCORE",
     "RETURN_PATH_KIND_RULE_CODES",
     "RULES",
     "RuleInfo",
+    "RuleThresholds",
     "TEMP_ERROR_C",
     "TEMP_RISE_ERROR_C",
     "TEMP_RISE_WARN_C",
     "TEMP_WARN_C",
     "VIA_LOAD_ERROR_PCT",
     "VIA_LOAD_WARN_PCT",
+    "VIA_TARGET_TEMP_RISE_C",
     "get_rule",
     "rule_catalog_as_dict",
     "rule_limit_text",

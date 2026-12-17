@@ -45,3 +45,88 @@ def test_external_through_and_cable():
     expected = lane_scattering(f, lane)
     actual = lane_scattering(f, lane, connector_ends=[dict(touchstone=network), dict(loss_db=3)])
     np.testing.assert_allclose(abs(actual[:, 1, 0]), abs(expected[:, 1, 0]) * 10 ** (-3 / 20))
+
+
+def test_series_resistance_parsing_and_missing_value_fallback():
+    from dataclasses import replace
+
+    from eprjphys.core.intent import draft_power_intent_from_board
+    from eprjphys.core.ir import Component
+    from eprjphys.solvers.board_studies import run_study
+    from eprjphys.solvers.si_route import parse_series_resistance_ohm
+
+    # Robust parsing from value & attributes (including IEC notation, omega, descriptions)
+    def mk(ref, value="", attrs=None):
+        return Component(ref, ref, "TopLayer", 0.0, 0.0, footprint="R0402", value=value, attributes=attrs or {})
+
+    assert parse_series_resistance_ohm(mk("R19", "22R")) == (22.0, False)
+    assert parse_series_resistance_ohm(mk("R19", "22Ω")) == (22.0, False)
+    assert parse_series_resistance_ohm(mk("R19", "RES 33R 1% 0402")) == (33.0, False)
+    assert parse_series_resistance_ohm(mk("R19", "4K7")) == (4700.0, False)
+    assert parse_series_resistance_ohm(mk("R19", "0R")) == (0.0, False)
+    assert parse_series_resistance_ohm(mk("R19", "0402")) == (22.0, True)  # package code not mistaken for 402 ohm
+    assert parse_series_resistance_ohm(mk("R19", "", {"Description": "Thick Film 27Ω 1% 0402"})) == (27.0, False)
+    assert parse_series_resistance_ohm(mk("R19", "", {"Resistance": "51"})) == (51.0, False)
+    # Missing value falls back cleanly with assumed=True and respects overrides
+    assert parse_series_resistance_ohm(mk("R19", ""), default_ohm=33.0) == (33.0, True)
+    assert parse_series_resistance_ohm(mk("R19", ""), overrides={"R19": 15.0}) == (15.0, False)
+
+    # End-to-end: insert a blank-value series resistor R19 inline at the H5 endpoint of USB_D+_PA12
+    # (matching DAPLINK's USB_P -> R19 -> USB_P_INT topology) and verify channel + netlist succeed with warning.
+    from eprjphys.core.ir import NetInfo, Pad, TraceSegment
+
+    board = load_board(DEMO)
+    base_lane = build_lane(board, "USB_D+_PA12")
+    end_pt = base_lane.route[-1]["point_mm"]
+    end_layer = base_lane.route[-1]["layer"]
+    end_ref = base_lane.route[-1]["refdes"]
+    series_net = "USB_D+_SERIES"
+    far_pt = (end_pt[0] + 2.0, end_pt[1])
+
+    new_pads = []
+    for p in board.pads:
+        if p.net == "USB_D+_PA12" and p.refdes == end_ref:
+            new_pads.append(replace(p, net=series_net, x_mm=far_pt[0], y_mm=far_pt[1]))
+        else:
+            new_pads.append(p)
+    new_pads.extend([
+        Pad("R19", "1", "USB_D+_PA12", end_layer, end_pt[0], end_pt[1], 0.6, 0.6),
+        Pad("R19", "2", series_net, end_layer, end_pt[0], end_pt[1], 0.6, 0.6),
+    ])
+    new_traces = [
+        *board.traces,
+        TraceSegment(
+            net=series_net,
+            layer=end_layer,
+            start_mm=end_pt,
+            end_mm=far_pt,
+            width_mm=0.25,
+        ),
+    ]
+    new_components = [*board.components, mk("R19", "")]
+    new_nets = dict(board.nets)
+    new_nets[series_net] = NetInfo(name=series_net)
+    board_missing_r = replace(
+        board,
+        traces=new_traces,
+        pads=new_pads,
+        components=new_components,
+        nets=new_nets,
+    )
+
+    lane = build_lane(board_missing_r, "USB_D+_PA12")
+    assert "assumed_series_resistance:R19=22ohm" in lane.warnings
+
+    intent = draft_power_intent_from_board(board_missing_r)
+    ch = run_study(board_missing_r, intent, "channel", {"nets": ["USB_D+_PA12"]})
+    assert len(ch["lanes"]) == 1
+    assert "assumed_series_resistance:R19=22ohm" in ch["lanes"][0]["warnings"]
+
+    nl = run_study(
+        board_missing_r,
+        intent,
+        "netlist",
+        {"nets": ["USB_D+_PA12"], "default_series_resistance_ohm": 33.0},
+    )
+    assert nl["zip_base64"]
+    assert "assumed_series_resistance:R19=33ohm" in nl["warnings"]

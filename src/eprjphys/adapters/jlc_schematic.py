@@ -40,6 +40,16 @@ from eprjphys.core.pinout import (
     build_project_pin_netlist,
     natural_sort_key,
 )
+from eprjphys.core.schematic_ir import (
+    BBox,
+    SchematicLayoutSnapshot,
+    SheetFrameBox,
+    SheetLabelBox,
+    SheetPinTip,
+    SheetSymbolBox,
+    SheetTextBox,
+    SheetWireSegment,
+)
 
 from .device_fields import _device_attributes
 
@@ -100,14 +110,15 @@ def _parse_json_record_line(raw_line: bytes) -> tuple[dict[str, Any], dict[str, 
     if not line:
         return None
     # Format 1: JLC EDA Pro `.epru` / `.epcb2` / `.esch2` `header_json||body_json|`
+    # The head never contains `||`; string values in the body may, so split once.
     if b"||" in line:
         try:
             text = line.decode("utf-8", errors="replace").rstrip("|")
-            parts = text.split("||")
-            if len(parts) < 2:
+            head_text, sep, body_text = text.partition("||")
+            if not sep or not body_text:
                 return None
-            head = json.loads(parts[0])
-            body = json.loads(parts[1])
+            head = json.loads(head_text)
+            body = json.loads(body_text)
             if isinstance(head, dict) and isinstance(body, dict):
                 return head, body
         except json.JSONDecodeError:
@@ -286,6 +297,9 @@ class _SymbolDef:
     symbol_type: str = ""
     pins: dict[str, _SymbolPinDef] = field(default_factory=dict)
     default_attrs: dict[str, str] = field(default_factory=dict)
+    local_points: list[tuple[float, float]] = field(default_factory=list)
+    bbox: BBox | None = None  # V4 ``PART.BBOX`` in symbol-local units (normalised)
+    doc_uuid: str = ""
 
 
 @dataclass(slots=True)
@@ -300,6 +314,7 @@ class _PageComp:
     attrs: dict[str, str] = field(default_factory=dict)
     pin_num_overrides: dict[str, str] = field(default_factory=dict)
     pin_name_overrides: dict[str, str] = field(default_factory=dict)
+    no_connect_pins: set[str] = field(default_factory=set)
 
 
 class _UnionFind:
@@ -332,12 +347,12 @@ class _UnionFind:
                 self.parent[ra] = rb
 
 
-def _transform_pin_tip(
-    pin: _SymbolPinDef,
+def _transform_local_point(
+    lx: float,
+    ly: float,
     comp: _PageComp,
 ) -> tuple[float, float]:
-    """Transform symbol pin connection point ``(pin.x, pin.y)`` into schematic page coordinates."""
-    lx, ly = pin.x, pin.y
+    """Transform a symbol-local point ``(lx, ly)`` into schematic page coordinates."""
     if comp.is_mirror:
         lx = -lx
     rad = math.radians(comp.rotation_deg)
@@ -346,6 +361,114 @@ def _transform_pin_tip(
     rx = lx * cos_a - ly * sin_a
     ry = lx * sin_a + ly * cos_a
     return (comp.x + rx, comp.y + ry)
+
+
+def _transform_pin_tip(
+    pin: _SymbolPinDef,
+    comp: _PageComp,
+) -> tuple[float, float]:
+    """Transform symbol pin connection point ``(pin.x, pin.y)`` into schematic page coordinates."""
+    return _transform_local_point(pin.x, pin.y, comp)
+
+
+def _compute_symbol_bbox(sym: _SymbolDef, comp: _PageComp) -> BBox:
+    """Compute a sheet-coordinate AABB for ``comp`` from symbol graphics and pin stubs.
+
+    Mirrors the reference ``partExtent``: the four ``PART.BBOX`` corners (or the
+    graphic primitives when no BBOX is stored), every pin tip and every pin base,
+    all transformed by the placement rotation/mirror.
+    """
+    local: list[tuple[float, float]]
+    if sym.bbox is not None:
+        x1, y1, x2, y2 = sym.bbox
+        local = [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+    else:
+        local = sym.local_points
+    pts: list[tuple[float, float]] = [_transform_local_point(lx, ly, comp) for lx, ly in local]
+    for pdef in sym.pins.values():
+        pts.append(_transform_local_point(pdef.x, pdef.y, comp))
+        if pdef.length > 0.0:
+            rad = math.radians(pdef.rotation_deg)
+            pts.append(
+                _transform_local_point(
+                    pdef.x + pdef.length * math.cos(rad),
+                    pdef.y + pdef.length * math.sin(rad),
+                    comp,
+                )
+            )
+    if not pts:
+        return (comp.x - 10.0, comp.y - 10.0, comp.x + 10.0, comp.y + 10.0)
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    min_x, max_x = min(xs), max(xs)
+    min_y, max_y = min(ys), max(ys)
+    if max_x - min_x < 1.0:
+        min_x -= 5.0
+        max_x += 5.0
+    if max_y - min_y < 1.0:
+        min_y -= 5.0
+        max_y += 5.0
+    return (min_x, min_y, max_x, max_y)
+
+
+def _estimate_text_bbox(x: float, y: float, text: str, font_size: float = 10.0) -> BBox:
+    """Estimate a sheet-coordinate AABB for a schematic label or free text string."""
+    fs = max(float(font_size), 6.0)
+    width = max(fs, len(text) * fs * 0.6)
+    half_h = 0.5 * fs
+    return (x, y - half_h, x + width, y + half_h)
+
+
+def _extract_dots_points(raw: Any) -> list[tuple[float, float]]:
+    pts: list[tuple[float, float]] = []
+    if not isinstance(raw, list) or not raw:
+        return pts
+    if isinstance(raw[0], (int, float)):
+        for idx in range(0, len(raw) - 1, 2):
+            pts.append((_safe_float(raw[idx]), _safe_float(raw[idx + 1])))
+    else:
+        for pair in raw:
+            if isinstance(pair, list) and len(pair) >= 2:
+                pts.append((_safe_float(pair[0]), _safe_float(pair[1])))
+            elif isinstance(pair, Mapping) and "x" in pair and "y" in pair:
+                pts.append((_safe_float(pair.get("x")), _safe_float(pair.get("y"))))
+    return pts
+
+
+def _norm_bbox(x1: float, y1: float, x2: float, y2: float) -> BBox:
+    return (min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2))
+
+
+def _rect_record_bbox(body: Mapping[str, Any]) -> BBox | None:
+    """AABB of a ``RECT`` body: V4 ``dotX1/dotY1/dotX2/dotY2`` or legacy ``x/y/width/height``.
+
+    A non-zero ``rotation`` pivots around corner 1, as the V4 format documents.
+    """
+    if "dotX1" in body or "dotX2" in body:
+        x1 = _safe_float(body.get("dotX1"))
+        y1 = _safe_float(body.get("dotY1"))
+        x2 = _safe_float(body.get("dotX2"))
+        y2 = _safe_float(body.get("dotY2"))
+    elif "width" in body or "height" in body:
+        x1 = _safe_float(body.get("x"))
+        y1 = _safe_float(body.get("y"))
+        x2 = x1 + _safe_float(body.get("width"))
+        y2 = y1 + _safe_float(body.get("height"))
+    else:
+        return None
+    rot = _safe_float(body.get("rotation")) % 360.0
+    if rot:
+        rad = math.radians(rot)
+        c, s = math.cos(rad), math.sin(rad)
+        corners = [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+        moved = [
+            (x1 + (px - x1) * c - (py - y1) * s, y1 + (px - x1) * s + (py - y1) * c)
+            for px, py in corners
+        ]
+        xs = [p[0] for p in moved]
+        ys = [p[1] for p in moved]
+        return (min(xs), min(ys), max(xs), max(ys))
+    return _norm_bbox(x1, y1, x2, y2)
 
 
 def _iter_archive_record_streams(
@@ -416,6 +539,8 @@ def _iter_archive_record_streams(
 def _parse_jlc_schematic_documents(
     streams: Iterable[tuple[str, Iterator[bytes]]],
     devices: dict[str, dict[str, str]],
+    *,
+    layout_out: SchematicLayoutSnapshot | None = None,
 ) -> tuple[list[PinRecord], list[str], list[str]]:
     """Parse JLCEDA Pro SYMBOL + SCH_PAGE + INSTANCE records into pin records."""
     symbols: dict[str, _SymbolDef] = {}
@@ -454,6 +579,8 @@ def _parse_jlc_schematic_documents(
                         "wire_nets": {},  # wire_id -> net_name
                         "net_labels": [],  # (x, y, net_name)
                         "no_connects": [],  # (x, y)
+                        "texts": [],  # (text, x, y, font_size)
+                        "frames": [],  # (kind, title, bbox)
                     }
                     pages_data.append(cur_page)
                 continue
@@ -520,6 +647,36 @@ def _parse_jlc_schematic_documents(
                         target_sym.default_attrs[key] = val
                         if target_sym is not cur_sym:
                             cur_sym.default_attrs[key] = val
+                elif rtype in {"RECT", "LINE", "POLY", "CIRCLE", "ARC"}:
+                    part_key = str(body.get("partId") or "")
+                    target_sym = symbols.get(part_key) if part_key else cur_sym
+                    if target_sym is None:
+                        target_sym = cur_sym
+                    sym_pts: list[tuple[float, float]] = []
+                    if rtype == "RECT":
+                        rx = _safe_float(body.get("x"))
+                        ry = _safe_float(body.get("y"))
+                        rw = _safe_float(body.get("width"))
+                        rh = _safe_float(body.get("height"))
+                        sym_pts.extend([(rx, ry), (rx + rw, ry - rh), (rx + rw, ry + rh)])
+                    elif rtype in {"LINE", "ARC"}:
+                        sym_pts.extend(
+                            [
+                                (_safe_float(body.get("startX")), _safe_float(body.get("startY"))),
+                                (_safe_float(body.get("endX")), _safe_float(body.get("endY"))),
+                            ]
+                        )
+                    elif rtype == "POLY":
+                        sym_pts.extend(_extract_dots_points(body.get("dots") or body.get("points")))
+                    elif rtype == "CIRCLE":
+                        cx = _safe_float(body.get("cx", body.get("x")))
+                        cy = _safe_float(body.get("cy", body.get("y")))
+                        cr = abs(_safe_float(body.get("r", body.get("radius"))))
+                        sym_pts.extend([(cx - cr, cy - cr), (cx + cr, cy + cr)])
+                    if sym_pts:
+                        target_sym.local_points.extend(sym_pts)
+                        if target_sym is not cur_sym:
+                            cur_sym.local_points.extend(sym_pts)
                 continue
 
             if doc_type in {"SCH_PAGE", "SCHEMATIC"} and cur_page is not None:
@@ -578,6 +735,39 @@ def _parse_jlc_schematic_documents(
                     cur_page["no_connects"].append(
                         (_safe_float(body.get("x")), _safe_float(body.get("y")))
                     )
+                elif rtype in {"NET_LABEL", "LABEL"}:
+                    ltext = str(
+                        body.get("net") or body.get("text") or body.get("name") or ""
+                    ).strip()
+                    if ltext:
+                        cur_page["net_labels"].append(
+                            (_safe_float(body.get("x")), _safe_float(body.get("y")), ltext)
+                        )
+                elif rtype in {"TEXT", "STRING"}:
+                    tval = str(
+                        body.get("text") or body.get("content") or body.get("value") or ""
+                    ).strip()
+                    if tval:
+                        cur_page["texts"].append(
+                            (
+                                tval,
+                                _safe_float(body.get("x")),
+                                _safe_float(body.get("y")),
+                                _safe_float(body.get("fontSize", body.get("size", 10.0)), 10.0),
+                            )
+                        )
+                elif rtype in {"RECT", "FRAME", "BORDER"}:
+                    rx = _safe_float(body.get("x"))
+                    ry = _safe_float(body.get("y"))
+                    rw = _safe_float(body.get("width"))
+                    rh = _safe_float(body.get("height"))
+                    if abs(rw) > 1.0 and abs(rh) > 1.0:
+                        min_x, max_x = min(rx, rx + rw), max(rx, rx + rw)
+                        min_y, max_y = min(ry, ry + rh), max(ry, ry + rh)
+                        is_frame = rtype in {"FRAME", "BORDER"} or (max_x - min_x) >= 400.0
+                        fkind = "frame" if is_frame else "block"
+                        ftitle = str(body.get("title") or body.get("name") or "").strip()
+                        cur_page["frames"].append((fkind, ftitle, (min_x, min_y, max_x, max_y)))
                 elif rtype == "ATTR":
                     parent_id = str(body.get("parentId") or "")
                     key = str(body.get("key") or "")
@@ -683,7 +873,7 @@ def _parse_jlc_schematic_documents(
             nc_nodes.add(_point_node(nx, ny))
 
         # 4. Component pins (separate power/net-port flags from real components)
-        page_pin_entries: list[tuple[int, PinRecord]] = []
+        page_pin_entries: list[tuple[int, float, float, PinRecord]] = []
         for comp in page["components"].values():
             sym = symbols.get(comp.part_id)
             if sym is None:
@@ -706,6 +896,36 @@ def _parse_jlc_schematic_documents(
                 for pdef in sym.pins.values():
                     px, py = _transform_pin_tip(pdef, comp)
                     _attach_net(_point_node(px, py), flag_net)
+                if layout_out is not None:
+                    bbox = _compute_symbol_bbox(sym, comp)
+                    is_port = sym_type_u in {"NET_PORT", "PORT"}
+                    is_power = not is_port
+                    layout_out.symbols.append(
+                        SheetSymbolBox(
+                            refdes=raw_des or flag_net or comp.comp_id,
+                            page_name=title,
+                            origin_x=comp.x,
+                            origin_y=comp.y,
+                            bbox_sheet=bbox,
+                            rotation_deg=comp.rotation_deg,
+                            is_power_flag=is_power,
+                            is_net_port=is_port,
+                            device_title=sym.title,
+                            value=flag_net,
+                        )
+                    )
+                    if flag_net:
+                        layout_out.labels.append(
+                            SheetLabelBox(
+                                page_name=title,
+                                text=flag_net,
+                                x_sheet=comp.x,
+                                y_sheet=comp.y,
+                                bbox_sheet=bbox,
+                                kind="port" if is_port else "power",
+                                net=flag_net,
+                            )
+                        )
                 continue
 
             if not raw_des:
@@ -720,6 +940,22 @@ def _parse_jlc_schematic_documents(
             value = (merged_attrs.get("Value") or merged_attrs.get("Device") or "").strip()
             symbol_name = (merged_attrs.get("Symbol") or sym.title or "").strip()
 
+            if layout_out is not None:
+                layout_out.symbols.append(
+                    SheetSymbolBox(
+                        refdes=designator,
+                        page_name=title,
+                        origin_x=comp.x,
+                        origin_y=comp.y,
+                        bbox_sheet=_compute_symbol_bbox(sym, comp),
+                        rotation_deg=comp.rotation_deg,
+                        is_power_flag=False,
+                        is_net_port=False,
+                        device_title=info.get("title") or symbol_name,
+                        value=value,
+                    )
+                )
+
             for pid, pdef in sym.pins.items():
                 pin_num = (comp.pin_num_overrides.get(pid) or pdef.number or pid).strip()
                 pin_name = (comp.pin_name_overrides.get(pid) or pdef.name or "").strip()
@@ -728,6 +964,8 @@ def _parse_jlc_schematic_documents(
                 page_pin_entries.append(
                     (
                         pnode,
+                        px,
+                        py,
                         PinRecord(
                             designator=designator,
                             pin_number=pin_num,
@@ -756,7 +994,7 @@ def _parse_jlc_schematic_documents(
 
         # Group unnamed connected islands that link >= 2 pins into deterministic auto-nets
         island_pins: dict[int, list[PinRecord]] = {}
-        for pnode, prec in page_pin_entries:
+        for pnode, _px, _py, prec in page_pin_entries:
             root = uf.find(pnode)
             if root not in final_root_net:
                 island_pins.setdefault(root, []).append(prec)
@@ -769,9 +1007,10 @@ def _parse_jlc_schematic_documents(
                 )
                 final_root_net[root] = f"NET_AUTO_{anchor.designator}_{anchor.pin_number}"
 
-        for pnode, prec in page_pin_entries:
+        for pnode, px, py, prec in page_pin_entries:
             root = uf.find(pnode)
             resolved_net = final_root_net.get(root, "")
+            is_nc = prec.no_connect or (root in nc_roots)
             all_pins.append(
                 PinRecord(
                     designator=prec.designator,
@@ -784,10 +1023,70 @@ def _parse_jlc_schematic_documents(
                     footprint=prec.footprint,
                     value=prec.value,
                     part_id=prec.part_id,
-                    no_connect=prec.no_connect or (root in nc_roots),
+                    no_connect=is_nc,
                 )
             )
+            if layout_out is not None:
+                layout_out.pins.append(
+                    SheetPinTip(
+                        refdes=prec.designator,
+                        pin_number=prec.pin_number,
+                        x_sheet=px,
+                        y_sheet=py,
+                        pin_name=prec.pin_name,
+                        electrical_type=prec.electrical_type,
+                        no_connect=is_nc,
+                        net=resolved_net,
+                        page_name=title,
+                    )
+                )
 
+        if layout_out is not None:
+            layout_out.pages.append(title)
+            for wid, x1, y1, x2, y2 in page["wire_segments"]:
+                w_root = uf.find(_point_node(x1, y1))
+                w_net = final_root_net.get(w_root) or page["wire_nets"].get(wid, "")
+                layout_out.wires.append(
+                    SheetWireSegment(
+                        page_name=title,
+                        start=(x1, y1),
+                        end=(x2, y2),
+                        net=w_net,
+                        wire_id=wid,
+                    )
+                )
+            for lx, ly, net_name in page["net_labels"]:
+                layout_out.labels.append(
+                    SheetLabelBox(
+                        page_name=title,
+                        text=net_name,
+                        x_sheet=lx,
+                        y_sheet=ly,
+                        bbox_sheet=_estimate_text_bbox(lx, ly, net_name),
+                        kind="label",
+                        net=net_name,
+                    )
+                )
+            for tval, tx, ty, fsize in page["texts"]:
+                layout_out.texts.append(
+                    SheetTextBox(
+                        page_name=title,
+                        text=tval,
+                        bbox_sheet=_estimate_text_bbox(tx, ty, tval, fsize),
+                    )
+                )
+            for fkind, ftitle, fbbox in page["frames"]:
+                layout_out.frames.append(
+                    SheetFrameBox(
+                        page_name=title,
+                        bbox_sheet=fbbox,
+                        kind=fkind,
+                        title=ftitle,
+                    )
+                )
+
+    if layout_out is not None and warnings:
+        layout_out.parse_warnings.extend(warnings)
     return all_pins, page_titles, warnings
 
 
@@ -998,7 +1297,41 @@ def extract_project_pinout(
     )
 
 
+def extract_schematic_layout_snapshot(
+    path: Path | str | bytes,
+    *,
+    filename: str | None = None,
+    project_name: str | None = None,
+) -> SchematicLayoutSnapshot:
+    """Extract per-page schematic layout geometry and pin connectivity into a snapshot.
+
+    Preserves symbol bounding boxes, exact sheet pin tip coordinates, ``NO_CONNECT``
+    markers, wire segments, net labels/ports/power flags, free text boxes, and
+    drawing frames/blocks for ``gate electrical`` (ERC ``E001-E008`` and layout lint
+    ``L001-L010``).
+    """
+    src_obj: Path | bytes
+    if isinstance(path, bytes):
+        src_obj = path
+        resolved_name = project_name or (Path(filename).stem if filename else "schematic")
+    else:
+        target = Path(path)
+        if not target.exists():
+            raise FileNotFoundError(f"Schematic source path does not exist: {target}")
+        if target.is_file() and target.suffix.lower() == ".eprj3":
+            target = target.parent
+        src_obj = target
+        resolved_name = project_name or target.stem
+
+    snapshot = SchematicLayoutSnapshot(name=resolved_name)
+    streams = _iter_archive_record_streams(src_obj, filename=filename)
+    devices: dict[str, dict[str, str]] = {}
+    _parse_jlc_schematic_documents(streams, devices, layout_out=snapshot)
+    return snapshot
+
+
 __all__ = [
     "extract_pinout_from_eda_netlist",
     "extract_project_pinout",
+    "extract_schematic_layout_snapshot",
 ]

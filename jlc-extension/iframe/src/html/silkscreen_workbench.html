@@ -1,0 +1,357 @@
+<section id="silkscreenWorkbenchPanel" class="silk-panel" aria-label="丝印标识与常用符号">
+  <header class="silk-bar silk-topbar">
+    <h2>丝印标识</h2>
+    <div class="silk-group" id="silkModes" role="group" aria-label="丝印工作模式">
+      <button type="button" class="btn" data-mode="single" aria-pressed="true">单标模式</button>
+      <button type="button" class="btn" data-mode="strip" aria-pressed="false">组合丝印条</button>
+      <button type="button" class="btn" data-mode="custom" aria-pressed="false">自定义图片</button>
+    </div>
+    <label class="silk-preset-wrap">
+      <span>常用组合</span>
+      <select id="silkPresetSelect" aria-label="快速选择常用标识组合">
+        <option value="">选择常用标识组合…</option>
+      </select>
+    </label>
+    <div class="silk-actions">
+      <button type="button" class="btn" id="btnSilkCompare" aria-pressed="false" title="原图与丝印二值化对比预览">对比预览</button>
+      <button type="button" class="btn" id="btnSilkExportSvg">导出 SVG</button>
+      <button type="button" class="btn" id="btnSilkExportPng">导出 PNG</button>
+      <button type="button" class="btn btn-primary" id="btnSilkPlace">放置到 PCB</button>
+    </div>
+  </header>
+
+  <div id="silkStatusBar" class="silk-status" role="status" aria-live="polite" hidden></div>
+
+  <div class="silk-workarea">
+    <!-- Left Pane: Mark Library -->
+    <aside class="silk-library" aria-label="丝印标识库">
+      <div class="silk-pane-head">
+        <input type="search" id="silkSearchInput" aria-label="搜索丝印标识" placeholder="搜索 CE / RoHS / ESD / 二维码 / 条形码…" />
+      </div>
+      <div class="silk-cats" id="silkCatTabs" role="tablist" aria-label="标识分类"></div>
+      <div class="silk-presets-box">
+        <div class="silk-section-label">常用标识组合</div>
+        <div class="silk-preset-pills" id="silkPresetPills"></div>
+      </div>
+      <div class="silk-grid-wrap">
+        <div class="silk-mark-grid" id="silkMarkGrid" role="list" aria-label="标识卡片列表"></div>
+      </div>
+    </aside>
+
+    <div class="silk-splitter" id="silkSplitLeft" role="separator" aria-orientation="vertical" aria-label="调整标识库宽度"></div>
+
+    <!-- Center Pane: Realistic PCB Preview & Composer -->
+    <section class="silk-center" aria-label="实时预览与组合编辑">
+      <div class="silk-bar silk-stage-bar">
+        <div class="silk-mask-swatches" id="silkMaskThemes" role="group" aria-label="阻焊配色预览">
+          <button type="button" class="silk-swatch" data-mask="green" aria-pressed="true" title="绿油白字">绿油</button>
+          <button type="button" class="silk-swatch" data-mask="matte_black" aria-pressed="false" title="哑光黑油">黑油</button>
+          <button type="button" class="silk-swatch" data-mask="white" aria-pressed="false" title="白油黑字">白油</button>
+          <button type="button" class="silk-swatch" data-mask="blue" aria-pressed="false" title="蓝油白字">蓝油</button>
+          <button type="button" class="silk-swatch" data-mask="red" aria-pressed="false" title="红油白字">红油</button>
+          <button type="button" class="silk-swatch" data-mask="purple" aria-pressed="false" title="紫油白字">紫油</button>
+          <button type="button" class="silk-swatch" data-mask="enig" aria-pressed="false" title="沉金裸铜">沉金</button>
+        </div>
+        <div class="silk-board-tools" id="silkBoardControls" hidden>
+          <button type="button" class="btn btn-xs" id="btnSilkRotL" title="逆时针旋转 90°">-90°</button>
+          <button type="button" class="btn btn-xs" id="btnSilkRotR" title="顺时针旋转 90°">+90°</button>
+          <button type="button" class="btn btn-xs" id="btnSilkBoardFit" title="适配视图">适配视图</button>
+        </div>
+        <button type="button" class="btn btn-xs" id="btnSilkBackToLib" hidden>← 返回标识库</button>
+        <button type="button" class="btn btn-xs" id="btnSilkChangeFile" hidden>更换图片</button>
+        <label class="silk-inline-check"><input type="checkbox" id="chkSilkGrid" checked /> 网格</label>
+        <span id="silkDimReadout" class="silk-dim-readout mono">0.00 × 0.00 mm</span>
+      </div>
+
+      <div class="silk-stage show-grid" id="silkPreviewStage" data-mask="green">
+        <div class="silk-board-wrap" id="silkBoardPreviewWrap" hidden>
+          <canvas id="silkBoardCanvas" aria-label="PCB 实时丝印放置预览，拖拽标识定位，四角缩放，顶部手柄旋转，滚轮缩放"></canvas>
+          <div id="silkBoardHint" class="silk-board-hint">拖拽移动 · 四角缩放 · 顶部手柄旋转（Shift 15° 对齐）· 滚轮缩放</div>
+        </div>
+        <div class="silk-stage-inner" id="silkPreviewHost" aria-label="丝印矢量预览"></div>
+        <div class="silk-custom-preview" id="silkCustomPreviewWrap" hidden>
+          <canvas id="silkCustomCanvas" aria-label="单色丝印图片预览" hidden></canvas>
+          <div id="silkDropzone" class="silk-dropzone" role="region" aria-label="上传本地图片">
+            <svg class="silk-dropzone-icon" viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 16V4m0 0l-4 4m4-4l4 4"/>
+              <path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>
+            </svg>
+            <div class="silk-dropzone-title">上传本地图片转单色丝印</div>
+            <div class="silk-dropzone-sub">拖拽 PNG / JPG / SVG 图片到此处，或点击下方按钮选择文件</div>
+            <div class="silk-dropzone-actions">
+              <button type="button" class="btn btn-primary" id="btnSilkPickFile">选择本地图片（PNG / JPG / SVG）</button>
+              <button type="button" class="btn" id="btnSilkDropBack">← 返回标识库</button>
+            </div>
+          </div>
+        </div>
+        <div class="silk-compare-wrap" id="silkCompareWrap" hidden>
+          <div class="silk-compare-card">
+            <div class="silk-compare-head">原图</div>
+            <div class="silk-checkerboard silk-compare-box" id="silkCompareOrigBox">
+              <canvas id="silkCompareOrigCanvas" aria-label="原图预览"></canvas>
+              <div id="silkCompareOrigSvg" class="silk-compare-svg" hidden></div>
+            </div>
+          </div>
+          <div class="silk-compare-card">
+            <div class="silk-compare-head">丝印二值化预览</div>
+            <div class="silk-checkerboard silk-compare-box" id="silkCompareBinBox">
+              <canvas id="silkCompareBinCanvas" aria-label="丝印二值化对比预览"></canvas>
+            </div>
+          </div>
+        </div>
+        <div id="silkNoBoardHint" class="silk-noboard-hint" hidden>同步 PCB 后可直接在板图上预览并拖拽定位</div>
+      </div>
+
+      <div class="silk-active-meta" id="silkActiveMeta"></div>
+
+      <!-- Strip Composer Controls (Strip mode only) -->
+      <section class="silk-subpanel" id="silkStripPanel" aria-label="组合丝印条编排" hidden>
+        <div class="silk-subhead">
+          <h3>组合丝印条</h3>
+          <span id="silkStripCount" class="silk-muted mono">0 项</span>
+          <button type="button" class="btn btn-xs" id="btnSilkStripClear">清空</button>
+        </div>
+        <div class="silk-strip-chips" id="silkStripChips"></div>
+        <div class="silk-strip-opts">
+          <label>方向
+            <select id="silkStripOrient">
+              <option value="horizontal">水平横排</option>
+              <option value="vertical">垂直竖排</option>
+              <option value="grid_2x2">矩形四角 (2×2)</option>
+            </select>
+          </label>
+          <label>间距 (mm)
+            <input type="number" id="silkStripGap" min="0" max="20" step="0.25" value="1.5" />
+          </label>
+          <label>内边距 (mm)
+            <input type="number" id="silkStripPadding" min="0" max="10" step="0.2" value="0.8" />
+          </label>
+          <label class="silk-inline-check"><input type="checkbox" id="chkSilkStripBorder" /> 外框</label>
+        </div>
+      </section>
+
+      <!-- Dynamic Parameter Editor (when active mark has params) -->
+      <section class="silk-subpanel" id="silkParamCard" aria-label="标识参数编辑" hidden>
+        <div class="silk-subhead">
+          <h3 id="silkParamTitle">标识参数</h3>
+          <button type="button" class="btn btn-xs" id="btnSilkReadProject" hidden>从当前工程读取</button>
+        </div>
+        <div class="silk-param-summary" id="silkParamSummary" hidden></div>
+        <div class="silk-param-form" id="silkParamForm"></div>
+      </section>
+
+      <!-- Custom Image Controls (Custom mode only) -->
+      <section class="silk-subpanel" id="silkCustomPanel" aria-label="自定义图片转丝印" hidden>
+        <div class="silk-subhead">
+          <h3>自定义图片转单色丝印</h3>
+        </div>
+        <div class="silk-custom-controls">
+          <label class="silk-file-row">
+            <span>选择图片</span>
+            <input type="file" id="silkCustomFile" accept="image/png,image/jpeg,image/svg+xml" />
+          </label>
+          <label>转换算法
+            <select id="silkCustomMode">
+              <option value="threshold">阈值二值化</option>
+              <option value="floyd">Floyd-Steinberg 抖动</option>
+              <option value="atkinson">Atkinson 抖动</option>
+            </select>
+          </label>
+          <label class="silk-slider-row">
+            <span>黑白阈值 <b id="silkCustomThresholdVal" class="mono">128</b></span>
+            <input type="range" id="silkCustomThreshold" min="0" max="255" step="1" value="128" />
+          </label>
+        </div>
+      </section>
+    </section>
+
+    <div class="silk-splitter" id="silkSplitRight" role="separator" aria-orientation="vertical" aria-label="调整检查器宽度"></div>
+
+    <!-- Right Pane: Placement & Line-Width Inspector -->
+    <aside class="silk-inspector" aria-label="放置参数与线宽估算">
+      <div class="silk-insp-section">
+        <div class="silk-insp-head">
+          <h3>放置参数</h3>
+        </div>
+        <div class="silk-insp-body">
+          <div class="silk-field">
+            <label for="silkLayerSelect">目标图层</label>
+            <select id="silkLayerSelect">
+              <option value="3">Top Silkscreen (Layer 3)</option>
+              <option value="4">Bottom Silkscreen (Layer 4)</option>
+              <option value="1">Top Copper (Layer 1)</option>
+              <option value="2">Bottom Copper (Layer 2)</option>
+            </select>
+          </div>
+          <div class="silk-field-row">
+            <div class="silk-field">
+              <label for="silkHeightInput">高度</label>
+              <div class="silk-input-unit">
+                <input type="number" id="silkHeightInput" min="1" max="200" step="0.5" value="6" />
+                <select id="silkUnitSelect" aria-label="尺寸单位">
+                  <option value="mm">mm</option>
+                  <option value="mil">mil</option>
+                </select>
+              </div>
+            </div>
+            <div class="silk-field">
+              <label>自动宽度</label>
+              <div id="silkWidthReadout" class="silk-readonly mono">6.00 mm</div>
+            </div>
+          </div>
+          <div class="silk-field-row">
+            <div class="silk-field">
+              <label for="silkRotationSelect">旋转角度</label>
+              <select id="silkRotationSelect">
+                <option value="0">0°</option>
+                <option value="90">90°</option>
+                <option value="180">180°</option>
+                <option value="270">270°</option>
+              </select>
+            </div>
+            <div class="silk-field silk-checks-col">
+              <label class="silk-inline-check"><input type="checkbox" id="chkSilkMirror" /> 镜像放置</label>
+              <label class="silk-inline-check"><input type="checkbox" id="chkSilkLock" /> 锁定图元</label>
+            </div>
+          </div>
+          <div class="silk-field">
+            <label for="silkAnchorSelect">放置锚点</label>
+            <select id="silkAnchorSelect">
+              <option value="center">板框中心</option>
+              <option value="br_3mm">右下角内缩 3 mm</option>
+              <option value="manual">手动坐标</option>
+            </select>
+          </div>
+          <div class="silk-field-row">
+            <div class="silk-field">
+              <label for="silkPosX">X (mm)</label>
+              <input type="number" id="silkPosX" step="0.5" value="0" />
+            </div>
+            <div class="silk-field">
+              <label for="silkPosY">Y (mm)</label>
+              <input type="number" id="silkPosY" step="0.5" value="0" />
+            </div>
+          </div>
+          <div id="silkEdaHint" class="silk-hint" hidden>当前在离线预览环境运行，可直接导出 SVG / PNG；在 EDA 专业版中打开后支持一键放置到 PCB。</div>
+        </div>
+      </div>
+
+      <details class="silk-insp-section silk-vec-details" id="silkVecDetails" open>
+        <summary class="silk-insp-head silk-insp-summary">
+          <span>矢量转换参数</span>
+        </summary>
+        <div class="silk-insp-body">
+          <div id="silkVecLockedNote" class="silk-hint">内置标准矢量标识已锁定无损参数，仅支持反相开关。</div>
+          <div id="silkLossyVecWrap" class="silk-lossy-vec" hidden>
+            <div class="silk-range-field">
+              <div class="silk-range-head">
+                <label for="silkVecTolerance">容差</label>
+                <span id="silkVecToleranceVal" class="mono">0.40</span>
+              </div>
+              <input type="range" id="silkVecTolerance" min="0" max="1" step="0.01" value="0.4" />
+            </div>
+            <div class="silk-range-field">
+              <div class="silk-range-head">
+                <label for="silkVecSimplification">简化</label>
+                <span id="silkVecSimplificationVal" class="mono">0.46</span>
+              </div>
+              <input type="range" id="silkVecSimplification" min="0" max="1" step="0.01" value="0.46" />
+            </div>
+            <div class="silk-range-field">
+              <div class="silk-range-head">
+                <label for="silkVecSmoothing">平滑</label>
+                <span id="silkVecSmoothingVal" class="mono">0.00</span>
+              </div>
+              <input type="range" id="silkVecSmoothing" min="0" max="1.33" step="0.01" value="0" />
+            </div>
+            <div class="silk-range-field">
+              <div class="silk-range-head">
+                <label for="silkVecDespeckling">去斑</label>
+                <span id="silkVecDespecklingVal" class="mono">0.0</span>
+              </div>
+              <input type="range" id="silkVecDespeckling" min="0" max="5" step="0.1" value="0" />
+            </div>
+            <label class="silk-inline-check"><input type="checkbox" id="chkSilkVecWhiteBg" checked /> 白色作为背景色</label>
+          </div>
+          <div class="silk-vec-checks">
+            <label class="silk-inline-check"><input type="checkbox" id="chkSilkVecInversion" /> 反相</label>
+          </div>
+        </div>
+      </details>
+
+      <div class="silk-insp-section" id="silkSourceCard" hidden>
+        <div class="silk-insp-head">
+          <h3>来源与参考</h3>
+          <span id="silkSourceOrigin" class="silk-muted"></span>
+        </div>
+        <div class="silk-insp-body">
+          <div id="silkSourceMeta" class="silk-source-meta"></div>
+          <div class="silk-source-links">
+            <button type="button" class="btn btn-xs" id="btnSilkSourceLink" hidden>源文件 ↗</button>
+            <button type="button" class="btn btn-xs" id="btnSilkSpecLink" hidden>标准说明 ↗</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="silk-insp-section" id="silkLegalDisclaimerCard">
+        <div class="silk-insp-head">
+          <h3>标识使用说明</h3>
+        </div>
+        <div class="silk-insp-body">
+          <div id="silkLegalDisclaimer" class="silk-hint">标识图元仅供丝印排版参考；涉及法规认证或注册商标的标识（如 CE、FCC、UL、CCC、ISO 等），须在产品依法取得对应认证或书面授权后方可印制。</div>
+        </div>
+      </div>
+
+      <div class="silk-insp-section" id="silkDfmCard">
+        <div class="silk-insp-head">
+          <h3>线宽估算</h3>
+        </div>
+        <div class="silk-insp-body">
+          <div id="silkDfmStroke" class="silk-dfm-stroke mono">估算最小线宽：--</div>
+          <ul id="silkDfmList" class="silk-dfm-list" hidden></ul>
+        </div>
+      </div>
+
+      <div class="silk-insp-section silk-history-sec" id="silkHistoryCard">
+        <div class="silk-insp-head">
+          <h3>本次放置记录</h3>
+          <span id="silkHistoryCount" class="silk-muted mono">0</span>
+        </div>
+        <div class="silk-insp-body silk-history-body">
+          <div id="silkHistoryList" class="silk-history-list">
+            <div class="silk-muted">尚未在当前会话中放置丝印。</div>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- External Compliance Link Notice Modal -->
+  <div class="silk-modal-backdrop" id="silkExtLinkModal" role="dialog" aria-modal="true" aria-labelledby="silkExtLinkTitle" hidden>
+    <div class="silk-modal">
+      <div class="silk-modal-head">
+        <h3 id="silkExtLinkTitle">外部链接提示</h3>
+        <button type="button" class="btn btn-xs btn-ghost" id="btnSilkExtClose" aria-label="关闭">✕</button>
+      </div>
+      <div class="silk-modal-body">
+        <div id="silkExtLabel" class="silk-muted"></div>
+        <div class="silk-ext-host-box">
+          <div class="silk-ext-host-label">目标域名</div>
+          <div id="silkExtHost" class="silk-ext-host mono"></div>
+        </div>
+        <div class="silk-ext-url-box">
+          <div class="silk-ext-host-label">完整链接</div>
+          <div id="silkExtUrl" class="silk-ext-url mono"></div>
+        </div>
+        <div class="silk-ext-disclaimer">
+          您即将离开 EprjPhys 本地环境前往第三方外部网站。本插件仅提供参考链接，不对外部网站的内容准确性、时效性、安全性或可用性作任何担保或承担任何责任；实际产品合规与认证要求请以现行法规及主管机构规定为准。
+        </div>
+      </div>
+      <div class="silk-modal-foot">
+        <button type="button" class="btn" id="btnSilkExtCancel">取消</button>
+        <button type="button" class="btn" id="btnSilkExtCopy">复制链接</button>
+        <button type="button" class="btn btn-primary" id="btnSilkExtConfirm">确认前往外部网站</button>
+      </div>
+    </div>
+  </div>
+</section>

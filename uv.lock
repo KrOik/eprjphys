@@ -17,12 +17,13 @@ wheels = [
 
 [[package]]
 name = "eprjphys"
-version = "0.1.0"
+version = "0.4.0"
 source = { editable = "." }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "psutil" },
+    { name = "pyamg" },
     { name = "pyyaml" },
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -47,6 +48,7 @@ mkl = [
 requires-dist = [
     { name = "numpy", specifier = ">=1.26.0" },
     { name = "psutil", specifier = ">=6" },
+    { name = "pyamg", specifier = ">=5.1.0" },
     { name = "pyamg", marker = "extra == 'fem'", specifier = ">=5.1.0" },
     { name = "pyclipper", marker = "extra == 'fem'", specifier = ">=1.3.0" },
     { name = "pypardiso", marker = "extra == 'mkl'", specifier = ">=0.4.6" },

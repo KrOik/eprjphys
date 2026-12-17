@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import html
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from eprjphys.core.layout_limits import LayoutLimit
 from eprjphys.core.payload import (
     PREC_MV,
     PREC_TEMP_C,
@@ -32,6 +34,7 @@ from eprjphys.report.rule_catalog import (
     TEMP_WARN_C,
     VIA_LOAD_ERROR_PCT,
     VIA_LOAD_WARN_PCT,
+    RuleThresholds,
     rule_limit_text,
     rule_why,
 )
@@ -113,26 +116,39 @@ def layer_display_name(layer: str) -> str:
     return raw
 
 
-def grade_ir_drop(drop_mv: float, nominal_voltage_v: float) -> tuple[str, float]:
-    """Grade IR-drop using relative percentage of rail voltage (<3% ok, 3-5% warn, >=5% error)."""
+def grade_ir_drop(
+    drop_mv: float,
+    nominal_voltage_v: float,
+    *,
+    thresholds: RuleThresholds | None = None,
+) -> tuple[str, float]:
+    """Grade IR-drop using relative percentage of rail voltage."""
     if nominal_voltage_v > 0.0:
         pct = (float(drop_mv) / (float(nominal_voltage_v) * 1000.0)) * 100.0
     else:
         pct = 0.0
     pct_r = round(max(0.0, pct), 2)
-    if pct_r >= IR_DROP_ERROR_PCT:
+    err_pct = thresholds.drop_error_pct if thresholds is not None else IR_DROP_ERROR_PCT
+    warn_pct = thresholds.drop_warn_pct if thresholds is not None else IR_DROP_WARN_PCT
+    if pct_r >= err_pct:
         return "error", pct_r
-    if pct_r >= IR_DROP_WARN_PCT:
+    if pct_r >= warn_pct:
         return "warn", pct_r
     return "ok", pct_r
 
 
-def grade_current_density(j_a_per_mm2: float) -> str:
+def grade_current_density(
+    j_a_per_mm2: float,
+    *,
+    thresholds: RuleThresholds | None = None,
+) -> str:
     """Grade local copper current density (A/mm^2) against practical PCB screening thresholds."""
     j = float(j_a_per_mm2)
-    if j >= CURRENT_DENSITY_ERROR_A_MM2:
+    err_j = thresholds.j_error_a_mm2 if thresholds is not None else CURRENT_DENSITY_ERROR_A_MM2
+    warn_j = thresholds.j_warn_a_mm2 if thresholds is not None else CURRENT_DENSITY_WARN_A_MM2
+    if j >= err_j:
         return "error"
-    if j >= CURRENT_DENSITY_WARN_A_MM2:
+    if j >= warn_j:
         return "warn"
     return "ok"
 
@@ -142,6 +158,7 @@ def grade_temperature(
     ambient_temp_c: float = 25.0,
     *,
     thermal_runaway_risk: bool = False,
+    thresholds: RuleThresholds | None = None,
 ) -> str:
     """Grade steady-state peak board temperature and temperature rise."""
     if thermal_runaway_risk:
@@ -149,27 +166,46 @@ def grade_temperature(
     if peak_temp_c is None:
         return "ok"
     rise = float(peak_temp_c) - float(ambient_temp_c)
-    if float(peak_temp_c) >= TEMP_ERROR_C or rise >= TEMP_RISE_ERROR_C:
+    t_err = thresholds.temp_error_c if thresholds is not None else TEMP_ERROR_C
+    t_warn = thresholds.temp_warn_c if thresholds is not None else TEMP_WARN_C
+    tr_err = thresholds.temp_rise_error_c if thresholds is not None else TEMP_RISE_ERROR_C
+    tr_warn = thresholds.temp_rise_warn_c if thresholds is not None else TEMP_RISE_WARN_C
+    if float(peak_temp_c) >= t_err or rise >= tr_err:
         return "error"
-    if float(peak_temp_c) >= TEMP_WARN_C or rise >= TEMP_RISE_WARN_C:
+    if float(peak_temp_c) >= t_warn or rise >= tr_warn:
         return "warn"
     return "ok"
 
 
-def grade_via_status(status: str, utilization: float) -> str:
+def grade_via_status(
+    status: str,
+    utilization: float,
+    *,
+    thresholds: RuleThresholds | None = None,
+) -> str:
     """Map via status/utilization to unified `'error' | 'warn' | 'ok'` severity."""
     st = (status or "").upper()
-    if st == "OVERLOAD" or float(utilization) * 100.0 >= VIA_LOAD_ERROR_PCT:
+    err_pct = thresholds.via_error_util_pct if thresholds is not None else VIA_LOAD_ERROR_PCT
+    warn_pct = thresholds.via_warn_util_pct if thresholds is not None else VIA_LOAD_WARN_PCT
+    if st == "OVERLOAD" or float(utilization) * 100.0 >= err_pct:
         return "error"
-    if st == "WARNING" or float(utilization) * 100.0 >= VIA_LOAD_WARN_PCT:
+    if st == "WARNING" or float(utilization) * 100.0 >= warn_pct:
         return "warn"
     return "ok"
 
 
-def grade_return_path_severity(severity_score: float, kind: str = "") -> str:
+def grade_return_path_severity(
+    severity_score: float,
+    kind: str = "",
+    *,
+    thresholds: RuleThresholds | None = None,
+) -> str:
     """Map numeric return-path score to unified `'error' | 'warn' | 'ok'` severity."""
     score = float(severity_score)
-    if score >= RETURN_PATH_ERROR_SCORE:
+    err_score = (
+        thresholds.return_path_error_score if thresholds is not None else RETURN_PATH_ERROR_SCORE
+    )
+    if score >= err_score:
         return "error"
     if score > 0.0 or kind:
         return "warn"
@@ -208,6 +244,8 @@ def _measured_block(
     unit: str,
     measured_text: str,
     limit: float | None = None,
+    thresholds: RuleThresholds | None = None,
+    layout_limits: Mapping[str, LayoutLimit] | None = None,
 ) -> dict[str, Any]:
     """Common structured fields shared by every physics finding."""
     return {
@@ -216,18 +254,26 @@ def _measured_block(
         "limit": None if limit is None else round(float(limit), 3),
         "unit": unit,
         "measured_text": measured_text,
-        "limit_text": rule_limit_text(rule_code),
+        "limit_text": rule_limit_text(
+            rule_code, thresholds=thresholds, layout_limits=layout_limits
+        ),
         "why": rule_why(rule_code),
     }
 
 
-def describe_layout_issue(issue) -> dict[str, Any]:
+def describe_layout_issue(
+    issue,
+    *,
+    layout_limits: Mapping[str, LayoutLimit] | None = None,
+) -> dict[str, Any]:
     """Attach units, engineering limits and specific board-editing actions to a measured issue."""
     from eprjphys.core.layout_limits import LAYOUT_LIMITS
     from eprjphys.report.rule_catalog import get_rule
 
     code, ev = issue.rule_code, issue.evidence
-    rule, limit = get_rule(code), LAYOUT_LIMITS[code]
+    rule = get_rule(code)
+    limit = (layout_limits or LAYOUT_LIMITS)[code]
+    effective_limit_text = rule_limit_text(code, layout_limits=layout_limits) or rule.limit_text
     name, net = issue.refdes, issue.net
     x, y = issue.x_mm, issue.y_mm
     layer = layer_display_name(issue.layer)
@@ -291,17 +337,18 @@ def describe_layout_issue(issue) -> dict[str, Any]:
         ev.get("sparse") or ev.get("inline_mm")
     )
     method = "按布线估算" if estimate else "图上量得"
-    measured_text = f"{method} {issue.measured:g} {unit}，{rule.limit_text}"
+    measured_text = f"{method} {issue.measured:g} {unit}，{effective_limit_text}"
     headline = f"{subject}：{rule.name}，位置在{location}。"
     step = f"在嘉立创 EDA 中定位到{location} 的 {net}，{instruction}"
     if code not in {"LAY_PAD_SPOKES", "LAY_SHUNT_SHARED"}:
-        step += f"复查时，{rule.limit_text}。"
+        step += f"复查时，{effective_limit_text}。"
     info = _measured_block(
         rule_code=code,
         measured=issue.measured,
         unit=unit,
         measured_text=measured_text,
         limit=limit.value,
+        layout_limits=layout_limits,
     )
     pair = "|".join(ev.get(key, "") for key in ("connector", "protected", "receiver"))
     return {
@@ -333,7 +380,12 @@ def describe_layout_issue(issue) -> dict[str, Any]:
     }
 
 
-def layout_summary(audit, top_n: int | None = None) -> dict[str, Any]:
+def layout_summary(
+    audit,
+    top_n: int | None = None,
+    *,
+    layout_limits: Mapping[str, LayoutLimit] | None = None,
+) -> dict[str, Any]:
     """Counts and gate budgets always refer to all rows, not a truncated preview."""
     from collections import Counter
 
@@ -352,7 +404,7 @@ def layout_summary(audit, top_n: int | None = None) -> dict[str, Any]:
         "counts": dict(sorted(Counter(f.rule_code for f in audit.findings).items())),
         "checked": dict(sorted(audit.checked.items())),
         "skipped": dict(sorted(audit.skipped.items())),
-        "findings": [describe_layout_issue(f) for f in shown],
+        "findings": [describe_layout_issue(f, layout_limits=layout_limits) for f in shown],
         "omitted": count - len(shown),
         "decoupling_loops": audit.loops[:top_n],
         "loops_omitted": len(audit.loops) - len(audit.loops[:top_n]),
@@ -440,10 +492,11 @@ def describe_hotspot(
     current_density_a_mm2: float,
     drop_mv: float,
     nominal_voltage_v: float,
+    thresholds: RuleThresholds | None = None,
 ) -> dict[str, Any]:
     """Generate beginner-friendly Chinese title, explanation, and fix guidance for an IR hotspot."""
-    drop_sev, drop_pct = grade_ir_drop(drop_mv, nominal_voltage_v)
-    j_sev = grade_current_density(current_density_a_mm2)
+    drop_sev, drop_pct = grade_ir_drop(drop_mv, nominal_voltage_v, thresholds=thresholds)
+    j_sev = grade_current_density(current_density_a_mm2, thresholds=thresholds)
     sev = max_severity(drop_sev, j_sev)
     layer_cn = layer_display_name(layer)
     pos = f"({x_mm:.1f}, {y_mm:.1f}) mm"
@@ -496,6 +549,10 @@ def describe_hotspot(
         fix = "当前无需修改，保持现有走线宽度和铺铜连接即可。"
         fix_steps = []
 
+    drop_err = thresholds.drop_error_pct if thresholds is not None else IR_DROP_ERROR_PCT
+    drop_warn = thresholds.drop_warn_pct if thresholds is not None else IR_DROP_WARN_PCT
+    j_err = thresholds.j_error_a_mm2 if thresholds is not None else CURRENT_DENSITY_ERROR_A_MM2
+    j_warn = thresholds.j_warn_a_mm2 if thresholds is not None else CURRENT_DENSITY_WARN_A_MM2
     if drop_driven:
         measured = _measured_block(
             rule_code="PHY_IR_DROP",
@@ -505,7 +562,8 @@ def describe_hotspot(
                 f"压降 {drop_pct:.1f}%（{drop_mv:.0f} mV，"
                 f"电源 {_fmt_num(nominal_voltage_v)} V）"
             ),
-            limit=IR_DROP_ERROR_PCT if sev == "error" else IR_DROP_WARN_PCT,
+            limit=drop_err if sev == "error" else drop_warn,
+            thresholds=thresholds,
         )
     else:
         measured = _measured_block(
@@ -515,7 +573,8 @@ def describe_hotspot(
             measured_text=(
                 f"电流密度 {current_density_a_mm2:.0f} A/mm²（压降 {drop_pct:.1f}%）"
             ),
-            limit=CURRENT_DENSITY_ERROR_A_MM2 if sev == "error" else CURRENT_DENSITY_WARN_A_MM2,
+            limit=j_err if sev == "error" else j_warn,
+            thresholds=thresholds,
         )
 
     return {
@@ -546,9 +605,10 @@ def describe_via(
     estimated_temp_rise_c: float,
     recommended_additional_vias: int,
     drill_mm: float,
+    thresholds: RuleThresholds | None = None,
 ) -> dict[str, Any]:
     """Generate beginner-friendly Chinese explanation and fix guidance for a via load assessment."""
-    sev = grade_via_status(status, utilization)
+    sev = grade_via_status(status, utilization, thresholds=thresholds)
     pct = utilization * 100.0
     span_cn = f"{layer_display_name(start_layer)}→{layer_display_name(end_layer)}"
     add_n = max(1, int(recommended_additional_vias))
@@ -608,7 +668,14 @@ def describe_via(
             measured_text=(
                 f"负载率 {pct:.0f}%（流过 {current_a:.2f} A，单孔安全值 {rated_current_a:.2f} A）"
             ),
-            limit=VIA_LOAD_ERROR_PCT if sev == "error" else VIA_LOAD_WARN_PCT,
+            limit=(
+                (thresholds.via_error_util_pct if thresholds is not None else VIA_LOAD_ERROR_PCT)
+                if sev == "error"
+                else (
+                    thresholds.via_warn_util_pct if thresholds is not None else VIA_LOAD_WARN_PCT
+                )
+            ),
+            thresholds=thresholds,
         ),
     }
 
@@ -624,9 +691,10 @@ def describe_return_path(
     stitching_net: str,
     stitch_xy_mm: tuple[float, float] | None = None,
     distance_mm: float = 2.5,
+    thresholds: RuleThresholds | None = None,
 ) -> dict[str, Any]:
     """Generate beginner-friendly Chinese explanation and fix guidance for a return-path issue."""
-    sev = grade_return_path_severity(severity_score, kind)
+    sev = grade_return_path_severity(severity_score, kind, thresholds=thresholds)
     kind_label = RETURN_PATH_KIND_LABELS.get(kind, "回流路径不连续")
     layer_cn = layer_display_name(layer)
     ref_cn = layer_display_name(ref_layer)
@@ -822,12 +890,16 @@ def build_overall_assessment(
     thermal_runaway_risk: bool,
     auto_coarsened: bool,
     actual_dx_mm: float,
+    thresholds: RuleThresholds | None = None,
 ) -> dict[str, Any]:
     """Compute overall board health verdict, plain-Chinese summary, and top actionable fixes."""
-    drop_sev, drop_pct = grade_ir_drop(max_drop_mv, voltage_v)
-    j_sev = grade_current_density(peak_j_a_per_mm2)
+    drop_sev, drop_pct = grade_ir_drop(max_drop_mv, voltage_v, thresholds=thresholds)
+    j_sev = grade_current_density(peak_j_a_per_mm2, thresholds=thresholds)
     t_sev = grade_temperature(
-        peak_temp_c, ambient_temp_c, thermal_runaway_risk=thermal_runaway_risk
+        peak_temp_c,
+        ambient_temp_c,
+        thermal_runaway_risk=thermal_runaway_risk,
+        thresholds=thresholds,
     )
     via_sev = "error" if overloaded_vias_count > 0 else ("warn" if warning_vias_count > 0 else "ok")
     split_sev = "warn" if split_crossings_count > 0 else "ok"
@@ -845,12 +917,18 @@ def build_overall_assessment(
         issues.append(f"峰值温度偏高（{peak_temp_c:.1f}°C，温升 +{rise:.1f}°C）")
         actions.append("在高温区域增大铺铜散热面积并并联散热过孔。")
 
+    drop_err = thresholds.drop_error_pct if thresholds is not None else IR_DROP_ERROR_PCT
+    drop_warn = thresholds.drop_warn_pct if thresholds is not None else IR_DROP_WARN_PCT
     if drop_sev == "error":
-        issues.append(f"最大压降 {max_drop_mv:.1f} mV（占电源 {drop_pct:.1f}%，超过 5% 建议上限）")
+        issues.append(
+            f"最大压降 {max_drop_mv:.1f} mV（占电源 {drop_pct:.1f}%，超过 {drop_err:g}% 建议上限）"
+        )
         actions.append(f"优先加宽 {net} 颈缩走线或局部补铺铜皮，降低线路电阻。")
     elif drop_sev == "warn":
         issues.append(f"最大压降 {max_drop_mv:.1f} mV（占电源 {drop_pct:.1f}%，略偏大）")
-        actions.append(f"可适当加宽 {net} 主干走线或补充并联过孔，将压降控制在 3% 以内。")
+        actions.append(
+            f"可适当加宽 {net} 主干走线或补充并联过孔，将压降控制在 {drop_warn:g}% 以内。"
+        )
 
     if overloaded_vias_count > 0:
         issues.append(f"{overloaded_vias_count} 个过孔超载")

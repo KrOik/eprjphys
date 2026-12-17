@@ -1,10 +1,15 @@
   // ===== EDS MultiCurveChart: Pure-SVG Scientific Multi-Series Curve Renderer =====
   // Zero raw hex colors (EDS --series-1..6 & --chart-cursor tokens only), >=11px floor,
-  // color-blind accessible dash + marker styles, log-frequency with DC anchor, and
-  // synchronized frequency cursor callbacks.
+  // color-blind accessible dash + marker styles, log-frequency with DC anchor,
+  // brush drag-to-zoom, double-click reset, hover crosshair/tooltip, and click-to-pin callout.
   const GndCharts = (() => {
     const SERIES_DASH = ['', '6 3', '2 2', '8 3 2 3', '10 3', '4 2 2 2'];
     const SERIES_MARKERS = ['circle', 'square', 'diamond', 'triangle', 'circle', 'square'];
+
+    const zoomByChart = new Map(); // chartId -> { xMin, xMax, includeDc }
+    const pinByChart = new Map();  // chartId -> dataIndex
+    const chartMeta = new Map();   // chartId -> layout & data metadata for interaction
+    const lastClickByChart = new Map(); // chartId -> { time, hadPin, prevPin }
 
     function fmtFreqShort(hz) {
       const f = Number(hz);
@@ -13,6 +18,15 @@
       if (f >= 1e6) return (f / 1e6).toFixed(f >= 1e7 ? 0 : 1) + 'M';
       if (f >= 1e3) return (f / 1e3).toFixed(f >= 1e4 ? 0 : 1) + 'k';
       return f.toFixed(0);
+    }
+
+    function fmtFreqExact(hz) {
+      const f = Number(hz);
+      if (!Number.isFinite(f) || f <= 0) return 'DC (0 Hz)';
+      if (f >= 1e9) return (f / 1e9).toFixed(3) + ' GHz';
+      if (f >= 1e6) return (f / 1e6).toFixed(2) + ' MHz';
+      if (f >= 1e3) return (f / 1e3).toFixed(1) + ' kHz';
+      return f.toFixed(1) + ' Hz';
     }
 
     function fmtValAuto(v, digits) {
@@ -27,30 +41,42 @@
       return n.toFixed(3);
     }
 
-    function markerSvg(kind, cx, cy, cls) {
+    function fmtXReadout(val, xFormat, xUnit) {
+      if (xFormat === 'freq') return fmtFreqExact(val);
+      const unitShort = String(xUnit || '').replace(/^[^(]*\(([^)]+)\).*$/, '$1').trim();
+      return fmtValAuto(val, null) + (unitShort ? (' ' + unitShort) : '');
+    }
+
+    function markerSvg(kind, cx, cy, cls, rScale) {
       const x = Number(cx);
       const y = Number(cy);
+      const s = Number(rScale) || 1;
       if (kind === 'square') {
-        return '<rect class="eds-mc-pt ' + cls + '" x="' + (x - 3).toFixed(1) + '" y="' + (y - 3).toFixed(1) + '" width="6" height="6"/>';
+        const half = 3 * s;
+        return '<rect class="eds-mc-pt ' + cls + '" x="' + (x - half).toFixed(1) + '" y="' + (y - half).toFixed(1) + '" width="' + (half * 2).toFixed(1) + '" height="' + (half * 2).toFixed(1) + '"/>';
       }
       if (kind === 'diamond') {
+        const d = 3.8 * s;
         const pts = [
-          x.toFixed(1) + ',' + (y - 3.8).toFixed(1),
-          (x + 3.8).toFixed(1) + ',' + y.toFixed(1),
-          x.toFixed(1) + ',' + (y + 3.8).toFixed(1),
-          (x - 3.8).toFixed(1) + ',' + y.toFixed(1),
+          x.toFixed(1) + ',' + (y - d).toFixed(1),
+          (x + d).toFixed(1) + ',' + y.toFixed(1),
+          x.toFixed(1) + ',' + (y + d).toFixed(1),
+          (x - d).toFixed(1) + ',' + y.toFixed(1),
         ].join(' ');
         return '<polygon class="eds-mc-pt ' + cls + '" points="' + pts + '"/>';
       }
       if (kind === 'triangle') {
+        const dx = 3.6 * s;
+        const dyTop = 3.8 * s;
+        const dyBot = 3.2 * s;
         const pts = [
-          x.toFixed(1) + ',' + (y - 3.8).toFixed(1),
-          (x + 3.6).toFixed(1) + ',' + (y + 3.2).toFixed(1),
-          (x - 3.6).toFixed(1) + ',' + (y + 3.2).toFixed(1),
+          x.toFixed(1) + ',' + (y - dyTop).toFixed(1),
+          (x + dx).toFixed(1) + ',' + (y + dyBot).toFixed(1),
+          (x - dx).toFixed(1) + ',' + (y + dyBot).toFixed(1),
         ].join(' ');
         return '<polygon class="eds-mc-pt ' + cls + '" points="' + pts + '"/>';
       }
-      return '<circle class="eds-mc-pt ' + cls + '" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="3.2"/>';
+      return '<circle class="eds-mc-pt ' + cls + '" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="' + (3.2 * s).toFixed(1) + '"/>';
     }
 
     function legendSwatchSvg(idx) {
@@ -63,28 +89,17 @@
       '</svg>';
     }
 
-    /**
-     * Render a pure-SVG scientific multi-series curve chart.
-     *
-     * opts:
-     * - chartId: string
-     * - xValues: number[] (frequencies in Hz, distances in mm, or t_r in ns)
-     * - xScale: 'log' | 'linear' (for 'log', xValues[0] === 0 gets a dedicated DC slot)
-     * - xFormat: 'freq' | 'num'
-     * - xUnit: string
-     * - yScale: 'log' | 'linear'
-     * - yUnit: string
-     * - yMin: number | null (optional fixed lower bound, e.g. 0 for %)
-     * - yMax: number | null (optional fixed upper bound, e.g. 100 for %)
-     * - yDigits: number | null
-     * - series: [{ id, label, values: number[] }]
-     * - markers: [{ xIndex, label }]
-     * - threshold: { value: number, label: string } | null
-     * - cursorIndex: number | null
-     * - width: number (default 520)
-     * - height: number (default 196)
-     * - interactiveFreq: boolean (attaches data-chart-freq-interactive for synced cursor)
-     */
+    function resetAll() {
+      zoomByChart.clear();
+      pinByChart.clear();
+      lastClickByChart.clear();
+    }
+
+    function resetZoom(chartId) {
+      if (chartId) zoomByChart.delete(chartId);
+      else zoomByChart.clear();
+    }
+
     function render(opts) {
       const o = opts || {};
       const xVals = Array.isArray(o.xValues) ? o.xValues : [];
@@ -93,58 +108,89 @@
         return EDS.EmptyState({ title: '暂无曲线数据', description: '运行地回流扫描后将绘制该组曲线。' });
       }
 
+      const chartId = String(o.chartId || ('mc_' + Math.random().toString(36).slice(2, 8)));
       const w = Number(o.width) || 520;
       const h = Number(o.height) || 196;
       const compact = h <= 125;
-      const padL = 54;
-      const padR = 14;
-      const padT = compact ? 16 : 18;
+      const padL = 58;
+      const padR = 18;
+      const padT = compact ? 20 : 22;
       const padB = compact ? 22 : 26;
       const plotW = Math.max(120, w - padL - padR);
       const plotH = Math.max(56, h - padT - padB);
 
       const xIsLog = o.xScale === 'log';
       const yIsLog = o.yScale === 'log';
-      const hasDc = xIsLog && Number(xVals[0]) <= 0;
+      const rawHasDc = xIsLog && Number(xVals[0]) <= 0;
 
-      // X mapping (supports DC left anchor + log decades for AC points)
-      let logXMin = 0;
-      let logXMax = 1;
-      const dcSlotW = hasDc ? Math.min(34, plotW * 0.08) : 0;
-      const acStartX = padL + dcSlotW;
-      const acPlotW = Math.max(60, plotW - dcSlotW);
-
+      // Full data bounds
+      let fullLogMin = 0;
+      let fullLogMax = 1;
       if (xIsLog) {
         const posXs = xVals.filter((v) => Number(v) > 0);
         const minPos = posXs.length ? Math.min.apply(null, posXs) : 1;
         const maxPos = posXs.length ? Math.max.apply(null, posXs) : 10;
-        logXMin = Math.log10(minPos);
-        logXMax = Math.log10(Math.max(maxPos, minPos * 1.1));
+        fullLogMin = Math.log10(minPos);
+        fullLogMax = Math.log10(Math.max(maxPos, minPos * 1.1));
       } else {
-        logXMin = Math.min.apply(null, xVals);
-        logXMax = Math.max.apply(null, xVals);
-        if (logXMax - logXMin < 1e-9) logXMax = logXMin + 1;
+        fullLogMin = Math.min.apply(null, xVals);
+        fullLogMax = Math.max.apply(null, xVals);
+        if (fullLogMax - fullLogMin < 1e-9) fullLogMax = fullLogMin + 1;
       }
+
+      // Active zoom domain
+      const zoom = zoomByChart.get(chartId) || null;
+      const isZoomed = Boolean(zoom && Number.isFinite(zoom.xMin) && Number.isFinite(zoom.xMax) && zoom.xMax > zoom.xMin);
+      const hasDc = rawHasDc && (!isZoomed || Boolean(zoom.includeDc));
+
+      let logXMin = isZoomed ? zoom.xMin : fullLogMin;
+      let logXMax = isZoomed ? zoom.xMax : fullLogMax;
+      if (logXMax - logXMin < 1e-9) {
+        logXMin = fullLogMin;
+        logXMax = fullLogMax;
+      }
+
+      const dcSlotW = hasDc ? Math.min(34, plotW * 0.08) : 0;
+      const acStartX = padL + dcSlotW;
+      const acPlotW = Math.max(60, plotW - dcSlotW);
 
       const xAtIndex = (idx) => {
         const xv = Number(xVals[idx]);
         if (xIsLog) {
-          if (hasDc && idx === 0) return padL + 4;
-          const lv = Math.log10(Math.max(xv, Math.pow(10, logXMin)));
+          if (rawHasDc && idx === 0) return hasDc ? (padL + 4) : (padL - 999);
+          const lv = Math.log10(Math.max(xv, 1e-12));
           const frac = (lv - logXMin) / Math.max(logXMax - logXMin, 1e-9);
-          return acStartX + Math.max(0, Math.min(1, frac)) * acPlotW;
+          return acStartX + frac * acPlotW;
         }
         const frac = (xv - logXMin) / Math.max(logXMax - logXMin, 1e-9);
-        return padL + Math.max(0, Math.min(1, frac)) * plotW;
+        return padL + frac * plotW;
       };
 
-      // Y range calculation
+      const isIndexVisible = (idx) => {
+        if (rawHasDc && idx === 0) return hasDc;
+        const xv = Number(xVals[idx]);
+        const keyVal = xIsLog ? Math.log10(Math.max(xv, 1e-12)) : xv;
+        const eps = (logXMax - logXMin) * 0.002;
+        return keyVal >= logXMin - eps && keyVal <= logXMax + eps;
+      };
+
+      // Y range calculation (computed across visible indices so zoomed view stays crisp!)
       const allVals = [];
       for (let s = 0; s < series.length; s += 1) {
         const arr = series[s].values;
-        for (let i = 0; i < arr.length; i += 1) {
+        for (let i = 0; i < Math.min(xVals.length, arr.length); i += 1) {
+          if (isZoomed && !isIndexVisible(i)) continue;
           const n = Number(arr[i]);
           if (Number.isFinite(n) && (!yIsLog || n > 0)) allVals.push(n);
+        }
+      }
+      if (allVals.length === 0) {
+        for (let s = 0; s < series.length; s += 1) {
+          const arr = series[s].values;
+          for (let i = 0; i < arr.length; i += 1) {
+            const n = Number(arr[i]);
+            if (Number.isFinite(n) && (!yIsLog || n > 0)) allVals.push(n);
+          }
         }
       }
       if (o.threshold && Number.isFinite(Number(o.threshold.value))) {
@@ -202,7 +248,7 @@
           escapeHtml(lbl) + '</text>';
       }).join('');
 
-      // X grid lines & ticks
+      // X grid lines & ticks (crisp even when zoomed within a single decade!)
       const xTickItems = [];
       if (xIsLog) {
         if (hasDc) {
@@ -210,20 +256,34 @@
         }
         const decLo = Math.ceil(logXMin);
         const decHi = Math.floor(logXMax);
-        for (let d = decLo; d <= decHi; d += 1) {
-          const v = Math.pow(10, d);
-          const frac = (d - logXMin) / Math.max(logXMax - logXMin, 1e-9);
-          xTickItems.push({
-            px: acStartX + frac * acPlotW,
-            label: o.xFormat === 'freq' ? fmtFreqShort(v) : fmtValAuto(v),
-          });
-        }
-        const lastX = xVals[xVals.length - 1];
-        if (lastX > 0 && Math.abs(Math.log10(lastX) - decHi) > 0.22) {
-          xTickItems.push({
-            px: xAtIndex(xVals.length - 1),
-            label: o.xFormat === 'freq' ? fmtFreqShort(lastX) : fmtValAuto(lastX),
-          });
+        const spanDec = logXMax - logXMin;
+        if (decHi - decLo >= 1) {
+          for (let d = decLo; d <= decHi; d += 1) {
+            const v = Math.pow(10, d);
+            const frac = (d - logXMin) / Math.max(spanDec, 1e-9);
+            xTickItems.push({
+              px: acStartX + frac * acPlotW,
+              label: o.xFormat === 'freq' ? fmtFreqShort(v) : fmtValAuto(v),
+            });
+          }
+          const lastX = Math.pow(10, logXMax);
+          if (Math.abs(logXMax - decHi) > 0.22) {
+            xTickItems.push({
+              px: acStartX + acPlotW,
+              label: o.xFormat === 'freq' ? fmtFreqShort(lastX) : fmtValAuto(lastX),
+            });
+          }
+        } else {
+          // Zoomed inside < 1.5 decades: place 4 evenly spaced log ticks
+          const steps = 4;
+          for (let k = 0; k <= steps; k += 1) {
+            const frac = k / steps;
+            const v = Math.pow(10, logXMin + frac * spanDec);
+            xTickItems.push({
+              px: acStartX + frac * acPlotW,
+              label: o.xFormat === 'freq' ? fmtFreqShort(v) : fmtValAuto(v),
+            });
+          }
         }
       } else {
         const steps = 4;
@@ -237,16 +297,20 @@
         }
       }
 
-      const xGridSvg = xTickItems.map((tk) =>
-        '<line class="eds-mc-grid" x1="' + tk.px.toFixed(1) + '" y1="' + padT + '" x2="' + tk.px.toFixed(1) + '" y2="' + (padT + plotH) + '"/>' +
-        '<text class="eds-mc-tick" x="' + tk.px.toFixed(1) + '" y="' + (h - 9) + '" text-anchor="middle">' + escapeHtml(tk.label) + '</text>'
-      ).join('');
+      const xGridSvg = xTickItems.map((tk) => {
+        const isRightEdge = tk.px >= w - padR - 2;
+        const anchor = isRightEdge ? 'end' : 'middle';
+        return '<line class="eds-mc-grid" x1="' + tk.px.toFixed(1) + '" y1="' + padT + '" x2="' + tk.px.toFixed(1) + '" y2="' + (padT + plotH) + '"/>' +
+          '<text class="eds-mc-tick" x="' + tk.px.toFixed(1) + '" y="' + (h - 9) + '" text-anchor="' + anchor + '">' + escapeHtml(tk.label) + '</text>';
+      }).join('');
 
       // Vertical markers (f_RL crossover, SRF dip, anti-resonance peak)
       const markers = Array.isArray(o.markers) ? o.markers : [];
       const markersSvg = markers.map((mk, mIdx) => {
         if (mk == null || mk.xIndex == null || mk.xIndex < 0 || mk.xIndex >= xVals.length) return '';
+        if (!isIndexVisible(mk.xIndex)) return '';
         const mx = xAtIndex(mk.xIndex);
+        if (mx < padL || mx > w - padR) return '';
         const ly = padT + 12 + (mIdx % 2) * 13;
         const anchor = mx > w - padR - 58 ? 'end' : 'start';
         const tx = anchor === 'end' ? mx - 4 : mx + 4;
@@ -269,9 +333,13 @@
         }
       }
 
+      // Clip path so zoomed lines stay strictly inside plot box
+      const clipId = 'edsMcClip_' + chartId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const defsSvg = '<defs><clipPath id="' + clipId + '"><rect x="' + padL + '" y="' + (padT - 4) + '" width="' + plotW + '" height="' + (plotH + 8) + '"/></clipPath></defs>';
+
       // Data series polylines + sampled accessible markers
       const ptStride = Math.max(1, Math.floor(xVals.length / 7));
-      const linesSvg = series.map((s, sIdx) => {
+      const linesSvg = '<g clip-path="url(#' + clipId + ')">' + series.map((s, sIdx) => {
         const cls = 's-' + (sIdx % 6);
         const dash = SERIES_DASH[sIdx % SERIES_DASH.length];
         const dashAttr = dash ? ' stroke-dasharray="' + dash + '"' : '';
@@ -280,6 +348,10 @@
         const ptParts = [];
         let openPath = false;
         for (let i = 0; i < Math.min(xVals.length, s.values.length); i += 1) {
+          if (rawHasDc && i === 0 && !hasDc) {
+            openPath = false;
+            continue;
+          }
           const v = Number(s.values[i]);
           if (!Number.isFinite(v) || (yIsLog && v <= 0)) {
             openPath = false;
@@ -289,69 +361,405 @@
           const py = yAtVal(v);
           segParts.push((openPath ? 'L' : 'M') + px.toFixed(1) + ' ' + py.toFixed(1));
           openPath = true;
-          if (i === 0 || i === xVals.length - 1 || i % ptStride === 0 || i === o.cursorIndex) {
+          if (px >= padL - 2 && px <= w - padR + 2 && (i === 0 || i === xVals.length - 1 || i % ptStride === 0 || i === o.cursorIndex)) {
             ptParts.push(markerSvg(mkKind, px, py, cls));
           }
         }
         return (segParts.length > 1
           ? '<path class="eds-mc-line ' + cls + '" d="' + segParts.join(' ') + '"' + dashAttr + '/>'
           : '') + ptParts.join('');
-      }).join('');
+      }).join('') + '</g>';
 
       // Synchronized cursor line
       let cursorSvg = '';
       const curIdx = (o.cursorIndex != null && o.cursorIndex >= 0 && o.cursorIndex < xVals.length)
         ? Number(o.cursorIndex)
         : null;
-      if (curIdx != null) {
-        const cx = xAtIndex(curIdx).toFixed(1);
-        cursorSvg = '<line class="eds-mc-cursor" x1="' + cx + '" y1="' + padT + '" x2="' + cx + '" y2="' + (padT + plotH) + '"/>';
+      if (curIdx != null && isIndexVisible(curIdx)) {
+        const cx = xAtIndex(curIdx);
+        if (cx >= padL && cx <= w - padR) {
+          cursorSvg = '<line class="eds-mc-cursor" x1="' + cx.toFixed(1) + '" y1="' + padT + '" x2="' + cx.toFixed(1) + '" y2="' + (padT + plotH) + '"/>';
+        }
       }
 
-      // Legend with live cursor readout and full-text hover tooltip
-      const legendHtml = '<div class="eds-mc-legend">' + series.map((s, sIdx) => {
-        const readIdx = curIdx != null ? curIdx : (s.values.length - 1);
-        const rv = s.values[readIdx];
-        const vStr = fmtValAuto(rv, o.yDigits) + (o.yUnit ? (' ' + o.yUnit) : '');
-        const lbl = String(s.label || s.id || '');
-        const tip = lbl + ': ' + vStr;
-        return '<span class="eds-mc-leg-item" title="' + escapeHtml(tip) + '">' +
-          legendSwatchSvg(sIdx) +
-          '<span class="eds-mc-leg-label">' + escapeHtml(lbl) + '</span>' +
-          '<span class="eds-mc-leg-val">' + escapeHtml(vStr) + '</span>' +
-        '</span>';
-      }).join('') + '</div>';
+      // Pinned marker line + highlighted dots + callout bar
+      const rawPin = pinByChart.has(chartId) ? pinByChart.get(chartId) : null;
+      const pinIdx = (rawPin != null && rawPin >= 0 && rawPin < xVals.length) ? rawPin : null;
+      let pinSvg = '';
+      let pinBarHtml = '';
+      if (pinIdx != null) {
+        const pinXLabel = fmtXReadout(xVals[pinIdx], o.xFormat, o.xUnit);
+        const pinItems = [];
+        const pinDots = [];
+        const px = xAtIndex(pinIdx);
+        const pinVisible = isIndexVisible(pinIdx) && px >= padL && px <= w - padR;
+        for (let sIdx = 0; sIdx < series.length; sIdx += 1) {
+          const s = series[sIdx];
+          const v = s.values[pinIdx];
+          const cls = 's-' + (sIdx % 6);
+          if (pinVisible && Number.isFinite(Number(v)) && (!yIsLog || Number(v) > 0)) {
+            pinDots.push(markerSvg(SERIES_MARKERS[sIdx % SERIES_MARKERS.length], px, yAtVal(v), cls, 1.45));
+          }
+          pinItems.push(
+            '<span class="eds-mc-pin-val">' +
+              legendSwatchSvg(sIdx) +
+              '<span>' + escapeHtml(String(s.label || s.id || '')) + ':</span> ' +
+              '<strong class="mono">' + escapeHtml(fmtValAuto(v, o.yDigits) + (o.yUnit ? (' ' + o.yUnit) : '')) + '</strong>' +
+            '</span>'
+          );
+        }
+        if (pinVisible) {
+          pinSvg = '<g class="eds-mc-pin-group">' +
+            '<line class="eds-mc-pin-line" x1="' + px.toFixed(1) + '" y1="' + padT + '" x2="' + px.toFixed(1) + '" y2="' + (padT + plotH) + '"/>' +
+            pinDots.join('') +
+          '</g>';
+        }
+        pinBarHtml = '<div class="eds-mc-pin-callout">' +
+          '<span class="eds-mc-pin-x mono">标定 @ ' + escapeHtml(pinXLabel) + '</span>' +
+          '<span class="eds-mc-pin-vals">' + pinItems.join('') + '</span>' +
+          '<button type="button" class="btn btn-xs btn-ghost eds-mc-unpin-btn" data-mc-unpin="' + escapeHtml(chartId) + '" title="取消标定">✕</button>' +
+        '</div>';
+      }
+
+      // Legend with live cursor readout + zoom reset hint
+      const zoomHintHtml = isZoomed
+        ? '<button type="button" class="eds-mc-zoom-pill" data-mc-reset-zoom="' + escapeHtml(chartId) + '" title="点击或双击图表复原 X 轴范围">已放大 · 双击复原</button>'
+        : '';
+
+      const legendHtml = '<div class="eds-mc-legend-row">' +
+        '<div class="eds-mc-legend">' + series.map((s, sIdx) => {
+          const readIdx = pinIdx != null ? pinIdx : (curIdx != null ? curIdx : (s.values.length - 1));
+          const rv = s.values[readIdx];
+          const vStr = fmtValAuto(rv, o.yDigits) + (o.yUnit ? (' ' + o.yUnit) : '');
+          const lbl = String(s.label || s.id || '');
+          const tip = lbl + ': ' + vStr;
+          return '<span class="eds-mc-leg-item" title="' + escapeHtml(tip) + '">' +
+            legendSwatchSvg(sIdx) +
+            '<span class="eds-mc-leg-label">' + escapeHtml(lbl) + '</span>' +
+            '<span class="eds-mc-leg-val">' + escapeHtml(vStr) + '</span>' +
+          '</span>';
+        }).join('') + '</div>' +
+        zoomHintHtml +
+      '</div>';
 
       const yUnitSvg = o.yUnit
-        ? '<text class="eds-mc-axis-lbl" x="' + (padL + 2) + '" y="' + (padT - 6) + '" text-anchor="start">' + escapeHtml(o.yUnit) + '</text>'
+        ? '<text class="eds-mc-axis-lbl" x="' + (padL + 2) + '" y="' + (padT - 7) + '" text-anchor="start">' + escapeHtml(o.yUnit) + '</text>'
         : '';
       const xUnitSvg = o.xUnit
-        ? '<text class="eds-mc-axis-lbl" x="' + (w - padR) + '" y="' + (padT - 6) + '" text-anchor="end">' + escapeHtml(o.xUnit) + '</text>'
+        ? '<text class="eds-mc-axis-lbl" x="' + (w - padR) + '" y="' + (padT - 7) + '" text-anchor="end">' + escapeHtml(o.xUnit) + '</text>'
         : '';
 
-      const hitAttr = o.interactiveFreq
-        ? ' data-gnd-freq-hit="1" data-pad-l="' + padL + '" data-pad-r="' + padR + '" data-ac-start="' + acStartX.toFixed(2) + '" data-ac-w="' + acPlotW.toFixed(2) + '" data-has-dc="' + (hasDc ? '1' : '0') + '" data-log-min="' + logXMin.toFixed(6) + '" data-log-max="' + logXMax.toFixed(6) + '" data-vb-w="' + w + '"'
-        : '';
-      const hitRect = o.interactiveFreq
-        ? '<rect class="eds-mc-hit" x="' + padL + '" y="' + padT + '" width="' + plotW + '" height="' + plotH + '"' + hitAttr + '/>'
-        : '';
+      const hitAttr = ' data-mc-chart-id="' + escapeHtml(chartId) + '"' +
+        (o.interactiveFreq ? ' data-gnd-freq-hit="1"' : '') +
+        ' data-pad-l="' + padL + '" data-pad-r="' + padR + '" data-ac-start="' + acStartX.toFixed(2) +
+        '" data-ac-w="' + acPlotW.toFixed(2) + '" data-has-dc="' + (hasDc ? '1' : '0') +
+        '" data-log-min="' + logXMin.toFixed(6) + '" data-log-max="' + logXMax.toFixed(6) + '" data-vb-w="' + w + '"';
 
-      return '<div class="eds-mc-wrap">' +
+      const hoverOverlaySvg =
+        '<line class="eds-mc-hover-line" x1="0" y1="' + padT + '" x2="0" y2="' + (padT + plotH) + '" style="display:none"/>' +
+        '<g class="eds-mc-hover-dots" style="display:none"></g>' +
+        '<rect class="eds-mc-brush" x="' + padL + '" y="' + padT + '" width="0" height="' + plotH + '" style="display:none"/>' +
+        '<rect class="eds-mc-hit" x="' + padL + '" y="' + padT + '" width="' + plotW + '" height="' + plotH + '"' + hitAttr + '/>';
+
+      // Save chart metadata for interactive handlers
+      chartMeta.set(chartId, {
+        chartId,
+        xVals,
+        series,
+        xIsLog,
+        yIsLog,
+        xFormat: o.xFormat || 'num',
+        xUnit: o.xUnit || '',
+        yUnit: o.yUnit || '',
+        yDigits: o.yDigits != null ? o.yDigits : null,
+        interactiveFreq: Boolean(o.interactiveFreq),
+        rawHasDc,
+        hasDc,
+        w,
+        h,
+        padL,
+        padR,
+        padT,
+        padB,
+        plotW,
+        plotH,
+        acStartX,
+        acPlotW,
+        logXMin,
+        logXMax,
+        xAtIndex,
+        yAtVal,
+      });
+
+      return '<div class="eds-mc-wrap" data-chart-id="' + escapeHtml(chartId) + '">' +
         legendHtml +
-        '<svg class="eds-mc-svg" viewBox="0 0 ' + w + ' ' + h + '" role="img" aria-label="' + escapeHtml(o.ariaLabel || '多序列工程曲线') + '">' +
-          yGridSvg +
-          xGridSvg +
-          '<line class="eds-mc-axis" x1="' + padL + '" y1="' + padT + '" x2="' + padL + '" y2="' + (padT + plotH) + '"/>' +
-          '<line class="eds-mc-axis" x1="' + padL + '" y1="' + (padT + plotH) + '" x2="' + (w - padR) + '" y2="' + (padT + plotH) + '"/>' +
-          yUnitSvg +
-          xUnitSvg +
-          thresholdSvg +
-          markersSvg +
-          linesSvg +
-          cursorSvg +
-          hitRect +
-        '</svg>' +
+        '<div class="eds-mc-stage">' +
+          '<svg class="eds-mc-svg" viewBox="0 0 ' + w + ' ' + h + '" role="img" aria-label="' + escapeHtml(o.ariaLabel || '多序列工程曲线') + '">' +
+            defsSvg +
+            yGridSvg +
+            xGridSvg +
+            '<line class="eds-mc-axis" x1="' + padL + '" y1="' + padT + '" x2="' + padL + '" y2="' + (padT + plotH) + '"/>' +
+            '<line class="eds-mc-axis" x1="' + padL + '" y1="' + (padT + plotH) + '" x2="' + (w - padR) + '" y2="' + (padT + plotH) + '"/>' +
+            yUnitSvg +
+            xUnitSvg +
+            thresholdSvg +
+            markersSvg +
+            linesSvg +
+            cursorSvg +
+            pinSvg +
+            hoverOverlaySvg +
+          '</svg>' +
+          '<div class="eds-mc-tooltip" hidden></div>' +
+        '</div>' +
+        pinBarHtml +
       '</div>';
+    }
+
+    function vbXToDataCoord(meta, vbX) {
+      if (meta.xIsLog) {
+        if (meta.hasDc && vbX < meta.acStartX - 6) {
+          return { isDc: true, val: meta.logXMin };
+        }
+        const frac = Math.max(0, Math.min(1, (vbX - meta.acStartX) / Math.max(meta.acPlotW, 1)));
+        return { isDc: false, val: meta.logXMin + frac * (meta.logXMax - meta.logXMin) };
+      }
+      const frac = Math.max(0, Math.min(1, (vbX - meta.padL) / Math.max(meta.plotW, 1)));
+      return { isDc: false, val: meta.logXMin + frac * (meta.logXMax - meta.logXMin) };
+    }
+
+    function nearestIndexForVbX(meta, vbX) {
+      const coord = vbXToDataCoord(meta, vbX);
+      if (coord.isDc && meta.rawHasDc) return 0;
+      let bestIdx = meta.rawHasDc ? 1 : 0;
+      let bestDist = Infinity;
+      for (let i = (meta.rawHasDc ? 1 : 0); i < meta.xVals.length; i += 1) {
+        const xv = Number(meta.xVals[i]);
+        if (meta.xIsLog && xv <= 0) continue;
+        const keyVal = meta.xIsLog ? Math.log10(xv) : xv;
+        const d = Math.abs(keyVal - coord.val);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      return bestIdx;
+    }
+
+    function clientXToVbX(hitRect, meta, clientX) {
+      const box = hitRect.getBoundingClientRect();
+      if (!box || box.width <= 0) return meta.padL;
+      const frac = Math.max(0, Math.min(1, (clientX - box.left) / box.width));
+      return meta.padL + frac * meta.plotW;
+    }
+
+    function bindInteractions(containerEl, callbacks) {
+      if (!containerEl) return;
+      const cb = callbacks || {};
+      const onFreqCursor = typeof cb.onFreqCursor === 'function' ? cb.onFreqCursor : null;
+      const onRerender = typeof cb.onRerender === 'function' ? cb.onRerender : null;
+
+      // Persistent delegated dblclick on container so inner SVG re-render never swallows double-click reset
+      containerEl._mcOnRerender = onRerender;
+      if (!containerEl.dataset.mcDblBound) {
+        containerEl.dataset.mcDblBound = '1';
+        containerEl.addEventListener('dblclick', (ev) => {
+          const wrapEl = ev.target && ev.target.closest ? ev.target.closest('.eds-mc-wrap[data-chart-id]') : null;
+          if (!wrapEl) return;
+          const cid = wrapEl.getAttribute('data-chart-id');
+          if (cid && zoomByChart.has(cid)) {
+            ev.preventDefault();
+            zoomByChart.delete(cid);
+            lastClickByChart.delete(cid);
+            if (typeof containerEl._mcOnRerender === 'function') containerEl._mcOnRerender();
+          }
+        });
+      }
+
+      containerEl.querySelectorAll('[data-mc-reset-zoom]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const cid = btn.getAttribute('data-mc-reset-zoom');
+          if (cid) zoomByChart.delete(cid);
+          if (onRerender) onRerender();
+        });
+      });
+
+      containerEl.querySelectorAll('[data-mc-unpin]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const cid = btn.getAttribute('data-mc-unpin');
+          if (cid) pinByChart.delete(cid);
+          if (onRerender) onRerender();
+        });
+      });
+
+      containerEl.querySelectorAll('.eds-mc-wrap[data-chart-id]').forEach((wrap) => {
+        const cid = wrap.getAttribute('data-chart-id');
+        const meta = chartMeta.get(cid);
+        const hitRect = wrap.querySelector('.eds-mc-hit');
+        const hoverLine = wrap.querySelector('.eds-mc-hover-line');
+        const hoverDots = wrap.querySelector('.eds-mc-hover-dots');
+        const brushRect = wrap.querySelector('.eds-mc-brush');
+        const tooltip = wrap.querySelector('.eds-mc-tooltip');
+        const stage = wrap.querySelector('.eds-mc-stage');
+        if (!meta || !hitRect || !hoverLine || !hoverDots || !brushRect || !tooltip || !stage) return;
+
+        let dragging = false;
+        let dragMoved = false;
+        let startClientX = 0;
+        let startVbX = 0;
+        let curVbX = 0;
+
+        const hideHover = () => {
+          hoverLine.style.display = 'none';
+          hoverDots.style.display = 'none';
+          tooltip.hidden = true;
+        };
+
+        const showHoverAt = (clientX, clientY) => {
+          const vbX = clientXToVbX(hitRect, meta, clientX);
+          const idx = nearestIndexForVbX(meta, vbX);
+          const px = meta.xAtIndex(idx);
+          if (px < meta.padL - 2 || px > meta.w - meta.padR + 2) {
+            hideHover();
+            return;
+          }
+          hoverLine.setAttribute('x1', px.toFixed(1));
+          hoverLine.setAttribute('x2', px.toFixed(1));
+          hoverLine.style.display = '';
+
+          const dotParts = [];
+          const tipRows = [];
+          for (let sIdx = 0; sIdx < meta.series.length; sIdx += 1) {
+            const s = meta.series[sIdx];
+            const v = Number(s.values[idx]);
+            const cls = 's-' + (sIdx % 6);
+            if (Number.isFinite(v) && (!meta.yIsLog || v > 0)) {
+              const py = meta.yAtVal(v);
+              dotParts.push(markerSvg(SERIES_MARKERS[sIdx % SERIES_MARKERS.length], px, py, cls, 1.35));
+            }
+            tipRows.push(
+              '<div class="eds-mc-tip-row">' +
+                legendSwatchSvg(sIdx) +
+                '<span class="eds-mc-tip-lbl">' + escapeHtml(String(s.label || s.id || '')) + '</span>' +
+                '<span class="eds-mc-tip-val mono">' + escapeHtml(fmtValAuto(v, meta.yDigits) + (meta.yUnit ? (' ' + meta.yUnit) : '')) + '</span>' +
+              '</div>'
+            );
+          }
+          hoverDots.innerHTML = dotParts.join('');
+          hoverDots.style.display = '';
+
+          const xLabel = fmtXReadout(meta.xVals[idx], meta.xFormat, meta.xUnit);
+          tooltip.innerHTML = '<div class="eds-mc-tip-head mono">' + escapeHtml(xLabel) + '</div>' + tipRows.join('');
+          tooltip.hidden = false;
+
+          const stageBox = stage.getBoundingClientRect();
+          const relX = clientX - stageBox.left;
+          const relY = clientY - stageBox.top;
+          const tipW = tooltip.offsetWidth || 168;
+          const tipH = tooltip.offsetHeight || 60;
+          const placeLeft = relX + tipW + 14 > stageBox.width;
+          const leftPx = Math.max(4, Math.min(stageBox.width - tipW - 4, placeLeft ? (relX - tipW - 10) : (relX + 10)));
+          const topPx = Math.max(4, Math.min(stageBox.height - tipH - 4, relY - tipH / 2));
+          tooltip.style.left = leftPx + 'px';
+          tooltip.style.top = topPx + 'px';
+        };
+
+        hitRect.addEventListener('pointerdown', (ev) => {
+          if (ev.button !== 0) return;
+          ev.preventDefault();
+          dragging = true;
+          dragMoved = false;
+          startClientX = ev.clientX;
+          startVbX = clientXToVbX(hitRect, meta, ev.clientX);
+          curVbX = startVbX;
+          if (typeof hitRect.setPointerCapture === 'function') {
+            try { hitRect.setPointerCapture(ev.pointerId); } catch (_) {}
+          }
+        });
+
+        hitRect.addEventListener('pointermove', (ev) => {
+          if (dragging) {
+            curVbX = clientXToVbX(hitRect, meta, ev.clientX);
+            if (Math.abs(ev.clientX - startClientX) >= 6) {
+              dragMoved = true;
+              hideHover();
+              const x0 = Math.min(startVbX, curVbX);
+              const bw = Math.abs(curVbX - startVbX);
+              brushRect.setAttribute('x', x0.toFixed(1));
+              brushRect.setAttribute('width', bw.toFixed(1));
+              brushRect.style.display = '';
+            }
+            return;
+          }
+          showHoverAt(ev.clientX, ev.clientY);
+        });
+
+        const finishPointer = (ev, cancelled) => {
+          if (!dragging) return;
+          dragging = false;
+          brushRect.style.display = 'none';
+          if (ev && typeof hitRect.releasePointerCapture === 'function') {
+            try { hitRect.releasePointerCapture(ev.pointerId); } catch (_) {}
+          }
+          if (cancelled) return;
+          if (dragMoved) {
+            const x0 = Math.min(startVbX, curVbX);
+            const x1 = Math.max(startVbX, curVbX);
+            const c0 = vbXToDataCoord(meta, x0);
+            const c1 = vbXToDataCoord(meta, x1);
+            if (c1.val > c0.val + 1e-6) {
+              zoomByChart.set(cid, {
+                xMin: c0.val,
+                xMax: c1.val,
+                includeDc: Boolean(c0.isDc),
+              });
+              if (onRerender) onRerender();
+            }
+          } else {
+            const now = Date.now();
+            const prevClick = lastClickByChart.get(cid);
+            if (prevClick && (now - prevClick.time) < 340) {
+              lastClickByChart.delete(cid);
+              if (prevClick.hadPin) pinByChart.set(cid, prevClick.prevPin);
+              else pinByChart.delete(cid);
+              if (zoomByChart.has(cid)) {
+                zoomByChart.delete(cid);
+              }
+              if (onRerender) onRerender();
+              return;
+            }
+            const hadPin = pinByChart.has(cid);
+            const prevPin = hadPin ? pinByChart.get(cid) : null;
+            lastClickByChart.set(cid, { time: now, hadPin, prevPin });
+
+            const idx = nearestIndexForVbX(meta, startVbX);
+            if (pinByChart.get(cid) === idx) {
+              pinByChart.delete(cid);
+            } else {
+              pinByChart.set(cid, idx);
+            }
+            if (meta.interactiveFreq && onFreqCursor) {
+              onFreqCursor(idx);
+            } else if (onRerender) {
+              onRerender();
+            }
+          }
+        };
+
+        hitRect.addEventListener('pointerup', (ev) => finishPointer(ev, false));
+        hitRect.addEventListener('pointercancel', (ev) => finishPointer(ev, true));
+        hitRect.addEventListener('pointerleave', () => {
+          if (!dragging) hideHover();
+        });
+        hitRect.addEventListener('dblclick', (ev) => {
+          ev.preventDefault();
+          if (zoomByChart.has(cid)) {
+            zoomByChart.delete(cid);
+            if (onRerender) onRerender();
+          }
+        });
+      });
     }
 
     function clientXToFreqIndex(hitRect, clientX, frequenciesHz) {
@@ -391,6 +799,9 @@
 
     return {
       render,
+      bindInteractions,
+      resetAll,
+      resetZoom,
       fmtFreqShort,
       fmtValAuto,
       clientXToFreqIndex,

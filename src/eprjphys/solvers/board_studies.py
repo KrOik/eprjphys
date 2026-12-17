@@ -72,6 +72,15 @@ def _lanes(board, report, config):
     lanes = []
     profiles = []
     skipped = []
+    res_overrides = config.get("series_resistance_overrides")
+    if res_overrides is not None and not isinstance(res_overrides, dict):
+        raise ValueError("series_resistance_overrides must be an object mapping refdes to ohms")
+    raw_default_res = config.get("default_series_resistance_ohm")
+    default_res_ohm = 22.0
+    if raw_default_res is not None:
+        default_res_ohm = float(raw_default_res)
+        if not np.isfinite(default_res_ohm) or default_res_ohm < 0:
+            raise ValueError("default_series_resistance_ohm must be a non-negative number")
     for names in selected:
         prof = _profile(board, names[0], config)
         try:
@@ -81,6 +90,8 @@ def _lanes(board, report, config):
                 edges=edges,
                 roughness=config.get("roughness", "hvlp"),
                 backdrill_to_layer=config.get("backdrill_to_layer"),
+                series_resistance_overrides=res_overrides,
+                default_series_resistance_ohm=default_res_ohm,
             )
         except ValueError as exc:
             skipped.append(dict(nets=names, reason=str(exc)))
@@ -205,6 +216,7 @@ def run_study(board, intent, action, config=None, *, surface="cli"):
         )
         return dict(
             skipped=skipped,
+            warnings=sorted({w for lane in lanes for w in lane.warnings}),
             **export_bus(
                 lanes,
                 profiles,

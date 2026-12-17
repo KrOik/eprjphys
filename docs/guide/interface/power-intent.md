@@ -15,8 +15,8 @@
 | 入口方式 | 路径 / 命令 | 说明 |
 | --- | --- | --- |
 | **扩展界面** | `物理工作空间（Alt+1）→ 顶部参数栏 → 供电与负载 ▾` | 展开/折叠可视化边界条件与电源意图抽屉 |
-| **CLI 生成草稿** | `uv run eprjphys intent draft <板文件> -o power-intent.yaml` | 自动推断电源树角色并输出 YAML 草稿 |
-| **CLI 导入模型** | `uv run eprjphys intent hydrate <板文件>` | 自动识别功率树并补全 MLCC/无源寄生参数 |
+| **CLI 生成草稿** | `eprjphys intent draft <板文件> -o power-intent.yaml` | 自动推断电源树角色并输出 YAML 草稿 |
+| **CLI 导入模型** | `eprjphys intent hydrate <板文件>` | 自动识别功率树并补全 MLCC/无源寄生参数 |
 | **MCP 工具** | `eprjphys_intent_draft` · `eprjphys_intent_glance` · `eprjphys_intent_amend` · `eprjphys_intent_hydrate` | 供 AI Agent 读取、修订与补全电源意图 |
 
 ## 操作步骤
@@ -44,17 +44,26 @@
    - 设为 **「忽略」**：不计入直流负载（如去耦电容），自动归入底部可折叠的 **「已自动忽略的滤波电容/辅助器件（N 个，点击展开调整）」** 分组。
 3. 若调整失误，点击工具栏 **「恢复自动识别」** 即可一键还原。
 
-### 第三步：录入「器件发热功耗列表 (W)」并持久化保存
+### 第三步：录入「器件发热功耗列表 (W)」并持久化保存（实操关键！）
 
-![器件发热功耗列表 (W) 添加入口与电热耦合 KPI 联动特写](../assets/interface/power-intent-step-result.png)
+![在供电与负载抽屉录入 U4 (0.51 W) 与 U1 (0.15 W) 器件发热功耗实拍](../assets/interface/v2-intent-power-devices.png)
 
-1. 在右下 **「器件发热功耗列表 (W)」** 标题栏点击 **「+ 添加器件」** 新增一行。
-2. 依次填写：
-   - **器件位号**（占位符 `如 U1`）；
-   - **器件发热功耗**（单位 `W`，步进 `0.1`）；
-   - **备注**（占位符 `备注 (MCU/DCDC/MOS)`）；
-   - 如需删除该行，点击行末 **「×」** 按钮。
+1. 在右下 **「器件发热功耗列表 (W)」** 标题栏点击 **「+ 添加器件」**，以 **立创·DAPLINK仿真下载器** 为例按实际工况录入两颗核心发热芯片：
+   - **日常烧录/轻载调试（`50 mA`、室温 `25 °C`，推荐日常自查先填此档）**：
+     - **LDO 稳压芯片 `U4`**：发热功耗填 **`0.085` W**，备注 `LDO 5V->3.3V 日常轻载`（公式：$(5.0 - 3.3)\text{ V} \times 0.05\text{ A} = 0.085\text{ W}$）；
+     - **主控 MCU `U1`**：发热功耗填 **`0.099` W**，备注 `DAPLink MCU 轻载`（实测整板峰值仅 **`35.80 °C`**，若按 `25 mA` 烧录仅 **`31.06 °C`**）。
+   - **对外大电流满载烤机（`300 mA`，仅用于极限热兜底评估，如上图所示）**：
+     - **LDO 稳压芯片 `U4`**：发热功耗填 **`0.51` W**（$(5.0 - 3.3)\text{ V} \times 0.3\text{ A} = 0.51\text{ W}$）；
+     - **主控 MCU `U1`**：发热功耗填 **`0.15` W**（室温 `25 °C` 下实测 **`72.88 °C`**，装壳 `35 °C` 极限烤机达 **`82.01 °C`**）。
+2. 如需删除某行，点击行末 **「×」** 按钮。
 3. 点击顶部主按钮 **「保存 power-intent.yaml」** 将全部角色、电流与功耗持久化至工程目录（同时失效旧客户端缓存）。再次点击右上角 **「同步并检查」** 即按已保存意图重算。
+
+> [!WARNING]
+> **新手必看：按真实工况算 LDO 压差功耗 $P_{\text{LDO}} = (V_{\text{in}} - V_{\text{out}}) \times I$，绝不把满载烤机当日常温度！**  
+> 在 DAPLINK 这类 5 V 转 3.3 V 的板卡上，铜皮自身损耗只有几毫瓦，板温主要由 LDO 压差发热决定：
+> - **日常真实轻载（`12–50 mA`，室温 `25 °C`）**：`U4` 功耗仅 `0.020–0.085 W`、`U1` 仅 `0.040–0.099 W`，实测稳定板温 **`28.2–35.8 °C`**（手摸就是室温/微温）；
+> - **对外满载/过载烤机（`300–500 mA`）**：`U4` 功耗飙升至 `0.510–0.850 W`，室温 `25 °C` 下 `300 mA` 达 **`72.88 °C`**、装壳 `35 °C` 极限烤机达 **`82.0–82.3 °C`**、`500 mA` 过载突破 **`100 °C`**；
+> - **实用排障红线**：如果一块日常仅跑几十毫安的板子实测摸到 `80–85 °C`，绝不是“正常稳定温度”，而是存在短路、虚焊或异常拉载！
 
 ## 参数与界面说明
 
@@ -94,22 +103,25 @@ ambient_temp_c: 25.0
 ground_nets:
   - GND
 rails:
-  - net: "+5V"
+  - net: "+5V0"
     nominal_voltage_v: 5.0
-    max_current_a: 0.5
-    source_refs: [USB1]
-    load_refs: [U1]
+    max_current_a: 0.05   # 日常轻载 50 mA（对外满载烤机评估时可改为 0.3~0.5 A）
+    source_refs: [F1]
+    load_refs: [U4]
     decoupling_cap_refs: [C1, C2]
-  - net: "3V3"
+  - net: "+3V3"
     nominal_voltage_v: 3.3
-    max_current_a: 0.3
-    source_refs: [U1]
-    load_refs: [U2, H1]
+    max_current_a: 0.05   # 日常轻载 50 mA（对外满载烤机评估时可改为 0.3 A）
+    source_refs: [U4]
+    load_refs: [U1]
     decoupling_cap_refs: [C3, C4, C5, C6]
 devices:
-  - refdes: "U1"
-    dissipation_w: 0.51
+  - refdes: "U4"
+    dissipation_w: 0.085  # (5.0 - 3.3) V × 0.05 A；满载 300 mA 烤机为 0.51 W
     theta_ja_c_per_w: 65.0
+    confirmed: true
+  - refdes: "U1"
+    dissipation_w: 0.099
     confirmed: true
 ```
 

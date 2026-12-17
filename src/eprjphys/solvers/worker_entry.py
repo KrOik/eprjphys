@@ -18,6 +18,7 @@ Protocol:
 from __future__ import annotations
 
 import argparse
+import codecs
 import contextlib
 import importlib
 import json
@@ -31,6 +32,8 @@ from eprjphys.solvers.plugin_contract import (
     create_default_solver_registry,
     serialize_solver_result,
 )
+
+from .worker_frame import read_worker_input
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -102,7 +105,7 @@ def _make_error_envelope(error: str, error_code: str) -> bytes:
 
 
 def execute_worker_bytes(
-    raw_input: bytes,
+    raw_input: bytes | memoryview,
     *,
     registry: SolverPluginRegistry | None = None,
     max_input_bytes: int = MAX_WORKER_INPUT_BYTES,
@@ -116,7 +119,7 @@ def execute_worker_bytes(
         )
 
     try:
-        request = json.loads(raw_input.decode("utf-8"))
+        request = json.loads(codecs.decode(raw_input, "utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         return _make_error_envelope(
             f"Invalid UTF-8 JSON worker request: {exc}",
@@ -209,6 +212,7 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=[],
         help="Optional dotted module exposing register_plugins(registry).",
     )
+    parser.add_argument("--shared-input", action="store_true", help=argparse.SUPPRESS)
     return parser.parse_args(argv)
 
 
@@ -220,20 +224,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     max_in = max(1, int(args.max_input_bytes))
     max_out = max(1, int(args.max_output_bytes))
 
-    # Read up to max_in + 1 bytes so oversized inputs fail fast without unbounded RAM use.
-    raw_input = sys.stdin.buffer.read(max_in + 1)
-
     registry = create_default_solver_registry()
     try:
         if args.plugin_module:
             with contextlib.redirect_stdout(sys.stderr):
                 _load_extra_plugins(registry, args.plugin_module)
-        out_bytes = execute_worker_bytes(
-            raw_input,
-            registry=registry,
-            max_input_bytes=max_in,
-            max_output_bytes=max_out,
-        )
+        with read_worker_input(sys.stdin.buffer, max_in, shared=args.shared_input) as raw:
+            out_bytes = execute_worker_bytes(
+                raw,
+                registry=registry,
+                max_input_bytes=max_in,
+                max_output_bytes=max_out,
+            )
     except PluginError as exc:
         out_bytes = _make_error_envelope(str(exc), exc.error_code)
     except Exception as exc:

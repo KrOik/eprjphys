@@ -1,0 +1,1140 @@
+"""Read-only design trials via the same JSON-RPC surface an MCP client sees."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+from eprjphys import pipeline
+from eprjphys.adapters import load_board
+from eprjphys.core.intent import draft_power_intent_from_board
+from eprjphys.core.telemetry import reset_default_tracker
+from eprjphys.core.watermark import verify_structured_dict
+from eprjphys.demo import demo_board_path
+from eprjphys.mcp import server
+from eprjphys.patching.generator import PatchGenerationResult
+from eprjphys.patching.joint_candidates import GeometryCandidates
+from eprjphys.patching.joint_synthesis import plan_joint_synthesis
+from test_crowd_patching import coupon, propose
+from test_joint_synthesis import case
+from test_mcp_cli_integration import _write_mini_eprj3
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILL = ROOT / "skills" / "eprjphys"
+
+
+def workflow_example(name):
+    text = (SKILL / "workflows" / f"{name}.md").read_text(encoding="utf-8")
+    return json.loads(re.search(r"```json\s+(.+?)```", text, re.S).group(1))
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
+    monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
+    reset_default_tracker()
+    server.reset_runtime_stores()
+    board = Path(demo_board_path())
+    inputs = (board, board.with_name("power-intent.yaml"))
+    before = [hashlib.sha256(p.read_bytes()).digest() for p in inputs]
+    yield
+    server.reset_runtime_stores()
+    reset_default_tracker()
+    assert [hashlib.sha256(p.read_bytes()).digest() for p in inputs] == before
+
+
+def rpc(method, **params):
+    response = server.handle_jsonrpc_request(
+        {"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+        expose_raw=False,
+    )
+    assert "error" not in response, response
+    return response["result"]
+
+
+def call(tool, **arguments):
+    reply = rpc("tools/call", name="eprjphys_" + tool, arguments=arguments)
+    return reply.get("structuredContent") or json.loads(reply["content"][0]["text"])
+
+
+def demo_ref():
+    return call("board_sanity", board_path=str(demo_board_path()))["board_ref"]
+
+
+COMMON = dict(net="3V3", dx_mm=0.5, skip_return_path=True, top_n=20)
+
+
+def test_proposed_routes_replay_without_retyping_or_losing_geometry():
+    proposal = call("remedy_propose", board_ref=demo_ref(), **COMMON)
+    routes = {p["kind"]: p for p in proposal["patches"]}
+    for kind in ("shove_trace", "widen_trace"):
+        patch = routes[kind]
+        assert patch["rationale"] and patch["trace_indices"]
+        answer = call("remedy_whatif", patch_refs=[patch["patch_ref"]], **COMMON)
+        assert answer["ok"], answer
+        assert answer["complete"] and answer["mode"] == "virtual_preview"
+        assert answer["applied_patch_ids"] == [patch["patch_id"]]
+        assert answer["widened_traces_count"] >= 1
+        assert answer["injected_vias_count"] == 0
+        assert answer["after"]["max_drop_mv"] < answer["before"]["max_drop_mv"]
+        replay = answer["preview"]["patches"][0]
+        assert replay["params"] == patch["params"]
+        assert replay["kind"] == kind and replay["layer"] == patch["layer"]
+        assert verify_structured_dict(answer).surface == "mcp"
+    other_net = call("remedy_whatif", patch_refs=proposal["patch_refs"], net="GND")
+    assert other_net["error_code"] == "HANDLE_CONFLICT" and not other_net["executed"]
+    duplicate = call("remedy_whatif", patch_refs=proposal["patch_refs"][:1] * 2)
+    assert duplicate["error_code"] == "INVALID_ARGUMENT"
+    assert (
+        call("power_viastudy", board_ref=proposal["board_ref"], config={"net": "+5V"})["error_code"]
+        == "HANDLE_CONFLICT"
+    )
+
+
+def test_board_and_patch_handles_pin_contents_even_with_identical_file_stats(tmp_path):
+    path = _write_mini_eprj3(tmp_path / "before.eprj3")
+    other = _write_mini_eprj3(tmp_path / "other.eprj3")
+    args = dict(net="+3V3", source_refs=["J1"], sink_refs=["U1"], current_a=2.0, dx_mm=0.5)
+    first = call("remedy_propose", board_path=str(path), **args)
+    second = call("remedy_propose", board_path=str(other), **args)
+    mixed = call("remedy_whatif", patch_refs=[first["patch_ref"], second["patch_ref"]])
+    assert mixed["error_code"] == "HANDLE_CONFLICT" and not mixed["executed"]
+    assert mixed["details"]["reason"] == "cross_board_reference"
+    second_inputs = _file_hashes(other)
+    cross = call("remedy_whatif", board_ref=second["board_ref"], patch_refs=[first["patch_ref"]])
+    assert cross["error_code"] == "HANDLE_CONFLICT"
+    assert (
+        cross["details"]["reason"] == "cross_board_reference"
+        and _file_hashes(other) == second_inputs
+    )
+    file = path / "PCB" / "board.epcb2"
+    stat = file.stat()
+    orig = file.read_bytes()
+    changed = orig.replace(b'"width":60', b'"width":40')
+    assert changed != orig and len(changed) == len(orig)
+    file.write_bytes(changed)
+    os.utime(file, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    stale = call("remedy_whatif", patch_refs=[first["patch_ref"]])
+    assert stale["error_code"] == "HANDLE_CONFLICT" and not stale["executed"]
+    assert stale["details"]["reason"] == "stale_board_snapshot"
+    stale = call("power_solve", board_ref=first["board_ref"])
+    assert stale["error_code"] == "HANDLE_CONFLICT"
+    fresh = call("remedy_propose", board_path=str(path), **args)
+    assert fresh["ok"] and fresh["board_ref"] != first["board_ref"]
+    assert fresh["patch_ref"] != first["patch_ref"]
+    check = call(
+        "remedy_outcome", board_ref=second["board_ref"], after_board_path=str(path), **args
+    )
+    assert check["mode"] == "board_comparison" and check["delta"]["max_drop_mv"] > 0
+    assert file.read_bytes() == changed
+
+
+def test_hotspots_and_explicit_edits_report_partial_and_blocked():
+    ref = demo_ref()
+    solved = call("power_solve", board_ref=ref, **COMMON)
+    trace = solved["top_hotspots"][0]
+    assert trace["trace_index"] == 172 and 0 < trace["current_width_mm"] < 1.143
+    targets = [t["trace_index"] for t in solved["editable_targets"] if "trace_index" in t]
+    assert {172, 201} <= set(targets) and len(targets) == len(set(targets))
+    assert solved["editable_targets"][0]["local_gradient_mv_per_mm"] > 0
+    assert "widen_trace" in trace["candidate_directions"]
+    edit = dict(kind="widen_trace", trace_index=trace["trace_index"], target_width_mm=1.143)
+    bad = dict(kind="add_current_via", x_mm=0, y_mm=0)
+    trial = call("remedy_whatif", board_ref=ref, candidate_patches=[edit, bad], **COMMON)
+    assert trial["ok"] and not trial["complete"] and trial["status"] == "partial"
+    assert trial["applied_patch_ids"] == ["candidate-0001"]
+    assert trial["skipped_patches"] == [
+        {"patch_id": "candidate-0002", "reason": "unrouted_landing", "index": 1}
+    ]
+    assert trial["whatif_status"] == "partial_applied" and trial["requested_count"] == 2
+    blocked = call(
+        "remedy_whatif",
+        board_ref=ref,
+        candidate_patches=[
+            {**edit, "trace_index": 99999},
+            {**edit, "target_width_mm": 0.1},
+            {**bad, "net": "GND"},
+        ],
+        **COMMON,
+    )
+    assert not blocked["complete"] and blocked["status"] == "blocked"
+    assert [p["reason"] for p in blocked["skipped_patches"]] == [
+        "unknown_trace",
+        "not_wider",
+        "unmodelled_net",
+    ]
+    for malformed in ({**edit, "routes_mm": []}, {"kind": "fit_mlcc", "refdes": "C22"}):
+        answer = call("remedy_whatif", board_ref=ref, candidate_patches=[malformed], **COMMON)
+        assert answer["whatif_status"] == "none_applied" and answer["skipped_patches_count"] == 1
+
+
+MPN = "C1005X5R1V155K050BC"
+SITES = ("C16", "C18", "C19", "C20", "C21", "C22")
+
+
+def mlcc(**options):
+    return dict(
+        budget={"M": 1},
+        candidates={"mlcc": [dict(refdes=ref, mpn=MPN) for ref in SITES]},
+        weights=dict(dc=0, pdn=1, antiresonance=0),
+        pdn={"band_hz": [1e5, 3e7]},
+        include_singleton_summary=True,
+        **options,
+    )
+
+
+def test_joint_mcp_discovery_and_large_response_keeps_decision_and_evidence():
+    schema = {t["name"]: t["inputSchema"] for t in rpc("tools/list")["tools"]}
+    assert len(schema) == 53
+    assert {"required": ["board_ref"]} in schema["eprjphys_remedy_whatif"]["anyOf"]
+    for tool in ("eprjphys_power_viastudy", "eprjphys_signal_loopstudy"):
+        props = schema[tool]["properties"]
+        assert "intent_path" in props
+        joint = props["config"]["properties"]["joint_synthesis"]["properties"]
+        assert set(joint["candidates"]["properties"]) == {"vias", "straps", "widths", "mlcc"}
+        assert set(joint["budget"]["properties"]) == {"K", "W", "M"}
+    cfg = dict(net="3V3", dx_mm=0.5, joint_synthesis=mlcc(include_curves=True))
+    ref = demo_ref()
+    ans = call("power_viastudy", board_ref=ref, config=cfg)
+    assert ans["truncated"] and ans["result_ref"] and ans["targets_met"] is None
+    assert len(json.dumps(ans, ensure_ascii=False, separators=(",", ":")).encode()) <= 16384
+    assert ans["transaction"]["status"] == "dry_run"
+    assert ans["transaction"]["native_drc"] == ans["transaction"]["native_readback"] == "skipped"
+    assert ans["verification"]["status"] == "passed" and not ans["rebuild_required"]
+    assert ans["input_sources"]["current_a"] == "default" and ans["current_a"] == 1.0
+    assert ans["used"]["M"] == 1 and ans["patches"][0]["params"]["mpn"] == MPN
+    assert ans["review_required"] and "incomplete_mounting" in ans["review_reasons"]
+    site = next(x for x in ans["evidence_summary"]["review_items"] if x["refdes"] == "C22")
+    assert site["selected_in_winner"] and site["requires_engineering_review"]
+    assert site["method"] == "package_only" and site["mounting_esl_nh"] == 0
+    assert "mounting_package_only" in site["evidence_flags"]
+    assert site["power_status"] == "outside_search" and site["ground_status"] == "limited"
+    rows = ans["singleton_highlights"]
+    assert rows[0]["refdes"] == "C22" and rows[0]["rank"] == 1
+    c16 = next(r for r in rows if r["refdes"] == "C16")
+    assert c16["method"] == "coupled_copper" and c16["mounting_esl_nh"] == pytest.approx(
+        1.753, abs=0.001
+    )
+    assert rows[-1]["degraded_metrics"]
+    assert ans["delta"]["pdn.peak_ohm"] < 0 and "z_ohm" not in ans["after"]["pdn"]
+    read = call("xref_slice", result_ref=ans["result_ref"], path="after.pdn.z_ohm", limit=2)
+    assert read["ok"] and read["total_items"] >= 601 and len(read["value"]) == 2
+    full = call("power_viastudy", board_ref=ref, config=cfg, response_detail="full")
+    assert not full.get("truncated") and len(full["after"]["pdn"]["z_ohm"]) >= 601
+    ranked = full["singleton_summaries"]
+    assert [r["rank"] for r in ranked] == list(range(1, 7))
+    assert sorted(r["refdes"] for r in ranked) == list(SITES)
+    assert [r["objective"] for r in ranked] == sorted(r["objective"] for r in ranked)
+    assert [r["refdes"] for r in ranked] == [r["refdes"] for r in rows]
+    assert ranked[0]["refdes"] == "C22" and ranked[0]["selected_in_winner"]
+    assert ranked[1]["refdes"] == "C19" and ranked[1]["method"] == "coupled_copper"
+    assert full["after"]["pdn"]["peak_ohm"] == pytest.approx(ans["after"]["pdn"]["peak_ohm"])
+    assert verify_structured_dict(full).surface == "mcp"
+
+
+def test_joint_explicit_inputs_override_intent_without_changing_model_source():
+    ref = demo_ref()
+    intent = str(Path(demo_board_path()).with_name("power-intent.yaml"))
+    config = dict(net="3V3", dx_mm=0.5, joint_synthesis=mlcc())
+    file = call("signal_loopstudy", board_ref=ref, intent_path=intent, config=config)
+    assert file["input_sources"]["current_a"] == "intent_file" and file["current_a"] == 0.5
+    assert file["singleton_summaries"][0]["refdes"] == "C19"
+    overridden = call(
+        "power_viastudy", board_ref=ref, intent_path=intent, config={**config, "current_a": 1.0}
+    )
+    assert overridden["input_sources"]["current_a"] == "explicit" and overridden["current_a"] == 1
+    assert overridden["input_sources"]["models"] == file["input_sources"]["models"]
+    assert overridden["singleton_summaries"][0]["refdes"] == "C19"
+    draft = call("power_viastudy", board_ref=ref, config={**config, "current_a": 0.5})
+    assert draft["singleton_summaries"][0]["refdes"] == "C22"
+    assert draft["input_sources"]["models"] != file["input_sources"]["models"]
+
+
+@pytest.mark.parametrize("family", ["strap", "mixed"])
+def test_controlled_geometry_and_typed_handles_match_on_coupons(tmp_path, monkeypatch, family):
+    if family == "strap":
+        board = coupon("neck")
+        edits = [dict(kind="add_copper_strap", layer="Top", x_mm=6, y_mm=3, target_width_mm=0.6)]
+        patches = propose(board)
+        net = "PWR"
+    else:
+        board, _, config = case()
+        net = "VCC"
+        edits = [
+            dict(kind="add_current_via", **config["candidates"]["vias"][0]),
+            dict(kind="widen_trace", **config["candidates"]["widths"][0]),
+        ]
+        builder = GeometryCandidates(board, net, "GND", [net])
+        patches = PatchGenerationResult(
+            patches=[builder.explicit(edit, f"test-{i}")[0].patch for i, edit in enumerate(edits)]
+        )
+    # Synthetic board and deterministic proposals, actual handle store, routing and DC re-solve.
+    monkeypatch.setattr(pipeline, "load_board_cached", lambda *a, **kw: board)
+    monkeypatch.setattr(pipeline, "generate_patches_for_bundle", lambda bundle: patches)
+    opts = dict(
+        net=net,
+        current_a=1,
+        voltage_v=3.3,
+        source_refs=["J1"],
+        sink_refs=["U1"],
+        skip_return_path=True,
+        dx_mm=0.2,
+    )
+    proposal = call("remedy_propose", board_path=str(tmp_path), **opts)
+    assert proposal["ok"], proposal
+    via_handles = call("remedy_whatif", patch_refs=proposal["patch_refs"], **opts)
+    direct = call("remedy_whatif", board_ref=proposal["board_ref"], candidate_patches=edits, **opts)
+    for answer in (via_handles, direct):
+        assert answer["ok"] and answer["complete"], answer
+        assert answer["applied_patches_count"] == len(edits)
+        assert answer["added_straps"] == (family == "strap")
+        assert answer["injected_vias_count"] == (family == "mixed")
+        assert answer["delta"]["max_drop_mv"] < 0
+    assert direct["after"] == via_handles["after"]
+    if family == "mixed":
+        conflict = call(
+            "remedy_whatif", board_ref=proposal["board_ref"], candidate_patches=edits * 2, **opts
+        )
+        assert conflict["status"] == "partial" and len(conflict["skipped_patches"]) == 2
+        legacy = call(
+            "remedy_whatif",
+            board_ref=proposal["board_ref"],
+            candidate_vias=[dict(x_mil=570.87, y_mil=98.43)],
+            **opts,
+        )
+        assert legacy["ok"] and legacy["injected_vias_count"] == 1
+        assert legacy["preview"]["legacy_vias_unchecked"] == 1
+        board.components[0].attributes["MPN"] = "other"
+        stale = call("remedy_whatif", patch_refs=proposal["patch_refs"], **opts)
+        assert stale["error_code"] == "HANDLE_CONFLICT" and not stale["executed"]
+
+
+def _file_hashes(*inputs):
+    return {
+        file: hashlib.sha256(file.read_bytes()).digest()
+        for p in inputs
+        for file in ([p] if p.is_file() else p.rglob("*"))
+        if file.is_file()
+    }
+
+
+def _two_revisions(folder):
+    """Generate two independent input fixtures. Neither is an output of an MCP edit."""
+    before = _write_mini_eprj3(folder / "before.eprj3")
+    after = _write_mini_eprj3(folder / "after.eprj3")
+    line = before / "PCB" / "board.epcb2"
+    line.write_bytes(line.read_bytes().replace(b'"width":60', b'"width":40'))
+    return before, after
+
+
+def test_saved_revisions_compare_prediction_only_at_matching_conditions(tmp_path):
+    before, after = _two_revisions(tmp_path)
+    inputs = _file_hashes(before, after)
+    paths = dict(before_board_path=str(before), after_board_path=str(after))
+    kwargs = dict(
+        net="+3V3",
+        source_refs=["J1"],
+        sink_refs=["U1"],
+        current_a=1.0,
+        dx_mm=0.5,
+        skip_return_path=True,
+    )
+    trial = call(
+        "remedy_whatif",
+        board_path=str(before),
+        candidate_patches=[
+            {"trace_index": 0, "target_width_mm": 1.524},
+        ],
+        **kwargs,
+    )
+    assert trial["complete"] and trial["result_ref"] and not trial["board_modified_on_disk"]
+    ref = trial["result_ref"]
+    expected = trial["delta"]["max_drop_mv"]
+    assert expected < 0
+    for tool, options in (("remedy_outcome", kwargs), ("board_contrast", dict(dx_mm=0.5))):
+        actual = call(tool, **paths, expected_whatif_ref=ref, **options)
+        assert actual["ok"] and actual["evaluation_kind"] == "actual_board_recheck", actual
+        assert actual["board_changed"] and actual["geometry_changed"] and not actual["bom_changed"]
+        assert actual["before_board_fingerprint"] == trial["board_fingerprint"]
+        assert actual["after_board_fingerprint"] != trial["board_fingerprint"]
+        assert not actual["board_modified_on_disk"]
+        comparison = actual["prediction_vs_actual"]
+        assert comparison["predicted_delta_drop_mv"] == expected
+        assert comparison["actual_delta_drop_mv"] == pytest.approx(expected, abs=0.001)
+        assert comparison["deviation_mv"] == pytest.approx(0, abs=0.001)
+        assert comparison["achievement_pct"] == pytest.approx(100.0, abs=0.05)
+        repeated = call(
+            tool, **paths, expected_delta={"net": "+3V3", "max_drop_mv": expected}, **options
+        )
+        assert (
+            repeated["prediction_vs_actual"]["actual_delta_drop_mv"]
+            == comparison["actual_delta_drop_mv"]
+        )
+        same = call(
+            tool, **{**paths, "after_board_path": str(before)}, expected_whatif_ref=ref, **options
+        )
+        assert not same["board_changed"]
+        assert "unchanged_board_snapshot" in same["prediction_vs_actual"]["comparison_warnings"]
+        assert same["prediction_vs_actual"]["achievement_pct"] is None
+    other = call("remedy_outcome", **paths, expected_whatif_ref=ref, **{**kwargs, "current_a": 2})
+    assert "different_current_a" in other["prediction_vs_actual"]["comparison_warnings"]
+    assert other["prediction_vs_actual"]["achievement_pct"] is None
+    reversed_trial = call(
+        "remedy_outcome",
+        before_board_path=str(after),
+        after_board_path=str(before),
+        expected_whatif_ref=ref,
+        **kwargs,
+    )
+    assert not reversed_trial["ok"] and "revision" in reversed_trial["error"]
+    assert _file_hashes(before, after) == inputs
+
+
+def test_direct_mlcc_preview_reports_true_limits_and_per_item_rejections():
+    from eprjphys.solvers.joint_impedance import TDK_FITS
+
+    ref = demo_ref()
+    model = TDK_FITS[MPN]
+    catalog = {"wrong": dict(model, package="0603"), "low": dict(model, rated_v=2.5)}
+    cap = dict(kind="fit_mlcc", refdes="C22", mpn=MPN)
+    edits = [
+        dict(cap, mpn="wrong"),
+        dict(cap, mpn="low"),
+        dict(cap, mpn="unknown"),
+        dict(cap, refdes="C9999"),
+        dict(cap, refdes="C15"),
+        dict(kind="add_copper_strap", layer="Top Layer", x_mm=1, y_mm=1, target_width_mm=0.6),
+        dict(trace_index=172, target_width_mm=2),
+        dict(kind="shove_trace", trace_index=201, target_width_mm=1.143),
+        cap,
+    ]
+    trial = call(
+        "remedy_whatif",
+        board_ref=ref,
+        **COMMON,
+        catalog=catalog,
+        pdn=dict(band_hz=[1e5, 3e7]),
+        candidate_patches=edits,
+    )
+    assert trial["whatif_status"] == "partial_applied" and trial["requested_count"] == len(edits)
+    assert [row["reason"] for row in trial["skipped_patches"]] == [
+        "footprint_mismatch",
+        "outside_rating",
+        "missing_mlcc_model",
+        "unknown_refdes",
+        "no_routed_site",
+        "no_clear_strap",
+        "foreign_copper_clearance:Bottom Layer",
+    ]
+    assert 0.762 < trial["skipped_patches"][-1]["max_feasible_width_mm"] < 2.0
+    assert trial["applied_patches_count"] == 2 and trial["injected_vias_count"] == 0
+    assert [p["kind"] for p in trial["preview"]["patches"]] == ["shove_trace", "fit_mlcc"]
+    assert trial["delta"]["max_drop_mv"] < 0
+    pdn = trial["pdn_preview"]
+    assert 0 < pdn["after"]["peak_ohm"] < pdn["before"]["peak_ohm"]
+    assert "pdn.peak_ohm" in trial["improved_metrics"]
+    assert pdn["after"]["capacitors"][0]["effective_f"] == pytest.approx(0.91725e-6)
+    evidence = trial["evidence_summary"]
+    assert evidence["evidence_levels"]["geometric_check"] == "partial"
+    assert evidence["evidence_levels"]["native_eda_drc"] == "skipped"
+    assert evidence["evidence_levels"]["hardware_measurement"] == "not_performed"
+    c22 = next(x for x in evidence["review_items"] if x["refdes"] == "C22")
+    assert c22["mounting_esl_nh"] == 0 and c22["requires_engineering_review"]
+    assert {"mounting_package_only", "nominal_plot_fit_model"} <= set(c22["evidence_flags"])
+
+
+def test_typed_ground_and_custom_vias_remain_on_their_declared_nets(tmp_path, monkeypatch):
+    board, _, cfg = case()
+    monkeypatch.setattr(pipeline, "load_board_cached", lambda *a, **kw: board)
+    builder = GeometryCandidates(board, "VCC", "GND", ["VCC", "GND"])
+    via = dict(kind="add_current_via", drill_mm=0.25, pad_mm=0.55, **cfg["candidates"]["vias"][0])
+    ground = dict(kind="add_stitching_via", **cfg["candidates"]["vias"][1])
+    patches = PatchGenerationResult(
+        patches=[
+            builder.explicit(dict(req, kind="add_current_via"), f"via-{n}")[0].patch
+            for n, req in enumerate([via, ground])
+        ]
+    )
+    monkeypatch.setattr(pipeline, "generate_patches_for_bundle", lambda bundle: patches)
+    opts = dict(
+        net="VCC",
+        current_a=1,
+        voltage_v=3.3,
+        source_refs=["J1"],
+        sink_refs=["U1"],
+        include_loop_gnd=True,
+        gnd_net="GND",
+        skip_return_path=True,
+        dx_mm=0.5,
+    )
+    proposed = call("remedy_propose", board_path=str(tmp_path), **opts)
+    assert proposed["ok"], proposed
+    replay = call("remedy_whatif", patch_refs=proposed["patch_refs"], **opts)
+    direct = call(
+        "remedy_whatif",
+        board_ref=proposed["board_ref"],
+        candidate_patches=[
+            via,
+            ground,
+            dict(via, x_mm=3.5),
+            dict(via, drill_mm=0.05),
+            dict(ground, net="VCC"),
+        ],
+        **opts,
+    )
+    assert replay["ok"] and direct["ok"] and replay["complete"], (replay, direct)
+    assert replay["after"] == direct["after"]
+    assert replay["injected_vias_count"] == direct["injected_vias_count"] == 2
+    assert [v["net"] for v in replay["injected_vias"]] == ["VCC", "GND"]
+    assert replay["injected_vias"][0]["drill_mm"] == 0.25
+    assert [p["reason"] for p in direct["skipped_patches"]] == [
+        "duplicate_via",
+        "invalid_via_size",
+        "unmodelled_net",
+    ]
+    assert replay["delta"]["max_drop_mv"] < 0
+    thermal = call(
+        "remedy_whatif",
+        board_ref=proposed["board_ref"],
+        candidate_patches=[dict(via, kind="add_thermal_via")],
+        **opts,
+    )
+    assert thermal["preview"]["patches"][0]["kind"] == "add_thermal_via"
+    assert thermal["applied_patches_count"] == 1
+    assert len(board.vias) == 2
+
+
+def test_stm32_both_field_tools_match_independent_joint_and_report_tradeoff():
+    board = load_board(demo_board_path())
+    intent = draft_power_intent_from_board(board)
+    ref = demo_ref()
+    config = workflow_example("joint-budget")["config"]
+    study = config["joint_synthesis"]
+    study.pop("targets")
+    study.update(
+        ac={
+            "frequencies_hz": [1e6, 1e7, 3e7],
+            "reference_point": {"layer": "Top Layer", "x_mm": 6.975, "y_mm": 14.63},
+            "aggressors": [{"port_id": "a", "layer": "Top Layer", "x_mm": 29.78, "y_mm": 14.966}],
+            "victims": [{"port_id": "v", "layer": "Top Layer", "x_mm": 22.709, "y_mm": 12.844}],
+        },
+        pdn={"band_hz": [1e5, 3e7]},
+        include_curves=True,
+    )
+    direct = plan_joint_synthesis(
+        board,
+        ("3V3", ["LDO1"], ["U1"], 3.3, 1.0),
+        dict(study, dx_mm=0.5),
+        intent=intent,
+    ).report
+    assert [p["params"]["trace_index"] for p in direct["patches"]] == [201, 172]
+    for tool in ("power_viastudy", "signal_loopstudy"):
+        answer = call(tool, board_ref=ref, config=config, response_detail="full")
+        assert answer["ok"] and answer["used"]["W"] == 2
+        assert answer["patches"] == direct["patches"]
+        for stage in ("baseline", "after"):
+            for metric in ("drop_mv", "loss_w"):
+                assert answer[stage][metric] == pytest.approx(direct[stage][metric], rel=1e-10)
+            for band in ("loop", "transfer", "pdn"):
+                assert answer[stage][band]["peak_ohm"] == pytest.approx(
+                    direct[stage][band]["peak_ohm"], rel=1e-10
+                )
+        assert "drop_mv" in answer["improved_metrics"]
+        assert "pdn.peak_ohm" in answer["degraded_metrics"]
+        assert answer["evidence_summary"]["evidence_levels"]["same_model_rebuild"] == "pass"
+    study.update(budget=dict(W=2, M=1, K=1), auto_limit=3)
+    study["candidates"]["mlcc"] = [dict(refdes="C16", mpn=MPN)]
+    compact = call("signal_loopstudy", board_ref=ref, config=config)
+    assert compact["truncated"] and compact["stored_chars"] > 16384
+    assert len(json.dumps(compact, ensure_ascii=False, separators=(",", ":")).encode()) <= 16384
+    assert compact["budget_summary"]["used"] == study["budget"]
+    assert len(compact["selected_actions"]) == 4
+    assert "transfer.peak_ohm" in compact["degraded_metrics"]
+    assert compact["metrics_comparison"]["transfer.peak_ohm"]["pct_change"] > 0
+    assert "loop.peak_ohm" in compact["improved_metrics"]
+    assert compact["goal_status"]["targets_met"] is None
+    assert compact["slice_paths"]["steps_redistribution"] == "steps"
+    assert compact["verification"]["status"] == "passed"
+
+
+def test_joint_and_dc_solve_report_current_provenance_and_scale_linearly():
+    ref = demo_ref()
+    intent = str(Path(demo_board_path()).with_name("power-intent.yaml"))
+    samples = []
+    for amp, source, opts, override in (
+        (1.0, "auto_inferred", {}, {}),
+        (0.5, "intent_unconfirmed", {"intent_path": intent}, {}),
+        (0.8, "explicit_override", {"intent_path": intent}, {"current_a": 0.8}),
+    ):
+        solve = call("power_solve", board_ref=ref, **COMMON, **opts, **override)
+        config = workflow_example("joint-budget")["config"]
+        joint = call("power_viastudy", board_ref=ref, config={**config, **override}, **opts)
+        for row in (solve, joint):
+            assert row["ok"], row
+            assert row["evidence_summary"]["parameter_sources"]["current_a"] == source
+        assert solve["total_current_a"] == joint["current_a"] == amp
+        assert joint["targets_met"] is True
+        samples.append((solve["max_ir_drop_mv"] / amp, joint["baseline"]["drop_mv"] / amp))
+    for dc, joint in samples[1:]:
+        assert dc == pytest.approx(samples[0][0], abs=0.0015)
+        assert joint == pytest.approx(samples[0][1], rel=1e-8)
+
+
+def test_singleton_reporting_reuses_evaluations_and_keeps_original_order(monkeypatch):
+    from eprjphys.patching.joint_search import Search
+    from eprjphys.solvers.joint_fields import JointFields
+
+    board, terminals, cfg = case()
+    cfg["candidates"]["widths"].append(dict(trace_index=0, target_width_mm=0.1))
+    cfg["candidates"]["mlcc"].append(dict(refdes="C2", mpn="test-part-without-model"))
+    cfg["targets"]["drop_mv"] = 0.0001  # unattainable goal
+    calls = []
+    original = JointFields.evaluate
+    searches = []
+    solve = Search.solve
+
+    def record(self, *args, **kwargs):
+        calls.append((kwargs.get("curves"), kwargs.get("sharing")))
+        return original(self, *args, **kwargs)
+
+    def capture(self):
+        searches.append(self)
+        return solve(self)
+
+    monkeypatch.setattr(JointFields, "evaluate", record)
+    monkeypatch.setattr(Search, "solve", capture)
+    enabled = plan_joint_synthesis(board, terminals, cfg).report
+    first = calls.copy()
+    calls.clear()
+    disabled = plan_joint_synthesis(
+        board, terminals, dict(cfg, include_singleton_summary=False)
+    ).report
+    assert calls == first and calls
+    assert (
+        enabled["patches"] == disabled["patches"] and enabled["objective"] == disabled["objective"]
+    )
+    assert not disabled["singleton_summaries"] and enabled["targets_met"] is False
+    assert any(x["reason"] == "not_wider" for x in enabled["blocked_details"])
+    missing = next(x for x in enabled["blocked_details"] if x["reason"] == "missing_mlcc_model")
+    assert missing["input"] == cfg["candidates"]["mlcc"][1]
+    assert enabled["blocked"]["missing_mlcc_model"] == 1
+    assert any(row["kind"] == "fit_mlcc" for row in enabled["singleton_summaries"])
+    search = searches[0]
+    ranked = sorted(search.singleton_rows, key=lambda i: search.key((i,)))
+    assert [row["patch_id"] for row in enabled["singleton_summaries"]] == [
+        search.items[i].patch.patch_id for i in ranked
+    ]
+    assert all("z_ohm" not in row["after"] for row in enabled["singleton_summaries"])
+    with pytest.raises(ValueError, match="singleton_top_n"):
+        plan_joint_synthesis(board, terminals, dict(cfg, singleton_top_n=65))
+
+
+def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path):
+    """The independent client only sees JSON-RPC, input paths and the installed-style Skill."""
+    before, after = _two_revisions(tmp_path)
+    demo = ROOT / "src" / "eprjphys" / "demo" / "eprjphys_demo.epro2"
+    intent = demo.with_name("power-intent.yaml")
+    original = _file_hashes(demo, intent, before, after)
+    guide = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    workflows = list((SKILL / "workflows").glob("*.md"))
+    assert len(workflows) == 6
+    for file in workflows:
+        assert f"workflows/{file.name}" in guide
+        workflow_example(file.stem)
+    env = dict(
+        os.environ,
+        PYTHONPATH=str(ROOT / "src"),
+        EPRJPHYS_HOME=str(tmp_path),
+        EPRJPHYS_TELEMETRY="0",
+        PYTHONUTF8="1",
+        DO_NOT_TRACK="1",
+    )
+    with subprocess.Popen(
+        [sys.executable, "-B", "-m", "eprjphys.mcp.server", "--max-workers", "1"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        cwd=tmp_path,
+        env=env,
+        text=True,
+        encoding="utf-8",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ) as proc:
+        request_id = 0
+
+        def request(method, **params):
+            nonlocal request_id
+            request_id += 1
+            msg = dict(jsonrpc="2.0", method=method, params=params)
+            if method != "notifications/initialized":
+                msg["id"] = request_id
+            proc.stdin.write(json.dumps(msg) + "\n")
+            proc.stdin.flush()
+            if "id" in msg:
+                timeout = threading.Timer(90, proc.stdin.close)
+                timeout.start()
+                try:
+                    line = proc.stdout.readline()
+                    assert line and not proc.stdin.closed, (method, params.get("name"))
+                    response = json.loads(line)
+                finally:
+                    timeout.cancel()
+                assert response["id"] == request_id and "error" not in response, response
+                return response["result"]
+
+        init = request(
+            "initialize",
+            protocolVersion="2024-11-05",
+            capabilities={},
+            clientInfo={"name": "skill-acceptance", "version": "1"},
+        )
+        request("notifications/initialized")
+        assert "dry_run=true" in init["instructions"] and "evidence_summary" in init["instructions"]
+        tools = {t["name"]: t for t in request("tools/list")["tools"]}
+        assert len(tools) == 53
+        for suffix in (
+            "power_solve",
+            "remedy_propose",
+            "remedy_whatif",
+            "power_viastudy",
+            "signal_loopstudy",
+            "remedy_outcome",
+            "board_contrast",
+        ):
+            name = "eprjphys_" + suffix
+            assert name in guide and tools[name]["description"]
+            assert "board_ref" in tools[name]["inputSchema"]["properties"]
+
+        def ask(suffix, **args):
+            name = "eprjphys_" + suffix
+            assert args.keys() <= tools[name]["inputSchema"]["properties"].keys()
+            reply = request("tools/call", name=name, arguments=args)
+            data = reply.get("structuredContent") or json.loads(reply["content"][0]["text"])
+            assert data["ok"] and not data.get("board_modified_on_disk"), data
+            return data
+
+        board = ask("board_sanity", board_path=str(demo))
+        board_ref = board["board_ref"]
+        ask("intent_glance", board_ref=board_ref, net="3V3")
+        opts = dict(workflow_example("dc-ir-drop"), board_ref=board_ref)
+        solved = ask("power_solve", **opts)
+        propose = ask("remedy_propose", dry_run=True, **opts)
+        assert propose["dry_run"] and not propose.get("applied")
+        patch = next(p for p in propose["patches"] if p["kind"] == "shove_trace")
+        trial = ask("remedy_whatif", patch_refs=[patch["patch_ref"]], **opts)
+        assert trial["whatif_status"] == "all_applied"
+        route = trial["preview"]["patches"][0]
+        assert route["patch_id"] == patch["patch_id"]
+        dc = dict(
+            board=trial["board_fingerprint"],
+            conditions=trial["trial_conditions"],
+            rationale=patch["rationale"],
+            target=route["target_object"],
+            route=route["params"]["routes_mm"],
+            width_mm=route["params"]["target_width_mm"],
+            drop_mv=trial["metrics_comparison"]["max_drop_mv"],
+            limitations=trial["evidence_summary"],
+        )
+        assert dc["board"] == solved["board_fingerprint"] == board["board_fingerprint"]
+        assert dc["rationale"] and dc["width_mm"] > dc["target"]["original_width_mm"]
+        assert len(dc["route"][0]["points"]) > 2
+        assert dc["drop_mv"]["before"] == solved["max_ir_drop_mv"] > dc["drop_mv"]["after"]
+        assert dc["limitations"]["evidence_levels"]["native_eda_drc"] == "skipped"
+
+        cap_args = dict(workflow_example("decoupling-mlcc"), board_ref=board_ref)
+        caps = ask("power_viastudy", **cap_args)
+        rows = caps.get("singleton_summaries") or caps["singleton_highlights"]
+        winner = rows[0]
+        alternate = next(r for r in rows if r["refdes"] == "C16")
+        mlcc_card = dict(
+            board=caps["board_fingerprint"],
+            rail=caps["net"],
+            current_a=caps["current_a"],
+            band_hz=cap_args["config"]["joint_synthesis"]["pdn"]["band_hz"],
+            peak_ohm=caps["metrics_comparison"]["pdn.peak_ohm"],
+            winner=winner,
+            alternate=alternate,
+            limitations=caps["evidence_summary"],
+        )
+        assert mlcc_card["peak_ohm"]["delta"] < 0 and winner["target"]["mpn"] == MPN
+        assert winner["refdes"] == "C22" and winner["requires_engineering_review"]
+        assert (
+            winner["mounting_esl_nh"] == 0.0 and "mounting_package_only" in winner["evidence_flags"]
+        )
+        assert alternate["method"] == "coupled_copper"
+        assert alternate["mounting_esl_nh"] == pytest.approx(1.753, abs=0.001)
+        assert caps["targets_met"] is None and caps["review_required"]
+
+        revision = workflow_example("post-edit-review")
+        check_opts = dict(
+            net="+3V3",
+            current_a=1.0,
+            dx_mm=revision["dx_mm"],
+            skip_return_path=True,
+            source_refs=["J1"],
+            sink_refs=["U1"],
+        )
+        earlier = ask("power_solve", board_path=str(before), **check_opts)
+        target = earlier["editable_targets"][0]
+        edit = dict(
+            kind="widen_trace",
+            trace_index=target["trace_index"],
+            target_width_mm=target["trial_width_range_mm"][-1],
+        )
+        prediction = ask(
+            "remedy_whatif", board_ref=earlier["board_ref"], candidate_patches=[edit], **check_opts
+        )
+        revision.update(
+            **check_opts,
+            before_board_path=str(before),
+            after_board_path=str(after),
+            expected_whatif_ref=prediction["result_ref"],
+        )
+        checked = ask("remedy_outcome", **revision)
+        contrast = ask(
+            "board_contrast",
+            before_board_path=str(before),
+            after_board_path=str(after),
+            expected_whatif_ref=prediction["result_ref"],
+            dx_mm=check_opts["dx_mm"],
+        )
+        recheck = dict(
+            geometry_changed=checked["geometry_changed"],
+            bom_changed=checked["bom_changed"],
+            before=checked["before_board_fingerprint"],
+            after=checked["after_board_fingerprint"],
+            action=edit,
+            conditions=checked["trial_conditions"],
+            drop_mv=checked["prediction_vs_actual"],
+            limitations=checked["evidence_summary"],
+            board_regressed=contrast["regressed"],
+        )
+        assert checked["evaluation_kind"] == contrast["evaluation_kind"] == "actual_board_recheck"
+        assert recheck["before"] != recheck["after"] and recheck["geometry_changed"]
+        assert recheck["drop_mv"]["achievement_pct"] == pytest.approx(100.0)
+        assert recheck["limitations"]["evidence_levels"]["hardware_measurement"] == "not_performed"
+        assert _file_hashes(demo, intent, before, after) == original
+        (tmp_path / "recommendations.json").write_text(
+            json.dumps(dict(dc=dc, mlcc=mlcc_card, recheck=recheck), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        proc.stdin.close()
+        assert proc.wait(timeout=30) == 0
+
+
+def test_cli_http_and_mcp_honor_the_same_intent_and_study_conditions(tmp_path, monkeypatch, capsys):
+    from eprjphys.cli.main import main
+    from test_demo_board import _post, _running_bridge
+
+    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspaces"))
+    board = Path(demo_board_path())
+    intent = board.with_name("power-intent.yaml")
+    ref = demo_ref()
+    cfg = workflow_example("joint-budget")["config"]
+    config_file = tmp_path / "config.json"
+    config_file.write_text(json.dumps(cfg), encoding="utf-8")
+    inputs = _file_hashes(board, intent, config_file)
+    with _running_bridge() as base:
+        status, inspected = _post(base, "/api/v1/inspect", {"sample": "builtin"})
+        assert status == 200, inspected
+        token = inspected["board_token"]
+        for domain, action, endpoint in (
+            ("power", "viastudy", "dc-via"),
+            ("signal", "loopstudy", "return"),
+        ):
+            route = f"/api/v1/study/{endpoint}/preview"
+            status, http = _post(base, route, dict(cfg, board_token=token))
+            assert status == 200 and http["ok"], http
+            mcp = call(
+                domain + "_" + action, board_ref=ref, config=dict(cfg, intent_path=str(intent))
+            )
+            assert (
+                main(
+                    [
+                        domain,
+                        action,
+                        str(board),
+                        "--config",
+                        str(config_file),
+                        "--intent",
+                        str(intent),
+                    ]
+                )
+                == 0
+            )
+            cli = json.loads(capsys.readouterr().out)
+            assert verify_structured_dict(cli).surface == "cli"
+            for response in (http, cli, mcp):
+                assert response["evaluation_kind"] == "virtual_prediction"
+                assert response["current_a"] == 0.5
+                assert (
+                    response["evidence_summary"]["parameter_sources"]["current_a"]
+                    == "intent_unconfirmed"
+                )
+                assert response["baseline"]["drop_mv"] == pytest.approx(mcp["baseline"]["drop_mv"])
+                assert response["targets_met"] and response["patches"] == []
+            plain = (
+                dict(net="3V3", dx_mm=0.5)
+                if domain == "power"
+                else workflow_example("ground-return")["config"]
+            )
+            status, simple = _post(base, route, dict(plain, board_token=token))
+            assert status == 200 and simple["ok"], simple
+            assert simple["input_sources"]["intent"] == "intent_file"
+            assert simple["evidence_summary"]["evaluation_kind"] == "virtual_prediction"
+            assert simple["evidence_summary"]["evidence_levels"]["native_eda_drc"] == "skipped"
+            if domain == "power":
+                assert simple["trial_conditions"]["current_a"] == 0.5
+                assert simple["baseline_drop_mv"] == pytest.approx(
+                    http["baseline"]["drop_mv"], abs=0.0001
+                )
+            else:
+                assert simple["trial_conditions"]["gnd_net"] == "GND"
+                assert "current_a" not in simple["evidence_summary"]["parameter_sources"]
+    assert _file_hashes(board, intent, config_file) == inputs
+
+
+def test_intent_temperature_distribution_precedence_and_source_snapshot(tmp_path):
+    before, after = _two_revisions(tmp_path)
+    file = tmp_path / "intent.yaml"
+    file.write_text(
+        """ambient_temp_c: 48.0
+ground_nets: [GND]
+stackup_preset: JLC021610
+rails:
+  - net: "+3V3"
+    nominal_voltage_v: 3.3
+    max_current_a: 0.5
+    source_refs: [J1]
+    load_refs: [U1]
+    sink_currents: {U1: 0.5}
+    confirmed: true
+""",
+        encoding="utf-8",
+    )
+    inputs = _file_hashes(before, after, file)
+    args = dict(board_path=str(before), intent_path=str(file))
+    solve = call("power_solve", **args, net="+3V3", skip_return_path=True)
+    assert solve["ok"], solve
+    assert solve["trial_conditions"]["ambient_temp_c"] == 48
+    assert solve["trial_conditions"]["stackup_preset"] == "JLC021610"
+    assert solve["evidence_summary"]["parameter_sources"]["current_a"] == "intent_confirmed"
+    assert solve["evidence_summary"]["parameter_sources"]["ambient_temp_c"] == "intent_confirmed"
+    for extra in ({}, {"joint_synthesis": {"budget": {"W": 0}}}):
+        config = dict(net="+3V3", current_a=0.8, intent_path="unused.yaml", **extra)
+        response = call("power_viastudy", **args, config=config)
+        assert response["ok"], response
+        assert response["trial_conditions"]["ambient_temp_c"] == 48
+        assert response["trial_conditions"]["sink_currents"] == {"U1": 0.8}
+        assert response["input_sources"]["load_split"] == "scaled_intent_currents"
+        assert response["evidence_summary"]["parameter_sources"]["current_a"] == "explicit_override"
+        explicit = call(
+            "power_viastudy", **args, config=dict(config, sink_weights={"U1": 1}, ambient_temp_c=40)
+        )
+        assert explicit["trial_conditions"]["sink_weights"] == {"U1": 1}
+        assert explicit["trial_conditions"]["sink_currents"] is None
+        assert (
+            explicit["evidence_summary"]["parameter_sources"]["sink_distribution"]
+            == "explicit_override"
+        )
+        assert explicit["trial_conditions"]["ambient_temp_c"] == 40
+    request = dict(net="+3V3", current_a=0.8, skip_return_path=True)
+    trial = call(
+        "remedy_whatif",
+        **args,
+        **request,
+        candidate_patches=[dict(trace_index=0, target_width_mm=1.524)],
+    )
+    assert trial["trial_conditions"]["sink_currents"] == {"U1": 0.8}
+    actual = call(
+        "remedy_outcome",
+        before_board_path=str(before),
+        after_board_path=str(after),
+        intent_path=str(file),
+        expected_whatif_ref=trial["result_ref"],
+        **request,
+    )
+    assert actual["ok"] and actual["before_board_fingerprint"] == solve["board_fingerprint"], actual
+    assert actual["prediction_vs_actual"]["achievement_pct"] == pytest.approx(100.0)
+    assert _file_hashes(before, after, file) == inputs
+
+
+def test_large_decision_keeps_failure_counts_and_can_recover_all_loads():
+    refs = [f"Load-{i}" for i in range(1400)]
+    payload = dict(
+        ok=True,
+        mode="virtual_preview",
+        status="partial",
+        review_required=True,
+        whatif_status="partial_applied",
+        requested_count=2,
+        applied_patches_count=1,
+        skipped_patches_count=1,
+        skipped_patches=[{"patch_id": "b", "reason": "unrouted_landing"}],
+        applied_patch_ids=["a"],
+        complete=False,
+        board_modified_on_disk=False,
+        trial_conditions=dict(sink_refs=refs, sink_weights=dict.fromkeys(refs, 1)),
+        evidence_summary=dict(
+            review_items=[dict(patch_id="a", evidence_flags=["mounting_package_only"])]
+        ),
+    )
+
+    def compact():
+        return server._compact_if_oversized(
+            "eprjphys_remedy_whatif",
+            payload,
+            response_detail="compact",
+            compact_threshold_bytes=16384,
+        )
+
+    summary = compact()
+    assert summary["truncated"] and summary["review_required"]
+    assert summary["skipped_patches"] == payload["skipped_patches"]
+    assert summary["trial_conditions"]["sink_refs_omitted"] + len(
+        summary["trial_conditions"]["sink_refs"]
+    ) == len(refs)
+    last = call(
+        "xref_slice",
+        result_ref=summary["result_ref"],
+        path=summary["slice_paths"]["trial_conditions"] + ".sink_refs",
+        offset=1399,
+    )
+    assert last["total_items"] == len(refs) and last["value"] == [refs[-1]]
+    payload["evidence_summary"]["review_items"][0]["reason"] = "待复核" * 6000
+    fallback = compact()
+    assert (
+        len(json.dumps(fallback, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        <= 16384
+    )
+    assert fallback["details_omitted"] and fallback["review_required"] and not fallback["complete"]
+    assert fallback["whatif_status"] == "partial_applied" and fallback["skipped_patches_count"] == 1
+    assert fallback["applied_patches_count"] == 1 and fallback["requested_count"] == 2
+    assert fallback["slice_paths"]["evidence_summary"] == "evidence_summary"
+
+
+def test_different_field_models_show_prediction_but_never_claim_achievement(tmp_path):
+    a, b = _two_revisions(tmp_path)
+    inputs = _file_hashes(a, b)
+    args = dict(net="+3V3", source_refs=["J1"], sink_refs=["U1"], current_a=1.0, dx_mm=0.5)
+    edits = {
+        "joint_synthesis": {
+            "budget": {"W": 1},
+            "candidates": {"widths": [dict(trace_index=0, target_width_mm=1.524)]},
+        }
+    }
+    for tool, config in (
+        ("power_viastudy", {}),
+        ("power_viastudy", edits),
+        ("signal_loopstudy", edits),
+    ):
+        result = call(tool, board_path=str(a), config=dict(args, **config))
+        assert result["ok"] and result["result_ref"], result
+        comparison = call(
+            "remedy_outcome",
+            before_board_path=str(a),
+            after_board_path=str(b),
+            expected_whatif_ref=result["result_ref"],
+            skip_return_path=True,
+            **args,
+        )
+        assert comparison["ok"], comparison
+        check = comparison["prediction_vs_actual"]
+        assert check["prediction_source"] == result["mode"]
+        assert check["predicted_delta_drop_mv"] == pytest.approx(-result["saved_mv"])
+        assert "different_dc_solver" in check["comparison_warnings"]
+        assert check["actual_delta_drop_mv"] < 0 and check["achievement_pct"] is None
+    assert _file_hashes(a, b) == inputs
+
+
+def test_invalid_preview_missing_board_fails_at_rpc_preflight():
+    answer = server.handle_jsonrpc_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "eprjphys_remedy_whatif",
+                "arguments": {"candidate_patches": [{"trace_index": 0, "target_width_mm": 1.5}]},
+            },
+        },
+        expose_raw=False,
+    )
+    assert answer["error"]["code"] == -32602
+    assert not answer["error"]["data"]["executed"]
+
+
+def test_consistent_anchors_required_on_full_legacy_and_semantic_lines(tmp_path, monkeypatch):
+    board, _, config = case()
+    monkeypatch.setattr(pipeline, "load_board_cached", lambda *a, **kw: board)
+    args = dict(
+        board_path=str(tmp_path),
+        net="VCC",
+        current_a=1,
+        voltage_v=3.3,
+        source_refs=["J1"],
+        sink_refs=["U1"],
+        skip_return_path=True,
+        dx_mm=0.5,
+    )
+    request = dict(kind="widen_trace", **config["candidates"]["widths"][0])
+    trial = call("remedy_whatif", **args, candidate_patches=[request], include_pdn_preview=True)
+    assert trial["whatif_status"] == "all_applied" and trial["pdn_preview"]["status"] == "evaluated"
+    original = trial["preview"]["patches"][0]
+    t = board.traces[0]
+    ends = dict(
+        kind="widen_trace",
+        layer=t.layer,
+        start_mm=t.end_mm,
+        end_mm=t.start_mm,
+        target_width_mm=request["target_width_mm"],
+    )
+    old = dict(
+        kind="widen_trace",
+        layer=t.layer,
+        start_mil=[v / 0.0254 for v in t.start_mm],
+        end_mil=[v / 0.0254 for v in t.end_mm],
+        target_width_mil=request["target_width_mm"] / 0.0254,
+    )
+    for replay in (
+        dict(candidate_patches=[original]),
+        dict(candidate_patches=[ends]),
+        dict(candidate_vias=[old]),
+    ):
+        answer = call("remedy_whatif", **args, **replay)
+        assert answer["complete"] and answer["widened_traces_count"] == 1, answer
+        assert answer["after"] == trial["after"] and answer["injected_vias_count"] == 0
+    stale = json.loads(json.dumps(original))
+    stale["patch_id"] = "outdated"
+    stale["params"]["routes_mm"][0]["original"][4] -= 0.05
+    mixed = dict(original, patch_id="contradiction", params=dict(original["params"], trace_index=1))
+    bad_coord = dict(request, x_mm=False, y_mm=2)
+    typo = dict(kind="add_current_via", **config["candidates"]["vias"][0], dril_mm=0.22)
+    answer = call(
+        "remedy_whatif", **args, candidate_patches=[stale, mixed, bad_coord, typo, request]
+    )
+    assert answer["whatif_status"] == "partial_applied" and answer["applied_patches_count"] == 1, (
+        answer
+    )
+    assert [r["reason"] for r in answer["skipped_patches"]] == [
+        "stale_trace_geometry",
+        "stale_trace_geometry",
+        "invalid_trace_anchors",
+        "unknown_candidate_field",
+    ]
+    duplicate = call(
+        "remedy_whatif",
+        **args,
+        candidate_patches=[dict(typo, patch_id="ident"), dict(request, patch_id="ident")],
+    )
+    assert (
+        duplicate["error_code"] == "INVALID_ARGUMENT" and "Duplicate patch ID" in duplicate["error"]
+    )
+    assert board.traces[0] == t

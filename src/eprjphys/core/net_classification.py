@@ -7,6 +7,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 
 from .ir import BoardGeometry
+from .ota_registry import get_ota_compiled
 
 _UNASSIGNED = re.compile(r"no[ _]*net|unconnected-.*", re.I)
 _GROUND = re.compile(r"^(?:[ADPS]?GND\w*|VSS\w*|COM)$", re.I)
@@ -27,10 +28,38 @@ _SIDE = re.compile(
     re.I,
 )
 _CONTROL = re.compile(r"(?:^|[_./ -])(?:OE|EN|CSN?|CLKREQ)\d*(?:$|[_./ -])", re.I)
-_SENSE = re.compile(r"(?:^|[_./-])(?:I[ABCS]|CS|SENSE)_?[+-]$", re.I)
+_SENSE = re.compile(
+    r"(?:^|[_./-])(?:(?:I[ABCS]|CS|SENSE)_?[+-]|SNS_?[PN+-]\d*|CS[PN]\d+)$",
+    re.I,
+)
+_ANALOG_AUDIO = re.compile(
+    r"(?:^|[_./ -])(?:"
+    r"MIC\d*(?:_?[PN+-]|_?(?:IN|BIAS|GND))?"
+    r"|SPK\d*(?:_?[PN+-]|_[LR]\d*[PN+-]?)?"
+    r"|LINE_?IN\d*(?:_[LR])?[PN+-]?"
+    r"|LINE_?OUT\d*(?:_[LR])?[PN+-]?"
+    r"|LOUT\d*[PN+-]"
+    r"|LPA\d*[PN+-]"
+    r"|HP_?[LR]\d*[PN+-]?"
+    r"|EAR\d*[PN+-]"
+    r"|OP[IO][PN]"
+    r")(?:$|[_./ -])",
+    re.I,
+)
+_CRYSTAL = re.compile(
+    r"(?:^|[_./ -])(?:XTAL\d*(?:_?[PNIO]|_?(?:IN|OUT))?|X(?:IN|OUT)\d*|OSC\d*_?(?:IN|OUT))"
+    r"(?:$|[_./ -])",
+    re.I,
+)
+_DEBUG_LOW_SPEED = re.compile(
+    r"(?:^|[_./ -])(?:SWD?_?CLK|SWD?_?DIO|SWD?_?IO|SWO|"
+    r"JTAG(?:_?(?:TCK|TMS|TDI|TDO|TRST))?|JTCK|JTMS|JTDI|JTDO|N?TRST)(?:$|[_./ -])",
+    re.I,
+)
+_GPIO_PIN_SEG = re.compile(r"^(?:P[A-Z]\d{1,2}|P\d+[_.]\d+|GPIO\d+|IO\d+)$", re.I)
 _FAST = re.compile(
-    r"CLK|CLOCK|DQS|DQ\d|MIPI|PCIE|HDMI|USB|ETH|RGMII|SGMII|GMAC|SDIO|SDMMC|"
-    r"SPI|MDIO|SERDES|LVDS|EDP|DDR|RMII|(?:^|[_/.-])(?:CSI|DSI|D[PMN]|TX[PN]|RX[PN])"
+    r"CLK|CLOCK|DQS|DQ\d|MIPI|PCIE|HDMI|USB|ETH|RGMII|SGMII|GMAC|SDIO|SDMMC|EMMC|"
+    r"SPI|MDIO|SERDES|LVDS|EDP|DDR|RMII|(?:^|[_/.-])(?:CSI|DSI|UD[PMN+-]|D[PMN]|TX[PN]|RX[PN])"
     r"(?:$|[_/.\d-])|_P$|[+-]$",
     re.I,
 )
@@ -47,6 +76,15 @@ _NAMED_RAIL_VOLTAGES: tuple[tuple[re.Pattern[str], float], ...] = (
     (re.compile(r"(?<![A-Z0-9])(?:V_?BATT?|BATT?)(?![A-Z])", re.I), 3.7),
     (re.compile(r"(?<![A-Z0-9])V(?:CC|DD)_?IO(?![A-Z])", re.I), 3.3),
 )
+
+
+def _ota_net_patterns(bucket: str) -> tuple[re.Pattern[str], ...]:
+    np = get_ota_compiled("interfaces_and_nets").get("net_patterns")
+    return np.get(bucket, ()) if np else ()
+
+
+def _match_any(patterns: tuple[re.Pattern[str], ...], text: str) -> bool:
+    return bool(patterns and any(p.search(text) for p in patterns))
 
 
 def guess_voltage_from_net_name(net: str) -> float | None:
@@ -67,6 +105,10 @@ def guess_voltage_from_net_name(net: str) -> float | None:
         except ValueError:
             continue
         return (-val if upper.startswith("-") else val) if 0.3 <= val <= 100.0 else None
+    ota_named = get_ota_compiled("interfaces_and_nets").get("named_rail_voltages") or ()
+    for pattern, volts in ota_named:
+        if pattern.search(upper):
+            return volts
     for pattern, volts in _NAMED_RAIL_VOLTAGES:
         if pattern.search(upper):
             return volts
@@ -76,6 +118,26 @@ def guess_voltage_from_net_name(net: str) -> float | None:
 def _leaf(name: str) -> str:
     # KiCad paths start with "/", while JLC uses "/" between aliases.
     return name.rsplit("/", 1)[-1] if name.startswith("/") else name
+
+
+def split_compound_net_segments(name: str) -> tuple[str, ...]:
+    """Split pin-mux compound net names like ``PB11/UD+`` or ``PA14/SWCLK`` into segments.
+
+    KiCad hierarchical paths (leading ``/``) are reduced to their leaf name first;
+    non-leading ``/`` aliases (EasyEDA/JLC pin-mux style) are split into trimmed parts.
+    """
+    leaf = _leaf((name or "").strip()).strip()
+    if not leaf:
+        return ()
+    if "/" not in leaf:
+        return (leaf,)
+    parts = tuple(seg.strip() for seg in leaf.split("/") if seg.strip())
+    return parts or (leaf,)
+
+
+def is_gpio_pin_segment(segment: str) -> bool:
+    """Return True for bare MCU GPIO pin designators such as ``PA14`` or ``PB11``."""
+    return bool(_GPIO_PIN_SEG.fullmatch(segment.strip()))
 
 
 def is_unassigned_net_name(name: str | None) -> bool:
@@ -96,25 +158,98 @@ def require_assigned_net(net: str | None) -> None:
 
 
 def is_ground_like_net(name: str) -> bool:
-    return bool(_GROUND.match(_leaf(name)))
+    segs = split_compound_net_segments(name)
+    ota_gnd = _ota_net_patterns("ground")
+    return bool(segs) and all(_GROUND.match(seg) or _match_any(ota_gnd, seg) for seg in segs)
 
 
 def is_power_or_supply_net(name: str) -> bool:
     leaf = _leaf(name)
-    return bool(_SUPPLY.search(leaf))
+    ota_sup = _ota_net_patterns("supply")
+    if _SUPPLY.search(leaf) or _match_any(ota_sup, leaf):
+        return True
+    return any(
+        _SUPPLY.search(seg) or _match_any(ota_sup, seg)
+        for seg in split_compound_net_segments(name)
+    )
 
 
-def is_non_high_speed_net(name: str, *, has_complementary_mate: bool = False) -> bool:
+def _is_debug_low_speed(name: str) -> bool:
+    leaf = _leaf(name)
+    ota_dbg = _ota_net_patterns("debug_low_speed")
+    if _DEBUG_LOW_SPEED.search(leaf) or _match_any(ota_dbg, leaf):
+        return True
+    return any(
+        _DEBUG_LOW_SPEED.search(seg) or _match_any(ota_dbg, seg)
+        for seg in split_compound_net_segments(name)
+    )
+
+
+def _is_non_high_speed_core(name: str, *, has_complementary_mate: bool = False) -> bool:
+    """Exclusion checks that apply even if a net carries a stale ``is_high_speed`` flag."""
     if is_unassigned_net_name(name) or is_ground_like_net(name) or is_power_or_supply_net(name):
         return True
     leaf = _leaf(name)
-    if _INDICATOR.search(leaf) or _SENSE.search(leaf):
+    segs = split_compound_net_segments(name)
+    candidates = (leaf, *segs) if len(segs) > 1 else (leaf,)
+    ota_audio = _ota_net_patterns("analog_audio")
+    ota_xtal = _ota_net_patterns("crystal")
+    ota_ctrl = _ota_net_patterns("control")
+    ota_fast = _ota_net_patterns("fast")
+    for cand in candidates:
+        if _INDICATOR.search(cand) or _SENSE.search(cand):
+            return True
+        if (
+            _ANALOG_AUDIO.search(cand)
+            or _match_any(ota_audio, cand)
+            or _CRYSTAL.search(cand)
+            or _match_any(ota_xtal, cand)
+        ):
+            return True
+        if _SIDE.search(cand) and not re.search(
+            r"(?:GMII|RMII|GMAC)\d*[_-][RT]XD\d*$", cand, re.I
+        ):
+            return True
+    if not has_complementary_mate:
+        if any(_CONTROL.search(cand) or _match_any(ota_ctrl, cand) for cand in candidates):
+            return True
+        if leaf.upper().endswith("_N") and not any(
+            _FAST.search(cand) or _match_any(ota_fast, cand) for cand in candidates
+        ):
+            return True
+    return False
+
+
+def is_non_high_speed_net(name: str, *, has_complementary_mate: bool = False) -> bool:
+    if _is_non_high_speed_core(name, has_complementary_mate=has_complementary_mate):
         return True
-    if _SIDE.search(leaf) and not re.search(r"(?:GMII|RMII|GMAC)\d*[_-][RT]XD\d*$", leaf, re.I):
-        return True
-    return not has_complementary_mate and bool(
-        _CONTROL.search(leaf) or (leaf.upper().endswith("_N") and not _FAST.search(leaf))
-    )
+    return _is_debug_low_speed(name)
+
+
+def _has_complementary_mate(name: str, board_net_names: Collection[str]) -> bool:
+    flip = {"P": "N", "N": "P", "p": "n", "n": "p", "+": "-", "-": "+"}
+    for match in _POLARITY.finditer(name):
+        i = match.start()
+        if name[:i] + flip[name[i]] + name[i + 1 :] in board_net_names:
+            return True
+    # Pin-mux compound names (e.g. PB11/UD+ paired with PB10/UD-): check segment mates.
+    segs = split_compound_net_segments(name)
+    if len(segs) > 1:
+        wanted: set[str] = set()
+        for seg in segs:
+            if is_gpio_pin_segment(seg):
+                continue
+            for match in _POLARITY.finditer(seg):
+                i = match.start()
+                wanted.add((seg[:i] + flip[seg[i]] + seg[i + 1 :]).upper())
+        if wanted:
+            for other in board_net_names:
+                if other == name:
+                    continue
+                other_segs = split_compound_net_segments(other)
+                if len(other_segs) > 1 and any(s.upper() in wanted for s in other_segs):
+                    return True
+    return False
 
 
 def classify_high_speed_net_name(
@@ -122,17 +257,21 @@ def classify_high_speed_net_name(
 ) -> bool:
     if is_unassigned_net_name(name):
         return False
-    mate = False
-    if board_net_names:
-        for match in _POLARITY.finditer(name):
-            i = match.start()
-            other = {"P": "N", "N": "P", "p": "n", "n": "p", "+": "-", "-": "+"}[name[i]]
-            if name[:i] + other + name[i + 1 :] in board_net_names:
-                mate = True
-                break
-    if is_non_high_speed_net(name, has_complementary_mate=mate):
+    mate = _has_complementary_mate(name, board_net_names) if board_net_names else False
+    if _is_non_high_speed_core(name, has_complementary_mate=mate):
         return False
-    return marked or mate or bool(_FAST.search(_leaf(name)))
+    if _is_debug_low_speed(name) and not marked:
+        return False
+    leaf = _leaf(name)
+    segs = split_compound_net_segments(name)
+    ota_fast = _ota_net_patterns("fast")
+    return (
+        marked
+        or mate
+        or bool(_FAST.search(leaf))
+        or _match_any(ota_fast, leaf)
+        or any(bool(_FAST.search(s)) or _match_any(ota_fast, s) for s in segs)
+    )
 
 
 @dataclass(frozen=True, slots=True)

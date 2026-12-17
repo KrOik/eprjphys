@@ -105,3 +105,324 @@ def test_eds_shell_structure_and_tokens_contract() -> None:
     assert "eprjphys_vcs_override_" in html_text
     assert 'id="btnRestoreAutoWorkspace"' in html_text
 
+    # Remote endpoint confirmation, session-only persistence, per-origin Vault Key,
+    # and telemetry loopback guard.
+    assert html_text.count("function initBridgeUrl(") == 1
+    assert html_text.count("function getValidatedBridgeBase(") == 1
+    assert "function isLoopbackEndpointUrl(" in html_text
+    assert "function classifyEngineEndpoint(" in html_text
+    assert "async function confirmAndApplyBridgeUrl(" in html_text
+    assert "async function getVaultKeyForOrigin(" in html_text
+    assert "await VaultSecurity.getVaultKeyForOrigin(baseUrl)" in html_text
+    assert (
+        "if (typeof isLoopbackEndpointUrl === 'function' && !isLoopbackEndpointUrl(base))"
+        in html_text
+    )
+
+
+def test_frontend_endpoint_and_origin_vault_key_logic() -> None:
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+
+    core_state_js = (EXT_DIR / "iframe" / "src" / "js" / "core_state.js").read_text(
+        encoding="utf-8"
+    )
+    vault_js = (EXT_DIR / "iframe" / "src" / "js" / "vault_security.js").read_text(encoding="utf-8")
+    script = f"""
+const assert = require('assert');
+const {{ webcrypto }} = require('crypto');
+const store = new Map();
+global.localStorage = {{
+  getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => store.set(k, String(v)),
+  removeItem: (k) => store.delete(k),
+}};
+global.window = {{ localStorage: global.localStorage }};
+Object.defineProperty(global, 'crypto', {{ value: webcrypto, configurable: true }});
+{core_state_js}
+{vault_js}
+(async () => {{
+  assert.strictEqual(isLoopbackEndpointUrl('http://127.0.0.1:49620'), true);
+  assert.strictEqual(isLoopbackEndpointUrl('http://localhost:49620'), true);
+  assert.strictEqual(isLoopbackEndpointUrl('http://[::1]:49620'), true);
+  assert.strictEqual(isLoopbackEndpointUrl('http://localhost.evil.com:49620'), false);
+  assert.strictEqual(isLoopbackEndpointUrl('https://solver.example.com:49620'), false);
+
+  const plainRemote = classifyEngineEndpoint('http://10.0.0.5:49620');
+  assert.strictEqual(plainRemote.isLoopback, false);
+  assert.strictEqual(plainRemote.isRemotePlainHttp, true);
+
+  const tlsRemote = classifyEngineEndpoint('https://solver.example.com:8443');
+  assert.strictEqual(tlsRemote.isLoopback, false);
+  assert.strictEqual(tlsRemote.isRemotePlainHttp, false);
+  assert.strictEqual(tlsRemote.isHttps, true);
+
+  const localKey = VaultSecurity.getVaultKey();
+  assert.match(localKey, /^[a-f0-9]{{64}}$/);
+  assert.strictEqual(await VaultSecurity.getVaultKeyForOrigin('http://127.0.0.1:49620'), localKey);
+
+  const k1 = await VaultSecurity.getVaultKeyForOrigin('https://a.example.com:49620');
+  const k2 = await VaultSecurity.getVaultKeyForOrigin('https://b.example.com:49620');
+  assert.match(k1, /^[a-f0-9]{{64}}$/);
+  assert.match(k2, /^[a-f0-9]{{64}}$/);
+  assert.notStrictEqual(k1, localKey);
+  assert.notStrictEqual(k2, localKey);
+  assert.notStrictEqual(k1, k2);
+  assert.strictEqual(await VaultSecurity.getVaultKeyForOrigin('https://a.example.com:49620'), k1);
+
+  // Verify pure-JS HMAC fallback matches WebCrypto HMAC-SHA256 output identically
+  const origSubtle = global.crypto.subtle;
+  Object.defineProperty(global, 'crypto', {{
+    value: {{ getRandomValues: webcrypto.getRandomValues.bind(webcrypto) }},
+    configurable: true,
+  }});
+  const k3Fallback = await VaultSecurity.getVaultKeyForOrigin('https://c.example.com:49620');
+  assert.match(k3Fallback, /^[a-f0-9]{{64}}$/);
+  assert.notStrictEqual(k3Fallback, localKey);
+  Object.defineProperty(global, 'crypto', {{
+    value: {{ getRandomValues: webcrypto.getRandomValues.bind(webcrypto), subtle: origSubtle }},
+    configurable: true,
+  }});
+  // Recompute k3 with WebCrypto via a fresh origin key check (rotate clears cache)
+  const cryptoKey = await origSubtle.importKey(
+    'raw', Buffer.from(localKey, 'hex'), {{ name: 'HMAC', hash: 'SHA-256' }}, false, ['sign']
+  );
+  const sig = await origSubtle.sign('HMAC', cryptoKey, Buffer.from('eprjphys/origin-vault/v1:https://c.example.com:49620'));
+  const expectedK3 = Buffer.from(sig).toString('hex');
+  assert.strictEqual(k3Fallback, expectedK3);
+}})().catch((err) => {{ console.error(err); process.exit(1); }});
+"""
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+def test_plugin_security_and_telemetry_regressions(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+    import zipfile
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+
+    tw_js = (EXT_DIR / "iframe" / "src" / "js" / "telemetry_watermark.js").read_text(
+        encoding="utf-8"
+    )
+    dist_js = (EXT_DIR / "dist" / "index.js").read_text(encoding="utf-8")
+
+    # 1. CSS injection guard in EpWatermark.normalizeSpec + opt-out persistence + async EDA version
+    js_test = f"""
+const assert = require('assert');
+const store = new Map([
+  ['eprjphys.telemetry.enabled', '0'],
+  ['eprjphys.telemetry.pending_sync', '1'],
+]);
+global.localStorage = {{
+  getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => store.set(k, String(v)),
+  removeItem: (k) => store.delete(k),
+}};
+global.window = {{
+  localStorage: global.localStorage,
+  addEventListener: () => {{}},
+  innerWidth: 1280,
+}};
+global.document = {{
+  hidden: false,
+  documentElement: {{
+    setAttribute: () => {{}},
+    removeAttribute: () => {{}},
+    getAttribute: () => 'light',
+  }},
+  addEventListener: () => {{}},
+  getElementById: () => null,
+}};
+global.hasEda = () => true;
+global.eda = {{
+  sys_Environment: {{
+    getVersion: () => Promise.resolve('v4.2.15'),
+  }},
+}};
+global.setInterval = () => 0;
+global.setTimeout = () => 0;
+{tw_js}
+(async () => {{
+  // Opt-out persisted in localStorage must survive reload
+  assert.strictEqual(EpTelemetry.isEnabled(), false);
+  assert.strictEqual(EpTelemetry.getPrivacyState().local_enabled, false);
+
+  // Async Promise-based eda.sys_Environment.getVersion() resolves & caches cleanly
+  await Promise.resolve();
+  assert.strictEqual(EpTelemetry.detectHostEdaVersion(), '4.2.x');
+
+  // CSS injection payload in overlay_data_uri must be rejected
+  const bad = EpWatermark.applySpec({{
+    overlay_data_uri: 'data:image/png;base64,AAAA"); background-image:url("https://evil.example/x',
+  }});
+  assert.strictEqual(bad.overlay_data_uri, '');
+
+  // Valid base64 PNG data URI is accepted
+  const good = EpWatermark.applySpec({{
+    overlay_data_uri: 'data:image/png;base64,iVBORw0KGgo=',
+  }});
+  assert.strictEqual(good.overlay_data_uri, 'data:image/png;base64,iVBORw0KGgo=');
+}})().catch((err) => {{ console.error(err); process.exit(1); }});
+"""
+    tw_script = tmp_path / "tw_test.cjs"
+    tw_script.write_text(js_test, encoding="utf-8")
+    proc = subprocess.run([node, str(tw_script)], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+
+    # 2. dist/index.js must not restore non-loopback bridge URLs from localStorage
+    dist_test = f"""
+const assert = require('assert');
+const store = new Map([['eprjphys_bridge_url', 'https://remote.evil.example:49620']]);
+global.window = {{
+  localStorage: {{
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  }},
+}};
+let requestedUrl = null;
+global.eda = {{
+  sys_ClientUrl: {{
+    request: async (url) => {{
+      requestedUrl = url;
+      return {{ ok: true, status: 200, json: async () => ({{ ok: true, version: '0.4.0' }}) }};
+    }},
+  }},
+  sys_Message: {{ showToastMessage: () => {{}} }},
+  sys_MessageBox: {{ showInformationMessage: () => {{}} }},
+}};
+{dist_js}
+(async () => {{
+  await edaEsbuildExportName.eprjphysEngineVitals();
+  assert.strictEqual(requestedUrl, 'http://127.0.0.1:49620/health');
+  assert.strictEqual(store.has('eprjphys_bridge_url'), false);
+}})().catch((err) => {{ console.error(err); process.exit(1); }});
+"""
+    dist_script = tmp_path / "dist_test.cjs"
+    dist_script.write_text(dist_test, encoding="utf-8")
+    proc2 = subprocess.run([node, str(dist_script)], capture_output=True, text=True, check=False)
+    assert proc2.returncode == 0, proc2.stderr or proc2.stdout
+
+    # 3. Signed .eext attestation hashes must match the exact final packaged ZIP bytes
+    from eprjphys.server import release_trust as rt
+
+    local_key = rt.resolve_local_private_key_path(repo_root=REPO_ROOT)
+    if local_key is not None:
+        sys.path.insert(0, str(EXT_DIR))
+        try:
+            import build_eext  # type: ignore[import-not-found]
+        finally:
+            sys.path.remove(str(EXT_DIR))
+        out_eext = tmp_path / "signed_exact.eext"
+        build_eext.build_eext(
+            EXT_DIR,
+            out_eext,
+            build_stamp="0.4.0+test+202612151200",
+            private_key_path=local_key,
+        )
+        with zipfile.ZipFile(out_eext, "r") as zf:
+            att = __import__("json").loads(zf.read(rt.ATTESTATION_FILENAME).decode("utf-8"))
+            expected_map = {}
+            for name in zf.namelist():
+                if name == rt.ATTESTATION_FILENAME:
+                    continue
+                expected_map[name] = rt.compute_bytes_sha256(zf.read(name))
+            trust = rt.verify_attestation_document(
+                att,
+                expected_artifact_kind="jlc_extension",
+                expected_artifacts=expected_map,
+                base_version="0.4.0",
+                build_stamp="0.4.0+test+202612151200",
+            )
+            assert trust.verified is True, trust
+
+
+def test_ui_ux_bugfix_regressions() -> None:
+    import shutil
+    import subprocess
+
+    html_text = (EXT_DIR / "iframe" / "index.html").read_text(encoding="utf-8")
+
+    # BUG-04: Global opaque <dialog> + #pinoutPreviewDialog surface & ::backdrop; no undefined surface tokens
+    assert "#pinoutPreviewDialog::backdrop" in html_text
+    assert "dialog::backdrop" in html_text
+    assert "--bg-elevated" not in html_text
+    assert "--bg-surface" not in html_text
+    assert "--border-default" not in html_text
+
+    # BUG-08: Pinout preview & export read project_digest.counts
+    assert "function resolvePinoutMeta(" in html_text
+    assert "counts.components" in html_text
+
+    # BUG-10 & JSON-free UX: PI dialog tab field isolation + structured regulator/load tables
+    assert "const tabFields = {" in html_text
+    assert "data-intent-tables" in html_text
+    assert "function renderStructuredIntentTables(" in html_text
+
+    # BUG-05: Silkscreen custom image vector SVG + PNG export
+    assert "function buildCustomCanvasVectorSvg(" in html_text
+
+    # BUG-12: Top revision breadcrumb prioritizes active Chronicle VCS branch
+    assert "const vcsBr = (state.vcs && state.vcs.initialized" in html_text
+
+    # BUG-14: GND 500 MHz subtitle sync, dynamic I_pk, and virtual via drill unit/placeholder
+    assert "2.5D R(f)+jωL+jωC · DC~' + fmaxMhz + ' MHz'" in html_text
+    assert "孔径(mm)" in html_text
+
+    # BUG-03 & BUG-15: SI study preserves activeStudy on net change, shows technical_detail, translates generic
+    assert "let activeStudy = null;" in html_text
+    assert "generic: '通用规范'" in html_text
+
+    # BUG-17: Filter/ESD mode 2 merges impedance nets and rail role components
+    assert "const impChecks = (typeof getImpedanceChecks === 'function'" in html_text
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+
+    # Behavioral JS check for BUG-09 (formatLinePatchSpec ignores via patches) and BUG-08 (resolvePinoutMeta)
+    patching_js = (EXT_DIR / "iframe" / "src" / "js" / "physics_patching.js").read_text(encoding="utf-8")
+    pinout_js = (EXT_DIR / "iframe" / "src" / "js" / "physics_pinout.js").read_text(encoding="utf-8")
+    script = f"""
+const assert = require('assert');
+global.state = {{ filename: 'DAPLINK.epro2', projectName: 'DAPLINK' }};
+global.MIL_PER_MM = 39.37007874;
+global.fmtNum = (v, d) => Number(v).toFixed(d);
+global.hasTraceApi = () => false;
+global.hasTraceCreateApi = () => false;
+{patching_js.split('function formatLinePatchSpec(p)')[1].split('function buildNativeApplyPatchPayload')[0].replace('{', 'function formatLinePatchSpec(p) {', 1)}
+assert.strictEqual(formatLinePatchSpec({{ kind: 'add_thermal_via', x_mm: 10, y_mm: 20 }}), '');
+assert.strictEqual(formatLinePatchSpec({{ kind: 'add_current_via', x_mm: 10, y_mm: 20 }}), '');
+assert.strictEqual(formatLinePatchSpec({{ kind: 'add_stitching_via', x_mm: 10, y_mm: 20 }}), '');
+assert.ok(formatLinePatchSpec({{ kind: 'widen_trace', target_width_mm: 0.6 }}).includes('加宽走线'));
+
+{pinout_js.split('function resolvePinoutMeta(data, pins)')[1].split('async function exportProjectPinout')[0].replace('{', 'function resolvePinoutMeta(data, pins) {', 1)}
+const m1 = resolvePinoutMeta({{
+  project_digest: {{ project_name: 'DAPLINK', counts: {{ components: 42, pins: 186, nets: 28 }} }},
+}}, []);
+assert.strictEqual(m1.totalComponents, 42);
+assert.strictEqual(m1.totalPins, 186);
+assert.strictEqual(m1.totalNets, 28);
+const m2 = resolvePinoutMeta({{}}, [
+  {{ designator: 'U1', pin: '1', net: '+3V3' }},
+  {{ designator: 'U1', pin: '2', net: 'GND' }},
+  {{ designator: 'R1', pin: '1', net: '+3V3' }},
+]);
+assert.strictEqual(m2.totalComponents, 2);
+assert.strictEqual(m2.totalPins, 3);
+assert.strictEqual(m2.totalNets, 2);
+"""
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+
+

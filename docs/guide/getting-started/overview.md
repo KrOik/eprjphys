@@ -17,7 +17,7 @@
 | 入口方式 | 路径 / 命令 | 说明 |
 | --- | --- | --- |
 | **嘉立创 EDA 专业版扩展** | `顶部菜单 → EprjPhys → 打开电热与回流预检面板` | 在 PCB 或首页均可唤起主工作台 |
-| **CLI 命令行工具** | `uv run eprjphys --help` | 适合离线批处理、自动化脚本与 CI 流水线 |
+| **CLI 命令行工具** | `eprjphys --help` | 适合离线批处理、自动化脚本与 CI 流水线 |
 | **MCP 工具集** | `eprjphys_*` | 供 AI Agent 调用分析、对比与签核 |
 
 ## 操作步骤
@@ -58,7 +58,7 @@
 
 ![确定性 2.5D 热力场、4 项核心 KPI 与支路安全承载力账单特写](../assets/getting-started/overview-step-result.png)
 
-- **统一确定性内核**：扩展面板、CLI 与 MCP 共享同一求解引擎与 `power-intent.yaml` 工况文件，同一板卡与工况在任意端复算结果完全一致。
+- **统一确定性内核**：扩展面板、CLI 与 MCP 共享同一求解引擎与 `power-intent.yaml` 工况文件，同一板卡与工况在任意端复算结果完全一致；在 DAPLINK 4 层板与 20 块真实板卡回归中，与商业求解器 Ansys 2026 R1 的压降、阻抗与温升偏差控制在 `0.1% ~ 2.5%` 以内，详见 [精度实测：EprjPhys vs Ansys 2026 R1](accuracy-and-ansys-benchmark.md)。
 - **零外链离线交付**：支持导出单文件离线交互 HTML 热力图/对比报告、CSV/JSON 引脚表、SARIF 2.1.0 / JUnit XML / YAML 签核报告以及矢量 SVG/PNG 丝印图。
 
 ## 注意事项与常见问题
@@ -86,6 +86,7 @@
 ## 相关教程
 
 - [扩展安装、环境自检与顶栏菜单](install-and-menu.md)
+- [精度实测：EprjPhys vs Ansys 2026 R1（SIwave + MAPDL）](accuracy-and-ansys-benchmark.md)
 - [快速上手：5 分钟完成首次物理预检](quickstart.md)
 - [快捷键与交互手势速查](shortcuts.md)
 - [完整教程目录](../SUMMARY.md)

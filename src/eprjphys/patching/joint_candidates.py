@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from shapely import LineString, Point
 
+from eprjphys.core.evidence import mounting_review
 from eprjphys.core.ir import TraceSegment
 from eprjphys.patching.copper_routes import strap_patch, widen_patch
 from eprjphys.patching.corridor import Scene
@@ -32,6 +33,7 @@ class Candidate:
     patch: AdditivePatch
     trace: TraceSegment | None = None
     via: ViaSpec | None = None
+    evidence_meta: dict = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def width(self):
@@ -186,15 +188,15 @@ def _keys(item, allowed, required=()):
         raise ValueError(f"Check candidate fields; expected {', '.join(allowed)}.")
 
 
-class CandidatePool:
-    """Only through vias on two existing landings, single trace primitives and routed BOM sites."""
+class GeometryCandidates:
+    """Build the same screened copper edits for individual trials and joint search."""
 
-    def __init__(self, fields, config):
-        self.fields = fields
-        self.board = fields.board
-        self.items = []
-        self.blocked = Counter()
-        self.scene = CopperScene(self.board, ground_nets=[fields.ground])
+    def __init__(self, board, net, ground, nets):
+        self.board = board
+        self.net = net
+        self.ground = ground
+        self.nets = nets
+        self.scene = CopperScene(self.board, ground_nets=[ground])
         if self.scene.warnings:
             raise ValueError("Reconcile board outline and copper coordinates first.")
         self.place = _Placement(self.scene, "joint")
@@ -209,11 +211,210 @@ class CandidatePool:
         )
         self.index = _BoardSpatialIndex(self.board)
         self.routes = Scene(self.board, self.constraints)
-        self.nets = list(fields.dc)
-        if fields.ac and fields.ground not in self.nets:
-            self.nets.append(fields.ground)
         self.parts = {c.refdes: c for c in self.board.components}
         self.part_count = Counter(c.refdes for c in self.board.components)
+
+    def explicit(self, request, ident):
+        """A client can request an outcome, never supply its own clearance or route ledger."""
+        if not isinstance(request, dict):
+            raise ValueError("Provide a geometry request object.")
+        item = dict(request)
+        kind = item.pop("kind", None)
+        if kind == PatchKind.WIDEN_TRACE:
+            if item.pop("net", self.net) != self.net:
+                return None, "unmodelled_net"
+            return self._width(item, ident)
+        if kind == PatchKind.ADD_COPPER_STRAP:
+            return self._strap(item, ident)
+        if kind == PatchKind.ADD_CURRENT_VIA:
+            return self._via(item, ident)
+        raise ValueError(
+            "Request widen_trace, add_copper_strap or add_current_via. "
+            "Use patch_refs for generated routes and joint_synthesis for MLCCs."
+        )
+
+    def _via(self, item, ident):
+        _keys(
+            item,
+            ("net", "x_mm", "y_mm", "drill_mm", "pad_mm", "start_layer", "end_layer"),
+            ("x_mm", "y_mm"),
+        )
+        net = item.get("net", self.net)
+        if net not in self.nets:
+            return None, "unmodelled_net"
+        layers = self.scene.layers
+        if (
+            len(layers) < 2
+            or item.get("start_layer", layers[0]) != layers[0]
+            or item.get("end_layer", layers[-1]) != layers[-1]
+        ):
+            return None, "through_vias_only"
+        xy = _snap(_number(item["x_mm"]), _number(item["y_mm"]))
+        pt = Point(xy)
+        rules = self.board.design_rules
+        pad, drill = self.place.sizes[0]
+        pad = _number(item.get("pad_mm", pad))
+        drill = _number(item.get("drill_mm", drill))
+        if (
+            drill < ((rules and rules.min_via_drill_mm) or 0.15) - 1e-9
+            or pad < ((rules and rules.min_via_pad_mm) or 0.3) - 1e-9
+            or pad - drill < 0.15 - 1e-9
+            or pad > 5
+        ):
+            return None, "via_size"
+        if not all(
+            self.index.point_on_same_net_copper(net, layer, pt) for layer in (layers[0], layers[-1])
+        ):
+            return None, "unrouted_landing"
+        if not self.place.clear(net, xy, (pad, drill)):
+            return None, "hole_keepout_or_antipad"
+        cfg = self.constraints
+        if self.index.violates_board_edge_clearance(
+            pt.buffer(pad / 2), cfg.board_edge_clearance_mm
+        ):
+            return None, "board_edge"
+        ok, why = _check_via_free_space(
+            self.index, x_mm=xy[0], y_mm=xy[1], net=net, pad_mm=pad, layers=layers, constraints=cfg
+        )
+        if not ok:
+            return None, why
+        # An antipad on an inner plane has its own, typically larger keepout radius.
+        antipad = pt.buffer(pad / 2 + cfg.antipad_clearance_mm)
+        if any(
+            self.index.intersects_foreign_polygon(layer, net, antipad) for layer in layers[1:-1]
+        ):
+            return None, "inner_antipad"
+        via = ViaSpec(*xy, drill, layers[0], layers[-1], pad_mm=pad, net=net, via_id=ident)
+        kind = (
+            PatchKind.ADD_STITCHING_VIA if net == self.ground else PatchKind.ADD_CURRENT_VIA
+        )
+        patch = AdditivePatch(
+            ident,
+            kind,
+            net,
+            f"{layers[0]}->{layers[-1]}",
+            dict(
+                x_mm=xy[0],
+                y_mm=xy[1],
+                drill_mm=drill,
+                pad_mm=pad,
+                start_layer=layers[0],
+                end_layer=layers[-1],
+            ),
+            fallback_advice="",
+        )
+        return Candidate("K", patch, via=via), None
+
+    def _width(self, item, ident):
+        _keys(item, ("trace_index", "target_width_mm"), ("trace_index", "target_width_mm"))
+        i = item["trace_index"]
+        if type(i) is not int or not 0 <= i < len(self.board.traces):
+            return None, "unknown_trace"
+        t = self.board.traces[i]
+        w = _number(item["target_width_mm"])
+        if t.net not in self.nets or t.layer not in self.scene.layers:
+            return None, "unmodelled_net"
+        if w - t.width_mm < self.constraints.min_trace_widen_delta_mm - 1e-9:
+            return None, "not_wider"
+        patch, why = widen_patch(self.routes, [t], t, w, ident)
+        if not patch:
+            return None, why
+        patch.params["trace_index"] = i
+        return Candidate("W", patch, trace=t), None
+
+    def _strap(self, item, ident):
+        _keys(item, ("net", "layer", "x_mm", "y_mm", "target_width_mm"),
+              ("layer", "x_mm", "y_mm", "target_width_mm"))
+        net = item.get("net", self.net)
+        layer = item["layer"]
+        if net not in self.nets or layer not in self.scene.layers:
+            return None, "unmodelled_net"
+        xy = (_number(item["x_mm"]), _number(item["y_mm"]))
+        width = _number(item["target_width_mm"])
+        if width < self.constraints.min_trace_width_mm:
+            return None, "below_min_width"
+        patch = strap_patch(self.routes, net, layer, xy, width, ident)
+        if not patch:
+            return None, "no_clear_strap"
+        return Candidate("W", patch), None
+
+    def _routed_pad(self, pad):
+        # Scene.contacts contains the pad itself: a query against it alone would
+        # incorrectly qualify a pair of disconnected net-labelled rectangles.
+        if pad.drill_mm or pad.layer not in self.scene.layers:
+            return False
+        land = pad_shape(pad)
+        sheet = self.scene.fill.get((pad.net, pad.layer))
+        if sheet is not None and sheet.intersects(land):
+            return True
+        if any(
+            t.net == pad.net
+            and t.layer == pad.layer
+            and land.distance(LineString([t.start_mm, t.end_mm])) <= t.width_mm / 2
+            for t in self.board.traces
+        ):
+            return True
+        return any(
+            v.net == pad.net
+            and pad.layer in ends
+            and len(ends) > 1
+            and land.distance(Point(v.x_mm, v.y_mm)) <= v.pad_mm / 2
+            for v, ends in self.scene.connected.items()
+        )
+
+    def mlcc(self, item, ident, *, caps, catalog, volts, temp):
+        _keys(item, ("refdes", "mpn"), ("refdes", "mpn"))
+        ref = item["refdes"]
+        if not isinstance(ref, str):
+            raise ValueError("Specify a capacitor designator.")
+        site = caps.get(ref)
+        pads = [p for p in self.board.pads if p.refdes == ref]
+        if (
+            not site
+            or site.power_net != self.net
+            or self.part_count[ref] != 1
+            or len(pads) != 2
+            or {p.net for p in pads} != {site.power_net, site.gnd_net}
+            or any(not self._routed_pad(p) for p in pads)
+        ):
+            return None, "no_routed_site"
+        component = self.parts[ref]
+        if (
+            not component.dnp
+            and component.attributes.get("model", component.attributes.get("MPN")) == item["mpn"]
+        ):
+            return None, "same_mpn"
+        try:
+            part = series_model(
+                item["mpn"], catalog, component, volts, temp
+            )
+        except ValueError as exc:
+            if str(exc).startswith("Missing MLCC model:"):
+                return None, "missing_mlcc_model"
+            if str(exc) not in {"footprint_mismatch", "outside_rating"}:
+                raise
+            return None, str(exc)
+        part["gnd_net"] = site.gnd_net
+        patch = AdditivePatch(
+            ident, PatchKind.FIT_MLCC, site.power_net, site.layer, part, fallback_advice=""
+        )
+        return Candidate("M", patch, evidence_meta=mounting_review(
+            site, model_source=part["model_source"]
+        )), None
+
+
+class CandidatePool(GeometryCandidates):
+    """Only through vias on two existing landings, single trace primitives and routed BOM sites."""
+
+    def __init__(self, fields, config):
+        self.fields = fields
+        self.items = []
+        self.blocked = Counter()
+        self.blocked_details = []
+        nets = list(fields.dc)
+        if fields.ac and fields.ground not in nets:
+            nets.append(fields.ground)
+        super().__init__(fields.board, fields.net, fields.ground, nets)
         self.catalog = config.get("catalog", {})
         self.limit = config.get("auto_limit", 8)
         if not isinstance(self.catalog, dict) or len(self.catalog) > 128:
@@ -271,7 +472,7 @@ class CandidatePool:
             seen = set()
             for stream in streams:
                 count = 0
-                for item in stream:
+                for index, item in enumerate(stream):
                     if name not in raw and count >= self.limit:
                         self.shortlisted = True
                         break
@@ -279,174 +480,28 @@ class CandidatePool:
                     candidate, reason = build(item, ident)
                     if candidate is None:
                         self.blocked[reason] += 1
+                        if len(self.blocked_details) < 32:
+                            self.blocked_details.append(dict(
+                                slot=slot, family=name, index=index, input=dict(item),
+                                explicit=name in raw, reason=reason,
+                            ))
                         continue
                     p = candidate.patch
                     key = (p.kind, p.net, p.layer, repr(p.params))
                     if key in seen:
                         self.blocked["duplicate"] += 1
+                        if len(self.blocked_details) < 32:
+                            self.blocked_details.append(dict(
+                                slot=slot, family=name, index=index, input=dict(item),
+                                explicit=name in raw, reason="duplicate",
+                            ))
                         continue
                     seen.add(key)
                     self.items.append(candidate)
                     count += 1
 
-    def _via(self, item, ident):
-        _keys(
-            item,
-            ("net", "x_mm", "y_mm", "drill_mm", "pad_mm", "start_layer", "end_layer"),
-            ("x_mm", "y_mm"),
-        )
-        net = item.get("net", self.fields.net)
-        if net not in self.nets:
-            return None, "unmodelled_net"
-        layers = self.scene.layers
-        if (
-            len(layers) < 2
-            or item.get("start_layer", layers[0]) != layers[0]
-            or item.get("end_layer", layers[-1]) != layers[-1]
-        ):
-            return None, "through_vias_only"
-        xy = _snap(_number(item["x_mm"]), _number(item["y_mm"]))
-        pt = Point(xy)
-        rules = self.board.design_rules
-        pad, drill = self.place.sizes[0]
-        pad = _number(item.get("pad_mm", pad))
-        drill = _number(item.get("drill_mm", drill))
-        if (
-            drill < ((rules and rules.min_via_drill_mm) or 0.15) - 1e-9
-            or pad < ((rules and rules.min_via_pad_mm) or 0.3) - 1e-9
-            or pad - drill < 0.15 - 1e-9
-            or pad > 5
-        ):
-            return None, "via_size"
-        if not all(
-            self.index.point_on_same_net_copper(net, layer, pt) for layer in (layers[0], layers[-1])
-        ):
-            return None, "unrouted_landing"
-        if not self.place.clear(net, xy, (pad, drill)):
-            return None, "hole_keepout_or_antipad"
-        cfg = self.constraints
-        if self.index.violates_board_edge_clearance(
-            pt.buffer(pad / 2), cfg.board_edge_clearance_mm
-        ):
-            return None, "board_edge"
-        ok, why = _check_via_free_space(
-            self.index, x_mm=xy[0], y_mm=xy[1], net=net, pad_mm=pad, layers=layers, constraints=cfg
-        )
-        if not ok:
-            return None, why
-        # An antipad on an inner plane has its own, typically larger keepout radius.
-        antipad = pt.buffer(pad / 2 + cfg.antipad_clearance_mm)
-        if any(
-            self.index.intersects_foreign_polygon(layer, net, antipad) for layer in layers[1:-1]
-        ):
-            return None, "inner_antipad"
-        via = ViaSpec(*xy, drill, layers[0], layers[-1], pad_mm=pad, net=net, via_id=ident)
-        kind = (
-            PatchKind.ADD_STITCHING_VIA if net == self.fields.ground else PatchKind.ADD_CURRENT_VIA
-        )
-        patch = AdditivePatch(
-            ident,
-            kind,
-            net,
-            f"{layers[0]}->{layers[-1]}",
-            dict(
-                x_mm=xy[0],
-                y_mm=xy[1],
-                drill_mm=drill,
-                pad_mm=pad,
-                start_layer=layers[0],
-                end_layer=layers[-1],
-            ),
-            fallback_advice="",
-        )
-        return Candidate("K", patch, via=via), None
-
-    def _width(self, item, ident):
-        _keys(item, ("trace_index", "target_width_mm"), ("trace_index", "target_width_mm"))
-        i = item["trace_index"]
-        if type(i) is not int or not 0 <= i < len(self.board.traces):
-            return None, "unknown_trace"
-        t = self.board.traces[i]
-        w = _number(item["target_width_mm"])
-        if t.net not in self.nets or t.layer not in self.scene.layers:
-            return None, "unmodelled_net"
-        if w - t.width_mm < self.constraints.min_trace_widen_delta_mm - 1e-9:
-            return None, "not_wider"
-        patch, why = widen_patch(self.routes, [t], t, w, ident)
-        if not patch:
-            return None, why
-        patch.params["trace_index"] = i
-        return Candidate("W", patch, trace=t), None
-
-    def _strap(self, item, ident):
-        _keys(item, ("net", "layer", "x_mm", "y_mm", "target_width_mm"),
-              ("layer", "x_mm", "y_mm", "target_width_mm"))
-        net = item.get("net", self.fields.net)
-        layer = item["layer"]
-        if net not in self.nets or layer not in self.scene.layers:
-            return None, "unmodelled_net"
-        xy = (_number(item["x_mm"]), _number(item["y_mm"]))
-        patch = strap_patch(self.routes, net, layer, xy, _number(item["target_width_mm"]), ident)
-        if not patch:
-            return None, "no_clear_strap"
-        return Candidate("W", patch), None
-
-    def _routed_pad(self, pad):
-        # Scene.contacts contains the pad itself: a query against it alone would
-        # incorrectly qualify a pair of disconnected net-labelled rectangles.
-        if pad.drill_mm or pad.layer not in self.scene.layers:
-            return False
-        land = pad_shape(pad)
-        sheet = self.scene.fill.get((pad.net, pad.layer))
-        if sheet is not None and sheet.intersects(land):
-            return True
-        if any(
-            t.net == pad.net
-            and t.layer == pad.layer
-            and land.distance(LineString([t.start_mm, t.end_mm])) <= t.width_mm / 2
-            for t in self.board.traces
-        ):
-            return True
-        return any(
-            v.net == pad.net
-            and pad.layer in ends
-            and len(ends) > 1
-            and land.distance(Point(v.x_mm, v.y_mm)) <= v.pad_mm / 2
-            for v, ends in self.scene.connected.items()
-        )
-
     def _cap(self, item, ident):
-        _keys(item, ("refdes", "mpn"), ("refdes", "mpn"))
-        ref = item["refdes"]
-        if not isinstance(ref, str):
-            raise ValueError("Specify a capacitor designator.")
-        site = self.fields.caps.get(ref)
-        pads = [p for p in self.board.pads if p.refdes == ref]
-        if (
-            not site
-            or site.power_net != self.fields.net
-            or self.part_count[ref] != 1
-            or len(pads) != 2
-            or {p.net for p in pads} != {site.power_net, site.gnd_net}
-            or any(not self._routed_pad(p) for p in pads)
-        ):
-            return None, "no_routed_site"
-        component = self.parts[ref]
-        if (
-            not component.dnp
-            and component.attributes.get("model", component.attributes.get("MPN")) == item["mpn"]
-        ):
-            return None, "same_mpn"
-        try:
-            part = series_model(
-                item["mpn"], self.catalog, component, self.fields.volts, self.fields.temp
-            )
-        except ValueError as exc:
-            if str(exc) not in {"footprint_mismatch", "outside_rating"}:
-                raise
-            return None, str(exc)
-        part["gnd_net"] = site.gnd_net
-        patch = AdditivePatch(
-            ident, PatchKind.FIT_MLCC, site.power_net, site.layer, part, fallback_advice=""
+        return self.mlcc(
+            item, ident, caps=self.fields.caps, catalog=self.catalog,
+            volts=self.fields.volts, temp=self.fields.temp,
         )
-        return Candidate("M", patch), None

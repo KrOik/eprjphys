@@ -177,10 +177,24 @@ class ToolDefinition:
     read_only: bool = False
 
     def to_mcp_dict(self, *, schema_key: str = "inputSchema") -> dict[str, Any]:
+        schema = copy.deepcopy(self.input_schema)
+        # Internally handles are expanded before validation. Clients validate the original call.
+        props = schema["properties"]
+        for key in ("board_path", "before_board_path"):
+            if key in schema.get("required", ()) and "board_ref" in props:
+                schema["required"].remove(key)
+                choices = [{"required": [key]}, {"required": ["board_ref"]}]
+                if "patch_refs" in props:
+                    choices.append({"required": ["patch_refs"], "properties": {
+                        "patch_refs": {"minItems": 1}
+                    }})
+                if "patch_ref" in props:
+                    choices.append({"required": ["patch_ref"]})
+                schema["anyOf"] = choices
         return {
             "name": self.name,
             "description": self.description,
-            schema_key: copy.deepcopy(self.input_schema),
+            schema_key: schema,
         }
 
 

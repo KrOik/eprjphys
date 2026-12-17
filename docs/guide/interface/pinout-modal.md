@@ -6,7 +6,7 @@
 
 在硬件核对、软件管脚分配（Pinmux）、测试治具制作与 AI 辅助评审场景中，工程师常需快速获取整板器件引脚与网络的映射关系。**「工程引脚连接表预览」弹窗** 可直接读取当前嘉立创 EDA 专业版工程的原理图网表与 PCB 封装焊盘一致性数据，支持在线预览前 120 条记录并一键导出完整 **CSV**（UTF-8 BOM，Excel 零乱码）或 **JSON** 清单。
 
-![工程引脚连接表预览与导出弹窗（5 列表格与 CSV/JSON 导出）](../assets/interface/pinout-preview.png)
+![工程引脚连接表预览与导出弹窗实拍（实色背景遮罩、真实器件/引脚/网络汇总与 CSV/JSON 导出）](../assets/interface/v2-pinout-opaque-fixed.png)
 
 > 图中依次标出：`①` 物理工作空间工具栏「导出引脚表」按钮、`②` 顶部工程名称与器件/引脚/网络总数汇总、`③` 5 列引脚连接明细预览表、`④` 右上角「导出 CSV」「导出 JSON」与「关闭」操作按钮。
 
@@ -15,7 +15,7 @@
 | 入口方式 | 路径 / 命令 | 说明 |
 | --- | --- | --- |
 | **扩展界面** | `物理工作空间（Alt+1）→ 工作区工具栏次按钮 → 导出引脚表` | 同步 PCB 或连接 EDA 工程后即可点击 |
-| **CLI 命令** | `uv run eprjphys board pinout <板文件> [--format csv \| json]` | 离线批量提取整板引脚连接表 |
+| **CLI 命令** | `eprjphys board pinout <板文件> [--format csv \| json]` | 离线批量提取整板引脚连接表 |
 | **MCP 工具** | `eprjphys_board_pinout` | 供 AI Agent 读取完整器件引脚分配 |
 
 ## 操作步骤

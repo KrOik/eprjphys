@@ -370,7 +370,8 @@ def recover_result(
     op = base.op
     net = op.network
     coarse = _to_result(
-        model, net, _recover(model, op, base.voltage), temp, top_n, local=False, solver="trace_lu"
+        model, net, _recover(model, op, base.voltage), temp, top_n,
+        local=False, solver=f"trace_{base.backend}",
     )
     if reason is None:
         return coarse
@@ -420,7 +421,7 @@ def recover_result(
                 tuple(map(float, updated[patch.interface] + model.v_ref)),
             )
         )
-    dc = _to_result(model, net, fields, temp, top_n, local=False, solver="schur_lu")
+    dc = _to_result(model, net, fields, temp, top_n, local=False, solver=f"schur_{base.backend}")
     refinement = RoiRefinedIrResult(
         coarse,
         rois,

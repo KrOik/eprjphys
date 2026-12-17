@@ -46,7 +46,7 @@ from eprjphys.vcs.metric_catalog import (
 )
 from eprjphys.vcs.semantic_diff import render_ecn_csv
 
-_DEFAULT_BUILD_STAMP: str = "0.1.0"
+_DEFAULT_BUILD_STAMP: str = "0.4.0"
 
 
 def _resolve_build_stamp() -> str:
@@ -1388,7 +1388,7 @@ _WORKBENCH_JS = r"""
   }
 
   function riskLabel(sev) {
-    if (sev === "critical") return "高危";
+    if (sev === "critical") return "高风险";
     if (sev === "high") return "高";
     if (sev === "medium") return "中";
     return "低";
@@ -2863,7 +2863,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           <button type="button" class="tab-btn" data-tab="physics">物理归因与 QoR 趋势</button>
         </div>
         <div class="drawer-bar-right">
-          <span class="risk-tag risk-critical">高危 {c_crit}</span>
+          <span class="risk-tag risk-critical">高风险 {c_crit}</span>
           <span class="risk-tag risk-high">高 {c_high}</span>
           <span class="risk-tag risk-medium">中 {c_med}</span>
           <span class="risk-tag risk-low">低 {c_low}</span>
@@ -2878,7 +2878,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
               placeholder="搜索 ECN 编号、位号、网络、描述…">
             <div id="ecn-chips" class="chip-row">
               <button type="button" class="chip active" data-sev="all">全部</button>
-              <button type="button" class="chip" data-sev="critical">高危</button>
+              <button type="button" class="chip" data-sev="critical">高风险</button>
               <button type="button" class="chip" data-sev="high">高</button>
               <button type="button" class="chip" data-sev="medium">中</button>
               <button type="button" class="chip" data-sev="low">低</button>

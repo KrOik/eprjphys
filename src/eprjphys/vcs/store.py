@@ -13,6 +13,8 @@ Implements a self-contained local Hardware VCS under `<root>/.eprjphys/`:
 
 from __future__ import annotations
 
+import contextlib
+import fnmatch
 import hashlib
 import io
 import json
@@ -153,6 +155,19 @@ class TagGateError(VcsError):
         )
         self.missing_checks = list(missing_checks or ())
         self.failed_checks = list(failed_checks or ())
+
+
+class ProtectedBranchError(VcsError):
+    """Raised when a destructive operation targets a branch protected by `eprjphys.yaml`."""
+
+    def __init__(self, branch: str, pattern: str) -> None:
+        super().__init__(
+            f"Branch {branch!r} is protected by manifest rule {pattern!r}.",
+            error_code="VCS_PROTECTED_BRANCH",
+            details={"branch": branch, "pattern": pattern},
+        )
+        self.branch = branch
+        self.pattern = pattern
 
 
 def _utc_now() -> datetime:
@@ -888,7 +903,7 @@ class HardwareRepo:
         head_source_sha = self._head_source_sha256_for_target(norm_target)
 
         # Verify lock lease & base drift against current HEAD before storing.
-        self.verify_lock_for_write(
+        matched_lock = self.verify_lock_for_write(
             norm_target,
             effective_owner,
             base_sha256=head_source_sha,
@@ -978,6 +993,20 @@ class HardwareRepo:
         else:
             _atomic_write_bytes(self.head_file, f"{commit_id}\n".encode())
 
+        # Advance the active lock's base_sha256 to the newly committed revision so the
+        # lock holder can continue editing and committing without releasing/re-acquiring.
+        if matched_lock is not None:
+            new_base_sha = snapshot["source_sha256"]
+            locks = self._read_locks_raw()
+            updated = False
+            for item in locks:
+                if item.get("lock_id") == matched_lock.get("lock_id"):
+                    item["base_sha256"] = new_base_sha
+                    updated = True
+                    break
+            if updated:
+                self._write_locks_raw(locks)
+
         return commit_record
 
     def log(self, ref: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
@@ -1002,13 +1031,63 @@ class HardwareRepo:
             cursor = str(parents[0]) if parents else None
         return history
 
-    def create_branch(self, name: str, start_ref: str | None = None) -> dict[str, Any]:
+    def _load_protected_branch_patterns(
+        self, *, manifest_path: str | Path | None = None
+    ) -> list[str]:
+        candidates: list[Path] = []
+        if manifest_path is not None:
+            candidates.append(Path(manifest_path))
+        else:
+            candidates.append(self.root_dir / "eprjphys.yaml")
+            candidates.append(self.root_dir / "eprjphys.yml")
+        for cand in candidates:
+            if cand.is_file():
+                with contextlib.suppress(Exception):
+                    from eprjphys.vcs.manifest import load_manifest
+
+                    manifest = load_manifest(cand)
+                    return [
+                        str(p).strip()
+                        for p in manifest.project.protected_branches
+                        if str(p).strip()
+                    ]
+        return []
+
+    def matching_protected_pattern(
+        self, branch: str, *, manifest_path: str | Path | None = None
+    ) -> str | None:
+        """Return first `project.protected_branches` fnmatch pattern matching *branch*."""
+        clean = branch.strip()
+        if not clean:
+            return None
+        for pattern in self._load_protected_branch_patterns(manifest_path=manifest_path):
+            if fnmatch.fnmatchcase(clean, pattern):
+                return pattern
+        return None
+
+    def is_protected_branch(
+        self, branch: str, *, manifest_path: str | Path | None = None
+    ) -> bool:
+        return self.matching_protected_pattern(branch, manifest_path=manifest_path) is not None
+
+    def create_branch(
+        self,
+        name: str,
+        start_ref: str | None = None,
+        *,
+        force: bool = False,
+        manifest_path: str | Path | None = None,
+    ) -> dict[str, Any]:
         """Create a new branch pointing at *start_ref* (default `HEAD`)."""
         self._require_initialized()
         branch = _validate_ref_name(name, kind="branch")
         ref_path = self.refs_heads_dir / branch
         if ref_path.exists():
-            raise VcsError(f"Branch already exists: {branch!r}", error_code="VCS_BRANCH_EXISTS")
+            if not force:
+                raise VcsError(f"Branch already exists: {branch!r}", error_code="VCS_BRANCH_EXISTS")
+            matched_pat = self.matching_protected_pattern(branch, manifest_path=manifest_path)
+            if matched_pat is not None:
+                raise ProtectedBranchError(branch, matched_pat)
 
         if start_ref is not None:
             commit_id: str | None = self.resolve_ref(start_ref)
@@ -1017,6 +1096,31 @@ class HardwareRepo:
 
         _atomic_write_bytes(ref_path, f"{commit_id}\n".encode() if commit_id else b"")
         return {"name": branch, "commit_id": commit_id}
+
+    def delete_branch(
+        self,
+        name: str,
+        *,
+        manifest_path: str | Path | None = None,
+    ) -> dict[str, Any]:
+        """Delete an existing non-current, non-protected branch."""
+        self._require_initialized()
+        branch = _validate_ref_name(name, kind="branch")
+        current = self.current_branch()
+        if branch == current:
+            raise VcsError(
+                f"Cannot delete the currently checked-out branch: {branch!r}",
+                error_code="VCS_CANNOT_DELETE_CURRENT_BRANCH",
+            )
+        matched_pat = self.matching_protected_pattern(branch, manifest_path=manifest_path)
+        if matched_pat is not None:
+            raise ProtectedBranchError(branch, matched_pat)
+        ref_path = self.refs_heads_dir / branch
+        if not ref_path.is_file():
+            raise RefNotFoundError(branch, "branch does not exist")
+        prev_commit = self._read_ref_file(ref_path)
+        ref_path.unlink()
+        return {"name": branch, "deleted": True, "previous_commit_id": prev_commit}
 
     def switch_branch(self, name: str) -> dict[str, Any]:
         """Switch `HEAD` to an existing branch."""
@@ -1033,6 +1137,7 @@ class HardwareRepo:
         """List all branches sorted by name, including an unborn current branch."""
         self._require_initialized()
         current = self.current_branch()
+        protected_patterns = self._load_protected_branch_patterns()
         branches: dict[str, str | None] = {}
         if self.refs_heads_dir.is_dir():
             for ref_file in sorted(self.refs_heads_dir.rglob("*")):
@@ -1046,6 +1151,9 @@ class HardwareRepo:
                 "name": name,
                 "commit_id": branches[name],
                 "is_current": name == current,
+                "is_protected": any(
+                    fnmatch.fnmatchcase(name, pat) for pat in protected_patterns
+                ),
             }
             for name in sorted(branches)
         ]
@@ -1452,6 +1560,7 @@ __all__ = [
     "HardwareRepo",
     "IntegrityError",
     "LockConflictError",
+    "ProtectedBranchError",
     "RefNotFoundError",
     "RepoNotInitializedError",
     "StaleBaseError",

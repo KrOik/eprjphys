@@ -33,7 +33,10 @@ from typing import Any, Literal
 
 import numpy as np
 from scipy.sparse import csc_matrix, csr_matrix
-from shapely.geometry import LineString
+from scipy.sparse.linalg import LinearOperator, gmres
+from shapely.geometry import LineString, Point
+from shapely.geometry.base import BaseGeometry
+from shapely.ops import unary_union
 
 from eprjphys.core.accuracy_catalog import tags
 from eprjphys.core.intent import (
@@ -44,7 +47,10 @@ from eprjphys.core.intent import (
 )
 from eprjphys.core.ir import BoardGeometry, Component, Pad, StackupLayer, TraceSegment
 from eprjphys.core.net_classification import is_unassigned_net_name, require_assigned_net
+from eprjphys.core.ota_registry import get_ota_compiled
+from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.pinout import ProjectPinNetlist, natural_sort_key
+from eprjphys.core.topology_parts import is_mechanical_part
 from eprjphys.core.units import mm_to_m
 from eprjphys.solvers.analytical import copper_resistivity, via_barrel_resistance_ohm
 from eprjphys.solvers.dc_ir_core import (
@@ -57,9 +63,12 @@ from eprjphys.solvers.decap_ports import DecapPorts, contacts
 from eprjphys.solvers.mesh_25d import (
     BoardDiscretization,
     CopperMesh,
+    LayerCopperSpec,
     _board_layer_z_positions_mm,
     _CachedViaMeta,
 )
+from eprjphys.solvers.operator_cache import CachedDiscretization
+from eprjphys.solvers.parallel_pool import ParallelSweepExecutor, shared_complex_rows
 from eprjphys.solvers.return_crossing import ImageNetwork, solve_image_ports
 from eprjphys.solvers.return_geometry import (
     BoardReturnPathCrossing,
@@ -87,21 +96,49 @@ _SWITCHING_NET_RE = re.compile(
     re.I,
 )
 _ANALOG_HINT_RE = re.compile(
-    r"(?:ADC|DAC|VREF|AREF|AIN\d*|AOUT\d*|OPAMP|OPA|INA|AMP|LNA|MIC|AUDIO|SENSE|"
-    r"SNS|THERM|NTC|RTD|AGND|AVCC|AVDD|VSSA|VDDA|COMP|SENSOR|IMU|AFE)",
+    r"(?:ADC|DAC|VREF|AREF|AIN\d*|AOUT\d*|OPAMP|OPA|INA|AMP|LNA|MIC|AUDIO|SPK|LINE_?IN|"
+    r"HP_[LR]|LOUT|LPA|CODEC|SENSE|SNS|THERM|NTC|RTD|AGND|AVCC|AVDD|VSSA|VDDA|COMP|SENSOR|IMU|AFE)",
     re.I,
 )
 _CLOCK_PLL_RE = re.compile(
     r"(?:XTAL|OSC|PLL|CLK_?IN|HSE|LSE|TCXO|VCXO|MCO|REFCLK|SYNTH|VCO)",
     re.I,
 )
-_CONNECTOR_REF_RE = re.compile(r"^(?:J|CN|CON|P|USB|FPC|HDR|X|TP)\d+", re.I)
-_INDUCTOR_REF_RE = re.compile(r"^(?:L|FB)\d+", re.I)
-_MOSFET_REF_RE = re.compile(r"^(?:Q|M)\d+", re.I)
-_IC_REF_RE = re.compile(r"^(?:U|IC|VR|REG)\d+", re.I)
-_XTAL_REF_RE = re.compile(r"^(?:Y|X)\d+", re.I)
-_CAP_REF_RE = re.compile(r"^C\d+", re.I)
-_NET_TIE_REF_RE = re.compile(r"^(?:NT|JP|R)\d+", re.I)
+_CONNECTOR_REF_RE = re.compile(
+    r"^(?:J|CN|CON|P|USB|FPC|HDR|X|TP|CARD|TF|AUDIO|JK|RF|LCD|IPSLCD|ANT)(?:\d+|\?)",
+    re.I,
+)
+_INDUCTOR_REF_RE = re.compile(r"^(?:L|FB|BL)(?:\d+|\?)", re.I)
+_MOSFET_REF_RE = re.compile(r"^(?:Q|M)(?:\d+|\?)", re.I)
+_IC_REF_RE = re.compile(r"^(?:U|IC|VR|REG)(?:\d+|\?)", re.I)
+_XTAL_REF_RE = re.compile(r"^(?:Y|X)(?:\d+|\?)", re.I)
+_CAP_REF_RE = re.compile(r"^C(?:X)?(?:\d+|\?)", re.I)
+_NET_TIE_REF_RE = re.compile(r"^(?:NT|JP|R)(?:\d+|\?)", re.I)
+_MECHANICAL_REF_RE = re.compile(
+    r"^(?:H|MH|FID|PAD|SH|SHIELD|MECH|MTG)(?:\d+|\?|$)|铜柱|安装孔|螺柱|STANDOFF|MOUNT|FIDUCIAL|M\d+\*",
+    re.I,
+)
+_MECHANICAL_DESC_RE = re.compile(
+    r"铜柱|安装孔|螺柱|STANDOFF|MOUNT(?:ING)?[_\- ]?HOLE|FIDUCIAL|M\d+\*\d+",
+    re.I,
+)
+
+
+def _is_mechanical_component(ref: str, comp: Component | None = None) -> bool:
+    """Return True for mounting holes, standoffs, fiducials, or mechanical pads."""
+    desc = (
+        " ".join(
+            str(getattr(comp, attr, "") or "")
+            for attr in ("value", "footprint", "footprint_name", "part_class")
+        )
+        if comp is not None
+        else ""
+    )
+    if is_mechanical_part(ref, desc):
+        return True
+    if _MECHANICAL_REF_RE.search(ref.strip()):
+        return True
+    return bool(desc and _MECHANICAL_DESC_RE.search(desc))
 
 _CAP_VALUE_RE = re.compile(
     r"(\d+(?:\.\d+)?)\s*(p|n|u|µ|μ|m)?\s*f?\b|(\d+)\s*(p|n|u|µ|μ)\s*(\d+)",
@@ -550,7 +587,8 @@ def parse_capacitance_farads(value_text: str, footprint: str = "") -> tuple[floa
     """Parse ``(C_f, ESL_h, ESR_ohm)`` from component value string and footprint."""
     esl_nh, esr_ohm, fallback_c = 0.8, 0.025, 100.0e-9
     fp_text = footprint or ""
-    for pat, p_esl, p_esr, p_c in _PACKAGE_RL_DEFAULTS:
+    ota_pkg_rl = get_ota_compiled("passive_models").get("gnd_package_rl", ())
+    for pat, p_esl, p_esr, p_c in (*ota_pkg_rl, *_PACKAGE_RL_DEFAULTS):
         if pat.search(fp_text):
             esl_nh, esr_ohm, fallback_c = p_esl, p_esr, p_c
             break
@@ -763,7 +801,7 @@ def _auto_detect_decaps(
     if intent is not None:
         intent = intent.with_declared_loads()
     for ref in sorted(pads_by_ref, key=natural_sort_key):
-        if not _CAP_REF_RE.match(ref):
+        if _is_mechanical_component(ref, comp_map.get(ref)) or not _CAP_REF_RE.match(ref):
             continue
         ref_pads = pads_by_ref[ref]
         gnd_pads = [p for p in ref_pads if p.net == gnd_net]
@@ -1041,7 +1079,7 @@ def auto_identify_gnd_noise_setup(
 
     # 1. Switching power aggressors (SW/LX nodes, inductors/MOSFETs, switching regulators).
     for ref in sorted(pads_by_ref, key=natural_sort_key):
-        if _CAP_REF_RE.match(ref):
+        if _CAP_REF_RE.match(ref) or _is_mechanical_component(ref, comp_map.get(ref)):
             continue
         rpads = pads_by_ref[ref]
         ref_nets = [p.net for p in rpads if p.net]
@@ -1101,7 +1139,12 @@ def auto_identify_gnd_noise_setup(
 
     # 2. High-speed / clock driver aggressors (ICs connected to high-speed nets).
     for ref in sorted(gnd_pads_by_ref, key=natural_sort_key):
-        if ref in used_agg_refs or _CAP_REF_RE.match(ref) or _CONNECTOR_REF_RE.match(ref):
+        if (
+            ref in used_agg_refs
+            or _CAP_REF_RE.match(ref)
+            or _CONNECTOR_REF_RE.match(ref)
+            or _is_mechanical_component(ref, comp_map.get(ref))
+        ):
             continue
         rpads = pads_by_ref.get(ref, ())
         hs_nets = sorted({p.net for p in rpads if p.net and is_high_speed_net(p.net, board)})
@@ -1139,7 +1182,12 @@ def auto_identify_gnd_noise_setup(
 
     # 3. Digital / active load transient aggressors.
     for ref in sorted(gnd_pads_by_ref, key=natural_sort_key):
-        if ref in used_agg_refs or _CAP_REF_RE.match(ref) or _CONNECTOR_REF_RE.match(ref):
+        if (
+            ref in used_agg_refs
+            or _CAP_REF_RE.match(ref)
+            or _CONNECTOR_REF_RE.match(ref)
+            or _is_mechanical_component(ref, comp_map.get(ref))
+        ):
             continue
         if ref not in load_refs_set and not _IC_REF_RE.match(ref):
             continue
@@ -1261,7 +1309,7 @@ def auto_identify_gnd_noise_setup(
     # --- Victims / Sensitive Probes ---
     # 1. Analog / VREF / ADC / Sensor references.
     for ref in sorted(gnd_pads_by_ref, key=natural_sort_key):
-        if _CAP_REF_RE.match(ref):
+        if _CAP_REF_RE.match(ref) or _is_mechanical_component(ref, comp_map.get(ref)):
             continue
         meta = _component_meta_text(ref)
         if _ANALOG_HINT_RE.search(meta):
@@ -1289,7 +1337,11 @@ def auto_identify_gnd_noise_setup(
 
     # 2. Clock / Crystal / PLL references.
     for ref in sorted(gnd_pads_by_ref, key=natural_sort_key):
-        if ref in used_vic_refs or _CAP_REF_RE.match(ref):
+        if (
+            ref in used_vic_refs
+            or _CAP_REF_RE.match(ref)
+            or _is_mechanical_component(ref, comp_map.get(ref))
+        ):
             continue
         meta = _component_meta_text(ref)
         if _XTAL_REF_RE.match(ref) or _CLOCK_PLL_RE.search(meta):
@@ -1317,7 +1369,11 @@ def auto_identify_gnd_noise_setup(
 
     # 3. Board-edge IO / Connector common-mode reference pins & secondary ICs.
     for ref in sorted(gnd_pads_by_ref, key=natural_sort_key):
-        if ref in used_vic_refs or _CAP_REF_RE.match(ref):
+        if (
+            ref in used_vic_refs
+            or _CAP_REF_RE.match(ref)
+            or _is_mechanical_component(ref, comp_map.get(ref))
+        ):
             continue
         if ref == ref_anchor.get("refdes") and len(gnd_pads_by_ref) > 2:
             continue
@@ -1604,6 +1660,260 @@ def _decap_pair(
     return hit[0], port
 
 
+def _pad_hole_geom(pad: Pad) -> BaseGeometry | None:
+    """Return the physical drill/slot polygon for *pad*, preserving oblong slot orientation."""
+    if len(pad.drill_outline_mm) >= 3:
+        g = _to_polygon_geom(pad.drill_outline_mm)
+        if not g.is_empty:
+            return g
+    if pad.drill_mm > 0.0:
+        return Point(pad.x_mm, pad.y_mm).buffer(0.5 * pad.drill_mm, quad_segs=16)
+    return None
+
+
+def _pad_copper_geom(pad: Pad) -> BaseGeometry | None:
+    """Return the exact copper silhouette polygon for *pad*."""
+    if pad.copper_polygons:
+        parts = [_to_polygon_geom(cp) for cp in pad.copper_polygons]
+        parts = [g for g in parts if not g.is_empty]
+        if parts:
+            return unary_union(parts) if len(parts) > 1 else parts[0]
+    if pad.width_mm > 0.0 and pad.height_mm > 0.0:
+        g = _to_polygon_geom((pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm))
+        if not g.is_empty:
+            return g
+    return None
+
+
+def _apply_gnd_hole_and_slot_geometry(
+    board: BoardGeometry,
+    gnd_net: str,
+    layer_specs: Sequence[LayerCopperSpec],
+    net_vias: Sequence[Any],
+    *,
+    subtract_foreign_antipads: bool,
+    antipad_clearance_mm: float,
+) -> list[LayerCopperSpec]:
+    """Refine GND layer specs for oblong/slotted pads, NPTH/foreign holes, and board cutouts.
+
+    Fixes three rasterization artifacts around slotted/oblong mounting holes:
+    1. Strips redundant oversized circular pad disks that ``build_board_layer_specs`` appends for
+       synthetic ``is_tht_pad`` vias (where ``via.pad_mm = max(w, h)`` bleeds outside oblong pads).
+    2. Subtracts exact routed/slotted drill outlines (``pad.drill_outline_mm``) and board cutouts
+       (``board.outline.cutouts_mm``) across all layers instead of leaving uncarved copper inside
+       milled slots or approximating foreign slots as circular antipads.
+    3. Preserves copper annular rings and plated vertical barrel connectivity for same-net GND
+       slotted pads by carving only the physical slot opening (zero clearance).
+    """
+    n_layers = len(layer_specs)
+    if n_layers == 0:
+        return list(layer_specs)
+
+    layer_idx_map = {spec.name: i for i, spec in enumerate(layer_specs)}
+    clearance = max(float(antipad_clearance_mm), 0.0)
+
+    # Identify spurious circular disks added for synthetic is_tht_pad vias whose pad copper is
+    # already represented accurately by pad.copper_polygons / pad bbox.
+    gnd_tht_pad_xy = [
+        (p.x_mm, p.y_mm)
+        for p in board.pads
+        if p.net == gnd_net and (p.drill_mm > 0.0 or len(p.drill_outline_mm) >= 3)
+    ]
+    spurious_tht_disks: set[tuple[float, float, float]] = set()
+    for via in net_vias:
+        if (
+            getattr(via, "is_tht_pad", False)
+            and via.pad_mm > 0.0
+            and any(
+                abs(via.x_mm - px) < 0.05 and abs(via.y_mm - py) < 0.05
+                for px, py in gnd_tht_pad_xy
+            )
+        ):
+            spurious_tht_disks.add((via.x_mm, via.y_mm, 0.5 * via.pad_mm))
+
+    per_layer_voids: list[list[BaseGeometry]] = [[] for _ in range(n_layers)]
+
+    # 1. Board outline internal cutouts pierce all copper layers.
+    if board.outline is not None:
+        for ring in board.outline.cutouts_mm:
+            if len(ring) >= 3:
+                g = _to_polygon_geom(ring)
+                if not g.is_empty:
+                    for voids in per_layer_voids:
+                        voids.append(g)
+
+    # 2. Foreign vias (regular vias, plus any standalone foreign is_tht_pad without a Pad record).
+    foreign_pad_xy = [
+        (p.x_mm, p.y_mm)
+        for p in board.pads
+        if p.net != gnd_net and (p.drill_mm > 0.0 or len(p.drill_outline_mm) >= 3)
+    ]
+    if subtract_foreign_antipads:
+        for fvia in board.vias:
+            if fvia.net == gnd_net:
+                continue
+            if getattr(fvia, "is_tht_pad", False) and any(
+                abs(fvia.x_mm - px) < 0.05 and abs(fvia.y_mm - py) < 0.05
+                for px, py in foreign_pad_xy
+            ):
+                # Handled below with exact oblong/slotted pad & drill geometry.
+                continue
+            if fvia.start_layer in layer_idx_map and fvia.end_layer in layer_idx_map:
+                lo = min(layer_idx_map[fvia.start_layer], layer_idx_map[fvia.end_layer])
+                hi = max(layer_idx_map[fvia.start_layer], layer_idx_map[fvia.end_layer])
+                r_ap = max(0.5 * fvia.pad_mm, 0.5 * fvia.drill_mm) + clearance
+                if r_ap > 0.0:
+                    ap = Point(fvia.x_mm, fvia.y_mm).buffer(r_ap, quad_segs=12)
+                    for l_i in range(lo, hi + 1):
+                        per_layer_voids[l_i].append(ap)
+
+    # 3. Drilled / slotted pads: NPTH, unassigned, foreign-net, and same-net physical slot openings.
+    for pad in board.pads:
+        hole_geom = _pad_hole_geom(pad)
+        if hole_geom is None or hole_geom.is_empty:
+            continue
+
+        is_unassigned = not pad.net or is_unassigned_net_name(pad.net)
+        if not pad.plated or is_unassigned:
+            void_geom = (
+                hole_geom.buffer(clearance, quad_segs=12)
+                if (subtract_foreign_antipads and clearance > 0.0)
+                else hole_geom
+            )
+            for voids in per_layer_voids:
+                voids.append(void_geom)
+        elif pad.net != gnd_net:
+            if subtract_foreign_antipads:
+                pad_geom = _pad_copper_geom(pad)
+                outer_base = (
+                    unary_union([pad_geom, hole_geom]) if pad_geom is not None else hole_geom
+                )
+                outer_void = (
+                    outer_base.buffer(clearance, quad_segs=12) if clearance > 0.0 else outer_base
+                )
+                inner_void = (
+                    hole_geom.buffer(clearance, quad_segs=12) if clearance > 0.0 else hole_geom
+                )
+                for l_i in range(n_layers):
+                    if l_i in (0, n_layers - 1):
+                        per_layer_voids[l_i].append(outer_void)
+                    else:
+                        per_layer_voids[l_i].append(inner_void)
+        else:
+            # Same-net plated THT/slotted pad: carve only the physical milled/drilled hole interior
+            # (zero clearance) so the copper annular ring and plated barrel stay intact.
+            has_annular_ring = len(pad.drill_outline_mm) >= 3 or (
+                pad.width_mm > pad.drill_mm + 1.0e-3 and pad.height_mm > pad.drill_mm + 1.0e-3
+            )
+            if has_annular_ring:
+                for voids in per_layer_voids:
+                    voids.append(hole_geom)
+
+    refined: list[LayerCopperSpec] = []
+    for l_i, spec in enumerate(layer_specs):
+        polys = (
+            [p for p in spec.polygons if not (isinstance(p, tuple) and p in spurious_tht_disks)]
+            if spurious_tht_disks
+            else list(spec.polygons)
+        )
+        antipads = list(spec.antipads)
+        if per_layer_voids[l_i]:
+            antipads.extend(per_layer_voids[l_i])
+        refined.append(
+            LayerCopperSpec(
+                name=spec.name,
+                thickness_m=spec.thickness_m,
+                polygons=polys,
+                traces=spec.traces,
+                antipads=antipads,
+                z_mm=spec.z_mm,
+                copper_mask=spec.copper_mask,
+                tcr_per_c=spec.tcr_per_c,
+            )
+        )
+    return refined
+
+
+def _native_gnd_copper(board, gnd_net, cfg, factor):
+    """Build the AC-native hole, slot and antipad raster on its own bounds."""
+    layer_specs, net_vias = build_board_layer_specs(
+        board,
+        gnd_net,
+        subtract_foreign_via_antipads=False,
+        antipad_clearance_mm=cfg.antipad_clearance_mm,
+        default_board_thickness_mm=cfg.default_board_thickness_mm,
+    )
+    layer_specs = _apply_gnd_hole_and_slot_geometry(
+        board,
+        gnd_net,
+        layer_specs,
+        net_vias,
+        subtract_foreign_antipads=cfg.subtract_foreign_via_antipads,
+        antipad_clearance_mm=cfg.antipad_clearance_mm,
+    )
+    # Determine bounding box from actual GND copper features (polys, traces, vias, pads).
+    # Never rely solely on board.outline because some EDA exports offset or mirror outline Y.
+    xs_bb: list[float] = []
+    ys_bb: list[float] = []
+    for sp in layer_specs:
+        for p in sp.polygons:
+            g = _to_polygon_geom(p)
+            if not g.is_empty:
+                gx0, gy0, gx1, gy1 = g.bounds
+                xs_bb.extend((gx0, gx1))
+                ys_bb.extend((gy0, gy1))
+        for tr in sp.traces:
+            if isinstance(tr, TraceSegment):
+                hw = 0.5 * max(tr.width_mm, 0.0)
+                xs_bb.extend(
+                    (
+                        tr.start_mm[0] - hw,
+                        tr.start_mm[0] + hw,
+                        tr.end_mm[0] - hw,
+                        tr.end_mm[0] + hw,
+                    )
+                )
+                ys_bb.extend(
+                    (
+                        tr.start_mm[1] - hw,
+                        tr.start_mm[1] + hw,
+                        tr.end_mm[1] - hw,
+                        tr.end_mm[1] + hw,
+                    )
+                )
+    for via in net_vias:
+        r_v = 0.5 * max(via.pad_mm, via.drill_mm, 0.2)
+        xs_bb.extend((via.x_mm - r_v, via.x_mm + r_v))
+        ys_bb.extend((via.y_mm - r_v, via.y_mm + r_v))
+    if not xs_bb:
+        bb = board.bounding_box_mm()
+        if bb is None:
+            raise ValueError("BoardGeometry has no outline or copper geometry.")
+        x0, y0, x1, y1 = bb
+    else:
+        x0, y0, x1, y1 = min(xs_bb), min(ys_bb), max(xs_bb), max(ys_bb)
+    span_x = max(x1 - x0, 1.0)
+    span_y = max(y1 - y0, 1.0)
+
+    dx = max(float(cfg.dx_mm), 0.1)
+    est_cells = factor * (span_x / dx + 2.0) * (span_y / dx + 2.0)
+    if est_cells > cfg.max_ac_cells:
+        scale = math.sqrt(est_cells / float(cfg.max_ac_cells))
+        dx = round(dx * scale, 3)
+
+    bounds = (x0 - dx, y0 - dx, x1 + dx, y1 + dx)
+    return CopperMesh.from_specs(
+        layer_specs,
+        net_vias,
+        dx_mm=dx,
+        dy_mm=dx,
+        bounds_mm=bounds,
+        default_board_thickness_mm=cfg.default_board_thickness_mm,
+        max_grid_cells=(cfg.max_ac_cells // factor) * factor,
+        auto_coarsen=True,
+    )
+
+
 def _build_gnd_mesh(
     board: BoardGeometry,
     gnd_net: str,
@@ -1622,73 +1932,22 @@ def _build_gnd_mesh(
     if cfg.max_ac_cells < factor:
         raise ValueError("max_ac_cells must allow at least one cell per layer.")
     if discretization is None:
-        layer_specs, net_vias = build_board_layer_specs(
-            board,
+        copper = _native_gnd_copper(board, gnd_net, cfg, factor)
+    elif isinstance(discretization, CachedDiscretization):
+        discretization.check_board(board)
+        if (cfg.dx_mm, cfg.max_ac_cells) != (
+            discretization.requested_dx_mm, discretization.max_grid_cells
+        ):
+            raise ValueError("Incompatible AC grid budget or spacing.")
+        key = (
+            "return",
             gnd_net,
-            subtract_foreign_via_antipads=cfg.subtract_foreign_via_antipads,
-            antipad_clearance_mm=cfg.antipad_clearance_mm,
-            default_board_thickness_mm=cfg.default_board_thickness_mm,
+            cfg.subtract_foreign_via_antipads,
+            cfg.antipad_clearance_mm,
+            cfg.default_board_thickness_mm,
         )
-        # Determine bounding box from actual GND copper features (polys, traces, vias, pads).
-        # Never rely solely on board.outline because some EDA exports offset or mirror outline Y.
-        xs_bb: list[float] = []
-        ys_bb: list[float] = []
-        for sp in layer_specs:
-            for p in sp.polygons:
-                g = _to_polygon_geom(p)
-                if not g.is_empty:
-                    gx0, gy0, gx1, gy1 = g.bounds
-                    xs_bb.extend((gx0, gx1))
-                    ys_bb.extend((gy0, gy1))
-            for tr in sp.traces:
-                if isinstance(tr, TraceSegment):
-                    hw = 0.5 * max(tr.width_mm, 0.0)
-                    xs_bb.extend(
-                        (
-                            tr.start_mm[0] - hw,
-                            tr.start_mm[0] + hw,
-                            tr.end_mm[0] - hw,
-                            tr.end_mm[0] + hw,
-                        )
-                    )
-                    ys_bb.extend(
-                        (
-                            tr.start_mm[1] - hw,
-                            tr.start_mm[1] + hw,
-                            tr.end_mm[1] - hw,
-                            tr.end_mm[1] + hw,
-                        )
-                    )
-        for via in net_vias:
-            r_v = 0.5 * max(via.pad_mm, via.drill_mm, 0.2)
-            xs_bb.extend((via.x_mm - r_v, via.x_mm + r_v))
-            ys_bb.extend((via.y_mm - r_v, via.y_mm + r_v))
-        if not xs_bb:
-            bb = board.bounding_box_mm()
-            if bb is None:
-                raise ValueError("BoardGeometry has no outline or copper geometry.")
-            x0, y0, x1, y1 = bb
-        else:
-            x0, y0, x1, y1 = min(xs_bb), min(ys_bb), max(xs_bb), max(ys_bb)
-        span_x = max(x1 - x0, 1.0)
-        span_y = max(y1 - y0, 1.0)
-
-        dx = max(float(cfg.dx_mm), 0.1)
-        est_cells = factor * (span_x / dx + 2.0) * (span_y / dx + 2.0)
-        if est_cells > cfg.max_ac_cells:
-            scale = math.sqrt(est_cells / float(cfg.max_ac_cells))
-            dx = round(dx * scale, 3)
-
-        bounds = (x0 - dx, y0 - dx, x1 + dx, y1 + dx)
-        copper = CopperMesh.from_specs(
-            layer_specs,
-            net_vias,
-            dx_mm=dx,
-            dy_mm=dx,
-            bounds_mm=bounds,
-            default_board_thickness_mm=cfg.default_board_thickness_mm,
-            max_grid_cells=(cfg.max_ac_cells // factor) * n_layers,
-            auto_coarsen=True,
+        copper = discretization.native_mesh(
+            key, lambda: _native_gnd_copper(board, gnd_net, cfg, factor)
         )
     else:
         discretization.check_board(board)
@@ -2392,7 +2651,7 @@ def _assemble_and_solve_frequency(
     cfg: GndReturnScanConfig,
     *,
     pattern: ReturnPattern | None = None,
-    sweep: KrylovSweep | None = None,
+    sweep: KrylovSweep | _BandSweep | None = None,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -2824,6 +3083,138 @@ def _prepare_scan(
     )
 
 
+class _BandSweep:
+    """A frequency-local LU preconditioner; never share mutable SuperLU state.
+
+    A change in capacitance or skin depth can make a neighbour a poor
+    preconditioner. Bound each attempt to one short GMRES cycle, check every
+    physical RHS, then refactor the *current* system on any failure.
+    """
+
+    def __init__(self, pattern):
+        self.pattern = pattern
+        self.factor = self.previous = None
+        self.anchors = []
+        self.fallbacks = []
+        self.reused = 0
+
+    def solve(self, matrix, rhs, weights, freq):
+        pat = self.pattern
+        a, b = pat.project(matrix, weights), pat.restrict(rhs)
+        if self.factor is not None:
+            pre = LinearOperator(a.shape, matvec=self.factor.solve, dtype=a.dtype)
+            x = np.empty_like(b)
+            for j in range(b.shape[1]):
+                x[:, j], info = gmres(
+                    a, b[:, j], M=pre, x0=self.previous[:, j],
+                    rtol=2e-12, atol=1e-14, restart=8, maxiter=1,
+                )
+                if info < 0:
+                    break
+            else:
+                # Positive info only means the one-cycle iteration budget was
+                # spent. The global 2-norm grows with the lattice. Refine close
+                # candidates once, then require the *physical* KCL for every RHS.
+                defect = b - a @ x
+                if np.max(np.abs(defect)) < 1e-9:
+                    x += self.factor.solve(defect)
+                    sol, local = pat.recover(x)
+                    residual = pat.residual(matrix, weights, rhs, sol, local)
+                    if np.isfinite(sol).all() and residual < 5e-13:
+                        self.previous = x
+                        self.reused += 1
+                        return sol, local, residual
+            self.fallbacks.append(freq)
+        self.factor = ScaledLU(a)
+        self.anchors.append(freq)
+        self.previous = self.factor.solve(b)
+        sol, local = pat.recover(self.previous)
+        return sol, local, pat.residual(matrix, weights, rhs, sol, local)
+
+
+@dataclass(slots=True)
+class _FrequencyPoint:
+    voltage: np.ndarray
+    horizontal: np.ndarray
+    vias: np.ndarray
+    z_loop: np.ndarray
+    z_gnd: np.ndarray
+    z_transfer: np.ndarray
+    decap_share: float
+    plane_share: float
+    residual: float
+    leakage: float
+
+
+def _frequency_point(state, freq, sweep):
+    mesh, cfg, agg_gnd, agg_cav, victims, stencils, ac_pattern = state
+    values = _assemble_and_solve_frequency(
+        mesh, freq, agg_gnd, agg_cav, stencils, cfg,
+        pattern=ac_pattern if freq else None, sweep=sweep,
+    )
+    voltage, cavity, horizontal, vias, decaps, plane, residual, leakage = values
+    # Retain only the fields for the primary excitation, plus the projected
+    # port matrices. Never return a view pinning a multi-RHS solution.
+    ports = np.arange(len(agg_gnd))
+    z_gnd = voltage[agg_gnd, ports]
+    z_loop = z_gnd.copy()
+    if mesh.has_cavity and freq > 0:
+        coupled = agg_cav >= mesh.n_gnd_nodes
+        z_loop[coupled] -= cavity[agg_cav[coupled] - mesh.n_gnd_nodes, ports[coupled]]
+    return _FrequencyPoint(
+        voltage[:, 0].copy(), horizontal[:, 0].copy(), vias[:, 0].copy(),
+        z_loop, z_gnd, voltage[victims, :],
+        min(100.0, 100.0 * float(np.sum(np.abs(decaps[:, 0])))),
+        min(100.0, 100.0 * float(np.sum(np.abs(plane[:, 0])))),
+        residual, leakage,
+    )
+
+
+def _solve_frequency_band(state, frequencies, *, rows=None):
+    # Explicit "direct" is the reproducible reference, including in parallel.
+    use_gmres = state[1].sweep_solver == "auto" and state[-1] is not None
+    sweep = _BandSweep(state[-1]) if use_gmres else None
+    points = []
+    for index, f in enumerate(frequencies):
+        point = _frequency_point(state, f, sweep if f else None)
+        if rows is not None:
+            # Keep only small port matrices and diagnostics in the reply.
+            np.concatenate(
+                (point.voltage, point.horizontal, point.vias), out=rows[index]
+            )
+            point.voltage = point.horizontal = point.vias = np.empty(0, complex)
+        points.append(point)
+    if sweep is None:
+        return points, [], [], 0
+    return points, sweep.anchors, sweep.fallbacks, sweep.reused
+
+
+def _write_frequency_band(args, batch):
+    state, layout = args
+    rows = layout.writer(batch[0][0], len(batch))
+    return _solve_frequency_band(state, (f for _, f in batch), rows=rows)
+
+
+def _dispatch_frequency_bands(executor, state, frequencies):
+    mesh = state[0]
+    n = state[-1].n if state[-1] is not None else mesh.n_gnd_nodes
+    work_size = n * len(frequencies)
+    if executor.plan(len(frequencies), work_size).backend != "process":
+        return executor.map_batches(
+            _solve_frequency_band, state, frequencies, work_size=work_size
+        )
+    nv = mesh.n_gnd_nodes
+    nh = nv + len(mesh.h_u)
+    with shared_complex_rows(len(frequencies), nh + len(mesh.via_u)) as (layout, rows):
+        bands = executor.map_batches(
+            _write_frequency_band, (state, layout), enumerate(frequencies), work_size=work_size
+        )
+        points = (point for band, *_ in bands for point in band)
+        for point, row in zip(points, rows, strict=True):
+            point.voltage, point.horizontal, point.vias = row[:nv], row[nv:nh], row[nh:]
+        return bands
+
+
 def solve_gnd_return_noise_scan(
     board: BoardGeometry,
     config: GndReturnScanConfig | None = None,
@@ -2902,8 +3293,24 @@ def solve_gnd_return_noise_scan(
         if any(f > 0.0 for f in frequencies_hz)
         else None
     )
+    unknowns = ac_pattern.n if ac_pattern is not None else mesh.n_gnd_nodes
+    worker_mb = 192 + unknowns * (2048 + 160 * n_agg) // (1024 * 1024)
+    field_width = mesh.n_gnd_nodes + len(mesh.h_u) + len(mesh.via_u)
+    shared_mb = (1024 * unknowns + 16 * n_f * field_width) // (1024 * 1024)
+    executor = ParallelSweepExecutor(
+        thread_threshold=500 * original_count,
+        worker_memory_mb=worker_mb,
+        shared_memory_mb=shared_mb,
+    )
+    plan = executor.plan(original_count, unknowns * original_count)
+    # A Galerkin sweep owns one evolving global basis and must not be split.
+    parallel = (
+        cfg.sweep_solver != "krylov"
+        and (executor.budget is not None or plan.backend == "process")
+        and plan.backend != "serial"
+    )
     sweep = None
-    if ac_pattern is not None and (
+    if not parallel and ac_pattern is not None and (
         cfg.sweep_solver == "krylov"
         or (cfg.sweep_solver == "auto" and ac_pattern.n >= 512 and original_count >= 7)
     ):
@@ -2914,61 +3321,45 @@ def solve_gnd_return_noise_scan(
         frequencies_hz = ([0.0] if frequencies_hz[0] == 0 else []) + list(
             dict.fromkeys(anchors + ac)
         )
+    state = (mesh, cfg, agg_gnd_nodes, agg_cav_nodes, vic_gnd_nodes, trace_stencils, ac_pattern)
+    anchors_used, fallbacks, reused = [], [], 0
     worst_residual = worst_leakage = 0.0
-    # Appending inside the loop evaluates only new samples. Sort all outputs together below.
-    for fi, freq in enumerate(frequencies_hz):
-        pat = None if freq == 0.0 else ac_pattern
-        v_gnd, v_cav, i_h, i_vias, i_decaps, i_plane_c, residual, leakage = (
-            _assemble_and_solve_frequency(
-                mesh,
-                freq,
-                agg_gnd_nodes,
-                agg_cav_nodes,
-                trace_stencils,
-                cfg,
-                pattern=pat,
-                sweep=sweep,
-            )
-        )
-        worst_residual = max(worst_residual, residual)
-        worst_leakage = max(worst_leakage, leakage)
-        for columns, values in (
-            (primary_v_cols, v_gnd),
-            (primary_ih_cols, i_h),
-            (primary_via_cols, i_vias),
-        ):
-            columns.append(values[:, 0] if n_agg == 1 else values[:, 0].copy())
+    fi = 0
+    # Adaptive refinement appends new points; dispatch only those, never the
+    # original grid twice. Each band and the parent preserve the input order.
+    while fi < len(frequencies_hz):
+        pending = frequencies_hz[fi:]
+        if parallel:
+            bands = _dispatch_frequency_bands(executor, state, pending)
+            for _, anchors, failed, hits in bands:
+                anchors_used.extend(anchors)
+                fallbacks.extend(failed)
+                reused += hits
+            points = (point for band, *_ in bands for point in band)
+        else:
+            points = (_frequency_point(state, f, sweep) for f in pending)
 
-        for m in range(n_agg):
-            vg = v_gnd[agg_gnd_nodes[m], m]
-            z_self_gnd[fi, m] = vg
-            if mesh.has_cavity and freq > 0.0 and agg_cav_nodes[m] >= mesh.n_gnd_nodes:
-                vc = v_cav[agg_cav_nodes[m] - mesh.n_gnd_nodes, m]
-                z_self_loop[fi, m] = vg - vc
-            else:
-                z_self_loop[fi, m] = vg
-
-        if n_vic > 0:
-            z_transfer_gnd[fi, :, :] = v_gnd[vic_gnd_nodes, :]
-
-        # Layer-by-layer horizontal return current share (for primary aggressor).
-        if len(mesh.h_u) > 0:
-            ih0 = np.abs(i_h[:, 0])
-            l_sums = np.bincount(mesh.h_layer, weights=ih0, minlength=n_layers).astype(np.float64)
-            tot_h = float(np.sum(l_sums))
-            if tot_h > 1.0e-18:
-                layer_share_pct[fi, :] = 100.0 * (l_sums / tot_h)
-
-        # Vertical via & decap/plane-cap shunt percentages (normalized to 1 A port injection).
-        via_sum = float(np.sum(np.abs(i_vias[:, 0]))) if len(i_vias) > 0 else 0.0
-        decap_sum = float(np.sum(np.abs(i_decaps[:, 0]))) if len(i_decaps) > 0 else 0.0
-        pcap_sum = float(np.sum(np.abs(i_plane_c[:, 0]))) if len(i_plane_c) > 0 else 0.0
-        via_share_pct[fi] = min(100.0, 100.0 * via_sum)
-        decap_share_pct[fi] = min(100.0, 100.0 * decap_sum)
-        plane_cap_share_pct[fi] = min(100.0, 100.0 * pcap_sum)
-
-        if fi + 1 == len(frequencies_hz) and len(frequencies_hz) < n_f and worst_residual <= 1e-7:
-            frequencies_hz.extend(peak_samples(frequencies_hz, z_self_loop[: fi + 1], n_f - fi - 1))
+        for point in points:
+            worst_residual = max(worst_residual, point.residual)
+            worst_leakage = max(worst_leakage, point.leakage)
+            primary_v_cols.append(point.voltage)
+            primary_ih_cols.append(point.horizontal)
+            primary_via_cols.append(point.vias)
+            z_self_loop[fi], z_self_gnd[fi] = point.z_loop, point.z_gnd
+            z_transfer_gnd[fi] = point.z_transfer
+            if len(mesh.h_u):
+                sums = np.bincount(
+                    mesh.h_layer, weights=np.abs(point.horizontal), minlength=n_layers
+                ).astype(np.float64)
+                total = float(np.sum(sums))
+                if total > 1.0e-18:
+                    layer_share_pct[fi] = 100.0 * (sums / total)
+            via_share_pct[fi] = min(100.0, 100.0 * float(np.sum(np.abs(point.vias))))
+            decap_share_pct[fi] = point.decap_share
+            plane_cap_share_pct[fi] = point.plane_share
+            fi += 1
+        if fi < n_f and worst_residual <= 1e-7:
+            frequencies_hz.extend(peak_samples(frequencies_hz, z_self_loop[:fi], n_f - fi))
 
     order = np.argsort(frequencies_hz)
     n_f = len(order)
@@ -3003,7 +3394,8 @@ def solve_gnd_return_noise_scan(
         j = rl_cross_idx
         d = z0_gnd.imag - z0_gnd.real
         if d[j - 1] < 0 <= d[j]:
-            lo, hi = frequencies_hz[j - 1 : j + 1]
+            lo = frequencies_hz[j - 1]
+            hi = frequencies_hz[j]
             rl_crossover_hz = float(lo - d[j - 1] * (hi - lo) / (d[j] - d[j - 1]))
     if rl_cross_idx is None:
         rl_cross_idx = n_f // 2  # display sample only
@@ -3465,7 +3857,7 @@ def solve_gnd_return_noise_scan(
                 "measured": f"KCL {worst_residual:.3g} A, leakage {worst_leakage:.3g} A / 1 A",
                 "limit": "KCL ≤ 1e-7 A，人工泄漏 ≤ 1e-4 A / 1 A",
                 "explanation": "电压和电流图仅供排查连通性，已停用本次扫描的峰值排名。",
-                "fix_suggestion": "请核对参考点与实际连接，暂不据此判定改板收益。",
+                "fix_suggestion": "请核对参考点与实际连接。",
             }
         )
     if not dc_valid:
@@ -3507,10 +3899,13 @@ def solve_gnd_return_noise_scan(
         "balance_passed": balance_passed,
         "max_kcl_residual_a": worst_residual,
         "max_leakage_a_per_amp": worst_leakage,
-        "sweep_solver": "krylov" if sweep else "direct",
+        "sweep_solver": "krylov" if sweep else "gmres" if reused else "direct",
+        "sweep_backend": plan.backend if parallel else "serial",
+        "sweep_workers": plan.workers if parallel else 1,
+        "gmres_reused_points": reused,
         "krylov_rank": sweep.max_rank if sweep else 0,
-        "anchor_frequencies_hz": sweep.anchors if sweep else [],
-        "direct_fallback_hz": sweep.fallbacks if sweep else [],
+        "anchor_frequencies_hz": sweep.anchors if sweep else anchors_used,
+        "direct_fallback_hz": sweep.fallbacks if sweep else fallbacks,
         "reduced_points": sweep.reduced if sweep else 0,
         "refinement_points": n_f - original_count,
         "ac_floating_components": ac_pattern.gauges if ac_pattern else 0,
@@ -3741,7 +4136,10 @@ def _parse_decap_dict(raw: Mapping[str, Any], idx: int) -> DecapElement:
 
 def parse_gnd_scan_config(raw: Mapping[str, Any] | None) -> GndReturnScanConfig:
     """Parse a JSON/dict payload into a validated :class:`GndReturnScanConfig`."""
+    budget = current_performance_budget()
     if not raw:
+        if budget is not None:
+            return GndReturnScanConfig(max_ac_cells=max(30_000, int(budget.max_ac_cells)))
         return GndReturnScanConfig()
 
     f_min = raw.get("f_min_hz")
@@ -3752,7 +4150,12 @@ def parse_gnd_scan_config(raw: Mapping[str, Any] | None) -> GndReturnScanConfig:
         f_max = float(raw["f_max_mhz"]) * 1.0e6
 
     dx_val = float(raw.get("dx_mm", 1.5))
-    max_cells = int(raw.get("max_ac_cells", DEFAULT_MAX_AC_CELLS))
+    max_cells_cap = max(30_000, int(budget.max_ac_cells)) if budget is not None else 30_000
+    raw_max_cells = raw.get("max_ac_cells")
+    if raw_max_cells is None:
+        max_cells = max_cells_cap if budget is not None else DEFAULT_MAX_AC_CELLS
+    else:
+        max_cells = int(raw_max_cells)
     solver = str(raw.get("sweep_solver", "auto"))
     if solver not in ("auto", "direct", "krylov"):
         raise ValueError("Unknown sweep_solver.")
@@ -3818,7 +4221,7 @@ def parse_gnd_scan_config(raw: Mapping[str, Any] | None) -> GndReturnScanConfig:
         subtract_foreign_via_antipads=bool(raw.get("subtract_foreign_via_antipads", True)),
         antipad_clearance_mm=max(0.0, float(raw.get("antipad_clearance_mm", 0.1))),
         default_board_thickness_mm=max(0.2, float(raw.get("default_board_thickness_mm", 1.6))),
-        max_ac_cells=min(30_000, max(500, max_cells)),
+        max_ac_cells=min(max_cells_cap, max(500, max_cells)),
         sweep_solver=solver,
         max_refinement_points=min(32, max(0, int(raw.get("max_refinement_points", 8)))),
         cursor_freq_hz=cursor_hz,

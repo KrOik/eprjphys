@@ -531,7 +531,8 @@ def peak_samples(frequencies, loops, remaining):
     for column in z.T:
         mag = np.abs(column)
         for i in range(len(f) - 1):
-            left, right = f[i : i + 2]
+            left = f[i]
+            right = f[i + 1]
             if right / left < 1.0001:
                 continue
             # Peaks may lie wholly between two coarse samples. Im(1/Z)

@@ -115,7 +115,7 @@ def _evaluate(cap: Capacity) -> dict:
                 status=reason,
                 blocked_net=net,
                 i_max_a=None,
-                summary_zh=f"{net} 到 {ref} {label}，不报承载电流，也不把电流摊给其他支路。",
+                summary_zh=f"{net} 到 {ref} {label}。",
             )
             continue
         row.update(cap.rating(_units(len(spec.loads), j)))
@@ -406,7 +406,7 @@ def _solve(board: BoardGeometry, spec: EnvelopeSpec) -> dict:
                 row.pop("external_headroom", None)
                 row.pop("fix_for_2x", None)
                 row["summary_zh"] = (
-                    f"{spec.net} 到 {row['ref']} 的网格复算还不稳定，暂不报承载上限；"
+                    f"{spec.net} 到 {row['ref']} 的网格复算还不稳定，"
                     "请提高网格上限或缩小网格间距后再算。"
                 )
     if "allocation" in report:
@@ -422,9 +422,9 @@ def _summarize(report: dict) -> dict:
     """Keep a normalized legacy 1 A result distinct from a decision on a real load."""
     net = report["net"]
     if report["status"] == "role_conflict":
-        return {"decision": "unknown", "summary_zh": f"{net} 供电方向有冲突，暂不报承载电流。"}
+        return {"decision": "unknown", "summary_zh": f"{net} 供电方向有冲突。"}
     if report["status"] == "mesh_unresolved":
-        return {"decision": "unknown", "summary_zh": f"{net} 细网格复核未收敛，暂不判断是否超限。"}
+        return {"decision": "unknown", "summary_zh": f"{net} 细网格复核未收敛。"}
     if "allocation" not in report:
         why = {
             "missing_terminals": "供电端或负载端不完整",
@@ -433,7 +433,7 @@ def _summarize(report: dict) -> dict:
             "sensitivity_budget": "网格或支路规模超出求解上限",
             "resolution_cap": "网格上限不足以分辨局部窄口",
         }.get(report.get("reason"), "没有可核实的完整供电路径")
-        return {"decision": "unknown", "summary_zh": f"{net} {why}，不报承载电流。"}
+        return {"decision": "unknown", "summary_zh": f"{net} {why}。"}
     alloc = report["allocation"]
     worst = alloc["worst_case"]
     best = alloc["best_case"].get("i_max_a")
@@ -449,7 +449,7 @@ def _summarize(report: dict) -> dict:
         if best is not None:
             text += f"优化分流后合计最多约 {best:.3g} A，各支路上限不能相加。"
     if report["operating_current_a"] is None:
-        text += "实际电流未知，1 A 仅用于计算，不判定合格或超限。"
+        text += "实际电流未知，1 A 仅用于计算。"
     elif current is not None:
         decision = requested["decision"]
         # Per-pad shares are only a scenario. Do not let that scenario
@@ -464,7 +464,7 @@ def _summarize(report: dict) -> dict:
         text += {
             "within": "给定工况在估算范围内。",
             "exceeds": "给定工况超出估算范围。",
-            "allocation_sensitive": "是否超限取决于实际分流，不能按均摊判定。",
+            "allocation_sensitive": "是否超限取决于实际分流。",
         }[decision]
     return {"summary_zh": text, "decision": decision}
 

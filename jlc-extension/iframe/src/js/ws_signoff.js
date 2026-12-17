@@ -8,7 +8,7 @@
       'S1:bom_netlist': 'BOM 与网表',
       'S2:semantic_diff': '语义 Diff',
       'S3:physics': '物理签核',
-      'S4:constraints': '约束即代码',
+      'S4:constraints': '项目规则校验',
       'S5:native_drc': '原生 DRC',
     };
 
@@ -17,15 +17,76 @@
       'S1:bom_netlist': 'S1 BOM/网表',
       'S2:semantic_diff': 'S2 语义 Diff',
       'S3:physics': 'S3 物理签核',
-      'S4:constraints': 'S4 约束即代码',
+      'S4:constraints': 'S4 项目规则校验',
       'S5:native_drc': 'S5 原生 DRC',
     };
 
-    const TARGET_OPTIONS = Object.entries(CHECK_TARGET_LABELS).map(([value, label]) => ({ value, label }));
+    function getDynamicTargetOptions() {
+      const seen = new Set();
+      const out = [];
+      const pushTgt = (val, desc) => {
+        if (!val || seen.has(val)) return;
+        seen.add(val);
+        const lbl = CHECK_TARGET_LABELS[val] || (desc ? (val + ' · ' + desc) : val);
+        out.push({ value: val, label: lbl });
+      };
+      const mfTargets = state.vcs && state.vcs.manifestTargets;
+      if (mfTargets && typeof mfTargets === 'object') {
+        for (const [k, cfg] of Object.entries(mfTargets)) {
+          pushTgt(k, cfg && cfg.description ? String(cfg.description).slice(0, 18) : '');
+        }
+      }
+      for (const [k, lbl] of Object.entries(CHECK_TARGET_LABELS)) {
+        if (!seen.has(k)) {
+          seen.add(k);
+          out.push({ value: k, label: lbl });
+        }
+      }
+      return out;
+    }
+
+    const PLACEHOLDER_RULE_NAME = '签核检查项';
+
+    const S0_RULE_LABELS = {
+      INTEGRITY_PARSE_WARNING: '文件解析告警',
+      INTEGRITY_PARSE_ERROR: '文件解析失败',
+      INTEGRITY_SOURCE_MUTATED: '只读源文件被修改',
+    };
+
+    function findingCode(f) {
+      return String((f && (f.rule_id || f.code)) || '').trim();
+    }
 
     function findingRuleName(f) {
-      const rule = AppStore.getRuleSpec(f.rule_id);
-      return f.rule_name || (rule && rule.name) || '签核检查项';
+      if (!f || typeof f !== 'object') return PLACEHOLDER_RULE_NAME;
+      const rid = findingCode(f);
+      const rawName = String(f.rule_name || '').trim();
+      const rule = rid ? AppStore.getRuleSpec(rid) : null;
+      if (rawName && rawName !== PLACEHOLDER_RULE_NAME) return rawName;
+      if (rule && rule.name && rule.name !== PLACEHOLDER_RULE_NAME) return rule.name;
+      if (rid) {
+        if (S0_RULE_LABELS[rid]) return S0_RULE_LABELS[rid] + ' (' + rid + ')';
+        if (rid.startsWith('FORMAT_')) return '格式审计 · ' + rid;
+        return rid;
+      }
+      return PLACEHOLDER_RULE_NAME;
+    }
+
+    function parseFindingMessageAndLocation(f) {
+      const rawMsg = String((f && f.message) || '').trim();
+      let summary = rawMsg;
+      let fileLoc = String((f && (f.file_loc || f.location || f.file_rel)) || '').trim();
+      if (f && f.file_rel && f.line_no != null && !fileLoc.includes(':')) {
+        fileLoc = String(f.file_rel) + ':' + String(f.line_no);
+      }
+      if (!fileLoc && rawMsg) {
+        const m = rawMsg.match(/\s*\(([^()\r\n]+?:\d+(?::\d+)?)\)\s*$/);
+        if (m) {
+          fileLoc = m[1];
+          summary = rawMsg.slice(0, m.index).trim();
+        }
+      }
+      return { summary, fileLoc };
     }
 
     const INTEGRITY_GATES = {
@@ -48,20 +109,262 @@
       GATE_IR_DROP_REGRESSION_MV: { key: 'worst_ir_drop_mv', label: '压降回归量', unit: 'mV', digits: 2, kind: 'delta' },
       GATE_IR_DROP_REGRESSION_PCT: { key: null, label: '压降回归率', unit: '%', digits: 2, kind: 'delta' },
       GATE_RETURN_SPLIT_INCREASE: { key: 'return_path_delta', label: '跨分割增量', unit: '处', digits: 0, kind: 'delta' },
-      GATE_MAX_CRITICAL_ECN: { key: 'critical_ecn', label: '高危变更', unit: '项', digits: 0, kind: 'absolute' },
+      GATE_MAX_CRITICAL_ECN: { key: 'critical_ecn', label: '高风险变更', unit: '项', digits: 0, kind: 'absolute' },
       GATE_MAX_HIGH_ECN: { key: 'high_ecn', label: '高风险变更', unit: '项', digits: 0, kind: 'absolute' },
       CONSTRAINT_MIN_TRACE_WIDTH: { key: null, label: '实测线宽', unit: 'mm', digits: 3, kind: 'absolute' },
       CONSTRAINT_EDGE_CLEARANCE: { key: null, label: '实测间距', unit: 'mm', digits: 3, kind: 'absolute' },
       CONSTRAINT_BOARD_SIZE_WIDTH: { key: null, label: '板宽', unit: 'mm', digits: 2, kind: 'absolute' },
       CONSTRAINT_BOARD_SIZE_HEIGHT: { key: null, label: '板高', unit: 'mm', digits: 2, kind: 'absolute' },
       CONSTRAINT_MIN_VIA_COUNT: { key: null, label: '网络过孔数', unit: '个', digits: 0, kind: 'absolute' },
+      CONSTRAINT_KEEPOUT_OVERLAP: { key: null, label: '重叠面积', unit: 'mm²', digits: 2, kind: 'absolute' },
     };
 
     const ui = {
       stageFilter: null, // null = all stages, or stage id e.g. 'S3:physics'
       menuOpen: false,
       lastReportRef: null,
+      collision3dBusy: false,
+      collision3dResult: null,
+      collision3dError: null,
+      collision3dStrict: false,
     };
+
+    function extractFindingRefdesList(f) {
+      if (!f || typeof f !== 'object') return [];
+      const out = [];
+      const pushRef = (v) => {
+        const s = String(v || '').trim();
+        if (s && !out.includes(s)) out.push(s);
+      };
+      if (Array.isArray(f.refs)) f.refs.forEach(pushRef);
+      if (Array.isArray(f.refdes_list)) f.refdes_list.forEach(pushRef);
+      if (Array.isArray(f.refdes_pair)) f.refdes_pair.forEach(pushRef);
+      if (Array.isArray(f.components)) f.components.forEach(pushRef);
+      pushRef(f.refdes_a);
+      pushRef(f.refdes_b);
+      pushRef(f.refdes);
+      return out;
+    }
+
+    function canCrossProbeFinding(f) {
+      if (!f || typeof f !== 'object') return false;
+      const refs = extractFindingRefdesList(f);
+      const hasCoords = (edsNum(f.x_mm) != null && edsNum(f.y_mm) != null)
+        || (Array.isArray(f.location_mm) && f.location_mm.length >= 2 && edsNum(f.location_mm[0]) != null && edsNum(f.location_mm[1]) != null)
+        || (Array.isArray(f.center_mm) && f.center_mm.length >= 2 && edsNum(f.center_mm[0]) != null && edsNum(f.center_mm[1]) != null);
+      return refs.length > 0 || hasCoords;
+    }
+
+    function locateSignoffFindingInEda(f) {
+      if (!f || typeof locateTarget !== 'function') return;
+      const refs = extractFindingRefdesList(f);
+      const locArr = Array.isArray(f.location_mm) ? f.location_mm : (Array.isArray(f.center_mm) ? f.center_mm : null);
+      const xMm = edsNum(f.x_mm) != null
+        ? Number(f.x_mm)
+        : (locArr && edsNum(locArr[0]) != null ? Number(locArr[0]) : null);
+      const yMm = edsNum(f.y_mm) != null
+        ? Number(f.y_mm)
+        : (locArr && edsNum(locArr[1]) != null ? Number(locArr[1]) : null);
+      if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.track === 'function') {
+        EpTelemetry.track('signoff.finding_locate', {
+          ws: 'signoff',
+          has_coords: xMm != null && yMm != null,
+          comp_count: refs.length,
+        }, { status: 'ok' });
+      }
+      locateTarget(
+        {
+          id: f._fid || f.code || f.rule_id || 'signoff_finding',
+          net: f.net || '',
+          layer: f.layer || null,
+          x_mm: xMm,
+          y_mm: yMm,
+          refdes: refs[0] || null,
+          refdes_list: refs,
+          headline: findingRuleName(f) + (refs.length > 0 ? (' · ' + refs.join(' ↔ ')) : ''),
+        },
+        {
+          net: f.net || '',
+          refdes: refs[0] || null,
+          refdesList: refs,
+          label: findingRuleName(f) + (refs.length > 0 ? (' · ' + refs.join(' ↔ ')) : ''),
+        }
+      );
+    }
+
+    async function runCollision3DCheck() {
+      if (ui.collision3dBusy) return;
+      const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
+      const inEda = typeof hasEda === 'function' && hasEda();
+      if (!hasBoard && !inEda) {
+        EDS.openConnectWizard();
+        return;
+      }
+      ui.collision3dBusy = true;
+      ui.collision3dError = null;
+      Router.updateToolbar();
+      Router.refreshActive();
+      const t0 = Date.now();
+      if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.track === 'function') {
+        EpTelemetry.track('signoff.collision3d_run', {
+          ws: 'signoff',
+          strict: Boolean(ui.collision3dStrict),
+          in_eda: Boolean(inEda),
+        }, { status: 'ok' });
+      }
+      try {
+        const body = { strict: Boolean(ui.collision3dStrict) };
+        if (state.boardToken) {
+          body.board_ref = state.boardToken;
+        } else if (state.vcs.boardPath) {
+          body.board_path = state.vcs.boardPath;
+        }
+        if (inEda && typeof collectHost3DMeshForCollision === 'function') {
+          try {
+            const hostMesh = await collectHost3DMeshForCollision();
+            if (hostMesh && hostMesh.ok) {
+              if (hostMesh.obj_zip_base64) {
+                body.obj_zip_base64 = hostMesh.obj_zip_base64;
+              } else if (hostMesh.obj_text) {
+                body.obj_text = hostMesh.obj_text;
+              }
+              if (Array.isArray(hostMesh.eda_components) && hostMesh.eda_components.length > 0) {
+                body.eda_components = hostMesh.eda_components;
+              }
+            }
+          } catch (_collectErr) {
+            // Fall back to cached .tmp/audit3d/board.obj or bridge-side CLI export.
+          }
+        }
+        const resp = await bridgeRequest('/api/v1/gate/collision', 'POST', body, { timeoutMs: 120000 });
+        ui.collision3dResult = resp && typeof resp === 'object' ? resp : null;
+        const findings = Array.isArray(resp && resp.findings) ? resp.findings : [];
+        const errCnt = findings.filter((x) => String((x && x.severity) || '').toLowerCase() === 'error').length;
+        const noModelCnt = findings.filter((x) => String((x && x.code) || '').toUpperCase() === 'NO_3D_MODEL').length;
+        if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.track === 'function') {
+          EpTelemetry.track('signoff.collision3d_done', {
+            ws: 'signoff',
+            finding_count: findings.length,
+            error_count: errCnt,
+            missing_model_count: noModelCnt,
+          }, { status: errCnt > 0 ? 'warn' : 'ok', duration_ms: Date.now() - t0 });
+        }
+        if (errCnt > 0) {
+          showBanner('3D 实体干涉核验完成：发现 ' + errCnt + ' 项干涉/阻断问题，点击条目可在画布定位。', 'warn');
+        } else if (noModelCnt > 0) {
+          showBanner('3D 实体干涉核验完成：未发现实体穿透，但有 ' + noModelCnt + ' 个器件缺少 3D 模型（有条件通过）。', 'info');
+        } else {
+          showBanner('3D 实体干涉核验通过：未发现实体穿透或浮高异常。', 'ok');
+        }
+      } catch (err) {
+        ui.collision3dError = String((err && err.message) || err || '3D 实体干涉核验失败');
+        if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.track === 'function') {
+          EpTelemetry.track('signoff.collision3d_done', { ws: 'signoff' }, { status: 'error', duration_ms: Date.now() - t0 });
+        }
+        showErrorBanner(err, '3D 实体干涉核验失败');
+      } finally {
+        ui.collision3dBusy = false;
+        Router.updateToolbar();
+        Router.refreshActive();
+      }
+    }
+
+    function renderCollision3DSection() {
+      if (!ui.collision3dResult && !ui.collision3dError && !ui.collision3dBusy) return '';
+      if (ui.collision3dBusy && !ui.collision3dResult) {
+        return '<section class="so-section">' +
+          '<div class="so-section-head">' +
+            '<h3 class="so-section-title">3D 实体干涉核验</h3>' +
+            '<span class="so-section-sub">正在采集 3D 模型网格并执行三维几何求交…</span>' +
+          '</div>' +
+        '</section>';
+      }
+      if (ui.collision3dError && !ui.collision3dResult) {
+        return '<section class="so-section">' +
+          '<div class="so-section-head">' +
+            '<h3 class="so-section-title">3D 实体干涉核验</h3>' +
+            EDS.VerdictBadge('error', { label: '核验未完成' }) +
+          '</div>' +
+          '<div class="so-finding-msg">' + escapeHtml(ui.collision3dError) + '</div>' +
+        '</section>';
+      }
+      const res = ui.collision3dResult || {};
+      const findings = Array.isArray(res.findings) ? res.findings : [];
+      const errCnt = findings.filter((f) => String((f && f.severity) || '').toLowerCase() === 'error').length;
+      const warnCnt = findings.filter((f) => String((f && f.severity) || '').toLowerCase() === 'warning' || String((f && f.severity) || '').toLowerCase() === 'warn').length;
+      const noModelItems = findings.filter((f) => String((f && f.code) || '').toUpperCase() === 'NO_3D_MODEL');
+      const covRaw = edsNum(res.coverage_ratio != null ? res.coverage_ratio : (res.summary && res.summary.coverage_ratio));
+      const covPct = covRaw != null ? Math.round((covRaw <= 1 ? covRaw * 100 : covRaw)) + '%' : null;
+      const verdictLvl = errCnt > 0 ? 'fail' : (noModelItems.length > 0 ? 'conditional' : (warnCnt > 0 ? 'warn' : 'full'));
+      const verdictLabel = errCnt > 0 ? '存在干涉' : (noModelItems.length > 0 ? '有条件通过' : (warnCnt > 0 ? '含警告' : '3D 核验通过'));
+
+      const rowsHtml = findings.length === 0
+        ? '<div class="so-pass-notice"><span>✓ 所有已导出 3D 实体均无穿透、接触或浮高异常。</span><span class="mono">0 干涉 · 0 缺模型</span></div>'
+        : '<div class="so-finding-list">' + findings.map((f, idx) => {
+            const sev = String((f && f.severity) || 'warning').toLowerCase();
+            const isErr = sev === 'error';
+            const refs = extractFindingRefdesList(f);
+            const refText = refs.length > 0 ? refs.join(' ↔ ') : '';
+            const code = String((f && (f.code || f.rule_id)) || 'COLLISION3D');
+            const msg = String((f && (f.message || f.headline)) || code);
+            const locBtn = canCrossProbeFinding(f)
+              ? '<button type="button" class="btn btn-xs so-c3d-locate-btn" data-c3d-idx="' + idx + '">画布定位</button>'
+              : '';
+            return '<div class="so-finding-row ' + (isErr ? 'is-blocker' : 'is-warn') + '" data-c3d-idx="' + idx + '" tabindex="0" role="button">' +
+              '<div class="so-finding-head">' +
+                '<div class="so-finding-title">' +
+                  EDS.VerdictBadge(isErr ? 'fail' : 'warn', { label: isErr ? '阻断' : '警告' }) +
+                  '<span class="so-finding-rule mono">' + escapeHtml(code) + '</span>' +
+                  (refText ? '<span class="so-verdict-chip mono">' + escapeHtml(refText) + '</span>' : '') +
+                '</div>' +
+                '<span class="so-finding-links">' + locBtn + '</span>' +
+              '</div>' +
+              '<div class="so-finding-msg">' + escapeHtml(msg) + '</div>' +
+            '</div>';
+          }).join('') + '</div>';
+
+      return '<section class="so-section" id="soCollision3dSection">' +
+        '<div class="so-section-head">' +
+          '<h3 class="so-section-title">3D 实体干涉核验</h3>' +
+          '<div class="so-verdict-meta">' +
+            EDS.VerdictBadge(verdictLvl, { label: verdictLabel }) +
+            (covPct ? '<span class="so-verdict-chip mono">3D 覆盖率 ' + escapeHtml(covPct) + '</span>' : '') +
+            (noModelItems.length > 0 ? '<span class="so-verdict-chip is-warn">未绑定/未导出模型 ' + noModelItems.length + ' 项</span>' : '') +
+            '<label class="so-verdict-chip" style="cursor:pointer;"><input type="checkbox" id="chkSoCollisionStrict"' + (ui.collision3dStrict ? ' checked' : '') + '> 严格模式（缺模型阻断）</label>' +
+          '</div>' +
+        '</div>' +
+        rowsHtml +
+      '</section>';
+    }
+
+    function bindCollision3DEvents(panel) {
+      const chk = panel.querySelector('#chkSoCollisionStrict');
+      if (chk) {
+        chk.addEventListener('change', () => {
+          ui.collision3dStrict = Boolean(chk.checked);
+        });
+      }
+      const findings = Array.isArray(ui.collision3dResult && ui.collision3dResult.findings)
+        ? ui.collision3dResult.findings
+        : [];
+      panel.querySelectorAll('.so-c3d-locate-btn[data-c3d-idx]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const idx = Number(btn.getAttribute('data-c3d-idx'));
+          if (Number.isInteger(idx) && findings[idx]) {
+            locateSignoffFindingInEda(findings[idx]);
+          }
+        });
+      });
+      panel.querySelectorAll('#soCollision3dSection .so-finding-row[data-c3d-idx]').forEach((row) => {
+        const idx = Number(row.getAttribute('data-c3d-idx'));
+        row.addEventListener('dblclick', () => {
+          if (Number.isInteger(idx) && findings[idx]) {
+            locateSignoffFindingInEda(findings[idx]);
+          }
+        });
+      });
+    }
 
     // Default demo target to tapeout-signoff so S0-S5 (incl. optional S5 native DRC) run together
     if (!state.vcs.ciTarget || state.vcs.ciTarget === 'pr-fast') {
@@ -215,7 +518,7 @@
             kind: 'finding',
             id: String(objKey || ''),
             item: f,
-            label: f.refdes || f.net || findingRuleName(f),
+            label: f.subject_zh || f.refdes || f.net || findingRuleName(f),
             refdes: f.refdes || null,
             net: f.net || null,
             layer: f.layer || null,
@@ -259,6 +562,11 @@
       const rid = String((f && f.rule_id) || '').toUpperCase();
       const canonical = AppStore.getRuleSpec(rid)?.code || rid;
       if (RULE_METRIC_MAP[canonical]) return RULE_METRIC_MAP[canonical];
+      if (RULE_METRIC_MAP[rid]) return RULE_METRIC_MAP[rid];
+      if (f && f.unit) {
+        const u = String(f.unit);
+        return { key: null, label: '实测值', unit: u, digits: u === '个' ? 0 : 2, kind: 'absolute' };
+      }
       const msg = String((f && f.message) || '');
       if (/\bmV\b/.test(msg)) return { key: 'worst_ir_drop_mv', label: '实测值', unit: 'mV', digits: 2, kind: 'absolute' };
       if (/°C/.test(msg)) return { key: 'worst_peak_temp_c', label: '实测温度 Tmax', unit: '°C', digits: 1, kind: 'absolute' };
@@ -315,6 +623,15 @@
       }
     }
 
+    function sanitizeSignoffCopy(text) {
+      return String(text || '')
+        .replace(/\btapeout-signoff\b/gi, '投板终审') // eds-allow: term
+        .replace(/\bphysics-full\b/gi, '物理全检') // eds-allow: term
+        .replace(/\bpr-fast\b/gi, '快速预检') // eds-allow: term
+        .replace(/约束即代码/g, '项目规则校验') // eds-allow: copy
+        .replace(/高危/g, '高风险'); // eds-allow: copy
+    }
+
     function renderVerdictBanner(report, signoff, groups) {
       const lvl = signoff.level;
       let detailLine = '';
@@ -331,13 +648,14 @@
         if (signoff.requiredSkipped.length > 0 && groups.blockers.length === 0) {
           detailLine = '必选阶段未执行：' + signoff.requiredSkipped.map(stageDisplayName).join('、');
         } else {
-          detailLine = '发现 ' + groups.blockers.length + ' 项阻断违例，必须修复后才能通过 ' + (report.target || '签核') + '。';
+          detailLine = '发现 ' + groups.blockers.length + ' 项阻断违例，必须修复后才能通过 ' + checkTargetLabel(report.target || state.vcs.ciTarget) + '。';
         }
       } else {
         detailLine = report.source_integrity_verified === false
           ? '源文件完整性校验失败，只读签核被中断。'
           : '签核流水线执行异常，请展开技术详情排查。';
       }
+      detailLine = sanitizeSignoffCopy(detailLine);
 
       const waiverRows = [];
       if (lvl === 'waived' || groups.waived.length > 0) {
@@ -354,11 +672,21 @@
         }
       }
 
-      const integrityChip = report.source_integrity_verified === true
-        ? '<span class="so-verdict-chip is-ok">只读完整性校验通过</span>'
-        : (report.source_integrity_verified === false
-            ? '<span class="so-verdict-chip is-fail">只读完整性校验异常</span>'
-            : '');
+      const s0Stage = (Array.isArray(report.stages) ? report.stages : []).find((s) => {
+        const sid = String((s && (s.id || s.stage_id || s.name)) || '').toLowerCase();
+        return sid === 's0:integrity' || sid === 'integrity' || sid.startsWith('s0:');
+      });
+      const s0Status = s0Stage ? String(s0Stage.status || '').toLowerCase() : '';
+      const s0Failed = s0Status === 'fail' || s0Status === 'error'
+        || groups.blockers.some((f) => String((f && f.stage) || '').toLowerCase().includes('integrity'));
+
+      const integrityChip = report.source_integrity_verified === false
+        ? '<span class="so-verdict-chip is-fail">只读完整性校验异常</span>'
+        : (s0Failed
+            ? '<span class="so-verdict-chip is-fail">完整性校验未通过</span>'
+            : (report.source_integrity_verified === true
+                ? '<span class="so-verdict-chip is-ok">只读完整性校验通过</span>'
+                : ''));
 
       const blockerChip = groups.blockers.length > 0
         ? '<span class="so-verdict-chip is-fail">' + groups.blockers.length + ' 项阻断</span>'
@@ -490,7 +818,6 @@
 
     function renderFindingRow(f, targetName, isSelected) {
       const blocking = isFindingBlocking(f);
-      const sev = String(f.severity || 'warning').toLowerCase();
       const rowCls = f._waived ? 'is-waived' : (blocking ? 'is-blocker' : 'is-warn');
       const badgeLvl = f._waived ? 'waived' : (blocking ? 'fail' : 'warn');
       const badgeLabel = f._waived ? '已豁免' : (blocking ? '阻断' : '警告');
@@ -498,10 +825,27 @@
       const coord = (edsNum(f.x_mm) != null && edsNum(f.y_mm) != null)
         ? '(' + Number(f.x_mm).toFixed(1) + ', ' + Number(f.y_mm).toFixed(1) + ') mm'
         : '';
+      const ruleName = findingRuleName(f);
+      const rawHeadline = String(f.headline || '').trim();
+      const headline = rawHeadline === PLACEHOLDER_RULE_NAME ? '' : rawHeadline;
+      const measuredText = String(f.measured_text || '').trim();
+      const parsedMsg = parseFindingMessageAndLocation(f);
+      let msgSummary = '';
+      if (headline && headline !== ruleName && measuredText) {
+        msgSummary = headline.includes(measuredText) ? headline : (headline + ' · ' + measuredText);
+      } else if (f.subject_zh && measuredText && (!headline || headline === ruleName)) {
+        const subjPart = f.target_zh ? (f.subject_zh + ' → ' + f.target_zh) : String(f.subject_zh);
+        msgSummary = subjPart + ' · ' + measuredText;
+      } else {
+        msgSummary = measuredText || headline || parsedMsg.summary || String(f.message || '').trim() || ruleName;
+      }
       const metaParts = [
         f.stage ? stageDisplayName(f.stage) : '',
-        f.net || '',
-        f.refdes || '',
+        parsedMsg.fileLoc || '',
+        f.subject_zh || '',
+        f.target_zh || '',
+        (f.net && (!f.subject_zh || !String(f.subject_zh).includes(String(f.net)))) ? f.net : '',
+        (f.refdes && (!f.subject_zh || !String(f.subject_zh).includes(String(f.refdes)))) ? f.refdes : '',
         f.layer ? formatLayerDisplay(f.layer) : '',
         coord,
       ].filter(Boolean).join(' · ');
@@ -511,14 +855,18 @@
         '<div class="so-finding-head">' +
           '<div class="so-finding-title">' +
             EDS.VerdictBadge(badgeLvl, { label: badgeLabel }) +
-            '<span class="so-finding-rule">' + escapeHtml(findingRuleName(f)) + '</span>' +
+            '<span class="so-finding-rule">' + escapeHtml(ruleName) + '</span>' +
+            (f.is_default_rule ? '<span class="so-verdict-chip">默认基础规则</span>' : '') +
             '<span class="so-finding-reason' + (blocking ? ' is-blocking' : '') + '" title="' + escapeHtml(reasonText) + '">' + escapeHtml(reasonText) + '</span>' +
           '</div>' +
           '<span class="so-finding-links">' +
+            (canCrossProbeFinding(f)
+              ? '<button type="button" class="btn btn-xs so-locate-btn" data-fid="' + escapeHtml(f._fid) + '">画布定位</button>'
+              : '') +
             '<button type="button" class="btn btn-xs so-jump-btn" data-fid="' + escapeHtml(f._fid) + '">' + escapeHtml(link.label) + '</button>' +
           '</span>' +
         '</div>' +
-        '<div class="so-finding-msg">' + escapeHtml(f.measured_text || f.headline || findingRuleName(f)) + '</div>' +
+        '<div class="so-finding-msg">' + escapeHtml(msgSummary) + '</div>' +
         (metaParts ? '<div class="so-finding-foot"><span class="so-finding-meta">' + escapeHtml(metaParts) + '</span></div>' : '') +
       '</div>';
     }
@@ -666,6 +1014,51 @@
       '</section>';
     }
 
+    const PIPELINE_FLOW_STEPS = [
+      { code: 'S0', name: '文件完整性', desc: '校验工程与板卡数据完整可读', optional: false },
+      { code: 'S1', name: 'BOM 与网表', desc: '核对器件清单与网络连接一致性', optional: false },
+      { code: 'S2', name: '版图变更对比', desc: '与基线版本比对新增/删除/改动', optional: false },
+      { code: 'S3', name: '物理指标检查', desc: '压降、温升、回流与阻抗阈值核验', optional: false },
+      { code: 'S4', name: '项目规则校验', desc: '几何/BOM 规则与默认禁布区、焊盘检查', optional: false },
+      { code: 'S5', name: '原生 DRC（可选）', desc: '汇总设计规则违例并输出签核结论', optional: true },
+    ];
+
+    function renderPipelineGuideCard(collapsible) {
+      const arrowSvg = '<span class="so-flow-arrow" aria-hidden="true">' +
+        '<svg viewBox="0 0 16 16"><path d="M3 8h10M9.5 4.5L13 8l-3.5 3.5"/></svg>' +
+        '</span>';
+      const nodesHtml = PIPELINE_FLOW_STEPS.map((step, idx) =>
+        '<div class="so-flow-node' + (step.optional ? ' is-optional' : '') + '">' +
+          '<div class="so-flow-node-top">' +
+            '<span class="so-flow-code">' + escapeHtml(step.code) + '</span>' +
+            '<span class="so-flow-opt">' + (step.optional ? '可选' : '必选') + '</span>' +
+          '</div>' +
+          '<div class="so-flow-name">' + escapeHtml(step.name) + '</div>' +
+          '<div class="so-flow-desc">' + escapeHtml(step.desc) + '</div>' +
+        '</div>' +
+        (idx < PIPELINE_FLOW_STEPS.length - 1 ? arrowSvg : '')
+      ).join('');
+
+      const cardHtml = '<div class="so-guide-card">' +
+        '<div class="so-guide-head">' +
+          '<h3 class="so-guide-title">什么是硬件签核（S0–S5 投板前综合检查）</h3>' +
+          '<span class="so-guide-tag">只读校验 · 不修改 PCB</span>' +
+        '</div>' +
+        '<p class="so-guide-desc">硬件签核是发版与打板前的自动化综合体检与质量检查：按顺序逐级校验文件完整性、BOM 与网表、版图改动、物理指标、项目规则与原生 DRC，自动区分「阻断项」与「警告项」，帮助在打样前拦住致命缺陷。</p>' +
+        '<div class="so-flow-track" role="list" aria-label="S0 至 S5 签核流水线流程图">' +
+          nodesHtml +
+        '</div>' +
+      '</div>';
+
+      if (collapsible) {
+        return '<details class="so-guide-details">' +
+          '<summary>流水线说明（S0–S5 硬件签核流程）</summary>' +
+          cardHtml +
+        '</details>';
+      }
+      return cardHtml;
+    }
+
     function renderLoadingState() {
       return '<div class="so-root">' +
         renderLiveProgressBanner() +
@@ -687,25 +1080,54 @@
       const prov = buildCiProvenance(report, ctx);
       const groups = collectFindings(report);
       const stageFindings = groups.all.filter((f) => String(f.stage || '') === sid);
+      const stageMetrics = stage.metrics && typeof stage.metrics === 'object' ? stage.metrics : {};
+      const isConstraintsStage = sid.includes('constraints');
+      let defaultRulesActive = false;
+      if (isConstraintsStage) {
+        if (stageMetrics.default_base_rules_active !== undefined) {
+          defaultRulesActive = Boolean(stageMetrics.default_base_rules_active);
+        } else if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && typeof ManifestRulesEditor.getManifest === 'function') {
+          const mf = ManifestRulesEditor.getManifest();
+          const koOn = !mf || !mf.constraints || mf.constraints.forbidden_keepout_overlap !== false;
+          const pcOn = !mf || !mf.gates || mf.gates.enable_padcheck !== false;
+          defaultRulesActive = koOn || pcOn;
+        } else {
+          defaultRulesActive = executed;
+        }
+      }
 
       const rawNote = String(stage.note || '').trim();
-      const humanNote = !executed && sid.includes('native_drc')
-        ? '当前未连接嘉立创 EDA 专业版画布，原生 DRC 阶段已跳过（可选阶段，不阻断签核）。'
-        : rawNote;
+      let humanNote = rawNote;
+      if (!executed && sid.includes('native_drc') && (!rawNote || !/[\u4e00-\u9fff]/.test(rawNote))) {
+        humanNote = '当前未连接嘉立创 EDA 专业版画布，原生 DRC 阶段已跳过（可选阶段，不阻断签核）。';
+      } else if (rawNote && !/[\u4e00-\u9fff]/.test(rawNote)) {
+        if (rawNote.toLowerCase().includes('integrity parse failed')) {
+          humanNote = '因板文件完整性解析未通过，本阶段已跳过。';
+        } else {
+          humanNote = '';
+        }
+      }
 
       const headHtml =
         '<div class="so-verdict-top">' +
           EDS.VerdictBadge(verdictLvl, { label: !executed ? '未执行' : undefined }) +
           '<span class="eds-stage-req' + (required ? ' is-required' : '') + '">' + (required ? '必选阶段' : '可选阶段') + '</span>' +
+          (isConstraintsStage && defaultRulesActive ? '<span class="so-verdict-chip">默认基础规则已启用</span>' : '') +
         '</div>' +
         '<dl class="eds-ins-kv">' +
           '<dt>阶段</dt><dd>' + escapeHtml(stageDisplayName(stage)) + '</dd>' +
           '<dt>执行耗时</dt><dd class="mono">' + escapeHtml(formatMs(stage.duration_ms)) + '</dd>' +
           '<dt>发现数</dt><dd class="mono">' + stageFindings.length + ' 项</dd>' +
+          (isConstraintsStage
+            ? ('<dt>默认基础规则</dt><dd>' +
+                (defaultRulesActive
+                  ? '已启用（禁止侵入禁布区 + 焊盘与阻焊多边形检查；未自定义配置时仍自动保护）'
+                  : '已关闭（仅执行显式配置的几何与 BOM 规则）') +
+              '</dd>')
+            : '') +
           (humanNote ? '<dt>说明</dt><dd>' + escapeHtml(humanNote) + '</dd>' : '') +
         '</dl>';
 
-      const stageMetrics = stage.metrics && typeof stage.metrics === 'object' ? stage.metrics : {};
       const metricAtoms = [];
       const techEntries = [
         { label: 'stage_id', value: sid },
@@ -716,10 +1138,43 @@
       if (rawNote && rawNote !== humanNote) {
         techEntries.push({ label: 'raw_note', value: rawNote });
       }
+      const stageMetricLabels = {
+        low_ecn: '低风险变更',
+        medium_ecn: '中风险变更',
+        high_ecn: '高风险变更',
+        high_risk_changes: '高风险变更',
+        critical_ecn: '高风险变更',
+        layout_checks_count: '版图检查项数',
+        layout_findings_count: '版图发现数',
+        layout_skipped_count: '版图跳过项数',
+        layout_unwaived_count: '未豁免发现数',
+        constraint_violations: '项目规则违例',
+        padcheck_errors: '焊盘检查错误',
+        padcheck_warnings: '焊盘检查警告',
+        dfm_score: '制造预检得分',
+        dfm_errors: '制造预检错误',
+        dfm_warnings: '制造预检警告',
+        assertions_checked: '已检设计断言',
+        assertions_skipped: '跳过设计断言',
+        assertions_errors: '设计断言错误',
+        drc_errors: '原生 DRC 错误',
+        drc_warnings: '原生 DRC 警告',
+        collision_3d_errors: '3D 干涉错误',
+        collision_3d_warnings: '3D 干涉警告',
+        collision_3d_coverage_ratio: '3D 模型覆盖率',
+        parse_warnings_count: '解析告警数',
+        rails_scanned: '扫描电源轨数',
+        impedance_violations: '阻抗违例数',
+        return_path_delta: '跨分割增量',
+        traces: '走线段数',
+        vias: '过孔数',
+        pads: '焊盘数',
+      };
+      const seenMetricKeys = new Set();
       for (const key of Object.keys(stageMetrics)) {
         const val = stageMetrics[key];
-        if (key.includes('sha') || key.includes('hash')) {
-          techEntries.push({ label: key, value: String(val || '') });
+        if (key.includes('sha') || key.includes('hash') || typeof val === 'boolean') {
+          techEntries.push({ label: key, value: String(val != null ? val : '') });
           continue;
         }
         const num = edsNum(val);
@@ -727,10 +1182,20 @@
           if (val != null && val !== '') techEntries.push({ label: key, value: String(val) });
           continue;
         }
+        // Deduplicate high_risk_changes when high_ecn is already rendered in the same stage
+        if (key === 'high_risk_changes' && stageMetrics.high_ecn != null) continue;
         const spec = AppStore.getMetricSpec(key);
+        if (!stageMetricLabels[key] && !spec && /^[a-z0-9_]+$/i.test(key)) {
+          techEntries.push({ label: key, value: String(val) });
+          continue;
+        }
+        const rawLabel = stageMetricLabels[key] || (spec ? spec.label_zh : key);
+        const displayLabel = sanitizeSignoffCopy(rawLabel);
+        if (seenMetricKeys.has(displayLabel)) continue;
+        seenMetricKeys.add(displayLabel);
         metricAtoms.push(EDS.MetricAtom({
           metricKey: spec ? spec.key : undefined,
-          label: spec ? spec.label_zh : key,
+          label: displayLabel,
           unit: spec ? spec.unit : '',
           digits: spec && spec.digits != null ? spec.digits : (Number.isInteger(num) ? 0 : 2),
           kind: spec ? spec.kind : 'absolute',
@@ -752,6 +1217,9 @@
           '<button type="button" class="btn btn-xs" id="btnInsSoFilterStage">' +
             (ui.stageFilter === sid ? '显示全部阶段发现' : '仅筛选此阶段发现') +
           '</button>' +
+          (sid.includes('constraints')
+            ? '<button type="button" class="btn btn-xs btn-primary" id="btnInsSoEditConstraints">编辑项目规则</button>'
+            : '') +
           (sid.includes('physics')
             ? '<button type="button" class="btn btn-xs" id="btnInsSoOpenPhysics">前往物理空间</button>'
             : (sid.includes('diff')
@@ -777,18 +1245,36 @@
         prov.scope = 'net';
         prov.net = f.net;
       }
+      const ridStr = String(f.rule_id || '');
+      const ridUpper = ridStr.toUpperCase();
+      const isS4Finding = String(f.stage || '').includes('constraints')
+        || ridUpper.startsWith('CONSTRAINT_')
+        || ridUpper.startsWith('PADCHECK_')
+        || /^D\d{3}$/.test(ridUpper);
+      const ruleSpec = AppStore.getRuleSpec(f.rule_id);
+      const fixText = f.fix_hint || (ruleSpec && ruleSpec.fix_hint) || '';
+      const whyText = f.why || (ruleSpec && ruleSpec.why) || '';
+      const parsedInsMsg = parseFindingMessageAndLocation(f);
+      const rawInsHeadline = String(f.headline || '').trim();
+      const insHeadline = (rawInsHeadline && rawInsHeadline !== PLACEHOLDER_RULE_NAME)
+        ? rawInsHeadline
+        : (parsedInsMsg.summary || String(f.message || '').trim() || findingRuleName(f));
 
       const headHtml =
         '<div class="so-verdict-top">' +
           EDS.VerdictBadge(badgeLvl, { label: badgeLabel }) +
           '<strong class="mono">' + escapeHtml(findingRuleName(f)) + '</strong>' +
+          (f.is_default_rule ? '<span class="so-verdict-chip">默认基础规则</span>' : '') +
         '</div>' +
         '<div class="so-ins-reason-box' + (f._waived ? ' is-waived' : (blocking ? ' is-blocking' : '')) + '">' +
           escapeHtml(reasonText) +
         '</div>' +
-        '<div style="color:var(--text-primary);">' + escapeHtml(f.headline || findingRuleName(f)) + '</div>' +
-        (f.fix_hint ? '<div class="cell-fix">' + escapeHtml(f.fix_hint) + '</div>' : '') +
-        (f.why ? '<details><summary>为什么</summary>' + escapeHtml(f.why) + '</details>' : '');
+        '<div style="color:var(--text-primary);font-weight:var(--fw-strong);word-break:break-word;">' + escapeHtml(insHeadline) + '</div>' +
+        (f.measured_text ? '<div class="mono" style="font-size:var(--fs-meta);color:var(--text-secondary);margin-top:var(--sp-1);">' + escapeHtml(f.measured_text) + '</div>' : '') +
+        (fixText ? '<div class="cell-fix" style="margin-top:var(--sp-1);">' + escapeHtml(fixText) + '</div>' : '') +
+        (whyText
+          ? '<details' + ((blocking || isS4Finding) ? ' open' : '') + ' style="margin-top:var(--sp-1);"><summary style="cursor:pointer;font-weight:var(--fw-strong);color:var(--text-secondary);">为什么会报此项</summary><div style="margin-top:var(--sp-1);color:var(--text-secondary);line-height:var(--lh-body);">' + escapeHtml(whyText) + '</div></details>'
+          : '');
 
       // Measured vs Limit as MetricAtoms
       const mSpec = inferMetricSpecForFinding(f);
@@ -798,20 +1284,33 @@
       if (hasMeasured || hasLimit) {
         const mNum = edsNum(f.measured);
         const lNum = edsNum(f.limit);
+        const limitLabel = f.limit_op === 'min'
+          ? '要求下限（≥）'
+          : (f.limit_op === 'max'
+              ? '允许上限（≤）'
+              : (f.limit_op === 'zero' ? '允许重叠（= 0）' : '判定线'));
+        let measuredDisplay = mNum == null ? String(f.measured != null ? f.measured : '—') : undefined;
+        if (ridUpper === 'CONSTRAINT_KEEPOUT_OVERLAP' && mNum != null) {
+          if (mNum > 0 && mNum < 0.01) {
+            measuredDisplay = '< 0.01';
+          } else if (mNum === 0) {
+            measuredDisplay = '擦边 < 0.01';
+          }
+        }
         const measuredAtom = EDS.MetricAtom({
           metricKey: mSpec.key || undefined,
           label: mSpec.label + '（实测）',
-          unit: mNum != null ? mSpec.unit : '',
+          unit: (mNum != null || ridUpper === 'CONSTRAINT_KEEPOUT_OVERLAP') ? mSpec.unit : '',
           digits: mSpec.digits,
           kind: mSpec.kind,
           value: mNum,
-          displayValue: mNum == null ? String(f.measured != null ? f.measured : '—') : undefined,
+          displayValue: measuredDisplay,
           severity: blocking ? 'fail' : (f._waived ? undefined : 'warn'),
           provenance: prov,
           compact: true,
         });
         const limitAtom = EDS.MetricAtom({
-          label: '判定线',
+          label: limitLabel,
           unit: lNum != null ? mSpec.unit : '',
           digits: mSpec.digits,
           value: lNum,
@@ -819,7 +1318,7 @@
           provenance: prov,
           compact: true,
         });
-        metricsSection = EDS.InspectorSection('实测值与门禁阈值',
+        metricsSection = EDS.InspectorSection('实测值与检查阈值',
           '<div class="so-ins-pair">' + measuredAtom + limitAtom + '</div>'
         );
       }
@@ -829,6 +1328,10 @@
         : '—';
       const locHtml = '<dl class="eds-ins-kv">' +
         '<dt>所属阶段</dt><dd>' + escapeHtml(stageDisplayName(f.stage || '')) + '</dd>' +
+        (parsedInsMsg.fileLoc ? '<dt>文件位置</dt><dd class="mono">' + escapeHtml(parsedInsMsg.fileLoc) + '</dd>' : '') +
+        (f.subject_zh ? '<dt>违规对象</dt><dd>' + escapeHtml(f.subject_zh) + '</dd>' : '') +
+        (f.target_zh ? '<dt>受限区域</dt><dd>' + escapeHtml(f.target_zh) + '</dd>' : '') +
+        (f.rule_source_zh ? '<dt>规则来源</dt><dd>' + escapeHtml(f.rule_source_zh) + '</dd>' : '') +
         (f.net ? '<dt>网络</dt><dd class="mono">' + escapeHtml(f.net) + '</dd>' : '') +
         (f.refdes ? '<dt>位号</dt><dd class="mono">' + escapeHtml(f.refdes) + '</dd>' : '') +
         (f.layer ? '<dt>铜层</dt><dd>' + escapeHtml(formatLayerDisplay(f.layer)) + '</dd>' : '') +
@@ -849,9 +1352,18 @@
       }
 
       const link = getFindingDeepLink(f);
-      const actionsHtml = EDS.InspectorSection('跨空间定位',
+      const actionsHtml = EDS.InspectorSection('跨空间定位与豁免',
         '<div class="eds-ins-actions">' +
-          '<button type="button" class="btn btn-xs btn-primary" id="btnInsSoJump">' + escapeHtml(link.label) + '</button>' +
+          (canCrossProbeFinding(f)
+            ? '<button type="button" class="btn btn-xs btn-primary" id="btnInsSoLocateEda">画布交叉定位</button>'
+            : '') +
+          '<button type="button" class="btn btn-xs' + (canCrossProbeFinding(f) ? '' : ' btn-primary') + '" id="btnInsSoJump">' + escapeHtml(link.label) + '</button>' +
+          (isS4Finding
+            ? '<button type="button" class="btn btn-xs" id="btnInsSoEditRuleFromFinding">修改此项规则…</button>'
+            : '') +
+          (!f._waived && f.rule_id
+            ? '<button type="button" class="btn btn-xs" id="btnInsSoWaiveFinding">豁免此项…</button>'
+            : '') +
         '</div>'
       );
 
@@ -864,6 +1376,8 @@
         { label: 'blocking_reason', value: f.blocking_reason || '' },
         { label: 'measured_raw', value: f.measured != null ? String(f.measured) : '' },
         { label: 'limit_raw', value: f.limit != null ? String(f.limit) : '' },
+        { label: 'limit_op', value: f.limit_op || '' },
+        { label: 'unit', value: f.unit || '' },
         { label: 'conditions_hash', value: (report && report.conditions_hash) || '' },
       ]);
 
@@ -885,7 +1399,7 @@
       const prov = buildCiProvenance(report, ctx);
       const summaryKv = '<dl class="eds-ins-kv">' +
         '<dt>签核等级</dt><dd>' + EDS.VerdictBadge(signoff.level) + '</dd>' +
-        '<dt>流水线目标</dt><dd class="mono">' + escapeHtml(report.target || '—') + '</dd>' +
+        '<dt>流水线目标</dt><dd class="mono">' + escapeHtml(checkTargetLabel(report.target || state.vcs.ciTarget)) + '</dd>' +
         '<dt>已执行阶段</dt><dd class="mono">' + signoff.stagesExecuted + ' / ' + signoff.stagesTotal + '</dd>' +
         '<dt>阻断策略</dt><dd class="mono">' + escapeHtml(signoff.blockingPolicy) + '</dd>' +
         '<dt>总耗时</dt><dd class="mono">' + escapeHtml(formatMs(report.duration_ms)) + '</dd>' +
@@ -939,8 +1453,20 @@
       }
     });
 
+    if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.registerHandler === 'function') {
+      EpConfigBus.registerHandler('signoff', ['manifest', 'design_rules', 'layout_limits', 'power_intent'], () => {
+        Router.updateToolbar();
+        const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
+        if (hasBoard && state.vcs.ciReport && !state.vcs.ciBusy) {
+          vcsRunCiPipeline({ target: state.vcs.ciTarget || 'tapeout-signoff' });
+        } else if (Router.current() === 'signoff') {
+          Router.refreshActive();
+        }
+      });
+    }
+
     Router.register('signoff', {
-      title: '签核门禁',
+      title: '硬件签核',
       getSubtitle(ctx) {
         const rep = state.vcs.ciReport;
         if (!rep) {
@@ -1015,7 +1541,7 @@
         const rep = state.vcs.ciReport;
         const hasEmitters = Boolean(state.vcs.ciEmitters);
         const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
-        const targetOptsHtml = TARGET_OPTIONS.map((o) =>
+        const targetOptsHtml = getDynamicTargetOptions().map((o) =>
           '<option value="' + escapeHtml(o.value) + '"' + (state.vcs.ciTarget === o.value ? ' selected' : '') + '>' + escapeHtml(o.label) + '</option>'
         ).join('');
 
@@ -1023,6 +1549,8 @@
           '<select id="soTargetSelect" class="so-target-select" aria-label="签核流水线目标"' + (state.vcs.ciBusy ? ' disabled' : '') + '>' +
             targetOptsHtml +
           '</select>' +
+          '<button type="button" class="btn btn-xs" id="btnSoCollision3d"' + (ui.collision3dBusy ? ' disabled' : '') + '>' + (ui.collision3dBusy ? '3D 核验中…' : '3D 实体干涉核验') + '</button>' +
+          '<button type="button" class="btn btn-xs" id="btnSoEditRules">编辑项目规则</button>' +
           (rep
             ? '<button type="button" class="btn btn-xs" id="btnSoRerun"' + (state.vcs.ciBusy || !hasBoard ? ' disabled' : '') + '>重新签核</button>'
             : '') +
@@ -1044,6 +1572,18 @@
           sel.addEventListener('change', () => {
             state.vcs.ciTarget = sel.value;
             Router.updateToolbar();
+          });
+        }
+        const btnCollision3d = slotEl.querySelector('#btnSoCollision3d');
+        if (btnCollision3d) {
+          btnCollision3d.addEventListener('click', () => {
+            runCollision3DCheck();
+          });
+        }
+        const btnEditRules = slotEl.querySelector('#btnSoEditRules');
+        if (btnEditRules) {
+          btnEditRules.addEventListener('click', () => {
+            if (typeof openDesignRulesModal === 'function') openDesignRulesModal('mf_constraints');
           });
         }
         const btnRerun = slotEl.querySelector('#btnSoRerun');
@@ -1119,12 +1659,14 @@
             EDS.EmptyState({
               title: hasBoard ? '尚未运行硬件签核' : '请先连接工程与板文件',
               description: hasBoard
-                ? '点击右上角「运行签核」执行只读 S0–S5 流水线（完整性、BOM/网表、语义 Diff、物理签核、约束与可选原生 DRC）。'
-                : '在顶部上下文栏点击「连接工程…」，指定工程目录与板文件后即可运行签核门禁。',
+                ? '点击右上角「运行签核」执行只读 S0–S5 流水线（完整性、BOM/网表、版图变更对比、物理指标、项目规则校验与可选原生 DRC）。'
+                : '在顶部上下文栏点击「连接工程…」，指定工程目录与板文件后即可运行硬件签核。',
               actionHtml: hasBoard
                 ? '<button type="button" class="btn btn-primary" id="btnSoEmptyRun">运行签核</button>'
                 : '<button type="button" class="btn btn-primary" id="btnSoEmptyConnect">连接工程…</button>',
             }) +
+            renderCollision3DSection() +
+            renderPipelineGuideCard(false) +
             renderTemplatesDrawer() +
           '</div>';
 
@@ -1132,6 +1674,7 @@
           if (btnRun) btnRun.addEventListener('click', () => vcsRunCiPipeline({ target: state.vcs.ciTarget || 'tapeout-signoff' }));
           const btnConn = panel.querySelector('#btnSoEmptyConnect');
           if (btnConn) btnConn.addEventListener('click', () => EDS.openConnectWizard());
+          bindCollision3DEvents(panel);
           bindTemplateDrawerEvents(panel);
           return;
         }
@@ -1162,7 +1705,9 @@
           liveProgressHtml +
           '<div class="' + (state.vcs.ciBusy ? 'so-prev-report-dimmed' : '') + '">' +
             renderVerdictBanner(rep, signoff, groups) +
+            renderPipelineGuideCard(true) +
             renderStagePipeline(stages, sel) +
+            renderCollision3DSection() +
             renderReportMetricsStrip(rep, ctx) +
             renderFindingsSection(rep, groups, sel) +
             renderTemplatesDrawer() +
@@ -1215,14 +1760,26 @@
             panel.querySelectorAll('.so-stage-grid .eds-stage-card').forEach((c) => c.classList.remove('selected'));
           };
           row.addEventListener('click', (ev) => {
-            if (ev.target && ev.target.closest('.so-jump-btn')) return;
+            if (ev.target && ev.target.closest('.so-jump-btn, .so-locate-btn')) return;
             pick();
+          });
+          row.addEventListener('dblclick', () => {
+            if (canCrossProbeFinding(finding)) locateSignoffFindingInEda(finding);
           });
           row.addEventListener('keydown', (ev) => {
             if (ev.key === 'Enter' || ev.key === ' ') {
               ev.preventDefault();
               pick();
             }
+          });
+        });
+
+        panel.querySelectorAll('.so-locate-btn[data-fid]').forEach((btn) => {
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            const fid = btn.getAttribute('data-fid');
+            const finding = groups.all.find((f) => f._fid === fid);
+            if (finding) locateSignoffFindingInEda(finding);
           });
         });
 
@@ -1235,6 +1792,7 @@
           });
         });
 
+        bindCollision3DEvents(panel);
         bindTemplateDrawerEvents(panel);
       },
       renderInspector(sel, ctx) {
@@ -1249,9 +1807,47 @@
         return renderDefaultSignoffInspector(rep, signoff, ctx);
       },
       bindInspector(body, sel) {
+        const btnLocateEda = body.querySelector('#btnInsSoLocateEda');
+        if (btnLocateEda && sel && sel.item) {
+          btnLocateEda.addEventListener('click', () => locateSignoffFindingInEda(sel.item));
+        }
         const btnJump = body.querySelector('#btnInsSoJump');
         if (btnJump && sel && sel.item) {
           btnJump.addEventListener('click', () => navigateToFinding(sel.item));
+        }
+        const btnWaive = body.querySelector('#btnInsSoWaiveFinding');
+        if (btnWaive && sel && sel.item) {
+          btnWaive.addEventListener('click', () => {
+            const f = sel.item;
+            if (typeof openDesignRulesModal === 'function') {
+              openDesignRulesModal('mf_waivers', {
+                prefillWaiver: {
+                  rule_id: f.rule_id || '',
+                  scope: f.net || f.refdes || '*',
+                  reason: '',
+                },
+              });
+            }
+          });
+        }
+        const btnEditRule = body.querySelector('#btnInsSoEditRuleFromFinding');
+        if (btnEditRule && sel && sel.item) {
+          btnEditRule.addEventListener('click', () => {
+            const rid = String((sel.item && sel.item.rule_id) || '');
+            if (typeof openDesignRulesModal === 'function') {
+              if (/^(?:PADCHECK_|GATE_|D\d{3})/.test(rid)) {
+                openDesignRulesModal('mf_gates');
+              } else {
+                openDesignRulesModal('mf_constraints');
+              }
+            }
+          });
+        }
+        const btnEditC = body.querySelector('#btnInsSoEditConstraints');
+        if (btnEditC) {
+          btnEditC.addEventListener('click', () => {
+            if (typeof openDesignRulesModal === 'function') openDesignRulesModal('mf_constraints');
+          });
         }
         const btnFilter = body.querySelector('#btnInsSoFilterStage');
         if (btnFilter && sel && sel.kind === 'stage') {
@@ -1284,7 +1880,7 @@
         btnCopy.addEventListener('click', async () => {
           const txt = state.vcs.ciTemplates && state.vcs.ciTemplates.manifest_yaml;
           if (!txt) return;
-          const ok = await copyTextToClipboard(txt);
+          const ok = await copyTextToClipboard(txt, { format: 'yaml', source: 'ci_template_manifest' });
           showBanner(ok ? '已复制 eprjphys.yaml 模板内容。' : '复制失败。', ok ? 'ok' : 'warn');
         });
       }

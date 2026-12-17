@@ -17,6 +17,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .ota_registry import get_ota_domain
+
 # ---------------------------------------------------------------------------
 # Public dataclass
 # ---------------------------------------------------------------------------
@@ -114,6 +116,30 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         source_note="TI DCK (SC-70 / SOT-323/353/363) JEDEC 2s2p typical (SPRA953)",
     ),
     PackageThermalTemplate(
+        package_family="SOT-563",
+        aliases=("SOT563", "SOT-563-6", "SOT-583", "SOT-583-8", "SOT583", "DRL", "DRL-6"),
+        theta_jb_c_per_w=80.0,
+        theta_jc_top_c_per_w=130.0,
+        theta_ja_ref_c_per_w=235.0,
+        body_size_mm=(1.6, 1.2),
+        has_exposed_pad=False,
+        epad_ratio=0.0,
+        default_tj_max_c=125.0,
+        source_note="TI DRL / Nexperia SOT-563 & SOT-583 JEDEC 2s2p typical (JESD51-8)",
+    ),
+    PackageThermalTemplate(
+        package_family="USIP-8",
+        aliases=("uSiP-8", "uSIP-8", "USIP8", "SIL-8", "SIL"),
+        theta_jb_c_per_w=14.4,
+        theta_jc_top_c_per_w=9.4,
+        theta_ja_ref_c_per_w=58.2,
+        body_size_mm=(3.0, 2.8),
+        has_exposed_pad=True,
+        epad_ratio=0.38,
+        default_tj_max_c=125.0,
+        source_note="TI TPS82130SILR (uSiP-8 / SIL) JEDEC 2s2p datasheet (SLVSBH9)",
+    ),
+    PackageThermalTemplate(
         package_family="SOT-89",
         aliases=("SOT-89-3", "SOT89", "TO-243", "TO-243AA", "SC-62", "PK"),
         theta_jb_c_per_w=22.0,
@@ -197,6 +223,28 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         source_note="TI DDA (HSOIC-8 / ESOP-8 PowerPAD) JEDEC 2s2p typical (SPRA953)",
     ),
     PackageThermalTemplate(
+        package_family="ESSOP-10",
+        aliases=(
+            "ESOP-10",
+            "ESOP10",
+            "ESSOP10",
+            "SOP-10-EP",
+            "SOIC-10-EP",
+            "MSOP-10-EP",
+            "EMSOP-10",
+            "HVSSOP-10",
+            "DGS-10-EP",
+        ),
+        theta_jb_c_per_w=18.0,
+        theta_jc_top_c_per_w=48.0,
+        theta_ja_ref_c_per_w=46.0,
+        body_size_mm=(4.9, 3.9),
+        has_exposed_pad=True,
+        epad_ratio=0.36,
+        default_tj_max_c=150.0,
+        source_note="JEDEC MS-012 / TI PowerPAD 10-pin EP (ESSOP-10 / MSOP-10-EP) 2s2p typical",
+    ),
+    PackageThermalTemplate(
         package_family="MSOP-8",
         aliases=("MSOP8", "VSSOP-8", "MiniSO-8", "uMAX-8", "DGK", "DGK-8", "TSSOP-8"),
         theta_jb_c_per_w=82.0,
@@ -254,6 +302,26 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         source_note="TI PWP (HTSSOP-20 / TSSOP-20-EP PowerPAD) JEDEC 2s2p typical (SPRA953)",
     ),
     # ---- QFN / DFN with EPAD ----
+    PackageThermalTemplate(
+        package_family="QFN-14-EP",
+        aliases=(
+            "MLP-14",
+            "MLP14",
+            "QFN-14",
+            "QFN14",
+            "WQFN-14",
+            "VQFN-14",
+            "QFN-2.5x2.5-EP",
+        ),
+        theta_jb_c_per_w=22.0,
+        theta_jc_top_c_per_w=58.0,
+        theta_ja_ref_c_per_w=62.0,
+        body_size_mm=(2.5, 2.5),
+        has_exposed_pad=True,
+        epad_ratio=0.30,
+        default_tj_max_c=125.0,
+        source_note="onsemi WQFN14/MLP-14 (Case 510BR) / TI 2.5x2.5mm QFN-EP JEDEC 2s2p typical",
+    ),
     PackageThermalTemplate(
         package_family="QFN-3x3-EP",
         aliases=(
@@ -347,6 +415,12 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         aliases=(
             "DFN-3x3",
             "DFN3x3",
+            "DFN-8",
+            "DFN8",
+            "DFN-8-EP",
+            "TDFN-8",
+            "TDFN8",
+            "TDFN-8-EP",
             "DFN-8-3x3",
             "DFN-10-3x3",
             "WSON-8",
@@ -362,18 +436,21 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         has_exposed_pad=True,
         epad_ratio=0.44,
         default_tj_max_c=150.0,
-        source_note="TI DRB (WSON-8 3x3mm) / Vishay PowerPAK 1212-8 JEDEC 2s2p typical",
+        source_note="TI DRB (WSON-8 3x3mm) / TDFN-8 EP / Vishay PowerPAK 1212-8 JEDEC 2s2p typical",
     ),
     PackageThermalTemplate(
         package_family="DFN-5x6-EP",
         aliases=(
             "DFN-5x6",
             "DFN5x6",
+            "PDFN-8",
+            "PDFN8",
             "PDFN-5x6",
             "PDFN5x6",
             "PowerPAK-SO-8",
             "SO-8FL",
             "TDSON-8",
+            "TDSON-8-EP",
             "PG-TDSON-8",
             "LFPAK56",
             "DFN-8-5x6",
@@ -386,6 +463,67 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         epad_ratio=0.58,
         default_tj_max_c=150.0,
         source_note="Infineon TDSON-8 / Vishay PowerPAK SO-8 (DFN-5x6 MOSFET) JEDEC 2s2p typical",
+    ),
+    # ---- LGA / WLCSP ----
+    PackageThermalTemplate(
+        package_family="LGA-14",
+        aliases=("LGA14", "LGA-12", "LGA-14L"),
+        theta_jb_c_per_w=45.0,
+        theta_jc_top_c_per_w=65.0,
+        theta_ja_ref_c_per_w=115.0,
+        body_size_mm=(3.0, 2.5),
+        has_exposed_pad=False,
+        epad_ratio=0.0,
+        default_tj_max_c=125.0,
+        source_note="Bosch / ST LGA-14 (3.0x2.5mm IMU/sensor) JEDEC 2s2p typical (JESD51-8)",
+    ),
+    PackageThermalTemplate(
+        package_family="LGA-16",
+        aliases=("LGA16", "LGA-16L", "LGA-20", "LGA-24"),
+        theta_jb_c_per_w=34.0,
+        theta_jc_top_c_per_w=52.0,
+        theta_ja_ref_c_per_w=88.0,
+        body_size_mm=(4.0, 4.0),
+        has_exposed_pad=False,
+        epad_ratio=0.0,
+        default_tj_max_c=125.0,
+        source_note="ST / Bosch LGA-16 (4.0x4.0mm sensor/RF) JEDEC 2s2p typical (JESD51-8)",
+    ),
+    PackageThermalTemplate(
+        package_family="WLCSP-9",
+        aliases=("WLCSP9", "WLCSP-12", "DSBGA-9", "DSBGA-12", "CSP-9"),
+        theta_jb_c_per_w=38.0,
+        theta_jc_top_c_per_w=1.5,
+        theta_ja_ref_c_per_w=95.0,
+        body_size_mm=(1.4, 1.4),
+        has_exposed_pad=False,
+        epad_ratio=0.0,
+        default_tj_max_c=125.0,
+        source_note="TI DSBGA/WLCSP-9 (1.4x1.4mm, bare-die top) JEDEC 2s2p typical (SPRA953)",
+    ),
+    PackageThermalTemplate(
+        package_family="WLCSP-20",
+        aliases=("WLCSP20", "WLCSP-16", "WLCSP-25", "DSBGA-16", "DSBGA-20", "DSBGA-25", "CSP-20"),
+        theta_jb_c_per_w=24.0,
+        theta_jc_top_c_per_w=1.2,
+        theta_ja_ref_c_per_w=68.0,
+        body_size_mm=(2.0, 1.6),
+        has_exposed_pad=False,
+        epad_ratio=0.0,
+        default_tj_max_c=125.0,
+        source_note="TI DSBGA/WLCSP-20 (2.0x1.6mm, bare-die top) JEDEC 2s2p typical (SPRA953)",
+    ),
+    PackageThermalTemplate(
+        package_family="WLCSP-36",
+        aliases=("WLCSP36", "WLCSP-30", "WLCSP-42", "DSBGA-36", "CSP-36"),
+        theta_jb_c_per_w=16.0,
+        theta_jc_top_c_per_w=1.0,
+        theta_ja_ref_c_per_w=48.0,
+        body_size_mm=(2.8, 2.8),
+        has_exposed_pad=False,
+        epad_ratio=0.0,
+        default_tj_max_c=125.0,
+        source_note="TI / ST WLCSP-36 (2.8x2.8mm, bare-die top) JEDEC 2s2p typical (SPRA953)",
     ),
     # ---- Power Tabs ----
     PackageThermalTemplate(
@@ -539,6 +677,108 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         default_tj_max_c=125.0,
         source_note="JEDEC MO-275 / SoC BGA-256 (14x14mm) 2s2p typical",
     ),
+    PackageThermalTemplate(
+        package_family="FBGA-315",
+        aliases=(
+            "LPDDR5-315",
+            "LPDDR5-315BALL",
+            "LPDDR4-200",
+            "LPDDR4X-200",
+            "FBGA-200",
+            "FBGA-315",
+            "BGA-315",
+            "TFBGA-315",
+        ),
+        theta_jb_c_per_w=11.5,
+        theta_jc_top_c_per_w=6.0,
+        theta_ja_ref_c_per_w=28.0,
+        body_size_mm=(15.0, 12.4),
+        has_exposed_pad=False,
+        epad_ratio=0.0,
+        default_tj_max_c=105.0,
+        source_note="JEDEC MO-275 / Micron & Samsung LPDDR5 315-ball FBGA (15x12.4mm) 2s2p typical",
+    ),
+    PackageThermalTemplate(
+        package_family="FCBGA-676",
+        aliases=(
+            "FFG-676",
+            "FFG676",
+            "FCBGA-676",
+            "FCBGA-1088",
+            "FCCSP-698",
+            "BGA-676",
+            "BGA-1088",
+        ),
+        theta_jb_c_per_w=5.5,
+        theta_jc_top_c_per_w=1.5,
+        theta_ja_ref_c_per_w=14.5,
+        body_size_mm=(23.0, 23.0),
+        has_exposed_pad=False,
+        epad_ratio=0.0,
+        default_tj_max_c=125.0,
+        source_note="Xilinx UG475 (FFG-676) / RK3588 FCBGA-1088 (23x23mm) JEDEC 2s2p typical",
+    ),
+    # ---- Through-hole DIP & Isolated Modules / Wide-body Optocouplers ----
+    PackageThermalTemplate(
+        package_family="DIP-8",
+        aliases=("DIP8", "PDIP-8", "PDIP8", "CDIP-8", "DIP-8P"),
+        theta_jb_c_per_w=55.0,
+        theta_jc_top_c_per_w=45.0,
+        theta_ja_ref_c_per_w=100.0,
+        body_size_mm=(9.5, 6.4),
+        has_exposed_pad=False,
+        epad_ratio=0.0,
+        default_tj_max_c=125.0,
+        source_note="TI P (PDIP-8, JEDEC MS-001) JEDEC 2s2p typical (SPRA953)",
+    ),
+    PackageThermalTemplate(
+        package_family="DIP-16",
+        aliases=("DIP16", "PDIP-16", "PDIP16", "DIP-14", "PDIP-14", "DIP-16P", "DIP-18", "DIP-20"),
+        theta_jb_c_per_w=42.0,
+        theta_jc_top_c_per_w=34.0,
+        theta_ja_ref_c_per_w=78.0,
+        body_size_mm=(19.3, 6.4),
+        has_exposed_pad=False,
+        epad_ratio=0.0,
+        default_tj_max_c=125.0,
+        source_note="TI N (PDIP-16, JEDEC MS-001) JEDEC 2s2p typical (SPRA953)",
+    ),
+    PackageThermalTemplate(
+        package_family="DIP-40",
+        aliases=("DIP40", "PDIP-40", "PDIP40", "DIP-40P", "DIP-28", "PDIP-28"),
+        theta_jb_c_per_w=26.0,
+        theta_jc_top_c_per_w=20.0,
+        theta_ja_ref_c_per_w=52.0,
+        body_size_mm=(52.0, 13.7),
+        has_exposed_pad=False,
+        epad_ratio=0.0,
+        default_tj_max_c=125.0,
+        source_note="JEDEC MS-011 / STC89C52RC PDIP-40 (52x13.7mm) typical",
+    ),
+    PackageThermalTemplate(
+        package_family="SMD-8",
+        aliases=("SMD8", "SMD-8P", "SOP-8W", "SOIC-8W", "DIP-8-SMD"),
+        theta_jb_c_per_w=48.0,
+        theta_jc_top_c_per_w=52.0,
+        theta_ja_ref_c_per_w=95.0,
+        body_size_mm=(9.8, 6.6),
+        has_exposed_pad=False,
+        epad_ratio=0.0,
+        default_tj_max_c=125.0,
+        source_note="Broadcom / Toshiba wide-body SMD-8 optocoupler/isolator (9.8x6.6mm) typical",
+    ),
+    PackageThermalTemplate(
+        package_family="PWRM-TH",
+        aliases=("SIP-4", "SIP4", "SIP-4P", "PWRM-TH-4P", "PWRM-SMD"),
+        theta_jb_c_per_w=35.0,
+        theta_jc_top_c_per_w=25.0,
+        theta_ja_ref_c_per_w=65.0,
+        body_size_mm=(19.6, 6.0),
+        has_exposed_pad=False,
+        epad_ratio=0.0,
+        default_tj_max_c=105.0,
+        source_note="Mornsun B0505S/F0505S/F2403S-1WR3 SIP-4 & SMD isolated power module typical",
+    ),
 )
 
 PACKAGE_TEMPLATES: dict[str, PackageThermalTemplate] = {
@@ -563,6 +803,32 @@ for _tpl in _PACKAGE_TEMPLATES:
 # ---------------------------------------------------------------------------
 
 
+def _ota_templates() -> tuple[dict[str, PackageThermalTemplate], dict[str, PackageThermalTemplate]]:
+    ota_raw = get_ota_domain("thermal_packages").get("templates")
+    if not ota_raw:
+        return {}, {}
+    by_fam: dict[str, PackageThermalTemplate] = {}
+    index: dict[str, PackageThermalTemplate] = {}
+    for _fam, spec in ota_raw.items():
+        tpl = PackageThermalTemplate(
+            package_family=spec["package_family"],
+            aliases=tuple(spec.get("aliases", ())),
+            theta_jb_c_per_w=spec["theta_jb_c_per_w"],
+            theta_jc_top_c_per_w=spec["theta_jc_top_c_per_w"],
+            theta_ja_ref_c_per_w=spec["theta_ja_ref_c_per_w"],
+            body_size_mm=(spec["body_size_mm"][0], spec["body_size_mm"][1]),
+            has_exposed_pad=bool(spec.get("has_exposed_pad", False)),
+            epad_ratio=spec.get("epad_ratio", 0.0),
+            default_tj_max_c=spec.get("default_tj_max_c", 125.0),
+            source_note=spec.get("source_note", "OTA thermal package template"),
+        )
+        by_fam[tpl.package_family] = tpl
+        index[_normalize_key(tpl.package_family)] = tpl
+        for alias in tpl.aliases:
+            index[_normalize_key(alias)] = tpl
+    return by_fam, index
+
+
 def get_package_template(family: str) -> PackageThermalTemplate:
     """Return the ``PackageThermalTemplate`` for a canonical family or alias.
 
@@ -570,6 +836,9 @@ def get_package_template(family: str) -> PackageThermalTemplate:
     Raises ``KeyError`` if no template matches ``family``.
     """
     key = _normalize_key(family)
+    _, ota_index = _ota_templates()
+    if key in ota_index:
+        return ota_index[key]
     if key in _LOOKUP_INDEX:
         return _LOOKUP_INDEX[key]
     available = ", ".join(tpl.package_family for tpl in _PACKAGE_TEMPLATES)
@@ -578,9 +847,12 @@ def get_package_template(family: str) -> PackageThermalTemplate:
 
 def list_package_templates(*, has_exposed_pad: bool | None = None) -> list[PackageThermalTemplate]:
     """Return all registered package thermal templates, optionally filtered by EPAD presence."""
+    ota_by_fam, _ = _ota_templates()
+    merged = {**PACKAGE_TEMPLATES, **ota_by_fam} if ota_by_fam else PACKAGE_TEMPLATES
+    templates = list(merged.values())
     if has_exposed_pad is None:
-        return list(_PACKAGE_TEMPLATES)
-    return [tpl for tpl in _PACKAGE_TEMPLATES if tpl.has_exposed_pad is has_exposed_pad]
+        return templates
+    return [tpl for tpl in templates if tpl.has_exposed_pad is has_exposed_pad]
 
 
 # ---------------------------------------------------------------------------
@@ -606,6 +878,7 @@ _TO220_RE = re.compile(r"(?<![A-Z0-9])TO[-_]?220(?:AB|FP)?(?:[-_]\d+)?(?![A-Z0-9
 
 _SOT223_RE = re.compile(r"(?<![A-Z0-9])(?:SOT[-_]?223|TO[-_]?261)(?![A-Z0-9])", re.I)
 _SOT89_RE = re.compile(r"(?<![A-Z0-9])(?:SOT[-_]?89|TO[-_]?243|SC[-_]?62)(?![A-Z0-9])", re.I)
+_SOT563_RE = re.compile(r"(?<![A-Z0-9])SOT[-_]?(?:563|583)(?:[-_]\d+)?(?![A-Z0-9])", re.I)
 _SC70_RE = re.compile(
     r"(?<![A-Z0-9])(?:SC[-_]?70|SOT[-_]?323|SOT[-_]?353|SOT[-_]?363)(?![A-Z0-9])",
     re.I,
@@ -616,6 +889,10 @@ _SOT23_RE = re.compile(
     r"(?:[-_]?(\d+)(?:L)?)?(?![A-Z0-9])",
     re.I,
 )
+_USIP_RE = re.compile(r"(?<![A-Z0-9])USIP(?:[-_]?\d+)?(?![A-Z0-9])", re.I)
+_PWRM_RE = re.compile(r"(?<![A-Z0-9])(?:PWRM[-_]?(?:TH|SMD)|SIP[-_]?[4-7]P?)(?![A-Z0-9])", re.I)
+_SMD_OPTO_RE = re.compile(r"^SMD[-_]?(?:6|8)P?(?![A-Z0-9])", re.I)
+_DIP_RE = re.compile(r"(?<![A-Z0-9])[PC]?DIP[-_]?(\d+)P?(?![A-Z0-9])", re.I)
 
 _POWER_DFN_5X6_RE = re.compile(
     r"(?<![A-Z0-9])(?:PG[-_]?)?(?:TDSON[-_]?8|LFPAK56|SO[-_]?8FL|POWERPAK[-_]?SO[-_]?8)(?![A-Z0-9])",
@@ -628,9 +905,11 @@ _QFN_RE = re.compile(
     re.I,
 )
 _DFN_RE = re.compile(
-    r"(?<![A-Z0-9])(?:[PVWU]?DFN|[VWU]?SON)(?:[-_]?(\d+))?(?![A-Z0-9])",
+    r"(?<![A-Z0-9])(?:[PTVWU]?DFN|[LVWU]?SON)(?:[-_]?(\d+))?(?![A-Z0-9])",
     re.I,
 )
+_LGA_RE = re.compile(r"(?<![A-Z0-9])LGA(?:[-_]?(\d+)L?)?(?![A-Z0-9])", re.I)
+_WLCSP_RE = re.compile(r"(?<![A-Z0-9])(?:WLCSP|DSBGA)(?:[-_]?(\d+))?(?![A-Z0-9])", re.I)
 
 _HTSSOP_RE = re.compile(r"(?<![A-Z0-9])[HE]TSSOP(?:[-_]?(\d+))?(?![A-Z0-9])", re.I)
 _TSSOP_RE = re.compile(r"(?<![A-Z0-9])TSSOP(?:[-_]?(\d+))?(?![A-Z0-9])", re.I)
@@ -639,12 +918,17 @@ _MSOP_RE = re.compile(
     r"(?<![A-Z0-9])(?:MSOP|VSSOP|MINISO|UMAX)(?:[-_]?(\d+))?(?![A-Z0-9])",
     re.I,
 )
-_ESOP_RE = re.compile(r"(?<![A-Z0-9])(?:ESOP|HSOP|HSOIC|PSOP)(?:[-_]?(\d+))?(?![A-Z0-9])", re.I)
+_ESOP_RE = re.compile(
+    r"(?<![A-Z0-9])(?:ESSOP|ESOP|HSOP|HSOIC|PSOP)(?:[-_]?(\d+))?(?![A-Z0-9])",
+    re.I,
+)
 _SOIC_RE = re.compile(r"(?<![A-Z0-9])(?:SOIC|SOP|SO)[-_]?(\d+)(?![A-Z0-9])", re.I)
 
 _QFP_RE = re.compile(r"(?<![A-Z0-9])[LT]?QFP(?:[-_]?(\d+))?(?![A-Z0-9])", re.I)
+_LPDDR_RE = re.compile(r"(?<![A-Z0-9])LPDDR\d*X?(?:[-_]?(\d+)(?:BALL)?)?(?![A-Z0-9])", re.I)
 _BGA_RE = re.compile(
-    r"(?<![A-Z0-9])(?:TF|LF|UF|CA|FB|PB|VFB|L|T|U|F|P)?BGA(?:[-_]?(\d+))?(?![A-Z0-9])",
+    r"(?<![A-Z0-9])(?:(?:FC|TF|LF|UF|CA|FB|PB|VFB|L|T|U|F|P)?BGA|FCCSP|FFG)"
+    r"(?:[-_]?(\d+))?(?![A-Z0-9])",
     re.I,
 )
 
@@ -676,6 +960,8 @@ def _match_qfn(
     dims = _extract_body_dims_mm(name)
     if dims is not None:
         side = max(dims)
+        if side <= 2.7:
+            return PACKAGE_TEMPLATES["QFN-14-EP"]
         if side <= 3.5:
             return PACKAGE_TEMPLATES["QFN-3x3-EP"]
         if side <= 4.5:
@@ -688,6 +974,8 @@ def _match_qfn(
     if pins is None and pad_count is not None:
         pins = pad_count - 1 if (has_large_center_pad or pad_count % 2 == 1) else pad_count
     if pins is not None:
+        if pins <= 14:
+            return PACKAGE_TEMPLATES["QFN-14-EP"]
         if pins <= 20:
             return PACKAGE_TEMPLATES["QFN-3x3-EP"]
         if pins <= 28:
@@ -741,7 +1029,49 @@ def _match_bga(pin_str: str | None, pad_count: int | None) -> PackageThermalTemp
         return PACKAGE_TEMPLATES["BGA-64"]
     if pins <= 160:
         return PACKAGE_TEMPLATES["BGA-100"]
-    return PACKAGE_TEMPLATES["BGA-256"]
+    if pins <= 280:
+        return PACKAGE_TEMPLATES["BGA-256"]
+    if pins <= 400:
+        return PACKAGE_TEMPLATES["FBGA-315"]
+    return PACKAGE_TEMPLATES["FCBGA-676"]
+
+
+def _match_lga(name: str, pin_str: str | None, pad_count: int | None) -> PackageThermalTemplate:
+    dims = _extract_body_dims_mm(name)
+    if dims is not None:
+        return PACKAGE_TEMPLATES["LGA-14"] if max(dims) <= 3.2 else PACKAGE_TEMPLATES["LGA-16"]
+    pins = int(pin_str) if pin_str else pad_count
+    if pins is not None and pins <= 14:
+        return PACKAGE_TEMPLATES["LGA-14"]
+    return PACKAGE_TEMPLATES["LGA-16"]
+
+
+def _match_wlcsp(name: str, pin_str: str | None, pad_count: int | None) -> PackageThermalTemplate:
+    dims = _extract_body_dims_mm(name)
+    if dims is not None:
+        area = dims[0] * dims[1]
+        if area <= 2.2:
+            return PACKAGE_TEMPLATES["WLCSP-9"]
+        if area <= 5.0:
+            return PACKAGE_TEMPLATES["WLCSP-20"]
+        return PACKAGE_TEMPLATES["WLCSP-36"]
+    pins = int(pin_str) if pin_str else pad_count
+    if pins is None:
+        return PACKAGE_TEMPLATES["WLCSP-20"]
+    if pins <= 12:
+        return PACKAGE_TEMPLATES["WLCSP-9"]
+    if pins <= 25:
+        return PACKAGE_TEMPLATES["WLCSP-20"]
+    return PACKAGE_TEMPLATES["WLCSP-36"]
+
+
+def _match_dip(pin_str: str | None, pad_count: int | None) -> PackageThermalTemplate:
+    pins = int(pin_str) if pin_str else pad_count
+    if pins is None or pins <= 10:
+        return PACKAGE_TEMPLATES["DIP-8"]
+    if pins <= 22:
+        return PACKAGE_TEMPLATES["DIP-16"]
+    return PACKAGE_TEMPLATES["DIP-40"]
 
 
 def match_package_template(
@@ -773,22 +1103,31 @@ def match_package_template(
     if not name:
         return None
 
-    # 1. Exact canonical family / alias match (fast path)
+    # 1. Exact canonical family / alias match (fast path; OTA takes precedence)
     norm = _normalize_key(name)
+    ota_by_fam, ota_index = _ota_templates()
+    if norm in ota_index:
+        return ota_index[norm]
+    # Also check substring match against OTA template families/aliases for footprint strings
+    if ota_index:
+        for ota_key, ota_tpl in ota_index.items():
+            if len(ota_key) >= 4 and ota_key in norm:
+                return ota_tpl
     if norm in _LOOKUP_INDEX:
         tpl = _LOOKUP_INDEX[norm]
         # Disambiguate generic "SOT-23" via pad_count when pin count is omitted
         if norm == "SOT23" and pad_count in (5, 6):
-            return PACKAGE_TEMPLATES[f"SOT-23-{pad_count}"]
+            fam = f"SOT-23-{pad_count}"
+            return ota_by_fam.get(fam, PACKAGE_TEMPLATES[fam])
         # Upgrade non-EPAD SOIC/MSOP/TSSOP if board geometry reports a large center pad
         if has_large_center_pad and not tpl.has_exposed_pad:
             if tpl.package_family == "SOIC-8":
-                return PACKAGE_TEMPLATES["SOP-8-EP"]
+                return ota_by_fam.get("SOP-8-EP", PACKAGE_TEMPLATES["SOP-8-EP"])
             if tpl.package_family == "MSOP-8":
-                return PACKAGE_TEMPLATES["MSOP-8-EP"]
+                return ota_by_fam.get("MSOP-8-EP", PACKAGE_TEMPLATES["MSOP-8-EP"])
             if tpl.package_family == "TSSOP-16":
-                return PACKAGE_TEMPLATES["TSSOP-20-EP"]
-        return tpl
+                return ota_by_fam.get("TSSOP-20-EP", PACKAGE_TEMPLATES["TSSOP-20-EP"])
+        return ota_by_fam.get(tpl.package_family, tpl)
 
     # 2. Power tab packages (check TO-263/D2PAK before TO-252/DPAK)
     if _TO263_RE.search(name):
@@ -798,15 +1137,21 @@ def match_package_template(
     if _TO220_RE.search(name):
         return PACKAGE_TEMPLATES["TO-220"]
 
-    # 3. Small-signal / LDO SOT & SOD packages (specific before generic SOT-23)
+    # 3. Small-signal / LDO SOT & SOD & MicroSiP packages (specific before generic SOT-23)
     if _SOT223_RE.search(name):
         return PACKAGE_TEMPLATES["SOT-223"]
     if _SOT89_RE.search(name):
         return PACKAGE_TEMPLATES["SOT-89"]
+    if _SOT563_RE.search(name):
+        return PACKAGE_TEMPLATES["SOT-563"]
     if _SC70_RE.search(name):
         return PACKAGE_TEMPLATES["SC-70"]
     if _SOD123_RE.search(name):
         return PACKAGE_TEMPLATES["SOD-123"]
+    if _USIP_RE.search(name):
+        return PACKAGE_TEMPLATES["USIP-8"]
+    if _PWRM_RE.search(name):
+        return PACKAGE_TEMPLATES["PWRM-TH"]
 
     m_sot23 = _SOT23_RE.search(name)
     if m_sot23:
@@ -823,7 +1168,7 @@ def match_package_template(
     if _POWER_DFN_5X6_RE.search(name):
         return PACKAGE_TEMPLATES["DFN-5x6-EP"]
 
-    # 5. QFN / DFN / WSON
+    # 5. QFN / DFN / WSON / LGA / WLCSP
     m_qfn = _QFN_RE.search(name)
     if m_qfn:
         return _match_qfn(name, m_qfn.group(1), pad_count, has_large_center_pad)
@@ -832,10 +1177,21 @@ def match_package_template(
     if m_dfn:
         return _match_dfn(name, m_dfn.group(1), pad_count)
 
-    # 6. High-pin MCU / SoC (LQFP / TQFP / BGA)
+    m_lga = _LGA_RE.search(name)
+    if m_lga:
+        return _match_lga(name, m_lga.group(1), pad_count)
+
+    m_wlcsp = _WLCSP_RE.search(name)
+    if m_wlcsp:
+        return _match_wlcsp(name, m_wlcsp.group(1), pad_count)
+
+    # 6. High-pin MCU / SoC / Memory (LQFP / TQFP / LPDDR / BGA)
     m_qfp = _QFP_RE.search(name)
     if m_qfp:
         return _match_lqfp(m_qfp.group(1), pad_count)
+
+    if _LPDDR_RE.search(name):
+        return PACKAGE_TEMPLATES["FBGA-315"]
 
     m_bga = _BGA_RE.search(name)
     if m_bga:
@@ -856,23 +1212,47 @@ def match_package_template(
             return PACKAGE_TEMPLATES["MSOP-8"]
         return PACKAGE_TEMPLATES["TSSOP-16"]
 
-    if _EMSOP_RE.search(name):
+    m_emsop = _EMSOP_RE.search(name)
+    if m_emsop:
+        pins = int(m_emsop.group(1)) if m_emsop.group(1) else pad_count
+        if pins is not None and 10 <= pins <= 12:
+            return PACKAGE_TEMPLATES["ESSOP-10"]
         return PACKAGE_TEMPLATES["MSOP-8-EP"]
 
-    if _MSOP_RE.search(name):
-        return PACKAGE_TEMPLATES["MSOP-8-EP"] if epad_hint else PACKAGE_TEMPLATES["MSOP-8"]
+    m_msop = _MSOP_RE.search(name)
+    if m_msop:
+        pins = int(m_msop.group(1)) if m_msop.group(1) else pad_count
+        if epad_hint:
+            if pins is not None and 10 <= pins <= 12:
+                return PACKAGE_TEMPLATES["ESSOP-10"]
+            return PACKAGE_TEMPLATES["MSOP-8-EP"]
+        return PACKAGE_TEMPLATES["MSOP-8"]
 
-    if _ESOP_RE.search(name):
+    m_esop = _ESOP_RE.search(name)
+    if m_esop:
+        pins = int(m_esop.group(1)) if m_esop.group(1) else pad_count
+        if pins is not None and 10 <= pins <= 12:
+            return PACKAGE_TEMPLATES["ESSOP-10"]
         return PACKAGE_TEMPLATES["SOP-8-EP"]
 
     m_soic = _SOIC_RE.search(name)
     if m_soic:
         pins = int(m_soic.group(1))
         if epad_hint:
+            if 10 <= pins <= 12:
+                return PACKAGE_TEMPLATES["ESSOP-10"]
             return PACKAGE_TEMPLATES["SOP-8-EP"]
         if pins >= 12 or (pad_count is not None and pad_count >= 12):
             return PACKAGE_TEMPLATES["SOIC-16"]
         return PACKAGE_TEMPLATES["SOIC-8"]
+
+    # 8. Through-hole DIP & wide-body SMD optocouplers/isolators
+    m_dip = _DIP_RE.search(name)
+    if m_dip:
+        return _match_dip(m_dip.group(1), pad_count)
+
+    if _SMD_OPTO_RE.search(name):
+        return PACKAGE_TEMPLATES["SMD-8"]
 
     return None
 

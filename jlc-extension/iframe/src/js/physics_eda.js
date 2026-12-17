@@ -234,6 +234,9 @@
         ? ('（已高亮关联信号 ' + probeNet + '，避免全选地铜皮）')
         : (skippedGroundSelect ? '（已定位坐标，避免全选地铜皮）' : '');
       showBanner('已交叉定位并聚焦到：' + labelText + (net || '目标区域') + coordStr + probeHint, 'ok');
+      if (typeof foldWorkbenchToPcb === 'function') {
+        foldWorkbenchToPcb('已定位到 PCB 画布，点击顶栏 EprjPhys 可恢复面板');
+      }
     } catch (err) {
       showErrorBanner(err, '画布定位失败');
     }
@@ -261,10 +264,116 @@
       xMm,
       yMm,
       refdes: o.refdes || item.refdes || null,
+      refdesList: Array.isArray(o.refdesList)
+        ? o.refdesList
+        : (Array.isArray(item.refdes_list) ? item.refdes_list : null),
       signalNet: o.signalNet || item.signal_net || null,
       label: o.label || item.headline || item.title || item.kind_label || item.rule || net || '目标位置',
       focusSpanMm: o.focusSpanMm || 12.0,
       zoomHalfMil: o.zoomHalfMil || ZOOM_HALF_MIL,
     });
+  }
+
+  // ===== Read-only Host 3D Mesh Collector for 3D Entity Collision Check =====
+  function _uint8ToBase64(bytes) {
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  async function collectHost3DMeshForCollision() {
+    if (!hasEda()) {
+      return { ok: false, reason: 'no_eda_host', obj_zip_base64: null, eda_components: [] };
+    }
+    if (
+      !eda.pcb_ManufactureData ||
+      typeof eda.pcb_ManufactureData.get3DFile !== 'function'
+    ) {
+      return { ok: false, reason: 'get3d_unavailable', obj_zip_base64: null, eda_components: [] };
+    }
+
+    const exported = await eda.pcb_ManufactureData.get3DFile(
+      'audit3d',
+      'obj',
+      ['Component Model'],
+      'Parts',
+      false
+    );
+    if (!exported) {
+      return { ok: false, reason: 'empty_3d_export', obj_zip_base64: null, eda_components: [] };
+    }
+
+    let objZipBase64 = null;
+    let objText = null;
+    if (typeof exported === 'string') {
+      if (exported.startsWith('v ') || exported.includes('\nv ') || exported.startsWith('#')) {
+        objText = exported;
+        objZipBase64 = _uint8ToBase64(new TextEncoder().encode(exported));
+      } else {
+        objZipBase64 = exported;
+      }
+    } else if (typeof fileOrBlobToBase64 === 'function' && (exported instanceof Blob || typeof exported.arrayBuffer === 'function')) {
+      objZipBase64 = await fileOrBlobToBase64(exported);
+    } else if (exported instanceof ArrayBuffer) {
+      objZipBase64 = _uint8ToBase64(new Uint8Array(exported));
+    } else if (ArrayBuffer.isView(exported)) {
+      objZipBase64 = _uint8ToBase64(new Uint8Array(exported.buffer, exported.byteOffset, exported.byteLength));
+    } else if (exported && typeof exported === 'object') {
+      objZipBase64 = exported.obj_zip_base64 || exported.fileBase64 || exported.base64 || null;
+      objText = exported.objText || exported.text || null;
+    }
+
+    const edaComponents = [];
+    if (eda.pcb_PrimitiveComponent && typeof eda.pcb_PrimitiveComponent.getAll === 'function') {
+      let rawComps = [];
+      try {
+        rawComps = (await eda.pcb_PrimitiveComponent.getAll()) || [];
+      } catch (_e) {
+        rawComps = [];
+      }
+      for (const c of rawComps) {
+        if (!c) continue;
+        const designator = typeof c.getState_Designator === 'function'
+          ? c.getState_Designator() : (c.designator || '');
+        const layer = typeof c.getState_Layer === 'function'
+          ? c.getState_Layer() : (c.layer != null ? c.layer : null);
+        const xMil = typeof c.getState_X === 'function' ? Number(c.getState_X()) : Number(c.x);
+        const yMil = typeof c.getState_Y === 'function' ? Number(c.getState_Y()) : Number(c.y);
+        const rot = typeof c.getState_Rotation === 'function'
+          ? Number(c.getState_Rotation()) : Number(c.rotation || 0);
+        const other = typeof c.getState_OtherProperty === 'function'
+          ? (c.getState_OtherProperty() || {}) : (c.otherProperty || {});
+        const modelUuid = (typeof c.getState_Model3DUuid === 'function'
+          ? c.getState_Model3DUuid() : null) || other['3D Model'] || c.model3dUuid || '';
+        const modelTitle = other['3D Model Title'] || c.model3dTitle || '';
+        const modelTransform = other['3D Model Transform'] || c.model3dTransform || '';
+        const pads = typeof c.getState_Pads === 'function' ? (c.getState_Pads() || []) : (c.pads || []);
+        edaComponents.push({
+          refdes: String(designator || ''),
+          designator: String(designator || ''),
+          layer,
+          x_mil: Number.isFinite(xMil) ? xMil : null,
+          y_mil: Number.isFinite(yMil) ? yMil : null,
+          x_mm: Number.isFinite(xMil) ? Number((xMil / MIL_PER_MM).toFixed(4)) : null,
+          y_mm: Number.isFinite(yMil) ? Number((yMil / MIL_PER_MM).toFixed(4)) : null,
+          angle_deg: Number.isFinite(rot) ? rot : 0,
+          pads: Array.isArray(pads) ? pads : [],
+          model_3d_uuid: String(modelUuid || ''),
+          model_3d_title: String(modelTitle || ''),
+          model_3d_transform: String(modelTransform || ''),
+        });
+      }
+    }
+
+    return {
+      ok: Boolean(objZipBase64 || objText),
+      obj_zip_base64: objZipBase64,
+      obj_text: objText,
+      eda_components: edaComponents,
+      component_count: edaComponents.length,
+    };
   }
 

@@ -188,6 +188,9 @@
         }
       }
       renderActive(lastOpts);
+      if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.flushIfStale === 'function') {
+        EpConfigBus.flushIfStale(activeWs, { trigger: 'navigate' });
+      }
       Bus.emit('navigate', { ws: activeWs, prev, opts: lastOpts });
       if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.trackWorkspaceSwitch === 'function') {
         const trigger = (lastOpts && typeof lastOpts.trigger === 'string' && lastOpts.trigger)

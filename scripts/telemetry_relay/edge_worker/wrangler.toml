@@ -1,0 +1,21 @@
+name = "eprjphys-telemetry-edge"
+main = "worker.js"
+compatibility_date = "2025-05-01"
+
+[vars]
+BASE_PATH = "/ep-telemetry/v1"
+RETENTION_DAYS = "90"
+
+# Daily D1 retention cleanup (deletes rows older than RETENTION_DAYS).
+[triggers]
+crons = ["0 3 * * *"]
+
+# Bind your Cloudflare D1 database in Dashboard -> Workers -> Settings -> Bindings
+# (Variable name: TELEMETRY_DB), or uncomment below for Wrangler CLI deploys:
+# [[d1_databases]]
+# binding = "TELEMETRY_DB"
+# database_name = "eprjphys-telemetry"
+# database_id = "<YOUR_D1_DATABASE_ID>"
+#
+# Required Secret (already configured in Cloudflare Dashboard):
+#   TELEMETRY_HMAC_SECRET

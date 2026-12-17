@@ -136,7 +136,8 @@ def _parse(patch: AdditivePatch, raw: dict, target: float) -> Route:
             raise ValueError("unexpected_offset")
     pieces = []
     for i, width in enumerate(widths):
-        p, q = points[i : i + 2]
+        p = points[i]
+        q = points[i + 1]
         if math.dist(p, q) < BIND_MM:
             raise ValueError("degenerate_trace")
         if i:

@@ -18,10 +18,11 @@ import hashlib
 import importlib.metadata
 import json
 import math
+import re
 import tempfile
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -36,7 +37,8 @@ from eprjphys.adapters import (
     load_board,
 )
 from eprjphys.core.envelope import canonical_json
-from eprjphys.core.ir import BoardGeometry, KeepoutRegion
+from eprjphys.core.ir import BoardGeometry, Component, CopperPolygon, KeepoutRegion, Pad
+from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.telemetry import get_install_fingerprint
 from eprjphys.core.watermark import (
     WatermarkPayload,
@@ -77,6 +79,27 @@ STAGE_IDS: dict[str, str] = {
     "constraints": "S4:constraints",
     "native_drc": "S5:native_drc",
 }
+
+STAGE_LABELS_ZH: dict[str, str] = {
+    "integrity": "版图完整性",
+    "bom_netlist": "BOM 与网表",
+    "semantic_diff": "语义变更分析",
+    "physics": "多物理场分析",
+    "constraints": "项目规则校验",
+    "native_drc": "原生 DRC",
+}
+
+TARGET_LABELS_ZH: dict[str, str] = {
+    "tapeout-signoff": "投板终审",
+    "physics-full": "物理全检",
+    "pr-fast": "快速预检",
+}
+
+
+def format_target_label_zh(target: str) -> str:
+    """Map machine signoff target IDs to plain Chinese display labels."""
+    key = str(target or "").strip().lower()
+    return TARGET_LABELS_ZH.get(key, str(target or ""))
 
 #: Stages whose skipping fails sign-off unless `gates.required_stages` overrides it.
 #: S5 native DRC is optional because the lceda-pro CLI is often absent in headless CI.
@@ -173,7 +196,18 @@ def _make_finding(
     y_mm: float | None = None,
     measured: float | int | str | None = None,
     limit: float | int | str | None = None,
+    subject_zh: str | None = None,
+    target_zh: str | None = None,
+    limit_op: str | None = None,
+    unit_override: str | None = None,
+    rule_source_zh: str | None = None,
+    is_default_rule: bool = False,
+    headline_override: str | None = None,
 ) -> dict[str, Any]:
+    if isinstance(measured, float) and not isinstance(measured, bool):
+        q_measured: Any = _q(measured, 8 if 0.0 < abs(measured) < 1e-4 else 4)
+    else:
+        q_measured = measured
     out: dict[str, Any] = {
         "rule_id": rule_id,
         "severity": severity,
@@ -183,12 +217,32 @@ def _make_finding(
         "layer": layer,
         "x_mm": _q(x_mm, 4),
         "y_mm": _q(y_mm, 4),
-        "measured": _q(measured, 4) if isinstance(measured, float) else measured,
-        "limit": _q(limit, 4) if isinstance(limit, float) else limit,
+        "measured": q_measured,
+        "limit": (
+            _q(limit, 4)
+            if isinstance(limit, float) and not isinstance(limit, bool)
+            else limit
+        ),
     }
     if stage is not None:
         out["stage"] = stage
-    out.update(_plain_language_fields(rule_id, severity, net, refdes, measured, limit))
+    out.update(
+        _plain_language_fields(
+            rule_id,
+            severity,
+            net,
+            refdes,
+            measured,
+            limit,
+            subject_zh=subject_zh,
+            target_zh=target_zh,
+            limit_op=limit_op,
+            unit_override=unit_override,
+            rule_source_zh=rule_source_zh,
+            is_default_rule=is_default_rule,
+            headline_override=headline_override,
+        )
+    )
     return out
 
 
@@ -200,6 +254,15 @@ _SEVERITY_ZH: dict[str, str] = {
     "info": "提示",
 }
 
+_RULE_UNIT_OVERRIDES: dict[str, str] = {
+    "CONSTRAINT_KEEPOUT_OVERLAP": "mm²",
+    "CONSTRAINT_MIN_VIA_COUNT": "个",
+    "CONSTRAINT_BOARD_SIZE_WIDTH": "mm",
+    "CONSTRAINT_BOARD_SIZE_HEIGHT": "mm",
+    "CONSTRAINT_EDGE_CLEARANCE": "mm",
+    "CONSTRAINT_MIN_TRACE_WIDTH": "mm",
+}
+
 
 def _plain_language_fields(
     rule_id: str,
@@ -208,19 +271,67 @@ def _plain_language_fields(
     refdes: str | None,
     measured: Any,
     limit: Any,
+    *,
+    subject_zh: str | None = None,
+    target_zh: str | None = None,
+    limit_op: str | None = None,
+    unit_override: str | None = None,
+    rule_source_zh: str | None = None,
+    is_default_rule: bool = False,
+    headline_override: str | None = None,
 ) -> dict[str, Any]:
     """Chinese headline / why / fix for sign-off findings (English ``message`` stays for CI)."""
     rule = get_rule(rule_id)
     name = rule.name if rule is not None else "签核检查项"
-    unit = rule.unit if rule is not None else ""
-    subject = net or refdes or ""
-    headline = f"{name}：{subject}" if subject else name
+    if unit_override is not None:
+        unit = unit_override
+    elif rule_id in _RULE_UNIT_OVERRIDES:
+        unit = _RULE_UNIT_OVERRIDES[rule_id]
+    else:
+        unit = rule.unit if rule is not None else ""
+
+    if headline_override is not None:
+        headline = headline_override
+    elif subject_zh:
+        headline = f"{name}：{subject_zh}"
+    else:
+        subject = net or refdes or ""
+        headline = f"{name}：{subject}" if subject else name
+
     measured_text = ""
-    if isinstance(measured, (int, float)) and isinstance(limit, (int, float)):
+    is_num_m = isinstance(measured, (int, float)) and not isinstance(measured, bool)
+    is_num_l = isinstance(limit, (int, float)) and not isinstance(limit, bool)
+    if is_num_m and is_num_l:
+        m_val = float(measured)
+        l_val = float(limit)
         unit_sfx = f" {unit}" if unit and unit != "%" else unit
-        measured_text = f"实测 {measured:g}{unit_sfx}，允许 {limit:g}{unit_sfx}"
+        if limit_op == "min":
+            if unit == "个":
+                measured_text = f"实测 {int(round(m_val))} 个，要求 ≥ {int(round(l_val))} 个"
+            else:
+                measured_text = f"实测 {m_val:g}{unit_sfx}，要求 ≥ {l_val:g}{unit_sfx}"
+        elif limit_op == "max":
+            measured_text = f"实测 {m_val:g}{unit_sfx}，上限 ≤ {l_val:g}{unit_sfx}"
+        elif limit_op == "zero":
+            if m_val <= 0.0:
+                measured_text = "边界擦边接触（重叠面积 < 0.01 mm²，要求 0 mm² 无重叠）"
+            elif m_val < 0.01:
+                measured_text = (
+                    f"重叠面积 < 0.01 mm²（实测 {m_val:.4f} mm²，要求 0 mm² 无重叠）"
+                )
+            else:
+                measured_text = f"重叠面积 {m_val:.2f} mm²，要求 0 mm²（禁止重叠）"
+        else:
+            measured_text = f"实测 {measured:g}{unit_sfx}，允许 {limit:g}{unit_sfx}"
+
     blocks = str(severity).lower() == "error"
     return {
+        "unit": unit,
+        "subject_zh": subject_zh,
+        "target_zh": target_zh,
+        "limit_op": limit_op,
+        "rule_source_zh": rule_source_zh,
+        "is_default_rule": bool(is_default_rule),
         "rule_name": name,
         "headline": headline,
         "measured_text": measured_text,
@@ -257,12 +368,61 @@ def _build_outline_polygon(board: BoardGeometry) -> Polygon | None:
     return poly
 
 
+_INNER_LAYER_ZH_RE = re.compile(
+    r"^(?:innerlayer|inner|in|midlayer|mid|l)[_\-\s]?(\d+)(?:\.cu|[_\-\s]+(.+))?$",
+    re.IGNORECASE,
+)
+
+_EDGE_CONNECTOR_REFDES_RE = re.compile(
+    r"^(?:USB[A-Z]*|J|JP|CON|CN|SW|KEY|BTN|TF|SD|SIM|ANT|SMA|DC|XT\d*|FPC)[_\-]?\d+",
+    re.IGNORECASE,
+)
+
+_EDGE_CONNECTOR_META_RE = re.compile(
+    r"(?:(?:^|[^a-z0-9])(?:connector|conn|usb|type[\-_]?c|rj45|hdmi|header|pinheader|"
+    r"socket|jack|barrel|switch|tact|button|antenna|sma|ipex|u\.?fl|fpc|ffc|"
+    r"microsd|tf|sd|sim)(?:$|[^a-z0-9]))|"
+    r"(?:连接器|接插件|接口|排针|排母|插座|按键|开关|天线|卡座)",
+    re.IGNORECASE,
+)
+
+_INTERFACE_PIN_RE = re.compile(
+    r"(?:^(?:vbus|dp|dm|d\+|d\-|cc[12]|sbu[12]|shield|shell|gnd_shell|sh\d*|mh\d*|mp\d*|ant|rf)$)|"
+    r"(?:(?:^|[^a-z0-9])(?:usb|vbus|hdmi|rj45|eth|sbu[12]|cc[12]|sd[_\-]?(?:clk|cmd|dat)|"
+    r"sim[_\-]?(?:clk|rst|io|vcc)|shield|shell|mount)(?:$|[^a-z0-9]))",
+    re.IGNORECASE,
+)
+
+
+def _layer_zh(layer: str | None, *, multi_as_all: bool = False) -> str:
+    raw = (layer or "").strip()
+    if not raw:
+        return "全层" if multi_as_all else "未知层"
+    low = raw.lower()
+    if low in {"all", "*", "multilayer", "multi-layer", "multi layer", "*.cu"}:
+        return "全层" if multi_as_all else "多层"
+    if low in {"f&b.cu", "top&bottom"}:
+        return "顶/底层"
+    if low in {"toplayer", "top layer", "top", "f.cu", "l1_top", "l1"}:
+        return "顶层"
+    if low in {"bottomlayer", "bottom layer", "bottom", "bot", "b.cu"}:
+        return "底层"
+    match = _INNER_LAYER_ZH_RE.match(raw)
+    if match:
+        idx = match.group(1)
+        suffix = (match.group(2) or "").strip()
+        if suffix and suffix.lower() != "cu":
+            return f"内层{idx}（{suffix}）"
+        return f"内层{idx}"
+    return raw
+
+
 def _keepout_matches_layer(keepout_layer: str, feature_layer: str) -> bool:
     ko = keepout_layer.strip().lower()
     fl = feature_layer.strip().lower()
-    if ko in ("", "all", "*", "multilayer", "multi-layer"):
+    if ko in ("", "all", "*", "multilayer", "multi-layer", "*.cu"):
         return True
-    if fl in ("", "all", "*", "multilayer", "multi-layer"):
+    if fl in ("", "all", "*", "multilayer", "multi-layer", "*.cu"):
         return True
     return ko == fl
 
@@ -271,12 +431,173 @@ def _keepout_prohibits(keepout: KeepoutRegion, feature_kind: str) -> bool:
     if not keepout.prohibit_types:
         return True
     aliases: dict[str, frozenset[str]] = {
-        "trace": frozenset({"trace", "track", "routing", "route", "copper", "all"}),
-        "via": frozenset({"via", "vias", "drill", "copper", "all"}),
-        "pad": frozenset({"pad", "pads", "component", "copper", "all"}),
+        "trace": frozenset(
+            {"trace", "traces", "track", "tracks", "wire", "wires", "routing", "route", "all"}
+        ),
+        "via": frozenset({"via", "vias", "drill", "hole", "holes", "all"}),
+        "pad": frozenset(
+            {
+                "pad",
+                "pads",
+                "component",
+                "components",
+                "part",
+                "parts",
+                "footprint",
+                "footprints",
+                "all",
+            }
+        ),
+        "pour": frozenset(
+            {
+                "copper",
+                "copperpour",
+                "copper_pour",
+                "pour",
+                "pours",
+                "fill",
+                "fills",
+                "plane",
+                "all",
+            }
+        ),
     }
     allowed = aliases.get(feature_kind, frozenset({feature_kind, "all"}))
     return any(p.strip().lower() in allowed for p in keepout.prohibit_types)
+
+
+def _describe_keepout_zh(keepout: KeepoutRegion) -> str:
+    """Format keepout layer + prohibited types into self-explanatory Chinese."""
+    layer_zh = _layer_zh(keepout.layer, multi_as_all=True)
+    raw_types = [p.strip().lower() for p in keepout.prohibit_types if p and p.strip()]
+    if not raw_types or any(p in {"all", "*"} for p in raw_types):
+        return f"{layer_zh}全禁止区域"
+    p_pour = _keepout_prohibits(keepout, "pour")
+    p_trace = _keepout_prohibits(keepout, "trace")
+    p_via = _keepout_prohibits(keepout, "via")
+    p_pad = _keepout_prohibits(keepout, "pad")
+    if p_pour and p_trace and p_via and p_pad:
+        return f"{layer_zh}全禁止区域"
+    active: list[tuple[str, str]] = []
+    if p_pour:
+        active.append(("禁止铺铜区", "禁铺铜"))
+    if p_trace:
+        active.append(("禁止布线区", "禁布线"))
+    if p_via:
+        active.append(("禁止过孔区", "禁过孔"))
+    if p_pad:
+        active.append(("禁止器件区", "禁器件"))
+    if not active:
+        return f"{layer_zh}禁布区"
+    if len(active) == 1:
+        return f"{layer_zh}{active[0][0]}"
+    short_joined = "/".join(short for _, short in active)
+    return f"{layer_zh}禁布区（{short_joined}）"
+
+
+def _build_copper_polygon_geom(poly: CopperPolygon) -> Any | None:
+    if len(poly.exterior_mm) < 3:
+        return None
+    holes = [h for h in poly.holes_mm if len(h) >= 3]
+    geom = Polygon(poly.exterior_mm, holes=holes)
+    if not geom.is_valid:
+        geom = geom.buffer(0)
+    if geom.is_empty:
+        return None
+    return geom
+
+
+def _pad_box_or_point(pad: Pad) -> Any:
+    hw = max(float(pad.width_mm), 0.0) / 2.0
+    hh = max(float(pad.height_mm), 0.0) / 2.0
+    if hw > 0.0 and hh > 0.0:
+        return box(pad.x_mm - hw, pad.y_mm - hh, pad.x_mm + hw, pad.y_mm + hh)
+    return Point(pad.x_mm, pad.y_mm)
+
+
+def _format_trace_subject_zh(net: str, layer: str, width_mm: float | None = None) -> str:
+    layer_zh = _layer_zh(layer)
+    base = f"{net} {layer_zh}走线" if net else f"{layer_zh}走线"
+    if width_mm is not None:
+        return f"{base}（宽 {float(width_mm):g} mm）"
+    return base
+
+
+def _format_via_subject_zh(net: str) -> str:
+    return f"{net} 过孔" if net else "无网络过孔"
+
+
+def _format_pad_subject_zh(pad: Pad) -> str:
+    pad_id = (
+        f"{pad.refdes}.{pad.pin}"
+        if (pad.refdes and pad.pin)
+        else (pad.refdes or pad.pin or "未知")
+    )
+    if pad.net:
+        return f"焊盘 {pad_id}（{pad.net}）"
+    return f"焊盘 {pad_id}"
+
+
+def _format_pour_subject_zh(poly: CopperPolygon) -> str:
+    layer_zh = _layer_zh(poly.layer)
+    return f"{poly.net} {layer_zh}铺铜" if poly.net else f"{layer_zh}铺铜"
+
+
+def _is_edge_exempt_connector(
+    comp: Component,
+    comp_pads: Sequence[Pad],
+    outline_poly: Polygon,
+    min_clear: float = 0.0,
+) -> bool:
+    """Return True when a board-edge / overhanging connector is exempt from edge clearance."""
+    ref_str = (comp.refdes or "").strip()
+    is_connector_like = bool(_EDGE_CONNECTOR_REFDES_RE.match(ref_str))
+    if not is_connector_like:
+        for meta_val in (comp.part_class, comp.footprint, comp.footprint_name):
+            if meta_val and _EDGE_CONNECTOR_META_RE.search(meta_val):
+                is_connector_like = True
+                break
+
+    boundary = outline_poly.boundary
+    edge_band = max(float(min_clear) * 2.0, 1.5)
+    near_or_outside = False
+    body_overhangs = False
+
+    cpt = Point(comp.x_mm, comp.y_mm)
+    if not outline_poly.covers(cpt) or float(cpt.distance(boundary)) <= edge_band + 1e-6:
+        near_or_outside = True
+
+    for pad in comp_pads:
+        pgeom = _pad_box_or_point(pad)
+        if not outline_poly.covers(pgeom) or float(pgeom.distance(boundary)) <= edge_band + 1e-6:
+            near_or_outside = True
+
+    for graphic in comp.footprint_graphics:
+        for path in graphic.paths_mm:
+            if not path:
+                continue
+            g_geom = LineString(path) if len(path) >= 2 else Point(path[0])
+            if not outline_poly.covers(g_geom):
+                near_or_outside = True
+                if any(float(Point(pt).distance(outline_poly)) > 0.05 for pt in path):
+                    body_overhangs = True
+            elif float(g_geom.distance(boundary)) <= edge_band + 1e-6:
+                near_or_outside = True
+
+    if is_connector_like and near_or_outside:
+        return True
+
+    if body_overhangs:
+        for pad in comp_pads:
+            if (pad.net and _INTERFACE_PIN_RE.search(pad.net)) or (
+                pad.pin and _INTERFACE_PIN_RE.search(pad.pin)
+            ):
+                return True
+        for fn_name in (comp.pin_functions or {}).values():
+            if fn_name and _INTERFACE_PIN_RE.search(fn_name):
+                return True
+
+    return False
 
 
 def _bom_rows_from_board(board: BoardGeometry) -> list[dict[str, Any]]:
@@ -333,45 +654,83 @@ def evaluate_constraints(
         width_mm = max_x - min_x
         height_mm = max_y - min_y
         if cfg.board_size_max_mm.width is not None and width_mm > cfg.board_size_max_mm.width + eps:
+            max_w = float(cfg.board_size_max_mm.width)
+            w_subj = "PCB 外框总宽度"
             violations.append(
                 _make_finding(
                     rule_id="CONSTRAINT_BOARD_SIZE_WIDTH",
                     severity="error",
                     message=(
                         f"Board width {width_mm:.3f} mm exceeds maximum "
-                        f"{cfg.board_size_max_mm.width:.3f} mm."
+                        f"{max_w:.3f} mm."
                     ),
                     x_mm=max_x,
                     y_mm=max_y,
                     measured=width_mm,
-                    limit=cfg.board_size_max_mm.width,
+                    limit=max_w,
+                    subject_zh=w_subj,
+                    limit_op="max",
+                    unit_override="mm",
+                    rule_source_zh=f"S4 项目规则：最大允许板宽（上限 ≤ {max_w:g} mm）",
+                    is_default_rule=False,
+                    headline_override=f"板宽超限：{w_subj}",
                 )
             )
         if (
             cfg.board_size_max_mm.height is not None
             and height_mm > cfg.board_size_max_mm.height + eps
         ):
+            max_h = float(cfg.board_size_max_mm.height)
+            h_subj = "PCB 外框总高度"
             violations.append(
                 _make_finding(
                     rule_id="CONSTRAINT_BOARD_SIZE_HEIGHT",
                     severity="error",
                     message=(
                         f"Board height {height_mm:.3f} mm exceeds maximum "
-                        f"{cfg.board_size_max_mm.height:.3f} mm."
+                        f"{max_h:.3f} mm."
                     ),
                     x_mm=max_x,
                     y_mm=max_y,
                     measured=height_mm,
-                    limit=cfg.board_size_max_mm.height,
+                    limit=max_h,
+                    subject_zh=h_subj,
+                    limit_op="max",
+                    unit_override="mm",
+                    rule_source_zh=f"S4 项目规则：最大允许板高（上限 ≤ {max_h:g} mm）",
+                    is_default_rule=False,
+                    headline_override=f"板高超限：{h_subj}",
                 )
             )
 
-    # 2) Edge clearance to board outline boundary (traces, vias, pads, components)
+    # 2) Edge clearance to board outline boundary (traces, vias, non-exempt pads, copper pours)
     if cfg.edge_clearance_mm is not None and cfg.edge_clearance_mm > 0.0:
         outline_poly = _build_outline_polygon(board)
         if outline_poly is not None:
             boundary = outline_poly.boundary
             min_clear = float(cfg.edge_clearance_mm)
+            edge_rule_src = (
+                f"S4 项目规则：板边最小净空（要求 ≥ {min_clear:g} mm，压边连接器焊盘已自动豁免）"
+            )
+
+            comps_by_ref = {c.refdes: c for c in board.components if c.refdes}
+            pads_by_ref: dict[str, list[Pad]] = {}
+            for p in board.pads:
+                if p.refdes:
+                    pads_by_ref.setdefault(p.refdes, []).append(p)
+            exempt_refs: set[str] = set()
+            for ref_name, c_pads in pads_by_ref.items():
+                comp_obj = comps_by_ref.get(ref_name)
+                if comp_obj is None:
+                    comp_obj = Component(
+                        refdes=ref_name,
+                        component_id=ref_name,
+                        layer=c_pads[0].layer,
+                        x_mm=c_pads[0].x_mm,
+                        y_mm=c_pads[0].y_mm,
+                    )
+                if _is_edge_exempt_connector(comp_obj, c_pads, outline_poly, min_clear):
+                    exempt_refs.add(ref_name)
 
             for trace in board.traces:
                 seg = LineString([trace.start_mm, trace.end_mm])
@@ -385,6 +744,7 @@ def evaluate_constraints(
                     clearance = -float(seg.distance(boundary))
                 if clearance < min_clear - eps:
                     witness = nearest_points(seg, boundary)[0]
+                    t_subj = _format_trace_subject_zh(trace.net, trace.layer)
                     violations.append(
                         _make_finding(
                             rule_id="CONSTRAINT_EDGE_CLEARANCE",
@@ -399,6 +759,12 @@ def evaluate_constraints(
                             y_mm=float(witness.y),
                             measured=clearance,
                             limit=min_clear,
+                            subject_zh=t_subj,
+                            limit_op="min",
+                            unit_override="mm",
+                            rule_source_zh=edge_rule_src,
+                            is_default_rule=False,
+                            headline_override=f"离板边太近：{t_subj}",
                         )
                     )
 
@@ -410,6 +776,7 @@ def evaluate_constraints(
                 else:
                     clearance = -float(pt.distance(boundary))
                 if clearance < min_clear - eps:
+                    v_subj = _format_via_subject_zh(via.net)
                     violations.append(
                         _make_finding(
                             rule_id="CONSTRAINT_EDGE_CLEARANCE",
@@ -424,17 +791,19 @@ def evaluate_constraints(
                             y_mm=float(via.y_mm),
                             measured=clearance,
                             limit=min_clear,
+                            subject_zh=v_subj,
+                            limit_op="min",
+                            unit_override="mm",
+                            rule_source_zh=edge_rule_src,
+                            is_default_rule=False,
+                            headline_override=f"离板边太近：{v_subj}",
                         )
                     )
 
             for pad in board.pads:
-                hw = max(float(pad.width_mm), 0.0) / 2.0
-                hh = max(float(pad.height_mm), 0.0) / 2.0
-                geom = (
-                    box(pad.x_mm - hw, pad.y_mm - hh, pad.x_mm + hw, pad.y_mm + hh)
-                    if (hw > 0.0 and hh > 0.0)
-                    else Point(pad.x_mm, pad.y_mm)
-                )
+                if pad.refdes and pad.refdes in exempt_refs:
+                    continue
+                geom = _pad_box_or_point(pad)
                 if outline_poly.covers(geom):
                     clearance = float(geom.distance(boundary))
                 elif geom.intersects(outline_poly):
@@ -442,6 +811,7 @@ def evaluate_constraints(
                 else:
                     clearance = -float(geom.distance(boundary))
                 if clearance < min_clear - eps:
+                    p_subj = _format_pad_subject_zh(pad)
                     violations.append(
                         _make_finding(
                             rule_id="CONSTRAINT_EDGE_CLEARANCE",
@@ -457,30 +827,48 @@ def evaluate_constraints(
                             y_mm=float(pad.y_mm),
                             measured=clearance,
                             limit=min_clear,
+                            subject_zh=p_subj,
+                            limit_op="min",
+                            unit_override="mm",
+                            rule_source_zh=edge_rule_src,
+                            is_default_rule=False,
+                            headline_override=f"离板边太近：{p_subj}",
                         )
                     )
 
-            for comp in board.components:
-                pt = Point(comp.x_mm, comp.y_mm)
-                if outline_poly.covers(pt):
-                    clearance = float(pt.distance(boundary))
+            for poly in board.polygons:
+                poly_geom = _build_copper_polygon_geom(poly)
+                if poly_geom is None:
+                    continue
+                if outline_poly.covers(poly_geom):
+                    clearance = float(poly_geom.distance(boundary))
+                elif poly_geom.intersects(outline_poly):
+                    clearance = 0.0
                 else:
-                    clearance = -float(pt.distance(boundary))
+                    clearance = -float(poly_geom.distance(boundary))
                 if clearance < min_clear - eps:
+                    witness = nearest_points(poly_geom, boundary)[0]
+                    pour_subj = _format_pour_subject_zh(poly)
                     violations.append(
                         _make_finding(
                             rule_id="CONSTRAINT_EDGE_CLEARANCE",
                             severity="error",
                             message=(
-                                f"Component '{comp.refdes}' ({comp.layer}) has edge clearance "
-                                f"{clearance:.3f} mm < {min_clear:.3f} mm."
+                                f"Copper pour on net '{poly.net}' ({poly.layer}) has edge "
+                                f"clearance {clearance:.3f} mm < {min_clear:.3f} mm."
                             ),
-                            refdes=comp.refdes or None,
-                            layer=comp.layer or None,
-                            x_mm=float(comp.x_mm),
-                            y_mm=float(comp.y_mm),
+                            net=poly.net or None,
+                            layer=poly.layer or None,
+                            x_mm=float(witness.x),
+                            y_mm=float(witness.y),
                             measured=clearance,
                             limit=min_clear,
+                            subject_zh=pour_subj,
+                            limit_op="min",
+                            unit_override="mm",
+                            rule_source_zh=edge_rule_src,
+                            is_default_rule=False,
+                            headline_override=f"离板边太近：{pour_subj}",
                         )
                     )
 
@@ -489,24 +877,38 @@ def evaluate_constraints(
     by_net_tw = cfg.min_trace_width_mm.by_net
     if default_tw is not None or by_net_tw:
         for trace in board.traces:
-            limit_w = by_net_tw.get(trace.net, default_tw)
+            is_by_net = bool(trace.net and trace.net in by_net_tw)
+            limit_w = by_net_tw[trace.net] if is_by_net else default_tw
             if limit_w is not None and float(trace.width_mm) < float(limit_w) - eps:
                 mid_x = 0.5 * (float(trace.start_mm[0]) + float(trace.end_mm[0]))
                 mid_y = 0.5 * (float(trace.start_mm[1]) + float(trace.end_mm[1]))
+                lim_val = float(limit_w)
+                t_subj = _format_trace_subject_zh(trace.net, trace.layer)
+                tw_src = (
+                    f"S4 项目规则：网络 {trace.net} 专属最小线宽（要求 ≥ {lim_val:g} mm）"
+                    if is_by_net
+                    else f"S4 项目规则：全局最小线宽（要求 ≥ {lim_val:g} mm）"
+                )
                 violations.append(
                     _make_finding(
                         rule_id="CONSTRAINT_MIN_TRACE_WIDTH",
                         severity="error",
                         message=(
                             f"Trace on net '{trace.net}' ({trace.layer}) width "
-                            f"{trace.width_mm:.3f} mm < minimum {limit_w:.3f} mm."
+                            f"{trace.width_mm:.3f} mm < minimum {lim_val:.3f} mm."
                         ),
                         net=trace.net or None,
                         layer=trace.layer or None,
                         x_mm=mid_x,
                         y_mm=mid_y,
                         measured=float(trace.width_mm),
-                        limit=float(limit_w),
+                        limit=lim_val,
+                        subject_zh=t_subj,
+                        limit_op="min",
+                        unit_override="mm",
+                        rule_source_zh=tw_src,
+                        is_default_rule=False,
+                        headline_override=f"走线过细：{t_subj}",
                     )
                 )
 
@@ -525,6 +927,7 @@ def evaluate_constraints(
                 if net_traces:
                     witness_x = float(net_traces[0].start_mm[0])
                     witness_y = float(net_traces[0].start_mm[1])
+            net_subj = f"网络 {net_name}"
             violations.append(
                 _make_finding(
                     rule_id="CONSTRAINT_MIN_VIA_COUNT",
@@ -538,11 +941,20 @@ def evaluate_constraints(
                     y_mm=witness_y,
                     measured=actual_vias,
                     limit=int(min_vias),
+                    subject_zh=net_subj,
+                    limit_op="min",
+                    unit_override="个",
+                    rule_source_zh=(
+                        f"S4 项目规则：网络 {net_name} 最少过孔数（要求 ≥ {int(min_vias)} 个）"
+                    ),
+                    is_default_rule=False,
+                    headline_override=f"过孔数量不足：网络 {net_name}",
                 )
             )
 
-    # 5) Keepout polygon overlap check (traces, vias, pads)
+    # 5) Keepout polygon overlap check (traces, vias, pads, copper pours)
     if cfg.forbidden_keepout_overlap and board.keepouts:
+        keepout_rule_src = "S4 默认基础规则：禁止受限图元侵入对应禁布区"
         for keepout in board.keepouts:
             if len(keepout.exterior_mm) < 3:
                 continue
@@ -551,6 +963,7 @@ def evaluate_constraints(
                 ko_poly = ko_poly.buffer(0)
             if ko_poly.is_empty:
                 continue
+            ko_target_zh = _describe_keepout_zh(keepout)
 
             if _keepout_prohibits(keepout, "trace"):
                 for trace in board.traces:
@@ -565,6 +978,9 @@ def evaluate_constraints(
                             getattr(inter, "area", 0.0) > 1e-8 or getattr(inter, "length", 0.0) > 0
                         ):
                             rep = inter.representative_point()
+                            t_subj = _format_trace_subject_zh(
+                                trace.net, trace.layer, trace.width_mm
+                            )
                             violations.append(
                                 _make_finding(
                                     rule_id="CONSTRAINT_KEEPOUT_OVERLAP",
@@ -579,6 +995,15 @@ def evaluate_constraints(
                                     y_mm=float(rep.y),
                                     measured=float(getattr(inter, "area", 0.0)),
                                     limit=0.0,
+                                    subject_zh=t_subj,
+                                    target_zh=ko_target_zh,
+                                    limit_op="zero",
+                                    unit_override="mm²",
+                                    rule_source_zh=keepout_rule_src,
+                                    is_default_rule=True,
+                                    headline_override=(
+                                        f"进入禁止区域：{t_subj} 侵入 {ko_target_zh}"
+                                    ),
                                 )
                             )
 
@@ -596,6 +1021,7 @@ def evaluate_constraints(
                     if ko_poly.intersects(via_geom):
                         inter = ko_poly.intersection(via_geom)
                         if not inter.is_empty and getattr(inter, "area", 0.0) > 1e-8:
+                            v_subj = _format_via_subject_zh(via.net)
                             violations.append(
                                 _make_finding(
                                     rule_id="CONSTRAINT_KEEPOUT_OVERLAP",
@@ -610,6 +1036,15 @@ def evaluate_constraints(
                                     y_mm=float(via.y_mm),
                                     measured=float(getattr(inter, "area", 0.0)),
                                     limit=0.0,
+                                    subject_zh=v_subj,
+                                    target_zh=ko_target_zh,
+                                    limit_op="zero",
+                                    unit_override="mm²",
+                                    rule_source_zh=keepout_rule_src,
+                                    is_default_rule=True,
+                                    headline_override=(
+                                        f"进入禁止区域：{v_subj} 侵入 {ko_target_zh}"
+                                    ),
                                 )
                             )
 
@@ -626,6 +1061,7 @@ def evaluate_constraints(
                     if ko_poly.intersects(pad_geom):
                         inter = ko_poly.intersection(pad_geom)
                         if not inter.is_empty and getattr(inter, "area", 0.0) > 1e-8:
+                            p_subj = _format_pad_subject_zh(pad)
                             violations.append(
                                 _make_finding(
                                     rule_id="CONSTRAINT_KEEPOUT_OVERLAP",
@@ -641,6 +1077,53 @@ def evaluate_constraints(
                                     y_mm=float(pad.y_mm),
                                     measured=float(getattr(inter, "area", 0.0)),
                                     limit=0.0,
+                                    subject_zh=p_subj,
+                                    target_zh=ko_target_zh,
+                                    limit_op="zero",
+                                    unit_override="mm²",
+                                    rule_source_zh=keepout_rule_src,
+                                    is_default_rule=True,
+                                    headline_override=(
+                                        f"进入禁止区域：{p_subj} 侵入 {ko_target_zh}"
+                                    ),
+                                )
+                            )
+
+            if _keepout_prohibits(keepout, "pour"):
+                for poly in board.polygons:
+                    if not _keepout_matches_layer(keepout.layer, poly.layer):
+                        continue
+                    poly_geom = _build_copper_polygon_geom(poly)
+                    if poly_geom is None:
+                        continue
+                    if ko_poly.intersects(poly_geom):
+                        inter = ko_poly.intersection(poly_geom)
+                        if not inter.is_empty and getattr(inter, "area", 0.0) > 1e-8:
+                            rep = inter.representative_point()
+                            pour_subj = _format_pour_subject_zh(poly)
+                            violations.append(
+                                _make_finding(
+                                    rule_id="CONSTRAINT_KEEPOUT_OVERLAP",
+                                    severity="error",
+                                    message=(
+                                        f"Copper pour on net '{poly.net}' ({poly.layer}) overlaps "
+                                        f"keepout '{keepout.reason}'."
+                                    ),
+                                    net=poly.net or None,
+                                    layer=poly.layer or keepout.layer or None,
+                                    x_mm=float(rep.x),
+                                    y_mm=float(rep.y),
+                                    measured=float(getattr(inter, "area", 0.0)),
+                                    limit=0.0,
+                                    subject_zh=pour_subj,
+                                    target_zh=ko_target_zh,
+                                    limit_op="zero",
+                                    unit_override="mm²",
+                                    rule_source_zh=keepout_rule_src,
+                                    is_default_rule=True,
+                                    headline_override=(
+                                        f"进入禁止区域：{pour_subj} 侵入 {ko_target_zh}"
+                                    ),
                                 )
                             )
 
@@ -676,6 +1159,9 @@ def evaluate_constraints(
                             ),
                             measured="",
                             limit=field_name,
+                            subject_zh=f"器件 {refdes}" if refdes else "BOM 器件",
+                            rule_source_zh=f"S4 项目规则：BOM 必填字段（要求填写 {field_name}）",
+                            is_default_rule=False,
                         )
                     )
 
@@ -709,6 +1195,11 @@ def evaluate_constraints(
                             y_mm=float(pad.y_mm),
                             measured="DNP",
                             limit="populated",
+                            subject_zh=f"不贴装器件 {pad.refdes}（网络 {pad.net}）",
+                            rule_source_zh=(
+                                f"S4 项目规则：关键网络禁止挂载不贴装器件（{pad.net}）"
+                            ),
+                            is_default_rule=False,
                         )
                     )
 
@@ -975,18 +1466,27 @@ def _build_signoff(
     active_findings: list[dict[str, Any]],
     waived_findings: list[dict[str, Any]],
     require_full_signoff: bool = False,
+    conditional_reasons: list[str] | None = None,
 ) -> dict[str, Any]:
     """Derive the graded sign-off verdict (full/conditional/waived/warn/fail/error).
 
     Precedence: ``error`` > ``fail`` (unwaived error finding or a skipped *required*
     stage) > ``waived`` (passes only thanks to waivers) > ``warn`` > ``conditional``
-    (an optional stage such as S5 native DRC did not execute) > ``full``.
+    (an optional stage such as S5 native DRC did not execute, or 3D model coverage
+    is partial with ``strict_3d_models=False``) > ``full``.
     """
     executed = [r for r in stage_records if r.get("status") != "skipped"]
     skipped = [r for r in stage_records if r.get("status") == "skipped"]
     required_skipped = [str(r.get("id")) for r in skipped if r.get("required")]
     optional_skipped = [str(r.get("id")) for r in skipped if not r.get("required")]
     blocking_count = sum(1 for f in active_findings if f.get("blocks_signoff"))
+    cond_reasons = list(conditional_reasons or [])
+    non_coverage_warnings = [
+        f
+        for f in active_findings
+        if str(f.get("severity") or "").lower() == "warning"
+        and str(f.get("rule_id") or "") != "COLLISION3D_NO_3D_MODEL"
+    ]
 
     if overall_status == "error":
         level = "error"
@@ -994,14 +1494,16 @@ def _build_signoff(
         level = "fail"
     elif waived_findings:
         level = "waived"
+    elif cond_reasons and not non_coverage_warnings:
+        level = "conditional"
     elif overall_status == "warn":
         level = "warn"
-    elif optional_skipped:
+    elif optional_skipped or cond_reasons:
         level = "conditional"
     else:
         level = "full"
 
-    return {
+    out = {
         "level": level,
         "stages_executed": len(executed),
         "stages_total": len(stage_records),
@@ -1013,6 +1515,9 @@ def _build_signoff(
         "blocking_policy": SIGNOFF_BLOCKING_POLICY,
         "require_full_signoff": bool(require_full_signoff),
     }
+    if cond_reasons:
+        out["conditional_reasons"] = cond_reasons
+    return out
 
 
 def _ci_conditions(target_cfg: TargetConfig) -> dict[str, Any]:
@@ -1048,6 +1553,7 @@ def _config_error_report(
         "status": "error",
         "exit_code": 2,
         "target": target,
+        "target_label": format_target_label_zh(target),
         "project": project_name,
         "board": Path(board_path).name,
         "source_sha256": "",
@@ -1069,6 +1575,43 @@ def _config_error_report(
     }
 
 
+def _resolve_design_json(
+    constraints: ConstraintsConfig,
+    *,
+    manifest_path: Path | None,
+    board_path: Path,
+) -> dict[str, Any] | None:
+    """Load optional ``design.json`` referenced by ``constraints.design_json``."""
+    raw_ref = getattr(constraints, "design_json", None)
+    if not raw_ref:
+        return None
+    candidates: list[Path] = []
+    ref_p = Path(str(raw_ref))
+    if ref_p.is_absolute():
+        candidates.append(ref_p)
+    else:
+        if manifest_path is not None:
+            candidates.append(manifest_path.parent / ref_p)
+        base_dir = board_path if board_path.is_dir() else board_path.parent
+        candidates.append(base_dir / ref_p)
+    for cand in candidates:
+        if cand.is_file():
+            try:
+                loaded = json.loads(cand.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    return loaded
+            except (OSError, json.JSONDecodeError):
+                return None
+    return None
+
+
+def _is_jlc_container_path(board_path: Path) -> bool:
+    """Return True for JLC ``.eprj3`` directories/index files or ``.epro2`` archives."""
+    if board_path.is_dir():
+        return True
+    return board_path.suffix.lower() in {".eprj3", ".epro2"}
+
+
 def _resolve_intent_path(
     manifest: ProjectManifest,
     *,
@@ -1088,12 +1631,31 @@ def _resolve_intent_path(
     return candidate if candidate.is_file() else None
 
 
-def _layout_checks(board, intent, stage_id):
+def _layout_checks(
+    board,
+    intent,
+    stage_id,
+    *,
+    layout_limit_overrides: Mapping[str, Any] | None = None,
+):
     """Surface the same measured rows as readiness; do not truncate at the CI boundary."""
-    from eprjphys.pipeline import run_layout_audit
     from eprjphys.solvers.board_studies import study_board
 
-    layout = run_layout_audit(study_board(board, intent, {}), intent)
+    studied = study_board(board, intent, {})
+    if layout_limit_overrides:
+        from eprjphys.core.layout_limits import resolve_layout_limits
+        from eprjphys.report.summary import layout_summary
+        from eprjphys.solvers.layout_pitfalls import audit_layout
+
+        resolved_limits = resolve_layout_limits(layout_limit_overrides)
+        layout = layout_summary(
+            audit_layout(studied, intent, layout_limits=resolved_limits),
+            layout_limits=resolved_limits,
+        )
+    else:
+        from eprjphys.pipeline import run_layout_audit
+
+        layout = run_layout_audit(studied, intent)
     rows = []
     for row in layout["findings"]:
         finding = _make_finding(
@@ -1294,6 +1856,10 @@ def run_ci_pipeline(
     now_date: str | None = None,
     require_full_signoff: bool = False,
     on_progress: Any | None = None,
+    host_drc: Mapping[str, Any] | None = None,
+    intent_override: Any | None = None,
+    rule_overrides: Mapping[str, Any] | None = None,
+    layout_limit_overrides: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Execute the multi-stage read-only hardware CI/CD signoff pipeline.
 
@@ -1324,6 +1890,10 @@ def run_ci_pipeline(
             now_date=now_date,
             require_full_signoff=require_full_signoff,
             on_progress=on_progress,
+            host_drc=host_drc,
+            intent_override=intent_override,
+            rule_overrides=rule_overrides,
+            layout_limit_overrides=layout_limit_overrides,
         )
 
 
@@ -1342,6 +1912,10 @@ def _run_ci_pipeline(
     now_date: str | None = None,
     require_full_signoff: bool = False,
     on_progress: Any | None = None,
+    host_drc: Mapping[str, Any] | None = None,
+    intent_override: Any | None = None,
+    rule_overrides: Mapping[str, Any] | None = None,
+    layout_limit_overrides: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     started_at = time.perf_counter()
     board_p = Path(board_path)
@@ -1408,6 +1982,12 @@ def _run_ci_pipeline(
 
     target_cfg: TargetConfig = active_manifest.targets[target]
     gates: GatesConfig = active_manifest.gates
+    eff_rules: dict[str, Any] = dict(active_manifest.rules or {})
+    if isinstance(rule_overrides, Mapping):
+        eff_rules.update(rule_overrides)
+    eff_layout_limits: dict[str, Any] = dict(active_manifest.layout_limits or {})
+    if isinstance(layout_limit_overrides, Mapping):
+        eff_layout_limits.update(layout_limit_overrides)
     # Keep the default fast PR profile cheap. An explicit layout budget is
     # binding there too, without starting the DC and impedance solvers.
     layout_stage = "physics" if "physics" in target_cfg.stages else "constraints"
@@ -1428,7 +2008,23 @@ def _run_ci_pipeline(
     resolved_base_path: Path | None = Path(base_board) if base_board is not None else None
     resolved_base_snapshot: dict[str, Any] | None = None
     tmp_ctx: tempfile.TemporaryDirectory[str] | None = None
+    tmp_intent_ctx: tempfile.TemporaryDirectory[str] | None = None
+    override_intent_obj: Any | None = None
+    override_intent_path: Path | None = None
     vcs_repo: Any | None = None
+
+    if intent_override is not None:
+        from eprjphys.core.intent import PowerIntent
+        from eprjphys.pipeline import intent_from_dict, save_intent
+
+        if isinstance(intent_override, PowerIntent):
+            override_intent_obj = intent_override
+        elif isinstance(intent_override, Mapping):
+            override_intent_obj, _ = intent_from_dict(intent_override)
+        if override_intent_obj is not None:
+            tmp_intent_ctx = tempfile.TemporaryDirectory(prefix="eprjphys_ci_intent_")
+            override_intent_path = Path(tmp_intent_ctx.name) / "power-intent.yaml"
+            save_intent(override_intent_obj, override_intent_path)
 
     if repo_root is not None:
         with contextlib.suppress(Exception):
@@ -1458,6 +2054,11 @@ def _run_ci_pipeline(
         metrics: dict[str, Any] = {}
         bom_stage_ran = False
         parse_failed = False
+        conditional_reasons: list[str] = []
+        collision_3d_conditional_stage: str | None = None
+        design_obj = _resolve_design_json(
+            active_manifest.constraints, manifest_path=m_path, board_path=board_p
+        )
 
         def _ensure_board_loaded() -> BoardGeometry:
             nonlocal board, bom_rows
@@ -1471,6 +2072,7 @@ def _run_ci_pipeline(
             {
                 "id": STAGE_IDS.get(sn, sn),
                 "name": sn,
+                "label": STAGE_LABELS_ZH.get(sn, sn),
                 "status": "pending",
                 "duration_ms": None,
             }
@@ -1534,6 +2136,34 @@ def _run_ci_pipeline(
                                 message=str(warn),
                             )
                         )
+                    if _is_jlc_container_path(board_p):
+                        with contextlib.suppress(Exception):
+                            from eprjphys.adapters.jlc_format_audit import (
+                                audit_jlc_project_format,
+                            )
+
+                            fmt_audit = audit_jlc_project_format(board_p)
+                            stage_metrics["format_audit_ok"] = bool(fmt_audit.ok)
+                            stage_metrics["format_audit_errors"] = int(fmt_audit.error_count)
+                            stage_metrics["format_audit_warnings"] = int(fmt_audit.warning_count)
+                            metrics["format_audit_errors"] = int(fmt_audit.error_count)
+                            for f_item in fmt_audit.findings:
+                                f_sev = str(f_item.severity or "warning").lower()
+                                if f_sev != "error":
+                                    continue
+                                loc = (
+                                    f" ({f_item.file_rel}:{f_item.line_no})"
+                                    if f_item.file_rel
+                                    else ""
+                                )
+                                stage_findings.append(
+                                    _make_finding(
+                                        rule_id=f"FORMAT_{f_item.code}",
+                                        severity="error",
+                                        stage=stage_id,
+                                        message=f"{f_item.message}{loc}",
+                                    )
+                                )
                 except Exception as exc:
                     parse_failed = True
                     stage_status = "fail"
@@ -1667,6 +2297,49 @@ def _run_ci_pipeline(
                     metrics["single_pin_nets_count"] = len(single_pin_nets)
                     metrics["floating_nets_count"] = len(floating_nets)
 
+                    # Schematic ERC + sch<->pcb netcheck when schematic or design.json is present
+                    if _is_jlc_container_path(board_p) or design_obj is not None:
+                        with contextlib.suppress(Exception):
+                            from eprjphys.adapters.jlc_schematic import (
+                                extract_schematic_layout_snapshot,
+                            )
+                            from eprjphys.solvers.electrical_audit import (
+                                run_netcheck,
+                                run_schematic_erc,
+                            )
+
+                            sch_snap = (
+                                extract_schematic_layout_snapshot(board_p)
+                                if _is_jlc_container_path(board_p)
+                                else None
+                            )
+                            if sch_snap is not None and sch_snap.pins:
+                                erc_res = run_schematic_erc(sch_snap, design=design_obj)
+                                nc_res = run_netcheck(sch_snap, loaded)
+                                erc_errs = sum(
+                                    1 for f in erc_res.findings if f.severity == "error"
+                                )
+                                nc_errs = sum(
+                                    1 for f in nc_res.findings if f.severity == "error"
+                                )
+                                stage_metrics["electrical_erc_errors"] = erc_errs
+                                stage_metrics["electrical_netcheck_errors"] = nc_errs
+                                metrics["electrical_errors"] = erc_errs + nc_errs
+                                for e_item in (*erc_res.findings, *nc_res.findings):
+                                    e_sev = str(e_item.severity or "warning").lower()
+                                    if e_sev not in ("error", "warning", "warn"):
+                                        continue
+                                    stage_findings.append(
+                                        _make_finding(
+                                            rule_id=e_item.code,
+                                            severity="error" if e_sev == "error" else "warning",
+                                            stage=stage_id,
+                                            refdes=e_item.refdes or None,
+                                            net=e_item.net or None,
+                                            message=e_item.message,
+                                        )
+                                    )
+
             elif stage_name == "semantic_diff":
                 if parse_failed:
                     stage_status = "skipped"
@@ -1760,18 +2433,58 @@ def _run_ci_pipeline(
                     stage_note = "Skipped because board integrity parse failed."
                 else:
                     loaded = _ensure_board_loaded()
-                    intent_p = _resolve_intent_path(
-                        active_manifest, manifest_path=m_path, board_path=board_p
+                    intent_p = (
+                        override_intent_path
+                        if override_intent_path is not None
+                        else _resolve_intent_path(
+                            active_manifest, manifest_path=m_path, board_path=board_p
+                        )
                     )
+                    _perf_budget = current_performance_budget()
+                    rail_scan_kwargs: dict[str, Any] = {}
+                    if _perf_budget is not None:
+                        rail_scan_kwargs["max_grid_cells"] = _perf_budget.max_grid_cells
+                        rail_scan_kwargs["max_rails"] = _perf_budget.max_rails
                     rail_scan = scan_all_rails(
                         loaded,
                         intent_path=intent_p,
                         dx_mm=target_cfg.dx_mm,
                         coupled=target_cfg.coupled,
+                        **rail_scan_kwargs,
                     )
                     impedance_summary: dict[str, Any] | None = None
                     if target_cfg.include_impedance:
-                        impedance_summary = run_impedance_scan(board_p)
+                        imp_kwargs: dict[str, Any] = {}
+                        for k in (
+                            "default_er",
+                            "se_target_ohm",
+                            "tolerance_pct",
+                            "max_skew_ps",
+                            "include_soldermask",
+                            "detect_cpwg",
+                        ):
+                            if eff_rules.get(k) is not None:
+                                imp_kwargs[k] = eff_rules[k]
+                        dp_target = eff_rules.get("dp_target_ohm")
+                        if dp_target is not None or imp_kwargs:
+                            import inspect
+
+                            from eprjphys.solvers.impedance import scan_board_impedance
+
+                            sig_params = inspect.signature(scan_board_impedance).parameters
+                            if dp_target is not None and "dp_target_ohm" in sig_params:
+                                imp_kwargs["dp_target_ohm"] = float(dp_target)
+                            if (
+                                eff_rules.get("dp_override_protocol") is not None
+                                and "dp_override_protocol" in sig_params
+                            ):
+                                imp_kwargs["dp_override_protocol"] = bool(
+                                    eff_rules["dp_override_protocol"]
+                                )
+                            imp_report = scan_board_impedance(loaded, **imp_kwargs)
+                            impedance_summary = imp_report.to_compact_dict(top_n=20)
+                        else:
+                            impedance_summary = run_impedance_scan(board_p)
 
                     if resolved_base_path is not None:
                         physics_diff = run_board_diff(
@@ -1846,8 +2559,17 @@ def _run_ci_pipeline(
                     limits = {
                         k: getattr(gates, k) for k in METRIC_UNITS if getattr(gates, k) is not None
                     }
-                    intent = load_or_draft_intent(loaded, intent_path=intent_p)[0]
-                    layout_rows, layout_metrics = _layout_checks(loaded, intent, stage_id)
+                    intent = (
+                        override_intent_obj
+                        if override_intent_obj is not None
+                        else load_or_draft_intent(loaded, intent_path=intent_p)[0]
+                    )
+                    layout_rows, layout_metrics = _layout_checks(
+                        loaded,
+                        intent,
+                        stage_id,
+                        layout_limit_overrides=eff_layout_limits or None,
+                    )
                     p_findings.extend(layout_rows)
                     p_metrics.update(layout_metrics)
                     if limits:
@@ -1901,15 +2623,236 @@ def _run_ci_pipeline(
                         entry["stage"] = stage_id
                         stage_findings.append(entry)
                     stage_metrics = {"constraint_violations": len(stage_findings)}
+                    if bool(active_manifest.constraints.forbidden_keepout_overlap) or bool(
+                        getattr(gates, "enable_padcheck", False)
+                    ):
+                        stage_metrics["default_base_rules_active"] = True
+                    else:
+                        stage_metrics["default_base_rules_active"] = False
                     metrics["constraint_violations"] = len(stage_findings)
+
+                    # True-polygon padcheck_2d (SAME_NET_OVERLAP/SHORT/CUTOUT/BODY/MASK_MERGE).
+                    # Skip when pads fell back to component centers (missing footprint library)
+                    # to avoid false-positive overlaps on stacked placeholder pads.
+                    has_fallback_pads = any(
+                        "Footprint library missing" in str(w) for w in loaded.parse_warnings
+                    )
+                    if getattr(gates, "enable_padcheck", False) and has_fallback_pads:
+                        stage_metrics["padcheck_skipped"] = "footprint_library_missing"
+                    elif getattr(gates, "enable_padcheck", False):
+                        with contextlib.suppress(Exception):
+                            from eprjphys.solvers.padcheck_2d import run_padcheck
+
+                            pc_report = run_padcheck(loaded)
+                            pc_findings = pc_report.get("findings") or []
+                            blocking_codes = frozenset(
+                                {"SAME_NET_OVERLAP", "SHORT", "CUTOUT", "BODY", "MASK_MERGE"}
+                            )
+                            pc_err_cnt = sum(
+                                1
+                                for f in pc_findings
+                                if str(f.get("severity") or "").lower() == "error"
+                                and str(f.get("code") or "").removeprefix("PADCHECK_")
+                                in blocking_codes
+                            )
+                            pc_warn_cnt = sum(
+                                1
+                                for f in pc_findings
+                                if str(f.get("severity") or "").lower() in ("warn", "warning")
+                                or (
+                                    str(f.get("severity") or "").lower() == "error"
+                                    and str(f.get("code") or "").removeprefix("PADCHECK_")
+                                    not in blocking_codes
+                                )
+                            )
+                            stage_metrics["padcheck_errors"] = pc_err_cnt
+                            stage_metrics["padcheck_warnings"] = pc_warn_cnt
+                            metrics["padcheck_errors"] = pc_err_cnt
+                            pc_limit = getattr(gates, "max_padcheck_errors", None)
+                            downgrade_pc = pc_limit is not None and pc_err_cnt <= int(pc_limit)
+                            for pf in pc_findings:
+                                p_sev = str(pf.get("severity") or "warning").lower()
+                                if p_sev not in ("error", "warn", "warning"):
+                                    continue
+                                p_code = str(pf.get("code") or "PADCHECK")
+                                bare_code = p_code.removeprefix("PADCHECK_")
+                                is_blocking_code = bare_code in blocking_codes
+                                eff_sev = (
+                                    "error"
+                                    if (p_sev == "error" and is_blocking_code and not downgrade_pc)
+                                    else ("warning" if is_blocking_code else "info")
+                                )
+                                p_rule = (
+                                    p_code
+                                    if p_code.startswith("PADCHECK_")
+                                    else f"PADCHECK_{p_code}"
+                                )
+                                loc = pf.get("location_mm")
+                                px = (
+                                    float(loc[0])
+                                    if isinstance(loc, (list, tuple)) and len(loc) >= 2
+                                    else None
+                                )
+                                py = (
+                                    float(loc[1])
+                                    if isinstance(loc, (list, tuple)) and len(loc) >= 2
+                                    else None
+                                )
+                                refs = pf.get("refs") or pf.get("refdes")
+                                ref_str = (
+                                    ",".join(str(r) for r in refs)
+                                    if isinstance(refs, (list, tuple))
+                                    else (str(refs) if refs else None)
+                                )
+                                stage_findings.append(
+                                    _make_finding(
+                                        rule_id=p_rule,
+                                        severity=eff_sev,
+                                        stage=stage_id,
+                                        net=str(pf.get("net") or "") or None,
+                                        refdes=ref_str or None,
+                                        layer=str(pf.get("layer") or "") or None,
+                                        x_mm=px,
+                                        y_mm=py,
+                                        message=str(pf.get("message") or p_code),
+                                        subject_zh=(
+                                            f"焊盘 {ref_str}"
+                                            + (
+                                                f"（{pf.get('net')}）"
+                                                if pf.get("net")
+                                                else ""
+                                            )
+                                            if ref_str
+                                            else None
+                                        ),
+                                        rule_source_zh=(
+                                            "S4 默认基础规则：焊盘与阻焊真多边形检查"
+                                            "（可在 28 项签核判定线中开关）"
+                                        ),
+                                        is_default_rule=True,
+                                    )
+                                )
+
+                    # Declarative placement/routing & electrical intent assertions
+                    c_cfg = active_manifest.constraints
+                    has_decl = bool(
+                        getattr(c_cfg, "placement_review", None)
+                        or getattr(c_cfg, "design_intent", None)
+                        or design_obj is not None
+                    )
+                    if has_decl:
+                        with contextlib.suppress(Exception):
+                            from eprjphys.solvers.declarative_assertions import (
+                                run_declarative_assertions,
+                            )
+
+                            decl_res = run_declarative_assertions(
+                                loaded,
+                                design=design_obj,
+                                placement_review=getattr(c_cfg, "placement_review", None) or None,
+                                design_intent=getattr(c_cfg, "design_intent", None) or None,
+                            )
+                            decl_dict = decl_res.to_dict()
+                            decl_sum = decl_dict.get("summary") or {}
+                            stage_metrics["assertions_checked"] = int(decl_sum.get("checked", 0))
+                            stage_metrics["assertions_skipped"] = int(decl_sum.get("skipped", 0))
+                            stage_metrics["assertions_errors"] = int(decl_sum.get("errors", 0))
+                            metrics["assertions_errors"] = int(decl_sum.get("errors", 0))
+                            for af in decl_res.findings:
+                                a_sev = str(af.severity or "warning").lower()
+                                if a_sev not in ("error", "warn", "warning"):
+                                    continue
+                                stage_findings.append(
+                                    _make_finding(
+                                        rule_id=af.code,
+                                        severity="error" if a_sev == "error" else "warning",
+                                        stage=stage_id,
+                                        refdes=af.refdes or None,
+                                        net=af.net or None,
+                                        message=af.message,
+                                    )
+                                )
+
+                    # Optional local copper DFM precheck (D001-D014)
+                    if getattr(gates, "enable_dfm_precheck", False):
+                        with contextlib.suppress(Exception):
+                            from eprjphys.solvers.copper_dfm import run_copper_dfm
+
+                            dfm_report = run_copper_dfm(
+                                loaded,
+                                rules=getattr(c_cfg, "dfm_rules", None) or None,
+                                design=design_obj,
+                            )
+                            dfm_sum = dfm_report.get("summary") or {}
+                            dfm_score = int(dfm_sum.get("score", 100))
+                            dfm_findings = dfm_report.get("findings") or []
+                            stage_metrics["dfm_score"] = dfm_score
+                            stage_metrics["dfm_errors"] = int(dfm_sum.get("errors", 0))
+                            stage_metrics["dfm_warnings"] = int(dfm_sum.get("warnings", 0))
+                            metrics["dfm_score"] = dfm_score
+                            for df in dfm_findings:
+                                d_sev = str(df.get("severity") or "warning").lower()
+                                if d_sev not in ("error", "warn", "warning"):
+                                    continue
+                                loc = df.get("location_mm")
+                                dx = (
+                                    float(loc[0])
+                                    if isinstance(loc, (list, tuple)) and len(loc) >= 2
+                                    else None
+                                )
+                                dy = (
+                                    float(loc[1])
+                                    if isinstance(loc, (list, tuple)) and len(loc) >= 2
+                                    else None
+                                )
+                                stage_findings.append(
+                                    _make_finding(
+                                        rule_id=str(df.get("code") or "DFM"),
+                                        severity="error" if d_sev == "error" else "warning",
+                                        stage=stage_id,
+                                        net=str(df.get("net") or "") or None,
+                                        layer=str(df.get("layer") or "") or None,
+                                        x_mm=dx,
+                                        y_mm=dy,
+                                        message=str(df.get("message") or ""),
+                                    )
+                                )
+                            min_dfm = getattr(gates, "min_dfm_score", None)
+                            if min_dfm is not None and dfm_score < int(min_dfm):
+                                stage_findings.append(
+                                    _make_finding(
+                                        rule_id="GATE_MIN_DFM_SCORE",
+                                        severity="error",
+                                        stage=stage_id,
+                                        measured=dfm_score,
+                                        limit=int(min_dfm),
+                                        message=(
+                                            f"DFM precheck score {dfm_score} is below minimum "
+                                            f"gate threshold {int(min_dfm)}."
+                                        ),
+                                    )
+                                )
                     if layout_stage == "constraints" and gates.max_layout_findings is not None:
                         from eprjphys.pipeline import load_or_draft_intent
 
-                        intent_p = _resolve_intent_path(
-                            active_manifest, manifest_path=m_path, board_path=board_p
+                        intent_p = (
+                            override_intent_path
+                            if override_intent_path is not None
+                            else _resolve_intent_path(
+                                active_manifest, manifest_path=m_path, board_path=board_p
+                            )
                         )
-                        intent = load_or_draft_intent(loaded, intent_path=intent_p)[0]
-                        rows, counts = _layout_checks(loaded, intent, stage_id)
+                        intent = (
+                            override_intent_obj
+                            if override_intent_obj is not None
+                            else load_or_draft_intent(loaded, intent_path=intent_p)[0]
+                        )
+                        rows, counts = _layout_checks(
+                            loaded,
+                            intent,
+                            stage_id,
+                            layout_limit_overrides=eff_layout_limits or None,
+                        )
                         stage_findings.extend(rows)
                         stage_metrics.update(counts)
                         metrics.update(counts)
@@ -1918,6 +2861,104 @@ def _run_ci_pipeline(
                 if parse_failed:
                     stage_status = "skipped"
                     stage_note = "Skipped because board integrity parse failed."
+                elif isinstance(host_drc, Mapping) and host_drc:
+                    incomplete = bool(host_drc.get("incomplete", False))
+                    host_ok = bool(host_drc.get("ok", not incomplete))
+                    raw_violations = host_drc.get("violations")
+                    if not isinstance(raw_violations, list):
+                        raw_violations = []
+                    err_cnt = 0
+                    warn_cnt = 0
+                    for item in raw_violations:
+                        if not isinstance(item, Mapping):
+                            continue
+                        sev_raw = str(item.get("severity") or "error").lower()
+                        sev = (
+                            "warning"
+                            if sev_raw in ("warn", "warning", "note", "info")
+                            else "error"
+                        )
+                        if sev == "error":
+                            err_cnt += 1
+                        else:
+                            warn_cnt += 1
+                        rule_txt = str(item.get("rule") or item.get("type") or "DRC")
+                        msg_txt = str(
+                            item.get("message")
+                            or item.get("desc")
+                            or item.get("description")
+                            or "原生 DRC 违例"
+                        )
+                        x_val = item.get("x_mm")
+                        y_val = item.get("y_mm")
+                        stage_findings.append(
+                            _make_finding(
+                                rule_id="NATIVE_DRC_VIOLATION",
+                                severity=sev,
+                                stage=stage_id,
+                                net=str(item.get("net") or "") or None,
+                                layer=str(item.get("layer") or "") or None,
+                                x_mm=float(x_val) if isinstance(x_val, (int, float)) else None,
+                                y_mm=float(y_val) if isinstance(y_val, (int, float)) else None,
+                                message=f"[{rule_txt}] {msg_txt}",
+                            )
+                        )
+
+                    raw_err = host_drc.get("errors")
+                    raw_count = host_drc.get("count")
+                    if isinstance(raw_err, int) and raw_err >= 0:
+                        err_cnt = max(err_cnt, raw_err)
+                    elif (
+                        isinstance(raw_count, int)
+                        and raw_count > 0
+                        and err_cnt == 0
+                        and warn_cnt == 0
+                    ):
+                        err_cnt = raw_count
+
+                    raw_warn = host_drc.get("warnings")
+                    if isinstance(raw_warn, int) and raw_warn >= 0:
+                        warn_cnt = max(warn_cnt, raw_warn)
+
+                    if err_cnt > 0 and not any(
+                        f.get("severity") == "error" for f in stage_findings
+                    ):
+                        stage_findings.append(
+                            _make_finding(
+                                rule_id="NATIVE_DRC_VIOLATION",
+                                severity="error",
+                                stage=stage_id,
+                                measured=err_cnt,
+                                limit=0,
+                                message=f"EasyEDA Pro 实时原生 DRC 检测到 {err_cnt} 项违例。",
+                            )
+                        )
+                    elif (incomplete or not host_ok) and not stage_findings:
+                        stage_findings.append(
+                            _make_finding(
+                                rule_id="NATIVE_DRC_VIOLATION",
+                                severity="warning",
+                                stage=stage_id,
+                                message=(
+                                    "EasyEDA Pro 实时原生 DRC 未能完整返回结果，"
+                                    "请在画布中复核。"
+                                ),
+                            )
+                        )
+
+                    stage_metrics = {
+                        "drc_errors": int(err_cnt),
+                        "drc_warnings": int(warn_cnt),
+                    }
+                    metrics["native_drc_errors"] = int(err_cnt)
+                    stage_note = (
+                        "已使用 EasyEDA Pro 实时原生 DRC 结果（0 项违例）。"
+                        if err_cnt == 0 and warn_cnt == 0 and host_ok and not incomplete
+                        else (
+                            f"已使用 EasyEDA Pro 实时原生 DRC 结果"
+                            f"（{err_cnt} 项错误，{warn_cnt} 项警告）。"
+                        )
+                    )
                 else:
                     loaded = _ensure_board_loaded()
                     if loaded.source_eda.startswith("kicad") or board_p.suffix.lower() in (
@@ -1933,6 +2974,12 @@ def _run_ci_pipeline(
                             stage_note = (
                                 f"lceda-pro CLI unavailable ({cli_status.note}); "
                                 "skipping native DRC in headless CI."
+                            )
+                        elif board_p.suffix.lower() == ".epro2":
+                            stage_status = "skipped"
+                            stage_note = (
+                                "打包的 .epro2 归档无法通过无头 CLI 直接运行原生 DRC；"
+                                "请在 EasyEDA Pro 插件内执行硬件签核以自动传入实时原生 DRC 结果。"
                             )
                         else:
                             adapter = LcedaCliAdapter(project_path=board_p, headless=True)
@@ -1968,12 +3015,84 @@ def _run_ci_pipeline(
                                 with contextlib.suppress(Exception):
                                     adapter.close(destroy=True)
 
+                # Optional 3D component-body collision check (cached OBJ or headless CLI)
+                if not parse_failed and getattr(gates, "enable_3d_collision", False):
+                    with contextlib.suppress(Exception):
+                        from eprjphys.adapters.obj_mesh_loader import (
+                            find_cached_audit3d_obj,
+                            load_obj_mesh_snapshot,
+                        )
+                        from eprjphys.solvers.collision_3d import audit_collision_3d
+
+                        loaded_3d = _ensure_board_loaded()
+                        mesh_snap = None
+                        cached_obj = find_cached_audit3d_obj(board_p)
+                        if cached_obj is not None:
+                            mesh_snap = load_obj_mesh_snapshot(cached_obj)
+                        elif board_p.suffix.lower() != ".epro2":
+                            cli_st = inspect_lceda_cli()
+                            if cli_st.available and cli_st.meets_minimum:
+                                with tempfile.TemporaryDirectory(
+                                    prefix="eprjphys_ci_3d_"
+                                ) as td3d:
+                                    from eprjphys.adapters.lceda_cli import LcedaCliClient
+
+                                    out_obj = Path(td3d) / "board.obj"
+                                    client = LcedaCliClient()
+                                    exp = client.export_3d_component_obj(
+                                        board_p, loaded_3d.name, out_obj
+                                    )
+                                    if exp.obj_path and Path(exp.obj_path).is_file():
+                                        mesh_snap = load_obj_mesh_snapshot(exp.obj_path)
+
+                        if mesh_snap is not None:
+                            strict_3d = bool(getattr(gates, "strict_3d_models", False))
+                            col_res = audit_collision_3d(
+                                mesh_snap, board=loaded_3d, strict=strict_3d
+                            )
+                            stage_metrics["collision_3d_errors"] = int(col_res.error_count)
+                            stage_metrics["collision_3d_warnings"] = int(col_res.warning_count)
+                            stage_metrics["collision_3d_coverage_ratio"] = _q(
+                                col_res.coverage_ratio, 4
+                            )
+                            stage_metrics["collision_3d_verdict"] = col_res.verdict_status
+                            metrics["collision_3d_coverage_ratio"] = _q(
+                                col_res.coverage_ratio, 4
+                            )
+                            for cf in col_res.findings:
+                                c_sev = str(cf.severity or "warning").lower()
+                                if c_sev not in ("error", "warn", "warning"):
+                                    continue
+                                loc = cf.location_mm
+                                cx = float(loc[0]) if loc and len(loc) >= 2 else None
+                                cy = float(loc[1]) if loc and len(loc) >= 2 else None
+                                stage_findings.append(
+                                    _make_finding(
+                                        rule_id=f"COLLISION3D_{cf.code}",
+                                        severity="error" if c_sev == "error" else "warning",
+                                        stage=stage_id,
+                                        refdes=",".join(cf.refs) if cf.refs else None,
+                                        x_mm=cx,
+                                        y_mm=cy,
+                                        message=cf.message,
+                                    )
+                                )
+                            if stage_status == "skipped":
+                                stage_status = "pass"
+                            if col_res.verdict_status == "conditional" and not strict_3d:
+                                collision_3d_conditional_stage = stage_id
+                                conditional_reasons.append(
+                                    f"3D model coverage {col_res.coverage_ratio:.0%} "
+                                    f"({col_res.covered_components}/{col_res.total_components})"
+                                )
+
             all_findings.extend(stage_findings)
             st_dur_ms = _q((time.perf_counter() - st_start) * 1000.0, 2) or 0.0
             stage_records.append(
                 {
                     "id": stage_id,
                     "name": stage_name,
+                    "label": STAGE_LABELS_ZH.get(stage_name, stage_name),
                     "status": stage_status,
                     "required": stage_name in required_stage_names,
                     "executed": stage_status != "skipped",
@@ -2029,6 +3148,16 @@ def _run_ci_pipeline(
             rec["finding_count"] = len(st_findings)
             if any(f.get("severity") == "error" for f in st_findings):
                 rec["status"] = "fail"
+            elif (
+                collision_3d_conditional_stage is not None
+                and rec["id"] == collision_3d_conditional_stage
+                and all(
+                    str(f.get("rule_id") or "") == "COLLISION3D_NO_3D_MODEL"
+                    for f in st_findings
+                    if f.get("severity") == "warning"
+                )
+            ):
+                rec["status"] = "conditional"
             elif any(f.get("severity") == "warning" for f in st_findings):
                 rec["status"] = "warn"
             else:
@@ -2074,6 +3203,7 @@ def _run_ci_pipeline(
             active_findings=active_findings,
             waived_findings=waived_findings,
             require_full_signoff=require_full_signoff,
+            conditional_reasons=conditional_reasons,
         )
         if (
             require_full_signoff
@@ -2090,6 +3220,7 @@ def _run_ci_pipeline(
             "status": overall_status,
             "exit_code": exit_code,
             "target": target,
+            "target_label": format_target_label_zh(target),
             "project": active_manifest.project.name,
             "board": board_p.name,
             "source_sha256": source_sha256_before,
@@ -2184,12 +3315,14 @@ def _run_ci_pipeline(
     finally:
         if tmp_ctx is not None:
             tmp_ctx.cleanup()
+        if tmp_intent_ctx is not None:
+            tmp_intent_ctx.cleanup()
 
 
 # ---------------------------------------------------------------------------
 # 3. Four Stdlib DevOps Emitters (JSON, SARIF 2.1.0, JUnit XML, Sticky GFM)
 # ---------------------------------------------------------------------------
-_DEFAULT_BUILD_STAMP: str = "0.1.0"
+_DEFAULT_BUILD_STAMP: str = "0.4.0"
 
 
 def _resolve_build_stamp() -> str:
@@ -2302,7 +3435,7 @@ def emit_sarif_210(result: Mapping[str, Any]) -> str:
                 "tool": {
                     "driver": {
                         "name": "EprjPhys",
-                        "version": "0.1.0",
+                        "version": "0.4.0",
                         "informationUri": "https://github.com/eprjphys/eprjphys",
                         "rules": [rules_by_id[k] for k in sorted(rules_by_id)],
                     }

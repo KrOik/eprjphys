@@ -294,8 +294,8 @@ def test_evaluate_constraints_detects_all_violation_classes() -> None:
 
     assert "CONSTRAINT_BOARD_SIZE_WIDTH" in by_rule
     assert "CONSTRAINT_BOARD_SIZE_HEIGHT" in by_rule
-    # Edge clearance hits trace, via, pad, and component
-    assert len(by_rule.get("CONSTRAINT_EDGE_CLEARANCE", [])) == 4
+    # Edge clearance hits trace, via, and non-connector pad (component centers are not copper)
+    assert len(by_rule.get("CONSTRAINT_EDGE_CLEARANCE", [])) == 3
     assert len(by_rule.get("CONSTRAINT_MIN_TRACE_WIDTH", [])) == 1
     assert by_rule["CONSTRAINT_MIN_TRACE_WIDTH"][0]["net"] == "VDD_3V3"
     assert len(by_rule.get("CONSTRAINT_MIN_VIA_COUNT", [])) == 1
@@ -853,3 +853,81 @@ def test_ci_pipeline_lazy_vcs_store_semantic_and_visual_diff_hooks(
     assert recorded_checks[0][1] == "ci/physics-full"
     assert len(recorded_ledger) == 1
     assert recorded_ledger[0]["commit_id"] == "abc1234"
+
+
+def test_ci_pipeline_host_drc_labels_and_epro2_fast_skip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify host_drc evaluation, epro2 fast-skip, Chinese target/stage labels, and ECN catalog."""
+    from eprjphys.vcs.metric_catalog import CATALOG, METRIC_ALIASES
+
+    # ECN catalog labels: no 高危, proper Chinese labels for medium/low, alias deduplication.
+    assert "高危" not in CATALOG["critical_ecn"].label_zh
+    assert CATALOG["high_ecn"].label_zh == "高风险变更"
+    assert CATALOG["medium_ecn"].label_zh == "中风险变更"
+    assert CATALOG["low_ecn"].label_zh == "低风险变更"
+    assert METRIC_ALIASES["high_risk_changes"] == "high_ecn"
+
+    # Never spawn LcedaCliAdapter during either host_drc or packed .epro2 fast-skip.
+    def _fail_cli(*args: object, **kwargs: object) -> None:
+        raise AssertionError("LcedaCliAdapter must not be invoked for host_drc or packed .epro2")
+
+    monkeypatch.setattr(ci_runner, "LcedaCliAdapter", _fail_cli)
+    monkeypatch.setattr(
+        ci_runner,
+        "inspect_lceda_cli",
+        lambda: LcedaCliStatus(
+            available=True,
+            executable="lceda-pro",
+            version_text="4.1.126",
+            meets_minimum=True,
+            note="ready",
+        ),
+    )
+
+    # 1) Clean host_drc -> S5 passes directly, target_label is 投板终审, S4 label is 项目规则校验.
+    res_pass = run_ci_pipeline(
+        MINI_2LAYER,
+        target="tapeout-signoff",
+        host_drc={
+            "ok": True,
+            "count": 0,
+            "incomplete": False,
+            "violations": [],
+            "source": "eda_host_drc",
+        },
+    )
+    assert res_pass["target_label"] == "投板终审"
+    stages_pass = {s["name"]: s for s in res_pass["stages"]}
+    assert stages_pass["constraints"]["label"] == "项目规则校验"
+    assert stages_pass["native_drc"]["status"] == "pass"
+    assert stages_pass["native_drc"]["metrics"]["drc_errors"] == 0
+
+    # 2) Failing host_drc -> S5 fails with NATIVE_DRC_VIOLATION finding.
+    res_fail = run_ci_pipeline(
+        MINI_2LAYER,
+        target="tapeout-signoff",
+        host_drc={
+            "ok": True,
+            "count": 1,
+            "incomplete": False,
+            "violations": [
+                {
+                    "rule": "Clearance",
+                    "message": "Track clearance 0.08mm < 0.10mm",
+                    "net": "VDD_3V3",
+                }
+            ],
+            "source": "eda_host_drc",
+        },
+    )
+    stages_fail = {s["name"]: s for s in res_fail["stages"]}
+    assert stages_fail["native_drc"]["status"] == "fail"
+    assert stages_fail["native_drc"]["metrics"]["drc_errors"] == 1
+    assert any(f["rule_id"] == "NATIVE_DRC_VIOLATION" for f in res_fail["findings"])
+
+    # 3) Absent host_drc on packed .epro2 -> fast-skips without spawning lceda-pro CLI.
+    res_skip = run_ci_pipeline(MINI_2LAYER, target="tapeout-signoff")
+    stages_skip = {s["name"]: s for s in res_skip["stages"]}
+    assert stages_skip["native_drc"]["status"] == "skipped"
+    assert ".epro2" in stages_skip["native_drc"]["note"]

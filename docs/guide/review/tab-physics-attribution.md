@@ -34,9 +34,9 @@
    - **A → B 对照副标题**：精确展示 `A <基线值> → B <目标值>`；
    - **溯源信息**：绑定计算范围（整板或具体网络名）、修订号与求解工况。
 
-![底部物理归因页签与 DAPLINK 物理归因卡片网格特写](../assets/review/tab-physics-attribution-step-controls.png)
+![物理归因真实改板对照实拍：+3V3 压降由 0.958 mV 降至 0.934 mV（-2.4%）、电流密度 6.4 → 6.0 A/mm²（-6.2%）](../assets/review/v2-physics-attribution.png)
 
-> 图中特写展示：`①` 「物理归因 (4)」页签、`②` 整板阻抗违例归因卡（`4` 项）、`③` `+3V3` 最大压降归因卡（`0.958 mV`）。
+> 图中展示 `c40a9a9f`（改前）vs `5cb74a07`（改后）真实物理归因结果：将 `+3V3` 走线从 `0.279 mm` 加宽到 `0.406 mm` 后，`+3V3` 最大压降实测从 **`0.958 mV` 降至 `0.934 mV`**（改善 `-2.4%`），峰值电流密度从 **`6.4 A/mm²` 降至 `6.0 A/mm²`**（改善 `-6.2%`），且原生 DRC 保持 `0 → 0`。对新手而言，这一屏直接用实测数字证明“这笔改板确实变好了，没有引入副作用”。
 
 ### 第二步：点击疑似 ECN 编号在画布反查改动
 
@@ -83,7 +83,7 @@
 
 ```powershell
 # 跨版本物理回归对比并输出 Markdown 报告（回归时返回退出码 2）
-uv run eprjphys board contrast daplink_revA.epro2 daplink_revB.epro2 --out-md physics_diff.md --fail-on-regression
+eprjphys board contrast daplink_revA.epro2 daplink_revB.epro2 --out-md physics_diff.md --fail-on-regression
 ```
 
 ## 注意事项与常见问题

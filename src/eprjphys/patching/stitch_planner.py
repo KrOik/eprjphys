@@ -52,6 +52,11 @@ def resolve_stitch_rules(
     min_via_pad_mm: float | None = None,
     clearance_mm: float | None = None,
     hole_clearance_mm: float | None = None,
+    default_via_drill_mm: float | None = None,
+    default_via_pad_mm: float | None = None,
+    default_trace_width_mm: float | None = None,
+    min_trace_width_mm: float | None = None,
+    max_trace_width_mm: float | None = None,
 ) -> tuple[tuple[tuple[float, float], ...], float, float, dict]:
     """Resolve DRC-compliant via size ladder and clearances from board rules + overrides."""
     rules = getattr(board, "design_rules", None)
@@ -90,12 +95,29 @@ def resolve_stitch_rules(
     )
     if any(
         v is not None
-        for v in (min_via_drill_mm, min_via_pad_mm, clearance_mm, hole_clearance_mm)
+        for v in (
+            min_via_drill_mm,
+            min_via_pad_mm,
+            clearance_mm,
+            hole_clearance_mm,
+            default_via_drill_mm,
+            default_via_pad_mm,
+            default_trace_width_mm,
+            min_trace_width_mm,
+            max_trace_width_mm,
+        )
     ):
         rule_source = "override"
 
     eps = 1e-6
     candidates: list[tuple[float, float]] = []
+    if default_via_pad_mm is not None and default_via_drill_mm is not None:
+        ov_pad = round(float(default_via_pad_mm), 4)
+        ov_drill = round(float(default_via_drill_mm), 4)
+        if (eff_min_pad is None or ov_pad >= eff_min_pad - eps) and (
+            eff_min_drill is None or ov_drill >= eff_min_drill - eps
+        ):
+            candidates.append((ov_pad, ov_drill))
     if rules is not None and rules.default_via_pad_mm and rules.default_via_drill_mm:
         def_pad = round(float(rules.default_via_pad_mm), 4)
         def_drill = round(float(rules.default_via_drill_mm), 4)
@@ -129,12 +151,18 @@ def resolve_stitch_rules(
     sizes_list.sort(key=lambda s: (s[0], s[1]), reverse=True)
     sizes = tuple(sizes_list) if sizes_list else SIZES
 
-    meta = {
+    meta: dict = {
         "source": rule_source,
         "via_sizes_mm": [{"pad_mm": p, "drill_mm": d} for p, d in sizes],
         "clearance_mm": round(eff_clearance, 4),
         "hole_clearance_mm": round(eff_hole_clearance, 4),
     }
+    if default_trace_width_mm is not None:
+        meta["default_trace_width_mm"] = round(float(default_trace_width_mm), 4)
+    if min_trace_width_mm is not None:
+        meta["min_trace_width_mm"] = round(float(min_trace_width_mm), 4)
+    if max_trace_width_mm is not None:
+        meta["max_trace_width_mm"] = round(float(max_trace_width_mm), 4)
     return sizes, eff_clearance, eff_hole_clearance, meta
 
 
@@ -171,6 +199,11 @@ class _Placement:
         min_via_pad_mm=None,
         clearance_mm=None,
         hole_clearance_mm=None,
+        default_via_drill_mm=None,
+        default_via_pad_mm=None,
+        default_trace_width_mm=None,
+        min_trace_width_mm=None,
+        max_trace_width_mm=None,
     ):
         self.scene, self.step = scene, step
         (
@@ -184,6 +217,11 @@ class _Placement:
             min_via_pad_mm=min_via_pad_mm,
             clearance_mm=clearance_mm,
             hole_clearance_mm=hole_clearance_mm,
+            default_via_drill_mm=default_via_drill_mm,
+            default_via_pad_mm=default_via_pad_mm,
+            default_trace_width_mm=default_trace_width_mm,
+            min_trace_width_mm=min_trace_width_mm,
+            max_trace_width_mm=max_trace_width_mm,
         )
         self.plan = StitchPlan(effective_rules=self.effective_rules)
         self.extra = defaultdict(list)
@@ -382,6 +420,12 @@ def plan_pad_vias(
     min_via_pad_mm=None,
     clearance_mm=None,
     hole_clearance_mm=None,
+    default_via_drill_mm=None,
+    default_via_pad_mm=None,
+    default_trace_width_mm=None,
+    min_trace_width_mm=None,
+    max_trace_width_mm=None,
+    max_patches_per_kind=None,
 ):
     scene = scene or CopperScene(board)
     place = _Placement(
@@ -391,6 +435,11 @@ def plan_pad_vias(
         min_via_pad_mm=min_via_pad_mm,
         clearance_mm=clearance_mm,
         hole_clearance_mm=hole_clearance_mm,
+        default_via_drill_mm=default_via_drill_mm,
+        default_via_pad_mm=default_via_pad_mm,
+        default_trace_width_mm=default_trace_width_mm,
+        min_trace_width_mm=min_trace_width_mm,
+        max_trace_width_mm=max_trace_width_mm,
     )
     comps = {c.refdes: c for c in board.components}
     domains = {}
@@ -427,7 +476,18 @@ def plan_pad_vias(
                 for part in shp.get_parts(copper)
             ):
                 continue
+        if max_patches_per_kind is not None and len(place.plan.patches) >= int(
+            max_patches_per_kind
+        ):
+            break
         width = round(min(15, max(8, round(min(p.width_mm, p.height_mm) / 0.0254))) * 0.0254, 5)
+        if default_trace_width_mm is not None:
+            width = max(width, float(default_trace_width_mm))
+        if min_trace_width_mm is not None:
+            width = max(width, float(min_trace_width_mm))
+        if max_trace_width_mm is not None:
+            width = min(width, float(max_trace_width_mm))
+        width = round(width, 5)
         for size in place.sizes:
             key = p.net, p.layer, size
             if key not in domains:
@@ -447,7 +507,7 @@ def plan_pad_vias(
     return place.plan
 
 
-def _hotspots(net, dc, report, threshold):
+def _hotspots(net, dc, report, threshold, via_warn_utilization=0.8):
     if isinstance(dc, dict):
         dc = dc.get(net)
     if isinstance(report, dict):
@@ -459,7 +519,7 @@ def _hotspots(net, dc, report, threshold):
     ] + [
         (v.x_mm, v.y_mm)
         for v in getattr(report, "assessments", ())
-        if v.net == net and v.utilization > 0.8
+        if v.net == net and v.utilization > via_warn_utilization
     ]
 
 
@@ -572,11 +632,17 @@ def plan_pour_stitching(
     dc_ir_result=None,
     via_check_report=None,
     current_limit_a_mm2=50.0,
+    j_error_a_mm2=None,
+    via_target_temp_rise_c=None,
+    via_warn_utilization=None,
     pixel_mm=0.1,
     min_via_drill_mm=None,
     min_via_pad_mm=None,
     clearance_mm=None,
     hole_clearance_mm=None,
+    default_via_drill_mm=None,
+    default_via_pad_mm=None,
+    max_patches_per_kind=None,
     **distances,
 ):
     if stitch_class not in ("power", "ground"):
@@ -589,27 +655,43 @@ def plan_pour_stitching(
         min_via_pad_mm=min_via_pad_mm,
         clearance_mm=clearance_mm,
         hole_clearance_mm=hole_clearance_mm,
+        default_via_drill_mm=default_via_drill_mm,
+        default_via_pad_mm=default_via_pad_mm,
     )
+    eff_current_limit = (
+        float(j_error_a_mm2) if j_error_a_mm2 is not None else float(current_limit_a_mm2)
+    )
+    eff_via_warn = float(via_warn_utilization) if via_warn_utilization is not None else 0.8
+    if j_error_a_mm2 is not None:
+        place.plan.effective_rules["j_error_a_mm2"] = round(float(j_error_a_mm2), 4)
+    if via_target_temp_rise_c is not None:
+        place.plan.effective_rules["via_target_temp_rise_c"] = round(
+            float(via_target_temp_rise_c), 4
+        )
     selected = [
         n
         for n in scene.multilayer
         if (nets is None or n in nets) and (n in scene.grounds) == (stitch_class == "ground")
     ]
     for index, net in enumerate(selected):
-        hot = _hotspots(net, dc_ir_result, via_check_report, current_limit_a_mm2)
+        hot = _hotspots(net, dc_ir_result, via_check_report, eff_current_limit, eff_via_warn)
         fields = measure_pour_stitch_coverage(board, scene=scene, nets=[net], **distances)
         _stitch_net(place, fields, index, hot)
+    if max_patches_per_kind is not None:
+        place.plan.patches = place.plan.patches[: max(0, int(max_patches_per_kind))]
     return place.plan
 
 
-def iter_joint_stitch_sites(scene: CopperScene, net: str):
+def iter_joint_stitch_sites(scene: CopperScene, net: str, **rule_kwargs):
     """Use the existing pour-spacing planner only to propose physical sites.
 
     The caller rechecks and rescores the proposals on the untouched source, not a
     four-step intermediate with speculative fanout stubs and already-inserted holes.
     """
     kind = "ground" if net in scene.grounds else "power"
-    plan = plan_pour_stitching(scene.board, scene=scene, stitch_class=kind, nets=[net])
+    plan = plan_pour_stitching(
+        scene.board, scene=scene, stitch_class=kind, nets=[net], **rule_kwargs
+    )
     for patch in plan.patches:
         yield {"net": net, **{k: patch.params[k] for k in (
             "x_mm", "y_mm", "drill_mm", "pad_mm", "start_layer", "end_layer"
@@ -697,6 +779,9 @@ def plan_return_vias(
     min_via_pad_mm=None,
     clearance_mm=None,
     hole_clearance_mm=None,
+    default_via_drill_mm=None,
+    default_via_pad_mm=None,
+    max_patches_per_kind=None,
 ):
     scene = scene or CopperScene(board, pixel_mm, ground_nets)
     place = _Placement(
@@ -706,6 +791,8 @@ def plan_return_vias(
         min_via_pad_mm=min_via_pad_mm,
         clearance_mm=clearance_mm,
         hole_clearance_mm=hole_clearance_mm,
+        default_via_drill_mm=default_via_drill_mm,
+        default_via_pad_mm=default_via_pad_mm,
     )
     audit = measure_board_return_vias(
         board, scene=scene, target_distance_mm=target_distance_mm, scope=scope, nets=nets
@@ -753,6 +840,8 @@ def plan_return_vias(
                     break
             else:
                 place.block(net, center, "no_common_return_site", refs[0][1])
+    if max_patches_per_kind is not None:
+        place.plan.patches = place.plan.patches[: max(0, int(max_patches_per_kind))]
     return place.plan
 
 
@@ -772,26 +861,55 @@ def plan_four_step_stitch(
     min_via_pad_mm=None,
     clearance_mm=None,
     hole_clearance_mm=None,
+    default_via_drill_mm=None,
+    default_via_pad_mm=None,
+    default_trace_width_mm=None,
+    min_trace_width_mm=None,
+    max_trace_width_mm=None,
+    j_error_a_mm2=None,
+    via_target_temp_rise_c=None,
+    via_warn_utilization=None,
+    max_patches_per_kind=None,
     **distances,
 ):
     if isinstance(steps, str):
         steps = [s.strip() for s in steps.split(",")]
     if not steps or not set(steps) <= set(STEPS):
         raise ValueError("Choose one or more of pad,power,return,ground")
-    rule_kwargs = dict(
+    via_rule_kwargs = dict(
         min_via_drill_mm=min_via_drill_mm,
         min_via_pad_mm=min_via_pad_mm,
         clearance_mm=clearance_mm,
         hole_clearance_mm=hole_clearance_mm,
+        default_via_drill_mm=default_via_drill_mm,
+        default_via_pad_mm=default_via_pad_mm,
     )
-    _, _, _, effective_rules = resolve_stitch_rules(board, **rule_kwargs)
+    trace_rule_kwargs = dict(
+        default_trace_width_mm=default_trace_width_mm,
+        min_trace_width_mm=min_trace_width_mm,
+        max_trace_width_mm=max_trace_width_mm,
+    )
+    _, _, _, effective_rules = resolve_stitch_rules(
+        board, **via_rule_kwargs, **trace_rule_kwargs
+    )
+    if j_error_a_mm2 is not None:
+        effective_rules["j_error_a_mm2"] = round(float(j_error_a_mm2), 4)
+    if via_target_temp_rise_c is not None:
+        effective_rules["via_target_temp_rise_c"] = round(float(via_target_temp_rise_c), 4)
     plan = StitchPlan(board=board, effective_rules=effective_rules)
     for step in STEPS:
         if step not in steps:
             continue
         scene = CopperScene(plan.board, pixel_mm, ground_nets)
         if step == "pad":
-            batch = plan_pad_vias(plan.board, scene=scene, nets=nets, **rule_kwargs)
+            batch = plan_pad_vias(
+                plan.board,
+                scene=scene,
+                nets=nets,
+                max_patches_per_kind=max_patches_per_kind,
+                **via_rule_kwargs,
+                **trace_rule_kwargs,
+            )
         elif step == "return":
             batch = plan_return_vias(
                 plan.board,
@@ -799,7 +917,8 @@ def plan_four_step_stitch(
                 target_distance_mm=target_distance_mm,
                 scope=scope,
                 nets=nets,
-                **rule_kwargs,
+                max_patches_per_kind=max_patches_per_kind,
+                **via_rule_kwargs,
             )
         else:
             if step == "power" and before_power:
@@ -811,7 +930,11 @@ def plan_four_step_stitch(
                 nets=nets,
                 dc_ir_result=dc_ir_result if step == "power" else None,
                 via_check_report=via_check_report if step == "power" else None,
-                **rule_kwargs,
+                j_error_a_mm2=j_error_a_mm2 if step == "power" else None,
+                via_target_temp_rise_c=via_target_temp_rise_c if step == "power" else None,
+                via_warn_utilization=via_warn_utilization if step == "power" else None,
+                max_patches_per_kind=max_patches_per_kind,
+                **via_rule_kwargs,
                 **distances,
             )
         before = plan.board

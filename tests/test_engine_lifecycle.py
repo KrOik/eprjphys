@@ -125,9 +125,88 @@ def test_lifecycle_http(monkeypatch):
             assert status == 200
             assert data["clients"].get("mcp", 0) == int(action != "release")
         assert call("/api/v1/jobs/list", {}, "")[0] == 403
+        post_status, post_jobs = call("/api/v1/jobs/list", {})
+        assert post_status == 200
+        assert post_jobs["ok"] is True
+        assert post_jobs["items"] == post_jobs["jobs"]["items"]
+        assert post_jobs["recent"] == post_jobs["jobs"]["recent"]
         server.life.draining = True
         assert call("/api/v1/analyze", {})[0] == 503
         assert call("/health")[1]["lifecycle_state"] == "DRAINING"
+        get_status, get_jobs = call("/api/v1/jobs/list")
+        assert get_status == 200
+        assert get_jobs["ok"] is True
+        assert get_jobs["lifecycle_state"] == "DRAINING"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(3)
+
+
+def test_get_jobs_list_returns_active_recent_and_cors():
+    server = create_bridge_server(port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def get_jobs(headers=None):
+        conn = http.client.HTTPConnection(*server.server_address, timeout=4)
+        try:
+            conn.request("GET", "/api/v1/jobs/list", headers=headers or {})
+            resp = conn.getresponse()
+            return resp.status, dict(resp.getheaders()), json.loads(resp.read())
+        finally:
+            conn.close()
+
+    try:
+        # Empty queue, including Origin CORS check.
+        status, headers, data = get_jobs(
+            {
+                "Origin": "https://pro.lceda.cn",
+                "X-EprjPhys-Client-Id": "panel-1",
+            }
+        )
+        assert status == 200
+        assert headers.get("Access-Control-Allow-Origin") == "https://pro.lceda.cn"
+        assert "GET" in headers.get("Access-Control-Allow-Methods", "")
+        assert data["ok"] is True
+        assert data["running"] == 0
+        assert data["queued"] == 0
+        assert data["items"] == []
+        assert data["recent"] == []
+        assert data["jobs"] == {"queued": 0, "running": 0, "items": [], "recent": []}
+
+        # Complete one job so it appears in recent, and hold another job running.
+        assert server.scheduler.run("panel-1", "quick-job", lambda: "ok", "interactive") == "ok"
+        gate = threading.Event()
+        with ThreadPoolExecutor(2) as pool:
+            fut = pool.submit(
+                server.scheduler.run,
+                "panel-1",
+                "active-solve",
+                lambda: gate.wait(10),
+                "interactive",
+            )
+            wait_for(lambda: server.scheduler.running is not None)
+            try:
+                status, _, own_data = get_jobs({"X-EprjPhys-Client-Id": "panel-1"})
+                assert status == 200
+                assert own_data["running"] == 1
+                assert len(own_data["items"]) == 1
+                assert own_data["items"][0]["label"] == "active-solve"
+                assert own_data["items"][0]["state"] == "RUNNING"
+                assert own_data["items"][0]["mine"] is True
+                assert len(own_data["recent"]) == 1
+                assert own_data["recent"][0]["label"] == "quick-job"
+                assert own_data["recent"][0]["state"] == "SUCCEEDED"
+                assert own_data["jobs"]["items"] == own_data["items"]
+                assert own_data["jobs"]["recent"] == own_data["recent"]
+
+                status, _, other_data = get_jobs({"X-EprjPhys-Client-Id": "panel-2"})
+                assert status == 200
+                assert other_data["items"][0]["mine"] is False
+            finally:
+                gate.set()
+            assert fut.result() is True
     finally:
         server.shutdown()
         server.server_close()

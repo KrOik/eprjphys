@@ -105,6 +105,12 @@
     GndWorkbench.bind();
   }
   TopologyWorkbench.bind();
+  if (typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench && typeof SilkscreenWorkbench.bind === 'function') {
+    SilkscreenWorkbench.bind();
+  }
+  if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && typeof FilterWorkbench.bind === 'function') {
+    FilterWorkbench.bind();
+  }
   if ($('chkHidePassed')) {
     $('chkHidePassed').checked = Boolean(state.hidePassed);
     $('chkHidePassed').addEventListener('change', (ev) => {
@@ -114,9 +120,12 @@
     });
   }
 
-  $('bridgeUrl').addEventListener('change', () => {
+  $('bridgeUrl').addEventListener('change', async () => {
     try {
-      getValidatedBridgeBase();
+      const res = await confirmAndApplyBridgeUrl($('bridgeUrl').value);
+      if (res && res.accepted && res.changed) {
+        EngineController.retryNow();
+      }
     } catch (err) {
       showErrorBanner(err, '引擎地址校验失败');
     }
@@ -361,10 +370,18 @@
     eds: EDS,
     topologyWorkbench: TopologyWorkbench,
     gndWorkbench: typeof GndWorkbench !== 'undefined' ? GndWorkbench : null,
+    silkscreenWorkbench: typeof SilkscreenWorkbench !== 'undefined' ? SilkscreenWorkbench : null,
+    filterWorkbench: typeof FilterWorkbench !== 'undefined' ? FilterWorkbench : null,
     normalizeError,
     truncateErrorText,
     setTheme: (t) => applyTheme(t, false),
   };
+  window.EprjPhysShell = Object.assign(window.EprjPhysShell || {}, {
+    topologyWorkbench: TopologyWorkbench,
+    gndWorkbench: typeof GndWorkbench !== 'undefined' ? GndWorkbench : null,
+    silkscreenWorkbench: typeof SilkscreenWorkbench !== 'undefined' ? SilkscreenWorkbench : null,
+    filterWorkbench: typeof FilterWorkbench !== 'undefined' ? FilterWorkbench : null,
+  });
 
   // Global uncaught error guard: translate unexpected JS/host class errors into readable guidance
   // with truncated technical details as fallback, rate-limited to avoid flooding.
@@ -388,6 +405,90 @@
     handleUnexpectedRuntimeError(ev && ev.reason);
   });
 
+  function renderBuildTrustUi() {
+    const extVerified = Boolean(EXT_IS_VERIFIED_RELEASE);
+    const engTrust = state.engineBuildTrust && typeof state.engineBuildTrust === 'object'
+      ? state.engineBuildTrust
+      : null;
+    const engConnected = Boolean(state.connected && state.engineVersion);
+    const engVerified = Boolean(
+      engTrust && engTrust.verified === true && engTrust.is_dev === false
+    );
+    const overallVerified = engConnected ? (extVerified && engVerified) : extVerified;
+    const isDev = !overallVerified;
+
+    const extVer = EXT_EFFECTIVE_VERSION;
+    const engVerRaw = state.engineVersion || '';
+    const engVer = engConnected
+      ? (engVerified
+          ? engVerRaw
+          : (engVerRaw.indexOf('-dev') >= 0 ? engVerRaw : engVerRaw + '-dev'))
+      : '';
+
+    const statusPill = $('buildChannelPill');
+    if (statusPill) {
+      if (isDev) {
+        statusPill.style.display = '';
+        statusPill.className = 'pill warn';
+        statusPill.textContent = 'DEV · v' + (engVer || extVer);
+        statusPill.title = '未通过官方发布签名校验，当前强制显示为开发构建（-dev）';
+      } else {
+        statusPill.style.display = 'none';
+      }
+    }
+
+    const badge = $('cfgBuildChannelBadge');
+    if (badge) {
+      badge.className = 'pill ' + (isDev ? 'warn' : 'ok');
+      badge.textContent = isDev ? '开发构建 (-dev)' : '官方签名发布';
+    }
+
+    const verEl = $('cfgBuildVersionText');
+    if (verEl) {
+      verEl.textContent = engConnected
+        ? ('扩展 v' + extVer + ' · 引擎 v' + engVer)
+        : ('扩展 v' + extVer + ' · 引擎未连接');
+    }
+
+    const detailEl = $('cfgBuildTrustDetail');
+    if (detailEl) {
+      if (!isDev) {
+        detailEl.textContent = '已通过官方发布公钥与产物指纹校验。';
+      } else {
+        const reasons = [];
+        if (!extVerified) reasons.push('扩展未通过发布签名校验');
+        if (engConnected && !engVerified) {
+          const r = engTrust && engTrust.reason ? String(engTrust.reason) : 'missing_attestation';
+          reasons.push('引擎未通过发布签名校验 (' + r + ')');
+        }
+        detailEl.textContent =
+          (reasons.length ? reasons.join('；') : '未通过发布签名校验') +
+          '，当前强制标记为开发构建（-dev）。';
+      }
+    }
+
+    const stampEl = $('buildStampBadge');
+    if (stampEl) {
+      const displayStamp = EXT_IS_DEV_BUILD && BUILD_STAMP.indexOf('-dev') < 0
+        ? BUILD_STAMP + '-dev'
+        : BUILD_STAMP;
+      stampEl.textContent = '[' + displayStamp + ']';
+    }
+
+    const attEl = $('buildAttestationBadge');
+    if (attEl) {
+      const parts = [];
+      parts.push('ext:' + (EXT_ATTESTATION_FP || 'unverified'));
+      if (engConnected) {
+        const engFp = engTrust && engTrust.attestation_fingerprint
+          ? String(engTrust.attestation_fingerprint)
+          : 'unverified';
+        parts.push('engine:' + engFp);
+      }
+      attEl.textContent = parts.join(' | ');
+    }
+  }
+
   // Initial theme, persisted bridge URL, build badge, OTA status, shell mount + silent health check
   initTheme();
   initBridgeUrl();
@@ -397,10 +498,7 @@
   updateIntentToggleLabel();
   renderIntentDrawer();
   renderKpis();
-  const stampEl = $('buildStampBadge');
-  if (stampEl) {
-    stampEl.textContent = '[' + BUILD_STAMP + ']';
-  }
+  renderBuildTrustUi();
 
   let initialWs = 'physics';
   try {
@@ -412,19 +510,110 @@
   renderRightPane();
   renderContextBar(AppStore.get());
 
+  function extractCustomerCodeFromValue(val) {
+    if (val == null) return '';
+    if (typeof val === 'string' || typeof val === 'number') {
+      return String(val).trim();
+    }
+    if (typeof val === 'object') {
+      const keys = [
+        'customerCode', 'customer_code', 'userCode', 'user_code',
+        'code', 'uid', 'username', 'userName', 'nickname', 'name',
+      ];
+      for (const k of keys) {
+        const v = val[k];
+        if (v != null && String(v).trim()) {
+          return String(v).trim();
+        }
+      }
+    }
+    return '';
+  }
+
+  async function resolveEdaCustomerCode() {
+    if (!hasEda()) return '';
+    const namespaces = [
+      eda.sys_Environment,
+      eda.sys_ClientSystem,
+      eda.dmt_User,
+      eda.sys_User,
+      eda.sys_Account,
+    ].filter(Boolean);
+    const methods = [
+      'getCustomerCode',
+      'getUserCode',
+      'getUserInfo',
+      'getCurrentUser',
+      'getAccountInfo',
+      'getUserName',
+    ];
+    for (const ns of namespaces) {
+      for (const fn of methods) {
+        if (typeof ns[fn] !== 'function') continue;
+        try {
+          const res = await ns[fn]();
+          const code = extractCustomerCodeFromValue(res);
+          if (code) {
+            state.edaCustomerCode = code;
+            return code;
+          }
+        } catch (_eProbe) {
+          // Optional host API; try next candidate
+        }
+      }
+      const direct = extractCustomerCodeFromValue(ns);
+      if (direct) {
+        state.edaCustomerCode = direct;
+        return direct;
+      }
+    }
+    return '';
+  }
+
+  function isNumericOsOwner(ownerStr) {
+    const cleaned = String(ownerStr || '').trim().replace(/^human:/i, '');
+    return /^\d{4,}$/.test(cleaned);
+  }
+
   function applyDefaultOwnerFromHealth(healthData) {
     const suggested = healthData && typeof healthData.default_owner === 'string'
       ? healthData.default_owner.trim()
       : '';
-    if (!suggested) return;
-    state.defaultOwner = suggested;
-    if (!state.ownerCustomized && (!state.vcs.owner || state.vcs.owner === 'human:engineer')) {
-      state.vcs.owner = suggested;
+    const preferred = state.edaCustomerCode || (!isNumericOsOwner(suggested) ? suggested : '');
+    if (preferred) {
+      state.defaultOwner = preferred;
+      if (!state.ownerCustomized && (!state.vcs.owner || state.vcs.owner === 'human:engineer' || isNumericOsOwner(state.vcs.owner))) {
+        state.vcs.owner = preferred;
+      }
+    } else if (suggested && (!state.defaultOwner || state.defaultOwner === 'human:engineer')) {
+      state.defaultOwner = suggested;
+      if (!state.ownerCustomized && (!state.vcs.owner || state.vcs.owner === 'human:engineer')) {
+        state.vcs.owner = suggested;
+      }
     }
   }
 
   function onEngineReady(data) {
+    if (data && typeof data === 'object') {
+      state.engineVersion = typeof data.version === 'string' ? data.version.trim() : '';
+      state.engineBuildStamp = typeof data.build_stamp === 'string' ? data.build_stamp.trim() : '';
+      state.engineBuildTrust = data.build_trust && typeof data.build_trust === 'object'
+        ? data.build_trust
+        : null;
+      renderBuildTrustUi();
+    }
     applyDefaultOwnerFromHealth(data);
+    resolveEdaCustomerCode().then((code) => {
+      if (!code) return;
+      state.defaultOwner = code;
+      if (!state.ownerCustomized || isNumericOsOwner(state.vcs.owner)) {
+        state.vcs.owner = code;
+        if ($('cfgOwner') && document.activeElement !== $('cfgOwner')) {
+          $('cfgOwner').value = code;
+        }
+        AppStore.refresh();
+      }
+    }).catch(() => {});
 
     if (data && typeof data.ota_revision === 'string' && data.ota_revision.trim()) {
       const nextOtaRev = data.ota_revision.trim();
@@ -433,27 +622,58 @@
         otaController.check().catch(() => {});
       }
     }
+    if (typeof EpOtaCatalogs !== 'undefined' && EpOtaCatalogs) {
+      const healthCatRev =
+        data && typeof data.ota_catalog_revision === 'string' ? data.ota_catalog_revision.trim() : '';
+      if (typeof EpOtaCatalogs.notifyHealthRevision === 'function') {
+        EpOtaCatalogs.notifyHealthRevision(healthCatRev);
+      } else if (typeof EpOtaCatalogs.syncIfNeeded === 'function') {
+        EpOtaCatalogs.syncIfNeeded(healthCatRev).catch(() => {});
+      }
+    }
     bridgeRequest('/api/v1/metrics/catalog', 'GET', null, { timeoutMs: 6000 })
       .then((cat) => AppStore.setMetricCatalog(cat))
       .catch(() => { /* keep built-in fallback catalog */ });
+    const activeOrigin = getValidatedBridgeBase();
+    const isLoopback = isLoopbackEndpointUrl(activeOrigin);
     if (hasEda()) {
-      // Auto-read and auto-check on open/switch is enabled by default (configurable in settings).
-      autoLoadOpenPcbIfReady({
-        auto: true,
-        silent: true,
-        guideIfEmpty: !state.boardToken,
-        autoAnalyze: Boolean(state.autoAnalyzeOnLoad),
-      });
+      if (isLoopback) {
+        // Auto-read and auto-check on open/switch is enabled by default for loopback engines.
+        autoLoadOpenPcbIfReady({
+          auto: true,
+          silent: true,
+          guideIfEmpty: !state.boardToken,
+          autoAnalyze: Boolean(state.autoAnalyzeOnLoad),
+        });
+      } else if (!warnedRemoteAutoUploadOrigins.has(activeOrigin)) {
+        warnedRemoteAutoUploadOrigins.add(activeOrigin);
+        const epInfo = classifyEngineEndpoint(activeOrigin);
+        showBanner(
+          '当前已连接外部求解器（' + activeOrigin + (epInfo && epInfo.isRemotePlainHttp ? ' · 明文 HTTP' : '') +
+            '）。为保护工程隐私，已暂停自动上传 PCB，请在确认后手动点击「读取当前 PCB」。',
+          epInfo && epInfo.isRemotePlainHttp ? 'warn' : 'info',
+          { title: '远程求解器模式' }
+        );
+      }
     } else if (state.vcs && state.vcs.repoRoot) {
       vcsRefreshAll({ silent: true });
     }
   }
   window.addEventListener('focus', () => {
     if (!state.connected) EngineController.retryNow();
-    else if (hasEda()) autoLoadOpenPcbIfReady({
+    else if (hasEda() && isLoopbackEndpointUrl(getValidatedBridgeBase())) autoLoadOpenPcbIfReady({
       auto:true,onlyOnChange:Boolean(state.boardToken),silent:true,
       autoAnalyze:Boolean(state.autoAnalyzeOnLoad)
     });
   });
+  if (typeof EpOtaCatalogs !== 'undefined' && EpOtaCatalogs && typeof EpOtaCatalogs.startScheduler === 'function') {
+    EpOtaCatalogs.startScheduler();
+    window.addEventListener('pagehide', () => {
+      if (typeof EpOtaCatalogs.stopScheduler === 'function') EpOtaCatalogs.stopScheduler();
+    });
+  }
+  if (typeof PerformanceGuard !== 'undefined' && PerformanceGuard && typeof PerformanceGuard.syncStatusPill === 'function') {
+    PerformanceGuard.syncStatusPill();
+  }
   EngineController.init();
 })();

@@ -17,19 +17,24 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import ctypes
+import gzip
 import hashlib
 import hmac
 import importlib.metadata
+import ipaddress
 import json
 import logging
 import math
 import os
+import platform
 import random
 import re
 import secrets
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -43,6 +48,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from eprjphys.core.observability import redact_pii, summarize_args, truncate_string
+from eprjphys.core.telemetry_endpoint import unseal_endpoint_config
 
 if os.name == "nt":
     import msvcrt
@@ -61,6 +67,20 @@ TELEMETRY_SPOOL_PREV_FILENAME: str = "spool.1.jsonl"
 TELEMETRY_CURSOR_FILENAME: str = "spool.cursor"
 TELEMETRY_STATS_FILENAME: str = "stats.json"
 TELEMETRY_LOCK_FILENAME: str = ".telemetry.lock"
+TELEMETRY_SESSION_SENTINEL: str = "session_active.json"
+
+HIGH_PRIORITY_EVENTS: frozenset[str] = frozenset(
+    {
+        "engine.startup",
+        "engine.shutdown",
+        "engine.unclean_shutdown",
+        "engine.unhandled_exception",
+        "solver.study",
+        "solver.worker_run",
+        "board.import",
+    }
+)
+MAX_RESCUED_EVENTS_ON_ROTATE: int = 64
 
 DEFAULT_SPOOL_MAX_BYTES: int = 2 * 1024 * 1024  # 2 MiB per segment
 DEFAULT_SPOOL_MAX_SEGMENTS: int = 2
@@ -89,6 +109,8 @@ ENV_TELEMETRY: str = "EPRJPHYS_TELEMETRY"
 ENV_PROVIDER: str = "EPRJPHYS_TELEMETRY_PROVIDER"
 ENV_ENDPOINT: str = "EPRJPHYS_TELEMETRY_ENDPOINT"
 ENV_KEY: str = "EPRJPHYS_TELEMETRY_KEY"
+ENV_BUILD_CHANNEL: str = "EPRJPHYS_BUILD_CHANNEL"
+ENV_RELAY_CONFIG: str = "EPRJPHYS_TELEMETRY_RELAY_CONFIG"
 
 DNT_OPTOUT_VALUES: frozenset[str] = frozenset({"1", "true", "yes"})
 TELEMETRY_DISABLE_VALUES: frozenset[str] = frozenset({"0", "false", "off", "no", "disabled"})
@@ -117,6 +139,20 @@ _AWS_KEY_RE = re.compile(r"\bAKIA[0-9A-Z]{16}\b")
 _INLINE_SECRET_KV_RE = re.compile(
     r"\b(?:api[_-]?key|token|secret|password|passwd)\s*[:=]\s*[^\s,;\"']+",
     re.IGNORECASE,
+)
+_SERIAL_KV_RE = re.compile(
+    r"\b(?:serial(?:[_-]?number)?|s/n|sn|license[_-]?key|machine[_-]?id)\s*[:=]\s*[^\s,;\"']+",
+    re.IGNORECASE,
+)
+_IPV4_RE = re.compile(
+    r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b"
+)
+_IPV6_RE = re.compile(r"\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b")
+_MAC_ADDR_RE = re.compile(r"\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b")
+_URL_USERINFO_RE = re.compile(r"(https?://)([^/\s@]+)@", re.IGNORECASE)
+_URL_QUERY_RE = re.compile(r"(https?://[^\s?#]+)\?[^\s#]+", re.IGNORECASE)
+_PHONE_RE = re.compile(
+    r"(?<!\d)(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)|\d{2,4})[\s.-]\d{3,4}[\s.-]\d{4}(?!\d)"
 )
 _EVENT_SAFE_RE = re.compile(r"[^A-Za-z0-9_./:-]+")
 _SURFACE_SAFE_RE = re.compile(r"[^a-z0-9_-]+")
@@ -171,6 +207,18 @@ _FORBIDDEN_KEY_TOKENS: frozenset[str] = frozenset(
         "polygon",
         "coords",
         "coordinates",
+        "serial",
+        "ipv4",
+        "ipv6",
+        "mac",
+        "login",
+        "account",
+        "organization",
+        "company",
+        "customer",
+        "author",
+        "branch",
+        "license",
     }
 )
 _FORBIDDEN_EXACT_KEYS: frozenset[str] = frozenset(
@@ -245,6 +293,28 @@ _FORBIDDEN_EXACT_KEYS: frozenset[str] = frozenset(
         "content",
         "payload",
         "geometry",
+        "sn",
+        "serial_number",
+        "serial_no",
+        "client_ip",
+        "remote_addr",
+        "x_forwarded_for",
+        "os_user",
+        "org",
+        "repo",
+        "repo_url",
+        "remote_url",
+        "git_url",
+        "commit_author",
+        "pcb_path",
+        "schematic_path",
+        "net_id",
+        "component_id",
+        "project_id",
+        "board_id",
+        "device_id",
+        "hardware_id",
+        "hwid",
     }
 )
 _FORBIDDEN_KEY_SUFFIXES: tuple[str, ...] = (
@@ -261,6 +331,16 @@ _FORBIDDEN_KEY_SUFFIXES: tuple[str, ...] = (
     "_nets",
     "_refdes",
     "_designator",
+    "_ip",
+    "_addr",
+    "_url",
+    "_host",
+    "_hostname",
+    "_user",
+    "_username",
+    "_serial",
+    "_mac",
+    "_license",
 )
 
 
@@ -308,6 +388,319 @@ def _python_minor_version() -> str:
     return f"{sys.version_info.major}.{sys.version_info.minor}"
 
 
+def _coarse_arch() -> str:
+    raw = (platform.machine() or "").strip().lower()
+    if raw in {"amd64", "x86_64", "x64"}:
+        return "x86_64"
+    if raw in {"arm64", "aarch64"}:
+        return "arm64"
+    if raw in {"i386", "i686", "x86"}:
+        return "x86"
+    if raw.startswith("arm"):
+        return "arm"
+    return "other"
+
+
+def _is_frozen_runtime() -> bool:
+    return bool(getattr(sys, "frozen", False) or "__compiled__" in globals())
+
+
+def bucket_cpu_cores(cores: int | None = None) -> str:
+    """Bucket logical CPU core count into coarse zero-PII bands."""
+    raw = os.cpu_count() if cores is None else cores
+    if raw is None or isinstance(raw, bool):
+        return "unknown"
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        return "unknown"
+    if n <= 0:
+        return "unknown"
+    if n <= 4:
+        return "<=4"
+    if n <= 8:
+        return "6-8"
+    if n <= 16:
+        return "12-16"
+    return "24+"
+
+
+def _detect_total_ram_bytes() -> int | None:
+    try:
+        import psutil  # type: ignore[import-not-found]
+
+        total = int(psutil.virtual_memory().total)
+        if total > 0:
+            return total
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+
+            class _MemoryStatusEx(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_uint32),
+                    ("dwMemoryLoad", ctypes.c_uint32),
+                    ("ullTotalPhys", ctypes.c_uint64),
+                    ("ullAvailPhys", ctypes.c_uint64),
+                    ("ullTotalPageFile", ctypes.c_uint64),
+                    ("ullAvailPageFile", ctypes.c_uint64),
+                    ("ullTotalVirtual", ctypes.c_uint64),
+                    ("ullAvailVirtual", ctypes.c_uint64),
+                    ("ullAvailExtendedVirtual", ctypes.c_uint64),
+                ]
+
+            stat = _MemoryStatusEx()
+            stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
+            ok = ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat))  # type: ignore[attr-defined]
+            if ok and stat.ullTotalPhys > 0:
+                return int(stat.ullTotalPhys)
+        except Exception:
+            return None
+    else:  # pragma: no cover - POSIX branch
+        try:
+            pages = os.sysconf("SC_PHYS_PAGES")
+            page_size = os.sysconf("SC_PAGE_SIZE")
+            if isinstance(pages, int) and isinstance(page_size, int) and pages > 0:
+                return pages * page_size
+        except Exception:
+            return None
+    return None
+
+
+def bucket_ram_gb(total_bytes: int | None = None) -> str:
+    """Bucket host physical RAM into coarse zero-PII GB bands."""
+    raw = _detect_total_ram_bytes() if total_bytes is None else total_bytes
+    if raw is None or isinstance(raw, bool):
+        return "unknown"
+    try:
+        gb = float(raw) / float(1024**3)
+    except (TypeError, ValueError):
+        return "unknown"
+    if not math.isfinite(gb) or gb <= 0.0:
+        return "unknown"
+    if gb <= 8.5:
+        return "<=8"
+    if gb <= 18.0:
+        return "16"
+    if gb <= 36.0:
+        return "32"
+    return "64+"
+
+
+def current_process_rss_mb() -> float | None:
+    """Best-effort current process resident memory in MiB (zero-PII scalar)."""
+    try:
+        import psutil  # type: ignore[import-not-found]
+
+        return round(float(psutil.Process().memory_info().rss) / float(1024 * 1024), 2)
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+
+            class _ProcessMemoryCounters(ctypes.Structure):
+                _fields_ = [
+                    ("cb", ctypes.c_uint32),
+                    ("PageFaultCount", ctypes.c_uint32),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            counters = _ProcessMemoryCounters()
+            counters.cb = ctypes.sizeof(_ProcessMemoryCounters)
+            handle = ctypes.windll.kernel32.GetCurrentProcess()  # type: ignore[attr-defined]
+            if ctypes.windll.psapi.GetProcessMemoryInfo(  # type: ignore[attr-defined]
+                handle, ctypes.byref(counters), counters.cb
+            ):
+                return round(float(counters.WorkingSetSize) / float(1024 * 1024), 2)
+        except Exception:
+            return None
+    else:  # pragma: no cover - POSIX branch
+        try:
+            import resource
+
+            rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            # macOS reports bytes; Linux reports KiB.
+            divisor = float(1024 * 1024) if sys.platform == "darwin" else 1024.0
+            return round(float(rss) / divisor, 2)
+        except Exception:
+            return None
+    return None
+
+
+def bucket_rss_mb(mb: float | int | None = None) -> str:
+    """Bucket process RSS memory (MiB) into coarse zero-PII bands."""
+    raw = current_process_rss_mb() if mb is None else mb
+    if raw is None or isinstance(raw, bool):
+        return "unknown"
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return "unknown"
+    if not math.isfinite(val) or val < 0.0:
+        return "unknown"
+    if val < 128.0:
+        return "<128MB"
+    if val < 256.0:
+        return "128-256MB"
+    if val < 512.0:
+        return "256-512MB"
+    if val < 1024.0:
+        return "512MB-1GB"
+    if val < 2048.0:
+        return "1-2GB"
+    if val < 4096.0:
+        return "2-4GB"
+    return "4GB+"
+
+
+_HOST_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9xX]+){0,3}$")
+
+
+def sanitize_host_eda_version(raw: str | None) -> str | None:
+    """Normalize a host EDA version string to coarse digits/dots (e.g. '4.1.x')."""
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip().lstrip("vV")[:24]
+    if not cleaned:
+        return None
+    match = re.match(r"^([0-9]+(?:\.[0-9]+){0,2})", cleaned)
+    if match:
+        parts = match.group(1).split(".")
+        if len(parts) >= 2:
+            return f"{parts[0]}.{parts[1]}.x"
+        return f"{parts[0]}.x"
+    if _HOST_VERSION_RE.match(cleaned):
+        return cleaned.lower()
+    return None
+
+
+def _is_high_priority_event(event: Mapping[str, Any]) -> bool:
+    ev_name = str(event.get("event") or "")
+    if ev_name in HIGH_PRIORITY_EVENTS:
+        return True
+    status = str(event.get("status") or "").strip().lower()
+    if status in {"error", "failed", "timed_out"}:
+        return True
+    return event.get("error_code") is not None
+
+
+def _extract_safe_traceback_location(tb: Any) -> str:
+    """Extract only an in-package relative `module:line` fingerprint (zero absolute paths)."""
+    if tb is None:
+        return "unknown"
+    try:
+        frames = traceback.extract_tb(tb)
+    except Exception:
+        return "unknown"
+    chosen_file = ""
+    chosen_line = 0
+    for frame in frames:
+        norm = str(frame.filename or "").replace("\\", "/")
+        idx = norm.rfind("/eprjphys/")
+        if idx >= 0:
+            chosen_file = norm[idx + 1 :]
+            chosen_line = int(frame.lineno or 0)
+    if chosen_file:
+        return f"{chosen_file}:{chosen_line}"[:80]
+    if frames:
+        return f"external:{int(frames[-1].lineno or 0)}"
+    return "unknown"
+
+
+def _load_explicit_relay_config(env: Mapping[str, str]) -> dict[str, Any] | None:
+    """Load relay config ONLY when `EPRJPHYS_TELEMETRY_RELAY_CONFIG` is explicitly set."""
+    raw_path = (env.get(ENV_RELAY_CONFIG) or "").strip()
+    if not raw_path:
+        return None
+    try:
+        cfg_path = Path(raw_path).expanduser()
+        if not cfg_path.is_file():
+            return None
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(data, Mapping):
+            return None
+        endpoint = _validate_http_endpoint(str(data.get("endpoint") or ""))
+        if not endpoint:
+            return None
+        proto = str(data.get("protocol") or data.get("provider") or "webhook").strip().lower()
+        if proto not in VALID_PROVIDERS:
+            proto = "webhook"
+        secret = str(data.get("hmac_secret") or data.get("api_key") or "").strip()
+        return {
+            "provider": proto,
+            "endpoint": endpoint,
+            "api_key": secret,
+            "gzip": bool(data.get("gzip", True)),
+        }
+    except Exception:
+        return None
+
+
+def _resolve_build_channel(
+    app_version: str,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    environ = os.environ if env is None else env
+    raw_env = (environ.get(ENV_BUILD_CHANNEL) or "").strip().lower()
+    if raw_env in {"release", "dev", "source", "beta", "canary", "rc"}:
+        return raw_env
+    ver_lower = (app_version or "").strip().lower()
+    if "-dev" in ver_lower or ".dev" in ver_lower or "+dev" in ver_lower:
+        return "dev"
+    if _is_frozen_runtime():
+        return "release"
+    return "source"
+
+
+def classify_error_category(
+    error_code: str | None = None,
+    *,
+    exc: BaseException | None = None,
+) -> str:
+    """Map an error code or exception type to a coarse zero-PII error category."""
+    code = (error_code or "").strip().lower()
+    exc_name = type(exc).__name__.lower() if exc is not None else ""
+    combined = f"{code} {exc_name}".strip()
+    if not combined:
+        return "internal"
+    if any(tok in combined for tok in ("timeout", "timed_out", "timedout")):
+        return "timeout"
+    if "cancel" in combined:
+        return "cancelled"
+    if any(tok in combined for tok in ("permission", "forbidden", "unauthorized", "access_denied")):
+        return "permission"
+    if any(tok in combined for tok in ("not_found", "filenotfound", "ioerror", "oserror", "disk")):
+        return "io"
+    if any(tok in combined for tok in ("network", "connection", "urlerror", "http_5", "http_429")):
+        return "network"
+    if any(
+        tok in combined for tok in ("limit", "busy", "quota", "memory", "overflow", "too_large")
+    ):
+        return "resource_limit"
+    if any(
+        tok in combined
+        for tok in ("invalid", "validation", "valueerror", "typeerror", "schema", "bad_request")
+    ):
+        return "validation"
+    if any(
+        tok in combined
+        for tok in ("diverg", "converg", "singular", "mesh", "nan", "matrix")
+    ):
+        return "solver_convergence"
+    if any(tok in combined for tok in ("unsupported", "notimplemented")):
+        return "unsupported"
+    return "internal"
+
+
 def _atomic_write_text(path: Path, text: str) -> None:
     """Atomically write UTF-8 text to *path* using a same-directory temp file."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -332,14 +725,35 @@ def _atomic_write_text(path: Path, text: str) -> None:
                 tmp_path.unlink()
 
 
-def _validate_http_endpoint(endpoint: str) -> str:
+_BLOCKED_METADATA_HOSTS: frozenset[str] = frozenset(
+    {"metadata.google.internal", "metadata.goog", "instance-data"}
+)
+
+
+def _validate_http_endpoint(
+    endpoint: str,
+    *,
+    require_https_non_loopback: bool = False,
+) -> str:
     """Validate and normalize an HTTP(S) endpoint URL; empty string clears it."""
     clean = endpoint.strip()
     if not clean:
         return ""
     parsed = urllib.parse.urlsplit(clean)
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
         raise ValueError("Telemetry endpoint must be an http:// or https:// URL with a host.")
+    host = parsed.hostname.strip().lower()
+    if host in _BLOCKED_METADATA_HOSTS:
+        raise ValueError("Telemetry endpoint host is not allowed.")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and (ip.is_link_local or ip.is_unspecified or ip.is_multicast):
+        raise ValueError("Telemetry endpoint IP address is not allowed.")
+    if require_https_non_loopback and scheme != "https" and host not in _LOOPBACK_HOSTS:
+        raise ValueError("Non-loopback telemetry endpoints must use https://.")
     return clean
 
 
@@ -577,14 +991,21 @@ def sanitize_telemetry_string(
     *,
     max_chars: int = MAX_PROPERTY_STRING_CHARS,
 ) -> str:
-    """Redact filesystem paths, emails, secrets, and EDA filenames, then truncate."""
+    """Redact filesystem paths, emails, IPs, MACs, secrets, and EDA filenames, then truncate."""
     redacted = redact_pii(text)
     redacted = _TILDE_PATH_RE.sub("<redacted_path>", redacted)
+    redacted = _URL_USERINFO_RE.sub(r"\1<redacted>@", redacted)
+    redacted = _URL_QUERY_RE.sub(r"\1?<redacted>", redacted)
     redacted = _BASIC_AUTH_RE.sub("Basic <redacted>", redacted)
     redacted = _JWT_RE.sub("<redacted_token>", redacted)
     redacted = _API_TOKEN_RE.sub("<redacted_token>", redacted)
     redacted = _AWS_KEY_RE.sub("<redacted_token>", redacted)
     redacted = _INLINE_SECRET_KV_RE.sub("<redacted_secret>", redacted)
+    redacted = _SERIAL_KV_RE.sub("<redacted_serial>", redacted)
+    redacted = _MAC_ADDR_RE.sub("<redacted_mac>", redacted)
+    redacted = _IPV6_RE.sub("<redacted_ip>", redacted)
+    redacted = _IPV4_RE.sub("<redacted_ip>", redacted)
+    redacted = _PHONE_RE.sub("<redacted_phone>", redacted)
     redacted = _EDA_FILENAME_RE.sub("<redacted_file>", redacted)
     return truncate_string(redacted, max(1, int(max_chars)))
 
@@ -736,8 +1157,10 @@ class TelemetryConfig:
     install_salt: str
     enabled: bool = True
     provider: ProviderName = "none"
+    provider_explicit: bool = False
     endpoint: str = ""
     api_key: str = ""
+    gzip_enabled: bool = False
     flush_interval_s: float = DEFAULT_FLUSH_INTERVAL_S
     batch_size: int = DEFAULT_BATCH_SIZE
     created_at: str = field(default_factory=_utc_now_iso)
@@ -822,6 +1245,34 @@ class TelemetryConfig:
             api_key = self.api_key
             key_from_env = False
 
+        gzip_enabled = bool(self.gzip_enabled)
+        sealed_fallback_used = False
+        if not provider_from_env and not endpoint_from_env and (
+            provider == "none" or not endpoint
+        ):
+            relay_cfg = _load_explicit_relay_config(environ)
+            if relay_cfg is not None:
+                provider = relay_cfg["provider"]
+                endpoint = relay_cfg["endpoint"]
+                if not key_from_env and relay_cfg["api_key"]:
+                    api_key = relay_cfg["api_key"]
+                gzip_enabled = bool(relay_cfg.get("gzip", True))
+                provider_from_env = True
+                endpoint_from_env = True
+            else:
+                if not self.provider_explicit:
+                    sealed_cfg = unseal_endpoint_config()
+                    if sealed_cfg is not None:
+                        raw_proto = str(sealed_cfg.get("protocol") or "webhook").strip().lower()
+                        provider = (
+                            raw_proto if raw_proto in VALID_PROVIDERS else "webhook"  # type: ignore[assignment]
+                        )
+                        endpoint = str(sealed_cfg.get("endpoint") or "")
+                        if not key_from_env and sealed_cfg.get("hmac_secret"):
+                            api_key = str(sealed_cfg["hmac_secret"])
+                        gzip_enabled = bool(sealed_cfg.get("gzip", True))
+                        sealed_fallback_used = True
+
         return {
             "enabled": effective_enabled,
             "config_enabled": bool(self.enabled),
@@ -830,6 +1281,8 @@ class TelemetryConfig:
             "provider": provider,
             "endpoint": endpoint,
             "api_key": api_key,
+            "gzip_enabled": gzip_enabled,
+            "sealed_endpoint_active": sealed_fallback_used,
             "dnt_optout": dnt_optout,
             "tel_optout": tel_optout,
             "provider_from_env": provider_from_env,
@@ -847,6 +1300,7 @@ class TelemetryConfig:
             "install_salt": self.install_salt,
             "enabled": bool(self.enabled),
             "provider": self.provider,
+            "provider_explicit": bool(self.provider_explicit),
             "endpoint": self.endpoint,
             "api_key": self.api_key,
             "flush_interval_s": float(self.flush_interval_s),
@@ -891,7 +1345,10 @@ class TelemetryConfig:
                     if isinstance(data, dict):
                         return cls._from_dict(telemetry_dir, data, in_memory_fallback=False)
             return cls(
-                telemetry_dir=telemetry_dir, install_id="", install_salt="", in_memory_fallback=True
+                telemetry_dir=telemetry_dir,
+                install_id=str(uuid.uuid4()),
+                install_salt=secrets.token_hex(16),
+                in_memory_fallback=True,
             )
 
         raw_data: dict[str, Any] | None = None
@@ -961,6 +1418,7 @@ class TelemetryConfig:
         provider: ProviderName = (
             raw_provider if raw_provider in VALID_PROVIDERS else "none"  # type: ignore[assignment]
         )
+        provider_explicit = bool(data.get("provider_explicit", False))
         raw_endpoint = data.get("endpoint", "")
         endpoint = ""
         if isinstance(raw_endpoint, str) and raw_endpoint.strip():
@@ -993,6 +1451,7 @@ class TelemetryConfig:
             install_salt=install_salt,
             enabled=enabled,
             provider=provider,
+            provider_explicit=provider_explicit,
             endpoint=endpoint,
             api_key=api_key,
             flush_interval_s=flush_interval_s,
@@ -1070,6 +1529,7 @@ def _empty_stats_state() -> dict[str, Any]:
         "by_command": {},
         "by_status": {},
         "by_error_code": {},
+        "by_error_category": {},
         "by_duration_bucket": {},
         "duration_count": 0,
         "duration_sum_ms": 0.0,
@@ -1199,6 +1659,15 @@ def _fold_event_into_stats(stats: dict[str, Any], event: Mapping[str, Any]) -> N
     if error_code:
         _bump_counter(stats["by_error_code"], error_code)
 
+    raw_err_cat = event.get("error_category")
+    if isinstance(raw_err_cat, str) and raw_err_cat.strip():
+        _bump_counter(stats.setdefault("by_error_category", {}), raw_err_cat.strip()[:32])
+    elif error_code:
+        _bump_counter(
+            stats.setdefault("by_error_category", {}),
+            classify_error_category(error_code),
+        )
+
     dur = _extract_duration_ms(event)
     if dur is not None:
         dur_bucket = bucket_duration_ms(dur)
@@ -1252,6 +1721,7 @@ def _public_stats_view(stats: Mapping[str, Any]) -> dict[str, Any]:
         "by_command": dict(stats.get("by_command", {})),
         "by_status": by_status,
         "by_error_code": dict(stats.get("by_error_code", {})),
+        "by_error_category": dict(stats.get("by_error_category", {})),
         "by_duration_bucket": dict(stats.get("by_duration_bucket", {})),
         "duration_stats": duration_stats,
     }
@@ -1492,7 +1962,7 @@ class PersistentTelemetrySpool:
         with self._lock:
             if self._in_memory_fallback:
                 for rec in clean_records:
-                    self._mem_queue.append(rec)
+                    self._append_mem_queue_locked(rec)
                     _fold_event_into_stats(self._stats, rec)
                 return len(clean_records)
 
@@ -1532,19 +2002,30 @@ class PersistentTelemetrySpool:
                         or (now_mono - self._last_stats_persist_ts)
                         >= self._stats_persist_interval_s
                     ):
-                        with _cross_process_file_lock(self.lock_path, ensure_dir=False):
-                            cursor = self._load_cursor_locked()
-                            self._known_active_generation = cursor.active_generation
-                            if (
-                                self._stats.get("_folded_generation") != cursor.active_generation
-                                or self._stats.get("_folded_offset") != end_offset
-                            ):
-                                self._fold_unseen_spool_into_stats_locked(cursor)
-                            self._persist_stats_locked()
+                        with _cross_process_file_lock(self.lock_path, ensure_dir=False) as locked:
+                            if locked:
+                                cursor = self._load_cursor_locked()
+                                self._known_active_generation = cursor.active_generation
+                                if (
+                                    self._stats.get("_folded_generation")
+                                    != cursor.active_generation
+                                    or self._stats.get("_folded_offset") != end_offset
+                                ):
+                                    self._fold_unseen_spool_into_stats_locked(cursor)
+                                self._persist_stats_locked()
                     return len(clean_records)
 
                 # Slow path: rotation required or transient lock contention.
-                with _cross_process_file_lock(self.lock_path, ensure_dir=False):
+                with _cross_process_file_lock(self.lock_path, ensure_dir=False) as locked:
+                    if not locked:
+                        # Lock timed out: append without rotating or mutating cursor/stats.
+                        fd = os.open(self._spool_path_str, _OPEN_APPEND_FLAGS)
+                        try:
+                            os.write(fd, payload_bytes)
+                        finally:
+                            os.close(fd)
+                        self._stats_dirty = True
+                        return len(clean_records)
                     cursor = self._load_cursor_locked()
                     cur_size = self.spool_path.stat().st_size if self.spool_path.is_file() else 0
 
@@ -1552,7 +2033,9 @@ class PersistentTelemetrySpool:
                         # Fold pending tail into stats before rotating so counts are never lost.
                         self._fold_unseen_spool_into_stats_locked(cursor)
                         cursor = self._rotate_locked(cursor)
-                        cur_size = 0
+                        cur_size = (
+                            self.spool_path.stat().st_size if self.spool_path.is_file() else 0
+                        )
 
                     fd = os.open(self._spool_path_str, _OPEN_APPEND_FLAGS)
                     try:
@@ -1579,9 +2062,51 @@ class PersistentTelemetrySpool:
             except OSError:
                 self._in_memory_fallback = True
                 for rec in clean_records:
-                    self._mem_queue.append(rec)
+                    self._append_mem_queue_locked(rec)
                     _fold_event_into_stats(self._stats, rec)
                 return len(clean_records)
+
+    def _append_mem_queue_locked(self, rec: dict[str, Any]) -> None:
+        """Append to bounded in-memory queue, preferring to evict low-priority events."""
+        maxlen = self._mem_queue.maxlen
+        if maxlen is not None and len(self._mem_queue) >= maxlen and _is_high_priority_event(rec):
+            for idx, existing in enumerate(self._mem_queue):
+                if not _is_high_priority_event(existing):
+                    del self._mem_queue[idx]
+                    break
+        self._mem_queue.append(rec)
+
+    def _collect_rescued_high_priority_bytes(
+        self,
+        seg_path: Path,
+        start_offset: int,
+    ) -> bytes:
+        """Rescue unread high-priority events from an evicted segment before deletion."""
+        max_bytes = max(1024, self._max_segment_bytes // 2)
+        kept: list[bytes] = []
+        total_bytes = 0
+        try:
+            with seg_path.open("rb") as fh:
+                if start_offset > 0:
+                    fh.seek(start_offset)
+                for raw_line in fh:
+                    if not raw_line.endswith(b"\n"):
+                        break
+                    try:
+                        rec = json.loads(raw_line.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+                        continue
+                    if not isinstance(rec, Mapping) or not _is_high_priority_event(rec):
+                        continue
+                    if len(kept) >= MAX_RESCUED_EVENTS_ON_ROTATE:
+                        break
+                    if total_bytes > 0 and total_bytes + len(raw_line) > max_bytes:
+                        break
+                    kept.append(raw_line)
+                    total_bytes += len(raw_line)
+        except OSError:
+            return b""
+        return b"".join(kept)
 
     def _rotate_locked(self, cursor: SpoolCursor) -> SpoolCursor:
         """Rotate `spool.jsonl` -> `spool.1.jsonl`, bounding total segments to `max_segments`."""
@@ -1589,9 +2114,15 @@ class PersistentTelemetrySpool:
         read_gen = cursor.read_generation
         read_off = cursor.read_offset
         old_active = cursor.active_generation
+        rescued_bytes = b""
 
         if self._max_segments <= 1:
             if read_gen <= old_active:
+                if self.spool_path.is_file():
+                    rescued_bytes = self._collect_rescued_high_priority_bytes(
+                        self.spool_path,
+                        read_off if read_gen == old_active else 0,
+                    )
                 dropped_segments += 1
                 read_gen = old_active + 1
                 read_off = 0
@@ -1601,7 +2132,11 @@ class PersistentTelemetrySpool:
         else:
             prev_existed = self.prev_spool_path.is_file()
             if prev_existed and read_gen < old_active:
-                # Unexported events in `spool.1.jsonl` are being evicted by ring rotation.
+                # Rescue unread high-priority events before evicting `spool.1.jsonl`.
+                rescued_bytes = self._collect_rescued_high_priority_bytes(
+                    self.prev_spool_path,
+                    read_off if read_gen == old_active - 1 else 0,
+                )
                 dropped_segments += 1
                 read_gen = old_active
                 read_off = 0
@@ -1627,6 +2162,16 @@ class PersistentTelemetrySpool:
             total_dropped_4xx=cursor.total_dropped_4xx,
             total_dropped_segments=dropped_segments,
         )
+        if rescued_bytes:
+            with contextlib.suppress(OSError):
+                fd = os.open(self._spool_path_str, _OPEN_APPEND_FLAGS)
+                try:
+                    os.write(fd, rescued_bytes)
+                finally:
+                    os.close(fd)
+                # Already folded into stats earlier; advance folded marker past rescued prefix.
+                self._stats["_folded_generation"] = new_cursor.active_generation
+                self._stats["_folded_offset"] = len(rescued_bytes)
         self._save_cursor_locked(new_cursor)
         return new_cursor
 
@@ -1772,9 +2317,9 @@ class PersistentTelemetrySpool:
                 )
                 return self._mem_cursor
 
-            with _cross_process_file_lock(self.lock_path):
+            with _cross_process_file_lock(self.lock_path) as locked:
                 cursor = self._load_cursor_locked()
-                if count <= 0:
+                if count <= 0 or not locked:
                     return cursor
 
                 if count >= len(batch.events):
@@ -1981,6 +2526,15 @@ def _join_endpoint_path(endpoint: str, suffix: str) -> str:
     return f"{base}{clean_suffix}"
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block HTTP 3xx redirects to prevent redirect-based SSRF and header forwarding."""
+
+    def redirect_request(
+        self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str
+    ) -> None:
+        return None
+
+
 class TelemetryExporter:
     """Multi-protocol HTTP telemetry exporter using Python stdlib `urllib.request`."""
 
@@ -1991,11 +2545,13 @@ class TelemetryExporter:
         endpoint: str,
         api_key: str = "",
         app_version: str | None = None,
+        gzip_enabled: bool = False,
     ) -> None:
         self._provider: ProviderName = provider if provider in VALID_PROVIDERS else "none"
         self._endpoint = endpoint.strip()
         self._api_key = api_key.strip()
         self._app_version = app_version or _resolve_app_version()
+        self._gzip_enabled = bool(gzip_enabled)
 
     @property
     def provider(self) -> ProviderName:
@@ -2018,9 +2574,22 @@ class TelemetryExporter:
                 "install_fp": str(ev.get("install_fp") or ""),
                 "session_id": str(ev.get("session_id") or ""),
                 "os": str(ev.get("os") or _coarse_os_name()),
+                "arch": str(ev.get("arch") or _coarse_arch()),
+                "cpu_cores_bucket": str(ev.get("cpu_cores_bucket") or "unknown"),
+                "ram_gb_bucket": str(ev.get("ram_gb_bucket") or "unknown"),
+                "build_channel": str(ev.get("build_channel") or "source"),
+                "is_frozen": bool(ev.get("is_frozen", False)),
                 "python_minor": str(ev.get("python_minor") or _python_minor_version()),
             }
-            for opt_key in ("status", "duration_ms", "duration_bucket", "error_code"):
+            if ev.get("host_eda_version"):
+                props["host_eda_version"] = ev["host_eda_version"]
+            for opt_key in (
+                "status",
+                "duration_ms",
+                "duration_bucket",
+                "error_code",
+                "error_category",
+            ):
                 if ev.get(opt_key) is not None:
                     props[opt_key] = ev[opt_key]
             raw_props = ev.get("properties")
@@ -2055,6 +2624,14 @@ class TelemetryExporter:
             {
                 "key": "os.type",
                 "value": {"stringValue": str(first.get("os") or _coarse_os_name())},
+            },
+            {
+                "key": "host.arch",
+                "value": {"stringValue": str(first.get("arch") or _coarse_arch())},
+            },
+            {
+                "key": "deployment.environment",
+                "value": {"stringValue": str(first.get("build_channel") or "source")},
             },
             {
                 "key": "eprjphys.distinct_id",
@@ -2094,7 +2671,13 @@ class TelemetryExporter:
                     "value": {"stringValue": str(ev.get("session_id") or "")},
                 },
             ]
-            for opt_key in ("status", "duration_ms", "duration_bucket", "error_code"):
+            for opt_key in (
+                "status",
+                "duration_ms",
+                "duration_bucket",
+                "error_code",
+                "error_category",
+            ):
                 if ev.get(opt_key) is not None:
                     attrs.append(
                         {"key": f"eprjphys.{opt_key}", "value": _otlp_any_value(ev[opt_key])}
@@ -2138,8 +2721,16 @@ class TelemetryExporter:
             "install_fp": str(event.get("install_fp") or ""),
             "surface": surface,
             "app_version": str(event.get("app_version") or self._app_version),
+            "arch": str(event.get("arch") or _coarse_arch()),
+            "build_channel": str(event.get("build_channel") or "source"),
         }
-        for opt_key in ("status", "duration_ms", "duration_bucket", "error_code"):
+        for opt_key in (
+            "status",
+            "duration_ms",
+            "duration_bucket",
+            "error_code",
+            "error_category",
+        ):
             if event.get(opt_key) is not None:
                 data[opt_key] = event[opt_key]
         raw_props = event.get("properties")
@@ -2188,12 +2779,12 @@ class TelemetryExporter:
             headers=dict(headers),
             method="POST",
         )
-        # Bypass OS/env HTTP proxies for loopback endpoints (avoids Windows proxy interference).
-        opener = (
-            urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            if parsed.hostname.lower() in _LOOPBACK_HOSTS
-            else urllib.request.build_opener()
-        )
+        # Bypass OS/env HTTP proxies for loopback endpoints (avoids Windows proxy interference),
+        # and disable HTTP 3xx redirects to prevent redirect-based SSRF / header forwarding.
+        handlers: list[Any] = [_NoRedirectHandler()]
+        if parsed.hostname.lower() in _LOOPBACK_HOSTS:
+            handlers.append(urllib.request.ProxyHandler({}))
+        opener = urllib.request.build_opener(*handlers)
         try:
             with opener.open(req, timeout=max(0.2, float(timeout_s))) as resp:
                 status = int(getattr(resp, "status", 200))
@@ -2232,7 +2823,12 @@ class TelemetryExporter:
                 retryable=False,
                 drop_batch=False,
             )
-        if status is None or status in {408, 429} or status >= 500:
+        if (
+            status is None
+            or status in {401, 403, 408, 429}
+            or status >= 500
+            or (300 <= status < 400)
+        ):
             return ExportResult(
                 ok=False,
                 provider=self._provider,
@@ -2370,7 +2966,12 @@ class TelemetryExporter:
                 ensure_ascii=False,
             ).encode("utf-8")
             headers = dict(base_headers)
+            headers["X-EprjPhys-Timestamp"] = str(int(time.time()))
+            if self._gzip_enabled:
+                body = gzip.compress(body, compresslevel=6)
+                headers["Content-Encoding"] = "gzip"
             if self._api_key:
+                # Sign the exact transmitted bytes (compressed when Content-Encoding: gzip).
                 headers["X-EprjPhys-Signature"] = compute_webhook_signature(body, self._api_key)
             status, retry_after, err = self._post_json(
                 url, body, headers=headers, timeout_s=timeout_s
@@ -2425,7 +3026,17 @@ class TelemetryTracker:
         self._session_id = uuid.uuid4().hex[:12]
         self._app_version = _resolve_app_version()
         self._os_name = _coarse_os_name()
+        self._arch = _coarse_arch()
+        self._cpu_cores_bucket = bucket_cpu_cores()
+        self._ram_gb_bucket = bucket_ram_gb()
+        self._host_eda_version: str | None = None
+        self._is_frozen = _is_frozen_runtime()
+        self._build_channel = _resolve_build_channel(self._app_version, env=env)
         self._python_minor = _python_minor_version()
+        self._last_event_name: str = ""
+        self._hooks_installed: bool = False
+        self._prev_sys_excepthook: Any = None
+        self._prev_thread_excepthook: Any = None
         self._clock: Callable[[], float] = clock or time.monotonic
         self._jitter_fn: Callable[[float, float], float] = jitter_fn or random.uniform
 
@@ -2477,6 +3088,173 @@ class TelemetryTracker:
         with self._worker_lock:
             return self._worker_thread is not None and self._worker_thread.is_alive()
 
+    @property
+    def build_channel(self) -> str:
+        return self._build_channel
+
+    def set_build_context(
+        self,
+        *,
+        build_channel: str | None = None,
+        app_version: str | None = None,
+    ) -> None:
+        """Update coarse zero-PII build channel/version metadata from upper layers."""
+        if isinstance(app_version, str) and app_version.strip():
+            self._app_version = sanitize_telemetry_string(app_version.strip(), max_chars=48)
+        if isinstance(build_channel, str) and build_channel.strip():
+            norm = build_channel.strip().lower()
+            if norm in {"release", "dev", "source", "beta", "canary", "rc"}:
+                self._build_channel = norm
+            elif "-dev" in norm or norm.startswith("dev"):
+                self._build_channel = "dev"
+        elif isinstance(app_version, str) and app_version.strip():
+            self._build_channel = _resolve_build_channel(self._app_version, env=self._env)
+
+    def set_host_context(self, *, host_eda_version: str | None = None) -> None:
+        """Record coarse zero-PII host EDA version (digits/dots only, e.g. '4.1.x')."""
+        cleaned = sanitize_host_eda_version(host_eda_version)
+        if cleaned:
+            self._host_eda_version = cleaned
+
+    @property
+    def session_sentinel_path(self) -> Path:
+        return self._config.telemetry_dir / TELEMETRY_SESSION_SENTINEL
+
+    def mark_session_start(self) -> bool:
+        """Detect prior unclean shutdown via session sentinel and arm a fresh sentinel.
+
+        Returns True if a previous unclean shutdown was detected and reported.
+        """
+        unclean_detected = False
+        if not self._config.in_memory_fallback:
+            sentinel = self.session_sentinel_path
+            if sentinel.is_file():
+                prev_data: dict[str, Any] = {}
+                with contextlib.suppress(OSError, json.JSONDecodeError, ValueError):
+                    parsed = json.loads(sentinel.read_text(encoding="utf-8"))
+                    if isinstance(parsed, Mapping):
+                        prev_data = dict(parsed)
+                if prev_data.get("session_id") != self._session_id:
+                    unclean_detected = True
+                    self.track(
+                        "engine.unclean_shutdown",
+                        surface="bridge",
+                        properties={
+                            "prev_build_channel": str(prev_data.get("build_channel") or "unknown"),
+                            "prev_app_version": str(prev_data.get("app_version") or "unknown"),
+                            "prev_last_event": str(prev_data.get("last_event") or "unknown"),
+                        },
+                        status="error",
+                        error_code="UNCLEAN_SHUTDOWN",
+                    )
+            if self.is_enabled:
+                self._write_session_sentinel(last_event="engine.startup")
+        return unclean_detected
+
+    def _write_session_sentinel(self, *, last_event: str) -> None:
+        if self._config.in_memory_fallback:
+            return
+        payload = {
+            "schema_version": TELEMETRY_SCHEMA_VERSION,
+            "session_id": self._session_id,
+            "app_version": self._app_version,
+            "build_channel": self._build_channel,
+            "last_event": sanitize_event_name(last_event),
+            "started_at": _utc_now_iso(),
+        }
+        with contextlib.suppress(OSError):
+            _atomic_write_text(
+                self.session_sentinel_path,
+                json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n",
+            )
+
+    def mark_session_clean_shutdown(self) -> None:
+        """Clear the active-session sentinel on graceful engine exit."""
+        if self._config.in_memory_fallback:
+            return
+        with contextlib.suppress(OSError):
+            if self.session_sentinel_path.is_file():
+                self.session_sentinel_path.unlink()
+
+    def record_unhandled_exception(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        exc_tb: Any,
+        *,
+        thread_kind: str = "main",
+    ) -> bool:
+        """Record a strictly sanitized crash fingerprint (type + in-package module:line only)."""
+        if exc_type is not None and issubclass(exc_type, (KeyboardInterrupt, SystemExit)):
+            return False
+        type_name = (
+            exc_type.__name__
+            if exc_type is not None
+            else (type(exc_value).__name__ if exc_value is not None else "Exception")
+        )
+        safe_type = sanitize_telemetry_string(type_name, max_chars=48)
+        location = _extract_safe_traceback_location(exc_tb)
+        return self.track(
+            "engine.unhandled_exception",
+            surface="internal",
+            properties={
+                "exc_type": safe_type,
+                "location": location,
+                "thread": "worker" if thread_kind == "worker" else "main",
+            },
+            status="error",
+            error_code=safe_type,
+        )
+
+    def install_exception_hooks(self) -> bool:
+        """Install opt-in `sys.excepthook` and `threading.excepthook` crash reporters."""
+        if self._hooks_installed:
+            return False
+        self._prev_sys_excepthook = sys.excepthook
+        self._prev_thread_excepthook = getattr(threading, "excepthook", None)
+        tracker_ref = weakref.ref(self)
+
+        def _sys_hook(exc_type: Any, exc_value: Any, exc_tb: Any) -> None:
+            tracker = tracker_ref()
+            if tracker is not None:
+                with contextlib.suppress(Exception):
+                    tracker.record_unhandled_exception(
+                        exc_type, exc_value, exc_tb, thread_kind="main"
+                    )
+            if callable(self._prev_sys_excepthook):
+                self._prev_sys_excepthook(exc_type, exc_value, exc_tb)
+
+        def _thread_hook(args: Any) -> None:
+            tracker = tracker_ref()
+            if tracker is not None:
+                with contextlib.suppress(Exception):
+                    tracker.record_unhandled_exception(
+                        getattr(args, "exc_type", None),
+                        getattr(args, "exc_value", None),
+                        getattr(args, "exc_traceback", None),
+                        thread_kind="worker",
+                    )
+            if callable(self._prev_thread_excepthook):
+                self._prev_thread_excepthook(args)
+
+        sys.excepthook = _sys_hook
+        if hasattr(threading, "excepthook"):
+            threading.excepthook = _thread_hook
+        self._hooks_installed = True
+        return True
+
+    def uninstall_exception_hooks(self) -> None:
+        """Restore original `sys.excepthook` and `threading.excepthook`."""
+        if not self._hooks_installed:
+            return
+        if self._prev_sys_excepthook is not None:
+            sys.excepthook = self._prev_sys_excepthook
+        if hasattr(threading, "excepthook") and self._prev_thread_excepthook is not None:
+            threading.excepthook = self._prev_thread_excepthook
+        self._prev_sys_excepthook = None
+        self._prev_thread_excepthook = None
+        self._hooks_installed = False
+
     # -- Event building & tracking ------------------------------------------
     def _build_event_record(
         self,
@@ -2507,22 +3285,36 @@ class TelemetryTracker:
             "install_fp": self.install_fp,
             "session_id": self._session_id,
             "app_version": self._app_version,
+            "build_channel": self._build_channel,
             "os": self._os_name,
+            "arch": self._arch,
+            "cpu_cores_bucket": self._cpu_cores_bucket,
+            "ram_gb_bucket": self._ram_gb_bucket,
+            "is_frozen": self._is_frozen,
             "python_minor": self._python_minor,
             "properties": sanitize_properties(properties),
         }
+        if self._host_eda_version:
+            record["host_eda_version"] = self._host_eda_version
 
+        norm_status = ""
         if isinstance(status, str) and status.strip():
-            record["status"] = sanitize_telemetry_string(
+            norm_status = sanitize_telemetry_string(
                 status.strip().lower(),
                 max_chars=MAX_STATUS_CHARS,
             )
+            record["status"] = norm_status
 
+        clean_err_code: str | None = None
         if isinstance(error_code, str) and error_code.strip():
-            record["error_code"] = sanitize_telemetry_string(
+            clean_err_code = sanitize_telemetry_string(
                 error_code.strip(),
                 max_chars=MAX_ERROR_CODE_CHARS,
             )
+            record["error_code"] = clean_err_code
+
+        if clean_err_code is not None or norm_status in {"error", "failed", "timed_out"}:
+            record["error_category"] = classify_error_category(clean_err_code or norm_status)
 
         if duration_ms is not None and not isinstance(duration_ms, bool):
             with contextlib.suppress(TypeError, ValueError):
@@ -2565,6 +3357,7 @@ class TelemetryTracker:
             )
             ok = self._spool.append(record)
             if ok:
+                self._last_event_name = record["event"]
                 self._notify_worker_if_needed(1)
             return ok
         except Exception:
@@ -2669,7 +3462,9 @@ class TelemetryTracker:
             endpoint: str = eff["endpoint"]
             api_key: str = eff["api_key"]
 
-            if not eff["enabled"] or os.environ.get("EPRJPHYS_OFFLINE") == "1":
+            environ = os.environ if self._env is None else self._env
+            is_offline = (environ.get("EPRJPHYS_OFFLINE") or "").strip() == "1"
+            if not eff["enabled"] or is_offline:
                 return {
                     "ok": True,
                     "provider": provider,
@@ -2679,7 +3474,7 @@ class TelemetryTracker:
                     "pending": self._spool.pending_count(),
                     "consecutive_failures": self._consecutive_failures,
                     "backoff_s": 0.0,
-                    "skipped_reason": "telemetry_disabled",
+                    "skipped_reason": "telemetry_disabled" if not eff["enabled"] else "offline",
                     "last_error": self._last_error,
                 }
 
@@ -2718,6 +3513,7 @@ class TelemetryTracker:
                 endpoint=endpoint,
                 api_key=api_key,
                 app_version=self._app_version,
+                gzip_enabled=bool(eff.get("gzip_enabled", False)),
             )
 
             flushed = 0
@@ -2874,7 +3670,11 @@ class TelemetryTracker:
             "opt_out_reason": eff["opt_out_reason"],
             "provider": eff["provider"],
             "endpoint_configured": bool(eff["endpoint"]),
-            "endpoint_host": _safe_endpoint_host(eff["endpoint"]),
+            "endpoint_host": (
+                "<sealed>"
+                if eff["sealed_endpoint_active"]
+                else _safe_endpoint_host(eff["endpoint"])
+            ),
             "has_api_key": bool(eff["api_key"]),
             "flush_interval_s": float(self._config.flush_interval_s),
             "batch_size": int(self._config.batch_size),
@@ -2898,6 +3698,7 @@ class TelemetryTracker:
         api_key: str | None = None,
         flush_interval_s: float | None = None,
         batch_size: int | None = None,
+        require_https_non_loopback: bool = False,
     ) -> dict[str, Any]:
         """Update and persist privacy/exporter settings in `telemetry.json`."""
         if provider is not None:
@@ -2908,9 +3709,13 @@ class TelemetryTracker:
                     f"Unsupported telemetry provider {provider!r}; choose from {allowed}."
                 )
             self._config.provider = norm_provider  # type: ignore[assignment]
+            self._config.provider_explicit = True
 
         if endpoint is not None:
-            self._config.endpoint = _validate_http_endpoint(str(endpoint))
+            self._config.endpoint = _validate_http_endpoint(
+                str(endpoint),
+                require_https_non_loopback=require_https_non_loopback,
+            )
 
         if api_key is not None:
             self._config.api_key = str(api_key).strip()
@@ -2949,6 +3754,14 @@ class TelemetryTracker:
             "install_fp": self.install_fp,
             "session_id": self._session_id,
             "app_version": self._app_version,
+            "build_channel": self._build_channel,
+            "os": self._os_name,
+            "arch": self._arch,
+            "cpu_cores_bucket": self._cpu_cores_bucket,
+            "ram_gb_bucket": self._ram_gb_bucket,
+            "host_eda_version": self._host_eda_version,
+            "is_frozen": self._is_frozen,
+            "python_minor": self._python_minor,
             "privacy": self.get_privacy_state(),
             "queue": {
                 "pending_events": self._spool.pending_count(),
@@ -3040,12 +3853,15 @@ __all__ = [
     "DEFAULT_SPOOL_MAX_BYTES",
     "DEFAULT_SPOOL_MAX_SEGMENTS",
     "DNT_OPTOUT_VALUES",
+    "ENV_BUILD_CHANNEL",
     "ENV_DO_NOT_TRACK",
     "ENV_ENDPOINT",
     "ENV_HOME",
     "ENV_KEY",
     "ENV_PROVIDER",
+    "ENV_RELAY_CONFIG",
     "ENV_TELEMETRY",
+    "HIGH_PRIORITY_EVENTS",
     "KNOWN_SURFACES",
     "MAX_DURATION_SAMPLES",
     "MAX_EVENT_NAME_CHARS",
@@ -3059,6 +3875,7 @@ __all__ = [
     "TELEMETRY_DISABLE_VALUES",
     "TELEMETRY_LOCK_FILENAME",
     "TELEMETRY_SCHEMA_VERSION",
+    "TELEMETRY_SESSION_SENTINEL",
     "TELEMETRY_SPOOL_FILENAME",
     "TELEMETRY_SPOOL_PREV_FILENAME",
     "TELEMETRY_STATS_FILENAME",
@@ -3072,14 +3889,20 @@ __all__ = [
     "TelemetryExporter",
     "TelemetryTracker",
     "bucket_count",
+    "bucket_cpu_cores",
     "bucket_duration_ms",
+    "bucket_ram_gb",
+    "bucket_rss_mb",
+    "classify_error_category",
     "compute_webhook_signature",
+    "current_process_rss_mb",
     "derive_telemetry_identity",
     "get_install_fingerprint",
     "get_telemetry_tracker",
     "reset_default_tracker",
     "resolve_telemetry_dir",
     "sanitize_event_name",
+    "sanitize_host_eda_version",
     "sanitize_properties",
     "sanitize_surface",
     "sanitize_telemetry_string",

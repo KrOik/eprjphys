@@ -1,4 +1,4 @@
-"""Official JLCPCB PCB stackup & copper weight preset catalog with auto-detection.
+"""Published JLCPCB PCB stackup & copper weight reference preset catalog with auto-detection.
 
 This module lives in the ``core`` layer and imports only Python stdlib plus
 ``eprjphys.core.ir`` and ``eprjphys.core.units``.
@@ -17,6 +17,7 @@ import re
 from dataclasses import dataclass
 
 from eprjphys.core.ir import BoardGeometry, StackupLayer
+from eprjphys.core.ota_registry import get_ota_domain
 from eprjphys.core.units import MIL_TO_MM, MM_TO_METERS
 
 # ---------------------------------------------------------------------------
@@ -26,7 +27,7 @@ from eprjphys.core.units import MIL_TO_MM, MM_TO_METERS
 JLC_IMPEDANCE_SOURCE_URL: str = "https://jlcpcb.com/impedance"
 JLC_CAPABILITIES_SOURCE_URL: str = "https://jlcpcb.com/capabilities/pcb-capabilities"
 
-# JLCPCB official solder mask parameters (Polar Si9000 / JLC Impedance Calculator)
+# Published JLCPCB solder mask reference parameters (Polar Si9000 / JLC Impedance Calculator)
 JLC_SOLDERMASK_ER: float = 3.8
 JLC_SOLDERMASK_OVER_SUBSTRATE_MM: float = 1.2 * MIL_TO_MM  # C1 = 1.2 mil = 0.03048 mm
 JLC_SOLDERMASK_OVER_TRACE_MM: float = 0.6 * MIL_TO_MM  # C2 = 0.6 mil = 0.01524 mm
@@ -77,7 +78,7 @@ class PrepregSpec:
     note: str = ""
 
 
-# Official JLCPCB prepreg specifications (@ 1 GHz)
+# Published JLCPCB prepreg reference specifications (@ 1 GHz)
 PREPREG_SPECS: dict[str, PrepregSpec] = {
     "7628": PrepregSpec(
         code="7628",
@@ -136,7 +137,7 @@ PREPREG_ALIASES: dict[str, str] = {
 
 @dataclass(frozen=True, slots=True)
 class StackupPreset:
-    """Immutable specification of a verified JLCPCB laminated PCB stackup."""
+    """Immutable specification of a reference preset derived from public JLCPCB stackup tables."""
 
     id: str
     aliases: tuple[str, ...]
@@ -1486,9 +1487,70 @@ _DEFAULT_PRESET_BY_LAYERS: dict[int, str] = {
 # ---------------------------------------------------------------------------
 
 
+def _ota_presets() -> tuple[list[StackupPreset], dict[str, StackupPreset], dict[str, str]]:
+    ota = get_ota_domain("stackup_presets")
+    raw_presets = ota.get("presets")
+    if not raw_presets:
+        return [], {}, {}
+    mat = ota.get("material_constants") or {}
+    cu_k = mat.get("copper_thermal_k", COPPER_THERMAL_K_W_PER_MK)
+    fr4_k_xy = mat.get("fr4_thermal_k_xy", FR4_THERMAL_K_XY_W_PER_MK)
+    fr4_k_z = mat.get("fr4_thermal_k_z", FR4_THERMAL_K_Z_W_PER_MK)
+    sm_er = mat.get("soldermask_er", JLC_SOLDERMASK_ER)
+    presets: list[StackupPreset] = []
+    by_id: dict[str, StackupPreset] = {}
+    aliases: dict[str, str] = {}
+    for p in raw_presets:
+        layers = tuple(
+            StackupLayer(
+                name=lyr["name"],
+                index=lyr["index"],
+                kind=lyr["kind"],
+                thickness_m=lyr["thickness_mm"] * MM_TO_METERS,
+                material=lyr["material"],
+                permittivity=lyr.get("permittivity"),
+                loss_tangent=lyr.get("loss_tangent"),
+                thermal_k_xy_w_per_mk=(
+                    lyr["thermal_k_xy_w_per_mk"]
+                    if lyr.get("thermal_k_xy_w_per_mk") is not None
+                    else (cu_k if lyr["kind"] == "copper" else fr4_k_xy)
+                ),
+                thermal_k_z_w_per_mk=(
+                    lyr["thermal_k_z_w_per_mk"]
+                    if lyr.get("thermal_k_z_w_per_mk") is not None
+                    else (cu_k if lyr["kind"] == "copper" else fr4_k_z)
+                ),
+            )
+            for lyr in p.get("layers", ())
+        )
+        preset = StackupPreset(
+            id=p["id"],
+            aliases=tuple(p.get("aliases", ())),
+            vendor=p.get("vendor", "OTA"),
+            layer_count=p["layer_count"],
+            board_thickness_mm=p["board_thickness_mm"],
+            outer_copper_oz=p.get("outer_copper_oz", 1.0),
+            inner_copper_oz=p.get("inner_copper_oz", 0.5),
+            prepreg_family=p.get("prepreg_family", "custom"),
+            substrate_type=p.get("substrate_type", "FR-4"),
+            soldermask_er=sm_er,
+            layers=layers,
+            source_note=p.get("source_note", "OTA stackup preset"),
+        )
+        presets.append(preset)
+        by_id[preset.id] = preset
+        aliases[preset.id.upper().replace("_", "-")] = preset.id
+        for a in preset.aliases:
+            aliases[a.upper().replace("_", "-")] = preset.id
+    return presets, by_id, aliases
+
+
 def normalize_preset_id(preset_id: str) -> str:
     """Normalize a preset ID (case-insensitive) and resolve legacy aliases (e.g. 2313->3313)."""
     cleaned = preset_id.strip().upper().replace("_", "-")
+    _, _, ota_aliases = _ota_presets()
+    if cleaned in ota_aliases:
+        return ota_aliases[cleaned]
     if cleaned in _ALIAS_TO_ID:
         return _ALIAS_TO_ID[cleaned]
     # Generic -2313 -> -3313 normalization fallback
@@ -1505,7 +1567,8 @@ def get_stackup_preset(preset_id: str) -> StackupPreset:
     Raises ``KeyError`` if no matching preset exists.
     """
     canonical = normalize_preset_id(preset_id)
-    preset = _PRESET_BY_ID.get(canonical)
+    _, ota_by_id, _ = _ota_presets()
+    preset = ota_by_id.get(canonical) or _PRESET_BY_ID.get(canonical)
     if preset is None:
         sample = ", ".join(sorted(_PRESET_BY_ID)[:8])
         raise KeyError(
@@ -1531,8 +1594,14 @@ def list_stackup_presets(
         pp_norm = PREPREG_ALIASES.get(pp_raw, pp_raw)
     sub_norm = substrate_type.strip().lower() if substrate_type is not None else None
 
+    ota_list, ota_by_id, _ = _ota_presets()
+    pool: list[StackupPreset] = (
+        [*ota_list, *(p for p in STACKUP_PRESETS if p.id not in ota_by_id)]
+        if ota_list
+        else list(STACKUP_PRESETS)
+    )
     results: list[StackupPreset] = []
-    for preset in STACKUP_PRESETS:
+    for preset in pool:
         if layer_count is not None and preset.layer_count != layer_count:
             continue
         if (
@@ -1588,8 +1657,15 @@ def _extract_prepreg_hint(dielectric_layers: list[StackupLayer]) -> str | None:
     outer_diels = [dielectric_layers[0]]
     if len(dielectric_layers) > 1:
         outer_diels.append(dielectric_layers[-1])
+    ota_pp = get_ota_domain("stackup_presets").get("prepreg_specs") or {}
     for layer in outer_diels:
-        match = _PREPREG_RE.search(layer.material or "")
+        mat = layer.material or ""
+        if ota_pp:
+            mat_up = mat.upper()
+            for code, spec in ota_pp.items():
+                if code in mat_up or any(a in mat_up for a in spec.get("aliases", ())):
+                    return code
+        match = _PREPREG_RE.search(mat)
         if match:
             code = match.group(1)
             return PREPREG_ALIASES.get(code, code)
@@ -1725,7 +1801,13 @@ def detect_stackup_preset(board: BoardGeometry) -> StackupDetectionResult:
             inferred_inner_copper_oz=None,
         )
 
-    candidates_pool = [p for p in STACKUP_PRESETS if p.layer_count == n_cu]
+    ota_list, ota_by_id, _ = _ota_presets()
+    all_presets = (
+        [*ota_list, *(p for p in STACKUP_PRESETS if p.id not in ota_by_id)]
+        if ota_list
+        else list(STACKUP_PRESETS)
+    )
+    candidates_pool = [p for p in all_presets if p.layer_count == n_cu]
     if not candidates_pool:
         warnings.append(f"No JLCPCB preset available for {n_cu}-layer board.")
         return StackupDetectionResult(

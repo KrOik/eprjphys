@@ -56,7 +56,111 @@ def topology_edges(board):
     return extract_board_topology(pinout, board).edges
 
 
-def _passive(c):
+DEFAULT_SERIES_RESISTANCE_OHM = 22.0
+
+_RESISTOR_ATTR_PRIORITY = (
+    ("Value", False),
+    ("value", False),
+    ("Resistance", False),
+    ("resistance", False),
+    ("BOM_Value", False),
+    ("Comment", True),
+    ("comment", True),
+    ("Name", True),
+    ("name", True),
+    ("Device", True),
+    ("device", True),
+    ("Description", True),
+    ("description", True),
+    ("Part", True),
+    ("MPN", True),
+    ("Manufacturer Part", True),
+    ("Supplier Part", True),
+)
+
+_RES_IEC_RE = re.compile(r"(?<![A-Za-z0-9.])(\d+)([RrKkMm])(\d+)(?![A-Za-z0-9%])")
+_RES_UNIT_RE = re.compile(
+    r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(?:([kKmM]?)\s*(?:Ω|Ω|ohms?|OHMS?|Ohm)|([RrKkMm]))(?![A-Za-z0-9])"
+)
+_RES_BARE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*$")
+_SMD_PKG_ZERO_RE = re.compile(r"^0\d{3}$")
+
+
+def _scale_resistance(unit: str) -> float:
+    if unit == "m":
+        return 1e-3
+    if unit in ("k", "K"):
+        return 1e3
+    if unit == "M":
+        return 1e6
+    return 1.0
+
+
+def _parse_resistance_text(text: str, *, require_unit: bool = False) -> float | None:
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    m_iec = _RES_IEC_RE.search(raw)
+    if m_iec:
+        whole, unit, frac = m_iec.group(1), m_iec.group(2), m_iec.group(3)
+        ohm = float(f"{whole}.{frac}") * _scale_resistance(unit)
+        if 0.0 <= ohm <= 1e9:
+            return ohm
+    m_unit = _RES_UNIT_RE.search(raw)
+    if m_unit:
+        num = float(m_unit.group(1))
+        unit = m_unit.group(2) or m_unit.group(3) or ""
+        ohm = num * _scale_resistance(unit)
+        if 0.0 <= ohm <= 1e9:
+            return ohm
+    if not require_unit:
+        m_bare = _RES_BARE_RE.match(raw)
+        if m_bare and not _SMD_PKG_ZERO_RE.match(raw):
+            ohm = float(m_bare.group(1))
+            if 0.0 <= ohm <= 1e9:
+                return ohm
+    return None
+
+
+def parse_series_resistance_ohm(
+    component,
+    *,
+    overrides: dict[str, float] | None = None,
+    default_ohm: float = DEFAULT_SERIES_RESISTANCE_OHM,
+) -> tuple[float, bool]:
+    """Return ``(resistance_ohm, is_assumed)`` for a series resistor component."""
+    if isinstance(overrides, dict):
+        for key in (component.refdes, component.refdes.upper(), component.refdes.lower()):
+            if key in overrides and overrides[key] is not None:
+                val = float(overrides[key])
+                if math.isfinite(val) and val >= 0.0:
+                    return val, False
+
+    parsed = _parse_resistance_text(getattr(component, "value", ""), require_unit=False)
+    if parsed is not None:
+        return parsed, False
+
+    attrs = getattr(component, "attributes", None)
+    if isinstance(attrs, dict) and attrs:
+        for attr_key, req_unit in _RESISTOR_ATTR_PRIORITY:
+            if attr_key in attrs:
+                parsed = _parse_resistance_text(attrs[attr_key], require_unit=req_unit)
+                if parsed is not None:
+                    return parsed, False
+
+    fallback = float(default_ohm)
+    if not math.isfinite(fallback) or fallback < 0.0:
+        fallback = DEFAULT_SERIES_RESISTANCE_OHM
+    return fallback, True
+
+
+def _passive(
+    c,
+    *,
+    resistance_overrides: dict[str, float] | None = None,
+    default_series_resistance_ohm: float = DEFAULT_SERIES_RESISTANCE_OHM,
+    warnings: list[str] | None = None,
+):
     fp = c.footprint_name or c.footprint
     cap, ind, esr = parse_capacitance_farads(c.value, fp)
     pad = (
@@ -74,11 +178,14 @@ def _passive(c):
     if c.refdes.startswith("C"):
         elements.extend([("res", esr), ("block", cap)])
     else:
-        value = re.match(r"(\d+(?:\.\d+)?)([RrKk]?)(\d*)", c.value)
-        if not value:
-            raise ValueError(f"Missing series resistance {c.refdes}")
-        ohm = float(value[1]) + float("0." + value[3])
-        elements.append(("res", ohm * (1000 if value[2].lower() == "k" else 1)))
+        ohm, assumed = parse_series_resistance_ohm(
+            c,
+            overrides=resistance_overrides,
+            default_ohm=default_series_resistance_ohm,
+        )
+        if assumed and warnings is not None:
+            warnings.append(f"assumed_series_resistance:{c.refdes}={ohm:g}ohm")
+        elements.append(("res", ohm))
     return [*elements, ("cap", pad)]
 
 
@@ -212,7 +319,16 @@ def _path(board, net, edges):
     return graph, path[::-1], refs, warnings
 
 
-def build_lane(board, nets, *, roughness="hvlp", backdrill_to_layer=None, edges=None):
+def build_lane(
+    board,
+    nets,
+    *,
+    roughness="hvlp",
+    backdrill_to_layer=None,
+    edges=None,
+    series_resistance_overrides=None,
+    default_series_resistance_ohm=DEFAULT_SERIES_RESISTANCE_OHM,
+):
     if isinstance(nets, str):
         nets = (nets,)
     if len(nets) not in (1, 2) or len(set(nets)) != len(nets):
@@ -231,7 +347,12 @@ def build_lane(board, nets, *, roughness="hvlp", backdrill_to_layer=None, edges=
         def primitives(a, b):
             obj = graph[a][b]
             if hasattr(obj, "refdes"):
-                return _passive(obj)
+                return _passive(
+                    obj,
+                    resistance_overrides=series_resistance_overrides,
+                    default_series_resistance_ohm=default_series_resistance_ohm,
+                    warnings=warnings,
+                )
             if hasattr(obj, "drill_mm"):
                 spec = via_from_board(board, obj, a[1], b[1], backdrill_to_layer)
                 vias.append(dict(via_summary(spec), point_mm=a[2:], net=a[0]))

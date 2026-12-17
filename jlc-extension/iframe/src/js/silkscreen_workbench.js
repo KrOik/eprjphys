@@ -1,0 +1,2536 @@
+  // ===== Independent Full-Width Compliance & Silkscreen Studio Workbench =====
+  const SilkscreenWorkbench = (() => {
+    const LAYER_LABELS = {
+      3: '顶层丝印 (L3)',
+      4: '底层丝印 (L4)',
+      1: '顶层铜皮 (L1)',
+      2: '底层铜皮 (L2)',
+    };
+
+    const ALLOWED_COMPLIANCE_HOSTS = new Set([
+      'commons.wikimedia.org',
+      'upload.wikimedia.org',
+      'single-market-economy.ec.europa.eu',
+      'environment.ec.europa.eu',
+      'eur-lex.europa.eu',
+      'ec.europa.eu',
+      'www.gov.uk',
+      'www.fcc.gov',
+      'www.ul.com',
+      'www.ul.org',
+      'www.cnca.gov.cn',
+      'www.samr.gov.cn',
+      'www.miit.gov.cn',
+      'www.iso.org',
+      'webstore.iec.ch',
+      'www.iec.ch',
+      'www.meti.go.jp',
+      'www.kats.go.kr',
+      'www.eurasiancommission.org',
+      'www.oshwa.org',
+      'www.ipc.org',
+      'www.esda.org',
+    ]);
+
+    let pendingExtLink = null; // { href, hostname, label }
+
+    const sState = {
+      opened: false,
+      mode: 'single', // 'single' | 'strip' | 'custom'
+      category: 'all',
+      search: '',
+      maskTheme: 'green',
+      showGrid: true,
+      selectedMarkId: 'ce',
+      paramsByMarkId: {},
+      stripItems: [], // [{ uid, markId, params }]
+      activeStripUid: null,
+      stripOpts: {
+        orientation: 'horizontal',
+        gapMm: 1.5,
+        paddingMm: 0.8,
+        border: false,
+      },
+      dfmOpts: {
+        minStrokeMm: 0.15,
+        checkStatutoryMinHeight: true,
+        statutoryMinHeightOverrideMm: '',
+        framePaddingMm: 0.8,
+        rasterDpi: 600,
+        rasterMaxPixels: 2048,
+      },
+      customImg: null,
+      customFileName: '',
+      customMode: 'threshold',
+      customThreshold: 128,
+      customResult: null, // { canvas, dataUrl, base64, width, height }
+      compareMode: false,
+      vecParams: {
+        tolerance: 0.4,
+        simplification: 0.46,
+        smoothing: 0,
+        despeckling: 0,
+        whiteAsBackground: true,
+        inversion: false,
+      },
+      rotatingActive: false,
+      renderSeq: 0,
+      compareGen: 0,
+      layerId: 3,
+      autoMirrored: false,
+      unit: 'mm', // 'mm' | 'mil'
+      heightMm: 6.0,
+      widthMm: 6.0,
+      composedWidthMm: 6.0,
+      composedHeightMm: 6.0,
+      rotation: 0,
+      mirror: false,
+      lock: false,
+      anchor: 'center', // 'center' | 'br_3mm' | 'manual'
+      xMm: 0,
+      yMm: 0,
+      busy: false,
+      history: [], // [{ primitiveId, label, layerId, xMm, yMm, widthMm, heightMm }]
+      lastComposed: null,
+      uidSeq: 1,
+    };
+
+    const panel = $('silkscreenWorkbenchPanel');
+    const esc = escapeHtml;
+    const UNDO_MAX = 50;
+    const undoStack = [];
+    const redoStack = [];
+    let lastCommittedSnap = null;
+
+    function clonePlain(obj) {
+      try {
+        return JSON.parse(JSON.stringify(obj));
+      } catch (_e) {
+        return obj;
+      }
+    }
+
+    function captureSnapshot() {
+      const data = {
+        mode: sState.mode,
+        selectedMarkId: sState.selectedMarkId,
+        paramsByMarkId: clonePlain(sState.paramsByMarkId),
+        stripItems: clonePlain(sState.stripItems),
+        activeStripUid: sState.activeStripUid,
+        stripOpts: Object.assign({}, sState.stripOpts),
+        layerId: sState.layerId,
+        autoMirrored: sState.autoMirrored,
+        heightMm: sState.heightMm,
+        rotation: sState.rotation,
+        mirror: sState.mirror,
+        lock: sState.lock,
+        anchor: sState.anchor,
+        xMm: sState.xMm,
+        yMm: sState.yMm,
+        vecParams: Object.assign({}, sState.vecParams),
+      };
+      return { data, sig: JSON.stringify(data) };
+    }
+
+    function pushUndoSnapshot(snap) {
+      const s = snap || captureSnapshot();
+      if (undoStack.length && undoStack[undoStack.length - 1].sig === s.sig) return;
+      undoStack.push(s);
+      if (undoStack.length > UNDO_MAX) undoStack.shift();
+      redoStack.length = 0;
+    }
+
+    function commitUndoIfChanged(beforeSnap) {
+      const after = captureSnapshot();
+      if (!beforeSnap || beforeSnap.sig === after.sig) return;
+      pushUndoSnapshot(beforeSnap);
+      lastCommittedSnap = after;
+    }
+
+    function syncControlsFromState() {
+      if ($('silkLayerSelect')) $('silkLayerSelect').value = String(sState.layerId);
+      setHeightMm(sState.heightMm);
+      syncRotationControl();
+      if ($('chkSilkMirror')) $('chkSilkMirror').checked = Boolean(sState.mirror);
+      if ($('chkSilkLock')) $('chkSilkLock').checked = Boolean(sState.lock);
+      if ($('silkAnchorSelect')) $('silkAnchorSelect').value = sState.anchor;
+      if ($('silkPosX')) $('silkPosX').value = String(sState.xMm);
+      if ($('silkPosY')) $('silkPosY').value = String(sState.yMm);
+      if ($('silkStripOrient')) $('silkStripOrient').value = sState.stripOpts.orientation;
+      if ($('silkStripGap')) $('silkStripGap').value = String(sState.stripOpts.gapMm);
+      if ($('silkStripPadding')) $('silkStripPadding').value = String(sState.stripOpts.paddingMm);
+      if ($('chkSilkStripBorder')) $('chkSilkStripBorder').checked = Boolean(sState.stripOpts.border);
+      if ($('chkSilkVecInversion')) $('chkSilkVecInversion').checked = Boolean(sState.vecParams.inversion);
+      if ($('chkSilkVecWhiteBg')) $('chkSilkVecWhiteBg').checked = Boolean(sState.vecParams.whiteAsBackground);
+      if ($('silkVecTolerance')) {
+        $('silkVecTolerance').value = String(sState.vecParams.tolerance);
+        if ($('silkVecToleranceVal')) $('silkVecToleranceVal').textContent = Number(sState.vecParams.tolerance).toFixed(2);
+      }
+      if ($('silkVecSimplification')) {
+        $('silkVecSimplification').value = String(sState.vecParams.simplification);
+        if ($('silkVecSimplificationVal')) $('silkVecSimplificationVal').textContent = Number(sState.vecParams.simplification).toFixed(2);
+      }
+      if ($('silkVecSmoothing')) {
+        $('silkVecSmoothing').value = String(sState.vecParams.smoothing);
+        if ($('silkVecSmoothingVal')) $('silkVecSmoothingVal').textContent = Number(sState.vecParams.smoothing).toFixed(2);
+      }
+      if ($('silkVecDespeckling')) {
+        $('silkVecDespeckling').value = String(sState.vecParams.despeckling);
+        if ($('silkVecDespecklingVal')) $('silkVecDespecklingVal').textContent = Number(sState.vecParams.despeckling).toFixed(1);
+      }
+    }
+
+    function applySnapshot(snap) {
+      if (!snap || !snap.data) return;
+      const d = snap.data;
+      sState.mode = d.mode;
+      sState.selectedMarkId = d.selectedMarkId;
+      sState.paramsByMarkId = clonePlain(d.paramsByMarkId || {});
+      sState.stripItems = clonePlain(d.stripItems || []);
+      sState.activeStripUid = d.activeStripUid;
+      sState.stripOpts = Object.assign({}, sState.stripOpts, d.stripOpts || {});
+      sState.layerId = d.layerId;
+      sState.autoMirrored = Boolean(d.autoMirrored);
+      sState.heightMm = d.heightMm;
+      sState.rotation = d.rotation;
+      sState.mirror = Boolean(d.mirror);
+      sState.lock = Boolean(d.lock);
+      sState.anchor = d.anchor;
+      sState.xMm = d.xMm;
+      sState.yMm = d.yMm;
+      sState.vecParams = Object.assign({}, sState.vecParams, d.vecParams || {});
+      syncControlsFromState();
+      renderMarkGrid();
+      renderParamEditor(true);
+      renderPreview();
+      lastCommittedSnap = captureSnapshot();
+    }
+
+    function undo() {
+      if (!undoStack.length) {
+        setStatus('没有可撤销的操作。', '');
+        return false;
+      }
+      const cur = captureSnapshot();
+      const prev = undoStack.pop();
+      redoStack.push(cur);
+      if (redoStack.length > UNDO_MAX) redoStack.shift();
+      applySnapshot(prev);
+      setStatus('已撤销（剩余 ' + undoStack.length + ' 步）', '');
+      return true;
+    }
+
+    function redo() {
+      if (!redoStack.length) {
+        setStatus('没有可重做的操作。', '');
+        return false;
+      }
+      const cur = captureSnapshot();
+      const next = redoStack.pop();
+      undoStack.push(cur);
+      if (undoStack.length > UNDO_MAX) undoStack.shift();
+      applySnapshot(next);
+      setStatus('已重做（剩余 ' + redoStack.length + ' 步）', '');
+      return true;
+    }
+
+    function catalogReady() {
+      return typeof SilkscreenCatalog !== 'undefined' && SilkscreenCatalog && Array.isArray(SilkscreenCatalog.MARKS);
+    }
+
+    function rendererReady() {
+      return typeof SilkscreenRenderer !== 'undefined' && SilkscreenRenderer;
+    }
+
+    function validateExternalComplianceUrl(url) {
+      if (!url || typeof url !== 'string') {
+        return { ok: false, reason: '链接地址为空。' };
+      }
+      let parsed;
+      try {
+        parsed = new URL(url.trim());
+      } catch (_e) {
+        return { ok: false, reason: '无效的 URL 格式。' };
+      }
+      if (parsed.protocol !== 'https:') {
+        return { ok: false, reason: '安全策略仅允许 HTTPS 加密链接。' };
+      }
+      if (parsed.username || parsed.password) {
+        return { ok: false, reason: '安全策略禁止包含认证凭据的外部链接。' };
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (!ALLOWED_COMPLIANCE_HOSTS.has(host)) {
+        return { ok: false, reason: '目标域名「' + host + '」不在允许的参考域名列表中。' };
+      }
+      return { ok: true, href: parsed.href, hostname: host };
+    }
+
+    function closeExtLinkModal() {
+      pendingExtLink = null;
+      const modal = $('silkExtLinkModal');
+      if (modal) modal.hidden = true;
+    }
+
+    function openExtLinkModal(url, label) {
+      const check = validateExternalComplianceUrl(url);
+      if (!check.ok) {
+        setStatus('已拦截外部链接：' + check.reason, 'warn');
+        return;
+      }
+      pendingExtLink = { href: check.href, hostname: check.hostname, label: label || '合规参考链接' };
+      if ($('silkExtLabel')) $('silkExtLabel').textContent = pendingExtLink.label;
+      if ($('silkExtHost')) $('silkExtHost').textContent = check.hostname;
+      if ($('silkExtUrl')) $('silkExtUrl').textContent = check.href;
+      const modal = $('silkExtLinkModal');
+      if (modal) modal.hidden = false;
+    }
+
+    function confirmOpenExtLink() {
+      if (!pendingExtLink) return;
+      const check = validateExternalComplianceUrl(pendingExtLink.href);
+      if (!check.ok) {
+        closeExtLinkModal();
+        setStatus('已拦截外部链接：' + check.reason, 'warn');
+        return;
+      }
+      const href = check.href;
+      closeExtLinkModal();
+      try {
+        if (hasEda() && eda.sys_Window && typeof eda.sys_Window.open === 'function') {
+          eda.sys_Window.open(href, '_blank');
+        } else {
+          window.open(href, '_blank', 'noopener,noreferrer');
+        }
+      } catch (err) {
+        setStatus('无法打开外部浏览器：' + (err && err.message ? err.message : String(err)), 'warn');
+      }
+    }
+
+    function copyPendingExtLink() {
+      if (!pendingExtLink || !pendingExtLink.href) return;
+      const text = pendingExtLink.href;
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(text)
+          .then(() => setStatus('已复制参考链接到剪贴板。', 'ok'))
+          .catch(() => setStatus('复制失败，请手动选中链接复制。', 'warn'));
+      } else {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+          setStatus('已复制参考链接到剪贴板。', 'ok');
+        } catch (_e) {
+          setStatus('复制失败，请手动选中链接复制。', 'warn');
+        }
+      }
+    }
+
+    function renderSourceLinks() {
+      const card = $('silkSourceCard');
+      if (!card) return;
+      const target = getEditableTarget();
+      if (!target || !target.mark || sState.mode === 'custom') {
+        card.hidden = true;
+        return;
+      }
+      const m = target.mark;
+      card.hidden = false;
+      const isOfficial = m.sourceOrigin === 'official_svg';
+      if ($('silkSourceOrigin')) {
+        $('silkSourceOrigin').textContent = isOfficial ? '参考矢量' : '参数化工程模板';
+      }
+      const parts = [];
+      if (m.standard) parts.push('标准：' + m.standard);
+      if (m.sourceLabel) parts.push('来源：' + m.sourceLabel);
+      if (m.specTitle) parts.push('说明：' + m.specTitle);
+      if ($('silkSourceMeta')) {
+        $('silkSourceMeta').textContent = parts.join(' · ') || m.name;
+      }
+      const srcBtn = $('btnSilkSourceLink');
+      const specBtn = $('btnSilkSpecLink');
+      if (srcBtn) {
+        srcBtn.hidden = !m.sourceUrl;
+        srcBtn.dataset.url = m.sourceUrl || '';
+        srcBtn.dataset.label = (m.name || m.id) + ' · 源文件';
+      }
+      if (specBtn) {
+        specBtn.hidden = !m.specUrl;
+        specBtn.dataset.url = m.specUrl || '';
+        specBtn.dataset.label = m.specTitle || ((m.name || m.id) + ' · 标准说明');
+      }
+    }
+
+    function namespaceSvgIds(svgText, suffix) {
+      if (!svgText || typeof svgText !== 'string') return '';
+      const tag = String(suffix || '0').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const ids = new Set();
+      svgText.replace(/\bid="([^"]+)"/g, (_m, id) => {
+        ids.add(id);
+        return _m;
+      });
+      if (!ids.size) return svgText;
+      let out = svgText;
+      for (const id of ids) {
+        const next = id + '__' + tag;
+        const escId = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        out = out
+          .replace(new RegExp('\\bid="' + escId + '"', 'g'), 'id="' + next + '"')
+          .replace(new RegExp('url\\(#' + escId + '\\)', 'g'), 'url(#' + next + ')')
+          .replace(new RegExp('(xlink:)?href="#' + escId + '"', 'g'), '$1href="#' + next + '"')
+          .replace(new RegExp('#' + escId + '(?=[\\s.,:{\\[>+~])', 'g'), '#' + next);
+      }
+      return out;
+    }
+
+    function getParamDefs(mark) {
+      return mark && Array.isArray(mark.params) ? mark.params : [];
+    }
+
+    function getParamKey(p) {
+      return p.key || p.name || '';
+    }
+
+    function defaultParamsForMark(mark) {
+      const out = {};
+      for (const p of getParamDefs(mark)) {
+        const k = getParamKey(p);
+        if (!k) continue;
+        out[k] = p.default != null ? String(p.default) : (p.defaultValue != null ? String(p.defaultValue) : '');
+      }
+      return out;
+    }
+
+    function getMarkParams(markId) {
+      if (!catalogReady()) return {};
+      const mark = SilkscreenCatalog.getMarkById(markId);
+      if (!mark) return {};
+      if (!sState.paramsByMarkId[markId]) {
+        sState.paramsByMarkId[markId] = defaultParamsForMark(mark);
+      }
+      return sState.paramsByMarkId[markId];
+    }
+
+    function setStatus(text, tone) {
+      const el = $('silkStatusBar');
+      if (!el) return;
+      if (!text) {
+        el.hidden = true;
+        el.textContent = '';
+        el.className = 'silk-status';
+        return;
+      }
+      el.hidden = false;
+      el.textContent = text;
+      el.className = 'silk-status' + (tone ? ' ' + tone : '');
+    }
+
+    function getBoardBoundsMm() {
+      const s = state && state.boardSummary;
+      if (s && Array.isArray(s.bbox_mm) && s.bbox_mm.length >= 4) {
+        const b = s.bbox_mm.map(Number);
+        if (b.every(Number.isFinite) && b[2] > b[0] && b[3] > b[1]) {
+          return { minX: b[0], minY: b[1], maxX: b[2], maxY: b[3], real: true };
+        }
+      }
+      const bd = s && (s.bounds_mm || s.board_bounds_mm || s.outline_bbox_mm);
+      if (bd && typeof bd === 'object') {
+        const minX = Number(bd.min_x != null ? bd.min_x : bd.x_min);
+        const minY = Number(bd.min_y != null ? bd.min_y : bd.y_min);
+        const maxX = Number(bd.max_x != null ? bd.max_x : bd.x_max);
+        const maxY = Number(bd.max_y != null ? bd.max_y : bd.y_max);
+        if ([minX, minY, maxX, maxY].every(Number.isFinite) && maxX > minX && maxY > minY) {
+          return { minX, minY, maxX, maxY, real: true };
+        }
+      }
+      if (s && Number.isFinite(Number(s.width_mm)) && Number.isFinite(Number(s.height_mm)) && Number(s.width_mm) > 0 && Number(s.height_mm) > 0) {
+        const ox = Number.isFinite(Number(s.origin_x_mm)) ? Number(s.origin_x_mm) : 0;
+        const oy = Number.isFinite(Number(s.origin_y_mm)) ? Number(s.origin_y_mm) : 0;
+        return { minX: ox, minY: oy, maxX: ox + Number(s.width_mm), maxY: oy + Number(s.height_mm), real: true };
+      }
+      return { minX: 0, minY: 0, maxX: 100, maxY: 80, real: false };
+    }
+
+    function getOverlayDimsMm() {
+      if (sState.mode === 'custom') {
+        return {
+          wMm: Number.isFinite(sState.widthMm) && sState.widthMm > 0 ? sState.widthMm : sState.heightMm,
+          hMm: Number.isFinite(sState.heightMm) && sState.heightMm > 0 ? sState.heightMm : 6,
+        };
+      }
+      const w = Number.isFinite(sState.composedWidthMm) && sState.composedWidthMm > 0
+        ? sState.composedWidthMm
+        : (sState.lastComposed && sState.lastComposed.widthMm) || sState.widthMm || sState.heightMm;
+      const h = Number.isFinite(sState.composedHeightMm) && sState.composedHeightMm > 0
+        ? sState.composedHeightMm
+        : (sState.lastComposed && sState.lastComposed.heightMm) || sState.heightMm || 6;
+      return { wMm: Number(w) || 6, hMm: Number(h) || 6 };
+    }
+
+    function applyAnchorCoords() {
+      if (sState.anchor === 'manual') return;
+      const b = getBoardBoundsMm();
+      const dims = getOverlayDimsMm();
+      const w = dims.wMm;
+      const h = dims.hMm;
+      if (sState.anchor === 'center') {
+        sState.xMm = Number(((b.minX + b.maxX) / 2).toFixed(2));
+        sState.yMm = Number(((b.minY + b.maxY) / 2).toFixed(2));
+      } else if (sState.anchor === 'br_3mm') {
+        sState.xMm = Number(Math.max(b.minX + 3, b.maxX - 3 - w / 2).toFixed(2));
+        sState.yMm = Number(Math.max(b.minY + 3, b.minY + 3 + h / 2).toFixed(2));
+      }
+      if ($('silkPosX')) $('silkPosX').value = String(sState.xMm);
+      if ($('silkPosY')) $('silkPosY').value = String(sState.yMm);
+    }
+
+    function getActiveItems() {
+      if (!catalogReady()) return [];
+      if (sState.mode === 'strip') {
+        return sState.stripItems
+          .map((it) => {
+            const mark = SilkscreenCatalog.getMarkById(it.markId);
+            return mark ? { mark, params: it.params || {}, uid: it.uid } : null;
+          })
+          .filter(Boolean);
+      }
+      const mark = SilkscreenCatalog.getMarkById(sState.selectedMarkId) || SilkscreenCatalog.MARKS[0];
+      if (!mark) return [];
+      sState.selectedMarkId = mark.id;
+      return [{ mark, params: getMarkParams(mark.id) }];
+    }
+
+    function getEditableTarget() {
+      if (!catalogReady() || sState.mode === 'custom') return null;
+      if (sState.mode === 'strip') {
+        const found = sState.stripItems.find((it) => it.uid === sState.activeStripUid) || sState.stripItems[0];
+        if (!found) return null;
+        const mark = SilkscreenCatalog.getMarkById(found.markId);
+        return mark ? { mark, params: found.params, isStrip: true, item: found } : null;
+      }
+      const mark = SilkscreenCatalog.getMarkById(sState.selectedMarkId);
+      return mark ? { mark, params: getMarkParams(mark.id), isStrip: false } : null;
+    }
+
+    function renderCategoriesAndPresets() {
+      if (!catalogReady()) return;
+      const cats = SilkscreenCatalog.CATEGORIES || [];
+      const catHtml = [
+        '<button type="button" class="silk-cat-pill" role="tab" data-cat="all" aria-selected="' + String(sState.category === 'all') + '">全部</button>',
+      ].concat(
+        cats.map((c) =>
+          '<button type="button" class="silk-cat-pill" role="tab" data-cat="' + esc(c.id) +
+          '" aria-selected="' + String(sState.category === c.id) +
+          '" title="' + esc(c.description || c.label) + '">' + esc(c.label) + '</button>'
+        )
+      ).join('');
+      $('silkCatTabs').innerHTML = catHtml;
+
+      const presets = SilkscreenCatalog.PRESETS || [];
+      $('silkPresetSelect').innerHTML = '<option value="">选择常用标识组合…</option>' +
+        presets.map((p) => '<option value="' + esc(p.id) + '">' + esc(p.name) + ' (' + (p.markIds ? p.markIds.length : 0) + ' 标)</option>').join('');
+
+      $('silkPresetPills').innerHTML = presets.map((p) =>
+        '<button type="button" class="silk-preset-btn" data-preset="' + esc(p.id) +
+        '" title="' + esc(p.description || p.name) + '">' + esc(p.name) + '</button>'
+      ).join('');
+    }
+
+    function renderMarkGrid() {
+      if (!catalogReady()) {
+        $('silkMarkGrid').innerHTML = '<div class="silk-muted">标识库未加载</div>';
+        return;
+      }
+      let list = sState.search.trim()
+        ? SilkscreenCatalog.searchMarks(sState.search.trim())
+        : (sState.category === 'all' ? SilkscreenCatalog.MARKS : SilkscreenCatalog.getMarksByCategory(sState.category));
+
+      if (sState.category !== 'all' && sState.search.trim()) {
+        list = list.filter((m) => m.category === sState.category);
+      }
+
+      if (!list.length) {
+        $('silkMarkGrid').innerHTML = '<div class="silk-muted">未找到匹配的丝印标识</div>';
+        return;
+      }
+
+      $('silkMarkGrid').innerHTML = list.map((m) => {
+        const selected = sState.mode === 'single' && sState.selectedMarkId === m.id;
+        let thumb = '';
+        try {
+          thumb = namespaceSvgIds(m.renderSvg(defaultParamsForMark(m)), 'thumb_' + m.id);
+        } catch (_e) {
+          thumb = '';
+        }
+        return '<div class="silk-mark-card' + (selected ? ' selected' : '') + '" role="listitem" tabindex="0" data-mark-id="' + esc(m.id) + '" title="' + esc(m.description || m.name) + '">' +
+          '<button type="button" class="silk-mark-add" data-add-mark="' + esc(m.id) + '" title="添加到组合丝印条" aria-label="添加 ' + esc(m.name) + ' 到组合丝印条">+</button>' +
+          '<div class="silk-mark-thumb" aria-hidden="true">' + thumb + '</div>' +
+          '<div class="silk-mark-name">' + esc(m.name) + '</div>' +
+          '<div class="silk-mark-std">' + esc(m.standard || m.nameEn || '') + '</div>' +
+          '</div>';
+      }).join('');
+    }
+
+    function renderStripChips() {
+      const stripPanel = $('silkStripPanel');
+      stripPanel.hidden = sState.mode !== 'strip';
+      if (sState.mode !== 'strip') return;
+
+      $('silkStripCount').textContent = sState.stripItems.length + ' 项';
+      if (!sState.stripItems.length) {
+        $('silkStripChips').innerHTML = '<span class="silk-muted">点击左侧标识卡片右上角「+」或选择常用标识组合添加标识。</span>';
+        return;
+      }
+      const cornerLabels = ['左上', '右上', '左下', '右下'];
+      const isGrid = sState.stripOpts.orientation === 'grid_2x2';
+      $('silkStripChips').innerHTML = sState.stripItems.map((it, idx) => {
+        const m = catalogReady() ? SilkscreenCatalog.getMarkById(it.markId) : null;
+        const name = m ? m.name : it.markId;
+        const isActive = it.uid === sState.activeStripUid;
+        const slotTag = isGrid
+          ? '<span class="silk-slot-badge">' + esc(cornerLabels[idx] || ('#' + (idx + 1))) + '</span>'
+          : '';
+        return '<span class="silk-chip' + (isActive ? ' active' : '') + '" data-uid="' + it.uid + '">' +
+          slotTag +
+          '<span class="silk-chip-label" data-chip-select="' + it.uid + '">' + esc(name) + '</span>' +
+          '<button type="button" data-chip-move="-1" data-uid="' + it.uid + '" title="前移槽位"' + (idx === 0 ? ' disabled' : '') + '>←</button>' +
+          '<button type="button" data-chip-move="1" data-uid="' + it.uid + '" title="后移槽位"' + (idx === sState.stripItems.length - 1 ? ' disabled' : '') + '>→</button>' +
+          '<button type="button" data-chip-del="' + it.uid + '" title="移除">×</button>' +
+          '</span>';
+      }).join('');
+    }
+
+    let lastParamEditorSig = '';
+
+    function isParamVisible(p, params) {
+      if (p.visibleWhen && p.visibleWhen.key) {
+        const cur = String(params[p.visibleWhen.key] != null ? params[p.visibleWhen.key] : '');
+        if (Array.isArray(p.visibleWhen.values) && !p.visibleWhen.values.includes(cur)) {
+          return false;
+        }
+      }
+      if (p.key === 'wifiPass' && String(params.wifiAuth || 'WPA') === 'nopass') return false;
+      if (p.key === 'contactSubject' && String(params.contactType || 'tel') !== 'mailto') return false;
+      return true;
+    }
+
+    function updateParamSummary(target) {
+      const box = $('silkParamSummary');
+      if (!box) return;
+      if (!target || !target.mark || typeof target.mark.getSummary !== 'function') {
+        box.hidden = true;
+        box.innerHTML = '';
+        return;
+      }
+      try {
+        const info = target.mark.getSummary(target.params || {});
+        if (!info || (!info.badge && !info.payload)) {
+          box.hidden = true;
+          box.innerHTML = '';
+          return;
+        }
+        const singleLine = String(info.payload || '').replace(/\s+/g, ' ').trim();
+        box.hidden = false;
+        box.innerHTML =
+          (info.badge ? '<span class="silk-param-badge mono">' + esc(info.badge) + '</span>' : '') +
+          (singleLine ? '<span class="silk-param-payload mono" title="' + esc(info.payload || '') + '">' + esc(singleLine) + '</span>' : '');
+      } catch (_e) {
+        box.hidden = true;
+        box.innerHTML = '';
+      }
+    }
+
+    function renderParamEditor(forceRebuild) {
+      const card = $('silkParamCard');
+      const target = getEditableTarget();
+      const defs = target ? getParamDefs(target.mark) : [];
+      if (!target || !defs.length) {
+        card.hidden = true;
+        lastParamEditorSig = '';
+        updateParamSummary(null);
+        return;
+      }
+      card.hidden = false;
+      $('silkParamTitle').textContent = '参数编辑 · ' + target.mark.name;
+      $('btnSilkReadProject').hidden = !(target.mark.id === 'board_info_plate' || target.mark.id === 'qr_code');
+      updateParamSummary(target);
+
+      const structuralVals = defs
+        .filter((p) => p.rebuildForm)
+        .map((p) => getParamKey(p) + '=' + String(target.params[getParamKey(p)] != null ? target.params[getParamKey(p)] : ''))
+        .join('&');
+      const sig = target.mark.id + '|' + (target.isStrip && target.item ? target.item.uid : 'single') + '|' + structuralVals;
+      if (!forceRebuild && sig === lastParamEditorSig && $('silkParamForm').childElementCount > 0) {
+        return;
+      }
+      lastParamEditorSig = sig;
+
+      const visibleDefs = defs.filter((p) => isParamVisible(p, target.params || {}));
+      $('silkParamForm').innerHTML = visibleDefs.map((p) => {
+        const key = getParamKey(p);
+        const val = target.params[key] != null ? String(target.params[key]) : '';
+        const inputId = 'silkParam_' + key.replace(/[^a-zA-Z0-9_]/g, '_');
+        const cls = 'silk-param-field' + (p.fullWidth ? ' full-width' : '');
+        if (Array.isArray(p.options) && p.options.length) {
+          const opts = p.options.map((o) => {
+            const ov = typeof o === 'object' ? String(o.value) : String(o);
+            const ol = typeof o === 'object' ? String(o.label || o.value) : String(o);
+            return '<option value="' + esc(ov) + '"' + (ov === val ? ' selected' : '') + '>' + esc(ol) + '</option>';
+          }).join('');
+          return '<div class="' + cls + '"><label for="' + inputId + '">' + esc(p.label || key) + '</label>' +
+            '<select id="' + inputId + '" data-param-key="' + esc(key) + '">' + opts + '</select></div>';
+        }
+        if (p.type === 'textarea') {
+          return '<div class="' + cls + '"><label for="' + inputId + '">' + esc(p.label || key) + '</label>' +
+            '<textarea id="' + inputId + '" rows="2" data-param-key="' + esc(key) + '" placeholder="' + esc(p.placeholder || '') + '">' + esc(val) + '</textarea></div>';
+        }
+        return '<div class="' + cls + '"><label for="' + inputId + '">' + esc(p.label || key) + '</label>' +
+          '<input id="' + inputId + '" type="text" data-param-key="' + esc(key) + '" value="' + esc(val) + '" placeholder="' + esc(p.placeholder || '') + '" /></div>';
+      }).join('');
+    }
+
+    function binarizeToCompareCanvas(srcCanvas, targetCanvas, opts) {
+      if (!srcCanvas || !targetCanvas) return;
+      const w = srcCanvas.width || 0;
+      const h = srcCanvas.height || 0;
+      if (!w || !h) return;
+      targetCanvas.width = w;
+      targetCanvas.height = h;
+      const sctx = srcCanvas.getContext('2d');
+      const tctx = targetCanvas.getContext('2d');
+      if (!sctx || !tctx) return;
+      const src = sctx.getImageData(0, 0, w, h);
+      const out = tctx.createImageData(w, h);
+      const sd = src.data;
+      const od = out.data;
+      const isCustom = Boolean(opts && opts.isCustom);
+      const tol = isCustom ? Math.max(0, Math.min(1, Number(sState.vecParams.tolerance))) : 0.4;
+      const cutoff = Math.round((1 - tol) * 255);
+      const whiteBg = isCustom ? Boolean(sState.vecParams.whiteAsBackground) : true;
+      const lightInk = sState.maskTheme !== 'white';
+      const binBox = $('silkCompareBinBox');
+      if (binBox) {
+        binBox.classList.toggle('dark-checker', lightInk);
+        binBox.classList.toggle('light-checker', !lightInk);
+      }
+
+      const isEnig = sState.maskTheme === 'enig';
+      const inkR = isEnig ? 236 : (lightInk ? 248 : 24);
+      const inkG = isEnig ? 200 : (lightInk ? 250 : 24);
+      const inkB = isEnig ? 92 : (lightInk ? 252 : 24);
+
+      for (let i = 0; i < sd.length; i += 4) {
+        const a = sd[i + 3];
+        const lum = Math.round(0.299 * sd[i] + 0.587 * sd[i + 1] + 0.114 * sd[i + 2]);
+        let isInk;
+        if (a < 16) {
+          isInk = false;
+        } else if (whiteBg) {
+          isInk = lum <= cutoff;
+        } else {
+          isInk = lum >= (255 - cutoff);
+        }
+        if (isInk) {
+          od[i] = inkR;
+          od[i + 1] = inkG;
+          od[i + 2] = inkB;
+          od[i + 3] = 255;
+        } else {
+          od[i] = 0;
+          od[i + 1] = 0;
+          od[i + 2] = 0;
+          od[i + 3] = 0;
+        }
+      }
+      tctx.putImageData(out, 0, 0);
+    }
+
+    function renderComparePreview() {
+      const wrap = $('silkCompareWrap');
+      const btn = $('btnSilkCompare');
+      if (btn) btn.setAttribute('aria-pressed', String(sState.compareMode));
+      if (!wrap) return;
+
+      const hasContent = sState.mode === 'custom'
+        ? Boolean(sState.customImg && sState.customResult)
+        : Boolean(sState.lastComposed && sState.lastComposed.svg);
+
+      const showCompare = sState.compareMode && hasContent;
+      wrap.hidden = !showCompare;
+      if (!showCompare) return;
+
+      $('silkPreviewHost').hidden = true;
+      $('silkCustomPreviewWrap').hidden = true;
+
+      const origCanvas = $('silkCompareOrigCanvas');
+      const origSvg = $('silkCompareOrigSvg');
+      const binCanvas = $('silkCompareBinCanvas');
+      const binBox = $('silkCompareBinBox');
+      const lightInk = sState.maskTheme !== 'white';
+      if (binBox) {
+        binBox.classList.toggle('dark-checker', lightInk);
+        binBox.classList.toggle('light-checker', !lightInk);
+      }
+      const gen = ++sState.compareGen;
+
+      if (sState.mode === 'custom' && sState.customImg) {
+        origSvg.hidden = true;
+        origCanvas.hidden = false;
+        const maxW = 320;
+        const natW = sState.customImg.naturalWidth || sState.customImg.width || 200;
+        const natH = sState.customImg.naturalHeight || sState.customImg.height || 200;
+        const scale = natW > maxW ? (maxW / natW) : 1;
+        const cw = Math.max(1, Math.round(natW * scale));
+        const ch = Math.max(1, Math.round(natH * scale));
+        origCanvas.width = cw;
+        origCanvas.height = ch;
+        const octx = origCanvas.getContext('2d');
+        if (octx) {
+          octx.clearRect(0, 0, cw, ch);
+          octx.drawImage(sState.customImg, 0, 0, cw, ch);
+        }
+        const sourceForBin = (sState.customResult && sState.customResult.canvas) ? sState.customResult.canvas : origCanvas;
+        binarizeToCompareCanvas(sourceForBin, binCanvas, { isCustom: true });
+        return;
+      }
+
+      if (sState.lastComposed && sState.lastComposed.svg && rendererReady()) {
+        origCanvas.hidden = true;
+        origSvg.hidden = false;
+        origSvg.innerHTML = namespaceSvgIds(sState.lastComposed.svg, 'cmp_' + (++sState.renderSeq));
+        SilkscreenRenderer.rasterizeSvgToPng(
+          sState.lastComposed.svg,
+          sState.lastComposed.widthMm,
+          sState.lastComposed.heightMm,
+          { dpi: 240, maxPixels: 512 }
+        ).then((png) => {
+          if (gen !== sState.compareGen || !png || !png.dataUrl) return;
+          const img = new Image();
+          img.onload = () => {
+            if (gen !== sState.compareGen) return;
+            const tmp = document.createElement('canvas');
+            tmp.width = img.naturalWidth || img.width || 128;
+            tmp.height = img.naturalHeight || img.height || 128;
+            const tctx = tmp.getContext('2d');
+            if (tctx) {
+              tctx.drawImage(img, 0, 0);
+              binarizeToCompareCanvas(tmp, binCanvas, { isCustom: false });
+            }
+          };
+          img.src = png.dataUrl;
+        }).catch(() => {});
+      }
+    }
+
+    // ===== Real PCB Board Preview Engine (shared PcbCanvasEngine) =====
+    const boardEngine = (typeof PcbCanvasEngine !== 'undefined' && PcbCanvasEngine && typeof PcbCanvasEngine.create === 'function')
+      ? PcbCanvasEngine.create()
+      : null;
+    let boardOverlayImg = null;
+    let boardOverlaySig = '';
+    let boardOverlayGen = 0;
+
+    function activeBoardScene() {
+      if (typeof currentPcbScene === 'function') {
+        return currentPcbScene();
+      }
+      return (state && state.pcbScene) || null;
+    }
+
+    function silkInkColorForLayer(layerId) {
+      if (layerId === 3) return 'rgb(255, 224, 96)';
+      if (layerId === 4) return 'rgb(112, 224, 128)';
+      return 'rgb(248, 250, 252)';
+    }
+
+    function layerNameForBoardEngine(layerId) {
+      return (layerId === 4 || layerId === 2) ? 'BottomLayer' : 'TopLayer';
+    }
+
+    function buildTintedCustomCanvas(srcCanvas, colorStr) {
+      if (!srcCanvas || !srcCanvas.width || !srcCanvas.height) return null;
+      const w = srcCanvas.width;
+      const h = srcCanvas.height;
+      const out = document.createElement('canvas');
+      out.width = w;
+      out.height = h;
+      const sctx = srcCanvas.getContext('2d');
+      const octx = out.getContext('2d');
+      if (!sctx || !octx) return null;
+      const imgData = sctx.getImageData(0, 0, w, h);
+      const sd = imgData.data;
+      const m = /rgb\((\d+),\s*(\d+),\s*(\d+)\)/.exec(colorStr);
+      const cr = m ? Number(m[1]) : 255;
+      const cg = m ? Number(m[2]) : 224;
+      const cb = m ? Number(m[3]) : 96;
+      const whiteBg = Boolean(sState.vecParams.whiteAsBackground);
+      for (let i = 0; i < sd.length; i += 4) {
+        const lum = 0.299 * sd[i] + 0.587 * sd[i + 1] + 0.114 * sd[i + 2];
+        const isInk = whiteBg ? lum < 128 : lum >= 128;
+        if (isInk && sd[i + 3] > 16) {
+          sd[i] = cr;
+          sd[i + 1] = cg;
+          sd[i + 2] = cb;
+          sd[i + 3] = 235;
+        } else {
+          sd[i + 3] = 0;
+        }
+      }
+      octx.putImageData(imgData, 0, 0);
+      return out;
+    }
+
+    function refreshBoardOverlaySource() {
+      const ink = silkInkColorForLayer(sState.layerId);
+      if (sState.mode === 'custom') {
+        if (!sState.customResult || !sState.customResult.canvas) {
+          boardOverlayImg = null;
+          boardOverlaySig = '';
+          return;
+        }
+        const sig = 'custom:' + sState.customFileName + ':' + sState.customMode + ':' + sState.customThreshold + ':' +
+          sState.vecParams.whiteAsBackground + ':' + sState.vecParams.inversion + ':' + ink;
+        if (sig === boardOverlaySig && boardOverlayImg) return;
+        boardOverlaySig = sig;
+        boardOverlayImg = buildTintedCustomCanvas(sState.customResult.canvas, ink);
+        return;
+      }
+      if (!sState.lastComposed || !sState.lastComposed.svg) {
+        boardOverlayImg = null;
+        boardOverlaySig = '';
+        return;
+      }
+      const sig = 'svg:' + ink + ':' + sState.lastComposed.svg;
+      if (sig === boardOverlaySig && boardOverlayImg) return;
+      boardOverlaySig = sig;
+      const gen = ++boardOverlayGen;
+      const coloredSvg = sState.lastComposed.svg.replace(/<svg\b/i, '<svg color="' + ink + '"');
+      try {
+        const blob = new Blob([coloredSvg], { type: 'image/svg+xml;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+          URL.revokeObjectURL(url);
+          if (gen !== boardOverlayGen) return;
+          boardOverlayImg = img;
+          renderBoardPreview();
+        };
+        img.onerror = () => URL.revokeObjectURL(url);
+        img.src = url;
+      } catch (_e) {
+        boardOverlayImg = null;
+      }
+    }
+
+    function shouldShowBoardPreview() {
+      if (!boardEngine || sState.compareMode) return false;
+      if (sState.mode === 'custom' && (!sState.customImg || !sState.customResult)) return false;
+      return Boolean(activeBoardScene());
+    }
+
+    function renderBoardPreview() {
+      const wrap = $('silkBoardPreviewWrap');
+      const controls = $('silkBoardControls');
+      const noBoardHint = $('silkNoBoardHint');
+      const canvas = $('silkBoardCanvas');
+      if (!wrap || !canvas) return;
+
+      const scene = activeBoardScene();
+      if (state && state.boardToken && !scene && typeof ensureBoardScene === 'function') {
+        ensureBoardScene(state.boardToken);
+      }
+
+      const showBoard = shouldShowBoardPreview();
+      wrap.hidden = !showBoard;
+      if (controls) controls.hidden = !showBoard;
+      if ($('silkMaskThemes')) $('silkMaskThemes').hidden = showBoard;
+      const gridChk = $('chkSilkGrid');
+      if (gridChk && gridChk.closest('label')) gridChk.closest('label').hidden = showBoard;
+      if (noBoardHint) {
+        noBoardHint.hidden = showBoard || sState.compareMode || (sState.mode === 'custom' && !sState.customImg);
+      }
+      if (!showBoard) return;
+
+      $('silkPreviewHost').hidden = true;
+      $('silkCustomPreviewWrap').hidden = true;
+      if ($('silkCompareWrap')) $('silkCompareWrap').hidden = true;
+
+      const rect = wrap.getBoundingClientRect();
+      if (rect.width < 20 || rect.height < 20) return;
+
+      if (boardEngine.getScene() !== scene) {
+        boardEngine.setScene(scene, { fit: true });
+      }
+      if (state && state.edaLayerColors && typeof boardEngine.setLayerColors === 'function') {
+        boardEngine.setLayerColors(state.edaLayerColors);
+      }
+      boardEngine.setActiveLayer(layerNameForBoardEngine(sState.layerId));
+      const theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+      boardEngine.render(canvas, { theme });
+
+      refreshBoardOverlaySource();
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      const dpr = Math.max(1, window.devicePixelRatio || 1);
+      const [cx, cy] = boardEngine.worldToScreen(sState.xMm, sState.yMm);
+      const scale = Math.max(0.1, boardEngine.cam ? boardEngine.cam.scale : 4);
+      const dims = getOverlayDimsMm();
+      const wPx = Math.max(8, dims.wMm * scale);
+      const hPx = Math.max(8, dims.hMm * scale);
+
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.translate(cx, cy);
+      ctx.rotate((-Number(sState.rotation || 0) * Math.PI) / 180);
+      if (sState.mirror) ctx.scale(-1, 1);
+
+      if (boardOverlayImg) {
+        ctx.drawImage(boardOverlayImg, -wPx / 2, -hPx / 2, wPx, hPx);
+      }
+
+      // Figma-style selection bounding box, 4 corner resize handles & top rotation handle
+      const accentStroke = 'rgb(24, 144, 255)';
+      const handleFill = 'rgb(255, 255, 255)';
+      const rotStemLen = 22;
+      ctx.strokeStyle = accentStroke;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([]);
+      ctx.strokeRect(-wPx / 2, -hPx / 2, wPx, hPx);
+
+      // Rotation stem & circle handle at top center
+      ctx.beginPath();
+      ctx.moveTo(0, -hPx / 2);
+      ctx.lineTo(0, -hPx / 2 - rotStemLen);
+      ctx.stroke();
+
+      ctx.fillStyle = handleFill;
+      ctx.beginPath();
+      ctx.arc(0, -hPx / 2 - rotStemLen, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // 4 corner resize squares
+      const hs = 8;
+      const corners = [
+        [-wPx / 2, -hPx / 2],
+        [wPx / 2, -hPx / 2],
+        [-wPx / 2, hPx / 2],
+        [wPx / 2, hPx / 2],
+      ];
+      for (let i = 0; i < corners.length; i++) {
+        const [kx, ky] = corners[i];
+        ctx.fillStyle = handleFill;
+        ctx.fillRect(kx - hs / 2, ky - hs / 2, hs, hs);
+        ctx.strokeRect(kx - hs / 2, ky - hs / 2, hs, hs);
+      }
+
+      // Live angle readout while rotating
+      if (sState.rotatingActive) {
+        ctx.save();
+        ctx.rotate((Number(sState.rotation || 0) * Math.PI) / 180);
+        if (sState.mirror) ctx.scale(-1, 1);
+        const label = Math.round(Number(sState.rotation || 0)) + '°';
+        ctx.font = '600 11px sans-serif';
+        const tw = ctx.measureText(label).width;
+        const bx = 12;
+        const by = -hPx / 2 - rotStemLen - 10;
+        ctx.fillStyle = 'rgba(20, 24, 30, 0.9)';
+        ctx.fillRect(bx, by, tw + 10, 18);
+        ctx.strokeStyle = accentStroke;
+        ctx.strokeRect(bx, by, tw + 10, 18);
+        ctx.fillStyle = handleFill;
+        ctx.fillText(label, bx + 5, by + 13);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    function syncRotationControl() {
+      const sel = $('silkRotationSelect');
+      if (!sel) return;
+      const deg = ((Math.round(Number(sState.rotation) || 0) % 360) + 360) % 360;
+      sState.rotation = deg;
+      const existingCustom = sel.querySelector('option[data-custom-rot="1"]');
+      if (deg === 0 || deg === 90 || deg === 180 || deg === 270) {
+        if (existingCustom) existingCustom.remove();
+        sel.value = String(deg);
+      } else {
+        const opt = existingCustom || document.createElement('option');
+        opt.dataset.customRot = '1';
+        opt.value = String(deg);
+        opt.textContent = deg + '°';
+        if (!existingCustom) sel.appendChild(opt);
+        sel.value = String(deg);
+      }
+    }
+
+    function hitTestBoardHandle(sx, sy) {
+      if (!boardEngine || !boardEngine.cam) return null;
+      const [cx, cy] = boardEngine.worldToScreen(sState.xMm, sState.yMm);
+      const scale = Math.max(0.1, boardEngine.cam.scale);
+      const dims = getOverlayDimsMm();
+      const wPx = Math.max(8, dims.wMm * scale);
+      const hPx = Math.max(8, dims.hMm * scale);
+      const rad = (Number(sState.rotation || 0) * Math.PI) / 180;
+      const dx = sx - cx;
+      const dy = sy - cy;
+      let lx = dx * Math.cos(rad) - dy * Math.sin(rad);
+      const ly = dx * Math.sin(rad) + dy * Math.cos(rad);
+      if (sState.mirror) lx = -lx;
+
+      const rotY = -hPx / 2 - 22;
+      if (Math.hypot(lx, ly - rotY) <= 11) return 'rotate';
+
+      const cornerHit = 10;
+      if (Math.hypot(lx + wPx / 2, ly + hPx / 2) <= cornerHit) return 'nw';
+      if (Math.hypot(lx - wPx / 2, ly + hPx / 2) <= cornerHit) return 'ne';
+      if (Math.hypot(lx + wPx / 2, ly - hPx / 2) <= cornerHit) return 'sw';
+      if (Math.hypot(lx - wPx / 2, ly - hPx / 2) <= cornerHit) return 'se';
+
+      if (Math.abs(lx) <= Math.max(12, wPx / 2 + 4) && Math.abs(ly) <= Math.max(12, hPx / 2 + 4)) {
+        return 'body';
+      }
+      return null;
+    }
+
+    function bindBoardCanvasInteractions() {
+      const canvas = $('silkBoardCanvas');
+      if (!canvas || !boardEngine) return;
+      let dragKind = null; // 'mark' | 'resize' | 'rotate' | 'pan'
+      let dragStartSnap = null;
+      let lastX = 0;
+      let lastY = 0;
+      let grabOffsetX = 0;
+      let grabOffsetY = 0;
+      let resizeStartDist = 1;
+      let resizeStartH = 6;
+      let resizeStartCompW = 6;
+      let resizeStartCompH = 6;
+
+      function setCanvasCursorClass(cls) {
+        canvas.classList.remove('dragging-mark', 'resizing-nwse', 'resizing-nesw', 'rotating-mark', 'panning');
+        if (cls) canvas.classList.add(cls);
+      }
+
+      canvas.addEventListener('wheel', (ev) => {
+        if (!shouldShowBoardPreview()) return;
+        ev.preventDefault();
+        const rect = canvas.getBoundingClientRect();
+        const factor = ev.deltaY < 0 ? 1.18 : 1 / 1.18;
+        boardEngine.zoomAt(ev.clientX - rect.left, ev.clientY - rect.top, factor);
+        renderBoardPreview();
+      }, { passive: false });
+
+      canvas.addEventListener('mousedown', (ev) => {
+        if (!shouldShowBoardPreview()) return;
+        const rect = canvas.getBoundingClientRect();
+        const sx = ev.clientX - rect.left;
+        const sy = ev.clientY - rect.top;
+        lastX = ev.clientX;
+        lastY = ev.clientY;
+        const hit = ev.button === 0 ? hitTestBoardHandle(sx, sy) : null;
+        if (hit === 'rotate') {
+          dragKind = 'rotate';
+          dragStartSnap = captureSnapshot();
+          sState.rotatingActive = true;
+          setCanvasCursorClass('rotating-mark');
+          ev.preventDefault();
+          renderBoardPreview();
+        } else if (hit === 'nw' || hit === 'ne' || hit === 'sw' || hit === 'se') {
+          dragKind = 'resize';
+          dragStartSnap = captureSnapshot();
+          const [cx, cy] = boardEngine.worldToScreen(sState.xMm, sState.yMm);
+          resizeStartDist = Math.max(8, Math.hypot(sx - cx, sy - cy));
+          resizeStartH = Number(sState.heightMm) || 6;
+          const dims = getOverlayDimsMm();
+          resizeStartCompW = dims.wMm;
+          resizeStartCompH = dims.hMm;
+          setCanvasCursorClass((hit === 'nw' || hit === 'se') ? 'resizing-nwse' : 'resizing-nesw');
+          ev.preventDefault();
+        } else if (hit === 'body') {
+          dragKind = 'mark';
+          dragStartSnap = captureSnapshot();
+          const [wx, wy] = boardEngine.screenToWorld(sx, sy);
+          grabOffsetX = sState.xMm - wx;
+          grabOffsetY = sState.yMm - wy;
+          setCanvasCursorClass('dragging-mark');
+          ev.preventDefault();
+        } else if (ev.button === 0 || ev.button === 1 || ev.button === 2) {
+          dragKind = 'pan';
+          dragStartSnap = null;
+          setCanvasCursorClass('panning');
+          ev.preventDefault();
+        }
+      });
+
+      canvas.addEventListener('contextmenu', (ev) => {
+        if (shouldShowBoardPreview()) ev.preventDefault();
+      });
+
+      canvas.addEventListener('mousemove', (ev) => {
+        if (dragKind || !shouldShowBoardPreview()) return;
+        const rect = canvas.getBoundingClientRect();
+        const hit = hitTestBoardHandle(ev.clientX - rect.left, ev.clientY - rect.top);
+        if (hit === 'nw' || hit === 'se') setCanvasCursorClass('resizing-nwse');
+        else if (hit === 'ne' || hit === 'sw') setCanvasCursorClass('resizing-nesw');
+        else if (hit === 'rotate') setCanvasCursorClass('rotating-mark');
+        else if (hit === 'body') setCanvasCursorClass('dragging-mark');
+        else setCanvasCursorClass('');
+      });
+
+      window.addEventListener('mousemove', (ev) => {
+        if (!dragKind) return;
+        const rect = canvas.getBoundingClientRect();
+        const sx = ev.clientX - rect.left;
+        const sy = ev.clientY - rect.top;
+        if (dragKind === 'mark') {
+          const [wx, wy] = boardEngine.screenToWorld(sx, sy);
+          sState.xMm = Number((wx + grabOffsetX).toFixed(2));
+          sState.yMm = Number((wy + grabOffsetY).toFixed(2));
+          sState.anchor = 'manual';
+          if ($('silkAnchorSelect')) $('silkAnchorSelect').value = 'manual';
+          if ($('silkPosX')) $('silkPosX').value = String(sState.xMm);
+          if ($('silkPosY')) $('silkPosY').value = String(sState.yMm);
+          renderBoardPreview();
+        } else if (dragKind === 'resize') {
+          const [cx, cy] = boardEngine.worldToScreen(sState.xMm, sState.yMm);
+          const curDist = Math.max(4, Math.hypot(sx - cx, sy - cy));
+          const rawRatio = curDist / resizeStartDist;
+          const nextH = Math.max(1, Math.min(200, Number((resizeStartH * rawRatio).toFixed(2))));
+          const effRatio = nextH / Math.max(0.1, resizeStartH);
+          setHeightMm(nextH);
+          sState.composedWidthMm = Number((resizeStartCompW * effRatio).toFixed(2));
+          sState.composedHeightMm = Number((resizeStartCompH * effRatio).toFixed(2));
+          sState.widthMm = sState.composedWidthMm;
+          updateDimensionReadouts();
+          renderDfm(getActiveItems());
+          renderBoardPreview();
+        } else if (dragKind === 'rotate') {
+          const [cx, cy] = boardEngine.worldToScreen(sState.xMm, sState.yMm);
+          const rawDeg = (-(Math.atan2(sy - cy, sx - cx) * 180) / Math.PI - 90 + 360) % 360;
+          const deg = ev.shiftKey ? (Math.round(rawDeg / 15) * 15) % 360 : Math.round(rawDeg) % 360;
+          sState.rotation = deg;
+          syncRotationControl();
+          renderBoardPreview();
+        } else if (dragKind === 'pan') {
+          boardEngine.panBy(ev.clientX - lastX, ev.clientY - lastY);
+          lastX = ev.clientX;
+          lastY = ev.clientY;
+          renderBoardPreview();
+        }
+      });
+
+      window.addEventListener('mouseup', () => {
+        if (!dragKind) return;
+        const wasResize = dragKind === 'resize';
+        const wasRotate = dragKind === 'rotate';
+        const snap = dragStartSnap;
+        dragKind = null;
+        dragStartSnap = null;
+        sState.rotatingActive = false;
+        setCanvasCursorClass('');
+        if (wasResize) renderPreview();
+        else if (wasRotate) renderBoardPreview();
+        if (snap) commitUndoIfChanged(snap);
+      });
+
+      if (typeof ResizeObserver !== 'undefined') {
+        new ResizeObserver(() => {
+          if (sState.opened && shouldShowBoardPreview()) renderBoardPreview();
+        }).observe($('silkPreviewStage'));
+      }
+    }
+
+    function bindSplitters() {
+      const workarea = panel ? panel.querySelector('.silk-workarea') : null;
+      if (!workarea) return;
+
+      function attachColSplitter(handleId, cssVar, storageKey, isRight) {
+        const handle = $(handleId);
+        if (!handle) return;
+        const minW = 180;
+        const maxW = 420;
+        try {
+          const saved = Number(window.localStorage.getItem(storageKey));
+          if (Number.isFinite(saved) && saved >= minW && saved <= maxW) {
+            workarea.style.setProperty(cssVar, saved + 'px');
+          }
+        } catch (_e) { /* ignore */ }
+
+        if (typeof EDS !== 'undefined' && EDS && typeof EDS.attachSplitter === 'function') {
+          EDS.attachSplitter(handle, {
+            direction: 'horizontal',
+            min: minW,
+            max: maxW,
+            storageKey,
+            reverse: isRight,
+            targetEl: workarea,
+            cssVar,
+            onResize: () => {
+              if (shouldShowBoardPreview()) renderBoardPreview();
+            },
+          });
+          return;
+        }
+
+        handle.addEventListener('pointerdown', (ev) => {
+          ev.preventDefault();
+          handle.classList.add('dragging');
+          if (handle.setPointerCapture) handle.setPointerCapture(ev.pointerId);
+          const startX = ev.clientX;
+          const startW = isRight
+            ? workarea.querySelector('.silk-inspector').getBoundingClientRect().width
+            : workarea.querySelector('.silk-library').getBoundingClientRect().width;
+
+          const onMove = (mev) => {
+            const delta = isRight ? (startX - mev.clientX) : (mev.clientX - startX);
+            const next = Math.max(minW, Math.min(maxW, Math.round(startW + delta)));
+            workarea.style.setProperty(cssVar, next + 'px');
+            if (shouldShowBoardPreview()) renderBoardPreview();
+          };
+          const onUp = () => {
+            handle.classList.remove('dragging');
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            try {
+              const cur = parseInt(workarea.style.getPropertyValue(cssVar), 10);
+              if (Number.isFinite(cur)) window.localStorage.setItem(storageKey, String(cur));
+            } catch (_e) { /* ignore */ }
+          };
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
+        });
+      }
+
+      attachColSplitter('silkSplitLeft', '--silk-left-w', 'eprjphys.silk.leftW', false);
+      attachColSplitter('silkSplitRight', '--silk-right-w', 'eprjphys.silk.rightW', true);
+    }
+
+    function loadCustomImageFile(file) {
+      if (!file) return;
+      sState.customFileName = file.name;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          sState.customImg = img;
+          sState.mode = 'custom';
+          renderPreview();
+        };
+        img.onerror = () => setStatus('无法解析所选图片文件。', 'err');
+        img.src = String(reader.result || '');
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function renderCustomImage() {
+      $('silkCustomPanel').hidden = sState.mode !== 'custom';
+      $('silkPreviewHost').hidden = sState.mode === 'custom';
+      $('silkCustomPreviewWrap').hidden = sState.mode !== 'custom';
+      if ($('btnSilkBackToLib')) $('btnSilkBackToLib').hidden = sState.mode !== 'custom';
+      if ($('btnSilkChangeFile')) {
+        $('btnSilkChangeFile').hidden = !(sState.mode === 'custom' && Boolean(sState.customImg));
+      }
+
+      if (sState.mode !== 'custom') return;
+      const canvas = $('silkCustomCanvas');
+      const dropzone = $('silkDropzone');
+      if (!sState.customImg || !rendererReady()) {
+        canvas.hidden = true;
+        if (dropzone) dropzone.hidden = false;
+        sState.customResult = null;
+        $('btnSilkExportSvg').disabled = true;
+        $('btnSilkExportPng').disabled = true;
+        sState.widthMm = sState.heightMm;
+        updateDimensionReadouts();
+        renderComparePreview();
+        renderBoardPreview();
+        return;
+      }
+      try {
+        const res = SilkscreenRenderer.processCustomImage(sState.customImg, {
+          mode: sState.customMode,
+          threshold: sState.customThreshold,
+          invert: Boolean(sState.vecParams.inversion),
+          maxWidth: 640,
+        });
+        sState.customResult = res;
+        $('btnSilkExportSvg').disabled = false;
+        $('btnSilkExportPng').disabled = false;
+        canvas.width = res.width;
+        canvas.height = res.height;
+        const ctx = canvas.getContext('2d');
+        if (ctx && res.canvas) {
+          ctx.clearRect(0, 0, res.width, res.height);
+          ctx.drawImage(res.canvas, 0, 0);
+        }
+        canvas.hidden = false;
+        if (dropzone) dropzone.hidden = true;
+        const aspect = res.height > 0 ? (res.width / res.height) : 1;
+        sState.widthMm = Number((sState.heightMm * aspect).toFixed(2));
+        updateDimensionReadouts();
+        applyAnchorCoords();
+        renderComparePreview();
+        renderBoardPreview();
+      } catch (err) {
+        setStatus('图片转换失败：' + (err && err.message ? err.message : String(err)), 'err');
+      }
+    }
+
+    function updateDimensionReadouts() {
+      const dims = getOverlayDimsMm();
+      const hMm = dims.hMm;
+      const wMm = dims.wMm;
+      $('silkDimReadout').textContent = wMm.toFixed(2) + ' × ' + hMm.toFixed(2) + ' mm';
+      if (sState.unit === 'mil') {
+        $('silkWidthReadout').textContent = (wMm * MIL_PER_MM).toFixed(1) + ' mil';
+      } else {
+        $('silkWidthReadout').textContent = wMm.toFixed(2) + ' mm';
+      }
+    }
+
+    function renderDfm(items) {
+      const strokeEl = $('silkDfmStroke');
+      const listEl = $('silkDfmList');
+      if (!strokeEl || !listEl) return;
+
+      if (sState.mode === 'custom') {
+        strokeEl.textContent = sState.customResult
+          ? ('位图分辨率：' + sState.customResult.width + ' × ' + sState.customResult.height + ' px')
+          : '估算最小线宽：--';
+        if (sState.customResult && sState.heightMm < 5) {
+          listEl.hidden = false;
+          listEl.innerHTML = '<li class="silk-dfm-item warn"><span class="silk-dfm-icon" aria-hidden="true">!</span><span>当前高度小于 5 mm，自定义位图细节可能模糊。</span></li>';
+        } else {
+          listEl.hidden = true;
+          listEl.innerHTML = '';
+        }
+        return;
+      }
+
+      if (!rendererReady() || !items.length) {
+        strokeEl.textContent = '估算最小线宽：--';
+        listEl.hidden = true;
+        listEl.innerHTML = '';
+        return;
+      }
+
+      const dfm = SilkscreenRenderer.evaluateDfm(
+        items,
+        sState.heightMm,
+        Object.assign(
+          {},
+          sState.mode === 'strip' ? sState.stripOpts : {},
+          {
+            minStrokeMm: sState.dfmOpts.minStrokeMm,
+            checkStatutoryMinHeight: sState.dfmOpts.checkStatutoryMinHeight,
+            statutoryMinHeightOverrideMm: sState.dfmOpts.statutoryMinHeightOverrideMm,
+          }
+        )
+      );
+      strokeEl.textContent = '估算最小线宽：' + (Number.isFinite(dfm.minStrokeMm) ? dfm.minStrokeMm.toFixed(3) + ' mm' : '--');
+
+      const warnings = (dfm.checks || []).filter((c) => c.level !== 'pass');
+      if (!warnings.length) {
+        listEl.hidden = true;
+        listEl.innerHTML = '';
+      } else {
+        listEl.hidden = false;
+        listEl.innerHTML = warnings.map((c) =>
+          '<li class="silk-dfm-item warn"><span class="silk-dfm-icon" aria-hidden="true">!</span><span><b>' +
+          esc(c.markName || c.markId || '') + '</b>：' + esc(c.message || c.code || '') + '</span></li>'
+        ).join('');
+      }
+    }
+
+    function syncVecParamsUi() {
+      const isCustom = sState.mode === 'custom';
+      if ($('silkLossyVecWrap')) $('silkLossyVecWrap').hidden = !isCustom;
+      if ($('silkVecLockedNote')) $('silkVecLockedNote').hidden = isCustom;
+      if ($('btnSilkBackToLib')) $('btnSilkBackToLib').hidden = !isCustom;
+    }
+
+    function exitCustomMode() {
+      sState.mode = 'single';
+      if (sState.category === 'custom') sState.category = 'all';
+      sState.compareMode = false;
+      renderCategoriesAndPresets();
+      renderMarkGrid();
+      renderPreview();
+    }
+
+    function renderPreview() {
+      const stage = $('silkPreviewStage');
+      stage.setAttribute('data-mask', sState.maskTheme);
+      stage.classList.toggle('show-grid', sState.showGrid);
+      syncVecParamsUi();
+
+      $('silkModes').querySelectorAll('[data-mode]').forEach((b) => {
+        b.setAttribute('aria-pressed', String(b.dataset.mode === sState.mode));
+      });
+      $('silkMaskThemes').querySelectorAll('[data-mask]').forEach((b) => {
+        b.setAttribute('aria-pressed', String(b.dataset.mask === sState.maskTheme));
+      });
+
+      renderStripChips();
+      renderParamEditor();
+      renderSourceLinks();
+
+      if (sState.mode === 'custom') {
+        sState.lastComposed = null;
+        renderCustomImage();
+        renderDfm([]);
+        $('silkActiveMeta').innerHTML = sState.customFileName
+          ? '<span>自定义图片：<b>' + esc(sState.customFileName) + '</b></span>'
+          : '<span>自定义图片模式：支持 PNG / JPG / SVG 离线转单色丝印</span>';
+        return;
+      }
+
+      $('silkCustomPanel').hidden = true;
+      $('silkPreviewHost').hidden = false;
+      $('silkCustomPreviewWrap').hidden = true;
+      if ($('btnSilkChangeFile')) $('btnSilkChangeFile').hidden = true;
+      $('btnSilkExportSvg').disabled = false;
+      $('btnSilkExportPng').disabled = false;
+
+      const items = getActiveItems();
+      if (!items.length || !rendererReady()) {
+        sState.lastComposed = null;
+        $('silkPreviewHost').innerHTML = '<div class="silk-stage-empty">请从左侧标识库选择标识，或点击常用标识组合。</div>';
+        $('silkActiveMeta').textContent = '';
+        sState.widthMm = 0;
+        updateDimensionReadouts();
+        renderDfm([]);
+        return;
+      }
+
+      const opts = sState.mode === 'strip'
+        ? {
+            heightMm: sState.heightMm,
+            gapMm: sState.stripOpts.gapMm,
+            orientation: sState.stripOpts.orientation,
+            border: sState.stripOpts.border,
+            inverted: Boolean(sState.vecParams.inversion),
+            paddingMm: sState.stripOpts.paddingMm,
+          }
+        : {
+            heightMm: sState.heightMm,
+            gapMm: 0,
+            orientation: 'horizontal',
+            border: false,
+            inverted: Boolean(sState.vecParams.inversion),
+            paddingMm: sState.vecParams.inversion ? sState.dfmOpts.framePaddingMm : 0,
+          };
+
+      const composed = SilkscreenRenderer.composeStripSvg(items, opts);
+      sState.lastComposed = composed;
+      sState.composedWidthMm = Number(composed.widthMm || sState.heightMm);
+      sState.composedHeightMm = Number(composed.heightMm || sState.heightMm);
+      sState.widthMm = sState.composedWidthMm;
+      $('silkPreviewHost').innerHTML = namespaceSvgIds(composed.svg || '', 'stage_' + (++sState.renderSeq));
+      updateDimensionReadouts();
+      applyAnchorCoords();
+      renderDfm(items);
+      renderComparePreview();
+      renderBoardPreview();
+
+      if (sState.mode === 'single') {
+        const m = items[0].mark;
+        $('silkActiveMeta').innerHTML =
+          '<b>' + esc(m.name) + '</b>' +
+          (m.standard ? '<span>标准：' + esc(m.standard) + '</span>' : '') +
+          '<span>最小建议高度：' + esc(String(m.minHeightMm || 5)) + ' mm</span>' +
+          (m.description ? '<span>' + esc(m.description) + '</span>' : '');
+      } else {
+        const orientLabel = sState.stripOpts.orientation === 'vertical'
+          ? '垂直竖排'
+          : (sState.stripOpts.orientation === 'grid_2x2' ? '矩形四角 (2×2)' : '水平横排');
+        $('silkActiveMeta').innerHTML =
+          '<b>组合丝印条</b><span>包含 ' + items.length + ' 个标识</span>' +
+          '<span>布局：' + orientLabel + '</span>';
+      }
+    }
+
+    function renderHistory() {
+      $('silkHistoryCount').textContent = String(sState.history.length);
+      const badge = $('railBadgeSilkscreen');
+      if (badge) {
+        badge.textContent = sState.history.length ? String(sState.history.length) : '';
+        badge.className = 'eds-rail-badge' + (sState.history.length ? ' show info' : '');
+      }
+      if (!sState.history.length) {
+        $('silkHistoryList').innerHTML = '<div class="silk-muted">尚未在当前会话中放置丝印。</div>';
+        return;
+      }
+      $('silkHistoryList').innerHTML = sState.history.map((h, idx) =>
+        '<div class="silk-hist-row">' +
+        '<div class="silk-hist-info">' +
+        '<div class="silk-hist-title">' + esc(h.label) + '</div>' +
+        '<div class="silk-hist-sub mono">' + esc(LAYER_LABELS[h.layerId] || ('L' + h.layerId)) +
+        ' · (' + Number(h.xMm).toFixed(1) + ', ' + Number(h.yMm).toFixed(1) + ') mm</div>' +
+        '</div>' +
+        '<button type="button" class="btn btn-xs" data-hist-del="' + idx + '">撤回删除</button>' +
+        '</div>'
+      ).join('');
+    }
+
+    function syncEdaAvailability() {
+      const edaOk = hasEda();
+      if ($('silkEdaHint')) $('silkEdaHint').hidden = edaOk;
+    }
+
+    function selectMark(markId) {
+      if (!catalogReady()) return;
+      const m = SilkscreenCatalog.getMarkById(markId);
+      if (!m) return;
+      const before = captureSnapshot();
+      sState.selectedMarkId = m.id;
+      if (sState.mode === 'custom') {
+        sState.mode = 'single';
+        sState.compareMode = false;
+        if (sState.category === 'custom') {
+          sState.category = 'all';
+          renderCategoriesAndPresets();
+        }
+      } else if (sState.mode === 'strip') {
+        addMarkToStrip(m.id);
+        return;
+      }
+      renderMarkGrid();
+      renderPreview();
+      commitUndoIfChanged(before);
+    }
+
+    function addMarkToStrip(markId) {
+      if (!catalogReady()) return;
+      const m = SilkscreenCatalog.getMarkById(markId);
+      if (!m) return;
+      const before = captureSnapshot();
+      const uid = sState.uidSeq++;
+      sState.stripItems.push({ uid, markId: m.id, params: defaultParamsForMark(m) });
+      sState.activeStripUid = uid;
+      sState.mode = 'strip';
+      renderMarkGrid();
+      renderPreview();
+      commitUndoIfChanged(before);
+    }
+
+    function applyPreset(presetId) {
+      if (!catalogReady() || !presetId) return;
+      const preset = (SilkscreenCatalog.PRESETS || []).find((p) => p.id === presetId);
+      if (!preset) return;
+      const before = captureSnapshot();
+      sState.stripItems = (preset.markIds || []).map((id) => {
+        const m = SilkscreenCatalog.getMarkById(id);
+        return m ? { uid: sState.uidSeq++, markId: m.id, params: defaultParamsForMark(m) } : null;
+      }).filter(Boolean);
+      sState.activeStripUid = sState.stripItems.length ? sState.stripItems[0].uid : null;
+      if (Number.isFinite(Number(preset.defaultHeightMm)) && Number(preset.defaultHeightMm) > 0) {
+        setHeightMm(Number(preset.defaultHeightMm));
+      }
+      sState.mode = 'strip';
+      if ($('silkPresetSelect')) $('silkPresetSelect').value = preset.id;
+      setStatus('已载入标识组合「' + preset.name + '」（共 ' + sState.stripItems.length + ' 项）', 'ok');
+      renderMarkGrid();
+      renderPreview();
+      commitUndoIfChanged(before);
+    }
+
+    function setHeightMm(valMm) {
+      const clamped = Math.max(1, Math.min(200, Number(valMm) || 6));
+      sState.heightMm = clamped;
+      const input = $('silkHeightInput');
+      if (input) {
+        input.value = sState.unit === 'mil'
+          ? (clamped * MIL_PER_MM).toFixed(1)
+          : String(Number(clamped.toFixed(2)));
+      }
+    }
+
+    function readProjectIntoBoardInfoPlate() {
+      const target = getEditableTarget();
+      if (!target || (target.mark.id !== 'board_info_plate' && target.mark.id !== 'qr_code')) return;
+      const ctx = typeof AppStore !== 'undefined' && AppStore && typeof AppStore.get === 'function' ? AppStore.get() : null;
+      const s = state && state.boardSummary;
+      const model = (s && (s.board_name || s.name)) ||
+        (ctx && ctx.board && ctx.board.displayName) ||
+        (state && (state.projectName || state.filename)) ||
+        (ctx && ctx.project && ctx.project.name) ||
+        'EPRJ-PCB';
+      const gitRev = (state && (state.gitRevision || (state.vcs && state.vcs.gitRevision))) || null;
+      const rev = (gitRev && (gitRev.short_commit || gitRev.display)) ||
+        (ctx && ctx.revision && (ctx.revision.tag || (ctx.revision.sha && ctx.revision.sha.slice(0, 7)))) ||
+        'REV 1.0';
+      const now = new Date();
+      const dateStr = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+      let rating = '5V 1A';
+      if (ctx && ctx.conditions && Number.isFinite(Number(ctx.conditions.voltage_v)) && Number.isFinite(Number(ctx.conditions.current_a))) {
+        rating = Number(ctx.conditions.voltage_v).toFixed(1) + 'V ' + Number(ctx.conditions.current_a).toFixed(1) + 'A';
+      }
+      const cleanModel = String(model).replace(/\.[^.]+$/, '').slice(0, 28);
+      const cleanRev = String(rev).slice(0, 16);
+      if (target.mark.id === 'qr_code') {
+        target.params.assetName = cleanModel;
+        target.params.assetModel = cleanModel;
+        target.params.assetFw = cleanRev;
+        target.params.assetDate = dateStr;
+        target.params.traceDate = dateStr;
+        target.params.qrText = cleanModel + ' ' + cleanRev + '\n' + rating + ' · ' + dateStr;
+        renderParamEditor(true);
+        renderPreview();
+        setStatus('已从当前工程读取板卡信息填入二维码。', 'ok');
+        return;
+      }
+      target.params.model = cleanModel;
+      target.params.rev = cleanRev;
+      target.params.date = dateStr;
+      target.params.rating = rating;
+      target.params.flammability = target.params.flammability || 'UL 94V-0';
+      renderParamEditor(true);
+      renderPreview();
+      setStatus('已从当前工程读取板卡铭牌信息。', 'ok');
+    }
+
+    function downloadBinaryBlob(blob, dataUrl, filename) {
+      const url = blob ? URL.createObjectURL(blob) : dataUrl;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      if (blob) setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function currentExportBaseName() {
+      if (sState.mode === 'custom') {
+        const base = (sState.customFileName || 'custom_silkscreen').replace(/\.[^.]+$/, '');
+        return 'silkscreen_' + base.replace(/[^a-zA-Z0-9_-]/g, '_');
+      }
+      if (sState.mode === 'strip') return 'silkscreen_strip';
+      return 'silkscreen_' + (sState.selectedMarkId || 'mark');
+    }
+
+    function buildCustomCanvasVectorSvg(res, widthMm, heightMm) {
+      const w = Number(res.width || 0);
+      const h = Number(res.height || 0);
+      if (!w || !h || !res.canvas) return '';
+      const ctx = res.canvas.getContext('2d');
+      if (!ctx) return '';
+      const imgData = ctx.getImageData(0, 0, w, h).data;
+      const segs = [];
+      for (let y = 0; y < h; y += 1) {
+        let x = 0;
+        while (x < w) {
+          const idx = (y * w + x) * 4;
+          const isInk = imgData[idx + 3] > 127 && (imgData[idx] + imgData[idx + 1] + imgData[idx + 2]) > 380;
+          if (!isInk) { x += 1; continue; }
+          const x0 = x;
+          while (x < w) {
+            const j = (y * w + x) * 4;
+            if (!(imgData[j + 3] > 127 && (imgData[j] + imgData[j + 1] + imgData[j + 2]) > 380)) break;
+            x += 1;
+          }
+          segs.push('M' + x0 + ' ' + y + 'h' + (x - x0) + 'v1h-' + (x - x0) + 'z');
+        }
+      }
+      const wStr = Number(widthMm || sState.widthMm || 10).toFixed(2);
+      const hStr = Number(heightMm || sState.heightMm || 10).toFixed(2);
+      return '<?xml version="1.0" encoding="UTF-8"?>\n' +
+        '<svg xmlns="http://www.w3.org/2000/svg" width="' + wStr + 'mm" height="' + hStr + 'mm" viewBox="0 0 ' + w + ' ' + h + '">\n' +
+        '  <path fill="black" d="' + segs.join('') + '"/>\n' +
+        '</svg>\n';
+    }
+
+    function handleExportSvg() {
+      const fname = currentExportBaseName() + '.svg';
+      if (sState.mode === 'custom') {
+        if (!sState.customResult || !sState.customResult.canvas) {
+          setStatus('请先选择并转换自定义图片。', 'warn');
+          return;
+        }
+        const svgText = buildCustomCanvasVectorSvg(sState.customResult, sState.widthMm, sState.heightMm);
+        if (!svgText) {
+          setStatus('自定义图片矢量化导出失败。', 'err');
+          return;
+        }
+        if (typeof downloadTextBlob === 'function') {
+          downloadTextBlob(svgText, fname, 'image/svg+xml;charset=utf-8');
+        } else {
+          downloadBinaryBlob(new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' }), null, fname);
+        }
+        setStatus('已导出自定义丝印矢量文件 ' + fname, 'ok');
+        return;
+      }
+      if (!sState.lastComposed || !sState.lastComposed.svg) {
+        setStatus('当前没有可导出的矢量丝印。', 'warn');
+        return;
+      }
+      if (typeof downloadTextBlob === 'function') {
+        downloadTextBlob(sState.lastComposed.svg, fname, 'image/svg+xml;charset=utf-8');
+      } else {
+        downloadBinaryBlob(new Blob([sState.lastComposed.svg], { type: 'image/svg+xml;charset=utf-8' }), null, fname);
+      }
+      setStatus('已导出矢量文件 ' + fname, 'ok');
+    }
+
+    async function handleExportPng() {
+      const fname = currentExportBaseName() + '.png';
+      try {
+        if (sState.mode === 'custom') {
+          if (!sState.customResult || !sState.customResult.dataUrl) {
+            setStatus('请先选择并转换自定义图片。', 'warn');
+            return;
+          }
+          downloadBinaryBlob(null, sState.customResult.dataUrl, fname);
+          setStatus('已导出单色 PNG 文件 ' + fname, 'ok');
+          return;
+        }
+        if (!sState.lastComposed || !sState.lastComposed.svg || !rendererReady()) {
+          setStatus('当前没有可导出的丝印图形。', 'warn');
+          return;
+        }
+        const png = await SilkscreenRenderer.rasterizeSvgToPng(
+          sState.lastComposed.svg,
+          sState.lastComposed.widthMm,
+          sState.lastComposed.heightMm,
+          { dpi: sState.dfmOpts.rasterDpi, maxPixels: sState.dfmOpts.rasterMaxPixels }
+        );
+        downloadBinaryBlob(png.blob, png.dataUrl, fname);
+        setStatus('已导出高分辨率 PNG 文件 ' + fname + ' (' + png.pixelWidth + '×' + png.pixelHeight + ' px)', 'ok');
+      } catch (err) {
+        setStatus('导出 PNG 失败：' + (err && err.message ? err.message : String(err)), 'err');
+      }
+    }
+
+    async function handlePlaceToPcb() {
+      if (sState.busy) return;
+      if (!hasEda() || typeof eprjphysTaskModule === 'undefined' || !eprjphysTaskModule || !eprjphysTaskModule.handlers ||
+          typeof eprjphysTaskModule.handlers['/bridge/eprjphys/silkscreen/place'] !== 'function') {
+        setStatus('当前未运行在 EDA 专业版宿主环境中，请使用「导出 SVG / PNG」离线导入。', 'warn');
+        return;
+      }
+
+      sState.busy = true;
+      $('btnSilkPlace').disabled = true;
+      setStatus('正在光栅化并放置到 PCB…', '');
+      try {
+        let pngBase64 = '';
+        let widthMm = sState.widthMm;
+        let heightMm = sState.heightMm;
+        let label = '丝印标识';
+
+        if (sState.mode === 'custom') {
+          if (!sState.customResult || !sState.customResult.base64) {
+            setStatus('请先上传并转换自定义图片。', 'warn');
+            return;
+          }
+          pngBase64 = sState.customResult.base64;
+          label = sState.customFileName || '自定义图片';
+        } else {
+          if (!sState.lastComposed || !sState.lastComposed.svg || !rendererReady()) {
+            setStatus('请先选择至少一个丝印标识。', 'warn');
+            return;
+          }
+          const png = await SilkscreenRenderer.rasterizeSvgToPng(
+            sState.lastComposed.svg,
+            sState.lastComposed.widthMm,
+            sState.lastComposed.heightMm,
+            { dpi: sState.dfmOpts.rasterDpi, maxPixels: sState.dfmOpts.rasterMaxPixels }
+          );
+          pngBase64 = png.base64;
+          widthMm = sState.lastComposed.widthMm;
+          heightMm = sState.lastComposed.heightMm;
+          const items = getActiveItems();
+          label = sState.mode === 'strip'
+            ? ('丝印条 (' + items.length + ' 标)')
+            : (items[0] ? items[0].mark.name : '丝印标识');
+        }
+
+        const isCustom = sState.mode === 'custom';
+        const raw = await eprjphysTaskModule.handlers['/bridge/eprjphys/silkscreen/place']({
+          pngBase64,
+          widthMm,
+          heightMm,
+          xMm: sState.xMm,
+          yMm: sState.yMm,
+          layerId: sState.layerId,
+          rotation: sState.rotation,
+          mirror: sState.mirror,
+          lock: sState.lock,
+          tolerance: isCustom ? sState.vecParams.tolerance : 0.4,
+          simplification: isCustom ? sState.vecParams.simplification : 0.46,
+          smoothing: isCustom ? sState.vecParams.smoothing : 0,
+          despeckling: isCustom ? sState.vecParams.despeckling : 0,
+          whiteAsBackground: isCustom ? sState.vecParams.whiteAsBackground : true,
+          inversion: false,
+          zoomToPlaced: true,
+        });
+        const res = typeof eprjphysTaskModule.unpackEnvelope === 'function'
+          ? eprjphysTaskModule.unpackEnvelope(raw, 'eprjphysSilkscreenJson')
+          : raw;
+
+        if (!res || !res.ok) {
+          setStatus((res && (res.detail || res.error)) || '放置丝印失败，请检查当前是否已打开 PCB 文档。', 'err');
+          return;
+        }
+
+        sState.history.unshift({
+          primitiveId: res.primitiveId || '',
+          label,
+          layerId: res.layerId != null ? res.layerId : sState.layerId,
+          xMm: res.xMm != null ? res.xMm : sState.xMm,
+          yMm: res.yMm != null ? res.yMm : sState.yMm,
+          widthMm: res.widthMm != null ? res.widthMm : widthMm,
+          heightMm: res.heightMm != null ? res.heightMm : heightMm,
+        });
+        renderHistory();
+        setStatus('已放置「' + label + '」到 ' + (LAYER_LABELS[sState.layerId] || ('L' + sState.layerId)) + '。', 'ok');
+        if (typeof foldWorkbenchToPcb === 'function') {
+          foldWorkbenchToPcb('已放置丝印到 PCB，点击顶栏 EprjPhys 可随时恢复面板');
+        }
+      } catch (err) {
+        setStatus('放置丝印异常：' + (err && err.message ? err.message : String(err)), 'err');
+      } finally {
+        sState.busy = false;
+        $('btnSilkPlace').disabled = false;
+      }
+    }
+
+    async function handleDeleteHistory(idx) {
+      const entry = sState.history[idx];
+      if (!entry) return;
+      if (!entry.primitiveId || !hasEda() || typeof eprjphysTaskModule === 'undefined' || !eprjphysTaskModule ||
+          !eprjphysTaskModule.handlers || typeof eprjphysTaskModule.handlers['/bridge/eprjphys/silkscreen/delete'] !== 'function') {
+        sState.history.splice(idx, 1);
+        renderHistory();
+        setStatus('已从本次记录移除。', 'warn');
+        return;
+      }
+      try {
+        const raw = await eprjphysTaskModule.handlers['/bridge/eprjphys/silkscreen/delete']({
+          primitiveIds: [entry.primitiveId],
+        });
+        const res = typeof eprjphysTaskModule.unpackEnvelope === 'function'
+          ? eprjphysTaskModule.unpackEnvelope(raw, 'eprjphysSilkscreenJson')
+          : raw;
+        if (res && res.ok) {
+          sState.history.splice(idx, 1);
+          renderHistory();
+          setStatus('已撤回删除「' + entry.label + '」。', 'ok');
+        } else {
+          setStatus((res && (res.detail || res.error)) || '撤回删除失败，图元可能已被手动删除。', 'warn');
+        }
+      } catch (err) {
+        setStatus('撤回删除异常：' + (err && err.message ? err.message : String(err)), 'err');
+      }
+    }
+
+    function toggle(value) {
+      sState.opened = Boolean(value);
+      const body = document.querySelector('.eds-body');
+      if (body) body.classList.toggle('silk-standalone-active', sState.opened);
+      const btn = $('btnRailSilkscreen');
+      if (btn) {
+        btn.classList.toggle('active', sState.opened);
+        btn.setAttribute('aria-pressed', String(sState.opened));
+      }
+    }
+
+    function close() {
+      if (!sState.opened) return;
+      toggle(false);
+    }
+
+    function open(trigger = 'rail') {
+      if (sState.opened) return;
+      const prev = (typeof GndWorkbench !== 'undefined' && GndWorkbench && GndWorkbench.isOpen())
+        ? 'gnd_return'
+        : ((typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench && TopologyWorkbench.isOpen())
+            ? 'topology'
+            : ((typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen())
+                ? 'filter'
+                : (typeof Router !== 'undefined' && Router ? Router.current() : 'physics')));
+      if (typeof GndWorkbench !== 'undefined' && GndWorkbench) GndWorkbench.close();
+      if (typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench) TopologyWorkbench.close();
+      if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) FilterWorkbench.close();
+      toggle(true);
+      const rail = $('edsRail');
+      if (rail) {
+        rail.querySelectorAll('[data-ws]').forEach((b) => {
+          b.classList.remove('active');
+          b.setAttribute('aria-selected', 'false');
+        });
+      }
+      syncEdaAvailability();
+      applyAnchorCoords();
+      renderPreview();
+      if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.trackWorkspaceSwitch === 'function') {
+        EpTelemetry.trackWorkspaceSwitch(prev, 'silkscreen', trigger);
+      }
+    }
+
+    function mountDfmQcControls() {
+      const listEl = $('silkDfmList');
+      if (!listEl || $('silkDfmQcDrawer')) return;
+      const drawer = document.createElement('details');
+      drawer.id = 'silkDfmQcDrawer';
+      drawer.className = 'silk-dfm-qc-drawer';
+      drawer.style.margin = '6px 0';
+      drawer.style.fontSize = 'var(--fs-meta)';
+      drawer.innerHTML =
+        '<summary style="cursor:pointer;color:var(--text-secondary);">DFM 质检与光栅化参数</summary>' +
+        '<div style="display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding-top:6px;">' +
+          '<label class="field-group"><span>最小丝印线宽(mm)</span><input id="silkDfmMinStrokeMm" class="num-input" type="number" step="0.01" min="0.05" max="2" style="width:62px;" value="' + esc(sState.dfmOpts.minStrokeMm) + '" /></label>' +
+          '<label class="check-wrap"><input id="chkSilkDfmStatutory" type="checkbox"' + (sState.dfmOpts.checkStatutoryMinHeight ? ' checked' : '') + ' /><span>法规最小高度校验</span></label>' +
+          '<label class="field-group"><span>最小高度覆写(mm)</span><input id="silkDfmMinHeightMm" class="num-input" type="number" step="0.5" min="0" max="50" style="width:82px;" placeholder="按法规" value="' + esc(sState.dfmOpts.statutoryMinHeightOverrideMm) + '" /></label>' +
+          '<label class="field-group"><span>外框内边距(mm)</span><input id="silkDfmFramePaddingMm" class="num-input" type="number" step="0.1" min="0" max="20" style="width:56px;" value="' + esc(sState.dfmOpts.framePaddingMm) + '" /></label>' +
+          '<label class="field-group"><span>光栅化 DPI</span><input id="silkDfmRasterDpi" class="num-input" type="number" step="60" min="72" max="2400" style="width:62px;" value="' + esc(sState.dfmOpts.rasterDpi) + '" /></label>' +
+          '<label class="field-group"><span>最大像素</span><input id="silkDfmRasterMaxPx" class="num-input" type="number" step="128" min="64" max="4096" style="width:66px;" value="' + esc(sState.dfmOpts.rasterMaxPixels) + '" /></label>' +
+        '</div>';
+      listEl.parentElement.insertBefore(drawer, listEl);
+      const syncDfmQc = () => {
+        const ms = Number($('silkDfmMinStrokeMm').value);
+        if (Number.isFinite(ms) && ms >= 0.05) sState.dfmOpts.minStrokeMm = ms;
+        sState.dfmOpts.checkStatutoryMinHeight = Boolean($('chkSilkDfmStatutory').checked);
+        sState.dfmOpts.statutoryMinHeightOverrideMm = $('silkDfmMinHeightMm').value.trim();
+        const fp = Number($('silkDfmFramePaddingMm').value);
+        if (Number.isFinite(fp) && fp >= 0) {
+          sState.dfmOpts.framePaddingMm = fp;
+          sState.stripOpts.paddingMm = fp;
+          if ($('silkStripPadding')) $('silkStripPadding').value = String(fp);
+        }
+        const dpi = Number($('silkDfmRasterDpi').value);
+        if (Number.isFinite(dpi) && dpi >= 72) sState.dfmOpts.rasterDpi = Math.min(2400, Math.round(dpi));
+        const mx = Number($('silkDfmRasterMaxPx').value);
+        if (Number.isFinite(mx) && mx >= 64) sState.dfmOpts.rasterMaxPixels = Math.min(4096, Math.round(mx));
+        renderPreview();
+      };
+      drawer.addEventListener('input', syncDfmQc);
+      drawer.addEventListener('change', syncDfmQc);
+    }
+
+    function bind() {
+      if (!panel) return;
+      mountDfmQcControls();
+      renderCategoriesAndPresets();
+      renderMarkGrid();
+      syncEdaAvailability();
+      applyAnchorCoords();
+      bindBoardCanvasInteractions();
+      bindSplitters();
+      renderPreview();
+      renderHistory();
+
+      if ($('btnRailSilkscreen')) {
+        $('btnRailSilkscreen').addEventListener('click', () => open('rail'));
+      }
+
+      $('silkModes').addEventListener('click', (ev) => {
+        const btn = ev.target.closest('[data-mode]');
+        if (!btn) return;
+        sState.mode = btn.dataset.mode;
+        if (sState.mode === 'custom') {
+          sState.compareMode = true;
+        }
+        if (sState.mode === 'strip' && !sState.stripItems.length && catalogReady()) {
+          const cur = SilkscreenCatalog.getMarkById(sState.selectedMarkId) || SilkscreenCatalog.MARKS[0];
+          if (cur) {
+            const uid = sState.uidSeq++;
+            sState.stripItems.push({ uid, markId: cur.id, params: defaultParamsForMark(cur) });
+            sState.activeStripUid = uid;
+          }
+        }
+        renderMarkGrid();
+        renderPreview();
+      });
+
+      $('silkPresetSelect').addEventListener('change', (ev) => {
+        if (ev.target.value) applyPreset(ev.target.value);
+      });
+
+      $('silkPresetPills').addEventListener('click', (ev) => {
+        const btn = ev.target.closest('[data-preset]');
+        if (btn) applyPreset(btn.dataset.preset);
+      });
+
+      $('silkSearchInput').addEventListener('input', (ev) => {
+        sState.search = ev.target.value || '';
+        renderMarkGrid();
+      });
+
+      $('silkCatTabs').addEventListener('click', (ev) => {
+        const btn = ev.target.closest('[data-cat]');
+        if (!btn) return;
+        sState.category = btn.dataset.cat;
+        if (sState.category === 'custom') {
+          sState.mode = 'custom';
+          sState.compareMode = true;
+          renderCategoriesAndPresets();
+          renderPreview();
+          return;
+        }
+        if (sState.mode === 'custom') sState.mode = 'single';
+        renderCategoriesAndPresets();
+        renderMarkGrid();
+        renderPreview();
+      });
+
+      $('silkMarkGrid').addEventListener('click', (ev) => {
+        const addBtn = ev.target.closest('[data-add-mark]');
+        if (addBtn) {
+          ev.stopPropagation();
+          addMarkToStrip(addBtn.dataset.addMark);
+          return;
+        }
+        const card = ev.target.closest('[data-mark-id]');
+        if (card) selectMark(card.dataset.markId);
+      });
+
+      $('silkMarkGrid').addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Enter' && ev.key !== ' ') return;
+        const card = ev.target.closest('[data-mark-id]');
+        if (card) {
+          ev.preventDefault();
+          selectMark(card.dataset.markId);
+        }
+      });
+
+      $('silkMaskThemes').addEventListener('click', (ev) => {
+        const btn = ev.target.closest('[data-mask]');
+        if (!btn) return;
+        sState.maskTheme = btn.dataset.mask;
+        renderPreview();
+      });
+
+      $('chkSilkGrid').addEventListener('change', (ev) => {
+        sState.showGrid = Boolean(ev.target.checked);
+        renderPreview();
+      });
+
+      if ($('btnSilkCompare')) {
+        $('btnSilkCompare').addEventListener('click', () => {
+          sState.compareMode = !sState.compareMode;
+          renderPreview();
+        });
+      }
+
+      if ($('silkVecTolerance')) {
+        $('silkVecTolerance').addEventListener('input', (ev) => {
+          const v = Math.max(0, Math.min(1, Number(ev.target.value) || 0));
+          sState.vecParams.tolerance = v;
+          if ($('silkVecToleranceVal')) $('silkVecToleranceVal').textContent = v.toFixed(2);
+          renderComparePreview();
+        });
+      }
+      if ($('silkVecSimplification')) {
+        $('silkVecSimplification').addEventListener('input', (ev) => {
+          const v = Math.max(0, Math.min(1, Number(ev.target.value) || 0));
+          sState.vecParams.simplification = v;
+          if ($('silkVecSimplificationVal')) $('silkVecSimplificationVal').textContent = v.toFixed(2);
+        });
+      }
+      if ($('silkVecSmoothing')) {
+        $('silkVecSmoothing').addEventListener('input', (ev) => {
+          const v = Math.max(0, Math.min(1.33, Number(ev.target.value) || 0));
+          sState.vecParams.smoothing = v;
+          if ($('silkVecSmoothingVal')) $('silkVecSmoothingVal').textContent = v.toFixed(2);
+        });
+      }
+      if ($('silkVecDespeckling')) {
+        $('silkVecDespeckling').addEventListener('input', (ev) => {
+          const v = Math.max(0, Math.min(5, Number(ev.target.value) || 0));
+          sState.vecParams.despeckling = v;
+          if ($('silkVecDespecklingVal')) $('silkVecDespecklingVal').textContent = v.toFixed(1);
+        });
+      }
+      if ($('chkSilkVecWhiteBg')) {
+        $('chkSilkVecWhiteBg').addEventListener('change', (ev) => {
+          const before = captureSnapshot();
+          sState.vecParams.whiteAsBackground = Boolean(ev.target.checked);
+          renderPreview();
+          commitUndoIfChanged(before);
+        });
+      }
+      if ($('chkSilkVecInversion')) {
+        $('chkSilkVecInversion').addEventListener('change', (ev) => {
+          const before = captureSnapshot();
+          sState.vecParams.inversion = Boolean(ev.target.checked);
+          renderPreview();
+          commitUndoIfChanged(before);
+        });
+      }
+      if ($('btnSilkBackToLib')) {
+        $('btnSilkBackToLib').addEventListener('click', exitCustomMode);
+      }
+      if ($('btnSilkDropBack')) {
+        $('btnSilkDropBack').addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          exitCustomMode();
+        });
+      }
+
+      $('btnSilkStripClear').addEventListener('click', () => {
+        const before = captureSnapshot();
+        sState.stripItems = [];
+        sState.activeStripUid = null;
+        renderPreview();
+        commitUndoIfChanged(before);
+      });
+
+      $('silkStripChips').addEventListener('click', (ev) => {
+        const del = ev.target.closest('[data-chip-del]');
+        if (del) {
+          const before = captureSnapshot();
+          const uid = Number(del.dataset.chipDel);
+          sState.stripItems = sState.stripItems.filter((it) => it.uid !== uid);
+          if (sState.activeStripUid === uid) {
+            sState.activeStripUid = sState.stripItems.length ? sState.stripItems[0].uid : null;
+          }
+          renderPreview();
+          commitUndoIfChanged(before);
+          return;
+        }
+        const move = ev.target.closest('[data-chip-move]');
+        if (move) {
+          const uid = Number(move.dataset.uid);
+          const dir = Number(move.dataset.chipMove);
+          const idx = sState.stripItems.findIndex((it) => it.uid === uid);
+          const next = idx + dir;
+          if (idx >= 0 && next >= 0 && next < sState.stripItems.length) {
+            const before = captureSnapshot();
+            const tmp = sState.stripItems[idx];
+            sState.stripItems[idx] = sState.stripItems[next];
+            sState.stripItems[next] = tmp;
+            renderPreview();
+            commitUndoIfChanged(before);
+          }
+          return;
+        }
+        const sel = ev.target.closest('[data-chip-select]');
+        if (sel) {
+          sState.activeStripUid = Number(sel.dataset.chipSelect);
+          renderStripChips();
+          renderParamEditor();
+          renderSourceLinks();
+        }
+      });
+
+      $('silkStripOrient').addEventListener('change', (ev) => {
+        const before = captureSnapshot();
+        sState.stripOpts.orientation = ev.target.value;
+        renderPreview();
+        commitUndoIfChanged(before);
+      });
+      $('silkStripGap').addEventListener('change', (ev) => {
+        const before = lastCommittedSnap || captureSnapshot();
+        sState.stripOpts.gapMm = Math.max(0, Number(ev.target.value) || 0);
+        renderPreview();
+        commitUndoIfChanged(before);
+      });
+      $('silkStripGap').addEventListener('input', (ev) => {
+        sState.stripOpts.gapMm = Math.max(0, Number(ev.target.value) || 0);
+        renderPreview();
+      });
+      $('silkStripPadding').addEventListener('change', (ev) => {
+        const before = lastCommittedSnap || captureSnapshot();
+        sState.stripOpts.paddingMm = Math.max(0, Number(ev.target.value) || 0);
+        renderPreview();
+        commitUndoIfChanged(before);
+      });
+      $('silkStripPadding').addEventListener('input', (ev) => {
+        sState.stripOpts.paddingMm = Math.max(0, Number(ev.target.value) || 0);
+        renderPreview();
+      });
+      $('chkSilkStripBorder').addEventListener('change', (ev) => {
+        const before = captureSnapshot();
+        sState.stripOpts.border = Boolean(ev.target.checked);
+        renderPreview();
+        commitUndoIfChanged(before);
+      });
+
+      $('silkParamForm').addEventListener('input', (ev) => {
+        const key = ev.target.dataset && ev.target.dataset.paramKey;
+        const target = getEditableTarget();
+        if (!key || !target) return;
+        target.params[key] = ev.target.value;
+        renderPreview();
+      });
+      $('silkParamForm').addEventListener('change', (ev) => {
+        const key = ev.target.dataset && ev.target.dataset.paramKey;
+        const target = getEditableTarget();
+        if (!key || !target) return;
+        target.params[key] = ev.target.value;
+        renderPreview();
+      });
+
+      $('btnSilkReadProject').addEventListener('click', readProjectIntoBoardInfoPlate);
+
+      if ($('btnSilkRotL')) {
+        $('btnSilkRotL').addEventListener('click', () => {
+          const before = captureSnapshot();
+          sState.rotation = (sState.rotation + 270) % 360;
+          syncRotationControl();
+          renderBoardPreview();
+          commitUndoIfChanged(before);
+        });
+      }
+      if ($('btnSilkRotR')) {
+        $('btnSilkRotR').addEventListener('click', () => {
+          const before = captureSnapshot();
+          sState.rotation = (sState.rotation + 90) % 360;
+          syncRotationControl();
+          renderBoardPreview();
+          commitUndoIfChanged(before);
+        });
+      }
+      if ($('btnSilkBoardFit')) {
+        $('btnSilkBoardFit').addEventListener('click', () => {
+          const wrap = $('silkBoardPreviewWrap');
+          if (boardEngine && wrap) {
+            const r = wrap.getBoundingClientRect();
+            boardEngine.fitToBoard(r.width, r.height);
+            renderBoardPreview();
+          }
+        });
+      }
+
+      if ($('btnSilkPickFile')) {
+        $('btnSilkPickFile').addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          if ($('silkCustomFile')) $('silkCustomFile').click();
+        });
+      }
+      if ($('btnSilkChangeFile')) {
+        $('btnSilkChangeFile').addEventListener('click', () => {
+          if ($('silkCustomFile')) $('silkCustomFile').click();
+        });
+      }
+      const dropzone = $('silkDropzone');
+      if (dropzone) {
+        dropzone.addEventListener('click', () => {
+          if ($('silkCustomFile')) $('silkCustomFile').click();
+        });
+      }
+      const stageEl = $('silkPreviewStage');
+      if (stageEl) {
+        stageEl.addEventListener('dragover', (ev) => {
+          if (sState.mode !== 'custom') return;
+          ev.preventDefault();
+          if (dropzone) dropzone.classList.add('drag-over');
+        });
+        stageEl.addEventListener('dragleave', () => {
+          if (dropzone) dropzone.classList.remove('drag-over');
+        });
+        stageEl.addEventListener('drop', (ev) => {
+          if (sState.mode !== 'custom') return;
+          ev.preventDefault();
+          if (dropzone) dropzone.classList.remove('drag-over');
+          const file = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+          if (file) loadCustomImageFile(file);
+        });
+      }
+
+      $('silkCustomFile').addEventListener('change', (ev) => {
+        const file = ev.target.files && ev.target.files[0];
+        if (file) loadCustomImageFile(file);
+      });
+      $('silkCustomMode').addEventListener('change', (ev) => {
+        sState.customMode = ev.target.value;
+        renderCustomImage();
+      });
+      $('silkCustomThreshold').addEventListener('input', (ev) => {
+        sState.customThreshold = Number(ev.target.value) || 128;
+        $('silkCustomThresholdVal').textContent = String(sState.customThreshold);
+        renderCustomImage();
+      });
+
+      $('silkLayerSelect').addEventListener('change', (ev) => {
+        const before = captureSnapshot();
+        const nextLayer = Number(ev.target.value) || 3;
+        sState.layerId = nextLayer;
+        if (nextLayer === 4) {
+          sState.mirror = true;
+          sState.autoMirrored = true;
+          $('chkSilkMirror').checked = true;
+        } else if (sState.autoMirrored) {
+          sState.mirror = false;
+          sState.autoMirrored = false;
+          $('chkSilkMirror').checked = false;
+        }
+        renderBoardPreview();
+        commitUndoIfChanged(before);
+      });
+
+      $('silkHeightInput').addEventListener('change', (ev) => {
+        const before = lastCommittedSnap || captureSnapshot();
+        const raw = Number(ev.target.value);
+        if (!Number.isFinite(raw) || raw <= 0) return;
+        sState.heightMm = sState.unit === 'mil' ? (raw / MIL_PER_MM) : raw;
+        renderPreview();
+        commitUndoIfChanged(before);
+      });
+      $('silkHeightInput').addEventListener('input', (ev) => {
+        const raw = Number(ev.target.value);
+        if (!Number.isFinite(raw) || raw <= 0) return;
+        sState.heightMm = sState.unit === 'mil' ? (raw / MIL_PER_MM) : raw;
+        renderPreview();
+      });
+
+      $('silkUnitSelect').addEventListener('change', (ev) => {
+        sState.unit = ev.target.value === 'mil' ? 'mil' : 'mm';
+        setHeightMm(sState.heightMm);
+        updateDimensionReadouts();
+      });
+
+      $('silkRotationSelect').addEventListener('change', (ev) => {
+        const before = captureSnapshot();
+        sState.rotation = Number(ev.target.value) || 0;
+        renderBoardPreview();
+        commitUndoIfChanged(before);
+      });
+      $('chkSilkMirror').addEventListener('change', (ev) => {
+        const before = captureSnapshot();
+        sState.mirror = Boolean(ev.target.checked);
+        sState.autoMirrored = false;
+        renderBoardPreview();
+        commitUndoIfChanged(before);
+      });
+      $('chkSilkLock').addEventListener('change', (ev) => {
+        const before = captureSnapshot();
+        sState.lock = Boolean(ev.target.checked);
+        commitUndoIfChanged(before);
+      });
+      $('silkAnchorSelect').addEventListener('change', (ev) => {
+        const before = captureSnapshot();
+        sState.anchor = ev.target.value;
+        applyAnchorCoords();
+        renderBoardPreview();
+        commitUndoIfChanged(before);
+      });
+      $('silkPosX').addEventListener('change', (ev) => {
+        const before = lastCommittedSnap || captureSnapshot();
+        const v = Number(ev.target.value);
+        if (Number.isFinite(v)) {
+          sState.xMm = v;
+          sState.anchor = 'manual';
+          $('silkAnchorSelect').value = 'manual';
+          renderBoardPreview();
+          commitUndoIfChanged(before);
+        }
+      });
+      $('silkPosX').addEventListener('input', (ev) => {
+        const v = Number(ev.target.value);
+        if (Number.isFinite(v)) {
+          sState.xMm = v;
+          sState.anchor = 'manual';
+          $('silkAnchorSelect').value = 'manual';
+          renderBoardPreview();
+        }
+      });
+      $('silkPosY').addEventListener('change', (ev) => {
+        const before = lastCommittedSnap || captureSnapshot();
+        const v = Number(ev.target.value);
+        if (Number.isFinite(v)) {
+          sState.yMm = v;
+          sState.anchor = 'manual';
+          $('silkAnchorSelect').value = 'manual';
+          renderBoardPreview();
+          commitUndoIfChanged(before);
+        }
+      });
+      $('silkPosY').addEventListener('input', (ev) => {
+        const v = Number(ev.target.value);
+        if (Number.isFinite(v)) {
+          sState.yMm = v;
+          sState.anchor = 'manual';
+          $('silkAnchorSelect').value = 'manual';
+          renderBoardPreview();
+        }
+      });
+
+      $('btnSilkExportSvg').addEventListener('click', handleExportSvg);
+      $('btnSilkExportPng').addEventListener('click', handleExportPng);
+      $('btnSilkPlace').addEventListener('click', handlePlaceToPcb);
+
+      $('silkHistoryList').addEventListener('click', (ev) => {
+        const btn = ev.target.closest('[data-hist-del]');
+        if (btn) handleDeleteHistory(Number(btn.dataset.histDel));
+      });
+
+      if ($('btnSilkSourceLink')) {
+        $('btnSilkSourceLink').addEventListener('click', (ev) => {
+          const btn = ev.currentTarget;
+          if (btn.dataset.url) openExtLinkModal(btn.dataset.url, btn.dataset.label);
+        });
+      }
+      if ($('btnSilkSpecLink')) {
+        $('btnSilkSpecLink').addEventListener('click', (ev) => {
+          const btn = ev.currentTarget;
+          if (btn.dataset.url) openExtLinkModal(btn.dataset.url, btn.dataset.label);
+        });
+      }
+      if ($('btnSilkExtClose')) $('btnSilkExtClose').addEventListener('click', closeExtLinkModal);
+      if ($('btnSilkExtCancel')) $('btnSilkExtCancel').addEventListener('click', closeExtLinkModal);
+      if ($('btnSilkExtCopy')) $('btnSilkExtCopy').addEventListener('click', copyPendingExtLink);
+      if ($('btnSilkExtConfirm')) $('btnSilkExtConfirm').addEventListener('click', confirmOpenExtLink);
+      if ($('silkExtLinkModal')) {
+        $('silkExtLinkModal').addEventListener('click', (ev) => {
+          if (ev.target === $('silkExtLinkModal')) closeExtLinkModal();
+        });
+      }
+      document.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape' && $('silkExtLinkModal') && !$('silkExtLinkModal').hidden) {
+          ev.preventDefault();
+          closeExtLinkModal();
+          return;
+        }
+        if (!sState.opened || ev.altKey || !(ev.ctrlKey || ev.metaKey)) return;
+        const ae = document.activeElement;
+        if (ae && (ae.tagName === 'TEXTAREA' || ae.isContentEditable ||
+            (ae.tagName === 'INPUT' && !['checkbox', 'radio', 'range', 'button', 'submit', 'file'].includes((ae.type || '').toLowerCase())))) {
+          return;
+        }
+        const k = (ev.key || '').toLowerCase();
+        if (k === 'z' && !ev.shiftKey) {
+          ev.preventDefault();
+          undo();
+        } else if (k === 'y' || (k === 'z' && ev.shiftKey)) {
+          ev.preventDefault();
+          redo();
+        }
+      });
+
+      lastCommittedSnap = captureSnapshot();
+
+      Bus.on('navigate', close);
+      Bus.on('context', () => {
+        if (sState.anchor !== 'manual') applyAnchorCoords();
+        if (sState.opened) renderBoardPreview();
+      });
+      Bus.on('pcb-scene-ready', () => {
+        if (sState.anchor !== 'manual') applyAnchorCoords();
+        if (sState.opened) renderBoardPreview();
+      });
+    }
+
+    return {
+      open,
+      close,
+      bind,
+      isOpen: () => sState.opened,
+      redraw: () => {
+        if (sState.opened) renderBoardPreview();
+      },
+      applyPreset,
+      selectMark,
+      addMarkToStrip,
+      validateExternalComplianceUrl,
+      undo,
+      redo,
+    };
+  })();

@@ -1,7 +1,7 @@
 """Standardized cross-solver reference benchmarks and tolerance-band calibration.
 
 Provides deterministic validation types and self-calibration runners for comparing
-EprjPhys solvers against closed-form analytical solutions, official fab tables
+EprjPhys solvers against closed-form analytical solutions, published fab reference tables
 (JLCPCB controlled-impedance stackups), and external heavy-solver reference exports
 (e.g. ANSYS SIwave/Icepak, Polar Si9000, Elmer FEM).
 """
@@ -513,7 +513,7 @@ def dump_calibration_report_json(report: CalibrationReport, path: Path | str) ->
 
 
 def run_jlc_impedance_calibration() -> CaseComparisonResult:
-    """Self-calibrate the built-in JLC impedance calculator against official JLCPCB tables.
+    """Self-calibrate the built-in JLC impedance calculator against public JLCPCB tables.
 
     Evaluates 50 ohm single-ended, 90 ohm differential, and 100 ohm differential
     reference points across ``JLC04161H-7628`` and ``JLC04161H-3313`` (both forward
@@ -522,7 +522,7 @@ def run_jlc_impedance_calibration() -> CaseComparisonResult:
     tol = DEFAULT_TOLERANCE_BANDS["impedance"]
     t_1oz_mm = 0.035
 
-    # Official JLCPCB controlled-impedance reference points (1 oz outer Cu, LPI solder mask):
+    # Published JLCPCB controlled-impedance reference points (1 oz outer Cu, LPI solder mask):
     # (metric_name, width_mil, spacing_mil, preset_id, h_override_mm, er_override, expected_ohm)
     forward_points: tuple[
         tuple[str, float, float | None, str, float | None, float | None, float], ...

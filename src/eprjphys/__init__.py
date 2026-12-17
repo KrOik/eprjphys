@@ -18,4 +18,4 @@ __all__ = [
     "solve_dc_ir_from_board",
     "write_interactive_html_report",
 ]
-__version__ = "0.1.0"
+__version__ = "0.4.0"

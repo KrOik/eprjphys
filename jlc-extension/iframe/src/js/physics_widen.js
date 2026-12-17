@@ -278,19 +278,32 @@
     const includeLoopGnd = Boolean($('chkLoopGnd') && $('chkLoopGnd').checked);
     const pathInput = $('intentPathInput') ? $('intentPathInput').value.trim() : '';
 
+    const guard = await PerformanceGuard.confirmBeforeSolve({
+      taskLabel: '全板电源轨扫描',
+      dxMm,
+      triggerSource: 'manual',
+      onResume: () => handleScanAllRails(),
+    });
+    if (!guard.allowed) return;
+    const endPerfTask = PerformanceGuard.beginPerfTask(guard);
+
     state.railScanRunning = true;
     state.activeBusyTasks += 1;
     if ($('btnScanRails')) $('btnScanRails').disabled = true;
-    showBanner('正在一键扫描全板电源轨（按压降超标 / 温升 / 过孔负载排序）...', 'info');
+    showBanner(
+      '正在一键扫描全板电源轨（按压降超标 / 温升 / 过孔负载排序）' +
+      (guard.performanceMode ? '（性能模式 · 全量求解）' : '') + '...',
+      'info'
+    );
     try {
-      const req = {
+      const req = PerformanceGuard.applyPayload({
         board_token: state.boardToken,
         dx_mm: dxMm,
         coupled,
         include_loop_gnd: includeLoopGnd,
-      };
+      }, guard);
       if (pathInput) req.intent_path = pathInput;
-      const data = await bridgeRequest('/api/v1/scan-rails', 'POST', req);
+      const data = await bridgeRequest('/api/v1/scan-rails', 'POST', req, PerformanceGuard.mergeRequestOptions({}, guard));
       state.railScanReport = data;
       state.railScanSort = { key: 'rank', dir: 'asc' };
       updateRailsTabBadge();
@@ -298,14 +311,16 @@
       const railsList = Array.isArray(data.rails) ? data.rails : [];
       const errCnt = railsList.filter((r) => normalizeSeverity(r.health_level) === 'error').length;
       const warnCnt = railsList.filter((r) => normalizeSeverity(r.health_level) === 'warn').length;
+      const perfTag = (guard.performanceMode || (data && data.performance_mode)) ? '（性能模式 · 全量求解）' : '';
       showBanner(
-        '全板电源体检完成：共扫描 ' + railsList.length + ' 路电源（高风险 ' + errCnt + ' · 待优化 ' + warnCnt + '），点击任意行可立即分析该电源轨。',
+        '全板电源体检完成' + perfTag + '：共扫描 ' + railsList.length + ' 路电源（高风险 ' + errCnt + ' · 待优化 ' + warnCnt + '），点击任意行可立即分析该电源轨。',
         errCnt > 0 ? 'warn' : 'ok'
       );
       otaController.confirmTask();
     } catch (err) {
       showErrorBanner(err, '全板电源扫描失败');
     } finally {
+      endPerfTask();
       state.railScanRunning = false;
       state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
       if (!state.txRunning && $('btnScanRails')) {

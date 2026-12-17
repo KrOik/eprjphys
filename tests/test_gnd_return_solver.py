@@ -417,3 +417,166 @@ def test_real_fixtures_identify_and_scan_cleanly(fixture_path: str) -> None:
     }
     assert len(payload["frequencies_hz"]) >= 15
     assert payload["field_snapshots"]["available_indices"]
+
+
+def test_slotted_oblong_mounting_holes_carve_gnd_mesh_cleanly() -> None:
+    """Oblong/slotted mounting holes must carve exact slot openings without circular pad bleed.
+
+    Covers a 4-layer board with:
+    1. A plated GND USB-shell slotted mounting pad (top-left) whose synthetic THT via has
+       ``pad_mm = max(w, h)``: the milled slot interior must be empty on all GND layers, the
+       spurious oversized circular pad bleed outside the narrow axis must not appear on outer
+       layers, and the oblong annular ring must remain active and vertically stitched.
+    2. An NPTH oblong mounting slot (bottom-left) with no net: must be carved out on all GND
+       layers rather than left as solid copper.
+    3. A foreign-net plated oblong shield slot: must carve an oblong antipad (not an oversized
+       circular bite along the narrow axis).
+    """
+    board = _make_4layer_gnd_board(with_split=False, with_decap=True)
+    # Leave an open clearance bay on TopLayer around the top-left GND slot pad (6, 20) so any
+    # spurious circular disk of diameter max(w, h) = 4.0 mm would visibly bleed into empty space.
+    top_bay_hole = _rect(2.0, 17.0, 10.0, 23.0)
+    board.polygons = [
+        CopperPolygon("GND", "TopLayer", _rect(0.0, 0.0, 40.0, 24.0), holes_mm=(top_bay_hole,)),
+        CopperPolygon("GND", "Inner1_GND", _rect(0.0, 0.0, 40.0, 24.0)),
+        CopperPolygon("GND", "BottomLayer", _rect(0.0, 0.0, 40.0, 24.0)),
+        CopperPolygon("+3V3", "Inner2_PWR", _rect(0.0, 0.0, 40.0, 24.0)),
+    ]
+
+    # 1. Plated GND horizontal oblong slot pad at (6.0, 20.0): pad 4.0 x 1.8 mm, slot 2.8 x 0.8 mm.
+    gnd_slot_pad_poly = CopperPolygon("GND", "Multi-Layer", _rect(4.0, 19.1, 8.0, 20.9))
+    gnd_slot_drill = _rect(4.6, 19.6, 7.4, 20.4)
+    board.pads.append(
+        Pad(
+            refdes="USB1",
+            pin="S1",
+            net="GND",
+            layer="Multi-Layer",
+            x_mm=6.0,
+            y_mm=20.0,
+            width_mm=4.0,
+            height_mm=1.8,
+            drill_mm=0.8,
+            plated=True,
+            copper_polygons=(gnd_slot_pad_poly,),
+            drill_outline_mm=gnd_slot_drill,
+        )
+    )
+    board.vias.append(
+        Via(
+            net="GND",
+            x_mm=6.0,
+            y_mm=20.0,
+            drill_mm=0.8,
+            pad_mm=4.0,
+            start_layer="TopLayer",
+            end_layer="BottomLayer",
+            is_tht_pad=True,
+        )
+    )
+
+    # 2. NPTH oblong mounting slot at (6.0, 4.0): drill 2.8 x 1.0 mm, unassigned net.
+    npth_slot_drill = _rect(4.6, 3.5, 7.4, 4.5)
+    board.pads.append(
+        Pad(
+            refdes="USB1",
+            pin="S2",
+            net="",
+            layer="Multi-Layer",
+            x_mm=6.0,
+            y_mm=4.0,
+            width_mm=2.8,
+            height_mm=1.0,
+            drill_mm=1.0,
+            plated=False,
+            drill_outline_mm=npth_slot_drill,
+        )
+    )
+
+    # 3. Foreign-net plated oblong slot at (20.0, 4.0): pad 4.0 x 1.4 mm, slot 3.0 x 0.8 mm.
+    board.nets["SHIELD"] = NetInfo("SHIELD")
+    shield_pad_poly = CopperPolygon("SHIELD", "Multi-Layer", _rect(18.0, 3.3, 22.0, 4.7))
+    shield_slot_drill = _rect(18.5, 3.6, 21.5, 4.4)
+    board.pads.append(
+        Pad(
+            refdes="USB1",
+            pin="S3",
+            net="SHIELD",
+            layer="Multi-Layer",
+            x_mm=20.0,
+            y_mm=4.0,
+            width_mm=4.0,
+            height_mm=1.4,
+            drill_mm=0.8,
+            plated=True,
+            copper_polygons=(shield_pad_poly,),
+            drill_outline_mm=shield_slot_drill,
+        )
+    )
+    board.vias.append(
+        Via(
+            net="SHIELD",
+            x_mm=20.0,
+            y_mm=4.0,
+            drill_mm=0.8,
+            pad_mm=4.0,
+            start_layer="TopLayer",
+            end_layer="BottomLayer",
+            is_tht_pad=True,
+        )
+    )
+
+    cfg = GndReturnScanConfig(
+        gnd_net="GND",
+        dx_mm=0.4,
+        n_points=5,
+        include_dc=True,
+        antipad_clearance_mm=0.1,
+    )
+    res = solve_gnd_return_noise_scan(board, cfg)
+    assert not res.field_snapshots["diagnostic_only"]
+    assert res.summary["z_dc_self_mohm"] is not None
+
+    grid = res.field_snapshots["grid"]
+    nx = grid["nx"]
+    ox, oy = grid["origin_mm"]
+    dx, dy = grid["dx_mm"], grid["dy_mm"]
+
+    def _is_active(layer_name: str, x_mm: float, y_mm: float) -> bool:
+        c = int(round((x_mm - ox) / dx - 0.5))
+        r = int(round((y_mm - oy) / dy - 0.5))
+        return (r * nx + c) in set(grid["cells"][layer_name])
+
+    # 1a. Milled slot interior of plated GND pad (6.0, 20.0) is carved out on ALL GND layers.
+    for lname in ("TopLayer", "Inner1_GND", "BottomLayer"):
+        assert not _is_active(lname, 6.0, 20.0), f"GND slot center still copper on {lname}"
+        assert not _is_active(lname, 5.2, 20.0), f"GND slot left interior still copper on {lname}"
+        assert not _is_active(lname, 6.8, 20.0), f"GND slot right interior still copper on {lname}"
+
+    # 1b. Copper annular ring of plated GND pad stays active on TopLayer, while spurious circular
+    # bleed at (6.0, 21.5) (inside r=2.0mm circle, outside y=20.9mm oblong pad) is absent.
+    assert _is_active("TopLayer", 4.3, 20.0)
+    assert _is_active("TopLayer", 7.7, 20.0)
+    assert not _is_active("TopLayer", 6.0, 21.5)
+    assert not _is_active("TopLayer", 6.0, 18.5)
+
+    # 1c. Plated barrel vertical stitching via segment at (6.0, 20.0) remains connected!
+    slot_vias = [
+        seg
+        for seg in grid["via_segments"]
+        if abs(seg["x_mm"] - 6.0) < 0.05 and abs(seg["y_mm"] - 20.0) < 0.05
+    ]
+    assert len(slot_vias) >= 2
+
+    # 2. NPTH oblong mounting slot at (6.0, 4.0) is carved out on all GND layers.
+    for lname in ("TopLayer", "Inner1_GND", "BottomLayer"):
+        assert not _is_active(lname, 6.0, 4.0), f"NPTH slot center still copper on {lname}"
+        assert not _is_active(lname, 5.0, 4.0), f"NPTH slot interior still copper on {lname}"
+
+    # 3. Foreign SHIELD slot at (20.0, 4.0): slot interior is carved out on all layers, while
+    # GND copper at (20.0, 5.4) (outside 1.4mm pad + 0.1mm clearance = 4.8mm, inside old 4.0mm
+    # circular antipad = 6.1mm!) is preserved on Inner1_GND and TopLayer.
+    for lname in ("TopLayer", "Inner1_GND", "BottomLayer"):
+        assert not _is_active(lname, 20.0, 4.0)
+    assert _is_active("Inner1_GND", 20.0, 5.4)
+    assert _is_active("TopLayer", 20.0, 5.4)

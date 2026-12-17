@@ -1,4 +1,14 @@
   async function handleCheckBridge() {
+    if ($('bridgeUrl') && typeof confirmAndApplyBridgeUrl === 'function') {
+      let res;
+      try {
+        res = await confirmAndApplyBridgeUrl($('bridgeUrl').value);
+      } catch (err) {
+        showErrorBanner(err, '引擎地址校验失败');
+        return;
+      }
+      if (!res || !res.accepted) return;
+    }
     await EngineController.retryNow();
     EngineController.open();
   }
@@ -23,6 +33,10 @@
     state.railScanReport = null;
     state.canvasPatchHitboxes = [];
     state.hoveredPatchId = null;
+    state.deferredSolve = null;
+    if (typeof PerformanceGuard !== 'undefined' && PerformanceGuard && typeof PerformanceGuard.clearDeferred === 'function') {
+      PerformanceGuard.clearDeferred();
+    }
     hideCanvasTooltip();
     state.boardDirty = false;
     updateDirtyUi();
@@ -87,11 +101,14 @@
         showBanner(state.workspaceError, 'warn', { detail: data.workspace_error_detail });
       }
 
+      if (typeof updateServerCacheInfo === 'function') {
+        updateServerCacheInfo(data);
+      }
       if (o.keepAnalysis) {
         // Silent token recovery: keep user's current rail, voltage, current, and requestGen intact
         state.boardDirty = false;
         updateDirtyUi();
-        setConnStatus(true, '已连接');
+        setConnStatus(true, '已连接', data);
         otaController.confirmTask();
         return data;
       }
@@ -155,8 +172,13 @@
       state.intentSource = 'draft';
       syncRailInputs();
       renderIntentDrawer();
-      loadIntentFromBridge({ silent: true });
-      setConnStatus(true, '已连接');
+      // Await intent load before auto-analyze so rail roles/currents stay deterministic and hit server cache.
+      try {
+        await loadIntentFromBridge({ silent: true });
+      } catch (_eIntent) {
+        // Optional intent file; proceed with drafted rail inputs
+      }
+      setConnStatus(true, '已连接', data);
 
       if (state.vcs && !state.vcs.boardPath && state.filename) {
         state.vcs.boardPath = state.filename;
@@ -168,9 +190,17 @@
 
       if (!o.silent && !state.workspaceError) {
         const unchangedNote = prevGeom && prevGeom === state.geometryHash ? '（板卡几何未变化，可复用历史检查缓存）' : '';
-        const actionNote = o.autoAnalyze
-          ? '，正在自动运行默认电源轨检查…'
-          : '。请核对电压与电流后点击「同步并检查」。';
+        const isLargeAuto = Boolean(
+          o.autoAnalyze &&
+          typeof PerformanceGuard !== 'undefined' &&
+          PerformanceGuard &&
+          PerformanceGuard.assessLargeProject().isLarge
+        );
+        const actionNote = isLargeAuto
+          ? '（检测到大型工程，等待确认开启性能模式或暂缓求解）'
+          : (o.autoAnalyze
+              ? '，正在自动运行默认电源轨检查…'
+              : '。请核对电压与电流后点击「同步并检查」。');
         showBanner(
           '已自动加载 PCB：' + state.filename + '，默认选中电源网络「' + sel.value + '」' + unchangedNote + actionNote,
           'ok'
@@ -184,7 +214,7 @@
         if (!defaultRailObj || defaultRailObj.analyzable !== false) {
           setTimeout(() => {
             if (state.boardToken === data.board_token && !state.txRunning && state.activeBusyTasks === 0) {
-              handleAnalyze({ forceRefresh: false });
+              handleAnalyze({ forceRefresh: false, triggerSource: 'auto' });
             }
           }, 0);
         }
@@ -284,8 +314,8 @@
     const o = opts && typeof opts === 'object' ? opts : {};
     if (state.txRunning) return null;
     if (!state.connected && !o.silent) {
-      showBanner('本地后端未连接，需先启动后端后再同步 PCB。', 'warn', {
-        actionLabel: '打开后端状态',
+      showBanner('求解器引擎未连接，请先启动服务或检查求解器引擎端口后再同步 PCB。', 'warn', {
+        actionLabel: '打开引擎状态',
         onAction: () => EngineController.open(),
       });
       return null;
