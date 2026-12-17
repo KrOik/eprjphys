@@ -7,7 +7,48 @@
     const PERF_BUDGET_RATIO = 0.95;
     const PERF_MIN_TIMEOUT_MS = 300000;
 
-    let pendingDialog = null; // { resolve, triggerSource, cleanup }
+    const PROJECT_PREFS = 'eprjphys_perf_projects_v1';
+    const MAX_PROJECTS = 32;
+    let sessionPrefs = null;
+    let pendingDialog = null;
+
+    function projectKey() {
+      // inspect can fall back to the transient board token. Never remember that token,
+      // a filename, or an unrelated editor tab when a local file is loaded.
+      const geom = state.geometryHash;
+      if (geom && geom !== state.boardToken) return 'geom:' + geom;
+      const doc = state.loadedDocumentUuid || state.loadedBoardIdentity?.documentUuid ||
+        (state.loadedBoardIdentity === undefined && state.documentUuid);
+      return doc ? 'doc:' + doc : '';
+    }
+
+    function readProjectPrefs() {
+      if (sessionPrefs) return sessionPrefs;
+      try {
+        const ids = JSON.parse(window.localStorage.getItem(PROJECT_PREFS) || '[]');
+        if (Array.isArray(ids)) return ids.filter(id => typeof id === 'string').slice(-MAX_PROJECTS);
+      } catch (_) { /* Storage can be blocked in a sandboxed WebView. */ }
+      return [];
+    }
+
+    function setProjectPreference(key, enabled) {
+      if (!key) return;
+      const ids = readProjectPrefs().filter(id => id !== key);
+      if (enabled) ids.push(key);
+      const recent = ids.slice(-MAX_PROJECTS);
+      try {
+        window.localStorage.setItem(PROJECT_PREFS, JSON.stringify(recent));
+        sessionPrefs = null;
+      } catch (_) {
+        sessionPrefs = recent;
+      }
+    }
+
+    function prefersPerformance(assessment) {
+      if (state.perfModeEnabled) return true;
+      const key = assessment.isLarge && projectKey();
+      return Boolean(key && readProjectPrefs().includes(key));
+    }
 
     function finitePos(val) {
       const n = Number(val);
@@ -15,6 +56,8 @@
     }
 
     function finiteNonNeg(val) {
+      // Missing assessment fields are not zero; allow the local count fallback.
+      if (val == null || val === '') return null;
       const n = Number(val);
       return Number.isFinite(n) && n >= 0 ? n : null;
     }
@@ -205,6 +248,21 @@
         };
         return;
       }
+      if (prefersPerformance(assessLargeProject())) {
+        const key = projectKey();
+        pill.style.display = 'inline-flex';
+        pill.className = 'pill eds-perf-status-pill is-perf-active';
+        pill.textContent = '性能模式 · 已记住';
+        pill.title = '点击取消此工程的性能模式偏好，下次求解时重新询问';
+        pill.disabled = false;
+        pill.onclick = () => {
+          if (key !== projectKey()) return;
+          setProjectPreference(key, false);
+          syncStatusPill();
+          showBanner('已取消此工程的性能模式偏好，下次求解时会重新询问。', 'info');
+        };
+        return;
+      }
       pill.style.display = 'none';
       pill.className = 'pill eds-perf-status-pill';
       pill.textContent = '';
@@ -240,7 +298,8 @@
     function renderDialogContent(taskLabel, assessment) {
       const descEl = $('edsPerfConfirmDesc');
       if (descEl) {
-        descEl.textContent = '即将执行「' + taskLabel + '」。检测到当前 PCB 属于大型工程，请选择开启性能模式或暂缓本次求解：';
+        descEl.textContent = '即将执行「' + taskLabel + '」。检测到大型工程，请选择开启性能模式或暂缓本次求解。' +
+          (projectKey() ? '开启后将记住此工程的选择，可点击状态栏的性能模式取消记忆。' : '');
       }
       const gridEl = $('edsPerfMetricsGrid');
       if (gridEl) {
@@ -301,8 +360,12 @@
       const triggerSource = o.triggerSource === 'auto' ? 'auto' : 'manual';
       const onResume = typeof o.onResume === 'function' ? o.onResume : null;
       const assessment = assessLargeProject(o.dxMm);
+      const key = projectKey();
+      const boardToken = state.boardToken;
+      const isCurrent = () => boardToken === state.boardToken && key === projectKey();
+      if (pendingDialog && !pendingDialog.isCurrent()) pendingDialog.supersede();
 
-      if (state.perfModeEnabled) {
+      if (prefersPerformance(assessment)) {
         clearDeferred();
         return Promise.resolve({
           allowed: true,
@@ -336,16 +399,7 @@
           });
         }
         // User explicitly triggered a new solve while an existing confirmation modal was open.
-        const prev = pendingDialog;
-        pendingDialog = null;
-        prev.cleanup();
-        prev.resolve({
-          allowed: false,
-          deferred: true,
-          superseded: true,
-          performanceMode: false,
-          assessment,
-        });
+        pendingDialog.supersede();
       }
 
       const dlg = $('edsPerfConfirmDialog');
@@ -371,12 +425,15 @@
           if (settled) return;
           settled = true;
           cleanup();
-          if (pendingDialog && pendingDialog.resolve === resolve) {
-            pendingDialog = null;
+          pendingDialog = null;
+          if (!isCurrent() || decision.superseded) {
+            resolve({ allowed: false, deferred: true, superseded: true, performanceMode: false, assessment });
+            return;
           }
           if (decision.allowed) {
+            setProjectPreference(key, true);
             clearDeferred();
-          } else if (!decision.superseded) {
+          } else {
             recordDefer(taskLabel, onResume);
           }
           resolve(decision);
@@ -419,7 +476,7 @@
           }
         };
 
-        pendingDialog = { resolve, triggerSource, cleanup };
+        pendingDialog = { isCurrent, supersede: () => finish({ superseded: true }) };
         btnConfirm.addEventListener('click', onConfirmClick);
         btnDefer.addEventListener('click', onDeferClick);
         if (btnClose) btnClose.addEventListener('click', onDeferClick);
@@ -494,6 +551,7 @@
       PERF_BUDGET_RATIO,
       PERF_MIN_TIMEOUT_MS,
       assessLargeProject,
+      prefersPerformance,
       confirmBeforeSolve,
       beginPerfTask,
       applyPayload,

@@ -1,0 +1,376 @@
+"""Persistent bridge results: real loopback requests, vault lifetimes and audit round trips."""
+
+from __future__ import annotations
+
+import base64
+import os
+import threading
+import time
+from contextlib import contextmanager
+from dataclasses import asdict
+from pathlib import Path
+
+import pytest
+
+from eprjphys.core.telemetry import reset_default_tracker
+from eprjphys.core.vault_crypto import (
+    current_vault_key,
+    is_sealed_bytes,
+    process_vault_key,
+    vault_key_scope,
+)
+from eprjphys.core.watermark import verify_structured_dict
+from eprjphys.demo import demo_board_bytes
+from eprjphys.server import board_studies
+from eprjphys.server import http_bridge as bridge
+from eprjphys.solvers.return_path import (
+    BoardReturnPathCrossing,
+    BoardReturnPathReport,
+    ReturnPathCheckResult,
+    ReturnPathIssueKind,
+    SplitCrossing,
+)
+from test_vcs_bridge import _post_json
+
+_HEADER = "X-EprjPhys-Vault-Key"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_user(tmp_path, monkeypatch):
+    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspaces"))
+    monkeypatch.setenv("EPRJPHYS_LOCAL_VAULT_KEY_PATH", str(tmp_path / "keys" / "local.key"))
+    monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
+    monkeypatch.delenv("EPRJPHYS_CACHE_TTL_HOURS", raising=False)
+    reset_default_tracker()
+    yield
+    reset_default_tracker()
+
+
+@contextmanager
+def _bridge(root: Path):
+    server = bridge.create_bridge_server(host="127.0.0.1", port=0, cache_dir=root, quiet=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+    thread.start()
+
+    def request(route, data, *, key=None, expected=200):
+        status, _, result = _post_json(
+            f"http://127.0.0.1:{server.port}",
+            "/api/v1/" + route,
+            data,
+            headers={_HEADER: key} if key is not None else {},
+        )
+        assert status == expected, (route, status, result.get("error"))
+        return result
+
+    try:
+        yield server, request
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+
+def _inspect(request, key=None):
+    return request(
+        "inspect",
+        {
+            "filename": "cache-example.epro2",
+            "content_base64": base64.b64encode(demo_board_bytes()).decode(),
+        },
+        key=key,
+    )
+
+
+def _audits(server):
+    return server.return_path_cache, server.impedance_cache, server.layout_audit_cache
+
+
+def test_reopen_both_phases_and_reuse_board_audits_for_other_rail(tmp_path, monkeypatch):
+    root = tmp_path / "disk"
+    with _bridge(root) as (server, request):
+        inspected = _inspect(request)
+        rails = [r["net"] for r in inspected["rails"] if r.get("analyzable")]
+        token = inspected["board_token"]
+        common = dict(
+            board_token=token, net=rails[0], dx_mm=1.0, performance_mode=True, use_cache=True
+        )
+        p1 = request("analyze", dict(common, skip_board_audits=True))
+        p2 = request("analyze", dict(common, skip_board_audits=False))
+        assert p1["summary"]["board_audits_deferred"] is True
+        assert p2["summary"].get("board_audits_deferred") is None
+        assert p1["cache"]["cache_key"] != p2["cache"]["cache_key"]
+        assert not p1["cache"]["hit"] and not p2["cache"]["hit"]
+        assert all(c.stats()["entries"] == 1 for c in _audits(server))
+
+    files = list(root.rglob("*.enc"))
+    assert len(files) == 5 and len(list(root.glob("*.enc"))) == 2
+    assert not list(root.rglob("*.tmp*"))
+    for path in files:
+        data = path.read_bytes()
+        assert is_sealed_bytes(data) and token.encode() not in data
+        assert inspected["geometry_hash"] not in str(path)
+        assert b"cache-example" not in data
+
+    def should_not_run(*args, **kwargs):
+        pytest.fail("board audit recomputed instead of using the per-board disk cache")
+
+    for name in (
+        "scan_board_return_paths",
+        "scan_board_impedance",
+        "_run_layout_audit_with_overrides",
+    ):
+        monkeypatch.setattr(bridge, name, should_not_run)
+
+    with _bridge(root) as (server, request):
+        reopened = _inspect(request)
+        assert reopened["board_token"] == token
+        for deferred, old in ((True, p1), (False, p2)):
+            fresh = request("analyze", dict(common, skip_board_audits=deferred))
+            assert fresh["cache"]["source"] == "disk" and fresh["cache"]["hit"]
+            assert verify_structured_dict(fresh).surface == "ext_ui"
+            for name in ("heatmaps", "impedance", "layout_audit", "return_path_violations"):
+                assert fresh[name] == old[name]
+            assert fresh["summary"].get("board_audits_deferred", False) is deferred
+        repeated = request("analyze", dict(common, skip_board_audits=False))
+        assert repeated["cache"]["source"] == "memory"
+        other = request("analyze", dict(common, net=rails[1]))
+        assert not other["cache"]["hit"]
+        assert all(c.stats()["disk_hits"] == 1 for c in _audits(server))
+        assert other["impedance"] == p2["impedance"]
+        assert other["layout_audit"] == p2["layout_audit"]
+        cleared = request("cache/clear", {"board_token": token})
+        assert cleared["cleared_analyses"] == 3
+        for name in ("cleared_return_paths", "cleared_impedance", "cleared_layout_audits"):
+            assert cleared[name] == 1
+        assert not list(root.rglob("*.enc"))
+
+
+def test_header_isolation_and_clear_survive_restart(tmp_path):
+    a, b = "78" * 32, "87" * 32
+    root = tmp_path / "cache"
+    with _bridge(root) as (_, request):
+        local = _inspect(request)
+        other = _inspect(request, a)
+        assert local["board_token"] != other["board_token"]
+        assert local["geometry_hash"] == other["geometry_hash"]
+        for board, key in ((local, None), (other, a)):
+            result = request("analyze", {"board_token": board["board_token"], "dx_mm": 1}, key=key)
+            assert not result["cache"]["hit"]
+        request("analyze", {"board_token": other["board_token"]}, key=b, expected=403)
+        request("analyze", {"board_token": local["board_token"]}, key=a, expected=403)
+        request("cache/clear", {"geometry_hash": local["geometry_hash"]})
+    assert len(list(root.rglob("*.enc"))) == 4
+    with _bridge(root) as (server, request):
+        explicit = _inspect(request, a)
+        assert explicit["board_token"] == other["board_token"]
+        assert (
+            request("analyze", {"board_token": explicit["board_token"], "dx_mm": 1}, key=a)[
+                "cache"
+            ]["source"]
+            == "disk"
+        )
+        mine = _inspect(request)
+        result = request("analyze", {"board_token": mine["board_token"], "dx_mm": 1})
+        assert result["cache"]["source"] == "computed"
+        assert all(c.stats()["disk_hits"] == 0 for c in _audits(server))
+        request("cache/clear", {}, key=a)
+        assert (
+            request("analyze", {"board_token": mine["board_token"], "dx_mm": 1})["cache"]["source"]
+            == "memory"
+        )
+
+
+@pytest.mark.parametrize("local", [True, False])
+@pytest.mark.parametrize("override", [None, "1.5", "0", "-1", "nan"])
+def test_bind_policy_and_ttl(tmp_path, monkeypatch, local, override):
+    # Do not open a non-loopback listener just to check the wildcard policy.
+    bind = bridge.ThreadingHTTPServer.server_bind
+
+    def bind_only_on_localhost(self):
+        self.server_address = ("127.0.0.1", 0)
+        bind(self)
+
+    monkeypatch.setattr(bridge.ThreadingHTTPServer, "server_bind", bind_only_on_localhost)
+    if override is not None:
+        monkeypatch.setenv("EPRJPHYS_CACHE_TTL_HOURS", override)
+    expected = (720 if local else 24) * 3600
+    if override in ("1.5", "0"):
+        expected = float(override) * 3600
+    original = current_vault_key()
+    server = bridge.create_bridge_server(
+        host="localhost" if local else "0.0.0.0", port=0, cache_dir=tmp_path / "disk", quiet=True
+    )
+    try:
+        assert server.is_loopback_bound is local
+        assert server.cache_ttl_seconds == expected
+        assert all(c._ttl == expected for c in (server.analysis_cache, *_audits(server)))
+        key_path = tmp_path / "keys" / "local.key"
+        assert key_path.is_file() is local
+        if local:
+            assert server.ephemeral_vault_key == key_path.read_bytes() != process_vault_key()
+        else:
+            assert server.ephemeral_vault_key == process_vault_key()
+    finally:
+        server.server_close()
+    assert current_vault_key() is original
+
+
+def test_embedded_explicit_scope_is_not_overridden(tmp_path):
+    explicit = bytes(range(32))
+    with vault_key_scope(explicit), _bridge(tmp_path) as (server, _):
+        assert current_vault_key() is explicit
+        assert server.ephemeral_vault_key != explicit
+
+
+def test_creator_scope_restored_when_serving_thread_closes_socket(tmp_path):
+    original = current_vault_key()
+    server = bridge.create_bridge_server(host="127.0.0.1", port=0, quiet=True, cache_dir=tmp_path)
+
+    def serve():
+        try:
+            server.serve_forever(poll_interval=0.02)
+        finally:
+            server.server_close()
+
+    thread = threading.Thread(target=serve)
+    thread.start()
+    try:
+        assert current_vault_key() == server.ephemeral_vault_key
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+    assert not thread.is_alive()
+    assert current_vault_key() is original
+
+
+def test_expiry_in_both_tiers_does_not_touch_other_vault(tmp_path, monkeypatch):
+    key = "ab" * 32
+    cache = bridge.AnalysisCache(cache_dir=tmp_path, ttl_seconds=60)
+    entry = {"schema_version": bridge.CACHE_SCHEMA_VERSION, "cache_key": key, "payload": {}}
+    a, b = bytes(range(32)), bytes(reversed(range(32)))
+    # Keep the fake clock in sync with filesystem mtimes. If we moved it into
+    # the future, even B's newly written file would appear stale on arrival.
+    now = time.time() - 61
+    monkeypatch.setattr(bridge.time, "time", lambda: now)
+    with vault_key_scope(a):
+        cache.put(key, entry)
+        assert cache.get(key)[1] == "memory"
+        (first_path,) = tmp_path.glob("*.enc")
+        os.utime(first_path, (now, now))
+    now += 61
+    with vault_key_scope(b):
+        cache.put(key, entry)
+        assert len(list(tmp_path.glob("*.enc"))) == 2
+    with vault_key_scope(a):
+        assert cache.get(key)[0] is None
+        assert not first_path.exists()
+    with vault_key_scope(b):
+        assert cache.get(key)[1] == "memory"
+
+
+def test_audit_codec_and_clear_include_performance_suffixed_key(tmp_path):
+    points = (1.0, 2.0), (4.0, 5.0)
+    split = SplitCrossing(*points, 4.2, points[0])
+    trace = ReturnPathCheckResult("CLK", "T", "B", 5.0, 4.2, 0.16, [split])
+    crossing = BoardReturnPathCrossing(
+        "CLK",
+        "T",
+        "B",
+        ReturnPathIssueKind.LAYER_TRANSITION,
+        *points,
+        4.2,
+        0.1,
+        5.0,
+        points[0],
+        reference_layers_checked=("B",),
+        field_result={"before": {"peak": 3.14}},
+        end_ref_layer="L2",
+        candidate_drill_mm=0.2,
+        candidate_pad_mm=0.45,
+    )
+    report = BoardReturnPathReport(
+        "board", ["CLK"], [trace], [crossing], [crossing], {"T": ("B",)}, via_audit=object()
+    )
+    cache = bridge._ReturnPathCache(cache_dir=tmp_path)
+    for key in ("abc", "abc:perf", "def:perf"):
+        cache.put(key, report)
+    assert cache.flush()
+    reopened = bridge._ReturnPathCache(cache_dir=tmp_path)
+    loaded = reopened.get("abc:perf")
+    assert loaded == report and asdict(loaded) == asdict(report)
+    assert loaded.crossings[0].kind is ReturnPathIssueKind.LAYER_TRANSITION
+    assert loaded.via_audit is None
+    assert reopened.stats()["disk_hits"] == 1
+    loaded.crossings[0].field_result.clear()
+    assert reopened.get("abc:perf").crossings[0].field_result
+    assert reopened.clear("abc") == 2
+    assert reopened.get("abc:perf") is None
+    assert reopened.get("def:perf") == report
+
+
+def test_saved_intent_is_scoped_by_vault_not_just_the_document():
+    cache = bridge.BoardCache()
+    with vault_key_scope(bytes(range(32))):
+        intent = bridge.PowerIntent()
+        cache.remember_saved_intent("one-document", intent, {"power": {"v": 5}}, "intent-a")
+        with vault_key_scope(bytes(reversed(range(32)))):
+            assert cache.get_saved_intent("one-document") is None
+            cache.remember_saved_intent("one-document", bridge.PowerIntent(), {}, "intent-b")
+            cache.clear()
+            assert cache.get_saved_intent("one-document") is None
+        assert cache.get_saved_intent("one-document") == (intent, {"power": {"v": 5}}, "intent-a")
+
+
+def test_clear_waits_for_deferred_write_and_zero_disables_reuse(tmp_path):
+    key = "cb" * 32
+    record = {
+        "schema_version": bridge.CACHE_SCHEMA_VERSION,
+        "cache_key": key,
+        "geometry_hash": "board-a",
+        "payload": {"summary": {"board_audits_deferred": True}, "performance_mode": True},
+    }
+    cache = bridge.AnalysisCache(cache_dir=tmp_path)
+    cache.put(key, record)
+    assert cache.clear(geometry_hash="board-a") == 1
+    assert cache.flush() and not list(tmp_path.glob("*.enc"))
+    assert bridge.AnalysisCache(cache_dir=tmp_path).get(key)[0] is None
+    disabled = bridge.AnalysisCache(cache_dir=tmp_path, ttl_seconds=0)
+    disabled.put(key, record)
+    assert disabled.get(key)[0] is None
+    assert not list(tmp_path.glob("*.enc"))
+
+
+def test_optional_study_gnd_and_clear_contract(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setenv("EPRJPHYS_CACHE_TTL_HOURS", "2.5")
+
+    def study(*args, cache_dir, ttl_seconds, force_refresh):
+        calls.append(("study", cache_dir, ttl_seconds, force_refresh))
+        return {"ok": True}
+
+    def gnd(*args, cache_dir, ttl_seconds, force_refresh, **kwargs):
+        calls.append(("gnd", cache_dir, ttl_seconds, force_refresh))
+        return {"ok": True}
+
+    def clear(geometry_hash, *, cache_dir):
+        calls.append(("clear", cache_dir, geometry_hash))
+
+    monkeypatch.setattr(board_studies, "study_payload", study)
+    monkeypatch.setattr(board_studies, "clear_board_study_cache", clear, raising=False)
+    monkeypatch.setattr(bridge, "run_gnd_noise_scan", gnd)
+    monkeypatch.setattr(bridge, "clear_gnd_scan_cache", clear)
+    root = tmp_path / "disk"
+    with _bridge(root) as (_, request):
+        board = _inspect(request)
+        req = {"board_token": board["board_token"], "force_refresh": True}
+        request("board/readiness", req)
+        request("gnd-return/scan", {**req, "dx_mm": 2.0, "n_points": 7})
+        request("cache/clear", {"board_token": board["board_token"]})
+    assert calls == [
+        ("study", root, 9000, True),
+        ("gnd", root, 9000, True),
+        ("clear", root, board["geometry_hash"]),
+        ("clear", root, board["geometry_hash"]),
+    ]

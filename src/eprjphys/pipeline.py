@@ -85,6 +85,7 @@ from eprjphys.core.payload import (
     PREC_TEMP_C,
     PREC_V,
     PREC_W,
+    canonical_digest,
     compact_value,
     crossing_sort_key,
     dumps_canonical,
@@ -134,6 +135,7 @@ from eprjphys.report.html_report import (
     render_interactive_html_report,
     write_interactive_html_report,
 )
+from eprjphys.result_cache import DEFAULT_CACHE_DIR, ResultCachePool
 from eprjphys.solvers.analytical import trace_ir_drop_and_power
 from eprjphys.solvers.benchmark_reference import (
     evaluate_calibration_suite,
@@ -5223,9 +5225,7 @@ def run_patch(
     return result
 
 
-_GND_RETURN_CACHE_LOCK = threading.Lock()
-_GND_RETURN_SCAN_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
-_GND_RETURN_CACHE_MAX = 24
+_GND_RETURN_SCAN_CACHE = ResultCachePool("gnd_return", max_entries=24, schema_version=1)
 
 
 def _resolve_file_intent(
@@ -5325,12 +5325,32 @@ def run_hydrate(inputs, output=None, *, intent_path=None, trust_imported=False):
     return seal_structured_dict(dict(ok=True, intent=intent.to_compact_dict()), build_payload())
 
 
-def clear_gnd_scan_cache(geometry_hash: str | None = None) -> None:
-    """Drop field snapshots as well as the bridge's cached native AC mesh."""
-    with _GND_RETURN_CACHE_LOCK:
-        for key in list(_GND_RETURN_SCAN_CACHE):
-            if geometry_hash is None or key.startswith(geometry_hash + ":"):
-                del _GND_RETURN_SCAN_CACHE[key]
+def solver_cache_inputs(board: BoardGeometry) -> dict[str, Any]:
+    """Solver inputs omitted or rounded by the shared copper geometry hash."""
+    return {
+        # Keep electrical assembly metadata but not drawing graphics or 3D models.
+        "components": [
+            (
+                c.refdes, c.layer, c.x_mm, c.y_mm, c.angle_deg, c.value, c.part_class,
+                c.footprint, c.footprint_name, c.dnp, c.attributes, c.pin_functions, c.pin_types,
+            )
+            for c in board.components
+        ],
+        # Equal diameter does not imply equal copper removal for milled slots.
+        "drills": [
+            (p.refdes, p.pin, p.layer, p.net, p.drill_outline_mm)
+            for p in board.pads if p.drill_outline_mm
+        ],
+        "design_rules": board.design_rules,
+        "stackup": board.stackup,
+    }
+
+
+def clear_gnd_scan_cache(
+    geometry_hash: str | None = None, *, cache_dir: Path | str | None = DEFAULT_CACHE_DIR
+) -> int:
+    """Invalidate this vault's GND fields on both tiers, including after a restart."""
+    return _GND_RETURN_SCAN_CACHE.invalidate(geometry_hash, cache_dir=cache_dir)
 
 
 def run_gnd_noise_scan(
@@ -5342,11 +5362,13 @@ def run_gnd_noise_scan(
     intent_path: Path | str | None = None,
     pinout: Any = None,
     force_refresh: bool = False,
+    cache_dir: Path | str | None = DEFAULT_CACHE_DIR,
+    ttl_seconds: float | None = None,
     out_json: Path | None = None,
     pretty: bool = False,
     surface: str = "cli",
 ) -> dict[str, Any]:
-    """Run 2.5D copper GND return-current & noise coupling scan with LRU caching."""
+    """Scan GND return current with a vault-scoped LRU and optional EPV1 storage."""
     from eprjphys.core.watermark import build_payload, seal_structured_dict
 
     if (
@@ -5376,87 +5398,41 @@ def run_gnd_noise_scan(
             lattice = (
                 discretization.bounds_mm, discretization.dx_mm, discretization.use_cut_cells
             )
-    cfg_fingerprint = hashlib.sha256(
-        dumps_canonical(
-            {
-                # Geometry alone cannot distinguish assembly variants, package
-                # models, changed bias curves or the clearance used for fanout.
-                "components": [
-                    (c.refdes, c.value, c.footprint, c.footprint_name, c.dnp, c.attributes)
-                    for c in board.components
-                ],
-                "clearance": getattr(board.design_rules, "min_clearance_mm", None),
-                "intent": eff_intent,
-                "pinout": pinout,
-                "gnd_net": scan_cfg.gnd_net,
-                "lattice": lattice,
-                "sweep_cpu_threads": budget.cpu_threads if budget else None,
-                "f_min_hz": scan_cfg.f_min_hz,
-                "f_max_hz": scan_cfg.f_max_hz,
-                "n_points": scan_cfg.n_points,
-                "include_dc": scan_cfg.include_dc,
-                "dx_mm": scan_cfg.dx_mm,
-                "ambient_temp_c": scan_cfg.ambient_temp_c,
-                "include_skin_effect": scan_cfg.include_skin_effect,
-                "include_inductance": scan_cfg.include_inductance,
-                "include_plane_capacitance": scan_cfg.include_plane_capacitance,
-                "include_decaps": scan_cfg.include_decaps,
-                "include_trace_mutual": scan_cfg.include_trace_mutual,
-                "subtract_foreign_via_antipads": scan_cfg.subtract_foreign_via_antipads,
-                "antipad_clearance_mm": scan_cfg.antipad_clearance_mm,
-                "default_board_thickness_mm": scan_cfg.default_board_thickness_mm,
-                "max_ac_cells": scan_cfg.max_ac_cells,
-                "sweep_solver": scan_cfg.sweep_solver,
-                "max_refinement_points": scan_cfg.max_refinement_points,
-                "cursor_freq_hz": scan_cfg.cursor_freq_hz,
-                "aggressors": (
-                    [a.to_dict() for a in scan_cfg.aggressors]
-                    if scan_cfg.aggressors is not None
-                    else None
-                ),
-                "victims": (
-                    [v.to_dict() for v in scan_cfg.victims]
-                    if scan_cfg.victims is not None
-                    else None
-                ),
-                "decaps": (
-                    list(scan_cfg.decaps)
-                    if scan_cfg.decaps is not None
-                    else None
-                ),
-                "reference_point": list(scan_cfg.reference_point)
-                if scan_cfg.reference_point is not None
-                else None,
-            }
-        ).encode("utf-8")
-    ).hexdigest()[:16]
-    cache_key = f"{geom_hash}:{cfg_fingerprint}"
+    # Hash the complete dataclass, not the rounded display fields of each
+    # port. Also distinguish BOM/derating changes that do not move copper.
+    cfg_fingerprint = canonical_digest(
+        {
+            "config": scan_cfg,
+            "board_inputs": solver_cache_inputs(board),
+            "intent": eff_intent,
+            "pinout": pinout,
+            "lattice": lattice,
+            "sweep_cpu_threads": budget.cpu_threads if budget else None,
+        },
+        length=64,
+    )
+    cache_key = canonical_digest(
+        [_GND_RETURN_SCAN_CACHE.schema_version, geom_hash, cfg_fingerprint], length=64
+    )
 
-    cached_hit = False
-    payload: dict[str, Any] | None = None
-    if not force_refresh:
-        with _GND_RETURN_CACHE_LOCK:
-            hit = _GND_RETURN_SCAN_CACHE.get(cache_key)
-            if hit is not None:
-                _GND_RETURN_SCAN_CACHE.move_to_end(cache_key)
-                payload = dict(hit)
-                cached_hit = True
-
-    if payload is None:
+    def solve() -> dict[str, Any]:
         result: GndReturnScanResult = solve_gnd_return_noise_scan(
             board, scan_cfg, intent=eff_intent, pinout=pinout, discretization=discretization
         )
-        payload = result.to_dict()
-        payload["geometry_hash"] = geom_hash
-        with _GND_RETURN_CACHE_LOCK:
-            _GND_RETURN_SCAN_CACHE[cache_key] = dict(payload)
-            _GND_RETURN_SCAN_CACHE.move_to_end(cache_key)
-            while len(_GND_RETURN_SCAN_CACHE) > _GND_RETURN_CACHE_MAX:
-                _GND_RETURN_SCAN_CACHE.popitem(last=False)
+        field = result.to_dict()
+        field.pop("board_name", None)
+        return field
 
-    # A cached field solution must never reuse another surface's watermark.
+    payload, source = _GND_RETURN_SCAN_CACHE.get_or_compute(
+        cache_key, geom_hash, solve, force_refresh=force_refresh,
+        cache_dir=cache_dir, ttl_seconds=ttl_seconds,
+    )
+    # Neither paths, parser warnings nor the surface seal belong to the shared field.
     payload = seal_structured_dict(payload, build_payload(surface=surface))
-    payload["cache_hit"] = cached_hit
+    payload.update(
+        geometry_hash=geom_hash, board_name=board.name,
+        cache_hit=source != "computed", cache_source=source,
+    )
     if board.parse_warnings:
         payload["parse_warnings"] = list(board.parse_warnings)
 
@@ -5483,6 +5459,7 @@ __all__ = [
     "build_before_after_comparison",
     "build_html_report_data",
     "bundle_to_compact_dict",
+    "clear_gnd_scan_cache",
     "comparison_to_dict",
     "compute_geometry_hash",
     "generate_patches_for_bundle",
@@ -5513,6 +5490,7 @@ __all__ = [
     "run_what_if",
     "save_intent",
     "scan_all_rails",
+    "solver_cache_inputs",
 ]
 def _stitch_metrics(board, surface, event, started, steps=()):
     from time import perf_counter

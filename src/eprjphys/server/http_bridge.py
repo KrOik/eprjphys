@@ -38,6 +38,7 @@ import pickle
 import queue
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -295,7 +296,9 @@ from eprjphys.solvers.plugin_contract import board_geometry_to_dict
 from eprjphys.solvers.return_path import (
     BoardReturnPathCrossing,
     BoardReturnPathReport,
+    ReturnPathCheckResult,
     ReturnPathIssueKind,
+    SplitCrossing,
     scan_board_return_paths,
 )
 from eprjphys.solvers.thermal_25d import (
@@ -626,6 +629,18 @@ class CachedBoardEntry:
         default_factory=OrderedDict, repr=False
     )
     _rail_cache_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _rail_epoch: float = field(default_factory=time.monotonic, repr=False)
+
+    def expire_rail_results(self, ttl: float) -> None:
+        # Bound the lifetime of in-process intermediate results as well; a
+        # freshly missed AnalysisCache must not serve expired rail sub-solves.
+        with self._rail_cache_lock:
+            now = time.monotonic()
+            if now - self._rail_epoch >= ttl:
+                self.rail_solves.clear()
+                self.impedance_summary_cache.clear()
+                self.rp_violations_cache.clear()
+                self._rail_epoch = now
 
     _net_layer_profiles: dict[str, NetLayerProfile] | None = field(
         default=None, init=False, repr=False
@@ -706,7 +721,7 @@ class BoardCache:
         self._lock = threading.Lock()
         self._entries: OrderedDict[str, CachedBoardEntry] = OrderedDict()
         self._saved_intents: dict[
-            str, tuple[PowerIntent, dict[str, dict[str, Any]], str | None]
+            tuple[str, str], tuple[PowerIntent, dict[str, dict[str, Any]], str | None]
         ] = {}
 
     def remember_saved_intent(
@@ -720,7 +735,11 @@ class BoardCache:
             return
         copied_extra = {str(k): dict(v) for k, v in (extra_rail_fields or {}).items()}
         with self._lock:
-            self._saved_intents[seed] = (intent, copied_extra, intent_path)
+            self._saved_intents[(vault_key_fingerprint(), seed)] = (
+                intent,
+                copied_extra,
+                intent_path,
+            )
 
     def get_saved_intent(
         self, seed: str | None
@@ -728,7 +747,7 @@ class BoardCache:
         if not seed:
             return None
         with self._lock:
-            saved = self._saved_intents.get(seed)
+            saved = self._saved_intents.get((vault_key_fingerprint(), seed))
             if saved is None:
                 return None
             return saved[0], {k: dict(v) for k, v in saved[1].items()}, saved[2]
@@ -772,7 +791,10 @@ class BoardCache:
                 ):
                     removed.append(self._entries.pop(tok))
             if board_token is None and geometry_hash is None:
-                self._saved_intents.clear()
+                owner = vault_key_fingerprint()
+                for key in list(self._saved_intents):
+                    if key[0] == owner:
+                        del self._saved_intents[key]
         for entry in removed:
             entry.clear_operators()
         return len(removed)
@@ -782,78 +804,113 @@ class BoardCache:
             return len(self._entries)
 
 
-class _ReturnPathCache:
-    """Thread-safe LRU cache of board-wide return-path reports keyed by `geometry_hash`."""
+class _AuditCache:
+    """Store only solver data, never Python objects, spatial indexes or executable pickles."""
 
-    def __init__(self, max_entries: int = 16) -> None:
-        self._max_entries = max(1, int(max_entries))
-        self._lock = threading.Lock()
-        self._entries: OrderedDict[str, BoardReturnPathReport] = OrderedDict()
+    _namespace: str
+    _capacity = 16
+
+    def __init__(
+        self,
+        max_entries: int | None = None,
+        *,
+        cache_dir: Path | str | None = None,
+        ttl_seconds: float | None = None,
+    ) -> None:
+        self._ttl = resolve_cache_ttl_seconds(True) if ttl_seconds is None else float(ttl_seconds)
+        self._cache = SolverDiskCache(
+            self._namespace,
+            max_entries=self._capacity if max_entries is None else max(1, int(max_entries)),
+            cache_dir=cache_dir,
+            ttl_seconds=self._ttl,
+            schema_version=CACHE_SCHEMA_VERSION,
+        )
+
+    def clear(self, geometry_hash: str | None = None) -> int:
+        return self._cache.clear(geometry_hash=geometry_hash)
+
+    def flush(self, timeout: float = 10.0) -> bool:
+        return self._cache.flush(timeout=timeout)
+
+    def stats(self) -> dict[str, Any]:
+        return self._cache.stats()
+
+    def __len__(self) -> int:
+        return self.stats()["entries"]
+
+
+def _cache_points(row: dict[str, Any], *keys: str) -> dict[str, Any]:
+    """Restore typed coordinates/tuples from a JSON wire record without mutating the LRU."""
+    return {**row, **{k: tuple(row[k]) for k in keys}}
+
+
+def _restore_crossing(row: dict[str, Any]) -> BoardReturnPathCrossing:
+    values = _cache_points(
+        row, "start_mm", "end_mm", "suggested_stitching_via_mm", "reference_layers_checked"
+    )
+    values["kind"] = ReturnPathIssueKind(values["kind"])
+    return BoardReturnPathCrossing(**values)
+
+
+def _restore_trace(row: dict[str, Any]) -> ReturnPathCheckResult:
+    splits = [
+        SplitCrossing(**_cache_points(c, "start_mm", "end_mm", "suggested_stitching_via_mm"))
+        for c in row["crossings"]
+    ]
+    return ReturnPathCheckResult(**{**row, "crossings": splits})
+
+
+class _ReturnPathCache(_AuditCache):
+    _namespace = "return_path"
 
     def get(self, geometry_hash: str) -> BoardReturnPathReport | None:
-        with self._lock:
-            geometry_hash = vault_key_fingerprint() + ":" + geometry_hash
-            rep = self._entries.get(geometry_hash)
-            if rep is not None:
-                self._entries.move_to_end(geometry_hash)
-            return rep
+        data, _ = self._cache.get(geometry_hash)
+        if data is None:
+            return None
+        try:
+            return BoardReturnPathReport(
+                board_name=data["board_name"],
+                scanned_nets=data["scanned_nets"],
+                trace_results=[_restore_trace(t) for t in data["trace_results"]],
+                crossings=[_restore_crossing(c) for c in data["crossings"]],
+                layer_transitions=[_restore_crossing(c) for c in data["layer_transitions"]],
+                reference_layer_map={k: tuple(v) for k, v in data["reference_layer_map"].items()},
+            )
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return None
 
     def put(self, geometry_hash: str, report: BoardReturnPathReport) -> None:
-        with self._lock:
-            geometry_hash = vault_key_fingerprint() + ":" + geometry_hash
-            self._entries[geometry_hash] = report
-            self._entries.move_to_end(geometry_hash)
-            while len(self._entries) > self._max_entries:
-                self._entries.popitem(last=False)
-
-    def clear(self, geometry_hash: str | None = None) -> int:
-        with self._lock:
-            prefix = vault_key_fingerprint() + ":"
-            keys = [
-                k
-                for k in self._entries
-                if k.startswith(prefix) and (geometry_hash is None or k == prefix + geometry_hash)
-            ]
-            for k in keys:
-                del self._entries[k]
-            return len(keys)
+        # via_audit is an InitVar: its live board/GEOS indexes are neither portable
+        # nor needed by the report. Patch verification rebuilds those on demand.
+        self._cache.put(
+            geometry_hash, asdict(report), geometry_hash=geometry_hash.partition(":")[0]
+        )
 
 
-class _ImpedanceCache:
-    """Thread-safe LRU cache of default-parameter impedance reports keyed by `geometry_hash`."""
-
-    def __init__(self, max_entries: int = 16) -> None:
-        self._max_entries = max(1, int(max_entries))
-        self._lock = threading.Lock()
-        self._entries: OrderedDict[str, BoardImpedanceReport] = OrderedDict()
+class _ImpedanceCache(_AuditCache):
+    _namespace = "impedance"
 
     def get(self, geometry_hash: str) -> BoardImpedanceReport | None:
-        with self._lock:
-            geometry_hash = vault_key_fingerprint() + ":" + geometry_hash
-            rep = self._entries.get(geometry_hash)
-            if rep is not None:
-                self._entries.move_to_end(geometry_hash)
-            return rep
+        data, _ = self._cache.get(geometry_hash)
+        if data is None:
+            return None
+        try:
+            data["single_ended_checks"] = [
+                ImpedanceTraceCheck(**_cache_points(c, "worst_point_mm"))
+                for c in data["single_ended_checks"]
+            ]
+            data["diff_pair_checks"] = [
+                DiffPairCheck(**_cache_points(c, "worst_point_mm"))
+                for c in data["diff_pair_checks"]
+            ]
+            return BoardImpedanceReport(**data)
+        except (KeyError, TypeError, ValueError):
+            return None
 
     def put(self, geometry_hash: str, report: BoardImpedanceReport) -> None:
-        with self._lock:
-            geometry_hash = vault_key_fingerprint() + ":" + geometry_hash
-            self._entries[geometry_hash] = report
-            self._entries.move_to_end(geometry_hash)
-            while len(self._entries) > self._max_entries:
-                self._entries.popitem(last=False)
-
-    def clear(self, geometry_hash: str | None = None) -> int:
-        with self._lock:
-            prefix = vault_key_fingerprint() + ":"
-            keys = [
-                k
-                for k in self._entries
-                if k.startswith(prefix) and (geometry_hash is None or k == prefix + geometry_hash)
-            ]
-            for k in keys:
-                del self._entries[k]
-            return len(keys)
+        self._cache.put(
+            geometry_hash, asdict(report), geometry_hash=geometry_hash.partition(":")[0]
+        )
 
 
 def _deferred_layout_audit_stub() -> dict[str, Any]:
@@ -869,13 +926,13 @@ def _deferred_layout_audit_stub() -> dict[str, Any]:
     }
 
 
-class _LayoutAuditCache:
-    """Thread-safe LRU cache of board-wide layout audits keyed by geometry + layout input hash."""
+class _LayoutAuditCache(_AuditCache):
+    _namespace = "layout_audit"
+    _capacity = 32
 
-    def __init__(self, max_entries: int = 32) -> None:
-        self._max_entries = max(1, int(max_entries))
-        self._lock = threading.Lock()
-        self._entries: OrderedDict[tuple[str, str, str, str], dict[str, Any]] = OrderedDict()
+    @staticmethod
+    def _key(geometry_hash: str, layout_input_hash: str, overrides_fp: str) -> str:
+        return canonical_json_fingerprint([geometry_hash, layout_input_hash, overrides_fp])
 
     def get(
         self,
@@ -883,13 +940,8 @@ class _LayoutAuditCache:
         layout_input_hash: str,
         overrides_fp: str = "",
     ) -> dict[str, Any] | None:
-        key = (vault_key_fingerprint(), geometry_hash, layout_input_hash, overrides_fp)
-        with self._lock:
-            rep = self._entries.get(key)
-            if rep is not None:
-                self._entries.move_to_end(key)
-                return copy.deepcopy(rep)
-            return None
+        data, _ = self._cache.get(self._key(geometry_hash, layout_input_hash, overrides_fp))
+        return data
 
     def put(
         self,
@@ -898,30 +950,11 @@ class _LayoutAuditCache:
         overrides_fp: str,
         report: dict[str, Any],
     ) -> None:
-        key = (vault_key_fingerprint(), geometry_hash, layout_input_hash, overrides_fp)
-        stored = copy.deepcopy(report)
-        with self._lock:
-            self._entries[key] = stored
-            self._entries.move_to_end(key)
-            while len(self._entries) > self._max_entries:
-                self._entries.popitem(last=False)
-
-    def clear(self, geometry_hash: str | None = None) -> int:
-        vfp = vault_key_fingerprint()
-        with self._lock:
-            keys = [
-                k
-                for k in self._entries
-                if k[0] == vfp and (geometry_hash is None or k[1] == geometry_hash)
-            ]
-            for k in keys:
-                del self._entries[k]
-            return len(keys)
-
-    def __len__(self) -> int:
-        vfp = vault_key_fingerprint()
-        with self._lock:
-            return sum(1 for k in self._entries if k[0] == vfp)
+        self._cache.put(
+            self._key(geometry_hash, layout_input_hash, overrides_fp),
+            report,
+            geometry_hash=geometry_hash,
+        )
 
 
 def _fast_dumps_canonical(payload: Any) -> str:
@@ -949,13 +982,22 @@ _ANALYSIS_DISK_INFLIGHT: dict[Path, int] = {}
 _ANALYSIS_DISK_THREAD: threading.Thread | None = None
 
 
+def _replace_encrypted_cache(path: Path, sealed: bytes) -> None:
+    tmp = path.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
+    try:
+        tmp.write_bytes(sealed)
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+
+
 def _write_analysis_disk_file(
     disk_path: Path,
     cache_key: str,
     entry: dict[str, Any],
     vault_key: bytes,
 ) -> bool:
-    tmp_path = disk_path.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
     try:
         index = seal_bytes(
             vault_key,
@@ -969,12 +1011,9 @@ def _write_analysis_disk_file(
             aad=cache_key.encode(),
             context=b"analysis-cache",
         )
-        tmp_path.write_bytes(index + data)
-        os.replace(tmp_path, disk_path)
+        _replace_encrypted_cache(disk_path, index + data)
         return True
     except (OSError, ValueError, TypeError):
-        with contextlib.suppress(OSError):
-            tmp_path.unlink(missing_ok=True)
         return False
 
 
@@ -985,9 +1024,10 @@ def _analysis_disk_worker_loop() -> None:
             return
         dir_key, disk_path, cache_key, entry, vault_key, cache_obj = item
         try:
-            if _write_analysis_disk_file(disk_path, cache_key, entry, vault_key):
-                with cache_obj._lock:
-                    cache_obj._prune_disk_locked()
+            with vault_key_scope(vault_key):
+                if cache_obj._write_disk_file(disk_path, cache_key, entry, vault_key):
+                    with cache_obj._lock:
+                        cache_obj._prune_disk_locked()
         finally:
             with _ANALYSIS_DISK_COND:
                 rem = _ANALYSIS_DISK_INFLIGHT.get(dir_key, 1) - 1
@@ -1020,7 +1060,7 @@ def _enqueue_analysis_disk_write(
         _ANALYSIS_DISK_QUEUE.put((dir_key, disk_path, cache_key, entry, vault_key, cache_obj))
 
 
-def _flush_analysis_disk_writes(cache_dir: Path | None = None, timeout: float = 10.0) -> None:
+def _flush_analysis_disk_writes(cache_dir: Path | None = None, timeout: float = 10.0) -> bool:
     deadline = time.monotonic() + max(0.0, timeout)
     dir_key: Path | None = None
     if cache_dir is not None:
@@ -1034,11 +1074,13 @@ def _flush_analysis_disk_writes(cache_dir: Path | None = None, timeout: float = 
                 else (_ANALYSIS_DISK_INFLIGHT.get(dir_key, 0) > 0)
             )
             if not busy:
-                return
+                return True
             rem = deadline - time.monotonic()
             if rem <= 0:
-                return
+                return False
             _ANALYSIS_DISK_COND.wait(timeout=rem)
+
+
 def _ttl_seconds(name: str) -> float:
     try:
         hours = float(os.getenv(name, "168"))
@@ -1050,7 +1092,9 @@ def _ttl_seconds(name: str) -> float:
 
 
 class AnalysisCache:
-    """Thread-safe two-tier (memory LRU + optional atomic JSON disk) solver result cache."""
+    """Thread-safe two-tier solver result cache. A hit never renews the original TTL."""
+
+    _write_disk_file = staticmethod(_write_analysis_disk_file)
 
     def __init__(
         self,
@@ -1058,15 +1102,19 @@ class AnalysisCache:
         max_entries: int = 32,
         cache_dir: Path | str | None = None,
         max_disk_entries: int = 64,
+        ttl_seconds: float | None = None,
     ) -> None:
         if max_entries <= 0:
             raise ValueError("max_entries must be positive.")
         self._max_entries = int(max_entries)
-        self._ttl = _ttl_seconds("EPRJPHYS_CACHE_TTL_HOURS")
+        self._ttl = resolve_cache_ttl_seconds(True) if ttl_seconds is None else float(ttl_seconds)
+        if not math.isfinite(self._ttl) or self._ttl < 0:
+            raise ValueError("ttl_seconds must be finite and non-negative.")
         self._max_disk_entries = max(1, int(max_disk_entries))
         self._cache_dir: Path | None = Path(cache_dir) if cache_dir is not None else None
         self._lock = threading.Lock()
-        self._entries: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._entries: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+        self._mutation_lock = threading.Lock()
         self._hits: int = 0
         self._misses: int = 0
         self._memory_hits: int = 0
@@ -1088,8 +1136,22 @@ class AnalysisCache:
             return None
         return self._cache_dir / (blind_cache_id(current_vault_key(), cache_key) + ".enc")
 
+    def _owns_path(self, path: Path) -> bool:
+        # Local and remote listeners may share the same directory, but not a TTL.
+        try:
+            with path.open("rb") as stream:
+                open_bytes(
+                    current_vault_key(),
+                    stream.read(124),
+                    aad=path.stem.encode(),
+                    context=b"cache-index",
+                )
+            return True
+        except (OSError, ValueError):
+            return False
+
     def _prune_disk_locked(self) -> None:
-        if self._cache_dir is None:
+        if self._cache_dir is None or not self._ttl:
             return
         try:
             for legacy in self._cache_dir.glob("*.json"):
@@ -1100,9 +1162,13 @@ class AnalysisCache:
                 (p for p in self._cache_dir.glob("*.enc") if re.fullmatch(r"[0-9a-f]{64}", p.stem)),
                 key=lambda p: p.stat().st_mtime,
             )
-            excess = len(files) - self._max_disk_entries
-            for i, old_file in enumerate(files):
-                if i >= excess and time.time() - old_file.stat().st_mtime < self._ttl:
+            cutoff = time.time() - self._ttl
+            if len(files) <= self._max_disk_entries:
+                files = [p for p in files if p.stat().st_mtime <= cutoff]
+            owned = [p for p in files if self._owns_path(p)]
+            excess = len(owned) - self._max_disk_entries
+            for i, old_file in enumerate(owned):
+                if i >= excess and old_file.stat().st_mtime > cutoff:
                     break
                 old_file.unlink(missing_ok=True)
         except OSError:
@@ -1126,31 +1192,42 @@ class AnalysisCache:
             open_bytes(key, data[124:], aad=logical.encode(), context=b"analysis-cache")
         )
 
+    def _remember(self, key: str, timestamp: float, entry: dict[str, Any]) -> None:
+        self._entries[key] = (timestamp, entry)
+        self._entries.move_to_end(key)
+        while len(self._entries) > self._max_entries:
+            self._entries.popitem(last=False)
+
+    def _get_memory(self, scoped: str) -> dict[str, Any] | None:
+        record = self._entries.get(scoped)
+        if record is None:
+            return None
+        if time.time() - record[0] >= self._ttl:
+            del self._entries[scoped]
+            return None
+        self._entries.move_to_end(scoped)
+        self._hits += 1
+        self._memory_hits += 1
+        return record[1]
+
     def get(self, cache_key: str, *, record_miss: bool = True) -> tuple[dict[str, Any] | None, str]:
         scoped = vault_key_fingerprint() + ":" + cache_key
         with self._lock:
-            entry = self._entries.get(scoped)
+            entry = self._get_memory(scoped)
             if entry is not None:
-                self._entries.move_to_end(scoped)
-                self._hits += 1
-                self._memory_hits += 1
                 return entry, "memory"
 
-        if self._cache_dir is not None:
-            _flush_analysis_disk_writes(self._cache_dir)
-
+        self.flush()
         with self._lock:
-            entry = self._entries.get(scoped)
+            entry = self._get_memory(scoped)
             if entry is not None:
-                self._entries.move_to_end(scoped)
-                self._hits += 1
-                self._memory_hits += 1
                 return entry, "memory"
 
-            disk_path = self._disk_path(cache_key)
+            disk_path = self._disk_path(cache_key) if self._ttl else None
             if disk_path is not None and disk_path.is_file():
                 try:
-                    if time.time() - disk_path.stat().st_mtime >= self._ttl:
+                    mtime = disk_path.stat().st_mtime
+                    if time.time() - mtime >= self._ttl:
                         raise ValueError("Expired cache entry")
                     loaded = self._read_disk(disk_path, cache_key)
                     if (
@@ -1159,14 +1236,14 @@ class AnalysisCache:
                         and loaded.get("cache_key") == cache_key
                         and isinstance(loaded.get("payload"), dict)
                     ):
-                        self._entries[scoped] = loaded
-                        self._entries.move_to_end(scoped)
-                        while len(self._entries) > self._max_entries:
-                            self._entries.popitem(last=False)
+                        born = min(mtime, float(loaded.get("cached_ts", mtime)))
+                        if time.time() - born >= self._ttl:
+                            raise ValueError("Expired cache entry")
+                        self._remember(scoped, born, loaded)
                         self._hits += 1
                         self._disk_hits += 1
                         return loaded, "disk"
-                except (OSError, ValueError, TypeError):
+                except (OSError, ValueError, KeyError, TypeError):
                     with contextlib.suppress(OSError):
                         disk_path.unlink(missing_ok=True)
 
@@ -1175,36 +1252,28 @@ class AnalysisCache:
             return None, "computed"
 
     def put(self, cache_key: str, entry: dict[str, Any]) -> None:
+        if not self._ttl:
+            return
         scoped = vault_key_fingerprint() + ":" + cache_key
-        payload_obj = entry.get("payload") if isinstance(entry.get("payload"), Mapping) else {}
-        summary_obj = payload_obj.get("summary")
-        persist_disk = not bool(
-            isinstance(summary_obj, Mapping) and summary_obj.get("board_audits_deferred")
-        )
-        perf_val = payload_obj.get("performance_mode")
-        perf_on = (
-            bool(perf_val.get("active") or perf_val.get("enabled"))
-            if isinstance(perf_val, Mapping)
-            else bool(perf_val)
-        )
-        heatmaps_val = payload_obj.get("heatmaps")
-        async_disk = perf_on or (isinstance(heatmaps_val, Sequence) and len(heatmaps_val) >= 6)
-        async_target: tuple[Path, bytes] | None = None
-        with self._lock:
-            self._entries[scoped] = entry
-            self._entries.move_to_end(scoped)
-            while len(self._entries) > self._max_entries:
-                self._entries.popitem(last=False)
-
-            disk_path = self._disk_path(cache_key) if persist_disk else None
+        # Phase 1 is safe to persist: skip_board_audits participates in the cache key.
+        payload = entry.get("payload") if isinstance(entry.get("payload"), Mapping) else {}
+        perf = payload.get("performance_mode")
+        if isinstance(perf, Mapping):
+            perf = perf.get("active") or perf.get("enabled")
+        heatmaps = payload.get("heatmaps")
+        async_disk = bool(perf) or (isinstance(heatmaps, Sequence) and len(heatmaps) >= 6)
+        with self._mutation_lock, self._lock:
+            self._remember(scoped, float(entry.get("cached_ts", time.time())), entry)
+            disk_path = self._disk_path(cache_key)
             if disk_path is not None:
                 key = current_vault_key()
                 if async_disk:
-                    async_target = (disk_path, key)
-                elif _write_analysis_disk_file(disk_path, cache_key, entry, key):
+                    _enqueue_analysis_disk_write(self, disk_path, cache_key, entry, key)
+                elif self._write_disk_file(disk_path, cache_key, entry, key):
                     self._prune_disk_locked()
-        if async_target is not None:
-            _enqueue_analysis_disk_write(self, async_target[0], cache_key, entry, async_target[1])
+
+    def flush(self, timeout: float = 10.0) -> bool:
+        return self._cache_dir is None or _flush_analysis_disk_writes(self._cache_dir, timeout)
 
     def clear(
         self,
@@ -1212,9 +1281,13 @@ class AnalysisCache:
         geometry_hash: str | None = None,
         board_token: str | None = None,
     ) -> int:
-        if self._cache_dir is not None:
-            _flush_analysis_disk_writes(self._cache_dir)
+        with self._mutation_lock:
+            # Do not allow a queued Phase 1 write to resurrect a cleared result.
+            while not self.flush():
+                pass
+            return self._clear_after_flush(geometry_hash, board_token)
 
+    def _clear_after_flush(self, geometry_hash: str | None, board_token: str | None) -> int:
         def matches(item):
             return (
                 (geometry_hash is None and board_token is None)
@@ -1225,7 +1298,7 @@ class AnalysisCache:
         removed = set()
         prefix = vault_key_fingerprint() + ":"
         with self._lock:
-            for key, item in list(self._entries.items()):
+            for key, (_, item) in list(self._entries.items()):
                 if key.startswith(prefix) and matches(item):
                     del self._entries[key]
                     removed.add(key[len(prefix) :])
@@ -1255,6 +1328,163 @@ class AnalysisCache:
     def __len__(self) -> int:
         with self._lock:
             return len(self._entries)
+
+
+# Standalone bridge builds may precede the core/cache modules. Keep the same
+# 32-byte key and EPV1 wire format so merging them does not invalidate prior work.
+try:
+    from eprjphys.core.vault_crypto import load_or_create_local_vault_key
+except ImportError:
+
+    def load_or_create_local_vault_key(path: Path | str | None = None) -> bytes:
+        selected = path or os.getenv("EPRJPHYS_LOCAL_VAULT_KEY_PATH", "").strip()
+        if selected:
+            target = Path(selected).expanduser()
+        else:
+            base = Path.home() / ".config"
+            if os.name == "nt":
+                base = Path(os.getenv("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+            target = base / "eprjphys" / "local_vault.key"
+        if not target.exists():
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=target.parent, suffix=".tmp")
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(os.urandom(32))
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                # Atomic publication without overwriting a concurrent creator.
+                with contextlib.suppress(FileExistsError):
+                    os.link(tmp, target)
+            finally:
+                Path(tmp).unlink(missing_ok=True)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError("Invalid local vault key path.")
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        with os.fdopen(os.open(target, flags), "rb") as stream:
+            key = stream.read(33)
+            if len(key) != 32:
+                raise ValueError("Invalid local vault key length.")
+            if os.name == "posix":
+                os.fchmod(stream.fileno(), 0o600)
+        return key
+
+
+try:
+    from eprjphys.server.solver_disk_cache import SolverDiskCache, resolve_cache_ttl_seconds
+except ModuleNotFoundError as exc:
+    if exc.name != "eprjphys.server.solver_disk_cache":
+        raise
+
+    def resolve_cache_ttl_seconds(
+        is_loopback: bool, env_name: str = "EPRJPHYS_CACHE_TTL_HOURS"
+    ) -> float:
+        with contextlib.suppress(ValueError):
+            seconds = float(os.getenv(env_name, "")) * 3600
+            if math.isfinite(seconds) and seconds >= 0:
+                return seconds
+        return (720.0 if is_loopback else 24.0) * 3600
+
+    class SolverDiskCache(AnalysisCache):
+        """Compatibility adapter reusing the bridge LRU, expiry, atomic writer and clear."""
+
+        def __init__(
+            self,
+            namespace: str,
+            *,
+            max_entries: int = 32,
+            cache_dir=None,
+            max_disk_entries: int = 64,
+            ttl_seconds=None,
+            schema_version=1,
+        ) -> None:
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", namespace):
+                raise ValueError("Invalid cache namespace.")
+            self._schema = schema_version
+            self._domain = json.dumps([namespace, schema_version], separators=(",", ":"))
+            super().__init__(
+                max_entries=max_entries,
+                cache_dir=Path(cache_dir) / namespace if cache_dir is not None else None,
+                max_disk_entries=max_disk_entries,
+                ttl_seconds=ttl_seconds,
+            )
+
+        def _prefix(self) -> str:
+            return blind_cache_id(current_vault_key(), "solver-cache:" + self._domain)[:24]
+
+        def _owns_path(self, path: Path) -> bool:
+            return path.stem.startswith(self._prefix())
+
+        def _disk_path(self, cache_key: str) -> Path | None:
+            if self._cache_dir is None:
+                return None
+            suffix = blind_cache_id(current_vault_key(), self._domain + ":" + cache_key)[:40]
+            return self._cache_dir / (self._prefix() + suffix + ".enc")
+
+        def _write_disk_file(self, path, cache_key, entry, vault_key) -> bool:
+            stored = {
+                "cache_key": cache_key,
+                "schema_version": self._schema,
+                "geometry_hash": entry["geometry_hash"],
+                "board_token": entry["board_token"],
+                "created_at": entry["cached_ts"],
+                "entry": entry["payload"],
+            }
+            try:
+                _replace_encrypted_cache(
+                    path,
+                    seal_bytes(
+                        vault_key,
+                        _fast_dumps_canonical(stored).encode(),
+                        aad=path.stem.encode(),
+                        context=b"solver-disk-cache/v1",
+                    ),
+                )
+                return True
+            except (OSError, ValueError, TypeError):
+                return False
+
+        def _read_disk(self, path: Path, expected: str | None = None) -> dict[str, Any]:
+            data = json.loads(
+                open_bytes(
+                    current_vault_key(),
+                    path.read_bytes(),
+                    aad=path.stem.encode(),
+                    context=b"solver-disk-cache/v1",
+                )
+            )
+            if (
+                not isinstance(data, dict)
+                or data["schema_version"] != self._schema
+                or (expected is not None and data["cache_key"] != expected)
+                or path != self._disk_path(data["cache_key"])
+            ):
+                raise VaultDecryptionError("Wrong solver cache entry")
+            return {
+                "schema_version": CACHE_SCHEMA_VERSION,
+                "cache_key": data["cache_key"],
+                "geometry_hash": data["geometry_hash"],
+                "board_token": data["board_token"],
+                "cached_ts": data["created_at"],
+                "payload": data["entry"],
+            }
+
+        def get(self, cache_key, *, record_miss=True):
+            record, source = super().get(cache_key, record_miss=record_miss)
+            return (copy.deepcopy(record["payload"]) if record is not None else None), source
+
+        def put(self, cache_key, entry, *, geometry_hash=None, board_token=None):
+            super().put(
+                cache_key,
+                {
+                    "cache_key": cache_key,
+                    "schema_version": CACHE_SCHEMA_VERSION,
+                    "geometry_hash": geometry_hash or entry.get("geometry_hash"),
+                    "board_token": board_token or entry.get("board_token"),
+                    "payload": copy.deepcopy(entry),
+                    "cached_ts": time.time(),
+                },
+            )
 
 
 def _default_disk_cache_dir() -> Path:
@@ -3268,6 +3498,12 @@ def _dc_plan(
         raise BridgeValidationError(str(exc), error_code="INVALID_PARAM") from exc
 
 
+def _audit_geometry_key(geometry_hash: str, intent: PowerIntent) -> str:
+    if not intent.stackup_preset:
+        return geometry_hash
+    return f"{geometry_hash}:{canonical_json_fingerprint(intent.stackup_preset)}"
+
+
 def _layout_input_hash(board, intent) -> str:
     """Physical copper alone cannot distinguish a fitted cap from a DNP.
 
@@ -3293,6 +3529,7 @@ def _layout_input_hash(board, intent) -> str:
             for c in sorted(board.components, key=lambda c: c.refdes)
         ],
         "drills": [p.drill_outline_mm for p in board.pads if p.drill_outline_mm],
+        "stackup": intent.stackup_preset,
         "grounds": sorted(intent.ground_nets),
         "rails": [
             [r.net, r.return_gnd_net, r.max_current_a, sorted(r.source_refs), sorted(r.load_refs)]
@@ -4144,7 +4381,8 @@ def _compute_full_analysis_payload(
 
     perf_budget = current_performance_budget()
     perf_active = bool(perf_budget is not None and perf_budget.enabled)
-    rp_cache_key = f"{geometry_hash}:perf" if perf_active else geometry_hash
+    audit_key = _audit_geometry_key(geometry_hash, entry.intent)
+    rp_cache_key = f"{audit_key}:perf" if perf_active else audit_key
     rp_cached: BoardReturnPathReport | None = None
     if not skip_return_path and return_path_cache is not None and not force_refresh:
         rp_cached = return_path_cache.get(rp_cache_key)
@@ -4247,7 +4485,7 @@ def _compute_full_analysis_payload(
         return computed_rp
 
     def _run_impedance_only() -> dict[str, Any]:
-        imp_summary_key = f"{geometry_hash}:{canonical_json_fingerprint(imp_overrides)}"
+        imp_summary_key = f"{audit_key}:{canonical_json_fingerprint(imp_overrides)}"
         if not force_refresh:
             with entry._rail_cache_lock:
                 imp_hit = entry.impedance_summary_cache.get(imp_summary_key)
@@ -4256,7 +4494,7 @@ def _compute_full_analysis_payload(
                     return copy.deepcopy(imp_hit)
         imp_rep, _ = _scan_board_impedance_cached(
             eff_board,
-            geometry_hash,
+            audit_key,
             impedance_cache=impedance_cache,
             force_refresh=force_refresh,
             **imp_overrides,
@@ -5171,6 +5409,8 @@ def _analyze_cached_board_with_headers(
         if solve_semaphore is not None:
             solve_semaphore.acquire()
         try:
+            if analysis_cache is not None:
+                entry.expire_rail_results(analysis_cache._ttl)
             full_payload, compute_elapsed_ms = _compute_full_analysis_payload(
                 entry,
                 dc_plan=plan,
@@ -5582,7 +5822,7 @@ def _analyze_cached_board_via_worker(
         entry.geometry_hash = geometry_hash
         imp_rep, _ = _scan_board_impedance_cached(
             board,
-            geometry_hash,
+            _audit_geometry_key(geometry_hash, entry.intent),
             impedance_cache=impedance_cache,
             force_refresh=bool(req.get("force_refresh", False)),
         )
@@ -6009,7 +6249,16 @@ class BridgeServer(ThreadingHTTPServer):
         else:
             server_address = (str(host), int(port))
 
-        self.ephemeral_vault_key = process_vault_key()
+        # Pick the policy from the actual bind address, never the request Host.
+        # Resolve once: a name must not resolve to loopback here and bind remotely later.
+        if server_address[0] and self.address_family == socket.AF_INET:
+            server_address = (socket.gethostbyname(server_address[0]), server_address[1])
+        self.is_loopback_bound = is_loopback_host(server_address[0])
+        self.ephemeral_vault_key = (
+            load_or_create_local_vault_key() if self.is_loopback_bound else process_vault_key()
+        )
+        self.cache_ttl_seconds = resolve_cache_ttl_seconds(self.is_loopback_bound)
+        self.cache_dir = Path(cache_dir) if cache_dir is not None else None
         self._workspace_ttl = _ttl_seconds("EPRJPHYS_WORKSPACE_TTL_HOURS")
         self._next_prune = time.monotonic() + 600
         _prune_expired_managed_workspaces(self._workspace_ttl)
@@ -6018,14 +6267,18 @@ class BridgeServer(ThreadingHTTPServer):
         )
         self.topology_cache: OrderedDict[tuple[str, ...], BoardTopology] = OrderedDict()
         self.topology_lock = threading.Lock()
-        self.analysis_cache: AnalysisCache = (
-            analysis_cache
-            if analysis_cache is not None
-            else AnalysisCache(max_entries=32, cache_dir=cache_dir)
-        )
-        self.return_path_cache: _ReturnPathCache = _ReturnPathCache(max_entries=16)
-        self.impedance_cache: _ImpedanceCache = _ImpedanceCache(max_entries=16)
-        self.layout_audit_cache: _LayoutAuditCache = _LayoutAuditCache(max_entries=32)
+        if analysis_cache is not None and self.cache_dir is None:
+            self.cache_dir = analysis_cache._cache_dir
+        cache_options = {"cache_dir": self.cache_dir, "ttl_seconds": self.cache_ttl_seconds}
+        with vault_key_scope(self.ephemeral_vault_key):
+            if analysis_cache is not None:
+                analysis_cache._ttl = self.cache_ttl_seconds
+                self.analysis_cache = analysis_cache
+            else:
+                self.analysis_cache = AnalysisCache(**cache_options)
+            self.return_path_cache = _ReturnPathCache(**cache_options)
+            self.impedance_cache = _ImpedanceCache(**cache_options)
+            self.layout_audit_cache = _LayoutAuditCache(**cache_options)
         self.solve_semaphore: threading.Semaphore = threading.Semaphore(MAX_CONCURRENT_SOLVES)
         self._key_locks_guard = threading.Lock()
         self._key_locks: weakref.WeakValueDictionary[str, _KeyLock] = weakref.WeakValueDictionary()
@@ -6094,8 +6347,6 @@ class BridgeServer(ThreadingHTTPServer):
         self._total_requests_handled: int = 0
         self._shutdown_event_emitted: bool = False
         super().__init__(server_address, _BridgeRequestHandler)
-        bound_host = str(self.server_address[0]) if self.server_address else str(server_address[0])
-        self.is_loopback_bound: bool = is_loopback_host(bound_host)
         self.runtime=Runtime(self)
         with contextlib.suppress(Exception):
             self.telemetry_tracker.set_build_context(
@@ -6132,10 +6383,27 @@ class BridgeServer(ThreadingHTTPServer):
                 self.ota_sync_client,
                 auto_cfg,
                 load_probe=probe,
-                on_applied=lambda _res: self.clear_ota_affected_caches(),
+                on_applied=self._on_scheduled_ota_applied,
             )
         if self.ota_scheduler.enabled:
             self.ota_scheduler.start()
+        # Embedded hosts also use BoardCache and HardwareRepo directly while the
+        # bridge is open. Bind the same local default in the creating context
+        # only. Never replace a caller's explicit key or the random process key.
+        self._host_thread = threading.get_ident()
+        self._host_scope = contextlib.ExitStack()
+        if self.is_loopback_bound and current_vault_key() is process_vault_key():
+            self._host_scope.enter_context(vault_key_scope(self.ephemeral_vault_key))
+
+    def _release_host_scope(self) -> None:
+        # An embedded bridge often closes the socket on the serving thread,
+        # while the creating thread calls shutdown(). Only the creating context
+        # can reset its vault token. Either lifecycle hook may run first.
+        if (
+            getattr(self, "_host_thread", None) == threading.get_ident()
+            and current_vault_key() is self.ephemeral_vault_key
+        ):
+            self._host_scope.close()
 
     def _stop_telemetry_worker(self) -> None:
         tracker = getattr(self, "telemetry_tracker", None)
@@ -6177,9 +6445,19 @@ class BridgeServer(ThreadingHTTPServer):
             self.ota_scheduler.start()
         super().serve_forever(poll_interval=poll_interval)
 
+    def _flush_result_caches(self) -> None:
+        for cache in (
+            self.analysis_cache,
+            self.return_path_cache,
+            self.impedance_cache,
+            self.layout_audit_cache,
+        ):
+            cache.flush()
+
     def shutdown(self) -> None:
         super().shutdown()
-        _flush_analysis_disk_writes()
+        self._release_host_scope()
+        self._flush_result_caches()
         self._stop_ota_scheduler()
         self._stop_telemetry_worker()
 
@@ -6188,6 +6466,10 @@ class BridgeServer(ThreadingHTTPServer):
         if sched is not None:
             with contextlib.suppress(Exception):
                 sched.stop()
+
+    def _on_scheduled_ota_applied(self, _result: Any) -> None:
+        with vault_key_scope(self.ephemeral_vault_key):
+            self.clear_ota_affected_caches()
 
     def clear_ota_affected_caches(self) -> None:
         with self.topology_lock:
@@ -6229,13 +6511,14 @@ class BridgeServer(ThreadingHTTPServer):
             _prune_expired_managed_workspaces(self._workspace_ttl, active)
 
     def server_close(self) -> None:
-        _flush_analysis_disk_writes()
+        self._flush_result_caches()
         if hasattr(self,"runtime"):
             self.runtime.close()
         self.life.close()
         self._stop_ota_scheduler()
         self._stop_telemetry_worker()
         super().server_close()
+        self._release_host_scope()
 
     def get_key_lock(self, cache_key: str) -> threading.Lock:
         with self._key_locks_guard:
@@ -9374,7 +9657,12 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 self._request_session_id(),
                 "物理分析",
                 lambda: self.server.coordinator.execute(
-                    coord_key, _run_analysis, use_cache=use_cache
+                    coord_key,
+                    _run_analysis,
+                    # The main solver already has a TTL-aware result cache. Replaying
+                    # whole HTTP responses would reset the TTL and stale their source.
+                    use_cache=use_worker and use_cache and not data.get("force_refresh", False),
+                    ttl_ms=int(min(self.server.cache_ttl_seconds, 1e12) * 1000),
                 ),
                 "interactive",
                 coord_key or blind_cache_id(current_vault_key(), hashlib.sha256(body).hexdigest()),
@@ -9396,6 +9684,17 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 build_stamp=self.server.build_info.get("build_stamp", ""),
             ),
         )
+
+    def _solver_cache_options(self, fn, *, clear=False, force_refresh=False) -> dict[str, Any]:
+        """Forward only supported keywords; a solver TypeError is not a signature probe."""
+        options = {"cache_dir": self.server.cache_dir}
+        if not clear:
+            options["ttl_seconds"] = self.server.cache_ttl_seconds
+            options["force_refresh"] = force_refresh
+        parameters = inspect.signature(fn).parameters
+        if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+            return options
+        return {k: v for k, v in options.items() if k in parameters}
 
     def _handle_cache_clear(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body, allow_empty=True)
@@ -9457,7 +9756,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         else:
             cleared_rp = 0
             cleared_imp = 0
-            cleared_layout = self.server.layout_audit_cache.clear()
+            # An unknown token must not evict unrelated boards.
+            cleared_layout = 0
 
         cleared_boards = 0
         if clear_boards:
@@ -9480,7 +9780,14 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             for b_entry in matching:
                 b_entry.clear_operators()
         if gh_clean is not None or tok_clean is None:
-            clear_gnd_scan_cache(gh_clean)
+            import eprjphys.server.board_studies as board_studies
+
+            clear_gnd_scan_cache(
+                gh_clean, **self._solver_cache_options(clear_gnd_scan_cache, clear=True)
+            )
+            clear_studies = getattr(board_studies, "clear_board_study_cache", None)
+            if clear_studies is not None:
+                clear_studies(gh_clean, **self._solver_cache_options(clear_studies, clear=True))
 
         payload = {
             "ok": True,
@@ -9578,7 +9885,14 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         ):
             try:
                 result = study_payload(
-                    entry.board, entry.intent, action, data.get("config", data), "ext_ui"
+                    entry.board,
+                    entry.intent,
+                    action,
+                    data.get("config", data),
+                    "ext_ui",
+                    **self._solver_cache_options(
+                        study_payload, force_refresh=bool(data.get("force_refresh", False))
+                    ),
                 )
             except (ValueError, TypeError, KeyError) as exc:
                 raise BridgeValidationError(str(exc)) from exc
@@ -9845,7 +10159,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 surface="ext_ui",
                 config=cfg,
                 intent=entry.intent,
-                force_refresh=force_refresh,
+                **self._solver_cache_options(run_gnd_noise_scan, force_refresh=force_refresh),
             )
 
         payload = {
