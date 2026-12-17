@@ -1155,7 +1155,14 @@
       },
       extraHeaders || {}
     );
-    headers["X-EprjPhys-Vault-Key"] = await VaultSecurity.getVaultKeyForOrigin(baseUrl);
+    // This header belongs to the transport, including legacy options passed as a header map.
+    // Loopback uses the engine's OS-user vault; remote engines get only their own derived key.
+    for (const name of Object.keys(headers)) {
+      if (name.toLowerCase() === 'x-eprjphys-vault-key') delete headers[name];
+    }
+    if (!isLoopbackEndpointUrl(baseUrl)) {
+      headers["X-EprjPhys-Vault-Key"] = await VaultSecurity.getVaultKeyForOrigin(baseUrl);
+    }
     if (docUuid) {
       headers['X-EprjPhys-Document-Uuid'] = docUuid;
     }

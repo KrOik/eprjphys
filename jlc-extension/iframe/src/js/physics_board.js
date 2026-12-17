@@ -439,17 +439,16 @@
 
       if (!o.silent && !state.workspaceError) {
         const unchangedNote = prevGeom && prevGeom === state.geometryHash ? '（板卡几何未变化，可复用历史检查缓存）' : '';
-        const isLargeAuto = Boolean(
-          o.autoAnalyze &&
-          typeof PerformanceGuard !== 'undefined' &&
-          PerformanceGuard &&
-          PerformanceGuard.assessLargeProject().isLarge
-        );
-        const actionNote = isLargeAuto
-          ? '（检测到大型工程，等待确认开启性能模式或暂缓求解）'
-          : (o.autoAnalyze
-              ? '，正在自动运行默认电源轨检查…'
-              : '。请核对电压与电流后点击「同步并检查」。');
+        const assessment = o.autoAnalyze && typeof PerformanceGuard !== 'undefined'
+          ? PerformanceGuard.assessLargeProject() : null;
+        let actionNote = o.autoAnalyze
+          ? '，正在自动运行默认电源轨检查…'
+          : '。请核对电压与电流后点击「同步并检查」。';
+        if (assessment && assessment.isLarge) {
+          actionNote = PerformanceGuard.prefersPerformance(assessment)
+            ? '，正在沿用性能模式检查默认电源轨…'
+            : '（检测到大型工程，等待确认开启性能模式或暂缓求解）';
+        }
         showBanner(
           '已自动加载 PCB：' + state.filename + '，默认选中电源网络「' + sel.value + '」' + unchangedNote + actionNote,
           'ok'

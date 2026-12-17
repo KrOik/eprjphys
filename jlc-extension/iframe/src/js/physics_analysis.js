@@ -119,6 +119,13 @@
     }
   }
 
+  function cacheHitText(origin) {
+    if (origin === 'server_disk') return '命中磁盘缓存';
+    if (origin === 'server_memory') return '命中内存缓存';
+    if (origin === 'client') return '命中面板缓存';
+    return '';
+  }
+
   function applyAnalysisResult(data, origin, net, coupled, opts) {
     const o = opts || {};
     const preserveInspect = Boolean(o.preserveInspectState);
@@ -206,10 +213,20 @@
     });
 
     if (o.silentBanner) return;
+    // A fast full-board reply can replace the preview banner before the next paint.
+    // Keep both sources visible, without claiming that a preview hit covers the audits.
+    const previewHit = cacheHitText(o.phase1Origin);
+    const finalHit = cacheHitText(origin);
+    const hits = [];
+    if (previewHit) hits.push('电热场' + previewHit);
+    if (finalHit) hits.push((o.phase1Origin ? '全板结果' : '') + finalHit);
+    else if (previewHit) hits.push('全板结果为本次计算');
+    const resultLabel = hits.length ? '检查完成（' + hits.join('，') + '）' : '检查完成';
     if (state.workspaceError) {
-      showBanner(state.workspaceError, 'warn', { detail: state.workspaceErrorDetail });
+      showBanner(resultLabel + '。' + state.workspaceError, 'warn', { detail: state.workspaceErrorDetail });
       return;
     }
+    const completion = resultLabel + '：';
 
     const skipNote = Array.isArray(s.skipped_sinks) && s.skipped_sinks.length > 0
       ? '（已自动跳过 ' + s.skipped_sinks.length + ' 个未连通测试点/悬空焊盘）'
@@ -238,10 +255,10 @@
     const level = s.health_level === 'error' ? 'warn' : 'ok';
     const sce = s.safe_current_envelope;
     if (s.health_basis === 'unit_current_trial' && sce && sce.summary_zh) {
-      showBanner('检查完成：' + sce.summary_zh + perfNote + skipNote + coarsenNote, level);
+      showBanner(completion + sce.summary_zh + perfNote + skipNote + coarsenNote, level);
     } else {
       showBanner(
-        '检查完成：' + net + ' 最大压降 ' + fmtNum(s.max_drop_mv, 1) + ' mV' + pctStr + loopNote + roiNote + perfNote + skipNote + coarsenNote,
+        completion + net + ' 最大压降 ' + fmtNum(s.max_drop_mv, 1) + ' mV' + pctStr + loopNote + roiNote + perfNote + skipNote + coarsenNote,
         level
       );
     }
@@ -434,12 +451,14 @@
         if (phase1Data && phase1Data.geometry_hash) {
           state.geometryHash = phase1Data.geometry_hash;
         }
-        applyAnalysisResult(phase1Data, resolveCacheOrigin(phase1Data), net, coupled, {
+        run.phase1Origin = resolveCacheOrigin(phase1Data);
+        applyAnalysisResult(phase1Data, run.phase1Origin, net, coupled, {
           silentBanner: true,
         });
         run.phase1Rendered = true;
         showBanner(
-          '当前网络「' + net + '」电热场已就绪，正在后台补全全板跨分割、阻抗与布线复核…',
+          '当前网络「' + net + '」电热场' + (cacheHitText(run.phase1Origin) || '已就绪') +
+          '，正在后台补全全板跨分割、阻抗与布线复核…',
           'info'
         );
 
@@ -458,6 +477,7 @@
         );
         cachePut(finalCacheKey, fullData);
         applyAnalysisResult(fullData, resolveCacheOrigin(fullData), net, coupled, {
+          phase1Origin: run.phase1Origin,
           keepDrc: true,
           keepApplied: true,
           preserveInspectState: true,
@@ -490,7 +510,8 @@
           : '';
         const suffix = rawDetail ? '（' + rawDetail + '）' : '';
         showBanner(
-          '当前网络「' + net + '」电热场结果已保留；后台全板跨分割、阻抗与布线复核未完成' + suffix + '。',
+          '当前网络「' + net + '」电热场' + (cacheHitText(run.phase1Origin) || '结果已保留') +
+          '；后台全板跨分割、阻抗与布线复核未完成' + suffix + '。',
           'warn'
         );
         return;
