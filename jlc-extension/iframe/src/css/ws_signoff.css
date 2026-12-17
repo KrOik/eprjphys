@@ -197,6 +197,21 @@
   gap: var(--sp-1);
 }
 
+.so-stage-grid .eds-stage-card[aria-disabled="true"] {
+  cursor: default;
+  pointer-events: none;
+}
+
+.so-stage-grid .eds-stage-card.is-running {
+  border-color: var(--int-selected);
+  background: var(--int-selected-bg);
+}
+
+.so-stage-grid .eds-stage-card.is-pending {
+  border-style: dashed;
+  color: var(--text-secondary);
+}
+
 .so-stage-grid .eds-stage-card.is-skipped {
   border-style: dashed;
   border-color: var(--verdict-skipped-border);
@@ -652,33 +667,36 @@
   color: var(--text-muted);
 }
 
-.so-prev-report-dimmed {
+.so-progress-meta {
   display: flex;
-  flex-direction: column;
-  gap: var(--sp-3);
-  opacity: 0.65;
-  pointer-events: none;
-}
-
-/* --- Loading Skeleton (Section 10) --- */
-.so-skeleton-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--sp-2);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
 }
 
-.so-skeleton-card {
-  height: 76px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-header);
+.so-progress-meta .mono {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
-.so-skeleton-row {
-  height: var(--row-h);
-  border-radius: var(--radius);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-header);
+@media (prefers-reduced-motion: reduce) {
+  .so-progress-dot {
+    animation: none;
+  }
+
+  .so-progress-fill {
+    transition: none;
+  }
+}
+
+.so-ins-findings {
+  margin: 0;
+  padding-inline-start: var(--sp-4);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 
 /* --- Inspector helpers specific to Sign-off --- */

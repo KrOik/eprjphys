@@ -50,6 +50,7 @@ from eprjphys.core.net_classification import is_unassigned_net_name, require_ass
 from eprjphys.core.ota_registry import get_ota_compiled
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.pinout import ProjectPinNetlist, natural_sort_key
+from eprjphys.core.progressive import current_progressive_tracker
 from eprjphys.core.topology_parts import is_mechanical_part
 from eprjphys.core.units import mm_to_m
 from eprjphys.solvers.analytical import copper_resistivity, via_barrel_resistance_ohm
@@ -69,6 +70,7 @@ from eprjphys.solvers.mesh_25d import (
 )
 from eprjphys.solvers.operator_cache import CachedDiscretization
 from eprjphys.solvers.parallel_pool import ParallelSweepExecutor, shared_complex_rows
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled, record_progress_hook
 from eprjphys.solvers.return_crossing import ImageNetwork, solve_image_ports
 from eprjphys.solvers.return_geometry import (
     BoardReturnPathCrossing,
@@ -3176,6 +3178,7 @@ def _solve_frequency_band(state, frequencies, *, rows=None):
     sweep = _BandSweep(state[-1]) if use_gmres else None
     points = []
     for index, f in enumerate(frequencies):
+        check_solver_cancelled()
         point = _frequency_point(state, f, sweep if f else None)
         if rows is not None:
             # Keep only small port matrices and diagnostics in the reply.
@@ -3195,24 +3198,86 @@ def _write_frequency_band(args, batch):
     return _solve_frequency_band(state, (f for _, f in batch), rows=rows)
 
 
-def _dispatch_frequency_bands(executor, state, frequencies):
+def _dispatch_frequency_bands(executor, state, frequencies, *, on_band=None):
     mesh = state[0]
     n = state[-1].n if state[-1] is not None else mesh.n_gnd_nodes
     work_size = n * len(frequencies)
     if executor.plan(len(frequencies), work_size).backend != "process":
         return executor.map_batches(
-            _solve_frequency_band, state, frequencies, work_size=work_size
+            _solve_frequency_band, state, frequencies, work_size=work_size,
+            on_batch_done=on_band,
         )
     nv = mesh.n_gnd_nodes
     nh = nv + len(mesh.h_u)
+
+    def notify(indexed, result):
+        # Only inspect the completed port data in the pipe, not shared field
+        # rows: they remain off limits until every worker has succeeded.
+        on_band([f for _, f in indexed], result)
+
     with shared_complex_rows(len(frequencies), nh + len(mesh.via_u)) as (layout, rows):
         bands = executor.map_batches(
-            _write_frequency_band, (state, layout), enumerate(frequencies), work_size=work_size
+            _write_frequency_band, (state, layout), enumerate(frequencies), work_size=work_size,
+            on_batch_done=notify if on_band is not None else None,
         )
         points = (point for band, *_ in bands for point in band)
         for point, row in zip(points, rows, strict=True):
             point.voltage, point.horizontal, point.vias = row[:nv], row[nv:nh], row[nh:]
         return bands
+
+
+class _ScanProgress:
+    """Keep port values only. Krylov anchors, worker bands and peak probes may
+    arrive out of order: sort within a patch, never change the solver's order.
+    """
+
+    def __init__(self, tracker, mesh, net, frequencies):
+        self.tracker = tracker
+        self.done = 0
+        self.pending: list[tuple[float, complex, float]] = []
+        tracker.emit_delta(
+            "mesh_ports",
+            {
+                "gnd_net": net,
+                "active_gnd_cells": mesh.n_gnd_nodes,
+                "active_cavity_cells": len(mesh.planes.coords),
+                "dx_mm": mesh.dx_mm, "dy_mm": mesh.dy_mm,
+                "frequencies_hz": list(frequencies),
+            },
+            stage_id="mesh_ports", mark_stage_done=True,
+        )
+        tracker.start_stage("freq_batch")
+        record_progress_hook("mesh_ports", mesh.n_gnd_nodes)
+
+    def add(self, freq, point):
+        peak = float(np.max(np.abs(point.z_transfer), initial=0.0))
+        self.pending.append((float(freq), point.z_loop[0], peak))
+        self.done += 1
+
+    def flush(self, total):
+        if not self.pending:
+            return
+        ordered = sorted(self.pending, key=lambda row: row[0])
+        self.pending.clear()
+        z = np.array([row[1] for row in ordered])
+
+        # Match the published impedance component curve precision and convention.
+        def mohms(values):
+            return [round(float(v * 1e3), 4) for v in values]
+
+        self.tracker.update_subprogress(
+            "freq_batch", self.done / total, f"已完成 {self.done}/{total} 个频点",
+            self.done, total,
+        )
+        self.tracker.emit_delta("freq_batch", {
+            "frequencies_hz": [row[0] for row in ordered],
+            "z_self_loop_mohm": mohms(np.abs(z)),
+            "r_eff_mohm": mohms(np.maximum(z.real, 0.0)),
+            "xl_mohm": mohms(np.maximum(z.imag, 0.0)),
+            "xc_mohm": mohms(np.maximum(-z.imag, 0.0)),
+            "peak_transfer_mohm": mohms(row[2] for row in ordered),
+            "completed_freqs": self.done, "total_freqs": total,
+        })
 
 
 def solve_gnd_return_noise_scan(
@@ -3224,6 +3289,10 @@ def solve_gnd_return_noise_scan(
     discretization: BoardDiscretization | None = None,
 ) -> GndReturnScanResult:
     """Run full 2.5D ``R(f) + j*omega*L + j*omega*C`` copper GND return and noise coupling scan."""
+    tracker = current_progressive_tracker()
+    check_solver_cancelled()
+    if tracker is not None:
+        tracker.start_stage("mesh_ports")
     setup = _prepare_scan(
         board, config, intent=intent, pinout=pinout, discretization=discretization
     )
@@ -3268,6 +3337,8 @@ def solve_gnd_return_noise_scan(
         raise ValueError("Expected 0 to 32 refinement points.")
     original_count = len(frequencies_hz)
     n_f = original_count + cfg.max_refinement_points
+    check_solver_cancelled()
+    progress = _ScanProgress(tracker, mesh, gnd_net, frequencies_hz) if tracker else None
     n_agg = len(active_aggs)
     n_vic = len(active_vics)
     n_layers = len(mesh.layer_names)
@@ -3327,17 +3398,30 @@ def solve_gnd_return_noise_scan(
     fi = 0
     # Adaptive refinement appends new points; dispatch only those, never the
     # original grid twice. Each band and the parent preserve the input order.
+    def report_band(freqs, band):
+        for freq, point in zip(freqs, band[0], strict=True):
+            progress.add(freq, point)
+        if progress.done < len(frequencies_hz):
+            progress.flush(n_f)
+
+    def serial_points(freqs):
+        for freq in freqs:
+            check_solver_cancelled()
+            yield _frequency_point(state, freq, sweep)
+
     while fi < len(frequencies_hz):
         pending = frequencies_hz[fi:]
         if parallel:
-            bands = _dispatch_frequency_bands(executor, state, pending)
+            bands = _dispatch_frequency_bands(
+                executor, state, pending, on_band=report_band if progress is not None else None,
+            )
             for _, anchors, failed, hits in bands:
                 anchors_used.extend(anchors)
                 fallbacks.extend(failed)
                 reused += hits
             points = (point for band, *_ in bands for point in band)
         else:
-            points = (_frequency_point(state, f, sweep) for f in pending)
+            points = serial_points(pending)
 
         for point in points:
             worst_residual = max(worst_residual, point.residual)
@@ -3357,9 +3441,24 @@ def solve_gnd_return_noise_scan(
             via_share_pct[fi] = min(100.0, 100.0 * float(np.sum(np.abs(point.vias))))
             decap_share_pct[fi] = point.decap_share
             plane_cap_share_pct[fi] = point.plane_share
+            if progress is not None and not parallel:
+                progress.add(frequencies_hz[fi], point)
+                if len(progress.pending) >= 4 and fi + 1 < len(frequencies_hz):
+                    progress.flush(n_f)
             fi += 1
+        check_solver_cancelled()
         if fi < n_f and worst_residual <= 1e-7:
             frequencies_hz.extend(peak_samples(frequencies_hz, z_self_loop[:fi], n_f - fi))
+        # Until refinement stops the only safe denominator is the upper bound.
+        # Report the actual count on the final band, even if no peak was added.
+        if progress is not None:
+            progress.flush(n_f if fi < len(frequencies_hz) else fi)
+
+    if tracker is not None:
+        tracker.finish_stage("freq_batch")
+        tracker.start_stage("gnd_scan_full")
+        record_progress_hook("freq_batch", fi)
+    check_solver_cancelled()
 
     order = np.argsort(frequencies_hz)
     n_f = len(order)

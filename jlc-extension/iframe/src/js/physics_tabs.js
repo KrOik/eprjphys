@@ -192,9 +192,29 @@
     updateOverviewTabBadge();
     updateRailsTabBadge();
     updateImpedanceTabBadge();
+    if (state.railScanRun) renderRailScanProgress();
 
     if (state.activeRightTab === 'rails') {
       renderRailsScanTab(body);
+      return;
+    }
+
+    const progress = state.analysisProgress;
+    const waitingFor = progress && pendingAnalysisTab(state.activeRightTab);
+    if (waitingFor) {
+      const stage = (progress.stages || []).find((s) => s.id === waitingFor);
+      const labels = {
+        dc_ir_vias: '直流压降与载流', return_path: '跨分割回流',
+        rail_patches: '补孔建议', impedance: '高速阻抗',
+      };
+      const fraction = stage?.fraction ?? stage?.subprogress;
+      const percent = Number.isFinite(fraction) ? Math.round(fraction * 100) + '%' :
+        '总进度 ' + Math.round(progress.percent || 0) + '%';
+      const note = progress.stopped ? '已停止，尚无此项结论。' :
+        percent + ' · ' + ProgressiveRunner.formatEta(progress.eta_ms);
+      body.innerHTML = '<div class="phy-stage-wait" role="status"><strong>' +
+        escapeHtml(stage?.label_zh || labels[waitingFor]) + (progress.stopped ? ' · 未完成' : ' · 计算中…') +
+        '</strong><div>' + escapeHtml(note) + '</div></div>';
       return;
     }
 
@@ -307,8 +327,9 @@
         safeEnvelopeHtml +
         '<div class="overview-head">' +
         '<div class="overview-head-row">' +
-        severityBadgeHtml(health, healthLabel) +
-        '<span>' + escapeHtml(overallText) + '</span>' +
+        (progress
+          ? '<span class="badge info">部分结果</span>' + (progress.stopped ? '仅显示已完成的检查项。' : '正在补全其余检查项。')
+          : severityBadgeHtml(health, healthLabel) + '<span>' + escapeHtml(overallText) + '</span>') +
         '</div>' +
         actionsHtml +
         '</div>' +
@@ -336,6 +357,9 @@
           emptyDesc = '全部 ' + allFindings.length + ' 项检查均已通过（已隐藏 ' + hiddenFindingsCount + ' 项，取消勾选右上角「隐藏已通过」可查看明细）。';
         } else {
           emptyDesc = '当前未发现需要整改的压降、过孔过载、跨分割或布线问题。';
+        }
+        if (progress) {
+          emptyDesc = progress.stopped ? '检查已中断，此项尚无完整结论。' : '计算中… 其余检查结果就绪后会自动显示。';
         }
         body.innerHTML = headHtml + EDS.EmptyState({ description: emptyDesc });
         const btnExpOv0 = body.querySelector('.btn-export-html');
@@ -1162,7 +1186,8 @@
         '</div></div>'
       : '';
 
-    const pendingConfirm = Boolean(state.patchApplyConfirmPending) && nativeCount > 0 && !state.txRunning;
+    const pendingConfirm = Boolean(state.patchApplyConfirmPending) &&
+      nativeCount > 0 && !state.txRunning && !progress;
     const selectedForConfirm = pendingConfirm
       ? patches.filter((p) => isPatchSelectable(p) && state.selectedPatchIds.has(p.patch_id) && !state.appliedPatchIds.has(p.patch_id))
       : [];
@@ -1191,8 +1216,10 @@
       ' title="对比加宽走线、添加过孔前后的压降和电流分配，不修改 PCB">预览压降</button>' +
       '<button id="btnWhatIf" class="btn" type="button"' + (state.txRunning || state.whatIfRunning || previewCount === 0 ? ' disabled' : '') +
       ' title="' + GLOSSARY.preview + '">先试算</button>' +
-      '<button id="btnApplyTransaction" class="btn btn-amber" type="button"' + (state.txRunning || nativeCount === 0 || pendingConfirm ? ' disabled' : '') +
-      ' title="在真实 PCB 中应用勾选的过孔/走线修改并执行原生 DRC 校验（不自动覆盖保存，支持 Ctrl+Z 撤销）">应用所选修改（DRC 校验）…</button>' +
+      '<button id="btnApplyTransaction" class="btn btn-amber" type="button"' + (progress || state.txRunning || nativeCount === 0 || pendingConfirm ? ' disabled' : '') +
+      ' title="' + (progress ? '请先完成本次检查，确认最终建议后再修改 PCB' :
+        '在真实 PCB 中应用勾选的过孔/走线修改并执行原生 DRC 校验（不自动覆盖保存，支持 Ctrl+Z 撤销）') +
+        '">应用所选修改（DRC 校验）…</button>' +
       '<button id="btnExportComparisonHtmlTop" class="btn btn-xs" type="button"' + (!state.boardToken || state.exportingReport ? ' disabled' : '') +
       ' title="导出零外链单文件交互式离线对比报告">导出离线报告</button>' +
       '</span>' +

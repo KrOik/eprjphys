@@ -153,6 +153,8 @@
     rails: [],
     boardSummary: null,
     analysis: null,
+    analysisRun: null,
+    analysisProgress: null,
     lastCacheOrigin: null, // 'client' | 'server_memory' | 'server_disk' | 'computed'
     activeLayer: null,
     userPickedLayerNet: null, // Manual tab selection survives late scene and analysis responses.
@@ -232,6 +234,7 @@
     comparisonResult: null,
     lastBeforeSnapshot: null,
     railScanRunning: false,
+    railScanRun: null,
     railScanReport: null,
     railScanSort: { key: 'rank', dir: 'asc' },
     showPatchOverlay: true,

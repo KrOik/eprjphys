@@ -13,6 +13,7 @@ Inspired by OpenROAD-flow-scripts, Woodpecker CI, and CadQuery/build123d constra
 from __future__ import annotations
 
 import contextlib
+import copy
 import fnmatch
 import hashlib
 import importlib.metadata
@@ -88,6 +89,60 @@ STAGE_LABELS_ZH: dict[str, str] = {
     "constraints": "项目规则校验",
     "native_drc": "原生 DRC",
 }
+
+# Relative first-run costs in milliseconds. Use only configured stages; a
+# missing base avoids both semantic analysis and a second physical solve.
+_CI_STAGE_PRIOR_MS = {
+    "integrity": 400,
+    "bom_netlist": 200,
+    "semantic_diff": 600,
+    "physics": 6500,
+    "constraints": 1000,
+    "native_drc": 400,
+}
+
+
+class _CiProgressClock:
+    """Per-run weighted clock. Calibrate to the measured rate without ETA jumps."""
+
+    def __init__(self, config: TargetConfig, *, has_base: bool) -> None:
+        priors = dict(_CI_STAGE_PRIOR_MS)
+        if not has_base:
+            priors["semantic_diff"] = 10
+        else:
+            priors["physics"] += 5000
+        if config.coupled:
+            priors["physics"] += 3500
+        if config.include_impedance:
+            priors["physics"] += 1000
+        self.weights = [priors.get(name, 200) for name in config.stages]
+        self.total = sum(self.weights)
+        self.last_work = 0.0
+        self.smoothed_rate = 1.0
+        self.last_eta: float | None = None
+
+    def measure(
+        self, elapsed: float, completed: int, fraction: float
+    ) -> tuple[int, float | None]:
+        if completed >= len(self.weights):
+            return 100, None
+        work = sum(self.weights[:completed]) + self.weights[completed] * fraction
+        share = work / self.total
+        # A cheap first stage isn't representative of a large physics solve.
+        confidence = min(1.0, share / 0.35)
+        # Smooth the measured cost per unit, not wall-clock time. At equal work
+        # a slower machine must not receive a shorter forecast. Adjacent finish
+        # and start frames represent one observation, not independent samples.
+        if work > self.last_work:
+            rate = (1 - confidence) + confidence * elapsed / work
+            self.smoothed_rate = 0.55 * self.smoothed_rate + 0.45 * rate
+            self.last_work = work
+        eta = (self.total - work) * self.smoothed_rate
+        if self.last_eta is not None:
+            eta = min(self.last_eta, eta)
+        self.last_eta = eta
+        return min(99, round(share * 100)), round(eta, 2)
+
 
 TARGET_LABELS_ZH: dict[str, str] = {
     "tapeout-signoff": "投板终审",
@@ -1678,13 +1733,8 @@ def _layout_checks(
     }
 
 
-def _evaluate_physics_gates(
-    *,
-    rail_scan: Any,
-    impedance_summary: Mapping[str, Any] | None,
-    physics_diff: Mapping[str, Any] | None,
-    gates: GatesConfig,
-    stage_id: str,
+def _evaluate_rail_gates(
+    rail_scan: Any, gates: GatesConfig, stage_id: str
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     findings: list[dict[str, Any]] = []
     rails = list(getattr(rail_scan, "rails", []))
@@ -1731,6 +1781,17 @@ def _evaluate_physics_gates(
                     )
                 )
 
+    return findings, {
+        "rails_scanned": len(rails),
+        "worst_ir_drop_mv": _q(worst_ir_drop_mv, 3),
+        "worst_temp_rise_c": _q(worst_temp_rise_c, 2),
+    }
+
+
+def _evaluate_impedance_gates(
+    impedance_summary: Mapping[str, Any] | None, gates: GatesConfig, stage_id: str
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
     imp_violations: int | None = None
     if impedance_summary is not None:
         raw_v = impedance_summary.get("violations_count")
@@ -1753,6 +1814,13 @@ def _evaluate_physics_gates(
                     )
                 )
 
+    return findings, {"impedance_violations": imp_violations}
+
+
+def _evaluate_diff_gates(
+    physics_diff: Mapping[str, Any] | None, gates: GatesConfig, stage_id: str
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
     return_path_delta: int | None = None
     physics_verdict: str | None = None
     if physics_diff is not None:
@@ -1830,15 +1898,10 @@ def _evaluate_physics_gates(
                             )
                         )
 
-    stage_metrics: dict[str, Any] = {
-        "rails_scanned": len(rails),
-        "worst_ir_drop_mv": _q(worst_ir_drop_mv, 3),
-        "worst_temp_rise_c": _q(worst_temp_rise_c, 2),
-        "impedance_violations": imp_violations,
+    return findings, {
         "return_path_delta": return_path_delta,
         "physics_verdict": physics_verdict,
     }
-    return findings, stage_metrics
 
 
 def run_ci_pipeline(
@@ -2067,48 +2130,165 @@ def _run_ci_pipeline(
                 bom_rows = _extract_bom_and_snapshot(board_p, board)
             return board
 
-        total_stages = len(target_cfg.stages)
-        stage_progress: list[dict[str, Any]] = [
-            {
-                "id": STAGE_IDS.get(sn, sn),
-                "name": sn,
-                "label": STAGE_LABELS_ZH.get(sn, sn),
-                "status": "pending",
-                "duration_ms": None,
-            }
-            for sn in target_cfg.stages
-        ]
+        def _review_stages(
+            records: list[dict[str, Any]],
+            summary: dict[str, Any],
+            findings: list[dict[str, Any]],
+        ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+            """Grade completed stages identically in snapshots and in the final report."""
+            # Apply waivers and flag expired waivers
+            active_findings, waived_findings, _ = _apply_waivers(
+                findings,
+                active_manifest.waivers,
+                today=ref_today,
+                fail_on_expired_waivers=gates.fail_on_expired_waivers,
+            )
 
-        def _emit_progress(stage_idx: int, current_stage: str, state: str) -> None:
+            if "layout_checks_count" in summary:
+                count = sum(f.get("category") == "layout" for f in active_findings)
+                summary["layout_unwaived_count"] = count
+                limit = gates.max_layout_findings
+                incomplete = bool(
+                    summary["layout_skipped_count"] or not summary["layout_checks_count"]
+                )
+                if limit is not None:
+                    summary["layout_limit"] = limit
+                    summary["layout_gate_failed"] = count > limit or incomplete
+                if summary.get("layout_gate_failed"):
+                    note = "存在未能核实的铜路或器件，请先补齐资料。" if incomplete else ""
+                    active_findings.append(
+                        _make_finding(
+                            rule_id="GATE_MAX_LAYOUT_FINDINGS",
+                            severity="error",
+                            stage=STAGE_IDS[layout_stage],
+                            measured=count,
+                            limit=limit,
+                            message=f"尚有 {count} 处布线待复核，允许上限为 {limit} 处。{note}",
+                        )
+                    )
+
+            # Recompute per-stage status using post-waiver findings
+            findings_by_stage: dict[str, list[dict[str, Any]]] = {}
+            for f in active_findings:
+                st_key = str(f.get("stage") or "")
+                findings_by_stage.setdefault(st_key, []).append(f)
+
+            for rec in records:
+                if rec["status"] == "skipped":
+                    continue
+                st_findings = findings_by_stage.get(rec["id"], [])
+                rec["finding_count"] = len(st_findings)
+                if any(f.get("severity") == "error" for f in st_findings):
+                    rec["status"] = "fail"
+                elif (
+                    collision_3d_conditional_stage is not None
+                    and rec["id"] == collision_3d_conditional_stage
+                    and all(
+                        str(f.get("rule_id") or "") == "COLLISION3D_NO_3D_MODEL"
+                        for f in st_findings
+                        if f.get("severity") == "warning"
+                    )
+                ):
+                    rec["status"] = "conditional"
+                elif any(f.get("severity") == "warning" for f in st_findings):
+                    rec["status"] = "warn"
+                else:
+                    rec["status"] = "pass"
+            return active_findings, waived_findings
+
+        total_stages = len(target_cfg.stages)
+        clock = _CiProgressClock(target_cfg, has_base=resolved_base_path is not None)
+        progress_seq = 0
+
+        def _emit_progress(
+            fraction: float = 0.0, detail: str = "", *, report: dict[str, Any] | None = None
+        ) -> None:
+            nonlocal progress_seq
             if not callable(on_progress):
                 return
-            completed = sum(
-                1 for item in stage_progress if item["status"] not in ("pending", "running")
+
+            completed = len(stage_records)
+            running = completed == stage_idx
+            elapsed = (
+                report["duration_ms"]
+                if report is not None
+                else round((time.perf_counter() - started_at) * 1000, 2)
             )
-            pct = int(round((completed / max(total_stages, 1)) * 100))
+            percent, eta = clock.measure(elapsed, completed, fraction)
+            label = STAGE_LABELS_ZH.get(stage_name, stage_name)
+            if report is not None:
+                partial = report["stages"]
+                summary = report["metrics"]
+                active = report["findings"]
+                waived = report["waived_findings"]
+            else:
+                partial = [dict(rec) for rec in stage_records]
+                summary = dict(metrics)
+                findings = list(all_findings)
+                if running:
+                    findings.extend(stage_findings)
+                    if stage_name == "physics":
+                        summary.update({k: v for k, v in stage_metrics.items() if v is not None})
+                # Never grade or annotate the mutable report objects in a preview.
+                active, waived = _review_stages(partial, summary, [dict(f) for f in findings])
+                _annotate_blocking(active, waived=False)
+                _annotate_blocking(waived, waived=True)
+                for idx in range(completed, total_stages):
+                    name = target_cfg.stages[idx]
+                    current = idx == stage_idx
+                    partial.append(
+                        {
+                            "id": STAGE_IDS.get(name, name),
+                            "name": name,
+                            "label": STAGE_LABELS_ZH.get(name, name),
+                            "status": "running" if current else "pending",
+                            "required": name in required_stage_names,
+                            "executed": False,
+                            "duration_ms": None,
+                            "finding_count": (
+                                sum(f.get("stage") == stage_id for f in active) if current else 0
+                            ),
+                            "metrics": stage_metrics if current else {},
+                            "note": "",
+                        }
+                    )
+            progress_seq += 1
+            if not detail:
+                detail = "正在执行…" if running else "已完成"
+            # Sorted copies keep the report's deterministic rule order intact.
+            frame = {
+                "state": "done" if report is not None else "running",
+                "progress_seq": progress_seq,
+                "current_stage_index": stage_idx,
+                "total_stages": total_stages,
+                "current_stage": stage_name,
+                "current_stage_id": stage_id,
+                "completed_stages": completed,
+                "percent": percent,
+                "stages": [
+                    {k: rec[k] for k in ("id", "name", "label", "status", "duration_ms")}
+                    for rec in partial
+                ],
+                "elapsed_ms": elapsed,
+                "eta_ms": eta,
+                "current_detail_zh": f"{stage_id.split(':')[0]} {label} · {detail}",
+                "partial_stages": partial,
+                "partial_findings": sorted(active, key=lambda f: not f["blocks_signoff"]),
+                "partial_waived_findings": waived,
+                "partial_metrics": summary,
+            }
+            # Observers can retain, mutate, or reject a frame without affecting CI.
             with contextlib.suppress(Exception):
-                on_progress(
-                    {
-                        "state": state,
-                        "current_stage_index": stage_idx,
-                        "total_stages": total_stages,
-                        "current_stage": current_stage,
-                        "current_stage_id": STAGE_IDS.get(current_stage, current_stage),
-                        "completed_stages": completed,
-                        "percent": pct,
-                        "stages": [dict(item) for item in stage_progress],
-                    }
-                )
+                on_progress(copy.deepcopy(frame))
 
         for stage_idx, stage_name in enumerate(target_cfg.stages):
             stage_id = STAGE_IDS.get(stage_name, stage_name)
             st_start = time.perf_counter()
-            stage_progress[stage_idx]["status"] = "running"
-            _emit_progress(stage_idx, stage_name, "running")
             stage_findings: list[dict[str, Any]] = []
             stage_metrics: dict[str, Any] = {}
             stage_status = "pass"
             stage_note = ""
+            _emit_progress()
 
             if stage_name == "integrity":
                 try:
@@ -2445,6 +2625,7 @@ def _run_ci_pipeline(
                     if _perf_budget is not None:
                         rail_scan_kwargs["max_grid_cells"] = _perf_budget.max_grid_cells
                         rail_scan_kwargs["max_rails"] = _perf_budget.max_rails
+                    _emit_progress(0.02, "正在扫描电源轨…")
                     rail_scan = scan_all_rails(
                         loaded,
                         intent_path=intent_p,
@@ -2452,8 +2633,10 @@ def _run_ci_pipeline(
                         coupled=target_cfg.coupled,
                         **rail_scan_kwargs,
                     )
+                    stage_findings, stage_metrics = _evaluate_rail_gates(rail_scan, gates, stage_id)
                     impedance_summary: dict[str, Any] | None = None
                     if target_cfg.include_impedance:
+                        _emit_progress(0.44, "正在扫描高速阻抗…")
                         imp_kwargs: dict[str, Any] = {}
                         for k in (
                             "default_er",
@@ -2486,7 +2669,18 @@ def _run_ci_pipeline(
                         else:
                             impedance_summary = run_impedance_scan(board_p)
 
+                    imp_findings, imp_metrics = _evaluate_impedance_gates(
+                        impedance_summary, gates, stage_id
+                    )
+                    stage_findings.extend(imp_findings)
+                    stage_metrics.update(imp_metrics)
                     if resolved_base_path is not None:
+                        _emit_progress(
+                            0.56,
+                            "正在对比跨分割回流与基准板…"
+                            if target_cfg.include_return_path
+                            else "正在对比基准板物理差异…",
+                        )
                         physics_diff = run_board_diff(
                             resolved_base_path,
                             board_p,
@@ -2507,13 +2701,12 @@ def _run_ci_pipeline(
                                     semantic_diff_result
                                 )
 
-                    p_findings, p_metrics = _evaluate_physics_gates(
-                        rail_scan=rail_scan,
-                        impedance_summary=impedance_summary,
-                        physics_diff=physics_diff,
-                        gates=gates,
-                        stage_id=stage_id,
+                    diff_findings, diff_metrics = _evaluate_diff_gates(
+                        physics_diff, gates, stage_id
                     )
+                    stage_findings.extend(diff_findings)
+                    stage_metrics.update(diff_metrics)
+                    _emit_progress(0.76, "正在校验物理完整性…")
                     thresholds = {
                         k: getattr(gates, k)
                         for k in [
@@ -2530,16 +2723,20 @@ def _run_ci_pipeline(
                         studies = {
                             "crosstalk" if "switcher" in k else "margins" for k in thresholds
                         }
-                        for action in sorted(studies):
+                        for index, action in enumerate(sorted(studies)):
+                            _emit_progress(
+                                0.78 + index * 0.04,
+                                "正在校验串扰…" if action == "crosstalk" else "正在校验供电裕量…",
+                            )
                             study = run_integrity(loaded, action, intent_path=intent_p)
-                            p_metrics.update(study["metrics"])
+                            stage_metrics.update(study["metrics"])
                         for key, limit in thresholds.items():
                             direction, metric = key.split("_", 1)
-                            value = p_metrics.get(metric)
+                            value = stage_metrics.get(metric)
                             if value is None or (
                                 value > limit if direction == "max" else value < limit
                             ):
-                                p_findings.append(
+                                stage_findings.append(
                                     _make_finding(
                                         rule_id="GATE_" + key.upper(),
                                         severity="error",
@@ -2564,22 +2761,24 @@ def _run_ci_pipeline(
                         if override_intent_obj is not None
                         else load_or_draft_intent(loaded, intent_path=intent_p)[0]
                     )
+                    _emit_progress(0.86, "正在检查布线与回流路径…")
                     layout_rows, layout_metrics = _layout_checks(
                         loaded,
                         intent,
                         stage_id,
                         layout_limit_overrides=eff_layout_limits or None,
                     )
-                    p_findings.extend(layout_rows)
-                    p_metrics.update(layout_metrics)
+                    stage_findings.extend(layout_rows)
+                    stage_metrics.update(layout_metrics)
                     if limits:
-                        p_metrics.update(study_metrics(loaded, intent, limits))
+                        _emit_progress(0.95, "正在校验板级指标…")
+                        stage_metrics.update(study_metrics(loaded, intent, limits))
                         for key, limit in limits.items():
-                            value = p_metrics[key]
+                            value = stage_metrics[key]
                             if value is None or (
                                 value < limit if key.startswith("min_") else value > limit
                             ):
-                                p_findings.append(
+                                stage_findings.append(
                                     _make_finding(
                                         rule_id="GATE_" + key.upper(),
                                         severity="error",
@@ -2593,9 +2792,7 @@ def _run_ci_pipeline(
                                         ),
                                     )
                                 )
-                    stage_findings.extend(p_findings)
-                    stage_metrics = p_metrics
-                    for mk, mv in p_metrics.items():
+                    for mk, mv in stage_metrics.items():
                         if mv is not None:
                             metrics[mk] = mv
 
@@ -3102,66 +3299,10 @@ def _run_ci_pipeline(
                     "note": stage_note,
                 }
             )
-            stage_progress[stage_idx]["status"] = stage_status
-            stage_progress[stage_idx]["duration_ms"] = st_dur_ms
-            _emit_progress(stage_idx, stage_name, "running")
+            if stage_idx + 1 < total_stages:
+                _emit_progress(detail="已跳过" if stage_status == "skipped" else "已完成")
 
-        # Apply waivers and flag expired waivers
-        active_findings, waived_findings, _ = _apply_waivers(
-            all_findings,
-            active_manifest.waivers,
-            today=ref_today,
-            fail_on_expired_waivers=gates.fail_on_expired_waivers,
-        )
-
-        if "layout_checks_count" in metrics:
-            count = sum(f.get("category") == "layout" for f in active_findings)
-            metrics["layout_unwaived_count"] = count
-            limit = gates.max_layout_findings
-            incomplete = bool(metrics["layout_skipped_count"] or not metrics["layout_checks_count"])
-            if limit is not None:
-                metrics["layout_limit"] = limit
-                metrics["layout_gate_failed"] = count > limit or incomplete
-            if metrics.get("layout_gate_failed"):
-                note = "存在未能核实的铜路或器件，请先补齐资料。" if incomplete else ""
-                active_findings.append(
-                    _make_finding(
-                        rule_id="GATE_MAX_LAYOUT_FINDINGS",
-                        severity="error",
-                        stage=STAGE_IDS[layout_stage],
-                        measured=count,
-                        limit=limit,
-                        message=f"尚有 {count} 处布线待复核，允许上限为 {limit} 处。{note}",
-                    )
-                )
-
-        # Recompute per-stage status using post-waiver findings
-        findings_by_stage: dict[str, list[dict[str, Any]]] = {}
-        for f in active_findings:
-            st_key = str(f.get("stage") or "")
-            findings_by_stage.setdefault(st_key, []).append(f)
-
-        for rec in stage_records:
-            if rec["status"] == "skipped":
-                continue
-            st_findings = findings_by_stage.get(rec["id"], [])
-            rec["finding_count"] = len(st_findings)
-            if any(f.get("severity") == "error" for f in st_findings):
-                rec["status"] = "fail"
-            elif (
-                collision_3d_conditional_stage is not None
-                and rec["id"] == collision_3d_conditional_stage
-                and all(
-                    str(f.get("rule_id") or "") == "COLLISION3D_NO_3D_MODEL"
-                    for f in st_findings
-                    if f.get("severity") == "warning"
-                )
-            ):
-                rec["status"] = "conditional"
-            elif any(f.get("severity") == "warning" for f in st_findings):
-                rec["status"] = "warn"
-            else:
-                rec["status"] = "pass"
+        active_findings, waived_findings = _review_stages(stage_records, metrics, all_findings)
 
         # Strictly read-only post-run SHA-256 verification
         source_sha256_after = _compute_path_sha256(board_p)
@@ -3311,6 +3452,7 @@ def _run_ci_pipeline(
                     }
                 )
 
+        _emit_progress(detail="签核流程已结束", report=result)
         return result
     finally:
         if tmp_ctx is not None:

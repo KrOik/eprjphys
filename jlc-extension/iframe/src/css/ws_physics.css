@@ -10,6 +10,21 @@
   background: var(--bg-dialog);
 }
 
+.phy-stage-wait {
+  margin: var(--sp-2);
+  padding: var(--sp-2);
+  color: var(--text-secondary);
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-body);
+}
+.phy-stage-wait strong { color: var(--text-primary); }
+#railProgressiveBar { position: sticky; top: 0; z-index: 2; }
+#railProgressiveBar .prog-row { flex-wrap: wrap; gap: var(--sp-1); }
+#railProgressiveBar .prog-label { flex-basis: 100%; }
+
 /* Compact Solver Parameter Strip (fits 1080x720 cleanly and wraps if narrower) */
 .ws-phy-params {
   display: flex;

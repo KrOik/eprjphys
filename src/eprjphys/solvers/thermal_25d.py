@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import threading
 from bisect import bisect_left, bisect_right
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
@@ -18,6 +18,7 @@ from eprjphys.core.dc_precheck import dc_reference
 from eprjphys.core.intent import DevicePowerIntent, PowerIntent
 from eprjphys.core.ir import BoardGeometry, ThermalEdgeClamp, Via
 from eprjphys.core.ota_registry import get_ota_domain
+from eprjphys.core.progressive import current_progressive_tracker, emit_solver_event
 from eprjphys.core.thermal_packages import get_package_template, match_package_template
 from eprjphys.core.units import mm_to_m
 from eprjphys.solvers.dc_ir_25d import (
@@ -38,6 +39,7 @@ from eprjphys.solvers.dc_ir_25d import (
 from eprjphys.solvers.dc_types import ContactCalibration, CoupledRoiConfig, RoiBcMode
 from eprjphys.solvers.field_operator import branch_terms
 from eprjphys.solvers.mesh_25d import BoardDiscretization
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled, record_progress_hook
 from eprjphys.solvers.raster_ops import (
     geometry_map,
     grid_windows,
@@ -1822,6 +1824,21 @@ def solve_thermal_25d(
     )
 
 
+def _report_iteration(step: int, limit: int, delta: float, tol: float) -> None:
+    tracker = current_progressive_tracker()
+    if tracker is not None:
+        detail = f"电热耦合迭代第 {step} 轮（最大温差 {delta:.3g} K）"
+        tracker.update_subprogress(
+            "thermal_coupled", 1.0 if delta <= tol else step / limit, detail, step, limit
+        )
+        tracker.emit_solver_event("thermal_iteration", {
+            "iteration": step, "max_iter": limit, "max_delta_t_c": delta, "detail_zh": detail,
+        })
+        if step == 1:
+            record_progress_hook("thermal_iteration", limit)
+    check_solver_cancelled()
+
+
 def solve_coupled_electro_thermal_25d(
     layers: Sequence[LayerCopperSpec | Mapping[str, Any]],
     sources: Sequence[TerminalSpec],
@@ -1863,6 +1880,7 @@ def solve_coupled_electro_thermal_25d(
         raise ValueError("tol_c must be positive.")
     if max_iter <= 0:
         raise ValueError("max_iter must be positive.")
+    check_solver_cancelled()
 
     all_thermal_vias: list[ThermalViaSpec | ViaSpec | Via] = list(vias) + list(thermal_vias)
     device_power_w = float(sum(max(hs.power_w, 0.0) for hs in heat_sources))
@@ -1940,6 +1958,7 @@ def solve_coupled_electro_thermal_25d(
     actual_bounds = bounds_mm
 
     for step in range(1, max_iter + 1):
+        check_solver_cancelled()
         if ir_model is not None and th_model is not None:
             ir_res = ir_model.solve_with_temperature(
                 temp_field, coupled_roi=coupled_roi, contact_calibration=contact_calibration,
@@ -2024,6 +2043,7 @@ def solve_coupled_electro_thermal_25d(
         raw_diff = float(np.max(np.abs(th_res.temperature_c - temp_field)))
         raw_diffs.append(raw_diff)
         peak_temps.append(th_res.peak_temp_c)
+        _report_iteration(step, max_iter, raw_diff, tol_c)
 
         trace.append(
             ElectroThermalIteration(
@@ -2395,12 +2415,15 @@ def solve_coupled_electro_thermal_from_board(
     roi_dx_mm: float | None = None,
     roi_bc_mode: RoiBcMode = "flux_matched",
     max_rois: int = 3,
+    on_cold_dc: Callable[[DcIr25DResult], None] | None = None,
 ) -> CoupledElectroThermal25DResult:
     """Run bidirectionally coupled 2.5D electro-thermal solve directly on a BoardGeometry.
 
     Integrates component package heat dissipation from `intent.devices` and/or `device_powers`,
     supports per-component/pin `sink_currents` / `sink_weights`, and caches rasterized copper
     masks, via stencils, and FVM topology across fixed-point iterations (`use_cache=True`).
+    Both on_cold_dc and the scoped cold_dc event borrow the same read-only-by-contract
+    first DC solution, before board fill or thermal matrix assembly.
     """
     if not (0.0 < damping <= 1.0):
         raise ValueError("damping must be in (0, 1].")
@@ -2408,6 +2431,7 @@ def solve_coupled_electro_thermal_from_board(
         raise ValueError("tol_c must be positive.")
     if max_iter <= 0:
         raise ValueError("max_iter must be positive.")
+    check_solver_cancelled()
 
     if refine_hotspots and roi_bc_mode != "schur" and not coupled_roi and contact_calibration:
         raise ValueError("Calibrated ROI requires roi_bc_mode='schur'.")
@@ -2538,6 +2562,14 @@ def solve_coupled_electro_thermal_from_board(
             coupled_roi = CoupledRoiConfig.from_spacing(
                 ir_cold.dx_mm, ir_cold.dy_mm, roi_dx_mm, max_rois=max_rois,
             )
+
+    check_solver_cancelled()
+    if on_cold_dc is not None:
+        on_cold_dc(ir_cold)
+    if current_progressive_tracker() is not None or on_cold_dc is not None:
+        emit_solver_event("cold_dc", ir_cold)
+        record_progress_hook("cold_dc", ir_cold.active_cell_count)
+    check_solver_cancelled()
 
     grid_bounds = (
         float(ir_cold.x_coords_mm[0] - 0.5 * ir_cold.dx_mm),
@@ -2748,6 +2780,7 @@ def solve_coupled_electro_thermal_from_board(
     last_th: Thermal25DResult | None = None
 
     for step in range(1, max_iter + 1):
+        check_solver_cancelled()
         if step == 1:
             ir_res = ir_cold
         elif ir_model is not None:
@@ -2853,6 +2886,7 @@ def solve_coupled_electro_thermal_from_board(
         raw_diff = float(np.max(np.abs(th_res.temperature_c - temp_field)))
         raw_diffs.append(raw_diff)
         peak_temps.append(th_res.peak_temp_c)
+        _report_iteration(step, max_iter, raw_diff, tol_c)
 
         trace.append(
             ElectroThermalIteration(

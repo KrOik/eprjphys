@@ -338,6 +338,7 @@
           const cancel = document.createElement('button');
           cancel.type = 'button';
           cancel.className = 'btn btn-xs';
+          cancel.setAttribute('data-ep-track', 'progressive_cancel');
           cancel.textContent = '取消';
           cancel.addEventListener('click', cancelAnalysis);
           slot.appendChild(cancel);
@@ -353,6 +354,7 @@
         const warnCnt = findings.filter((f) => normalizeSeverity(f.severity_level) === 'warn').length;
         if (errCnt > 0) return { text: String(errCnt), level: 'fail' };
         if (warnCnt > 0) return { text: String(warnCnt), level: 'warn' };
+        if (state.analysisProgress) return null;
         return { text: '✓', level: 'pass' };
       },
       render(panel, ctx, opts) {

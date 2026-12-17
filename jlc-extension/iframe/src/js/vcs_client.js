@@ -820,6 +820,7 @@
   }
 
   async function vcsRunCiPipeline(opts) {
+    if (state.vcs.ciBusy) return null;
     await ensureFreshBoardSyncedForVcs();
     const boardPath = String(state.vcs.boardPath || '').trim();
     if (!boardPath && !state.boardToken) {
@@ -834,9 +835,9 @@
     const guard = await PerformanceGuard.confirmBeforeSolve({
       taskLabel: '硬件签核（' + checkTargetLabel(targetName) + '）',
       triggerSource: o.triggerSource || 'manual',
-      onResume: () => vcsRunCi(Object.assign({}, o, { triggerSource: 'manual' })),
+      onResume: () => vcsRunCiPipeline(Object.assign({}, o, { triggerSource: 'manual' })),
     });
-    if (!guard.allowed) return null;
+    if (!guard.allowed || state.vcs.ciBusy) return null;
     const endPerfTask = PerformanceGuard.beginPerfTask(guard);
     state.vcs.ciBusy = true;
     state.vcs.ciJobId = null;
@@ -849,8 +850,53 @@
       completed_stages: 0,
       percent: 0,
       stages: [],
+      elapsed_ms: 0,
+      eta_ms: null,
+      current_detail_zh: '',
+      partial_stages: [],
+      partial_findings: [],
+      partial_metrics: {},
     };
     notifyVcsUpdated('ci-start');
+
+    // Repeated GETs can return the very same frame for a long physical solve.
+    // Anchor elapsed/remaining to the frame, not the most recent poll.
+    let lastSeq = 0;
+    let anchor = Date.now();
+    let elapsed = 0;
+    let eta = null;
+    function clockAt(now) {
+      const delta = Math.max(0, now - anchor);
+      return {
+        elapsed_ms: elapsed + delta,
+        eta_ms: eta == null ? null : Math.max(0, eta - delta),
+      };
+    }
+    function applyProgress(frame) {
+      if (!frame || typeof frame !== 'object') return;
+      if (frame.progress_seq != null) {
+        if (frame.progress_seq <= lastSeq) return;
+        lastSeq = frame.progress_seq;
+      }
+      const now = Date.now();
+      const local = clockAt(now);
+      anchor = now;
+      elapsed = Math.max(local.elapsed_ms, Number(frame.elapsed_ms) || 0);
+      // A slow physical substep can outlive the local forecast. Trust a new
+      // sequenced measurement then; duplicate polls must never reset the clock.
+      const expired = local.eta_ms === 0 && frame.progress_seq != null;
+      const cap = local.eta_ms == null || expired ? Infinity : local.eta_ms;
+      eta = Number.isFinite(frame.eta_ms) ? Math.max(0, Math.min(frame.eta_ms, cap)) : null;
+      state.vcs.ciProgress = Object.assign({}, frame, clockAt(now));
+      notifyVcsUpdated('ci-progress');
+    }
+    const clockTimer = setInterval(() => {
+      const frame = state.vcs.ciProgress;
+      if (!state.vcs.ciBusy || !frame || frame.state === 'done') return;
+      state.vcs.ciProgress = Object.assign({}, frame, clockAt(Date.now()));
+      // A timer tick changes the clock only, never rebuild the entire inspector.
+      Bus.emit('vcs:ci-tick', state.vcs.ciProgress);
+    }, 1000);
     try {
       const repoRoot = String(state.vcs.repoRoot || '').trim();
       const body = PerformanceGuard.applyPayload({
@@ -890,23 +936,17 @@
       let finalResp = initResp;
       if (initResp && initResp.job_id && initResp.status === 'running' && !initResp.report) {
         state.vcs.ciJobId = initResp.job_id;
-        if (initResp.progress && typeof initResp.progress === 'object') {
-          state.vcs.ciProgress = initResp.progress;
-        }
-        notifyVcsUpdated('ci-progress');
+        applyProgress(initResp.progress);
         const pollDeadline = Date.now() + (guard.performanceMode ? Math.max(360000, guard.timeoutMs || 300000) : 240000);
         while (Date.now() < pollDeadline) {
-          await new Promise((resolve) => setTimeout(resolve, 500));
+          await new Promise((resolve) => setTimeout(resolve, 350));
           const pollResp = await bridgeRequest(
             '/api/v1/ci/progress?job_id=' + encodeURIComponent(initResp.job_id),
             'GET',
             null,
             { timeoutMs: 15000 }
           );
-          if (pollResp && pollResp.progress && typeof pollResp.progress === 'object') {
-            state.vcs.ciProgress = pollResp.progress;
-            notifyVcsUpdated('ci-progress');
-          }
+          if (pollResp) applyProgress(pollResp.progress);
           if (!pollResp || pollResp.status === 'running') {
             continue;
           }
@@ -937,6 +977,7 @@
       showErrorBanner(err, '运行多阶段硬件签核失败');
       return null;
     } finally {
+      clearInterval(clockTimer);
       endPerfTask();
       state.vcs.ciBusy = false;
       state.vcs.ciJobId = null;

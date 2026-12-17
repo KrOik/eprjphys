@@ -41,8 +41,9 @@ const assert = require('node:assert/strict');
 function element() {
   return {
     value: '', textContent: '', title: '', checked: false, disabled: false,
-    dataset: {}, children: [], attrs: {},
+    dataset: {}, children: [], attrs: {}, style: {},
     get options() {return this.children;},
+    querySelector() {return null;},
     replaceChildren() {this.children = [];},
     appendChild(child) {
       if (!this.children.length || child.selected) this.value = child.value;
@@ -64,6 +65,7 @@ const document = {
 const window = {localStorage: {getItem() {return null;}}};
 const noop = () => {};
 const AppStore = {refresh: noop, clearSelection: noop};
+const EngineController = {observeTask: noop, syncComputeHud: noop};
 const TopologyWorkbench = {invalidate: noop};
 const VaultSecurity = {sealUpload: async () => true};
 const otaController = {confirmTask: noop};
@@ -93,7 +95,8 @@ function result(net, layer) {
   return {summary:{net, primary_layer:layer}, layers:['T','B'], heatmaps:[]};
 }
 function bridgeRequest(url, method, body, opts) {
-  const req = {...defer(), url, body, signal:opts.signal};
+  const signal = (opts && opts.signal) || state.analysisRun?.controller?.signal;
+  const req = {...defer(), url, body, signal};
   requests.push(req);
   return req.promise;
 }
@@ -119,10 +122,13 @@ def _run_js(source: str) -> None:
     node = shutil.which("node")
     if not node:
         pytest.skip("Node.js required for rail switch behavior tests")
-    code = "\n".join(
-        (SRC / "js" / name).read_text(encoding="utf8")
-        for name in ("core_state.js", "physics_board.js", "physics_analysis.js")
+    scripts = (
+        "core_state.js",
+        "progressive_runner.js",
+        "physics_board.js",
+        "physics_analysis.js",
     )
+    code = "\n".join((SRC / "js" / name).read_text(encoding="utf8") for name in scripts)
     script = (
         "'use strict';\n"
         + code
@@ -290,15 +296,12 @@ def test_manual_layer_survives_scene_and_second_phase_but_not_other_net() -> Non
 allowed.assessment.isLarge = true;
 const both = selectPhysicsRail('B');
 await flush();
-assert.equal(requests[0].body.skip_board_audits,true);
-requests[0].resolve(result('B','B'));
-await flush();
-assert.equal(state.activeLayer,'B');
+assert.equal(requests[0].body.progressive,true);
 state.userPickedLayerNet = 'B';
 state.activeLayer = 'T';
 focusRailPrimaryLayer();
 assert.equal(state.activeLayer,'T');
-requests[1].resolve(result('B','B'));
+requests[0].resolve(result('B','B'));
 await both;
 assert.equal(state.activeLayer,'T');
 applyAnalysisResult(result('B','B'),'client','B',false);
@@ -306,7 +309,7 @@ assert.equal(state.activeLayer,'T');
 applyAnalysisResult({...result('B','B'),layers:['B']},'computed','B',false);
 assert.equal(state.activeLayer,'T'); // a valid scene layer without a solver heatmap
 await selectPhysicsRail('A',{autoAnalyze:false});
-assert.equal(requests.length,2);
+assert.equal(requests.length,1);
 assert.equal(state.userPickedLayerNet,null);
 assert.equal(state.analysis,null);
 applyAnalysisResult(result('A','B'),'server_disk','A',false);

@@ -39,7 +39,8 @@
       const j = jobsObj || (current && current.jobs) || {};
       const busyClient = typeof state !== 'undefined' && state && Number(state.activeBusyTasks) > 0;
       const perfActive = typeof state !== 'undefined' && state && Number(state.activePerfModeTasks) > 0;
-      const isComputing = p === 'BUSY' || busyClient || perfActive;
+      const progressive = typeof ProgressiveRunner !== 'undefined' && ProgressiveRunner.getActiveHudSummary();
+      const isComputing = progressive || p === 'BUSY' || busyClient || perfActive;
       if (!isComputing) {
         hud.style.display = 'none';
         if (sep) sep.style.display = 'none';
@@ -49,7 +50,9 @@
         ? j.items.find((it) => it && (it.state === 'RUNNING' || !it.position))
         : null;
       let label;
-      if (perfActive) {
+      if (progressive) {
+        label = (perfActive ? '性能模式 · ' : '') + '正在计算 (' + progressive.text + ')';
+      } else if (perfActive) {
         label = runningItem && runningItem.label
           ? ('性能模式 · 正在计算 · ' + runningItem.label)
           : '性能模式 · 正在计算…';

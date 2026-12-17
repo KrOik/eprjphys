@@ -20,8 +20,9 @@ import struct
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -99,6 +100,7 @@ from eprjphys.core.payload import (
     via_sort_key,
 )
 from eprjphys.core.performance_mode import current_performance_budget
+from eprjphys.core.progressive import current_progressive_tracker
 from eprjphys.core.stackup_presets import (
     apply_stackup_preset,
     detect_stackup_preset,
@@ -167,6 +169,7 @@ from eprjphys.solvers.impedance import (
 )
 from eprjphys.solvers.mesh_25d import BoardDiscretization
 from eprjphys.solvers.operator_cache import CachedDiscretization
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled, record_progress_hook
 from eprjphys.solvers.return_path import BoardReturnPathReport, scan_board_return_paths
 from eprjphys.solvers.safe_current_envelope import solve_safe_current_envelope
 from eprjphys.solvers.thermal_25d import (
@@ -175,6 +178,7 @@ from eprjphys.solvers.thermal_25d import (
     solve_coupled_electro_thermal_from_board,
 )
 from eprjphys.solvers.via_check import ViaCheckReport, check_via_currents
+from eprjphys.solvers.worker_runner import SolverWorkerError
 
 
 def _q0(val: float, decimals: int) -> float:
@@ -3330,8 +3334,18 @@ def scan_all_rails(
     max_trace_rise_c: float | None = None,
     max_via_rise_c: float | None = None,
     max_density_a_mm2: float | None = None,
+    on_rail_done: Callable[[dict[str, Any]], None] | None = None,
 ) -> RailScanReport:
-    """Scan all analyzable power rails on a board and rank them worst-first by severity."""
+    """Scan analyzable rails, reporting each completion before the final severity sort.
+
+    on_rail_done receives a detached item dictionary (rank 0 until ranking) or
+    a skipped envelope for each attempted rail. Pre-excluded nets are listed
+    separately in rails_init; they never enter the executor.
+    """
+    tracker = current_progressive_tracker()
+    check_solver_cancelled()
+    if tracker is not None:
+        tracker.start_stage("rails_init")
     _perf_budget = current_performance_budget()
     if _perf_budget is not None:
         if max_grid_cells == 200_000:
@@ -3401,6 +3415,7 @@ def scan_all_rails(
         skipped_envelopes.append({"net": net_name, "status": "omitted", "reason": "max_rails"})
 
     def _scan_one_rail(net_name: str) -> tuple[str, Any]:
+        check_solver_cancelled()
         matching = next((r for r in intent.rails if r.net == net_name), None)
         limit_mv = (
             float(matching.max_ir_drop_mv)
@@ -3423,7 +3438,10 @@ def scan_all_rails(
                 include_loop_gnd=include_loop_gnd,
                 **options,
             )
-        except Exception:
+        except Exception as exc:
+            if isinstance(exc, SolverWorkerError) and exc.error_code == "CANCELLED":
+                raise
+            check_solver_cancelled()
             # A disconnected legacy aggregate must not hide a valid independent
             # connector. Preserve every unrated terminal and the legacy skipped list.
             if matching and matching.source_refs:
@@ -3523,18 +3541,54 @@ def scan_all_rails(
         )
 
     target_nets = candidate_nets[:scan_count]
-    if _perf_budget is not None and len(target_nets) > 1 and _perf_budget.cpu_threads > 1:
-        n_workers = min(len(target_nets), _perf_budget.cpu_threads)
-        with ThreadPoolExecutor(max_workers=n_workers) as pool:
-            futures = [
-                pool.submit(contextvars.copy_context().run, _scan_one_rail, net_name)
-                for net_name in target_nets
-            ]
-            rail_results = [fut.result() for fut in futures]
-    else:
-        rail_results = [_scan_one_rail(net_name) for net_name in target_nets]
+    total = len(target_nets)
+    if tracker is not None:
+        tracker.emit_delta(
+            "rails_init",
+            {"board_name": board.name, "nets": target_nets, "total_rails": total,
+             "skipped_envelopes": skipped_envelopes},
+            stage_id="rails_init", mark_stage_done=True,
+        )
+        tracker.start_stage("rail_scan")
 
-    for kind, payload in rail_results:
+    # Publish from the request thread as soon as a job finishes. Keep input
+    # order for the legacy skipped lists as well as the eventual severity sort.
+    rail_results: dict[str, tuple[str, Any]] = {}
+
+    def _publish(net_name, result):
+        check_solver_cancelled()
+        rail_results[net_name] = result
+        if on_rail_done is None and tracker is None:
+            return
+        done = len(rail_results)
+        kind, payload = result
+        row = payload.to_dict() if kind == "ok" else payload[1]
+        if tracker is not None:
+            tracker.update_subprogress(
+                "rail_scan", done / total, f"已完成 {done}/{total} 路电源", done, total
+            )
+            key, field_name = (
+                ("rail_item", "rail") if kind == "ok" else ("rail_skipped", "skipped_envelope")
+            )
+            tracker.emit_delta(key, {field_name: row, "done_rails": done, "total_rails": total})
+        if on_rail_done is not None:
+            on_rail_done(deepcopy(row))
+        check_solver_cancelled()
+
+    if _perf_budget is not None and total > 1 and _perf_budget.cpu_threads > 1:
+        with ThreadPoolExecutor(max_workers=min(total, _perf_budget.cpu_threads)) as pool:
+            futures = {
+                pool.submit(contextvars.copy_context().run, _scan_one_rail, net): net
+                for net in target_nets
+            }
+            for future in as_completed(futures):
+                _publish(futures[future], future.result())
+    else:
+        for net_name in target_nets:
+            _publish(net_name, _scan_one_rail(net_name))
+
+    for target in target_nets:
+        kind, payload = rail_results[target]
         if kind == "ok":
             items.append(payload)
         else:
@@ -3554,6 +3608,10 @@ def scan_all_rails(
     for idx, item in enumerate(items, start=1):
         item.rank = idx
 
+    if tracker is not None:
+        tracker.finish_stage("rail_scan")
+    if tracker is not None or on_rail_done is not None:
+        record_progress_hook("rail_scan", total)
     return RailScanReport(
         board_name=board.name,
         rails=items,
@@ -5353,37 +5411,14 @@ def clear_gnd_scan_cache(
     return _GND_RETURN_SCAN_CACHE.invalidate(geometry_hash, cache_dir=cache_dir)
 
 
-def run_gnd_noise_scan(
-    board_or_path: BoardGeometry | Path | str,
-    *,
-    discretization: BoardDiscretization | None = None,
-    config: GndReturnScanConfig | Mapping[str, Any] | None = None,
-    intent: PowerIntent | None = None,
-    intent_path: Path | str | None = None,
-    pinout: Any = None,
-    force_refresh: bool = False,
-    cache_dir: Path | str | None = DEFAULT_CACHE_DIR,
-    ttl_seconds: float | None = None,
-    out_json: Path | None = None,
-    pretty: bool = False,
-    surface: str = "cli",
-) -> dict[str, Any]:
-    """Scan GND return current with a vault-scoped LRU and optional EPV1 storage."""
-    from eprjphys.core.watermark import build_payload, seal_structured_dict
-
-    if (
-        out_json is not None
-        and not isinstance(board_or_path, BoardGeometry)
-        and Path(board_or_path).resolve() == out_json.resolve()
-    ):
-        raise ValueError("Choose an output distinct from the board")
-    board = (
-        board_or_path
-        if isinstance(board_or_path, BoardGeometry)
-        else load_board_cached(Path(board_or_path))
-    )
-    eff_intent = _resolve_file_intent(board_or_path, intent, intent_path)
-
+def _gnd_scan_cache_key(
+    board: BoardGeometry,
+    config: GndReturnScanConfig | Mapping[str, Any] | None,
+    eff_intent: PowerIntent | None,
+    pinout: Any,
+    discretization: BoardDiscretization | None,
+) -> tuple[GndReturnScanConfig, str, str]:
+    """Use the same physical fingerprint for a progress preflight and a complete solve."""
     scan_cfg = (
         config
         if isinstance(config, GndReturnScanConfig)
@@ -5414,28 +5449,112 @@ def run_gnd_noise_scan(
     cache_key = canonical_digest(
         [_GND_RETURN_SCAN_CACHE.schema_version, geom_hash, cfg_fingerprint], length=64
     )
+    return scan_cfg, geom_hash, cache_key
+
+
+def _seal_gnd_scan(
+    board: BoardGeometry,
+    payload: dict[str, Any],
+    geom_hash: str,
+    surface: str,
+    source: str,
+) -> dict[str, Any]:
+    from eprjphys.core.watermark import build_payload, seal_structured_dict
+
+    # Neither paths, parser warnings nor the surface seal belong to the shared field.
+    payload = seal_structured_dict(payload, build_payload(surface=surface))
+    payload.update(
+        geometry_hash=geom_hash,
+        board_name=board.name,
+        cache_hit=source != "computed",
+        cache_source=source,
+    )
+    if board.parse_warnings:
+        payload["parse_warnings"] = list(board.parse_warnings)
+    return payload
+
+
+def get_cached_gnd_noise_scan(
+    board: BoardGeometry,
+    *,
+    config: GndReturnScanConfig | Mapping[str, Any] | None = None,
+    intent: PowerIntent | None = None,
+    pinout: Any = None,
+    discretization: BoardDiscretization | None = None,
+    cache_dir: Path | str | None = DEFAULT_CACHE_DIR,
+    ttl_seconds: float | None = None,
+    surface: str = "cli",
+) -> dict[str, Any] | None:
+    """Probe the completed memory/disk cache without starting a solve or emitting progress."""
+    check_solver_cancelled()
+    _, geom_hash, cache_key = _gnd_scan_cache_key(board, config, intent, pinout, discretization)
+    payload, source = _GND_RETURN_SCAN_CACHE.peek(
+        cache_key, cache_dir=cache_dir, ttl_seconds=ttl_seconds
+    )
+    return None if payload is None else _seal_gnd_scan(board, payload, geom_hash, surface, source)
+
+
+def run_gnd_noise_scan(
+    board_or_path: BoardGeometry | Path | str,
+    *,
+    discretization: BoardDiscretization | None = None,
+    config: GndReturnScanConfig | Mapping[str, Any] | None = None,
+    intent: PowerIntent | None = None,
+    intent_path: Path | str | None = None,
+    pinout: Any = None,
+    force_refresh: bool = False,
+    cache_dir: Path | str | None = DEFAULT_CACHE_DIR,
+    ttl_seconds: float | None = None,
+    out_json: Path | None = None,
+    pretty: bool = False,
+    surface: str = "cli",
+) -> dict[str, Any]:
+    """Scan GND return current with vault-scoped LRU, optional EPV1 storage, and progress hooks."""
+    tracker = current_progressive_tracker()
+    check_solver_cancelled()
+
+    if (
+        out_json is not None
+        and not isinstance(board_or_path, BoardGeometry)
+        and Path(board_or_path).resolve() == out_json.resolve()
+    ):
+        raise ValueError("Choose an output distinct from the board")
+    board = (
+        board_or_path
+        if isinstance(board_or_path, BoardGeometry)
+        else load_board_cached(Path(board_or_path))
+    )
+    eff_intent = _resolve_file_intent(board_or_path, intent, intent_path)
+
+    scan_cfg, geom_hash, cache_key = _gnd_scan_cache_key(
+        board, config, eff_intent, pinout, discretization
+    )
 
     def solve() -> dict[str, Any]:
+        # The active context reaches the solver directly. Only its complete,
+        # successful result enters this cache, never the request's replay log.
         result: GndReturnScanResult = solve_gnd_return_noise_scan(
             board, scan_cfg, intent=eff_intent, pinout=pinout, discretization=discretization
         )
+        check_solver_cancelled()
         field = result.to_dict()
         field.pop("board_name", None)
         return field
 
     payload, source = _GND_RETURN_SCAN_CACHE.get_or_compute(
-        cache_key, geom_hash, solve, force_refresh=force_refresh,
-        cache_dir=cache_dir, ttl_seconds=ttl_seconds,
+        cache_key,
+        geom_hash,
+        solve,
+        force_refresh=force_refresh,
+        cache_dir=cache_dir,
+        ttl_seconds=ttl_seconds,
     )
-    # Neither paths, parser warnings nor the surface seal belong to the shared field.
-    payload = seal_structured_dict(payload, build_payload(surface=surface))
-    payload.update(
-        geometry_hash=geom_hash, board_name=board.name,
-        cache_hit=source != "computed", cache_source=source,
-    )
-    if board.parse_warnings:
-        payload["parse_warnings"] = list(board.parse_warnings)
+    if source != "computed" and tracker is not None:
+        tracker.skip_stage("mesh_ports", "已复用地回流扫描结果")
+        tracker.skip_stage("freq_batch", "已复用地回流扫描结果")
+        tracker.start_stage("gnd_scan_full")
 
+    payload = _seal_gnd_scan(board, payload, geom_hash, surface, source)
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
         out_json.write_text(
@@ -5464,6 +5583,7 @@ __all__ = [
     "compute_geometry_hash",
     "generate_patches_for_bundle",
     "get_board_cache",
+    "get_cached_gnd_noise_scan",
     "identify_board_gnd_noise",
     "inject_virtual_vias",
     "inspect_rail_roles",

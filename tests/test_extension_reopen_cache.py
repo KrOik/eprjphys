@@ -18,7 +18,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const {webcrypto} = require('node:crypto');
 const scripts = ['core_state', 'vault_security', 'bridge_client', 'performance_guard',
-                 'physics_board', 'physics_analysis'];
+                 'progressive_runner', 'physics_board', 'physics_analysis'];
 const source = scripts.map(name => fs.readFileSync(name + '.js', 'utf8')).join('\n');
 
 function storage() {
@@ -39,7 +39,7 @@ function page(localStorage, desktop = true) {
       const item = Object.assign(new EventTarget(), {
         value: '', style: {}, dataset: {}, children: [],
         classList: {toggle: noop}, open: false, shows: 0,
-        focus: noop, scrollIntoView: noop,
+        focus: noop, scrollIntoView: noop, querySelector: () => null,
         showModal() { this.open = true; this.shows++; },
         close() { this.open = false; },
         click() { this.dispatchEvent(new Event('click')); this.onclick?.(); },
@@ -77,7 +77,8 @@ function page(localStorage, desktop = true) {
     renderParseWarningsBar: noop, hideCanvasTooltip: noop, updateRailsTabBadge: noop,
     clearEdaHighlights: noop, renderRoleEditor: noop, renderIntentDrawer: noop,
     loadIntentFromBridge: noop, seedRailRolesFromRails: () => ({}),
-    getActiveBoundaryOverrides: () => ({}), computeDropPct: () => null
+    getActiveBoundaryOverrides: () => ({}), computeDropPct: () => null,
+    escapeHtml: s => String(s ?? ''), syncModeTabs: noop
   });
   vm.runInContext("'use strict';\n" + source, ctx);
   ctx.s = vm.runInContext('state', ctx);
@@ -93,21 +94,51 @@ function page(localStorage, desktop = true) {
   });
   const analyze = ctx.handleAnalyze;
   ctx.handleAnalyze = opts => ctx.running = analyze(opts);
-  ctx.inspect = async (token, first, second) => {
+  ctx.inspect = async (token, cacheSource, { failAfterDelta = false } = {}) => {
     ctx.reply = ({url, payload}) => {
       if (url.endsWith('/inspect')) return {
         ok: true, board_token: token, geometry_hash: 'stable',
         board_summary: {large_project: {is_large: true}},
         rails: [{net:'3V3', nominal_voltage_v:3.3, max_current_a:1, analyzable:true}]
       };
+      if (url.includes('/jobs/progress/cancel')) return { ok: true };
+      if (url.includes('/jobs/progress')) {
+        const params = new URL(url, 'http://127.0.0.1').searchParams;
+        const sinceSeq = Number(params.get('since_seq') || 0);
+        if (failAfterDelta && sinceSeq === 0) {
+          return {
+            ok: true, job_id: 'job-1', status: 'running', seq: 1,
+            progress: {
+              percent: 45, current_label_zh: '电热场已就绪', pending_items: ['layout_audit'],
+            },
+            deltas: [{ seq: 1, stage_id: 'dc_ir_vias', patch: {
+              summary: { net: '3V3', max_drop_mv: 5, board_audits_deferred: true },
+              heatmaps: [{ layer: 'Top', drop_mv: [1] }],
+            } }],
+          };
+        }
+        return {
+          ok: true, job_id: 'job-1', status: 'error', seq: 1,
+          error: { error: 'audit interrupted', user_message: 'audit interrupted' },
+          deltas: [],
+        };
+      }
       assert.ok(url.endsWith('/analyze'));
-      const preview = !!payload.skip_board_audits;
-      const tier = preview ? first : second;
-      if (tier === 'error') throw Error('audit interrupted');
+      if (failAfterDelta) {
+        return {
+          ok: true, progressive_job: true, job_id: 'job-1', status: 'running', seq: 0,
+          progress: {
+            percent: 5, current_label_zh: '准备物理检查',
+            pending_items: ['dc_ir_vias', 'layout_audit'],
+          },
+        };
+      }
       return {
-        ok: true, geometry_hash: 'stable', performance_mode: payload.performance_mode,
-        summary: {board_audits_deferred: preview, max_drop_mv: 5},
-        cache: {hit: !!tier, source: tier, age_s: 12}
+        ok: true, status: 'done', geometry_hash: 'stable',
+        performance_mode: payload.performance_mode,
+        summary: {net: '3V3', board_audits_deferred: false, max_drop_mv: 5},
+        heatmaps: [{ layer: 'Top', drop_mv: [1] }],
+        cache: {hit: !!cacheSource, source: cacheSource, age_s: 12}
       };
     };
     await ctx.inspectBoardBase64('private.epro2', 'YWJj', {
@@ -191,30 +222,26 @@ assert.notEqual(keys[0], keys[1]);
 def test_reopen_keeps_both_request_keys_and_shows_each_cache_tier() -> None:
     run_js(r"""
 const store = storage(), first = page(store);
-await first.inspect('archive-one', null, null);
+await first.inspect('archive-one', null);
 assert.equal(first.dialog.shows, 1);
 assert.match(first.banners.at(-1), /等待确认/);
 first.confirm();
 await first.running;
-assert.equal(first.requests.length, 3);
+assert.equal(first.requests.length, 2);
 assert.doesNotMatch(first.banners.at(-1), /命中/);
 assert.equal(first.s.perfModeEnabled, false);
 const second = page(store);
-await second.inspect('archive-two', 'disk', 'memory');
+await second.inspect('archive-two', 'disk');
 await second.running;
 assert.equal(second.dialog.shows, 0);
-assert.equal(second.requests.length, 3);
+assert.equal(second.requests.length, 2);
 for (const p of [first, second]) {
-  const [preview, full] = p.requests.slice(1).map(r => r.payload);
-  assert.equal(preview.skip_board_audits, true);
-  assert.equal(preview.skip_return_path, true);
-  assert.equal(full.skip_board_audits, undefined);
-  assert.equal(full.skip_return_path, false);
-  for (const req of [preview, full]) {
-    assert.equal(req.performance_mode, true);
-    assert.equal(req.resource_budget_ratio, 0.95);
-    assert.equal(req.force_refresh, false);
-  }
+  const req = p.requests[1].payload;
+  assert.equal(req.progressive, true);
+  assert.equal(req.skip_return_path, false);
+  assert.equal(req.performance_mode, true);
+  assert.equal(req.resource_budget_ratio, 0.95);
+  assert.equal(req.force_refresh, false);
   assert.equal(p.s.activePerfModeTasks, 0);
   assert.equal(p.s.analysisCache.size, 1);
   assert.equal(p.s.analysis.summary.board_audits_deferred, false);
@@ -224,16 +251,15 @@ assert.deepEqual(comparable(first), comparable(second));
 assert.deepEqual([...first.s.analysisCache.keys()], [...second.s.analysisCache.keys()]);
 assert.ok(second.banners.every(msg => !msg.includes('等待确认')));
 assert.ok(second.banners.some(msg => msg.includes('沿用性能模式')));
-assert.ok(second.banners.some(msg => /电热场命中磁盘缓存.*正在后台/.test(msg)));
-assert.match(second.banners.at(-1), /电热场命中磁盘缓存.*全板结果命中内存缓存/);
-assert.equal(second.s.lastCacheOrigin, 'server_memory');
+assert.match(second.banners.at(-1), /命中磁盘缓存/);
+assert.equal(second.s.lastCacheOrigin, 'server_disk');
 await second.handleAnalyze();
-assert.equal(second.requests.length, 3);
+assert.equal(second.requests.length, 2);
 assert.equal(second.s.lastCacheOrigin, 'client');
 await second.handleAnalyze({forceRefresh:true});
-assert.equal(second.requests.length, 5);
-assert.ok(second.requests.slice(-2).every(
-  r => r.payload.force_refresh && r.payload.performance_mode));
+assert.equal(second.requests.length, 3);
+const forced = second.requests.at(-1).payload;
+assert.ok(forced.force_refresh && forced.performance_mode);
 assert.doesNotMatch(JSON.stringify([...store.values]), /archive-|private\.epro2|3V3|pcb-a/);
 """)
 
@@ -242,22 +268,21 @@ def test_partial_hit_cannot_look_like_a_complete_cached_result() -> None:
     run_js(r"""
 const store = storage();
 store.setItem('eprjphys_perf_mode_enabled', '1');
-for (const finalSource of ['error', null, 'disk']) {
+for (const mode of ['error', null, 'disk']) {
   const p = page(store);
-  await p.inspect('token', 'memory', finalSource);
+  await p.inspect('token', mode === 'error' ? null : mode, { failAfterDelta: mode === 'error' });
   await p.running;
   assert.equal(p.dialog.shows, 0);
-  assert.match(p.banners.at(-1), /电热场命中内存缓存/);
-  if (finalSource === 'error') {
-    assert.match(p.banners.at(-1), /未完成/);
+  if (mode === 'error') {
+    assert.match(p.banners.at(-1), /检查中断|已保留已完成的结果/);
     assert.equal(p.s.analysisCache.size, 0);
     assert.equal(p.s.analysis.summary.board_audits_deferred, true);
-  } else if (!finalSource) {
+  } else if (!mode) {
     assert.equal(p.s.lastCacheOrigin, 'computed');
-    assert.match(p.banners.at(-1), /全板结果为本次计算/);
+    assert.doesNotMatch(p.banners.at(-1), /命中/);
   } else {
     assert.equal(p.s.lastCacheOrigin, 'server_disk');
-    assert.match(p.banners.at(-1), /全板结果命中磁盘缓存/);
+    assert.match(p.banners.at(-1), /命中磁盘缓存/);
   }
 }
 assert.equal(store.values.size, 1); // global preference does not opt in individual boards
@@ -267,13 +292,13 @@ assert.equal(store.values.size, 1); // global preference does not opt in individ
 def test_workspace_warning_preserves_both_cache_hits_and_diagnostics() -> None:
     run_js(r"""
 const p = page(storage());
-await p.inspect('token', 'memory', 'disk');
+await p.inspect('token', 'disk');
 p.s.workspaceError = '版本库暂不可用。';
 p.s.workspaceErrorDetail = '测试诊断详情';
 p.confirm();
 await p.running;
 assert.match(p.element('banner').className, /warn/);
-assert.match(p.banners.at(-1), /电热场命中内存缓存.*全板结果命中磁盘缓存/);
+assert.match(p.banners.at(-1), /命中磁盘缓存/);
 assert.match(p.banners.at(-1), /版本库暂不可用。/);
 assert.match(p.banners.at(-1), /测试诊断详情/);
 assert.equal(p.s.lastCacheOrigin, 'server_disk');

@@ -139,7 +139,7 @@
     if (!badge) return;
     const chk = getImpedanceChecks();
     const total = chk ? chk.se.length + chk.dp.length : 0;
-    if (!chk || total === 0) {
+    if (state.analysisProgress?.pendingItems?.has('impedance') || !chk || total === 0) {
       badge.style.display = 'none';
       return;
     }

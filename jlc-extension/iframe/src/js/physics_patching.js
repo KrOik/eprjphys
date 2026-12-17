@@ -853,8 +853,10 @@
     const errCnt = rep.rails.filter((r) => normalizeSeverity(r.health_level) === 'error').length;
     const warnCnt = rep.rails.filter((r) => normalizeSeverity(r.health_level) === 'warn').length;
     badge.style.display = 'inline-flex';
-    badge.textContent = String(rep.rails.length);
-    badge.className = 'tab-count ' + (errCnt > 0 ? 'err' : warnCnt > 0 ? 'warn' : 'ok');
+    badge.textContent = String(errCnt + warnCnt);
+    badge.title = '已扫描 ' + rep.rails.length + ' 路，高风险 ' + errCnt + ' 路，待优化 ' + warnCnt + ' 路';
+    badge.className = 'tab-count ' + (errCnt > 0 ? 'err' : warnCnt > 0 ? 'warn' :
+      state.railScanRunning || rep.incomplete ? '' : 'ok');
   }
 
   function switchRightTab(tabName) {

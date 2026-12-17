@@ -123,6 +123,7 @@
       stageFilter: null, // null = all stages, or stage id e.g. 'S3:physics'
       menuOpen: false,
       lastReportRef: null,
+      inspectorView: null,
       collision3dBusy: false,
       collision3dResult: null,
       collision3dError: null,
@@ -460,16 +461,37 @@
       return sev + ' · 不阻止' + tgt;
     }
 
+    function currentSignoffReport() {
+      if (!state.vcs.ciBusy) return state.vcs.ciReport;
+      const p = state.vcs.ciProgress;
+      if (!p || !Array.isArray(p.partial_stages) || !p.partial_stages.length) return null;
+      // Never blend data or a verdict from a previous run into a live report.
+      return {
+        _live: true,
+        target: state.vcs.ciTarget,
+        stages: p.partial_stages,
+        findings: p.partial_findings || [],
+        waived_findings: p.partial_waived_findings || [],
+        metrics: p.partial_metrics || {},
+      };
+    }
+
     function collectFindings(report) {
       if (!report) return { all: [], blockers: [], nonBlockers: [], waived: [] };
       const active = Array.isArray(report.findings) ? report.findings : [];
       const waivedRaw = Array.isArray(report.waived_findings) ? report.waived_findings : [];
-      const taggedActive = active.map((f, idx) =>
-        Object.assign({ _fid: 'act_' + idx, _waived: false }, f)
-      );
-      const taggedWaived = waivedRaw.map((f, idx) =>
-        Object.assign({ _fid: 'wav_' + idx, _waived: true }, f)
-      );
+      // A newly arriving blocker can precede any warning. The final report
+      // returns to rule order; neither transition should move the selection.
+      const occurrences = new Map();
+      const tag = (f, waived) => {
+        const group = waived ? 'wav' : (isFindingBlocking(f) ? 'blk' : 'act');
+        const key = [group, f.stage, f.rule_id, f.net, f.refdes].map((s) => encodeURIComponent(s || '')).join('/');
+        const n = occurrences.get(key) || 0;
+        occurrences.set(key, n + 1);
+        return Object.assign({}, f, { _fid: key + '/' + n, _waived: waived });
+      };
+      const taggedActive = active.map((f) => tag(f, false));
+      const taggedWaived = waivedRaw.map((f) => tag(f, true));
       const blockers = taggedActive.filter((f) => isFindingBlocking(f));
       const nonBlockers = taggedActive.filter((f) => !isFindingBlocking(f)).concat(taggedWaived);
       return {
@@ -629,6 +651,8 @@
         .replace(/\bphysics-full\b/gi, '物理全检') // eds-allow: term
         .replace(/\bpr-fast\b/gi, '快速预检') // eds-allow: term
         .replace(/约束即代码/g, '项目规则校验') // eds-allow: copy
+        .replace(/台账/g, '记录') // eds-allow: copy
+        .replace(/门禁/g, '规则检查') // eds-allow: copy
         .replace(/高危/g, '高风险'); // eds-allow: copy
     }
 
@@ -713,10 +737,14 @@
       '</section>';
     }
 
+    function stageIsReady(st) {
+      return st && st.status !== 'running' && st.status !== 'pending';
+    }
+
     function renderStagePipeline(stages, sel) {
       const selStageId = sel && sel.kind === 'stage' ? sel.id : null;
       const executedCount = stages.filter((s) =>
-        s && (s.executed !== undefined ? Boolean(s.executed) : String(s.status || '').toLowerCase() !== 'skipped')
+        stageIsReady(s) && (s.executed !== undefined ? Boolean(s.executed) : String(s.status || '').toLowerCase() !== 'skipped')
       ).length;
 
       const cardsHtml = stages.map((st) => {
@@ -734,6 +762,21 @@
           duration_ms: st.duration_ms,
           findings_count: fCnt,
         };
+        // StageCard interprets executed=false as skipped. Pending/running
+        // stages have no verdict yet and are deliberately not interactive.
+        if (!stageIsReady(st)) {
+          const running = rawStatus === 'running';
+          return '<div class="eds-stage-card ' + (running ? 'is-running' : 'is-pending') + '" data-stage-id="' + escapeHtml(sid) + '" aria-disabled="true">' +
+            '<div class="eds-stage-top">' +
+              '<span class="eds-stage-id">' + escapeHtml(cardData.id) + '</span>' +
+              '<span class="eds-stage-req' + (cardData.required ? ' is-required' : '') + '">' + (cardData.required ? '必选' : '可选') + '</span>' +
+            '</div>' +
+            '<div class="eds-stage-name">' + escapeHtml(cardData.label_zh) + '</div>' +
+            '<div class="eds-stage-meta">' +
+              (running ? '<span class="so-progress-dot" aria-hidden="true"></span>运行中' : '待执行') +
+            '</div>' +
+          '</div>';
+        }
         let cardHtml = EDS.StageCard(cardData, { selected: selStageId === sid });
         const statusCls = !executed ? ' is-skipped' : (rawStatus === 'fail' || rawStatus === 'error' ? ' is-fail' : (rawStatus === 'warn' ? ' is-warn' : ''));
         if (statusCls) {
@@ -780,6 +823,16 @@
           compact: false,
         }));
       }
+      if (edsNum(m.impedance_violations) != null) {
+        atoms.push(EDS.MetricAtom({
+          metricKey: 'impedance_violations',
+          label: '阻抗违例',
+          unit: '项',
+          value: m.impedance_violations,
+          provenance: prov,
+          compact: true,
+        }));
+      }
       if (edsNum(m.constraint_violations) != null) {
         atoms.push(EDS.MetricAtom({
           metricKey: 'constraint_violations',
@@ -798,7 +851,7 @@
           compact: true,
         }));
       }
-      if (edsNum(m.components) != null && atoms.length < 4) {
+      if (edsNum(m.components) != null) {
         atoms.push(EDS.MetricAtom({
           metricKey: 'components',
           value: m.components,
@@ -812,7 +865,7 @@
           '<h3 class="so-section-title">签核关键指标</h3>' +
           '<span class="so-section-sub">全板汇总 · 来源与工况随指标绑定</span>' +
         '</div>' +
-        '<div class="so-kpi-grid">' + atoms.slice(0, 4).join('') + '</div>' +
+        '<div class="so-kpi-grid">' + atoms.join('') + '</div>' +
       '</section>';
     }
 
@@ -893,7 +946,9 @@
       '</div>';
 
       let bodyHtml = '';
-      if (groups.all.length === 0) {
+      if (report._live && groups.all.length === 0) {
+        bodyHtml = '<div class="so-section-sub">暂未收到发现项，其他检查仍在进行。</div>';
+      } else if (groups.all.length === 0) {
         bodyHtml = '<div class="so-pass-notice">' +
           '<span>✓ 所有已执行签核阶段均未发现违规项。</span>' +
           '<span class="mono">0 阻断 · 0 警告</span>' +
@@ -967,6 +1022,15 @@
       { id: 'S5:native_drc', name: 'native_drc', status: 'pending' },
     ];
 
+    function formatCiClock(prog) {
+      const elapsed = Math.floor(Math.max(0, Number(prog.elapsed_ms) || 0) / 1000);
+      const eta = Number.isFinite(prog.eta_ms) ? Math.ceil(prog.eta_ms / 1000) : null;
+      const remaining = (eta == null || eta === 0) && !(prog.percent >= 99)
+        ? '正在估算剩余时间…'
+        : (eta > 0 ? '预计剩余 ~' + eta + 's' : '即将完成…');
+      return '已耗时 ' + elapsed + 's · ' + remaining;
+    }
+
     function renderLiveProgressBanner() {
       const prog = (state.vcs && state.vcs.ciProgress && typeof state.vcs.ciProgress === 'object')
         ? state.vcs.ciProgress
@@ -980,7 +1044,9 @@
         ? prog.stages
         : DEFAULT_PROGRESS_STAGES;
 
-      const stepsHtml = rawStages.map((st) => {
+      const liveCards = Array.isArray(prog.partial_stages) && prog.partial_stages.length;
+      const detail = sanitizeSignoffCopy(prog.current_detail_zh);
+      const stepsHtml = liveCards ? '' : rawStages.map((st) => {
         const sid = String((st && (st.id || st.stage_id || st.name)) || '');
         const status = String((st && st.status) || 'pending').toLowerCase();
         const cls = status === 'running' ? 'is-running'
@@ -1010,7 +1076,11 @@
         '<div class="so-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '">' +
           '<div class="so-progress-fill" style="width:' + Math.max(pct, 4) + '%"></div>' +
         '</div>' +
-        '<div class="so-progress-stages">' + stepsHtml + '</div>' +
+        '<div class="so-progress-meta">' +
+          '<span>' + escapeHtml(detail) + '</span>' +
+          '<span class="mono" id="soProgressClock">' + formatCiClock(prog) + '</span>' +
+        '</div>' +
+        (stepsHtml ? '<div class="so-progress-stages">' + stepsHtml + '</div>' : '') +
       '</section>';
     }
 
@@ -1060,15 +1130,7 @@
     }
 
     function renderLoadingState() {
-      return '<div class="so-root">' +
-        renderLiveProgressBanner() +
-        '<div class="so-skeleton-grid">' +
-          '<div class="so-skeleton-card"></div><div class="so-skeleton-card"></div><div class="so-skeleton-card"></div>' +
-          '<div class="so-skeleton-card"></div><div class="so-skeleton-card"></div><div class="so-skeleton-card"></div>' +
-        '</div>' +
-        '<div class="so-skeleton-row"></div>' +
-        '<div class="so-skeleton-row"></div>' +
-      '</div>';
+      return '<div class="so-root">' + renderLiveProgressBanner() + '</div>';
     }
 
     function renderStageInspector(stage, report, ctx) {
@@ -1098,14 +1160,14 @@
 
       const rawNote = String(stage.note || '').trim();
       let humanNote = rawNote;
-      if (!executed && sid.includes('native_drc') && (!rawNote || !/[\u4e00-\u9fff]/.test(rawNote))) {
-        humanNote = '当前未连接嘉立创 EDA 专业版画布，原生 DRC 阶段已跳过（可选阶段，不阻断签核）。';
+      if (!executed && rawNote.toLowerCase().includes('integrity parse failed')) {
+        humanNote = '因板文件完整性解析未通过，本阶段已跳过。';
+      } else if (!executed && sid.includes('native_drc') && !/[\u4e00-\u9fff]/.test(rawNote)) {
+        humanNote = required
+          ? '本次签核要求执行原生 DRC，当前未执行，无法通过签核。'
+          : '本次未执行原生 DRC（可选阶段）。';
       } else if (rawNote && !/[\u4e00-\u9fff]/.test(rawNote)) {
-        if (rawNote.toLowerCase().includes('integrity parse failed')) {
-          humanNote = '因板文件完整性解析未通过，本阶段已跳过。';
-        } else {
-          humanNote = '';
-        }
+        humanNote = '';
       }
 
       const headHtml =
@@ -1228,7 +1290,14 @@
         '</div>'
       );
 
+      const findingRows = stageFindings.slice(0, 5).map((finding) => {
+        const description = finding.measured_text || parseFindingMessageAndLocation(finding).summary;
+        const title = findingRuleName(finding) + (description ? ' · ' + description : '');
+        return '<li>' + escapeHtml(sanitizeSignoffCopy(title)) + '</li>';
+      }).join('');
+      const extra = stageFindings.length > 5 ? '<li>其余 ' + (stageFindings.length - 5) + ' 项可通过阶段筛选查看。</li>' : '';
       return EDS.InspectorSection('阶段概要', headHtml) +
+        (findingRows ? EDS.InspectorSection('阶段发现', '<ul class="so-ins-findings">' + findingRows + extra + '</ul>') : '') +
         (metricAtoms.length > 0 ? EDS.InspectorSection('阶段指标', metricAtoms.join('')) : '') +
         actionsHtml +
         EDS.TechDetails('技术详情', techEntries);
@@ -1445,7 +1514,18 @@
       }
     });
 
-    Bus.on('vcs:updated', () => {
+    Bus.on('vcs:ci-tick', (prog) => {
+      if (!state.vcs.ciBusy || Router.current() !== 'signoff') return;
+      const node = document.getElementById('soProgressClock');
+      if (node) node.textContent = formatCiClock(prog);
+    });
+
+    Bus.on('vcs:updated', (event) => {
+      if (event && event.reason === 'ci-start') {
+        ui.stageFilter = null;
+        ui.lastReportRef = null;
+        if (AppStore.selection && AppStore.selection.ws === 'signoff') AppStore.selection = null;
+      }
       if (Router.current() === 'signoff') {
         Router.refreshActive();
       } else {
@@ -1468,6 +1548,7 @@
     Router.register('signoff', {
       title: '硬件签核',
       getSubtitle(ctx) {
+        if (state.vcs.ciBusy) return checkTargetLabel(state.vcs.ciTarget) + ' · 签核中';
         const rep = state.vcs.ciReport;
         if (!rep) {
           return ctx.board.displayName
@@ -1525,6 +1606,7 @@
         };
       },
       getBadge() {
+        if (state.vcs.ciBusy) return { text: '…', level: 'info' };
         const rep = state.vcs.ciReport;
         if (!rep) return null;
         const so = deriveSignoffInfo(rep);
@@ -1539,7 +1621,7 @@
       },
       renderSecondaryActions(slotEl) {
         const rep = state.vcs.ciReport;
-        const hasEmitters = Boolean(state.vcs.ciEmitters);
+        const hasEmitters = !state.vcs.ciBusy && Boolean(state.vcs.ciEmitters);
         const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
         const targetOptsHtml = getDynamicTargetOptions().map((o) =>
           '<option value="' + escapeHtml(o.value) + '"' + (state.vcs.ciTarget === o.value ? ' selected' : '') + '>' + escapeHtml(o.label) + '</option>'
@@ -1648,11 +1730,11 @@
         }
       },
       render(panel, ctx) {
-        if (state.vcs.ciBusy && !state.vcs.ciReport) {
+        const rep = currentSignoffReport();
+        if (state.vcs.ciBusy && !rep) {
           panel.innerHTML = renderLoadingState();
           return;
         }
-        const rep = state.vcs.ciReport;
         if (!rep) {
           const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
           panel.innerHTML = '<div class="so-root"><button class="btn" type="button" data-integrity-open="margins">电压容差预算</button>' +
@@ -1679,13 +1761,23 @@
           return;
         }
 
-        // Auto-select first blocker or skipped stage when a fresh report arrives
-        const signoff = deriveSignoffInfo(rep);
         const groups = collectFindings(rep);
+        const byFindingId = new Map(groups.all.map((f) => [f._fid, f]));
         const stages = Array.isArray(rep.stages) ? rep.stages : [];
-        if (ui.lastReportRef !== rep) {
-          ui.lastReportRef = rep;
-          ui.stageFilter = null;
+        const continuing = rep._live || (ui.lastReportRef && ui.lastReportRef._live);
+        const previousRoot = continuing && panel.querySelector('.so-root');
+        const rootTop = previousRoot ? previousRoot.scrollTop : 0;
+        const panelTop = panel.scrollTop;
+        const previous = AppStore.selection && AppStore.selection.ws === 'signoff' ? AppStore.selection : null;
+        if (continuing && previous) {
+          // Rebind to this frame, not an object from a previous poll.
+          const item = previous.kind === 'finding'
+            ? byFindingId.get(previous.id)
+            : stages.find((s) => stageIsReady(s) && String(s.id || s.name) === previous.id);
+          AppStore.selection = item ? Object.assign({}, previous, { item }) : null;
+        }
+        if (!rep._live && ui.lastReportRef !== rep && !(continuing && previous && AppStore.selection)) {
+          if (!continuing) ui.stageFilter = null;
           if (groups.blockers.length > 0) {
             const firstB = groups.blockers[0];
             AppStore.selection = { ws: 'signoff', kind: 'finding', id: firstB._fid, item: firstB, label: findingRuleName(firstB) };
@@ -1698,28 +1790,32 @@
           }
         }
 
+        ui.lastReportRef = rep;
         const sel = AppStore.selection && AppStore.selection.ws === 'signoff' ? AppStore.selection : null;
-        const liveProgressHtml = state.vcs.ciBusy ? renderLiveProgressBanner() : '';
-
-        panel.innerHTML = '<div class="so-root"><button class="btn" type="button" data-integrity-open="margins">电压容差预算</button>' +
-          liveProgressHtml +
-          '<div class="' + (state.vcs.ciBusy ? 'so-prev-report-dimmed' : '') + '">' +
-            renderVerdictBanner(rep, signoff, groups) +
-            renderPipelineGuideCard(true) +
-            renderStagePipeline(stages, sel) +
-            renderCollision3DSection() +
-            renderReportMetricsStrip(rep, ctx) +
-            renderFindingsSection(rep, groups, sel) +
-            renderTemplatesDrawer() +
-          '</div>' +
+        const header = rep._live
+          ? renderLiveProgressBanner()
+          : '<button class="btn" type="button" data-integrity-open="margins">电压容差预算</button>' +
+            renderVerdictBanner(rep, deriveSignoffInfo(rep), groups) + renderPipelineGuideCard(true);
+        panel.innerHTML = '<div class="so-root">' +
+          header +
+          renderStagePipeline(stages, sel) +
+          (rep._live ? '' : renderCollision3DSection()) +
+          renderReportMetricsStrip(rep, ctx) +
+          renderFindingsSection(rep, groups, sel) +
+          (rep._live ? '' : renderTemplatesDrawer()) +
         '</div>';
+        if (continuing) {
+          const root = panel.querySelector('.so-root');
+          if (root) root.scrollTop = rootTop;
+          panel.scrollTop = panelTop;
+        }
 
         // StageCard selection (click & keyboard)
         panel.querySelectorAll('.so-stage-grid .eds-stage-card[data-stage-id]').forEach((card) => {
+          const sid = card.getAttribute('data-stage-id');
+          const st = stages.find((s) => String(s.id || s.name || '') === sid);
+          if (!stageIsReady(st)) return;
           const pick = () => {
-            const sid = card.getAttribute('data-stage-id');
-            const st = stages.find((s) => String(s.id || s.name || '') === sid);
-            if (!st) return;
             AppStore.select({ ws: 'signoff', kind: 'stage', id: sid, item: st, label: stageDisplayName(st) });
             panel.querySelectorAll('.so-stage-grid .eds-stage-card').forEach((c) => c.classList.toggle('selected', c === card));
             panel.querySelectorAll('.so-finding-row').forEach((r) => r.classList.remove('selected'));
@@ -1752,7 +1848,7 @@
         // Finding row selection + deep-link button
         panel.querySelectorAll('.so-finding-row[data-fid]').forEach((row) => {
           const fid = row.getAttribute('data-fid');
-          const finding = groups.all.find((f) => f._fid === fid);
+          const finding = byFindingId.get(fid);
           if (!finding) return;
           const pick = () => {
             AppStore.select({ ws: 'signoff', kind: 'finding', id: fid, item: finding, label: findingRuleName(finding) });
@@ -1778,7 +1874,7 @@
           btn.addEventListener('click', (ev) => {
             ev.stopPropagation();
             const fid = btn.getAttribute('data-fid');
-            const finding = groups.all.find((f) => f._fid === fid);
+            const finding = byFindingId.get(fid);
             if (finding) locateSignoffFindingInEda(finding);
           });
         });
@@ -1787,7 +1883,7 @@
           btn.addEventListener('click', (ev) => {
             ev.stopPropagation();
             const fid = btn.getAttribute('data-fid');
-            const finding = groups.all.find((f) => f._fid === fid);
+            const finding = byFindingId.get(fid);
             if (finding) navigateToFinding(finding);
           });
         });
@@ -1796,17 +1892,44 @@
         bindTemplateDrawerEvents(panel);
       },
       renderInspector(sel, ctx) {
-        const rep = state.vcs.ciReport;
-        const signoff = deriveSignoffInfo(rep);
+        const rep = currentSignoffReport();
+        // Router also replaces the inspector on the queued context refresh,
+        // separately from the workspace render. Snapshot each replacement.
+        const body = document.getElementById?.('edsInspectorBody');
+        const key = sel && sel.ws === 'signoff' && sel.item ? sel.kind + ':' + sel.id : null;
+        ui.inspectorView = key && body?.firstElementChild?.dataset.soSelection === key
+          ? {
+              top: body.scrollTop,
+              open: Array.from(body.querySelectorAll('details'), (node) => node.open),
+            }
+          : null;
+        if (state.vcs.ciBusy && (!rep || !sel || sel.ws !== 'signoff' || !sel.item)) {
+          return EDS.EmptyState({
+            title: '签核进行中',
+            description: '点击已完成的阶段或发现项，即可查看详情。',
+          });
+        }
         if (sel && sel.ws === 'signoff' && sel.kind === 'finding' && sel.item) {
           return renderFindingInspector(sel.item, rep, ctx);
         }
         if (sel && sel.ws === 'signoff' && sel.kind === 'stage' && sel.item) {
           return renderStageInspector(sel.item, rep, ctx);
         }
-        return renderDefaultSignoffInspector(rep, signoff, ctx);
+        return renderDefaultSignoffInspector(rep, deriveSignoffInfo(rep), ctx);
       },
       bindInspector(body, sel) {
+        if (body.firstElementChild && sel && sel.ws === 'signoff' && sel.item) {
+          body.firstElementChild.dataset.soSelection = sel.kind + ':' + sel.id;
+        }
+        const view = ui.inspectorView;
+        ui.inspectorView = null;
+        if (view) {
+          // Restore disclosure height before scrollTop; otherwise it is clamped.
+          body.querySelectorAll('details').forEach((node, i) => {
+            if (i < view.open.length) node.open = view.open[i];
+          });
+          body.scrollTop = view.top;
+        }
         const btnLocateEda = body.querySelector('#btnInsSoLocateEda');
         if (btnLocateEda && sel && sel.item) {
           btnLocateEda.addEventListener('click', () => locateSignoffFindingInEda(sel.item));
