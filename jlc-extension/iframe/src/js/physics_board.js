@@ -13,7 +13,236 @@
     EngineController.open();
   }
 
-  function resetBoardAnalysisState() {
+  // Legacy bridges expose only the vector scene. Index it once, not once per
+  // pill or redraw; new scenes are immutable and replace the old cache key.
+  const sceneLayerProfiles = new WeakMap();
+
+  function sceneNetLayers(scene) {
+    if (sceneLayerProfiles.has(scene)) return sceneLayerProfiles.get(scene);
+    const layers = (scene.layers || []).map((layer) => layer.name || layer).filter(Boolean);
+    const order = new Map(layers.map((name, i) => [name, i]));
+    const outerLayers = layers.length > 1 ? [layers[0], layers[layers.length - 1]] : layers;
+    const nets = new Map();
+    const statFor = (net, layer) => {
+      if (!net || !layer || (order.size && !order.has(layer))) return null;
+      if (!nets.has(net)) nets.set(net, new Map());
+      const byLayer = nets.get(net);
+      if (!byLayer.has(layer)) {
+        byLayer.set(layer, {
+          layer, layer_display: formatLayerDisplay(layer),
+          pour_area_mm2: 0, trace_count: 0, trace_length_mm: 0, trace_area_mm2: 0,
+          pad_count: 0, pad_area_mm2: 0,
+        });
+      }
+      return byLayer.get(layer);
+    };
+    const ringArea = (ring) => {
+      if (!Array.isArray(ring) || ring.length < 3) return 0;
+      let twiceArea = 0;
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        twiceArea += ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
+      }
+      return Math.abs(twiceArea) / 2;
+    };
+    const netArea = (poly) => Math.max(0,
+      ringArea(poly.ext) - (poly.holes || []).reduce((sum, hole) => sum + ringArea(hole), 0));
+    for (const pour of scene.pours || []) {
+      const area = netArea(pour);
+      if (!(area > 0)) continue;
+      const stat = statFor(pour.net, pour.layer);
+      if (stat) stat.pour_area_mm2 += area;
+    }
+    for (const trace of scene.traces || []) {
+      const length = Math.hypot(trace.x2 - trace.x1, trace.y2 - trace.y1);
+      if (!(length > 1e-6)) continue;
+      const stat = statFor(trace.net, trace.layer);
+      if (!stat) continue;
+      stat.trace_count += 1;
+      stat.trace_length_mm += length;
+      stat.trace_area_mm2 += length * Math.max(0, Number(trace.w) || 0);
+    }
+    for (const pad of scene.pads || []) {
+      const area = pad.copper?.length
+        ? pad.copper.reduce((sum, poly) => sum + netArea(poly), 0)
+        : Math.max(0, Number(pad.w) || 0) * Math.max(0, Number(pad.h) || 0);
+      const through = !order.has(pad.layer) && (pad.drill > 0 ||
+        /^(?:multi-?layer|multi|all|through|tht)$/i.test(String(pad.layer || '').trim()));
+      const sides = through && layers.length ? outerLayers : [pad.layer];
+      for (const layer of sides) {
+        const stat = statFor(pad.net, layer);
+        if (!stat) continue;
+        stat.pad_count += 1;
+        stat.pad_area_mm2 += area;
+      }
+    }
+    const result = new Map();
+    for (const [net, byLayer] of nets) {
+      const stats = Array.from(byLayer.values());
+      if (order.size) stats.sort((a, b) => order.get(a.layer) - order.get(b.layer));
+      result.set(net, stats);
+    }
+    sceneLayerProfiles.set(scene, result);
+    return result;
+  }
+
+  function primaryCopperLayer(stats) {
+    // Compare every candidate with the maximum, never chain pairwise near-ties.
+    const area = (s) => (Number(s.pour_area_mm2) || 0) + (Number(s.trace_area_mm2) || 0);
+    const maxArea = stats.reduce((max, s) => Math.max(max, area(s)), 0);
+    const tolerance = Math.max(0.25, 0.08 * maxArea);
+    const rank = (a, b) => (a.trace_count || 0) - (b.trace_count || 0)
+      || (a.trace_length_mm || 0) - (b.trace_length_mm || 0)
+      || (a.pad_area_mm2 || 0) - (b.pad_area_mm2 || 0);
+    let best = null;
+    for (const stat of stats) {
+      if (area(stat) < maxArea - tolerance) continue;
+      if (!best || rank(stat, best) > 0) best = stat;
+    }
+    return best ? best.layer : null;
+  }
+
+  function getNetLayerProfile(net) {
+    const rail = state.rails.find((r) => r.net === net) || {};
+    const summary = state.analysis?.summary;
+    const solvedLayer = summary?.net === net ? summary.primary_layer : null;
+    let stats = rail.layer_stats;
+    if (!Array.isArray(stats)) {
+      const scene = state.pcbSceneToken ? currentPcbScene() : state.pcbScene;
+      stats = (scene && sceneNetLayers(scene).get(net)) || [];
+    }
+    const primary = solvedLayer || rail.primary_layer || primaryCopperLayer(stats);
+    const display = (primary === rail.primary_layer && rail.primary_layer_display)
+      || stats.find((s) => s.layer === primary)?.layer_display;
+    return {
+      primary_layer: primary,
+      primary_layer_display: primary ? formatLayerDisplay(primary, display) : '',
+      layer_count: rail.layer_count ?? stats.length,
+      layer_stats: stats,
+    };
+  }
+
+  let renderedQuickRails = null;
+
+  function renderRailQuickBar() {
+    const bar = $('railQuickBar');
+    if (!bar) return;
+    const net = $('railSelect').value;
+    const rails = state.rails;
+    bar.hidden = !state.boardToken || !rails.length;
+    const list = $('railQuickList');
+    if (renderedQuickRails !== rails) {
+      renderedQuickRails = rails;
+      list.replaceChildren();
+      $('railQuickCount').textContent = '共 ' + rails.length + ' 路电源';
+      for (const rail of rails) {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'rail-quick-pill';
+        pill.dataset.railNet = rail.net;
+        // The delegated telemetry handler only records this static tag, never the net.
+        pill.dataset.epTrack = 'physics_rail_switch';
+        pill.textContent = rail.net;
+        pill.title = rail.net + (rail.analyzable === false
+          ? '：' + (rail.unanalysable_reason || '仅查看铜层') : '：查看压降');
+        list.appendChild(pill);
+      }
+    }
+    if (bar.hidden) return;
+    for (const pill of list.children) {
+      const selected = pill.dataset.railNet === net;
+      const changed = pill.getAttribute('aria-pressed') !== String(selected);
+      pill.setAttribute('aria-pressed', String(selected));
+      if (changed && selected) pill.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+    const profile = getNetLayerProfile(net);
+    const layer = $('railQuickLayer');
+    const label = profile.primary_layer_display || '—';
+    layer.title = '主层:' + label;
+    // Keep the raw EDA name in the tooltip rather than squeezing out the path.
+    layer.textContent = '主层:' + label.replace(/^(顶层|底层|内层\s*\d+)\s+\([^)]+\)$/, '$1');
+    const rail = rails.find((r) => r.net === net) || {};
+    const roles = state.railRolesByNet?.[net];
+    const refs = (role, fallback) => Array.isArray(roles) && roles.length
+      ? roles.filter((c) => c.role === role).map((c) => c.refdes) : fallback || [];
+    const sources = refs('source', rail.source_refs);
+    const loads = refs('sink', rail.load_refs || rail.sink_refs);
+    const brief = (items) => items.length > 1 ? items[0] + '等' + items.length + '个' : items[0] || '—';
+    const path = $('railQuickPath');
+    path.textContent = '源→载 ' + brief(sources) + ' → ' + brief(loads);
+    path.title = (sources.join(', ') || '未指定供电端') + ' → ' + (loads.join(', ') || '未指定负载');
+  }
+
+  function focusRailPrimaryLayer() {
+    const net = $('railSelect').value;
+    if (net && state.userPickedLayerNet !== net) {
+      const primary = getNetLayerProfile(net).primary_layer;
+      if (primary) state.activeLayer = primary;
+    }
+    renderRailQuickBar();
+    renderLayerTabs();
+  }
+
+  function abortRailAnalysis() {
+    const run = state.analysisRun;
+    if (!run) return;
+    state.analysisRun = null;
+    run.controller.abort();
+    if ($('btnAnalyze')) $('btnAnalyze').disabled = state.txRunning || !state.boardToken || !state.rails.length;
+  }
+
+  async function selectPhysicsRail(net, opts = {}) {
+    const sel = $('railSelect');
+    if (state.txRunning || !sel || !net || !state.boardToken) return false;
+    let rail = state.rails.find((r) => r.net === net);
+    if (!rail) {
+      // A board-wide scan can discover a rail absent from the initial intent.
+      const scanned = state.railScanReport?.rails?.find((r) => r.net === net);
+      if (!scanned) return false;
+      rail = { analyzable: true, ...scanned };
+      state.rails = [...state.rails, rail];
+      if (!Array.from(sel.options).some((o) => o.value === net)) {
+        const option = document.createElement('option');
+        option.value = net;
+        option.textContent = net;
+        sel.appendChild(option);
+      }
+    }
+    const canAnalyze = rail.analyzable !== false && !state.boardDirty && state.connected;
+    const sameResult = canAnalyze && state.analysis?.summary?.net === net;
+    const sameRun = canAnalyze && state.analysisRun?.net === net && !state.analysisRun.controller.signal.aborted;
+    if (!sameRun) abortRailAnalysis();
+    state.railSelectionVersion += 1;
+    state.userPickedLayerNet = null;
+    sel.value = net;
+    if (!sameResult) {
+      clearRailAnalysisState();
+      // A net-only target highlights the copper without inventing a hotspot.
+      state.activeTarget = { net };
+    }
+    if (sameResult) state.activeTarget = null;
+    AppStore.clearSelection('physics');
+    if (!sameResult && !sameRun) syncRailInputs();
+    state.activeMode = 'drop_mv';
+    if ($('stitchField')) $('stitchField').value = '';
+    syncModeTabs();
+    focusRailPrimaryLayer();
+    renderKpis();
+    renderHeatmap();
+    renderRightPane();
+    AppStore.refresh();
+
+    if (!canAnalyze) {
+      const reason = rail.analyzable === false
+        ? rail.unanalysable_reason || '无法形成供电回路'
+        : state.boardDirty ? '画布已修改，请重新同步' : '引擎未连接';
+      showBanner('当前仅查看「' + net + '」铜层：' + reason + '。', 'warn');
+    } else if (!sameRun && opts.autoAnalyze !== false) {
+      await handleAnalyze({ forceRefresh: false, triggerSource: 'rail_switch' });
+    }
+    return true;
+  }
+
+  function clearRailAnalysisState() {
     state.analysis = null;
     state.analyzeParseWarnings = [];
     renderParseWarningsBar();
@@ -26,11 +255,11 @@
     state.patchApplyConfirmPending = false;
     state.appliedPatchIds = new Set();
     state.dcViaStudyResult = null;
+    state.jointSynthesisResult = null;
     state.whatIfResult = null;
     state.whatIfStale = false;
     state.comparisonResult = null;
     state.lastBeforeSnapshot = null;
-    state.railScanReport = null;
     state.canvasPatchHitboxes = [];
     state.hoveredPatchId = null;
     state.deferredSolve = null;
@@ -38,9 +267,22 @@
       PerformanceGuard.clearDeferred();
     }
     hideCanvasTooltip();
+    updateCachePill(null);
+  }
+
+  function resetBoardAnalysisState() {
+    abortRailAnalysis();
+    clearRailAnalysisState();
+    state.railSelectionVersion += 1;
+    state.userPickedLayerNet = null;
+    state.railScanReport = null;
+    if (state.pcbSceneToken && !currentPcbScene()) {
+      state.pcbScene = null;
+      state.pcbSceneToken = null;
+    }
+    if (!state.rails.length) renderRailQuickBar();
     state.boardDirty = false;
     updateDirtyUi();
-    updateCachePill(null);
     updateRailsTabBadge();
     renderKpis();
     renderLayerTabs();
@@ -171,6 +413,10 @@
       state.intentDirty = false;
       state.intentSource = 'draft';
       syncRailInputs();
+      const selection = state.railSelectionVersion;
+      state.activeTarget = { net: sel.value };
+      focusRailPrimaryLayer();
+      renderHeatmap();
       renderIntentDrawer();
       // Await intent load before auto-analyze so rail roles/currents stay deterministic and hit server cache.
       try {
@@ -178,6 +424,9 @@
       } catch (_eIntent) {
         // Optional intent file; proceed with drafted rail inputs
       }
+      if (state.boardToken !== data.board_token) return data;
+      renderRailQuickBar();
+      if (reqGen !== state.requestGen || selection !== state.railSelectionVersion) return data;
       setConnStatus(true, '已连接', data);
 
       if (state.vcs && !state.vcs.boardPath && state.filename) {
@@ -213,7 +462,8 @@
         const defaultRailObj = state.rails.find((r) => r.net === sel.value);
         if (!defaultRailObj || defaultRailObj.analyzable !== false) {
           setTimeout(() => {
-            if (state.boardToken === data.board_token && !state.txRunning && state.activeBusyTasks === 0) {
+            if (state.boardToken === data.board_token && reqGen === state.requestGen &&
+                selection === state.railSelectionVersion && !state.txRunning && !state.analysisRun) {
               handleAnalyze({ forceRefresh: false, triggerSource: 'auto' });
             }
           }, 0);
@@ -435,7 +685,7 @@
     if (!file || state.txRunning) return;
     try {
       const b64 = await fileOrBlobToBase64(file);
-      await inspectBoardBase64(file.name, b64);
+      await inspectBoardBase64(file.name, b64, { autoAnalyze: state.autoAnalyzeOnLoad !== false });
     } catch (err) {
       showErrorBanner(err, '打开本地工程失败');
     }

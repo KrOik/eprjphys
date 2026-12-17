@@ -122,7 +122,6 @@
   function applyAnalysisResult(data, origin, net, coupled, opts) {
     const o = opts || {};
     const preserveInspect = Boolean(o.preserveInspectState);
-    const prevActiveLayer = preserveInspect ? state.activeLayer : null;
     const prevActiveMode = preserveInspect ? state.activeMode : null;
     const prevActiveTarget = preserveInspect ? state.activeTarget : null;
     const prevSelectedPatchIds = preserveInspect && state.selectedPatchIds instanceof Set
@@ -160,11 +159,13 @@
     const layers = Array.isArray(data.layers) && data.layers.length > 0
       ? data.layers
       : (Array.isArray(data.heatmaps) ? data.heatmaps.map((h) => h.layer) : []);
-    if (prevActiveLayer && layers.includes(prevActiveLayer)) {
-      state.activeLayer = prevActiveLayer;
-    } else if (!state.activeLayer || !layers.includes(state.activeLayer)) {
-      state.activeLayer = layers.length > 0 ? layers[0] : null;
+    // A manually selected scene layer can be absent from sparse solver heatmaps.
+    if (state.userPickedLayerNet !== net || !state.activeLayer) {
+      const primary = data.summary?.primary_layer || getNetLayerProfile(net).primary_layer;
+      if (primary && (!layers.length || layers.includes(primary))) state.activeLayer = primary;
+      else if (layers.length && !layers.includes(state.activeLayer)) state.activeLayer = layers[0];
     }
+    renderRailQuickBar();
     if (prevActiveMode && (coupled || prevActiveMode !== 'temp_c')) {
       state.activeMode = prevActiveMode;
     }
@@ -287,13 +288,18 @@
       return;
     }
 
+    // A rail change can also supersede a solve while its confirmation is pending.
+    const selection = state.railSelectionVersion;
+    const generation = state.requestGen;
     const guard = await PerformanceGuard.confirmBeforeSolve({
       taskLabel: '物理检查（' + net + '）',
       dxMm,
       triggerSource: (opts && opts.triggerSource) || 'manual',
       onResume: () => handleAnalyze(Object.assign({}, opts || {}, { triggerSource: 'manual' })),
     });
-    if (!guard.allowed) return;
+    if (!guard.allowed || state.txRunning || state.analysisRun ||
+        selection !== state.railSelectionVersion || generation !== state.requestGen ||
+        $('railSelect').value !== net) return;
     const perfMode = Boolean(guard.performanceMode);
     const isLarge = Boolean(guard && guard.assessment && guard.assessment.isLarge);
 
@@ -310,10 +316,11 @@
     }
 
     const reqGen = ++state.requestGen;
-    const run = { controller: new AbortController(), started: Date.now(), phase1Rendered: false };
+    const run = { net, controller: new AbortController(), started: Date.now(), phase1Rendered: false };
     state.analysisRun = run;
     const endPerfTask = PerformanceGuard.beginPerfTask(guard);
     const tick = () => {
+      if (state.analysisRun !== run) return;
       const button = $('btnPhysicsPrimary');
       if (button) button.textContent = analysisProgressLabel(run);
     };
@@ -495,10 +502,13 @@
     } finally {
       clearInterval(ticker);
       endPerfTask();
-      state.analysisRun = null;
       state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
-      if (!state.txRunning && reqGen === state.requestGen) {
-        if ($('btnAnalyze')) $('btnAnalyze').disabled = !state.boardToken || state.rails.length === 0;
+      // An aborted request can finish after its successor is already running.
+      if (state.analysisRun === run) {
+        state.analysisRun = null;
+        if (!state.txRunning && $('btnAnalyze')) {
+          $('btnAnalyze').disabled = !state.boardToken || state.rails.length === 0;
+        }
       }
       AppStore.refresh();
     }

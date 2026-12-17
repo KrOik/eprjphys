@@ -9,7 +9,25 @@
   });
   $('btnCheck').addEventListener('click', handleCheckBridge);
   $('fileInput').addEventListener('change', handleLocalFileChange);
-  $('railSelect').addEventListener('change', syncRailInputs);
+  $('railSelect').addEventListener('change', () => selectPhysicsRail($('railSelect').value));
+  $('railQuickBar').addEventListener('click', (ev) => {
+    const pill = ev.target.closest('[data-rail-net]');
+    if (pill) selectPhysicsRail(pill.dataset.railNet);
+  });
+  $('btnQuickScanRails').addEventListener('click', async (ev) => {
+    if (state.txRunning || state.railScanRunning || !state.boardToken) return;
+    const button = ev.currentTarget;
+    button.disabled = true;
+    try {
+      await handleScanAllRails();
+    } finally {
+      button.disabled = false;
+    }
+  });
+  // Capture the choice before renderLayerTabs replaces the clicked node.
+  $('layerTabs').addEventListener('click', (ev) => {
+    if (ev.target.closest('button.tab')) state.userPickedLayerNet = $('railSelect').value;
+  }, true);
   $('inputVoltage').addEventListener('change', () => AppStore.refresh());
   $('inputCurrent').addEventListener('change', () => AppStore.refresh());
   if ($('btnScanRails')) $('btnScanRails').addEventListener('click', handleScanAllRails);
@@ -69,7 +87,13 @@
     if (state.intentOpen) renderIntentDrawer();
     scheduleHeatmapRender();
   });
-  $('btnLoadIntent').addEventListener('click', () => loadIntentFromBridge({ silent: false }));
+  $('btnLoadIntent').addEventListener('click', async () => {
+    await loadIntentFromBridge({ silent: false });
+    renderRailQuickBar();
+  });
+  $('roleEditorBody').addEventListener('click', (ev) => {
+    if (ev.target.closest('.role-btn')) renderRailQuickBar();
+  });
   $('btnSaveIntent').addEventListener('click', saveIntentToBridge);
   $('btnResetIntent').addEventListener('click', () => {
     state.railRolesByNet = seedRailRolesFromRails(state.rails);
@@ -78,6 +102,7 @@
     state.intentSource = 'draft';
     if ($('intentPathInput')) $('intentPathInput').value = '';
     renderIntentDrawer();
+    renderRailQuickBar();
     showBanner('已恢复为当前工程自动识别的源/负载角色与默认功耗。', 'info');
   });
   $('btnAddDeviceRow').addEventListener('click', (ev) => {
@@ -157,7 +182,7 @@
   const canvas = $('heatmapCanvas');
   bindPcbViewport(canvas, scheduleHeatmapRender);
   bindHeatmapTelemetryOnce(canvas);
-  Bus.on('pcb-scene-ready', renderLayerTabs);
+  Bus.on('pcb-scene-ready', focusRailPrimaryLayer);
   canvas.addEventListener('mousemove', (ev) => {
     const pt = canvasEventToCoords(ev);
     if (!pt) {

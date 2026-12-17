@@ -1,4 +1,35 @@
   // ===== Physics Workspace (Hero Heatmap + MetricAtoms + Issue Sub-Nav + Inspector) =====
+  // One short tour per user. A skipped automatic attempt must never block manual replay.
+  const showPhysicsGuide = (() => {
+    const steps = [
+      { target: '#railQuickBar', title: '选电源网络', body: '点一路电源，自动计算压降。' },
+      { target: '#layerTabs', title: '看主铜层', body: '“主”标出主铜层，圆点表示该层也有铜。' },
+      { target: '.ws-phy-hero', title: '定位热点', body: '双击热点，回到 EDA 查看位置。' },
+    ];
+    let shown = false;
+    const attempted = new WeakSet();
+    return (manual = false) => {
+      const guide = typeof EDS !== 'undefined' && EDS?.SpotlightGuide;
+      if (!manual) {
+        if (shown || !state.analysis || attempted.has(state.analysis) || Router.current() !== 'physics') return;
+        if (document.querySelector('dialog[open], .eds-drawer-backdrop.show, .eds-drawer-backdrop.open')) return;
+        attempted.add(state.analysis);
+        if (guide?.maybeAutoStart) {
+          shown = guide.maybeAutoStart('physics_v1', steps) !== false;
+          return;
+        }
+      } else if (guide?.start && guide.start('physics_v1', steps) !== false) {
+        shown = true;
+        return;
+      }
+      // Never replace a solver warning with an automatic fallback banner.
+      if (manual || !$('banner')?.classList.contains('show')) {
+        showBanner('①选电源网络 → ②自动切主铜层看压降 → ③双击热点回 EDA 定位', 'info');
+        shown = true;
+      }
+    };
+  })();
+
   (() => {
     function renderPhysicsInspector(sel, ctx) {
       if (!sel || !sel.item) {
@@ -220,6 +251,9 @@
         techHtml;
     }
 
+    // Router.refreshActive() replays the same options object. Consume a deep link
+    // once so a background refresh cannot start a second solve or undo a later pick.
+    let appliedRailLink;
     Router.register('physics', {
       title: '物理预检',
       getSubtitle(ctx) {
@@ -267,6 +301,13 @@
         };
       },
       renderSecondaryActions(slot) {
+        const guide = document.createElement('button');
+        guide.type = 'button';
+        guide.id = 'btnPhysicsGuide';
+        guide.className = 'btn btn-xs';
+        guide.textContent = '快速引导';
+        guide.addEventListener('click', () => showPhysicsGuide(true));
+        slot.appendChild(guide);
 
         const btnPinout = document.createElement('button');
         btnPinout.type = 'button';
@@ -318,10 +359,14 @@
         if (opts && opts.tab) {
           switchRightTab(opts.tab);
         }
-        if (opts && opts.net && $('railSelect')) {
+        if (opts?.net && opts !== appliedRailLink && $('railSelect')) {
           const sel = $('railSelect');
           const match = Array.from(sel.options).find((o) => o.value === opts.net);
-          if (match && sel.value !== opts.net) {
+          if (match) appliedRailLink = opts;
+          if (match && typeof selectPhysicsRail === 'function') {
+            selectPhysicsRail(opts.net);
+          } else if (match && sel.value !== opts.net) {
+            state.userPickedLayerNet = null;
             sel.value = opts.net;
             syncRailInputs();
             handleAnalyze({ forceRefresh: false });

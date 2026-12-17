@@ -49,6 +49,111 @@
   display: none;
 }
 
+/* One scrollable rail strip: keep the active path and board action in view. */
+.rail-quick-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-seam);
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  font-variant-numeric: var(--num-variant);
+  white-space: nowrap;
+}
+.rail-quick-bar[hidden], .phy-canvas-guide[hidden] { display: none; }
+.rail-quick-list {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  /* Size from remaining space, not the total width of every rail. */
+  flex: 1 1 0;
+  min-width: min(18%, 6em);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.rail-quick-pill {
+  flex: none;
+  height: var(--row-h-compact);
+  max-width: 16em;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--row-h-compact);
+  background: var(--bg-control);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-body);
+  cursor: pointer;
+}
+.rail-quick-pill:hover { background: var(--int-hover-bg); }
+.rail-quick-pill:focus-visible { outline: 2px solid var(--int-focus); outline-offset: -2px; }
+.rail-quick-pill[aria-pressed="true"] {
+  border-color: var(--int-selected);
+  background: var(--int-selected-bg);
+  color: var(--accent-fg);
+  font-weight: var(--fw-strong);
+}
+.rail-quick-layer { max-width: 22%; color: var(--text-primary); }
+.rail-quick-path { max-width: 28%; }
+.rail-quick-layer, .rail-quick-path, .rail-quick-pill {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rail-quick-bar .btn { flex: none; }
+.layer-role-pill {
+  border-radius: var(--radius);
+  background: var(--int-selected-bg);
+  color: var(--accent-fg);
+  font-weight: var(--fw-strong);
+  padding: 0 var(--sp-1);
+  font-size: var(--fs-meta);
+}
+.layer-role-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.tabs-flush .tab.is-net-empty:not(.active):not(:hover) { color: var(--text-muted); }
+.tab.is-net-empty .layer-swatch { opacity: 0.35; }
+
+.phy-canvas-guide {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  padding: var(--sp-2);
+  font-size: var(--fs-body);
+  color: var(--text-primary);
+}
+.phy-canvas-guide button { pointer-events: auto; }
+.phy-canvas-guide.is-net-empty { align-items: flex-start; }
+.phy-guide-return, .phy-guide-card {
+  background: var(--bg-dialog);
+  border: 1px solid var(--border-control-hi);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
+  max-width: 100%;
+}
+.phy-guide-card {
+  padding: var(--sp-2) var(--sp-3);
+  line-height: var(--lh-body);
+  text-align: center;
+}
+.phy-guide-steps, .phy-guide-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1) var(--sp-2);
+}
+.phy-guide-actions { margin-top: var(--sp-2); }
+
 .dirty-tag {
   display: none;
   align-items: center;

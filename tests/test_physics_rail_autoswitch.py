@@ -1,0 +1,374 @@
+"""Rail selection, layer inference and in-flight request ownership in the physics UI."""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from eprjphys.report.design_tokens import EDS_TOKENS_CSS
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "jlc-extension" / "iframe" / "src"
+
+
+def test_rail_strip_and_guide_contract() -> None:
+    html = (SRC / "html/ws_physics.html").read_text(encoding="utf8")
+    css = (SRC / "css/ws_physics.css").read_text(encoding="utf8")
+    board = (SRC / "js/physics_board.js").read_text(encoding="utf8")
+    boot = (SRC / "js/boot.js").read_text(encoding="utf8")
+    for name in ("railQuickBar", "railSelect", "railHint", "btnQuickScanRails"):
+        assert html.count(f'id="{name}"') == 1
+    assert "全板体检" in html
+    assert "railPart" not in html + board and "· 6轨" not in html + board
+    for selector in (".phy-canvas-guide", ".layer-role-pill", ".tab.is-net-empty"):
+        assert selector in css
+    added_css = css[css.index(".rail-quick-bar {") : css.index(".dirty-tag {")]
+    for var in re.findall(r"var\((--[\w-]+)\)", added_css):
+        assert f"{var}:" in EDS_TOKENS_CSS
+    assert "$('railSelect').addEventListener('change', () => selectPhysicsRail(" in boot
+    assert "selectPhysicsRail(pill.dataset.railNet)" in boot
+    assert "Bus.on('pcb-scene-ready', focusRailPrimaryLayer)" in boot
+
+
+# Run the actual state, board and solver code. Only external I/O and rendering
+# are stubbed; delayed requests deliberately ignore abort, like a late host reply.
+_HARNESS = r"""
+const assert = require('node:assert/strict');
+function element() {
+  return {
+    value: '', textContent: '', title: '', checked: false, disabled: false,
+    dataset: {}, children: [], attrs: {},
+    get options() {return this.children;},
+    replaceChildren() {this.children = [];},
+    appendChild(child) {
+      if (!this.children.length || child.selected) this.value = child.value;
+      this.children.push(child);
+    },
+    getAttribute(name) {return this.attrs[name];},
+    setAttribute(name, value) {this.attrs[name] = value;},
+    scrollIntoView() {}, focus() {},
+  };
+}
+const elements = new Map();
+const document = {
+  createElement: element,
+  getElementById(id) {
+    if (!elements.has(id)) elements.set(id, element());
+    return elements.get(id);
+  },
+};
+const window = {localStorage: {getItem() {return null;}}};
+const noop = () => {};
+const AppStore = {refresh: noop, clearSelection: noop};
+const TopologyWorkbench = {invalidate: noop};
+const VaultSecurity = {sealUpload: async () => true};
+const otaController = {confirmTask: noop};
+const getActiveBoundaryOverrides = () => ({});
+const renderParseWarningsBar = noop, renderRoleEditor = noop, renderRightPane = noop;
+const renderLayerTabs = noop, renderHeatmap = noop, renderKpis = noop, syncModeTabs = noop;
+const updateRailsTabBadge = noop, updateDirtyUi = noop, renderIntentDrawer = noop;
+const clearEdaHighlights = noop, loadIntentFromBridge = noop, setConnStatus = noop;
+const seedRailRolesFromRails = () => ({});
+const updateCachePill = noop, setParseWarnings = noop, hideCanvasTooltip = noop;
+const computeDropPct = () => null, showBanner = noop, fileOrBlobToBase64 = async () => 'test';
+function showErrorBanner(err) {throw err;}
+const requests = [], guards = [];
+const allowed = {allowed:true, assessment:{isLarge:false}};
+const PerformanceGuard = {
+  confirmBeforeSolve(o) {guards.push(o); return allowed;},
+  beginPerfTask: () => noop, applyPayload: (data) => data,
+  mergeRequestOptions: (o) => o, assessLargeProject: () => allowed.assessment,
+};
+const defer = () => {
+  let resolve;
+  const promise = new Promise(r => {resolve = r;});
+  return {resolve, promise};
+};
+const flush = () => new Promise(resolve => setImmediate(resolve));
+function result(net, layer) {
+  return {summary:{net, primary_layer:layer}, layers:['T','B'], heatmaps:[]};
+}
+function bridgeRequest(url, method, body, opts) {
+  const req = {...defer(), url, body, signal:opts.signal};
+  requests.push(req);
+  return req.promise;
+}
+const rails = [
+  {net:'A', primary_layer:'T', primary_layer_display:'顶层', analyzable:true,
+    nominal_voltage_v:5, max_current_a:1, source_refs:['J1'], load_refs:['U1']},
+  {net:'B', primary_layer:'B', primary_layer_display:'底层', analyzable:true,
+    nominal_voltage_v:1.8, max_current_a:0.25, source_refs:['U1'], load_refs:['U2']},
+  {net:'X<&>', primary_layer:'T', analyzable:false, unanalysable_reason:'单端'},
+];
+state.rails = rails;
+state.boardToken = 'tok';
+state.connected = true;
+$('dxSelect').value = '0.5';
+$('railSelect').value = 'A';
+const layers = [{name:'T'}, {name:'B'}];
+const rect = (w,h) => [[0,0],[w,0],[w,h],[0,h]];
+const tr = (layer, x2, w) => ({net:'C',layer,x1:0,y1:0,x2,y2:0,w});
+"""
+
+
+def _run_js(source: str) -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js required for rail switch behavior tests")
+    code = "\n".join(
+        (SRC / "js" / name).read_text(encoding="utf8")
+        for name in ("core_state.js", "physics_board.js", "physics_analysis.js")
+    )
+    script = (
+        "'use strict';\n"
+        + code
+        + _HARNESS
+        + "\n(async () => {\n"
+        + source
+        + "\n})().then(() => console.log('ok')).catch(e => {console.error(e); process.exit(1);});"
+    )
+    proc = subprocess.run(
+        [node, "-"], input=script, capture_output=True, encoding="utf8", cwd=ROOT, timeout=15
+    )
+    assert proc.returncode == 0 and proc.stdout.strip() == "ok", proc.stderr
+
+
+def test_scene_fallback_holes_ties_and_backend_priority() -> None:
+    _run_js(
+        r"""
+state.pcbScene = {layers,
+  pours:[{net:'C',layer:'B',ext:rect(10,10),holes:[rect(9,10).reverse()]},
+         {net:'OTHER',layer:'T',ext:rect(100,100)}],
+  traces:[tr('T',5,1),tr('T',4.2,1),tr('B',1e-6,5),tr('T',1,-1)]};
+const profile = getNetLayerProfile('C');
+assert.equal(profile.layer_count,2);
+assert.deepEqual(profile.layer_stats.map(s=>s.layer),['T','B']);
+assert.equal(profile.layer_stats[1].pour_area_mm2,10);
+assert.equal(profile.layer_stats[1].trace_count,0);
+assert.equal(profile.layer_stats[0].trace_count,3);
+assert.equal(profile.layer_stats[0].trace_area_mm2,9.2);
+assert.equal(profile.primary_layer,'T'); // within 8% of B
+state.pcbScene = {layers,pours:[{net:'C',layer:'B',ext:rect(10,10)}],traces:[tr('T',1,1)]};
+assert.equal(getNetLayerProfile('C').primary_layer,'B');
+assert.equal(getNetLayerProfile('none').primary_layer,null);
+state.rails.push({net:'C',primary_layer:'T',layer_stats:[{layer:'T',trace_count:2}]});
+assert.equal(getNetLayerProfile('C').layer_count,1);
+assert.equal(getNetLayerProfile('C').primary_layer,'T');
+state.analysis = result('OTHER','B');
+assert.equal(getNetLayerProfile('C').primary_layer,'T');
+state.analysis = result('C','B');
+assert.equal(getNetLayerProfile('C').primary_layer,'B');
+"""
+    )
+
+
+def test_absolute_threshold_stack_order_and_pad_ties() -> None:
+    _run_js(
+        r"""
+state.pcbScene = {layers,pours:[{net:'C',layer:'T',ext:rect(1,1)}],traces:[tr('B',1,0.75)]};
+assert.equal(getNetLayerProfile('C').primary_layer,'B');
+state.pcbScene = {layers,traces:[tr('B',1,1),tr('T',2,0.5)]};
+assert.equal(getNetLayerProfile('C').primary_layer,'T');
+state.pcbScene = {layers,traces:[tr('B',1,1),tr('T',1,1)],
+  pads:[{net:'C',layer:'multi-layer',w:1,h:1},{net:'C',layer:'B',copper:[{ext:rect(2,2)}]}]};
+assert.equal(getNetLayerProfile('C').primary_layer,'B');
+assert.deepEqual(getNetLayerProfile('C').layer_stats.map(s=>s.pad_area_mm2),[1,5]);
+state.pcbScene = {layers,traces:[tr('B',1,1),tr('T',1,1)]};
+assert.equal(getNetLayerProfile('C').primary_layer,'T');
+state.rails = [{net:'C',layer_stats:[
+  {layer:'T',pour_area_mm2:100,trace_count:1},
+  {layer:'I',pour_area_mm2:94,trace_count:2},
+  {layer:'B',pour_area_mm2:88,trace_count:3}]}];
+assert.equal(getNetLayerProfile('C').primary_layer,'I');
+"""
+    )
+
+
+def test_quick_rail_switch_aborts_stale_response_and_reuses_cache() -> None:
+    _run_js(
+        r"""
+state.activeMode = 'temp_c';
+state.userPickedLayerNet = 'A';
+state.railScanReport = {rails:[{net:'A'}]};
+const first = selectPhysicsRail('A');
+await flush();
+assert.equal(requests.length,1);
+const second = selectPhysicsRail('B');
+assert.equal(state.userPickedLayerNet,null);
+assert.equal(state.activeLayer,'B');
+assert.equal(state.activeMode,'drop_mv');
+assert.equal(state.activeTarget.net,'B');
+assert.equal(state.analysis,null);
+assert.equal(requests[0].signal.aborted,true);
+await flush();
+assert.equal(requests.length,2);
+assert.equal(guards[1].triggerSource,'rail_switch');
+const current = requests[1];
+assert.equal(current.url,'/api/v1/analyze');
+assert.equal(current.body.net,'B');
+assert.equal(current.body.voltage_v,1.8);
+assert.equal(current.body.current_a,0.25);
+assert.equal(current.body.force_refresh,false);
+assert.equal($('railSelect').value,'B');
+assert.equal($('railQuickCount').textContent,'共 3 路电源');
+assert.equal($('railQuickLayer').textContent,'主层:底层');
+assert.equal($('railQuickPath').textContent,'源→载 U1 → U2');
+const pills = $('railQuickList').children;
+assert.equal(pills[1].attrs['aria-pressed'],'true');
+assert.equal(pills[2].textContent,'X<&>');
+assert.ok(pills.every(p=>p.dataset.epTrack==='physics_rail_switch'));
+requests[0].resolve(result('A','T'));
+await first;
+assert.equal(state.analysisRun.net,'B'); // old finally must not unlock B
+assert.equal($('btnAnalyze').disabled,true);
+assert.equal(state.analysis,null);
+await selectPhysicsRail('B');
+assert.equal(requests.length,2);
+assert.equal(current.signal.aborted,false);
+current.resolve(result('B','T')); // geometry had B, solver chose an active T
+await second;
+assert.equal(state.activeLayer,'T');
+assert.equal(state.activeBusyTasks,0);
+assert.equal(state.analysisRun,null);
+assert.equal(state.railScanReport.rails.length,1);
+await selectPhysicsRail('X<&>');
+assert.equal(state.analysis,null);
+assert.equal(state.activeTarget.net,'X<&>');
+assert.equal(state.activeLayer,'T');
+assert.equal(requests.length,2);
+await selectPhysicsRail('B');
+assert.equal(requests.length,2);
+assert.equal(state.lastCacheOrigin,'client');
+assert.equal(state.activeLayer,'T');
+"""
+    )
+
+
+def test_late_guard_and_unanalyzable_selection_no_stale_result() -> None:
+    _run_js(
+        r"""
+const consent = defer();
+PerformanceGuard.confirmBeforeSolve = () => consent.promise;
+const earlier = selectPhysicsRail('A');
+await selectPhysicsRail('X<&>');
+consent.resolve(allowed);
+await earlier;
+assert.equal(requests.length,0);
+PerformanceGuard.confirmBeforeSolve = () => allowed;
+const later = selectPhysicsRail('B');
+await flush();
+assert.equal(requests.length,1);
+await selectPhysicsRail('X<&>');
+assert.equal(requests[0].signal.aborted,true);
+requests[0].resolve(result('B','B'));
+await later;
+assert.equal(state.activeTarget.net,'X<&>');
+assert.equal(state.analysis,null);
+assert.equal(state.analysisRun,null);
+assert.equal(state.activeBusyTasks,0);
+assert.equal($('btnAnalyze').disabled,false);
+assert.equal(await selectPhysicsRail('unknown'),false);
+assert.equal($('railSelect').value,'X<&>');
+state.boardDirty = true;
+await selectPhysicsRail('A');
+assert.equal(state.boardDirty,true);
+assert.equal(requests.length,1);
+state.txRunning = true;
+assert.equal(await selectPhysicsRail('B'),false);
+assert.equal($('railSelect').value,'A');
+"""
+    )
+
+
+def test_manual_layer_survives_scene_and_second_phase_but_not_other_net() -> None:
+    _run_js(
+        r"""
+allowed.assessment.isLarge = true;
+const both = selectPhysicsRail('B');
+await flush();
+assert.equal(requests[0].body.skip_board_audits,true);
+requests[0].resolve(result('B','B'));
+await flush();
+assert.equal(state.activeLayer,'B');
+state.userPickedLayerNet = 'B';
+state.activeLayer = 'T';
+focusRailPrimaryLayer();
+assert.equal(state.activeLayer,'T');
+requests[1].resolve(result('B','B'));
+await both;
+assert.equal(state.activeLayer,'T');
+applyAnalysisResult(result('B','B'),'client','B',false);
+assert.equal(state.activeLayer,'T');
+applyAnalysisResult({...result('B','B'),layers:['B']},'computed','B',false);
+assert.equal(state.activeLayer,'T'); // a valid scene layer without a solver heatmap
+await selectPhysicsRail('A',{autoAnalyze:false});
+assert.equal(requests.length,2);
+assert.equal(state.userPickedLayerNet,null);
+assert.equal(state.analysis,null);
+applyAnalysisResult(result('A','B'),'server_disk','A',false);
+assert.equal(state.activeLayer,'B');
+"""
+    )
+
+
+def test_scan_only_rail_and_disconnected_preview_drop_old_values() -> None:
+    _run_js(
+        r"""
+state.railScanReport = {rails:[{net:'VDD', nominal_voltage_v:1.2, max_current_a:0.9}]};
+state.pcbScene = {layers,pours:[{net:'VDD',layer:'B',ext:rect(5,3)}]};
+assert.equal(await selectPhysicsRail('VDD',{autoAnalyze:false}),true);
+assert.equal($('railSelect').value,'VDD');
+assert.equal($('inputVoltage').value,'1.2');
+assert.equal($('railQuickCount').textContent,'共 4 路电源');
+assert.equal(state.activeLayer,'B');
+assert.equal(state.railScanReport.rails.length,1);
+assert.equal(requests.length,0);
+applyAnalysisResult(result('VDD','T'),'client','VDD',false);
+state.connected = false;
+await selectPhysicsRail('VDD');
+assert.equal(state.analysis,null);
+assert.equal(state.lastCacheOrigin,null);
+assert.equal(state.activeTarget.net,'VDD');
+assert.equal(state.activeLayer,'B');
+assert.equal($('railSelect').children.length,1);
+assert.equal(requests.length,0);
+"""
+    )
+
+
+def test_local_file_auto_analyze_respects_opt_out_and_late_scene() -> None:
+    _run_js(
+        r"""
+const input = {files:[{name:'trial.epro2'}],value:'trial.epro2'};
+const inspect = {board_token:'board',geometry_hash:'geom',rails:[{net:'C',analyzable:true}]};
+state.autoAnalyzeOnLoad = false;
+const first = handleLocalFileChange({target:input});
+await flush();
+assert.equal(input.value,'');
+assert.equal(requests[0].url,'/api/v1/inspect');
+requests[0].resolve(inspect);
+await first;
+await new Promise(r=>setTimeout(r,5));
+assert.equal(requests.length,1);
+state.pcbScene = {layers,traces:[tr('B',3,1)]};
+focusRailPrimaryLayer();
+assert.equal(state.activeLayer,'B');
+state.autoAnalyzeOnLoad = true;
+const second = handleLocalFileChange({target:input});
+await flush();
+requests[1].resolve(inspect);
+await second;
+await new Promise(r=>setTimeout(r,5));
+assert.equal(requests.length,3);
+assert.equal(guards[0].triggerSource,'auto');
+assert.equal(requests[2].body.net,'C');
+requests[2].resolve(result('C','B'));
+await flush();
+assert.equal(state.activeLayer,'B');
+assert.equal(state.activeBusyTasks,0);
+"""
+    )

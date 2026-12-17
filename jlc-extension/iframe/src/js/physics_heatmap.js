@@ -153,53 +153,211 @@
     setTabBadge('tabCntPatches', totalPatches, totalPatches > 0 ? '' : 'ok');
   }
 
+  // Older bridges expose only scene primitives and/or heatmaps. Do this work
+  // on tab rebuild, never in the pan/zoom paint loop.
+  function legacyTabStats(scene, net, layers) {
+    const rows = new Map(layers.map(layer => [layer, {
+      layer, pour_area_mm2: 0, trace_area_mm2: 0, trace_length_mm: 0,
+      trace_count: 0, pad_count: 0, pad_area_mm2: 0,
+    }]));
+    const area = (ring) => {
+      if (ring.length < 3) return 0;
+      const [x, y] = ring[0];
+      let sum = 0;
+      for (let i = 2; i < ring.length; i++) {
+        const a = ring[i - 1], b = ring[i];
+        sum += (a[0] - x) * (b[1] - y) - (b[0] - x) * (a[1] - y);
+      }
+      return Math.abs(sum) / 2;
+    };
+    const copperArea = p => Math.max(0, area(p.ext || []) -
+      (p.holes || []).reduce((sum, ring) => sum + area(ring), 0));
+    for (const p of scene.pours || []) {
+      if (p.net !== net || !rows.has(p.layer)) continue;
+      rows.get(p.layer).pour_area_mm2 += copperArea(p);
+    }
+    for (const t of scene.traces || []) {
+      if (t.net !== net || !rows.has(t.layer)) continue;
+      const len = Math.hypot(t.x2 - t.x1, t.y2 - t.y1);
+      if (!(len > 1e-6)) continue;
+      const row = rows.get(t.layer);
+      row.trace_count++;
+      row.trace_length_mm += len;
+      row.trace_area_mm2 += len * Math.max(t.w || 0, 0);
+    }
+    // As in the bridge, count unspecified through-hole lands on the two outer faces only.
+    const outer = layers.length <= 2 ? layers : [layers[0], layers[layers.length - 1]];
+    for (const p of scene.pads || []) {
+      if (p.net !== net) continue;
+      const through = p.drill > 0 || /^(multi(layer)?|all|through|tht)$/i.test(String(p.layer).replace(/[\s_-]+/g, ''));
+      const padLayers = rows.has(p.layer) ? [p.layer] : through ? outer : [];
+      const padArea = p.copper?.length ? p.copper.reduce((s, poly) => s + copperArea(poly), 0)
+        : Math.max(0, p.w || 0) * Math.max(0, p.h || 0);
+      for (const layer of padLayers) {
+        const row = rows.get(layer);
+        row.pad_count++;
+        row.pad_area_mm2 += padArea;
+      }
+    }
+    return Array.from(rows.values());
+  }
+
+  function physicsTabProfile(net, scene, layers, heatmaps) {
+    const stats = new Map();
+    if (!net) return { stats };
+    const profile = (typeof getNetLayerProfile === 'function' && getNetLayerProfile(net))
+      || state.rails?.find(r => r.net === net) || {};
+    const summary = state.analysis?.summary;
+    const sameNet = !summary?.net || summary.net === net;
+    const requested = (sameNet && summary?.primary_layer) || profile.primary_layer;
+    let primary = layers.includes(requested) ? requested : null;
+    const rows = Array.isArray(profile.layer_stats) && profile.layer_stats.length
+      ? profile.layer_stats : (scene ? legacyTabStats(scene, net, layers) : []);
+    for (const row of rows) {
+      if (!layers.includes(row?.layer)) continue;
+      const area = (row.pour_area_mm2 || 0) + (row.trace_area_mm2 || 0);
+      if (area > 0 || row.trace_count || row.pad_count || row.pad_area_mm2) {
+        stats.set(row.layer, { ...row, area });
+      }
+    }
+    if (!primary && stats.size) {
+      const candidates = layers.map(layer => stats.get(layer)).filter(Boolean);
+      const maxArea = Math.max(...candidates.map(s => s.area));
+      primary = candidates.filter(s => maxArea - s.area <= Math.max(0.25, 0.08 * maxArea))
+        .sort((a, b) => b.trace_count - a.trace_count || b.trace_length_mm - a.trace_length_mm
+          || b.pad_area_mm2 - a.pad_area_mm2)[0]?.layer;
+    }
+    // Grid-only fallback: a zero drop is a valid cell, not an empty layer.
+    if (sameNet && !stats.size) {
+      let best = 0, densest = null;
+      for (const hm of heatmaps) {
+        if (!layers.includes(hm.layer)) continue;
+        const cells = hm.active_cells ?? hm.drop_mv?.reduce((n, v) => n + Number.isFinite(v), 0);
+        if (!(cells > 0)) continue;
+        stats.set(hm.layer, { cells, area: cells * hm.dx_mm * (hm.dy_mm || hm.dx_mm) });
+        if (cells > best) { best = cells; densest = hm.layer; }
+      }
+      if (!primary) primary = densest;
+    }
+    return { primary, stats };
+  }
+
+  function pickPhysicsLayer(layer, pickedNet) {
+    state.userPickedLayerNet = pickedNet;
+    state.activeLayer = layer;
+    const field = $('stitchField');
+    const maps = state.stitchReport?.maps;
+    const current = field && maps?.[field.value];
+    if (current) {
+      const index = maps.findIndex(m => m.layer === layer && m.net === current.net && m.kind === current.kind);
+      field.value = index < 0 ? '' : String(index);
+    }
+    if (typeof EpTelemetry !== 'undefined') EpTelemetry?.recordCanvasInteraction?.('heatmap', 'layer');
+    renderLayerTabs();
+    renderHeatmap();
+  }
+
+  function renderPhysicsCanvasGuide(mode, primary) {
+    let overlay = $('phyCanvasGuideOverlay');
+    if (!mode) {
+      if (overlay) {
+        overlay.hidden = true;
+        overlay.className = 'phy-canvas-guide';
+      }
+      return;
+    }
+    const canvas = $('heatmapCanvas');
+    const host = canvas?.closest?.('.canvas-wrap') || canvas?.parentElement;
+    if (!host) return;
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.id = 'phyCanvasGuideOverlay';
+      host.appendChild(overlay);
+    }
+    overlay.hidden = false;
+    if (mode === 'intro' && overlay.querySelector('.phy-guide-card')) return;
+    const empty = mode === 'empty';
+    overlay.className = 'phy-canvas-guide' + (empty ? ' is-net-empty' : '');
+    // Standalone build without the quick bar stylesheet: never displace the canvas.
+    if (!$('railQuickBar')) {
+      overlay.style.cssText = 'position:absolute;max-width:100%;max-height:100%;overflow:auto;text-align:center;' +
+        (empty ? 'top:var(--sp-1)' : '');
+    }
+    if (!empty) {
+      renderPhysicsGuideIntro(overlay);
+      return;
+    }
+    overlay.innerHTML = '<button type="button" id="btnPhyGuideReturn" class="btn btn-xs phy-guide-return">' +
+      '当前网络在此层无铜皮·切回主铜层</button>';
+    overlay.querySelector('button').addEventListener('click', () => pickPhysicsLayer(primary, null));
+  }
+
   function renderLayerTabs() {
     const wrap = $('layerTabs');
     if (!wrap) return;
+    const restoreFocus = document.activeElement?.closest?.('#layerTabs, #btnPhyGuideReturn');
     wrap.innerHTML = '';
-    const heatmaps = (state.analysis && state.analysis.heatmaps) || [];
-    const sceneLayers = (state.pcbScene && Array.isArray(state.pcbScene.layers)) ? state.pcbScene.layers : [];
-    if (!heatmaps.length && !sceneLayers.length) {
+    const heatmaps = state.analysis?.heatmaps || [];
+    const scene = typeof currentPcbScene === 'function' ? currentPcbScene() : state.pcbScene;
+    const source = scene?.layers?.length ? scene.layers
+      : state.boardSummary?.layers?.length ? state.boardSummary.layers
+      : state.analysis?.layers?.length ? state.analysis.layers : heatmaps;
+    const layers = source.map(ly => typeof ly === 'string' ? ly : ly.name || ly.layer).filter(Boolean);
+    if (!layers.length) {
       wrap.innerHTML = '<span class="tab-placeholder">开始检查后显示铜层</span>';
+      renderPhysicsCanvasGuide(!state.boardToken && !state.analysis ? 'intro' : '');
       return;
     }
-    const displays = new Map(heatmaps.map((hm) => [hm.layer, hm.layer_display]));
-    const layers = sceneLayers.length ? sceneLayers.map((ly) => ly.name) : Array.from(displays.keys());
-    const items = layers.map((layer) => ({ layer, display: displays.get(layer) || '' }));
-    if (!layers.includes(state.activeLayer)) {
-      state.activeLayer = items[0].layer;
-    }
+    const activeNet = $('railSelect')?.value || state.analysis?.summary?.net || '';
+    const { primary, stats } = physicsTabProfile(activeNet, scene, layers, heatmaps);
+    const displays = new Map(heatmaps.map(hm => [hm.layer, hm.layer_display]));
+    if (!layers.includes(state.activeLayer)) state.activeLayer = primary || layers[0];
     const engine = getPcbCanvasEngine();
-    for (const item of items) {
+    let active;
+    for (const layer of layers) {
+      const row = stats.get(layer);
+      const main = layer === primary;
+      const empty = !main && !row && stats.size > 0;
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'tab' + (item.layer === state.activeLayer ? ' active' : '');
+      if (layer === state.activeLayer) active = btn;
+      btn.className = 'tab' + (btn === active ? ' active' : '') + (empty ? ' is-net-empty' : '');
+      btn.setAttribute('aria-pressed', String(btn === active));
       const sw = document.createElement('span');
       sw.className = 'layer-swatch';
       if (engine && typeof engine.getLayerSwatchColor === 'function') {
-        sw.style.backgroundColor = engine.getLayerSwatchColor(item.layer);
+        sw.style.backgroundColor = engine.getLayerSwatchColor(layer);
       }
       btn.appendChild(sw);
-      btn.appendChild(document.createTextNode(formatLayerDisplay(item.layer, item.display)));
-      btn.title = '切换到铜层: ' + item.layer;
-      btn.addEventListener('click', () => {
-        state.activeLayer = item.layer;
-        const field = $('stitchField');
-        if (field && field.value !== '' && state.stitchReport) {
-          const maps = state.stitchReport.maps;
-          const current = maps[field.value];
-          const index = maps.findIndex(m => m.layer === item.layer && m.net === current.net &&
-            m.kind === current.kind);
-          field.value = index < 0 ? '' : String(index);
+      const label = formatLayerDisplay(layer, displays.get(layer) || row?.layer_display);
+      btn.appendChild(document.createTextNode(label));
+      const role = main ? '主铜层' : row ? '当前网络有铜' : empty ? '当前网络无铜' : '';
+      btn.setAttribute('aria-label', role ? label + '，' + role : label);
+      btn.title = '切换到铜层: ' + layer;
+      if (main || row) {
+        const mark = document.createElement('span');
+        mark.className = main ? 'layer-role-pill' : 'layer-role-dot';
+        mark.textContent = main ? '主' : '●';
+        btn.appendChild(mark);
+        if (main) btn.title += ' · 主铜层';
+        if (row?.cells) {
+          btn.title += ' · ' + row.cells + ' 个有效网格' +
+            (Number.isFinite(row.area) ? '，约 ' + row.area.toFixed(2) + ' mm²' : '') + ' · 走线段数未知';
+        } else if (row) {
+          btn.title += ' · 铺铜与走线面积 ' + row.area.toFixed(2) + ' mm² · 走线 ' +
+            (row.trace_count || 0) + ' 段 · 焊盘 ' + (row.pad_count || 0) + ' 个';
         }
-        if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
-          EpTelemetry.recordCanvasInteraction('heatmap', 'layer');
-        }
-        renderLayerTabs();
-        renderHeatmap();
-      });
+      } else if (empty) btn.title += ' · 当前网络在此层无铜皮';
+      btn.addEventListener('click', () => pickPhysicsLayer(layer, activeNet));
       wrap.appendChild(btn);
     }
+    // The main layer can be well outside the initially visible strip on a large stack.
+    if (restoreFocus) active?.focus({ preventScroll: true });
+    if (wrap.clientWidth && wrap.scrollWidth > wrap.clientWidth) {
+      active?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+    const offerReturn = primary && state.activeLayer !== primary && stats.size && !stats.has(state.activeLayer);
+    renderPhysicsCanvasGuide(offerReturn ? 'empty' : '', primary);
   }
 
   function syncModeTabs() {
@@ -541,12 +699,13 @@
       if (v < vmin) vmin = v;
       if (v > vmax) vmax = v;
     }
-    if (!Number.isFinite(vmin)) { vmin = 0; vmax = 1; }
+    const hasData = Number.isFinite(vmin);
+    if (!hasData) { vmin = 0; vmax = 1; }
     const unit = mode === 'drop_mv' ? 'mV' : mode === 'j_a_mm2' ? 'A/mm²' : '°C';
     $('legendMin').textContent = vmin.toFixed(1) + ' ' + unit;
     $('legendMax').textContent = vmax.toFixed(1) + ' ' + unit;
     return { hm, net: state.analysis.summary && state.analysis.summary.net,
-      mode, fieldArr, vmin, vmax, unit, opacity: 0.58, colorRamp };
+      mode, fieldArr, vmin, vmax, unit, hasData, opacity: 0.58, colorRamp };
   }
 
   function drawRefinementBoxesOverlay(canvas, engine, theme) {
@@ -956,10 +1115,19 @@
 
   function renderHeatmap() {
     const canvas = $('heatmapCanvas');
-    if (!canvas || !canvas.parentElement || !canvas.clientWidth || !canvas.clientHeight) return;
+    if (!canvas || !canvas.parentElement) return;
+    const unloaded = !state.boardToken && !state.analysis;
+    if (unloaded) renderPhysicsCanvasGuide('intro');
+    if (!canvas.clientWidth || !canvas.clientHeight) return;
     const report = state.stitchReport;
     const m = report && report.board_token === state.boardToken &&
       $('stitchDrawer').classList.contains('show') && report.maps[$('stitchField').value];
+    // A stitching map may display another net. Only offer a return for the rail view.
+    const overlay = $('phyCanvasGuideOverlay');
+    if (!unloaded && overlay) {
+      const hide = Boolean(m) || !overlay.classList.contains('is-net-empty');
+      if (overlay.hidden !== hide) overlay.hidden = hide;
+    }
     const thermal = m || getActiveHeatmap();
     const plot = m ? {hm:m, fieldArr:StitchCanvas.decode(m).values, unit:'mm',
       mode:m.kind, vmin:0,vmax:m.target_mm,colorRamp} : scalarPlot(thermal);
@@ -992,12 +1160,15 @@
         ? '点击「同步并检查」后，此处将展示 PCB 铜层与压降电流分布'
         : state.activeMode === 'temp_c' ? thermal.temp_c_null_reason || '请在高级选项中开启温升评估后重新检查'
           : '当前铜层无此分布数据';
-      ctx.fillText(msg, engine.viewport.width / 2, engine.viewport.height / 2);
-      // The empty-state caption is the last pass when there is no board.
+      if (!unloaded) ctx.fillText(msg, engine.viewport.width / 2, engine.viewport.height / 2);
+      // Keep the empty canvas watermarked even when the DOM guide replaces the caption.
       if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.stampCanvasTile === 'function') {
         EpWatermark.stampCanvasTile(ctx, engine.viewport.width, engine.viewport.height);
       }
       return;
+    }
+    if (!m && plot?.hasData && state.showHeatmapOverlay && typeof showPhysicsGuide === 'function') {
+      showPhysicsGuide();
     }
   }
 

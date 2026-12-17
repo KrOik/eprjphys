@@ -627,3 +627,77 @@
     opacity: 0.85;
   }
 }
+
+/* --- 11. Spotlight Guide: a click-through outline and one non-modal hint --- */
+.eds-spotlight-ring {
+  position: fixed;
+  z-index: 50;
+  pointer-events: none;
+  box-sizing: border-box;
+  border: 2px solid var(--accent);
+  border-radius: var(--radius);
+}
+
+.eds-spotlight-card {
+  position: fixed;
+  z-index: 51;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 288px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: var(--sp-3);
+  background: var(--bg-dialog);
+  border: 1px solid var(--border-control-hi);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+}
+
+.eds-spotlight-copy {
+  overflow: auto;
+}
+
+.eds-spotlight-head,
+.eds-spotlight-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.eds-spotlight-count {
+  flex-shrink: 0;
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--accent-subtle);
+  color: var(--accent-fg);
+  font-size: var(--fs-meta);
+  font-variant-numeric: var(--num-variant);
+  line-height: var(--lh-tight);
+  border-radius: var(--radius);
+}
+
+.eds-spotlight-title {
+  min-width: 0;
+  font-size: var(--fs-section);
+  font-weight: var(--fw-strong);
+}
+
+.eds-spotlight-body {
+  margin-top: var(--sp-2);
+  color: var(--text-secondary);
+}
+
+.eds-spotlight-actions {
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  margin-top: var(--sp-3);
+}
+
+.eds-spotlight-next {
+  color: var(--accent-fg);
+  border-color: var(--accent);
+}
