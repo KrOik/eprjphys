@@ -58,6 +58,15 @@
       high_ecn: 'signoff',
       floating_nets_count: 'signoff',
       native_drc_errors: 'signoff',
+      format_audit_errors: 'signoff',
+      format_audit_warnings: 'signoff',
+      padcheck_errors: 'signoff',
+      padcheck_warnings: 'signoff',
+      dfm_errors: 'signoff',
+      dfm_warnings: 'signoff',
+      assertions_errors: 'signoff',
+      collision_3d_errors: 'signoff',
+      collision_3d_warnings: 'signoff',
       components: 'counts',
       nets: 'counts',
       copper_layers: 'counts',
@@ -166,16 +175,19 @@
       for (let i = 0; i < ledger.length; i += 1) {
         if (ledger[i] && ledger[i].gates) mergeObj(ledger[i].gates);
       }
+      // Latest manifest gates always win so live edits hot-refresh trend threshold lines
+      if (v.manifestSummary && v.manifestSummary.gates) mergeObj(v.manifestSummary.gates);
+      if (v.manifestGates) mergeObj(v.manifestGates);
       return gates;
     }
 
     function lookupThreshold(metricKey, knownGates) {
       const gateName = GATE_FOR_METRIC[metricKey];
       if (gateName && knownGates[gateName] != null) {
-        return { value: knownGates[gateName], label: '门禁阈值' };
+        return { value: knownGates[gateName], label: '检查阈值' };
       }
       if (DEFAULT_ZERO_GATES.has(metricKey)) {
-        return { value: 0, label: '门禁上限' };
+        return { value: 0, label: '检查上限' };
       }
       return null;
     }
@@ -213,10 +225,30 @@
       }
       const fallbackLabels = {
         floating_nets_count: '浮空网络',
+        low_ecn: '低风险变更',
+        medium_ecn: '中风险变更',
         high_ecn: '高风险变更',
-        critical_ecn: '高危变更',
+        critical_ecn: '高风险变更',
         return_path_delta: '回流跨分割变化',
         total_changes: '变更总数',
+        layout_checks_count: '版图检查项数',
+        layout_findings_count: '版图发现数',
+        layout_skipped_count: '版图跳过项数',
+        layout_unwaived_count: '未豁免发现数',
+        format_audit_errors: '格式审计错误',
+        format_audit_warnings: '格式审计警告',
+        padcheck_errors: '焊盘检查错误',
+        padcheck_warnings: '焊盘检查警告',
+        dfm_errors: '制造预检错误',
+        dfm_warnings: '制造预检警告',
+        dfm_score: '制造预检得分',
+        assertions_errors: '设计断言错误',
+        assertions_checked: '已检设计断言',
+        assertions_skipped: '跳过设计断言',
+        collision_3d_errors: '3D 干涉错误',
+        collision_3d_warnings: '3D 干涉警告',
+        native_drc_errors: '原生 DRC 错误',
+        drc_warnings: '原生 DRC 警告',
       };
       return {
         key: metricKey,
@@ -369,7 +401,7 @@
 
     function exportLedgerCsv(entries, keys) {
       if (!entries.length || !keys.length) {
-        showBanner('当前没有可导出的台账趋势数据。', 'warn');
+        showBanner('当前没有可导出的历史趋势数据。', 'warn');
         return;
       }
       const escCsv = (s) => {
@@ -386,7 +418,7 @@
         lines.push(row.map(escCsv).join(','));
       }
       downloadTextBlob(lines.join('\n') + '\n', 'eprjphys_qor_trends.csv', 'text/csv;charset=utf-8');
-      showBanner('已导出 QoR 趋势台账 CSV（共 ' + entries.length + ' 条版本记录）。', 'ok');
+      showBanner('已导出 QoR 历史趋势 CSV（共 ' + entries.length + ' 条版本记录）。', 'ok');
     }
 
     function renderComparisonSection(entries, keys, sel) {
@@ -399,17 +431,43 @@
       const sameScope = entryA.scope === entryB.scope;
       const comparable = sameCond && sameScope;
 
-      const optLabel = (e) => {
+      const baseOptLabel = (e) => {
         const prefix = e.tag ? (e.tag + ' (' + e.shortId + ')') : e.shortId;
         const headTag = e.isHead ? ' [HEAD]' : '';
         return prefix + headTag;
       };
+      const labelCounts = Object.create(null);
+      entries.forEach((e) => {
+        const bl = baseOptLabel(e);
+        labelCounts[bl] = (labelCounts[bl] || 0) + 1;
+      });
+      const formatShortTs = (ts) => {
+        if (!ts) return '';
+        if (typeof vcsFormatShortTime === 'function') {
+          const s = String(vcsFormatShortTime(ts) || '').trim();
+          if (s) return s;
+        }
+        const m = String(ts).match(/(\d{2}-\d{2})[T ](\d{2}:\d{2})/);
+        return m ? (m[1] + ' ' + m[2]) : String(ts).slice(0, 16);
+      };
+      const seenIdx = Object.create(null);
+      const optLabelByKey = Object.create(null);
+      entries.forEach((e) => {
+        const bl = baseOptLabel(e);
+        if (labelCounts[bl] > 1) {
+          seenIdx[bl] = (seenIdx[bl] || 0) + 1;
+          const tsPart = formatShortTs(e.timestampUtc);
+          optLabelByKey[e.rowKey] = bl + (tsPart ? (' · #' + seenIdx[bl] + ' ' + tsPart) : (' · #' + seenIdx[bl]));
+        } else {
+          optLabelByKey[e.rowKey] = bl;
+        }
+      });
 
       const optsA = entries.map((e) =>
-        '<option value="' + escapeHtml(e.rowKey) + '"' + (e.rowKey === entryA.rowKey ? ' selected' : '') + '>' + escapeHtml(optLabel(e)) + '</option>'
+        '<option value="' + escapeHtml(e.rowKey) + '"' + (e.rowKey === entryA.rowKey ? ' selected' : '') + '>' + escapeHtml(optLabelByKey[e.rowKey]) + '</option>'
       ).join('');
       const optsB = entries.map((e) =>
-        '<option value="' + escapeHtml(e.rowKey) + '"' + (e.rowKey === entryB.rowKey ? ' selected' : '') + '>' + escapeHtml(optLabel(e)) + '</option>'
+        '<option value="' + escapeHtml(e.rowKey) + '"' + (e.rowKey === entryB.rowKey ? ' selected' : '') + '>' + escapeHtml(optLabelByKey[e.rowKey]) + '</option>'
       ).join('');
 
       const rowsHtml = keys.map((k) => {
@@ -468,8 +526,8 @@
               '<thead><tr>' +
                 '<th>指标</th>' +
                 '<th>极性</th>' +
-                '<th class="col-num">基线 A (' + escapeHtml(entryA.label) + ')</th>' +
-                '<th class="col-num">目标 B (' + escapeHtml(entryB.label) + ')</th>' +
+                '<th class="col-num">基线 A (' + escapeHtml(entryA.label === entryB.label ? optLabelByKey[entryA.rowKey] : entryA.label) + ')</th>' +
+                '<th class="col-num">目标 B (' + escapeHtml(entryA.label === entryB.label ? optLabelByKey[entryB.rowKey] : entryB.label) + ')</th>' +
                 '<th class="col-num">变化 (质量方向)</th>' +
               '</tr></thead>' +
               '<tbody>' + (rowsHtml || '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);">所选版本间暂无可比指标</td></tr>') + '</tbody>' +
@@ -491,7 +549,7 @@
       if (pts.length === 0) {
         return EDS.EmptyState({
           title: '该指标暂无历史数据',
-          description: '请选择其他趋势图或运行签核累积台账记录。',
+          description: '请选择其他趋势图或运行签核累积历史记录。',
         });
       }
 
@@ -520,7 +578,7 @@
         '<dl class="eds-ins-kv">' +
           '<dt>质量极性</dt><dd><span class="wsa-polarity-tag' + (pol.isNeutral ? ' is-neutral' : '') + '">' + escapeHtml(pol.label) + '</span></dd>' +
           '<dt>数值语义</dt><dd>' + (meta.kind === 'delta' ? '相对温升差值 (ΔT)' : '绝对物理量 / 计数') + '</dd>' +
-          '<dt>门禁阈值</dt><dd class="mono">' + (th ? escapeHtml(th.label + ' ' + th.value.toFixed(meta.digits) + (meta.unit ? (' ' + meta.unit) : '')) : '未配置') + '</dd>' +
+          '<dt>检查阈值</dt><dd class="mono">' + (th ? escapeHtml(th.label + ' ' + th.value.toFixed(meta.digits) + (meta.unit ? (' ' + meta.unit) : '')) : '未配置') + '</dd>' +
           '<dt>历史样本</dt><dd class="num">' + pts.length + ' 个版本</dd>' +
         '</dl>';
 
@@ -568,6 +626,11 @@
       Bus.on('catalog', () => {
         if (Router.current() === 'analytics') Router.refreshActive();
       });
+      if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.registerHandler === 'function') {
+        EpConfigBus.registerHandler('analytics', ['manifest'], () => {
+          if (Router.current() === 'analytics') Router.refreshActive();
+        });
+      }
     }
 
     return {
@@ -575,7 +638,7 @@
       getSubtitle(ctx) {
         if (!ctx.project.connected) return '未连接工程';
         const entries = normalizeLedgerRevisions();
-        if (entries.length === 0) return '暂无签核台账记录';
+        if (entries.length === 0) return '暂无历史记录';
         return entries.length + ' 个版本 · 指标趋势与回归对比';
       },
       getPrimaryAction() {
@@ -601,7 +664,7 @@
         btnCsv.className = 'btn btn-xs';
         btnCsv.textContent = '导出 CSV';
         btnCsv.disabled = entries.length === 0;
-        btnCsv.title = '导出当前台账趋势数据为 CSV 文件';
+        btnCsv.title = '导出当前历史趋势数据为 CSV 文件';
         btnCsv.addEventListener('click', () => exportLedgerCsv(entries, keys));
         slotEl.appendChild(btnCsv);
       },
@@ -618,7 +681,7 @@
         if (!ctx.project.connected) {
           panel.innerHTML = EDS.EmptyState({
             title: '尚未连接硬件工程',
-            description: '连接本地工程目录后，将自动加载历史签核台账并绘制跨版本指标趋势。',
+            description: '连接本地工程目录后，将自动加载历史签核记录并绘制跨版本指标趋势。',
             actionHtml: '<button type="button" class="btn btn-primary" id="btnWsaConnect">连接工程…</button>',
           });
           const btn = panel.querySelector('#btnWsaConnect');
@@ -629,10 +692,10 @@
         const entries = normalizeLedgerRevisions();
         if (entries.length === 0) {
           panel.innerHTML = EDS.EmptyState({
-            title: '尚无历史签核台账',
-            description: '在「签核」工作空间运行流水线后，指标会自动写入台账并在此绘制跨版本趋势。',
+            title: '暂无历史趋势数据',
+            description: '运行签核后，历史指标将自动记录并在此绘制跨版本趋势。',
             actionHtml: '<button type="button" class="btn btn-primary" id="btnWsaGoSignoff">前往运行签核</button>' +
-              '<button type="button" class="btn" id="btnWsaRefreshEmpty">刷新台账</button>',
+              '<button type="button" class="btn" id="btnWsaRefreshEmpty">刷新</button>',
           });
           const b1 = panel.querySelector('#btnWsaGoSignoff');
           if (b1) b1.addEventListener('click', () => Router.navigate('signoff'));
@@ -657,16 +720,33 @@
           { id: 'counts', label: '中性计数' },
         ];
 
+        const fixHeadLabelOverlap = (svgHtml, chartW) => {
+          return String(svgHtml || '').replace(
+            /<text class="eds-trend-head-lbl" x="([^"]+)" y="([^"]+)" text-anchor="middle">HEAD<\/text>/g,
+            (_m, xStr, yStr) => {
+              const xVal = parseFloat(xStr);
+              if (!Number.isFinite(xVal)) return _m;
+              if (xVal <= 68) {
+                return '<text class="eds-trend-head-lbl" x="' + Math.max(xVal + 4, 56).toFixed(1) + '" y="' + yStr + '" text-anchor="start">HEAD</text>';
+              }
+              if (xVal >= chartW - 32) {
+                return '<text class="eds-trend-head-lbl" x="' + Math.min(xVal - 2, chartW - 14).toFixed(1) + '" y="' + yStr + '" text-anchor="end">HEAD</text>';
+              }
+              return _m;
+            }
+          );
+        };
+
         const chartKeys = visibleKeys.length > 0 ? visibleKeys : keys;
         const chartsHtml = chartKeys.length === 0
-          ? EDS.EmptyState({ title: '当前分类下无指标', description: '请切换为「全部」查看所有台账曲线。' })
+          ? EDS.EmptyState({ title: '当前分类下无指标', description: '请切换为「全部」查看所有趋势曲线。' })
           : '<div class="wsa-chart-grid">' + chartKeys.map((k) => {
               const meta = getMetricDisplayMeta(k);
               const pol = getPolarityInfo(k);
               const pts = seriesByKey[k] || [];
               const th = lookupThreshold(k, knownGates);
               const isSel = sel && sel.ws === 'analytics' && sel.kind === 'metric' && sel.id === k;
-              const chartHtml = EDS.TrendChart({
+              const chartHtml = fixHeadLabelOverlap(EDS.TrendChart({
                 metricKey: k,
                 title: meta.label,
                 unit: meta.unit,
@@ -677,7 +757,7 @@
                 headSha,
                 width: 380,
                 height: 122,
-              });
+              }), 380);
               return '<div class="wsa-chart-wrap' + (isSel ? ' selected' : '') + '" data-metric-key="' + escapeHtml(k) + '" tabindex="0" role="button">' +
                 chartHtml +
                 '<div class="wsa-chart-foot">' +

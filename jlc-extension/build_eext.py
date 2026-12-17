@@ -29,6 +29,7 @@ import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
+from urllib.parse import urlparse
 
 UUID_32_HEX_RE = re.compile(r"^[0-9a-f]{32}$")
 ES_EXPORT_RE = re.compile(
@@ -37,9 +38,48 @@ ES_EXPORT_RE = re.compile(
 )
 URL_RE = re.compile(r"https?://[^\s\"'<>()]+", re.IGNORECASE)
 LOCALHOST_URL_RE = re.compile(r"^https?://(?:127\.0\.0\.1|localhost)(?::\d+)?(?:/.*)?$", re.I)
+ALLOWED_XML_NAMESPACES = frozenset({"http://www.w3.org/2000/svg"})
+ALLOWED_EXTERNAL_DOC_HOSTS = frozenset(
+    {
+        "commons.wikimedia.org",
+        "upload.wikimedia.org",
+        "single-market-economy.ec.europa.eu",
+        "environment.ec.europa.eu",
+        "eur-lex.europa.eu",
+        "www.gov.uk",
+        "www.fcc.gov",
+        "www.ul.com",
+        "www.cnca.gov.cn",
+        "www.iso.org",
+        "webstore.iec.ch",
+        "www.meti.go.jp",
+        "www.kats.go.kr",
+        "www.eurasiancommission.org",
+        "www.oshwa.org",
+        "www.ipc.org",
+        "www.esda.org",
+        "github.com",
+        "pypi.tuna.tsinghua.edu.cn",
+    }
+)
+
+
+def _is_allowed_iframe_url(url: str) -> bool:
+    """Return True if an iframe URL is localhost, SVG XMLNS, or a vetted HTTPS compliance host."""
+    if LOCALHOST_URL_RE.match(url) or url in ALLOWED_XML_NAMESPACES:
+        return True
+    parsed = urlparse(url)
+    if parsed.scheme.lower() != "https":
+        return False
+    if parsed.username or parsed.password:
+        return False
+    host = (parsed.hostname or "").lower()
+    return host in ALLOWED_EXTERNAL_DOC_HOSTS
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 BUILD_STAMP_PLACEHOLDER = "__EPRJPHYS_BUILD_STAMP__"
 DIST_SEAL_PLACEHOLDER = "__EPRJPHYS_DIST_SEAL__"
+BUILD_CHANNEL_PLACEHOLDER = "__EPRJPHYS_BUILD_CHANNEL__"
+ATTESTATION_FP_PLACEHOLDER = "__EPRJPHYS_ATTESTATION_FP__"
 WATERMARK_CHANNEL_ENV = "EPRJPHYS_WATERMARK_CHANNEL"
 DEFAULT_WATERMARK_CHANNEL = "community"
 
@@ -68,6 +108,23 @@ def _load_watermark_module(repo_root: Path) -> ModuleType | None:
         import eprjphys.core.watermark as wm
 
         return wm
+    except Exception:
+        return None
+
+
+def _load_release_trust_module(repo_root: Path) -> ModuleType | None:
+    """Best-effort import of `eprjphys.server.release_trust` (pure stdlib)."""
+    candidates = [repo_root / "src"]
+    script_parents = Path(__file__).resolve().parents
+    if len(script_parents) >= 2:
+        candidates.append(script_parents[1] / "src")
+    for src_dir in candidates:
+        if src_dir.is_dir() and str(src_dir) not in sys.path:
+            sys.path.insert(0, str(src_dir))
+    try:
+        import eprjphys.server.release_trust as rt
+
+        return rt
     except Exception:
         return None
 
@@ -230,7 +287,7 @@ def validate_extension_dir(ext_dir: Path) -> dict[str, object]:
     else:
         html_text = iframe_html_path.read_text(encoding="utf-8")
         external_urls = [
-            url for url in URL_RE.findall(html_text) if not LOCALHOST_URL_RE.match(url)
+            url for url in URL_RE.findall(html_text) if not _is_allowed_iframe_url(url)
         ]
         if external_urls:
             errors.append(
@@ -268,8 +325,14 @@ def build_eext(
     build_stamp: str | None = None,
     precheck: bool = False,
     watermark_channel: str | None = None,
+    private_key_path: Path | None = None,
 ) -> Path:
-    """Validate extension sources and package them into a `.eext` ZIP archive."""
+    """Validate extension sources and package them into a `.eext` ZIP archive.
+
+    Strict fail-closed release signing: only when ``private_key_path`` is supplied AND the
+    Ed25519 attestation over all packaged payload SHA-256 hashes verifies against the embedded
+    official public key is the build labeled ``release``; otherwise it is forcibly labeled ``dev``.
+    """
     ext_dir = ext_dir.resolve()
     manifest = validate_extension_dir(ext_dir)
     if precheck:
@@ -277,7 +340,7 @@ def build_eext(
         run_task_module_precheck(ext_dir)
 
     repo_root = ext_dir.parent
-    version = str(manifest.get("version") or "0.1.0")
+    version = str(manifest.get("version") or "0.4.0")
     stamp = (build_stamp or "").strip() or _compute_stamp(version, repo_root=repo_root)
     channel = resolve_watermark_channel(watermark_channel)
 
@@ -301,10 +364,21 @@ def build_eext(
     raw_files: list[tuple[Path, str]] = [
         (ext_dir / "extension.json", "extension.json"),
     ]
-    for opt_name in ("task_module.js", "hot_update.js"):
+    for opt_name in ("task_module.js", "hot_update.js", "README.md", "CHANGELOG.md"):
         opt_path = ext_dir / opt_name
         if opt_path.is_file():
             raw_files.append((opt_path, opt_name))
+
+    images_dir = ext_dir / "images"
+    if images_dir.is_dir():
+        for img_path in sorted(images_dir.rglob("*")):
+            if not img_path.is_file():
+                continue
+            rel_img = img_path.relative_to(ext_dir).as_posix()
+            if rel_img == "images/logo.png":
+                continue
+            if img_path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}:
+                raw_files.append((img_path, rel_img))
 
     license_path = repo_root / "LICENSE"
     if license_path.is_file():
@@ -323,6 +397,86 @@ def build_eext(
         except Exception:
             logo_bytes = logo_path.read_bytes()
 
+    # Pre-render stamped files (with buildStamp & distSeal, before build-channel injection)
+    # so we can deterministically hash all extension payloads for Ed25519 attestation.
+    pre_rendered: dict[str, str] = {}
+    for arcname, src_path in stamped_files.items():
+        text = src_path.read_text(encoding="utf-8")
+        pre_rendered[arcname] = text.replace(BUILD_STAMP_PLACEHOLDER, stamp).replace(
+            DIST_SEAL_PLACEHOLDER, dist_seal
+        )
+
+    # Strict fail-closed default: every build is 'dev' unless Ed25519 attestation verifies
+    # over the EXACT final packaged bytes (with release channel & deterministic fp already
+    # injected into dist/index.js and iframe/index.html so build_attestation.json hashes
+    # match the final files inside the .eext archive byte-for-byte).
+    attestation_doc: dict[str, object] | None = None
+    final_rendered: dict[str, str] = {
+        arcname: pre_text.replace(BUILD_CHANNEL_PLACEHOLDER, "dev").replace(
+            ATTESTATION_FP_PLACEHOLDER, ""
+        )
+        for arcname, pre_text in pre_rendered.items()
+    }
+    rt = _load_release_trust_module(repo_root)
+    if rt is not None and private_key_path is not None and Path(private_key_path).is_file():
+        try:
+            import hashlib
+
+            seed = rt.load_private_seed(Path(private_key_path))
+            pub_raw = rt.ed25519_public_from_seed(seed)
+            key_id = rt.compute_key_id(pub_raw)
+            fp_hasher = hashlib.sha256()
+            fp_hasher.update(f"{key_id}|{version}|{stamp}|{channel}".encode())
+            for arcname in sorted(pre_rendered):
+                fp_hasher.update(arcname.encode())
+                fp_hasher.update(pre_rendered[arcname].encode())
+            candidate_fp = f"{key_id}:{fp_hasher.hexdigest()[:16]}"
+
+            candidate_rendered: dict[str, str] = {
+                arcname: pre_text.replace(BUILD_CHANNEL_PLACEHOLDER, "release").replace(
+                    ATTESTATION_FP_PLACEHOLDER, candidate_fp
+                )
+                for arcname, pre_text in pre_rendered.items()
+            }
+
+            artifact_hashes: dict[str, dict[str, object]] = {}
+            expected_map: dict[str, tuple[str, int]] = {}
+            for src_path, arcname in raw_files:
+                sha, sz = rt.compute_file_sha256(src_path)
+                artifact_hashes[arcname] = {"sha256": sha, "size_bytes": sz}
+                expected_map[arcname] = (sha, sz)
+            logo_sha, logo_sz = rt.compute_bytes_sha256(logo_bytes)
+            artifact_hashes["images/logo.png"] = {"sha256": logo_sha, "size_bytes": logo_sz}
+            expected_map["images/logo.png"] = (logo_sha, logo_sz)
+            for arcname, rendered_text in candidate_rendered.items():
+                b = rendered_text.encode("utf-8")
+                sha, sz = rt.compute_bytes_sha256(b)
+                artifact_hashes[arcname] = {"sha256": sha, "size_bytes": sz}
+                expected_map[arcname] = (sha, sz)
+
+            candidate_doc = rt.create_signed_attestation(
+                private_seed=seed,
+                artifact_kind="jlc_extension",
+                version=version,
+                build_stamp=stamp,
+                artifacts=artifact_hashes,
+                profile=channel,
+                channel=channel,
+            )
+            trust = rt.verify_attestation_document(
+                candidate_doc,
+                expected_artifact_kind="jlc_extension",
+                expected_artifacts=expected_map,
+                base_version=version,
+                build_stamp=stamp,
+            )
+            if trust.verified:
+                attestation_doc = candidate_doc
+                final_rendered = candidate_rendered
+        except Exception:
+            # Strict fail-closed: any error forces dev build.
+            attestation_doc = None
+
     output_path = output_path.resolve()
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -330,12 +484,13 @@ def build_eext(
         for src_path, arcname in raw_files:
             zf.write(src_path, arcname=arcname)
         zf.writestr("images/logo.png", logo_bytes)
-        for arcname, src_path in stamped_files.items():
-            text = src_path.read_text(encoding="utf-8")
-            rendered = text.replace(BUILD_STAMP_PLACEHOLDER, stamp).replace(
-                DIST_SEAL_PLACEHOLDER, dist_seal
+        for arcname, final_text in final_rendered.items():
+            zf.writestr(arcname, final_text.encode("utf-8"))
+        if attestation_doc is not None and rt is not None:
+            zf.writestr(
+                rt.ATTESTATION_FILENAME,
+                (json.dumps(attestation_doc, indent=2) + "\n").encode("utf-8"),
             )
-            zf.writestr(arcname, rendered.encode("utf-8"))
 
     if wm is not None and wm_payload is not None:
         buf = io.BytesIO()
@@ -391,6 +546,12 @@ def main(argv: list[str] | None = None) -> int:
             "(defaults to EPRJPHYS_WATERMARK_CHANNEL env or 'community')."
         ),
     )
+    parser.add_argument(
+        "--sign-key",
+        type=Path,
+        default=None,
+        help="Optional local Ed25519 private key PEM for official release attestation.",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -415,6 +576,7 @@ def main(argv: list[str] | None = None) -> int:
             build_stamp=args.build_stamp,
             precheck=False,  # already executed above when args.precheck is True
             watermark_channel=args.watermark_channel,
+            private_key_path=args.sign_key,
         )
         size_kb = out.stat().st_size / 1024.0
         print(f"Built {out} ({size_kb:.1f} KiB){precheck_info} successfully.")

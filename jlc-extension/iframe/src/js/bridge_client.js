@@ -1,7 +1,141 @@
+  // Endpoint state: loopback URLs persist in localStorage; remote third-party endpoints require
+  // explicit secondary confirmation and remain session-only (never persisted across reloads).
+  // OTA updates remain strictly loopback-only via validateLoopbackOtaOrigin().
+  let activeBridgeOrigin = DEFAULT_BRIDGE_URL;
+  const confirmedRemoteOrigins = new Set();
+  const warnedRemoteAutoUploadOrigins = new Set();
+
+  function syncBridgeUrlInputDisplay() {
+    if ($('bridgeUrl')) $('bridgeUrl').value = activeBridgeOrigin;
+    if ($('cfgTechSummary')) {
+      const info = classifyEngineEndpoint(activeBridgeOrigin);
+      const tag = info && !info.isLoopback
+        ? (info.isRemotePlainHttp ? '（远程 · 明文 HTTP · 仅本次会话）' : '（远程 HTTPS · 仅本次会话）')
+        : '（本机回环）';
+      $('cfgTechSummary').textContent = '求解器引擎端口：' + activeBridgeOrigin + ' ' + tag;
+    }
+  }
+
+  function makeInvalidBridgeUrlError(raw) {
+    const err = new Error('求解器引擎端口格式无效，请使用 http:// 或 https:// 的主机与端口地址');
+    err.user_title = '求解器引擎端口格式错误';
+    err.user_message = '请输入合法的求解器引擎地址与端口（如 ' + DEFAULT_BRIDGE_URL + ' 或 http(s)://host:port），不支持非 HTTP(S) 协议或内嵌账号密码。';
+    err.hints = ['请在「连接工程与求解器引擎」设置中检查求解器引擎端口后重试。'];
+    err.technical_detail = 'Invalid solver engine URL: ' + raw;
+    return err;
+  }
+
+  function initBridgeUrl() {
+    activeBridgeOrigin = DEFAULT_BRIDGE_URL;
+    try {
+      const saved = String(window.localStorage.getItem(BRIDGE_URL_STORAGE_KEY) || '').trim().replace(/\/+$/, '');
+      const valid = saved ? parseEngineEndpointUrl(saved) : null;
+      if (valid && isLoopbackEndpointUrl(valid)) {
+        activeBridgeOrigin = valid;
+      } else if (saved) {
+        // Never silently restore non-loopback endpoints from previous sessions.
+        window.localStorage.removeItem(BRIDGE_URL_STORAGE_KEY);
+      }
+    } catch (_e) {
+      // Ignore storage access errors
+    }
+    syncBridgeUrlInputDisplay();
+  }
+
+  function getValidatedBridgeBase() {
+    const valid = parseEngineEndpointUrl(activeBridgeOrigin);
+    if (!valid) {
+      activeBridgeOrigin = DEFAULT_BRIDGE_URL;
+      return DEFAULT_BRIDGE_URL;
+    }
+    return valid;
+  }
+
+  function buildRemoteEndpointConfirmMessage(info) {
+    const lines = [
+      '您即将连接非本机回环的外部求解器引擎：',
+      info.origin,
+      '',
+      '风险提示：',
+      '1. 连接后，您的完整 PCB 工程文件（.epro2 / .epcb2）、网表、工程标识与供电意图将被发送至该外部服务器处理。',
+      '2. 开发者不对第三方或用户自建远程服务器的安全性、隐私保护与数据留存作任何担保。',
+      '3. 为保护隐私，该外部地址仅在本次面板会话中生效（不持久化），且已暂停自动静默上传，并为您派生独立隔离的会话密钥。',
+    ];
+    if (info.isRemotePlainHttp) {
+      lines.push(
+        '',
+        '【高风险：明文 HTTP 传输】当前地址未使用 HTTPS 加密，PCB 工程数据在网络传输过程中可能被窃听或篡改。强烈建议改用 HTTPS 或切回本机回环地址（' + DEFAULT_BRIDGE_URL + '）。'
+      );
+    }
+    return lines.join('\n');
+  }
+
+  async function confirmAndApplyBridgeUrl(rawInput) {
+    const raw = (rawInput !== undefined
+      ? String(rawInput || '')
+      : ($('bridgeUrl') ? $('bridgeUrl').value : activeBridgeOrigin)
+    ).trim().replace(/\/+$/, '') || DEFAULT_BRIDGE_URL;
+    const info = classifyEngineEndpoint(raw);
+    if (!info) {
+      throw makeInvalidBridgeUrlError(raw);
+    }
+    const prev = activeBridgeOrigin;
+    if (info.isLoopback) {
+      activeBridgeOrigin = info.origin;
+      try {
+        window.localStorage.setItem(BRIDGE_URL_STORAGE_KEY, info.origin);
+      } catch (_e) {
+        // Ignore storage errors
+      }
+      syncBridgeUrlInputDisplay();
+      return { accepted: true, changed: prev !== info.origin, origin: info.origin, info };
+    }
+    if (!confirmedRemoteOrigins.has(info.origin)) {
+      const title = info.isRemotePlainHttp
+        ? '高风险确认：连接未加密的远程求解器 (HTTP)'
+        : '安全确认：连接外部 / 第三方求解器引擎';
+      const confirmLabel = info.isRemotePlainHttp ? '知悉明文风险并连接' : '确认风险并连接';
+      const ok = typeof openSettingsConfirmModal === 'function'
+        ? await openSettingsConfirmModal({
+            title,
+            message: buildRemoteEndpointConfirmMessage(info),
+            confirmLabel,
+            cancelLabel: '取消并保持原地址',
+          })
+        : window.confirm(buildRemoteEndpointConfirmMessage(info));
+      if (!ok) {
+        syncBridgeUrlInputDisplay();
+        return { accepted: false, changed: false, origin: prev, info: classifyEngineEndpoint(prev) };
+      }
+      confirmedRemoteOrigins.add(info.origin);
+    }
+    activeBridgeOrigin = info.origin;
+    // Do NOT persist non-loopback endpoints to localStorage.
+    syncBridgeUrlInputDisplay();
+    return { accepted: true, changed: prev !== info.origin, origin: info.origin, info };
+  }
+
   function isSingleLineFilesystemPath(str) {
     if (!str || /[\r\n]/.test(str)) return false;
     const t = str.trim();
     return /^(?:[A-Za-z]:[\\/]|\\\\|\/[^\s]+)/.test(t);
+  }
+
+  function weaveYamlCommentWatermark(yamlStr) {
+    if (typeof EpWatermark === 'undefined' || !EpWatermark || typeof EpWatermark.weaveText !== 'function') {
+      return yamlStr;
+    }
+    const anchor = '# EprjPhys';
+    const woven = EpWatermark.weaveText(anchor, { maxAnchors: 1 });
+    if (!woven || woven === anchor) return yamlStr;
+    const suffix = woven.slice(anchor.length);
+    const lines = String(yamlStr || '').split('\n');
+    const idx = lines.findIndex((l) => /^\s*#/.test(l));
+    if (idx >= 0) {
+      lines[idx] = lines[idx] + suffix;
+      return lines.join('\n');
+    }
+    return woven + '\n' + yamlStr;
   }
 
   async function copyTextToClipboard(text, opts) {
@@ -11,7 +145,9 @@
     if (!o.skipWatermark && !isSingleLineFilesystemPath(rawStr) &&
         typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.weaveText === 'function') {
       try {
-        outStr = EpWatermark.weaveText(rawStr, { maxAnchors: 4 });
+        outStr = o.format === 'yaml'
+          ? weaveYamlCommentWatermark(rawStr)
+          : EpWatermark.weaveText(rawStr, { maxAnchors: 4 });
       } catch (_eWm) {
         outStr = rawStr;
       }
@@ -235,42 +371,80 @@
     if (safeDetail) {
       html += '<details class="banner-tech banner-details"><summary>查看技术详情</summary><pre>' + escapeHtml(safeDetail) + '</pre></details>';
     }
-    body.innerHTML = html;
+    const fill = (bodyEl, actionsEl, withIds) => {
+      bodyEl.innerHTML = withIds ? html : html.replace(' id="bannerText"', '');
+      actionsEl.innerHTML = '';
+      if (o.copyCommand) {
+        const btnCopy = document.createElement('button');
+        btnCopy.type = 'button';
+        btnCopy.className = 'btn btn-xs';
+        btnCopy.textContent = '复制启动命令';
+        btnCopy.addEventListener('click', async () => {
+          const ok = await copyTextToClipboard(o.copyCommand);
+          btnCopy.textContent = ok ? '已复制' : '请手动复制';
+          setTimeout(() => { btnCopy.textContent = '复制启动命令'; }, 1800);
+        });
+        actionsEl.appendChild(btnCopy);
+      }
+      if (o.actionLabel && typeof o.onAction === 'function') {
+        const btnAct = document.createElement('button');
+        btnAct.type = 'button';
+        btnAct.className = 'btn btn-xs btn-primary';
+        btnAct.textContent = o.actionLabel;
+        btnAct.addEventListener('click', o.onAction);
+        actionsEl.appendChild(btnAct);
+      }
+      const btnClose = document.createElement('button');
+      btnClose.type = 'button';
+      if (withIds) btnClose.id = 'btnCloseBanner';
+      btnClose.className = 'btn btn-xs btn-ghost';
+      btnClose.textContent = '关闭';
+      btnClose.addEventListener('click', hideBanner);
+      actionsEl.appendChild(btnClose);
+    };
+    fill(body, actions, true);
 
-    actions.innerHTML = '';
-    if (o.copyCommand) {
-      const btnCopy = document.createElement('button');
-      btnCopy.type = 'button';
-      btnCopy.className = 'btn btn-xs';
-      btnCopy.textContent = '复制启动命令';
-      btnCopy.addEventListener('click', async () => {
-        const ok = await copyTextToClipboard(o.copyCommand);
-        btnCopy.textContent = ok ? '已复制' : '请手动复制';
-        setTimeout(() => { btnCopy.textContent = '复制启动命令'; }, 1800);
-      });
-      actions.appendChild(btnCopy);
+    // A showModal() dialog sits in the top layer above #banner; mirror the message inside it.
+    // Skip #engineDrawer (side drawer with its own status section) to avoid duplicate banners.
+    const modal = openModalDialog();
+    if (modal && modal.id !== 'engineDrawer') {
+      const mirror = ensureDialogBanner(modal);
+      mirror.className = 'banner eds-dialog-banner show ' + (level || 'info');
+      fill(mirror.querySelector('.banner-body'), mirror.querySelector('.banner-actions'), false);
     }
-    if (o.actionLabel && typeof o.onAction === 'function') {
-      const btnAct = document.createElement('button');
-      btnAct.type = 'button';
-      btnAct.className = 'btn btn-xs btn-primary';
-      btnAct.textContent = o.actionLabel;
-      btnAct.addEventListener('click', o.onAction);
-      actions.appendChild(btnAct);
-    }
-    const btnClose = document.createElement('button');
-    btnClose.type = 'button';
-    btnClose.id = 'btnCloseBanner';
-    btnClose.className = 'btn btn-xs btn-ghost';
-    btnClose.textContent = '关闭';
-    btnClose.addEventListener('click', hideBanner);
-    actions.appendChild(btnClose);
 
     scheduleHeatmapRender();
   }
 
+  function openModalDialog() {
+    const list = document.querySelectorAll('dialog[open]');
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      try { if (list[i].matches(':modal')) return list[i]; } catch (_) { return null; }
+    }
+    return null;
+  }
+
+  function ensureDialogBanner(dlg) {
+    let el = dlg.querySelector(':scope > .eds-dialog-banner');
+    if (!el) {
+      el = document.createElement('div');
+      el.setAttribute('role', 'status');
+      el.innerHTML = '<div class="banner-body"></div><div class="banner-actions"></div>';
+      dlg.insertBefore(el, dlg.firstChild);
+    }
+    return el;
+  }
+
+  // dialog 'close' does not bubble: capture it so a mirrored banner never survives a reopen.
+  document.addEventListener('close', (ev) => {
+    if (ev.target && ev.target.tagName === 'DIALOG') {
+      ev.target.querySelectorAll(':scope > .eds-dialog-banner').forEach((el) => el.remove());
+    }
+  }, true);
+
   function hideBanner() {
     $('banner').className = 'banner';
+    document.querySelectorAll('.eds-dialog-banner').forEach((el) => el.remove());
     scheduleHeatmapRender();
   }
 
@@ -308,14 +482,33 @@
         level: err.level || 'warn',
       };
     }
+    if (err && err.httpStatus === 409) {
+      const msg409 = (err.user_message && String(err.user_message).trim()) ||
+        (err.technical_detail && String(err.technical_detail).trim()) ||
+        (err.message && String(err.message).trim()) ||
+        '操作因签核校验、保护标签或版本冲突被拦截 (HTTP 409)。';
+      return {
+        title: truncateErrorText(err.user_title || context || '操作已被签核校验拦截', MAX_ERROR_TITLE_CHARS),
+        message: truncateErrorText(msg409, MAX_ERROR_MESSAGE_CHARS),
+        hints: Array.isArray(err.hints) ? err.hints.slice(0, 6).map((h) => truncateErrorText(h, MAX_ERROR_HINT_CHARS)) : [],
+        detail: err.technical_detail ? truncateErrorText(err.technical_detail, MAX_ERROR_DETAIL_CHARS) : '',
+        code: err.error_code || err.code || 'CONFLICT_409',
+        level: err.level || 'warn',
+      };
+    }
     if (err && (err.user_title || err.user_message || Array.isArray(err.hints))) {
       const candidateMsg = err.user_message || err.message || '请稍后重试。';
       const candidateScan = String(candidateMsg).slice(0, MAX_ERROR_SCAN_CHARS);
-      const isTechMsg = isTechnicalClassError(candidateScan, rawInfo.name, rawInfo.errType, String(candidateMsg).length);
-      const finalMsg = isTechMsg
+      const isHttp4xx = typeof err.httpStatus === 'number' && err.httpStatus >= 400 && err.httpStatus < 500;
+      const isTechMsg = !isHttp4xx && isTechnicalClassError(candidateScan, rawInfo.name, rawInfo.errType, String(candidateMsg).length);
+      const detailTxt = err.technical_detail ? String(err.technical_detail).trim() : '';
+      let finalMsg = isTechMsg
         ? '当前操作未能完成，请确认已在嘉立创 EDA 中打开工程与 PCB 页面后重试。'
         : truncateErrorText(candidateMsg, MAX_ERROR_MESSAGE_CHARS);
-      const rawDet = err.technical_detail || (isTechMsg ? rawInfo.fullDetail : (err.message && err.message !== err.user_message ? err.message : ''));
+      if (err.httpStatus === 400 && detailTxt && !finalMsg.includes(detailTxt)) {
+        finalMsg = truncateErrorText(finalMsg + '（' + detailTxt + '）', MAX_ERROR_MESSAGE_CHARS);
+      }
+      const rawDet = detailTxt || (isTechMsg ? rawInfo.fullDetail : (err.message && err.message !== err.user_message ? err.message : ''));
       return {
         title: truncateErrorText(err.user_title || context || '操作未能完成', MAX_ERROR_TITLE_CHARS),
         message: finalMsg,
@@ -350,11 +543,11 @@
     }
     if (err && err.name === 'AbortError' || low.includes('timeout') || low.includes('超时')) {
       return {
-        title: '本地引擎响应超时',
+        title: '求解器引擎响应超时',
         message: '计算耗时超出预期，已自动取消本次等待。',
         hints: [
           '可在「高级选项」中将检查精度切换为「标准 (0.5 mm)」或「快速 (1.0 mm)」，或先取消「同时评估温升」。',
-          '确认本地引擎仍在运行。',
+          '确认求解器引擎仍在运行且网络连通。',
         ],
         detail: rawInfo.fullDetail,
         code: 'TIMEOUT',
@@ -372,17 +565,17 @@
       const hints = hasEda()
         ? [
             SERVE_START_CMD,
-            '步骤 2：若服务已启动仍无法连接，请在嘉立创 EDA「设置 → 扩展管理器 → EprjPhys」中开启「外部交互权限」。',
+            '步骤 2：若服务已启动或配置了远程求解器引擎端口仍无法连接，请在 EDA「设置 → 扩展管理器 → EprjPhys」中开启「外部交互权限」。',
           ]
         : [
             SERVE_START_CMD,
-            '等待面板自动连接。',
+            '等待面板自动连接，或在设置中检查求解器引擎端口。',
           ];
       return {
-        title: '本地后端未连接',
+        title: '求解器引擎未连接',
         message: hasEda()
-          ? '需启动本地后端，并确认嘉立创 EDA 已授予插件「外部交互权限」。'
-          : '需启动本地后端。',
+          ? '需启动求解器引擎（或在设置中配置远程端口），并确认 EDA 已授予插件「外部交互权限」。'
+          : '需启动求解器引擎或在设置中配置正确的求解器引擎端口。',
         hints,
         detail: rawInfo.fullDetail,
         code: 'CONNECTION_FAILED',
@@ -392,10 +585,10 @@
     }
     if (low.includes('permission') || low.includes('权限')) {
       return {
-        title: '缺少嘉立创 EDA 外部交互权限',
-        message: '插件需要外部交互权限才能读取当前 PCB 并连接本机求解引擎。',
+        title: '缺少 EDA 外部交互权限',
+        message: '插件需要外部交互权限才能读取当前 PCB 并连接求解器引擎。',
         hints: [
-          '请在嘉立创 EDA「设置 → 扩展管理器 → EprjPhys」中开启「外部交互权限」。',
+          '请在 EDA「设置 → 扩展管理器 → EprjPhys」中开启「外部交互权限」。',
           '也可点击「打开本地文件...」手动选择导出的 .epro2/.epcb2 文件。',
         ],
         detail: rawInfo.fullDetail,
@@ -434,9 +627,9 @@
     ) {
       return {
         title: '数据解析异常',
-        message: '本地引擎或宿主返回的数据格式异常，暂时无法解析。',
+        message: '求解器引擎或宿主返回的数据格式异常，暂时无法解析。',
         hints: [
-          '请重试当前操作，或点击底部引擎状态检查本地服务是否正常。',
+          '请重试当前操作，或点击底部引擎状态检查求解器引擎服务是否正常。',
           '若持续出现，可展开下方「查看技术详情」协助排查。',
         ],
         detail: rawInfo.fullDetail,
@@ -445,6 +638,18 @@
       };
     }
     if (isTechnicalClassError(rawInfo.scanText, rawInfo.name, rawInfo.errType, rawInfo.origLen)) {
+      const isHttp4xx = err && typeof err.httpStatus === 'number' && err.httpStatus >= 400 && err.httpStatus < 500;
+      if (isHttp4xx) {
+        const realMsg = (err.technical_detail && String(err.technical_detail).trim()) || rawInfo.raw || ('请求被拒绝 (HTTP ' + err.httpStatus + ')');
+        return {
+          title: truncateErrorText(context || '请求未能完成', MAX_ERROR_TITLE_CHARS),
+          message: truncateErrorText(realMsg, MAX_ERROR_MESSAGE_CHARS),
+          hints: [],
+          detail: rawInfo.fullDetail,
+          code: err.error_code || ('HTTP_' + err.httpStatus),
+          level: err.httpStatus === 409 ? 'warn' : 'err',
+        };
+      }
       return {
         title: truncateErrorText(context || '操作未能完成', MAX_ERROR_TITLE_CHARS),
         message: '当前操作遇到未预期的内部异常，请确认已在嘉立创 EDA 中打开工程与 PCB 页面后重试。',
@@ -470,15 +675,26 @@
 
   function showErrorBanner(err, context, extraOpts) {
     const info = normalizeError(err, context);
-    if (info.code === 'CONNECTION_FAILED') setConnStatus(false, '本地后端未连接');
+    if (info.code === 'CONNECTION_FAILED') setConnStatus(false, '求解器引擎未连接');
     const eo = extraOpts || {};
     const level = eo.level || info.level || 'err';
-    showBanner(info.message, level, Object.assign({
+    const baseOpts = {
       title: info.title,
       hints: info.hints,
       detail: info.detail,
       copyCommand: info.copyCommand,
-    }, eo));
+    };
+    if (
+      info.code === 'CONNECTION_FAILED' &&
+      !eo.actionLabel &&
+      typeof EngineController !== 'undefined' &&
+      EngineController &&
+      typeof EngineController.open === 'function'
+    ) {
+      baseOpts.actionLabel = '引擎管理';
+      baseOpts.onAction = () => EngineController.open();
+    }
+    showBanner(info.message, level, Object.assign(baseOpts, eo));
   }
 
   function validateLoopbackOtaOrigin(rawUrl) {
@@ -871,13 +1087,13 @@
 
   async function parseHttpResponse(resp) {
     if (!resp) {
-      throw new Error('本地引擎返回空响应');
+      throw new Error('求解器引擎返回空响应');
     }
     if (typeof resp === 'string') {
       try {
         return JSON.parse(resp);
       } catch (_e) {
-        throw new Error('本地引擎返回非 JSON 内容: ' + resp.slice(0, 140));
+        throw new Error('求解器引擎返回非 JSON 内容: ' + resp.slice(0, 140));
       }
     }
     if (typeof resp.text === 'function') {
@@ -888,7 +1104,7 @@
       try {
         return JSON.parse(text);
       } catch (_e) {
-        throw new Error('本地引擎返回非 JSON 内容 (HTTP ' + (resp.status || 'ERR') + '): ' + text.slice(0, 140));
+        throw new Error('求解器引擎返回非 JSON 内容 (HTTP ' + (resp.status || 'ERR') + '): ' + text.slice(0, 140));
       }
     }
     if (typeof resp.json === 'function') {
@@ -898,7 +1114,7 @@
       try {
         return JSON.parse(resp.data);
       } catch (_e) {
-        throw new Error('本地引擎返回非 JSON 内容: ' + resp.data.slice(0, 140));
+        throw new Error('求解器引擎返回非 JSON 内容: ' + resp.data.slice(0, 140));
       }
     }
     if (resp.data && typeof resp.data === 'object') {
@@ -907,7 +1123,7 @@
     if (typeof resp === 'object') {
       return resp;
     }
-    throw new Error('无法解析本地引擎响应');
+    throw new Error('无法解析求解器引擎响应');
   }
 
   async function bridgeRequest(path, method, bodyObj, options) {
@@ -916,8 +1132,15 @@
     const url = baseUrl + path;
     const control = /^\/(health|status|api\/v1\/(jobs|lifecycle)\/)/.test(path);
     if (!control && !state.connected && /^\/api\/v1\/(vcs|ci|patch|analyze|inspect|what-if)/.test(path)) {
-      EngineController.open();
-      throw Error('本地后端未连接，需先启动后端。');
+      const err = new Error('求解器引擎未连接，请先启动服务或检查求解器引擎端口。');
+      err.code = 'CONNECTION_FAILED';
+      err.user_title = '求解器引擎未连接';
+      err.user_message = '求解器引擎未连接，请先启动服务或在设置中检查求解器引擎端口。';
+      err.level = 'warn';
+      if (typeof SERVE_START_CMD === 'string' && SERVE_START_CMD) {
+        err.copyCommand = SERVE_START_CMD;
+      }
+      throw err;
     }
     if (!control && method === 'POST' && state.connected &&
         /analyze|impedance|what-if|study|integrity|gnd-return|ci\/run/.test(path)) EngineController.observeTask();
@@ -932,11 +1155,15 @@
       },
       extraHeaders || {}
     );
-    headers["X-EprjPhys-Vault-Key"] = VaultSecurity.getVaultKey();
+    headers["X-EprjPhys-Vault-Key"] = await VaultSecurity.getVaultKeyForOrigin(baseUrl);
     if (docUuid) {
       headers['X-EprjPhys-Document-Uuid'] = docUuid;
     }
-    const timeoutMs = opts.timeoutMs || (path === '/health' ? 10000 : 120000);
+    const defaultTimeoutMs = Math.max(
+      15000,
+      Math.min(600000, (Number(state && state.bridgeTimeoutSec) || 120) * 1000)
+    );
+    const timeoutMs = opts.timeoutMs || (path === '/health' ? 10000 : defaultTimeoutMs);
     let payload;
     if (bodyObj !== undefined && bodyObj !== null) {
       headers['Content-Type'] = 'application/json';
@@ -1007,7 +1234,16 @@
     return data;
   }
 
-  function setConnStatus(ok, text, healthData) {
+  function updateServerCacheInfo(data) {
+    const infoEl = $('serverCacheInfo');
+    if (!infoEl || !data || typeof data !== 'object') return;
+    if (data.cached_boards == null && data.cached_analyses == null) return;
+    const b = data.cached_boards != null ? data.cached_boards : 0;
+    const a = data.cached_analyses != null ? data.cached_analyses : 0;
+    infoEl.textContent = '缓存: ' + b + ' 工程 / ' + a + ' 结果';
+  }
+
+  function setConnStatus(ok, text, healthData, latencyMs) {
     const wasConnected = Boolean(state.connected);
     state.connected = Boolean(ok);
     const pill = $('connPill');
@@ -1016,9 +1252,7 @@
     const infoEl = $('serverCacheInfo');
     if (infoEl) {
       if (ok && healthData) {
-        const b = healthData.cached_boards != null ? healthData.cached_boards : 0;
-        const a = healthData.cached_analyses != null ? healthData.cached_analyses : 0;
-        infoEl.textContent = '缓存: ' + b + ' 工程 / ' + a + ' 结果';
+        updateServerCacheInfo(healthData);
       } else if (!ok) {
         infoEl.textContent = '';
       }
@@ -1026,6 +1260,23 @@
     if (state.connected && (!wasConnected || (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.hasSpec === 'function' && !EpWatermark.hasSpec()))) {
       if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.syncWithBridge === 'function') {
         EpTelemetry.syncWithBridge();
+      }
+    }
+    if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.track === 'function') {
+      if (state.connected && !wasConnected) {
+        const props = { has_eda: typeof hasEda === 'function' ? Boolean(hasEda()) : false };
+        if (healthData && typeof healthData.version === 'string') props.engine_version = healthData.version.slice(0, 32);
+        if (healthData && typeof healthData.build_channel === 'string') props.build_channel = healthData.build_channel.slice(0, 24);
+        if (typeof EpTelemetry.detectHostEdaVersion === 'function') {
+          const hostVer = EpTelemetry.detectHostEdaVersion();
+          if (hostVer) props.host_eda_version = hostVer;
+        }
+        if (Number.isFinite(Number(latencyMs)) && Number(latencyMs) >= 0 && typeof EpTelemetry.bucketLatencyMs === 'function') {
+          props.handshake_latency_bucket = EpTelemetry.bucketLatencyMs(Number(latencyMs));
+        }
+        EpTelemetry.track('bridge.connected', props, { status: 'ok', duration_ms: Number.isFinite(Number(latencyMs)) ? Number(latencyMs) : undefined });
+      } else if (!state.connected && wasConnected) {
+        EpTelemetry.track('bridge.disconnected', {}, { status: 'error' });
       }
     }
     if (!state.analysis) {
@@ -1093,7 +1344,7 @@
       const ageStr = meta && Number.isFinite(Number(meta.age_s)) ? '，' + Math.round(Number(meta.age_s)) + ' 秒前计算' : '';
       el.className = 'cache-pill show hit';
       el.textContent = '服务缓存命中 (' + srcLabel + ')';
-      el.title = '复用本地引擎' + srcLabel + '缓存结果' + ageStr + '。点击「强制重算」可重新计算。';
+      el.title = '复用求解器引擎' + srcLabel + '缓存结果' + ageStr + '。点击「强制重算」可重新计算。';
       return;
     }
     const ms = meta && Number.isFinite(Number(meta.elapsed_ms)) ? Math.round(Number(meta.elapsed_ms)) + ' ms' : '';

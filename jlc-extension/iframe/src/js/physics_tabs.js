@@ -356,7 +356,7 @@
 
       body.innerHTML =
         headHtml +
-        '<table><thead><tr><th>严重度</th><th>检查项</th><th>对象 (网络 · 层)</th><th>说明与改板建议</th><th>位置 (mm)</th></tr></thead><tbody>' +
+        '<table class="phy-table phy-table-overview"><colgroup><col class="col-sev"/><col class="col-rule"/><col class="col-obj"/><col class="col-desc"/><col class="col-pos"/></colgroup><thead><tr><th>严重度</th><th>检查项</th><th>对象 (网络 · 层)</th><th>说明与改板建议</th><th>位置 (mm)</th></tr></thead><tbody>' +
         findings.map((f, i) => {
           const targetId = String(f.id || ('f_' + i));
           const activeCls = state.activeTarget && state.activeTarget.id === targetId ? ' row-active' : '';
@@ -413,13 +413,16 @@
     // ===== Tab 2: Hotspots (压降与载流) =====
     if (tab === 'hotspots') {
       const allRows = state.analysis.hotspots || [];
+      const activeRules = typeof getActiveDesignRules === 'function' ? getActiveDesignRules() : {};
+      const jWarnRule = Number.isFinite(Number(activeRules.jWarnAMm2)) ? Number(activeRules.jWarnAMm2) : 65;
+      const jErrRule = Number.isFinite(Number(activeRules.jErrorAMm2)) ? Number(activeRules.jErrorAMm2) : 120;
       if (allRows.length === 0) {
         body.innerHTML = EDS.EmptyState({ description: '当前网络未检测到明显压降或电流密度集中热点。' });
         return;
       }
       const rows = state.hidePassed
         ? allRows.filter((h) => {
-            const s0 = h.severity_level || (Number(h.current_density_a_mm2 || 0) >= 120 ? 'error' : Number(h.current_density_a_mm2 || 0) >= 65 ? 'warn' : 'ok');
+            const s0 = h.severity_level || (Number(h.current_density_a_mm2 || 0) >= jErrRule ? 'error' : Number(h.current_density_a_mm2 || 0) >= jWarnRule ? 'warn' : 'ok');
             return s0 !== 'ok';
           })
         : allRows;
@@ -431,7 +434,7 @@
       }
       const totalHs = counts.hotspots && counts.hotspots.total != null ? counts.hotspots.total : allRows.length;
       const allHsOk = rows.every((h) => {
-        const s0 = h.severity_level || (Number(h.current_density_a_mm2 || 0) >= 120 ? 'error' : Number(h.current_density_a_mm2 || 0) >= 65 ? 'warn' : 'ok');
+        const s0 = h.severity_level || (Number(h.current_density_a_mm2 || 0) >= jErrRule ? 'error' : Number(h.current_density_a_mm2 || 0) >= jWarnRule ? 'warn' : 'ok');
         return s0 === 'ok';
       });
       const hiddenHs = allRows.length - rows.length;
@@ -442,11 +445,11 @@
 
       body.innerHTML =
         metaBar +
-        '<table><thead><tr><th>#</th><th>严重度</th><th>铜层</th><th>压降 / 电流密度</th><th>说明与改板建议</th><th>操作</th></tr></thead><tbody>' +
+        '<table class="phy-table phy-table-hotspots"><colgroup><col class="col-rank"/><col class="col-sev"/><col class="col-layer"/><col class="col-metric"/><col class="col-desc"/><col class="col-act"/></colgroup><thead><tr><th>#</th><th>严重度</th><th>铜层</th><th>压降 / 电流密度</th><th>说明与改板建议</th><th>操作</th></tr></thead><tbody>' +
         rows.map((h, i) => {
           const targetId = 'hs_' + (h.rank || (i + 1)) + '_' + (h.layer || '');
           const activeCls = state.activeTarget && state.activeTarget.id === targetId ? ' row-active' : '';
-          const sev = h.severity_level || (Number(h.current_density_a_mm2 || 0) >= 120 ? 'error' : Number(h.current_density_a_mm2 || 0) >= 65 ? 'warn' : 'ok');
+          const sev = h.severity_level || (Number(h.current_density_a_mm2 || 0) >= jErrRule ? 'error' : Number(h.current_density_a_mm2 || 0) >= jWarnRule ? 'warn' : 'ok');
           const hsTitle = h.title || h.explanation || '电流局部集中';
           const hsSub = (h.explanation && h.explanation !== hsTitle)
             ? '<div class="cell-sub">' + escapeHtml(h.explanation) + '</div>'
@@ -504,6 +507,9 @@
     // ===== Tab 3: Vias (过孔载流) =====
     if (tab === 'vias') {
       const allRows = state.analysis.overloaded_vias || [];
+      const activeRules = typeof getActiveDesignRules === 'function' ? getActiveDesignRules() : {};
+      const viaWarnRatio = (Number.isFinite(Number(activeRules.viaWarnUtilPct)) ? Number(activeRules.viaWarnUtilPct) : 80) / 100;
+      const viaErrRatio = (Number.isFinite(Number(activeRules.viaErrorUtilPct)) ? Number(activeRules.viaErrorUtilPct) : 100) / 100;
       if (allRows.length === 0) {
         body.innerHTML = EDS.EmptyState({ description: '当前网络未检测到过孔或所有过孔载流安全。' });
         return;
@@ -511,7 +517,7 @@
       const rows = state.hidePassed
         ? allRows.filter((v) => {
             const u = Number(v.utilization || 0);
-            const sev = v.severity_level || (v.status === 'OVERLOAD' || u >= 1.0 ? 'error' : (v.status === 'WARNING' || u >= 0.8 ? 'warn' : 'ok'));
+            const sev = v.severity_level || (v.status === 'OVERLOAD' || u >= viaErrRatio ? 'error' : (v.status === 'WARNING' || u >= viaWarnRatio ? 'warn' : 'ok'));
             return sev !== 'ok';
           })
         : allRows;
@@ -528,12 +534,12 @@
 
       body.innerHTML =
         metaBar +
-        '<table><thead><tr><th>状态</th><th>过孔</th><th>电流 / 额定</th><th>负载率</th><th>孔径与改板建议</th><th>操作</th></tr></thead><tbody>' +
+        '<table class="phy-table phy-table-vias"><colgroup><col class="col-sev"/><col class="col-via"/><col class="col-curr"/><col class="col-util"/><col class="col-desc"/><col class="col-act"/></colgroup><thead><tr><th>状态</th><th>过孔</th><th>电流 / 额定</th><th>负载率</th><th>孔径与改板建议</th><th>操作</th></tr></thead><tbody>' +
         rows.map((v, i) => {
           const targetId = 'via_' + (v.via_id || (i + 1));
           const activeCls = state.activeTarget && state.activeTarget.id === targetId ? ' row-active' : '';
           const u = Number(v.utilization || 0);
-          const sev = v.severity_level || (v.status === 'OVERLOAD' || u >= 1.0 ? 'error' : (v.status === 'WARNING' || u >= 0.8 ? 'warn' : 'ok'));
+          const sev = v.severity_level || (v.status === 'OVERLOAD' || u >= viaErrRatio ? 'error' : (v.status === 'WARNING' || u >= viaWarnRatio ? 'warn' : 'ok'));
           const statusLabel = sev === 'error' ? '过载' : sev === 'warn' ? '偏高' : '正常';
           const tempNote = v.estimated_temp_rise_c != null && Number.isFinite(Number(v.estimated_temp_rise_c))
             ? ' · 估算温升 +' + Number(v.estimated_temp_rise_c).toFixed(1) + '°C'
@@ -615,7 +621,7 @@
 
       body.innerHTML =
         metaBar +
-        '<table><thead><tr><th>严重度</th><th>信号网络</th><th>走线层 / 参考层</th><th>问题类型与改板建议</th><th>操作</th></tr></thead><tbody>' +
+        '<table class="phy-table phy-table-splits"><colgroup><col class="col-sev"/><col class="col-net"/><col class="col-layer"/><col class="col-desc"/><col class="col-act"/></colgroup><thead><tr><th>严重度</th><th>信号网络</th><th>走线层 / 参考层</th><th>问题类型与改板建议</th><th>操作</th></tr></thead><tbody>' +
         rows.map((s, i) => {
           const targetId = 'sp_' + i + '_' + (s.net || '');
           const activeCls = state.activeTarget && state.activeTarget.id === targetId ? ' row-active' : '';
@@ -699,14 +705,31 @@
     const whatIfHtml = state.whatIfResult
       ? renderComparisonCardHtml(state.whatIfResult, 'what_if')
       : '';
-    const jointForm = state.jointSynthForm || {
+    const jointForm = Object.assign({
       K: 2,
       W: 2,
       M: 1,
       dropMv: '',
       includeReturnDc: false,
       includePdn: true,
-    };
+      loopMask: '',
+      transferMask: '',
+      pdnMask: '',
+      wDrop: '',
+      wLoss: '',
+      wLoop: '',
+      wTransfer: '',
+      wPdn: '',
+      acFminHz: '',
+      acFmaxHz: '',
+      pdnFminHz: '100000',
+      pdnFmaxHz: '30000000',
+      sourceRMohm: '',
+      sourceLNh: '',
+      viaSource: 'auto',
+      swapPasses: '',
+      mlccCatalogJson: '',
+    }, state.jointSynthForm || {});
     const jointDrawerHtml = state.jointDrawerOpen
       ? '<div id="jointSynthDrawer" class="section-box" style="margin-bottom:var(--sp-2);padding:var(--sp-2);background:var(--bg-recessed);border:1px solid var(--border-subtle);border-radius:var(--radius);">' +
         '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2);font-size:var(--fs-body);">' +
@@ -715,11 +738,41 @@
         '<label class="field-group"><span>换料 M</span><input id="jointBudgetM" class="num-input" type="number" min="0" max="32" step="1" value="' + escapeHtml(jointForm.M) + '" aria-label="电容换料上限 M" /></label>' +
         '<label class="field-group"><span>目标压降 (mV)</span><input id="jointTargetDropMv" class="num-input" type="number" min="0.1" step="0.5" placeholder="可选" value="' + escapeHtml(jointForm.dropMv) + '" aria-label="目标压降毫伏" /></label>' +
         '<label class="check-wrap"><input id="jointIncludeReturnDc" type="checkbox"' + (jointForm.includeReturnDc ? ' checked' : '') + ' /><span>计入回流地直流压降</span></label>' +
-        '<label class="check-wrap"><input id="jointIncludePdn" type="checkbox"' + (jointForm.includePdn ? ' checked' : '') + ' /><span>计入 PDN 目标频段 (100 kHz ~ 30 MHz)</span></label>' +
+        '<label class="check-wrap"><input id="jointIncludePdn" type="checkbox"' + (jointForm.includePdn ? ' checked' : '') + ' /><span>计入 PDN 目标频段</span></label>' +
         '<button id="btnRunJointSynth" class="btn btn-xs btn-primary" type="button"' + (state.txRunning || state.jointSynthesisRunning ? ' disabled' : '') + '>' +
         (state.jointSynthesisRunning ? '寻优计算中…' : '运行联合寻优') + '</button>' +
         '</div>' +
-        '<div style="margin-top:var(--sp-1);font-size:var(--fs-meta);color:var(--text-secondary);">在给定过孔 (K)、加宽走线 (W) 与 MLCC 换料 (M) 预算内联合搜索最优组合；电容换料仅作只读 BOM 建议，不自动改板。</div>' +
+        '<details id="jointAdvDetails" style="margin-top:var(--sp-2);font-size:var(--fs-meta);">' +
+          '<summary style="cursor:pointer;color:var(--text-secondary);">高级寻优参数（掩码 / 权重 / 频段 / 源阻抗 / MLCC 料库）</summary>' +
+          '<div style="display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding-top:6px;">' +
+            '<label class="field-group"><span>回路掩码(Ω)</span><input id="jointLoopMask" class="num-input" type="text" style="width:76px;" placeholder="如 0.1" value="' + escapeHtml(jointForm.loopMask) + '" /></label>' +
+            '<label class="field-group"><span>转移掩码(Ω)</span><input id="jointTransferMask" class="num-input" type="text" style="width:76px;" placeholder="可选" value="' + escapeHtml(jointForm.transferMask) + '" /></label>' +
+            '<label class="field-group"><span>PDN 掩码(Ω)</span><input id="jointPdnMask" class="num-input" type="text" style="width:76px;" placeholder="如 0.05" value="' + escapeHtml(jointForm.pdnMask) + '" /></label>' +
+            '<label class="field-group"><span>权重(压降/损耗/回路/转移/PDN)</span>' +
+              '<input id="jointWDrop" class="num-input" type="number" step="0.1" min="0" style="width:46px;" placeholder="1" value="' + escapeHtml(jointForm.wDrop) + '" aria-label="压降权重" />' +
+              '<input id="jointWLoss" class="num-input" type="number" step="0.1" min="0" style="width:46px;" placeholder="0" value="' + escapeHtml(jointForm.wLoss) + '" aria-label="损耗权重" />' +
+              '<input id="jointWLoop" class="num-input" type="number" step="0.1" min="0" style="width:46px;" placeholder="0" value="' + escapeHtml(jointForm.wLoop) + '" aria-label="回路权重" />' +
+              '<input id="jointWTransfer" class="num-input" type="number" step="0.1" min="0" style="width:46px;" placeholder="0" value="' + escapeHtml(jointForm.wTransfer) + '" aria-label="转移权重" />' +
+              '<input id="jointWPdn" class="num-input" type="number" step="0.1" min="0" style="width:46px;" placeholder="0" value="' + escapeHtml(jointForm.wPdn) + '" aria-label="PDN 权重" />' +
+            '</label>' +
+            '<label class="field-group"><span>AC 频段(Hz)</span>' +
+              '<input id="jointAcFmin" class="num-input" type="number" step="any" min="1" style="width:76px;" placeholder="10000" value="' + escapeHtml(jointForm.acFminHz) + '" />' +
+              '<span>~</span>' +
+              '<input id="jointAcFmax" class="num-input" type="number" step="any" min="1" style="width:82px;" placeholder="100000000" value="' + escapeHtml(jointForm.acFmaxHz) + '" />' +
+            '</label>' +
+            '<label class="field-group"><span>PDN 频段(Hz)</span>' +
+              '<input id="jointPdnFmin" class="num-input" type="number" step="any" min="1" style="width:76px;" value="' + escapeHtml(jointForm.pdnFminHz) + '" />' +
+              '<span>~</span>' +
+              '<input id="jointPdnFmax" class="num-input" type="number" step="any" min="1" style="width:82px;" value="' + escapeHtml(jointForm.pdnFmaxHz) + '" />' +
+            '</label>' +
+            '<label class="field-group"><span>源内阻(mΩ)</span><input id="jointSrcR" class="num-input" type="number" step="0.5" min="0" style="width:60px;" placeholder="默认" value="' + escapeHtml(jointForm.sourceRMohm) + '" /></label>' +
+            '<label class="field-group"><span>源电感(nH)</span><input id="jointSrcL" class="num-input" type="number" step="0.1" min="0" style="width:60px;" placeholder="默认" value="' + escapeHtml(jointForm.sourceLNh) + '" /></label>' +
+            '<label class="field-group"><span>过孔候选源</span><select id="jointViaSource" class="dx-select"><option value="auto"' + (jointForm.viaSource === 'auto' ? ' selected' : '') + '>自动</option><option value="grid"' + (jointForm.viaSource === 'grid' ? ' selected' : '') + '>网格扫描</option><option value="candidates"' + (jointForm.viaSource === 'candidates' ? ' selected' : '') + '>已有建议</option></select></label>' +
+            '<label class="field-group"><span>交换轮次</span><input id="jointSwapPasses" class="num-input" type="number" step="1" min="0" max="10" style="width:52px;" placeholder="自动" value="' + escapeHtml(jointForm.swapPasses) + '" /></label>' +
+            '<label class="field-group" style="width:100%;"><span>自定义 MLCC 料库 (JSON)</span><input id="jointMlccCatalog" class="num-input mono" type="text" style="flex:1;min-width:220px;" placeholder=\'[{"part":"GRM155","c_nf":100,"esr_mohm":15,"esl_nh":0.4}]\' value="' + escapeHtml(jointForm.mlccCatalogJson) + '" /></label>' +
+          '</div>' +
+        '</details>' +
+        '<div style="margin-top:var(--sp-1);font-size:var(--fs-meta);color:var(--text-secondary);">在给定过孔 (K)、加宽走线 (W) 与 MLCC 换料 (M) 预算内联合搜索最优组合；电容换料可一键写回电源意图。</div>' +
         '</div>'
       : '';
 
@@ -879,6 +932,9 @@
       const geomBtnHtml = geomPatches.length > 0
         ? '<button id="btnSelectJointGeom" type="button" class="btn btn-xs">勾选方案中的几何修改（' + geomPatches.length + ' 项）</button>'
         : '';
+      const writeIntentBtnHtml = (js.updated_intent && typeof js.updated_intent === 'object') || mlccPatches.length > 0
+        ? '<button id="btnWriteJointMlccIntent" type="button" class="btn btn-xs btn-primary">写回电容选型至电源意图</button>'
+        : '';
 
       return (
         '<div class="compare-card" id="jointSynthCard" style="margin-bottom:var(--sp-2);border-left:3px solid var(--accent);">' +
@@ -892,6 +948,7 @@
         '</span>' +
         '<span class="pane-head-actions">' +
         geomBtnHtml +
+        writeIntentBtnHtml +
         '<button type="button" class="btn btn-xs btn-ghost btn-clear-joint">清除</button>' +
         '</span>' +
         '</div>' +
@@ -951,7 +1008,7 @@
 
     const patchesTable = patches.length === 0
       ? EDS.EmptyState({ description: '当前网络暂无可自动添加的补孔建议。' })
-      : '<table><thead><tr><th>选</th><th>编号 / 类型</th><th>网络</th><th>规格与说明</th><th>操作</th></tr></thead><tbody>' +
+      : '<table class="phy-table phy-table-patches"><colgroup><col class="col-chk"/><col class="col-kind"/><col class="col-net"/><col class="col-spec"/><col class="col-act"/></colgroup><thead><tr><th>选</th><th>编号 / 类型</th><th>网络</th><th>规格与说明</th><th>操作</th></tr></thead><tbody>' +
         patches.map((p, i) => {
           const applied = state.appliedPatchIds.has(p.patch_id);
           const canApply = isPatchPreviewable(p) && !applied && !state.txRunning;
@@ -987,11 +1044,13 @@
               ? '位置 (' + fmtNum(p.x_mm != null ? p.x_mm : (p.x_mil / MIL_PER_MM), 2) + ', ' +
                 fmtNum(p.y_mm != null ? p.y_mm : (p.y_mil / MIL_PER_MM), 2) + ' mm) · 孔径 ' +
                 fmtNum(p.hole_mil, 1) + ' / 焊盘 ' + fmtNum(p.diameter_mil, 1) + ' mil' + rcTag
-              : '仅手动参考（需自行微调位置）' + rcTag;
+              : '建议微调位置后手动放置' + rcTag;
           }
           const desc = p.explanation || p.description || '';
           const appliedTag = applied ? ' <span class="badge ok">已应用</span>' : '';
-          const railOkNow = summary && summary.max_drop_mv != null && Number(summary.max_drop_mv) < 50 && Number(summary.peak_j_a_per_mm2 || 0) < 65;
+          const activeRulesPatch = typeof getActiveDesignRules === 'function' ? getActiveDesignRules() : {};
+          const jWarnPatch = Number.isFinite(Number(activeRulesPatch.jWarnAMm2)) ? Number(activeRulesPatch.jWarnAMm2) : 65;
+          const railOkNow = summary && summary.max_drop_mv != null && Number(summary.max_drop_mv) < 50 && Number(summary.peak_j_a_per_mm2 || 0) < jWarnPatch;
           const sigNetStr = String(p.signal_net || '');
           const isLowSpeedSig = /(?:^|[_-])(?:SWCLK|SWDIO|SWO|JTAG|RENUM|RENUMN|RST|NRST|RESET|LED|KEY|BTN|BOOT|I2C|SCL|SDA|UART|TXD|RXD)(?:$|[_-\d])/i.test(sigNetStr);
           const isHighPriority = p.kind === 'add_current_via' ||
@@ -1015,21 +1074,92 @@
         }).join('') +
         '</tbody></table>';
 
-    const downgradedHtml = downgraded.length > 0
-      ? '<div class="section-box"><div class="section-title">需手动调整位置（周围空间不足，未自动放置过孔）</div>' +
-        downgraded.map((d) => {
-          if (typeof d === 'string') {
-            return '<div class="advice-item">• ' + escapeHtml(d) + '</div>';
-          }
-          const netTag = d.net ? '[' + d.net + '] ' : '';
-          const title = d.title || (d.kind_label || translatePatchKind(d.kind));
-          const reason = d.blocking_reason_label || (d.blocking_reason ? translateBlockingReason(d.blocking_reason) : '');
-          const fix = d.fix_suggestion || d.advice || d.explanation || d.message || '请在附近腾出空间后手动补充过孔或加宽铜皮。';
-          return '<div class="advice-item">• <strong>' + escapeHtml(netTag + title) + '</strong>' +
-            (reason ? '（' + escapeHtml(reason) + '）' : '') +
-            '：' + escapeHtml(fix) + '</div>';
-        }).join('') +
-        '</div>'
+    const cleanAdviceText = (raw) => String(raw || '')
+      .replace(/（[^）]*(?:未自动放置|覆铜区域而非单根走线|周围空间不足)[^）]*）/g, '')
+      .replace(/\([^)]*(?:未自动放置|覆铜区域而非单根走线|周围空间不足)[^)]*\)/g, '')
+      .replace(/^需手动(?:优化|调整位置|调整)\s*[:：]\s*/, '')
+      .replace(/建议手动/g, '建议')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+
+    const normalizeAdviceEntry = (d) => {
+      if (typeof d === 'string') {
+        let txt = d.trim();
+        let netBadge = '';
+        const netMatch = txt.match(/^\[([^\]]+)\]\s*/);
+        if (netMatch) {
+          netBadge = netMatch[1].trim();
+          txt = txt.slice(netMatch[0].length).trim();
+        }
+        txt = txt.replace(/^需手动(?:优化|调整位置|调整)\s*[:：]\s*/, '');
+        const colonIdx = txt.search(/[:：]/);
+        let target = '';
+        let bodyTxt = txt;
+        if (colonIdx > 0 && colonIdx < 48) {
+          target = cleanAdviceText(txt.slice(0, colonIdx));
+          bodyTxt = cleanAdviceText(txt.slice(colonIdx + 1));
+        } else {
+          bodyTxt = cleanAdviceText(txt);
+        }
+        bodyTxt = bodyTxt || '建议挪开周围走线后加宽铜皮或补充过孔。';
+        const unitLabel = /走线|加宽|推挤|补铜/.test(target + ' ' + bodyTxt) ? '段' : '处';
+        return { netBadge, target, bodyTxt, unitLabel };
+      }
+      const netBadge = d && d.net ? String(d.net).trim() : '';
+      const rawKind = (d && (d.kind_label || translatePatchKind(d.kind))) || '';
+      const rawTitle = cleanAdviceText(d && d.title ? d.title : rawKind);
+      const layerDisp = d && d.layer ? formatLayerDisplay(d.layer, d.layer_display) : '';
+      const targetParts = [];
+      if (rawTitle) targetParts.push(rawTitle);
+      if (layerDisp && !rawTitle.includes(layerDisp)) targetParts.push(layerDisp);
+      const target = targetParts.join(' · ') || '布线与铜皮优化';
+      const rawFix = (d && (d.fix_suggestion || d.advice || d.explanation || d.message)) || '';
+      const bodyTxt = cleanAdviceText(rawFix) || '建议挪开周围信号线后加宽走线，或增加铜厚/平行铺铜层。';
+      const kindStr = String((d && d.kind) || '').toLowerCase();
+      const unitLabel = (kindStr === 'widen_trace' || kindStr === 'shove_trace' || kindStr === 'add_copper_strap' || /走线|加宽/.test(target))
+        ? '段'
+        : '处';
+      return { netBadge, target, bodyTxt, unitLabel };
+    };
+
+    const groupedAdvice = [];
+    const adviceGroupMap = new Map();
+    for (const d of downgraded) {
+      const norm = normalizeAdviceEntry(d);
+      const key = norm.netBadge + '\u0000' + norm.target + '\u0000' + norm.bodyTxt;
+      const existing = adviceGroupMap.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        const entry = Object.assign({ count: 1 }, norm);
+        adviceGroupMap.set(key, entry);
+        groupedAdvice.push(entry);
+      }
+    }
+
+    const renderGroupedAdviceItem = (g) => {
+      const countBadge = g.count > 1
+        ? '<span class="badge info mono advice-count" title="合并自 ' + g.count + ' 条同类建议">×' + g.count + ' ' + escapeHtml(g.unitLabel) + '</span>'
+        : '';
+      return '<div class="advice-item">' +
+        (g.netBadge || g.target || countBadge
+          ? '<div class="advice-item-head">' +
+            (g.netBadge ? '<span class="badge info mono">[' + escapeHtml(g.netBadge) + ']</span>' : '') +
+            (g.target ? '<span class="advice-target">' + escapeHtml(g.target) + '</span>' : '') +
+            countBadge +
+            '</div>'
+          : '') +
+        '<div class="advice-text">' + escapeHtml(g.bodyTxt) + '</div>' +
+      '</div>';
+    };
+
+    const adviceSummaryBadge = downgraded.length > groupedAdvice.length
+      ? ' <span class="badge info mono">' + groupedAdvice.length + ' 类 · 共 ' + downgraded.length + ' 处</span>'
+      : '';
+    const downgradedHtml = groupedAdvice.length > 0
+      ? '<div class="section-box advice-box"><div class="section-title">优化建议' + adviceSummaryBadge + '</div><div class="advice-list">' +
+        groupedAdvice.map(renderGroupedAdviceItem).join('') +
+        '</div></div>'
       : '';
 
     const pendingConfirm = Boolean(state.patchApplyConfirmPending) && nativeCount > 0 && !state.txRunning;
@@ -1086,14 +1216,36 @@
     }
     const syncJointForm = () => {
       if (!state.jointSynthForm) state.jointSynthForm = { K: 2, W: 2, M: 1, dropMv: '', includeReturnDc: false, includePdn: true };
-      if ($('jointBudgetK')) state.jointSynthForm.K = $('jointBudgetK').value;
-      if ($('jointBudgetW')) state.jointSynthForm.W = $('jointBudgetW').value;
-      if ($('jointBudgetM')) state.jointSynthForm.M = $('jointBudgetM').value;
-      if ($('jointTargetDropMv')) state.jointSynthForm.dropMv = $('jointTargetDropMv').value;
-      if ($('jointIncludeReturnDc')) state.jointSynthForm.includeReturnDc = Boolean($('jointIncludeReturnDc').checked);
-      if ($('jointIncludePdn')) state.jointSynthForm.includePdn = Boolean($('jointIncludePdn').checked);
+      const f = state.jointSynthForm;
+      if ($('jointBudgetK')) f.K = $('jointBudgetK').value;
+      if ($('jointBudgetW')) f.W = $('jointBudgetW').value;
+      if ($('jointBudgetM')) f.M = $('jointBudgetM').value;
+      if ($('jointTargetDropMv')) f.dropMv = $('jointTargetDropMv').value;
+      if ($('jointIncludeReturnDc')) f.includeReturnDc = Boolean($('jointIncludeReturnDc').checked);
+      if ($('jointIncludePdn')) f.includePdn = Boolean($('jointIncludePdn').checked);
+      if ($('jointLoopMask')) f.loopMask = $('jointLoopMask').value;
+      if ($('jointTransferMask')) f.transferMask = $('jointTransferMask').value;
+      if ($('jointPdnMask')) f.pdnMask = $('jointPdnMask').value;
+      if ($('jointWDrop')) f.wDrop = $('jointWDrop').value;
+      if ($('jointWLoss')) f.wLoss = $('jointWLoss').value;
+      if ($('jointWLoop')) f.wLoop = $('jointWLoop').value;
+      if ($('jointWTransfer')) f.wTransfer = $('jointWTransfer').value;
+      if ($('jointWPdn')) f.wPdn = $('jointWPdn').value;
+      if ($('jointAcFmin')) f.acFminHz = $('jointAcFmin').value;
+      if ($('jointAcFmax')) f.acFmaxHz = $('jointAcFmax').value;
+      if ($('jointPdnFmin')) f.pdnFminHz = $('jointPdnFmin').value;
+      if ($('jointPdnFmax')) f.pdnFmaxHz = $('jointPdnFmax').value;
+      if ($('jointSrcR')) f.sourceRMohm = $('jointSrcR').value;
+      if ($('jointSrcL')) f.sourceLNh = $('jointSrcL').value;
+      if ($('jointViaSource')) f.viaSource = $('jointViaSource').value;
+      if ($('jointSwapPasses')) f.swapPasses = $('jointSwapPasses').value;
+      if ($('jointMlccCatalog')) f.mlccCatalogJson = $('jointMlccCatalog').value;
     };
-    for (const fid of ['jointBudgetK', 'jointBudgetW', 'jointBudgetM', 'jointTargetDropMv', 'jointIncludeReturnDc', 'jointIncludePdn']) {
+    for (const fid of [
+      'jointBudgetK', 'jointBudgetW', 'jointBudgetM', 'jointTargetDropMv', 'jointIncludeReturnDc', 'jointIncludePdn',
+      'jointLoopMask', 'jointTransferMask', 'jointPdnMask', 'jointWDrop', 'jointWLoss', 'jointWLoop', 'jointWTransfer', 'jointWPdn',
+      'jointAcFmin', 'jointAcFmax', 'jointPdnFmin', 'jointPdnFmax', 'jointSrcR', 'jointSrcL', 'jointViaSource', 'jointSwapPasses', 'jointMlccCatalog',
+    ]) {
       const fel = $(fid);
       if (fel) {
         fel.addEventListener('input', syncJointForm);
@@ -1105,6 +1257,14 @@
       btnRunJoint.addEventListener('click', () => {
         syncJointForm();
         handleJointSynthesisPreview();
+      });
+    }
+    const btnWriteJointIntent = $('btnWriteJointMlccIntent');
+    if (btnWriteJointIntent) {
+      btnWriteJointIntent.addEventListener('click', async () => {
+        if (typeof handleWriteJointMlccToIntent === 'function') {
+          await handleWriteJointMlccToIntent();
+        }
       });
     }
     body.querySelectorAll('.btn-clear-joint').forEach((b) => {
@@ -1303,5 +1463,33 @@
         if (!event.target.closest('button,input')) locatePatchAt(Number(tr.dataset.idx), true);
       });
     });
+  }
+
+  function initPhysicsVerticalSplitter() {
+    const handle = $('phySplitHandle');
+    const splitEl = handle && handle.parentElement;
+    const heroEl = splitEl && splitEl.querySelector('.ws-phy-hero');
+    if (!handle || !splitEl || !heroEl || handle.dataset.splitterBound) return;
+    if (typeof EDS === 'undefined' || !EDS || typeof EDS.attachSplitter !== 'function') return;
+    handle.dataset.splitterBound = '1';
+    EDS.attachSplitter(handle, {
+      direction: 'vertical',
+      targetEl: splitEl,
+      sizeEl: heroEl,
+      cssVar: '--phy-hero-h',
+      activeClass: 'has-custom-split',
+      min: 140,
+      max: () => Math.max(180, Math.floor((splitEl.clientHeight || 520) - 120)),
+      storageKey: 'eds.split.physicsHero',
+      onResize: () => {
+        if (typeof scheduleHeatmapRender === 'function') scheduleHeatmapRender();
+      },
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initPhysicsVerticalSplitter, { once: true });
+  } else {
+    initPhysicsVerticalSplitter();
   }
 

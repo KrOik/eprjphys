@@ -97,6 +97,10 @@ NOTES*.md
 !jlc-extension/iframe/*.html
 !jlc-extension/iframe/src/**/*.html
 *.eext
+*.zip
+*.db
+*.sqlite
+*.sqlite3
 
 # ---------------------------------------------------------------------------
 # 4. Python / uv / Tooling Caches

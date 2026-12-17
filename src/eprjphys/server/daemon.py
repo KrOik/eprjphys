@@ -157,7 +157,7 @@ def build_status_payload(
     *,
     host: str = DEFAULT_DAEMON_HOST,
     port: int = DEFAULT_DAEMON_PORT,
-    version: str = "0.1.0",
+    version: str = "0.4.0",
     pid: int | None = None,
     extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:

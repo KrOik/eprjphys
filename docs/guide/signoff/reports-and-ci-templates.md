@@ -84,10 +84,10 @@
 
 ```powershell
 # 1. 在仓库根目录初始化 eprjphys.yaml 与 CI 工作流文件
-uv run eprjphys gate bootstrap --board daplink.epro2
+eprjphys gate bootstrap --board daplink.epro2
 
 # 2. 在 CI Runner 中执行投板终审并同时产出 Markdown / SARIF / JUnit
-uv run eprjphys gate verdict daplink.epro2 --manifest eprjphys.yaml --target tapeout-signoff `
+eprjphys gate verdict daplink.epro2 --manifest eprjphys.yaml --target tapeout-signoff `
   --out-md signoff.md --out-sarif eprjphys-ci.sarif.json --out-junit eprjphys-ci.junit.xml
 ```
 
@@ -103,7 +103,7 @@ uv run eprjphys gate verdict daplink.epro2 --manifest eprjphys.yaml --target tap
 > 即使尚未运行本地签核，也可以随时点击 **「更多 ▾ → 生成 CI 配置模板」** 先把 `eprjphys.yaml` 与 CI 工作流文件放到仓库中，再按项目实际电源轨与工艺能力微调门禁阈值。
 
 > [!WARNING]
-> 若你在设置中开启了 **隐式盲水印**，导出的 Markdown / JSON / SARIF / JUnit 文本产物均会自动织入不可见 `EPWM v1` 水印，不会影响下游 CI 解析器读取。
+> 若需将导出的 Markdown / JSON / SARIF / JUnit 报告或界面截图公开发布至外部仓库或教程站点，请先在 **「设置」** 中确认 **隐式水印处于关闭状态**，避免对外暴露内部溯源元数据。
 
 <details>
 <summary><strong>Q：为什么「复制 PR 评审汇总」「下载 SARIF 2.1.0」「下载 JUnit XML」呈灰色禁用状态？</strong></summary>

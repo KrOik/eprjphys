@@ -164,18 +164,52 @@
     return data;
   }
 
+  function resolvePinoutMeta(data, pins) {
+    const digest = (data && data.project_digest) || {};
+    const counts = (digest && digest.counts) || {};
+    const sum = (data && data.summary) || {};
+    const pageInfo = (data && data.page_info) || {};
+    const pinList = Array.isArray(pins) ? pins : [];
+
+    const compSet = new Set();
+    const netSet = new Set();
+    for (let i = 0; i < pinList.length; i += 1) {
+      const p = pinList[i];
+      if (!p) continue;
+      if (p.designator) compSet.add(String(p.designator).trim());
+      const netName = p.net != null ? String(p.net).trim() : '';
+      if (netName && netName.toUpperCase() !== 'NC') netSet.add(netName);
+    }
+
+    const totalComponents = Number(
+      counts.components != null ? counts.components
+        : (sum.total_components != null ? sum.total_components : compSet.size)
+    ) || 0;
+    const totalPins = Number(
+      counts.pins != null ? counts.pins
+        : (sum.total_pins != null ? sum.total_pins
+          : (pageInfo.total_matched_pins != null ? pageInfo.total_matched_pins : pinList.length))
+    ) || 0;
+    const totalNets = Number(
+      counts.nets != null ? counts.nets
+        : (sum.total_nets != null ? sum.total_nets
+          : (pageInfo.matched_nets != null ? pageInfo.matched_nets : netSet.size))
+    ) || 0;
+    const projectName = digest.project_name || sum.project_name || state.projectName || state.filename || 'project';
+    return { projectName, totalComponents, totalPins, totalNets };
+  }
+
   async function exportProjectPinout(format) {
     const fmt = String(format || 'csv').toLowerCase() === 'json' ? 'json' : 'csv';
     try {
       showBanner('正在提取工程引脚连接表…', 'info');
       const data = await requestProjectPinout({
         includeCsvFull: fmt === 'csv',
-        limit: fmt === 'json' ? 20000 : 200,
+        limit: fmt === 'json' ? 2000 : 200,
       });
-      const baseName = (data.summary && data.summary.project_name) || state.projectName || state.filename || 'project';
-      const fileName = sanitizePinoutFilename(baseName, fmt);
-      const totalPins = (data.summary && data.summary.total_pins) || (Array.isArray(data.pins) ? data.pins.length : 0);
-      const totalComps = (data.summary && data.summary.total_components) || 0;
+      const pins = Array.isArray(data.pins) ? data.pins : [];
+      const meta = resolvePinoutMeta(data, pins);
+      const fileName = sanitizePinoutFilename(meta.projectName, fmt);
 
       if (fmt === 'csv') {
         const csvText = typeof data.csv_full === 'string' ? data.csv_full : '';
@@ -190,7 +224,7 @@
       }
 
       showBanner(
-        '已导出引脚表 ' + fileName + '（' + totalComps + ' 个器件 · ' + totalPins + ' 个引脚）。',
+        '已导出引脚表 ' + fileName + '（' + meta.totalComponents + ' 个器件 · ' + meta.totalPins + ' 个引脚 · ' + meta.totalNets + ' 条网络）。',
         'ok',
       );
       return data;
@@ -204,27 +238,20 @@
     try {
       showBanner('正在读取工程引脚预览…', 'info');
       const data = await requestProjectPinout({ includeCsvFull: false, limit: 120 });
-      const sum = data.summary || {};
       const pins = Array.isArray(data.pins) ? data.pins : [];
+      const meta = resolvePinoutMeta(data, pins);
 
       let dlg = $('pinoutPreviewDialog');
       if (!dlg) {
         dlg = document.createElement('dialog');
         dlg.id = 'pinoutPreviewDialog';
-        dlg.style.cssText = [
-          'max-width:760px',
-          'width:90vw',
-          'max-height:80vh',
-          'padding:var(--sp-4)',
-          'border:1px solid var(--border)',
-          'border-radius:var(--radius-md)',
-          'background:var(--bg-elevated)',
-          'color:var(--text-primary)',
-          'font-size:var(--fs-body)',
-        ].join(';');
+        dlg.className = 'pinout-preview-dialog';
         document.body.appendChild(dlg);
+      } else if (!dlg.classList.contains('pinout-preview-dialog')) {
+        dlg.classList.add('pinout-preview-dialog');
       }
 
+      const shownCount = Math.min(pins.length, 120);
       const rowsHtml = pins.slice(0, 120).map((p) => (
         '<tr>' +
           '<td class="mono">' + escapeHtml(p.designator || '') + '</td>' +
@@ -235,25 +262,30 @@
         '</tr>'
       )).join('');
 
+      const previewNote = meta.totalPins > shownCount
+        ? ('（预览前 ' + shownCount + ' / 共 ' + meta.totalPins + ' 个引脚）')
+        : '';
+
       dlg.innerHTML =
-        '<div style="display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);margin-bottom:var(--sp-3);">' +
+        '<div class="pinout-preview-head">' +
           '<div>' +
-            '<strong style="font-size:var(--fs-section);">工程引脚连接表预览</strong>' +
-            '<div style="color:var(--text-secondary);font-size:var(--fs-meta);margin-top:2px;">' +
-              escapeHtml(sum.project_name || state.filename || '') +
-              ' · ' + Number(sum.total_components || 0) + ' 个器件 · ' +
-              Number(sum.total_pins || pins.length) + ' 个引脚 · ' +
-              Number(sum.total_nets || 0) + ' 条网络' +
+            '<strong class="pinout-preview-title">工程引脚连接表预览</strong>' +
+            '<div class="pinout-preview-sub">' +
+              escapeHtml(meta.projectName) +
+              ' · ' + meta.totalComponents + ' 个器件 · ' +
+              meta.totalPins + ' 个引脚 · ' +
+              meta.totalNets + ' 条网络' +
+              escapeHtml(previewNote) +
             '</div>' +
           '</div>' +
-          '<div style="display:flex;gap:var(--sp-2);">' +
+          '<div class="pinout-preview-actions">' +
             '<button type="button" class="btn btn-xs btn-primary" id="btnPinoutDlCsv">导出 CSV</button>' +
             '<button type="button" class="btn btn-xs" id="btnPinoutDlJson">导出 JSON</button>' +
             '<button type="button" class="btn btn-xs btn-ghost" id="btnPinoutClose">关闭</button>' +
           '</div>' +
         '</div>' +
-        '<div style="overflow:auto;max-height:56vh;border:1px solid var(--border);border-radius:var(--radius-sm);">' +
-          '<table style="width:100%;border-collapse:collapse;font-size:var(--fs-meta);">' +
+        '<div class="pinout-preview-table-wrap">' +
+          '<table class="pinout-preview-table">' +
             '<thead><tr><th>器件</th><th>引脚号</th><th>引脚名</th><th>网络</th><th>类别</th></tr></thead>' +
             '<tbody>' + (rowsHtml || '<tr><td colspan="5">未解析到引脚数据</td></tr>') + '</tbody>' +
           '</table>' +

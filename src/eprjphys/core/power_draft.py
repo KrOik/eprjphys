@@ -10,6 +10,7 @@ from time import perf_counter
 from .ir import Component, copper_layer_z_mm
 from .net_classification import guess_voltage_from_net_name, is_power_or_supply_net
 from .observability import get_active_timing_collector
+from .ota_registry import get_ota_compiled, get_ota_domain
 from .passive_fields import capacitor_fields, reactive, resistance
 from .power_components import (
     converter_defaults,
@@ -58,23 +59,55 @@ def _track(stage, start, count):
     )
 
 
+_SOC_FPGA_RE = re.compile(
+    r"FPGA|\bSOC\b|RK35\d\d|IMX[678]|ALLWINNER|H61[68]|A133|T113|XC7[AZK]|EP4CE|GW[12]\w|ZYNQ"
+)
+_CORE_RAIL_RE = re.compile(r"VDD_(?:CPU|NPU|GPU|LOG)|VCORE|VCCINT")
+_DDR_RE = re.compile(r"LPDDR|DDR[2345]|SDRAM|MT41K|MT53|W9825")
+_RF_WIFI_BLE_RE = re.compile(
+    r"ESP32|ESP8266|CH592|CH582|NRF5[23]|RTL872\d|AP62\d\d|BL602|CC26\d\d|WI-?FI|\bBLE\b"
+)
+_ETH_PHY_RE = re.compile(
+    r"RTL8211|RTL8201|LAN8720|YT85[123]1|DP83848|KSZ8081|W5500|ETHERNET.*PHY"
+)
+_AUDIO_RE = re.compile(
+    r"ES83(?:88|11)|WM8978|TLV320|MAX98357|HT6872|NS4150|PAM8403|TPA311\d|"
+    r"AUDIO.*(?:CODEC|AMP)|音频功放|音频编解码"
+)
+_MCU_RE = re.compile(
+    r"STM32|GD32|CH32|ATMEGA|STC(?:89|15|32)|RP2040|MM32|HC32|APM32|N32G|LPC\d|MSP430|SAMD\d"
+)
+_USB_UART_RE = re.compile(
+    r"CH34[013]|CP210\d|FT232|PL2303|FE1\.1S|SL2\.1A|GL850|USB[-_ ]?UART|USB转串口"
+)
+_FLASH_MEM_RE = re.compile(r"W25Q|GD25Q|MX25L|AT24C|EMMC|SPI[-_ ]?FLASH")
+_LOGIC_SENSOR_RE = re.compile(
+    r"74LVC|74HC|SN74|GS8558|LM358|OPA\d|TL07\d|INA2(?:26|19|40)|"
+    r"SHT[34]\d|MPU6050|ICM[-_ ]?\d|BMP280|BME[26]80|FUSB302|CH224"
+)
+
+
 def _source(part, net, entry):
     """Do not promote an expansion connector on a regulator output to a second driver."""
     pins = {normalized(p) for p in part.pins if p.net == net}
+    desc = text(part)
     label = net.upper()
     usb = (
         "VBUS" in pins
         or "VBUS" in label
-        or (("USB" in text(part) or "TYPE-C" in text(part)) and label in {"+5V", "5V", "VBUS"})
+        or (("USB" in desc or "TYPE-C" in desc) and label in {"+5V", "5V", "VBUS"})
     )
-    dc = bool(re.search(r"\bDC[-_ ]?(?:\d+|JACK|IN)|BARREL|电源插座", text(part)))
-    if not (usb or entry or is_power_or_supply_net(net) or pins & {"VIN", "VCC", "+", "DCIN"}):
+    dc = bool(
+        re.search(r"\bDC[-_ ]?(?:\d+|JACK|IN)|BARREL|电源插座|XT30|XT60|POWER[-_ ]?IN", desc)
+    )
+    power_pin = bool(pins & {"VIN", "VCC", "+", "DCIN", "VBAT", "VSYS", "VBUS"})
+    volts_field = voltage(part, "output_voltage") or voltage(part, "input_voltage")
+    if not (usb or dc or power_pin or is_power_or_supply_net(net) or volts_field):
         return None
     kind = "usb_vbus" if usb else "dc_jack" if dc else "connector"
     score = 0 if usb or dc else 2 if re.match(r"H\d", part.ref, re.I) else 1
-    volts = voltage(part, "output_voltage") or voltage(part, "input_voltage")
-    if volts:
-        return score, volts, "high", kind + " voltage field"
+    if volts_field:
+        return score, volts_field, "high", kind + " voltage field"
     volts = guess_voltage_from_net_name(net)
     if usb:
         return (
@@ -90,20 +123,71 @@ def _source(part, net, entry):
     return score, 12.0 if dc else 5.0, "low", kind + " assumed voltage; check input"
 
 
+def _load_prior(part, net):
+    """Return (typical_a, category_reason) offline prior by recognized IC functional category."""
+    label = text(part)
+    net_upper = net.upper()
+    ota = get_ota_domain("load_priors")
+    ota_priors = ota.get("current_priors_a") or {}
+    ota_cats = get_ota_compiled("load_priors").get("category_patterns") or {}
+
+    if net_upper.endswith("VBAT") and part.kind == "mcu_soc":
+        return ota_priors.get("backup_vbat", 2e-6), "backup domain prior"
+
+    # Check custom / extended OTA category patterns first
+    for cat, patterns in ota_cats.items():
+        if any(p.search(label) for p in patterns):
+            if cat in ota_priors:
+                return ota_priors[cat], f"OTA {cat} prior"
+            # If OTA extends a built-in category pattern, map to its built-in prior
+            builtin_map = {
+                "soc_core": (0.5, "SoC/AP core prior"),
+                "soc_fpga": (0.35, "SoC/FPGA logic prior"),
+                "ddr": (0.25, "DDR memory prior"),
+                "rf_wifi_ble": (0.12, "Wi-Fi/BLE RF prior"),
+                "eth_phy": (0.08, "Ethernet PHY prior"),
+                "audio": (0.06, "audio codec/amp prior"),
+                "mcu": (0.035, "MCU active prior"),
+                "usb_uart": (0.02, "USB-UART/bridge prior"),
+                "flash_mem": (0.015, "SPI Flash/memory prior"),
+                "logic_sensor": (0.005, "logic/analog/sensor prior"),
+            }
+            if cat in builtin_map:
+                return builtin_map[cat]
+            return 0.05, f"OTA {cat} prior"
+
+    if _SOC_FPGA_RE.search(label):
+        if _CORE_RAIL_RE.search(net_upper):
+            return ota_priors.get("soc_core", 0.5), "SoC/AP core prior"
+        return ota_priors.get("soc_fpga", 0.35), "SoC/FPGA logic prior"
+    if _DDR_RE.search(label):
+        return ota_priors.get("ddr", 0.25), "DDR memory prior"
+    if _RF_WIFI_BLE_RE.search(label):
+        return ota_priors.get("rf_wifi_ble", 0.12), "Wi-Fi/BLE RF prior"
+    if _ETH_PHY_RE.search(label):
+        return ota_priors.get("eth_phy", 0.08), "Ethernet PHY prior"
+    if _AUDIO_RE.search(label):
+        return ota_priors.get("audio", 0.06), "audio codec/amp prior"
+    if _MCU_RE.search(label):
+        return ota_priors.get("mcu", 0.035), "MCU active prior"
+    if _USB_UART_RE.search(label):
+        return ota_priors.get("usb_uart", 0.02), "USB-UART/bridge prior"
+    if _FLASH_MEM_RE.search(label):
+        return ota_priors.get("flash_mem", 0.015), "SPI Flash/memory prior"
+    if _LOGIC_SENSOR_RE.search(label):
+        return ota_priors.get("logic_sensor", 0.005), "logic/analog/sensor prior"
+    if part.kind == "mcu_soc":
+        return ota_priors.get("digital_ic", 0.08), "digital IC prior"
+    return ota_priors.get("peripheral_ic", 0.01), "peripheral IC prior"
+
+
 def _load(part, net, domain, pin_count):
     """The power-tree load is a DC operating point; the step is incremental, not added twice."""
-    label = text(part)
     backup = net.upper().endswith("VBAT") and part.kind == "mcu_soc"
-    if backup:
-        typical, reason = 2e-6, "backup domain prior"
-    elif "STM32" in label or "GD32" in label:
-        typical, reason = 0.035, "MCU active prior"
-    elif "FPGA" in label or "SOC" in label:
-        typical, reason = 0.35, "logic core prior"
-    elif part.kind == "mcu_soc":
-        typical, reason = 0.08, "digital IC prior"
-    else:
-        typical, reason = 0.01, "peripheral IC prior"
+    typical, reason = _load_prior(part, net)
+    ota = get_ota_domain("load_priors")
+    step_ratio = ota.get("step_ratio", 0.5)
+    slew_ratio = ota.get("slew_ratio", 10.0)
     declared = None if backup else read_amps(part, "supply_current")
     current = declared if declared is not None else typical
     if pin_count > 1:
@@ -112,18 +196,21 @@ def _load(part, net, domain, pin_count):
     if step is not None:
         step /= pin_count
     else:
-        step = current * 0.5
+        step = current * step_ratio
     row = dict(refdes=part.ref, net=net, current_a=current, ground_net=domain)
     if step:
         # 0.1 us ramp prior. Never treat this as a measured transient.
-        row["load_step"] = dict(step_a=step, slew_a_per_us=step * 10)
+        row["load_step"] = dict(step_a=step, slew_a_per_us=step * slew_ratio)
+    suffix = (
+        "check duty, slew and pin split"
+        if declared is not None
+        else "check duty, slew and pin split; override in power-intent.yaml"
+    )
     return (
         row,
         "medium" if declared is not None else "low",
-        (
-            f"{'supply_current field' if declared is not None else reason}; "
-            f"DC={current:g} A, step={step:g} A; check duty, slew and pin split"
-        ),
+        f"{'supply_current field' if declared is not None else reason}; "
+        f"DC={current:g} A, step={step:g} A; {suffix}",
     )
 
 
@@ -243,6 +330,28 @@ def _estimate_link(draft, part, src, dst, kind, ohm, esl):
     )
 
 
+def _register_power_switch(draft, stage, part, volts):
+    """Model a current-limit / load switch as a low-Rds_on pass-through link (Vout = Vin)."""
+    rds_on = resistance(part.device.get("rds_on", "")) or 0.08
+    draft.series_links.append(
+        dict(
+            refdes=part.ref,
+            input_net=stage.src,
+            output_net=stage.dst,
+            resistance_ohm=rds_on,
+            esl_h=1.0e-9,
+        )
+    )
+    vin = volts[stage.src]
+    draft.record(
+        part.ref,
+        "medium",
+        f"power_switch: {stage.src} -> {part.ref} -> {stage.dst}; "
+        f"pass-through Rds_on={rds_on:g} ohm, Vout=Vin ({vin:g} V)",
+    )
+    return vin
+
+
 def _register_stage(draft, stage, part, attached, volts):
     value, confidence, why = output_voltage(part, stage, attached)
     if not value:
@@ -265,8 +374,9 @@ def _register_stage(draft, stage, part, attached, volts):
         voltage_v=value,
         input_ground_net=stage.ground_in,
         output_ground_net=stage.ground_out,
-        kind="switcher" if kind in {"buck", "boost"} else kind,
-        efficiency_pct=eta or {"buck": 90, "boost": 85, "ldo": 100, "isolated": 80}[kind],
+        kind="switcher" if kind in {"buck", "boost", "buck_boost"} else kind,
+        efficiency_pct=eta
+        or {"buck": 90, "boost": 85, "buck_boost": 88, "ldo": 100, "isolated": 80}[kind],
         quiescent_current_a=iq if iq is not None else (50e-6 if kind == "ldo" else 1e-3),
     )
     if stage.terminal != part.ref:
@@ -282,7 +392,7 @@ def _register_stage(draft, stage, part, attached, volts):
     path = f"{stage.src} -> {part.ref}"
     if stage.switch:
         path += f" ({stage.switch}, L={stage.coil}, source={stage.terminal})"
-    elif kind in {"buck", "boost"}:
+    elif kind in {"buck", "boost", "buck_boost"}:
         path += " (module, no exposed switch copper)"
     eta_note = (
         "current pass-through"
@@ -369,18 +479,24 @@ def infer_power(board, fused):
         draft.regulators.append(
             dict(
                 refdes=ref,
+                kind="source",
                 output_net=net,
                 voltage_v=v,
                 output_ground_net=domain,
                 input_ground_net=domain,
             )
         )
-        draft.record(ref + "." + net, confidence, why)
+        draft.record(ref + "." + net, confidence, f"external_source: {why}")
         while queue:
             src = queue.popleft()
             for stage in outgoing[src]:
                 if stage.dst in source or stage.ground_in != domains[src]:
                     draft.record(stage.ref, "low", "competing supply or different input ground")
+                    continue
+                if stage.kind == "power_switch":
+                    v = _register_power_switch(draft, stage, parts[stage.ref], volts)
+                    add(stage.dst, stage.ref, v, stage.ground_out)
+                    children[src][stage.dst] = stage.ref
                     continue
                 result = _register_stage(draft, stage, parts[stage.ref], attached, volts)
                 if result:
@@ -460,12 +576,14 @@ def infer_power(board, fused):
             )
         )
     coverage = _capacitors(draft, parts, volts)
+    power_switch_refs = {s.ref for s in stages.values() if s.kind == "power_switch"}
     coverage.update(
         converters_seen=len(
             converters | {p.ref for p in parts.values() if p.kind == "power_converter"}
         ),
         converters_resolved=sum(1 for reg in draft.regulators if reg.get("input_net")),
         sources=sum(1 for reg in draft.regulators if not reg.get("input_net")),
+        power_switches=sum(1 for lnk in draft.series_links if lnk["refdes"] in power_switch_refs),
         series_links=len(draft.series_links),
         loads=len(draft.loads),
         load_candidates=len(load_candidates | {(row["refdes"], row["net"]) for row in draft.loads}),

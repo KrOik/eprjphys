@@ -15,6 +15,13 @@ Scans ``jlc-extension/iframe/src/**`` (``.css`` / ``.js`` / ``.html``), the asse
   *visible* text (HTML text nodes, ``title``/``placeholder``/``aria-label``/``alt`` attributes,
   and prose or markup string literals in JS / Python) outside an element carrying
   ``data-eds-tech``. Escape hatch: ``eds-allow: term`` on the same line.
+* ``FORBIDDEN_COPY`` - vendor/official endorsement, regulatory/process/link-safety guarantee,
+  or cryptic jargon phrases (e.g. ``嘉立创官方``, ``嘉立创推荐``, ``官方认证``, ``官方矢量源``,
+  ``工艺与法规通过``, ``已验证官方参考域名``, ``台账``, ``门禁``, ``高危``, ``约束即代码``)
+  in *visible* text outside ``data-eds-tech``. Escape hatch: ``eds-allow: copy`` on the same line.
+* ``SELECT_THEME_STYLING_MISSING`` - ``jlc-extension/iframe/src/css/shell.css`` must declare
+  ``color-scheme: dark`` under ``[data-theme="dark"]`` and explicitly style ``select option``
+  and ``select optgroup`` with ``background`` and ``color`` using EDS ``var(--...)`` tokens.
 
 ``--report-only`` prints the findings but always exits 0 (used while workspaces are still
 being migrated). Without it the script exits 1 on any violation. Stdlib only.
@@ -45,13 +52,37 @@ FORBIDDEN_TERMS: tuple[str, ...] = (
     "physics-full",
     "tapeout-signoff",
 )
+FORBIDDEN_COPY_PHRASES: tuple[str, ...] = (
+    "嘉立创官方",
+    "嘉立创推荐",
+    "官方认证",
+    "官方矢量源",
+    "官方示意",
+    "官方指定",
+    "官方声明",
+    "官方支持",
+    "严格担保",
+    "确保通过",
+    "保证通过",
+    "绝对准确",
+    "草料二维码",
+    "ISO Official",
+    "工艺与法规通过",
+    "已验证官方参考域名",
+    "台账",
+    "门禁",
+    "高危",
+    "约束即代码",
+)
 TECH_ATTR = "data-eds-tech"
 VISIBLE_ATTRS: frozenset[str] = frozenset({"title", "placeholder", "aria-label", "alt"})
 ALLOW_HEX_MARKER = "eds-allow: hex"
 ALLOW_TERM_MARKER = "eds-allow: term"
+ALLOW_COPY_MARKER = "eds-allow: copy"
 
 IFRAME_SRC_DIR = "jlc-extension/iframe/src"
 IFRAME_INDEX = "jlc-extension/iframe/index.html"
+SHELL_CSS = "jlc-extension/iframe/src/css/shell.css"
 VISUAL_DIFF = "src/eprjphys/vcs/visual_diff.py"
 UI_SUFFIXES: frozenset[str] = frozenset({".css", ".js", ".html"})
 
@@ -73,6 +104,9 @@ FONT_SIZE_RES: tuple[re.Pattern[str], ...] = (
 TERM_RES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (term, re.compile(r"(?<![A-Za-z0-9_])" + re.escape(term) + r"(?![A-Za-z0-9_])"))
     for term in FORBIDDEN_TERMS
+)
+COPY_RES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (phrase, re.compile(re.escape(phrase))) for phrase in FORBIDDEN_COPY_PHRASES
 )
 _MARKUP_RE = re.compile(r"<[A-Za-z/!]")
 _CJK_RE = re.compile(r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]")
@@ -213,6 +247,61 @@ def _hex_violations(path: str, text: str, first_line: int = 1) -> list[Violation
     return out
 
 
+_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
+_CSS_RULE_RE = re.compile(r"([^{}]+)\{([^{}]*)\}")
+_DARK_THEME_SEL_RE = re.compile(r"""\[data-theme\s*=\s*["']dark["']\]""")
+_DARK_COLOR_SCHEME_RE = re.compile(r"\bcolor-scheme\s*:\s*dark\b", re.I)
+_SELECT_OPTION_SEL_RE = re.compile(r"(?:^|\s)select\s*(?:>\s*)?option\b", re.I)
+_SELECT_OPTGROUP_SEL_RE = re.compile(r"(?:^|\s)select\s*(?:>\s*)?optgroup\b", re.I)
+_TOKEN_BG_RE = re.compile(r"\bbackground(?:-color)?\s*:[^;]*var\(--", re.I)
+_TOKEN_COLOR_RE = re.compile(r"(?<![-\w])color\s*:[^;]*var\(--", re.I)
+
+
+def _select_theme_violations(path: str, text: str) -> list[Violation]:
+    """Ensure shell.css styles native <select> popups for dark/light theme readability."""
+    stripped = _CSS_COMMENT_RE.sub("", text)
+    has_dark_scheme = False
+    opt_bg = False
+    opt_color = False
+    grp_bg = False
+    grp_color = False
+    for m in _CSS_RULE_RE.finditer(stripped):
+        selectors = [" ".join(s.split()) for s in m.group(1).split(",")]
+        body = m.group(2)
+        if any(_DARK_THEME_SEL_RE.search(s) for s in selectors) and _DARK_COLOR_SCHEME_RE.search(
+            body
+        ):
+            has_dark_scheme = True
+        has_bg = bool(_TOKEN_BG_RE.search(body))
+        has_col = bool(_TOKEN_COLOR_RE.search(body))
+        if has_bg or has_col:
+            if any(_SELECT_OPTION_SEL_RE.search(s) for s in selectors):
+                opt_bg = opt_bg or has_bg
+                opt_color = opt_color or has_col
+            if any(_SELECT_OPTGROUP_SEL_RE.search(s) for s in selectors):
+                grp_bg = grp_bg or has_bg
+                grp_color = grp_color or has_col
+    missing: list[str] = []
+    if not has_dark_scheme:
+        missing.append('[data-theme="dark"] { color-scheme: dark; }')
+    if not (opt_bg and opt_color):
+        missing.append("select option { background/color: var(--...); }")
+    if not (grp_bg and grp_color):
+        missing.append("select optgroup { background/color: var(--...); }")
+    if not missing:
+        return []
+    return [
+        Violation(
+            "SELECT_THEME_STYLING_MISSING",
+            path,
+            1,
+            "missing dark/light theme styling for native <select> menus: "
+            + ", ".join(missing)
+            + " (docs/design/ui-spec.md section 16.8)",
+        )
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Visible-text extraction (forbidden terms)
 # ---------------------------------------------------------------------------
@@ -275,14 +364,17 @@ class _VisibleTextParser(HTMLParser):
             self.chunks.append((self.getpos()[0], data))
 
 
-def _term_hits(text: str) -> Iterator[tuple[int, str]]:
-    """Yield (line offset within *text*, term) for each forbidden term occurrence."""
+def _visible_hits(text: str) -> Iterator[tuple[int, str, str]]:
+    """Yield (line offset within *text*, rule, matched_text) for visible-text violations."""
     for term, pattern in TERM_RES:
         for m in pattern.finditer(text):
-            yield text.count("\n", 0, m.start()), term
+            yield text.count("\n", 0, m.start()), "FORBIDDEN_TERM", term
+    for phrase, pattern in COPY_RES:
+        for m in pattern.finditer(text):
+            yield text.count("\n", 0, m.start()), "FORBIDDEN_COPY", phrase
 
 
-def _markup_term_hits(fragment: str) -> Iterator[tuple[int, str]]:
+def _markup_visible_hits(fragment: str) -> Iterator[tuple[int, str, str]]:
     parser = _VisibleTextParser()
     try:
         parser.feed(fragment)
@@ -290,24 +382,32 @@ def _markup_term_hits(fragment: str) -> Iterator[tuple[int, str]]:
     except Exception:  # pragma: no cover - HTMLParser is lenient; be defensive
         return
     for line, chunk in parser.chunks:
-        for offset, term in _term_hits(chunk):
-            yield line - 1 + offset, term
+        for offset, rule, match in _visible_hits(chunk):
+            yield line - 1 + offset, rule, match
 
 
-def _literal_term_hits(content: str) -> Iterator[tuple[int, str]]:
-    """Terms in a string literal that is markup or prose (identifier-like keys are skipped)."""
+def _literal_visible_hits(content: str) -> Iterator[tuple[int, str, str]]:
+    """Forbidden terms/copy in a markup or prose literal (identifier keys are skipped)."""
     if _MARKUP_RE.search(content):
-        yield from _markup_term_hits(content)
+        yield from _markup_visible_hits(content)
     elif _CJK_RE.search(content) or re.search(r"\s", content.strip()):
-        yield from _term_hits(content)
+        yield from _visible_hits(content)
 
 
-def _term_violation(path: str, lineno: int, term: str) -> Violation:
+def _visible_violation(path: str, lineno: int, rule: str, match: str) -> Violation:
+    if rule == "FORBIDDEN_COPY":
+        return Violation(
+            "FORBIDDEN_COPY",
+            path,
+            lineno,
+            f"disallowed copy '{match}' in visible text; use plain neutral engineering wording "
+            "(docs/design/ui-spec.md section 16)",
+        )
     return Violation(
         "FORBIDDEN_TERM",
         path,
         lineno,
-        f"technical term '{term}' in visible text; use the EDS wording "
+        f"technical term '{match}' in visible text; use the EDS wording "
         f"(docs/design/ui-spec.md terminology table) or move it under [{TECH_ATTR}]",
     )
 
@@ -324,7 +424,7 @@ def _filter_allowed(
     return out
 
 
-def _js_term_violations(path: str, code: str, first_line: int = 1) -> list[Violation]:
+def _js_visible_violations(path: str, code: str, first_line: int = 1) -> list[Violation]:
     out: list[Violation] = []
     for m in _JS_TOKEN_RE.finditer(code):
         tok = m.group(0)
@@ -334,21 +434,21 @@ def _js_term_violations(path: str, code: str, first_line: int = 1) -> list[Viola
         if tok.startswith("`"):
             content = _TEMPLATE_EXPR_RE.sub("X", content)
         base = first_line + code.count("\n", 0, m.start())
-        for offset, term in _literal_term_hits(content):
-            out.append(_term_violation(path, base + offset, term))
+        for offset, rule, match in _literal_visible_hits(content):
+            out.append(_visible_violation(path, base + offset, rule, match))
     return out
 
 
-def _html_term_violations(path: str, text: str) -> list[Violation]:
+def _html_visible_violations(path: str, text: str) -> list[Violation]:
     parser = _VisibleTextParser(collect_scripts=True)
     parser.feed(text)
     parser.close()
     out: list[Violation] = []
     for line, chunk in parser.chunks:
-        for offset, term in _term_hits(chunk):
-            out.append(_term_violation(path, line + offset, term))
+        for offset, rule, match in _visible_hits(chunk):
+            out.append(_visible_violation(path, line + offset, rule, match))
     for line, script in parser.scripts:
-        out.extend(_js_term_violations(path, script, line))
+        out.extend(_js_visible_violations(path, script, line))
     return out
 
 
@@ -411,10 +511,11 @@ def lint_ui_text(path: str, text: str, kind: str, expected_tokens: str) -> list[
     out += _font_violations(path, blanked)
     out += _hex_violations(path, blanked)
     if kind == "html":
-        out += _html_term_violations(path, blanked)
+        out += _html_visible_violations(path, blanked)
     elif kind == "js":
-        out += _js_term_violations(path, blanked)
-    return _filter_allowed(out, lines, ALLOW_TERM_MARKER, "FORBIDDEN_TERM")
+        out += _js_visible_violations(path, blanked)
+    out = _filter_allowed(out, lines, ALLOW_TERM_MARKER, "FORBIDDEN_TERM")
+    return _filter_allowed(out, lines, ALLOW_COPY_MARKER, "FORBIDDEN_COPY")
 
 
 def lint_python_ui(path: str, source: str, expected_tokens: str) -> list[Violation]:
@@ -427,10 +528,11 @@ def lint_python_ui(path: str, source: str, expected_tokens: str) -> list[Violati
         out += [Violation(v.rule, v.path, lineno + v.line - 1, v.message) for v in block_v]
         out += _font_violations(path, blanked, lineno)
         out += _hex_violations(path, blanked, lineno)
-        for offset, term in _literal_term_hits(blanked):
-            out.append(_term_violation(path, lineno + offset, term))
+        for offset, rule, match in _literal_visible_hits(blanked):
+            out.append(_visible_violation(path, lineno + offset, rule, match))
     out = _filter_allowed(out, lines, ALLOW_HEX_MARKER, "RAW_HEX_COLOUR")
-    return _filter_allowed(out, lines, ALLOW_TERM_MARKER, "FORBIDDEN_TERM")
+    out = _filter_allowed(out, lines, ALLOW_TERM_MARKER, "FORBIDDEN_TERM")
+    return _filter_allowed(out, lines, ALLOW_COPY_MARKER, "FORBIDDEN_COPY")
 
 
 def collect_targets(repo_root: Path) -> list[Path]:
@@ -468,6 +570,8 @@ def check_ui_spec(repo_root: Path) -> dict[str, object]:
                 )
             continue
         violations += lint_ui_text(rel, text, path.suffix.lstrip("."), expected)
+        if rel == SHELL_CSS:
+            violations += _select_theme_violations(rel, text)
         if rel == IFRAME_INDEX and _TOKENS_BEGIN_PREFIX not in text:
             violations.append(
                 Violation(

@@ -7,6 +7,7 @@ import numpy as np
 import yaml
 
 from .intent import LoadGroupIntent
+from .ota_registry import get_ota_domain
 
 # Lower temperature, upper temperature, cold/hot C ratio, aging % per decade
 _DIELECTRICS = {
@@ -44,9 +45,20 @@ class CapacitorModelSpec:
 
     def derate(self, voltage_v: float, temperature_c: float = 25) -> dict:
         key = self.dielectric.upper().replace("NP0", "C0G")
-        if key not in _DIELECTRICS:
+        ota_diels = get_ota_domain("passive_models").get("dielectrics") or {}
+        if key in ota_diels:
+            sp = ota_diels[key]
+            lo, hi, cold, hot, rate = (
+                sp["t_min_c"],
+                sp["t_max_c"],
+                sp["cold_ratio"],
+                sp["hot_ratio"],
+                sp["aging_pct_decade"],
+            )
+        elif key in _DIELECTRICS:
+            lo, hi, cold, hot, rate = _DIELECTRICS[key]
+        else:
             raise ValueError(f"Unknown capacitor dielectric {key}")
-        lo, hi, cold, hot, rate = _DIELECTRICS[key]
         tol = {"J": 0.05, "K": 0.1, "M": 0.2}.get(self.tolerance, self.tolerance)
         if str(tol).endswith("%"):
             tol = float(tol[:-1]) / 100

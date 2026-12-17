@@ -212,7 +212,7 @@
 }
 
 .wsa-cmp-pickers select {
-  max-width: 200px;
+  max-width: 240px;
   font-family: var(--font-mono);
   font-size: var(--fs-meta);
 }

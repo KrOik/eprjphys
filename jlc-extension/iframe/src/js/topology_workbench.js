@@ -11,7 +11,7 @@
     const domains = { all:'级联通路', power:'电源轨', data:'数据通路', clock:'时钟分支', query:'寻路结果' };
     const directions = { input:'输入', output:'输出', bidirectional:'双向', passive:'无源', power_in:'受电', power_out:'供电', ground:'地' };
     const exports = { md:'Md', csv:'Csv', json:'Json' };
-    const request = payload => bridgeRequest('/api/v1/topology/extract', 'POST', payload, { timeoutMs:60000 });
+    const request = (payload, opts) => bridgeRequest('/api/v1/topology/extract', 'POST', payload, Object.assign({ timeoutMs:60000 }, opts || {}));
     const passSeries = () => $('chkTopoPassSeries').checked;
 
     function metrics() {
@@ -167,14 +167,42 @@
         arrange(selection,hit.wire);
       } else if (selection) select(selection,true);
     }
-    function locate() {
+    async function locate() {
       if (!selection || selection.bundle || !canLocateBoardInEda() || currentToken !== state.boardToken) return;
       const nets = selection.nets.filter(n => data.net_directory[n]?.net_class !== 'ground');
       const n = selection.node;
       EpTelemetry.recordCanvasInteraction('topology','highlight');
-      locateInEda(nets[0] || '', null, n && n.x_mm != null ? n.x_mm * MIL_PER_MM : null,
+      closeMenus();
+      if (panel.classList.contains('maximized')) maximize(false);
+      await locateInEda(nets[0] || '', null, n && n.x_mm != null ? n.x_mm * MIL_PER_MM : null,
         n && n.y_mm != null ? n.y_mm * MIL_PER_MM : null,
         { refdesList:selection.refs, netList:nets, label:selection.title, layer:n && n.layer });
+      const banner = $('banner');
+      const locateFailed = Boolean(banner && banner.classList.contains('show')
+        && (banner.classList.contains('err') || banner.classList.contains('warn')));
+      if (!locateFailed && hasEda() && eda.sys_IFrame) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        let alreadyFolded = false;
+        try { alreadyFolded = localStorage.getItem('eprjphys_panel_folded') === '1'; } catch (_e) {}
+        if (!alreadyFolded) {
+          let folded = false;
+          if (typeof eda.sys_IFrame.hideIFrame === 'function') {
+            try { folded = Boolean(await eda.sys_IFrame.hideIFrame('eprjphys_main_panel')); } catch (_e) { folded = false; }
+            if (!folded) {
+              try { folded = Boolean(await eda.sys_IFrame.hideIFrame()); } catch (_e) { folded = false; }
+            }
+            if (folded) {
+              try { localStorage.setItem('eprjphys_panel_folded', '1'); } catch (_e) {}
+            }
+          }
+          if (!folded && typeof eda.sys_IFrame.closeIFrame === 'function') {
+            try { folded = Boolean(await eda.sys_IFrame.closeIFrame('eprjphys_main_panel')); } catch (_e) { folded = false; }
+            if (!folded) {
+              try { await eda.sys_IFrame.closeIFrame(); } catch (_e) {}
+            }
+          }
+        }
+      }
     }
     function render() {
       const search = $('topoSearchInput').value.trim().toUpperCase();
@@ -276,10 +304,21 @@
       maximize(false);
       render();
     }
-    async function extract() {
+    async function extract(opts) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const guard = await PerformanceGuard.confirmBeforeSolve({
+        taskLabel: '板级拓扑提取',
+        triggerSource: o.triggerSource || 'manual',
+        onResume: () => extract({ triggerSource: 'manual' }),
+      });
+      if (!guard.allowed) {
+        $('topoSource').textContent = '已暂缓拓扑解析（大型工程）';
+        return;
+      }
+      const endPerfTask = PerformanceGuard.beginPerfTask(guard);
       const ticket = ++generation, token = state.boardToken;
       $('btnTopoExtract').disabled = true;
-      $('topoSource').textContent = '正在解析器件与网络…';
+      $('topoSource').textContent = guard.performanceMode ? '性能模式 · 正在解析器件与网络…' : '正在解析器件与网络…';
       try {
         const input = {};
         if (!token || canLocateBoardInEda()) {
@@ -287,8 +326,16 @@
           if (live) input.eda_netlist = live;
         }
         if (token) input.board_token = token;
+        const decapRadEl = $('topoDecapRadiusMm');
+        if (decapRadEl && String(decapRadEl.value || '').trim() !== '') {
+          const rad = Number(decapRadEl.value);
+          if (Number.isFinite(rad) && rad > 0) input.decap_proximity_mm = rad;
+        }
         if (!token && !input.eda_netlist) throw new Error('请先同步当前 PCB 或打开本地工程。');
-        const reply = await request(input);
+        const reply = await request(
+          PerformanceGuard.applyPayload(Object.assign({}, input), guard),
+          PerformanceGuard.mergeRequestOptions({ timeoutMs:60000 }, guard)
+        );
         if (ticket !== generation || token !== state.boardToken) return;
         data = reply;
         center = '';
@@ -323,6 +370,7 @@
           $('topoSource').textContent = (info && info.message) || '拓扑解析失败，请先打开工程并同步当前 PCB。';
         }
       } finally {
+        endPerfTask();
         if (ticket === generation) $('btnTopoExtract').disabled = false;
       }
     }
@@ -330,8 +378,17 @@
       if (!data) return;
       if ($('btnTopoExtract').disabled) return;
       const ticket = ++generation;
-      const params = { from_ref:$('topoFromSelect').value.trim(), to_ref:$('topoToSelect').value,
-        max_hops:Number($('topoHops').value), include_power_in_query:$('topoPowerQuery').checked };
+      const limitRaw = $('topoQueryLimit') ? Math.round(Number($('topoQueryLimit').value)) : 50;
+      const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, limitRaw)) : 50;
+      const netFilter = $('topoQueryNetFilter') ? String($('topoQueryNetFilter').value || '').trim() : '';
+      const params = {
+        from_ref: $('topoFromSelect').value.trim(),
+        to_ref: $('topoToSelect').value,
+        max_hops: Number($('topoHops').value),
+        limit,
+        net_filter: netFilter || undefined,
+        include_power_in_query: $('topoPowerQuery').checked,
+      };
       try {
         const reply = await request({ ...source, ...params, pass_series:passSeries(), query_only:true });
         if (ticket !== generation) return;
@@ -449,8 +506,14 @@
     }
     function open(trigger = 'rail') {
       if (opened) return;
-      const prev = GndWorkbench.isOpen() ? 'gnd_return' : Router.current();
+      const prev = GndWorkbench.isOpen()
+        ? 'gnd_return'
+        : ((typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench && SilkscreenWorkbench.isOpen())
+            ? 'silkscreen'
+            : Router.current());
       GndWorkbench.close();
+      if (typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench) SilkscreenWorkbench.close();
+      if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) FilterWorkbench.close();
       toggle(true);
       $('edsRail').querySelectorAll('[data-ws]').forEach(b => {
         b.classList.remove('active');
@@ -458,6 +521,9 @@
       });
       if (data && currentToken !== state.boardToken) invalidate();
       graph.fit();
+      if (state.autoAnalyzeOnLoad && state.boardToken && (!data || currentToken !== state.boardToken) && !$('btnTopoExtract').disabled) {
+        extract({ triggerSource: 'auto' });
+      }
       EpTelemetry.trackWorkspaceSwitch(prev,'topology',trigger);
     }
     function bind() {
@@ -500,8 +566,30 @@
         arrange();
       });
       bindTools();
+      const workarea = panel && panel.querySelector('.topo-workarea');
+      const topoIns = $('topoInspector');
+      if (workarea && topoIns && !$('topoSplitHandle') && typeof EDS !== 'undefined' && EDS && typeof EDS.attachSplitter === 'function') {
+        const handle = document.createElement('div');
+        handle.id = 'topoSplitHandle';
+        handle.className = 'eds-splitter eds-splitter-h';
+        handle.title = '拖动调整拓扑画布与检查器宽度（双击恢复默认）';
+        workarea.insertBefore(handle, topoIns);
+        EDS.attachSplitter(handle, {
+          direction: 'horizontal',
+          targetEl: workarea,
+          sizeEl: topoIns,
+          cssVar: '--topo-inspector-w',
+          invert: true,
+          min: 220,
+          max: () => Math.max(320, Math.floor((workarea.clientWidth || 900) * 0.58)),
+          storageKey: 'eds.split.topoInspector',
+          onResize: () => {
+            if (graph && typeof graph.resize === 'function') graph.resize();
+          },
+        });
+      }
       $('btnRailTopology').addEventListener('click',() => open());
-      $('btnTopoExtract').addEventListener('click',extract);
+      $('btnTopoExtract').addEventListener('click',() => extract({ triggerSource: 'manual' }));
       $('btnTopoLocate').addEventListener('click',locate);
       $('topoDetails').addEventListener('click',ev => {
         const row = ev.target.closest('[data-branch]');
@@ -544,13 +632,52 @@
       });
       $('topoHops').innerHTML = Array.from({length:8},(_,i) => '<option>'+(i+1)+'</option>').join('');
       $('topoHops').value = '6';
+      const qForm = $('topoQuery');
+      if (qForm && !$('topoQueryLimit')) {
+        const extraWrap = document.createElement('div');
+        extraWrap.className = 'topo-query-extra';
+        extraWrap.innerHTML =
+          '<label class="field-group"><span>返回条数</span><input id="topoQueryLimit" class="num-input" type="number" min="1" max="200" step="1" value="50" style="width:54px;" aria-label="最大返回条数" /></label>' +
+          '<label class="field-group"><span>网络筛选</span><input id="topoQueryNetFilter" class="num-input" type="text" placeholder="可选网络名" style="width:96px;" aria-label="寻路网络筛选" /></label>' +
+          '<label class="field-group"><span>去耦邻近半径(mm)</span><input id="topoDecapRadiusMm" class="num-input" type="number" min="0.5" max="100" step="0.5" placeholder="默认" style="width:58px;" aria-label="去耦邻近半径毫米" /></label>';
+        qForm.appendChild(extraWrap);
+        const rerunQueryIfActive = () => {
+          if (mode === 'query' && data && $('topoFromSelect').value.trim() && $('topoToSelect').value) {
+            find();
+          }
+        };
+        $('topoQueryLimit').addEventListener('change', rerunQueryIfActive);
+        $('topoQueryNetFilter').addEventListener('change', rerunQueryIfActive);
+        $('topoDecapRadiusMm').addEventListener('change', () => {
+          if (data && !$('btnTopoExtract').disabled) extract();
+        });
+      }
       $('topoQuery').addEventListener('submit',ev => { ev.preventDefault(); find(); });
       for (const [ext,id] of Object.entries(exports)) $('btnTopoExport'+id).addEventListener('click',() => {
         closeMenus();
         download(ext);
       });
-      Bus.on('context',() => { if (data && currentToken !== state.boardToken) invalidate(); });
+      Bus.on('context',() => {
+        if (data && currentToken !== state.boardToken) invalidate();
+        if (opened && state.autoAnalyzeOnLoad && state.boardToken && currentToken !== state.boardToken && !$('btnTopoExtract').disabled) {
+          extract({ triggerSource: 'auto' });
+        }
+      });
       Bus.on('navigate',close);
+      if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.registerHandler === 'function') {
+        EpConfigBus.registerHandler('topology', {
+          domains: ['power_intent', 'topology_query'],
+          isActive: () => opened,
+          onInvalidate: () => {
+            if (!opened) invalidate();
+          },
+          onReload: () => {
+            if (opened && state.boardToken && !$('btnTopoExtract').disabled) {
+              extract({ triggerSource: 'auto' });
+            }
+          },
+        });
+      }
       invalidate();
     }
     return { open, close, bind, invalidate, isOpen:() => opened, redraw:() => graph?.requestDraw() };

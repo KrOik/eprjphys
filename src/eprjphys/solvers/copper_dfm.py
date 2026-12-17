@@ -1,0 +1,1146 @@
+"""Local copper DRC and DFM precheck solver (``eprjphys gate dfm``, codes D001-D014).
+
+Ported from the reference ``scripts/lib/drc.js`` of ``easyeda/easyeda-eprj3-skill``
+(MIT): same codes, levels, weights, ``100 - sum(weight)`` score and ``pcb.rules``
+keys (values in mil, as the reference ``design.json`` writes them; ``*_mm``
+equivalents are accepted too). Geometry is evaluated on true shapely polygons in
+board millimetres instead of the reference AABBs, except where the reference rule
+is itself defined on a box (D011 text estimate, D013/D014 footprint body box).
+
+- ``D001`` diff-net copper spacing; two pads of ONE footprint overlapping on
+  different nets is reported as a shorted land pattern
+- ``D002`` track narrower than ``max(trackWidth, per-net width)``
+- ``D003`` copper too close to / crossing the real outline polygon (and cutouts)
+- ``D004`` multi-pad net not connected by copper. A filled ``CopperPolygon``
+  joins a pad only when it actually overlaps that pad on a compatible layer;
+  outline-only ``PourRegion`` records never count
+- ``D005`` board outline missing or degenerate (< 100 mil on a side)
+- ``D006`` no copper pour on the ground (pour) net
+- ``D007`` plated pads without a net (one aggregated warning)
+- ``D008`` via diameter outside ``[viaMin, viaMax]`` or drill >= diameter
+- ``D009`` drill below ``minDrill`` (default 12 mil, taken as 0.30 mm)
+- ``D010`` annular ring below ``minRing`` (default 4 mil)
+- ``D011`` same-side silkscreen text (estimated box) overlapping an exposed pad
+- ``D012`` same-net same-layer segments sharing an endpoint at ``< minAngle``
+  (default 45 deg; 45/60/75 deg legal; joins under 1 deg are fold-backs left to
+  the spacing rules)
+- ``D013`` rotated footprint body boxes overlapping (same board side)
+- ``D014`` footprint body outside the board outline
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections import defaultdict
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+import shapely as shp
+from shapely import Polygon, STRtree, affinity, box
+from shapely.geometry.base import BaseGeometry
+
+from eprjphys.core.gate_findings import GateReport
+from eprjphys.core.ir import BoardGeometry, Component, Pad, SilkscreenText, TraceSegment, Via
+from eprjphys.core.net_classification import is_unassigned_net_name
+from eprjphys.core.ota_registry import get_ota_domain
+from eprjphys.core.units import MIL_TO_MM
+from eprjphys.solvers.padcheck_2d import (
+    canonical_layer,
+    layer_side,
+    ordered_copper_layers,
+    pad_copper_polygon,
+    pad_drill_polygon,
+    trace_polygon,
+    via_copper_polygon,
+)
+
+_EPS = 1e-6
+# The reference compares every threshold with a 0.001 mil tolerance.
+_TOL_MM = 0.001 * MIL_TO_MM
+# Copper closer than this is treated as touching for connectivity.
+_TOUCH_MM = 1e-4
+
+# (level, weight, short text): identical to the reference RULES table.
+DFM_RULES: dict[str, tuple[str, int, str]] = {
+    "D001": ("error", 12, "copper-to-copper spacing"),
+    "D002": ("error", 8, "track narrower than the minimum"),
+    "D003": ("error", 8, "copper too close to the board edge"),
+    "D004": ("error", 12, "net not fully routed"),
+    "D005": ("error", 10, "board outline missing or degenerate"),
+    "D006": ("warning", 4, "no ground pour"),
+    "D007": ("warning", 2, "pad without a net"),
+    "D008": ("warning", 2, "via geometry out of range"),
+    "D009": ("error", 6, "drill below the manufacturing minimum"),
+    "D010": ("warning", 3, "annular ring below the minimum"),
+    "D011": ("warning", 2, "silkscreen text overlaps a pad"),
+    "D012": ("warning", 2, "track bends at an acute angle"),
+    "D013": ("error", 6, "footprint body extents overlap"),
+    "D014": ("error", 6, "footprint body outside the board outline"),
+}
+DFM_RULE_WEIGHTS: dict[str, int] = {code: spec[1] for code, spec in DFM_RULES.items()}
+
+# Reference DEFAULTS in mil (minAngle in degrees).
+DFM_DEFAULTS_MIL: dict[str, float] = {
+    "clearance": 10.0,
+    "minTrack": 8.0,
+    "edge": 12.0,
+    "viaMin": 16.0,
+    "viaMax": 60.0,
+    "minDrill": 12.0,
+    "minRing": 4.0,
+    "minAngle": 45.0,
+}
+# The reference documents minDrill 12 mil as "0.30 mm (JLC basic process)"; the
+# metric value is used so a nominal 0.30 mm drill is not flagged.
+DEFAULT_MIN_DRILL_MM = 0.30
+DEFAULT_POUR_NET = "GND"
+MIN_OUTLINE_SIDE_MM = 100.0 * MIL_TO_MM
+GLYPH_W_EM = 0.6
+GLYPH_H_EM = 0.7
+MIN_JOIN_ANGLE_DEG = 1.0
+
+_NC_NET_RE = re.compile(r"^(D?NC\d*|N/C)$", re.IGNORECASE)
+
+# Official pcb.rules keys (and drc.js CLI aliases) -> attribute; values in mil.
+_MIL_KEYS: dict[str, str] = {
+    "clearance": "clearance_mm",
+    "trackWidth": "track_width_mm",
+    "minTrack": "track_width_mm",
+    "edgeClearance": "edge_clearance_mm",
+    "edge": "edge_clearance_mm",
+    "minDrill": "min_drill_mm",
+    "minRing": "min_ring_mm",
+    "viaMin": "via_min_mm",
+    "viaMax": "via_max_mm",
+}
+# Millimetre equivalents (eprjphys.yaml ``dfm_rules``, OTA ``numeric_rules.dfm_rules``).
+_MM_KEYS: dict[str, str] = {
+    "clearance_mm": "clearance_mm",
+    "min_clearance_mm": "clearance_mm",
+    "track_width_mm": "track_width_mm",
+    "min_track_width_mm": "track_width_mm",
+    "edge_clearance_mm": "edge_clearance_mm",
+    "min_drill_mm": "min_drill_mm",
+    "min_ring_mm": "min_ring_mm",
+    "min_annular_ring_mm": "min_ring_mm",
+    "via_min_mm": "via_min_mm",
+    "via_min_pad_mm": "via_min_mm",
+    "via_max_mm": "via_max_mm",
+    "via_max_pad_mm": "via_max_mm",
+}
+_ANGLE_KEYS = ("minAngle", "min_angle_deg", "min_track_angle_deg")
+
+
+@dataclass(slots=True)
+class ResolvedDfmRules:
+    """Effective thresholds in millimetres (angles in degrees)."""
+
+    clearance_mm: float = DFM_DEFAULTS_MIL["clearance"] * MIL_TO_MM
+    track_width_mm: float = DFM_DEFAULTS_MIL["minTrack"] * MIL_TO_MM
+    edge_clearance_mm: float = DFM_DEFAULTS_MIL["edge"] * MIL_TO_MM
+    min_drill_mm: float = DEFAULT_MIN_DRILL_MM
+    min_ring_mm: float = DFM_DEFAULTS_MIL["minRing"] * MIL_TO_MM
+    min_angle_deg: float = DFM_DEFAULTS_MIL["minAngle"]
+    via_min_mm: float = DFM_DEFAULTS_MIL["viaMin"] * MIL_TO_MM
+    via_max_mm: float = DFM_DEFAULTS_MIL["viaMax"] * MIL_TO_MM
+    net_widths_mm: dict[str, float] = field(default_factory=dict)
+    pour_nets: tuple[str, ...] = (DEFAULT_POUR_NET,)
+    no_connect_pins: frozenset[str] = frozenset()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Thresholds in mm plus the official ``pcb.rules`` six keys in mil."""
+        out: dict[str, Any] = {
+            "clearance_mm": round(self.clearance_mm, 4),
+            "track_width_mm": round(self.track_width_mm, 4),
+            "edge_clearance_mm": round(self.edge_clearance_mm, 4),
+            "min_drill_mm": round(self.min_drill_mm, 4),
+            "min_ring_mm": round(self.min_ring_mm, 4),
+            "min_angle_deg": round(self.min_angle_deg, 4),
+            "via_min_mm": round(self.via_min_mm, 4),
+            "via_max_mm": round(self.via_max_mm, 4),
+            "pcb_rules_mil": {
+                "clearance": round(self.clearance_mm / MIL_TO_MM, 3),
+                "trackWidth": round(self.track_width_mm / MIL_TO_MM, 3),
+                "edgeClearance": round(self.edge_clearance_mm / MIL_TO_MM, 3),
+                "minDrill": round(self.min_drill_mm / MIL_TO_MM, 3),
+                "minRing": round(self.min_ring_mm / MIL_TO_MM, 3),
+                "minAngle": round(self.min_angle_deg, 4),
+            },
+            "pour_nets": list(self.pour_nets),
+        }
+        if self.net_widths_mm:
+            out["net_widths_mm"] = {k: round(v, 4) for k, v in sorted(self.net_widths_mm.items())}
+        return out
+
+
+def _finite_float(raw: Any) -> float | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if math.isfinite(val) else None
+
+
+def _length_mm(raw: Any, *, unit: str) -> float | None:
+    """Parse a length; bare numbers use ``unit`` (``"mil"`` or ``"mm"``), suffixes win."""
+    if isinstance(raw, str):
+        text = raw.strip().lower()
+        scale = MIL_TO_MM if unit == "mil" else 1.0
+        for suffix, suffix_scale in (("mm", 1.0), ("mil", MIL_TO_MM)):
+            if text.endswith(suffix):
+                text, scale = text[: -len(suffix)].strip(), suffix_scale
+                break
+        val = _finite_float(text)
+        return None if val is None else val * scale
+    val = _finite_float(raw)
+    if val is None:
+        return None
+    return val * MIL_TO_MM if unit == "mil" else val
+
+
+def _net_list(raw: Any) -> tuple[str, ...]:
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple, set, frozenset)):
+        return ()
+    return tuple(sorted({str(n).strip() for n in raw if str(n).strip()}))
+
+
+def _apply_rules(resolved: ResolvedDfmRules, mapping: Mapping[str, Any]) -> None:
+    for key, attr in _MIL_KEYS.items():
+        raw = mapping.get(key)
+        if key == "trackWidth" and isinstance(raw, Mapping):
+            # Extension: {"default": 6, "<net>": 20} (mil).
+            for net, net_raw in raw.items():
+                val = _length_mm(net_raw, unit="mil")
+                if val is None or val <= 0:
+                    continue
+                if str(net).lower() in {"default", "min", "global"}:
+                    resolved.track_width_mm = val
+                else:
+                    resolved.net_widths_mm[str(net)] = val
+            continue
+        val = _length_mm(raw, unit="mil")
+        if val is not None:
+            setattr(resolved, attr, val)
+    for key, attr in _MM_KEYS.items():
+        val = _length_mm(mapping.get(key), unit="mm")
+        if val is not None:
+            setattr(resolved, attr, val)
+    for key in _ANGLE_KEYS:
+        val = _finite_float(mapping.get(key))
+        if val is not None:
+            resolved.min_angle_deg = val
+    for key, unit in (("netWidths", "mil"), ("net_widths_mil", "mil"), ("net_widths_mm", "mm")):
+        widths = mapping.get(key)
+        if isinstance(widths, Mapping):
+            for net, raw in widths.items():
+                val = _length_mm(raw, unit=unit)
+                if val is not None and val > 0:
+                    resolved.net_widths_mm[str(net)] = val
+    for key in ("pourNet", "pour_net", "groundNets", "ground_nets"):
+        nets = _net_list(mapping.get(key))
+        if nets:
+            resolved.pour_nets = nets
+
+
+def _design_net_widths_mil(design: Mapping[str, Any]) -> dict[str, float]:
+    """``nets.<n>.width``, else ``netClasses[nets.<n>.class].width`` (mil), as the reference."""
+    classes: dict[str, float] = {}
+    raw_classes = design.get("netClasses")
+    if isinstance(raw_classes, Mapping):
+        for name, spec in raw_classes.items():
+            width = _finite_float(spec.get("width")) if isinstance(spec, Mapping) else None
+            if width is not None and width > 0:
+                classes[str(name)] = width
+    out: dict[str, float] = {}
+    raw_nets = design.get("nets")
+    if isinstance(raw_nets, Mapping):
+        for name, spec in raw_nets.items():
+            if not isinstance(spec, Mapping):
+                continue
+            width = _finite_float(spec.get("width"))
+            if width is not None and width > 0:
+                out[str(name)] = width
+            elif str(spec.get("class", "")) in classes:
+                out[str(name)] = classes[str(spec["class"])]
+    return out
+
+
+def _design_no_connect_pins(design: Mapping[str, Any]) -> set[str]:
+    """``REF.pin`` for every ``parts[].pins`` entry wired to an NC-style net."""
+    pins: set[str] = set()
+    parts = design.get("parts")
+    if not isinstance(parts, list):
+        return pins
+    for part in parts:
+        if not isinstance(part, Mapping) or not isinstance(part.get("pins"), Mapping):
+            continue
+        ref = str(part.get("multiUnitBase") or part.get("id") or part.get("designator") or "")
+        for num, net in part["pins"].items():
+            if ref and isinstance(net, str) and _NC_NET_RE.match(net.strip()):
+                pins.add(f"{ref}.{num}")
+    return pins
+
+
+def resolve_dfm_rules(
+    board: BoardGeometry,
+    *,
+    rules: Mapping[str, Any] | None = None,
+    design: Mapping[str, Any] | None = None,
+    ground_nets: Iterable[str] | None = None,
+) -> ResolvedDfmRules:
+    """Merge defaults < OTA ``dfm_rules`` < ``BoardDesignRules`` < ``design.json`` < ``rules``.
+
+    ``design`` is an official ``design.json``: ``pcb.rules`` (six keys, mil),
+    ``pcb.pour.net``, ``nets``/``netClasses`` widths and ``parts[].pins`` NC pins.
+    ``rules`` accepts the same mil keys plus ``*_mm`` equivalents. Board-level EDA
+    rules tune spacing, width, edge, ring and angle only; the D009 drill floor stays
+    the fab basic-process minimum unless ``design``/``rules`` override it.
+    """
+    resolved = ResolvedDfmRules()
+    ota_rules = get_ota_domain("numeric_rules").get("dfm_rules")
+    if isinstance(ota_rules, Mapping):
+        _apply_rules(resolved, ota_rules)
+
+    dr = board.design_rules
+    if dr is not None:
+        for src, attr in (
+            ("min_clearance_mm", "clearance_mm"),
+            ("min_trace_width_mm", "track_width_mm"),
+            ("edge_clearance_mm", "edge_clearance_mm"),
+            ("min_annular_ring_mm", "min_ring_mm"),
+            ("min_track_angle_deg", "min_angle_deg"),
+        ):
+            val = _finite_float(getattr(dr, src))
+            if val is not None and val > 0:
+                setattr(resolved, attr, val)
+
+    if isinstance(design, Mapping):
+        pcb = design.get("pcb")
+        if isinstance(pcb, Mapping):
+            if isinstance(pcb.get("rules"), Mapping):
+                _apply_rules(resolved, pcb["rules"])
+            pour = pcb.get("pour")
+            if isinstance(pour, Mapping) and _net_list(pour.get("net")):
+                resolved.pour_nets = _net_list(pour.get("net"))
+        for net, width_mil in _design_net_widths_mil(design).items():
+            resolved.net_widths_mm[net] = width_mil * MIL_TO_MM
+        resolved.no_connect_pins = frozenset(_design_no_connect_pins(design))
+
+    if isinstance(rules, Mapping):
+        _apply_rules(resolved, rules)
+
+    if ground_nets is not None and _net_list(list(ground_nets)):
+        resolved.pour_nets = _net_list(list(ground_nets))
+    return resolved
+
+
+# ---------------------------------------------------------------------------
+# Geometry helpers
+# ---------------------------------------------------------------------------
+
+
+def _valid_polygon(
+    exterior: tuple[tuple[float, float], ...],
+    holes: tuple[tuple[tuple[float, float], ...], ...] = (),
+) -> BaseGeometry | None:
+    if len(exterior) < 3:
+        return None
+    geom = Polygon(exterior, [h for h in holes if len(h) >= 3])
+    if not geom.is_valid:
+        geom = geom.buffer(0)
+    return None if geom.is_empty or geom.area <= _EPS else geom
+
+
+def _all_layers(all_layers: list[str]) -> frozenset[str]:
+    return frozenset(all_layers) | {"Multi-Layer"}
+
+
+def _pad_layers(pad: Pad, all_layers: list[str]) -> frozenset[str]:
+    canon = canonical_layer(pad.layer)
+    if pad.drill_mm > 0 or canon == "Multi-Layer":
+        return _all_layers(all_layers)
+    if pad.copper_polygons:
+        cp_layers = {canonical_layer(cp.layer) for cp in pad.copper_polygons if cp.layer}
+        if "Multi-Layer" in cp_layers:
+            return _all_layers(all_layers)
+        if cp_layers:
+            return frozenset(cp_layers)
+    return frozenset({canon})
+
+
+def _via_layers(via: Via, all_layers: list[str]) -> frozenset[str]:
+    start = canonical_layer(via.start_layer)
+    end = canonical_layer(via.end_layer)
+    if via.hole_type == "through" or "Multi-Layer" in (start, end):
+        return _all_layers(all_layers)
+    if start in all_layers and end in all_layers:
+        i0, i1 = sorted((all_layers.index(start), all_layers.index(end)))
+        return frozenset(all_layers[i0 : i1 + 1])
+    return _all_layers(all_layers)
+
+
+def _midpoint(geom_a: BaseGeometry, geom_b: BaseGeometry) -> tuple[float, float]:
+    if geom_a.intersects(geom_b):
+        inter = geom_a.intersection(geom_b)
+        if not inter.is_empty:
+            pt = inter.representative_point()
+            return (float(pt.x), float(pt.y))
+    ca, cb = geom_a.centroid, geom_b.centroid
+    return ((float(ca.x) + float(cb.x)) / 2.0, (float(ca.y) + float(cb.y)) / 2.0)
+
+
+def _origin_alignment(origin: str) -> tuple[str, str]:
+    """Map an EDA text origin to (horizontal, vertical) anchors.
+
+    Word codes follow the reference (``LEFT_BOTTOM``, ``CENTER_MIDDLE``...; with no
+    ``TOP``/``MIDDLE`` the anchor is the bottom; empty means centre-middle). Short
+    codes (``L``, ``LT``, ``CC``, ``RB``...) read horizontal letter, then optional
+    vertical letter; a lone ``L``/``R`` anchors at the baseline.
+    """
+    code = (origin or "").strip().upper()
+    if not code:
+        return ("center", "middle")
+    if any(word in code for word in ("LEFT", "RIGHT", "CENTER", "TOP", "MIDDLE", "BOTTOM")):
+        hor = (
+            "left" if code.startswith("LEFT") else "right" if code.startswith("RIGHT") else "center"
+        )
+        ver = "top" if "TOP" in code else "middle" if "MIDDLE" in code else "bottom"
+        return (hor, ver)
+    hor = {"L": "left", "R": "right"}.get(code[0], "center")
+    if len(code) == 1:
+        return (hor, "middle" if hor == "center" else "bottom")
+    ver = {"T": "top", "C": "middle", "M": "middle"}.get(code[1], "bottom")
+    return (hor, ver)
+
+
+def silkscreen_text_box(st: SilkscreenText) -> BaseGeometry | None:
+    """Estimated board-axis box of a silk string (0.6 x 0.7 em glyph cells, rotated)."""
+    rows = (st.text or "").splitlines()
+    longest = max((len(r) for r in rows), default=0)
+    size = _finite_float(st.font_size_mm) or 0.0
+    if longest == 0 or size <= 0:
+        return None
+    w = longest * size * GLYPH_W_EM
+    h = len(rows) * size * GLYPH_H_EM
+    hor, ver = _origin_alignment(st.origin)
+    x0 = 0.0 if hor == "left" else -w if hor == "right" else -w / 2.0
+    y0 = -h if ver == "top" else -h / 2.0 if ver == "middle" else 0.0
+    rect = box(x0, y0, x0 + w, y0 + h)
+    if abs(st.angle_deg) > 1e-9:
+        rect = affinity.rotate(rect, float(st.angle_deg), origin=(0.0, 0.0))
+    return box(*affinity.translate(rect, xoff=float(st.x_mm), yoff=float(st.y_mm)).bounds)
+
+
+def component_body_box(comp: Component, pad_geoms: Iterable[BaseGeometry]) -> BaseGeometry | None:
+    """Footprint body box in the part frame, rotated into board coordinates.
+
+    Built from the footprint graphics (strokes grown by half their width), or from
+    the part's own pads when it has no graphics, like the reference pads-only
+    fallback.
+    """
+    rad = math.radians(float(comp.angle_deg))
+    cos_a, sin_a = math.cos(rad), math.sin(rad)
+    ox, oy = float(comp.x_mm), float(comp.y_mm)
+    xs: list[float] = []
+    ys: list[float] = []
+
+    def _add(px: float, py: float, grow: float) -> None:
+        dx, dy = px - ox, py - oy
+        lx, ly = dx * cos_a + dy * sin_a, -dx * sin_a + dy * cos_a
+        xs.extend((lx - grow, lx + grow))
+        ys.extend((ly - grow, ly + grow))
+
+    for graphic in comp.footprint_graphics:
+        grow = max(float(graphic.width_mm), 0.0) / 2.0
+        for path in graphic.paths_mm:
+            for px, py in path:
+                _add(float(px), float(py), grow)
+    if not xs:
+        for geom in pad_geoms:
+            for px, py in shp.get_coordinates(geom):
+                _add(float(px), float(py), 0.0)
+    if not xs:
+        return None
+    x1, x2, y1, y2 = min(xs), max(xs), min(ys), max(ys)
+    if x2 - x1 <= _EPS or y2 - y1 <= _EPS:
+        return None
+    corners = ((x1, y1), (x2, y1), (x2, y2), (x1, y2))
+    return Polygon([(ox + x * cos_a - y * sin_a, oy + x * sin_a + y * cos_a) for x, y in corners])
+
+
+class _UnionFind:
+    def __init__(self, n: int) -> None:
+        self.parent = list(range(n))
+
+    def find(self, x: int) -> int:
+        while self.parent[x] != x:
+            self.parent[x] = self.parent[self.parent[x]]
+            x = self.parent[x]
+        return x
+
+    def union(self, a: int, b: int) -> None:
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            self.parent[rb] = ra
+
+
+@dataclass(frozen=True, slots=True)
+class _Copper:
+    kind: str  # "pad" | "via" | "track"
+    net: str
+    refdes: str
+    pin: str
+    geom: BaseGeometry
+    layers: frozenset[str]
+
+    @property
+    def label(self) -> str:
+        return f"pad {self.refdes}.{self.pin}" if self.kind == "pad" else self.kind
+
+
+def _has_net(net: str) -> bool:
+    return not is_unassigned_net_name(net)
+
+
+def _nets(*names: str) -> tuple[str, ...]:
+    return tuple(sorted({n for n in names if _has_net(n)}))
+
+
+def _refs(*names: str) -> tuple[str, ...]:
+    return tuple(sorted({n for n in names if n}))
+
+
+def _layers_compatible(a: Collection[str], b: Collection[str]) -> bool:
+    return not set(a).isdisjoint(b)
+
+
+# ---------------------------------------------------------------------------
+# Rule passes
+# ---------------------------------------------------------------------------
+
+
+def _check_d001(report: GateReport, copper: list[_Copper], cfg: ResolvedDfmRules) -> None:
+    by_layer: dict[str, list[int]] = defaultdict(list)
+    for idx, item in enumerate(copper):
+        for lname in item.layers:
+            by_layer[lname].append(idx)
+    seen: set[tuple[int, int]] = set()
+    limit = cfg.clearance_mm - _TOL_MM
+    for layer in sorted(by_layer):
+        ids = by_layer[layer]
+        if len(ids) < 2:
+            continue
+        tree = STRtree([copper[i].geom for i in ids])
+        for ia in ids:
+            a = copper[ia]
+            for hit in sorted(int(h) for h in tree.query(a.geom.buffer(cfg.clearance_mm))):
+                ib = ids[hit]
+                pair = (min(ia, ib), max(ia, ib))
+                if ib == ia or pair in seen:
+                    continue
+                b = copper[ib]
+                if not _has_net(a.net) and not _has_net(b.net):
+                    continue
+                if _has_net(a.net) and a.net == b.net:
+                    continue
+                if a.kind == b.kind == "pad" and a.refdes and a.refdes == b.refdes:
+                    # Internal land-pattern spacing is the footprint's business,
+                    # but diff-net pads of one footprint overlapping is a short.
+                    if not (_has_net(a.net) and _has_net(b.net)):
+                        continue
+                    overlap = float(a.geom.intersection(b.geom).area)
+                    if overlap <= _EPS:
+                        continue
+                    seen.add(pair)
+                    report.error(
+                        "D001",
+                        f"Pads {a.refdes}.{a.pin} ({a.net}) and {b.refdes}.{b.pin} ({b.net}) "
+                        "overlap; the land pattern shorts the two nets.",
+                        fix=f"Fix the land pattern of {a.refdes}: its own pads must not "
+                        "touch across nets.",
+                        refdes=(a.refdes,),
+                        nets=_nets(a.net, b.net),
+                        layer=layer,
+                        at_mm=_midpoint(a.geom, b.geom),
+                        metrics={"overlap_area_mm2": overlap, "intra_footprint_short": True},
+                    )
+                    continue
+                gap = float(a.geom.distance(b.geom))
+                if gap >= limit:
+                    continue
+                seen.add(pair)
+                report.error(
+                    "D001",
+                    f"{a.label} ({a.net or 'no net'}) is {gap:.3f} mm from {b.label} "
+                    f"({b.net or 'no net'}) on {layer}; minimum {cfg.clearance_mm:.3f} mm.",
+                    fix="Move the parts or reroute the segment to open the gap, or lower "
+                    "pcb.rules.clearance for a fine-pitch design.",
+                    refdes=_refs(a.refdes, b.refdes),
+                    nets=_nets(a.net, b.net),
+                    layer=layer,
+                    at_mm=_midpoint(a.geom, b.geom),
+                    metrics={
+                        "gap_mm": gap,
+                        "threshold_mm": cfg.clearance_mm,
+                        "pair_kind": f"{a.kind}_{b.kind}",
+                    },
+                )
+
+
+def _check_d002(report: GateReport, traces: list[TraceSegment], cfg: ResolvedDfmRules) -> None:
+    for trace in traces:
+        floor = max(cfg.track_width_mm, cfg.net_widths_mm.get(trace.net, 0.0))
+        if trace.width_mm >= floor - _TOL_MM:
+            continue
+        report.error(
+            "D002",
+            f"Track on net {trace.net or 'no net'} is {trace.width_mm:.3f} mm wide; "
+            f"minimum {floor:.3f} mm.",
+            fix="Widen the track to the net or board minimum.",
+            nets=_nets(trace.net),
+            layer=canonical_layer(trace.layer),
+            at_mm=(
+                (trace.start_mm[0] + trace.end_mm[0]) / 2.0,
+                (trace.start_mm[1] + trace.end_mm[1]) / 2.0,
+            ),
+            metrics={"width_mm": trace.width_mm, "threshold_mm": floor},
+        )
+
+
+def _check_d003(
+    report: GateReport,
+    copper: list[_Copper],
+    outline: BaseGeometry,
+    cutouts: list[BaseGeometry],
+    cfg: ResolvedDfmRules,
+) -> None:
+    edges = [outline.exterior, *(cp.exterior for cp in cutouts)]
+    inside = outline.buffer(_TOL_MM)
+    limit = cfg.edge_clearance_mm - _TOL_MM
+    for item in copper:
+        geom = item.geom
+        c = geom.centroid
+        common: dict[str, Any] = {
+            "refdes": _refs(item.refdes),
+            "nets": _nets(item.net),
+            "layer": "Multi-Layer" if "Multi-Layer" in item.layers else min(item.layers),
+            "at_mm": (float(c.x), float(c.y)),
+        }
+        crosses = not inside.covers(geom) or any(
+            float(geom.intersection(cp).area) > _EPS for cp in cutouts
+        )
+        if crosses:
+            report.error(
+                "D003",
+                f"{item.label} ({item.net or 'no net'}) crosses the board outline.",
+                fix="Move that copper inside the board outline, or enlarge the board.",
+                metrics={"edge_gap_mm": 0.0, "threshold_mm": cfg.edge_clearance_mm},
+                **common,
+            )
+            continue
+        gap = min(float(geom.distance(edge)) for edge in edges)
+        if gap < limit:
+            report.error(
+                "D003",
+                f"{item.label} ({item.net or 'no net'}) is {gap:.3f} mm from the board "
+                f"edge; minimum {cfg.edge_clearance_mm:.3f} mm.",
+                fix="Pull the copper back from the outline or cutout, or enlarge the board.",
+                metrics={"edge_gap_mm": gap, "threshold_mm": cfg.edge_clearance_mm},
+                **common,
+            )
+
+
+def _check_d004(
+    report: GateReport,
+    board: BoardGeometry,
+    copper: list[_Copper],
+    all_layers: list[str],
+) -> int:
+    """Union-find over same-net copper. Returns how many pads a filled pour joined."""
+
+    def _routable(net: str) -> bool:
+        return _has_net(net) and not _NC_NET_RE.match(net.strip())
+
+    items_by_net: dict[str, list[_Copper]] = defaultdict(list)
+    for item in copper:
+        if _routable(item.net):
+            items_by_net[item.net].append(item)
+    fills_by_net: dict[str, list[tuple[BaseGeometry, frozenset[str]]]] = defaultdict(list)
+    for poly in board.polygons:
+        if not _routable(poly.net):
+            continue
+        geom = _valid_polygon(poly.exterior_mm, poly.holes_mm)
+        if geom is None:
+            continue
+        canon = canonical_layer(poly.layer)
+        layers = _all_layers(all_layers) if canon == "Multi-Layer" else frozenset({canon})
+        fills_by_net[poly.net].append((geom, layers))
+
+    pour_joined_pads = 0
+    for net in sorted(items_by_net):
+        items = items_by_net[net]
+        pad_ids = [i for i, it in enumerate(items) if it.kind == "pad"]
+        if len(pad_ids) < 2:
+            continue
+        fills = fills_by_net.get(net, [])
+        n_items = len(items)
+        uf = _UnionFind(n_items + len(fills))
+        for i in range(n_items):
+            for j in range(i + 1, n_items):
+                a, b = items[i], items[j]
+                if a.kind == b.kind == "pad":
+                    continue  # pads alone never connect (reference rule)
+                if _layers_compatible(a.layers, b.layers) and a.geom.distance(b.geom) <= _TOUCH_MM:
+                    uf.union(i, j)
+        for k, (fill, fill_layers) in enumerate(fills):
+            node = n_items + k
+            for i, item in enumerate(items):
+                if not _layers_compatible(item.layers, fill_layers):
+                    continue
+                if item.kind == "pad":
+                    # A pour joins a pad only where its copper actually overlaps it:
+                    # a border ring around the pad or a fill on another layer does not.
+                    if float(fill.intersection(item.geom).area) > _EPS:
+                        uf.union(node, i)
+                        pour_joined_pads += 1
+                elif fill.distance(item.geom) <= _TOUCH_MM:
+                    uf.union(node, i)
+            for k2 in range(k + 1, len(fills)):
+                other, other_layers = fills[k2]
+                if _layers_compatible(fill_layers, other_layers) and fill.intersects(other):
+                    uf.union(node, n_items + k2)
+
+        groups = {uf.find(i) for i in pad_ids}
+        if len(groups) <= 1:
+            continue
+        first = items[pad_ids[0]].geom.centroid
+        report.error(
+            "D004",
+            f"Net {net} is not fully routed ({len(pad_ids)} pads in {len(groups)} "
+            "disconnected groups).",
+            fix="Connect the isolated pad groups with tracks and vias, or rebuild a filled "
+            "pour on the pads' layer that actually covers them.",
+            refdes=_refs(*(items[i].refdes for i in pad_ids)),
+            nets=(net,),
+            at_mm=(float(first.x), float(first.y)),
+            metrics={
+                "pad_count": len(pad_ids),
+                "group_count": len(groups),
+                "filled_pour_count": len(fills),
+            },
+        )
+    return pour_joined_pads
+
+
+def _check_d006(
+    report: GateReport, board: BoardGeometry, cfg: ResolvedDfmRules, *, placed_only: bool
+) -> None:
+    pour_nets = {p.net for p in board.pours} | {p.net for p in board.polygons}
+    pour_nets.discard("")
+    pad_nets = {p.net for p in board.pads}
+    for net in cfg.pour_nets:
+        if net not in pad_nets:
+            continue  # a board without the plane net is not asked for one
+        if pour_nets and net not in pour_nets:
+            report.warning(
+                "D006",
+                f"The board has copper pours, but none on net {net}.",
+                fix=f"Set the pour's net to {net}, or judge with the board's real plane net.",
+                nets=(net,),
+                metrics={"pour_count": len(board.pours) + len(board.polygons)},
+            )
+        elif not pour_nets and not placed_only:
+            report.warning(
+                "D006",
+                f"No copper pour on the board (expected a {net} plane).",
+                fix=f"Add and rebuild a {net} pour, or record why a plane is not required.",
+                nets=(net,),
+                metrics={"pour_count": 0},
+            )
+
+
+def _check_d007(report: GateReport, pads: list[Pad], cfg: ResolvedDfmRules) -> None:
+    orphan = [
+        p
+        for p in pads
+        if p.plated and not _has_net(p.net) and f"{p.refdes}.{p.pin}" not in cfg.no_connect_pins
+    ]
+    if not orphan:
+        return
+    names = " ".join(f"{p.refdes}.{p.pin}" for p in orphan[:6])
+    report.warning(
+        "D007",
+        f"{len(orphan)} pad(s) have no net: {names}",
+        fix="Restore the pin-to-net mapping, or declare the pin as no-connect.",
+        refdes=_refs(*(p.refdes for p in orphan)),
+        at_mm=(orphan[0].x_mm, orphan[0].y_mm),
+        metrics={"pad_count": len(orphan)},
+    )
+
+
+def _check_vias(report: GateReport, vias: list[Via], cfg: ResolvedDfmRules) -> None:
+    for via in vias:
+        common: dict[str, Any] = {
+            "nets": _nets(via.net),
+            "layer": "Multi-Layer",
+            "at_mm": (via.x_mm, via.y_mm),
+        }
+        where = f"Via at ({via.x_mm:.3f}, {via.y_mm:.3f})"
+        if (
+            via.pad_mm < cfg.via_min_mm - _TOL_MM
+            or via.pad_mm > cfg.via_max_mm + _TOL_MM
+            or via.drill_mm >= via.pad_mm
+        ):
+            report.warning(
+                "D008",
+                f"{where} has diameter {via.pad_mm:.3f} mm and drill {via.drill_mm:.3f} mm.",
+                fix=f"Keep the via diameter within {cfg.via_min_mm:.3f}-{cfg.via_max_mm:.3f} mm "
+                "with drill < diameter.",
+                metrics={"pad_mm": via.pad_mm, "drill_mm": via.drill_mm},
+                **common,
+            )
+        if via.drill_mm < cfg.min_drill_mm - _TOL_MM:
+            report.error(
+                "D009",
+                f"{where} on net {via.net or 'no net'} has a {via.drill_mm:.3f} mm drill; "
+                f"minimum {cfg.min_drill_mm:.3f} mm.",
+                fix=f"Raise the via drill to {cfg.min_drill_mm:.3f} mm or more.",
+                metrics={"drill_mm": via.drill_mm, "threshold_mm": cfg.min_drill_mm},
+                **common,
+            )
+        ring = (via.pad_mm - via.drill_mm) / 2.0
+        if ring < cfg.min_ring_mm - _TOL_MM:
+            report.warning(
+                "D010",
+                f"{where} has a {ring:.3f} mm annular ring (diameter {via.pad_mm:.3f}, drill "
+                f"{via.drill_mm:.3f}); minimum {cfg.min_ring_mm:.3f} mm.",
+                fix="Enlarge the via diameter or shrink its drill so the ring reaches the minimum.",
+                metrics={"annular_ring_mm": ring, "threshold_mm": cfg.min_ring_mm},
+                **common,
+            )
+
+
+def _check_pad_holes(report: GateReport, pads: list[Pad], cfg: ResolvedDfmRules) -> None:
+    for pad in pads:
+        if pad.drill_mm <= 0:
+            continue
+        common: dict[str, Any] = {
+            "refdes": _refs(pad.refdes),
+            "nets": _nets(pad.net),
+            "layer": "Multi-Layer",
+            "at_mm": (pad.x_mm, pad.y_mm),
+        }
+        if pad.drill_mm < cfg.min_drill_mm - _TOL_MM:
+            report.error(
+                "D009",
+                f"Pad {pad.refdes}.{pad.pin} is drilled {pad.drill_mm:.3f} mm; minimum "
+                f"{cfg.min_drill_mm:.3f} mm.",
+                fix="Use a footprint whose through-hole drills meet the minimum; smaller "
+                "drills need a special fab capability.",
+                metrics={"drill_mm": pad.drill_mm, "threshold_mm": cfg.min_drill_mm},
+                **common,
+            )
+        if not pad.plated:
+            continue  # an unplated hole has no ring
+        copper = pad_copper_polygon(pad)
+        drill = pad_drill_polygon(pad)
+        if pad.copper_polygons and copper is not None and drill is not None:
+            ring = float(drill.distance(copper.exterior)) if copper.covers(drill) else 0.0
+        else:
+            ring = (min(pad.width_mm, pad.height_mm) - pad.drill_mm) / 2.0
+        if ring < cfg.min_ring_mm - _TOL_MM:
+            report.warning(
+                "D010",
+                f"Pad {pad.refdes}.{pad.pin} has a {ring:.3f} mm annular ring (drill "
+                f"{pad.drill_mm:.3f} mm); minimum {cfg.min_ring_mm:.3f} mm.",
+                fix="Grow the pad copper in the footprint so the ring reaches the minimum.",
+                metrics={"annular_ring_mm": ring, "threshold_mm": cfg.min_ring_mm},
+                **common,
+            )
+
+
+def _exposed_pad_geom(pad: Pad, copper: BaseGeometry, board: BoardGeometry) -> BaseGeometry | None:
+    """Exposed pad metal: the copper, shrunk when the mask expansion is negative."""
+    exp = pad.solder_mask_expansion_mm
+    if exp is None and board.design_rules is not None:
+        exp = board.design_rules.solder_mask_expansion_mm
+    if exp is None or exp >= 0:
+        return copper
+    opening = copper.buffer(float(exp))
+    return None if opening.is_empty else opening
+
+
+def _check_d011(
+    report: GateReport,
+    board: BoardGeometry,
+    pads: list[tuple[Pad, BaseGeometry, frozenset[str]]],
+) -> None:
+    by_side: dict[str, list[tuple[Pad, BaseGeometry]]] = {"top": [], "bottom": []}
+    for pad, geom, layers in pads:
+        exposed = _exposed_pad_geom(pad, geom, board)
+        if exposed is None:
+            continue
+        sides = {layer_side(name) for name in layers}
+        for side in ("top", "bottom"):
+            if side in sides or "both" in sides:
+                by_side[side].append((pad, exposed))
+    trees = {side: STRtree([g for _, g in items]) for side, items in by_side.items() if items}
+    for st in board.silkscreen_texts:
+        side = layer_side(st.layer)
+        if side not in trees:
+            continue
+        text_box = silkscreen_text_box(st)
+        if text_box is None:
+            continue
+        items = by_side[side]
+        for hit in sorted(int(h) for h in trees[side].query(text_box)):
+            pad, geom = items[hit]
+            overlap = float(text_box.intersection(geom).area)
+            if overlap <= _EPS:
+                continue
+            label = st.text if len(st.text) <= 20 else f"{st.text[:20]}..."
+            report.warning(
+                "D011",
+                f'Silkscreen "{label}" at ({st.x_mm:.3f}, {st.y_mm:.3f}) ({side} silk) '
+                f"overlaps pad {pad.refdes}.{pad.pin}.",
+                fix="Move the text into the silk-safe gap between pads; silk must not print "
+                "on exposed copper.",
+                refdes=_refs(pad.refdes),
+                nets=_nets(pad.net),
+                layer=st.layer,
+                at_mm=_midpoint(text_box, geom),
+                metrics={"overlap_area_mm2": overlap},
+            )
+            break  # one finding per text string
+
+
+def _check_d012(report: GateReport, traces: list[TraceSegment], cfg: ResolvedDfmRules) -> None:
+    joints: dict[tuple[str, str, int, int], list[tuple[int, float, float]]] = defaultdict(list)
+    for ti, t in enumerate(traces):
+        if not _has_net(t.net):
+            continue
+        (x1, y1), (x2, y2) = t.start_mm, t.end_mm
+        layer = canonical_layer(t.layer)
+        for (x, y), (vx, vy) in (((x1, y1), (x2 - x1, y2 - y1)), ((x2, y2), (x1 - x2, y1 - y2))):
+            joints[(t.net, layer, round(x * 1e4), round(y * 1e4))].append((ti, vx, vy))
+    seen: set[tuple[int, int]] = set()
+    for (net, layer, qx, qy), arms in sorted(joints.items()):
+        for i, (ti, ax, ay) in enumerate(arms):
+            for tj, bx, by in arms[i + 1 :]:
+                pair = (min(ti, tj), max(ti, tj))
+                if ti == tj or pair in seen:
+                    continue
+                l1, l2 = math.hypot(ax, ay), math.hypot(bx, by)
+                if l1 < 1e-9 or l2 < 1e-9:
+                    continue
+                cos_t = max(-1.0, min(1.0, (ax * bx + ay * by) / (l1 * l2)))
+                angle = math.degrees(math.acos(cos_t))
+                if angle < MIN_JOIN_ANGLE_DEG or angle >= cfg.min_angle_deg - 1e-3:
+                    continue
+                seen.add(pair)
+                x, y = qx / 1e4, qy / 1e4
+                report.warning(
+                    "D012",
+                    f"Net {net} bends {angle:.0f} deg at ({x:.3f}, {y:.3f}) on {layer}; "
+                    f"minimum {cfg.min_angle_deg:.0f} deg.",
+                    fix="Reroute that corner as a 45 deg chamfer or an arc (segments meeting "
+                    f"at >= {cfg.min_angle_deg:.0f} deg).",
+                    nets=(net,),
+                    layer=layer,
+                    at_mm=(x, y),
+                    metrics={"angle_deg": angle, "threshold_deg": cfg.min_angle_deg},
+                )
+
+
+def _check_bodies(
+    report: GateReport,
+    board: BoardGeometry,
+    pad_geoms: Mapping[str, list[BaseGeometry]],
+    outline: BaseGeometry | None,
+) -> int:
+    bodies: list[tuple[Component, BaseGeometry, str]] = []
+    for comp in sorted(board.components, key=lambda c: (c.refdes, c.component_id)):
+        body = component_body_box(comp, pad_geoms.get(comp.refdes, ()))
+        if body is not None:
+            bodies.append((comp, body, layer_side(comp.layer) or "top"))
+
+    for i, (ca, ga, sa) in enumerate(bodies):
+        for cb, gb, sb in bodies[i + 1 :]:
+            if sa != sb or (ca.refdes and ca.refdes == cb.refdes):
+                continue
+            overlap = float(ga.intersection(gb).area)
+            if overlap <= _EPS:
+                continue
+            report.error(
+                "D013",
+                f"Footprints {ca.refdes} and {cb.refdes} overlap ({overlap:.3f} mm^2).",
+                fix="Move one of them so the footprint bodies do not intersect.",
+                refdes=_refs(ca.refdes, cb.refdes),
+                layer=canonical_layer(ca.layer),
+                at_mm=_midpoint(ga, gb),
+                metrics={"overlap_area_mm2": overlap},
+            )
+
+    if outline is not None:
+        inside = outline.buffer(_TOL_MM)
+        for comp, body, _ in bodies:
+            if inside.covers(body):
+                continue
+            report.error(
+                "D014",
+                f"Footprint {comp.refdes} extends past the board outline.",
+                fix=f"Move {comp.refdes} inside the board outline, or enlarge the board.",
+                refdes=_refs(comp.refdes),
+                layer=canonical_layer(comp.layer),
+                at_mm=(comp.x_mm, comp.y_mm),
+                metrics={"outside_area_mm2": float(body.difference(outline).area)},
+            )
+    return len(bodies)
+
+
+def _resolve_outline(
+    report: GateReport, board: BoardGeometry
+) -> tuple[BaseGeometry | None, list[BaseGeometry]]:
+    """D005: outline missing, or its bounding box under 100 mil on a side."""
+    if board.outline is None or len(board.outline.exterior_mm) < 3:
+        report.error(
+            "D005",
+            "No board outline in the PCB document.",
+            fix="Draw a closed board outline.",
+            layer="Board Outline",
+        )
+        return None, []
+    xs = [p[0] for p in board.outline.exterior_mm]
+    ys = [p[1] for p in board.outline.exterior_mm]
+    w, h = max(xs) - min(xs), max(ys) - min(ys)
+    outline = _valid_polygon(board.outline.exterior_mm)
+    if outline is None or w < MIN_OUTLINE_SIDE_MM or h < MIN_OUTLINE_SIDE_MM:
+        report.error(
+            "D005",
+            f"Board outline is degenerate ({w:.3f} x {h:.3f} mm).",
+            fix="Draw a closed, non-self-intersecting board outline.",
+            layer="Board Outline",
+            metrics={"width_mm": w, "height_mm": h},
+        )
+        return None, []
+    cutouts = [g for ring in board.outline.cutouts_mm if (g := _valid_polygon(ring)) is not None]
+    return outline, cutouts
+
+
+def _effective_weights() -> dict[str, float]:
+    ota_weights = get_ota_domain("numeric_rules").get("dfm_weights")
+    if isinstance(ota_weights, Mapping) and ota_weights:
+        return {**DFM_RULE_WEIGHTS, **{str(k): float(v) for k, v in ota_weights.items()}}
+    return dict(DFM_RULE_WEIGHTS)
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+
+def run_copper_dfm(
+    board: BoardGeometry,
+    *,
+    rules: Mapping[str, Any] | None = None,
+    design: Mapping[str, Any] | None = None,
+    ground_nets: Iterable[str] | None = None,
+    strict: bool = False,
+    placed_only: bool | None = None,
+) -> dict[str, Any]:
+    """Run D001-D014 and return a ``GateReport`` dict (gate ``dfm``).
+
+    ``summary.score`` is ``100 - sum(weight)`` over the final findings, clamped at 0.
+    ``placed_only`` skips D004 and the "no pour at all" D006 case, as the reference
+    does for placement deliverables. ``None`` (auto) means placed-only when the board
+    has no tracks, vias, filled copper or pour outlines.
+    """
+    report = GateReport(
+        "dfm",
+        scope="Local copper DRC and DFM precheck (D001-D014), 100 - sum(weight) score.",
+        strict=strict,
+    )
+    if not isinstance(board, BoardGeometry):
+        report.not_runnable("No board geometry was supplied.")
+        return report.build()
+
+    cfg = resolve_dfm_rules(board, rules=rules, design=design, ground_nets=ground_nets)
+    if placed_only is None:
+        placed_only = not (board.traces or board.vias or board.polygons or board.pours)
+    all_layers = ordered_copper_layers(board)
+
+    copper: list[_Copper] = []
+    pad_entries: list[tuple[Pad, BaseGeometry, frozenset[str]]] = []
+    pad_geoms: dict[str, list[BaseGeometry]] = defaultdict(list)
+    for pad in board.pads:
+        geom = pad_copper_polygon(pad)
+        if geom is None:
+            continue
+        layers = _pad_layers(pad, all_layers)
+        pad_entries.append((pad, geom, layers))
+        if pad.refdes:
+            pad_geoms[pad.refdes].append(geom)
+        copper.append(_Copper("pad", pad.net, pad.refdes, pad.pin, geom, layers))
+    for via in board.vias:
+        geom = via_copper_polygon(via)
+        if geom is not None:
+            copper.append(_Copper("via", via.net, "", "", geom, _via_layers(via, all_layers)))
+    for trace in board.traces:
+        geom = trace_polygon(trace)
+        if geom is not None:
+            layer = canonical_layer(trace.layer)
+            copper.append(_Copper("track", trace.net, "", "", geom, frozenset({layer})))
+
+    outline, cutouts = _resolve_outline(report, board)
+    _check_d002(report, board.traces, cfg)
+    _check_d001(report, copper, cfg)
+    if outline is not None:
+        _check_d003(report, copper, outline, cutouts, cfg)
+    components_checked = _check_bodies(report, board, pad_geoms, outline)
+    pour_joined_pads = 0
+    if placed_only:
+        report.skip("D004", "placed-only board (no tracks, vias or pours): routing not judged")
+    else:
+        pour_joined_pads = _check_d004(report, board, copper, all_layers)
+    _check_d006(report, board, cfg, placed_only=placed_only)
+    _check_d007(report, board.pads, cfg)
+    _check_vias(report, board.vias, cfg)
+    _check_pad_holes(report, board.pads, cfg)
+    _check_d011(report, board, pad_entries)
+    _check_d012(report, board.traces, cfg)
+
+    weights = _effective_weights()
+    penalty = sum(weights.get(f.code, 0) for f in report.final_findings())
+    score = max(0.0, 100.0 - penalty)
+    report.summary(
+        score=int(score) if float(score).is_integer() else round(score, 4),
+        penalty=int(penalty) if float(penalty).is_integer() else round(penalty, 4),
+        mode="placed-only" if placed_only else "routed",
+        rules=cfg.to_dict(),
+        pads_checked=len(pad_entries),
+        vias_checked=len(board.vias),
+        tracks_checked=len(board.traces),
+        pours=len(board.pours) + len(board.polygons),
+        pour_joined_pads=pour_joined_pads,
+        components_checked=components_checked,
+    )
+    return report.build()
+
+
+__all__ = [
+    "DEFAULT_MIN_DRILL_MM",
+    "DFM_DEFAULTS_MIL",
+    "DFM_RULES",
+    "DFM_RULE_WEIGHTS",
+    "ResolvedDfmRules",
+    "component_body_box",
+    "resolve_dfm_rules",
+    "run_copper_dfm",
+    "silkscreen_text_box",
+]

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from .device_fields import device_attributes
 from .ir import Component
+from .ota_registry import get_ota_domain
 
 # Stable exact keys, never infer specifications from an arbitrary distributor number.
 # Sources and the limits of the package estimates are in docs/design/integrity.md.
@@ -98,12 +99,40 @@ def reactive(text, *, inductor=False):
     return v if v is not None and 1e-14 <= v <= 1 else None
 
 
+def _effective_catalog() -> dict[str, tuple[str, float, float, str, float, str]]:
+    ota_cat = get_ota_domain("passive_models").get("mlcc_catalog")
+    if not ota_cat:
+        return _CATALOG
+    merged = dict(_CATALOG)
+    for key, spec in ota_cat.items():
+        merged[key] = (
+            spec["mpn"],
+            spec["nominal_f"],
+            spec["rated_v"],
+            spec["dielectric"],
+            spec["tolerance_pct"],
+            spec["package"],
+        )
+    return merged
+
+
+def _effective_package() -> dict[str, tuple[float, float, float]]:
+    ota_pkg = get_ota_domain("passive_models").get("package_rl")
+    if not ota_pkg:
+        return _PACKAGE
+    merged = dict(_PACKAGE)
+    for size, spec in ota_pkg.items():
+        merged[size] = (spec["esl_nh"], spec["esr_ohm"], spec["bias_depth"])
+    return merged
+
+
 def _size(text):
+    pkg = _effective_package()
     # 0603_1608Metric is imperial 0603; a lone 0603Metric is imperial 0201.
     for m in re.finditer(r"(?<!\d)(\d{4})(?!\d)(\s*(?:metric|公制))?", text, re.I):
         if m[2] and m[1] in _METRIC:
             return _METRIC[m[1]]
-        if m[1] in _PACKAGE:
+        if m[1] in pkg:
             return m[1]
         if m[1] in _METRIC:
             return _METRIC[m[1]]
@@ -133,7 +162,8 @@ def _tol(text):
 
 def _coded_part(text):
     """Decode only recognized ceramic part families, not a free-standing numeric substring."""
-    for key, row in _CATALOG.items():
+    catalog = _effective_catalog()
+    for key, row in catalog.items():
         if text == row[0] or text == key:
             return row[1:]
     if m := re.fullmatch(
@@ -167,14 +197,9 @@ class CapFields:
     evidence: str
 
     def model(self, bias_v=0):
-        if not self.nominal or self.dielectric not in {
-            "unknown",
-            "C0G",
-            "X5R",
-            "X7R",
-            "X6S",
-            "Y5V",
-        }:
+        ota_diels = get_ota_domain("passive_models").get("dielectrics") or {}
+        allowed_diels = {"unknown", "C0G", "X5R", "X7R", "X6S", "Y5V", *ota_diels.keys()}
+        if not self.nominal or self.dielectric not in allowed_diels:
             return None
         kind = self.dielectric
         if kind == "unknown":
@@ -182,7 +207,8 @@ class CapFields:
             if self.package == "unknown" or self.nominal > 100e-6:
                 return None
             kind = "C0G" if self.nominal <= 1e-9 else "X7R"
-        esl, esr, _ = _PACKAGE.get(self.package, (0.8, 0.025, 0.70))
+        pkg_map = _effective_package()
+        esl, esr, _ = pkg_map.get(self.package, (0.8, 0.025, 0.70))
         if self.nominal <= 10e-9:
             esr = max(0.04, esr)
         spec = dict(
@@ -209,8 +235,13 @@ def assumed_rating(bias):
 
 
 def bias_factor(kind, size, fraction):
-    depth = _PACKAGE.get(size, (0, 0, 0.7))[2]
-    scale = {"X5R": 1.05, "X7R": 0.9, "X6S": 1.1, "Y5V": 1.3}.get(kind, 0.0)
+    pkg_map = _effective_package()
+    depth = pkg_map.get(size, (0, 0, 0.7))[2]
+    scales = {"X5R": 1.05, "X7R": 0.9, "X6S": 1.1, "Y5V": 1.3}
+    ota_diels = get_ota_domain("passive_models").get("dielectrics") or {}
+    for dk, spec in ota_diels.items():
+        scales[dk] = spec.get("bias_scale", 1.0)
+    scale = scales.get(kind, 0.0)
     return 1 - min(0.95, depth * scale * min(abs(fraction), 1) ** 1.25)
 
 
@@ -237,7 +268,7 @@ def capacitor_fields(comp: Component) -> CapFields:
     supplier = re.sub(r"^(?:LCSC\s*[:#]?\s*)", "", supplier.upper())
     coded = _coded_part(mpn) if mpn else _coded_part(primary.upper())
     evidence = "mpn" if coded[0] else ""
-    if not coded[0] and supplier in _CATALOG:
+    if not coded[0] and supplier in _effective_catalog():
         coded = _coded_part(supplier)
         evidence = "lcsc"
     nominal = reactive(primary) or reactive(product)

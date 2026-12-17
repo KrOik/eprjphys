@@ -190,7 +190,39 @@ const scene = {
     { net: '3V3', x: 40, y: 40, pad: 0.8, drill: 0.3, start_layer: 'TopLayer', end_layer: 'VCC' },
   ],
   components: [
-    { ref: 'U1', layer: 'TopLayer', x: 12, y: 12, w: 8, h: 8 },
+    {
+      ref: 'U1',
+      layer: 'TopLayer',
+      x: 12,
+      y: 12,
+      w: 8,
+      h: 8,
+      graphics: [
+        { layer: 'TopLayer', fill: false, w: 0.15, paths: [[[8, 8], [16, 8], [16, 16]]] },
+      ],
+    },
+    {
+      ref: 'J2',
+      layer: 'TopLayer',
+      x: 50,
+      y: 50,
+      w: 10,
+      h: 6,
+      graphics: [
+        { layer: 'TopLayer', fill: false, w: 0.15, paths: [[[45, 47], [55, 47], [55, 53]]] },
+      ],
+    },
+    {
+      ref: 'R1',
+      layer: 'TopLayer',
+      x: 30,
+      y: 30,
+      w: 1.6,
+      h: 0.8,
+      graphics: [
+        { layer: 'TopLayer', fill: false, w: 0.12, paths: [[[29.2, 29.6], [30.8, 29.6]]] },
+      ],
+    },
   ],
 };
 
@@ -239,7 +271,9 @@ engine.setHighlightEnabled('vias', true);
 assert.strictEqual(engine.getHighlightEnabled().vias, true);
 
 // 5. Render with mock 2D canvas context
-const calls = { fillRect: 0, fill: 0, stroke: 0, arc: 0, fillText: 0 };
+engine.fitToBoard(640, 480, 20);
+const calls = { fillRect: 0, fill: 0, stroke: 0, strokeRect: 0, arc: 0, fillText: 0 };
+const textLabels = [];
 const mockCtx = {
   fillStyle: '',
   strokeStyle: '',
@@ -266,13 +300,13 @@ const mockCtx = {
   drawImage() {},
   measureText(t) { return { width: String(t || '').length * 6 }; },
   clearRect() {},
-  strokeRect() { calls.stroke += 1; },
+  strokeRect() { calls.stroke += 1; calls.strokeRect += 1; },
   strokeText() {},
   fillRect() { calls.fillRect += 1; },
   fill() { calls.fill += 1; },
   stroke() { calls.stroke += 1; },
   arc() { calls.arc += 1; },
-  fillText() { calls.fillText += 1; },
+  fillText(t) { calls.fillText += 1; textLabels.push(String(t)); },
 };
 
 engine.render({ ctx: mockCtx, width: 640, height: 480 });
@@ -282,9 +316,15 @@ assert(calls.stroke > 0, 'Expected stroke calls during render');
 assert(calls.arc > 0, 'Expected arc calls during render');
 assert(calls.fillText > 0, 'Expected fillText calls during render');
 
-// 6. Visible traces and picking must follow the selected copper layer.
+// 6. Visible traces and picking must follow the selected copper layer, and
+//    setActiveLayer(null) MUST fall back to first copper layer (never all layers!).
 const traceWidths = [];
-mockCtx.stroke = function () { traceWidths.push(this.lineWidth); };
+const traceStyles = [];
+mockCtx.stroke = function () {
+  calls.stroke += 1;
+  traceWidths.push(this.lineWidth);
+  traceStyles.push({ strokeStyle: this.strokeStyle, alpha: this.globalAlpha });
+};
 engine._drawTraces(mockCtx, new Set(), false);
 assert.deepStrictEqual(traceWidths, [scene.traces[0].w * engine.cam.scale]);
 const [viaX, viaY] = engine.worldToScreen(40, 40);
@@ -295,9 +335,112 @@ traceWidths.length = 0;
 engine._drawTraces(mockCtx, new Set(), false);
 assert.deepStrictEqual(traceWidths, [scene.traces[1].w * engine.cam.scale]);
 
+// Passing null or '' must fall back to first copper layer ('TopLayer'), never drawing both layers!
+engine.setActiveLayer(null);
+assert.strictEqual(engine._effectiveLayer(), 'TopLayer');
+traceWidths.length = 0;
+engine._drawTraces(mockCtx, new Set(), false);
+assert.deepStrictEqual(
+  traceWidths,
+  [scene.traces[0].w * engine.cam.scale],
+  'setActiveLayer(null) must draw only first copper layer, never multi-layer soup',
+);
+
 engine.clearHighlights();
 assert.strictEqual(engine.getHighlights().modifiedPoints.length, 0);
 assert.strictEqual(engine.getHighlights().components.length, 0);
+
+// 7. Reference-Plane Focus Profile ('gnd_field'):
+//    - By default hides 3V3 traces, 3V3 pads, and all c.graphics silkscreen strokes
+//    - Draws focusComponentRefs ('U1') minimal outline + refdes badge
+//    - Suppresses base vias when suppressBaseVias: true
+engine.setActiveLayer('TopLayer');
+engine.setViewOptions({
+  profile: 'gnd_field',
+  focusNet: 'GND',
+  focusComponentRefs: ['U1'],
+  showReferenceTraces: false,
+  showComponentOutlines: false,
+  suppressBaseVias: true,
+});
+
+traceWidths.length = 0;
+engine._drawTraces(mockCtx, new Set(), false);
+assert.strictEqual(traceWidths.length, 0, 'gnd_field must hide non-GND traces by default');
+
+let padFillCount = 0;
+const origFill = mockCtx.fill;
+mockCtx.fill = function () { calls.fill += 1; padFillCount += 1; };
+engine._drawPads(mockCtx, new Set(), new Set(), false);
+assert.strictEqual(padFillCount, 1, 'gnd_field must draw only the 1 GND pad and hide 3V3 SMD pad');
+mockCtx.fill = origFill;
+
+const prevArc = calls.arc;
+engine._drawVias(mockCtx, new Set(), false);
+assert.strictEqual(calls.arc, prevArc, 'suppressBaseVias: true must skip base via drawing');
+
+let graphicPathStrokes = 0;
+mockCtx.stroke = function () { calls.stroke += 1; graphicPathStrokes += 1; };
+calls.strokeRect = 0;
+textLabels.length = 0;
+engine._drawComponents(mockCtx, new Map());
+assert.strictEqual(
+  graphicPathStrokes, 0, 'gnd_field must never stroke c.graphics silkscreen paths',
+);
+assert(calls.strokeRect >= 2, 'Expected focus component U1 outline + badge strokeRect');
+assert.deepStrictEqual(textLabels, ['U1'], 'Only focusComponentRefs badge U1 should be labeled');
+
+// Enabling showReferenceTraces draws 3V3 traces in subtle ghost pass (alpha 0.14)
+engine.setViewOptions({
+  profile: 'gnd_field',
+  focusNet: 'GND',
+  focusComponentRefs: ['U1'],
+  showReferenceTraces: true,
+  showComponentOutlines: true,
+  suppressBaseVias: false,
+});
+traceWidths.length = 0;
+traceStyles.length = 0;
+mockCtx.stroke = function () {
+  calls.stroke += 1;
+  traceWidths.push(this.lineWidth);
+  traceStyles.push({ strokeStyle: this.strokeStyle, alpha: this.globalAlpha });
+};
+engine._drawTraces(mockCtx, new Set(), false);
+assert.strictEqual(
+  traceWidths.length, 1, 'showReferenceTraces: true should draw active-layer 3V3 ghost trace',
+);
+assert.strictEqual(traceStyles[0].strokeStyle, 'rgba(148, 163, 184, 1)');
+assert(
+  Math.abs(traceStyles[0].alpha - 0.14) < 1e-6,
+  `Expected ghost alpha 0.14, got ${traceStyles[0].alpha}`,
+);
+
+// Enabling showComponentOutlines draws LOD-qualified J2 (10x6 mm -> 55x33 px >= 36x18)
+// without c.graphics, while culling tiny passive R1 (1.6x0.8 mm -> 8.8x4.4 px < 18x12).
+let silkscreenStrokes2 = 0;
+mockCtx.stroke = function () { calls.stroke += 1; silkscreenStrokes2 += 1; };
+textLabels.length = 0;
+engine._drawComponents(mockCtx, new Map());
+assert.strictEqual(silkscreenStrokes2, 0, 'showComponentOutlines: true must still skip c.graphics');
+assert(
+  textLabels.includes('U1') && textLabels.includes('J2'),
+  'Expected U1 and LOD-visible J2 labels',
+);
+assert(!textLabels.includes('R1'), 'Tiny passive R1 must be LOD-culled in gnd_field');
+
+// 8. Deep-zoom frustum culling skips offscreen traces
+engine.setViewOptions(null);
+assert.strictEqual(engine.getViewOptions().profile, 'standard');
+// Zoom tightly into top-right corner away from TopLayer trace at (10..40, 10)
+engine.focusPoint(95, 75, 4);
+traceWidths.length = 0;
+mockCtx.stroke = function () { traceWidths.push(this.lineWidth); };
+engine._drawTraces(mockCtx, new Set(), false);
+assert.strictEqual(
+  traceWidths.length, 0, 'Deep zoom away from trace must frustum-cull offscreen trace',
+);
+
 console.log(JSON.stringify({ ok: true, calls }));
 """
     proc = subprocess.run(
@@ -394,7 +537,14 @@ def test_pcb_pages_keep_separate_controls_and_share_viewport() -> None:
     workbench = (src / "html/gnd_workbench.html").read_text(encoding="utf-8")
     assert 'id="heatmapCanvas"' in physics and 'id="heatmapCanvas"' not in workbench
     assert 'data-mode="gnd_return"' not in physics
-    for control in ("gndFieldCanvas", "gndPhaseAngle", "gndFrequency", "gndCompare"):
+    for control in (
+        "gndFieldCanvas",
+        "gndPhaseAngle",
+        "gndFrequency",
+        "gndCompare",
+        "chkGndRefTraces",
+        "chkGndCompOutlines",
+    ):
         assert f'id="{control}"' in workbench
         assert f'id="{control}"' not in physics
     for name in ("physics_heatmap.js", "gnd_workbench.js"):
@@ -402,3 +552,6 @@ def test_pcb_pages_keep_separate_controls_and_share_viewport() -> None:
         assert "renderPcbViewport(" in controller
         assert "samplePcbViewport(" in controller
         assert "engine.render(" not in controller
+    gnd_js = (src / "js" / "gnd_workbench.js").read_text(encoding="utf-8")
+    assert "hitTest: false" in gnd_js
+    assert "profile: 'gnd_field'" in gnd_js

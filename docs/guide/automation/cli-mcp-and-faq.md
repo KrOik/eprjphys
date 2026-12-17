@@ -4,7 +4,7 @@
 
 ## 功能简介
 
-EprjPhys 的全部核心能力基于统一命名单一真源（[`src/eprjphys/naming.py`](../../../src/eprjphys/naming.py)），覆盖 **14 个命令域、66 个交互命令与 50+ 本地 HTTP Bridge 路由**，在 CLI、MCP 与 HTTP 端保持一致语义与结构化 JSON 输出：
+EprjPhys 在 `src/eprjphys/naming.py` 中统一定义命名，覆盖 **14 个命令域、66 个交互命令与 50+ 本地 HTTP Bridge 路由**。CLI、MCP 与 HTTP 端使用相同的命令语义和结构化 JSON 输出。
 
 - **CLI 命令行**：统一格式 `eprjphys <域> <动作>`，默认输出单行紧凑 JSON，加 `--pretty` 缩进格式化；
 - **MCP 协议**：工具名固定为 `eprjphys_<域>_<动作>`，支持 `engine standalone`（进程内 stdio）与 `engine tunnel`（共享守护进程代理）两种接入方式，并内置 `xref` 短句柄与超大结果切片原语；
@@ -28,17 +28,20 @@ EprjPhys 的全部核心能力基于统一命名单一真源（[`src/eprjphys/na
 
 ## 操作步骤
 
-### 第一步：启动与检测本地求解器引擎
+### 第一步：安装、启动与检测本地求解器引擎
 
 ```powershell
+# 首次部署（若尚未安装 uv，先运行：winget install --id=astral-sh.uv -e 并重开终端）
+uv tool install --python 3.12 --default-index https://pypi.tuna.tsinghua.edu.cn/simple https://github.com/KrOik/eprjphys/releases/download/v0.4.0/eprjphys-0.4.0-cp312-cp312-win_amd64.whl
+
 # 探测本地引擎运行状态、端口与版本
-uv run eprjphys engine vitals
+eprjphys engine vitals
 
 # 后台拉起单实例守护进程（监听 127.0.0.1:49620）
-uv run eprjphys engine ignite --host 127.0.0.1 --port 49620
+eprjphys engine ignite --host 127.0.0.1 --port 49620
 
 # 以「立创·DAPLINK仿真下载器」为例运行全板电源初筛
-uv run eprjphys power triage daplink.epro2 --pretty
+eprjphys power triage daplink.epro2 --pretty
 ```
 
 ![连接工程与求解器引擎设置抽屉特写：HTTP Bridge 地址、检测服务与主题水印配置](../assets/automation/cli-mcp-and-faq-step-controls.png)
@@ -63,7 +66,7 @@ uv run eprjphys power triage daplink.epro2 --pretty
 2. **共享守护进程代理模式（与嘉立创 EDA 扩展共享缓存与短句柄）**：
 
 ```powershell
-uv run eprjphys engine tunnel --host 127.0.0.1 --port 49620
+eprjphys engine tunnel --host 127.0.0.1 --port 49620
 ```
 
 3. **使用 `xref` 短句柄与结果切片**：
@@ -78,10 +81,10 @@ uv run eprjphys engine tunnel --host 127.0.0.1 --port 49620
 
 ```powershell
 # 编译并按拓扑分波执行多步计划（校验 → 电源初筛 → 阻抗 → 补孔规划 → 签核），写入预写 JSONL 日志
-uv run eprjphys macro launch plan.yaml --log run.jsonl
+eprjphys macro launch plan.yaml --log run.jsonl
 
 # 中断后从 JSONL 日志安全续跑未完成步骤（绝不自动重放不确定写板操作）
-uv run eprjphys macro recover run.jsonl
+eprjphys macro recover run.jsonl
 ```
 
 ### 第四步：调用本地 HTTP Bridge 接口
@@ -95,6 +98,15 @@ Invoke-RestMethod http://127.0.0.1:49620/api/v1/diagnostics
 ![底部状态栏特写：引擎就绪指示、版本通道、缓存统计与全局缩放及设置入口](../assets/automation/cli-mcp-and-faq-step-result.png)
 
 > 图中特写标出底栏三处高频入口：`①` 引擎就绪徽章与工程/结果缓存统计、`②` 全局界面缩放控件（`− / 100% / +`）、`③` 右下角 **「设置」** 入口。
+
+## 从试算到工程师复核
+
+模型组织假设并解释取舍，EprjPhys 检查几何和复算物理量，工程师在 EDA 中决定改动、核对原理图与采购信息并执行原生 DRC。推荐任务保持 `dry_run=true`。操作示例见[联合预算与虚拟试算](../physics/joint-budget-and-whatif.md)。
+
+1. 用 `eprjphys_board_sanity` 读板，`eprjphys_intent_glance` 核对工况，`eprjphys_power_solve` 找同网同层的候选对象。电流、端口、叠层、温度或模型来源不同的结果需分开报告。
+2. 用 `eprjphys_remedy_propose` 生成提案，向 `eprjphys_remedy_whatif` 提交选中的 `patch_refs` 或新参数。组合搜索使用 `config.joint_synthesis`。几何和 BOM 共同决定句柄版本。遇到 `HANDLE_CONFLICT` 时，按原文件路径重新读板、求解、获取新编号和提案。不要在新版本重用旧坐标或句柄。
+3. 大结果超过默认 16 KiB 时，先看动作、目标是否达成、改善和退步项、`evidence_summary` 与 `slice_paths`。要看峰值附近的曲线，调用 `eprjphys_xref_slice`，传入 `result_ref`、`path="after.pdn.z_ohm"`、`offset` 和 `limit`。同样读取频率数组，对齐下标。也可在原工具外层传 `response_detail="full"`。
+4. 保存原板和推荐的 `result_ref` 或带单位的预测差值。收到工程师保存的新板后用 `eprjphys_remedy_outcome` 比较单轨预测与文件重算值，再用 `eprjphys_board_contrast` 查其他轨。两个文件的快照一致时会提示 `unchanged_board_snapshot`。同模型重建通过仅支持该离散模型内的一致性判断，硬件测量需要另行提供。
 
 ## 参数与界面说明
 
@@ -126,7 +138,7 @@ Invoke-RestMethod http://127.0.0.1:49620/api/v1/diagnostics
 ## 结果解读与导出联动
 
 - **CI 确定性退出码**：`board contrast --fail-on-regression` 检测到物理回归返回退出码 `2`；`gate verdict` 存在阻断违例返回非零退出码。
-- **全量矩阵查阅**：全部 66 个交互命令与 50+ HTTP 路由的逐项映射见 [`docs/feature-catalog.md`](../../feature-catalog.md)。
+- 项目仓库的 `docs/feature-catalog.md` 列出了全部 66 个交互命令与 50+ HTTP 路由的对应关系。
 
 ## 注意事项与常见问题
 
@@ -141,8 +153,8 @@ Invoke-RestMethod http://127.0.0.1:49620/api/v1/diagnostics
 <details>
 <summary><strong>Q：底部状态栏提示「引擎未检测」或「本地后端未连接」怎么办？</strong></summary>
 
-1. 在终端运行 `uv run eprjphys engine vitals` 确认监听状态；
-2. 若离线，运行 `uv run eprjphys engine ignite --host 127.0.0.1 --port 49620` 启动本地守护进程；
+1. 在终端运行 `eprjphys engine vitals` 确认监听状态；
+2. 若离线，运行 `eprjphys engine ignite --host 127.0.0.1 --port 49620` 启动本地守护进程（首次使用请先按 [安装指南](../getting-started/install-and-menu.md) 通过 `uv tool install` 安装 Wheel）；
 3. 回到扩展界面点击状态栏 **「设置」→「检测服务」** 刷新连接状态。
 </details>
 
@@ -195,13 +207,13 @@ Invoke-RestMethod http://127.0.0.1:49620/api/v1/diagnostics
 <details>
 <summary><strong>Q：如何优雅停止后台守护进程？</strong></summary>
 
-在终端运行 `uv run eprjphys engine park`，系统会通过带 CSRF 保护的 `POST /control/stop` 接口安全释放缓存并退出。
+在终端运行 `eprjphys engine park`，系统会通过带 CSRF 保护的 `POST /control/stop` 接口安全释放缓存并退出。
 </details>
 
 ---
 
 ## 相关教程
 
-- [全量功能名录（Feature Catalog）](../../feature-catalog.md)
+- [全部功能教程目录](../SUMMARY.md)
 - [隐私、遥测与隐式盲水印配置](../rules/telemetry-and-watermark.md)
 - [多阶段硬件签核流水线（S0–S5）与阻断定位](../signoff/pipeline-and-stages.md)

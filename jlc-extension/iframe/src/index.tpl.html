@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>EprjPhys 板级电热与硬件签核</title>
+<title>EprjPhys</title>
 <style>
 @@eds-tokens
 @@include css/shell.css
@@ -19,6 +19,8 @@
 @@include css/topology_workbench.css
 @@include css/rules_modal.css
 @@include css/topology_styles.css
+@@include css/silkscreen_workbench.css
+@@include css/filter_workbench.css
 </style>
 </head>
 <body>
@@ -36,11 +38,15 @@
 @@include js/term_help.js
 @@include js/router.js
 @@include js/bridge_client.js
+@@include js/performance_guard.js
 @@include js/telemetry_watermark.js
 @@include js/vcs_client.js
 @@include js/shell_chrome.js
 @@include js/topology_styles.js
 @@include js/topology_style_editor.js
+@@include js/config_hot_reload.js
+@@include js/ota_catalog_client.js
+@@include js/manifest_rules_editor.js
 @@include js/rules_config.js
 @@include js/physics_intent.js
 @@include js/physics_eda.js
@@ -73,6 +79,11 @@
 @@include js/topology_filters.js
 @@include js/topology_graph.js
 @@include js/topology_workbench.js
+@@include js/silkscreen_catalog.js
+@@include js/silkscreen_renderer.js
+@@include js/silkscreen_workbench.js
+@@include js/filter_esd_calc.js
+@@include js/filter_workbench.js
 @@include js/engine_controller.js
 @@include js/boot.js
 </script>

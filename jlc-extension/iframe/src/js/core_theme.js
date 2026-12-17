@@ -213,32 +213,3 @@
       if (currentThemeMode === 'auto') refreshHostThemeIfAuto();
     });
   }
-
-  function initBridgeUrl() {
-    try {
-      const saved = String(window.localStorage.getItem(BRIDGE_URL_STORAGE_KEY) || '').trim().replace(/\/+$/, '');
-      if (saved && LOCALHOST_URL_RE.test(saved) && $('bridgeUrl')) {
-        $('bridgeUrl').value = saved;
-      }
-    } catch (_e) {
-      // Ignore storage access errors
-    }
-  }
-
-  function getValidatedBridgeBase() {
-    const raw = ($('bridgeUrl') ? $('bridgeUrl').value.trim().replace(/\/+$/, '') : '') || DEFAULT_BRIDGE_URL;
-    if (!LOCALHOST_URL_RE.test(raw)) {
-      const err = new Error('仅允许连接本机地址 (127.0.0.1 或 localhost)');
-      err.user_title = '引擎地址不安全或格式错误';
-      err.user_message = '为确保 PCB 设计文件不会上传到外部服务器，本工具只允许连接本机地址（如 ' + DEFAULT_BRIDGE_URL + ' ）。';
-      err.hints = ['请在「连接工程与本地引擎」设置中将地址改回 ' + DEFAULT_BRIDGE_URL + ' 后重试。'];
-      err.technical_detail = 'Invalid bridge URL: ' + raw;
-      throw err;
-    }
-    try {
-      window.localStorage.setItem(BRIDGE_URL_STORAGE_KEY, raw);
-    } catch (_e) {
-      // Ignore
-    }
-    return raw;
-  }

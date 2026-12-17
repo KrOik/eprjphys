@@ -39,7 +39,7 @@ from eprjphys.core.watermark import (
     weave_text_watermark,
 )
 
-_DEFAULT_BUILD_STAMP: str = "0.1.0"
+_DEFAULT_BUILD_STAMP: str = "0.4.0"
 
 
 def _resolve_build_stamp() -> str:

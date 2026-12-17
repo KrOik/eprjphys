@@ -1,0 +1,871 @@
+/* ===== Standalone Filter Calculator & Port ESD Protection Studio ===== */
+.eds-body.flt-standalone-active > .eds-main-col,
+.eds-body.flt-standalone-active > .eds-inspector,
+.flt-panel,
+.flt-panel [hidden] {
+  display: none;
+}
+
+.eds-body.flt-standalone-active > .flt-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.flt-panel {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  background: var(--bg-dialog);
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+}
+
+.flt-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-seam);
+  flex-wrap: wrap;
+}
+
+.flt-topbar h2 {
+  margin: 0;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
+  white-space: nowrap;
+}
+
+.flt-group {
+  display: flex;
+  align-items: center;
+}
+
+.flt-group .btn {
+  border-radius: 0;
+}
+
+.flt-group .btn + .btn {
+  border-left: none;
+}
+
+.flt-group .btn[aria-pressed="true"] {
+  background: var(--int-selected-bg);
+  color: var(--accent-fg);
+  box-shadow: inset 0 -2px var(--accent);
+}
+
+.flt-quick-wrap {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--text-secondary);
+  font-size: var(--fs-body);
+  white-space: nowrap;
+}
+
+.flt-quick-wrap select {
+  height: var(--row-h-compact);
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-control);
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+  max-width: 240px;
+}
+
+.flt-top-meta {
+  margin-left: auto;
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+}
+
+.flt-status {
+  flex: none;
+  padding: var(--sp-1) var(--sp-3);
+  font-size: var(--fs-body);
+  border-bottom: 1px solid var(--border-seam);
+  background: var(--info-bg);
+  color: var(--text-primary);
+}
+
+.flt-status.ok {
+  background: var(--verdict-pass-bg);
+  color: var(--verdict-pass-fg);
+  border-bottom-color: var(--verdict-pass-border);
+}
+
+.flt-status.warn {
+  background: var(--verdict-warn-bg);
+  color: var(--verdict-warn-fg);
+  border-bottom-color: var(--verdict-warn-border);
+}
+
+/* Unified Tab Wrapper & Top Context Strip */
+.flt-tab-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.flt-context-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-seam);
+  flex-wrap: wrap;
+}
+
+.flt-context-title {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.flt-context-badge {
+  padding: 2px var(--sp-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-recessed);
+  color: var(--accent-fg);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+}
+
+.flt-context-solver {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-left: auto;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.flt-unit-input-compact {
+  width: 152px;
+}
+
+.flt-solve-inline {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  line-height: var(--lh-tight);
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.flt-workarea {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(320px, 370px) minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.flt-left {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  border-right: 1px solid var(--border-seam);
+  background: var(--bg-toolbar);
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.flt-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  background: var(--bg-dialog);
+  overflow-y: auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.flt-card {
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-seam);
+  border-radius: var(--radius);
+  padding: var(--sp-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.flt-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.flt-card-head h3 {
+  margin: 0;
+  font-size: var(--fs-section);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+}
+
+.flt-muted {
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+}
+
+/* Preset grid */
+.flt-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-1);
+}
+
+.flt-preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: var(--sp-1) var(--sp-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-control);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-tight);
+}
+
+.flt-preset-btn:hover {
+  background: var(--int-hover-bg);
+  border-color: var(--accent);
+}
+
+.flt-preset-btn[aria-pressed="true"] {
+  background: var(--int-selected-bg);
+  border-color: var(--int-selected);
+  color: var(--accent-fg);
+}
+
+.flt-preset-name {
+  font-weight: var(--fw-strong);
+  font-size: var(--fs-body);
+}
+
+.flt-preset-tag {
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+}
+
+.flt-preset-add {
+  border-style: dashed;
+  border-color: var(--border-control-hi);
+  background: var(--bg-toolbar);
+  justify-content: center;
+}
+
+.flt-preset-add .flt-preset-name {
+  color: var(--accent-fg);
+}
+
+.flt-preset-add:hover {
+  border-color: var(--accent);
+  background: var(--int-hover-bg);
+}
+
+.flt-preset-custom {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.flt-preset-custom > .flt-preset-btn {
+  width: 100%;
+  min-height: 52px;
+  justify-content: space-between;
+}
+
+.flt-preset-custom .flt-preset-tag {
+  padding-right: 52px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flt-preset-actions {
+  position: absolute;
+  right: var(--sp-1);
+  bottom: var(--sp-1);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.flt-preset-act {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--bg-recessed);
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.flt-preset-act:hover {
+  background: var(--int-hover-bg);
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.flt-preset-act-del:hover {
+  background: var(--verdict-fail-bg);
+  border-color: var(--verdict-fail-border);
+  color: var(--verdict-fail-fg);
+}
+
+/* Custom preset configuration modal */
+.flt-modal {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-4);
+}
+
+.flt-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: var(--bg-dialog);
+  opacity: 0.76;
+}
+
+.flt-modal-dialog {
+  position: relative;
+  z-index: 1;
+  width: min(460px, 100%);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-control-hi);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+}
+
+.flt-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-seam);
+}
+
+.flt-modal-head h3 {
+  margin: 0;
+  font-size: var(--fs-section);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+}
+
+.flt-modal-shortcut {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-seam);
+  flex-wrap: wrap;
+}
+
+.flt-modal-body {
+  padding: var(--sp-3);
+  gap: var(--sp-2);
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.flt-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  padding-top: var(--sp-2);
+  margin-top: var(--sp-1);
+  border-top: 1px solid var(--border-seam);
+}
+
+/* Form inputs */
+.flt-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.flt-field {
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-body);
+}
+
+.flt-field > span,
+.flt-field > label {
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.flt-field input,
+.flt-field select,
+.flt-context-solver input,
+.flt-context-solver select {
+  height: var(--row-h-compact);
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-control);
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.flt-unit-input {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 68px;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+/* KPI grid inside framed section card */
+.flt-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+.flt-kpi {
+  background: var(--bg-control);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  padding: var(--sp-2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.flt-kpi-label {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.flt-kpi-val {
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+  font-variant-numeric: var(--num-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.flt-alert-warn {
+  padding: var(--sp-1) var(--sp-2);
+  border: 1px solid var(--verdict-warn-border);
+  border-radius: var(--radius);
+  background: var(--verdict-warn-bg);
+  color: var(--verdict-warn-fg);
+  font-size: var(--fs-body);
+}
+
+/* Charts inside framed section card */
+.flt-charts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+.flt-chart-sub {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.flt-chart-subhead {
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  color: var(--text-secondary);
+}
+
+.flt-chart-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}
+
+.flt-dot-s1,
+.flt-dot-s2,
+.flt-dot-s3 {
+  display: inline-block;
+  width: 10px;
+  height: 3px;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.flt-dot-s1 { background: var(--series-1); }
+.flt-dot-s2 { background: var(--series-2); }
+.flt-dot-s3 { background: var(--series-3); }
+
+.flt-svg-host {
+  width: 100%;
+  height: 230px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.flt-svg-host svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* BOM card (framed bottom action card matching LC Mall bar) */
+.flt-bom-card {
+  border-color: var(--accent);
+  background: var(--int-selected-bg);
+}
+
+.flt-bom-actions {
+  display: flex;
+  gap: var(--sp-1);
+}
+
+.flt-bom-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.flt-bom-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: 2px var(--sp-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-control);
+  font-size: var(--fs-meta);
+}
+
+.flt-bom-pill strong {
+  color: var(--accent-fg);
+}
+
+/* Live Schematic Diagram Card */
+.flt-sch-host {
+  width: 100%;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  padding: var(--sp-1);
+  box-sizing: border-box;
+  overflow-x: auto;
+}
+
+.flt-sch-host svg {
+  display: block;
+  width: 100%;
+  max-width: 720px;
+  height: auto;
+  margin: 0 auto;
+}
+
+/* Tab 2: ESD Workbench */
+.flt-detected-list {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-wrap: wrap;
+}
+
+.flt-port-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: 2px var(--sp-2);
+  border: 1px solid var(--border-control-hi);
+  border-radius: var(--radius);
+  background: var(--bg-control);
+  color: var(--text-primary);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+
+.flt-port-pill:hover {
+  background: var(--int-hover-bg);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.flt-checks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding-top: var(--sp-1);
+}
+
+.flt-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  font-size: var(--fs-body);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.flt-esd-custom-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+.flt-esd-custom-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+  font-size: var(--fs-body);
+}
+
+.flt-esd-custom-field-full {
+  grid-column: 1 / -1;
+}
+
+.flt-esd-custom-field > span {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  line-height: var(--lh-tight);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.flt-esd-custom-field input,
+.flt-esd-custom-field select {
+  width: 100%;
+  min-width: 0;
+  height: var(--row-h-compact);
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-control);
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+  box-sizing: border-box;
+}
+
+.flt-custom-esd-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin-top: var(--sp-1);
+  font-size: var(--fs-meta);
+}
+
+.flt-custom-esd-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1);
+  padding: 2px var(--sp-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+}
+
+.flt-rec-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: var(--sp-2);
+}
+
+.flt-rec-card {
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-control);
+  padding: var(--sp-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.flt-rec-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-1);
+}
+
+.flt-rec-part {
+  font-size: var(--fs-section);
+  font-weight: var(--fw-strong);
+  color: var(--accent-fg);
+}
+
+.flt-rec-type {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}
+
+.flt-rec-specs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  font-size: var(--fs-meta);
+}
+
+.flt-spec-tag {
+  padding: 1px 6px;
+  border-radius: var(--radius);
+  background: var(--bg-toolbar);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.flt-rec-reason {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  line-height: var(--lh-body);
+}
+
+.flt-tips-list {
+  margin: 0;
+  padding-left: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  color: var(--text-primary);
+}
+
+/* LC Mall Keyword Bar */
+.flt-lc-bar {
+  border-color: var(--accent);
+  background: var(--int-selected-bg);
+}
+
+.flt-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.flt-kw-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px var(--sp-2);
+  border: 1px solid var(--border-control-hi);
+  border-radius: var(--radius);
+  background: var(--bg-control);
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+
+.flt-kw-chip[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-on);
+}
+
+.flt-lc-copy-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--sp-2);
+  align-items: center;
+}
+
+.flt-lc-copy-row input {
+  height: var(--row-h);
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-control-hi);
+  border-radius: var(--radius);
+  background: var(--bg-control);
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+}
+
+.flt-aux-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}
+
+@media (max-width: 1020px) {
+  .flt-kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .flt-charts-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 780px) {
+  .flt-workarea {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+  .flt-left {
+    border-right: none;
+    border-bottom: 1px solid var(--border-seam);
+    overflow-y: visible;
+  }
+  .flt-main {
+    overflow-y: visible;
+  }
+}

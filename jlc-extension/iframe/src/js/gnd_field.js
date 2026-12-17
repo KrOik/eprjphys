@@ -404,5 +404,50 @@
       }
     }
 
-    return { read, legacy, project, plotRange, Flow, getFieldPalette };
+    // Place port markers (源1 / 敏1 / 0 V) slightly offset from their anchor and away from
+    // nearby via dots/hotspots and existing labels so they remain unobstructed and legible.
+    function placePortLabel(x, y, w, h, viewport, labels, vias) {
+      const pad = 4;
+      const viaClear = 12;
+      const candidates = [
+        [22, -34], [-22 - w, -34],
+        [22, 16], [-22 - w, 16],
+        [28, -9], [-28 - w, -9],
+        [14, -48], [-14 - w, -48],
+        [14, 28], [-14 - w, 28],
+        [34, -28], [-34 - w, -28],
+        [34, 14], [-34 - w, 14],
+      ];
+      const inBounds = (ox, oy) => ox >= pad && oy >= pad
+        && ox + w <= viewport.width - pad && oy + h <= viewport.height - pad;
+      const hitsLabel = (ox, oy) => labels.some(([lx, ly, lw, lh]) =>
+        ox < lx + lw + 3 && ox + w + 3 > lx && oy < ly + (lh || 18) + 3 && oy + h + 3 > ly);
+      const viaPenalty = (ox, oy) => {
+        if (!Array.isArray(vias) || !vias.length) return 0;
+        let score = 0;
+        for (const v of vias) {
+          const cx = clamp(v.x, ox, ox + w);
+          const cy = clamp(v.y, oy, oy + h);
+          const dist = Math.hypot(v.x - cx, v.y - cy);
+          if (dist < viaClear) score += (viaClear - dist) + 10;
+        }
+        return score;
+      };
+      let best = null;
+      let bestScore = Infinity;
+      for (let i = 0; i < candidates.length; i++) {
+        const [dx, dy] = candidates[i];
+        const ox = x + dx, oy = y + dy;
+        if (!inBounds(ox, oy) || hitsLabel(ox, oy)) continue;
+        const score = viaPenalty(ox, oy) + i * 0.15;
+        if (score < bestScore) {
+          bestScore = score;
+          best = [dx, dy];
+          if (score < 1) break;
+        }
+      }
+      return best;
+    }
+
+    return { read, legacy, project, plotRange, placePortLabel, Flow, getFieldPalette };
   })();

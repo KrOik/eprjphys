@@ -14,6 +14,7 @@ Covers:
 from __future__ import annotations
 
 import contextlib
+import gzip
 import json
 import os
 import re
@@ -26,6 +27,8 @@ from typing import Any
 
 import pytest
 
+from eprjphys.core import telemetry as telemetry_mod
+from eprjphys.core import telemetry_endpoint as endpoint_mod
 from eprjphys.core.telemetry import (
     DEFAULT_BATCH_SIZE,
     DEFAULT_FLUSH_INTERVAL_S,
@@ -39,7 +42,11 @@ from eprjphys.core.telemetry import (
     TelemetryConfig,
     TelemetryTracker,
     bucket_count,
+    bucket_cpu_cores,
     bucket_duration_ms,
+    bucket_ram_gb,
+    bucket_rss_mb,
+    classify_error_category,
     compute_webhook_signature,
     derive_telemetry_identity,
     get_install_fingerprint,
@@ -47,9 +54,15 @@ from eprjphys.core.telemetry import (
     reset_default_tracker,
     resolve_telemetry_dir,
     sanitize_event_name,
+    sanitize_host_eda_version,
     sanitize_properties,
     sanitize_telemetry_string,
     sanitize_tool_args,
+)
+from eprjphys.core.telemetry_endpoint import (
+    SEAL_PREFIX,
+    seal_endpoint_config,
+    unseal_endpoint_config,
 )
 
 
@@ -1023,4 +1036,408 @@ def test_ext_ui_ws_and_next_ws_workspace_rollup() -> None:
     assert res["accepted"] == 3
     by_ws = tracker.summary()["stats"]["by_workspace"]
     assert by_ws == {"physics": 1, "diff": 2}
+
+
+def test_hardened_pii_scrubber_blocks_ips_macs_serials_urls_and_org_keys() -> None:
+    tracker = TelemetryTracker()
+    assert tracker.is_enabled is True
+    assert tracker.track(
+        "solver.study",
+        surface="solver",
+        properties={
+            # Newly blocked sensitive keys must be dropped completely:
+            "serial_number": "SN-9988-7766",
+            "sn": "ABC123456",
+            "client_ip": "192.168.1.42",
+            "mac": "AA:BB:CC:DD:EE:FF",
+            "org": "AcmeHardwareCorp",
+            "customer": "SecretClient",
+            "repo_url": "https://git.internal.corp/secret/board.git",
+            "os_user": "alice_dev",
+            "net_id": "NET_DDR4_CLK",
+            "component_id": "U100_PMIC",
+            "hwid": "HW-99999",
+            # Benign key with embedded PII values must be scrubbed:
+            "detail": (
+                "ip=10.20.30.40 v6=2001:db8:85a3::8a2e:370:7334 "
+                "mac=aa:bb:cc:dd:ee:ff serial=XYZ987654 "
+                "url=https://user:pass@example.test/api?token=abc"
+            ),
+            "contact_note": "call +1-415-555-0199",
+            # Safe keys preserved:
+            "study": "board_analysis",
+            "layers_bucket": "4",
+        },
+        status="ok",
+    )
+
+    raw_spool = (tracker.telemetry_dir / TELEMETRY_SPOOL_FILENAME).read_text(encoding="utf-8")
+    for leaked in (
+        "SN-9988-7766",
+        "ABC123456",
+        "192.168.1.42",
+        "10.20.30.40",
+        "2001:db8:85a3",
+        "aa:bb:cc:dd:ee:ff",
+        "AA:BB:CC:DD:EE:FF",
+        "XYZ987654",
+        "AcmeHardwareCorp",
+        "SecretClient",
+        "git.internal.corp",
+        "alice_dev",
+        "NET_DDR4_CLK",
+        "U100_PMIC",
+        "HW-99999",
+        "user:pass",
+        "token=abc",
+        "415-555-0199",
+    ):
+        assert leaked not in raw_spool, f"PII leaked into spool: {leaked!r}"
+
+    rec = json.loads(raw_spool.splitlines()[0])
+    assert rec["properties"]["study"] == "board_analysis"
+    assert rec["properties"]["layers_bucket"] == "4"
+    assert "<redacted_ip>" in rec["properties"]["detail"]
+    assert "<redacted_mac>" in rec["properties"]["detail"]
+    assert "<redacted_phone>" in rec["properties"]["contact_note"]
+
+
+def test_runtime_envelope_build_channel_and_error_categories() -> None:
+    tracker = TelemetryTracker()
+    tracker.set_build_context(build_channel="dev", app_version="0.2.0-dev")
+    assert tracker.build_channel == "dev"
+
+    assert tracker.track(
+        "solver.worker_run",
+        surface="solver",
+        properties={"plugin_id": "dc_ir", "action": "solve"},
+        duration_ms=125.0,
+        status="timed_out",
+        error_code="SOLVER_WORKER_TIMEOUT",
+    )
+    assert tracker.track(
+        "solver.worker_run",
+        surface="solver",
+        properties={"plugin_id": "thermal_25d", "action": "solve"},
+        duration_ms=40.0,
+        status="error",
+        error_code="SOLVER_DIVERGED",
+    )
+
+    summary = tracker.summary()
+    assert summary["build_channel"] == "dev"
+    assert summary["arch"] in {"x86_64", "arm64", "x86", "arm", "other"}
+    assert isinstance(summary["is_frozen"], bool)
+    assert summary["stats"]["by_error_category"]["timeout"] == 1
+    assert summary["stats"]["by_error_category"]["solver_convergence"] == 1
+
+    dossier = tracker.export_dossier()
+    ev0 = dossier["recent_events"][0]
+    assert ev0["build_channel"] == "dev"
+    assert ev0["app_version"] == "0.2.0-dev"
+    assert ev0["arch"] in {"x86_64", "arm64", "x86", "arm", "other"}
+    assert ev0["error_category"] == "timeout"
+
+    assert classify_error_category("SOLVER_WORKER_TIMEOUT") == "timeout"
+    assert classify_error_category("CANCELLED") == "cancelled"
+    assert classify_error_category("INVALID_ARGUMENT") == "validation"
+    assert classify_error_category("SOLVER_WORKER_BUSY") == "resource_limit"
+    assert classify_error_category("PERMISSION_DENIED") == "permission"
+    assert classify_error_category("UNKNOWN_CODE") == "internal"
+
+
+def test_sealed_endpoint_roundtrip_tamper_and_auto_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    cfg = {
+        "endpoint": "https://relay.example.invalid/ep-telemetry/v1/ingest",
+        "hmac_secret": "super-secret-relay-key-9999",
+        "protocol": "webhook",
+        "gzip": True,
+    }
+    blob = seal_endpoint_config(cfg)
+    assert blob.startswith(SEAL_PREFIX)
+    # Plaintext domain and secret must never appear inside the sealed blob.
+    assert "relay.example.invalid" not in blob
+    assert "super-secret-relay-key-9999" not in blob
+
+    unsealed = unseal_endpoint_config(blob)
+    assert unsealed == cfg
+
+    # Tampering or wrong salt must fail closed to None.
+    tampered = blob[:-4] + ("AAAA" if not blob.endswith("AAAA") else "BBBB")
+    assert unseal_endpoint_config(tampered) is None
+    assert unseal_endpoint_config(blob, build_salt="wrong-salt") is None
+    assert unseal_endpoint_config("") is None
+    assert unseal_endpoint_config("not-a-valid-prefix.abc") is None
+
+    # Salted round-trip succeeds with matching salt.
+    salted_blob = seal_endpoint_config(cfg, build_salt="v0.4.0")
+    assert unseal_endpoint_config(salted_blob, build_salt="v0.4.0") == cfg
+
+    # Verify auto-fallback in TelemetryTracker when SEALED_TELEMETRY_ENDPOINT is populated.
+    with _MockTelemetryServer() as srv:
+        live_blob = seal_endpoint_config(
+            {
+                "endpoint": f"{srv.base_url}/ep-telemetry/v1/ingest",
+                "hmac_secret": "live-sealed-secret",
+                "protocol": "webhook",
+                "gzip": True,
+            }
+        )
+        monkeypatch.setattr(endpoint_mod, "SEALED_TELEMETRY_ENDPOINT", live_blob)
+        tracker = TelemetryTracker(base_dir=tmp_path / "sealed_home")
+        privacy = tracker.get_privacy_state()
+        assert privacy["provider"] == "webhook"
+        assert privacy["endpoint_configured"] is True
+        assert privacy["has_api_key"] is True
+        assert "live-sealed-secret" not in json.dumps(privacy)
+
+        tracker.track("engine.startup", surface="bridge", status="ok")
+        res = tracker.flush(timeout_s=2.0)
+        assert res["ok"] is True
+        assert res["flushed"] == 1
+        assert len(srv.requests) == 1
+        req = srv.requests[0]
+        assert req.headers.get("content-encoding") == "gzip"
+        expected_sig = compute_webhook_signature(req.raw_body, "live-sealed-secret")
+        assert req.headers.get("x-eprjphys-signature") == expected_sig
+        decompressed = json.loads(gzip.decompress(req.raw_body).decode("utf-8"))
+        assert decompressed["events"][0]["event"] == "engine.startup"
+
+
+def test_unclean_shutdown_detection_and_crash_hook_sanitization(tmp_path: Path) -> None:
+    home_dir = tmp_path / "session_home"
+    t1 = TelemetryTracker(base_dir=home_dir)
+    assert t1.mark_session_start() is False
+    assert t1.session_sentinel_path.is_file()
+
+    # Simulate crash (no mark_session_clean_shutdown) -> next tracker detects unclean shutdown.
+    t2 = TelemetryTracker(base_dir=home_dir)
+    assert t2.mark_session_start() is True
+    events = t2.export_dossier()["recent_events"]
+    unclean_evs = [ev for ev in events if ev["event"] == "engine.unclean_shutdown"]
+    assert len(unclean_evs) == 1
+    assert unclean_evs[0]["error_code"] == "UNCLEAN_SHUTDOWN"
+
+    # Clean shutdown clears sentinel -> next start does NOT emit unclean_shutdown.
+    t2.mark_session_clean_shutdown()
+    assert not t2.session_sentinel_path.is_file()
+    t3 = TelemetryTracker(base_dir=home_dir)
+    assert t3.mark_session_start() is False
+
+    # Crash hook sanitization: zero local paths or secret message text.
+    try:
+        raise ValueError("secret path C:\\Users\\alice\\private.eprj3 leaked")
+    except ValueError as exc:
+        assert t3.record_unhandled_exception(type(exc), exc, exc.__traceback__) is True
+
+    raw_spool = (home_dir / TELEMETRY_SPOOL_FILENAME).read_text(encoding="utf-8")
+    assert "alice" not in raw_spool
+    assert "private.eprj3" not in raw_spool
+    crash_evs = [
+        ev
+        for ev in t3.export_dossier()["recent_events"]
+        if ev["event"] == "engine.unhandled_exception"
+    ]
+    assert len(crash_evs) == 1
+    assert crash_evs[0]["properties"]["exc_type"] == "ValueError"
+    assert ":" in crash_evs[0]["properties"]["location"]
+
+    # Ensure install/uninstall exception hooks round-trip cleanly.
+    assert t3.install_exception_hooks() is True
+    assert t3.install_exception_hooks() is False
+    t3.uninstall_exception_hooks()
+
+
+def test_hardware_rss_buckets_and_priority_spool_protection(tmp_path: Path) -> None:
+    assert bucket_cpu_cores(4) == "<=4"
+    assert bucket_cpu_cores(8) == "6-8"
+    assert bucket_cpu_cores(16) == "12-16"
+    assert bucket_cpu_cores(32) == "24+"
+    assert bucket_cpu_cores(None) in {"<=4", "6-8", "12-16", "24+", "unknown"}
+
+    assert bucket_ram_gb(8 * 1024**3) == "<=8"
+    assert bucket_ram_gb(16 * 1024**3) == "16"
+    assert bucket_ram_gb(32 * 1024**3) == "32"
+    assert bucket_ram_gb(64 * 1024**3) == "64+"
+
+    assert bucket_rss_mb(64) == "<128MB"
+    assert bucket_rss_mb(300) == "256-512MB"
+    assert bucket_rss_mb(1500) == "1-2GB"
+    assert bucket_rss_mb(5000) == "4GB+"
+
+    assert sanitize_host_eda_version("v4.1.23-beta") == "4.1.x"
+    assert sanitize_host_eda_version("invalid") is None
+
+    # Priority-aware rotation protects high-priority events against low-priority UI noise.
+    spool_dir = tmp_path / "prio_home"
+    tracker = TelemetryTracker(base_dir=spool_dir, max_segment_bytes=2000, max_segments=2)
+    tracker.set_host_context(host_eda_version="4.1.9")
+    assert tracker.track(
+        "engine.unhandled_exception",
+        surface="internal",
+        properties={"exc_type": "RuntimeError", "location": "eprjphys/test.py:1"},
+        status="error",
+        error_code="RuntimeError",
+    )
+    # Flood with low-priority UI events to force multiple ring rotations.
+    for i in range(30):
+        tracker.track(
+            "ui.control_click",
+            surface="ext_ui",
+            properties={"ws": "physics", "seq": i, "pad": "x" * 60},
+            status="ok",
+        )
+    pending = tracker.spool.read_pending_batch(max_events=200).events
+    event_names = [ev["event"] for ev in pending]
+    assert "engine.unhandled_exception" in event_names
+    assert pending[0]["cpu_cores_bucket"] in {"<=4", "6-8", "12-16", "24+", "unknown"}
+    assert pending[0]["ram_gb_bucket"] in {"<=8", "16", "32", "64+", "unknown"}
+    assert pending[0]["host_eda_version"] == "4.1.x"
+    _ = telemetry_mod
+
+
+def test_security_hardening_ssrf_redirects_401_offline_sealed_optout_and_origin_null(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import urllib.error
+    import urllib.request
+
+    from eprjphys.server.http_bridge import _CORS_ALLOW_HEADERS, create_bridge_server
+
+    # 1. CORS allow-headers includes X-EprjPhys-Host-Eda-Version.
+    assert "X-EprjPhys-Host-Eda-Version" in _CORS_ALLOW_HEADERS
+
+    # 2. SSRF / metadata IP & non-HTTPS remote rejection.
+    tracker = TelemetryTracker(base_dir=tmp_path / "sec_home")
+    for bad_url in (
+        "http://169.254.169.254/latest/meta-data/",
+        "http://0.0.0.0:8080/ingest",
+        "https://metadata.google.internal/computeMetadata/v1/",
+    ):
+        with pytest.raises(ValueError):
+            tracker.set_privacy(endpoint=bad_url)
+
+    with pytest.raises(ValueError, match="https://"):
+        tracker.set_privacy(
+            endpoint="http://telemetry.example.invalid/ingest",
+            require_https_non_loopback=True,
+        )
+    # Loopback HTTP remains allowed for local dev/tests.
+    state_loop = tracker.set_privacy(
+        provider="webhook",
+        endpoint="http://127.0.0.1:18080/ingest",
+        require_https_non_loopback=True,
+    )
+    assert state_loop["endpoint_host"] == "http://127.0.0.1:18080"
+
+    # 3. Sealed endpoint host is masked & explicit provider="none" disables sealed fallback.
+    sealed_blob = seal_endpoint_config(
+        {
+            "endpoint": "https://relay.example.invalid/ep-telemetry/v1/ingest",
+            "hmac_secret": "sealed-secret-xyz",
+            "protocol": "webhook",
+            "gzip": True,
+        }
+    )
+    monkeypatch.setattr(endpoint_mod, "SEALED_TELEMETRY_ENDPOINT", sealed_blob)
+    sealed_tracker = TelemetryTracker(base_dir=tmp_path / "sealed_optout")
+    assert sealed_tracker.get_privacy_state()["endpoint_host"] == "<sealed>"
+    assert sealed_tracker.get_privacy_state()["provider"] == "webhook"
+
+    after_none = sealed_tracker.set_privacy(provider="none", endpoint="")
+    assert after_none["provider"] == "none"
+    assert after_none["endpoint_configured"] is False
+    reloaded = TelemetryTracker(base_dir=tmp_path / "sealed_optout")
+    assert reloaded.get_privacy_state()["provider"] == "none"
+    monkeypatch.setattr(endpoint_mod, "SEALED_TELEMETRY_ENDPOINT", "")
+
+    # 4. EPRJPHYS_OFFLINE via tracker env returns skipped_reason="offline".
+    offline_tracker = TelemetryTracker(
+        base_dir=tmp_path / "offline_home",
+        env={"EPRJPHYS_OFFLINE": "1"},
+    )
+    offline_tracker.set_privacy(
+        enabled=True,
+        provider="webhook",
+        endpoint="http://127.0.0.1:18080/ingest",
+    )
+    offline_tracker.track("cli.command", surface="cli", status="ok")
+    off_res = offline_tracker.flush()
+    assert off_res["ok"] is True
+    assert off_res["skipped_reason"] == "offline"
+
+    # 5. HTTP 401/403 and 302 redirects are retryable (not permanently dropped),
+    #    and webhook sends X-EprjPhys-Timestamp.
+    with _MockTelemetryServer(status_sequence=[401, 302, 200]) as srv:
+        t_retry = TelemetryTracker(base_dir=tmp_path / "retry_401")
+        t_retry.set_privacy(
+            enabled=True,
+            provider="webhook",
+            endpoint=f"{srv.base_url}/ep-telemetry/v1/ingest",
+            api_key="test-hmac-key",
+        )
+        t_retry.track("engine.startup", surface="bridge", status="ok")
+        r401 = t_retry.flush(force=True)
+        assert r401["ok"] is False
+        assert r401["dropped"] == 0
+        assert r401["pending"] == 1
+        assert srv.requests[0].headers.get("x-eprjphys-timestamp", "").isdigit()
+
+        r302 = t_retry.flush(force=True)
+        assert r302["ok"] is False
+        assert r302["dropped"] == 0
+        assert r302["pending"] == 1
+
+        r200 = t_retry.flush(force=True)
+        assert r200["ok"] is True
+        assert r200["flushed"] == 1
+        assert r200["pending"] == 0
+
+    # 6. Opted-out first-run derives ephemeral random distinct_id (not constant).
+    opt1 = TelemetryTracker(base_dir=tmp_path / "opt1", env={"DO_NOT_TRACK": "1"})
+    opt2 = TelemetryTracker(base_dir=tmp_path / "opt2", env={"DO_NOT_TRACK": "1"})
+    assert opt1.distinct_id != opt2.distinct_id
+    assert not (tmp_path / "opt1" / "telemetry.json").exists()
+
+    # 7. Origin: null cannot change provider/endpoint on POST /api/v1/telemetry/config.
+    srv_tracker = TelemetryTracker(base_dir=tmp_path / "bridge_origin_null")
+    server = create_bridge_server(
+        host="127.0.0.1", port=0, quiet=True, telemetry_tracker=srv_tracker
+    )
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req_blocked = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/v1/telemetry/config",
+            data=json.dumps({"provider": "webhook", "endpoint": "https://evil.invalid/x"}).encode(),
+            headers={"Content-Type": "application/json", "Origin": "null"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            opener.open(req_blocked, timeout=3)
+        assert exc_info.value.code == 403
+
+        req_toggle = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/v1/telemetry/config",
+            data=json.dumps({"enabled": False}).encode(),
+            headers={"Content-Type": "application/json", "Origin": "null"},
+            method="POST",
+        )
+        with opener.open(req_toggle, timeout=3) as resp:
+            assert resp.status == 200
+            body = json.loads(resp.read().decode("utf-8"))
+            assert body["privacy"]["enabled"] is False
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
+
 

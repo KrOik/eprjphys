@@ -101,7 +101,7 @@
 
     function riskBadge(sev) {
       const s = String(sev || 'low').toLowerCase();
-      if (s === 'critical') return '<span class="badge err">高危</span>';
+      if (s === 'critical') return '<span class="badge err">高风险</span>';
       if (s === 'high') return '<span class="badge warn">高</span>';
       if (s === 'medium') return '<span class="badge info">中</span>';
       return '<span class="badge skipped">低</span>';
@@ -814,7 +814,7 @@
       });
       const sevs = [
         { k: 'all', l: '全部' },
-        { k: 'critical', l: '高危' },
+        { k: 'critical', l: '高风险' },
         { k: 'high', l: '高' },
         { k: 'medium', l: '中' },
         { k: 'low', l: '低' },
@@ -1146,7 +1146,11 @@
               '</div>' +
             '</div>' +
             '<div class="ws-rev-group">' +
-              '<button type="button" class="btn btn-xs" id="wsRevFit">适配</button>' +
+              '<label class="ws-rev-chk" title="小于此位移阈值的元件坐标微调将被忽略">' +
+                '<span>位移忽略容差 (mm)</span>' +
+                '<input type="number" id="wsRevMoveTol" class="jlc-rules-cell-input" style="width:62px;" step="0.01" min="0" max="5" value="' + escapeHtml(String(state.vcs.moveToleranceMm != null ? state.vcs.moveToleranceMm : 0.05)) + '" />' +
+              '</label>' +
+              '<button type="button" class="btn btn-xs" id="wsRevFit">适配视图</button>' +
               '<button type="button" class="btn btn-xs' + (state.vcs.diffOnly ? ' active' : '') + '" id="wsRevDiffOnly">仅变更</button>' +
               '<button type="button" class="btn btn-xs' + (revUi.showLabels ? ' active' : '') + '" id="wsRevLabels">位号</button>' +
             '</div>' +
@@ -1256,6 +1260,18 @@
         });
       }
 
+      const moveTolInp = panel.querySelector('#wsRevMoveTol');
+      if (moveTolInp) {
+        moveTolInp.addEventListener('change', () => {
+          const v = parseFloat(moveTolInp.value);
+          if (Number.isFinite(v) && v >= 0) {
+            state.vcs.moveToleranceMm = v;
+            if (state.vcs.diffData && !state.vcs.diffBusy) {
+              runReviewDiff();
+            }
+          }
+        });
+      }
       const fitBtn = panel.querySelector('#wsRevFit');
       if (fitBtn) {
         fitBtn.addEventListener('click', () => {
@@ -1499,6 +1515,14 @@
         Router.updateBadges();
       }
     });
+
+    if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.registerHandler === 'function') {
+      EpConfigBus.registerHandler('review', ['design_rules', 'layout_limits', 'power_intent', 'vcs_diff'], () => {
+        if (state.vcs.diffData && !state.vcs.diffBusy) {
+          runReviewDiff();
+        }
+      });
+    }
 
     Router.register('review', {
       title: '设计审查',

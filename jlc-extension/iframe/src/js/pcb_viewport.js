@@ -101,7 +101,7 @@
     return state.pcbSceneToken === boardSceneKey(state.boardToken) ? state.pcbScene : null;
   }
 
-  function renderPcbViewport(canvas, { layer, plot, theme, highlights, target }) {
+  function renderPcbViewport(canvas, { layer, plot, theme, highlights, target, viewOptions }) {
     const rect = canvas.parentElement.getBoundingClientRect();
     if (rect.width < 10 || rect.height < 10) return null;
     const engine = getPcbCanvasEngine();
@@ -114,7 +114,13 @@
     const hm = plot && plot.hm;
     const board = scene || (hm ? gridScene : null);
     if (engine.getScene() !== board) engine.setScene(board);
-    engine.setActiveLayer(layer || (hm && hm.layer) || null);
+    const resolvedLayer = layer
+      || (hm && hm.layer)
+      || engine.activeLayer
+      || (scene && Array.isArray(scene.layers) && scene.layers[0] && scene.layers[0].name)
+      || null;
+    engine.setActiveLayer(resolvedLayer);
+    engine.setViewOptions(viewOptions || null);
     engine.setHeatmapOverlay(plot);
     engine.setHighlights(highlights || {});
     engine.setActiveTarget(target || null);
@@ -123,7 +129,7 @@
     return { engine, canvas, hm, fieldArr: plot && plot.fieldArr, unit: plot ? plot.unit : '' };
   }
 
-  function samplePcbViewport(pr, ev) {
+  function samplePcbViewport(pr, ev, opts) {
     if (!pr) return null;
     const rect = pr.canvas.getBoundingClientRect();
     const px = ev.clientX - rect.left, py = ev.clientY - rect.top;
@@ -136,16 +142,20 @@
       const y = (yMm - oy) / (hm.dy_mm || hm.dx_mm);
       const mask = engine.getCopperMask();
       const dpr = engine.viewport.dpr;
-      const pixel = mask && (Math.floor(py * dpr) * mask.width + Math.floor(px * dpr));
-      const onCopper = mask ? engine.copperPixels()[4 * pixel + 3] > 100
+      const mx = Math.floor(px * dpr), my = Math.floor(py * dpr);
+      const inMask = Boolean(mask && mx >= 0 && my >= 0 && mx < mask.width && my < mask.height);
+      const pixel = inMask ? (my * mask.width + mx) : -1;
+      const onCopper = mask
+        ? (inMask && engine.copperPixels()[4 * pixel + 3] > 100)
         : Number.isFinite(fieldArr[Math.floor(y) * hm.nx + Math.floor(x)]);
       if (onCopper && x >= 0 && y >= 0 && x < hm.nx && y < hm.ny) {
         const v = PcbCanvasEngine.sampleScalar(fieldArr, hm.nx, hm.ny, x - 0.5, y - 0.5);
         if (Number.isFinite(v)) val = v;
       }
     }
+    const wantHit = !opts || opts.hitTest !== false;
     return {
       px, py, xMm, yMm, xMil: xMm * MIL_PER_MM, yMil: yMm * MIL_PER_MM,
-      val, unit, feature: engine.hitTestFeature(px, py),
+      val, unit, feature: wantHit ? engine.hitTestFeature(px, py) : null,
     };
   }

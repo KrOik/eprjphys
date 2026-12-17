@@ -34,12 +34,15 @@ from shapely.geometry import LineString, Point, Polygon
 
 from eprjphys.core.ir import BoardGeometry, StackupLayer, TraceSegment
 from eprjphys.core.net_classification import (
+    is_gpio_pin_segment,
     is_ground_like_net,
     is_non_high_speed_net,
     is_power_or_supply_net,
     is_unassigned_net_name,
+    split_compound_net_segments,
     summarize_unassigned_copper,
 )
+from eprjphys.core.ota_registry import get_ota_compiled
 from eprjphys.core.payload import (
     PREC_MM,
     PREC_RATIO,
@@ -47,6 +50,7 @@ from eprjphys.core.payload import (
     quantize_float,
     truncate_top_n,
 )
+from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.solvers.return_path import is_high_speed_net
 
 SPEED_OF_LIGHT_M_S: float = 299_792_458.0
@@ -116,19 +120,19 @@ _DIFF_FAMILIES: tuple[tuple[str, re.Pattern[str], str, str], ...] = (
     ),
 )
 
-_USB_TOKEN_RE = re.compile(r"USB|SSTX|SSRX|OTG|HSDP|HSDM|(?:^|[_\-.])UD(?:[PMN+\-]|_[PN])", re.I)
+_USB_TOKEN_RE = re.compile(r"USB|SSTX|SSRX|OTG|HSDP|HSDM|(?:^|[_\-./])UD(?:[PMN+\-]|_[PN])", re.I)
 _HUNDRED_OHM_TOKEN_RE = re.compile(
     r"ETH|RJ45|SATA|RGMII|SGMII|HDMI|PCIE|MIPI|LVDS|CSI|DSI|DDR|SERDES", re.I
 )
 # Bare USB 2.0 data pair names: "D" (from D+/D-), "DP/DM", "DP/DN", "D_P/D_N", "<prefix>_D".
 _USB_DATA_PAIR_RE = re.compile(
-    r"^(?:.*[_\-.])?U?D\d*$|^U?D[P+]/U?D[MN\-]$|^U?D_P/U?D_N$",
+    r"^(?:.*[_\-./])?U?D\d*$|^U?D[P+]/U?D[MN\-]$|^U?D_P/U?D_N$",
     re.I,
 )
-_USB_DP_SUFFIX_RE = re.compile(r"(?:^|[_\-.\d])U?D(?:_?P|_?PLUS|_?POS)\d*$", re.I)
-_USB_DM_SUFFIX_RE = re.compile(r"(?:^|[_\-.\d])U?D(?:_?[MN]|_?MINUS|_?NEG)\d*$", re.I)
-_USB_DPLUS_SUFFIX_RE = re.compile(r"(?:^|[_\-.\d])U?D\+(?:[_\-.]?\d+)?$", re.I)
-_USB_DMINUS_SUFFIX_RE = re.compile(r"(?:^|[_\-.\d])U?D-(?:[_\-.]?\d+)?$", re.I)
+_USB_DP_SUFFIX_RE = re.compile(r"(?:^|[_\-./\d])U?D(?:_?P|_?PLUS|_?POS)\d*$", re.I)
+_USB_DM_SUFFIX_RE = re.compile(r"(?:^|[_\-./\d])U?D(?:_?[MN]|_?MINUS|_?NEG)\d*$", re.I)
+_USB_DPLUS_SUFFIX_RE = re.compile(r"(?:^|[_\-./\d])U?D\+(?:[_\-.]?\d+)?$", re.I)
+_USB_DMINUS_SUFFIX_RE = re.compile(r"(?:^|[_\-./\d])U?D-(?:[_\-.]?\d+)?$", re.I)
 
 # Component/footprint topology hints for non-regex differential pair & target-Z inference.
 _USB_COMPONENT_RE = re.compile(
@@ -145,6 +149,32 @@ _TYPEC_AUX_NET_RE = re.compile(
     r"(?:^|[_\-.])(?:CC[12]|SBU[12]|VBUS|ID|SHIELD|SHELL)(?:$|[_\-.\d])",
     re.I,
 )
+
+
+def _effective_diff_families() -> tuple[tuple[str, re.Pattern[str], str, str], ...]:
+    extra = get_ota_compiled("interfaces_and_nets").get("diff_families")
+    return (*extra, *_DIFF_FAMILIES) if extra else _DIFF_FAMILIES
+
+
+def _matches_usb_component(desc: str) -> bool:
+    if _USB_COMPONENT_RE.search(desc):
+        return True
+    extra = get_ota_compiled("interfaces_and_nets").get("usb_component_patterns", ())
+    return any(p.search(desc) for p in extra)
+
+
+def _matches_typec_component(desc: str) -> bool:
+    if _TYPEC_COMPONENT_RE.search(desc):
+        return True
+    extra = get_ota_compiled("interfaces_and_nets").get("typec_component_patterns", ())
+    return any(p.search(desc) for p in extra)
+
+
+def _matches_hundred_ohm_component(desc: str) -> bool:
+    if _HUNDRED_OHM_COMPONENT_RE.search(desc):
+        return True
+    extra = get_ota_compiled("interfaces_and_nets").get("hundred_ohm_component_patterns", ())
+    return any(p.search(desc) for p in extra)
 
 
 # ---------------------------------------------------------------------------
@@ -1354,8 +1384,9 @@ def detect_differential_pairs(
     )
     used: set[str] = set()
     pairs: list[tuple[str, str, str]] = []
+    diff_families = _effective_diff_families()
 
-    for family, pattern, pos_tok, neg_tok in _DIFF_FAMILIES:
+    for family, pattern, pos_tok, neg_tok in diff_families:
         groups: dict[tuple[str, str], dict[str, list[tuple[str, str]]]] = {}
         for net in names:
             if net in used:
@@ -1387,6 +1418,54 @@ def detect_differential_pairs(
             pair_name = pretty.rstrip("_-. ") or f"{pos_net}/{neg_net}"
             used.update((pos_net, neg_net))
             pairs.append((pair_name, pos_net, neg_net))
+
+    # Second pass: pin-mux compound net names whose MCU pin prefix differs
+    # (e.g. ``PB11/UD+`` paired with ``PB10/UD-``).
+    compound_remaining = [
+        n for n in names if n not in used and len(split_compound_net_segments(n)) > 1
+    ]
+    if len(compound_remaining) >= 2:
+        for family, pattern, pos_tok, neg_tok in diff_families:
+            seg_groups: dict[tuple[str, str], dict[str, list[tuple[str, str]]]] = {}
+            for net in compound_remaining:
+                if net in used:
+                    continue
+                for seg in split_compound_net_segments(net):
+                    if is_gpio_pin_segment(seg):
+                        continue
+                    m = pattern.match(seg)
+                    if m is None:
+                        continue
+                    pol = m.group("pol").upper()
+                    if pol not in (pos_tok, neg_tok):
+                        continue
+                    pre_txt = m.group("pre")
+                    if is_gpio_pin_segment(pre_txt):
+                        continue
+                    key = (pre_txt.upper(), m.group("suf"))
+                    side = "pos" if pol == pos_tok else "neg"
+                    pretty = (pre_txt + m.group("suf")) if family == "pm_sign" else ""
+                    if not pretty:
+                        base = pre_txt
+                        if family == "dp_dm" or (family == "p_n" and base.upper().endswith("_D")):
+                            base = base[:-1]
+                        pretty = base.rstrip("_-. ") + m.group("suf")
+                    seg_groups.setdefault(key, {"pos": [], "neg": []})[side].append((net, pretty))
+                    break
+
+            for key in sorted(seg_groups):
+                sides = seg_groups[key]
+                pos_list = [item for item in sorted(sides["pos"]) if item[0] not in used]
+                neg_list = [item for item in sorted(sides["neg"]) if item[0] not in used]
+                if not pos_list or not neg_list:
+                    continue
+                pos_net, pretty = pos_list[0]
+                neg_net = neg_list[0][0]
+                if pos_net == neg_net:
+                    continue
+                pair_name = pretty.rstrip("_-. ") or f"{pos_net}/{neg_net}"
+                used.update((pos_net, neg_net))
+                pairs.append((pair_name, pos_net, neg_net))
 
     pairs.sort(key=lambda item: (item[0].upper(), item[1], item[2]))
     return pairs
@@ -1503,7 +1582,7 @@ def detect_topology_diff_pairs(
     # 1. USB Type-C pinout direct detection (A6/B6 = D+, A7/B7 = D-)
     for refdes in sorted(pads_by_ref):
         comp = comp_by_ref.get(refdes)
-        if comp is None or not _TYPEC_COMPONENT_RE.search(_component_model_descriptor(comp)):
+        if comp is None or not _matches_typec_component(_component_model_descriptor(comp)):
             continue
         dp_nets = sorted(
             {
@@ -1536,9 +1615,9 @@ def detect_topology_diff_pairs(
         if comp is None:
             continue
         desc = _component_model_descriptor(comp)
-        hundred = bool(_HUNDRED_OHM_COMPONENT_RE.search(desc))
+        hundred = _matches_hundred_ohm_component(desc)
         usb_ref = _usb_ref_hint(refdes, pads_by_ref[refdes])
-        is_usb_comp = not hundred and (bool(_USB_COMPONENT_RE.search(desc)) or usb_ref)
+        is_usb_comp = not hundred and (_matches_usb_component(desc) or usb_ref)
         is_hs_comp = is_usb_comp or hundred
         if not is_hs_comp:
             continue
@@ -1575,6 +1654,7 @@ def infer_target_diff_impedance_ohm(
     neg_net: str = "",
     *,
     board: BoardGeometry | None = None,
+    default_ohm: float = 100.0,
 ) -> float:
     """90 ohm for USB data pairs, 100 ohm for ETH/HDMI/PCIe/MIPI/LVDS/DDR/SerDes & default.
 
@@ -1597,9 +1677,9 @@ def infer_target_diff_impedance_ohm(
         shared = _shared_components_for_pair(board, pos, neg)
         if shared:
             descs = [_component_model_descriptor(c) for c in shared]
-            if any(_HUNDRED_OHM_COMPONENT_RE.search(d) for d in descs):
+            if any(_matches_hundred_ohm_component(d) for d in descs):
                 return 100.0
-            usb_model = any(_USB_COMPONENT_RE.search(d) for d in descs)
+            usb_model = any(_matches_usb_component(d) for d in descs)
             usb_hint = any(
                 _usb_ref_hint(c.refdes, (p for p in board.pads if p.refdes == c.refdes))
                 for c in shared
@@ -1626,7 +1706,7 @@ def infer_target_diff_impedance_ohm(
             return 90.0
     elif neg and (_USB_DM_SUFFIX_RE.search(neg) or _USB_DMINUS_SUFFIX_RE.search(neg)):
         return 90.0
-    return 100.0
+    return float(default_ohm)
 
 
 # ---------------------------------------------------------------------------
@@ -1910,7 +1990,11 @@ class _ScanContext:
                 cache_size=0,
             )
             return
-        max_workers = min(len(pending), os.cpu_count() or 4, 12)
+        budget = current_performance_budget()
+        if budget is not None:
+            max_workers = min(len(pending), max(1, budget.cpu_threads))
+        else:
+            max_workers = min(len(pending), os.cpu_count() or 4, 12)
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
             results = list(
                 pool.map(
@@ -2237,14 +2321,22 @@ def _build_diff_check(
     tolerance_pct: float,
     max_skew_ps: float,
     min_coupled_ratio: float,
+    dp_target_ohm: float | None = None,
+    dp_override_protocol: bool = False,
 ) -> tuple[DiffPairCheck, float]:
-    target = infer_target_diff_impedance_ohm(
-        pair_name, pos.net, neg.net, board=ctx.board
-    )
-
-    cls = ctx.board.net_class(pos.net) or ctx.board.net_class(neg.net)
-    if cls and cls.target_zdiff_ohm:
-        target = cls.target_zdiff_ohm
+    if dp_override_protocol and dp_target_ohm is not None:
+        target = float(dp_target_ohm)
+    else:
+        target = infer_target_diff_impedance_ohm(
+            pair_name,
+            pos.net,
+            neg.net,
+            board=ctx.board,
+            default_ohm=float(dp_target_ohm) if dp_target_ohm is not None else 100.0,
+        )
+        cls = ctx.board.net_class(pos.net) or ctx.board.net_class(neg.net)
+        if cls and cls.target_zdiff_ohm:
+            target = cls.target_zdiff_ohm
     # Layer where the pair runs together the longest.
     shared_layers = sorted(set(pos.layer_lengths) & set(neg.layer_lengths))
     if shared_layers:
@@ -2506,6 +2598,8 @@ def scan_board_impedance(
     nets: Sequence[str] | None = None,
     default_er: float = 4.2,
     se_target_ohm: float = 50.0,
+    dp_target_ohm: float | None = None,
+    dp_override_protocol: bool = False,
     tolerance_pct: float = 10.0,
     max_skew_ps: float = 15.0,
     top_n: int = 20,
@@ -2528,6 +2622,8 @@ def scan_board_impedance(
     """
     if se_target_ohm <= 0.0 or tolerance_pct <= 0.0 or max_skew_ps < 0.0:
         raise ValueError("se_target_ohm/tolerance_pct must be positive, max_skew_ps >= 0.")
+    if dp_target_ohm is not None and dp_target_ohm <= 0.0:
+        raise ValueError("dp_target_ohm must be positive.")
 
     working_board, active_preset_id, sm_er, sm_c1, sm_c2, sm_c3 = _prepare_board_for_scan(
         board,
@@ -2658,6 +2754,8 @@ def scan_board_impedance(
                 tolerance_pct=tolerance_pct,
                 max_skew_ps=max_skew_ps,
                 min_coupled_ratio=min_coupled_ratio,
+                dp_target_ohm=dp_target_ohm,
+                dp_override_protocol=dp_override_protocol,
             )
         )
 

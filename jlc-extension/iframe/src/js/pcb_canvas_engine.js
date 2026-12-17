@@ -72,24 +72,25 @@
         pad: 'rgba(' + padBase[0] + ', ' + padBase[1] + ', ' + padBase[2] + ', 0.95)',
         padHi: 'rgba(' + hi[0] + ', ' + hi[1] + ', ' + hi[2] + ', 0.98)',
         padDim: 'rgba(' + padMuted[0] + ', ' + padMuted[1] + ', ' + padMuted[2] + ', 0.84)',
-        courtyard: 'rgba(' + cy[0] + ', ' + cy[1] + ', ' + cy[2] + ', 0.44)',
+        courtyard: 'rgba(' + cy[0] + ', ' + cy[1] + ', ' + cy[2] + ', 0.54)',
       };
     }
 
     const SUBSTRATE_STYLE = {
-      bg: 'rgb(18, 21, 26)',
-      grid: 'rgba(255, 255, 255, 0.045)',
-      fr4Fill: 'rgb(20, 48, 36)',
-      fr4Edge: 'rgb(112, 196, 146)',
-      cutoutEdge: 'rgb(92, 148, 118)',
-      viaRing: 'rgb(214, 184, 108)',
-      viaRingDim: 'rgba(156, 138, 86, 0.35)',
-      viaDrill: 'rgb(14, 18, 22)',
-      padDrill: 'rgb(14, 18, 22)',
+      bg: 'rgb(62, 69, 80)',
+      grid: 'rgba(255, 255, 255, 0.09)',
+      fr4Fill: 'rgb(54, 86, 74)',
+      fr4OverlayFill: 'rgb(74, 84, 94)',
+      fr4Edge: 'rgb(134, 214, 168)',
+      cutoutEdge: 'rgb(112, 174, 142)',
+      viaRing: 'rgb(224, 194, 116)',
+      viaRingDim: 'rgba(176, 156, 104, 0.45)',
+      viaDrill: 'rgb(40, 46, 54)',
+      padDrill: 'rgb(40, 46, 54)',
       multiPad: 'rgba(196, 202, 210, 0.94)',
       multiPadDim: 'rgba(166, 172, 182, 0.82)',
       netHiRim: 'rgba(255, 255, 255, 0.82)',
-      refText: 'rgba(226, 234, 242, 0.78)',
+      refText: 'rgba(242, 246, 252, 0.90)',
       copperHi: 'rgb(0, 229, 255)',
       copperHiFill: 'rgba(0, 229, 255, 0.32)',
       copperHiGlow: 'rgba(0, 229, 255, 0.24)',
@@ -104,12 +105,60 @@
       modFocus: 'rgb(0, 229, 255)',
       modWarn: 'rgb(250, 173, 20)',
       modErr: 'rgb(255, 77, 79)',
-      badgeBgDark: 'rgba(22, 26, 32, 0.88)',
+      badgeBgDark: 'rgba(28, 33, 42, 0.90)',
       badgeBgApplied: 'rgba(28, 82, 20, 0.92)',
       badgeBgChecked: 'rgba(10, 102, 204, 0.92)',
       white: 'rgb(255, 255, 255)',
       blackOverlay: 'rgba(0, 0, 0, 0.72)',
     };
+
+    // High-contrast lifted sequential colormap for physics scalar overlays (voltage drop,
+    // current density, temperature). Matches .legend-grad in ws_physics.css exactly so low
+    // values remain clearly visible in cobalt/indigo instead of vanishing into dark purple/black.
+    const PHYSICS_HEAT_STOPS = [
+      [68, 104, 214],
+      [98, 88, 216],
+      [134, 72, 206],
+      [168, 62, 180],
+      [198, 62, 142],
+      [224, 78, 102],
+      [242, 112, 64],
+      [250, 168, 48],
+      [254, 244, 152],
+    ];
+    const PHYSICS_SCALAR_MODES = new Set(['drop_mv', 'j_a_mm2', 'temp_c']);
+
+    function samplePhysicsHeatRamp(norm) {
+      const t = Math.max(0, Math.min(1, Number.isFinite(norm) ? norm : 0));
+      const scaled = t * (PHYSICS_HEAT_STOPS.length - 1);
+      const idx = Math.min(PHYSICS_HEAT_STOPS.length - 2, Math.floor(scaled));
+      const u = scaled - idx;
+      const c0 = PHYSICS_HEAT_STOPS[idx];
+      const c1 = PHYSICS_HEAT_STOPS[idx + 1];
+      return [
+        Math.round(c0[0] + (c1[0] - c0[0]) * u),
+        Math.round(c0[1] + (c1[1] - c0[1]) * u),
+        Math.round(c0[2] + (c1[2] - c0[2]) * u),
+      ];
+    }
+
+    function resolveCanvasBackdrop(themeBg) {
+      if (!themeBg) return SUBSTRATE_STYLE.bg;
+      const rgb = parseAnyRgb(themeBg);
+      if (rgb && (rgb[0] + rgb[1] + rgb[2]) / 3 < 42) {
+        return SUBSTRATE_STYLE.bg;
+      }
+      return themeBg;
+    }
+
+    function resolveCanvasGrid(themeGrid) {
+      if (!themeGrid) return SUBSTRATE_STYLE.grid;
+      const rgb = parseAnyRgb(themeGrid);
+      if (rgb && (rgb[0] + rgb[1] + rgb[2]) / 3 < 56) {
+        return SUBSTRATE_STYLE.grid;
+      }
+      return themeGrid;
+    }
 
     function classifyLayerKind(layerName) {
       const low = String(layerName || '').trim().toLowerCase();
@@ -123,10 +172,12 @@
       return 'inner';
     }
 
-    function layerMatches(itemLayer, activeLayer) {
-      if (!activeLayer || !itemLayer) return true;
+    function layerMatches(itemLayer, activeLayer, fallbackLayer) {
+      if (!itemLayer) return true;
+      const eff = activeLayer || fallbackLayer || null;
+      if (!eff) return true;
       const a = String(itemLayer).trim().toLowerCase();
-      const b = String(activeLayer).trim().toLowerCase();
+      const b = String(eff).trim().toLowerCase();
       if (a === b) return true;
       const ac = a.replace(/[\s_-]+/g, '');
       const bc = b.replace(/[\s_-]+/g, '');
@@ -135,6 +186,49 @@
       const ak = classifyLayerKind(a);
       const bk = classifyLayerKind(b);
       return ak === bk && (ak === 'top' || ak === 'bottom');
+    }
+
+    function normalizeViewOptions(opts) {
+      const src = opts && typeof opts === 'object' ? opts : null;
+      const profile = src && src.profile === 'gnd_field' ? 'gnd_field' : 'standard';
+      const focusNet = src && src.focusNet ? String(src.focusNet).trim() : '';
+      const showReferenceTraces = Boolean(src && src.showReferenceTraces);
+      const showComponentOutlines = Boolean(src && src.showComponentOutlines);
+      const suppressBaseVias = Boolean(src && src.suppressBaseVias);
+      let focusComponentRefs = null;
+      let focusRefSet = null;
+      let focusRefUpperSet = null;
+      if (src && src.focusComponentRefs != null) {
+        const rawList = Array.isArray(src.focusComponentRefs)
+          ? src.focusComponentRefs
+          : (src.focusComponentRefs instanceof Set ? Array.from(src.focusComponentRefs) : []);
+        const cleaned = Array.from(
+          new Set(rawList.map((r) => String(r || '').trim()).filter(Boolean)),
+        ).sort();
+        focusComponentRefs = cleaned;
+        focusRefSet = new Set(cleaned);
+        focusRefUpperSet = new Set(cleaned.map((r) => r.toUpperCase()));
+      }
+      const _key = [
+        profile,
+        focusNet,
+        showReferenceTraces ? '1' : '0',
+        showComponentOutlines ? '1' : '0',
+        suppressBaseVias ? '1' : '0',
+        focusComponentRefs ? focusComponentRefs.join(',') : '',
+      ].join('|');
+      return {
+        profile,
+        focusNet,
+        focusNetUpper: focusNet.toUpperCase(),
+        showReferenceTraces,
+        showComponentOutlines,
+        focusComponentRefs,
+        focusRefSet,
+        focusRefUpperSet,
+        suppressBaseVias,
+        _key,
+      };
     }
 
     function finiteOr(v, fb) {
@@ -244,14 +338,19 @@
     }
 
     // Marching squares in cell-centre coordinates, using the bilinear saddle
-    // determinant for ambiguous cases. A contour never bridges a missing corner.
-    function isoSegments(values, nx, ny, level) {
-      const lines = [];
+    // determinant for ambiguous cases. A contour never bridges a missing corner,
+    // skips negligible-gradient cells, and prunes tiny isolated pad-edge stubs.
+    function isoSegments(values, nx, ny, level, minGrad) {
+      const raw = [];
+      const gradFloor = Number.isFinite(minGrad) && minGrad > 0 ? minGrad : 0;
       for (let y = 0; y < ny - 1; y++) {
         for (let x = 0; x < nx - 1; x++) {
           const i = y * nx + x;
           const a = values[i], b = values[i + 1], c = values[i + nx + 1], d = values[i + nx];
           if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c) || !Number.isFinite(d)) continue;
+          const lo = Math.min(a, b, c, d);
+          const hi = Math.max(a, b, c, d);
+          if (level < lo || level > hi || (hi - lo) <= gradFloor) continue;
           const edges = [];
           if ((a >= level) !== (b >= level)) edges.push([x + (level - a) / (b - a), y]);
           if ((b >= level) !== (c >= level)) edges.push([x + 1, y + (level - b) / (c - b)]);
@@ -260,7 +359,64 @@
           if (edges.length === 4 && (a - level) * (c - level) < (b - level) * (d - level)) {
             edges.push(edges.shift());
           }
-          for (let j = 0; j < edges.length; j += 2) lines.push(...edges[j], ...edges[j + 1]);
+          for (let j = 0; j < edges.length; j += 2) {
+            const p0 = edges[j], p1 = edges[j + 1];
+            const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+            if (len > 1e-4) raw.push([p0[0], p0[1], p1[0], p1[1], len]);
+          }
+        }
+      }
+      if (raw.length === 0) return [];
+      if (nx <= 4 || ny <= 4 || !(gradFloor > 0)) {
+        const direct = [];
+        for (let i = 0; i < raw.length; i++) {
+          const s = raw[i];
+          direct.push(s[0], s[1], s[2], s[3]);
+        }
+        return direct;
+      }
+
+      // Group connected segments into chains and prune tiny isolated 1-2 segment noise fragments
+      const keyOf = (px, py) => Math.round(px * 512) + ',' + Math.round(py * 512);
+      const adj = new Map();
+      const addAdj = (k, idx) => {
+        let bucket = adj.get(k);
+        if (!bucket) { bucket = []; adj.set(k, bucket); }
+        bucket.push(idx);
+      };
+      for (let idx = 0; idx < raw.length; idx++) {
+        addAdj(keyOf(raw[idx][0], raw[idx][1]), idx);
+        addAdj(keyOf(raw[idx][2], raw[idx][3]), idx);
+      }
+
+      const visited = new Uint8Array(raw.length);
+      const lines = [];
+      for (let idx = 0; idx < raw.length; idx++) {
+        if (visited[idx]) continue;
+        const comp = [];
+        const stack = [idx];
+        visited[idx] = 1;
+        let totalLen = 0;
+        while (stack.length) {
+          const cur = stack.pop();
+          const seg = raw[cur];
+          comp.push(cur);
+          totalLen += seg[4];
+          const k0 = keyOf(seg[0], seg[1]);
+          const k1 = keyOf(seg[2], seg[3]);
+          for (const nb of (adj.get(k0) || [])) {
+            if (!visited[nb]) { visited[nb] = 1; stack.push(nb); }
+          }
+          for (const nb of (adj.get(k1) || [])) {
+            if (!visited[nb]) { visited[nb] = 1; stack.push(nb); }
+          }
+        }
+        // Keep meaningful contours (>= 3 segments or total length >= 2.2 grid cells)
+        if (comp.length >= 3 || totalLen >= 2.2) {
+          for (let c = 0; c < comp.length; c++) {
+            const s = raw[comp[c]];
+            lines.push(s[0], s[1], s[2], s[3]);
+          }
         }
       }
       return lines;
@@ -269,10 +425,11 @@
     function drawContours(ctx, hm, values, min, max, left, bottom, width, height) {
       if (!(max > min)) return;
       const sx = width / hm.nx, sy = height / hm.ny;
+      const minGrad = (max - min) * 1e-4;
       ctx.save();
       ctx.beginPath();
       for (let n = 1; n < 8; n++) {
-        const lines = isoSegments(values, hm.nx, hm.ny, levelAt(min, max, hm.logScale, n / 8));
+        const lines = isoSegments(values, hm.nx, hm.ny, levelAt(min, max, hm.logScale, n / 8), minGrad);
         for (let i = 0; i < lines.length; i += 4) {
           ctx.moveTo(left + (lines[i] + 0.5) * sx, bottom - (lines[i + 1] + 0.5) * sy);
           ctx.lineTo(left + (lines[i + 2] + 0.5) * sx, bottom - (lines[i + 3] + 0.5) * sy);
@@ -280,10 +437,10 @@
       }
       ctx.lineJoin = 'round';
       ctx.lineWidth = 2;
-      ctx.strokeStyle = hm.cells ? 'rgba(255,255,255,0.66)' : 'rgba(6,12,25,0.48)';
+      ctx.strokeStyle = hm.cells ? 'rgba(255,255,255,0.66)' : 'rgba(12,18,28,0.58)';
       ctx.stroke();
-      ctx.lineWidth = 0.85;
-      ctx.strokeStyle = hm.cells ? 'rgba(10,29,47,0.74)' : 'rgba(255,255,255,0.92)';
+      ctx.lineWidth = 0.9;
+      ctx.strokeStyle = hm.cells ? 'rgba(10,29,47,0.74)' : 'rgba(255,255,255,0.94)';
       ctx.stroke();
       ctx.restore();
     }
@@ -330,6 +487,11 @@
         this.edaLayerColors = { byName: {}, byId: {} };
         this._layerPaletteCache = new Map();
         this._copperLayerOrder = [];
+        this._layerBuckets = null;
+        this._layerBucketOrder = [];
+        this._bucketStamp = null;
+        this._compByRef = new Map();
+        this.viewOptions = normalizeViewOptions(null);
       }
 
       setLayerColors(colorMap) {
@@ -405,13 +567,14 @@
         this.overlay.offscreen = null;
         this.scene = scene && typeof scene === 'object' ? scene : null;
         this._copperLayerOrder = (this.scene && Array.isArray(this.scene.layers))
-          ? this.scene.layers.map((layer) => layer.name)
+          ? this.scene.layers.map((layer) => layer && layer.name).filter(Boolean)
           : [];
         this._layerPaletteCache.clear();
         this._boardBaseKey = null;
+        this._buildLayerBuckets();
         const o = opts || {};
-        if (this.scene && !this.activeLayer && Array.isArray(this.scene.layers) && this.scene.layers.length > 0) {
-          this.activeLayer = this.scene.layers[0].name || null;
+        if (this.scene && !this.activeLayer && this._copperLayerOrder.length > 0) {
+          this.activeLayer = this._copperLayerOrder[0] || null;
         }
         if (o.fit !== false) {
           this.cam.isFitted = true;
@@ -424,27 +587,310 @@
         return this.scene;
       }
 
+      _effectiveLayer() {
+        return this.activeLayer || (this._copperLayerOrder.length > 0 ? this._copperLayerOrder[0] : null);
+      }
+
+      _matchLayer(itemLayer, activeLayerOverride) {
+        if (!itemLayer) return true;
+        const eff = activeLayerOverride !== undefined && activeLayerOverride !== null && activeLayerOverride !== ''
+          ? activeLayerOverride
+          : this._effectiveLayer();
+        return layerMatches(itemLayer, eff, this._copperLayerOrder[0] || null);
+      }
+
+      setViewOptions(opts) {
+        const next = normalizeViewOptions(opts);
+        if (!this.viewOptions || this.viewOptions._key !== next._key) {
+          this.viewOptions = next;
+          this._boardBaseKey = null;
+        }
+        return this;
+      }
+
+      getViewOptions() {
+        const vo = this.viewOptions || normalizeViewOptions(null);
+        return {
+          profile: vo.profile,
+          focusNet: vo.focusNet,
+          showReferenceTraces: vo.showReferenceTraces,
+          showComponentOutlines: vo.showComponentOutlines,
+          focusComponentRefs: vo.focusComponentRefs ? vo.focusComponentRefs.slice() : null,
+          suppressBaseVias: vo.suppressBaseVias,
+        };
+      }
+
+      _matchesFocusNet(itemNet) {
+        const vo = this.viewOptions;
+        const targetUpper = (vo && vo.focusNetUpper) || 'GND';
+        if (!itemNet) return false;
+        if (vo && vo.focusNet && itemNet === vo.focusNet) return true;
+        return String(itemNet).trim().toUpperCase() === targetUpper;
+      }
+
+      _isFocusComponentRef(ref) {
+        if (!ref) return false;
+        const vo = this.viewOptions;
+        if (!vo || !vo.focusRefSet) return false;
+        if (vo.focusRefSet.has(ref)) return true;
+        return Boolean(vo.focusRefUpperSet && vo.focusRefUpperSet.has(String(ref).trim().toUpperCase()));
+      }
+
+      _captureBucketStamp(sc) {
+        if (!sc || typeof sc !== 'object') return null;
+        return {
+          layers: sc.layers,
+          layersLen: Array.isArray(sc.layers) ? sc.layers.length : -1,
+          pours: sc.pours,
+          poursLen: Array.isArray(sc.pours) ? sc.pours.length : -1,
+          traces: sc.traces,
+          tracesLen: Array.isArray(sc.traces) ? sc.traces.length : -1,
+          pads: sc.pads,
+          padsLen: Array.isArray(sc.pads) ? sc.pads.length : -1,
+          vias: sc.vias,
+          viasLen: Array.isArray(sc.vias) ? sc.vias.length : -1,
+          components: sc.components,
+          componentsLen: Array.isArray(sc.components) ? sc.components.length : -1,
+        };
+      }
+
+      _isBucketStampValid() {
+        const sc = this.scene;
+        const st = this._bucketStamp;
+        if (!sc || !st || !this._layerBuckets) return false;
+        return (
+          st.layers === sc.layers
+          && st.layersLen === (Array.isArray(sc.layers) ? sc.layers.length : -1)
+          && st.pours === sc.pours
+          && st.poursLen === (Array.isArray(sc.pours) ? sc.pours.length : -1)
+          && st.traces === sc.traces
+          && st.tracesLen === (Array.isArray(sc.traces) ? sc.traces.length : -1)
+          && st.pads === sc.pads
+          && st.padsLen === (Array.isArray(sc.pads) ? sc.pads.length : -1)
+          && st.vias === sc.vias
+          && st.viasLen === (Array.isArray(sc.vias) ? sc.vias.length : -1)
+          && st.components === sc.components
+          && st.componentsLen === (Array.isArray(sc.components) ? sc.components.length : -1)
+        );
+      }
+
+      _buildLayerBuckets() {
+        this._layerBuckets = null;
+        this._layerBucketOrder = [];
+        this._bucketStamp = null;
+        this._compByRef.clear();
+        const sc = this.scene;
+        if (!sc || sc.gridOnly) return;
+
+        if (Array.isArray(sc.components)) {
+          for (let i = 0; i < sc.components.length; i += 1) {
+            const c = sc.components[i];
+            if (c && c.ref) this._compByRef.set(c.ref, c);
+          }
+        }
+
+        const layerNames = this._copperLayerOrder;
+        if (!layerNames || layerNames.length === 0) return;
+
+        const buckets = layerNames.map((name) => ({
+          name,
+          key: String(name).trim().toLowerCase(),
+          pours: [],
+          traces: [],
+          pads: [],
+          drillPads: [],
+          vias: [],
+          components: [],
+          activeComponents: [],
+        }));
+        const byKey = new Map();
+        for (let i = 0; i < buckets.length; i += 1) {
+          if (!byKey.has(buckets[i].key)) byKey.set(buckets[i].key, buckets[i]);
+        }
+
+        const itemLayerCache = new Map();
+        const resolveIndicesForLayer = (rawLayer) => {
+          const cacheKey = rawLayer == null ? '\0' : String(rawLayer);
+          let hit = itemLayerCache.get(cacheKey);
+          if (hit !== undefined) return hit;
+          hit = [];
+          for (let li = 0; li < layerNames.length; li += 1) {
+            if (layerMatches(rawLayer, layerNames[li])) hit.push(li);
+          }
+          itemLayerCache.set(cacheKey, hit);
+          return hit;
+        };
+
+        const pours = Array.isArray(sc.pours) ? sc.pours : [];
+        for (let i = 0; i < pours.length; i += 1) {
+          const p = pours[i];
+          if (!p) continue;
+          const idxs = resolveIndicesForLayer(p.layer);
+          for (let k = 0; k < idxs.length; k += 1) buckets[idxs[k]].pours.push(p);
+        }
+
+        const traces = Array.isArray(sc.traces) ? sc.traces : [];
+        for (let i = 0; i < traces.length; i += 1) {
+          const tr = traces[i];
+          if (!tr) continue;
+          const idxs = resolveIndicesForLayer(tr.layer);
+          for (let k = 0; k < idxs.length; k += 1) buckets[idxs[k]].traces.push(tr);
+        }
+
+        const pads = Array.isArray(sc.pads) ? sc.pads : [];
+        for (let i = 0; i < pads.length; i += 1) {
+          const pad = pads[i];
+          if (!pad) continue;
+          const hasDrill = pad.drill > 0 || Boolean(pad.drill_outline && pad.drill_outline.length >= 3);
+          const idxs = resolveIndicesForLayer(pad.layer);
+          for (let k = 0; k < idxs.length; k += 1) {
+            const b = buckets[idxs[k]];
+            b.pads.push(pad);
+            if (hasDrill) b.drillPads.push(pad);
+          }
+        }
+
+        const viaSpanCache = new Map();
+        const resolveViaIndices = (v) => {
+          if (!v.start_layer || !v.end_layer) {
+            let all = viaSpanCache.get('\0');
+            if (!all) {
+              all = buckets.map((_, idx) => idx);
+              viaSpanCache.set('\0', all);
+            }
+            return all;
+          }
+          const skey = String(v.start_layer) + '\0' + String(v.end_layer);
+          let hit = viaSpanCache.get(skey);
+          if (hit !== undefined) return hit;
+          hit = [];
+          for (let li = 0; li < layerNames.length; li += 1) {
+            if (this._viaOnLayer(v, layerNames[li])) hit.push(li);
+          }
+          viaSpanCache.set(skey, hit);
+          return hit;
+        };
+
+        const vias = Array.isArray(sc.vias) ? sc.vias : [];
+        for (let i = 0; i < vias.length; i += 1) {
+          const v = vias[i];
+          if (!v) continue;
+          const idxs = resolveViaIndices(v);
+          for (let k = 0; k < idxs.length; k += 1) buckets[idxs[k]].vias.push(v);
+        }
+
+        const comps = Array.isArray(sc.components) ? sc.components : [];
+        for (let i = 0; i < comps.length; i += 1) {
+          const c = comps[i];
+          if (!c) continue;
+          const activeIdxs = resolveIndicesForLayer(c.layer);
+          for (let k = 0; k < activeIdxs.length; k += 1) {
+            buckets[activeIdxs[k]].activeComponents.push(c);
+          }
+          if (Array.isArray(c.graphics) && c.graphics.length > 0) {
+            const seen = new Set(activeIdxs);
+            for (let k = 0; k < activeIdxs.length; k += 1) {
+              buckets[activeIdxs[k]].components.push(c);
+            }
+            for (let gIdx = 0; gIdx < c.graphics.length; gIdx += 1) {
+              const g = c.graphics[gIdx];
+              if (!g) continue;
+              const gIdxs = resolveIndicesForLayer(g.layer);
+              for (let k = 0; k < gIdxs.length; k += 1) {
+                const bIdx = gIdxs[k];
+                if (!seen.has(bIdx)) {
+                  seen.add(bIdx);
+                  buckets[bIdx].components.push(c);
+                }
+              }
+            }
+          } else {
+            for (let k = 0; k < activeIdxs.length; k += 1) {
+              buckets[activeIdxs[k]].components.push(c);
+            }
+          }
+        }
+
+        this._layerBuckets = byKey;
+        this._layerBucketOrder = buckets;
+        this._bucketStamp = this._captureBucketStamp(sc);
+      }
+
+      _getLayerBucket(targetLayer) {
+        const sc = this.scene;
+        if (!sc || sc.gridOnly) return null;
+        if (this._copperLayerOrder.length !== (Array.isArray(sc.layers) ? sc.layers.length : 0)) {
+          this._copperLayerOrder = Array.isArray(sc.layers)
+            ? sc.layers.map((layer) => layer && layer.name).filter(Boolean)
+            : [];
+        }
+        if (this._copperLayerOrder.length > 0 && !this._isBucketStampValid()) {
+          this._buildLayerBuckets();
+        }
+        const eff = targetLayer || this._effectiveLayer();
+        if (this._layerBuckets && eff) {
+          const norm = String(eff).trim().toLowerCase();
+          const direct = this._layerBuckets.get(norm);
+          if (direct) return direct;
+          for (let i = 0; i < this._layerBucketOrder.length; i += 1) {
+            const b = this._layerBucketOrder[i];
+            if (layerMatches(b.name, eff)) return b;
+          }
+          // Unknown layer name explicitly requested on a multi-layer board -> empty bucket
+          return {
+            name: eff,
+            key: norm,
+            pours: [],
+            traces: [],
+            pads: [],
+            drillPads: [],
+            vias: [],
+            components: [],
+            activeComponents: [],
+          };
+        }
+        return null;
+      }
+
+      getActiveLayerVias() {
+        const effLayer = this._effectiveLayer();
+        const bucket = this._getLayerBucket(effLayer);
+        if (bucket) return bucket.vias;
+        const vias = this.scene && Array.isArray(this.scene.vias) ? this.scene.vias : [];
+        return vias.filter((v) => v && this._viaOnLayer(v, effLayer));
+      }
+
       setActiveLayer(layerName) {
         const nextLayer = layerName || null;
-        const changed = this.activeLayer !== null && nextLayer !== null && this.activeLayer !== nextLayer;
+        const prevEff = this._effectiveLayer();
         this.activeLayer = nextLayer;
+        const nextEff = this._effectiveLayer();
+        const changed = prevEff !== null && nextEff !== null && prevEff !== nextEff;
+        if (prevEff !== nextEff) {
+          this._boardBaseKey = null;
+        }
         if (changed && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
           EpTelemetry.recordCanvasInteraction('pcb_2d', 'layer');
         }
         return this;
       }
 
-      _viaOnActiveLayer(via) {
-        if (!this.activeLayer || !via.start_layer || !via.end_layer) return true;
+      _viaOnLayer(via, targetLayer) {
+        const effLayer = targetLayer !== undefined ? targetLayer : this._effectiveLayer();
+        if (!effLayer || !via.start_layer || !via.end_layer) return true;
         const layers = this._copperLayerOrder;
         const start = layers.indexOf(via.start_layer);
         const end = layers.indexOf(via.end_layer);
-        const active = layers.findIndex((layer) => layerMatches(layer, this.activeLayer));
+        const active = layers.findIndex((layer) => layerMatches(layer, effLayer));
         if (start < 0 || end < 0 || active < 0) {
-          return layerMatches(via.start_layer, this.activeLayer)
-            || layerMatches(via.end_layer, this.activeLayer);
+          return layerMatches(via.start_layer, effLayer)
+            || layerMatches(via.end_layer, effLayer);
         }
         return active >= Math.min(start, end) && active <= Math.max(start, end);
+      }
+
+      _viaOnActiveLayer(via) {
+        return this._viaOnLayer(via, this._effectiveLayer());
       }
 
       setHeatmapOverlay(overlayOpts) {
@@ -676,20 +1122,83 @@
         return best;
       }
 
+      _getWorldFrustum(marginPx) {
+        const m = finiteOr(marginPx, 24);
+        const cw = Math.max(80, finiteOr(this.viewport.width, 640));
+        const ch = Math.max(80, finiteOr(this.viewport.height, 420));
+        const [ax, ay] = this.screenToWorld(-m, ch + m);
+        const [bx, by] = this.screenToWorld(cw + m, -m);
+        return {
+          minX: Math.min(ax, bx),
+          maxX: Math.max(ax, bx),
+          minY: Math.min(ay, by),
+          maxY: Math.max(ay, by),
+        };
+      }
+
+      _padInFrustum(p, frustum) {
+        if (!frustum || !p) return true;
+        if (p.copper && p.copper.length) {
+          if (!p._bbox) {
+            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+            for (let i = 0; i < p.copper.length; i += 1) {
+              const ext = p.copper[i] && p.copper[i].ext;
+              if (!Array.isArray(ext)) continue;
+              for (let j = 0; j < ext.length; j += 1) {
+                const pt = ext[j];
+                if (!pt) continue;
+                if (pt[0] < minX) minX = pt[0];
+                if (pt[0] > maxX) maxX = pt[0];
+                if (pt[1] < minY) minY = pt[1];
+                if (pt[1] > maxY) maxY = pt[1];
+              }
+            }
+            p._bbox = Number.isFinite(minX) ? [minX, minY, maxX, maxY] : null;
+          }
+          if (p._bbox) {
+            const b = p._bbox;
+            return b[2] >= frustum.minX && b[0] <= frustum.maxX && b[3] >= frustum.minY && b[1] <= frustum.maxY;
+          }
+        }
+        const r = Math.max(finiteOr(p.w, 0), finiteOr(p.h, 0)) * 0.65 + 0.4;
+        return (
+          p.x + r >= frustum.minX
+          && p.x - r <= frustum.maxX
+          && p.y + r >= frustum.minY
+          && p.y - r <= frustum.maxY
+        );
+      }
+
+      _compInFrustum(c, frustum) {
+        if (!frustum || !c) return true;
+        const scale = Math.max(1e-6, this.cam.scale);
+        const halfR = Math.hypot(finiteOr(c.w, 2), finiteOr(c.h, 2)) * 0.75 + 2.0;
+        const badgeExtraMm = 26 / scale;
+        return (
+          c.x + halfR >= frustum.minX
+          && c.x - halfR <= frustum.maxX
+          && c.y + halfR + badgeExtraMm >= frustum.minY
+          && c.y - halfR <= frustum.maxY
+        );
+      }
+
       hitTestFeature(px, py) {
         if (!this.scene) return null;
+        const effLayer = this._effectiveLayer();
+        const bucket = this._getLayerBucket(effLayer);
         const [wx, wy] = this.screenToWorld(px, py);
         const tolMm = Math.max(0.35, 8 / Math.max(1e-6, this.cam.scale));
 
         // 1. Check vias first (compact targets)
-        const vias = Array.isArray(this.scene.vias) ? this.scene.vias : [];
+        const vias = bucket ? bucket.vias : (Array.isArray(this.scene.vias) ? this.scene.vias : []);
         let bestVia = null;
         let bestViaD = Infinity;
         for (let i = 0; i < vias.length; i += 1) {
           const v = vias[i];
-          if (!this._viaOnActiveLayer(v)) continue;
-          const d = Math.hypot(wx - v.x, wy - v.y);
+          if (!bucket && !this._viaOnLayer(v, effLayer)) continue;
           const r = Math.max(v.pad * 0.6, tolMm);
+          if (Math.abs(wx - v.x) > r || Math.abs(wy - v.y) > r) continue;
+          const d = Math.hypot(wx - v.x, wy - v.y);
           if (d <= r && d < bestViaD) {
             bestVia = v;
             bestViaD = d;
@@ -700,10 +1209,10 @@
         }
 
         // 2. Check pads
-        const pads = Array.isArray(this.scene.pads) ? this.scene.pads : [];
+        const pads = bucket ? bucket.pads : (Array.isArray(this.scene.pads) ? this.scene.pads : []);
         for (let i = 0; i < pads.length; i += 1) {
           const p = pads[i];
-          if (!layerMatches(p.layer, this.activeLayer)) continue;
+          if (!bucket && !this._matchLayer(p.layer, effLayer)) continue;
           const onPad = p.copper && p.copper.length
             ? p.copper.some((poly) => pointInRing(wx, wy, poly.ext)
                 && !poly.holes.some((ring) => pointInRing(wx, wy, ring)))
@@ -715,12 +1224,12 @@
         }
 
         // 3. Check component courtyards (prefer smallest enclosing component)
-        const comps = Array.isArray(this.scene.components) ? this.scene.components : [];
+        const comps = bucket ? bucket.activeComponents : (Array.isArray(this.scene.components) ? this.scene.components : []);
         let bestComp = null;
         let bestArea = Infinity;
         for (let i = 0; i < comps.length; i += 1) {
           const c = comps[i];
-          if (!layerMatches(c.layer, this.activeLayer)) continue;
+          if (!bucket && !this._matchLayer(c.layer, effLayer)) continue;
           if (Math.abs(wx - c.x) <= c.w * 0.5 && Math.abs(wy - c.y) <= c.h * 0.5) {
             const area = c.w * c.h;
             if (area < bestArea) {
@@ -806,11 +1315,23 @@
         ctx.restore();
       }
 
+      _isHeatmapOverlayActive() {
+        const ov = this.overlay;
+        const effLayer = this._effectiveLayer();
+        return Boolean(
+          ov && ov.visible && ov.hm && ov.fieldArr && this.scene
+          && this._matchLayer(ov.hm.layer, effLayer)
+        );
+      }
+
       _buildOverlayOffscreen() {
         const ov = this.overlay;
         if (!ov.hm || !ov.hm.nx || !ov.hm.ny || !ov.fieldArr || typeof document === 'undefined') return null;
         if (!ov.offscreen) {
-          const ramp = ov.colorRamp || ((t) => [40 + 215 * t, 30 + 180 * t * (1 - t), 180 * (1 - t)]);
+          const usePhysicsRamp = !ov.hm.cells && PHYSICS_SCALAR_MODES.has(ov.mode);
+          const ramp = usePhysicsRamp
+            ? samplePhysicsHeatRamp
+            : (ov.colorRamp || samplePhysicsHeatRamp);
           ov.offscreen = fieldTexture(ov.hm, ov.fieldArr, ov.vmin, ov.vmax, ramp,
             !this.scene.gridOnly, this._texture);
           this._texture = ov.offscreen;
@@ -824,9 +1345,10 @@
         if (!this.scene || this.scene.gridOnly) return null;
         const { width, height, dpr } = this.viewport;
         const { net, hm } = this.overlay;
-        const clearance = hm.antipad_mm === undefined ? 0.1 : hm.antipad_mm;
+        const effLayer = this._effectiveLayer();
+        const clearance = !hm || hm.antipad_mm === undefined ? 0.1 : hm.antipad_mm;
         const key = JSON.stringify([width, height, dpr, this.cam.scale, this.cam.offsetX,
-          this.cam.offsetY, this.activeLayer, net, clearance]);
+          this.cam.offsetY, effLayer, net, clearance]);
         if (key === this._maskKey) return this._hmMaskCanvas;
         const mask = this._hmMaskCanvas || document.createElement('canvas');
         mask.width = Math.floor(width * dpr);
@@ -842,43 +1364,69 @@
         }
         ctx.fillStyle = ctx.strokeStyle = SUBSTRATE_STYLE.white;
         ctx.lineCap = ctx.lineJoin = 'round';
-        const onRail = (item) => layerMatches(item.layer, this.activeLayer) && (!net || item.net === net);
+        const bucket = this._getLayerBucket(effLayer);
+        const frustum = this._getWorldFrustum(24);
+        const netUpper = net ? String(net).trim().toUpperCase() : '';
+        const matchNet = (itemNet) => {
+          if (!net) return true;
+          if (itemNet === net) return true;
+          return Boolean(itemNet && String(itemNet).trim().toUpperCase() === netUpper);
+        };
         const disk = (item, radius) => {
           if (!(radius > 0)) return;
           const [x, y] = this.worldToScreen(item.x, item.y);
+          const rPx = radius * this.cam.scale;
+          if (x + rPx < -2 || x - rPx > width + 2 || y + rPx < -2 || y - rPx > height + 2) return;
           ctx.beginPath();
-          ctx.arc(x, y, radius * this.cam.scale, 0, Math.PI * 2);
+          ctx.arc(x, y, rPx, 0, Math.PI * 2);
           ctx.fill();
         };
-        for (const p of this.scene.pours || []) {
-          if (!onRail(p)) continue;
+        const pours = bucket ? bucket.pours : (this.scene.pours || []);
+        for (let i = 0; i < pours.length; i += 1) {
+          const p = pours[i];
+          if ((!bucket && !this._matchLayer(p.layer, effLayer)) || !matchNet(p.net)) continue;
           this._tracePour(ctx, p);
           ctx.fill('evenodd');
         }
-        for (const tr of this.scene.traces || []) {
-          if (onRail(tr)) this._strokeTrace(ctx, tr);
+        const traces = bucket ? bucket.traces : (this.scene.traces || []);
+        for (let i = 0; i < traces.length; i += 1) {
+          const tr = traces[i];
+          if ((!bucket && !this._matchLayer(tr.layer, effLayer)) || !matchNet(tr.net)) continue;
+          this._strokeTrace(ctx, tr);
         }
-        for (const pad of this.scene.pads || []) {
-          if (!onRail(pad)) continue;
+        const pads = bucket ? bucket.pads : (this.scene.pads || []);
+        for (let i = 0; i < pads.length; i += 1) {
+          const pad = pads[i];
+          if ((!bucket && !this._matchLayer(pad.layer, effLayer)) || !matchNet(pad.net)) continue;
+          if (!this._padInFrustum(pad, frustum)) continue;
           this._tracePad(ctx, pad);
           ctx.fill('evenodd');
         }
-        for (const via of this.scene.vias || []) {
-          if (this._viaOnActiveLayer(via) && (!net || via.net === net)) disk(via, via.pad / 2);
+        const vias = bucket ? bucket.vias : (this.scene.vias || []);
+        for (let i = 0; i < vias.length; i += 1) {
+          const via = vias[i];
+          if ((!bucket && !this._viaOnLayer(via, effLayer)) || !matchNet(via.net)) continue;
+          disk(via, via.pad / 2);
         }
         ctx.globalCompositeOperation = 'destination-out';
-        for (const via of this.scene.vias || []) {
-          if (!this._viaOnActiveLayer(via)) continue;
-          const foreign = net && via.net !== net && clearance != null;
+        for (let i = 0; i < vias.length; i += 1) {
+          const via = vias[i];
+          if (!bucket && !this._viaOnLayer(via, effLayer)) continue;
+          const foreign = net && !matchNet(via.net) && clearance != null;
           disk(via, foreign ? Math.max(via.pad, via.drill) / 2 + clearance : via.drill / 2);
         }
-        for (const pad of this.scene.pads || []) {
-          if (!layerMatches(pad.layer, this.activeLayer)) continue;
+        const drillPads = bucket ? bucket.drillPads : (this.scene.pads || []);
+        for (let i = 0; i < drillPads.length; i += 1) {
+          const pad = drillPads[i];
+          if (!bucket && !this._matchLayer(pad.layer, effLayer)) continue;
+          if (!this._padInFrustum(pad, frustum)) continue;
           if (pad.drill_outline && pad.drill_outline.length >= 3) {
             ctx.beginPath();
             this._tracePolygonRing(ctx, pad.drill_outline);
             ctx.fill();
-          } else disk(pad, pad.drill / 2);
+          } else if (pad.drill > 0) {
+            disk(pad, pad.drill / 2);
+          }
         }
         this._hmMaskCanvas = mask;
         this._maskPixels = null;
@@ -898,10 +1446,25 @@
       // Cache the parsed vector stack independently of the scalar field. The
       // exact same geometry, highlight sets and camera feed every result mode.
       _drawBoardBase(ctx, theme, copper, components) {
+        const effLayer = this._effectiveLayer();
+        const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
+        const anyOverlayActive = this._isHeatmapOverlayActive();
+        const overlayActive = !theme.paper && anyOverlayActive;
+        const substratePalette = theme.paper
+          ? theme
+          : (overlayActive ? { bg: SUBSTRATE_STYLE.fr4OverlayFill, edge: SUBSTRATE_STYLE.fr4Edge } : null);
         const draw = target => {
-          this._drawSubstrate(target, theme.paper ? theme : null);
+          this._drawSubstrate(target, substratePalette);
           target.save();
-          if (theme.paper) target.globalAlpha = 0.22;
+          if (!isGndProfile) {
+            if (theme.paper) {
+              target.globalAlpha = 0.22;
+            } else if (overlayActive) {
+              // Soften underlying copper layers while physics heatmap overlay is active
+              // so voltage-drop / current-density / thermal fields stand out clearly.
+              target.globalAlpha = 0.42;
+            }
+          }
           this._drawPours(target, copper, copper.size > 0);
           this._drawTraces(target, copper, copper.size > 0);
           this._drawPads(target, components, copper, copper.size > 0);
@@ -909,8 +1472,9 @@
         };
         if (typeof document === 'undefined') return draw(ctx);
         const { width, height, dpr } = this.viewport;
+        const voKey = this.viewOptions ? this.viewOptions._key : 'standard';
         const key = JSON.stringify([width, height, dpr, this.cam.scale, this.cam.offsetX, this.cam.offsetY,
-          this.activeLayer, theme.bg, theme.edge, [...copper], [...components]]);
+          effLayer, anyOverlayActive, Boolean(theme.paper), theme.bg, theme.edge, voKey, [...copper], [...components]]);
         const base = this._boardBase || (this._boardBase = document.createElement('canvas'));
         if (this._boardBaseKey !== key) {
           base.width = Math.floor(width * dpr);
@@ -945,7 +1509,8 @@
 
       _drawHeatmapOverlay(ctx) {
         const ov = this.overlay, hm = ov.hm;
-        if (!ov.visible || !hm || !ov.fieldArr || !this.scene || !layerMatches(hm.layer, this.activeLayer)) return;
+        const effLayer = this._effectiveLayer();
+        if (!ov.visible || !hm || !ov.fieldArr || !this.scene || !this._matchLayer(hm.layer, effLayer)) return;
         const off = this._buildOverlayOffscreen();
         if (!off) return;
         const [ox, oy] = hm.origin_mm || [0, 0];
@@ -976,7 +1541,7 @@
         }
         field.restore();
         ctx.save();
-        ctx.globalAlpha = ov.opacity;
+        ctx.globalAlpha = Math.max(0.92, finiteOr(ov.opacity, 0.92));
         ctx.drawImage(surface, 0, 0, width, height);
         ctx.restore();
       }
@@ -988,13 +1553,41 @@
       }
 
       _drawPours(ctx, activeCopperSet, hasCopperDim) {
-        const pours = this.scene && Array.isArray(this.scene.pours) ? this.scene.pours : [];
+        const effLayer = this._effectiveLayer();
+        const bucket = this._getLayerBucket(effLayer);
+        const pours = bucket ? bucket.pours : (this.scene && Array.isArray(this.scene.pours) ? this.scene.pours : []);
         if (pours.length === 0) return;
 
-        const pal = this._getLayerPalette(this.activeLayer);
+        const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
+        if (isGndProfile) {
+          const fieldActive = this._isHeatmapOverlayActive();
+          const light = Boolean(this._isLightTheme);
+          const fillCol = fieldActive
+            ? (light ? 'rgba(42, 108, 138, 0.14)' : 'rgba(56, 148, 176, 0.14)')
+            : (light ? 'rgba(42, 108, 138, 0.34)' : 'rgba(56, 148, 176, 0.30)');
+          const strokeCol = fieldActive
+            ? (light ? 'rgba(26, 82, 110, 0.30)' : 'rgba(96, 188, 214, 0.28)')
+            : (light ? 'rgba(26, 82, 110, 0.72)' : 'rgba(96, 188, 214, 0.64)');
+          ctx.save();
+          for (let i = 0; i < pours.length; i += 1) {
+            const p = pours[i];
+            if (!bucket && !this._matchLayer(p.layer, effLayer)) continue;
+            if (!this._matchesFocusNet(p.net)) continue;
+            this._tracePour(ctx, p);
+            ctx.fillStyle = fillCol;
+            ctx.fill('evenodd');
+            ctx.strokeStyle = strokeCol;
+            ctx.lineWidth = fieldActive ? 0.8 : 1.05;
+            ctx.stroke();
+          }
+          ctx.restore();
+          return;
+        }
+
+        const pal = this._getLayerPalette(effLayer);
         for (let i = 0; i < pours.length; i += 1) {
           const p = pours[i];
-          if (!layerMatches(p.layer, this.activeLayer)) continue;
+          if (!bucket && !this._matchLayer(p.layer, effLayer)) continue;
           const isHiNet = activeCopperSet.has(p.net);
           this._tracePour(ctx, p);
           ctx.fillStyle = isHiNet
@@ -1009,18 +1602,32 @@
         }
       }
 
-      _strokeTrace(ctx, trace) {
-        if (!(trace.w > 0)) return;
+      _strokeTrace(ctx, trace, strokeOpts) {
+        if (!(trace.w > 0)) return false;
         const [x1, y1] = this.worldToScreen(trace.x1, trace.y1);
         const [x2, y2] = this.worldToScreen(trace.x2, trace.y2);
-        ctx.lineWidth = trace.w * this.cam.scale;
+        const rawW = trace.w * this.cam.scale;
+        const cw = this.viewport.width || 640;
+        const ch = this.viewport.height || 420;
+        const pad = Math.max(rawW * 0.5, 2) + 4;
+        if ((x1 < -pad && x2 < -pad) || (x1 > cw + pad && x2 > cw + pad)
+            || (y1 < -pad && y2 < -pad) || (y1 > ch + pad && y2 > ch + pad)) {
+          return false;
+        }
+        if (strokeOpts && strokeOpts.minLenPx > 0) {
+          if (Math.hypot(x2 - x1, y2 - y1) < strokeOpts.minLenPx) return false;
+        }
+        ctx.lineWidth = (strokeOpts && strokeOpts.minWidthPx > 0)
+          ? Math.max(strokeOpts.minWidthPx, Math.min(strokeOpts.maxWidthPx || Infinity, rawW))
+          : rawW;
         ctx.beginPath();
         ctx.moveTo(x1, y1);
         ctx.lineTo(x2, y2);
         ctx.stroke();
+        return true;
       }
 
-      _renderFlatTracePass(ctx, list, solidColor, alpha) {
+      _renderFlatTracePass(ctx, list, solidColor, alpha, strokeOpts) {
         if (!list || list.length === 0) return;
         const cw = Math.max(1, Math.round(this.viewport.width || 800));
         const ch = Math.max(1, Math.round(this.viewport.height || 400));
@@ -1045,12 +1652,17 @@
             octx.lineCap = 'round';
             octx.lineJoin = 'round';
             octx.strokeStyle = solidColor;
-            for (const tr of list) this._strokeTrace(octx, tr);
-            // Composite the entire layer once at uniform alpha -> zero joint overlap shadows/dots
-            ctx.save();
-            ctx.globalAlpha = alpha;
-            ctx.drawImage(off, 0, 0, cw, ch);
-            ctx.restore();
+            let drawn = 0;
+            for (let i = 0; i < list.length; i += 1) {
+              if (this._strokeTrace(octx, list[i], strokeOpts)) drawn += 1;
+            }
+            if (drawn > 0) {
+              // Composite the entire layer once at uniform alpha -> zero joint overlap shadows/dots
+              ctx.save();
+              ctx.globalAlpha = alpha;
+              ctx.drawImage(off, 0, 0, cw, ch);
+              ctx.restore();
+            }
             return;
           }
         }
@@ -1061,19 +1673,55 @@
         ctx.lineJoin = 'round';
         ctx.globalAlpha = alpha;
         ctx.strokeStyle = solidColor;
-        for (const tr of list) this._strokeTrace(ctx, tr);
+        for (let i = 0; i < list.length; i += 1) {
+          this._strokeTrace(ctx, list[i], strokeOpts);
+        }
         ctx.restore();
       }
 
       _drawTraces(ctx, activeCopperSet, hasCopperDim) {
-        const traces = this.scene && Array.isArray(this.scene.traces) ? this.scene.traces : [];
+        const effLayer = this._effectiveLayer();
+        const bucket = this._getLayerBucket(effLayer);
+        const traces = bucket ? bucket.traces : (this.scene && Array.isArray(this.scene.traces) ? this.scene.traces : []);
         if (traces.length === 0) return;
+
+        const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
+        if (isGndProfile) {
+          const wantGhost = Boolean(this.viewOptions.showReferenceTraces);
+          const focusTraces = [];
+          const ghostTraces = [];
+          for (let i = 0; i < traces.length; i += 1) {
+            const tr = traces[i];
+            if (!bucket && !this._matchLayer(tr.layer, effLayer)) continue;
+            if (this._matchesFocusNet(tr.net)) {
+              focusTraces.push(tr);
+            } else if (wantGhost) {
+              ghostTraces.push(tr);
+            }
+          }
+          if (wantGhost && ghostTraces.length > 0) {
+            this._renderFlatTracePass(ctx, ghostTraces, 'rgba(148, 163, 184, 1)', 0.14, {
+              minLenPx: 1.5,
+              minWidthPx: 0.75,
+            });
+          }
+          if (focusTraces.length > 0) {
+            const fieldActive = this._isHeatmapOverlayActive();
+            this._renderFlatTracePass(
+              ctx,
+              focusTraces,
+              'rgb(46, 134, 164)',
+              fieldActive ? 0.28 : 0.78,
+            );
+          }
+          return;
+        }
 
         const activeBaseTraces = [];
         const hiTraces = [];
         for (let i = 0; i < traces.length; i += 1) {
           const tr = traces[i];
-          if (!layerMatches(tr.layer, this.activeLayer)) continue;
+          if (!bucket && !this._matchLayer(tr.layer, effLayer)) continue;
           if (activeCopperSet.has(tr.net)) {
             hiTraces.push(tr);
           } else {
@@ -1081,7 +1729,7 @@
           }
         }
 
-        const pal = this._getLayerPalette(this.activeLayer);
+        const pal = this._getLayerPalette(effLayer);
         this._renderFlatTracePass(ctx, activeBaseTraces, pal.traceSolid, hasCopperDim ? 0.52 : 0.92);
         this._renderFlatTracePass(ctx, hiTraces, pal.traceHi, 0.98);
       }
@@ -1108,15 +1756,46 @@
       }
 
       _drawPads(ctx, hiCompSet, activeCopperSet, hasCopperDim) {
-        const pads = this.scene && Array.isArray(this.scene.pads) ? this.scene.pads : [];
+        const effLayer = this._effectiveLayer();
+        const bucket = this._getLayerBucket(effLayer);
+        const pads = bucket ? bucket.pads : (this.scene && Array.isArray(this.scene.pads) ? this.scene.pads : []);
         if (pads.length === 0) return;
 
-        const pal = this._getLayerPalette(this.activeLayer);
+        const frustum = this._getWorldFrustum(16);
+        const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
+        if (isGndProfile) {
+          const fieldActive = this._isHeatmapOverlayActive();
+          const light = Boolean(this._isLightTheme);
+          const padFill = fieldActive
+            ? (light ? 'rgba(34, 96, 126, 0.22)' : 'rgba(72, 168, 196, 0.22)')
+            : (light ? 'rgba(34, 96, 126, 0.62)' : 'rgba(72, 168, 196, 0.56)');
+          const padStroke = fieldActive
+            ? (light ? 'rgba(22, 72, 98, 0.34)' : 'rgba(120, 206, 228, 0.32)')
+            : (light ? 'rgba(22, 72, 98, 0.76)' : 'rgba(120, 206, 228, 0.68)');
+          ctx.save();
+          ctx.fillStyle = padFill;
+          ctx.strokeStyle = padStroke;
+          ctx.lineWidth = 0.9;
+          for (let i = 0; i < pads.length; i += 1) {
+            const p = pads[i];
+            if (!bucket && !this._matchLayer(p.layer, effLayer)) continue;
+            if (!this._matchesFocusNet(p.net)) continue;
+            if (!this._padInFrustum(p, frustum)) continue;
+            this._tracePad(ctx, p);
+            ctx.fill('evenodd');
+            if (!fieldActive) ctx.stroke();
+          }
+          ctx.restore();
+          return;
+        }
+
+        const pal = this._getLayerPalette(effLayer);
 
         ctx.save();
         for (let i = 0; i < pads.length; i += 1) {
           const p = pads[i];
-          if (!layerMatches(p.layer, this.activeLayer)) continue;
+          if (!bucket && !this._matchLayer(p.layer, effLayer)) continue;
+          if (!this._padInFrustum(p, frustum)) continue;
           const isTht = p.drill > 0;
           const isCompHi = hiCompSet.has(p.ref);
           const isNetHi = activeCopperSet.has(p.net);
@@ -1144,10 +1823,23 @@
       }
 
       _drawPadDrills(ctx) {
+        const effLayer = this._effectiveLayer();
+        const bucket = this._getLayerBucket(effLayer);
+        const drillPads = bucket ? bucket.drillPads : (this.scene && Array.isArray(this.scene.pads) ? this.scene.pads : []);
+        if (drillPads.length === 0) return;
+
+        const frustum = this._getWorldFrustum(16);
+        const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
         ctx.save();
-        ctx.fillStyle = SUBSTRATE_STYLE.padDrill;
-        for (const pad of this.scene.pads || []) {
-          if (!(pad.drill > 0) || !layerMatches(pad.layer, this.activeLayer)) continue;
+        ctx.fillStyle = isGndProfile && this._isLightTheme
+          ? 'rgba(54, 66, 76, 0.72)'
+          : SUBSTRATE_STYLE.padDrill;
+        for (let i = 0; i < drillPads.length; i += 1) {
+          const pad = drillPads[i];
+          if (!(pad.drill > 0) && !(pad.drill_outline && pad.drill_outline.length >= 3)) continue;
+          if (!bucket && !this._matchLayer(pad.layer, effLayer)) continue;
+          if (isGndProfile && !this._matchesFocusNet(pad.net)) continue;
+          if (!this._padInFrustum(pad, frustum)) continue;
           ctx.beginPath();
           if (pad.drill_outline && pad.drill_outline.length) {
             this._tracePolygonRing(ctx, pad.drill_outline);
@@ -1161,16 +1853,60 @@
       }
 
       _drawVias(ctx, activeCopperSet, hasCopperDim) {
-        const vias = this.scene && Array.isArray(this.scene.vias) ? this.scene.vias : [];
+        const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
+        if (isGndProfile && this.viewOptions.suppressBaseVias) return;
+
+        const effLayer = this._effectiveLayer();
+        const bucket = this._getLayerBucket(effLayer);
+        const vias = bucket ? bucket.vias : (this.scene && Array.isArray(this.scene.vias) ? this.scene.vias : []);
         if (vias.length === 0) return;
         const scale = this.cam.scale;
+        const cw = this.viewport.width || 640;
+        const ch = this.viewport.height || 420;
+
+        if (isGndProfile) {
+          const light = Boolean(this._isLightTheme);
+          const focusRing = light ? 'rgba(34, 96, 126, 0.54)' : 'rgba(76, 172, 198, 0.48)';
+          const focusDrill = light ? 'rgba(54, 66, 76, 0.78)' : SUBSTRATE_STYLE.viaDrill;
+          const foreignHole = light ? 'rgba(64, 76, 86, 0.30)' : 'rgba(18, 24, 32, 0.62)';
+          ctx.save();
+          for (let i = 0; i < vias.length; i += 1) {
+            const v = vias[i];
+            if (!bucket && !this._viaOnLayer(v, effLayer)) continue;
+            const [cx, cy] = this.worldToScreen(v.x, v.y);
+            const outerR = Math.max(v.pad || 0, v.drill || 0) * scale * 0.5;
+            if (outerR < 0.55) continue;
+            if (cx + outerR < -2 || cx - outerR > cw + 2 || cy + outerR < -2 || cy - outerR > ch + 2) continue;
+            const innerR = (v.drill || 0) * scale * 0.5;
+            if (this._matchesFocusNet(v.net)) {
+              ctx.beginPath();
+              ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
+              ctx.fillStyle = focusRing;
+              ctx.fill();
+              if (innerR > 0.35) {
+                ctx.beginPath();
+                ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
+                ctx.fillStyle = focusDrill;
+                ctx.fill();
+              }
+            } else {
+              ctx.beginPath();
+              ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
+              ctx.fillStyle = foreignHole;
+              ctx.fill();
+            }
+          }
+          ctx.restore();
+          return;
+        }
 
         ctx.save();
         for (let i = 0; i < vias.length; i += 1) {
           const v = vias[i];
-          if (!this._viaOnActiveLayer(v)) continue;
+          if (!bucket && !this._viaOnLayer(v, effLayer)) continue;
           const [cx, cy] = this.worldToScreen(v.x, v.y);
           const outerR = v.pad * scale * 0.5;
+          if (cx + outerR < -2 || cx - outerR > cw + 2 || cy + outerR < -2 || cy - outerR > ch + 2) continue;
           const innerR = v.drill * scale * 0.5;
           const isNetHi = activeCopperSet.has(v.net);
 
@@ -1190,17 +1926,116 @@
       }
 
       _drawComponents(ctx, hiCompMap) {
-        const comps = this.scene && Array.isArray(this.scene.components) ? this.scene.components : [];
-        if (comps.length === 0) return;
+        const effLayer = this._effectiveLayer();
+        const bucket = this._getLayerBucket(effLayer);
         const scale = this.cam.scale;
-        const pal = this._getLayerPalette(this.activeLayer);
+        const frustum = this._getWorldFrustum(24);
+        const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
+
+        if (isGndProfile) {
+          const activeComps = bucket
+            ? bucket.activeComponents
+            : (this.scene && Array.isArray(this.scene.components) ? this.scene.components : []);
+          if (activeComps.length === 0) return;
+          const wantOutlines = Boolean(this.viewOptions.showComponentOutlines);
+          const hasFocusRefs = Boolean(
+            (this.viewOptions.focusRefSet && this.viewOptions.focusRefSet.size > 0)
+            || (hiCompMap && hiCompMap.size > 0),
+          );
+          if (!wantOutlines && !hasFocusRefs) return;
+
+          const light = Boolean(this._isLightTheme);
+          const focusStroke = light ? 'rgba(15, 82, 136, 0.80)' : 'rgba(116, 195, 255, 0.78)';
+          const focusFill = light ? 'rgba(15, 82, 136, 0.08)' : 'rgba(116, 195, 255, 0.09)';
+          const focusBadgeBg = light ? 'rgba(255, 255, 255, 0.90)' : SUBSTRATE_STYLE.badgeBgDark;
+          const mutedStroke = light ? 'rgba(71, 85, 105, 0.40)' : 'rgba(148, 163, 184, 0.34)';
+          const mutedText = light ? 'rgba(30, 41, 59, 0.70)' : 'rgba(203, 213, 225, 0.68)';
+
+          ctx.save();
+          for (let i = 0; i < activeComps.length; i += 1) {
+            const c = activeComps[i];
+            if (!bucket && !this._matchLayer(c.layer, effLayer)) continue;
+            const hi = hiCompMap ? hiCompMap.get(c.ref) : null;
+            const isFocus = Boolean(hi || this._isFocusComponentRef(c.ref));
+            if (!isFocus && !wantOutlines) continue;
+            if (!this._compInFrustum(c, frustum)) continue;
+
+            const rawBw = finiteOr(c.w, 0) * scale;
+            const rawBh = finiteOr(c.h, 0) * scale;
+            if (!isFocus && (rawBw < 18 || rawBh < 12)) continue;
+
+            const [cx, cy] = this.worldToScreen(c.x, c.y);
+            const bw = isFocus ? Math.max(6, rawBw || 6) : rawBw;
+            const bh = isFocus ? Math.max(6, rawBh || 6) : rawBh;
+
+            ctx.save();
+            ctx.translate(cx, cy);
+            if (c.angle && Math.abs(c.angle) > 0.1) {
+              ctx.rotate((-c.angle * Math.PI) / 180);
+            }
+            if (isFocus) {
+              const strokeCol = (hi && hi.color) || focusStroke;
+              ctx.fillStyle = focusFill;
+              ctx.fillRect(-bw * 0.5, -bh * 0.5, bw, bh);
+              ctx.strokeStyle = strokeCol;
+              ctx.lineWidth = 1.35;
+              ctx.strokeRect(-bw * 0.5, -bh * 0.5, bw, bh);
+            } else {
+              ctx.strokeStyle = mutedStroke;
+              ctx.lineWidth = 0.85;
+              ctx.strokeRect(-bw * 0.5, -bh * 0.5, bw, bh);
+            }
+            ctx.restore();
+
+            if (isFocus && c.ref) {
+              const tag = (hi && hi.label) || c.ref;
+              const strokeCol = (hi && hi.color) || focusStroke;
+              ctx.font = 'bold 11px Consolas, monospace';
+              const tw = ctx.measureText(tag).width + 8;
+              const bx = cx - tw * 0.5;
+              const by = cy - bh * 0.5 - 16;
+              ctx.fillStyle = focusBadgeBg;
+              ctx.fillRect(bx, by, tw, 14);
+              ctx.strokeStyle = strokeCol;
+              ctx.lineWidth = 0.9;
+              ctx.strokeRect(bx, by, tw, 14);
+              ctx.fillStyle = strokeCol;
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(tag, cx, by + 7.5);
+            } else if (wantOutlines && rawBw >= 36 && rawBh >= 18 && c.ref) {
+              ctx.font = '11px Consolas, monospace';
+              ctx.fillStyle = mutedText;
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(c.ref, cx, cy);
+            }
+          }
+          ctx.restore();
+          return;
+        }
+
+        let comps = bucket
+          ? bucket.components
+          : (this.scene && Array.isArray(this.scene.components) ? this.scene.components : []);
+        if (bucket && hiCompMap && hiCompMap.size > 0) {
+          const extra = [];
+          for (const ref of hiCompMap.keys()) {
+            const c = this._compByRef.get(ref);
+            if (c && !comps.includes(c)) extra.push(c);
+          }
+          if (extra.length > 0) comps = comps.concat(extra);
+        }
+        if (comps.length === 0) return;
+        const pal = this._getLayerPalette(effLayer);
 
         ctx.save();
         for (let i = 0; i < comps.length; i += 1) {
           const c = comps[i];
+          if (!this._compInFrustum(c, frustum)) continue;
           const hi = hiCompMap.get(c.ref);
-          const isActive = layerMatches(c.layer, this.activeLayer);
-          const graphics = (c.graphics || []).filter((graphic) => layerMatches(graphic.layer, this.activeLayer));
+          const isActive = this._matchLayer(c.layer, effLayer);
+          const graphics = (c.graphics || []).filter((graphic) => this._matchLayer(graphic.layer, effLayer));
           for (const graphic of graphics) {
             ctx.beginPath();
             for (const path of graphic.paths) this._tracePolygonRing(ctx, path, graphic.fill);
@@ -1273,12 +2108,13 @@
         if (!this.highlightEnabled.copper) return;
         const segs = this.highlights.copperSegments;
         if (!segs || segs.length === 0) return;
+        const effLayer = this._effectiveLayer();
 
         ctx.save();
         ctx.lineCap = 'round';
         for (let i = 0; i < segs.length; i += 1) {
           const s = segs[i];
-          if (s.layer && !layerMatches(s.layer, this.activeLayer)) continue;
+          if (s.layer && !this._matchLayer(s.layer, effLayer)) continue;
           const x1 = finiteOr(s.x1, NaN);
           const y1 = finiteOr(s.y1, NaN);
           const x2 = finiteOr(s.x2, NaN);
@@ -1447,9 +2283,10 @@
           return chosen;
         };
 
+        const effLayer = this._effectiveLayer();
         for (let i = 0; i < pts.length; i += 1) {
           const mp = pts[i];
-          if (mp.layer && !layerMatches(mp.layer, this.activeLayer) && !String(mp.layer).includes('->')) {
+          if (mp.layer && !this._matchLayer(mp.layer, effLayer) && !String(mp.layer).includes('->')) {
             continue;
           }
 
@@ -1685,7 +2522,8 @@
         const tgt = this.activeTarget;
         if (!tgt || tgt.xMm == null || tgt.yMm == null) return;
         if (!Number.isFinite(Number(tgt.xMm)) || !Number.isFinite(Number(tgt.yMm))) return;
-        if (tgt.layer && !layerMatches(tgt.layer, this.activeLayer) && !String(tgt.layer).includes('->')) {
+        const effLayer = this._effectiveLayer();
+        if (tgt.layer && !this._matchLayer(tgt.layer, effLayer) && !String(tgt.layer).includes('->')) {
           return;
         }
         const [tx, ty] = this.worldToScreen(Number(tgt.xMm), Number(tgt.yMm));
@@ -1812,10 +2650,13 @@
           paper.addColorStop(1, theme.paper[1]);
           ctx.fillStyle = paper;
         } else {
-          ctx.fillStyle = theme.bg || SUBSTRATE_STYLE.bg;
+          ctx.fillStyle = resolveCanvasBackdrop(theme.bg);
         }
         ctx.fillRect(0, 0, cw, ch);
-        this._drawGrid(ctx, cw, ch, theme.grid || SUBSTRATE_STYLE.grid);
+        this._drawGrid(ctx, cw, ch, theme.paper ? (theme.grid || SUBSTRATE_STYLE.grid) : resolveCanvasGrid(theme.grid));
+
+        const bgRgb = parseAnyRgb(theme && theme.bg);
+        this._isLightTheme = Boolean(bgRgb && (bgRgb[0] + bgRgb[1] + bgRgb[2]) / 3 > 128);
 
         if (!this.scene) return { width: cw, height: ch, hasScene: false };
 

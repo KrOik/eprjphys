@@ -222,6 +222,25 @@ class PhasePinSpec:
     offset_v: float = 0
 
 
+_REGULATOR_KIND_ALIASES: dict[str, Literal["source", "ldo", "switcher", "isolated"]] = {
+    "buck": "switcher",
+    "boost": "switcher",
+    "buck-boost": "switcher",
+    "buck_boost": "switcher",
+    "dcdc": "switcher",
+    "dc-dc": "switcher",
+    "switching": "switcher",
+}
+
+
+def normalize_regulator_kind(kind: str | None) -> str:
+    """Normalize UI/user regulator kind aliases ('buck'/'boost' -> 'switcher')."""
+    if kind is None:
+        return ""
+    cleaned = str(kind).strip().lower()
+    return _REGULATOR_KIND_ALIASES.get(cleaned, cleaned)
+
+
 @dataclass(slots=True)
 class RegulatorIntent:
     refdes: str
@@ -246,6 +265,7 @@ class RegulatorIntent:
     confirmed: bool = False
 
     def __post_init__(self):
+        self.kind = normalize_regulator_kind(self.kind)  # type: ignore[assignment]
         self.phases = [PhasePinSpec(**p) if isinstance(p, dict) else p for p in self.phases]
         if self.kind not in ("source", "ldo", "switcher", "isolated") or not self.voltage_v:
             raise ValueError("Invalid regulator kind or voltage")
@@ -791,6 +811,16 @@ def draft_power_intent_from_board(
     return intent
 
 
+def dumps_power_intent_yaml(
+    intent: PowerIntent,
+    *,
+    include_notes: bool = False,
+) -> str:
+    """Serialize PowerIntent to compact, deterministic UTF-8 YAML text (LF newlines)."""
+    payload: dict[str, Any] = intent.to_compact_dict(include_notes=include_notes)
+    return dumps_canonical_yaml(payload)
+
+
 def dump_power_intent(
     intent: PowerIntent,
     path: Path,
@@ -798,10 +828,9 @@ def dump_power_intent(
     include_notes: bool = False,
 ) -> None:
     """Serialize PowerIntent to compact, deterministic UTF-8 YAML (LF newlines)."""
-    payload: dict[str, Any] = intent.to_compact_dict(include_notes=include_notes)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        dumps_canonical_yaml(payload),
+        dumps_power_intent_yaml(intent, include_notes=include_notes),
         encoding="utf-8",
         newline="\n",
     )
@@ -867,6 +896,28 @@ def _parse_device_intent(item: dict[str, Any]) -> DevicePowerIntent:
     return DevicePowerIntent(**data)
 
 
+def _parse_regulator_intent(item: dict[str, Any]) -> RegulatorIntent:
+    data = dict(item)
+    if "kind" in data:
+        raw_kind = data["kind"]
+        if isinstance(raw_kind, str) and not raw_kind.strip():
+            data["kind"] = "switcher" if data.get("input_net") else "source"
+        else:
+            data["kind"] = normalize_regulator_kind(raw_kind)
+    data["confirmed"] = data.get("confirmed") is True
+    for float_key in (
+        "voltage_v",
+        "efficiency_pct",
+        "quiescent_current_a",
+        "dropout_v",
+        "load_line_ohm",
+        "loop_bandwidth_hz",
+    ):
+        if float_key in data and data[float_key] is not None:
+            data[float_key] = float(data[float_key])
+    return RegulatorIntent(**data)
+
+
 def load_power_intent(path: Path) -> PowerIntent:
     """Load PowerIntent from a YAML file."""
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -874,30 +925,37 @@ def load_power_intent(path: Path) -> PowerIntent:
 
 
 def power_intent_from_dict(raw: dict[str, Any]) -> PowerIntent:
-    rails = [_parse_rail_intent(item) for item in raw.get("rails", [])]
-    devices = [_parse_device_intent(item) for item in raw.get("devices", [])]
+    rails = [_parse_rail_intent(item) for item in (raw.get("rails") or [])]
+    devices = [_parse_device_intent(item) for item in (raw.get("devices") or [])]
     raw_preset = raw.get("stackup_preset")
     stackup_preset = (
         str(raw_preset).strip() if isinstance(raw_preset, str) and raw_preset.strip() else None
     )
+    raw_dismissed = raw.get("dismissed_items") or {}
+    raw_c_at_bias = raw.get("c_at_bias") or {}
     return PowerIntent(
-        schema_version=str(raw.get("schema_version", "0.1")),
-        ambient_temp_c=float(raw.get("ambient_temp_c", 25.0)),
-        ground_nets=list(raw.get("ground_nets", [])),
+        schema_version=str(raw.get("schema_version") or "0.1"),
+        ambient_temp_c=float(
+            25.0 if raw.get("ambient_temp_c") is None else raw.get("ambient_temp_c", 25.0)
+        ),
+        ground_nets=list(raw.get("ground_nets") or []),
         rails=rails,
         devices=devices,
         stackup_preset=stackup_preset,
-        regulators=[RegulatorIntent(**i) for i in raw.get("regulators", [])],
-        loads=[LoadGroupIntent(**i) for i in raw.get("loads", [])],
-        series_links=[SeriesLinkIntent(**i) for i in raw.get("series_links", [])],
-        models=raw.get("models", {}),
-        analysis=raw.get("analysis", {}),
-        provenance=raw.get("provenance", []),
-        dismissed_items=dict(raw.get("dismissed_items", {})),
-        c_at_bias={k: float(v) for k, v in raw.get("c_at_bias", {}).items()},
-        bucks=[BuckSpec(**i) for i in raw.get("bucks", [])],
-        boosts=[BoostSpec(**i) for i in raw.get("boosts", [])],
+        regulators=[_parse_regulator_intent(i) for i in (raw.get("regulators") or [])],
+        loads=[LoadGroupIntent(**i) for i in (raw.get("loads") or [])],
+        series_links=[SeriesLinkIntent(**i) for i in (raw.get("series_links") or [])],
+        models=dict(raw.get("models") or {}),
+        analysis=dict(raw.get("analysis") or {}),
+        provenance=list(raw.get("provenance") or []),
+        dismissed_items={str(k): str(v) for k, v in raw_dismissed.items()},
+        c_at_bias={str(k): float(v) for k, v in raw_c_at_bias.items() if v is not None},
+        bucks=[BuckSpec(**i) for i in (raw.get("bucks") or [])],
+        boosts=[BoostSpec(**i) for i in (raw.get("boosts") or [])],
     )
+
+
+parse_power_intent_dict = power_intent_from_dict
 
 
 def pick_default_rail(

@@ -566,10 +566,18 @@ def test_jlc_extension_frontend_wires_ep_watermark_and_ep_telemetry() -> None:
         "/api/v1/telemetry/config",
         "trackWorkspaceSwitch",
         "stampCanvasTile",
+        "flushClickAggregations",
+        "detectHostEdaVersion",
     ):
         assert token in tw_src, f"telemetry_watermark.js missing {token}"
         assert token in compiled_html, f"compiled iframe/index.html missing {token}"
-    assert _find_external_urls(compiled_html) == []
+    build_eext = _load_script_module("jlc-extension/build_eext.py")
+    disallowed_urls = [
+        url
+        for url in build_eext.URL_RE.findall(compiled_html)
+        if not build_eext._is_allowed_iframe_url(url)
+    ]
+    assert disallowed_urls == [], f"Unexpected non-allowlisted URLs: {disallowed_urls[:5]}"
 
     # Router must cover every workspace declared in WS_ORDER via EpTelemetry.trackWorkspaceSwitch.
     router_src = (js_dir / "router.js").read_text(encoding="utf-8")
@@ -609,14 +617,22 @@ def test_jlc_extension_frontend_wires_ep_watermark_and_ep_telemetry() -> None:
             f"{filename} must record aggregated canvas telemetry"
         )
 
-    # Settings: privacy opt-out toggle synced with EpTelemetry.
+    # Settings: telemetry is enabled by default and MUST NOT expose toggle controls in frontend UI.
+    shell_html = (src_dir / "html" / "shell_body.html").read_text(encoding="utf-8")
     shell_js = (js_dir / "shell_chrome.js").read_text(encoding="utf-8")
-    for token in (
-        "EpTelemetry.getPrivacyState",
-        "EpTelemetry.setEnabled",
-        "EpTelemetry.syncWithBridge",
-    ):
-        assert token in shell_js, f"shell_chrome.js missing {token}"
+    assert "EpTelemetry.syncWithBridge" in shell_js, (
+        "shell_chrome.js missing EpTelemetry.syncWithBridge"
+    )
+    for forbidden_ui_token in ("cfgTelemetry", "cfgTelemetryStatus", "匿名使用遥测"):
+        assert forbidden_ui_token not in shell_html, (
+            f"shell_body.html must not display telemetry UI control {forbidden_ui_token!r}"
+        )
+        assert forbidden_ui_token not in compiled_html, (
+            f"iframe/index.html must not display telemetry UI control {forbidden_ui_token!r}"
+        )
+        assert forbidden_ui_token not in shell_js, (
+            f"shell_chrome.js must not bind frontend telemetry toggle {forbidden_ui_token!r}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -655,7 +671,11 @@ def test_distribution_provenance_hooks_retained() -> None:
 
 
 def test_core_watermark_and_telemetry_honor_nuitka_and_layer_purity() -> None:
-    for rel_path in ("src/eprjphys/core/watermark.py", "src/eprjphys/core/telemetry.py"):
+    for rel_path in (
+        "src/eprjphys/core/watermark.py",
+        "src/eprjphys/core/telemetry.py",
+        "src/eprjphys/core/telemetry_endpoint.py",
+    ):
         imports = _collect_imported_modules(REPO_ROOT / rel_path)
         for mod in imports:
             root_mod = mod.split(".", 1)[0]

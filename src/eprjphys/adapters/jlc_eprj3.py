@@ -25,10 +25,12 @@ from eprjphys.core.ir import (
     CopperPolygon,
     FootprintGraphic,
     KeepoutRegion,
+    Model3DBinding,
     NetInfo,
     Pad,
     Point2D,
     PourRegion,
+    SilkscreenText,
     StackupLayer,
     TraceSegment,
     Via,
@@ -85,9 +87,19 @@ _PCB_RECORD_TYPES: frozenset[str] = frozenset(
         "TEARDROP",
         "REGION",
         "POLY",
+        "STRING",
         "META",
         "PREFERENCE",
     }
+)
+# JLC EDA Pro default solder-mask expansion (2 mil) and tented-via expansion (-25.4 mil).
+DEFAULT_SOLDER_MASK_EXPANSION_MM: float = 2.0 * MIL_TO_MM
+DEFAULT_VIA_TENT_EXPANSION_MM: float = -25.4 * MIL_TO_MM
+# JLC `EAlign` text anchors, indexed by the numeric origin code.
+_PCB_TEXT_ALIGN: tuple[str, ...] = (
+    "LEFT_BOTTOM", "CENTER_BOTTOM", "RIGHT_BOTTOM",
+    "LEFT_MIDDLE", "CENTER_MIDDLE", "RIGHT_MIDDLE",
+    "LEFT_TOP", "CENTER_TOP", "RIGHT_TOP",
 )
 _COPPER_LAYER_TYPES: frozenset[str] = frozenset(
     {"TOP", "BOTTOM", "SIGNAL", "PLANE", "INNER", "INNER_PLANE"}
@@ -95,6 +107,8 @@ _COPPER_LAYER_TYPES: frozenset[str] = frozenset(
 _DEFAULT_LAYER_NAMES: dict[int, str] = {
     1: "Top Layer",
     2: "Bottom Layer",
+    3: "Top Silkscreen Layer",
+    4: "Bottom Silkscreen Layer",
     11: "Board Outline Layer",
     12: "Multi-Layer",
 }
@@ -657,20 +671,61 @@ def _rings_to_copper_polygons(
 
 def _assemble_outline(paths: list[tuple[Point2D, ...]]) -> BoardOutline | None:
     """Recover closed board perimeters and cutouts from standalone line and arc paths."""
-    rings = [path for path in paths if len(path) >= 4 and path[0] == path[-1]]
-    segments = [LineString(path) for path in paths if len(path) >= 2 and path[0] != path[-1]]
+    raw_rings: list[tuple[Point2D, ...]] = []
+    segments: list[LineString] = []
+    for path in paths:
+        is_closed = (
+            len(path) >= 4
+            and math.hypot(path[0][0] - path[-1][0], path[0][1] - path[-1][1]) <= 1e-4
+        )
+        if is_closed:
+            closed = path if path[0] == path[-1] else (*path[:-1], path[0])
+            raw_rings.append(closed)
+        elif len(path) >= 2:
+            segments.append(LineString(path))
     if segments:
         # Native exports can round shared endpoints independently and overlap adjacent edges.
         linework = unary_union(segments)
         joined = unary_union(snap(linework, linework, tolerance=0.0001))
-        rings.extend(tuple(poly.exterior.coords) for poly in polygonize(joined))
+        raw_rings.extend(
+            tuple((float(x), float(y)) for x, y in poly.exterior.coords)
+            for poly in polygonize(joined)
+        )
 
-    if not rings:
+    scored: list[tuple[float, Polygon, tuple[Point2D, ...]]] = []
+    for ring in raw_rings:
+        if len(ring) < 4:
+            continue
+        poly = Polygon(ring)
+        if not poly.is_valid:
+            poly = make_valid(poly)
+        area = float(poly.area)
+        if area > 1.0e-6:
+            scored.append((area, poly, ring))
+    if not scored:
         return None
-    rings.sort(key=lambda ring: Polygon(ring).area, reverse=True)
-    exterior = Polygon(rings[0])
-    cutouts = tuple(ring for ring in rings[1:] if exterior.contains_properly(Polygon(ring)))
-    return BoardOutline(exterior_mm=rings[0], cutouts_mm=cutouts)
+    scored.sort(key=lambda item: item[0], reverse=True)
+    ext_area, ext_poly, ext_ring = scored[0]
+    ext_centroid = ext_poly.centroid
+    cutouts: list[tuple[Point2D, ...]] = []
+    seen_cutouts: list[tuple[float, Point2D]] = []
+    for area, poly, ring in scored[1:]:
+        c = poly.centroid
+        # Deduplicate rings that coincide with the exterior or an already-recorded cutout.
+        if (
+            abs(area - ext_area) <= 1.0e-4 * max(1.0, ext_area)
+            and math.hypot(c.x - ext_centroid.x, c.y - ext_centroid.y) <= 1.0e-3
+        ):
+            continue
+        if any(
+            abs(area - pa) <= 1.0e-4 * max(1.0, pa)
+            and math.hypot(c.x - pc[0], c.y - pc[1]) <= 1.0e-3
+            for pa, pc in seen_cutouts
+        ):
+            continue
+        seen_cutouts.append((area, (float(c.x), float(c.y))))
+        cutouts.append(ring)
+    return BoardOutline(exterior_mm=ext_ring, cutouts_mm=tuple(cutouts))
 
 
 def _infer_poured_unit_mil(
@@ -760,7 +815,70 @@ class _ParsedBoardState:
         self.fp_origins_mil: dict[str, Point2D] = {}
         self.fp_names: dict[str, str] = {}
         self.fp_graphics: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
+        self.device_3d: dict[str, Model3DBinding] = {}
+        self.fp_3d: dict[str, Model3DBinding] = {}
+        self._device_attrs: dict[str, dict[str, str]] = {}
         self.records: dict[str, dict[str, dict[str, Any]]] = {t: {} for t in _PCB_RECORD_TYPES}
+
+    def _record_device_3d(self, dev_uuid: str, attrs: dict[str, Any]) -> None:
+        if not dev_uuid:
+            return
+        bucket = self._device_attrs.setdefault(dev_uuid, {})
+        for key in ("3D Model", "3D Model Title", "3D Model Transform", "Footprint"):
+            val = attrs.get(key)
+            if val is not None and str(val).strip():
+                bucket[key] = str(val).strip()
+        model_uuid = bucket.get("3D Model", "")
+        if model_uuid:
+            binding = Model3DBinding(
+                uuid=model_uuid,
+                title=bucket.get("3D Model Title", ""),
+                transform=bucket.get("3D Model Transform", ""),
+            )
+            self.device_3d[dev_uuid] = binding
+            fp_uid = bucket.get("Footprint", "")
+            if fp_uid:
+                self.fp_3d[fp_uid] = binding
+
+    def ingest_project_json(self, raw_bytes: bytes) -> None:
+        """Extract device 3D model bindings from a `.eprj3` / `.epro2` `project.json`."""
+        try:
+            data = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError:
+            return
+        if not isinstance(data, dict):
+            return
+        devices = data.get("devices")
+        if not isinstance(devices, dict):
+            return
+        for dev_uuid, entry in devices.items():
+            if not isinstance(entry, dict):
+                continue
+            attrs = entry.get("attributes")
+            if isinstance(attrs, dict):
+                self._record_device_3d(str(dev_uuid), attrs)
+            else:
+                self._record_device_3d(str(dev_uuid), entry)
+
+    def resolve_3d_binding(
+        self, merged_attrs: dict[str, str], fp_uid: str
+    ) -> Model3DBinding | None:
+        direct_uuid = str(merged_attrs.get("3D Model") or "").strip()
+        if direct_uuid:
+            return Model3DBinding(
+                uuid=direct_uuid,
+                title=str(merged_attrs.get("3D Model Title") or "").strip(),
+                transform=str(merged_attrs.get("3D Model Transform") or "").strip(),
+            )
+        dev_uid = (
+            str(merged_attrs.get("Device") or merged_attrs.get("deviceUuid") or "").strip()
+            or _device_name_uuid(merged_attrs)
+        )
+        if dev_uid and dev_uid in self.device_3d:
+            return self.device_3d[dev_uid]
+        if fp_uid and fp_uid in self.fp_3d:
+            return self.fp_3d[fp_uid]
+        return None
 
     def ingest_stream(
         self,
@@ -839,6 +957,31 @@ class _ParsedBoardState:
                     fp_map.pop(rid, None)
                 elif isinstance(payload, dict):
                     fp_map[rid] = payload
+                continue
+
+            if current_doc_type == "DEVICE":
+                if not current_doc_uuid:
+                    continue
+                try:
+                    hdr = json.loads(h_str)
+                except json.JSONDecodeError:
+                    continue
+                rec_type = hdr.get("type")
+                if rec_type not in ("META", "ATTR"):
+                    continue
+                is_tomb, payload = _decode_payload(dec, p_str)
+                if is_tomb or not isinstance(payload, dict):
+                    continue
+                if rec_type == "META":
+                    attrs = payload.get("attributes")
+                    if isinstance(attrs, dict):
+                        self._record_device_3d(current_doc_uuid, attrs)
+                    self._record_device_3d(current_doc_uuid, payload)
+                elif rec_type == "ATTR":
+                    k = str(payload.get("key") or "")
+                    v = payload.get("value")
+                    if k and v is not None:
+                        self._record_device_3d(current_doc_uuid, {k: v})
                 continue
 
             if current_doc_type != "PCB":
@@ -1072,6 +1215,68 @@ def _pad_silhouette(kind: str, width: float, height: float, radius: float) -> tu
     )
 
 
+def _layer_id_of(pl: dict[str, Any]) -> int | None:
+    lid = pl.get("layerId")
+    return lid if isinstance(lid, int) and not isinstance(lid, bool) else None
+
+
+def _first_present(sources: tuple[dict[str, Any], ...], keys: tuple[str, ...]) -> Any:
+    """Return the first non-null value of `keys` (in key order) across `sources`."""
+    for key in keys:
+        for src in sources:
+            val = src.get(key)
+            if val is not None:
+                return val
+    return None
+
+
+def _device_name_uuid(attrs: dict[str, Any]) -> str:
+    """Return the DEVICE uuid carried by a COMPONENT `DeviceName` JSON attribute."""
+    raw = attrs.get("DeviceName")
+    parsed: Any = raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return ""
+    if isinstance(parsed, dict) and isinstance(parsed.get("uuid"), str):
+        return parsed["uuid"].strip()
+    return ""
+
+
+def _parse_mask_expansion_mm(raw: Any) -> float | None:
+    """Parse JLC solder/paste mask expansion (mil) to mm; None means inherit rule."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        return val * MIL_TO_MM if math.isfinite(val) else None
+    if isinstance(raw, dict):
+        mode = str(raw.get("mode") or raw.get("type") or "").upper()
+        if mode in {"RULE", "AUTO", "DEFAULT"}:
+            return None
+        if mode in {"TENT", "TENTED", "COVER", "COVERED", "CLOSE", "NONE"}:
+            return DEFAULT_VIA_TENT_EXPANSION_MM
+        for key in ("value", "expansion", "top", "bottom", "size"):
+            if key in raw:
+                parsed = _parse_mask_expansion_mm(raw[key])
+                if parsed is not None:
+                    return parsed
+        return None
+    if isinstance(raw, str):
+        text = raw.strip().upper()
+        if text in {"", "RULE", "AUTO", "DEFAULT"}:
+            return None
+        if text in {"TENT", "TENTED", "COVER", "COVERED", "CLOSE"}:
+            return DEFAULT_VIA_TENT_EXPANSION_MM
+        try:
+            val = float(text)
+        except ValueError:
+            return None
+        return val * MIL_TO_MM if math.isfinite(val) else None
+    return None
+
+
 def _decode_pad(
     pl: dict[str, Any], placement: _FootprintPlacement, *, ref: str, pin: str, net: str, layer: str
 ) -> Pad:
@@ -1108,9 +1313,32 @@ def _decode_pad(
             local_center, angle=angle + float(pl.get("relativeAngle") or 0),
         )
         drill_outline = placement.transform(drill_placement.transform(drill_shape))
+    # Native V4 saves use `topSolderExpansion` / `bottomSolderExpansion` (mil, null = rule),
+    # as read by the reference `padcheck.js`; older/synthetic keys are accepted as fallbacks.
+    side = "bottom" if _layer_id_of(pl) == 2 else "top"
+    other = "top" if side == "bottom" else "bottom"
+    solder_mask_mm = _parse_mask_expansion_mm(
+        _first_present(
+            (pl, default),
+            (
+                f"{side}SolderExpansion",
+                f"{other}SolderExpansion",
+                "solderMaskExpansion",
+                "maskExpansion",
+            ),
+        )
+    )
+    paste_mask_mm = _parse_mask_expansion_mm(
+        _first_present(
+            (pl, default),
+            (f"{side}PasteExpansion", f"{other}PasteExpansion", "pasteMaskExpansion"),
+        )
+    )
     return Pad(
         ref, pin, net, layer, x_mm, y_mm, width, height,
         max(0.0, min(drill_w, drill_h)), bool(pl.get("plated", True)), copper, drill_outline,
+        solder_mask_expansion_mm=solder_mask_mm,
+        paste_mask_expansion_mm=paste_mask_mm,
     )
 
 
@@ -1166,6 +1394,11 @@ def _parse_board_design_rules(rule_records: dict[str, dict[str, Any]]) -> BoardD
     hole_clearance_mm: float | None = None
     min_trace_width_mm: float | None = None
     default_trace_width_mm: float | None = None
+    edge_clearance_mm: float | None = None
+    min_annular_ring_mm: float | None = None
+    solder_mask_expansion_mm: float | None = None
+    via_solder_mask_expansion_mm: float | None = None
+    min_track_angle_deg: float | None = None
 
     for rid, pl in ordered:
         key = _parse_keyed_id(rid)
@@ -1180,6 +1413,10 @@ def _parse_board_design_rules(rule_records: dict[str, dict[str, Any]]) -> BoardD
             default_via_drill_mm = _positive_mil_to_mm(ctx.get("defInner"), scale=2.0)
             min_via_pad_mm = _positive_mil_to_mm(ctx.get("minRadius"), scale=2.0)
             default_via_pad_mm = _positive_mil_to_mm(ctx.get("defRadius"), scale=2.0)
+            if min_annular_ring_mm is None:
+                min_annular_ring_mm = _positive_mil_to_mm(
+                    ctx.get("minAnnularRing") or ctx.get("minRing")
+                )
         elif category == "SAFE" and min_clearance_mm is None:
             spacing_list = ctx.get("safeSpacing")
             if isinstance(spacing_list, list):
@@ -1200,8 +1437,60 @@ def _parse_board_design_rules(rule_records: dict[str, dict[str, Any]]) -> BoardD
                 if vals:
                     vals.sort()
                     min_clearance_mm = vals[len(vals) // 2]
-        elif category == "OTHER" and hole_clearance_mm is None:
-            hole_clearance_mm = _positive_mil_to_mm(ctx.get("holeClearance"))
+        elif category == "OTHER":
+            if hole_clearance_mm is None:
+                hole_clearance_mm = _positive_mil_to_mm(ctx.get("holeClearance"))
+            if edge_clearance_mm is None:
+                edge_clearance_mm = _positive_mil_to_mm(
+                    ctx.get("boardOutlineClearance")
+                    or ctx.get("edgeClearance")
+                    or ctx.get("outlineClearance")
+                )
+            if min_annular_ring_mm is None:
+                min_annular_ring_mm = _positive_mil_to_mm(
+                    ctx.get("minAnnularRing") or ctx.get("minRing")
+                )
+            if solder_mask_expansion_mm is None:
+                solder_mask_expansion_mm = _parse_mask_expansion_mm(
+                    ctx.get("solderMaskExpansion")
+                    if ctx.get("solderMaskExpansion") is not None
+                    else ctx.get("maskExpansion")
+                )
+            if via_solder_mask_expansion_mm is None:
+                via_solder_mask_expansion_mm = _parse_mask_expansion_mm(
+                    ctx.get("viaSolderMaskExpansion")
+                    if ctx.get("viaSolderMaskExpansion") is not None
+                    else ctx.get("viaMaskExpansion")
+                )
+                if via_solder_mask_expansion_mm is None:
+                    tent = ctx.get("viaTenting")
+                    if tent is None:
+                        tent = ctx.get("coverVia")
+                    if isinstance(tent, bool):
+                        via_solder_mask_expansion_mm = (
+                            DEFAULT_VIA_TENT_EXPANSION_MM
+                            if tent
+                            else DEFAULT_SOLDER_MASK_EXPANSION_MM
+                        )
+            if min_track_angle_deg is None:
+                raw_ang = ctx.get("minAngle") or ctx.get("minTrackAngle")
+                if not isinstance(raw_ang, bool) and isinstance(raw_ang, (int, float)):
+                    ang = float(raw_ang)
+                    if math.isfinite(ang) and 0.0 < ang < 180.0:
+                        min_track_angle_deg = ang
+        elif category in {"SOLDER_MASK", "MASK"}:
+            if solder_mask_expansion_mm is None:
+                solder_mask_expansion_mm = _parse_mask_expansion_mm(
+                    ctx.get("solderMaskExpansion")
+                    if ctx.get("solderMaskExpansion") is not None
+                    else ctx.get("expansion", ctx.get("maskExpansion"))
+                )
+            if via_solder_mask_expansion_mm is None:
+                via_solder_mask_expansion_mm = _parse_mask_expansion_mm(
+                    ctx.get("viaSolderMaskExpansion")
+                    if ctx.get("viaSolderMaskExpansion") is not None
+                    else ctx.get("viaExpansion")
+                )
         elif category == "TRACK" and min_trace_width_mm is None:
             track = ctx.get("track")
             if isinstance(track, dict) and track.get("isOpen", True):
@@ -1220,6 +1509,12 @@ def _parse_board_design_rules(rule_records: dict[str, dict[str, Any]]) -> BoardD
                             )
                         if w_def is not None and default_trace_width_mm is None:
                             default_trace_width_mm = w_def
+            if min_track_angle_deg is None:
+                raw_ang = ctx.get("minAngle") or ctx.get("minTrackAngle")
+                if not isinstance(raw_ang, bool) and isinstance(raw_ang, (int, float)):
+                    ang = float(raw_ang)
+                    if math.isfinite(ang) and 0.0 < ang < 180.0:
+                        min_track_angle_deg = ang
 
     if all(
         v is None
@@ -1232,6 +1527,11 @@ def _parse_board_design_rules(rule_records: dict[str, dict[str, Any]]) -> BoardD
             hole_clearance_mm,
             min_trace_width_mm,
             default_trace_width_mm,
+            edge_clearance_mm,
+            min_annular_ring_mm,
+            solder_mask_expansion_mm,
+            via_solder_mask_expansion_mm,
+            min_track_angle_deg,
         )
     ):
         return None
@@ -1246,6 +1546,19 @@ def _parse_board_design_rules(rule_records: dict[str, dict[str, Any]]) -> BoardD
         min_trace_width_mm=min_trace_width_mm,
         default_trace_width_mm=default_trace_width_mm,
         source="jlc_rule",
+        edge_clearance_mm=edge_clearance_mm,
+        min_annular_ring_mm=min_annular_ring_mm,
+        solder_mask_expansion_mm=(
+            solder_mask_expansion_mm
+            if solder_mask_expansion_mm is not None
+            else DEFAULT_SOLDER_MASK_EXPANSION_MM
+        ),
+        via_solder_mask_expansion_mm=(
+            via_solder_mask_expansion_mm
+            if via_solder_mask_expansion_mm is not None
+            else DEFAULT_VIA_TENT_EXPANSION_MM
+        ),
+        min_track_angle_deg=min_track_angle_deg,
     )
 
 
@@ -1296,11 +1609,21 @@ def _assemble_board(
     keepouts: list[KeepoutRegion] = []
     components: list[Component] = []
     pours: list[PourRegion] = []
+    silkscreen_texts: list[SilkscreenText] = []
+    outline_paths: list[tuple[Point2D, ...]] = []
     parse_warnings: list[str] = []
 
-    # LINE -> TraceSegment
+    # LINE -> TraceSegment (and Layer 11 board-outline segments)
     for pl in state.records["LINE"].values():
         lid = int(pl.get("layerId", 0))
+        if lid == 11:
+            if any(pl.get(k) is None for k in ("startX", "startY", "endX", "endY")):
+                continue
+            p1 = (epcb2_units_to_mm(pl["startX"]), epcb2_units_to_mm(pl["startY"]))
+            p2 = (epcb2_units_to_mm(pl["endX"]), epcb2_units_to_mm(pl["endY"]))
+            if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 1.0e-9:
+                outline_paths.append((p1, p2))
+            continue
         if lid not in copper_ids:
             continue
         net = str(pl.get("netName") or "")
@@ -1324,9 +1647,19 @@ def _assemble_board(
             )
         )
 
-    # ARC -> tessellated TraceSegments
+    # ARC -> tessellated TraceSegments (and Layer 11 board-outline arcs)
     for pl in state.records["ARC"].values():
         lid = int(pl.get("layerId", 0))
+        if lid == 11:
+            if any(pl.get(k) is None for k in ("startX", "startY", "endX", "endY")):
+                continue
+            p1 = (epcb2_units_to_mm(pl["startX"]), epcb2_units_to_mm(pl["startY"]))
+            p2 = (epcb2_units_to_mm(pl["endX"]), epcb2_units_to_mm(pl["endY"]))
+            angle = float(pl.get("angle", 0.0))
+            pts = (p1, *_tessellate_arc_mm(p1, p2, angle, max_chord_error_mm))
+            if len(pts) >= 2:
+                outline_paths.append(pts)
+            continue
         if lid not in copper_ids:
             continue
         net = str(pl.get("netName") or "")
@@ -1368,6 +1701,27 @@ def _assemble_board(
         )
         drill_mm = max(epcb2_units_to_mm(pl.get("holeDiameter", 8.0)), 1.0e-3)
         pad_mm = max(epcb2_units_to_mm(pl.get("viaDiameter", 14.0)), drill_mm)
+        # `padcheck.js`: a null `topSolderExpansion` means the rule default (tented).
+        via_mask_mm = _parse_mask_expansion_mm(
+            _first_present(
+                (pl,),
+                (
+                    "topSolderExpansion",
+                    "bottomSolderExpansion",
+                    "solderMaskExpansion",
+                    "maskExpansion",
+                ),
+            )
+        )
+        if via_mask_mm is None:
+            for flag_key in ("tented", "solderMaskTenting", "coverOil", "isTenting"):
+                if isinstance(pl.get(flag_key), bool):
+                    via_mask_mm = (
+                        DEFAULT_VIA_TENT_EXPANSION_MM
+                        if pl[flag_key]
+                        else DEFAULT_SOLDER_MASK_EXPANSION_MM
+                    )
+                    break
         vias.append(
             Via(
                 net=net,
@@ -1377,6 +1731,7 @@ def _assemble_board(
                 pad_mm=pad_mm,
                 start_layer=s_layer,
                 end_layer=e_layer,
+                solder_mask_expansion_mm=via_mask_mm,
             )
         )
 
@@ -1512,7 +1867,6 @@ def _assemble_board(
                 )
 
     # POLY -> BoardOutline (BOARD_OUTLINE / layer 11) & copper polylines
-    outline_paths: list[tuple[Point2D, ...]] = []
     for pl in state.records["POLY"].values():
         ptype = str(pl.get("polyType") or "").upper()
         lid = int(pl.get("layerId", 0))
@@ -1540,6 +1894,41 @@ def _assemble_board(
                         )
 
     outline = _assemble_outline(outline_paths)
+
+    # STRING -> SilkscreenText (Layer 3 Top Silkscreen / Layer 4 Bottom Silkscreen)
+    for pl in state.records["STRING"].values():
+        lid = int(pl.get("layerId", 0))
+        if lid not in (3, 4):
+            continue
+        text = str(pl.get("text") or pl.get("content") or pl.get("string") or "").strip()
+        if not text:
+            continue
+        x_mm = epcb2_units_to_mm(pl.get("x", pl.get("centerX", 0.0)))
+        y_mm = epcb2_units_to_mm(pl.get("y", pl.get("centerY", 0.0)))
+        font_size_mm = max(
+            epcb2_units_to_mm(pl.get("fontSize") or pl.get("height") or 60.0), 0.1
+        )
+        angle_deg = float(pl.get("angle", pl.get("rotation", 0.0)) or 0.0)
+        raw_origin = pl.get("origin", pl.get("align"))
+        if isinstance(raw_origin, int) and not isinstance(raw_origin, bool):
+            origin = (
+                _PCB_TEXT_ALIGN[raw_origin]
+                if 0 <= raw_origin < len(_PCB_TEXT_ALIGN)
+                else "CENTER_MIDDLE"
+            )
+        else:
+            origin = str(raw_origin or "CENTER_MIDDLE")
+        silkscreen_texts.append(
+            SilkscreenText(
+                layer=layer_name(lid),
+                text=text,
+                x_mm=x_mm,
+                y_mm=y_mm,
+                font_size_mm=font_size_mm,
+                angle_deg=angle_deg,
+                origin=origin,
+            )
+        )
 
     # ATTR -> component attributes map
     comp_attrs: dict[str, dict[str, str]] = {}
@@ -1590,6 +1979,7 @@ def _assemble_board(
         from .device_fields import _device_attributes
 
         merged = {**inline_attrs, **attrs}
+        model_3d = state.resolve_3d_binding(merged, fp_uid)
         comp = Component(
             attributes=_device_attributes(merged),
             dnp=str(merged.get("DNP", "")).lower() in {"true", "1", "yes"},
@@ -1604,6 +1994,7 @@ def _assemble_board(
             part_class=str(inline_attrs.get("JLCPCB Part Class") or ""),
             footprint_name=state.fp_names.get(fp_uid, ""),
             footprint_graphics=tuple(outline_graphics),
+            model_3d=model_3d,
         )
         comps_by_id[comp_id] = comp
         components.append(comp)
@@ -1723,6 +2114,7 @@ def _assemble_board(
         parse_warnings=parse_warnings,
         stackup_preset=stackup_preset,
         design_rules=design_rules,
+        silkscreen_texts=silkscreen_texts,
     )
     from eprjphys.core.interface_profiles import parse_net_class
 
@@ -1772,6 +2164,14 @@ def load_jlc_board(
     default_name = target.stem
 
     if target.is_dir():
+        proj_json = target / "project.json"
+        if proj_json.is_file():
+            state.ingest_project_json(proj_json.read_bytes())
+        for edev in sorted(target.rglob("*.edev2")):
+            with edev.open("rb") as fh:
+                state.ingest_stream(
+                    fh, default_doc_type="DEVICE", default_fp_uuid=edev.stem
+                )
         epcb_files = sorted(target.rglob("*.epcb2"))
         if not epcb_files:
             epru_files = sorted(target.rglob("*.epru"))
@@ -1803,7 +2203,23 @@ def load_jlc_board(
             epru_members = [i for i in infos if i.filename.lower().endswith(".epru")]
             epcb_members = [i for i in infos if i.filename.lower().endswith(".epcb2")]
             efoo_members = [i for i in infos if i.filename.lower().endswith(".efoo2")]
+            edev_members = [i for i in infos if i.filename.lower().endswith(".edev2")]
+            proj_members = [
+                i for i in infos if PurePosixPath(i.filename).name.lower() == "project.json"
+            ]
             budget = _ZipByteBudget()
+            for info in proj_members:
+                _check_zip_archive_metadata([info])
+                raw_chunks = list(_iter_guarded_zip_lines(zf, info, budget))
+                state.ingest_project_json(b"".join(raw_chunks))
+            if edev_members:
+                _check_zip_archive_metadata(edev_members)
+                for info in edev_members:
+                    state.ingest_stream(
+                        _iter_guarded_zip_lines(zf, info, budget),
+                        default_doc_type="DEVICE",
+                        default_fp_uuid=PurePosixPath(info.filename).stem,
+                    )
             if epru_members:
                 primary = max(epru_members, key=lambda i: i.file_size)
                 _check_zip_archive_metadata([primary])

@@ -7,8 +7,10 @@
     <p id="engineMessage">工作台可继续使用。PCB 数据在本机处理。</p>
     <div id="engineStats"></div>
     <div class="engineActions">
-      <button class="btn" id="engineWake">已安装，唤起引擎</button>
+      <button class="btn" id="engineWake" hidden>已安装，唤起引擎</button>
       <button class="btn" id="engineRetry">重新连接</button>
+      <button class="btn" id="engineRestart" hidden>重启引擎</button>
+      <button class="btn" id="engineStop" hidden>停止引擎</button>
       <button class="btn" id="engineApply" hidden>空闲升级</button>
     </div>
     <p id="engineHint" role="status"></p>
@@ -17,15 +19,37 @@
     <summary>部署与修复</summary>
     <p id="enginePackage">Windows x64 · 当前用户目录 · 无需管理员权限</p>
     <p id="engineInstallGuide" hidden>点击「安装并启动」，保存并运行引导程序。确认部署后返回这里，插件会自动连接。</p>
+    <div id="engineWheelGuide" hidden>
+      <ol class="engineCmdList">
+        <li>
+          <span>若尚未安装 <code>uv</code>（Windows 自带 <code>winget</code>，装完重开终端）：</span>
+          <code class="engineCmdCode">winget install --id=astral-sh.uv -e</code>
+        </li>
+        <li>
+          <span>一条命令安装独立隔离环境与后端引擎（自动拉取 Python 3.12 及依赖）：</span>
+          <code class="engineCmdCode">uv tool install --python 3.12 --default-index https://pypi.tuna.tsinghua.edu.cn/simple https://github.com/KrOik/eprjphys/releases/download/v0.4.0/eprjphys-0.4.0-cp312-cp312-win_amd64.whl</code>
+        </li>
+        <li>
+          <span>启动本机求解器守护进程（监听 <code>127.0.0.1:49620</code>）：</span>
+          <code class="engineCmdCode">eprjphys engine ignite --host 127.0.0.1 --port 49620</code>
+        </li>
+      </ol>
+    </div>
     <div class="engineActions">
       <button class="btn btn-primary" id="engineInstall" hidden>安装并启动</button>
-      <button class="btn" id="engineCopyCommand" hidden>复制后端启动命令</button>
-      <button class="btn" id="engineRepair">修复引擎</button>
+      <button class="btn btn-primary" id="engineCopyWheel" hidden>复制引擎安装命令</button>
+      <button class="btn" id="engineCopyCommand" hidden>复制启动命令</button>
+      <button class="btn" id="engineCopyUv" hidden>复制安装 uv</button>
+      <button class="btn" id="engineCopyPip" hidden>复制 pip 安装</button>
+      <button class="btn" id="engineRepair" hidden>修复引擎</button>
       <button class="btn" id="engineLater">稍后配置</button>
     </div>
   </details>
-  <details>
+  <details id="engineJobsDetails">
     <summary>计算任务</summary>
+    <div class="engineActions" style="margin-bottom:var(--sp-1);">
+      <button class="btn btn-xs" id="engineJobsRefresh" type="button">刷新任务</button>
+    </div>
     <div id="engineJobs">暂无运行中的任务</div>
   </details>
   <details id="engineUpdates" hidden>

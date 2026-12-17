@@ -274,7 +274,7 @@ def analyze(board, action, intent=None, config=None):
             not item["victims"] or any(not v["connected"] for v in item["victims"])
             for item in noise["sources"]
         ):
-            warnings.append("接收网络缺失或收发端没有连续的走线及过孔路径，不能判定串扰裕量。")
+            warnings.append("接收网络缺失或收发端没有连续的走线及过孔路径。")
         elif margins:
             metrics["switcher_victim_margin_pct"] = min(margins)
         if action == "crosstalk":
@@ -328,9 +328,26 @@ def analyze(board, action, intent=None, config=None):
                     selected.append(rail)
             intent.rails = selected
         else:
+            target_net = cfg.get("net")
             for rail in intent.rails:
-                if not rail.source_refs and cfg.get("source_ref"):
+                if target_net and rail.net != target_net:
+                    continue
+                if cfg.get("source_ref") and not rail.confirmed:
                     rail.source_refs = [cfg["source_ref"]]
+                    if cfg["source_ref"] in rail.load_refs:
+                        rail.load_refs = [r for r in rail.load_refs if r != cfg["source_ref"]]
+                elif not rail.source_refs and cfg.get("source_ref"):
+                    rail.source_refs = [cfg["source_ref"]]
+                if cfg.get("load_ref") and not rail.confirmed:
+                    req_load = cfg["load_ref"]
+                    if req_load in refs.get(rail.net, ()):
+                        rail.load_refs = [req_load]
+                        if rail.sink_weights:
+                            rail.sink_weights = {
+                                k: v
+                                for k, v in rail.sink_weights.items()
+                                if k.split(".", 1)[0] == req_load
+                            }
             if not cfg.get("source_ref"):
                 intent.rails = [r for r in intent.rails if r.source_refs]
         for rail in intent.rails:
@@ -439,13 +456,15 @@ def analyze(board, action, intent=None, config=None):
                 f"按预览电流 {fallback_i:g} A 试算；请核对后签核。"
             )
     regs, loads = tree_entries(board, intent, unconfirmed_current_a=fallback_i)
+    default_step_warned = False
     for load in loads:
-        if legacy_preview and load.load_step is None:
-            load.load_step = LoadStep(0.5, 5)
-            if not draft:
-                warnings.append("未配置阶跃，使用 0.5 A、5 A/µs 预览。")
         if cfg.get("step_a") is not None:
             load.load_step = LoadStep(cfg["step_a"], cfg.get("slew_a_per_us", 5))
+        elif legacy_preview and load.load_step is None:
+            load.load_step = LoadStep(0.5, 5)
+            if not draft and not default_step_warned:
+                warnings.append("未配置阶跃，使用 0.5 A、5 A/µs 预览。")
+                default_step_warned = True
         for key in ("total_tolerance", "ac_tolerance", "dc_tolerance"):
             if key in cfg:
                 setattr(load, key, cfg[key])
@@ -486,55 +505,75 @@ def analyze(board, action, intent=None, config=None):
     try:
         dc, fields, temp = solve_power_tree(board, intent, grid=grid, **solve_cfg)
     except ValueError as exc:
-        if not (draft or legacy_preview or (draft_preview and "ideal_return" not in cfg)) or not (
-            "disconnect" in str(exc).lower() or "return" in str(exc)
+        if (
+            "spans disconnected copper" in str(exc).lower()
+            and "dx_mm" not in cfg
+            and dx > 0.25
         ):
-            if "disconnect" in str(exc).lower() or "VRM_OUT_OF_REGULATION" in str(exc):
-                status = (
-                    "VRM_OUT_OF_REGULATION"
-                    if "VRM_OUT_OF_REGULATION" in str(exc)
-                    else "DISCONNECTED"
+            fine_dx = min(0.25, max(0.2, round(dx * 0.5, 4)))
+            try:
+                fine_grid = BoardDiscretization(board, fine_dx)
+                fine_cfg = {**cfg, "dx_mm": fine_dx}
+                dc, fields, temp = solve_power_tree(board, intent, grid=fine_grid, **fine_cfg)
+                dx, grid, solve_cfg = fine_dx, fine_grid, fine_cfg
+                if inferred:
+                    result["inference"] = {**inference, "dx_mm": dx}
+                exc = None
+            except ValueError as fine_exc:
+                exc = fine_exc
+        if exc is not None:
+            if not (
+                draft or legacy_preview or (draft_preview and "ideal_return" not in cfg)
+            ) or not ("disconnect" in str(exc).lower() or "return" in str(exc)):
+                if "disconnect" in str(exc).lower() or "VRM_OUT_OF_REGULATION" in str(exc):
+                    status = (
+                        "VRM_OUT_OF_REGULATION"
+                        if "VRM_OUT_OF_REGULATION" in str(exc)
+                        else "DISCONNECTED"
+                    )
+                    warnings.append(str(exc))
+                    result.update(
+                        status=status,
+                        dc=dict(
+                            loads=[
+                                dict(refdes=entry.refdes, net=entry.net, status=status)
+                                for entry in loads
+                            ],
+                            regulators=[],
+                        ),
+                    )
+                    return result
+                raise
+            try:
+                dc, fields, temp = solve_power_tree(
+                    board, intent, grid=grid, **{**solve_cfg, "ideal_return": True}
                 )
-                warnings.append(str(exc))
-                result.update(
-                    status=status,
-                    dc=dict(
-                        loads=[
-                            dict(refdes=entry.refdes, net=entry.net, status=status)
-                            for entry in loads
-                        ],
-                        regulators=[],
-                    ),
-                )
-                return result
-            raise
-        try:
-            dc, fields, temp = solve_power_tree(
-                board, intent, grid=grid, **{**solve_cfg, "ideal_return": True}
-            )
-            warnings.append("地回路断连，仅预览理想回流下的供电侧响应。")
-            if inferred:
-                result["inference"]["return_diagnostic"] = str(exc)
-        except ValueError as retry_exc:
-            if "disconnect" in str(retry_exc).lower() or "VRM_OUT_OF_REGULATION" in str(retry_exc):
-                status = (
-                    "VRM_OUT_OF_REGULATION"
-                    if "VRM_OUT_OF_REGULATION" in str(retry_exc)
-                    else "DISCONNECTED"
-                )
-                warnings.append(str(retry_exc))
-                result.update(
-                    status=status,
-                    dc=dict(
-                        loads=[
-                            dict(refdes=entry.refdes, net=entry.net, status=status)
-                            for entry in loads
-                        ],
-                        regulators=[],
-                    ),
-                )
-                return result
-            raise
+                warnings.append("地回路断连，仅预览理想回流下的供电侧响应。")
+                if inferred:
+                    result["inference"]["return_diagnostic"] = str(exc)
+            except ValueError as retry_exc:
+                if (
+                    "disconnect" in str(retry_exc).lower()
+                    or "VRM_OUT_OF_REGULATION" in str(retry_exc)
+                ):
+                    status = (
+                        "VRM_OUT_OF_REGULATION"
+                        if "VRM_OUT_OF_REGULATION" in str(retry_exc)
+                        else "DISCONNECTED"
+                    )
+                    warnings.append(str(retry_exc))
+                    result.update(
+                        status=status,
+                        dc=dict(
+                            loads=[
+                                dict(refdes=entry.refdes, net=entry.net, status=status)
+                                for entry in loads
+                            ],
+                            regulators=[],
+                        ),
+                    )
+                    return result
+                raise
     result["dc"] = dc
     confirmed = (
         all(x.confirmed for x in [*regs, *loads, *intent.series_links]) and not dc["ideal_return"]

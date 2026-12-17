@@ -12,6 +12,7 @@ from eprjphys.core.spice_passive import parse_spice
 from eprjphys.core.touchstone import parse_touchstone
 
 from .gnd_return import parse_capacitance_farads, sheet_impedance_ohm_per_sq
+from .parallel_pool import ParallelSweepExecutor
 from .pdn_network import _contact
 from .pdn_transient import step_response
 from .power_tree import diode_for, terminals
@@ -71,6 +72,45 @@ def _edge_sites(xyz, u, v):
 
 def _node_voltage(field):
     return field.node_voltage_v if field.node_voltage_v is not None else field.voltage_v
+
+
+def _solve_anchor(model, f: float) -> np.ndarray:
+    """One sparse factorization and a block triangular solve for *all* ports."""
+    (
+        thicknesses, temp, geom, level, gaps, coupling, via_r_arr, via_l,
+        caps_arr, diff, base_total, inc, inc_complex,
+    ) = model
+    w = 2 * np.pi * f
+    internal = np.array(
+        [sheet_impedance_ohm_per_sq(f, t / 2, 0, temp_c=temp) / 2 for t in thicknesses]
+    )
+    y = geom / (internal[level] + 1j * w * 1.25663706e-6 * max(gaps.sum() / 2, 1e-4))
+    mutual = coupling.admittance(w, internal, level, y)
+    conductance = diags(
+        np.r_[y, 1 / (via_r_arr + 1j * w * via_l), 1j * w * caps_arr], format="csr"
+    )
+    if len(mutual):
+        i, k = coupling.i, coupling.j
+        conductance += coo_matrix(
+            (np.tile(mutual, 2), (np.r_[i, k], np.r_[k, i])), shape=conductance.shape
+        )
+    matrix = (diff.T @ conductance @ diff).tocsc()
+    if base_total is not None:
+        matrix = matrix + base_total
+    try:
+        lu = splu(
+            matrix,
+            permc_spec="MMD_AT_PLUS_A",
+            diag_pivot_thresh=0.001,
+            options={"SymmetricMode": True},
+        )
+    except RuntimeError:
+        lu = splu(matrix)
+    return inc.T @ lu.solve(inc_complex)
+
+
+def _solve_anchor_band(model, band):
+    return [_solve_anchor(model, f) for f in band]
 
 
 def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp):
@@ -169,36 +209,44 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp):
         diff = diff[:, free]
     hu, hv = xyz[a, 0], xyz[b, 0]
     via_l = 2e-10 * np.abs(np.array(m.layer_z_mm)[hu] - np.array(m.layer_z_mm)[hv])
-    result = []
-    for f in anchors:
-        w = 2 * np.pi * f
-        internal = np.array(
-            [sheet_impedance_ohm_per_sq(f, t / 2, 0, temp_c=temp) / 2 for t in m.thicknesses_m]
-        )
-        y = geom / (internal[level] + 1j * w * 1.25663706e-6 * max(gaps.sum() / 2, 1e-4))
-        mutual = coupling.admittance(w, internal, level, y)
-        conductance = diags(
-            np.r_[y, 1 / (via_r + 1j * w * via_l), 1j * w * np.array(caps)], format="csr"
-        )
-        if len(mutual):
-            i, k = coupling.i, coupling.j
-            conductance += coo_matrix(
-                (np.tile(mutual, 2), (np.r_[i, k], np.r_[k, i])), shape=conductance.shape
-            )
-        matrix = diff.T @ conductance @ diff
-        for j in np.flatnonzero(base):
-            ids = np.flatnonzero(inc[:, j])
-            vals = inc[ids, j]
-            matrix += coo_matrix(
+    inc_complex = inc.astype(complex)
+    via_r_arr = np.asarray(via_r, dtype=float)
+    caps_arr = np.asarray(caps, dtype=float)
+    base_idx = np.flatnonzero(base)
+    base_mats = []
+    for j in base_idx:
+        ids = np.flatnonzero(inc[:, j])
+        vals = inc[ids, j]
+        base_mats.append(
+            coo_matrix(
                 (
                     base[j] * np.outer(vals, vals).ravel(),
                     (np.repeat(ids, len(ids)), np.tile(ids, len(ids))),
                 ),
-                shape=matrix.shape,
-            )
-        result.append(inc.T @ splu(matrix.tocsc()).solve(inc.astype(complex)))
+                shape=(inc.shape[0], inc.shape[0]),
+            ).tocsc()
+        )
+    base_total = sum(base_mats[1:], base_mats[0]) if base_mats else None
+
+    model = (
+        m.thicknesses_m, temp, geom, level, gaps, coupling, via_r_arr, via_l,
+        caps_arr, diff, base_total, inc, inc_complex,
+    )
+    # Account for complex LU fill and both port matrices when sizing the pool.
+    worker_mb = 192 + (2048 * len(inc) + 3 * inc_complex.nbytes) // (1024 * 1024)
+    shared_mb = (inc.nbytes + inc_complex.nbytes + 32 * diff.nnz) // (1024 * 1024)
+    executor = ParallelSweepExecutor(
+        thread_threshold=500 * len(anchors),
+        worker_memory_mb=worker_mb,
+        shared_memory_mb=shared_mb,
+    )
+    work_size = len(inc) * len(anchors)
+    plan = executor.plan(len(anchors), work_size)
+    bands = executor.map_batches(_solve_anchor_band, model, anchors, work_size=work_size)
+    result = [z for band in bands for z in band]
     return np.array(result), dict(
-        cells=int(active.sum()), unknowns=inc.shape[0], anchors=len(anchors)
+        cells=int(active.sum()), unknowns=inc.shape[0], anchors=len(anchors),
+        sweep_backend=plan.backend, sweep_workers=plan.workers,
     )
 
 
@@ -213,9 +261,17 @@ def sweep(
         raise ValueError("Choose 1..24 copper anchors per decade")
     decades = np.log10(hi / lo)
     f = np.geomspace(lo, hi, int(np.ceil(decades * density)) + 1)
-    anchors = np.geomspace(
-        lo, hi, int(np.ceil(decades * min(24, config.get("anchors_per_decade", 8)))) + 1
-    )
+    explicit_apd = "anchors_per_decade" in config
+    apd = min(24, config.get("anchors_per_decade", 8))
+    if not explicit_apd:
+        est_cells = len(grid.copper(load.net).copper_coords)
+        if not dc["ideal_return"] and load.ground_net:
+            est_cells += len(grid.copper(load.ground_net).copper_coords)
+        if est_cells > 15_000:
+            apd = min(apd, 3)
+        elif est_cells > 5_000:
+            apd = min(apd, 4)
+    anchors = np.geomspace(lo, hi, int(np.ceil(decades * apd)) + 1)
     s = 2j * np.pi * f
     gnd = load.ground_net
     ideal = dc["ideal_return"]
@@ -260,6 +316,11 @@ def sweep(
         if link.diode:
             z += diode_for(models, link.diode).impedance(f, dc["series"][link.refdes]["current_a"])
         admittance.append(1 / (z + 1e-10))
+    active_islands: dict[str, tuple[str, int]] = {}
+    for pair_item in ports:
+        for port_end in pair_item:
+            if port_end is not None and port_end.net not in active_islands:
+                active_islands[port_end.net] = port_end.island
     capacitors = []
     values = {p.refdes: p for p in board.components}
     refs = board.net_to_refs()
@@ -283,7 +344,14 @@ def sweep(
                     cap.spice,
                     cap.nominal_f,
                 )
-            p, q = pair(net, ref)
+            try:
+                p, q = pair(net, ref)
+            except ValueError:
+                continue
+            if (p.net in active_islands and active_islands[p.net] != p.island) or (
+                q is not None and q.net in active_islands and active_islands[q.net] != q.island
+            ):
+                continue
 
             def sample(port, array):
                 m = grid.copper(port.net)

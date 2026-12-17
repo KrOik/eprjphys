@@ -1,0 +1,505 @@
+  // ===== Large Project Secondary Confirmation & Performance Mode Guard =====
+  const PerformanceGuard = (() => {
+    const LARGE_GRID_CELLS_THRESHOLD = 500000;
+    const LARGE_COPPER_LAYERS_THRESHOLD = 6;
+    const LARGE_PRIMITIVES_THRESHOLD = 15000;
+    const LARGE_NETS_THRESHOLD = 300;
+    const PERF_BUDGET_RATIO = 0.95;
+    const PERF_MIN_TIMEOUT_MS = 300000;
+
+    let pendingDialog = null; // { resolve, triggerSource, cleanup }
+
+    function finitePos(val) {
+      const n = Number(val);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    }
+
+    function finiteNonNeg(val) {
+      const n = Number(val);
+      return Number.isFinite(n) && n >= 0 ? n : null;
+    }
+
+    function extractSpanMm(summary, backendLarge) {
+      const readPair = (obj) => {
+        if (!obj) return null;
+        if (Array.isArray(obj) && obj.length >= 2) {
+          const x = finitePos(obj[0]);
+          const y = finitePos(obj[1]);
+          if (x && y) return { x, y };
+        } else if (typeof obj === 'object') {
+          const x = finitePos(obj.x_mm != null ? obj.x_mm : (obj.width_mm != null ? obj.width_mm : obj.x));
+          const y = finitePos(obj.y_mm != null ? obj.y_mm : (obj.height_mm != null ? obj.height_mm : obj.y));
+          if (x && y) return { x, y };
+        }
+        return null;
+      };
+      const fromLarge = readPair(backendLarge && backendLarge.span_mm);
+      if (fromLarge) return fromLarge;
+      const fromSummary = readPair(summary && (summary.span_mm || summary.board_size_mm));
+      if (fromSummary) return fromSummary;
+      const bbox = summary && summary.bbox_mm;
+      if (Array.isArray(bbox) && bbox.length >= 4) {
+        const sx = Number(bbox[2]) - Number(bbox[0]);
+        const sy = Number(bbox[3]) - Number(bbox[1]);
+        if (Number.isFinite(sx) && Number.isFinite(sy) && sx > 0 && sy > 0) {
+          return { x: sx, y: sy };
+        }
+      }
+      return null;
+    }
+
+    function getCurrentDxMm(dxMm) {
+      const explicit = finitePos(dxMm);
+      if (explicit != null) return explicit;
+      const el = $('dxSelect');
+      const fromUi = el ? finitePos(el.value) : null;
+      return fromUi != null ? fromUi : 0.5;
+    }
+
+    function assessLargeProject(dxMm) {
+      const summary = state.boardSummary && typeof state.boardSummary === 'object' ? state.boardSummary : null;
+      const effectiveDx = getCurrentDxMm(dxMm);
+      if (!summary) {
+        return {
+          isLarge: false,
+          reasons: [],
+          dxMm: effectiveDx,
+          boardName: state.filename || '当前工程',
+          copperLayers: 0,
+          totalPrimitives: 0,
+          nets: 0,
+          estimatedGridCells: 0,
+          spanMm: null,
+          hostPerfProfile: null,
+        };
+      }
+
+      const backendLarge = summary.large_project && typeof summary.large_project === 'object'
+        ? summary.large_project
+        : null;
+      const counts = summary.counts && typeof summary.counts === 'object' ? summary.counts : {};
+
+      const copperLayers =
+        finitePos(backendLarge && backendLarge.copper_layers) ||
+        finitePos(counts.copper_layers) ||
+        finitePos(summary.copper_layer_count) ||
+        (Array.isArray(summary.layers) ? summary.layers.length : 0);
+
+      const traces = finiteNonNeg(counts.traces != null ? counts.traces : summary.traces) || 0;
+      const pads = finiteNonNeg(counts.pads != null ? counts.pads : summary.pads) || 0;
+      const vias = finiteNonNeg(counts.vias != null ? counts.vias : summary.vias) || 0;
+      const polygons = finiteNonNeg(counts.polygons != null ? counts.polygons : summary.polygons) || 0;
+      const sumPrimitives = traces + pads + vias + polygons;
+      const totalPrimitives = finiteNonNeg(backendLarge && backendLarge.total_primitives) != null
+        ? Math.max(finiteNonNeg(backendLarge.total_primitives), sumPrimitives)
+        : sumPrimitives;
+
+      const nets =
+        finiteNonNeg(backendLarge && backendLarge.nets) ??
+        finiteNonNeg(counts.nets) ??
+        finiteNonNeg(summary.nets_count) ??
+        finiteNonNeg(summary.nets) ??
+        0;
+
+      const spanMm = extractSpanMm(summary, backendLarge);
+      let estimatedGridCells = 0;
+      if (spanMm && copperLayers > 0 && effectiveDx > 0) {
+        estimatedGridCells = copperLayers * Math.ceil(spanMm.x / effectiveDx) * Math.ceil(spanMm.y / effectiveDx);
+      } else if (backendLarge && finitePos(backendLarge.estimated_grid_cells_0p5mm)) {
+        const baseCells = Number(backendLarge.estimated_grid_cells_0p5mm);
+        const scale = (0.5 / effectiveDx) * (0.5 / effectiveDx);
+        estimatedGridCells = Math.round(baseCells * scale);
+      }
+
+      const reasons = [];
+      if (estimatedGridCells > LARGE_GRID_CELLS_THRESHOLD) {
+        reasons.push(
+          '当前精度 (' + effectiveDx.toFixed(2) + ' mm) 估算网格约 ' +
+          estimatedGridCells.toLocaleString('zh-CN') + ' 格（阈值 ' +
+          LARGE_GRID_CELLS_THRESHOLD.toLocaleString('zh-CN') + ' 格）'
+        );
+      }
+      if (copperLayers >= LARGE_COPPER_LAYERS_THRESHOLD) {
+        reasons.push('铜层数 ' + copperLayers + ' 层（≥ ' + LARGE_COPPER_LAYERS_THRESHOLD + ' 层复杂多层板）');
+      }
+      if (totalPrimitives >= LARGE_PRIMITIVES_THRESHOLD) {
+        reasons.push(
+          '图元总数 ' + totalPrimitives.toLocaleString('zh-CN') + '（≥ ' +
+          LARGE_PRIMITIVES_THRESHOLD.toLocaleString('zh-CN') + '）'
+        );
+      }
+      if (nets >= LARGE_NETS_THRESHOLD) {
+        reasons.push(
+          '网络总数 ' + nets.toLocaleString('zh-CN') + '（≥ ' +
+          LARGE_NETS_THRESHOLD.toLocaleString('zh-CN') + '）'
+        );
+      }
+      const backendFlag = Boolean(backendLarge && backendLarge.is_large === true);
+      if (backendFlag && reasons.length === 0) {
+        const backendReasons = Array.isArray(backendLarge.reasons_zh)
+          ? backendLarge.reasons_zh.map((r) => String(r || '').trim()).filter(Boolean)
+          : [];
+        if (backendReasons.length > 0) {
+          reasons.push(...backendReasons);
+        } else {
+          reasons.push('工程规模超出常规求解阈值');
+        }
+      }
+
+      const hostPerfProfile = summary.host_perf_profile && typeof summary.host_perf_profile === 'object'
+        ? summary.host_perf_profile
+        : null;
+
+      return {
+        isLarge: reasons.length > 0 || backendFlag,
+        reasons,
+        dxMm: effectiveDx,
+        boardName: state.filename || summary.filename || '当前工程',
+        copperLayers,
+        totalPrimitives,
+        nets,
+        estimatedGridCells,
+        spanMm,
+        hostPerfProfile,
+      };
+    }
+
+    function syncStatusPill() {
+      const pill = $('perfModeStatusPill');
+      if (!pill) return;
+      const activeCount = Number(state.activePerfModeTasks) || 0;
+      if (activeCount > 0) {
+        pill.style.display = 'inline-flex';
+        pill.className = 'pill eds-perf-status-pill is-perf-active';
+        pill.textContent = '性能模式';
+        pill.title = '当前正在以性能模式执行全量求解（' + activeCount + ' 项任务）';
+        pill.disabled = true;
+        pill.onclick = null;
+        return;
+      }
+      if (state.deferredSolve) {
+        const label = state.deferredSolve.taskLabel || '物理求解';
+        pill.style.display = 'inline-flex';
+        pill.className = 'pill eds-perf-status-pill warn is-deferred';
+        pill.textContent = '已暂缓求解';
+        pill.title = '已暂缓「' + label + '」· 点击重新发起求解';
+        pill.disabled = false;
+        pill.onclick = () => {
+          const cur = state.deferredSolve;
+          if (cur && typeof cur.onResume === 'function') {
+            cur.onResume();
+          }
+        };
+        return;
+      }
+      if (state.perfModeEnabled) {
+        pill.style.display = 'inline-flex';
+        pill.className = 'pill eds-perf-status-pill is-perf-active';
+        pill.textContent = '性能模式';
+        pill.title = '性能模式已在设置中开启 · 点击前往设置调整';
+        pill.disabled = false;
+        pill.onclick = () => {
+          if (typeof openConnectDrawer === 'function') {
+            openConnectDrawer();
+          }
+        };
+        return;
+      }
+      pill.style.display = 'none';
+      pill.className = 'pill eds-perf-status-pill';
+      pill.textContent = '';
+      pill.onclick = null;
+    }
+
+    function clearDeferred() {
+      state.deferredSolve = null;
+      syncStatusPill();
+    }
+
+    function formatHostProfileText(profile) {
+      if (profile && typeof profile === 'object') {
+        const perfThreads = finitePos(profile.perf_cpu_threads);
+        const totalThreads = finitePos(profile.cpu_total_threads);
+        const memMb = finitePos(profile.perf_memory_limit_mb);
+        const parts = [];
+        if (perfThreads && totalThreads) {
+          parts.push(perfThreads + '/' + totalThreads + ' 线程');
+        } else if (perfThreads) {
+          parts.push(perfThreads + ' 线程');
+        }
+        if (memMb) {
+          parts.push('约 ' + (memMb / 1024).toFixed(1) + ' GB 内存配额');
+        }
+        if (parts.length > 0) {
+          return '开启后将调动本机 ' + parts.join(' 与 ') + '，通过固定稀疏槽位、预条件子复用、并行光栅化与常驻进程池解除网格自动粗化与扫描截断，执行全量求解（同等精度实测提速约 2–4 倍）。';
+        }
+      }
+      return '开启后将充分调动本机多核线程与内存配额，通过固定稀疏槽位、预条件子复用、并行光栅化与常驻进程池解除网格自动粗化与扫描截断，执行全量求解（同等精度实测提速约 2–4 倍）。';
+    }
+
+    function renderDialogContent(taskLabel, assessment) {
+      const descEl = $('edsPerfConfirmDesc');
+      if (descEl) {
+        descEl.textContent = '即将执行「' + taskLabel + '」。检测到当前 PCB 属于大型工程，请选择开启性能模式或暂缓本次求解：';
+      }
+      const gridEl = $('edsPerfMetricsGrid');
+      if (gridEl) {
+        const items = [
+          { label: '当前板卡', val: assessment.boardName || '当前工程' },
+          { label: '铜层数', val: assessment.copperLayers ? (assessment.copperLayers + ' 层') : '--' },
+          { label: '图元总数', val: assessment.totalPrimitives ? assessment.totalPrimitives.toLocaleString('zh-CN') : '--' },
+          { label: '网络总数', val: assessment.nets ? assessment.nets.toLocaleString('zh-CN') : '--' },
+          {
+            label: '估算网格 (' + assessment.dxMm.toFixed(2) + ' mm)',
+            val: assessment.estimatedGridCells ? (assessment.estimatedGridCells.toLocaleString('zh-CN') + ' 格') : '--',
+          },
+        ];
+        gridEl.innerHTML = items.map((it) => (
+          '<div class="eds-perf-metric">' +
+            '<div class="eds-perf-metric-label">' + escapeHtml(it.label) + '</div>' +
+            '<div class="eds-perf-metric-val mono" title="' + escapeHtml(it.val) + '">' + escapeHtml(it.val) + '</div>' +
+          '</div>'
+        )).join('');
+      }
+      const reasonsEl = $('edsPerfReasonsList');
+      if (reasonsEl) {
+        reasonsEl.innerHTML = (assessment.reasons || []).map((r) => (
+          '<li>' + escapeHtml(r) + '</li>'
+        )).join('');
+      }
+      const hostEl = $('edsPerfHostProfileText');
+      if (hostEl) {
+        hostEl.textContent = formatHostProfileText(assessment.hostPerfProfile);
+      }
+    }
+
+    function recordDefer(taskLabel, onResume) {
+      state.deferredSolve = {
+        taskLabel,
+        onResume: typeof onResume === 'function' ? onResume : null,
+        at: Date.now(),
+      };
+      syncStatusPill();
+      const bannerOpts = typeof onResume === 'function'
+        ? {
+            actionLabel: '重新发起求解',
+            onAction: () => {
+              onResume();
+            },
+          }
+        : {};
+      showBanner(
+        '已暂缓「' + taskLabel + '」：大型工程未启动求解，板卡视图可正常浏览；准备好后可点击右侧按钮重新发起。',
+        'warn',
+        bannerOpts
+      );
+    }
+
+    function confirmBeforeSolve(opts) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const taskLabel = String(o.taskLabel || '物理求解').trim() || '物理求解';
+      const triggerSource = o.triggerSource === 'auto' ? 'auto' : 'manual';
+      const onResume = typeof o.onResume === 'function' ? o.onResume : null;
+      const assessment = assessLargeProject(o.dxMm);
+
+      if (state.perfModeEnabled) {
+        clearDeferred();
+        return Promise.resolve({
+          allowed: true,
+          deferred: false,
+          performanceMode: true,
+          budgetRatio: PERF_BUDGET_RATIO,
+          timeoutMs: PERF_MIN_TIMEOUT_MS,
+          assessment,
+        });
+      }
+
+      if (!assessment.isLarge) {
+        return Promise.resolve({
+          allowed: true,
+          deferred: false,
+          performanceMode: false,
+          budgetRatio: null,
+          timeoutMs: null,
+          assessment,
+        });
+      }
+
+      if (pendingDialog) {
+        if (triggerSource === 'auto') {
+          return Promise.resolve({
+            allowed: false,
+            deferred: true,
+            coalesced: true,
+            performanceMode: false,
+            assessment,
+          });
+        }
+        // User explicitly triggered a new solve while an existing confirmation modal was open.
+        const prev = pendingDialog;
+        pendingDialog = null;
+        prev.cleanup();
+        prev.resolve({
+          allowed: false,
+          deferred: true,
+          superseded: true,
+          performanceMode: false,
+          assessment,
+        });
+      }
+
+      const dlg = $('edsPerfConfirmDialog');
+      const btnConfirm = $('btnPerfConfirm95');
+      const btnDefer = $('btnPerfDeferSolve');
+      const btnClose = $('btnPerfDialogClose');
+      if (!dlg || !btnConfirm || !btnDefer) {
+        return Promise.resolve({
+          allowed: true,
+          deferred: false,
+          performanceMode: true,
+          budgetRatio: PERF_BUDGET_RATIO,
+          timeoutMs: PERF_MIN_TIMEOUT_MS,
+          assessment,
+        });
+      }
+
+      renderDialogContent(taskLabel, assessment);
+
+      return new Promise((resolve) => {
+        let settled = false;
+        const finish = (decision) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          if (pendingDialog && pendingDialog.resolve === resolve) {
+            pendingDialog = null;
+          }
+          if (decision.allowed) {
+            clearDeferred();
+          } else if (!decision.superseded) {
+            recordDefer(taskLabel, onResume);
+          }
+          resolve(decision);
+        };
+
+        const onConfirmClick = () => {
+          finish({
+            allowed: true,
+            deferred: false,
+            performanceMode: true,
+            budgetRatio: PERF_BUDGET_RATIO,
+            timeoutMs: PERF_MIN_TIMEOUT_MS,
+            assessment,
+          });
+        };
+
+        const onDeferClick = () => {
+          finish({
+            allowed: false,
+            deferred: true,
+            performanceMode: false,
+            budgetRatio: null,
+            timeoutMs: null,
+            assessment,
+          });
+        };
+
+        const onCancel = (ev) => {
+          ev.preventDefault();
+          onDeferClick();
+        };
+
+        const cleanup = () => {
+          btnConfirm.removeEventListener('click', onConfirmClick);
+          btnDefer.removeEventListener('click', onDeferClick);
+          if (btnClose) btnClose.removeEventListener('click', onDeferClick);
+          dlg.removeEventListener('cancel', onCancel);
+          if (dlg.open) {
+            try { dlg.close(); } catch (_e) {}
+          }
+        };
+
+        pendingDialog = { resolve, triggerSource, cleanup };
+        btnConfirm.addEventListener('click', onConfirmClick);
+        btnDefer.addEventListener('click', onDeferClick);
+        if (btnClose) btnClose.addEventListener('click', onDeferClick);
+        dlg.addEventListener('cancel', onCancel);
+
+        try {
+          if (!dlg.open) dlg.showModal();
+        } catch (_eModal) {
+          // Fallback if showModal throws in a constrained environment
+          dlg.setAttribute('open', 'open');
+        }
+        try {
+          btnConfirm.focus();
+        } catch (_eFocus) {}
+      });
+    }
+
+    function beginPerfTask(guardResult) {
+      const active = Boolean(guardResult && guardResult.performanceMode);
+      if (!active) {
+        return () => {};
+      }
+      state.activePerfModeTasks = (Number(state.activePerfModeTasks) || 0) + 1;
+      syncStatusPill();
+      if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.observeTask === 'function') {
+        EngineController.observeTask();
+      }
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        state.activePerfModeTasks = Math.max(0, (Number(state.activePerfModeTasks) || 0) - 1);
+        syncStatusPill();
+        if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.syncComputeHud === 'function') {
+          EngineController.syncComputeHud();
+        }
+      };
+    }
+
+    function applyPayload(payload, guardResult) {
+      if (payload && typeof payload === 'object' && guardResult && guardResult.performanceMode) {
+        payload.performance_mode = true;
+        payload.resource_budget_ratio = guardResult.budgetRatio || PERF_BUDGET_RATIO;
+      }
+      return payload;
+    }
+
+    function mergeRequestOptions(opts, guardResult) {
+      const out = Object.assign({}, opts || {});
+      if (guardResult && guardResult.performanceMode) {
+        const cur = Number(out.timeoutMs) || 0;
+        out.timeoutMs = Math.max(cur, guardResult.timeoutMs || PERF_MIN_TIMEOUT_MS);
+      }
+      return out;
+    }
+
+    function isBusy() {
+      return Boolean(
+        pendingDialog ||
+        (typeof state !== 'undefined' && state && (
+          Number(state.activeBusyTasks) > 0 ||
+          Number(state.activePerfModeTasks) > 0
+        ))
+      );
+    }
+
+    return {
+      LARGE_GRID_CELLS_THRESHOLD,
+      LARGE_COPPER_LAYERS_THRESHOLD,
+      LARGE_PRIMITIVES_THRESHOLD,
+      LARGE_NETS_THRESHOLD,
+      PERF_BUDGET_RATIO,
+      PERF_MIN_TIMEOUT_MS,
+      assessLargeProject,
+      confirmBeforeSolve,
+      beginPerfTask,
+      applyPayload,
+      mergeRequestOptions,
+      syncStatusPill,
+      clearDeferred,
+      isBusy,
+    };
+  })();

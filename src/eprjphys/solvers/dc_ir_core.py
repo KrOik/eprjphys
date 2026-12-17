@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 from scipy.sparse import csr_matrix
-from scipy.sparse.linalg import LinearOperator, cg, splu, spsolve
+from scipy.sparse.linalg import splu
 
 from eprjphys.core.ir import BoardGeometry, Pad, Via
 from eprjphys.core.net_classification import require_assigned_net
@@ -46,6 +46,7 @@ from eprjphys.solvers.mesh_25d import (
     _trace_to_polygon,
     build_board_layer_specs,
 )
+from eprjphys.solvers.parallel_linalg import ParallelSpdSolver, amg_hierarchy
 
 # Preserve the existing solver facade while geometry lives in mesh_25d.
 __all__ = [
@@ -77,20 +78,11 @@ __all__ = [
 ]
 
 
-def _has_positive_offdiag(mat_csr: csr_matrix) -> bool:
-    """Mimetic cut-cell branches may make an SPD matrix lose the M-matrix sign pattern."""
-    coo = mat_csr.tocoo()
-    off = coo.row != coo.col
-    return bool(np.any(coo.data[off] > 0.0))
+class _CachedSpdFactorSolver(ParallelSpdSolver):
+    """DC/thermal compatibility adapter; each physical model owns its cache."""
 
-
-def amg_hierarchy(mat_csr: csr_matrix) -> Any:
-    """Classical AMG for M-matrices, smoothed aggregation for general SPD operators."""
-    import pyamg  # type: ignore[import-untyped]
-
-    if _has_positive_offdiag(mat_csr):
-        return pyamg.smoothed_aggregation_solver(mat_csr)
-    return pyamg.ruge_stuben_solver(mat_csr)
+    def __init__(self) -> None:
+        super().__init__(amg_factory=amg_hierarchy, lu_factory=splu, track_stage=False)
 
 
 def _solve_spd_system(
@@ -99,130 +91,10 @@ def _solve_spd_system(
     solver: str,
     amg_threshold: int,
 ) -> tuple[np.ndarray, str, float]:
-    """Solve an SPD conductance system with PyAMG (for large grids) or SciPy spsolve."""
-    n = mat_csr.shape[0]
-    if n == 0:
-        return np.zeros(0, dtype=np.float64), "trivial", 0.0
-
-    rhs_norm = float(np.linalg.norm(rhs))
-    denom = max(rhs_norm, 1.0e-30)
-
-    use_amg = solver == "pyamg" or (solver == "auto" and n >= amg_threshold)
-    if use_amg:
-        try:
-            ml = amg_hierarchy(mat_csr)
-            sol = ml.solve(rhs, tol=1.0e-12, accel="cg", maxiter=500)
-            res = float(np.linalg.norm(mat_csr @ sol - rhs)) / denom
-            if np.all(np.isfinite(sol)) and res < 1.0e-8:
-                return np.asarray(sol, dtype=np.float64), "pyamg", res
-        except Exception:
-            if solver == "pyamg":
-                raise
-
-    sol_direct = np.asarray(spsolve(mat_csr.tocsc(), rhs), dtype=np.float64)
-    res_direct = float(np.linalg.norm(mat_csr @ sol_direct - rhs)) / denom
-    return sol_direct, "spsolve", res_direct
-
-
-class _CachedSpdFactorSolver:
-    """Reusable SPD linear solver caching SuperLU factorization as a CG preconditioner.
-
-    For temperature-dependent DC IR and radiation-coupled thermal sweeps, the matrix
-    sparsity pattern is fixed and values shift smoothly. Factoring the initial SPD
-    matrix once with `splu` and solving subsequent matrices via LU-preconditioned CG
-    converges to <1e-10 relative residual in 2-5 iterations without refactorizing.
-    """
-
-    __slots__ = ("_lu", "_n", "_last_sol", "_factored_operator")
-
-    def __init__(self) -> None:
-        self._lu: Any = None
-        self._n: int = 0
-        self._last_sol: np.ndarray | None = None
-        self._factored_operator: csr_matrix | None = None
-
-    def solve(
-        self,
-        mat_csr: csr_matrix,
-        rhs: np.ndarray,
-        *,
-        solver: str = "auto",
-        amg_threshold: int = 4_000,
-        x0: np.ndarray | None = None,
-        immutable_operator: bool = False,
-    ) -> tuple[np.ndarray, str, float]:
-        n = mat_csr.shape[0]
-        if n == 0:
-            return np.zeros(0, dtype=np.float64), "trivial", 0.0
-
-        rhs_norm = float(np.linalg.norm(rhs))
-        denom = max(rhs_norm, 1.0e-30)
-
-        if solver == "pardiso":
-            try:
-                from pypardiso import spsolve as pardiso_solve
-
-                sol = pardiso_solve(mat_csr, rhs)
-                error = float(np.linalg.norm(mat_csr @ sol - rhs)) / denom
-                if error < 1e-8:
-                    return sol, "pardiso", error
-            except (ImportError, OSError, RuntimeError):
-                pass
-            solver = "spsolve"
-
-        # Port sweeps own immutable matrices. Use triangular substitutions for
-        # additional RHS columns, and preconditioned CG only when temperature changes.
-        if immutable_operator and self._factored_operator is mat_csr:
-            sol = self._lu.solve(rhs)
-            return sol, "spsolve", float(np.linalg.norm(mat_csr @ sol - rhs)) / denom
-
-        use_amg = solver == "pyamg" or (solver == "auto" and n >= amg_threshold)
-        if use_amg:
-            try:
-                ml = amg_hierarchy(mat_csr)
-                sol = ml.solve(rhs, tol=1.0e-12, accel="cg", maxiter=500)
-                res = float(np.linalg.norm(mat_csr @ sol - rhs)) / denom
-                if np.all(np.isfinite(sol)) and res < 1.0e-8:
-                    sol_arr = np.asarray(sol, dtype=np.float64)
-                    self._last_sol = sol_arr
-                    return sol_arr, "pyamg", res
-            except Exception:
-                if solver == "pyamg":
-                    raise
-
-        if self._lu is not None and self._n == n:
-            try:
-                precond = LinearOperator(
-                    (n, n),
-                    matvec=self._lu.solve,
-                    dtype=np.float64,
-                )
-                init_x = x0 if (x0 is not None and x0.shape == (n,)) else self._last_sol
-                sol_cg, _ = cg(
-                    mat_csr,
-                    rhs,
-                    x0=init_x,
-                    rtol=1.0e-11,
-                    atol=0.0,
-                    maxiter=25,
-                    M=precond,
-                )
-                res_cg = float(np.linalg.norm(mat_csr @ sol_cg - rhs)) / denom
-                if np.all(np.isfinite(sol_cg)) and res_cg < 1.0e-9:
-                    sol_arr = np.asarray(sol_cg, dtype=np.float64)
-                    self._last_sol = sol_arr
-                    return sol_arr, "spsolve", res_cg
-            except Exception:
-                pass
-
-        # Initial or fallback direct factorization (cached for all subsequent solves).
-        self._lu = splu(mat_csr.tocsc())
-        self._factored_operator = mat_csr if immutable_operator else None
-        self._n = n
-        sol_direct = np.asarray(self._lu.solve(rhs), dtype=np.float64)
-        res_direct = float(np.linalg.norm(mat_csr @ sol_direct - rhs)) / denom
-        self._last_sol = sol_direct
-        return sol_direct, "spsolve", res_direct
+    """One-shot solve with the same backend selection as a cached DC model."""
+    return _CachedSpdFactorSolver().solve(
+        mat_csr, rhs, solver=solver, amg_threshold=amg_threshold
+    )
 
 
 def resolve_board_terminals(

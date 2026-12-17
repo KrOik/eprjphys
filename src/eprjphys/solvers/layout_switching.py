@@ -127,12 +127,24 @@ _SENSE_NEG = {
 }
 
 
+def _effective_sense_pins() -> tuple[set[str], set[str]]:
+    from eprjphys.core.ota_registry import get_ota_domain
+
+    domain = get_ota_domain("protection_and_audit")
+    extra_pos = domain.get("kelvin_sense_pos")
+    extra_neg = domain.get("kelvin_sense_neg")
+    pos = _SENSE_POS | set(extra_pos) if extra_pos else _SENSE_POS
+    neg = _SENSE_NEG | set(extra_neg) if extra_neg else _SENSE_NEG
+    return pos, neg
+
+
 def _receivers(ctx, shunt):
+    sense_pos, sense_neg = _effective_sense_pins()
     for amp in ctx.attached[shunt.pins[0].net]:
         if amp.kind not in ICS or not nets(shunt) <= nets(amp):
             continue
-        pos = [p for p in ctx.pad_map[amp.ref] if ctx.function(p) in _SENSE_POS]
-        neg = [p for p in ctx.pad_map[amp.ref] if ctx.function(p) in _SENSE_NEG]
+        pos = [p for p in ctx.pad_map[amp.ref] if ctx.function(p) in sense_pos]
+        neg = [p for p in ctx.pad_map[amp.ref] if ctx.function(p) in sense_neg]
         for a in pos:
             for b in neg:
                 if {a.net, b.net} == nets(shunt):
@@ -246,8 +258,10 @@ def check_kelvin(ctx):
                         ICS | {"connector", "inductor_bead", "active_discrete", "fuse"}
                     ):
                         continue
+                    sense_pos, sense_neg = _effective_sense_pins()
+                    all_sense = sense_pos | sense_neg
                     for endpoint in ctx.pads_for(q.ref, p.net):
-                        if ctx.function(endpoint) in _SENSE_POS | _SENSE_NEG:
+                        if ctx.function(endpoint) in all_sense:
                             continue
                         main = ctx.copper.route(p, endpoint)
                         if path and main:

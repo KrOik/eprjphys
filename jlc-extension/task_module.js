@@ -285,6 +285,14 @@ var eprjphysTaskModule = (() => {
     return Number.isFinite(n) ? n : NaN;
   }
 
+  function clampNum(raw, min, max, fallback) {
+    const n = toFiniteNum(raw);
+    if (!isFiniteNum(n)) return fallback;
+    if (n < min) return min;
+    if (n > max) return max;
+    return n;
+  }
+
   function readPoint(raw) {
     if (Array.isArray(raw) && raw.length >= 2) {
       const x = toFiniteNum(raw[0]);
@@ -300,6 +308,7 @@ var eprjphysTaskModule = (() => {
   }
 
   function resolveLayerId(p) {
+    if (!p || typeof p !== 'object') return undefined;
     const direct = toFiniteNum(p.layer_id !== undefined ? p.layer_id : p.layerId);
     if (isFiniteNum(direct)) return direct;
     const low = typeof p.layer === 'string' ? p.layer.trim().toLowerCase() : '';
@@ -309,9 +318,59 @@ var eprjphysTaskModule = (() => {
     if (low === 'bottom' || low === 'bottomlayer' || low === 'bottom_layer' || low === 'b.cu') {
       return 2;
     }
+    if (
+      low === 'top_silk' ||
+      low === 'top_silkscreen' ||
+      low === 'topsilk' ||
+      low === 'topsilkscreen' ||
+      low === 'f.silks' ||
+      low === 'f.silkscreen'
+    ) {
+      return 3;
+    }
+    if (
+      low === 'bottom_silk' ||
+      low === 'bottom_silkscreen' ||
+      low === 'bottomsilk' ||
+      low === 'bottomsilkscreen' ||
+      low === 'b.silks' ||
+      low === 'b.silkscreen'
+    ) {
+      return 4;
+    }
     const m = /inner\s*_?(\d+)/.exec(low);
     if (m) return 14 + Number(m[1]);
     return undefined;
+  }
+
+  function base64ToBlob(b64, mimeType) {
+    const type = typeof mimeType === 'string' && mimeType ? mimeType : 'image/png';
+    let clean = typeof b64 === 'string' ? b64.trim() : '';
+    const dataPrefixMatch = /^data:[^;]+;base64,/i.exec(clean);
+    if (dataPrefixMatch) {
+      clean = clean.slice(dataPrefixMatch[0].length);
+    }
+    clean = clean.replace(/\s+/g, '');
+    if (!clean) {
+      throw new Error('EMPTY_BASE64_DATA');
+    }
+    let bytes;
+    if (typeof atob === 'function') {
+      const bin = atob(clean);
+      bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+    } else if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
+      const buf = Buffer.from(clean, 'base64');
+      bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    } else {
+      throw new Error('BASE64_DECODER_UNAVAILABLE');
+    }
+    if (typeof Blob === 'function') {
+      return new Blob([bytes], { type });
+    }
+    return bytes;
   }
 
   function callState(obj, getterName, plainKeys) {
@@ -1392,6 +1451,292 @@ var eprjphysTaskModule = (() => {
         return packEnvelope(
           'eprjphysPinoutJson',
           { ok: false, error: 'SCHEMATIC_PINOUT_UNAVAILABLE', projectName },
+          false,
+        );
+      });
+    },
+
+    '/bridge/eprjphys/silkscreen/place': async function handleSilkscreenPlace(params) {
+      return await runGuarded(async () => {
+        const req = params && typeof params === 'object' ? params : {};
+        const pngBase64 = typeof req.pngBase64 === 'string' ? req.pngBase64.trim() : '';
+        const widthMm = toFiniteNum(req.widthMm);
+        const heightMm = toFiniteNum(req.heightMm);
+        const xMm = toFiniteNum(req.xMm);
+        const yMm = toFiniteNum(req.yMm);
+        const hasLayerInput =
+          req.layerId !== undefined || req.layer_id !== undefined || req.layer !== undefined;
+        const targetLayer = hasLayerInput ? resolveLayerId(req) : 3;
+
+        if (
+          !pngBase64 ||
+          !isFiniteNum(widthMm) ||
+          widthMm <= 0 ||
+          !isFiniteNum(heightMm) ||
+          heightMm <= 0 ||
+          !isFiniteNum(xMm) ||
+          !isFiniteNum(yMm) ||
+          !isFiniteNum(targetLayer) ||
+          !Number.isInteger(targetLayer) ||
+          targetLayer <= 0
+        ) {
+          return packEnvelope(
+            'eprjphysSilkscreenJson',
+            {
+              ok: false,
+              error: 'INVALID_SILKSCREEN_PARAMS',
+              detail: 'pngBase64, widthMm > 0, heightMm > 0, finite xMm/yMm, and valid layerId are required.',
+            },
+            false,
+          );
+        }
+
+        const hasSilkscreenApi = Boolean(
+          typeof eda !== 'undefined' &&
+            eda &&
+            eda.pcb_MathPolygon &&
+            typeof eda.pcb_MathPolygon.convertImageToComplexPolygon === 'function' &&
+            eda.pcb_PrimitiveImage &&
+            typeof eda.pcb_PrimitiveImage.create === 'function',
+        );
+        if (!hasSilkscreenApi) {
+          return packEnvelope(
+            'eprjphysSilkscreenJson',
+            {
+              ok: false,
+              error: 'SILKSCREEN_IMAGE_API_UNAVAILABLE',
+              detail:
+                '当前嘉立创 EDA 宿主未提供 pcb_MathPolygon / pcb_PrimitiveImage 接口，请升级专业版或使用离线导出功能。',
+            },
+            false,
+          );
+        }
+
+        let imageBlob;
+        try {
+          imageBlob = base64ToBlob(pngBase64, 'image/png');
+        } catch (decodeErr) {
+          return packEnvelope(
+            'eprjphysSilkscreenJson',
+            {
+              ok: false,
+              error: 'INVALID_BASE64_IMAGE',
+              detail: decodeErr && decodeErr.message ? decodeErr.message : String(decodeErr),
+            },
+            false,
+          );
+        }
+
+        const widthMil = widthMm * MM_TO_MIL;
+        const heightMil = heightMm * MM_TO_MIL;
+        const xMil = xMm * MM_TO_MIL;
+        const yMil = yMm * MM_TO_MIL;
+        const rotRaw = toFiniteNum(req.rotation);
+        const rotationDeg = isFiniteNum(rotRaw) ? rotRaw : 0;
+        const tolerance = clampNum(req.tolerance, 0, 1, 0.4);
+        const simplification = clampNum(req.simplification, 0, 1, 0.46);
+        const smoothing = clampNum(req.smoothing, 0, 1.33, 0);
+        const despeckling = clampNum(req.despeckling, 0, 5, 0);
+        const whiteAsBackground =
+          req.whiteAsBackground !== undefined ? Boolean(req.whiteAsBackground) : true;
+        const inversion = req.inversion !== undefined ? Boolean(req.inversion) : false;
+        const vectorizeParams = {
+          tolerance,
+          simplification,
+          smoothing,
+          despeckling,
+          whiteAsBackground,
+          inversion,
+        };
+
+        try {
+          const complexPolygon = await eda.pcb_MathPolygon.convertImageToComplexPolygon(
+            imageBlob,
+            widthMil,
+            heightMil,
+            tolerance,
+            simplification,
+            smoothing,
+            despeckling,
+            whiteAsBackground,
+            inversion,
+          );
+          assertCanExecute();
+          if (!complexPolygon) {
+            return packEnvelope(
+              'eprjphysSilkscreenJson',
+              {
+                ok: false,
+                error: 'SILKSCREEN_VECTORIZE_FAILED',
+                detail: 'Failed to vectorize silkscreen image into complex polygon.',
+              },
+              false,
+            );
+          }
+
+          const img = await eda.pcb_PrimitiveImage.create(
+            xMil,
+            yMil,
+            complexPolygon,
+            targetLayer,
+            widthMil,
+            heightMil,
+            rotationDeg,
+            Boolean(req.mirror),
+            Boolean(req.lock),
+          );
+          assertCanExecute();
+          if (!img) {
+            return packEnvelope(
+              'eprjphysSilkscreenJson',
+              {
+                ok: false,
+                error: 'SILKSCREEN_CREATE_FAILED',
+                detail: 'pcb_PrimitiveImage.create returned an empty result.',
+              },
+              false,
+            );
+          }
+
+          const primitiveId = callState(img, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+
+          if (req.zoomToPlaced !== false) {
+            try {
+              if (
+                primitiveId !== undefined &&
+                primitiveId !== null &&
+                primitiveId !== '' &&
+                eda.pcb_SelectControl &&
+                typeof eda.pcb_SelectControl.doSelectPrimitives === 'function'
+              ) {
+                await eda.pcb_SelectControl.doSelectPrimitives([primitiveId]);
+              }
+            } catch (_selErr) {
+              // Best-effort selection.
+            }
+            try {
+              if (
+                eda.dmt_EditorControl &&
+                typeof eda.dmt_EditorControl.zoomToRegion === 'function'
+              ) {
+                const halfX = Math.max(ZOOM_HALF_MIL, widthMil);
+                const halfY = Math.max(ZOOM_HALF_MIL, heightMil);
+                await eda.dmt_EditorControl.zoomToRegion(
+                  xMil - halfX,
+                  xMil + halfX,
+                  yMil + halfY,
+                  yMil - halfY,
+                );
+              }
+            } catch (_zoomErr) {
+              // Best-effort zoom.
+            }
+          }
+
+          return packEnvelope(
+            'eprjphysSilkscreenJson',
+            {
+              ok: true,
+              primitiveId: primitiveId !== undefined ? primitiveId : null,
+              layerId: targetLayer,
+              xMm,
+              yMm,
+              widthMm,
+              heightMm,
+              xMil,
+              yMil,
+              widthMil,
+              heightMil,
+              vectorizeParams,
+            },
+            false,
+          );
+        } catch (err) {
+          if (
+            err &&
+            (err.code === 'BRIDGE_OWNERSHIP_LOST' || err.code === 'EXECUTION_DEADLINE_EXCEEDED')
+          ) {
+            throw err;
+          }
+          return packEnvelope(
+            'eprjphysSilkscreenJson',
+            {
+              ok: false,
+              error: 'SILKSCREEN_PLACE_FAILED',
+              detail: err && err.message ? err.message : String(err),
+            },
+            false,
+          );
+        }
+      });
+    },
+
+    '/bridge/eprjphys/silkscreen/delete': async function handleSilkscreenDelete(params) {
+      return await runGuarded(async () => {
+        const req = params && typeof params === 'object' ? params : {};
+        let rawIds = [];
+        if (Array.isArray(req.primitiveIds)) {
+          rawIds = req.primitiveIds;
+        } else if (req.primitiveId !== undefined && req.primitiveId !== null && req.primitiveId !== '') {
+          rawIds = [req.primitiveId];
+        }
+        const ids = rawIds.filter((id) => id !== undefined && id !== null && String(id).trim() !== '');
+        if (ids.length === 0) {
+          return packEnvelope(
+            'eprjphysSilkscreenJson',
+            {
+              ok: false,
+              error: 'NO_PRIMITIVE_IDS_PROVIDED',
+              deletedIds: [],
+              failedIds: [],
+            },
+            false,
+          );
+        }
+
+        if (
+          typeof eda === 'undefined' ||
+          !eda ||
+          !eda.pcb_PrimitiveImage ||
+          typeof eda.pcb_PrimitiveImage.delete !== 'function'
+        ) {
+          return packEnvelope(
+            'eprjphysSilkscreenJson',
+            {
+              ok: false,
+              error: 'SILKSCREEN_IMAGE_API_UNAVAILABLE',
+              detail:
+                '当前嘉立创 EDA 宿主未提供 pcb_PrimitiveImage.delete 接口，请升级专业版或手动删除图元。',
+              deletedIds: [],
+              failedIds: ids,
+            },
+            false,
+          );
+        }
+
+        const deletedIds = [];
+        const failedIds = [];
+        for (let i = 0; i < ids.length; i += 1) {
+          assertCanExecute();
+          const id = ids[i];
+          try {
+            const res = await eda.pcb_PrimitiveImage.delete(id);
+            if (res === false) {
+              failedIds.push(id);
+            } else {
+              deletedIds.push(id);
+            }
+          } catch (_delErr) {
+            failedIds.push(id);
+          }
+        }
+        return packEnvelope(
+          'eprjphysSilkscreenJson',
+          {
+            ok: failedIds.length === 0,
+            deletedIds,
+            failedIds,
+          },
           false,
         );
       });

@@ -16,7 +16,6 @@ from .pdn_network import _contact, _CopperBlock
 from .thermal_25d import (
     ThermalLayerSpec,
     ThermalMaterialProps,
-    _rasterize_board_copper_fill,
     extract_device_heat_sources_from_board,
     solve_thermal_25d,
 )
@@ -126,7 +125,11 @@ def solve_power_tree(board, intent, *, dx_mm=0.5, grid=None, ideal_return=False,
     regs, loads = tree_entries(board, intent)
     if not regs or not loads:
         raise ValueError("Power tree needs regulators and loads")
-    grid = grid or BoardDiscretization(board, dx_mm)
+    if grid is None:
+        grid = BoardDiscretization(board, dx_mm)
+    else:
+        grid.check_board(board)
+        dx_mm = grid.dx_mm
     ports = []
     registry = {}
     contacts = supply_contacts(board) if intent.auto_inferred else {}
@@ -407,9 +410,7 @@ def solve_power_tree(board, intent, *, dx_mm=0.5, grid=None, ideal_return=False,
         layers = board.copper_layers()
         zmap = _board_layer_z_positions_mm(board)
         xx, yy = grid.x_coords_mm, grid.y_coords_mm
-        fill = _rasterize_board_copper_fill(
-            board, tuple(s.name for s in layers), xx, yy, dx_mm, dx_mm
-        )
+        fill = grid.board_copper_fill()
         thermal = solve_thermal_25d(
             [
                 ThermalLayerSpec(s.name, s.thickness_m, fill[i], zmap[s.name])

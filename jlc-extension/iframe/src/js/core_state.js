@@ -8,8 +8,19 @@
   const VCS_OWNER_STORAGE_KEY = 'eprjphys_vcs_owner';
   const VCS_OVERRIDE_STORAGE_PREFIX = 'eprjphys_vcs_override_';
   const AUTO_ANALYZE_STORAGE_KEY = 'eprjphys_auto_analyze_on_load'; // default on ('0' = opt-out)
+  const AUTO_HOT_RELOAD_STORAGE_KEY = 'eprjphys_auto_hot_reload_on_config_change'; // default on ('0' = opt-out)
+  const BRIDGE_TIMEOUT_STORAGE_KEY = 'eprjphys_bridge_timeout_s';
+  const PERF_MODE_STORAGE_KEY = 'eprjphys_perf_mode_enabled'; // default off ('1' = opt-in)
   const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:49620';
-  const SERVE_START_CMD = 'eprjphys engine foreground';
+  const SERVE_START_CMD = 'eprjphys engine ignite --host 127.0.0.1 --port 49620';
+  const ENGINE_WHEEL_URL =
+    'https://github.com/KrOik/eprjphys/releases/download/v0.4.0/eprjphys-0.4.0-cp312-cp312-win_amd64.whl';
+  const ENGINE_UV_WINGET_CMD = 'winget install --id=astral-sh.uv -e';
+  const ENGINE_UV_INSTALL_CMD =
+    'uv tool install --python 3.12 --default-index https://pypi.tuna.tsinghua.edu.cn/simple ' +
+    ENGINE_WHEEL_URL;
+  const ENGINE_PIP_INSTALL_CMD =
+    'pip install -i https://pypi.tuna.tsinghua.edu.cn/simple ' + ENGINE_WHEEL_URL;
   const GLOSSARY = {
     roi: '用更细的网格重新计算热点附近的压降。',
     loop: '同时计算电源送电和地线回流造成的压降。',
@@ -22,17 +33,77 @@
     'tapeout-signoff': '投板终审',
   };
   function checkTargetLabel(target) {
-    return CHECK_TARGET_LABELS[target] || '检查';
+    return CHECK_TARGET_LABELS[target] || (target ? String(target) : '检查');
   }
   function canLocateBoardInEda() {
     return Boolean(hasEda() && state.loadedBoardIdentity && !state.sample);
   }
-  const LOCALHOST_URL_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/i;
+  const LOCALHOST_URL_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i;
+  function parseEngineEndpointUrl(rawUrl) {
+    const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
+    if (!trimmed) return DEFAULT_BRIDGE_URL;
+    let parsed;
+    try {
+      parsed = new URL(trimmed);
+    } catch (_e) {
+      return null;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    if (!parsed.hostname) return null;
+    if (parsed.pathname && parsed.pathname !== '/') return null;
+    if (parsed.search || parsed.hash) return null;
+    if (parsed.port) {
+      const portNum = Number(parsed.port);
+      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return null;
+    }
+    return parsed.origin;
+  }
+  function isLoopbackEndpointUrl(rawUrl) {
+    const origin = parseEngineEndpointUrl(rawUrl);
+    if (!origin) return false;
+    try {
+      const parsed = new URL(origin);
+      const host = String(parsed.hostname || '').toLowerCase();
+      return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
+    } catch (_e) {
+      return false;
+    }
+  }
+  function classifyEngineEndpoint(rawUrl) {
+    const origin = parseEngineEndpointUrl(rawUrl);
+    if (!origin) return null;
+    const isLoopback = isLoopbackEndpointUrl(origin);
+    const isHttps = origin.startsWith('https://');
+    const isRemotePlainHttp = !isLoopback && !isHttps;
+    return {
+      origin,
+      isLoopback,
+      isHttps,
+      isRemotePlainHttp,
+    };
+  }
   const ANALYSIS_CACHE_MAX = 24;
   const DEFAULT_TOP_N = 10;
+  const EXTENSION_BASE_VERSION = '0.4.0';
+  const OFFICIAL_RELEASE_KEY_ID = '0de81f3d7120800d';
   const BUILD_STAMP_TOKEN = '__EPRJPHYS_BUILD_STAMP__';
   const BUILD_STAMP =
     BUILD_STAMP_TOKEN.indexOf('__EPRJPHYS_') === 0 ? 'source' : BUILD_STAMP_TOKEN;
+  const BUILD_CHANNEL_TOKEN = '__EPRJPHYS_BUILD_CHANNEL__';
+  const ATTESTATION_FP_TOKEN = '__EPRJPHYS_ATTESTATION_FP__';
+  const EXT_ATTESTATION_FP =
+    ATTESTATION_FP_TOKEN.indexOf('__EPRJPHYS_') === 0 ? '' : ATTESTATION_FP_TOKEN;
+  const EXT_IS_VERIFIED_RELEASE =
+    BUILD_CHANNEL_TOKEN === 'release' &&
+    EXT_ATTESTATION_FP.indexOf(OFFICIAL_RELEASE_KEY_ID + ':') === 0;
+  const EXT_BUILD_CHANNEL = EXT_IS_VERIFIED_RELEASE ? 'release' : 'dev';
+  const EXT_IS_DEV_BUILD = !EXT_IS_VERIFIED_RELEASE;
+  const EXT_EFFECTIVE_VERSION = EXT_IS_DEV_BUILD
+    ? (EXTENSION_BASE_VERSION.indexOf('-dev') >= 0
+        ? EXTENSION_BASE_VERSION
+        : EXTENSION_BASE_VERSION + '-dev')
+    : EXTENSION_BASE_VERSION;
   const OTA_LOOPBACK_RE = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::([0-9]{1,5}))?\/?$/i;
   const OTA_SHA256_RE = /^[a-f0-9]{64}$/;
   const OTA_MAX_BYTES = 8_000_000;
@@ -61,6 +132,9 @@
 
   const state = {
     connected: false,
+    engineVersion: '',
+    engineBuildStamp: '',
+    engineBuildTrust: null,
     boardToken: null,
     geometryHash: null,
     filename: '',
@@ -74,6 +148,8 @@
     ownerCustomized: false,
     defaultOwner: 'human:engineer',
     activeBusyTasks: 0,
+    activePerfModeTasks: 0,
+    deferredSolve: null, // { taskLabel, onResume, at }
     rails: [],
     boardSummary: null,
     analysis: null,
@@ -98,6 +174,29 @@
         return window.localStorage.getItem(AUTO_ANALYZE_STORAGE_KEY) !== '0';
       } catch (_e) {
         return true;
+      }
+    })(),
+    autoHotReloadOnConfigChange: (() => {
+      try {
+        return window.localStorage.getItem(AUTO_HOT_RELOAD_STORAGE_KEY) !== '0';
+      } catch (_e) {
+        return true;
+      }
+    })(),
+    bridgeTimeoutSec: (() => {
+      try {
+        const raw = Number(window.localStorage.getItem(BRIDGE_TIMEOUT_STORAGE_KEY));
+        if (Number.isFinite(raw) && raw >= 15 && raw <= 600) return Math.round(raw);
+      } catch (_e) {
+        // ignore
+      }
+      return 120;
+    })(),
+    perfModeEnabled: (() => {
+      try {
+        return window.localStorage.getItem(PERF_MODE_STORAGE_KEY) === '1';
+      } catch (_e) {
+        return false;
       }
     })(),
     gitRevision: null,
@@ -209,6 +308,13 @@
       ciTemplates: null,
       ciTplOpen: false,
       ciTplBusy: false,
+      moveToleranceMm: 0.05,
+      lockTtlSeconds: 3600,
+      tagGateTarget: '',
+      manifestSummary: null,
+      manifestTargets: null,
+      manifestGates: null,
+      protectedBranches: [],
       lastBlinkTick: 0,
       ttlTimerId: null,
     },

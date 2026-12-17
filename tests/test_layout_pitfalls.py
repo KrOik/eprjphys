@@ -581,3 +581,87 @@ def test_deterministic_order_and_top_n_never_hide_counts():
     brief = run_layout_audit(b, top_n=1)
     assert brief["counts"] == result["counts"]
     assert len(brief["findings"]) == 1 and brief["omitted"] == result["finding_count"] - 1
+
+
+def test_battery_b_minus_direct_gnd_short_warning():
+    """Battery connector tying B- directly to system GND while protection IC exists triggers."""
+    b = _board()
+    _part(b, "BAT1", "LiPo_2P", [("VBAT", "P+", 0, 0), ("GND", "P-", 0, 2)])
+    _part(b, "U1", "DW01A", [("VBAT", "VDD", 5, 0), ("B-", "GND", 5, 2)])
+    _trace(b, "VBAT", (0, 0), (5, 0))
+    _trace(b, "GND", (0, 2), (2, 2))
+    res = run_layout_audit(b)
+    hits = [f for f in res["findings"] if f["rule_code"] == "BATTERY_B_MINUS_DIRECT_GND_SHORT"]
+    assert len(hits) == 1
+    assert hits[0]["refdes"] == "BAT1"
+    assert "保护" in hits[0]["explanation"]
+
+    # Negative case: BAT1 uses isolated B- net instead of system GND, and no 0-ohm short exists.
+    b_ok = _board()
+    _part(b_ok, "BAT1", "LiPo_2P", [("VBAT", "P+", 0, 0), ("B-", "P-", 0, 2)])
+    _part(b_ok, "U1", "DW01A", [("VBAT", "VDD", 5, 0), ("B-", "GND", 5, 2)])
+    res_ok = run_layout_audit(b_ok)
+    assert not any(
+        f["rule_code"] == "BATTERY_B_MINUS_DIRECT_GND_SHORT" for f in res_ok["findings"]
+    )
+
+    # Case (b): Explicit 0-ohm jumper shorting B- to GND also triggers.
+    _part(b_ok, "R0", "0R", [("B-", "", 3, 2), ("GND", "", 4, 2)])
+    res_short = run_layout_audit(b_ok)
+    assert any(
+        f["rule_code"] == "BATTERY_B_MINUS_DIRECT_GND_SHORT" and f["refdes"] == "R0"
+        for f in res_short["findings"]
+    )
+
+
+def test_external_port_missing_esd_and_protected_port():
+    """Unprotected USB/UART port lines trigger; adding ESD/TVS or series R clears the warning."""
+    b = _board()
+    _part(
+        b,
+        "USB1",
+        "USB-C",
+        [("USB_DP", "DP", 0, 0), ("USB_DM", "DM", 0, 1), ("GND", "GND", 0, 2)],
+    )
+    _part(
+        b,
+        "U1",
+        "STM32",
+        [("USB_DP", "DP", 10, 0), ("USB_DM", "DM", 10, 1), ("GND", "GND", 10, 2)],
+    )
+    res = run_layout_audit(b)
+    hits = [f for f in res["findings"] if f["rule_code"] == "EXTERNAL_PORT_MISSING_ESD_PROTECTION"]
+    assert len(hits) == 1
+    assert hits[0]["refdes"] == "USB1"
+    assert set(hits[0]["evidence"]["unprotected_nets"]) == {"USB_DP", "USB_DM"}
+
+    # Adding a TVS array on both lines clears the missing-ESD warning.
+    _part(
+        b,
+        "D1",
+        "USBLC6-2SC6",
+        [("USB_DP", "IO1", 2, 0), ("USB_DM", "IO2", 2, 1), ("GND", "GND", 2, 2)],
+    )
+    res_ok = run_layout_audit(b)
+    assert not any(
+        f["rule_code"] == "EXTERNAL_PORT_MISSING_ESD_PROTECTION" for f in res_ok["findings"]
+    )
+
+
+def test_external_header_unprotected_power_and_fused_header():
+    """External header directly exposing +5V/VBAT triggers; adding a PTC fuse clears it."""
+    b = _board()
+    _part(b, "J2", "Header_1x4", [("+5V", "VCC", 0, 0), ("GND", "GND", 0, 2)])
+    _part(b, "U1", "LDO", [("+5V", "IN", 8, 0), ("GND", "GND", 8, 2)])
+    res = run_layout_audit(b)
+    hits = [f for f in res["findings"] if f["rule_code"] == "EXTERNAL_HEADER_UNPROTECTED_POWER"]
+    assert len(hits) == 1
+    assert hits[0]["refdes"] == "J2"
+    assert hits[0]["evidence"]["unprotected_rails"] == ["+5V"]
+
+    # Adding a PTC fuse on +5V clears the warning.
+    _part(b, "F1", "PTC_500mA", [("+5V", "1", 3, 0), ("VBUS_IN", "2", 5, 0)])
+    res_ok = run_layout_audit(b)
+    assert not any(
+        f["rule_code"] == "EXTERNAL_HEADER_UNPROTECTED_POWER" for f in res_ok["findings"]
+    )

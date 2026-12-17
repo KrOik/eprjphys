@@ -1,3 +1,44 @@
+  function getPhysicsAdvSolverOptions() {
+    const numOrNull = (id) => {
+      const el = $(id);
+      if (!el || String(el.value || '').trim() === '') return null;
+      const v = Number(el.value);
+      return Number.isFinite(v) ? v : null;
+    };
+    const intOrNull = (id) => {
+      const v = numOrNull(id);
+      return v != null ? Math.round(v) : null;
+    };
+    const ambientTempC = numOrNull('phyAdvAmbientTempC');
+    const topN = intOrNull('phyAdvTopN');
+    const portRadiusMm = numOrNull('phyAdvPortRadiusMm');
+    const roiDxMm = numOrNull('phyAdvRoiDxMm');
+    const maxRails = intOrNull('phyAdvMaxRails');
+    const rp = {};
+    const minGap = numOrNull('phyAdvMinGapMm');
+    if (minGap != null && minGap > 0) rp.min_gap_mm = minGap;
+    const maxViaDist = numOrNull('phyAdvMaxViaDistMm');
+    if (maxViaDist != null && maxViaDist > 0) rp.max_transition_via_dist_mm = maxViaDist;
+    const tMetric = $('phyAdvTransitionMetric') ? String($('phyAdvTransitionMetric').value || '') : '';
+    if (tMetric && tMetric !== 'geodesic') rp.transition_metric = tMetric;
+    if ($('phyAdvReqAllStripline') && $('phyAdvReqAllStripline').checked) rp.require_all_stripline_refs = true;
+    if ($('phyAdvIncAllNonGndVias') && $('phyAdvIncAllNonGndVias').checked) rp.include_all_non_ground_vias = true;
+    const fFreq = numOrNull('phyAdvFieldFreqHz');
+    if (fFreq != null && fFreq > 0) rp.field_frequency_hz = fFreq;
+    const maxFc = intOrNull('phyAdvMaxFieldCrossings');
+    if (maxFc != null && maxFc >= 0) rp.max_field_crossings = maxFc;
+    const fDx = numOrNull('phyAdvFieldDxMm');
+    if (fDx != null && fDx > 0) rp.field_dx_mm = fDx;
+    return {
+      ambient_temp_c: ambientTempC,
+      top_n: topN != null && topN >= 1 ? Math.min(200, topN) : DEFAULT_TOP_N,
+      port_radius_mm: portRadiusMm != null && portRadiusMm > 0 ? portRadiusMm : null,
+      roi_dx_mm: roiDxMm != null && roiDxMm > 0 ? roiDxMm : null,
+      max_rails: maxRails != null && maxRails >= 1 ? Math.min(100, maxRails) : null,
+      return_path_config: Object.keys(rp).length > 0 ? rp : null,
+    };
+  }
+
   function getT1SolverOptions() {
     const roiZoom = Boolean($('chkRoiZoom') && $('chkRoiZoom').checked);
     const calibrateVias = Boolean($('chkCalibrateVias') && $('chkCalibrateVias').checked);
@@ -5,11 +46,12 @@
     const roiBcMode = (roiZoom && calibrateVias)
       ? 'schur'
       : (rawMode === 'flux_matched' ? 'flux_matched' : 'schur');
-    return { roiZoom, roiBcMode, calibrateVias };
+    const adv = getPhysicsAdvSolverOptions();
+    return { roiZoom, roiBcMode, calibrateVias, adv };
   }
 
   // ===== Bug 3: Client-side LRU Cache + Force Refresh + Auto-Recovery =====
-  function buildClientCacheKey(geomKey, net, voltageV, currentA, dxMm, coupled, loopGnd, roiZoom, overrides, t1Opts) {
+  function buildClientCacheKey(geomKey, net, voltageV, currentA, dxMm, coupled, loopGnd, roiZoom, overrides, t1Opts, perfMode) {
     let ovSig = '';
     if (overrides && Object.keys(overrides).length > 0) {
       try {
@@ -21,6 +63,14 @@
     const t1 = t1Opts || {};
     const roiModeTag = roiZoom ? String(t1.roiBcMode || 'schur') : '';
     const calViaTag = t1.calibrateVias ? '1' : '0';
+    let advSig = '';
+    if (t1.adv) {
+      try {
+        advSig = JSON.stringify(t1.adv);
+      } catch (_e) {
+        advSig = '';
+      }
+    }
     return [
       String(geomKey || ''),
       String(net || ''),
@@ -32,8 +82,10 @@
       roiZoom ? '1' : '0',
       roiModeTag,
       calViaTag,
-      String(DEFAULT_TOP_N),
+      String((t1.adv && t1.adv.top_n) || DEFAULT_TOP_N),
+      perfMode ? 'perf95' : 'std',
       ovSig,
+      advSig,
     ].join('|');
   }
 
@@ -69,6 +121,15 @@
 
   function applyAnalysisResult(data, origin, net, coupled, opts) {
     const o = opts || {};
+    const preserveInspect = Boolean(o.preserveInspectState);
+    const prevActiveLayer = preserveInspect ? state.activeLayer : null;
+    const prevActiveMode = preserveInspect ? state.activeMode : null;
+    const prevActiveTarget = preserveInspect ? state.activeTarget : null;
+    const prevSelectedPatchIds = preserveInspect && state.selectedPatchIds instanceof Set
+      ? new Set(state.selectedPatchIds)
+      : null;
+    const prevHoveredPatchId = preserveInspect ? state.hoveredPatchId : null;
+
     if (data && typeof data === 'object' && !data.__edsReceivedAt) {
       data.__edsReceivedAt = new Date().toISOString();
     }
@@ -76,15 +137,17 @@
     state.lastCacheOrigin = origin;
     setParseWarnings('analyze', data && data.parse_warnings);
     if (!o.keepDrc) state.lastDrcReport = null;
-    state.activeTarget = null;
+    state.activeTarget = preserveInspect ? prevActiveTarget : null;
     if (!o.keepApplied) state.appliedPatchIds = new Set();
-    state.dcViaStudyResult = null;
-    state.jointSynthesisResult = null;
-    state.whatIfResult = null;
-    state.whatIfStale = false;
-    state.hoveredPatchId = null;
-    state.envelopeQuestionDismissed = false;
-    hideCanvasTooltip();
+    if (!preserveInspect) {
+      state.dcViaStudyResult = null;
+      state.jointSynthesisResult = null;
+      state.whatIfResult = null;
+      state.whatIfStale = false;
+      state.hoveredPatchId = null;
+      state.envelopeQuestionDismissed = false;
+      hideCanvasTooltip();
+    }
 
     if (data.roles && typeof data.roles === 'object' && !state.intentDirty && !state.railRolesByNet[net]) {
       const seeded = seedRailRolesFromRails([Object.assign({ net }, data.roles)]);
@@ -97,15 +160,35 @@
     const layers = Array.isArray(data.layers) && data.layers.length > 0
       ? data.layers
       : (Array.isArray(data.heatmaps) ? data.heatmaps.map((h) => h.layer) : []);
-    if (!state.activeLayer || !layers.includes(state.activeLayer)) {
+    if (prevActiveLayer && layers.includes(prevActiveLayer)) {
+      state.activeLayer = prevActiveLayer;
+    } else if (!state.activeLayer || !layers.includes(state.activeLayer)) {
       state.activeLayer = layers.length > 0 ? layers[0] : null;
+    }
+    if (prevActiveMode && (coupled || prevActiveMode !== 'temp_c')) {
+      state.activeMode = prevActiveMode;
     }
     if (!coupled && state.activeMode === 'temp_c') {
       state.activeMode = 'drop_mv';
       syncModeTabs();
     }
-    // Patches start unselected: the user opts in to every board modification.
-    state.selectedPatchIds = new Set();
+    // Patches start unselected unless preserving user selection from Phase-1 progressive preview.
+    if (prevSelectedPatchIds && prevSelectedPatchIds.size > 0) {
+      const validPatchIds = new Set(
+        (Array.isArray(data.patches) ? data.patches : [])
+          .map((p) => p && p.id)
+          .filter(Boolean)
+      );
+      state.selectedPatchIds = new Set(
+        Array.from(prevSelectedPatchIds).filter((id) => validPatchIds.has(id))
+      );
+      state.hoveredPatchId = (prevHoveredPatchId && validPatchIds.has(prevHoveredPatchId))
+        ? prevHoveredPatchId
+        : null;
+    } else {
+      state.selectedPatchIds = new Set();
+      if (preserveInspect) state.hoveredPatchId = null;
+    }
     state.patchApplyConfirmPending = false;
 
     renderKpis();
@@ -150,13 +233,14 @@
     }
     const vPct = computeDropPct(s);
     const pctStr = vPct != null ? ' (' + vPct.toFixed(1) + '%)' : '';
+    const perfNote = Boolean(s.performance_mode || data.performance_mode) ? '（性能模式 · 全量求解）' : '';
     const level = s.health_level === 'error' ? 'warn' : 'ok';
     const sce = s.safe_current_envelope;
     if (s.health_basis === 'unit_current_trial' && sce && sce.summary_zh) {
-      showBanner('检查完成：' + sce.summary_zh + skipNote + coarsenNote, level);
+      showBanner('检查完成：' + sce.summary_zh + perfNote + skipNote + coarsenNote, level);
     } else {
       showBanner(
-        '检查完成：' + net + ' 最大压降 ' + fmtNum(s.max_drop_mv, 1) + ' mV' + pctStr + loopNote + roiNote + skipNote + coarsenNote,
+        '检查完成：' + net + ' 最大压降 ' + fmtNum(s.max_drop_mv, 1) + ' mV' + pctStr + loopNote + roiNote + perfNote + skipNote + coarsenNote,
         level
       );
     }
@@ -203,8 +287,18 @@
       return;
     }
 
+    const guard = await PerformanceGuard.confirmBeforeSolve({
+      taskLabel: '物理检查（' + net + '）',
+      dxMm,
+      triggerSource: (opts && opts.triggerSource) || 'manual',
+      onResume: () => handleAnalyze(Object.assign({}, opts || {}, { triggerSource: 'manual' })),
+    });
+    if (!guard.allowed) return;
+    const perfMode = Boolean(guard.performanceMode);
+    const isLarge = Boolean(guard && guard.assessment && guard.assessment.isLarge);
+
     const geomKey = state.geometryHash || state.boardToken;
-    const cacheKey = buildClientCacheKey(geomKey, net, voltageV, currentA, dxMm, coupled, includeLoopGnd, roiZoom, overrides, t1);
+    const cacheKey = buildClientCacheKey(geomKey, net, voltageV, currentA, dxMm, coupled, includeLoopGnd, roiZoom, overrides, t1, perfMode);
 
     // 1. Check client-side LRU cache first (unless forceRefresh or boardDirty)
     if (!forceRefresh && !state.boardDirty) {
@@ -216,8 +310,9 @@
     }
 
     const reqGen = ++state.requestGen;
-    const run = { controller: new AbortController(), started: Date.now() };
+    const run = { controller: new AbortController(), started: Date.now(), phase1Rendered: false };
     state.analysisRun = run;
+    const endPerfTask = PerformanceGuard.beginPerfTask(guard);
     const tick = () => {
       const button = $('btnPhysicsPrimary');
       if (button) button.textContent = analysisProgressLabel(run);
@@ -227,6 +322,7 @@
     state.activeBusyTasks += 1;
     AppStore.refresh();
     const modeTags = [];
+    if (perfMode) modeTags.push('性能模式 · 全量求解');
     if (isNormalized) modeTags.push('安全承载力反推');
     if (coupled) modeTags.push('含温升');
     if (includeLoopGnd) modeTags.push('回路压降');
@@ -238,8 +334,12 @@
       'info'
     );
 
-    const runRequest = async () => {
+    const buildAnalyzePayload = (extraFields) => {
       const ruleOverrides = typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload() : null;
+      const adv = (t1 && t1.adv) || getPhysicsAdvSolverOptions();
+      const effectiveAmb = adv.ambient_temp_c != null
+        ? adv.ambient_temp_c
+        : (ruleOverrides && Number.isFinite(ruleOverrides.ambient_temp_c) ? ruleOverrides.ambient_temp_c : 25.0);
       const basePayload = {
         board_token: state.boardToken,
         net,
@@ -250,28 +350,35 @@
         roi_zoom: roiZoom,
         roi_bc_mode: roiZoom ? t1.roiBcMode : undefined,
         calibrate_vias: t1.calibrateVias,
+        port_radius_mm: adv.port_radius_mm != null ? adv.port_radius_mm : undefined,
+        roi_dx_mm: adv.roi_dx_mm != null ? adv.roi_dx_mm : undefined,
+        max_rails: adv.max_rails != null ? adv.max_rails : undefined,
+        return_path_config: adv.return_path_config || undefined,
         skip_return_path: false,
-        top_n: DEFAULT_TOP_N,
+        top_n: adv.top_n || DEFAULT_TOP_N,
         force_refresh: forceRefresh,
         include_timing: true,
-        ambient_temp_c: ruleOverrides && Number.isFinite(ruleOverrides.ambient_temp_c) ? ruleOverrides.ambient_temp_c : 25.0,
+        ambient_temp_c: effectiveAmb,
         rule_overrides: ruleOverrides || undefined,
       };
+      if (adv.return_path_config) {
+        Object.assign(basePayload, adv.return_path_config);
+      }
       if (isNormalized) {
         basePayload.analysis_mode = 'normalized';
       } else {
         basePayload.current_a = currentA;
       }
-      const payload = Object.assign(basePayload, overrides);
-      return await bridgeRequest('/api/v1/analyze', 'POST', payload, { signal: run.controller.signal });
+      const payload = PerformanceGuard.applyPayload(Object.assign(basePayload, overrides), guard);
+      return extraFields ? Object.assign({}, payload, extraFields) : payload;
     };
 
-    try {
-      let data;
+    const runRequestWithRecovery = async (extraFields) => {
+      const reqOpts = PerformanceGuard.mergeRequestOptions({ signal: run.controller.signal }, guard);
       try {
-        data = await runRequest();
+        return await bridgeRequest('/api/v1/analyze', 'POST', buildAnalyzePayload(extraFields), reqOpts);
       } catch (firstErr) {
-        if (run.controller.signal.aborted || reqGen !== state.requestGen) return;
+        if (run.controller.signal.aborted || reqGen !== state.requestGen) throw firstErr;
         // Transparently auto-recover once if bridge restarted and lost board_token
         const isMissingToken = firstErr && (
           firstErr.error_code === 'BOARD_TOKEN_NOT_FOUND' ||
@@ -280,8 +387,8 @@
         );
         if (isMissingToken && state.lastUpload && state.lastUpload.sealed) {
           const recovered = await VaultSecurity.openUpload();
-          if (!recovered || run.controller.signal.aborted || reqGen !== state.requestGen) return;
-          showBanner('检测到本地引擎已重启，正在自动重新同步当前 PCB 工程...', 'info');
+          if (!recovered || run.controller.signal.aborted || reqGen !== state.requestGen) throw firstErr;
+          showBanner('检测到求解器引擎已重启，正在自动重新同步当前 PCB 工程...', 'info');
           await inspectBoardBase64(recovered.filename, recovered.base64, {
             silent: true,
             keepAnalysis: true,
@@ -292,37 +399,102 @@
             signal: run.controller.signal,
           });
           recovered.base64 = null;
-          if (run.controller.signal.aborted || reqGen !== state.requestGen) return;
-          data = await runRequest();
-        } else {
-          throw firstErr;
+          if (run.controller.signal.aborted || reqGen !== state.requestGen) throw firstErr;
+          return await bridgeRequest('/api/v1/analyze', 'POST', buildAnalyzePayload(extraFields), reqOpts);
         }
+        throw firstErr;
       }
-      if (run.controller.signal.aborted || reqGen !== state.requestGen) {
-        return; // Stale response from an earlier board/request
-      }
+    };
 
-      if (data.geometry_hash) {
-        state.geometryHash = data.geometry_hash;
-      }
-      const finalGeomKey = state.geometryHash || state.boardToken;
-      const finalCacheKey = buildClientCacheKey(finalGeomKey, net, voltageV, currentA, dxMm, coupled, includeLoopGnd, roiZoom, overrides, t1);
-      cachePut(finalCacheKey, data);
-
-      const cacheInfo = data.cache || {};
-      const origin = cacheInfo.hit
+    const resolveCacheOrigin = (resData) => {
+      const cacheInfo = (resData && resData.cache) || {};
+      return cacheInfo.hit
         ? (cacheInfo.source === 'disk' ? 'server_disk' : 'server_memory')
         : 'computed';
-      applyAnalysisResult(data, origin, net, coupled);
-      otaController.confirmTask();
+    };
+
+    try {
+      if (isLarge) {
+        // Phase 1: Fast rail electro-thermal solve + rail patches (~2s), deferring board-wide audits
+        const phase1Data = await runRequestWithRecovery({
+          skip_return_path: true,
+          skip_board_audits: true,
+        });
+        if (run.controller.signal.aborted || reqGen !== state.requestGen) return;
+        if (typeof updateServerCacheInfo === 'function') {
+          updateServerCacheInfo(phase1Data);
+        }
+        if (phase1Data && phase1Data.geometry_hash) {
+          state.geometryHash = phase1Data.geometry_hash;
+        }
+        applyAnalysisResult(phase1Data, resolveCacheOrigin(phase1Data), net, coupled, {
+          silentBanner: true,
+        });
+        run.phase1Rendered = true;
+        showBanner(
+          '当前网络「' + net + '」电热场已就绪，正在后台补全全板跨分割、阻抗与布线复核…',
+          'info'
+        );
+
+        // Phase 2: Full board audits (return-path, impedance, layout) + seamless merge
+        const fullData = await runRequestWithRecovery(null);
+        if (run.controller.signal.aborted || reqGen !== state.requestGen) return;
+        if (typeof updateServerCacheInfo === 'function') {
+          updateServerCacheInfo(fullData);
+        }
+        if (fullData && fullData.geometry_hash) {
+          state.geometryHash = fullData.geometry_hash;
+        }
+        const finalGeomKey = state.geometryHash || state.boardToken;
+        const finalCacheKey = buildClientCacheKey(
+          finalGeomKey, net, voltageV, currentA, dxMm, coupled, includeLoopGnd, roiZoom, overrides, t1, perfMode
+        );
+        cachePut(finalCacheKey, fullData);
+        applyAnalysisResult(fullData, resolveCacheOrigin(fullData), net, coupled, {
+          keepDrc: true,
+          keepApplied: true,
+          preserveInspectState: true,
+        });
+        otaController.confirmTask();
+      } else {
+        const data = await runRequestWithRecovery(null);
+        if (run.controller.signal.aborted || reqGen !== state.requestGen) {
+          return; // Stale response from an earlier board/request
+        }
+        if (typeof updateServerCacheInfo === 'function') {
+          updateServerCacheInfo(data);
+        }
+        if (data.geometry_hash) {
+          state.geometryHash = data.geometry_hash;
+        }
+        const finalGeomKey = state.geometryHash || state.boardToken;
+        const finalCacheKey = buildClientCacheKey(
+          finalGeomKey, net, voltageV, currentA, dxMm, coupled, includeLoopGnd, roiZoom, overrides, t1, perfMode
+        );
+        cachePut(finalCacheKey, data);
+        applyAnalysisResult(data, resolveCacheOrigin(data), net, coupled);
+        otaController.confirmTask();
+      }
     } catch (err) {
       if (run.controller.signal.aborted || reqGen !== state.requestGen) return;
+      if (run.phase1Rendered) {
+        const rawDetail = (err && (err.user_message || err.message))
+          ? String(err.user_message || err.message).trim()
+          : '';
+        const suffix = rawDetail ? '（' + rawDetail + '）' : '';
+        showBanner(
+          '当前网络「' + net + '」电热场结果已保留；后台全板跨分割、阻抗与布线复核未完成' + suffix + '。',
+          'warn'
+        );
+        return;
+      }
       const extraOpts = (err && (err.error_code === 'BOARD_TOKEN_NOT_FOUND' || err.httpStatus === 404))
         ? { actionLabel: '重新读取 PCB', onAction: handleReadCurrentPcb }
         : {};
       showErrorBanner(err, '检查未能完成', extraOpts);
     } finally {
       clearInterval(ticker);
+      endPerfTask();
       state.analysisRun = null;
       state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
       if (!state.txRunning && reqGen === state.requestGen) {
@@ -339,6 +511,11 @@
 
   function cancelAnalysis() {
     if (!state.analysisRun) return;
+    const hadPhase1 = Boolean(state.analysisRun.phase1Rendered);
     state.analysisRun.controller.abort();
-    showBanner('已取消等待。可以调整条件后重新「同步并检查」。', 'info');
+    if (hadPhase1) {
+      showBanner('已停止后台全板复核，当前网络电热场与补丁结果已保留。', 'warn');
+    } else {
+      showBanner('已取消等待。可以调整条件后重新「同步并检查」。', 'info');
+    }
   }

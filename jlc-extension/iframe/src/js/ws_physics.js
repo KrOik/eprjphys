@@ -348,4 +348,27 @@
         }
       },
     });
+
+    if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.registerHandler === 'function') {
+      EpConfigBus.registerHandler('physics', {
+        domains: ['design_rules', 'layout_limits', 'power_intent', 'si_study'],
+        onInvalidate: () => {
+          state.rulesDirty = true;
+          if (typeof invalidateBoardClientCache === 'function') {
+            invalidateBoardClientCache(state.geometryHash || state.boardToken);
+          }
+        },
+        onReload: async () => {
+          if (!state.boardToken || state.txRunning || state.analysisRun) return;
+          if ($('stitchDrawer') && $('stitchDrawer').classList.contains('show') && typeof runStitchPreview === 'function' && state.stitchReport) {
+            runStitchPreview(Boolean(state.stitchPlan));
+          }
+          if ($('railSelect') && $('railSelect').value && typeof handleAnalyze === 'function') {
+            await handleAnalyze({ forceRefresh: true });
+          } else if (typeof renderRightPane === 'function') {
+            renderRightPane();
+          }
+        },
+      });
+    }
   })();

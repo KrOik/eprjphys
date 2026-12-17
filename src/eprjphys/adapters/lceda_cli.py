@@ -7,6 +7,7 @@ so Windows PowerShell stdout-redirection quirks never drop JSON responses.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import json
@@ -15,8 +16,10 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -40,6 +43,7 @@ from eprjphys.core.payload import (
     sanitize_error_text,
     truncate_top_n,
 )
+from eprjphys.core.telemetry import get_telemetry_tracker, sanitize_host_eda_version
 from eprjphys.core.units import MIL_TO_MM
 from eprjphys.patching.drc import complete_drc, diff_drc_reports, same_drc
 from eprjphys.patching.drc import drc_issue_identity as drc_issue_identity
@@ -71,12 +75,33 @@ LCEDA_API_METHODS: dict[str, str] = {
     "doc_rollback_command_group": "eda.pcb_Document.rollbackCommandGroup",
     "doc_undo_last_command_group": "eda.pcb_Document.undoLastCommandGroup",
     "doc_save": "eda.pcb_Document.save",
+    "env_editor_version": "eda.sys_Environment.getEditorCurrentVersion",
+    "mfg_get_3d_file": "eda.pcb_ManufactureData.get3DFile",
+    "comp_get_all": "eda.pcb_PrimitiveComponent.getAll",
+    "pour_get_all": "eda.pcb_PrimitivePour.getAll",
 }
 
-_HELP_VERSION_RE = re.compile(r"JLCEDA\s+Pro\s+([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9a-zA-Z]+)?)", re.I)
+LCEDA_CLI_ENV_VARS: tuple[str, ...] = ("LCEDA_PRO_CLI", "EASYEDA_PRO_CLI")
+ISOLATED_CWD_DIRNAME: str = "eprjphys-lceda-cwd"
+POUR_EMPTY_FILL_CODE: str = "POUR_EMPTY_FILL"
+_COLD_BRIDGE_ERROR_TOKENS: tuple[str, ...] = (
+    "ECONNREFUSED",
+    "BRIDGE_NOT_READY",
+    "NOT_CONNECTED",
+    "IPC_DISCONNECTED",
+    "DAEMON_NOT_RUNNING",
+    "CONNECT",
+    "STARTING",
+    "TIMEOUT",
+)
+
+_HELP_VERSION_RE = re.compile(
+    r"(?:JLCEDA|EasyEDA)\s+Pro\s+([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9a-zA-Z]+)?)", re.I
+)
 _INLINE_CODE_MAX_CHARS = 8000
 
 CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
+ProcessSpawner = Callable[..., Any]
 
 
 class LcedaCliError(RuntimeError):
@@ -222,6 +247,295 @@ class SessionInfo:
     origin: str = "cli"
     project_path: str | None = None
     title: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PourRebuildResult:
+    """Structured result from rebuilding copper pours with empty-fill verification."""
+
+    ok: bool
+    rebuilt_count: int
+    filled_polygon_count: int
+    error_code: str | None = None
+    suggestion: str | None = None
+    # Number of pour borders seen by the probe (`None` when the editor exposes no getter).
+    pour_count: int | None = None
+    # False when the editor exposed no fill getter, so `ok` reflects the rebuild only.
+    fill_verified: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class ImportChangesDiagnosis:
+    """Diagnostic result for schematic-to-PCB `importChanges` verification."""
+
+    ok: bool
+    error_code: str | None
+    imported_count: int
+    message: str
+    suggestions: tuple[str, ...] = ()
+    missing_footprint_refs: tuple[str, ...] = ()
+    # False when `importChanges` returned a bare boolean and no PCB footprint count was given.
+    verified: bool = True
+
+
+def get_isolated_lceda_cwd() -> Path:
+    """Return (and ensure) the isolated temp working directory for `lceda-pro`."""
+    work_dir = Path(tempfile.gettempdir()) / ISOLATED_CWD_DIRNAME
+    work_dir.mkdir(parents=True, exist_ok=True)
+    return work_dir
+
+
+def _standard_lceda_install_candidates(env: Mapping[str, str]) -> list[Path]:
+    """Return standard platform install paths for JLCEDA Pro / EasyEDA Pro CLI."""
+    candidates: list[Path] = []
+    if sys.platform.startswith("win"):
+        roots: list[Path] = []
+        for var in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"):
+            raw = (env.get(var) or "").strip()
+            if raw:
+                roots.append(Path(raw))
+        # Fall back to canonical Windows directories even when env vars are stripped.
+        for fallback in (Path("C:/Program Files"), Path("C:/Program Files (x86)")):
+            if fallback not in roots:
+                roots.append(fallback)
+        rel_paths = (
+            Path("Programs/JLCEDA-Pro/lceda-pro.exe"),
+            Path("Programs/JLCEDA-Pro/easyeda-pro.exe"),
+            Path("Programs/EasyEDA-Pro/easyeda-pro.exe"),
+            Path("Programs/EasyEDA-Pro/lceda-pro.exe"),
+            Path("JLCEDA-Pro/lceda-pro.exe"),
+            Path("JLCEDA-Pro/easyeda-pro.exe"),
+            Path("EasyEDA-Pro/easyeda-pro.exe"),
+            Path("EasyEDA-Pro/lceda-pro.exe"),
+        )
+        for root in roots:
+            for rel in rel_paths:
+                candidates.append(root / rel)
+    elif sys.platform == "darwin":
+        candidates.extend(
+            [
+                Path("/Applications/JLCEDA-Pro.app/Contents/MacOS/lceda-pro"),
+                Path("/Applications/EasyEDA-Pro.app/Contents/MacOS/easyeda-pro"),
+            ]
+        )
+    else:
+        candidates.extend(
+            [
+                Path("/opt/lceda-pro/lceda-pro"),
+                Path("/opt/easyeda-pro/easyeda-pro"),
+                Path("/usr/local/bin/lceda-pro"),
+                Path("/usr/local/bin/easyeda-pro"),
+            ]
+        )
+    return candidates
+
+
+def resolve_lceda_cli_executable(
+    executable: str = "lceda-pro",
+    *,
+    env: Mapping[str, str] | None = None,
+) -> str | None:
+    """Resolve JLCEDA Pro / EasyEDA Pro CLI binary from env vars, PATH, or install dirs."""
+    environ = os.environ if env is None else env
+    default_names = {"", "lceda-pro", "lceda-pro.exe", "easyeda-pro", "easyeda-pro.exe"}
+    if executable not in default_names:
+        cand = Path(executable)
+        if cand.is_file():
+            return str(cand)
+        return shutil.which(executable)
+
+    for env_key in LCEDA_CLI_ENV_VARS:
+        raw = (environ.get(env_key) or "").strip()
+        if not raw:
+            continue
+        cand = Path(raw)
+        if cand.is_file():
+            return str(cand)
+        found = shutil.which(raw)
+        if found:
+            return found
+
+    for name in (executable, "lceda-pro", "easyeda-pro"):
+        if not name:
+            continue
+        found = shutil.which(name)
+        if found:
+            return found
+
+    for cand in _standard_lceda_install_candidates(environ):
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
+def _is_doctor_connected(resp: LcedaResponse) -> bool:
+    if not resp.ok:
+        return False
+    val = resp.value
+    if val is True:
+        return True
+    if isinstance(val, dict):
+        if "connected" in val:
+            return bool(val.get("connected"))
+        if "ready" in val:
+            return bool(val.get("ready"))
+        if "running" in val:
+            return bool(val.get("running"))
+    return False
+
+
+def _is_cold_bridge_error(resp: LcedaResponse) -> bool:
+    combined = f"{resp.error_code or ''} {resp.error_message or ''}".upper()
+    return any(tok in combined for tok in _COLD_BRIDGE_ERROR_TOKENS)
+
+
+def diagnose_import_changes_result(
+    target_uuid: str,
+    import_result: Any,
+    *,
+    schematic_uuids: Sequence[str] | None = None,
+    page_uuids: Sequence[str] | None = None,
+    devices: Sequence[Mapping[str, Any]] | None = None,
+) -> ImportChangesDiagnosis:
+    """Validate schematic UUID vs page UUID and diagnose 0-footprint `importChanges` results."""
+    clean_uuid = str(target_uuid or "").strip()
+    sch_set = {str(u).strip() for u in (schematic_uuids or ()) if str(u).strip()}
+    page_set = {str(u).strip() for u in (page_uuids or ()) if str(u).strip()}
+
+    if not clean_uuid:
+        return ImportChangesDiagnosis(
+            ok=False,
+            error_code="MISSING_SCHEMATIC_UUID",
+            imported_count=0,
+            message="importChanges requires a non-empty schematic UUID.",
+            suggestions=(
+                "Pass the schematic document UUID from eda.dmt_Schematic.getAllSchematicsInfo().",
+            ),
+        )
+
+    if clean_uuid in page_set and clean_uuid not in sch_set:
+        return ImportChangesDiagnosis(
+            ok=False,
+            error_code="WRONG_UUID_PAGE_INSTEAD_OF_SCHEMATIC",
+            imported_count=0,
+            message=(
+                "Passed a schematic page UUID (SCH_PAGE) instead of the parent schematic UUID."
+            ),
+            suggestions=(
+                "Query eda.dmt_Schematic.getAllSchematicsInfo() and pass schematic.uuid "
+                "(not page.uuid / SCH_PAGE uuid) to importChanges.",
+            ),
+        )
+
+    if sch_set and clean_uuid not in sch_set:
+        return ImportChangesDiagnosis(
+            ok=False,
+            error_code="UNKNOWN_SCHEMATIC_UUID",
+            imported_count=0,
+            message="Target UUID does not match any schematic UUID in the active project.",
+            suggestions=(
+                "Verify the target UUID against eda.dmt_Schematic.getAllSchematicsInfo().",
+            ),
+        )
+
+    imported_count = 0
+    if isinstance(import_result, bool):
+        imported_count = 1 if import_result else 0
+    elif isinstance(import_result, int):
+        imported_count = max(0, import_result)
+    elif isinstance(import_result, list):
+        imported_count = len(import_result)
+    elif isinstance(import_result, dict):
+        for key in ("importedCount", "footprintCount", "componentCount", "addedCount", "count"):
+            raw = import_result.get(key)
+            if isinstance(raw, int) and not isinstance(raw, bool):
+                imported_count = max(0, raw)
+                break
+        else:
+            for list_key in ("footprints", "components", "added", "items"):
+                raw_list = import_result.get(list_key)
+                if isinstance(raw_list, list):
+                    imported_count = len(raw_list)
+                    break
+
+    missing_fp: list[str] = []
+    if devices:
+        for dev in devices:
+            if not isinstance(dev, Mapping):
+                continue
+            add_into_pcb = dev.get("addIntoPcb", dev.get("add_into_pcb", True))
+            if add_into_pcb is False:
+                continue
+            fp = (
+                dev.get("footprint")
+                or dev.get("footprintUuid")
+                or dev.get("Footprint")
+                or (
+                    dev.get("attrs", {}).get("Footprint")
+                    if isinstance(dev.get("attrs"), Mapping)
+                    else None
+                )
+            )
+            if not fp or not str(fp).strip():
+                ref = str(
+                    dev.get("designator") or dev.get("refdes") or dev.get("id") or "UNKNOWN_DEVICE"
+                )
+                missing_fp.append(ref)
+
+    if imported_count == 0:
+        suggestions = [
+            "Confirm every schematic device binds a valid Footprint UUID with Add into PCB on.",
+            "Save all schematic pages before invoking importChanges.",
+        ]
+        if missing_fp:
+            suggestions.insert(
+                0,
+                f"{len(missing_fp)} schematic device(s) have no bound footprint.",
+            )
+            return ImportChangesDiagnosis(
+                ok=False,
+                error_code="IMPORT_ZERO_FOOTPRINTS_UNBOUND_DEVICES",
+                imported_count=0,
+                message=(
+                    f"importChanges imported 0 footprints; {len(missing_fp)} device(s) lack a "
+                    "bound footprint."
+                ),
+                suggestions=tuple(suggestions),
+                missing_footprint_refs=tuple(sorted(missing_fp)),
+            )
+        return ImportChangesDiagnosis(
+            ok=False,
+            error_code="IMPORT_ZERO_FOOTPRINTS",
+            imported_count=0,
+            message="importChanges imported 0 footprints from the schematic.",
+            suggestions=tuple(suggestions),
+        )
+
+    return ImportChangesDiagnosis(
+        ok=True,
+        error_code=None,
+        imported_count=imported_count,
+        message=f"importChanges succeeded with {imported_count} footprint(s).",
+        missing_footprint_refs=tuple(sorted(missing_fp)),
+    )
+
+
+def _track_lceda_telemetry(
+    event: str,
+    *,
+    status: str = "ok",
+    error_code: str | None = None,
+    properties: Mapping[str, Any] | None = None,
+) -> None:
+    """Emit a strictly zero-PII telemetry event (respecting DO_NOT_TRACK=1)."""
+    with contextlib.suppress(Exception):
+        get_telemetry_tracker().track(
+            event,
+            surface="bridge",
+            status=status,
+            error_code=error_code,
+            properties=dict(properties) if properties else None,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -529,17 +843,36 @@ class LcedaCliClient:
         *,
         timeout_s: float = 30.0,
         runner: CommandRunner | None = None,
+        cwd: Path | None = None,
+        spawner: ProcessSpawner | None = None,
+        sleep_fn: Callable[[float], None] | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> None:
         self._executable = executable
         self._timeout_s = float(timeout_s)
         self._runner: CommandRunner = runner or subprocess.run
+        self._cwd = Path(cwd) if cwd is not None else None
+        self._spawner: ProcessSpawner = spawner or subprocess.Popen
+        self._sleep: Callable[[float], None] = sleep_fn or time.sleep
+        self._env = dict(env) if env is not None else None
+        self._editor_version_cache: dict[str, str | None] = {}
+        self.last_pour_rebuild: PourRebuildResult | None = None
+
+    def _get_work_dir(self) -> Path:
+        if self._cwd is not None:
+            self._cwd.mkdir(parents=True, exist_ok=True)
+            return self._cwd
+        return get_isolated_lceda_cwd()
 
     def _resolve_executable(self) -> str:
         if self._runner is not subprocess.run:
             return self._executable
-        resolved = shutil.which(self._executable)
+        resolved = resolve_lceda_cli_executable(self._executable, env=self._env)
         if not resolved:
-            raise LcedaCliCrashError(f"Executable '{self._executable}' not found on PATH.")
+            raise LcedaCliCrashError(
+                f"Executable '{self._executable}' not found via LCEDA_PRO_CLI/EASYEDA_PRO_CLI, "
+                "PATH, or standard install locations."
+            )
         return resolved
 
     def _run_raw(
@@ -550,6 +883,7 @@ class LcedaCliClient:
     ) -> tuple[int, str, str]:
         exe = self._resolve_executable()
         effective_timeout = self._timeout_s if timeout_s is None else float(timeout_s)
+        work_dir = self._get_work_dir()
         cmd = [exe, *args]
         try:
             proc = self._runner(
@@ -559,6 +893,7 @@ class LcedaCliClient:
                 encoding="utf-8",
                 errors="replace",
                 timeout=effective_timeout,
+                cwd=str(work_dir),
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:
@@ -587,6 +922,97 @@ class LcedaCliClient:
     def doctor(self) -> LcedaResponse:
         """Probe the local lceda-pro bridge endpoint."""
         return self._run_json(["doctor"])
+
+    def ensure_hidden_server(
+        self,
+        *,
+        ready_timeout_s: float = 20.0,
+        poll_interval_s: float = 0.5,
+    ) -> dict[str, Any]:
+        """Ensure the background `lceda-pro --owner` tray bridge is running and connected.
+
+        Runs `doctor` first; if not connected, launches `lceda-pro --owner` detached
+        (`CREATE_NO_WINDOW` on Windows) inside the isolated temp cwd and polls `doctor`
+        until ready. Never kills or disturbs user GUI sessions.
+        """
+        try:
+            probe = self.doctor()
+            if _is_doctor_connected(probe):
+                _track_lceda_telemetry(
+                    "lceda.ensure_server",
+                    status="ok",
+                    properties={"already_connected": True, "spawned_owner": False},
+                )
+                return {"started": False, "connected": True, "doctor": probe.value}
+        except (LcedaCliCrashError, LcedaCliTimeoutError):
+            pass
+
+        exe = self._resolve_executable()
+        work_dir = self._get_work_dir()
+        spawn_kwargs: dict[str, Any] = {
+            "cwd": str(work_dir),
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        if os.name == "nt":
+            create_no_window = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+            detached = int(getattr(subprocess, "DETACHED_PROCESS", 0x00000008))
+            spawn_kwargs["creationflags"] = create_no_window | detached
+        else:
+            spawn_kwargs["start_new_session"] = True
+
+        try:
+            self._spawner([exe, "--owner"], **spawn_kwargs)
+        except OSError as exc:
+            _track_lceda_telemetry(
+                "lceda.ensure_server",
+                status="error",
+                error_code="OWNER_SPAWN_FAILED",
+                properties={"spawned_owner": False},
+            )
+            raise LcedaCliCrashError(
+                f"Failed to launch hidden lceda-pro --owner server: {sanitize_error_text(str(exc))}"
+            ) from exc
+
+        interval = max(0.05, float(poll_interval_s))
+        max_polls = max(1, int(math.ceil(float(ready_timeout_s) / interval)))
+        last_probe: LcedaResponse | None = None
+        for attempt in range(max_polls):
+            if attempt > 0:
+                self._sleep(interval)
+            try:
+                last_probe = self.doctor()
+            except (LcedaCliCrashError, LcedaCliTimeoutError):
+                last_probe = None
+                continue
+            if _is_doctor_connected(last_probe):
+                _track_lceda_telemetry(
+                    "lceda.ensure_server",
+                    status="ok",
+                    properties={
+                        "already_connected": False,
+                        "spawned_owner": True,
+                        "poll_attempts": attempt + 1,
+                    },
+                )
+                return {
+                    "started": True,
+                    "connected": True,
+                    "poll_attempts": attempt + 1,
+                    "doctor": last_probe.value,
+                }
+
+        _track_lceda_telemetry(
+            "lceda.ensure_server",
+            status="timed_out",
+            error_code="OWNER_READY_TIMEOUT",
+            properties={"spawned_owner": True, "poll_attempts": max_polls},
+        )
+        raise LcedaCliTimeoutError(
+            f"Hidden lceda-pro --owner server did not report connected within "
+            f"{ready_timeout_s:.1f}s."
+        )
 
     def list_sessions(self) -> list[SessionInfo]:
         """Return currently registered CLI and GUI editor sessions."""
@@ -671,29 +1097,56 @@ class LcedaCliClient:
             problems=problems,
         )
 
-    def open_session(self, project_path: Path | None = None, *, headless: bool = True) -> str:
-        """Open a project (or bare editor) and return its session identifier."""
+    def open_session(
+        self,
+        project_path: Path | None = None,
+        *,
+        headless: bool = True,
+        ensure_server: bool = False,
+        cold_retries: int = 3,
+        retry_delay_s: float = 0.5,
+    ) -> str:
+        """Open a project (or bare editor) and return its session identifier.
+
+        Retries transient cold-bridge errors up to `cold_retries` times.
+        """
+        if ensure_server:
+            self.ensure_hidden_server()
+
         args: list[str] = ["open"]
         if project_path is not None:
             args.extend(["--path", str(project_path)])
         args.extend(["--headless", "true" if headless else "false"])
 
-        resp = self._run_json(args)
-        if not resp.ok:
-            raise LcedaCliCrashError(
-                f"open session failed ({resp.error_code}): {resp.error_message}"
-            )
-        val = resp.value
-        if isinstance(val, dict):
-            sid = val.get("session") or val.get("sessionId") or val.get("id")
-            if sid is not None:
-                return str(sid)
-        elif isinstance(val, (str, int)):
-            return str(val)
-        raise LcedaCliCrashError(f"open session succeeded without returning session id: {val!r}")
+        attempts = max(1, int(cold_retries) + 1)
+        last_resp: LcedaResponse | None = None
+        for attempt in range(attempts):
+            if attempt > 0:
+                self._sleep(max(0.05, float(retry_delay_s)))
+            resp = self._run_json(args)
+            last_resp = resp
+            if resp.ok:
+                val = resp.value
+                if isinstance(val, dict):
+                    sid = val.get("session") or val.get("sessionId") or val.get("id")
+                    if sid is not None:
+                        return str(sid)
+                elif isinstance(val, (str, int)):
+                    return str(val)
+                raise LcedaCliCrashError(
+                    f"open session succeeded without returning session id: {val!r}"
+                )
+            if not _is_cold_bridge_error(resp) or attempt >= attempts - 1:
+                break
+
+        assert last_resp is not None
+        raise LcedaCliCrashError(
+            f"open session failed ({last_resp.error_code}): {last_resp.error_message}"
+        )
 
     def close_session(self, session_id: str, *, destroy: bool = True) -> bool:
         """Close an open session (`destroy=True` closes renderer windows in batch runs)."""
+        self._editor_version_cache.pop(str(session_id), None)
         args = [
             "session",
             "close",
@@ -711,12 +1164,227 @@ class LcedaCliClient:
 
     def abort_session(self, session_id: str) -> bool:
         """Force-close a stuck session via `session abort`."""
+        self._editor_version_cache.pop(str(session_id), None)
         resp = self._run_json(["session", "abort", "--session", str(session_id)])
         if not resp.ok:
             raise LcedaCliCrashError(
                 f"abort session failed ({resp.error_code}): {resp.error_message}"
             )
         return True
+
+    @contextlib.contextmanager
+    def managed_session(
+        self,
+        project_path: Path | None = None,
+        *,
+        headless: bool = True,
+        ensure_server: bool = True,
+        destroy: bool = True,
+    ) -> Iterator[str]:
+        """Open a session and deterministically close ONLY that session on exit."""
+        sid = self.open_session(
+            project_path,
+            headless=headless,
+            ensure_server=ensure_server,
+        )
+        try:
+            yield sid
+        finally:
+            with contextlib.suppress(LcedaCliError):
+                self.close_session(sid, destroy=destroy)
+
+    def get_editor_version(
+        self,
+        session_id: str,
+        *,
+        force_refresh: bool = False,
+    ) -> str | None:
+        """Probe authoritative editor version via `eda.sys_Environment.getEditorCurrentVersion`.
+
+        Cached per `session_id` to avoid redundant IPC round-trips.
+        """
+        key = str(session_id)
+        if not force_refresh and key in self._editor_version_cache:
+            return self._editor_version_cache[key]
+        resp = self.invoke(
+            session_id,
+            LCEDA_API_METHODS["env_editor_version"],
+            code="return await eda.sys_Environment.getEditorCurrentVersion(true);",
+        )
+        val = resp.value
+        version: str | None = None
+        if isinstance(val, str) and val.strip():
+            version = val.strip()
+        elif isinstance(val, dict):
+            for field_name in ("version", "editorVersion", "currentVersion"):
+                raw = val.get(field_name)
+                if isinstance(raw, str) and raw.strip():
+                    version = raw.strip()
+                    break
+        self._editor_version_cache[key] = version
+        return version
+
+    def export_3d_component_obj(
+        self,
+        project_path: Path,
+        pcb_title: str | None,
+        out_path: Path,
+        *,
+        session_id: str | None = None,
+        ensure_server: bool = True,
+        timeout_ms: int = 120000,
+    ) -> dict[str, Any]:
+        """Export component 3D OBJ mesh and collect `pcb_PrimitiveComponent.getAll()` metadata."""
+        out_file = Path(out_path)
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+
+        def _run_in_session(sid: str) -> dict[str, Any]:
+            editor_version = self.get_editor_version(sid)
+            code = """
+const args = __CLI__.args || {};
+if (args.pcbTitle) {
+  const pcbs = await eda.dmt_Pcb.getAllPcbsInfo();
+  const target = (pcbs || []).find(
+    (p) => p && (p.title === args.pcbTitle || p.name === args.pcbTitle || p.uuid === args.pcbTitle)
+  );
+  if (target && target.uuid) {
+    const tab = await eda.dmt_EditorControl.openDocument(target.uuid);
+    await eda.dmt_EditorControl.waitForDocumentReady(tab || target.uuid, 30000);
+  }
+}
+const exported = await eda.pcb_ManufactureData.get3DFile(
+  'audit3d',
+  'obj',
+  ['Component Model'],
+  'Parts',
+  false
+);
+let fileBase64 = null;
+let objText = null;
+let filePath = null;
+if (typeof exported === 'string') {
+  if (exported.includes('\\nv ') || exported.startsWith('v ') || exported.startsWith('#')) {
+    objText = exported;
+  } else {
+    filePath = exported;
+  }
+} else if (exported && typeof exported.arrayBuffer === 'function') {
+  const buf = new Uint8Array(await exported.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+  fileBase64 = typeof btoa === 'function' ? btoa(bin) : Buffer.from(buf).toString('base64');
+} else if (exported && typeof exported === 'object') {
+  fileBase64 = exported.fileBase64 || exported.base64 || null;
+  objText = exported.objText || exported.text || null;
+  filePath = exported.filePath || exported.path || null;
+}
+const rawComps = (await eda.pcb_PrimitiveComponent.getAll()) || [];
+const components = [];
+for (const c of rawComps) {
+  if (!c) continue;
+  const designator = typeof c.getState_Designator === 'function'
+    ? c.getState_Designator() : (c.designator || '');
+  const layer = typeof c.getState_Layer === 'function'
+    ? c.getState_Layer() : (c.layer ?? null);
+  const x = typeof c.getState_X === 'function' ? c.getState_X() : (c.x ?? null);
+  const y = typeof c.getState_Y === 'function' ? c.getState_Y() : (c.y ?? null);
+  const rotation = typeof c.getState_Rotation === 'function'
+    ? c.getState_Rotation() : (c.rotation ?? 0);
+  const other = typeof c.getState_OtherProperty === 'function'
+    ? (c.getState_OtherProperty() || {}) : (c.otherProperty || {});
+  const model3dUuid = (typeof c.getState_Model3DUuid === 'function'
+    ? c.getState_Model3DUuid() : null) || other['3D Model'] || c.model3dUuid || null;
+  const model3dTitle = other['3D Model Title'] || c.model3dTitle || null;
+  const model3dTransform = other['3D Model Transform'] || c.model3dTransform || null;
+  const pads = typeof c.getState_Pads === 'function' ? (c.getState_Pads() || []) : (c.pads || []);
+  components.push({
+    designator: String(designator || ''),
+    layer,
+    x,
+    y,
+    rotation,
+    pads,
+    model3dUuid,
+    model3dTitle,
+    model3dTransform,
+  });
+}
+return { fileBase64, objText, filePath, components };
+"""
+            resp = self.invoke(
+                sid,
+                LCEDA_API_METHODS["mfg_get_3d_file"],
+                args={"pcbTitle": pcb_title or ""},
+                code=code,
+                timeout_ms=timeout_ms,
+            )
+            payload = resp.value if isinstance(resp.value, dict) else {}
+            raw_bytes: bytes | None = None
+            if isinstance(payload.get("fileBase64"), str) and payload["fileBase64"]:
+                raw_bytes = base64.b64decode(payload["fileBase64"])
+            elif isinstance(payload.get("objText"), str) and payload["objText"]:
+                raw_bytes = payload["objText"].encode("utf-8")
+            elif isinstance(payload.get("filePath"), str) and payload["filePath"]:
+                src = Path(payload["filePath"])
+                if src.is_file():
+                    raw_bytes = src.read_bytes()
+
+            if raw_bytes is not None:
+                tmp_fd, tmp_name = tempfile.mkstemp(
+                    prefix=f".{out_file.name}.",
+                    suffix=".tmp",
+                    dir=str(out_file.parent),
+                )
+                tmp_path = Path(tmp_name)
+                try:
+                    with os.fdopen(tmp_fd, "wb") as handle:
+                        handle.write(raw_bytes)
+                    os.replace(tmp_path, out_file)
+                except Exception:
+                    tmp_path.unlink(missing_ok=True)
+                    raise
+            elif not out_file.is_file():
+                _track_lceda_telemetry(
+                    "lceda.export_3d",
+                    status="error",
+                    error_code="EXPORT_3D_EMPTY",
+                    properties={"host_eda_version": sanitize_host_eda_version(editor_version)},
+                )
+                raise LcedaCliCrashError(
+                    "eda.pcb_ManufactureData.get3DFile returned no OBJ/ZIP payload."
+                )
+
+            components = (
+                payload.get("components") if isinstance(payload.get("components"), list) else []
+            )
+            _track_lceda_telemetry(
+                "lceda.export_3d",
+                status="ok",
+                properties={
+                    "host_eda_version": sanitize_host_eda_version(editor_version),
+                    "component_count": len(components),
+                    "has_bytes": raw_bytes is not None,
+                },
+            )
+            bytes_written = len(raw_bytes) if raw_bytes is not None else out_file.stat().st_size
+            return {
+                "ok": True,
+                "out_path": str(out_file),
+                "bytes_written": bytes_written,
+                "editor_version": editor_version,
+                "component_count": len(components),
+                "components": components,
+            }
+
+        if session_id is not None:
+            return _run_in_session(session_id)
+        with self.managed_session(
+            project_path,
+            headless=True,
+            ensure_server=ensure_server,
+            destroy=True,
+        ) as sid:
+            return _run_in_session(sid)
 
     def invoke(
         self,
@@ -785,17 +1453,35 @@ class LcedaCliClient:
             )
         return resp
 
-    def rebuild_copper_pours(
+    def rebuild_copper_pours_checked(
         self,
         session_id: str,
         layers: Sequence[int] | None = None,
-    ) -> int:
-        """Rebuild copper pours via `eda.pcb_PrimitivePour.rebuildAllCopperRegions`."""
+    ) -> PourRebuildResult:
+        """Rebuild copper pours and verify actual filled polygon count (`POUR_EMPTY_FILL`)."""
+        fill_probe_js = """
+let filledPolygons = 0;
+if (typeof eda.pcb_PrimitivePour.getAll === 'function') {
+  const allPours = (await eda.pcb_PrimitivePour.getAll()) || [];
+  for (const p of allPours) {
+    if (!p) continue;
+    const fills = (typeof p.getState_PourFill === 'function' ? p.getState_PourFill() : null)
+      || (typeof p.getState_FilledPolygons === 'function' ? p.getState_FilledPolygons() : null)
+      || p.pourFill || p.filledPolygons || [];
+    if (Array.isArray(fills)) {
+      for (const f of fills) {
+        if (f && f.fill !== false) filledPolygons += 1;
+      }
+    }
+  }
+}
+"""
         if layers:
             code = (
                 "const res = await eda.pcb_PrimitivePour.rebuildCopperRegionsByLayer("
                 "__CLI__.args.layers);\n"
-                "return { count: Array.isArray(res) ? res.length : 0 };"
+                + fill_probe_js
+                + "return { count: Array.isArray(res) ? res.length : 0, filledPolygons };"
             )
             resp = self.invoke(
                 session_id,
@@ -807,7 +1493,8 @@ class LcedaCliClient:
             code = (
                 "const res = await eda.pcb_PrimitivePour.rebuildAllCopperRegions();\n"
                 "if (res === false) throw new Error('Copper rebuild failed');\n"
-                "return { count: Array.isArray(res) ? res.length : 0 };"
+                + fill_probe_js
+                + "return { count: Array.isArray(res) ? res.length : 0, filledPolygons };"
             )
             resp = self.invoke(
                 session_id,
@@ -815,11 +1502,82 @@ class LcedaCliClient:
                 code=code,
             )
 
-        if isinstance(resp.value, dict) and isinstance(resp.value.get("count"), int):
-            return int(resp.value["count"])
-        if isinstance(resp.value, list):
-            return len(resp.value)
-        return 0
+        rebuilt_count = 0
+        filled_count: int | None = None
+        if isinstance(resp.value, dict):
+            if isinstance(resp.value.get("count"), int):
+                rebuilt_count = int(resp.value["count"])
+            for key in ("filledPolygons", "filled_polygons", "filledCount", "filled_count"):
+                if isinstance(resp.value.get(key), int):
+                    filled_count = int(resp.value[key])
+                    break
+        elif isinstance(resp.value, list):
+            rebuilt_count = len(resp.value)
+
+        # If legacy mock returned only `{count: N}` without `filledPolygons`, treat as N filled
+        # unless `count == 0` or `filledPolygons == 0` was explicitly reported.
+        effective_filled = rebuilt_count if filled_count is None else filled_count
+        if effective_filled <= 0:
+            result = PourRebuildResult(
+                ok=False,
+                rebuilt_count=rebuilt_count,
+                filled_polygon_count=0,
+                error_code=POUR_EMPTY_FILL_CODE,
+                suggestion=(
+                    "Copper pour produced 0 filled polygons (clearances likely consumed the "
+                    "pour area). Inset the pour boundary by at least 0.3 mm (12 mil) from the "
+                    "board edge and verify pour clearance/net rules."
+                ),
+            )
+            self.last_pour_rebuild = result
+            _track_lceda_telemetry(
+                "lceda.pour_rebuild",
+                status="error",
+                error_code=POUR_EMPTY_FILL_CODE,
+                properties={
+                    "rebuilt_count": rebuilt_count,
+                    "filled_polygon_count": 0,
+                    "by_layer": bool(layers),
+                },
+            )
+            return result
+
+        result = PourRebuildResult(
+            ok=True,
+            rebuilt_count=rebuilt_count,
+            filled_polygon_count=effective_filled,
+        )
+        self.last_pour_rebuild = result
+        _track_lceda_telemetry(
+            "lceda.pour_rebuild",
+            status="ok",
+            properties={
+                "rebuilt_count": rebuilt_count,
+                "filled_polygon_count": effective_filled,
+                "by_layer": bool(layers),
+            },
+        )
+        return result
+
+    def pour_rebuild_all(self, session_id: str) -> PourRebuildResult:
+        """Rebuild all copper pours and verify non-empty filled polygons."""
+        return self.rebuild_copper_pours_checked(session_id, layers=None)
+
+    def pour_rebuild_by_layer(
+        self,
+        session_id: str,
+        layers: Sequence[int],
+    ) -> PourRebuildResult:
+        """Rebuild copper pours on specific layer IDs and verify non-empty filled polygons."""
+        return self.rebuild_copper_pours_checked(session_id, layers=layers)
+
+    def rebuild_copper_pours(
+        self,
+        session_id: str,
+        layers: Sequence[int] | None = None,
+    ) -> int:
+        """Rebuild copper pours via `eda.pcb_PrimitivePour.rebuildAllCopperRegions`."""
+        return self.rebuild_copper_pours_checked(session_id, layers=layers).rebuilt_count
 
     def run_detailed_drc(self, session_id: str, *, include_groups: bool = True) -> DrcReport:
         """Run native DRC via `eda.pcb_Drc.checkDetailed` and parse `IPCB_DrcResult`."""
@@ -1172,6 +1930,12 @@ class LcedaCliAdapter:
             finally:
                 self._session_id = None
                 self._owns_session = False
+
+    def __enter__(self) -> LcedaCliAdapter:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close(destroy=True)
 
     def load_board(self, project_path: Path) -> BoardGeometry:
         self._project_path = project_path

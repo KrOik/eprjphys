@@ -241,8 +241,8 @@
     if (isConflict) {
       state.vcs.conflictAlert = {
         kind: code || 'conflict',
-        title: fallbackTitle || (code.includes('tag_gate') ? '受保护发布标签门禁拦截' : '二进制锁或基线冲突'),
-        message: (err && (err.user_message || err.message)) || '操作被文件锁或检查门禁阻止',
+        title: fallbackTitle || (code.includes('tag_gate') ? '受保护发布标签签核拦截' : '二进制锁或基线冲突'),
+        message: (err && (err.user_message || err.message)) || '操作被文件锁或签核检查阻止',
         owner: lockObj ? String(lockObj.owner || '') : '',
         reason: lockObj ? String(lockObj.reason || '') : '',
         expiresAt: lockObj ? String(lockObj.expires_at_utc || '') : '',
@@ -313,6 +313,18 @@
       if (st.git_revision && typeof st.git_revision === 'object') {
         state.gitRevision = st.git_revision;
         state.vcs.gitRevision = st.git_revision;
+      }
+      if (st.manifest_summary && typeof st.manifest_summary === 'object') {
+        state.vcs.manifestSummary = st.manifest_summary;
+        if (st.manifest_summary.targets && typeof st.manifest_summary.targets === 'object') {
+          state.vcs.manifestTargets = st.manifest_summary.targets;
+        }
+        if (st.manifest_summary.gates && typeof st.manifest_summary.gates === 'object') {
+          state.vcs.manifestGates = st.manifest_summary.gates;
+        }
+        if (Array.isArray(st.manifest_summary.protected_branches)) {
+          state.vcs.protectedBranches = st.manifest_summary.protected_branches.slice();
+        }
       }
 
       const lockInfo = vcsGetActiveLockState();
@@ -389,6 +401,11 @@
         action: 'switch',
         name: branchName,
       });
+      state.vcs.branch = branchName;
+      if (typeof EDSStore !== 'undefined' && EDSStore && typeof EDSStore.patch === 'function') {
+        EDSStore.patch('revision', { branch: branchName });
+      }
+      if (typeof renderContextBar === 'function') renderContextBar();
       showBanner(
         '已切换至分支：' + branchName + '。当前打开的 PCB 未改变；如需该分支的板文件，可在终端运行 eprjphys chronicle retrieve ' + branchName + ' --out <路径> 导出后在嘉立创 EDA 中打开。',
         'ok'
@@ -441,7 +458,7 @@
       return;
     }
     const reason = String((opts && opts.reason != null ? opts.reason : state.vcs.lockReason) || '').trim() || 'UI 签出编辑';
-    const ttlSec = (opts && opts.ttlSeconds) || 3600;
+    const ttlSec = Number((opts && opts.ttlSeconds) || state.vcs.lockTtlSeconds || 3600);
     state.vcs.lockBusy = true;
     state.vcs.conflictAlert = null;
     notifyVcsUpdated('lock-acquire-start');
@@ -579,6 +596,10 @@
         ref: targetRef,
         require_checks_passed: o.requireChecks != null ? Boolean(o.requireChecks) : Boolean(state.vcs.tagRequireChecks),
       };
+      const gateTgt = String(o.gateTarget != null ? o.gateTarget : (state.vcs.tagGateTarget || '')).trim();
+      if (payload.require_checks_passed && gateTgt) {
+        payload.gate_target = gateTgt;
+      }
       const useWaiver = o.useWaiver != null ? Boolean(o.useWaiver) : Boolean(state.vcs.tagUseWaiver);
       if (useWaiver) {
         payload.waiver = {
@@ -592,7 +613,7 @@
       showBanner('已创建发布标签：' + tagName + '（指向 ' + String(targetRef).slice(0, 8) + '）。', 'ok');
       await vcsRefreshAll({ silent: true });
     } catch (err) {
-      vcsSetConflictFromErr(err, '受保护发布标签门禁拦截');
+      vcsSetConflictFromErr(err, '受保护发布标签签核拦截');
       showErrorBanner(err, '创建发布标签失败');
     } finally {
       state.vcs.commitBusy = false;
@@ -682,11 +703,19 @@
     state.vcs.diffBusy = true;
     notifyVcsUpdated('diff-start');
     try {
-      const body = vcsBuildDiffRequestBody({
+      const diffExtra = {
         include_geometry: true,
         include_physics: true,
         top_k: 50,
-      });
+        move_tolerance_mm: Number.isFinite(Number(state.vcs.moveToleranceMm)) ? Number(state.vcs.moveToleranceMm) : 0.05,
+      };
+      if (typeof buildRuleOverridesPayload === 'function') {
+        diffExtra.rule_overrides = buildRuleOverridesPayload();
+      }
+      if (state.intentData && typeof state.intentData === 'object') {
+        diffExtra.intent = state.intentData;
+      }
+      const body = vcsBuildDiffRequestBody(diffExtra);
       const data = await bridgeRequest('/api/v1/vcs/diff', 'POST', body);
       state.vcs.diffData = data;
       state.vcs.ecnSevFilter = 'all';
@@ -742,6 +771,54 @@
     }
   }
 
+  async function collectHostDrcForSignoff() {
+    if (!hasEda() || !eda.pcb_Drc) return null;
+    let raw = null;
+    try {
+      if (typeof eda.pcb_Drc.checkDetailed === 'function') {
+        raw = await eda.pcb_Drc.checkDetailed(true, true);
+      } else if (typeof eda.pcb_Drc.check === 'function') {
+        raw = await eda.pcb_Drc.check();
+      } else {
+        return null;
+      }
+    } catch (_eDrc) {
+      return null;
+    }
+    const info = typeof extractDrcInfo === 'function'
+      ? extractDrcInfo(raw)
+      : { count: Array.isArray(raw) ? raw.length : 0, incomplete: raw == null };
+    const rawList = Array.isArray(raw)
+      ? raw
+      : (raw && typeof raw === 'object'
+        ? (Array.isArray(raw.violations) ? raw.violations
+          : Array.isArray(raw.errors) ? raw.errors
+          : Array.isArray(raw.items) ? raw.items
+          : Array.isArray(raw.list) ? raw.list
+          : (raw.result && Array.isArray(raw.result.violations) ? raw.result.violations
+            : (raw.result && Array.isArray(raw.result.errors) ? raw.result.errors : [])))
+        : []);
+    const violations = rawList.slice(0, 50).map((item) => {
+      if (!item || typeof item !== 'object') return { message: String(item || '') };
+      const pos = item.position || item;
+      return {
+        rule: String(item.rule || item.ruleName || item.type || item.category || item.errorType || item.name || ''),
+        net: String(item.net || item.netName || ''),
+        layer: String(item.layer || item.layerName || item.layerId || ''),
+        message: String(item.message || item.description || item.title || ''),
+        x: pos && Number.isFinite(Number(pos.x)) ? Number(pos.x) : undefined,
+        y: pos && Number.isFinite(Number(pos.y)) ? Number(pos.y) : undefined,
+      };
+    });
+    return {
+      ok: !info.incomplete,
+      count: Number.isFinite(Number(info.count)) ? Number(info.count) : violations.length,
+      incomplete: Boolean(info.incomplete),
+      violations,
+      source: 'eda_host_drc',
+    };
+  }
+
   async function vcsRunCiPipeline(opts) {
     await ensureFreshBoardSyncedForVcs();
     const boardPath = String(state.vcs.boardPath || '').trim();
@@ -753,6 +830,14 @@
     persistVcsInputs();
     const o = opts && typeof opts === 'object' ? opts : {};
     if (o.target) state.vcs.ciTarget = o.target;
+    const targetName = state.vcs.ciTarget || 'pr-fast';
+    const guard = await PerformanceGuard.confirmBeforeSolve({
+      taskLabel: '硬件签核（' + checkTargetLabel(targetName) + '）',
+      triggerSource: o.triggerSource || 'manual',
+      onResume: () => vcsRunCi(Object.assign({}, o, { triggerSource: 'manual' })),
+    });
+    if (!guard.allowed) return null;
+    const endPerfTask = PerformanceGuard.beginPerfTask(guard);
     state.vcs.ciBusy = true;
     state.vcs.ciJobId = null;
     state.vcs.ciProgress = {
@@ -768,11 +853,21 @@
     notifyVcsUpdated('ci-start');
     try {
       const repoRoot = String(state.vcs.repoRoot || '').trim();
-      const body = {
-        target: state.vcs.ciTarget || 'pr-fast',
+      const body = PerformanceGuard.applyPayload({
+        target: targetName,
         include_emitters: true,
         async_job: true,
-      };
+      }, guard);
+      if (typeof buildRuleOverridesPayload === 'function') {
+        body.rule_overrides = buildRuleOverridesPayload();
+      }
+      if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && typeof ManifestRulesEditor.getLayoutLimitsPayload === 'function') {
+        const ll = ManifestRulesEditor.getLayoutLimitsPayload();
+        if (ll && Object.keys(ll).length > 0) body.layout_limits = ll;
+      }
+      if (state.intentData && typeof state.intentData === 'object') {
+        body.intent = state.intentData;
+      }
       if (boardPath) body.board_path = boardPath;
       if (state.boardToken) body.board_token = state.boardToken;
       if (repoRoot) body.repo_root = repoRoot;
@@ -782,7 +877,16 @@
       if (state.vcs.headCommit && state.vcs.headCommit.commit_id) {
         body.commit_id = state.vcs.headCommit.commit_id;
       }
-      const initResp = await bridgeRequest('/api/v1/ci/run', 'POST', body, { timeoutMs: 180000 });
+      const hostDrc = await collectHostDrcForSignoff();
+      if (hostDrc) {
+        body.host_drc = hostDrc;
+      }
+      const initResp = await bridgeRequest(
+        '/api/v1/ci/run',
+        'POST',
+        body,
+        PerformanceGuard.mergeRequestOptions({ timeoutMs: 180000 }, guard)
+      );
       let finalResp = initResp;
       if (initResp && initResp.job_id && initResp.status === 'running' && !initResp.report) {
         state.vcs.ciJobId = initResp.job_id;
@@ -790,7 +894,7 @@
           state.vcs.ciProgress = initResp.progress;
         }
         notifyVcsUpdated('ci-progress');
-        const pollDeadline = Date.now() + 240000;
+        const pollDeadline = Date.now() + (guard.performanceMode ? Math.max(360000, guard.timeoutMs || 300000) : 240000);
         while (Date.now() < pollDeadline) {
           await new Promise((resolve) => setTimeout(resolve, 500));
           const pollResp = await bridgeRequest(
@@ -823,7 +927,8 @@
       }
       const lvl = (state.vcs.ciReport && state.vcs.ciReport.signoff && state.vcs.ciReport.signoff.level)
         || String((state.vcs.ciReport && state.vcs.ciReport.status) || 'unknown').toLowerCase();
-      showBanner('签核流水线 [' + checkTargetLabel(body.target) + '] 已完成。', (lvl === 'fail' || lvl === 'error') ? 'err' : (lvl === 'warn' ? 'warn' : 'ok'));
+      const perfTag = (guard.performanceMode || (finalResp && finalResp.performance_mode)) ? '（性能模式 · 全量求解）' : '';
+      showBanner('签核流水线 [' + checkTargetLabel(body.target) + '] 已完成' + perfTag + '。', (lvl === 'fail' || lvl === 'error') ? 'err' : (lvl === 'warn' ? 'warn' : 'ok'));
       if (repoRoot && state.vcs.initialized) {
         await vcsRefreshAll({ silent: true, keepAlert: true });
       }
@@ -832,6 +937,7 @@
       showErrorBanner(err, '运行多阶段硬件签核失败');
       return null;
     } finally {
+      endPerfTask();
       state.vcs.ciBusy = false;
       state.vcs.ciJobId = null;
       state.vcs.ciProgress = null;

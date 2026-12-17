@@ -14,6 +14,7 @@ from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.telemetry import get_telemetry_tracker
 from eprjphys.patching.generator import PatchConstraints
 from eprjphys.patching.joint_candidates import CandidatePool
+from eprjphys.patching.joint_evidence import add_evidence, mounting_evidence
 from eprjphys.patching.joint_search import Search, validate_config
 from eprjphys.patching.joint_transaction import snapshot, transact
 from eprjphys.patching.models import AdditivePatch, PatchKind
@@ -49,10 +50,11 @@ class JointPlan:
         )[0]
 
     def updated_intent(self, intent=None):
-        return _with_bom(intent, self.patches)
+        return updated_bom_intent(intent, self.patches)
 
 
-def _with_bom(intent, patches):
+def updated_bom_intent(intent, patches):
+    """Bind only applied substitutions, clearing inherited at-bias values at those sites."""
     parts = {
         p.params["refdes"]: p.params["model_spec"] for p in patches if p.kind == PatchKind.FIT_MLCC
     }
@@ -76,11 +78,13 @@ def _max_error(a, b):
 def _verify(fields, patched, patches, config, intent, trial):
     """Once per winner, build an independent grid and factor all reference systems afresh."""
     if not patches:
-        return dict(status="unchanged")
+        return dict(status="unchanged"), None
     direct = dict(config)
     if fields.ac:
         direct["ac"] = {**direct.get("ac", {}), "sweep_solver": "direct"}
-    fresh = JointFields(patched, fields.terminals, direct, intent=_with_bom(intent, patches))
+    fresh = JointFields(
+        patched, fields.terminals, direct, intent=updated_bom_intent(intent, patches)
+    )
     check = fresh.evaluate(curves=True, sharing=True)
     errors = dict(
         drop_mv=abs(check.drop_mv - trial.drop_mv),
@@ -120,7 +124,7 @@ def _verify(fields, patched, patches, config, intent, trial):
         raise RebuildRequiredError(f"Joint verification outside fixed-grid tolerance: {errors}")
     return dict(
         status="passed", max_absolute_errors=errors, direct_residual=check.summary()["residual"]
-    )
+    ), mounting_evidence(fresh)
 
 
 def _redistribution(previous, updated):
@@ -198,7 +202,7 @@ def _plan(board, terminals, config, intent):
         state = next_state
     verified = search.evaluate(choice, curves=True, sharing=True)
     with _stage("solver.joint_verify"):
-        verification = _verify(fields, patched, patches, config, intent, verified)
+        verification, mounting = _verify(fields, patched, patches, config, intent, verified)
     after = (verified if curves else state).summary()
     score = search.score(choice)
     targets = config.get("targets", {})
@@ -263,16 +267,25 @@ def _plan(board, terminals, config, intent):
             pdn_model="load_pad_series_rlc_spreading" if fields.pdn else None,
             mask_scope="sampled_frequencies",
             bom_scope="existing_routed_footprints",
+            pdn_copper_r_ohm=(
+                {
+                    "before": start.summary()["loss_w"] / fields.amps**2,
+                    "after": after["loss_w"] / fields.amps**2,
+                } if fields.pdn else None
+            ),
         ),
         verification=verification,
         transaction=rehearsal,
     )
+    # Evidence annotations belong to the report only. Pin the original transaction payload.
+    patch_fingerprint = canonical_json_fingerprint(result["patches"])
+    add_evidence(result, search, mounting, intent, config)
     return JointPlan(
         board,
         patches,
         pool.constraints,
         rehearsal["source_fingerprint"],
-        canonical_json_fingerprint(result["patches"]),
+        patch_fingerprint,
         result,
     )
 

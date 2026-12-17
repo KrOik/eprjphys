@@ -143,11 +143,24 @@
         '</span>';
     }
 
+    const METRIC_FALLBACK_LABELS = {
+      low_ecn: '低风险变更',
+      medium_ecn: '中风险变更',
+      high_ecn: '高风险变更',
+      high_risk_changes: '高风险变更',
+      critical_ecn: '高风险变更',
+      layout_checks_count: '版图检查项数',
+      layout_findings_count: '版图发现数',
+      layout_skipped_count: '版图跳过项数',
+      layout_unwaived_count: '未豁免发现数',
+    };
+
     // MetricAtom: every physics number renders with scope, revision, conditions, source chips + stale badge.
     function MetricAtom(opts) {
       const o = opts && typeof opts === 'object' ? opts : {};
       const spec = o.metricKey ? AppStore.getMetricSpec(o.metricKey) : null;
-      const label = o.label || (spec ? spec.label_zh : (o.metricKey || '指标'));
+      const rawLabel = o.label || (o.metricKey && METRIC_FALLBACK_LABELS[o.metricKey]) || (spec ? spec.label_zh : (o.metricKey || '指标'));
+      const label = String(rawLabel || '指标').replace(/高危/g, '高风险'); // eds-allow: copy
       const unit = o.unit != null ? o.unit : (spec ? spec.unit : '');
       const digits = o.digits != null ? o.digits : (spec && spec.digits != null ? spec.digits : 1);
       const isDelta = o.kind === 'delta' || (spec && spec.kind === 'delta');
@@ -386,6 +399,14 @@
       '</div>';
     }
 
+    function ComputeLoader(label) {
+      const text = label != null && String(label).trim() ? String(label).trim() : '计算中';
+      return '<span class="eds-compute-loader">' +
+        '<span class="eds-loader-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' +
+        '<span>' + escapeHtml(text) + '</span>' +
+      '</span>';
+    }
+
     function EmptyState(opts) {
       const o = opts && typeof opts === 'object' ? opts : {};
       const actionHtml = o.actionHtml ? '<div class="eds-empty-actions">' + o.actionHtml + '</div>' : '';
@@ -434,6 +455,210 @@
       slot.appendChild(btn);
     }
 
+    // Universal Resizable Splitter (pointer capture, min/max clamp, localStorage, onResize)
+    function attachSplitter(handleEl, opts) {
+      if (!handleEl) return null;
+      const cfg = opts && typeof opts === 'object' ? opts : {};
+      const dir = cfg.direction === 'vertical' ? 'vertical' : 'horizontal';
+      const targetEl = cfg.targetEl || handleEl.previousElementSibling || handleEl.nextElementSibling;
+      const sizeEl = cfg.sizeEl || targetEl;
+      if (!targetEl || !sizeEl) return null;
+
+      const cssVar = cfg.cssVar ? String(cfg.cssVar) : '';
+      const styleProp = cfg.styleProp || (dir === 'horizontal' ? 'width' : 'height');
+      const invert = Boolean(cfg.invert);
+      const storageKey = cfg.storageKey ? String(cfg.storageKey) : '';
+      const onResize = typeof cfg.onResize === 'function' ? cfg.onResize : null;
+      const onReset = typeof cfg.onReset === 'function' ? cfg.onReset : null;
+
+      const readBound = (val, fallback) => {
+        const n = typeof val === 'function' ? Number(val()) : Number(val);
+        return Number.isFinite(n) ? n : fallback;
+      };
+      const clampSize = (px) => {
+        const lo = readBound(cfg.min, 120);
+        const hi = Math.max(lo, readBound(cfg.max, 960));
+        return Math.round(Math.max(lo, Math.min(hi, px)));
+      };
+
+      handleEl.classList.add('eds-splitter', dir === 'horizontal' ? 'eds-splitter-h' : 'eds-splitter-v');
+      handleEl.setAttribute('role', 'separator');
+      handleEl.setAttribute('aria-orientation', dir === 'horizontal' ? 'vertical' : 'horizontal');
+      if (!handleEl.hasAttribute('tabindex')) handleEl.setAttribute('tabindex', '0');
+
+      let rafId = 0;
+      const notifyResize = (sz) => {
+        if (!onResize) return;
+        if (rafId) cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          onResize(sz);
+        });
+      };
+
+      const applySize = (px, persist) => {
+        const clamped = clampSize(px);
+        if (cssVar) {
+          targetEl.style.setProperty(cssVar, clamped + 'px');
+        } else {
+          targetEl.style[styleProp] = clamped + 'px';
+        }
+        if (cfg.activeClass) targetEl.classList.add(cfg.activeClass);
+        handleEl.setAttribute('aria-valuenow', String(clamped));
+        if (persist && storageKey) {
+          try { localStorage.setItem(storageKey, String(clamped)); } catch (_) {}
+        }
+        notifyResize(clamped);
+        return clamped;
+      };
+
+      const resetSize = () => {
+        if (cssVar) {
+          targetEl.style.removeProperty(cssVar);
+        } else {
+          targetEl.style[styleProp] = '';
+        }
+        if (cfg.activeClass) targetEl.classList.remove(cfg.activeClass);
+        if (storageKey) {
+          try { localStorage.removeItem(storageKey); } catch (_) {}
+        }
+        if (onReset) onReset();
+        notifyResize(null);
+      };
+
+      const getCurrentSize = () => {
+        const rect = sizeEl.getBoundingClientRect();
+        return dir === 'horizontal' ? rect.width : rect.height;
+      };
+
+      // Restore persisted size on attach
+      if (storageKey) {
+        try {
+          const saved = Number(localStorage.getItem(storageKey));
+          if (Number.isFinite(saved) && saved > 0) {
+            applySize(saved, false);
+          }
+        } catch (_) {}
+      }
+
+      let dragging = false;
+      let startPos = 0;
+      let startSize = 0;
+      let lastSize = null;
+      const bodyCls = dir === 'horizontal' ? 'eds-resizing-h' : 'eds-resizing-v';
+
+      const onPointerDown = (ev) => {
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        dragging = true;
+        startPos = dir === 'horizontal' ? ev.clientX : ev.clientY;
+        startSize = getCurrentSize();
+        lastSize = startSize;
+        handleEl.classList.add('is-dragging');
+        document.body.classList.add(bodyCls);
+        if (typeof handleEl.setPointerCapture === 'function') {
+          try { handleEl.setPointerCapture(ev.pointerId); } catch (_) {}
+        }
+      };
+
+      const onPointerMove = (ev) => {
+        if (!dragging) return;
+        const pos = dir === 'horizontal' ? ev.clientX : ev.clientY;
+        const delta = (pos - startPos) * (invert ? -1 : 1);
+        lastSize = applySize(startSize + delta, false);
+      };
+
+      const endDrag = (ev) => {
+        if (!dragging) return;
+        dragging = false;
+        handleEl.classList.remove('is-dragging');
+        document.body.classList.remove(bodyCls);
+        if (ev && typeof handleEl.releasePointerCapture === 'function') {
+          try { handleEl.releasePointerCapture(ev.pointerId); } catch (_) {}
+        }
+        if (lastSize != null && storageKey) {
+          try { localStorage.setItem(storageKey, String(lastSize)); } catch (_) {}
+        }
+      };
+
+      const onDblClick = () => {
+        if (cfg.defaultSize != null) applySize(cfg.defaultSize, true);
+        else resetSize();
+      };
+
+      const onKeyDown = (ev) => {
+        const step = ev.shiftKey ? 40 : 16;
+        let delta = 0;
+        if (dir === 'horizontal') {
+          if (ev.key === 'ArrowLeft') delta = invert ? step : -step;
+          else if (ev.key === 'ArrowRight') delta = invert ? -step : step;
+        } else {
+          if (ev.key === 'ArrowUp') delta = invert ? step : -step;
+          else if (ev.key === 'ArrowDown') delta = invert ? -step : step;
+        }
+        if (!delta) return;
+        ev.preventDefault();
+        applySize(getCurrentSize() + delta, true);
+      };
+
+      handleEl.addEventListener('pointerdown', onPointerDown);
+      handleEl.addEventListener('pointermove', onPointerMove);
+      handleEl.addEventListener('pointerup', endDrag);
+      handleEl.addEventListener('pointercancel', endDrag);
+      handleEl.addEventListener('dblclick', onDblClick);
+      handleEl.addEventListener('keydown', onKeyDown);
+
+      return {
+        setSize: (px, persist) => applySize(px, Boolean(persist)),
+        getSize: getCurrentSize,
+        reset: resetSize,
+        destroy: () => {
+          handleEl.removeEventListener('pointerdown', onPointerDown);
+          handleEl.removeEventListener('pointermove', onPointerMove);
+          handleEl.removeEventListener('pointerup', endDrag);
+          handleEl.removeEventListener('pointercancel', endDrag);
+          handleEl.removeEventListener('dblclick', onDblClick);
+          handleEl.removeEventListener('keydown', onKeyDown);
+        },
+      };
+    }
+
+    // Auto-wire Main Shell #edsInspector left-edge resizable splitter
+    function initShellInspectorSplitter() {
+      const inspector = document.getElementById('edsInspector');
+      if (!inspector || !inspector.parentElement) return;
+      if (document.getElementById('edsInspectorSplitter')) return;
+      const handle = document.createElement('div');
+      handle.id = 'edsInspectorSplitter';
+      handle.className = 'eds-splitter eds-splitter-h eds-inspector-splitter';
+      handle.title = '拖动调整检查器宽度（双击恢复默认）';
+      inspector.parentElement.insertBefore(handle, inspector);
+      attachSplitter(handle, {
+        direction: 'horizontal',
+        targetEl: inspector,
+        cssVar: '--inspector-w-custom',
+        invert: true,
+        min: 220,
+        max: () => Math.max(320, Math.floor(window.innerWidth * 0.55)),
+        storageKey: 'eds.split.inspector',
+        onResize: () => {
+          if (typeof scheduleHeatmapRender === 'function') scheduleHeatmapRender();
+        },
+      });
+    }
+
+    try {
+      if (typeof document !== 'undefined' && document) {
+        if (document.readyState === 'loading') {
+          document.addEventListener('DOMContentLoaded', initShellInspectorSplitter, { once: true });
+        } else {
+          initShellInspectorSplitter();
+        }
+      }
+    } catch (_e) {
+      // Ignore TDZ / non-DOM harness environments where document is initialized later
+    }
+
     return {
       MetricAtom,
       VerdictBadge,
@@ -443,9 +668,11 @@
       RoleBadge,
       QualityDelta,
       EmptyState,
+      ComputeLoader,
       TechDetails,
       InspectorSection,
       mountPrimaryAction,
+      attachSplitter,
       formatDuration,
       formatRelativeTime,
       formatOwnerShort,

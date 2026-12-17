@@ -25,6 +25,18 @@
       return id ? String(id).slice(0, 8) : '';
     }
 
+    function formatWorkdirRevLabel(ctx, isDirty) {
+      const v = state.vcs || {};
+      const br = (v.branch && String(v.branch).trim())
+        || (ctx && ctx.revision && ctx.revision.branch && String(ctx.revision.branch).trim())
+        || 'HEAD';
+      const headCid = (v.headCommit && v.headCommit.commit_id)
+        || (ctx && ctx.revision && ctx.revision.sha)
+        || '';
+      const shaPart = headCid ? (' @' + String(headCid).slice(0, 7)) : '';
+      return br + shaPart + (isDirty ? '*' : '');
+    }
+
     function getLatestLedgerForCommit(commitId) {
       const ledger = Array.isArray(state.vcs.ledger) ? state.vcs.ledger : [];
       if (!commitId) return null;
@@ -168,14 +180,17 @@
       const rows = [];
       const commitIdxById = Object.create(null);
 
-      // Working copy node at top (dirty or clean relative to HEAD)
+      // Working copy node at top (dirty or clean relative to HEAD — matches Inspector & AppStore ctx)
       const wtState = (v.boardStatus && v.boardStatus.state) || (v.initialized ? 'clean' : 'uninitialized');
-      const isDirty = Boolean(ctx.revision.dirty) || wtState === 'modified' || wtState === 'metadata_only_change' || wtState === 'untracked';
+      const isDirty = Boolean(ctx && ctx.revision && ctx.revision.dirty);
       if (v.initialized) {
         const headCommitObj = commits.find((c) => String(c.commit_id) === headCid) || commits[0] || null;
-        const headLane = headCommitObj
-          ? (branchLaneMap.has(headCommitObj.branch) ? branchLaneMap.get(headCommitObj.branch) : 0)
-          : (branchLaneMap.has(v.branch) ? branchLaneMap.get(v.branch) : 0);
+        const activeBranch = (v.branch && String(v.branch).trim())
+          || (ctx && ctx.revision && ctx.revision.branch && String(ctx.revision.branch).trim())
+          || '';
+        const headLane = activeBranch && branchLaneMap.has(activeBranch)
+          ? branchLaneMap.get(activeBranch)
+          : (headCommitObj && branchLaneMap.has(headCommitObj.branch) ? branchLaneMap.get(headCommitObj.branch) : 0);
         rows.push({
           kind: 'workdir',
           id: '__WORKDIR__',
@@ -264,6 +279,41 @@
       '</svg>';
     }
 
+    function isBranchProtected(branchName) {
+      const patterns = (state.vcs && Array.isArray(state.vcs.protectedBranches)) ? state.vcs.protectedBranches : [];
+      if (!branchName || patterns.length === 0) return false;
+      for (let i = 0; i < patterns.length; i += 1) {
+        const pat = String(patterns[i] || '').trim();
+        if (!pat) continue;
+        const reStr = '^' + pat.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$';
+        try {
+          if (new RegExp(reStr).test(branchName)) return true;
+        } catch (_e) { /* ignore */ }
+      }
+      return false;
+    }
+
+    function getTagGateTargetOptions() {
+      const seen = new Set();
+      const out = [{ value: '', label: '默认签核目标' }];
+      const mfTargets = state.vcs && state.vcs.manifestTargets;
+      if (mfTargets && typeof mfTargets === 'object') {
+        for (const k of Object.keys(mfTargets)) {
+          if (!seen.has(k)) {
+            seen.add(k);
+            out.push({ value: k, label: checkTargetLabel(k) });
+          }
+        }
+      }
+      for (const [k, lbl] of Object.entries(CHECK_TARGET_LABELS)) {
+        if (!seen.has(k)) {
+          seen.add(k);
+          out.push({ value: k, label: lbl });
+        }
+      }
+      return out;
+    }
+
     function renderLockCardHtml(ctx, sel) {
       const lock = ctx.lock || { status: 'unlocked', owner: '', id: '', reason: '', remainingSec: 0 };
       const isSelected = sel && sel.ws === 'versions' && sel.kind === 'lock';
@@ -278,7 +328,23 @@
       let sub = '签出（加锁）后可独占编辑，避免多人并发修改二进制板文件。';
       let actionsHtml = '';
 
-      if (lock.status === 'mine') {
+      if (lock.status === 'unlocked') {
+        const ttlCur = Number(v.lockTtlSeconds || 3600);
+        const ttlOpts = [
+          [1800, '30 分钟'],
+          [3600, '1 小时'],
+          [14400, '4 小时'],
+          [28800, '8 小时'],
+          [86400, '24 小时'],
+        ].map(([sec, lbl]) =>
+          '<option value="' + sec + '"' + (ttlCur === sec ? ' selected' : '') + '>' + lbl + '</option>'
+        ).join('');
+        actionsHtml =
+          '<label class="check-wrap" style="margin-right:var(--sp-1);">' +
+            '<span>锁有效时长</span>' +
+            '<select id="wsvLockTtlSelect" class="jlc-rules-unit-select" aria-label="锁有效时长">' + ttlOpts + '</select>' +
+          '</label>';
+      } else if (lock.status === 'mine') {
         cls = 'state-mine';
         icon = LOCK_SVG;
         primary = ownerShort + ' 持有' + (remTxt ? (' · ' + remTxt) : '');
@@ -343,11 +409,17 @@
       }
       if (composerMode === 'tag') {
         const refShort = tagTargetRef === 'HEAD' ? 'HEAD' : shortSha(tagTargetRef);
+        const gateOptsHtml = getTagGateTargetOptions().map((o) =>
+          '<option value="' + escapeHtml(o.value) + '"' + ((v.tagGateTarget || '') === o.value ? ' selected' : '') + '>' + escapeHtml(o.label) + '</option>'
+        ).join('');
         return '<div class="wsv-composer" id="wsvComposer">' +
           '<div class="wsv-composer-row">' +
             '<span class="wsv-composer-title">打发布标签（指向 ' + escapeHtml(refShort) + '）</span>' +
             '<input type="text" id="wsvTagNameInput" class="wsv-composer-input" value="' + escapeHtml(v.tagName || '') + '" placeholder="标签名，如 v1.1.0-fab" />' +
-            '<label class="check-wrap"><input type="checkbox" id="chkWsvTagGate"' + (v.tagRequireChecks ? ' checked' : '') + ' /><span>签核门禁校验</span></label>' +
+            '<label class="check-wrap"><input type="checkbox" id="chkWsvTagGate"' + (v.tagRequireChecks ? ' checked' : '') + ' /><span>硬件签核校验</span></label>' +
+            (v.tagRequireChecks
+              ? '<select id="wsvTagGateTarget" class="jlc-rules-unit-select" aria-label="签核校验目标">' + gateOptsHtml + '</select>'
+              : '') +
             '<label class="check-wrap"><input type="checkbox" id="chkWsvTagWaiver"' + (v.tagUseWaiver ? ' checked' : '') + ' /><span>豁免签批</span></label>' +
             '<button type="button" class="btn btn-xs btn-primary" id="btnWsvSubmitTag"' + (v.commitBusy ? ' disabled' : '') + '>' + (v.commitBusy ? '创建中…' : '创建发布标签') + '</button>' +
             '<button type="button" class="btn btn-xs btn-ghost" id="btnWsvCancelComposer">取消</button>' +
@@ -383,10 +455,12 @@
         : branches.map((b) => {
             const nm = b.name || String(b);
             const isCur = Boolean(b.is_current || nm === v.branch);
+            const isProt = isBranchProtected(nm);
             const lane = model.branchLaneMap.has(nm) ? model.branchLaneMap.get(nm) : 0;
-            return '<div class="wsv-ref-item' + (isCur ? ' is-current' : '') + '" data-branch-name="' + escapeHtml(nm) + '" data-cid="' + escapeHtml(b.commit_id || '') + '" title="' + escapeHtml(nm + (b.commit_id ? (' @ ' + shortSha(b.commit_id)) : '')) + '">' +
+            return '<div class="wsv-ref-item' + (isCur ? ' is-current' : '') + '" data-branch-name="' + escapeHtml(nm) + '" data-cid="' + escapeHtml(b.commit_id || '') + '" title="' + escapeHtml(nm + (isProt ? '（受保护分支）' : '') + (b.commit_id ? (' @ ' + shortSha(b.commit_id)) : '')) + '">' +
               '<span class="wsv-ref-dot lane-' + lane + '"></span>' +
               '<span class="wsv-ref-name">' + escapeHtml(nm) + '</span>' +
+              (isProt ? '<span class="badge warn" title="受保护分支（来自项目配置）">保护</span>' : '') +
               (isCur
                 ? '<span class="badge info">当前</span>'
                 : '<button type="button" class="wsv-ref-switch" data-switch-branch="' + escapeHtml(nm) + '"' + (v.statusBusy ? ' disabled' : '') + '>切换</button>') +
@@ -400,7 +474,7 @@
             const waived = Boolean(t.waiver);
             const iconCls = verified ? 'verified' : (waived ? 'waived' : '');
             const iconSym = verified ? '✓' : (waived ? '⚑' : '◆');
-            const tip = t.name + (verified ? '（已通过签核门禁）' : (waived ? '（豁免签批发布）' : ''));
+            const tip = t.name + (verified ? '（已通过硬件签核）' : (waived ? '（豁免签批发布）' : ''));
             return '<div class="wsv-ref-item" data-tag-cid="' + escapeHtml(t.commit_id || '') + '" title="' + escapeHtml(tip) + '">' +
               '<span class="wsv-ref-tag-icon ' + iconCls + '" aria-hidden="true">' + iconSym + '</span>' +
               '<span class="wsv-ref-name">' + escapeHtml(t.name) + '</span>' +
@@ -436,7 +510,7 @@
           const isSel = sel && sel.ws === 'versions' && sel.kind === 'workdir';
           const statusLbl = r.isDirty ? '未提交改动' : '与 HEAD 一致';
           const boardLbl = ctx.board.displayName || '当前板卡';
-          const revLabel = EDS.formatRevisionChip(null);
+          const revLabel = formatWorkdirRevLabel(ctx, r.isDirty);
           return '<div class="wsv-row is-workdir' + (r.isDirty ? ' is-dirty' : '') + (isSel ? ' selected' : '') + '" data-row-kind="workdir" tabindex="0" role="button">' +
             '<div class="wsv-row-top">' +
               (r.isDirty
@@ -468,7 +542,7 @@
         }
         for (let i = 0; i < cTags.length; i += 1) {
           const t = cTags[i];
-          pills.push('<span class="wsv-pill pill-tag' + (t.checks_verified ? '' : ' unverified') + '" title="' + escapeHtml(t.checks_verified ? '已通过签核门禁' : '发布标签') + '">' +
+          pills.push('<span class="wsv-pill pill-tag' + (t.checks_verified ? '' : ' unverified') + '" title="' + escapeHtml(t.checks_verified ? '已通过硬件签核' : '发布标签') + '">' +
             (t.checks_verified ? '✓ ' : '') + escapeHtml(t.name) + '</span>');
         }
         if (verdict) {
@@ -644,7 +718,10 @@
           label: tagPrefix + shortSha(oc.commit_id) + ' ' + String(oc.message || '').slice(0, 20),
         });
       }
-      optList.push({ val: '__WORKDIR__', label: EDS.formatRevisionChip(null) + ' (' + (ctx.board.displayName || 'board') + ')' });
+      optList.push({
+        val: '__WORKDIR__',
+        label: formatWorkdirRevLabel(ctx, Boolean(ctx && ctx.revision && ctx.revision.dirty)) + ' (' + (ctx.board.displayName || 'board') + ')',
+      });
       if (!compareTargetRef || compareTargetRef === cid || !optList.some((o) => o.val === compareTargetRef)) {
         compareTargetRef = optList.length > 0 ? optList[0].val : '__WORKDIR__';
       }
@@ -679,7 +756,7 @@
       const isDirty = Boolean(ctx.revision.dirty);
       const boardName = ctx.board.displayName || '未指定板文件';
       const headSha = ctx.revision.sha;
-      const revLabel = EDS.formatRevisionChip(null);
+      const revLabel = formatWorkdirRevLabel(ctx, isDirty);
       const bodyHtml =
         '<dl class="eds-ins-kv">' +
           '<dt>当前板卡</dt><dd>' + escapeHtml(boardName) + '</dd>' +
@@ -745,6 +822,13 @@
           Router.renderInspector();
         }
       });
+      if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.registerHandler === 'function') {
+        EpConfigBus.registerHandler('versions', ['manifest'], () => {
+          if (Router.current() === 'versions') {
+            Router.refreshActive();
+          }
+        });
+      }
     }
 
     return {
@@ -860,7 +944,7 @@
         if (!v.initialized) {
           panel.innerHTML = EDS.EmptyState({
             title: '该工程尚未初始化硬件版本库',
-            description: '已连接工程「' + (ctx.project.name || '当前工程') + '」。初始化版本库后将自动追踪快照、独占锁与签核台账。',
+            description: '已连接工程「' + (ctx.project.name || '当前工程') + '」。初始化版本库后将自动追踪快照、独占锁与签核历史记录。',
             actionHtml: '<button type="button" class="btn btn-primary" id="btnWsvEmptyInit"' + (v.statusBusy ? ' disabled' : '') + '>初始化版本库</button>' +
               '<button type="button" class="btn" id="btnWsvEmptyRefresh">重新检测</button>',
           });
@@ -916,9 +1000,16 @@
         const lockCard = panel.querySelector('#wsvLockCard');
         if (lockCard) {
           lockCard.addEventListener('click', (ev) => {
-            if (ev.target && ev.target.closest('button')) return;
+            if (ev.target && ev.target.closest('button, select, label')) return;
             AppStore.select({ ws: 'versions', kind: 'lock', id: 'active-lock', label: '板卡独占锁' });
             Router.refreshActive();
+          });
+        }
+        const ttlSel = panel.querySelector('#wsvLockTtlSelect');
+        if (ttlSel) {
+          ttlSel.addEventListener('change', () => {
+            const v = Number(ttlSel.value);
+            if (Number.isFinite(v) && v >= 60) state.vcs.lockTtlSeconds = v;
           });
         }
 
@@ -984,7 +1075,18 @@
         const tagInput = panel.querySelector('#wsvTagNameInput');
         if (tagInput) tagInput.addEventListener('input', () => { state.vcs.tagName = tagInput.value; });
         const chkGate = panel.querySelector('#chkWsvTagGate');
-        if (chkGate) chkGate.addEventListener('change', () => { state.vcs.tagRequireChecks = chkGate.checked; });
+        if (chkGate) {
+          chkGate.addEventListener('change', () => {
+            state.vcs.tagRequireChecks = chkGate.checked;
+            Router.refreshActive();
+          });
+        }
+        const gateTgtSel = panel.querySelector('#wsvTagGateTarget');
+        if (gateTgtSel) {
+          gateTgtSel.addEventListener('change', () => {
+            state.vcs.tagGateTarget = gateTgtSel.value || '';
+          });
+        }
         const chkWaiv = panel.querySelector('#chkWsvTagWaiver');
         if (chkWaiv) {
           chkWaiv.addEventListener('change', () => {
@@ -1011,6 +1113,7 @@
               name,
               ref: tagTargetRef || 'HEAD',
               requireChecks: state.vcs.tagRequireChecks,
+              gateTarget: state.vcs.tagGateTarget || '',
               useWaiver: state.vcs.tagUseWaiver,
               waiverBy: state.vcs.tagWaiverBy,
               waiverReason: state.vcs.tagWaiverReason,

@@ -9,9 +9,11 @@ Exposes compact, canonical Top-N summaries with clean architecture boundaries:
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import copy
 import dataclasses
+import hashlib
 import importlib
 import importlib.util
 import inspect
@@ -21,6 +23,7 @@ import os
 import tempfile
 import threading
 import uuid
+import zipfile
 from collections import deque
 from collections.abc import Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -30,6 +33,7 @@ from types import MappingProxyType
 from typing import IO, Any
 
 import numpy as np
+import yaml
 
 import eprjphys.server.build_info as _build_info_mod
 from eprjphys import __version__, naming
@@ -37,8 +41,10 @@ from eprjphys.adapters import load_board
 from eprjphys.adapters.jlc_eprj3 import inspect_lceda_cli, load_jlc_board
 from eprjphys.adapters.jlc_schematic import (
     extract_project_pinout,
+    extract_schematic_layout_snapshot,
 )
 from eprjphys.adapters.lceda_cli import LcedaCliClient, LcedaCliError
+from eprjphys.adapters.obj_mesh_loader import resolve_obj_mesh_snapshot
 from eprjphys.core.dc_precheck import screening_options
 from eprjphys.core.envelope import canonical_json_fingerprint, make_error_envelope
 from eprjphys.core.intent import (
@@ -105,6 +111,7 @@ from eprjphys.core.watermark import (
 from eprjphys.core.watermark import (
     build_payload as build_watermark_payload,
 )
+from eprjphys.mcp.compact_views import build_compact_tool_summary
 from eprjphys.mcp.design_plan import DesignPlanError, DesignPlanRunner, PlanRunState
 from eprjphys.mcp.handle_store import HandleStore, HandleStoreError
 from eprjphys.mcp.registry import (
@@ -124,6 +131,7 @@ from eprjphys.mcp.stdio_framing import (
     read_stdio_frame,
     write_stdio_frame,
 )
+from eprjphys.mcp.trial_schema import CATALOG, GEOMETRY_REQUESTS, JOINT_SYNTHESIS, PDN
 from eprjphys.patching.generator import (
     IrDropHotspot,
     OverloadedViaSpec,
@@ -200,16 +208,16 @@ JSONRPC_INVALID_PARAMS: int = -32602
 JSONRPC_INTERNAL_ERROR: int = -32603
 
 _MCP_INSTRUCTIONS: str = (
-    "Tool names follow eprjphys_<domain>_<action>. Use high-level semantic tools "
-    "(eprjphys_power_triage, eprjphys_power_solve, eprjphys_signal_impedance, "
-    "eprjphys_board_contrast, eprjphys_remedy_whatif, eprjphys_remedy_propose, "
-    "eprjphys_remedy_outcome, eprjphys_intent_glance, eprjphys_intent_amend, "
-    "eprjphys_power_heatmap, eprjphys_chronicle_overview, eprjphys_chronicle_snapshot, "
-    "eprjphys_chronicle_timeline, eprjphys_chronicle_divergence, eprjphys_chronicle_claim, "
-    "eprjphys_gate_verdict). "
-    "When a compact response returns a result_ref, inspect slices with eprjphys_xref_slice. "
-    "Reuse short board_ref (c_*) and patch_ref (p_*) handles instead of repeating verbose "
-    "parameters."
+    "Use eprjphys_<domain>_<action> tools. For design recommendations stay read-only. "
+    "Start with eprjphys_board_sanity, eprjphys_intent_glance and eprjphys_power_solve. "
+    "Reuse board_ref (c_*) and patch_ref (p_*) only for the same geometry and BOM. "
+    "Re-read by path after edits. Keep eprjphys_remedy_propose dry_run=true. "
+    "Preview patch_refs or candidate_patches with eprjphys_remedy_whatif. "
+    "Use eprjphys_power_viastudy or eprjphys_signal_loopstudy with config.joint_synthesis "
+    "for budgeted trials. Disclose skipped patches, degraded_metrics and evidence_summary. "
+    "Numerical consistency alone cannot verify hardware or native DRC. "
+    "Read result_ref slices with eprjphys_xref_slice. Leave changes to the engineer. "
+    "Compare saved revisions with eprjphys_remedy_outcome or eprjphys_board_contrast."
 )
 
 
@@ -306,7 +314,7 @@ _SCREENING_PROPS = {
 
 _COMMON_ANALYSIS_PROPS: dict[str, Any] = {
     **_ADAPTIVE_DC_PROPS,
-    "ambient_temp_c": {"default": 25.0, "type": "number"},
+    "ambient_temp_c": {"type": "number", "description": "Defaults to intent temperature or 25 C."},
     "board_path": {"type": "string"},
     "board_ref": {"type": "string"},
     "coupled": {"default": False, "type": "boolean"},
@@ -327,6 +335,18 @@ _COMMON_ANALYSIS_PROPS: dict[str, Any] = {
     "stackup_preset": {"type": "string"},
     "top_n": {"default": 10, "type": "integer"},
     "voltage_v": {"type": "number"},
+}
+
+_EXPECTED_PREVIEW_PROPS = {
+    "expected_whatif_ref": {
+        "type": "string",
+        "description": "Prior result_ref for a virtual DC trial on the before board.",
+    },
+    "expected_delta": {
+        "type": "object",
+        "description": "Alternative after-minus-before drop in mV. Include net for board_contrast.",
+        "properties": {"max_drop_mv": {"type": "number"}, "net": {"type": "string"}},
+    },
 }
 
 # Backward-compatible 7-tool legacy manifest (exact 7 core tools, deep-frozen).
@@ -387,7 +407,8 @@ _RAW_TOOL_MANIFEST: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "eprjphys_power_solve",
-        "description": "Run 2.5D IR-Drop, via, thermal, and return-path scan (Top-N JSON).",
+        "description": "Solve 2.5D IR drop, via, thermal and return risks. Read editable_targets "
+        "near hotspots and evidence_summary before proposing geometry.",
         "input_schema": {
             "additionalProperties": False,
             "properties": {**_COMMON_ANALYSIS_PROPS, **_SCREENING_PROPS},
@@ -397,7 +418,8 @@ _RAW_TOOL_MANIFEST: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "eprjphys_remedy_propose",
-        "description": "Propose Shapely-verified additive patches (dry_run=true default).",
+        "description": "Propose copper edits with rationale and snapshot-bound patch_refs. "
+        "Keep dry_run=true for recommendations. Preview selected refs with remedy_whatif.",
         "input_schema": {
             "additionalProperties": False,
             "properties": {
@@ -635,6 +657,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         name="eprjphys_power_viastudy",
         description=(
             "Compare DC drop, loss and via currents after via, trace width or copper cell edits."
+            " Or rank vias, copper and same-package MLCCs with config.joint_synthesis."
             " Read-only. Omit edits for the baseline."
         ),
         input_schema={
@@ -642,9 +665,13 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
             "properties": {
                 "board_path": {"type": "string"},
                 "board_ref": {"type": "string"},
+                "intent_path": {"type": "string", "description": "Overrides config.intent_path."},
                 "config": {
                     "type": "object",
                     "properties": {
+                        "intent_path": {"type": "string"},
+                        "sink_currents": {"type": "object"},
+                        "sink_weights": {"type": "object"},
                         "dx_mm": {"type": "number"},
                         "ambient_temp_c": {"type": "number"},
                         "candidate_vias": {
@@ -657,15 +684,8 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                             },
                         },
                         **_COPPER_EDIT_PROPS,
-                        "joint_synthesis": {
-                            "type": "object",
-                            "description": (
-                                "Joint read-only search: budget {K, W, M}, optional targets "
-                                "{drop_mv, loop_mask, transfer_mask, pdn_mask}, ac, pdn, "
-                                "candidates {vias, widths, mlcc} and catalog."
-                            ),
-                            "required": ["budget"],
-                        },
+                        "joint_synthesis": JOINT_SYNTHESIS,
+                        "gnd_net": {"type": "string"},
                         "net": {"type": "string"},
                         "source_refs": {"type": "array"},
                         "sink_refs": {"type": "array"},
@@ -686,16 +706,20 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         description=(
             "Compare ground loop and transfer impedance after edits."
             " Supply frequency_hz for one point or frequencies_hz for a sweep."
-            " Read-only. Omit edits for the baseline."
+            " Use config.joint_synthesis for joint DC/AC/PDN trials. Read-only."
         ),
         input_schema={
             "type": "object",
             "properties": {
                 "board_path": {"type": "string"},
                 "board_ref": {"type": "string"},
+                "intent_path": {"type": "string", "description": "Overrides config.intent_path."},
                 "config": {
                     "type": "object",
                     "properties": {
+                        "intent_path": {"type": "string"},
+                        "sink_currents": {"type": "object"},
+                        "sink_weights": {"type": "object"},
                         "dx_mm": {"type": "number"},
                         "ambient_temp_c": {"type": "number"},
                         "candidate_vias": {
@@ -708,15 +732,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                             },
                         },
                         **_COPPER_EDIT_PROPS,
-                        "joint_synthesis": {
-                            "type": "object",
-                            "description": (
-                                "Joint read-only search: budget {K, W, M}, optional targets "
-                                "{drop_mv, loop_mask, transfer_mask, pdn_mask}, ac, pdn, "
-                                "candidates {vias, widths, mlcc} and catalog."
-                            ),
-                            "required": ["budget"],
-                        },
+                        "joint_synthesis": JOINT_SYNTHESIS,
                         **_RETURN_SWEEP_PROPS,
                         "net": {"type": "string"},
                         "source_refs": {"type": "array"},
@@ -785,19 +801,20 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
     ToolDefinition(
         name="eprjphys_board_contrast",
         description=(
-            "Compare two PCB revisions across all power rails, return paths, and impedance checks "
-            "to classify regressions and optionally render a GitHub-Flavored Markdown CI summary."
+            "Recompute saved PCB revisions across rails, return paths and impedance. Compare "
+            "expected_whatif_ref or expected_delta on its rail. Optionally save a Markdown summary."
         ),
         input_schema={
             "type": "object",
             "properties": {
                 "before_board_path": {"type": "string"},
+                **_EXPECTED_PREVIEW_PROPS,
                 "after_board_path": {"type": "string"},
                 "board_ref": {"type": "string"},
                 "intent_path": {"type": "string"},
                 "dx_mm": {"type": "number", "default": 0.5},
                 "coupled": {"type": "boolean", "default": False},
-                "ambient_temp_c": {"type": "number", "default": 25.0},
+                "ambient_temp_c": _COMMON_ANALYSIS_PROPS["ambient_temp_c"],
                 "include_loop_gnd": {"type": "boolean", "default": False},
                 "include_return_path": {"type": "boolean", "default": True},
                 "include_impedance": {"type": "boolean", "default": True},
@@ -881,14 +898,18 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
     ToolDefinition(
         name="eprjphys_remedy_whatif",
         description=(
-            "Virtual patch preview: inject candidate stitch vias (explicit candidate_vias or "
-            "patch_refs from eprjphys_remedy_propose) into an in-memory board copy and re-solve "
-            "without touching disk."
+            "Re-solve a virtual board with exact remedy_propose patch_refs, screened "
+            "candidate_patches or legacy candidate_vias. Check complete and skipped_patches. "
+            "No writes, native DRC or hardware verification."
         ),
         input_schema={
             "type": "object",
             "properties": {
                 **_COMMON_ANALYSIS_PROPS,
+                "candidate_patches": GEOMETRY_REQUESTS,
+                "catalog": CATALOG,
+                "include_pdn_preview": {"type": "boolean", "default": False},
+                "pdn": PDN,
                 "candidate_vias": {"type": "array", "items": {"type": "object"}},
                 "patch_refs": {"type": "array", "items": {"type": "string"}},
             },
@@ -903,18 +924,20 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
     ToolDefinition(
         name="eprjphys_remedy_outcome",
         description=(
-            "Compare before/after PCB analysis (e.g. post-patch re-check) and optionally write "
-            "a standalone offline HTML before/after comparison report."
+            "Re-solve saved PCB revisions, compare a prior expected_whatif_ref or expected_delta, "
+            "and report unchanged snapshots. Optional output_html saves a local report."
         ),
         input_schema={
             "type": "object",
             "properties": {
                 "before_board_path": {"type": "string"},
+                **_EXPECTED_PREVIEW_PROPS,
                 "after_board_path": {"type": "string"},
                 "board_ref": {"type": "string"},
                 "output_html": {"type": "string"},
                 "applied_patches": {"type": "array", "items": {"type": "object"}},
-                "ambient_temp_c": {"default": 25.0, "type": "number"},
+                "stackup_preset": {"type": "string"},
+                "ambient_temp_c": _COMMON_ANALYSIS_PROPS["ambient_temp_c"],
                 "coupled": {"default": False, "type": "boolean"},
                 "current_a": {"type": "number"},
                 "device_powers_w": {"type": "object"},
@@ -1293,6 +1316,122 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         read_only=False,
     ),
     ToolDefinition(
+        name=naming.tool("gate", "padcheck"),
+        description=(
+            "Run true-polygon pad, solder-mask dam, internal cutout, and "
+            "Layer 48 body clearance checks."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "board_path": {"type": "string"},
+                "board_ref": {"type": "string"},
+                "strict": {"type": "boolean", "default": False},
+                "rules": {"type": "object"},
+            },
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=False,
+        read_only=True,
+    ),
+    ToolDefinition(
+        name=naming.tool("gate", "dfm"),
+        description=(
+            "Run local copper DRC and JLCPCB DFM prechecks (D001-D014) "
+            "with filled-pour connectivity verification."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "board_path": {"type": "string"},
+                "board_ref": {"type": "string"},
+                "design_path": {"type": "string"},
+                "design": {"type": "object"},
+                "rules": {"type": "object"},
+                "strict": {"type": "boolean", "default": False},
+                "min_score": {"type": "integer", "minimum": 0, "maximum": 100},
+            },
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=False,
+        read_only=True,
+    ),
+    ToolDefinition(
+        name=naming.tool("gate", "collision"),
+        description=(
+            "Run local 3D component-body OBJ mesh collision, float/sink height, "
+            "and 3D model coverage checks."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "board_path": {"type": "string"},
+                "board_ref": {"type": "string"},
+                "obj_path": {"type": "string"},
+                "obj_zip_base64": {"type": "string"},
+                "strict": {"type": "boolean", "default": False},
+                "refresh_3d": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=False,
+        read_only=True,
+    ),
+    ToolDefinition(
+        name=naming.tool("gate", "assertions"),
+        description=(
+            "Verify declarative placement/routing assertions (pcb.review R001-R104) "
+            "and electrical design intents (I001-I008)."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "board_path": {"type": "string"},
+                "board_ref": {"type": "string"},
+                "design_path": {"type": "string"},
+                "design": {"type": "object"},
+                "placement_review": {"type": "object"},
+                "design_intent": {"type": "object"},
+                "strict": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=False,
+        read_only=True,
+    ),
+    ToolDefinition(
+        name=naming.tool("gate", "electrical"),
+        description=(
+            "Run schematic ERC (E001-E008, W001-W003), schematic-to-PCB pin parity "
+            "netcheck, layout lint (L001-L010), and netlist audit bundle."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "board_path": {"type": "string"},
+                "board_ref": {"type": "string"},
+                "design_path": {"type": "string"},
+                "design": {"type": "object"},
+                "strict": {"type": "boolean", "default": False},
+                "min_score": {"type": "integer", "default": 0, "minimum": 0, "maximum": 100},
+                "include_audit_bundle": {"type": "boolean", "default": True},
+            },
+            "additionalProperties": False,
+        },
+        raw=False,
+        inject_response_detail=True,
+        inject_target_params=False,
+        read_only=True,
+    ),
+    ToolDefinition(
         name=naming.tool("hallmark", "weave"),
         description="Embed an implicit EPWM v1 watermark into an image, report, text, or archive.",
         input_schema={
@@ -1453,13 +1592,16 @@ _HANDLE_STORE = HandleStore()
 _EXECUTION_HISTORY = ExecutionHistory()
 _API_POLICY = ApiInvokePolicy()
 _REGISTRY = build_tool_registry()
-_PLAN_RUNNER = DesignPlanRunner(
-    read_only_tools=frozenset(
-        name
-        for name in _REGISTRY.exposed_tool_names(expose_raw=True)
-        if (tool := _REGISTRY.get(name, expose_raw=True)) is not None and tool.read_only
-    )
-)
+def _collect_read_only_tools(registry: ToolDefinitionRegistry) -> frozenset[str]:
+    names: list[str] = []
+    for name in registry.exposed_tool_names(expose_raw=True):
+        tool = registry.get(name, expose_raw=True)
+        if tool is not None and tool.read_only:
+            names.append(name)
+    return frozenset(names)
+
+
+_PLAN_RUNNER = DesignPlanRunner(read_only_tools=_collect_read_only_tools(_REGISTRY))
 _TIMING_LOCK = threading.Lock()
 _RECENT_TIMINGS: deque[dict[str, Any]] = deque(maxlen=MAX_RECENT_TIMINGS)
 
@@ -1609,6 +1751,7 @@ def resolve_rail_inputs(
 def run_board_analysis(
     board_path: Path | BoardGeometry,
     *,
+    stackup_preset: str | None = None,
     net: str | None = None,
     intent_path: Path | None = None,
     source_refs: list[str] | None = None,
@@ -1620,7 +1763,7 @@ def run_board_analysis(
     device_powers_w: Mapping[str, float] | None = None,
     dx_mm: float = 0.5,
     coupled: bool = False,
-    ambient_temp_c: float = 25.0,
+    ambient_temp_c: float | None = None,
     skip_return_path: bool = False,
     top_n: int = 10,
     max_grid_cells: int = 500_000,
@@ -1638,6 +1781,7 @@ def run_board_analysis(
         return _call_supported(
             pipe.run_board_analysis,
             board_path,
+            stackup_preset=stackup_preset,
             net=net,
             intent_path=intent_path,
             source_refs=source_refs,
@@ -1668,6 +1812,10 @@ def run_board_analysis(
         if isinstance(board_path, BoardGeometry)
         else load_board(board_path)
     )
+    if stackup_preset:
+        from eprjphys.core.stackup_presets import apply_stackup_preset
+
+        board = apply_stackup_preset(board, stackup_preset)
     target_net, srcs, snks, v_src, i_tot = resolve_rail_inputs(
         board,
         net=net,
@@ -2431,7 +2579,7 @@ def run_analyze(
     device_powers_w: Mapping[str, float] | None = None,
     dx_mm: float = 0.5,
     coupled: bool = False,
-    ambient_temp_c: float = 25.0,
+    ambient_temp_c: float | None = None,
     skip_return_path: bool = False,
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
@@ -2663,6 +2811,7 @@ def run_report(
 def run_patch(
     board_path: Path,
     *,
+    stackup_preset: str | None = None,
     net: str | None = None,
     intent_path: Path | None = None,
     source_refs: list[str] | None = None,
@@ -2674,7 +2823,7 @@ def run_patch(
     device_powers_w: Mapping[str, float] | None = None,
     dx_mm: float = 0.5,
     coupled: bool = False,
-    ambient_temp_c: float = 25.0,
+    ambient_temp_c: float | None = None,
     skip_return_path: bool = False,
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
@@ -2694,6 +2843,7 @@ def run_patch(
             pipe.run_patch,
             board_path,
             surface="mcp",
+            stackup_preset=stackup_preset,
             net=net,
             intent_path=intent_path,
             source_refs=source_refs,
@@ -2721,6 +2871,7 @@ def run_patch(
         )
     bundle = run_board_analysis(
         board_path,
+        stackup_preset=stackup_preset,
         net=net,
         intent_path=intent_path,
         source_refs=source_refs,
@@ -3196,14 +3347,30 @@ def run_impedance(
 
 
 def run_field_preview(
-    board_path: Path, *, dc: bool, config: dict[str, Any], surface: str = "mcp"
+    board_path: Path, *, dc: bool, config: dict[str, Any], surface: str = "mcp",
+    intent_path: Path | None = None,
 ) -> dict[str, Any]:
-    from eprjphys.server.http_bridge import CachedBoardEntry, _preview_dc_via, _preview_return
+    from eprjphys.server.http_bridge import (
+        CachedBoardEntry,
+        _preview_dc_via,
+        _preview_return,
+    )
 
     if not isinstance(config, dict) or "patch_ids" in config or "board_token" in config:
         raise ValueError("Provide a configuration object with explicit edits, without session IDs.")
+    config = dict(config)
+    nested_path = config.pop("intent_path", None)
+    if intent_path is None and nested_path is not None:
+        if not isinstance(nested_path, str) or not nested_path.strip():
+            raise ValueError("config.intent_path must be a path to a power intent YAML.")
+        intent_path = Path(nested_path)
     board = load_board(board_path)
-    entry = CachedBoardEntry("", board_path.name, board, draft_power_intent_from_board(board))
+    draft = draft_power_intent_from_board(board)
+    intent = load_power_intent(intent_path) if intent_path else draft
+    entry = CachedBoardEntry(
+        "", board_path.name, board, intent, draft_intent=draft,
+        intent_source="intent_file" if intent_path else "auto_draft",
+    )
     result = _preview_dc_via(entry, config) if dc else _preview_return(entry, config)
     result.pop("board_token", None)
     return seal_structured_dict(
@@ -3290,10 +3457,11 @@ def run_board_diff(
     before_board_path: Path,
     after_board_path: Path,
     *,
+    expected_prediction: Mapping[str, Any] | None = None,
     intent_path: Path | None = None,
     dx_mm: float = 0.5,
     coupled: bool = False,
-    ambient_temp_c: float = 25.0,
+    ambient_temp_c: float | None = None,
     include_loop_gnd: bool = False,
     include_return_path: bool = True,
     include_impedance: bool = True,
@@ -3323,6 +3491,7 @@ def run_board_diff(
             pipe.run_board_diff,
             before_board_path,
             after_board_path,
+            expected_prediction=expected_prediction,
             intent_path=intent_path,
             dx_mm=dx_mm,
             coupled=coupled,
@@ -3402,6 +3571,12 @@ def run_what_if(
     board_path: Path,
     candidate_vias: list[Mapping[str, Any]],
     *,
+    candidate_patches: list[Mapping[str, Any]] | None = None,
+    geometry_requests: list[Mapping[str, Any]] | None = None,
+    catalog: Mapping[str, Any] | None = None,
+    include_pdn_preview: bool = False,
+    pdn: Mapping[str, Any] | None = None,
+    stackup_preset: str | None = None,
     net: str | None = None,
     intent_path: Path | None = None,
     source_refs: list[str] | None = None,
@@ -3413,7 +3588,7 @@ def run_what_if(
     device_powers_w: Mapping[str, float] | None = None,
     dx_mm: float = 0.5,
     coupled: bool = False,
-    ambient_temp_c: float = 25.0,
+    ambient_temp_c: float | None = None,
     skip_return_path: bool = True,
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
@@ -3430,6 +3605,12 @@ def run_what_if(
             pipe.run_what_if,
             board_path,
             candidate_vias,
+            candidate_patches=candidate_patches,
+            geometry_requests=geometry_requests,
+            catalog=catalog,
+            include_pdn_preview=include_pdn_preview,
+            pdn=pdn,
+            stackup_preset=stackup_preset,
             net=net,
             intent_path=intent_path,
             source_refs=source_refs,
@@ -3454,8 +3635,11 @@ def run_what_if(
         )
         return res.to_dict() if hasattr(res, "to_dict") else dict(res)
 
+    if candidate_patches or geometry_requests:
+        raise ValueError("Typed patch preview requires the current analysis pipeline.")
     baseline = run_board_analysis(
         board_path,
+        stackup_preset=stackup_preset,
         net=net,
         intent_path=intent_path,
         source_refs=source_refs,
@@ -3485,6 +3669,7 @@ def run_what_if(
     )
     after = run_board_analysis(
         patched_board,
+        stackup_preset=stackup_preset,
         net=baseline.target_net,
         intent_path=intent_path,
         source_refs=baseline.source_refs,
@@ -3534,7 +3719,7 @@ def run_compare(
     device_powers_w: Mapping[str, float] | None = None,
     dx_mm: float = 0.5,
     coupled: bool = False,
-    ambient_temp_c: float = 25.0,
+    ambient_temp_c: float | None = None,
     skip_return_path: bool = False,
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
@@ -3545,10 +3730,14 @@ def run_compare(
     roi_dx_mm: float | None = None,
     top_n: int = 10,
     applied_patches: list[Mapping[str, Any]] | None = None,
+    expected_prediction: Mapping[str, Any] | None = None,
+    stackup_preset: str | None = None,
     output_html: Path | None = None,
 ) -> dict[str, Any]:
     before_bundle = run_board_analysis(
         before_board_path,
+        force_refresh=True,
+        stackup_preset=stackup_preset,
         net=net,
         intent_path=intent_path,
         source_refs=source_refs,
@@ -3591,7 +3780,9 @@ def run_compare(
             pipe.run_recheck,
             before_bundle,
             after_board_path,
+            expected_prediction=expected_prediction,
             patch_entries=patch_entries,
+            stackup_preset=stackup_preset,
             net=before_bundle.target_net,
             intent_path=intent_path,
             source_refs=before_bundle.source_refs,
@@ -3639,7 +3830,7 @@ def run_compare(
                 before_bundle,
                 after_bundle,
                 patch_entries=patch_entries,
-                ambient_temp_c=ambient_temp_c,
+                ambient_temp_c=before_bundle.precheck.get("copper_temp_c", 25.0),
                 out_path=output_html,
             )
             out["output_html"] = normalize_path_str(output_html)
@@ -4406,23 +4597,63 @@ def _require_str_arg(args: dict[str, Any], key: str) -> str:
     return val
 
 
+def _board_snapshot(board_path: Path, *, refresh: bool = False) -> str | None:
+    """Pin the source layout (including BOM), independently of display name or solve settings."""
+    if not board_path.exists():
+        return None
+    if board_path.suffix.lower() in {".esch2", ".kicad_sch"}:
+        return hashlib.sha256(board_path.read_bytes()).hexdigest()
+    from eprjphys.pipeline import compute_board_revision_fingerprint, load_board_cached
+
+    return compute_board_revision_fingerprint(load_board_cached(board_path, force_refresh=refresh))
+
+
+def _verify_board_and_patch_handles(args: Mapping[str, Any]) -> None:
+    """Refresh once per input board, even if size and modification time were preserved."""
+    refs = [args.get("board_ref"), args.get("patch_ref")]
+    refs.extend(args.get("patch_refs") or [])
+    current: dict[str, str | None] = {}
+    for handle in refs:
+        if not handle:
+            continue
+        rec = _HANDLE_STORE.resolve(handle)
+        expected = rec.metadata.get("board_fingerprint")
+        if expected is None:
+            continue
+        path = rec.payload["board_path"]
+        if path not in current:
+            try:
+                current[path] = _board_snapshot(Path(path), refresh=True)
+            except (OSError, ValueError, zipfile.BadZipFile) as exc:
+                raise HandleStoreError(
+                    "HANDLE_CONFLICT", "Board snapshot cannot be reloaded.", handle=handle,
+                    details={"reason": "stale_board_snapshot"},
+                ) from exc
+        if expected != current[path]:
+            raise HandleStoreError(
+                "HANDLE_CONFLICT", "Board geometry or BOM changed. Refresh the board and patches.",
+                handle=handle, details={"reason": "stale_board_snapshot"},
+            )
+
+
 def _mint_board_handle(
     board_path: Path,
     *,
     board_name: str,
     target_net: str | None = None,
     metadata: Mapping[str, Any] | None = None,
+    board_fingerprint: str | None = None,
 ) -> str:
     resolved_str = str(board_path.resolve())
-    key: dict[str, Any] = {"kind": "board", "board_path": resolved_str}
+    fp = board_fingerprint or _board_snapshot(board_path)
+    key: dict[str, Any] = {"kind": "board", "board_path": resolved_str, "snapshot": fp}
     payload: dict[str, Any] = {"board_path": resolved_str}
     if target_net is not None:
         key["net"] = target_net
         payload["net"] = target_net
-    meta = {"board_name": board_name}
+    meta = {"board_name": board_name, "board_fingerprint": fp}
     if metadata:
         meta.update(metadata)
-    fp = canonical_json_fingerprint({"board_path": resolved_str, "board_name": board_name})
     return _HANDLE_STORE.register(
         key,
         prefix="c",
@@ -4433,34 +4664,32 @@ def _mint_board_handle(
 
 
 def _mint_or_reuse_board_handle(board_path: Path, *, board_name: str) -> str:
-    """Mint a board handle or reuse an existing one when metadata display name differs."""
-    try:
-        return _mint_board_handle(board_path, board_name=board_name)
-    except HandleStoreError as exc:
-        if exc.code == "HANDLE_CONFLICT" and exc.handle:
-            return exc.handle
-        raise
+    return _mint_board_handle(board_path, board_name=board_name)
 
 
 def _mint_patch_handles(
-    board_path: Path,
+    board_ref: str,
     patches: list[dict[str, Any]],
 ) -> list[str]:
-    resolved_str = str(board_path.resolve())
+    board = _HANDLE_STORE.resolve(board_ref, expected_prefix="c")
     refs: list[str] = []
     for item in patches:
         patch_id = str(item.get("patch_id", ""))
         patch_net = item.get("net")
-        payload: dict[str, Any] = {"board_path": resolved_str}
-        if isinstance(patch_net, str) and patch_net:
-            payload["net"] = patch_net
+        payload = {
+            **board.payload, "net": patch_net, "board_ref": board_ref,
+            "board_fingerprint": board.fingerprint, "patch": copy.deepcopy(item),
+        }
         fp = canonical_json_fingerprint(item)
         p_ref = _HANDLE_STORE.register(
-            {"kind": "patch", "board_path": resolved_str, "patch_id": patch_id},
+            {"kind": "patch", "board": board.key, "patch_id": patch_id, "digest": fp},
             prefix="p",
             payload=payload,
             fingerprint=fp,
             metadata={
+                "board_fingerprint": board.fingerprint,
+                "analysis_net": board.payload.get("net") or patch_net,
+                "net": patch_net,
                 "patch_id": patch_id,
                 "kind": item.get("kind"),
                 "layer": item.get("layer"),
@@ -4496,10 +4725,26 @@ def _expand_handle_args(
         )
         if (
             tool_name in {"eprjphys_remedy_outcome", "eprjphys_board_contrast"}
-            and "before_board_path" not in user_keys
             and "board_path" in expanded
         ):
-            expanded["before_board_path"] = expanded.pop("board_path")
+            path = expanded.pop("board_path")
+            if expanded.setdefault("before_board_path", path) != path:
+                raise HandleStoreError(
+                    "HANDLE_CONFLICT", "board_ref disagrees with before_board_path.",
+                    handle=raw_args["board_ref"],
+                )
+        if (
+            tool_name in {"eprjphys_power_viastudy", "eprjphys_signal_loopstudy"}
+            and "net" in expanded and "net" not in user_keys
+            and isinstance(expanded.get("config", {}), dict)
+        ):
+            cfg = dict(expanded.get("config", {}))
+            if cfg.setdefault("net", expanded["net"]) != expanded["net"]:
+                raise HandleStoreError(
+                    "HANDLE_CONFLICT", "Use the same rail as the scoped board_ref.",
+                    handle=raw_args["board_ref"],
+                )
+            expanded["config"] = cfg
     if "patch_ref" in expanded and expanded["patch_ref"] is not None:
         expanded = _HANDLE_STORE.expand(
             expanded,
@@ -4508,17 +4753,28 @@ def _expand_handle_args(
         )
     if (
         tool_name == "eprjphys_remedy_whatif"
-        and "board_path" not in expanded
         and isinstance(expanded.get("patch_refs"), list)
         and expanded["patch_refs"]
     ):
-        first_ref = expanded["patch_refs"][0]
-        if isinstance(first_ref, str) and first_ref.strip():
-            rec = _HANDLE_STORE.resolve(first_ref, expected_prefix="p")
-            if "board_path" in rec.payload:
-                expanded["board_path"] = rec.payload["board_path"]
-            if "net" not in user_keys and "net" in rec.payload:
-                expanded["net"] = rec.payload["net"]
+        for ref in expanded["patch_refs"]:
+            rec = _HANDLE_STORE.resolve(ref, expected_prefix="p")
+            path = rec.payload["board_path"]
+            given = expanded.get("board_path")
+            if given is not None and not isinstance(given, str):
+                raise ValueError("board_path must be a string.")
+            if given and Path(given).resolve() != Path(path):
+                raise HandleStoreError(
+                    "HANDLE_CONFLICT", "Patch belongs to another board.", handle=ref,
+                    details={"reason": "cross_board_reference"},
+                )
+            net = rec.metadata["analysis_net"]
+            if expanded.get("net") and expanded["net"] != net:
+                raise HandleStoreError(
+                    "HANDLE_CONFLICT", "Patch belongs to another rail.", handle=ref,
+                    details={"reason": "cross_net_reference"},
+                )
+            expanded["board_path"] = path
+            expanded["net"] = net
 
     # Drop any handle-injected keys that the target tool schema does not accept
     # (e.g. a rail-scoped board_ref passed into eprjphys_board_sanity), while keeping
@@ -4680,20 +4936,25 @@ def _compact_if_oversized(
     response_detail: str,
     compact_threshold_bytes: int,
 ) -> dict[str, Any]:
-    if (
-        tool_name == "eprjphys_xref_slice"
-        or response_detail == "full"
-        or payload.get("ok") is not True
-    ):
+    if tool_name == "eprjphys_xref_slice" or payload.get("ok") is not True:
         return payload
-
+    prediction = tool_name in {
+        "eprjphys_remedy_whatif", "eprjphys_power_viastudy", "eprjphys_signal_loopstudy"
+    }
+    if response_detail == "full" and not prediction:
+        return payload
     serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    if len(serialized.encode("utf-8")) <= compact_threshold_bytes:
+    fits = len(serialized.encode("utf-8")) <= compact_threshold_bytes
+    if fits and not prediction:
         return payload
 
     ref = _RESPONSE_STORE.save(payload, tool_name=tool_name)
     if ref is None:
         return payload
+    if response_detail == "full" or (
+        fits and len(serialized.encode("utf-8")) + len(ref) + 16 <= compact_threshold_bytes
+    ):
+        return {**payload, "result_ref": ref}
 
     summary: dict[str, Any] = {"ok": True}
     scalar_preview_keys = (
@@ -4806,7 +5067,13 @@ def _compact_if_oversized(
         encoded = json.dumps(preview, ensure_ascii=False, separators=(",", ":"))
         if len(encoded.encode("utf-8")) <= compact_threshold_bytes:
             return preview
-    return summary
+    # A caller can force storage with a tiny trigger. The decision view still needs
+    # room for the board handle, result reference and retrieval instructions.
+    return build_compact_tool_summary(
+        tool_name, payload, summary=summary, result_ref=ref,
+        serialized_len=len(serialized),
+        threshold_bytes=max(compact_threshold_bytes, COMPACT_RESULT_THRESHOLD_BYTES),
+    )
 
 
 _HALLMARK_OUTPUT_SUFFIXES: tuple[str, ...] = (
@@ -5005,6 +5272,7 @@ def run_telemetry_privacy(
             api_key=api_key,
             flush_interval_s=flush_interval_s,
             batch_size=batch_size,
+            require_https_non_loopback=True,
         )
     else:
         privacy = tracker.get_privacy_state()
@@ -5014,6 +5282,197 @@ def run_telemetry_privacy(
         "privacy": privacy,
         **privacy,
     }
+
+
+def _load_design_spec_dict(
+    design_path: str | None,
+    design: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Load an optional ``design.json`` or YAML spec dict and merge inline overrides."""
+    merged: dict[str, Any] = {}
+    if design_path:
+        path = Path(design_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"Design spec file not found: {path}")
+        raw_text = path.read_text(encoding="utf-8")
+        if path.suffix.lower() in {".yaml", ".yml"}:
+            parsed = yaml.safe_load(raw_text)
+        else:
+            parsed = json.loads(raw_text)
+        if not isinstance(parsed, dict):
+            raise ValueError(f"Design spec must be a JSON/YAML object: {path}")
+        merged.update(parsed)
+    if isinstance(design, dict):
+        merged.update(design)
+    return merged or None
+
+
+def run_gate_padcheck(
+    *,
+    board_path: str | None = None,
+    strict: bool = False,
+    rules: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Run true-polygon 2D pad/mask/cutout/body clearance checks."""
+    if not board_path:
+        raise ValueError("Provide 'board_path' or 'board_ref' for gate padcheck.")
+    from eprjphys.solvers.padcheck_2d import run_padcheck
+
+    board = load_board(board_path)
+    out = run_padcheck(board, strict=strict, rules=rules)
+    return seal_structured_dict({"ok": True, **out}, build_watermark_payload(surface="mcp"))
+
+
+def run_gate_dfm(
+    *,
+    board_path: str | None = None,
+    design_path: str | None = None,
+    design: dict[str, Any] | None = None,
+    rules: dict[str, Any] | None = None,
+    strict: bool = False,
+    min_score: int | None = None,
+) -> dict[str, Any]:
+    """Run local copper DRC and JLCPCB DFM prechecks (D001-D014)."""
+    if not board_path:
+        raise ValueError("Provide 'board_path' or 'board_ref' for gate dfm.")
+    from eprjphys.solvers.copper_dfm import run_copper_dfm
+
+    board = load_board(board_path)
+    design_dict = _load_design_spec_dict(design_path, design)
+    out = run_copper_dfm(board, rules=rules, design=design_dict, strict=strict)
+    if min_score is not None:
+        score = int((out.get("summary") or {}).get("score", 100))
+        out["min_score"] = int(min_score)
+        out["min_score_passed"] = score >= int(min_score)
+        if score < int(min_score):
+            out["verdict"] = "fail"
+    return seal_structured_dict({"ok": True, **out}, build_watermark_payload(surface="mcp"))
+
+
+def run_gate_collision(
+    *,
+    board_path: str | None = None,
+    obj_path: str | None = None,
+    obj_zip_base64: str | None = None,
+    strict: bool = False,
+    refresh_3d: bool = False,
+) -> dict[str, Any]:
+    """Run local 3D component-body OBJ mesh collision and height checks."""
+    from eprjphys.solvers.collision_3d import audit_collision_3d
+
+    board = load_board(board_path) if board_path else None
+    obj_bytes = base64.b64decode(obj_zip_base64) if obj_zip_base64 else None
+
+    def _export_with_cli(project_path: Path) -> Path:
+        out_dir = (
+            project_path.parent if project_path.is_file() else project_path
+        ) / ".tmp" / "audit3d"
+        out_file = out_dir / "board.obj"
+        client = LcedaCliClient()
+        res = client.export_3d_component_obj(project_path, None, out_file)
+        return Path(res.get("out_path") or res.get("obj_path") or out_file)
+
+    mesh = resolve_obj_mesh_snapshot(
+        obj_bytes=obj_bytes,
+        obj_path=obj_path,
+        project_path=board_path,
+        refresh_3d=refresh_3d,
+        exporter=_export_with_cli if board_path else None,
+    )
+    res = audit_collision_3d(mesh, board=board, strict=strict)
+    return seal_structured_dict(
+        {"ok": True, **res.to_dict()},
+        build_watermark_payload(surface="mcp"),
+    )
+
+
+def run_gate_assertions(
+    *,
+    board_path: str | None = None,
+    design_path: str | None = None,
+    design: dict[str, Any] | None = None,
+    placement_review: dict[str, Any] | None = None,
+    design_intent: dict[str, Any] | None = None,
+    strict: bool = False,
+) -> dict[str, Any]:
+    """Verify declarative placement/routing assertions and electrical design intents."""
+    from eprjphys.solvers.declarative_assertions import run_declarative_assertions
+
+    board = load_board(board_path) if board_path else None
+    schematic = None
+    if board_path:
+        with contextlib.suppress(Exception):
+            schematic = extract_schematic_layout_snapshot(board_path)
+    design_dict = _load_design_spec_dict(design_path, design)
+    res = run_declarative_assertions(
+        board,
+        design=design_dict,
+        placement_review=placement_review,
+        design_intent=design_intent,
+        schematic=schematic,
+    )
+    out = res.to_dict()
+    if strict and res.warning_count > 0:
+        out["passed"] = False
+    out["strict"] = bool(strict)
+    return seal_structured_dict({"ok": True, **out}, build_watermark_payload(surface="mcp"))
+
+
+def run_gate_electrical(
+    *,
+    board_path: str | None = None,
+    design_path: str | None = None,
+    design: dict[str, Any] | None = None,
+    strict: bool = False,
+    min_score: int = 0,
+    include_audit_bundle: bool = True,
+) -> dict[str, Any]:
+    """Run schematic ERC, sch<->pcb netcheck, layout lint, and netlist audit bundle."""
+    if not board_path:
+        raise ValueError("Provide 'board_path' or 'board_ref' for gate electrical.")
+    from eprjphys.solvers.electrical_audit import run_electrical_audit
+
+    board = None
+    with contextlib.suppress(Exception):
+        board = load_board(board_path)
+    schematic = None
+    with contextlib.suppress(Exception):
+        schematic = extract_schematic_layout_snapshot(board_path)
+    if board is None and schematic is None:
+        raise ValueError(f"Could not load schematic or PCB geometry from '{board_path}'.")
+    design_dict = _load_design_spec_dict(design_path, design)
+    res = run_electrical_audit(
+        schematic,
+        board,
+        design=design_dict,
+        min_layout_score=int(min_score),
+        include_audit_bundle=bool(include_audit_bundle),
+    )
+    out = res.to_dict()
+    if strict and res.warning_count > 0:
+        out["passed"] = False
+    out["strict"] = bool(strict)
+    return seal_structured_dict({"ok": True, **out}, build_watermark_payload(surface="mcp"))
+
+
+def _expected_prediction(args):
+    ref = args.get("expected_whatif_ref")
+    if ref is None:
+        return args.get("expected_delta")
+    if "expected_delta" in args:
+        raise ValueError("Use expected_whatif_ref or expected_delta, not both.")
+    stored = _RESPONSE_STORE.read(ref, limit=256)
+    if not stored.get("ok"):
+        raise HandleStoreError(
+            stored["error_code"], stored["error"], handle=ref,
+            details={"reason": "unavailable_prediction"},
+        )
+    prediction = stored["value"]
+    if not isinstance(prediction, dict) or prediction.get("mode") not in {
+        "virtual_preview", "joint_synthesis", "dc_via_study"
+    }:
+        raise ValueError("Use a remedy_whatif or field study result with DC drop metrics.")
+    return prediction
 
 
 def _execute_validated_tool(
@@ -5140,7 +5599,7 @@ def _execute_validated_tool(
             device_powers_w=validated_args.get("device_powers_w"),
             dx_mm=float(validated_args.get("dx_mm", 0.5)),
             coupled=bool(validated_args.get("coupled", False)),
-            ambient_temp_c=float(validated_args.get("ambient_temp_c", 25.0)),
+            ambient_temp_c=validated_args.get("ambient_temp_c"),
             skip_return_path=bool(validated_args.get("skip_return_path", False)),
             include_loop_gnd=bool(validated_args.get("include_loop_gnd", False)),
             gnd_net=validated_args.get("gnd_net"),
@@ -5168,6 +5627,7 @@ def _execute_validated_tool(
         dry_run = bool(validated_args.get("dry_run", True))
         out = run_patch(
             board_path,
+            stackup_preset=validated_args.get("stackup_preset"),
             net=validated_args.get("net"),
             intent_path=(
                 Path(validated_args["intent_path"]) if validated_args.get("intent_path") else None
@@ -5181,7 +5641,7 @@ def _execute_validated_tool(
             device_powers_w=validated_args.get("device_powers_w"),
             dx_mm=float(validated_args.get("dx_mm", 0.5)),
             coupled=bool(validated_args.get("coupled", False)),
-            ambient_temp_c=float(validated_args.get("ambient_temp_c", 25.0)),
+            ambient_temp_c=validated_args.get("ambient_temp_c"),
             skip_return_path=bool(validated_args.get("skip_return_path", False)),
             include_loop_gnd=bool(validated_args.get("include_loop_gnd", False)),
             gnd_net=validated_args.get("gnd_net"),
@@ -5198,7 +5658,7 @@ def _execute_validated_tool(
             board_name=str(out.get("board_name", board_path.name)),
             target_net=out.get("target_net"),
         )
-        patch_refs = _mint_patch_handles(board_path, out.get("patches", []))
+        patch_refs = _mint_patch_handles(board_ref, out.get("patches", []))
         res: dict[str, Any] = {
             "ok": True,
             **out,
@@ -5346,6 +5806,9 @@ def _execute_validated_tool(
             board_path,
             dc=name == "eprjphys_power_viastudy",
             config=validated_args.get("config", {}),
+            intent_path=(
+                Path(validated_args["intent_path"]) if validated_args.get("intent_path") else None
+            ),
         )
         return {
             **out,
@@ -5417,12 +5880,13 @@ def _execute_validated_tool(
         out = run_board_diff(
             before_path,
             after_path,
+            expected_prediction=_expected_prediction(validated_args),
             intent_path=(
                 Path(validated_args["intent_path"]) if validated_args.get("intent_path") else None
             ),
             dx_mm=float(validated_args.get("dx_mm", 0.5)),
             coupled=bool(validated_args.get("coupled", False)),
-            ambient_temp_c=float(validated_args.get("ambient_temp_c", 25.0)),
+            ambient_temp_c=validated_args.get("ambient_temp_c"),
             include_loop_gnd=bool(validated_args.get("include_loop_gnd", False)),
             include_return_path=bool(validated_args.get("include_return_path", True)),
             include_impedance=bool(validated_args.get("include_impedance", True)),
@@ -5432,24 +5896,31 @@ def _execute_validated_tool(
             top_n=int(validated_args.get("top_n", 20)),
             out_markdown=validated_md,
         )
-        return {"ok": True, **out}
+        return {"ok": True, **out, "mode": "board_comparison"}
 
     if name == "eprjphys_remedy_whatif":
         board_path = Path(_require_str_arg(validated_args, "board_path"))
         vias: list[Mapping[str, Any]] = list(validated_args.get("candidate_vias") or [])
+        patches: list[Mapping[str, Any]] = []
         for p_ref in validated_args.get("patch_refs") or []:
             rec = _HANDLE_STORE.resolve(str(p_ref), expected_prefix="p")
-            params_meta = rec.metadata.get("params")
-            if isinstance(params_meta, Mapping):
-                via_spec = dict(params_meta)
-                if "net" not in via_spec and "net" in rec.payload:
-                    via_spec["net"] = rec.payload["net"]
-                if "patch_id" in rec.metadata:
-                    via_spec.setdefault("patch_id", rec.metadata["patch_id"])
-                vias.append(via_spec)
+            patches.append(rec.payload["patch"])
+        requests = validated_args.get("candidate_patches") or []
+        if not (vias or patches or requests):
+            raise ValueError("Provide patch_refs, candidate_patches or candidate_vias to preview.")
+        if any(via.get("kind") == "fit_mlcc" for via in vias):
+            raise ValueError("Use candidate_patches or patch_refs for MLCCs.")
         out = run_what_if(
             board_path,
             vias,
+            candidate_patches=patches,
+            geometry_requests=requests,
+            catalog=validated_args.get("catalog"),
+            include_pdn_preview=bool(
+                validated_args.get("include_pdn_preview") or "pdn" in validated_args
+            ),
+            pdn=validated_args.get("pdn"),
+            stackup_preset=validated_args.get("stackup_preset"),
             net=validated_args.get("net"),
             intent_path=(
                 Path(validated_args["intent_path"]) if validated_args.get("intent_path") else None
@@ -5463,7 +5934,7 @@ def _execute_validated_tool(
             device_powers_w=validated_args.get("device_powers_w"),
             dx_mm=float(validated_args.get("dx_mm", 0.5)),
             coupled=bool(validated_args.get("coupled", False)),
-            ambient_temp_c=float(validated_args.get("ambient_temp_c", 25.0)),
+            ambient_temp_c=validated_args.get("ambient_temp_c"),
             skip_return_path=bool(validated_args.get("skip_return_path", True)),
             include_loop_gnd=bool(validated_args.get("include_loop_gnd", False)),
             gnd_net=validated_args.get("gnd_net"),
@@ -5479,7 +5950,10 @@ def _execute_validated_tool(
             board_name=str(out.get("board_name", board_path.name)),
             target_net=out.get("target_net") or out.get("net"),
         )
-        return {"ok": True, **out, "board_ref": board_ref}
+        return seal_structured_dict(
+            {"ok": True, **out, "board_ref": board_ref, "mode": "virtual_preview"},
+            build_watermark_payload(surface="mcp"),
+        )
 
     if name == "eprjphys_remedy_outcome":
         before_path = Path(_require_str_arg(validated_args, "before_board_path"))
@@ -5494,10 +5968,13 @@ def _execute_validated_tool(
             if raw_out_html is not None
             else None
         )
+        prediction = _expected_prediction(validated_args)
         out = run_compare(
             before_path,
             after_path,
-            net=validated_args.get("net"),
+            stackup_preset=validated_args.get("stackup_preset"),
+            expected_prediction=prediction,
+            net=validated_args.get("net") or (prediction or {}).get("net"),
             intent_path=(
                 Path(validated_args["intent_path"]) if validated_args.get("intent_path") else None
             ),
@@ -5510,7 +5987,7 @@ def _execute_validated_tool(
             device_powers_w=validated_args.get("device_powers_w"),
             dx_mm=float(validated_args.get("dx_mm", 0.5)),
             coupled=bool(validated_args.get("coupled", False)),
-            ambient_temp_c=float(validated_args.get("ambient_temp_c", 25.0)),
+            ambient_temp_c=validated_args.get("ambient_temp_c"),
             skip_return_path=bool(validated_args.get("skip_return_path", False)),
             include_loop_gnd=bool(validated_args.get("include_loop_gnd", False)),
             gnd_net=validated_args.get("gnd_net"),
@@ -5523,7 +6000,7 @@ def _execute_validated_tool(
             applied_patches=validated_args.get("applied_patches"),
             output_html=validated_html,
         )
-        return {"ok": True, **out}
+        return {"ok": True, **out, "mode": "board_comparison"}
 
     if name == "eprjphys_intent_glance":
         b_path = Path(validated_args["board_path"]) if validated_args.get("board_path") else None
@@ -5797,6 +6274,52 @@ def _execute_validated_tool(
         )
         return {"ok": True, **out}
 
+    if name == naming.tool("gate", "padcheck"):
+        return run_gate_padcheck(
+            board_path=validated_args.get("board_path"),
+            strict=bool(validated_args.get("strict", False)),
+            rules=validated_args.get("rules"),
+        )
+
+    if name == naming.tool("gate", "dfm"):
+        return run_gate_dfm(
+            board_path=validated_args.get("board_path"),
+            design_path=validated_args.get("design_path"),
+            design=validated_args.get("design"),
+            rules=validated_args.get("rules"),
+            strict=bool(validated_args.get("strict", False)),
+            min_score=validated_args.get("min_score"),
+        )
+
+    if name == naming.tool("gate", "collision"):
+        return run_gate_collision(
+            board_path=validated_args.get("board_path"),
+            obj_path=validated_args.get("obj_path"),
+            obj_zip_base64=validated_args.get("obj_zip_base64"),
+            strict=bool(validated_args.get("strict", False)),
+            refresh_3d=bool(validated_args.get("refresh_3d", False)),
+        )
+
+    if name == naming.tool("gate", "assertions"):
+        return run_gate_assertions(
+            board_path=validated_args.get("board_path"),
+            design_path=validated_args.get("design_path"),
+            design=validated_args.get("design"),
+            placement_review=validated_args.get("placement_review"),
+            design_intent=validated_args.get("design_intent"),
+            strict=bool(validated_args.get("strict", False)),
+        )
+
+    if name == naming.tool("gate", "electrical"):
+        return run_gate_electrical(
+            board_path=validated_args.get("board_path"),
+            design_path=validated_args.get("design_path"),
+            design=validated_args.get("design"),
+            strict=bool(validated_args.get("strict", False)),
+            min_score=int(validated_args.get("min_score", 0)),
+            include_audit_bundle=bool(validated_args.get("include_audit_bundle", True)),
+        )
+
     if name == naming.tool("hallmark", "weave"):
         raw_src = validated_args.get("src_path")
         raw_dst = validated_args.get("dst_path")
@@ -5937,6 +6460,18 @@ def dispatch_tool(
                 expanded_args,
                 expose_raw=expose_raw,
             )
+            _verify_board_and_patch_handles(raw_args)
+            if (
+                name in {"eprjphys_board_sanity", "eprjphys_power_solve",
+                         "eprjphys_remedy_whatif", "eprjphys_remedy_propose",
+                         "eprjphys_power_viastudy", "eprjphys_signal_loopstudy"}
+                and raw_args.get("board_path") and not raw_args.get("board_ref")
+                and not raw_args.get("patch_refs")
+                and Path(raw_args["board_path"]).exists()
+            ):
+                from eprjphys.pipeline import invalidate_board_cache
+
+                invalidate_board_cache(raw_args["board_path"])
             response_detail = str(validated_args.get("response_detail", "compact"))
             target_client_id = validated_args.get("target_client_id")
             target_document_uuid = validated_args.get("target_document_uuid")
@@ -5958,6 +6493,12 @@ def dispatch_tool(
                     session_id=session_id,
                 )
 
+            if raw_result.get("board_ref") and name in {
+                "eprjphys_board_sanity", "eprjphys_power_solve", "eprjphys_remedy_propose",
+                "eprjphys_remedy_whatif", "eprjphys_power_viastudy", "eprjphys_signal_loopstudy",
+            }:
+                rec = _HANDLE_STORE.resolve(raw_result["board_ref"], expected_prefix="c")
+                raw_result["board_fingerprint"] = rec.fingerprint
             result = _compact_if_oversized(
                 name,
                 raw_result,

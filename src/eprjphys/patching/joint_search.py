@@ -33,6 +33,8 @@ def validate_config(config):
         "max_exact_sets",
         "swap_passes",
         "include_curves",
+        "include_singleton_summary",
+        "singleton_top_n",
     }
     if config.keys() - names:
         raise ValueError("Unknown joint study option.")
@@ -45,11 +47,11 @@ def validate_config(config):
         raise ValueError("Use nonnegative integer K, W, M (at most 32 each).")
     if sum(budget.values()) > 48:
         raise ValueError("The maximum joint batch size is 48.")
-    for k, upper in (("max_exact_sets", 10000), ("swap_passes", 20)):
+    for k, upper in (("max_exact_sets", 10000), ("swap_passes", 20), ("singleton_top_n", 64)):
         v = config.get(k, 0)
         if type(v) is not int or not 0 <= v <= upper:
             raise ValueError(f"Expected {k} between 0 and {upper}.")
-    for k in ("include_curves", "include_return_dc"):
+    for k in ("include_curves", "include_return_dc", "include_singleton_summary"):
         if k in config and not isinstance(config[k], bool):
             raise ValueError(f"Expected a boolean for {k}.")
     for k in ("targets", "weights", "ac", "pdn", "candidates", "catalog"):
@@ -96,6 +98,11 @@ class Search:
         self.exact_limit = config.get("max_exact_sets", 256)
         self.passes = config.get("swap_passes", 4)
         self.cache = {}
+        self.singleton_top_n = (
+            config.get("singleton_top_n", 16)
+            if config.get("include_singleton_summary", True) else 0
+        )
+        self.singleton_rows = {}
         self.rejected = Counter()
         self.swap_count = 0
         self.exact = False
@@ -148,10 +155,15 @@ class Search:
                 return None
             try:
                 # Preserve forward order for the bordered inverse even when memoizing by set.
-                self.cache[key] = self._score(self.evaluate(selection).summary())
+                summary = self.evaluate(selection).summary()
+                self.cache[key] = self._score(summary)
+                if len(key) == 1 and self.singleton_top_n:
+                    self.singleton_rows[key[0]] = summary
             except RebuildRequiredError as exc:
                 self.rejected[str(exc)] += 1
                 self.cache[key] = None
+                if len(key) == 1 and self.singleton_top_n:
+                    self.singleton_rows[key[0]] = str(exc)
         return self.cache[key]
 
     def key(self, selection):

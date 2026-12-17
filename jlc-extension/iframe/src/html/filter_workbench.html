@@ -1,0 +1,550 @@
+<section id="filterWorkbenchPanel" class="flt-panel" aria-label="滤波与端口防护">
+  <header class="flt-bar flt-topbar">
+    <h2>滤波与端口防护</h2>
+    <div class="flt-group" id="fltModes" role="group" aria-label="功能模式">
+      <button type="button" class="btn" data-mode="filter" aria-pressed="true">滤波计算器</button>
+      <button type="button" class="btn" data-mode="esd" aria-pressed="false">端口与 ESD 防护</button>
+    </div>
+    <label class="flt-quick-wrap">
+      <span>快捷预设</span>
+      <select id="fltQuickPreset" aria-label="选择常用预设"></select>
+    </label>
+    <div class="flt-top-meta" id="fltTopMeta"></div>
+  </header>
+
+  <div id="fltStatusBar" class="flt-status" role="status" aria-live="polite" hidden></div>
+
+  <!-- Tab 1: Filter Calculator -->
+  <div id="fltViewFilter" class="flt-tab-wrap">
+    <div class="flt-context-bar" id="fltFilterContextBar">
+      <span class="flt-context-title">当前方案：</span>
+      <span class="flt-context-badge mono" id="fltContextSummary" title="当前滤波拓扑与特征频率">--</span>
+      <div class="flt-context-solver">
+        <span class="flt-muted" title="基于当前电容 C1 反算推荐 E24 标准电阻或电感">按目标频率反算 R / L (E24)：</span>
+        <div class="flt-unit-input flt-unit-input-compact">
+          <input type="number" id="fltTargetFreqVal" value="50" step="any" min="0.1" aria-label="目标频率数值" />
+          <select id="fltTargetFreqUnit" aria-label="目标频率单位">
+            <option value="1" selected>Hz</option>
+            <option value="1000">kHz</option>
+            <option value="1000000">MHz</option>
+          </select>
+        </div>
+        <button type="button" class="btn btn-primary btn-xs" id="btnFltSolveTarget">反算并填入</button>
+        <span id="fltSolveResult" class="flt-solve-inline" title="反算结果">基于当前 C1 反算推荐 E24 阻值/感值</span>
+      </div>
+    </div>
+
+    <div class="flt-workarea">
+      <aside class="flt-left" aria-label="滤波器预设与参数">
+        <section class="flt-card">
+          <div class="flt-card-head">
+            <h3>常用滤波预设</h3>
+            <span class="flt-muted" id="fltCustomCount"></span>
+          </div>
+          <div class="flt-preset-grid" id="fltPresetGrid" role="list" aria-label="常用滤波预设列表"></div>
+        </section>
+
+        <section class="flt-card">
+          <div class="flt-card-head">
+            <h3>拓扑与器件参数</h3>
+          </div>
+          <div class="flt-form">
+            <label class="flt-field" title="选择滤波器电路拓扑结构">
+              <span title="滤波拓扑">滤波拓扑</span>
+              <select id="fltTopology" aria-label="滤波拓扑"></select>
+            </label>
+
+            <div class="flt-field flt-param-row" data-param="r1">
+              <label for="fltR1Val" id="fltR1Label" title="第一级串联电阻 R1">R1</label>
+              <div class="flt-unit-input">
+                <input type="number" id="fltR1Val" step="any" min="0" aria-label="R1 数值" />
+                <select id="fltR1Unit" aria-label="R1 单位">
+                  <option value="1">Ω</option>
+                  <option value="1000" selected>kΩ</option>
+                  <option value="1000000">MΩ</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="flt-field flt-param-row" data-param="c1">
+              <label for="fltC1Val" title="第一级并联电容 C1">C1</label>
+              <div class="flt-unit-input">
+                <input type="number" id="fltC1Val" step="any" min="0" aria-label="C1 数值" />
+                <select id="fltC1Unit" aria-label="C1 单位">
+                  <option value="1e-12">pF</option>
+                  <option value="1e-9" selected>nF</option>
+                  <option value="1e-6">uF</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="flt-field flt-param-row" data-param="r2" hidden>
+              <label for="fltR2Val" title="第二级串联电阻 R2">R2</label>
+              <div class="flt-unit-input">
+                <input type="number" id="fltR2Val" step="any" min="0" aria-label="R2 数值" />
+                <select id="fltR2Unit" aria-label="R2 单位">
+                  <option value="1">Ω</option>
+                  <option value="1000" selected>kΩ</option>
+                  <option value="1000000">MΩ</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="flt-field flt-param-row" data-param="c2" hidden>
+              <label for="fltC2Val" title="第二级并联电容 C2">C2</label>
+              <div class="flt-unit-input">
+                <input type="number" id="fltC2Val" step="any" min="0" aria-label="C2 数值" />
+                <select id="fltC2Unit" aria-label="C2 单位">
+                  <option value="1e-12">pF</option>
+                  <option value="1e-9" selected>nF</option>
+                  <option value="1e-6">uF</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="flt-field flt-param-row" data-param="r3" hidden>
+              <label for="fltR3Val" title="第三级串联电阻 R3">R3</label>
+              <div class="flt-unit-input">
+                <input type="number" id="fltR3Val" step="any" min="0" aria-label="R3 数值" />
+                <select id="fltR3Unit" aria-label="R3 单位">
+                  <option value="1">Ω</option>
+                  <option value="1000" selected>kΩ</option>
+                  <option value="1000000">MΩ</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="flt-field flt-param-row" data-param="c3" hidden>
+              <label for="fltC3Val" title="第三级并联电容 C3">C3</label>
+              <div class="flt-unit-input">
+                <input type="number" id="fltC3Val" step="any" min="0" aria-label="C3 数值" />
+                <select id="fltC3Unit" aria-label="C3 单位">
+                  <option value="1e-12">pF</option>
+                  <option value="1e-9" selected>nF</option>
+                  <option value="1e-6">uF</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="flt-field flt-param-row" data-param="l" hidden>
+              <label for="fltLVal" title="串联电感或磁珠等效电感 L">电感 L</label>
+              <div class="flt-unit-input">
+                <input type="number" id="fltLVal" step="any" min="0" aria-label="L 数值" />
+                <select id="fltLUnit" aria-label="L 单位">
+                  <option value="1e-9">nH</option>
+                  <option value="1e-6" selected>uH</option>
+                  <option value="1e-3">mH</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="flt-field flt-param-row" data-param="rLoad">
+              <label for="fltRLoadVal" title="后端等效负载电阻 R_load（填 0 表示开路/高阻）">负载 R_load</label>
+              <div class="flt-unit-input">
+                <input type="number" id="fltRLoadVal" step="any" min="0" placeholder="0=开路" aria-label="负载电阻数值" />
+                <select id="fltRLoadUnit" aria-label="负载电阻单位">
+                  <option value="1" selected>Ω</option>
+                  <option value="1000">kΩ</option>
+                  <option value="1000000">MΩ</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="flt-field flt-param-row" data-param="rSource">
+              <label for="fltRSourceVal" title="前级信号源或电源内阻 R_source（填 0 表示理想源）">源内阻 R_source</label>
+              <div class="flt-unit-input">
+                <input type="number" id="fltRSourceVal" step="any" min="0" placeholder="0=理想源" aria-label="源内阻数值" />
+                <select id="fltRSourceUnit" aria-label="源内阻单位">
+                  <option value="1" selected>Ω</option>
+                  <option value="1000">kΩ</option>
+                  <option value="1000000">MΩ</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="flt-field" title="电容等效串联电阻 ESR（影响高频衰减底噪与 LC 阻尼）">
+              <label for="fltCEsrMohm">电容 ESR (mΩ)</label>
+              <input type="number" id="fltCEsrMohm" step="1" min="0" value="0" placeholder="0" aria-label="电容 ESR 毫欧" />
+            </div>
+
+            <div class="flt-field" title="电容等效串联电感 ESL（影响自谐振频率以上高频抑制）">
+              <label for="fltCEslNh">电容 ESL (nH)</label>
+              <input type="number" id="fltCEslNh" step="0.1" min="0" value="0" placeholder="0" aria-label="电容 ESL 纳亨" />
+            </div>
+          </div>
+        </section>
+      </aside>
+
+      <section class="flt-main" aria-label="滤波响应曲线与指标">
+        <section class="flt-card">
+          <div class="flt-card-head">
+            <h3>核心时频指标</h3>
+            <span class="flt-muted" id="fltKpiMeta"></span>
+          </div>
+          <div class="flt-kpi-grid" id="fltKpiGrid">
+            <div class="flt-kpi">
+              <div class="flt-kpi-label" id="fltKpiFcLabel" title="截止频率 (-3 dB) 或陷波中心频率">截止频率 (-3 dB)</div>
+              <div class="flt-kpi-val mono" id="fltKpiFc" title="截止频率">--</div>
+            </div>
+            <div class="flt-kpi">
+              <div class="flt-kpi-label" title="等效时间常数 τ = 1 / (2π·fc)">等效时间常数 τ</div>
+              <div class="flt-kpi-val mono" id="fltKpiTau" title="等效时间常数">--</div>
+            </div>
+            <div class="flt-kpi">
+              <div class="flt-kpi-label" title="单位阶跃响应从 10% 上升至 90% 的时间">10–90% 上升时间</div>
+              <div class="flt-kpi-val mono" id="fltKpiRise" title="10–90% 上升时间">--</div>
+            </div>
+            <div class="flt-kpi">
+              <div class="flt-kpi-label" title="建立至 12-bit 精度（1/2 LSB）所需时间">12-bit 建立时间</div>
+              <div class="flt-kpi-val mono" id="fltKpiSettle12" title="12-bit 建立时间">--</div>
+            </div>
+            <div class="flt-kpi">
+              <div class="flt-kpi-label" title="高频滚降斜率与 LC/CLC 谐振峰">滚降斜率 / 谐振峰</div>
+              <div class="flt-kpi-val mono" id="fltKpiSlope" title="滚降斜率 / 谐振峰">--</div>
+            </div>
+          </div>
+          <div id="fltPeakWarn" class="flt-alert-warn" hidden></div>
+        </section>
+
+        <section class="flt-card">
+          <div class="flt-card-head">
+            <h3>幅频波特图与阶跃响应</h3>
+            <span class="flt-chart-legend">
+              <i class="flt-dot-s1"></i>幅频 / Vout(t)
+              <i class="flt-dot-s2"></i>相位 (°)
+              <i class="flt-dot-s3"></i>τ / 稳态参考
+            </span>
+          </div>
+          <div class="flt-charts-grid">
+            <div class="flt-chart-sub">
+              <div class="flt-chart-subhead">幅频波特图（dB vs Hz）</div>
+              <div class="flt-svg-host" id="fltBodeChart" aria-label="幅频波特图"></div>
+            </div>
+            <div class="flt-chart-sub">
+              <div class="flt-chart-subhead">阶跃响应图（V vs t）</div>
+              <div class="flt-svg-host" id="fltStepChart" aria-label="阶跃响应图"></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="flt-card flt-bom-card">
+          <div class="flt-card-head">
+            <h3>E24 标准值推荐 BOM</h3>
+            <div class="flt-bom-actions">
+              <button type="button" class="btn btn-xs" id="btnFltApplyE24">应用 E24 标准值</button>
+              <button type="button" class="btn btn-xs btn-primary" id="btnFltCopyBom">复制 BOM 参数</button>
+            </div>
+          </div>
+          <div class="flt-bom-list" id="fltBomList"></div>
+        </section>
+
+        <section class="flt-card flt-sch-card" aria-label="电路原理图">
+          <div class="flt-card-head">
+            <h3>电路原理图（实时参数标注）</h3>
+            <span class="flt-muted" id="fltSchCaption">随当前拓扑与器件参数自动更新</span>
+          </div>
+          <div class="flt-sch-host" id="fltSchematicHost" aria-label="滤波器电路原理图"></div>
+        </section>
+      </section>
+    </div>
+  </div>
+
+  <!-- Tab 2: Port & ESD Protection Selector -->
+  <div id="fltViewEsd" class="flt-tab-wrap" hidden>
+    <div class="flt-context-bar" id="fltDetectedPortsBar">
+      <span class="flt-context-title">当前 PCB 识别到的外部接口：</span>
+      <div class="flt-detected-list" id="fltDetectedPortsList">
+        <span class="flt-muted">未同步 PCB 工程，可直接选择下方端口预设配置 ESD 防护方案。</span>
+      </div>
+    </div>
+
+    <div class="flt-workarea flt-esd-workarea">
+      <aside class="flt-left" aria-label="端口类型与防护参数">
+        <section class="flt-card">
+          <div class="flt-card-head">
+            <h3>端口类型预设</h3>
+          </div>
+          <div class="flt-preset-grid" id="fltPortPresetGrid" role="list" aria-label="端口预设列表"></div>
+        </section>
+
+        <section class="flt-card">
+          <div class="flt-card-head">
+            <h3>防护选型条件</h3>
+          </div>
+          <div class="flt-form">
+            <label class="flt-field" title="器件反向截止工作电压 V_RWM（应略高于信号最高工作电压）">
+              <span title="工作电压 V_RWM (V)">工作电压 V_RWM (V)</span>
+              <input type="number" id="fltEsdVoltage" value="5" step="0.1" min="1" max="60" />
+            </label>
+            <label class="flt-field" title="单线允许的最大寄生结电容 Cj（高速信号越小越好）">
+              <span title="寄生电容上限 (pF)">寄生电容上限 (pF)</span>
+              <input type="number" id="fltEsdCap" value="3" step="0.1" min="0.1" max="1000" />
+            </label>
+            <label class="flt-field" title="需要同时防护的信号通道数">
+              <span title="防护路数">防护路数</span>
+              <select id="fltEsdChannels">
+                <option value="1">1 路</option>
+                <option value="2" selected>2 路</option>
+                <option value="4">4 路</option>
+                <option value="6">6 路</option>
+                <option value="8">8 路</option>
+              </select>
+            </label>
+            <label class="flt-field" title="单向正向低钳位，双向支持正负压摆幅与差分接口">
+              <span title="极性方向">极性方向</span>
+              <select id="fltEsdBidir">
+                <option value="0" selected>单向（正向低钳位）</option>
+                <option value="1">双向（支持负压/差分）</option>
+              </select>
+            </label>
+            <label class="flt-field" title="IEC 61000-4-2 静电空气/接触放电防护等级">
+              <span title="ESD 等级 (kV)">ESD 等级 (kV)</span>
+              <select id="fltEsdLevel">
+                <option value="8">±8 kV（基础接触）</option>
+                <option value="15" selected>±15 kV（空气/IEC 四级）</option>
+                <option value="30">±30 kV（工业严苛）</option>
+              </select>
+            </label>
+            <label class="flt-field" title="优先筛选的封装尺寸">
+              <span title="首选封装">首选封装</span>
+              <select id="fltEsdPkg">
+                <option value="不限">不限</option>
+                <option value="DFN1006">DFN1006 (0402)</option>
+                <option value="SOD-323">SOD-323</option>
+                <option value="SOT-23-6" selected>SOT-23-6</option>
+                <option value="DFN2510">DFN2510 (直通 4 路)</option>
+                <option value="SMB">SMB (DO-214AA)</option>
+              </select>
+            </label>
+            <div class="flt-checks">
+              <label class="flt-check" title="在 TVS 与 MCU 引脚间串联限流/阻尼电阻"><input type="checkbox" id="chkFltSeriesR" /> 附加串联限流 / 阻尼电阻</label>
+              <label class="flt-check" title="在差分信号线上增加共模电感抑制电磁辐射"><input type="checkbox" id="chkFltCmc" checked /> 附加共模电感 (CMC)</label>
+            </div>
+          </div>
+        </section>
+
+        <section class="flt-card" aria-label="自定义 TVS/ESD 器件库">
+          <div class="flt-card-head">
+            <h3>自定义 TVS / ESD 型号</h3>
+          </div>
+          <div class="flt-form">
+            <div class="flt-esd-custom-grid">
+              <label class="flt-esd-custom-field flt-esd-custom-field-full">
+                <span>型号</span>
+                <input type="text" id="fltCustomEsdPart" placeholder="如 ESD5Z5V0" />
+              </label>
+              <label class="flt-esd-custom-field">
+                <span>V_RWM(V)</span>
+                <input type="number" id="fltCustomEsdVrwm" step="0.1" min="0.5" value="5" />
+              </label>
+              <label class="flt-esd-custom-field">
+                <span>Cj(pF)</span>
+                <input type="number" id="fltCustomEsdCj" step="0.1" min="0.05" value="0.5" />
+              </label>
+              <label class="flt-esd-custom-field">
+                <span>路数</span>
+                <input type="number" id="fltCustomEsdCh" step="1" min="1" max="16" value="2" />
+              </label>
+              <label class="flt-esd-custom-field">
+                <span>极性</span>
+                <select id="fltCustomEsdBidir">
+                  <option value="0">单向</option>
+                  <option value="1">双向</option>
+                </select>
+              </label>
+              <label class="flt-esd-custom-field">
+                <span>ESD(kV)</span>
+                <input type="number" id="fltCustomEsdKv" step="1" min="1" value="15" />
+              </label>
+              <label class="flt-esd-custom-field">
+                <span>封装</span>
+                <input type="text" id="fltCustomEsdPkg" value="DFN1006" />
+              </label>
+            </div>
+            <button type="button" class="btn btn-xs btn-primary" id="btnFltAddCustomEsd">+ 添加至选型评分</button>
+            <div id="fltCustomEsdList" class="flt-custom-esd-list"></div>
+          </div>
+        </section>
+      </aside>
+
+      <section class="flt-main flt-esd-main" aria-label="推荐防护器件与搜索关键词">
+        <section class="flt-card">
+          <div class="flt-card-head">
+            <h3>推荐防护器件方案</h3>
+            <span class="flt-muted" id="fltEsdSummaryTag"></span>
+          </div>
+          <div class="flt-rec-grid" id="fltEsdRecList"></div>
+        </section>
+
+        <section class="flt-card">
+          <div class="flt-card-head">
+            <h3>PCB 布局布线要点</h3>
+          </div>
+          <ul class="flt-tips-list" id="fltEsdTipsList"></ul>
+        </section>
+
+        <section class="flt-card flt-lc-bar" id="fltLcKeywordBar" aria-label="搜索关键词">
+          <div class="flt-card-head">
+            <h3>搜索关键词</h3>
+            <span class="flt-muted">点击标签切换组合，支持手动微调后一键复制</span>
+          </div>
+          <div class="flt-chip-row" id="fltLcChips" role="group" aria-label="搜索关键词标签"></div>
+          <div class="flt-lc-copy-row">
+            <input type="text" id="fltLcInput" class="mono" aria-label="搜索关键词预览" />
+            <button type="button" class="btn btn-primary" id="btnFltCopyLc">一键复制关键词</button>
+          </div>
+          <div class="flt-aux-row" id="fltAuxKeywords" hidden></div>
+        </section>
+      </section>
+    </div>
+  </div>
+
+  <!-- Custom Filter Preset Configuration Modal -->
+  <div id="fltCustomModal" class="flt-modal" role="dialog" aria-modal="true" aria-labelledby="fltCustomModalTitle" hidden>
+    <div class="flt-modal-backdrop" data-custom-close="1"></div>
+    <div class="flt-modal-dialog">
+      <div class="flt-modal-head">
+        <h3 id="fltCustomModalTitle">新增自定义滤波预设</h3>
+        <button type="button" class="btn btn-xs" id="btnFltCustomClose" data-custom-close="1" aria-label="关闭自定义配置窗口">✕</button>
+      </div>
+      <div class="flt-modal-shortcut">
+        <button type="button" class="btn btn-xs" id="btnFltCustomFromCurrent">从当前参数填入</button>
+        <span class="flt-muted">可将当前计算器中的拓扑与器件参数一键带入</span>
+      </div>
+      <form id="fltCustomForm" class="flt-form flt-modal-body" novalidate>
+        <div id="fltCustomError" class="flt-alert-warn" role="alert" hidden></div>
+
+        <label class="flt-field" for="fltCustomName">
+          <span>预设名称</span>
+          <input type="text" id="fltCustomName" maxlength="40" placeholder="例如：1 kHz 音频低通" aria-label="自定义预设名称" required />
+        </label>
+
+        <label class="flt-field" for="fltCustomTag">
+          <span>分类标签</span>
+          <input type="text" id="fltCustomTag" list="fltCustomTagList" maxlength="16" value="自定义" placeholder="选择或输入分类标签" aria-label="自定义预设分类标签" />
+        </label>
+        <datalist id="fltCustomTagList">
+          <option value="自定义"></option>
+          <option value="陷波"></option>
+          <option value="电源滤波"></option>
+          <option value="模拟采样"></option>
+          <option value="PWM 滤波"></option>
+          <option value="数字输入"></option>
+          <option value="高频去耦"></option>
+          <option value="自定义输入"></option>
+        </datalist>
+
+        <label class="flt-field" for="fltCustomDesc">
+          <span>备注说明</span>
+          <input type="text" id="fltCustomDesc" maxlength="80" placeholder="可选：用途或目标频率说明" aria-label="自定义预设备注说明" />
+        </label>
+
+        <label class="flt-field" for="fltCustomTopology">
+          <span>滤波拓扑</span>
+          <select id="fltCustomTopology" aria-label="自定义预设滤波拓扑"></select>
+        </label>
+
+        <div class="flt-field flt-custom-param-row" data-cparam="r1">
+          <label for="fltCustomR1Val" id="fltCustomR1Label">R1</label>
+          <div class="flt-unit-input">
+            <input type="number" id="fltCustomR1Val" step="any" min="0" aria-label="自定义 R1 数值" />
+            <select id="fltCustomR1Unit" aria-label="自定义 R1 单位">
+              <option value="1">Ω</option>
+              <option value="1000" selected>kΩ</option>
+              <option value="1000000">MΩ</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="flt-field flt-custom-param-row" data-cparam="c1">
+          <label for="fltCustomC1Val">C1</label>
+          <div class="flt-unit-input">
+            <input type="number" id="fltCustomC1Val" step="any" min="0" aria-label="自定义 C1 数值" />
+            <select id="fltCustomC1Unit" aria-label="自定义 C1 单位">
+              <option value="1e-12">pF</option>
+              <option value="1e-9" selected>nF</option>
+              <option value="1e-6">uF</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="flt-field flt-custom-param-row" data-cparam="r2" hidden>
+          <label for="fltCustomR2Val">R2</label>
+          <div class="flt-unit-input">
+            <input type="number" id="fltCustomR2Val" step="any" min="0" aria-label="自定义 R2 数值" />
+            <select id="fltCustomR2Unit" aria-label="自定义 R2 单位">
+              <option value="1">Ω</option>
+              <option value="1000" selected>kΩ</option>
+              <option value="1000000">MΩ</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="flt-field flt-custom-param-row" data-cparam="c2" hidden>
+          <label for="fltCustomC2Val">C2</label>
+          <div class="flt-unit-input">
+            <input type="number" id="fltCustomC2Val" step="any" min="0" aria-label="自定义 C2 数值" />
+            <select id="fltCustomC2Unit" aria-label="自定义 C2 单位">
+              <option value="1e-12">pF</option>
+              <option value="1e-9" selected>nF</option>
+              <option value="1e-6">uF</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="flt-field flt-custom-param-row" data-cparam="r3" hidden>
+          <label for="fltCustomR3Val">R3</label>
+          <div class="flt-unit-input">
+            <input type="number" id="fltCustomR3Val" step="any" min="0" aria-label="自定义 R3 数值" />
+            <select id="fltCustomR3Unit" aria-label="自定义 R3 单位">
+              <option value="1">Ω</option>
+              <option value="1000" selected>kΩ</option>
+              <option value="1000000">MΩ</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="flt-field flt-custom-param-row" data-cparam="c3" hidden>
+          <label for="fltCustomC3Val">C3</label>
+          <div class="flt-unit-input">
+            <input type="number" id="fltCustomC3Val" step="any" min="0" aria-label="自定义 C3 数值" />
+            <select id="fltCustomC3Unit" aria-label="自定义 C3 单位">
+              <option value="1e-12">pF</option>
+              <option value="1e-9" selected>nF</option>
+              <option value="1e-6">uF</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="flt-field flt-custom-param-row" data-cparam="l" hidden>
+          <label for="fltCustomLVal">电感 L</label>
+          <div class="flt-unit-input">
+            <input type="number" id="fltCustomLVal" step="any" min="0" aria-label="自定义 L 数值" />
+            <select id="fltCustomLUnit" aria-label="自定义 L 单位">
+              <option value="1e-9">nH</option>
+              <option value="1e-6" selected>uH</option>
+              <option value="1e-3">mH</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="flt-field flt-custom-param-row" data-cparam="rLoad" hidden>
+          <label for="fltCustomRLoadVal">负载 R_load</label>
+          <div class="flt-unit-input">
+            <input type="number" id="fltCustomRLoadVal" step="any" min="0" aria-label="自定义负载电阻数值" />
+            <select id="fltCustomRLoadUnit" aria-label="自定义负载电阻单位">
+              <option value="1" selected>Ω</option>
+              <option value="1000">kΩ</option>
+              <option value="1000000">MΩ</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="flt-modal-foot">
+          <button type="button" class="btn" id="btnFltCustomCancel" data-custom-close="1">取消</button>
+          <button type="submit" class="btn btn-primary" id="btnFltCustomSave">保存并应用</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</section>

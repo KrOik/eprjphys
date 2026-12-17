@@ -4,15 +4,15 @@ build-backend = "hatchling.build"
 
 [project]
 name = "eprjphys"
-version = "0.1.0"
-description = "Deterministic board-level electro-thermal and return-path pre-check kernel for JLC EDA Pro (.eprj3)"
+version = "0.4.0"
+description = "Deterministic board-level electro-thermal, PDN, GND return-path, impedance, topology, and layout pre-check kernel for JLC EDA Pro (.eprj3 / .epro2)"
 readme = "README.md"
-license = { text = "MIT" }
+license = { text = "AGPL-3.0-only" }
 requires-python = ">=3.11"
-keywords = ["eda", "pcb", "jlc-eda", "eprj3", "ir-drop", "thermal", "return-path"]
+keywords = ["eda", "pcb", "jlc-eda", "eprj3", "ir-drop", "thermal", "return-path", "pdn", "impedance", "topology", "esd", "drc"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
-    "License :: OSI Approved :: MIT License",
+    "Development Status :: 4 - Beta",
+    "License :: OSI Approved :: GNU Affero General Public License v3",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -25,6 +25,7 @@ dependencies = [
     "shapely>=2.0.0",
     "pyyaml>=6.0.1",
     "psutil>=6",
+    "pyamg>=5.1.0",
 ]
 
 [project.optional-dependencies]

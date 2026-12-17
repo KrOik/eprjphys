@@ -57,16 +57,27 @@
         }
       }
       if (Array.isArray(resp.intent.devices)) {
-        state.devicePowers = resp.intent.devices.map((d) => ({
-          refdes: String(d.refdes || ''),
-          dissipation_w: d.dissipation_w != null && Number.isFinite(Number(d.dissipation_w))
-            ? String(d.dissipation_w)
-            : '',
-          theta_ja_c_per_w: d.theta_ja_c_per_w != null && Number.isFinite(Number(d.theta_ja_c_per_w))
-            ? Number(d.theta_ja_c_per_w)
-            : null,
-          note: String(d.note || ''),
-        }));
+        state.devicePowers = resp.intent.devices.map((d) => {
+          const numOrNull = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+          const fp = Array.isArray(d.footprint_size_mm) && d.footprint_size_mm.length >= 2
+            ? [Number(d.footprint_size_mm[0]), Number(d.footprint_size_mm[1])]
+            : null;
+          return Object.assign({}, d, {
+            refdes: String(d.refdes || ''),
+            dissipation_w: d.dissipation_w != null && Number.isFinite(Number(d.dissipation_w))
+              ? String(d.dissipation_w)
+              : '',
+            theta_ja_c_per_w: numOrNull(d.theta_ja_c_per_w),
+            theta_jb_c_per_w: numOrNull(d.theta_jb_c_per_w),
+            theta_jc_c_per_w: numOrNull(d.theta_jc_c_per_w),
+            heatsink_rth_c_per_w: numOrNull(d.heatsink_rth_c_per_w),
+            tj_max_c: numOrNull(d.tj_max_c),
+            package_family: d.package_family != null ? String(d.package_family) : '',
+            layer: d.layer != null ? String(d.layer) : '',
+            footprint_size_mm: fp && fp.every(Number.isFinite) ? fp : null,
+            note: String(d.note || ''),
+          });
+        });
       }
     }
     const ar = resp.active_rail_roles;
@@ -197,15 +208,40 @@
       railsByNet.set(net, entry);
     }
     base.rails = Array.from(railsByNet.values());
+    if (Array.isArray(base.regulators)) {
+      base.regulators = base.regulators.map((reg) => {
+        if (!reg || typeof reg !== 'object') return reg;
+        const copy = Object.assign({}, reg);
+        const k = String(copy.kind || '').toLowerCase();
+        if (k === 'buck' || k === 'boost') copy.kind = 'switcher';
+        else if (!['source', 'ldo', 'switcher', 'isolated'].includes(k)) copy.kind = 'switcher';
+        return copy;
+      });
+    }
     base.devices = (state.devicePowers || [])
       .filter((d) => String(d.refdes || '').trim() && Number.isFinite(parseFloat(d.dissipation_w)) && parseFloat(d.dissipation_w) >= 0)
-      .map((d) => ({
-        refdes: String(d.refdes).trim(),
-        dissipation_w: parseFloat(d.dissipation_w),
-        theta_ja_c_per_w: d.theta_ja_c_per_w != null ? Number(d.theta_ja_c_per_w) : undefined,
-        confirmed: true,
-        note: String(d.note || '').trim(),
-      }));
+      .map((d) => {
+        const out = Object.assign({}, d, {
+          refdes: String(d.refdes).trim(),
+          dissipation_w: parseFloat(d.dissipation_w),
+          confirmed: true,
+          note: String(d.note || '').trim(),
+        });
+        for (const nk of ['theta_ja_c_per_w', 'theta_jb_c_per_w', 'theta_jc_c_per_w', 'heatsink_rth_c_per_w', 'tj_max_c']) {
+          if (out[nk] != null && out[nk] !== '' && Number.isFinite(Number(out[nk]))) out[nk] = Number(out[nk]);
+          else delete out[nk];
+        }
+        if (out.package_family && String(out.package_family).trim()) out.package_family = String(out.package_family).trim();
+        else delete out.package_family;
+        if (out.layer && String(out.layer).trim()) out.layer = String(out.layer).trim();
+        else delete out.layer;
+        if (Array.isArray(out.footprint_size_mm) && out.footprint_size_mm.length >= 2 && out.footprint_size_mm.every((x) => Number.isFinite(Number(x)) && Number(x) > 0)) {
+          out.footprint_size_mm = [Number(out.footprint_size_mm[0]), Number(out.footprint_size_mm[1])];
+        } else {
+          delete out.footprint_size_mm;
+        }
+        return out;
+      });
     return base;
   }
 
@@ -264,6 +300,9 @@
       invalidateBoardClientCache(state.geometryHash || state.boardToken);
       updateIntentToggleLabel();
       renderIntentDrawer();
+      if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
+        EpConfigBus.emitChange(['power_intent'], { source: 'intent_drawer' });
+      }
       const targetMsg = resp.saved_path ? ('已保存到 ' + resp.saved_path) : '已应用到当前工程内存缓存';
       showBanner('边界条件与 power-intent.yaml ' + targetMsg + '，后续检查将自动生效。', 'ok');
     } catch (err) {
@@ -394,15 +433,34 @@
       bodyEl.innerHTML = '<div class="field-label" style="padding:4px 0;white-space:normal;line-height:1.5;">暂无发热器件功耗配置。点「+ 添加器件」填写 MCU / DCDC / MOSFET 发热功耗 (W)，勾选「同时评估温升」即可参与热分析。</div>';
       return;
     }
-    bodyEl.innerHTML = devs.map((d, idx) =>
-      '<div class="dev-row">' +
-        '<input type="text" class="mini-txt dev-ref" data-idx="' + idx + '" value="' + escapeHtml(d.refdes) + '" placeholder="如 U1" title="器件位号 (RefDes)" />' +
-        '<input type="number" step="0.1" min="0" class="mini-num dev-watt" data-idx="' + idx + '" value="' + escapeHtml(d.dissipation_w) + '" placeholder="W" title="器件发热功耗 (Watts)" />' +
-        '<span class="unit-label">W</span>' +
-        '<input type="text" class="mini-note dev-note" data-idx="' + idx + '" value="' + escapeHtml(d.note) + '" placeholder="备注 (MCU/DCDC/MOS)" />' +
-        '<button type="button" class="btn btn-xs btn-ghost dev-del" data-idx="' + idx + '" title="移除该器件">×</button>' +
-      '</div>'
-    ).join('');
+    bodyEl.innerHTML = devs.map((d, idx) => {
+      const fpStr = Array.isArray(d.footprint_size_mm) && d.footprint_size_mm.length >= 2
+        ? (d.footprint_size_mm[0] + 'x' + d.footprint_size_mm[1])
+        : '';
+      return '<div class="dev-row-wrap" style="margin-bottom:4px;">' +
+        '<div class="dev-row">' +
+          '<input type="text" class="mini-txt dev-ref" data-idx="' + idx + '" value="' + escapeHtml(d.refdes) + '" placeholder="如 U1" title="器件位号 (RefDes)" />' +
+          '<input type="number" step="0.1" min="0" class="mini-num dev-watt" data-idx="' + idx + '" value="' + escapeHtml(d.dissipation_w) + '" placeholder="W" title="器件发热功耗 (Watts)" />' +
+          '<span class="unit-label">W</span>' +
+          '<input type="number" step="1" min="0" class="mini-num dev-theta" data-idx="' + idx + '" value="' + escapeHtml(d.theta_ja_c_per_w != null ? String(d.theta_ja_c_per_w) : '') + '" placeholder="θJA" title="热阻 θJA (°C/W，留空按封装估算)" />' +
+          '<span class="unit-label">°C/W</span>' +
+          '<input type="text" class="mini-note dev-note" data-idx="' + idx + '" value="' + escapeHtml(d.note) + '" placeholder="备注 (MCU/DCDC/MOS)" />' +
+          '<button type="button" class="btn btn-xs btn-ghost dev-del" data-idx="' + idx + '" title="移除该器件">×</button>' +
+        '</div>' +
+        '<details style="margin:2px 0 0 8px;font-size:var(--fs-meta);">' +
+          '<summary style="cursor:pointer;color:var(--text-secondary);">2R 热模型与封装参数（θJB / θJC / 散热片 / Tj_max / 封装）</summary>' +
+          '<div style="display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;padding:4px 0;">' +
+            '<label class="field-group"><span>θJB</span><input type="number" step="0.5" min="0" class="mini-num dev-2r-num" data-idx="' + idx + '" data-k="theta_jb_c_per_w" value="' + escapeHtml(d.theta_jb_c_per_w != null ? String(d.theta_jb_c_per_w) : '') + '" placeholder="°C/W" /></label>' +
+            '<label class="field-group"><span>θJC</span><input type="number" step="0.5" min="0" class="mini-num dev-2r-num" data-idx="' + idx + '" data-k="theta_jc_c_per_w" value="' + escapeHtml(d.theta_jc_c_per_w != null ? String(d.theta_jc_c_per_w) : '') + '" placeholder="°C/W" /></label>' +
+            '<label class="field-group"><span>散热片Rth</span><input type="number" step="0.5" min="0" class="mini-num dev-2r-num" data-idx="' + idx + '" data-k="heatsink_rth_c_per_w" value="' + escapeHtml(d.heatsink_rth_c_per_w != null ? String(d.heatsink_rth_c_per_w) : '') + '" placeholder="°C/W" /></label>' +
+            '<label class="field-group"><span>Tj_max</span><input type="number" step="5" min="25" max="200" class="mini-num dev-2r-num" data-idx="' + idx + '" data-k="tj_max_c" value="' + escapeHtml(d.tj_max_c != null ? String(d.tj_max_c) : '') + '" placeholder="°C" /></label>' +
+            '<label class="field-group"><span>封装族</span><input type="text" class="mini-txt dev-2r-txt" data-idx="' + idx + '" data-k="package_family" value="' + escapeHtml(d.package_family || '') + '" placeholder="QFN/SOIC" /></label>' +
+            '<label class="field-group"><span>所在层</span><input type="text" class="mini-txt dev-2r-txt" data-idx="' + idx + '" data-k="layer" value="' + escapeHtml(d.layer || '') + '" placeholder="Top/Bottom" /></label>' +
+            '<label class="field-group"><span>外形(mm)</span><input type="text" class="mini-txt dev-2r-fp" data-idx="' + idx + '" value="' + escapeHtml(fpStr) + '" placeholder="如 5x5" /></label>' +
+          '</div>' +
+        '</details>' +
+      '</div>';
+    }).join('');
 
     bodyEl.querySelectorAll('.dev-ref').forEach((inp) => {
       inp.addEventListener('change', () => {
@@ -422,11 +480,56 @@
         updateIntentToggleLabel();
       });
     });
+    bodyEl.querySelectorAll('.dev-theta').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const idx = Number(inp.getAttribute('data-idx'));
+        if (!state.devicePowers[idx]) return;
+        const raw = inp.value.trim();
+        const numVal = parseFloat(raw);
+        state.devicePowers[idx].theta_ja_c_per_w = (raw !== '' && Number.isFinite(numVal) && numVal > 0) ? numVal : null;
+        state.intentDirty = true;
+        updateIntentToggleLabel();
+      });
+    });
     bodyEl.querySelectorAll('.dev-note').forEach((inp) => {
       inp.addEventListener('change', () => {
         const idx = Number(inp.getAttribute('data-idx'));
         if (!state.devicePowers[idx]) return;
         state.devicePowers[idx].note = inp.value.trim();
+        state.intentDirty = true;
+        updateIntentToggleLabel();
+      });
+    });
+    bodyEl.querySelectorAll('.dev-2r-num').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const idx = Number(inp.getAttribute('data-idx'));
+        const k = inp.getAttribute('data-k');
+        if (!state.devicePowers[idx] || !k) return;
+        const raw = inp.value.trim();
+        const numVal = parseFloat(raw);
+        state.devicePowers[idx][k] = (raw !== '' && Number.isFinite(numVal) && numVal >= 0) ? numVal : null;
+        state.intentDirty = true;
+        updateIntentToggleLabel();
+      });
+    });
+    bodyEl.querySelectorAll('.dev-2r-txt').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const idx = Number(inp.getAttribute('data-idx'));
+        const k = inp.getAttribute('data-k');
+        if (!state.devicePowers[idx] || !k) return;
+        state.devicePowers[idx][k] = inp.value.trim();
+        state.intentDirty = true;
+        updateIntentToggleLabel();
+      });
+    });
+    bodyEl.querySelectorAll('.dev-2r-fp').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const idx = Number(inp.getAttribute('data-idx'));
+        if (!state.devicePowers[idx]) return;
+        const parts = inp.value.trim().split(/[xX×,\s]+/).map(Number);
+        state.devicePowers[idx].footprint_size_mm = (parts.length >= 2 && Number.isFinite(parts[0]) && parts[0] > 0 && Number.isFinite(parts[1]) && parts[1] > 0)
+          ? [parts[0], parts[1]]
+          : null;
         state.intentDirty = true;
         updateIntentToggleLabel();
       });
@@ -530,29 +633,35 @@
       );
     }
 
-    const kindMap = { ldo: 'LDO', switcher: '开关稳压', buck: 'Buck', boost: 'Boost' };
+    const kindMap = { source: '输入源', ldo: 'LDO', switcher: '开关稳压', isolated: '隔离电源' };
     let regTableHtml = '';
     if (regulators.length > 0) {
-      const regRows = regulators.map((r) => {
+      const regRows = regulators.map((r, idx) => {
         const ref = escapeHtml(r.refdes || '—');
-        const rawKind = String(r.kind || '').toLowerCase();
-        const kindLabel = escapeHtml(kindMap[rawKind] || (r.input_net ? (r.kind || '稳压器') : '电源输入'));
+        let rawKind = String(r.kind || 'switcher').toLowerCase();
+        if (rawKind === 'buck' || rawKind === 'boost' || !kindMap[rawKind]) rawKind = 'switcher';
         const pathLabel = r.input_net
           ? (escapeHtml(r.input_net) + ' → ' + escapeHtml(r.output_net || '—'))
           : ('输入源 → ' + escapeHtml(r.output_net || '—'));
-        const voltStr = r.voltage_v != null && Number.isFinite(Number(r.voltage_v))
-          ? Number(r.voltage_v).toFixed(2) + ' V'
-          : '—';
-        const effStr = r.efficiency_pct != null && Number.isFinite(Number(r.efficiency_pct))
-          ? Number(r.efficiency_pct).toFixed(0) + '%'
-          : (rawKind === 'ldo' ? '直通' : '—');
-        return '<tr><td>' + ref + '</td><td>' + kindLabel + '</td><td class="apt-mono">' + pathLabel +
-          '</td><td class="apt-num">' + escapeHtml(voltStr) + '</td><td class="apt-num">' + escapeHtml(effStr) + '</td></tr>';
+        const voltVal = r.voltage_v != null && Number.isFinite(Number(r.voltage_v))
+          ? String(r.voltage_v)
+          : '';
+        const effVal = r.efficiency_pct != null && Number.isFinite(Number(r.efficiency_pct))
+          ? String(r.efficiency_pct)
+          : '';
+        const kindOpts = [['source', '输入源'], ['ldo', 'LDO'], ['switcher', '开关稳压'], ['isolated', '隔离电源']]
+          .map(([k, lbl]) => '<option value="' + k + '"' + (rawKind === k ? ' selected' : '') + '>' + lbl + '</option>')
+          .join('');
+        return '<tr><td>' + ref + '</td>' +
+          '<td><select class="num-input apt-reg-in" style="width:76px;" data-apt-reg-i="' + idx + '" data-apt-reg-k="kind" aria-label="稳压器类型">' + kindOpts + '</select></td>' +
+          '<td class="apt-mono">' + pathLabel + '</td>' +
+          '<td class="apt-num"><input type="number" step="0.1" min="0" class="num-input apt-reg-in" style="width:62px;" data-apt-reg-i="' + idx + '" data-apt-reg-k="voltage_v" value="' + escapeHtml(voltVal) + '" placeholder="V" aria-label="输出电压 V" /></td>' +
+          '<td class="apt-num"><input type="number" step="1" min="0" max="100" class="num-input apt-reg-in" style="width:54px;" data-apt-reg-i="' + idx + '" data-apt-reg-k="efficiency_pct" value="' + escapeHtml(effVal) + '" placeholder="' + (rawKind === 'ldo' ? '直通' : '%') + '" aria-label="效率 %" /></td></tr>';
       }).join('');
       regTableHtml =
         '<div class="apt-block">' +
-          '<div class="apt-block-title">自动识别稳压级联</div>' +
-          '<table class="apt-table"><thead><tr><th>器件</th><th>类型</th><th>输入 → 输出</th><th class="apt-num">电压</th><th class="apt-num">效率</th></tr></thead>' +
+          '<div class="apt-block-title">自动识别稳压级联（可直接修改电压 / 效率）</div>' +
+          '<table class="apt-table"><thead><tr><th>器件</th><th>类型</th><th>输入 → 输出</th><th class="apt-num">电压 V</th><th class="apt-num">效率 %</th></tr></thead>' +
           '<tbody>' + regRows + '</tbody></table>' +
         '</div>';
     }
@@ -611,6 +720,26 @@
         (regTableHtml || flowTableHtml ? '<div class="apt-grid">' + regTableHtml + flowTableHtml + '</div>' : '') +
         provHtml +
       '</div>';
+
+    container.querySelectorAll('.apt-reg-in').forEach((el) => {
+      const handler = () => {
+        const idx = Number(el.getAttribute('data-apt-reg-i'));
+        const key = el.getAttribute('data-apt-reg-k');
+        if (!state.intentData || !Array.isArray(state.intentData.regulators) || !state.intentData.regulators[idx]) return;
+        const target = state.intentData.regulators[idx];
+        if (el.type === 'number') {
+          const raw = el.value.trim();
+          if (raw === '') delete target[key];
+          else if (Number.isFinite(Number(raw))) target[key] = Number(raw);
+        } else {
+          target[key] = el.value.trim();
+        }
+        state.intentDirty = true;
+        updateIntentToggleLabel();
+      };
+      el.addEventListener('change', handler);
+      el.addEventListener('input', handler);
+    });
   }
 
   function renderIntentDrawer() {

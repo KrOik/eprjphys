@@ -43,6 +43,17 @@
     <button id="btnStitchPlan" type="button" class="btn btn-primary btn-xs">预览四步方案</button>
     <button id="btnStitchApply" type="button" class="btn btn-amber btn-xs" disabled>一键 DRC 剪枝应用</button>
     <select id="stitchField" aria-label="缝合覆盖图层"><option value="">常规物理场</option></select>
+    <details id="stitchAdvDrawer" style="width:100%;margin-top:4px;font-size:var(--fs-meta);">
+      <summary style="cursor:pointer;color:var(--text-secondary);">高级缝合参数</summary>
+      <div style="display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding-top:4px;">
+        <label>上升沿 <input class="num-input" id="stitchRiseNs" type="number" min="0.01" step="0.05" placeholder="可选"> ns</label>
+        <label>网格像素 <input class="num-input" id="stitchPixelMm" type="number" min="0.05" max="5" step="0.05" placeholder="自动"> mm</label>
+        <label>回流范围 <select id="stitchScope" class="dx-select" aria-label="回流缝合范围"><option value="all_non_ground" selected>全部非地网络</option><option value="high_speed_only">仅高速网络</option></select></label>
+        <label>限定网络 <input class="num-input" id="stitchNets" type="text" style="width:110px;" placeholder="逗号分隔，留空全板" /></label>
+        <label>地网络 <input class="num-input" id="stitchGroundNets" type="text" style="width:96px;" placeholder="留空自动识别" /></label>
+        <label class="check-wrap"><input id="chkStitchPhysics" type="checkbox" checked /><span>含物理增益预估</span></label>
+      </div>
+    </details>
     <span class="adv-tip" id="stitchStatus" role="status">指定最高频率后按 λ/20 限制地缝合间距。</span>
   </div>
   <!-- Collapsible Advanced Options -->
@@ -78,6 +89,25 @@
       <span>过孔接触校准</span>
     </label>
     <span class="adv-tip">大电流/高热板建议勾选「同时评估温升」或「双向耦合精算」。</span>
+    <details id="phyAdvParamsDrawer" style="width:100%;margin-top:4px;font-size:var(--fs-meta);">
+      <summary style="cursor:pointer;color:var(--text-secondary);">高级求解参数</summary>
+      <div style="display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding-top:4px;">
+        <label class="field-group"><span>环境温度</span><input id="phyAdvAmbientTempC" class="num-input" type="number" step="1" min="-40" max="150" placeholder="规则默认" /><span>°C</span></label>
+        <label class="field-group"><span>热点数量</span><input id="phyAdvTopN" class="num-input" type="number" step="1" min="1" max="200" value="20" /></label>
+        <label class="field-group"><span>端口等效半径</span><input id="phyAdvPortRadiusMm" class="num-input" type="number" step="0.05" min="0.02" max="5" placeholder="自动" /><span>mm</span></label>
+        <label class="field-group"><span>热点精算网格</span><input id="phyAdvRoiDxMm" class="num-input" type="number" step="0.05" min="0.01" max="2" placeholder="自动" /><span>mm</span></label>
+        <label class="field-group"><span>全板电源轨上限</span><input id="phyAdvMaxRails" class="num-input" type="number" step="1" min="1" max="100" placeholder="24" /></label>
+        <span class="v-sep v-sep-sm" aria-hidden="true"></span>
+        <label class="field-group"><span>最小缝隙</span><input id="phyAdvMinGapMm" class="num-input" type="number" step="0.1" min="0.05" max="20" placeholder="0.5" /><span>mm</span></label>
+        <label class="field-group"><span>换层回流孔距</span><input id="phyAdvMaxViaDistMm" class="num-input" type="number" step="0.1" min="0.1" max="50" placeholder="2.5" /><span>mm</span></label>
+        <label class="field-group"><span>换层测距</span><select id="phyAdvTransitionMetric" class="dx-select" aria-label="换层回流测距方式"><option value="geodesic" selected>铜皮测地距离</option><option value="euclidean">直线距离</option></select></label>
+        <label class="check-wrap"><input id="phyAdvReqAllStripline" type="checkbox" /><span>带状线双侧参考</span></label>
+        <label class="check-wrap"><input id="phyAdvIncAllNonGndVias" type="checkbox" /><span>含全部非地过孔</span></label>
+        <label class="field-group"><span>回流场频率</span><input id="phyAdvFieldFreqHz" class="num-input" type="number" step="any" min="1000" placeholder="自动" /><span>Hz</span></label>
+        <label class="field-group"><span>场精算跨缝上限</span><input id="phyAdvMaxFieldCrossings" class="num-input" type="number" step="1" min="0" max="200" placeholder="自动" /></label>
+        <label class="field-group"><span>回流场网格</span><input id="phyAdvFieldDxMm" class="num-input" type="number" step="0.1" min="0.1" max="5" placeholder="自动" /><span>mm</span></label>
+      </div>
+    </details>
   </div>
 
   <!-- Collapsible Visual Boundary Condition & Power Intent Editor -->
@@ -187,6 +217,8 @@
         </span>
       </div>
     </div>
+
+    <div id="phySplitHandle" class="eds-splitter eds-splitter-v" title="拖动调整热图与列表高度（双击恢复默认）"></div>
 
     <div class="ws-phy-issues">
       <div class="pane-head pane-head-right">

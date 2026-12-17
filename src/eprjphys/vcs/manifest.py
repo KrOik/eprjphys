@@ -9,6 +9,8 @@ Inspired by FuseSoC, CadQuery/build123d constraints-as-code, and Woodpecker/GitH
 
 from __future__ import annotations
 
+import os
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
@@ -133,6 +135,12 @@ class GatesConfig:
     min_lane_pda_width_ui: float | None = None
     # Advisory by default; when set, apply the budget to non-waived rows.
     max_layout_findings: int | None = None
+    enable_padcheck: bool = True
+    max_padcheck_errors: int | None = 0
+    enable_dfm_precheck: bool = False
+    min_dfm_score: int | None = None
+    enable_3d_collision: bool = False
+    strict_3d_models: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -162,11 +170,17 @@ class GatesConfig:
             "max_temp_rise_c": self.max_temp_rise_c,
             "fail_on_parse_warnings": bool(self.fail_on_parse_warnings),
             "fail_on_expired_waivers": bool(self.fail_on_expired_waivers),
+            "required_stages": (
+                list(self.required_stages) if self.required_stages is not None else None
+            ),
+            "max_layout_findings": self.max_layout_findings,
+            "enable_padcheck": bool(self.enable_padcheck),
+            "max_padcheck_errors": self.max_padcheck_errors,
+            "enable_dfm_precheck": bool(self.enable_dfm_precheck),
+            "min_dfm_score": self.min_dfm_score,
+            "enable_3d_collision": bool(self.enable_3d_collision),
+            "strict_3d_models": bool(self.strict_3d_models),
         }
-        if self.max_layout_findings is not None:
-            out["max_layout_findings"] = self.max_layout_findings
-        if self.required_stages is not None:
-            out["required_stages"] = list(self.required_stages)
         return out
 
 
@@ -206,6 +220,10 @@ class ConstraintsConfig:
     forbidden_keepout_overlap: bool = True
     required_bom_fields: list[str] = field(default_factory=list)
     disallowed_dnp_nets: list[str] = field(default_factory=list)
+    design_json: str | None = None
+    placement_review: dict[str, Any] = field(default_factory=dict)
+    design_intent: dict[str, Any] = field(default_factory=dict)
+    dfm_rules: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -216,6 +234,10 @@ class ConstraintsConfig:
             "forbidden_keepout_overlap": bool(self.forbidden_keepout_overlap),
             "required_bom_fields": list(self.required_bom_fields),
             "disallowed_dnp_nets": list(self.disallowed_dnp_nets),
+            "design_json": self.design_json,
+            "placement_review": dict(self.placement_review),
+            "design_intent": dict(self.design_intent),
+            "dfm_rules": dict(self.dfm_rules),
         }
 
 
@@ -261,6 +283,8 @@ class ProjectManifest:
     gates: GatesConfig = field(default_factory=GatesConfig)
     constraints: ConstraintsConfig = field(default_factory=ConstraintsConfig)
     waivers: list[WaiverEntry] = field(default_factory=list)
+    rules: dict[str, Any] = field(default_factory=dict)
+    layout_limits: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -270,6 +294,8 @@ class ProjectManifest:
             "gates": self.gates.to_dict(),
             "constraints": self.constraints.to_dict(),
             "waivers": [w.to_dict() for w in self.waivers],
+            "rules": dict(self.rules),
+            "layout_limits": dict(self.layout_limits),
         }
 
 
@@ -528,6 +554,36 @@ def parse_manifest_dict(raw: Mapping[str, Any]) -> ProjectManifest:
             if g_map.get("required_stages") is not None
             else None
         ),
+        enable_padcheck=_as_bool(
+            g_map.get("enable_padcheck"),
+            default_gates.enable_padcheck,
+            "gates.enable_padcheck",
+        ),
+        max_padcheck_errors=(
+            _opt_int(g_map["max_padcheck_errors"], "gates.max_padcheck_errors")
+            if "max_padcheck_errors" in g_map
+            else default_gates.max_padcheck_errors
+        ),
+        enable_dfm_precheck=_as_bool(
+            g_map.get("enable_dfm_precheck"),
+            default_gates.enable_dfm_precheck,
+            "gates.enable_dfm_precheck",
+        ),
+        min_dfm_score=(
+            _opt_int(g_map["min_dfm_score"], "gates.min_dfm_score")
+            if "min_dfm_score" in g_map
+            else default_gates.min_dfm_score
+        ),
+        enable_3d_collision=_as_bool(
+            g_map.get("enable_3d_collision"),
+            default_gates.enable_3d_collision,
+            "gates.enable_3d_collision",
+        ),
+        strict_3d_models=_as_bool(
+            g_map.get("strict_3d_models"),
+            default_gates.strict_3d_models,
+            "gates.strict_3d_models",
+        ),
     )
 
     c_raw = raw.get("constraints")
@@ -579,6 +635,22 @@ def parse_manifest_dict(raw: Mapping[str, Any]) -> ProjectManifest:
         if iv is not None:
             min_vias[str(net_k)] = iv
 
+    design_json_raw = c_map.get("design_json")
+    if design_json_raw is None:
+        design_json: str | None = None
+    elif isinstance(design_json_raw, str):
+        design_json = design_json_raw.strip() or None
+    else:
+        raise ValueError("constraints.design_json must be a string or null.")
+
+    def _opt_mapping(key: str) -> dict[str, Any]:
+        val = c_map.get(key)
+        if val is None:
+            return {}
+        if not isinstance(val, Mapping):
+            raise ValueError(f"constraints.{key} must be a mapping.")
+        return {str(k): v for k, v in val.items()}
+
     constraints = ConstraintsConfig(
         board_size_max_mm=board_size,
         edge_clearance_mm=_opt_float(
@@ -597,6 +669,10 @@ def parse_manifest_dict(raw: Mapping[str, Any]) -> ProjectManifest:
         disallowed_dnp_nets=_as_str_list(
             c_map.get("disallowed_dnp_nets"), [], "constraints.disallowed_dnp_nets"
         ),
+        design_json=design_json,
+        placement_review=_opt_mapping("placement_review"),
+        design_intent=_opt_mapping("design_intent"),
+        dfm_rules=_opt_mapping("dfm_rules"),
     )
 
     waivers_raw = raw.get("waivers") or []
@@ -623,6 +699,22 @@ def parse_manifest_dict(raw: Mapping[str, Any]) -> ProjectManifest:
             )
         )
 
+    rules_raw = raw.get("rules")
+    if rules_raw is None:
+        rules: dict[str, Any] = {}
+    elif isinstance(rules_raw, Mapping):
+        rules = {str(k): v for k, v in rules_raw.items()}
+    else:
+        raise ValueError("Manifest section 'rules' must be a mapping.")
+
+    layout_limits_raw = raw.get("layout_limits")
+    if layout_limits_raw is None:
+        layout_limits: dict[str, Any] = {}
+    elif isinstance(layout_limits_raw, Mapping):
+        layout_limits = {str(k): v for k, v in layout_limits_raw.items()}
+    else:
+        raise ValueError("Manifest section 'layout_limits' must be a mapping.")
+
     return ProjectManifest(
         schema_version=schema_version,
         project=project,
@@ -630,6 +722,8 @@ def parse_manifest_dict(raw: Mapping[str, Any]) -> ProjectManifest:
         gates=gates,
         constraints=constraints,
         waivers=waivers,
+        rules=rules,
+        layout_limits=layout_limits,
     )
 
 
@@ -695,12 +789,18 @@ def validate_manifest(manifest: ProjectManifest) -> list[str]:
         ("gates.max_return_split_increase", manifest.gates.max_return_split_increase),
         ("gates.max_impedance_violations", manifest.gates.max_impedance_violations),
         ("gates.max_layout_findings", manifest.gates.max_layout_findings),
+        ("gates.max_padcheck_errors", manifest.gates.max_padcheck_errors),
         ("gates.max_temp_rise_c", manifest.gates.max_temp_rise_c),
         ("gates.min_lane_pda_height_mv", manifest.gates.min_lane_pda_height_mv),
     )
     for field_name, val in non_neg_gates:
         if val is not None and val < 0:
             errors.append(f"{field_name} must be >= 0 (got {val}).")
+
+    if manifest.gates.min_dfm_score is not None and not (0 <= manifest.gates.min_dfm_score <= 100):
+        errors.append(
+            f"gates.min_dfm_score must be between 0 and 100 (got {manifest.gates.min_dfm_score})."
+        )
 
     for name, value in manifest.gates.to_dict().items():
         if "_lane_" in name and value is not None and not isfinite(value):
@@ -750,6 +850,15 @@ def validate_manifest(manifest: ProjectManifest) -> list[str]:
         if not field_item.strip():
             errors.append(f"constraints.required_bom_fields[{idx}] must be non-empty.")
 
+    if (
+        manifest.constraints.design_json is not None
+        and not str(manifest.constraints.design_json).strip()
+    ):
+        errors.append("constraints.design_json must be a non-empty string or null.")
+    for map_field in ("placement_review", "design_intent", "dfm_rules"):
+        if not isinstance(getattr(manifest.constraints, map_field), Mapping):
+            errors.append(f"constraints.{map_field} must be a mapping.")
+
     for idx, waiver in enumerate(manifest.waivers):
         if not waiver.rule_id.strip():
             errors.append(f"waivers[{idx}].rule_id must be non-empty.")
@@ -765,7 +874,136 @@ def validate_manifest(manifest: ProjectManifest) -> list[str]:
                     f"waivers[{idx}].expires_on '{waiver.expires_on}' must be YYYY-MM-DD."
                 )
 
+    if not isinstance(manifest.rules, Mapping):
+        errors.append("rules must be a mapping.")
+    else:
+        for r_key, r_val in sorted(manifest.rules.items()):
+            if not str(r_key).strip():
+                errors.append("rules keys must be non-empty strings.")
+            elif isinstance(r_val, float) and not isfinite(r_val):
+                errors.append(f"rules.{r_key} must be finite.")
+
+    if not isinstance(manifest.layout_limits, Mapping):
+        errors.append("layout_limits must be a mapping.")
+    else:
+        for l_key, l_val in sorted(manifest.layout_limits.items()):
+            if not str(l_key).strip():
+                errors.append("layout_limits keys must be non-empty strings.")
+                continue
+            if l_val is None or isinstance(l_val, bool):
+                continue
+            if isinstance(l_val, (int, float)):
+                if not isfinite(float(l_val)) or float(l_val) < 0.0:
+                    errors.append(f"layout_limits.{l_key} must be a finite number >= 0.")
+            elif isinstance(l_val, Mapping):
+                if "enabled" in l_val and not isinstance(l_val["enabled"], bool):
+                    errors.append(f"layout_limits.{l_key}.enabled must be a boolean.")
+                if "value" in l_val and l_val["value"] is not None:
+                    v = l_val["value"]
+                    if (
+                        isinstance(v, bool)
+                        or not isinstance(v, (int, float))
+                        or not isfinite(float(v))
+                        or float(v) < 0.0
+                    ):
+                        errors.append(
+                            f"layout_limits.{l_key}.value must be a finite number >= 0 or null."
+                        )
+            else:
+                errors.append(
+                    f"layout_limits.{l_key} must be a number, boolean, or mapping."
+                )
+
     return errors
+
+
+def dump_manifest_yaml(manifest: ProjectManifest) -> str:
+    """Serialize a `ProjectManifest` to clean, round-trip-safe YAML."""
+    targets_doc: dict[str, dict[str, Any]] = {}
+    for t_name, t_cfg in manifest.targets.items():
+        targets_doc[str(t_name)] = {
+            "description": t_cfg.description,
+            "stages": list(t_cfg.stages),
+            "dx_mm": float(t_cfg.dx_mm),
+            "coupled": bool(t_cfg.coupled),
+            "include_return_path": bool(t_cfg.include_return_path),
+            "include_impedance": bool(t_cfg.include_impedance),
+            "write_visual_diff": bool(t_cfg.write_visual_diff),
+        }
+
+    doc: dict[str, Any] = {
+        "schema_version": manifest.schema_version,
+        "project": manifest.project.to_dict(),
+        "targets": targets_doc,
+        "gates": manifest.gates.to_dict(),
+        "constraints": manifest.constraints.to_dict(),
+        "waivers": [w.to_dict() for w in manifest.waivers],
+    }
+    if manifest.rules:
+        doc["rules"] = dict(manifest.rules)
+    if manifest.layout_limits:
+        doc["layout_limits"] = dict(manifest.layout_limits)
+
+    return yaml.safe_dump(
+        doc,
+        sort_keys=False,
+        allow_unicode=True,
+        default_flow_style=False,
+    )
+
+
+def save_manifest(
+    path: str | Path,
+    manifest: ProjectManifest,
+    *,
+    raw_yaml: str | None = None,
+) -> str:
+    """Validate and atomically save `eprjphys.yaml` to *path*.
+
+    When *raw_yaml* is supplied, it is parsed and validated strictly before being
+    written verbatim so user comments and formatting are preserved.
+    """
+    if raw_yaml is not None:
+        try:
+            loaded = yaml.safe_load(raw_yaml)
+        except yaml.YAMLError as exc:
+            raise ValueError(f"Invalid YAML: {exc}") from exc
+        if loaded is None or not isinstance(loaded, Mapping):
+            raise ValueError("Manifest root document must be a non-empty YAML mapping.")
+        parsed = parse_manifest_dict(loaded)
+        errors = validate_manifest(parsed)
+        if errors:
+            raise ValueError("; ".join(errors))
+        text = raw_yaml if raw_yaml.endswith("\n") else raw_yaml + "\n"
+    else:
+        errors = validate_manifest(manifest)
+        if errors:
+            raise ValueError("; ".join(errors))
+        text = dump_manifest_yaml(manifest)
+
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target)
+    except Exception:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+    return text
 
 
 def generate_starter_manifest(
@@ -1034,10 +1272,12 @@ __all__ = [
     "VALID_STAGES",
     "WaiverEntry",
     "default_manifest",
+    "dump_manifest_yaml",
     "generate_ci_workflow_templates",
     "generate_starter_manifest",
     "load_manifest",
     "normalize_stage_ref",
     "parse_manifest_dict",
+    "save_manifest",
     "validate_manifest",
 ]

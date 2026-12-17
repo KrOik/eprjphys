@@ -441,6 +441,38 @@ COMMANDS: tuple[CommandName, ...] = (
         (("ci", "run"),),
         ("eprjphys_ci_run",),
     ),
+    CommandName(
+        "gate",
+        "padcheck",
+        _BOTH,
+        "Run true-polygon pad, solder-mask dam, internal cutout, and body clearance checks.",
+    ),
+    CommandName(
+        "gate",
+        "dfm",
+        _BOTH,
+        "Run local copper DRC and JLCPCB DFM prechecks (D001-D014) "
+        "with pour-coverage verification.",
+    ),
+    CommandName(
+        "gate",
+        "collision",
+        _BOTH,
+        "Run local 3D component-body OBJ mesh collision and float/sink height checks.",
+    ),
+    CommandName(
+        "gate",
+        "assertions",
+        _BOTH,
+        "Verify declarative placement/routing intents (pcb.review) and electrical design intents.",
+    ),
+    CommandName(
+        "gate",
+        "electrical",
+        _BOTH,
+        "Run schematic ERC, schematic-to-PCB pin parity netcheck, "
+        "layout lint, and netlist audit bundle.",
+    ),
     # hallmark
     CommandName(
         "hallmark",

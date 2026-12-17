@@ -664,3 +664,82 @@ by `li-chuang-kai-fa-ban`:
 - License: GNU General Public License v3.0 (GPL-3.0)
 - Usage: Bundled unmodified as an example PCB dataset for onboarding demos, tutorials,
   and integration tests. No EprjPhys source code is derived from this hardware design.
+
+
+## Silkscreen Reference Vector Marks (Wikimedia Commons & Third-Party Trademarks)
+
+The 26 reference SVG symbols stored under `jlc-extension/assets/silkscreen_sources/`
+(and embedded in `jlc-extension/iframe/src/js/silkscreen_catalog.js`) were retrieved from
+Wikimedia Commons (each entry's exact source URL, description page, SHA-256 hash, and
+license hint are recorded in `jlc-extension/assets/silkscreen_sources/manifest.json`):
+
+- Regulatory, environmental, and safety symbols (CE, CCC, FCC, UKCA, PSE, EAC, WEEE,
+  RoHS, China RoHS EFUP-e/50, ISO 7000-1135 Recycling, IEC 60417-5134/5019/5172/5957,
+  ISO 7010 P010/W001/W004/W012/W017/M002) — retrieved from Wikimedia Commons (public
+  domain / statutory graphic symbols).
+- Certification and organization marks (UL Listed, UL Recognized Component, ISO Globe
+  Mark, OSHWA Open Source Hardware logo) — retrieved from Wikimedia Commons.
+
+**Trademark & Compliance Notice**:
+All third-party certification marks, regulatory marks, and organization logos (including
+UL, UR, ISO, OSHW, CE, FCC, CCC, UKCA, PSE, EAC, and others) remain the registered
+trademarks or statutory marks of their respective owners/authorities. EprjPhys is not
+affiliated with, endorsed by, or authorized by any of these organizations. These vector
+assets are provided solely as PCB silkscreen layout references; users are solely
+responsible for obtaining valid certification or written trademark authorization before
+placing any regulated or trademarked symbol on a manufactured product.
+
+---
+
+## easyeda/easyeda-eprj3-skill
+
+- **Upstream Repository**: https://github.com/easyeda/easyeda-eprj3-skill
+- **License**: MIT License
+- **Scope of Algorithm Adaptation in EprjPhys**: Algorithmic and rule-contract
+  adaptation for deterministic PCB/schematic verification implemented independently
+  in Python (standard library, NumPy, and Shapely), without bundling upstream
+  JavaScript source code, offline board generation recipes, or static component
+  template libraries:
+  - V4 `.eprj3` / `.epro2` container format integrity rules (`validate.js` ->
+    `src/eprjphys/adapters/jlc_format_audit.py`);
+  - True-polygon pad, solder-mask dam, internal cutout, and Layer 48 body clearance
+    checks (`padcheck.js` -> `src/eprjphys/solvers/padcheck_2d.py`);
+  - Local copper DRC and JLCPCB DFM precheck rules `D001–D014` with filled-pour
+    coverage verification (`drc.js` -> `src/eprjphys/solvers/copper_dfm.py`);
+  - Local 3D component-body OBJ mesh segmentation, BVH triangle intersection,
+    voxelized shared-volume estimation, and height/coverage audit (`audit3d.js` ->
+    `src/eprjphys/solvers/collision_3d.py`, `src/eprjphys/adapters/obj_mesh_loader.py`);
+  - Declarative placement/routing review (`pcb.review` `R001–R104`) and electrical
+    design intent (`intent.js` `I001–I008`) verification
+    (`src/eprjphys/solvers/declarative_assertions.py`,
+    `src/eprjphys/core/engineering_values.py`);
+  - Schematic ERC (`E001–E008`, `W001–W003`), schematic-to-PCB pin parity netcheck,
+    schematic layout readability lint (`L001–L010`), and `eprj3-netlist-audit/1`
+    audit bundle schema (`erc.js`, `netcheck.js`, `lint-layout.js`, `netlist.js` ->
+    `src/eprjphys/solvers/electrical_audit.py`);
+  - Headless `lceda-pro --owner` hidden session lifecycle and diagnostic patterns
+    (`cli.js`, `eda.js` -> `src/eprjphys/adapters/lceda_cli.py`).
+
+```text
+MIT License
+
+Copyright (c) 2026 easyeda-eprj3-skill contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

@@ -35,6 +35,7 @@ ROOT_FILES: frozenset[str] = frozenset(
         "LICENSE",
         "README.md",
         "THIRD_PARTY_NOTICES.md",
+        "netlify.toml",
         "pyproject.toml",
         "uv.lock",
     }
@@ -45,6 +46,7 @@ ROOT_DIRECTORIES: frozenset[str] = frozenset(
         ".github",
         "docs",
         "jlc-extension",
+        "scene",
         "scripts",
         "skills",
         "src",

@@ -172,11 +172,17 @@ def check_via_currents(
     ambient_temp_c: float = 25.0,
     warning_utilization: float = 0.8,
     overload_utilization: float = 1.0,
+    warn_utilization_ratio: float | None = None,
+    error_utilization_ratio: float | None = None,
     top_n: int = 10,
     internal_conservative: bool = False,
     derating_factor: float = _DEFAULT_BARREL_DERATING,
 ) -> ViaCheckReport:
     """Evaluate via barrel loading, temperature rise, and rank Top-N overloaded vias."""
+    if warn_utilization_ratio is not None:
+        warning_utilization = float(warn_utilization_ratio)
+    if error_utilization_ratio is not None:
+        overload_utilization = float(error_utilization_ratio)
     if target_temp_rise_c <= 0.0:
         raise ValueError("target_temp_rise_c must be positive.")
     if warning_utilization <= 0.0 or overload_utilization <= 0.0:

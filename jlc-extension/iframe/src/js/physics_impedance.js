@@ -31,12 +31,99 @@
     return { se, dp, raw: imp };
   }
 
-  const LOW_SPEED_NET_RE = /(?:^|[_-])(?:SWCLK|SWDIO|SWO|JTAG|TMS|TCK|TDI|TDO|RENUM|RENUMN|RST|NRST|RESET|LED|KEY|BTN|BOOT|I2C|SCL|SDA|UART|TXD|RXD)(?:$|[_-\d])/i;
+  const DEFAULT_LOW_SPEED_PATTERN = '(?:^|[_-])(?:SWCLK|SWDIO|SWO|JTAG|TMS|TCK|TDI|TDO|RENUM|RENUMN|RST|NRST|RESET|LED|KEY|BTN|BOOT|I2C|SCL|SDA|UART|TXD|RXD)(?:$|[_-\\d])';
+  const LOW_SPEED_NET_RE = new RegExp(DEFAULT_LOW_SPEED_PATTERN, 'i');
+
+  function getActiveLowSpeedRegex() {
+    const custom = state.lowSpeedNetFilter != null && String(state.lowSpeedNetFilter).trim()
+      ? String(state.lowSpeedNetFilter).trim()
+      : (typeof getActiveDesignRules === 'function' && getActiveDesignRules().lowSpeedNetPattern
+          ? String(getActiveDesignRules().lowSpeedNetPattern).trim()
+          : '');
+    if (custom) {
+      try {
+        return new RegExp(custom, 'i');
+      } catch (_e) {
+        return LOW_SPEED_NET_RE;
+      }
+    }
+    if (typeof EpOtaCatalogs !== 'undefined' && EpOtaCatalogs && typeof EpOtaCatalogs.getDomain === 'function') {
+      const np = EpOtaCatalogs.getDomain('net_patterns');
+      const extras = np && Array.isArray(np.debug_low_speed) ? np.debug_low_speed : [];
+      if (extras.length > 0) {
+        const parts = [DEFAULT_LOW_SPEED_PATTERN];
+        for (let i = 0; i < extras.length; i += 1) {
+          if (typeof extras[i] === 'string' && extras[i].trim()) {
+            parts.push('(?:' + extras[i].trim() + ')');
+          }
+        }
+        try {
+          return new RegExp(parts.join('|'), 'i');
+        } catch (_e2) {
+          return LOW_SPEED_NET_RE;
+        }
+      }
+    }
+    return LOW_SPEED_NET_RE;
+  }
 
   function isLowSpeedReferenceSe(r) {
     const net = String((r && r.net) || '').trim();
     if (!net) return false;
-    return LOW_SPEED_NET_RE.test(net);
+    return getActiveLowSpeedRegex().test(net);
+  }
+
+  async function handleRescanImpedance() {
+    if (!state.boardToken || state.impedanceRescanning) return;
+    const guard = await PerformanceGuard.confirmBeforeSolve({
+      taskLabel: '全板阻抗与差分对扫描',
+      triggerSource: 'manual',
+      onResume: () => handleRescanImpedance(),
+    });
+    if (!guard.allowed) return;
+    const endPerfTask = PerformanceGuard.beginPerfTask(guard);
+    state.impedanceRescanning = true;
+    const btn = $('btnRescanImpedance');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '重扫中…';
+    }
+    try {
+      const ruleOverrides = typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload() : {};
+      const payload = PerformanceGuard.applyPayload(
+        Object.assign({ board_token: state.boardToken, rule_overrides: ruleOverrides }, ruleOverrides),
+        guard
+      );
+      const data = await bridgeRequest(
+        '/api/v1/impedance',
+        'POST',
+        payload,
+        PerformanceGuard.mergeRequestOptions({ timeoutMs: 60000 }, guard)
+      );
+      if (!state.analysis) state.analysis = {};
+      state.analysis.impedance = data && data.impedance ? data.impedance : data;
+      updateImpedanceTabBadge();
+      if ($('rightBody') && state.activeRightTab === 'impedance') {
+        renderImpedanceTab($('rightBody'));
+      }
+      if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.track === 'function') {
+        EpTelemetry.track('extension.impedance_rescan', {});
+      }
+      showBanner(
+        '已完成独立阻抗与差分对重扫' + ((guard.performanceMode || (data && data.performance_mode)) ? '（性能模式 · 全量求解）' : '') + '。',
+        'ok'
+      );
+    } catch (err) {
+      showErrorBanner(err, '重扫阻抗失败');
+    } finally {
+      endPerfTask();
+      state.impedanceRescanning = false;
+      const b2 = $('btnRescanImpedance');
+      if (b2) {
+        b2.disabled = false;
+        b2.textContent = '重扫阻抗';
+      }
+    }
   }
 
   function impedanceRowPassed(r) {
@@ -95,20 +182,49 @@
 
   function renderImpedanceRows(body) {
     const chk = getImpedanceChecks();
+    const curLowSpeedPat = state.lowSpeedNetFilter != null
+      ? String(state.lowSpeedNetFilter)
+      : (typeof getActiveDesignRules === 'function' && getActiveDesignRules().lowSpeedNetPattern
+          ? String(getActiveDesignRules().lowSpeedNetPattern)
+          : '');
+    const toolbarHtml =
+      '<div class="list-meta-bar imp-toolbar">' +
+        '<button type="button" id="btnRescanImpedance" class="btn btn-xs btn-primary"' + (!state.boardToken || state.impedanceRescanning ? ' disabled' : '') + '>' +
+          (state.impedanceRescanning ? '重扫中…' : '重扫阻抗') +
+        '</button>' +
+        '<label class="field-group" title="匹配此正则的单端网络标记为低速参考线，不计入高速阻抗超标">' +
+          '<span class="field-label">低速参考筛选</span>' +
+          '<input id="impLowSpeedFilter" class="num-input mono" type="text" style="width:170px;" value="' + escapeHtml(curLowSpeedPat) + '" placeholder="默认 SWD/I2C/UART/RST..." />' +
+        '</label>' +
+      '</div>';
+    const bindImpToolbar = () => {
+      const btn = body.querySelector('#btnRescanImpedance');
+      if (btn) btn.addEventListener('click', handleRescanImpedance);
+      const inp = body.querySelector('#impLowSpeedFilter');
+      if (inp) {
+        inp.addEventListener('change', () => {
+          state.lowSpeedNetFilter = inp.value.trim();
+          updateImpedanceTabBadge();
+          renderImpedanceTab(body);
+        });
+      }
+    };
     if (!chk || (chk.se.length === 0 && chk.dp.length === 0)) {
       if (collectParseWarnings().some(isNetlistWarning) || isNetlistWarning(chk?.raw?.note)) {
-        body.innerHTML = '<div class="empty">当前 PCB 有较多走线未分配网络名，无法按名称识别这些走线中的高速线与差分对。' +
+        body.innerHTML = toolbarHtml + '<div class="empty">当前 PCB 有较多走线未分配网络名，无法按名称识别这些走线中的高速线与差分对。' +
           '请在嘉立创 EDA 执行「设计 → 从原理图更新 PCB」，或为目标走线指定网络名后再检查。' +
           '已命名的电源网络仍可检查压降与温升。</div>';
+        bindImpToolbar();
         return;
       }
       const note = chk && chk.raw && (chk.raw.note || chk.raw.message)
         ? '<div class="cell-sub">' + escapeHtml(chk.raw.note || chk.raw.message) + '</div>'
         : '';
-      body.innerHTML =
+      body.innerHTML = toolbarHtml +
         '<div class="empty">当前板卡未识别到需要做阻抗控制的高速单端网络或差分对' +
         '（网络名需包含 CLK / USB_DP/DM / *_P/_N 等高速或差分标识，并在叠层中提供介质参数）。' +
         note + '</div>';
+      bindImpToolbar();
       return;
     }
 
@@ -119,7 +235,7 @@
     const seHardFail = allSeRows.filter((r) => !impedanceRowPassed(r) && !isLowSpeedReferenceSe(r)).length;
     const dpFail = allDpRows.filter((r) => !impedanceRowPassed(r)).length;
     const hiddenImp = (allSeRows.length - seRows.length) + (allDpRows.length - dpRows.length);
-    const metaBar =
+    const metaBar = toolbarHtml +
       '<div class="list-meta-bar"><span>单端 ' + allSeRows.length + ' 项' + (seHardFail > 0 ? '（' + seHardFail + ' 项高速超标）' : '（高速项正常）') +
       ' · 差分对 ' + (allDpRows.length - dpFail) + '/' + allDpRows.length + ' 通过' +
       (hiddenImp > 0 ? ' · 已隐藏 ' + hiddenImp + ' 项通过项' : '') +
@@ -198,6 +314,7 @@
     body.innerHTML =
       metaBar + seHtml + dpHtml +
       '<div class="disclaimer">阻抗为二维闭式截面估算（微带线 / 带状线 / 共面波导），用于布线前快速预检；签核请使用专业 2D/3D 场求解器。</div>';
+    bindImpToolbar();
 
     const locateImpedanceRow = (kind, idx, targetId) => {
       const isDp = kind === 'dp';
@@ -265,6 +382,56 @@
     if (passVal === true) return EDS.VerdictBadge('pass', { label: '通过' });
     if (passVal === false) return EDS.VerdictBadge('fail', { label: '超标' });
     return EDS.VerdictBadge('skipped', { label: '未覆盖' });
+  }
+
+  function formatSiWarning(code) {
+    const raw = String(code || '').trim();
+    if (!raw) return '';
+    const mRes = /^assumed_series_resistance:([^=]+)=([0-9.eE+-]+)ohm$/i.exec(raw);
+    if (mRes) {
+      return '串联电阻 ' + mRes[1] + ' 缺少阻值，暂按 ' + mRes[2] + ' Ω 估算（可在参数栏「缺省串联电阻」覆写）';
+    }
+    const map = {
+      assumed_profile: '采用默认接口规范估算',
+      disconnected_segments: '存在未连通走线段',
+      local_reference_detour_estimate: '参考平面存在局部绕行估算',
+      increase_frequency_points: '建议增加频点数以提高精度',
+      emi_common_mode_conversion: '共模转换偏高（EMI 风险）',
+      differential_mode_distortion: '差模失真偏高',
+      no_impedance_target_or_traces: '缺少阻抗目标或走线数据',
+    };
+    return map[raw] || raw;
+  }
+
+  function formatSiSkippedReason(reason) {
+    const raw = String(reason || '').trim();
+    if (!raw) return '该通道暂不可计算';
+    const mMiss = /^Missing series resistance\s+(.+)$/i.exec(raw);
+    if (mMiss) return '串联电阻 ' + mMiss[1] + ' 缺少阻值';
+    const mNoSeg = /^No routed segments for\s+(.+)$/i.exec(raw);
+    if (mNoSeg) return '网络 ' + mNoSeg[1] + ' 未找到已布线段';
+    const mNoEnd = /^No routed endpoint on\s+(.+)$/i.exec(raw);
+    if (mNoEnd) return '网络 ' + mNoEnd[1] + ' 未找到有效走线端点';
+    const mNoPath = /^No through path on\s+(.+)$/i.exec(raw);
+    if (mNoPath) return '网络 ' + mNoPath[1] + ' 未找到贯通路径';
+    if (/Meshed signal nets require explicit path isolation/i.test(raw)) {
+      return '网状信号网络存在环路，需隔离单一路径后再评估';
+    }
+    if (/Signal via has no mapped copper span/i.test(raw)) {
+      return '信号过孔缺少有效铜层跨度映射';
+    }
+    return raw;
+  }
+
+  function renderSiWarningsBlock(warnings, esc) {
+    const list = Array.isArray(warnings) ? warnings.filter(Boolean) : [];
+    if (!list.length) return '';
+    const hasAssumedRes = list.some((w) => /^assumed_series_resistance:/i.test(String(w)));
+    const lines = list.map((w) => esc(formatSiWarning(w)));
+    if (hasAssumedRes) {
+      return '<div class="si-warn-strip"><span class="badge warn">含默认阻值估算</span><span>' + lines.join(' · ') + '</span></div>';
+    }
+    return '<div class="cell-sub">' + lines.join(' · ') + '</div>';
   }
 
   function renderChannelLane(l, plot, esc, num) {
@@ -412,20 +579,98 @@
       );
     }
 
-    const profileName = l.profile && l.profile.name ? l.profile.name : '';
+    const profileLabels = {
+      generic: '通用规范',
+      default: '默认规范',
+      usb2: 'USB 2.0',
+      usb_hs: 'USB 2.0 高速',
+      usb_fs: 'USB 2.0 全速',
+      usb3: 'USB 3.x',
+      pcie: 'PCIe',
+      eth: '以太网',
+      rgmii: 'RGMII',
+      miipi: 'MIPI',
+      mipi: 'MIPI',
+      hdmi: 'HDMI',
+      ddr: 'DDR',
+      spi: 'SPI',
+      qspi: 'QSPI',
+      i2c: 'I2C',
+      uart: 'UART',
+      swd: 'SWD 调试',
+      jtag: 'JTAG 调试',
+    };
+    const rawProfileName = l.profile && l.profile.name ? String(l.profile.name).trim() : '';
+    const profileLabel = rawProfileName
+      ? (profileLabels[rawProfileName.toLowerCase()] || rawProfileName)
+      : '';
     const warnings = Array.isArray(l.warnings) ? l.warnings : [];
+    const hasAssumedRes = warnings.some((w) => /^assumed_series_resistance:/i.test(String(w)));
     return '<div class="si-lane-card">' +
-      '<div class="si-lane-head">' +
+      '<div class="si-lane-head" style="display:flex;align-items:center;flex-wrap:wrap;gap:var(--sp-2);">' +
         '<span class="si-lane-title">' + esc((l.nets || []).join(' / ')) + '</span>' +
         laneVerdictBadge(l.verdict) +
-        (profileName ? '<span class="si-lane-profile">' + esc(profileName) + '</span>' : '') +
+        (hasAssumedRes ? '<span class="badge warn" title="串联电阻缺少阻值，已按默认串联电阻估算">含默认串联阻值</span>' : '') +
+        (profileLabel ? '<span class="badge info si-lane-profile" title="' + esc(rawProfileName) + '">规范：' + esc(profileLabel) + '</span>' : '') +
       '</div>' +
       kpiHtml +
       eqSummaryHtml +
       mixedHtml +
-      (warnings.length ? '<div class="cell-sub">' + esc(warnings.join(' · ')) + '</div>' : '') +
+      renderSiWarningsBlock(warnings, esc) +
       '<div class="si-charts-grid">' + tdrChart + eyeChart + '</div>' +
     '</div>';
+  }
+
+  const CHANNEL_PROFILE_OPTIONS = [
+    ['', '自动识别'],
+    ['generic', '通用 NRZ (generic)'],
+    ['pcie4', 'PCIe 4.0 (16 Gbps)'],
+    ['pcie3', 'PCIe 3.0 (8 Gbps)'],
+    ['pcie2', 'PCIe 2.0 (5 Gbps)'],
+    ['pcie1', 'PCIe 1.0 (2.5 Gbps)'],
+    ['usb32gen2', 'USB 3.2 Gen 2 (10 Gbps)'],
+    ['usb32gen1', 'USB 3.2 Gen 1 (5 Gbps)'],
+    ['usb2hs', 'USB 2.0 HS (480 Mbps)'],
+    ['10gbasekr', '10GBASE-KR (10.3 Gbps)'],
+    ['sgmii', 'SGMII (1.25 Gbps)'],
+    ['rgmii', 'RGMII 2.0 (250 Mbps)'],
+    ['1000baset', '1000BASE-T'],
+    ['hdmi20', 'HDMI 2.0 (6 Gbps)'],
+    ['hdmi14', 'HDMI 1.4 (3.4 Gbps)'],
+    ['mipidphy', 'MIPI D-PHY (2.5 Gbps)'],
+    ['lvds', 'LVDS (1 Gbps)'],
+    ['ddr4addr', 'DDR4 Addr/Cmd'],
+    ['ddr4dq', 'DDR4 DQ (3.2 Gbps)'],
+    ['ddr3addr', 'DDR3 Addr/Cmd'],
+    ['ddr3dq', 'DDR3 DQ (1.6 Gbps)'],
+    ['qspi', 'QSPI (100 Mbps)'],
+    ['sdio', 'SDIO SDR104'],
+  ];
+
+  function getChannelProfileOptions() {
+    const merged = CHANNEL_PROFILE_OPTIONS.map((pair) => [pair[0], pair[1]]);
+    if (typeof EpOtaCatalogs === 'undefined' || !EpOtaCatalogs || typeof EpOtaCatalogs.getDomain !== 'function') {
+      return merged;
+    }
+    const otaProfiles = EpOtaCatalogs.getDomain('channel_profiles');
+    if (!Array.isArray(otaProfiles) || otaProfiles.length === 0) return merged;
+    const idxByVal = new Map();
+    for (let i = 0; i < merged.length; i += 1) {
+      idxByVal.set(merged[i][0], i);
+    }
+    for (let i = 0; i < otaProfiles.length; i += 1) {
+      const item = otaProfiles[i];
+      const val = Array.isArray(item) ? String(item[0] || '').trim() : String((item && (item.value || item.name)) || '').trim();
+      const lbl = Array.isArray(item) ? String(item[1] || '').trim() : String((item && (item.label || item.standard)) || '').trim();
+      if (!val || !lbl) continue;
+      if (idxByVal.has(val)) {
+        merged[idxByVal.get(val)] = [val, lbl];
+      } else {
+        idxByVal.set(val, merged.length);
+        merged.push([val, lbl]);
+      }
+    }
+    return merged;
   }
 
   function mountBoardStudies(host, selected) {
@@ -442,19 +687,93 @@
       xtalk:'邻线串扰',pdntarget:'去耦与目标阻抗',netlist:'下载 S 参数与 SPICE'};
     const esc = value => escapeHtml(String(value));
     const num = value => fmtNum(value,2);
+    const profileOptsHtml = getChannelProfileOptions().map(([v, t]) => '<option value="' + esc(v) + '">' + esc(t) + '</option>').join('');
     panel.innerHTML = '<summary>信道与制板检查 <span class="badge info">准备度待查</span></summary>'+
       '<div class="si-actions"><label>网络 <select class="si-net-picker"><option value="">全部受控线</option>'+
       groups.map((g,i)=>'<option value="'+i+'">'+esc(g.join(' / '))+'</option>').join('')+'</select></label>'+
       Object.entries(labels).map(([key,t])=>'<button type="button" class="btn btn-xs" data-study="'+key+'">'+t+'</button>').join('')+
       '</div>'+
+      // Study 1: readiness parameter bar
+      '<div class="si-study-bar" data-study-bar="readiness" style="display:none;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:6px 0;font-size:var(--fs-meta);">'+
+        '<label class="field-group"><span>检查类别</span><select data-rd="category" class="dx-select"><option value="all" selected>全部类别</option><option value="power">电源与负载</option><option value="stackup">叠层介质</option><option value="capacitor">去耦电容</option><option value="signal">高速接口</option></select></label>'+
+        '<button type="button" class="btn btn-xs btn-primary" data-bar-run="readiness">重新评估</button>'+
+      '</div>'+
+      // Study 2: fabband parameter bar
+      '<div class="si-study-bar" data-study-bar="fabband" style="display:none;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:6px 0;font-size:var(--fs-meta);">'+
+        '<label class="field-group"><span>介质厚±%</span><input type="number" class="num-input" style="width:52px;" data-fb="h_pct" placeholder="10" min="0" max="50" step="1"/></label>'+
+        '<label class="field-group"><span>εr±%</span><input type="number" class="num-input" style="width:52px;" data-fb="er_pct" placeholder="5" min="0" max="50" step="1"/></label>'+
+        '<label class="field-group"><span>铜厚±%</span><input type="number" class="num-input" style="width:52px;" data-fb="t_pct" placeholder="10" min="0" max="50" step="1"/></label>'+
+        '<label class="field-group"><span>线宽±%</span><input type="number" class="num-input" style="width:52px;" data-fb="width_pct" placeholder="10" min="0" max="50" step="1"/></label>'+
+        '<label class="field-group"><span>求解器</span><select data-fb="solver" class="dx-select"><option value="auto" selected>自动</option><option value="closed_form">闭式</option><option value="bem">边界元</option><option value="fdm">有限差分</option></select></label>'+
+        '<label class="field-group"><span>截面场引擎</span><select data-fb="field_backend" class="dx-select"><option value="auto" selected>自动</option><option value="bem">BEM</option><option value="fdm">FDM</option></select></label>'+
+        '<label class="field-group"><span>分辨率</span><input type="number" class="num-input" style="width:50px;" data-fb="field_resolution" value="6" min="2" max="24" step="1"/></label>'+
+        '<label class="field-group"><span>叠层预设</span><input type="text" class="num-input" style="width:92px;" data-fb="stackup_preset" placeholder="默认叠层"/></label>'+
+        '<label class="check-wrap"><input type="checkbox" data-fb="include_soldermask" checked/><span>计入阻焊</span></label>'+
+        '<button type="button" class="btn btn-xs btn-primary" data-bar-run="fabband">重算公差带</button>'+
+      '</div>'+
+      // Study 3: channel parameter bar (existing eqBar + profile + collapsible profile_overrides)
       '<div class="si-eq-bar" aria-label="接收机均衡与抖动设置">'+
+        '<label class="si-eq-field">接口规范 <select data-ch="profile">'+profileOptsHtml+'</select></label>'+
         '<label class="si-eq-field">均衡 <select data-eq="equalization"><option value="auto" selected>自动 CTLE + DFE</option><option value="off">关闭均衡</option></select></label>'+
         '<label class="si-eq-field">CTLE 上限 (dB) <input type="number" class="si-eq-num" data-eq="ctle_max_db" value="6" min="0" max="24" step="1"/></label>'+
         '<label class="si-eq-field">DFE 抽头 <input type="number" class="si-eq-num" data-eq="dfe_taps" value="3" min="0" max="8" step="1"/></label>'+
         '<label class="si-eq-field">RJ (ps) <input type="number" class="si-eq-num si-eq-opt" data-eq="rj_ps" min="0" step="0.5" placeholder="沿用规范"/></label>'+
         '<label class="si-eq-field">DJ (ps) <input type="number" class="si-eq-num si-eq-opt" data-eq="dj_ps" min="0" step="0.5" placeholder="沿用规范"/></label>'+
         '<label class="si-eq-field">目标误码率 <select data-eq="eye_ber"><option value="1e-12" selected>1e-12</option><option value="1e-9">1e-9</option><option value="1e-6">1e-6</option></select></label>'+
-        '<button type="button" class="btn btn-xs" data-eq-run="1">重算眼图</button>'+
+        '<button type="button" class="btn btn-xs btn-primary" data-eq-run="1">重算眼图</button>'+
+        '<details style="width:100%;margin-top:4px;font-size:var(--fs-meta);">'+
+          '<summary style="cursor:pointer;color:var(--text-secondary);">高级规范覆写与粗糙度</summary>'+
+          '<div style="display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding-top:4px;">'+
+            '<label class="field-group"><span>速率(Gbps)</span><input type="number" class="num-input" style="width:60px;" data-po="rate_gbps" step="0.1" min="0.01" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>上升沿(ps)</span><input type="number" class="num-input" style="width:60px;" data-po="rise_ps" step="1" min="1" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>摆幅(mV)</span><input type="number" class="num-input" style="width:60px;" data-po="swing_mv" step="10" min="1" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>Tx(Ω)</span><input type="number" class="num-input" style="width:54px;" data-po="tx_ohm" step="1" min="1" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>Rx(Ω)</span><input type="number" class="num-input" style="width:54px;" data-po="rx_ohm" step="1" min="1" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>Rx(pF)</span><input type="number" class="num-input" style="width:54px;" data-po="rx_pf" step="0.05" min="0" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>最大插损(dB)</span><input type="number" class="num-input" style="width:56px;" data-po="max_loss_db" step="0.5" min="0" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>最小回损(dB)</span><input type="number" class="num-input" style="width:56px;" data-po="min_return_db" step="0.5" min="0" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>最小眼高(mV)</span><input type="number" class="num-input" style="width:56px;" data-po="min_eye_mv" step="5" min="0" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>最小眼宽(UI)</span><input type="number" class="num-input" style="width:56px;" data-po="min_eye_ui" step="0.05" min="0" max="1" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>最大偏斜(ps)</span><input type="number" class="num-input" style="width:56px;" data-po="max_skew_ps" step="1" min="0" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>DFE 限幅</span><input type="number" class="num-input" style="width:56px;" data-po="dfe_limit" step="0.05" min="0" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>Scd21 上限(dB)</span><input type="number" class="num-input" style="width:58px;" data-po="max_scd21_db" step="1" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>Sdc21 上限(dB)</span><input type="number" class="num-input" style="width:58px;" data-po="max_sdc21_db" step="1" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>频点数</span><input type="number" class="num-input" style="width:62px;" data-ch="n_freqs" step="1" min="33" max="4097" placeholder="自动"/></label>'+
+            '<label class="field-group" title="串联电阻缺少 BOM 阻值时的默认估算值 (Ω)"><span>缺省串联电阻(Ω)</span><input type="number" class="num-input" style="width:56px;" data-ch="default_series_resistance_ohm" step="1" min="0" placeholder="22"/></label>'+
+            '<label class="field-group"><span>铜箔粗糙度</span><select data-ch="roughness" class="dx-select"><option value="hvlp" selected>HVLP</option><option value="rtf">RTF</option><option value="std">标准 ED</option><option value="smooth">理想光滑</option></select></label>'+
+          '</div>'+
+        '</details>'+
+      '</div>'+
+      // Study 4: xtalk parameter bar
+      '<div class="si-study-bar" data-study-bar="xtalk" style="display:none;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:6px 0;font-size:var(--fs-meta);">'+
+        '<label class="field-group"><span>上升沿(ps)</span><input type="number" class="num-input" style="width:64px;" data-xt="rise_time_ps" step="10" min="1" placeholder="自动"/></label>'+
+        '<label class="field-group"><span>最大间距(mm)</span><input type="number" class="num-input" style="width:60px;" data-xt="max_spacing_mm" step="0.1" min="0.05" placeholder="自动"/></label>'+
+        '<label class="field-group"><span>最小并行长(mm)</span><input type="number" class="num-input" style="width:60px;" data-xt="min_overlap_mm" step="0.5" min="0.1" placeholder="自动"/></label>'+
+        '<label class="field-group"><span>干扰摆幅(V)</span><input type="number" class="num-input" style="width:58px;" data-xt="v_aggressor_v" step="0.1" min="0.1" placeholder="3.3"/></label>'+
+        '<label class="field-group"><span>求解器</span><select data-xt="solver" class="dx-select"><option value="auto" selected>自动</option><option value="closed_form">闭式</option><option value="bem">BEM</option><option value="fdm">FDM</option></select></label>'+
+        '<button type="button" class="btn btn-xs btn-primary" data-bar-run="xtalk">重算串扰</button>'+
+      '</div>'+
+      // Study 5: pdntarget parameter bar
+      '<div class="si-study-bar" data-study-bar="pdntarget" style="display:none;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:6px 0;font-size:var(--fs-meta);">'+
+        '<label class="field-group"><span>纹波容差(%)</span><input type="number" class="num-input" style="width:54px;" data-pdn="ripple_pct" step="0.5" min="0.1" max="20" placeholder="5"/></label>'+
+        '<label class="field-group"><span>阶跃电流(A)</span><input type="number" class="num-input" style="width:58px;" data-pdn="step_current_a" step="0.1" min="0.01" placeholder="自动"/></label>'+
+        '<label class="field-group"><span>上升沿(ns)</span><input type="number" class="num-input" style="width:58px;" data-pdn="rise_time_ns" step="0.5" min="0.1" placeholder="自动"/></label>'+
+        '<label class="field-group"><span>起始频率(Hz)</span><input type="number" class="num-input" style="width:76px;" data-pdn="f_min_hz" step="any" min="1" placeholder="10000"/></label>'+
+        '<label class="field-group"><span>终止频率(Hz)</span><input type="number" class="num-input" style="width:84px;" data-pdn="f_max_hz" step="any" min="1000" placeholder="100000000"/></label>'+
+        '<label class="field-group"><span>VRM 内阻(mΩ)</span><input type="number" class="num-input" style="width:58px;" data-pdn="vrm_r_mohm" step="0.5" min="0" placeholder="默认"/></label>'+
+        '<label class="field-group"><span>VRM 电感(nH)</span><input type="number" class="num-input" style="width:58px;" data-pdn="vrm_l_nh" step="0.5" min="0" placeholder="默认"/></label>'+
+        '<label class="field-group"><span>封装回路(nH)</span><input type="number" class="num-input" style="width:58px;" data-pdn="bga_loop_nh" step="0.1" min="0" placeholder="默认"/></label>'+
+        '<label class="field-group"><span>自定义掩码</span><input type="text" class="num-input mono" style="width:110px;" data-pdn="mask" placeholder="[[1e5,0.05]]"/></label>'+
+        '<button type="button" class="btn btn-xs btn-primary" data-bar-run="pdntarget">重算目标阻抗</button>'+
+      '</div>'+
+      // Study 6: netlist parameter bar
+      '<div class="si-study-bar" data-study-bar="netlist" style="display:none;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:6px 0;font-size:var(--fs-meta);">'+
+        '<label class="field-group"><span>参考阻抗 Z0(Ω)</span><input type="number" class="num-input" style="width:56px;" data-nl="z0_ohm" step="1" min="1" placeholder="50"/></label>'+
+        '<label class="field-group"><span>最高频率(Hz)</span><input type="number" class="num-input" style="width:88px;" data-nl="f_max_hz" step="any" min="1e6" placeholder="自动"/></label>'+
+        '<label class="field-group"><span>拟合容差(dB)</span><input type="number" class="num-input" style="width:56px;" data-nl="fidelity_budget_db" step="0.1" min="0.01" placeholder="默认"/></label>'+
+        '<label class="field-group"><span>拟合极点数</span><input type="number" class="num-input" style="width:56px;" data-nl="poles" step="1" min="2" max="64" placeholder="自动"/></label>'+
+        '<label class="field-group" title="串联电阻缺少 BOM 阻值时的默认估算值 (Ω)"><span>缺省串联电阻(Ω)</span><input type="number" class="num-input" style="width:56px;" data-nl="default_series_resistance_ohm" step="1" min="0" placeholder="22"/></label>'+
+        '<button type="button" class="btn btn-xs btn-primary" data-bar-run="netlist">导出网表包</button>'+
       '</div>'+
       '<div class="si-results" aria-live="polite"></div>';
     host.prepend(panel);
@@ -479,6 +798,21 @@
       const cfg = {
         equalization: eqModeSel.value === 'off' ? 'off' : 'auto',
       };
+      const profSel = eqBar.querySelector('[data-ch="profile"]');
+      if (profSel && profSel.value) cfg.profile = profSel.value;
+      const nFreqs = firstFinite(eqBar.querySelector('[data-ch="n_freqs"]')?.value);
+      if (nFreqs != null && nFreqs >= 33) cfg.points = Math.round(nFreqs);
+      const defRes = firstFinite(eqBar.querySelector('[data-ch="default_series_resistance_ohm"]')?.value);
+      if (defRes != null && defRes >= 0) cfg.default_series_resistance_ohm = defRes;
+      const roughSel = eqBar.querySelector('[data-ch="roughness"]');
+      if (roughSel && roughSel.value) cfg.roughness = roughSel.value;
+      const po = {};
+      eqBar.querySelectorAll('[data-po]').forEach((inp) => {
+        if (!inp || !inp.dataset || !inp.dataset.po) return;
+        const v = firstFinite(inp.value);
+        if (v != null) po[inp.dataset.po] = v;
+      });
+      if (Object.keys(po).length > 0) cfg.profile_overrides = po;
       const ctle = firstFinite(ctleInput.value);
       if (ctle != null) cfg.ctle_max_db = Math.max(0, Math.min(24, ctle));
       const dfe = firstFinite(dfeInput.value);
@@ -491,6 +825,83 @@
       if (ber != null && ber > 0 && ber < 0.5) cfg.eye_ber = ber;
       return cfg;
     };
+    const readStudyBarConfig = (action) => {
+      const bar = panel.querySelector('[data-study-bar="' + action + '"]');
+      if (!bar) return {};
+      const out = {};
+      if (action === 'readiness') {
+        const cat = bar.querySelector('[data-rd="category"]')?.value;
+        if (cat) out.category = cat;
+      } else if (action === 'fabband') {
+        out.fields = true;
+        const proc = {};
+        for (const k of ['h_pct', 'er_pct', 't_pct', 'width_pct']) {
+          const v = firstFinite(bar.querySelector('[data-fb="' + k + '"]')?.value);
+          if (v != null && v >= 0) proc[k] = v;
+        }
+        if (Object.keys(proc).length > 0) out.process = proc;
+        const solver = bar.querySelector('[data-fb="solver"]')?.value || 'auto';
+        out.solver = solver;
+        const fb = bar.querySelector('[data-fb="field_backend"]')?.value || 'auto';
+        out.backend = fb;
+        out.field_backend = fb;
+        const res = firstFinite(bar.querySelector('[data-fb="field_resolution"]')?.value);
+        if (res != null && res >= 2) { out.resolution = Math.round(res); out.field_resolution = Math.round(res); }
+        const preset = String(bar.querySelector('[data-fb="stackup_preset"]')?.value || '').trim();
+        if (preset) out.stackup_preset = preset;
+        const sm = bar.querySelector('[data-fb="include_soldermask"]');
+        if (sm) out.include_soldermask = Boolean(sm.checked);
+      } else if (action === 'xtalk') {
+        const rt = firstFinite(bar.querySelector('[data-xt="rise_time_ps"]')?.value);
+        if (rt != null && rt > 0) { out.rise_ps = rt; out.rise_time_ps = rt; }
+        const sp = firstFinite(bar.querySelector('[data-xt="max_spacing_mm"]')?.value);
+        if (sp != null && sp > 0) out.max_spacing_mm = sp;
+        const ov = firstFinite(bar.querySelector('[data-xt="min_overlap_mm"]')?.value);
+        if (ov != null && ov > 0) out.min_overlap_mm = ov;
+        const va = firstFinite(bar.querySelector('[data-xt="v_aggressor_v"]')?.value);
+        if (va != null && va > 0) out.v_aggressor_v = va;
+        const slv = bar.querySelector('[data-xt="solver"]')?.value;
+        if (slv && slv !== 'auto') out.solver = slv;
+      } else if (action === 'pdntarget') {
+        const rp = firstFinite(bar.querySelector('[data-pdn="ripple_pct"]')?.value);
+        if (rp != null && rp > 0) out.ripple_pct = rp;
+        const sa = firstFinite(bar.querySelector('[data-pdn="step_current_a"]')?.value);
+        if (sa != null && sa > 0) { out.step_a = sa; out.step_current_a = sa; }
+        const rt = firstFinite(bar.querySelector('[data-pdn="rise_time_ns"]')?.value);
+        if (rt != null && rt > 0) out.rise_time_ns = rt;
+        const fmin = firstFinite(bar.querySelector('[data-pdn="f_min_hz"]')?.value);
+        if (fmin != null && fmin > 0) out.f_min_hz = fmin;
+        const fmax = firstFinite(bar.querySelector('[data-pdn="f_max_hz"]')?.value);
+        if (fmax != null && fmax > 0) out.f_max_hz = fmax;
+        const vr = firstFinite(bar.querySelector('[data-pdn="vrm_r_mohm"]')?.value);
+        if (vr != null && vr >= 0) { out.source_r_ohm = vr / 1000; out.vrm_r_mohm = vr; }
+        const vl = firstFinite(bar.querySelector('[data-pdn="vrm_l_nh"]')?.value);
+        if (vl != null && vl >= 0) { out.source_l_nh = vl; out.vrm_l_nh = vl; }
+        const bga = firstFinite(bar.querySelector('[data-pdn="bga_loop_nh"]')?.value);
+        if (bga != null && bga >= 0) out.bga_loop_nh = bga;
+        const mRaw = String(bar.querySelector('[data-pdn="mask"]')?.value || '').trim();
+        if (mRaw) {
+          try {
+            out.mask = JSON.parse(mRaw);
+          } catch (_e) {
+            const mNum = Number(mRaw);
+            if (Number.isFinite(mNum) && mNum > 0) out.mask = mNum;
+          }
+        }
+      } else if (action === 'netlist') {
+        const z0 = firstFinite(bar.querySelector('[data-nl="z0_ohm"]')?.value);
+        if (z0 != null && z0 > 0) { out.ref = z0; out.z0_ohm = z0; }
+        const fmax = firstFinite(bar.querySelector('[data-nl="f_max_hz"]')?.value);
+        if (fmax != null && fmax > 0) out.f_max_hz = fmax;
+        const fid = firstFinite(bar.querySelector('[data-nl="fidelity_budget_db"]')?.value);
+        if (fid != null && fid > 0) out.fidelity_budget_db = fid;
+        const poles = firstFinite(bar.querySelector('[data-nl="poles"]')?.value);
+        if (poles != null && poles >= 2) out.poles = Math.round(poles);
+        const defRes = firstFinite(bar.querySelector('[data-nl="default_series_resistance_ohm"]')?.value);
+        if (defRes != null && defRes >= 0) out.default_series_resistance_ohm = defRes;
+      }
+      return out;
+    };
     const main = panel.querySelector('.si-results');
     const badge = panel.querySelector('.badge');
     const notify = action => window.EpTelemetry?.trackPrimaryAction('physics','si_'+action);
@@ -500,27 +911,108 @@
       xFormat:xUnit==='Hz'?'freq':'num',xUnit,yUnit:unit,width:520,height:202,
       series:lines.map(([label,values],i)=>({id:'si'+i,label,values}))}, extra || {}));
     let serial = 0;
-    async function show(action) {
+    let activeStudy = null;
+    const studyBtns = Array.from(panel.querySelectorAll('[data-study]'));
+    function setActiveStudyBtn(action) {
+      studyBtns.forEach((b) => {
+        if (!b || !b.dataset) return;
+        const isCur = b.dataset.study === action;
+        if (b.classList && typeof b.classList.toggle === 'function') b.classList.toggle('btn-primary', isCur);
+        if (typeof b.setAttribute === 'function') b.setAttribute('aria-pressed', String(isCur));
+      });
+      panel.querySelectorAll('[data-study-bar]').forEach((bar) => {
+        if (bar && bar.style && bar.dataset) {
+          bar.style.display = bar.dataset.studyBar === action ? 'flex' : 'none';
+        }
+      });
+    }
+    async function dismissReadinessItem(itemKey) {
+      if (!state.boardToken || !itemKey) return;
+      const base = typeof buildIntentPayloadForSave === 'function'
+        ? buildIntentPayloadForSave()
+        : JSON.parse(JSON.stringify(state.intentData || { schema_version: '0.2' }));
+      const dismissed = Array.isArray(base.dismissed_items) ? base.dismissed_items.slice() : [];
+      if (!dismissed.includes(itemKey)) dismissed.push(itemKey);
+      base.dismissed_items = dismissed;
+      try {
+        const body = { board_token: state.boardToken, intent: base, save_to_disk: true };
+        const pathInput = $('intentPathInput') ? $('intentPathInput').value.trim() : '';
+        if (pathInput) body.intent_path = pathInput;
+        const resp = await bridgeRequest('/api/v1/intent', 'POST', body, { timeoutMs: 15000 });
+        if (resp && resp.intent) state.intentData = resp.intent;
+        if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
+          EpConfigBus.emitChange(['power_intent'], { source: 'readiness_dismiss' });
+        }
+        show('readiness');
+      } catch (err) {
+        showErrorBanner(err, '豁免推断项失败');
+      }
+    }
+    async function show(action, opts) {
+      const studyLabels = {
+        readiness: '专项研究就绪检查',
+        fabband: '制程阻抗公差带扫描',
+        channel: '高速信道眼图与均衡求解',
+        xtalk: '相邻走线串扰扫描',
+        pdntarget: '去耦目标阻抗扫描',
+        netlist: '高速信道网表提取',
+      };
+      const guard = await PerformanceGuard.confirmBeforeSolve({
+        taskLabel: studyLabels[action] || ('板级专项研究 (' + action + ')'),
+        triggerSource: (opts && opts.triggerSource) || 'manual',
+        onResume: () => show(action, { triggerSource: 'manual' }),
+      });
+      if (!guard.allowed) return;
+      const endPerfTask = PerformanceGuard.beginPerfTask(guard);
+      activeStudy = action;
+      setActiveStudyBtn(action);
       const current = ++serial;
       eqBar.classList.toggle('show', action === 'channel');
-      const config = {spectrum:false};
+      const config = Object.assign({spectrum:false}, readStudyBarConfig(action));
       if (picker.value !== '') config.nets = groups[Number(picker.value)];
-      if (action==='fabband') Object.assign(config,{fields:true,solver:'auto'});
       if (action==='channel') Object.assign(config, readChannelEqConfig());
       const domain = action==='readiness'?'board':action==='pdntarget'?'power':'signal';
       notify(action);
-      main.textContent = '正在计算…';
+      main.textContent = guard.performanceMode ? '性能模式 · 正在计算…' : '正在计算…';
       try {
+        const reqBody = PerformanceGuard.applyPayload({board_token:token,config}, guard);
         const r = await bridgeRequest('/api/v1/'+domain+'/'+action,'POST',
-          {board_token:token,config},{timeoutMs:120000});
+          reqBody, PerformanceGuard.mergeRequestOptions({timeoutMs:120000}, guard));
         if (current!==serial || token!==state.boardToken || !panel.isConnected) return;
         if (action==='readiness') {
           badge.textContent = r.missing_count ? '待补 '+r.missing_count+' 项' : '输入齐备';
           const reasons = {nominal_voltage_v:'额定电压',max_current_a:'最大电流',source_refs:'供电端',
             load_refs:'负载端',loss_tangent:'损耗角正切',permittivity:'介电常数',thickness_m:'介质厚度',
             rated_voltage_v:'电容耐压',target_ohm:'目标阻抗',interface_profile:'接口类型'};
-          main.innerHTML = r.ready ? '未发现缺失项。' : grid(['对象','待补参数'],
-            r.items.map(i=>[i.subject,reasons[i.missing]||i.missing]));
+          if (r.ready) {
+            main.innerHTML = '未发现缺失项。';
+          } else {
+            const items = Array.isArray(r.items) ? r.items : [];
+            main.innerHTML = '<table><thead><tr><th>对象</th><th>待补参数</th><th>操作</th></tr></thead><tbody>' +
+              items.map((it, idx) => {
+                const missKey = String(it.missing || '');
+                const dismissKey = String(it.dismiss_key || ((it.subject || '') + ':' + missKey));
+                const targetNode = (missKey === 'target_ohm' || missKey === 'interface_profile') ? 'si_imp' : 'pi_intent_full';
+                return '<tr>' +
+                  '<td class="mono">' + esc(it.subject || '') + '</td>' +
+                  '<td>' + esc(reasons[missKey] || missKey) + '</td>' +
+                  '<td style="white-space:nowrap;">' +
+                    '<button type="button" class="btn btn-xs" data-rd-fix="' + esc(targetNode) + '">去补齐</button> ' +
+                    '<button type="button" class="btn btn-xs btn-ghost" data-rd-dismiss="' + esc(dismissKey) + '" data-rd-idx="' + idx + '">豁免推断项</button>' +
+                  '</td>' +
+                '</tr>';
+              }).join('') +
+              '</tbody></table>';
+            main.querySelectorAll('[data-rd-fix]').forEach((btn) => {
+              btn.onclick = () => {
+                const node = btn.getAttribute('data-rd-fix') || 'pi_intent_full';
+                if (typeof openDesignRulesModal === 'function') openDesignRulesModal(node);
+              };
+            });
+            main.querySelectorAll('[data-rd-dismiss]').forEach((btn) => {
+              btn.onclick = () => dismissReadinessItem(btn.getAttribute('data-rd-dismiss'));
+            });
+          }
         } else if (action==='fabband') {
           const rows = [...(r.single_ended||[]),...(r.diff_pairs||[])].filter(c=>c.fab_band);
           const status = {inside:'带内',band_leaves:'公差越界',nominal_outside:'标称越界'};
@@ -547,7 +1039,7 @@
           const lanes = Array.isArray(r.lanes) ? r.lanes : [];
           const skipped = Array.isArray(r.skipped) ? r.skipped : [];
           main.innerHTML = lanes.map(l => renderChannelLane(l, plot, esc, num)).join('') +
-            skipped.map(x=>'<p>'+esc(x.reason)+'</p>').join('') +
+            skipped.map(x=>'<p class="si-skip-note">'+esc((Array.isArray(x.nets) && x.nets.length ? x.nets.join(' / ') + '：' : '') + formatSiSkippedReason(x.reason))+'</p>').join('') +
             '<div class="disclaimer">线性信道、CTLE/DFE 接收机统计眼图与估算预算，仅供预检。</div>';
         } else if (action==='xtalk') {
           main.innerHTML = r.count ? grid(['受扰线','干扰线','近端 %','远端 %','重叠 mm'],
@@ -572,17 +1064,33 @@
           link.download='channels.zip';
           link.click();
           setTimeout(()=>URL.revokeObjectURL(link.href),1500);
-          main.innerHTML=grid(['网络','回算偏差 dB','预算'],r.fidelity.map(m=>[m.nets.join(' / '),
+          const warnHtml = renderSiWarningsBlock(r.warnings, esc);
+          main.innerHTML = warnHtml + grid(['网络','回算偏差 dB','预算'],r.fidelity.map(m=>[m.nets.join(' / '),
             num(m.max_error_db),m.within_budget?'通过':'超出']));
         }
       } catch (err) {
-        if (current===serial) main.textContent = '检查失败 · '+err.message;
+        if (current===serial) {
+          const detail = err && err.technical_detail ? String(err.technical_detail).trim() : '';
+          const msg = err && err.message ? String(err.message).trim() : String(err || '未知错误');
+          const displayMsg = detail && !msg.includes(detail)
+            ? (err && err.httpStatus === 400 ? detail : (msg + '（' + detail + '）'))
+            : msg;
+          main.textContent = '检查失败 · ' + displayMsg;
+        }
+      } finally {
+        endPerfTask();
       }
     }
-    panel.querySelectorAll('[data-study]').forEach(b=>{ b.onclick=()=>show(b.dataset.study); });
+    studyBtns.forEach(b=>{ b.onclick=()=>show(b.dataset.study); });
+    panel.querySelectorAll('[data-bar-run]').forEach((b) => {
+      if (b && b.dataset && b.dataset.barRun) b.onclick = () => show(b.dataset.barRun);
+    });
     eqRunBtn.onclick = () => show('channel');
-    panel.ontoggle=()=>{ if (panel.open && !serial) show('readiness'); };
-    picker.onchange=()=>{ serial++; main.textContent='请选择检查项。'; };
+    panel.ontoggle=()=>{ if (panel.open && !serial) show('readiness', { triggerSource: 'auto' }); };
+    picker.onchange=()=>{
+      if (activeStudy) show(activeStudy);
+      else { serial++; main.textContent='请选择检查项。'; }
+    };
   }
 
   function drawSection(main,section,notify) {

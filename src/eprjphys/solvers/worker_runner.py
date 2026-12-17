@@ -6,6 +6,7 @@ in-process fallback when worker startup, validation, or execution fails.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import importlib.util
 import json
@@ -13,8 +14,19 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
+
+from eprjphys.core.performance_mode import PerformanceBudget, current_performance_budget
+from eprjphys.core.telemetry import (
+    bucket_count,
+    bucket_duration_ms,
+    bucket_rss_mb,
+    get_telemetry_tracker,
+)
+
+from .worker_frame import request_parts, worker_input
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -312,6 +324,18 @@ class TerminableSolverRunner:
         self.max_timeout_ms = max_timeout_ms
         self.memory_limit_mb = memory_limit_mb
         self.python_executable = python_executable or sys.executable
+        # Follow CPython's Windows multiprocessing spawn convention (bpo-35797).
+        # Start the actual interpreter, not the venv redirector and a grandchild:
+        # the Job Object and hard kill now target the solver PID directly.
+        base = getattr(sys, "_base_executable", None)
+        self._direct_venv = (
+            sys.platform == "win32"
+            and python_executable is None
+            and not getattr(sys, "frozen", False)
+            and sys.prefix != sys.base_prefix
+            and bool(base)
+            and base != sys.executable
+        )
         self.worker_module = worker_module
         self.plugin_modules = tuple(plugin_modules)
         self.extra_env = dict(extra_env) if extra_env is not None else {}
@@ -331,40 +355,63 @@ class TerminableSolverRunner:
                 error_code="SOLVER_WORKER_NOT_PACKAGED",
             )
 
-    def _build_command(self) -> list[str]:
+    def _build_command(
+        self,
+        *,
+        max_input_bytes: int | None = None,
+        max_output_bytes: int | None = None,
+        memory_limit_mb: int | None = None,
+    ) -> list[str]:
+        eff_input_bytes = self.max_input_bytes if max_input_bytes is None else max_input_bytes
+        eff_output_bytes = self.max_output_bytes if max_output_bytes is None else max_output_bytes
+        eff_memory_mb = self.memory_limit_mb if memory_limit_mb is None else memory_limit_mb
         cmd = [
-            self.python_executable,
+            sys._base_executable if self._direct_venv else self.python_executable,
             "-m",
             self.worker_module,
             "--max-input-bytes",
-            str(self.max_input_bytes),
+            str(eff_input_bytes),
             "--max-output-bytes",
-            str(self.max_output_bytes),
+            str(eff_output_bytes),
         ]
         if (
-            self.memory_limit_mb is not None
-            and self.memory_limit_mb > 0
+            eff_memory_mb is not None
+            and eff_memory_mb > 0
             and sys.platform != "win32"
         ):
-            cmd.extend(["--memory-limit-mb", str(self.memory_limit_mb)])
+            cmd.extend(["--memory-limit-mb", str(eff_memory_mb)])
         for mod in self.plugin_modules:
             cmd.extend(["--plugin-module", mod])
         return cmd
 
-    def _build_env(self) -> dict[str, str]:
+    def _build_env(
+        self,
+        *,
+        performance_budget: PerformanceBudget | None = None,
+        active_workers: int = 1,
+    ) -> dict[str, str]:
         env = os.environ.copy()
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
-        # Prevent OpenBLAS/OMP/MKL from spawning dozens of thread arenas that blow
-        # past Windows Job Object ProcessMemoryLimit on multi-core machines.
-        for blas_var in (
+        blas_vars = (
             "OPENBLAS_NUM_THREADS",
             "OMP_NUM_THREADS",
             "MKL_NUM_THREADS",
             "VECLIB_MAXIMUM_THREADS",
             "NUMEXPR_NUM_THREADS",
-        ):
-            env.setdefault(blas_var, "1")
+        )
+        if performance_budget is not None and performance_budget.enabled:
+            threads_per_worker = max(1, performance_budget.cpu_threads // max(1, active_workers))
+            thread_str = str(threads_per_worker)
+            for blas_var in blas_vars:
+                env[blas_var] = thread_str
+        else:
+            # Prevent OpenBLAS/OMP/MKL from spawning dozens of thread arenas that blow
+            # past Windows Job Object ProcessMemoryLimit on multi-core machines.
+            for blas_var in blas_vars:
+                env.setdefault(blas_var, "1")
+        if self._direct_venv:
+            env["__PYVENV_LAUNCHER__"] = sys.executable
         if self.extra_env:
             env.update(self.extra_env)
         return env
@@ -377,133 +424,218 @@ class TerminableSolverRunner:
         *,
         timeout_ms: int | None = None,
         include_fields: bool = False,
+        performance_budget: PerformanceBudget | None = None,
     ) -> Any:
         """Execute a solver plugin action in an isolated terminable subprocess."""
-        resolved_timeout_ms = validate_worker_timeout_ms(
-            self.default_timeout_ms if timeout_ms is None else timeout_ms,
-            max_timeout_ms=self.max_timeout_ms,
+        started_ns = time.perf_counter_ns()
+        status = "ok"
+        error_code: str | None = None
+        input_len = 0
+        budget = (
+            performance_budget
+            if performance_budget is not None
+            else current_performance_budget()
         )
-        self._verify_worker_packaged()
+        if budget is not None and not budget.enabled:
+            budget = None
 
-        request = {
-            "plugin_id": plugin_id,
-            "action": action,
-            "payload": {} if payload is None else dict(payload),
-            "include_fields": bool(include_fields),
-        }
-        try:
-            input_bytes = json.dumps(
-                request,
-                ensure_ascii=False,
-                allow_nan=False,
-                separators=(",", ":"),
-            ).encode("utf-8")
-        except (TypeError, ValueError) as exc:
-            raise SolverWorkerError(
-                f"Solver worker payload is not valid JSON: {exc}",
-                error_code="SOLVER_WORKER_INVALID_INPUT",
-            ) from exc
-
-        if len(input_bytes) > self.max_input_bytes:
-            raise SolverWorkerError(
-                (
-                    f"Solver worker input exceeded {self.max_input_bytes} UTF-8 bytes "
-                    f"({len(input_bytes)} bytes)."
-                ),
-                error_code="SOLVER_INPUT_SIZE_LIMIT",
+        if budget is not None:
+            eff_max_timeout_ms = max(self.max_timeout_ms, budget.worker_timeout_ms)
+            eff_default_timeout_ms = max(self.default_timeout_ms, budget.worker_timeout_ms)
+            eff_max_input_bytes = max(self.max_input_bytes, budget.max_input_bytes)
+            eff_max_output_bytes = max(self.max_output_bytes, budget.max_output_bytes)
+            eff_memory_limit_mb = (
+                max(self.memory_limit_mb, budget.memory_limit_mb)
+                if self.memory_limit_mb is not None
+                else None
             )
+            eff_max_workers = max(self.max_workers, min(4, max(2, budget.cpu_threads // 2)))
+        else:
+            eff_max_timeout_ms = self.max_timeout_ms
+            eff_default_timeout_ms = self.default_timeout_ms
+            eff_max_input_bytes = self.max_input_bytes
+            eff_max_output_bytes = self.max_output_bytes
+            eff_memory_limit_mb = self.memory_limit_mb
+            eff_max_workers = self.max_workers
 
-        with self._lock:
-            if self._active_workers >= self.max_workers:
-                raise SolverWorkerError(
-                    f"Solver worker concurrency cap ({self.max_workers}) reached.",
-                    error_code="SOLVER_WORKER_BUSY",
-                    details={"max_workers": self.max_workers},
-                )
-            self._active_workers += 1
-
-        proc: subprocess.Popen[bytes] | None = None
-        job_guard: _Win32JobGuard | None = None
+        resolved_timeout_ms = eff_default_timeout_ms if timeout_ms is None else timeout_ms
         try:
+            resolved_timeout_ms = validate_worker_timeout_ms(
+                resolved_timeout_ms,
+                max_timeout_ms=eff_max_timeout_ms,
+            )
+            self._verify_worker_packaged()
+
+            request = {
+                "plugin_id": plugin_id,
+                "action": action,
+                "payload": {} if payload is None else dict(payload),
+                "include_fields": bool(include_fields),
+            }
             try:
-                proc = subprocess.Popen(
-                    self._build_command(),
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    env=self._build_env(),
-                )
-            except OSError as exc:
+                parts = request_parts(request)
+            except (TypeError, ValueError) as exc:
                 raise SolverWorkerError(
-                    f"Failed to start isolated solver worker subprocess: {exc}",
-                    error_code="SOLVER_WORKER_START_FAILED",
+                    f"Solver worker payload is not valid JSON: {exc}",
+                    error_code="SOLVER_WORKER_INVALID_INPUT",
                 ) from exc
 
-            job_guard = _Win32JobGuard.attach(proc, self.memory_limit_mb)
-            timeout_s = resolved_timeout_ms / 1000.0
-            event = current_cancel.get()
-            finished = threading.Event()
-
-            def interrupt():
-                while not finished.wait(0.1):
-                    if event.is_set():
-                        if job_guard is not None:
-                            job_guard.terminate()
-                        proc.kill()
-                        return
-
-            if event is not None:
-                threading.Thread(target=interrupt, daemon=True).start()
-
-            try:
-                stdout_bytes, stderr_bytes = proc.communicate(
-                    input=input_bytes,
-                    timeout=timeout_s,
-                )
-            except subprocess.TimeoutExpired as exc:
-                # Hard kill subprocess and any child process tree, then wait before releasing slot.
-                if job_guard is not None:
-                    job_guard.terminate()
-                proc.kill()
-                try:
-                    proc.communicate(timeout=5.0)
-                except Exception:
-                    proc.wait()
-                raise SolverWorkerError(
-                    f"Solver worker timed out after {resolved_timeout_ms} ms and was killed.",
-                    error_code="SOLVER_WORKER_TIMEOUT",
-                    details={"timeout_ms": resolved_timeout_ms},
-                ) from exc
-
-            finally:
-                finished.set()
-            if event is not None and event.is_set():
-                raise SolverWorkerError("Cancelled", error_code="CANCELLED")
-            returncode = proc.returncode
-            if returncode != 0:
-                stderr_preview = stderr_bytes.decode("utf-8", errors="replace").strip()[:300]
+            input_len = sum(map(len, parts))
+            if input_len > eff_max_input_bytes:
                 raise SolverWorkerError(
                     (
-                        f"Solver worker exited unexpectedly with code {returncode}"
-                        + (f": {stderr_preview}" if stderr_preview else ".")
+                        f"Solver worker input exceeded {eff_max_input_bytes} UTF-8 bytes "
+                        f"({input_len} bytes)."
                     ),
-                    error_code=f"SOLVER_WORKER_EXIT:{returncode}",
-                    details={"exit_code": returncode},
+                    error_code="SOLVER_INPUT_SIZE_LIMIT",
                 )
 
-            return _parse_worker_envelope(stdout_bytes, self.max_output_bytes)
-        finally:
-            if proc is not None:
-                if proc.poll() is None:
+            with self._lock:
+                if self._active_workers >= eff_max_workers:
+                    raise SolverWorkerError(
+                        f"Solver worker concurrency cap ({eff_max_workers}) reached.",
+                        error_code="SOLVER_WORKER_BUSY",
+                        details={"max_workers": eff_max_workers},
+                    )
+                self._active_workers += 1
+                slot_active = self._active_workers
+
+            proc: subprocess.Popen[bytes] | None = None
+            job_guard: _Win32JobGuard | None = None
+            transport = contextlib.ExitStack()
+            try:
+                try:
+                    input_bytes, flags = transport.enter_context(
+                        worker_input(
+                            parts, input_len, allow_shared=self.worker_module == _WORKER_MODULE
+                        )
+                    )
+                    proc = subprocess.Popen(
+                        self._build_command(
+                            max_input_bytes=eff_max_input_bytes,
+                            max_output_bytes=eff_max_output_bytes,
+                            memory_limit_mb=eff_memory_limit_mb,
+                        ) + flags,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        env=self._build_env(
+                            performance_budget=budget,
+                            active_workers=slot_active,
+                        ),
+                    )
+                except OSError as exc:
+                    raise SolverWorkerError(
+                        f"Failed to start isolated solver worker subprocess: {exc}",
+                        error_code="SOLVER_WORKER_START_FAILED",
+                    ) from exc
+
+                job_guard = _Win32JobGuard.attach(proc, eff_memory_limit_mb)
+                if job_guard is not None:
+                    transport.callback(job_guard.close)
+                timeout_s = resolved_timeout_ms / 1000.0
+                event = current_cancel.get()
+                finished = threading.Event()
+
+                def interrupt():
+                    while not finished.wait(0.1):
+                        if event.is_set():
+                            if job_guard is not None:
+                                job_guard.terminate()
+                            proc.kill()
+                            return
+
+                if event is not None:
+                    threading.Thread(target=interrupt, daemon=True).start()
+
+                try:
+                    stdout_bytes, stderr_bytes = proc.communicate(
+                        input=input_bytes,
+                        timeout=timeout_s,
+                    )
+                except subprocess.TimeoutExpired as exc:
+                    # Hard kill subprocess & process tree, then wait before releasing slot.
                     if job_guard is not None:
                         job_guard.terminate()
                     proc.kill()
-                proc.wait()
-            if job_guard is not None:
-                job_guard.close()
-            # Release concurrency slot ONLY after subprocess exit has been reaped by proc.wait().
-            with self._lock:
-                self._active_workers -= 1
+                    try:
+                        proc.communicate(timeout=5.0)
+                    except Exception:
+                        proc.wait()
+                    raise SolverWorkerError(
+                        f"Solver worker timed out after {resolved_timeout_ms} ms and was killed.",
+                        error_code="SOLVER_WORKER_TIMEOUT",
+                        details={"timeout_ms": resolved_timeout_ms},
+                    ) from exc
+
+                finally:
+                    finished.set()
+                if event is not None and event.is_set():
+                    raise SolverWorkerError("Cancelled", error_code="CANCELLED")
+                returncode = proc.returncode
+                if returncode != 0:
+                    stderr_preview = stderr_bytes.decode("utf-8", errors="replace").strip()[:300]
+                    raise SolverWorkerError(
+                        (
+                            f"Solver worker exited unexpectedly with code {returncode}"
+                            + (f": {stderr_preview}" if stderr_preview else ".")
+                        ),
+                        error_code=f"SOLVER_WORKER_EXIT:{returncode}",
+                        details={"exit_code": returncode},
+                    )
+
+                return _parse_worker_envelope(stdout_bytes, eff_max_output_bytes)
+            finally:
+                try:
+                    if proc is not None:
+                        if proc.poll() is None:
+                            if job_guard is not None:
+                                job_guard.terminate()
+                            proc.kill()
+                        proc.wait()
+                finally:
+                    try:
+                        transport.close()
+                    finally:
+                        # Reap before releasing the concurrency slot.
+                        with self._lock:
+                            self._active_workers -= 1
+        except SolverWorkerError as exc:
+            if exc.error_code == "SOLVER_WORKER_TIMEOUT":
+                status = "timed_out"
+            elif exc.error_code == "CANCELLED":
+                status = "cancelled"
+            else:
+                status = "error"
+            error_code = exc.error_code
+            raise
+        except Exception as exc:
+            status = "error"
+            error_code = type(exc).__name__
+            raise
+        finally:
+            duration_ms = max(0.0, (time.perf_counter_ns() - started_ns) / 1_000_000.0)
+            with contextlib.suppress(Exception):
+                get_telemetry_tracker().track(
+                    "solver.worker_run",
+                    surface="solver",
+                    properties={
+                        "plugin_id": str(plugin_id),
+                        "action": str(action),
+                        "include_fields": bool(include_fields),
+                        "input_kb_bucket": bucket_count(input_len // 1024),
+                        "timeout_bucket": bucket_duration_ms(
+                            resolved_timeout_ms
+                            if isinstance(resolved_timeout_ms, (int, float))
+                            and not isinstance(resolved_timeout_ms, bool)
+                            else None
+                        ),
+                        "peak_rss_mb_bucket": bucket_rss_mb(),
+                    },
+                    duration_ms=duration_ms,
+                    status=status,
+                    error_code=error_code,
+                )
 
 
 _DEFAULT_RUNNER: TerminableSolverRunner | None = None

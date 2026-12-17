@@ -13,12 +13,13 @@ from typing import Any
 
 import numpy as np
 from scipy.sparse import coo_matrix, csr_matrix
-from scipy.sparse.linalg import splu
 
 from eprjphys.core.dc_precheck import EnvelopeSpec
 from eprjphys.core.ir import BoardGeometry
+from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.solvers.dc_ir_core import CachedDCIRModel, resolve_board_terminals
 from eprjphys.solvers.mesh_25d import CopperMesh, build_board_layer_specs
+from eprjphys.solvers.parallel_linalg import ParallelSpdSolver, rhs_block_size, solve_multi_rhs
 from eprjphys.solvers.via_check import via_rated_current_a
 
 
@@ -250,6 +251,17 @@ def _barrels(
     return info, coo_matrix((values, (rows, columns)), shape=(len(info), len(model.u_via))).tocsr()
 
 
+def _unit_columns(matrix, loads, columns, cache):
+    """Stream valid ports only, sharing one solver across bounded dense batches."""
+    width = rhs_block_size(matrix.shape[0])
+    for start in range(0, len(columns), width):
+        ids = columns[start : start + width]
+        rhs = loads[:, ids].toarray(order="F")
+        fields = solve_multi_rhs(matrix, rhs, cache=cache, immutable_operator=True)
+        for col, j in enumerate(ids):
+            yield j, rhs[:, col], fields[:, col]
+
+
 def unit_response(board: BoardGeometry, spec: EnvelopeSpec, net: str, pitch_mm: float) -> Response:
     """Factor once and stream each unit right-hand side (never a dense n×n inverse).
 
@@ -351,14 +363,12 @@ def unit_response(board: BoardGeometry, spec: EnvelopeSpec, net: str, pitch_mm: 
     copper = np.zeros((len(sections.width_mm), n))
     via = np.zeros((len(vias), n))
     residual, balance, injection_error = 0.0, 0.0, 0.0
+    mode = "auto" if current_performance_budget() and matrix.shape[0] >= 4_000 else "spsolve"
+    cache = ParallelSpdSolver(mode, track_stage=False)
     if readings:
-        lu = splu(matrix.tocsc())
         loss = np.zeros(model.n_copper)
-        for j, ref in enumerate(refs):
-            if ref in invalid:
-                continue
-            rhs = loads[:, j].toarray().ravel()
-            h = lu.solve(rhs)
+        columns = [j for j, ref in enumerate(refs) if ref not in invalid]
+        for j, rhs, h in _unit_columns(matrix, loads, columns, cache):
             loss[model.unknown_cell_ids] = h
             z[:, j] = (loads.T @ h) * 1e3
             for target, entries in readings.items():
@@ -403,7 +413,8 @@ def unit_response(board: BoardGeometry, spec: EnvelopeSpec, net: str, pitch_mm: 
             "max_power_error": balance,
             "max_source_error_a": injection_error,
             "reciprocity_error_mohm": symmetry,
-            "factorizations": int(bool(readings)),
+            # Count AMG rebuilds and LU fallbacks, not individual RHS columns.
+            "factorizations": max(int(bool(readings)), cache.amg_builds + cache.lu_builds),
             "unit_solves": len(readings),
         },
     )

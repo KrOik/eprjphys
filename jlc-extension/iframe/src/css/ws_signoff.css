@@ -364,6 +364,9 @@
   font-weight: var(--fw-strong);
   color: var(--text-primary);
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .so-finding-reason {
@@ -595,7 +598,7 @@
   height: 100%;
   background: var(--accent);
   border-radius: var(--radius);
-  transition: width var(--dur-base) ease;
+  transition: width var(--dur-fast) ease;
 }
 
 .so-progress-stages {
@@ -704,4 +707,165 @@
   background: var(--verdict-waived-bg);
   border-color: var(--verdict-waived-border);
   color: var(--verdict-waived-fg);
+}
+
+/* --- Pipeline Purpose Explanation & S0-S5 Visual Flowchart --- */
+.so-guide-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  background: var(--bg-recessed);
+}
+
+.so-guide-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.so-guide-title {
+  margin: 0;
+  font-size: var(--fs-section);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+}
+
+.so-guide-tag {
+  font-size: var(--fs-meta);
+  color: var(--accent-fg);
+  background: var(--accent-subtle);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  padding: 0 var(--sp-2);
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.so-guide-desc {
+  margin: 0;
+  font-size: var(--fs-body);
+  color: var(--text-secondary);
+  line-height: var(--lh-body);
+}
+
+.so-flow-track {
+  display: flex;
+  align-items: stretch;
+  gap: var(--sp-1);
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.so-flow-node {
+  flex: 1 1 132px;
+  min-width: 124px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: var(--sp-2);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  background: var(--bg-dialog);
+}
+
+.so-flow-node.is-optional {
+  border-style: dashed;
+}
+
+.so-flow-node-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1);
+}
+
+.so-flow-code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  color: var(--accent-fg);
+  background: var(--accent-subtle);
+  padding: 0 var(--sp-1);
+  border-radius: var(--radius);
+}
+
+.so-flow-opt {
+  font-size: var(--fs-meta);
+  color: var(--text-muted);
+}
+
+.so-flow-name {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+  line-height: var(--lh-tight);
+}
+
+.so-flow-desc {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  line-height: var(--lh-body);
+}
+
+.so-flow-arrow {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  padding: 0 1px;
+}
+
+.so-flow-arrow svg {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.so-guide-details {
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-recessed);
+}
+
+.so-guide-details > summary {
+  padding: var(--sp-1) var(--sp-2);
+  cursor: pointer;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  color: var(--text-secondary);
+  user-select: none;
+  background: var(--bg-header);
+  border-radius: var(--radius);
+}
+
+.so-guide-details[open] > summary {
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: var(--radius) var(--radius) 0 0;
+  color: var(--text-primary);
+}
+
+.so-guide-details > .so-guide-card {
+  border: none;
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+
+@media (max-width: 1080px) {
+  .so-flow-track {
+    flex-wrap: wrap;
+  }
+  .so-flow-arrow {
+    display: none;
+  }
 }
