@@ -220,6 +220,15 @@ class _FallbackSolverDiskCache:
                 disk_enabled=self._dir is not None,
             )
 
+    def __len__(self) -> int:
+        owner = vault_key_fingerprint()
+        with self._lock:
+            now = time.time()
+            for key, (stamp, _) in list(self._entries.items()):
+                if not (0 <= now - stamp < self._ttl):
+                    del self._entries[key]
+            return sum(1 for key in self._entries if key[0] == owner)
+
     def flush(self, timeout=10.0):
         with self._lock:
             return True
@@ -295,8 +304,16 @@ class ResultCachePool:
         return store
 
     def __len__(self) -> int:
+        default_root, default_vault = _location(DEFAULT_CACHE_DIR)
         with self._lock:
-            return sum(len(store._entries) for _, store in self._stores.values())
+            total = 0
+            for root, (_, store) in self._stores.items():
+                if root == default_root:
+                    with vault_key_scope(default_vault):
+                        total += len(store)
+                else:
+                    total += len(store)
+            return total
 
     def peek(
         self,

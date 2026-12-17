@@ -75,13 +75,14 @@
 
   async function handleRescanImpedance() {
     if (!state.boardToken || state.impedanceRescanning) return;
-    const guard = await PerformanceGuard.confirmBeforeSolve({
+    const perfGuard = typeof PerformanceGuard !== 'undefined' && PerformanceGuard ? PerformanceGuard : null;
+    const guard = perfGuard ? await perfGuard.confirmBeforeSolve({
       taskLabel: '全板阻抗与差分对扫描',
       triggerSource: 'manual',
       onResume: () => handleRescanImpedance(),
-    });
+    }) : { allowed: true, performanceMode: false };
     if (!guard.allowed) return;
-    const endPerfTask = PerformanceGuard.beginPerfTask(guard);
+    const endPerfTask = perfGuard ? perfGuard.beginPerfTask(guard) : () => {};
     state.impedanceRescanning = true;
     const btn = $('btnRescanImpedance');
     if (btn) {
@@ -90,15 +91,14 @@
     }
     try {
       const ruleOverrides = typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload() : {};
-      const payload = PerformanceGuard.applyPayload(
-        Object.assign({ board_token: state.boardToken, rule_overrides: ruleOverrides }, ruleOverrides),
-        guard
-      );
+      const basePayload = Object.assign({ board_token: state.boardToken, rule_overrides: ruleOverrides }, ruleOverrides);
+      const payload = perfGuard ? perfGuard.applyPayload(basePayload, guard) : basePayload;
+      const reqOpts = perfGuard ? perfGuard.mergeRequestOptions({ timeoutMs: 60000 }, guard) : { timeoutMs: 60000 };
       const data = await bridgeRequest(
         '/api/v1/impedance',
         'POST',
         payload,
-        PerformanceGuard.mergeRequestOptions({ timeoutMs: 60000 }, guard)
+        reqOpts
       );
       if (!state.analysis) state.analysis = {};
       state.analysis.impedance = data && data.impedance ? data.impedance : data;
@@ -957,13 +957,14 @@
         pdntarget: '去耦目标阻抗扫描',
         netlist: '高速信道网表提取',
       };
-      const guard = await PerformanceGuard.confirmBeforeSolve({
+      const perfGuard = typeof PerformanceGuard !== 'undefined' && PerformanceGuard ? PerformanceGuard : null;
+      const guard = perfGuard ? await perfGuard.confirmBeforeSolve({
         taskLabel: studyLabels[action] || ('板级专项研究 (' + action + ')'),
         triggerSource: (opts && opts.triggerSource) || 'manual',
         onResume: () => show(action, { triggerSource: 'manual' }),
-      });
+      }) : { allowed: true, performanceMode: false };
       if (!guard.allowed) return;
-      const endPerfTask = PerformanceGuard.beginPerfTask(guard);
+      const endPerfTask = perfGuard ? perfGuard.beginPerfTask(guard) : () => {};
       activeStudy = action;
       setActiveStudyBtn(action);
       const current = ++serial;
@@ -975,9 +976,11 @@
       notify(action);
       main.textContent = guard.performanceMode ? '性能模式 · 正在计算…' : '正在计算…';
       try {
-        const reqBody = PerformanceGuard.applyPayload({board_token:token,config}, guard);
+        const baseReqBody = {board_token:token,config};
+        const reqBody = perfGuard ? perfGuard.applyPayload(baseReqBody, guard) : baseReqBody;
+        const reqOpts = perfGuard ? perfGuard.mergeRequestOptions({timeoutMs:120000}, guard) : {timeoutMs:120000};
         const r = await bridgeRequest('/api/v1/'+domain+'/'+action,'POST',
-          reqBody, PerformanceGuard.mergeRequestOptions({timeoutMs:120000}, guard));
+          reqBody, reqOpts);
         if (current!==serial || token!==state.boardToken || !panel.isConnected) return;
         if (action==='readiness') {
           badge.textContent = r.missing_count ? '待补 '+r.missing_count+' 项' : '输入齐备';
