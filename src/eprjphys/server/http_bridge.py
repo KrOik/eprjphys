@@ -101,6 +101,7 @@ from eprjphys.core.intent import (
 )
 from eprjphys.core.ir import BoardGeometry, TraceSegment
 from eprjphys.core.net_classification import is_unassigned_net_name
+from eprjphys.core.net_layers import NetLayerProfile, compute_board_net_layer_profiles
 from eprjphys.core.observability import (
     ExecutionHistory,
     TimingCollector,
@@ -626,6 +627,18 @@ class CachedBoardEntry:
     )
     _rail_cache_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
+    _net_layer_profiles: dict[str, NetLayerProfile] | None = field(
+        default=None, init=False, repr=False
+    )
+
+    @property
+    def net_layer_profiles(self) -> dict[str, NetLayerProfile]:
+        """Share the geometry-only pass across inspect, rail switches and worker results."""
+        with self._rail_cache_lock:
+            if self._net_layer_profiles is None:
+                self._net_layer_profiles = compute_board_net_layer_profiles(self.board)
+            return self._net_layer_profiles
+
     def get_discretization(
         self, dx_mm: float, max_grid_cells: int = 500_000, *, preset: str | None = None
     ) -> CachedDiscretization:
@@ -663,6 +676,7 @@ class CachedBoardEntry:
         # Drop references; a running solve still owns its immutable snapshot.
         with self._rail_cache_lock:
             self.rail_solves.clear()
+            self._net_layer_profiles = None
             self.rp_violations_cache.clear()
             self.impedance_summary_cache.clear()
         with self.study_lock, self._grid_lock:
@@ -1368,6 +1382,8 @@ def _unanalysable_reason(has_copper: bool, unique_ref_count: int) -> str | None:
 def _build_rails_payload(
     board: BoardGeometry,
     intent: PowerIntent,
+    *,
+    profiles: Mapping[str, NetLayerProfile] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Build rail choices with `analyzable`, default flags, and best default rail net."""
     copper_nets = {p.net for p in board.polygons if p.net} | {t.net for t in board.traces if t.net}
@@ -1445,6 +1461,28 @@ def _build_rails_payload(
                     }
                 )
 
+    if profiles is None:
+        profiles = compute_board_net_layer_profiles(board)
+    for item in rails_out:
+        profile = profiles.get(item["net"], NetLayerProfile())
+        primary = profile.primary_layer
+        item["primary_layer"] = primary
+        item["primary_layer_display"] = layer_display_name(primary) if primary else None
+        item["layer_count"] = profile.layer_count
+        item["layer_stats"] = [
+            {
+                "layer": row.layer,
+                "layer_display": layer_display_name(row.layer),
+                "pour_area_mm2": _q0(row.pour_area_mm2, 6),
+                "trace_count": row.trace_count,
+                "trace_length_mm": _q0(row.trace_length_mm, 6),
+                "trace_area_mm2": _q0(row.trace_area_mm2, 6),
+                "pad_count": row.pad_count,
+                "pad_area_mm2": _q0(row.pad_area_mm2, 6),
+            }
+            for row in profile.layer_stats
+        ]
+
     default_rail: str | None = None
     try:
         picked_net, *_ = pick_default_rail(board, intent)
@@ -1519,6 +1557,29 @@ def _json_grid_to_ndarray(raw: Any) -> np.ndarray:
     return np.asarray(raw, dtype=np.float64)
 
 
+def _drop_fields(values: list[float | None]) -> dict[str, Any]:
+    """Count displayed cells, including zero drops; never report an empty layer as 0 mV."""
+    return {
+        "drop_mv": values,
+        "active_cells": len(values) - values.count(None),
+        "max_layer_drop_mv": max((v for v in values if v is not None), default=None),
+    }
+
+
+def _analysis_primary_layer(
+    entry: CachedBoardEntry, net: str, heatmaps: Sequence[Mapping[str, Any]]
+) -> str | None:
+    if not heatmaps:
+        return None
+    profile = entry.net_layer_profiles.get(net)
+    if profile and any(
+        hm["layer"] == profile.primary_layer and hm["active_cells"] for hm in heatmaps
+    ):
+        return profile.primary_layer
+    # A geometric main layer may be absent or electrically disconnected.
+    return max(heatmaps, key=lambda hm: hm["active_cells"])["layer"]
+
+
 def _build_heatmaps_payload(
     ir_res: DcIr25DResult,
     coupled_res: CoupledElectroThermal25DResult | None,
@@ -1577,7 +1638,7 @@ def _build_heatmaps_payload(
                 "dx_mm": _q0(dx_ds, 4),
                 "dy_mm": _q0(dy_ds, 4),
                 "dx_mm_effective": _q0(ir_res.dx_mm, 4),
-                "drop_mv": _flatten_grid_rounded(drop_ds),
+                **_drop_fields(_flatten_grid_rounded(drop_ds)),
                 "j_a_mm2": _flatten_grid_rounded(j_ds),
                 "temp_c": temp_flat,
                 "temp_c_null_reason": temp_null_reason,
@@ -1637,7 +1698,7 @@ def _build_heatmaps_payload_from_dicts(
                 "origin_mm": [round(x0, 3), round(y0, 3)],
                 "dx_mm": round(float(dx_ds), 4),
                 "dy_mm": round(float(dy_ds), 4),
-                "drop_mv": _flatten_grid_rounded(drop_ds),
+                **_drop_fields(_flatten_grid_rounded(drop_ds)),
                 "j_a_mm2": _flatten_grid_rounded(j_ds),
                 "temp_c": temp_flat,
             }
@@ -2636,7 +2697,9 @@ def _inspect_board_bytes(
             _load_intent_into_entry(entry, tmp_intent)
         entry.intent_path = None
 
-    rails_payload, default_rail = _build_rails_payload(board, entry.intent)
+    rails_payload, default_rail = _build_rails_payload(
+        board, entry.intent, profiles=entry.net_layer_profiles
+    )
     layers = [layer.name for layer in board.copper_layers()]
     large_project = large_assessment.to_dict()
     host_budget = compute_performance_budget(PERFORMANCE_MODE_RATIO, enabled=True)
@@ -4542,6 +4605,7 @@ def _compute_full_analysis_payload(
     )
     summary_dict: dict[str, Any] = {
         "net": target_net,
+        "primary_layer": _analysis_primary_layer(entry, target_net, heatmaps_payload),
         "precheck": bundle.precheck,
         "safe_current_envelope": safe_current,
         "health_basis": "unit_current_trial" if normalized else "operating",
@@ -4736,7 +4800,7 @@ def _materialize_analysis_response(
     request_t0: float,
     cache_hit: bool,
     cache_source: str,
-    board_token: str,
+    entry: CachedBoardEntry,
     include_timing: bool = False,
     seal: bool = True,
 ) -> tuple[dict[str, Any], dict[str, str]]:
@@ -4765,6 +4829,12 @@ def _materialize_analysis_response(
     age_s = 0.0 if not cache_hit else _q0(max(0.0, time.time() - cached_ts), 2)
 
     summary = dict(full["summary"])
+    heatmaps = full["heatmaps"]
+    if "primary_layer" not in summary:
+        # A v9 disk hit may predate these additive view fields. Reuse its solution
+        # and upgrade only the response, never a shared cached object.
+        heatmaps = [{**hm, **_drop_fields(hm["drop_mv"])} for hm in heatmaps]
+        summary["primary_layer"] = _analysis_primary_layer(entry, summary["net"], heatmaps)
     summary.pop("elapsed_ms", None)
     summary["cache_hit"] = bool(cache_hit)
     summary["counts"] = {
@@ -4805,7 +4875,7 @@ def _materialize_analysis_response(
 
     payload = {
         "ok": True,
-        "board_token": board_token,
+        "board_token": entry.board_token,
         "geometry_hash": full["geometry_hash"],
         "parse_warnings": list(full.get("parse_warnings") or []),
         "cache": cache_meta,
@@ -4823,7 +4893,7 @@ def _materialize_analysis_response(
         "patches": full["patches"],
         "downgraded": full["downgraded"],
         "findings": findings,
-        "heatmaps": full["heatmaps"],
+        "heatmaps": heatmaps,
         "layout_audit": layout,
     }
     if full.get("performance_mode"):
@@ -5070,7 +5140,7 @@ def _analyze_cached_board_with_headers(
                     request_t0=t0,
                     cache_hit=True,
                     cache_source=source,
-                    board_token=entry.board_token,
+                    entry=entry,
                     include_timing=include_timing,
                     seal=seal,
                 ),
@@ -5090,7 +5160,7 @@ def _analyze_cached_board_with_headers(
                         request_t0=t0,
                         cache_hit=True,
                         cache_source=source,
-                        board_token=entry.board_token,
+                        entry=entry,
                         include_timing=include_timing,
                         seal=seal,
                     ),
@@ -5159,7 +5229,7 @@ def _analyze_cached_board_with_headers(
             request_t0=t0,
             cache_hit=False,
             cache_source="computed",
-            board_token=entry.board_token,
+            entry=entry,
             include_timing=include_timing,
             seal=seal,
         ),
@@ -5555,8 +5625,10 @@ def _analyze_cached_board_via_worker(
         _append_manual_layout_findings(findings, layout)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
+    heatmaps = _build_heatmaps_payload_from_dicts(ir_dict, thermal_dict)
     worker_summary: dict[str, Any] = {
         "net": target_net,
+        "primary_layer": _analysis_primary_layer(entry, target_net, heatmaps),
         "safe_current_envelope": safe_current,
         "health_basis": "unit_current_trial" if plan.mode == "normalized" else "operating",
         "overall_summary": safe_current["summary_zh"],
@@ -5600,7 +5672,7 @@ def _analyze_cached_board_via_worker(
         "return_path_violations": rp_payload,
         "patches": patches_payload,
         "downgraded": downgraded_payload,
-        "heatmaps": _build_heatmaps_payload_from_dicts(ir_dict, thermal_dict),
+        "heatmaps": heatmaps,
         "provenance": _build_provenance(
             scope="net",
             net=target_net,

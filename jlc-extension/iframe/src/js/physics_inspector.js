@@ -113,6 +113,33 @@
     });
   }
 
+  function renderPhysicsGuideIntro(overlay) {
+    overlay.innerHTML =
+      '<div class="phy-guide-card' + ($('railQuickBar') ? '' : ' section-box') + '">' +
+        '<div class="phy-guide-steps"><span>①选电源网络</span> → ' +
+          '<span>②自动切主铜层看压降</span> → <span>③双击热点回 EDA 定位</span></div>' +
+        '<div class="phy-guide-actions">' +
+          '<button type="button" id="btnPhyGuideSync" class="btn btn-xs btn-primary">同步并检查</button> ' +
+          '<button type="button" id="btnPhyGuideDemo" class="btn btn-xs">体验示例板</button>' +
+        '</div>' +
+      '</div>';
+    overlay.querySelector('#btnPhyGuideSync').addEventListener('click', () => {
+      if (state.txRunning || state.activeBusyTasks > 0) return;
+      const action = $('btnPhysicsPrimary');
+      if (action) action.click(); // Same path as the toolbar, including standalone file selection.
+      else handleReadCurrentPcb({ autoAnalyze: true });
+    });
+    overlay.querySelector('#btnPhyGuideDemo').addEventListener('click', () => {
+      if (!state.connected) {
+        showBanner('请先连接求解器引擎，再体验示例板。', 'warn', {
+          actionLabel: '打开引擎状态', onAction: () => EngineController.open(),
+        });
+        return;
+      }
+      handleOpenBuiltinDemo();
+    });
+  }
+
   function renderEmptyOnboarding(body) {
     const engine = state.connected
       ? '<details><summary>✓ 本地引擎已连接</summary>面板可运行 PCB 检查。</details>'
@@ -357,6 +384,10 @@
       tr.addEventListener('click', () => {
         const targetNet = tr.getAttribute('data-rail-net');
         if (!targetNet) return;
+        switchRightTab('overview');
+        if (typeof selectPhysicsRail === 'function') {
+          return selectPhysicsRail(targetNet);
+        }
         const sel = $('railSelect');
         if (sel) {
           let exists = false;
@@ -376,7 +407,7 @@
           }
           syncRailInputs();
         }
-        switchRightTab('overview');
+        state.userPickedLayerNet = null;
         handleAnalyze({ forceRefresh: false });
       });
     });

@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ import pytest
 
 from eprjphys.adapters import load_board
 from eprjphys.demo import DEMO_BOARD_FILENAME, demo_board_bytes, demo_board_path, demo_intent_text
+from eprjphys.server import http_bridge
 from eprjphys.server.http_bridge import create_bridge_server
 from eprjphys.vcs.archive import read_board_bytes
 
@@ -56,10 +58,26 @@ def test_demo_board_package_data_parses_official_stm32_board() -> None:
     assert {"+5V", "3V3", "GND", "USB_D+_PA12", "USB_D-_PA11"} <= set(board.nets)
     assert len(board.components) >= 30
     assert len(board.vias) >= 100
+    assert not board.nets["PA14/SWCLK"].is_high_speed
 
 
 @pytest.fixture()
-def demo_analysis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+def demo_analysis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Any:
+    # Debug clocks are excluded from automatic high-speed detection. Only the
+    # stitching scenarios opt this signal in, before inspection hashes the board.
+    high_speed_net = getattr(request, "param", None)
+    if high_speed_net:
+        load = http_bridge.load_jlc_board
+
+        def load_marked_board(*args: Any, **kwargs: Any) -> Any:
+            board = load(*args, **kwargs)
+            board.nets[high_speed_net] = replace(board.nets[high_speed_net], is_high_speed=True)
+            return board
+
+        monkeypatch.setattr(http_bridge, "load_jlc_board", load_marked_board)
+
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspaces"))
     with _running_bridge() as base:
         status, inspected = _post(base, "/api/v1/inspect", {"sample": "builtin"})
@@ -104,6 +122,7 @@ def test_builtin_sample_inspect_loads_intent_and_exports_copy(demo_analysis: Any
     assert read_board_bytes(intent_path).decode("utf-8") == demo_intent_text()
 
 
+@pytest.mark.parametrize("demo_analysis", ["PA14/SWCLK"], indirect=True)
 def test_demo_board_analysis_reports_structured_findings_and_patches(demo_analysis: Any) -> None:
     _, _, _, analysis = demo_analysis
     findings = analysis["findings"]
@@ -133,6 +152,7 @@ def test_demo_board_analysis_reports_structured_findings_and_patches(demo_analys
     assert all(p["kind"] != "add_stitching_via" for p in analysis["downgraded"])
 
 
+@pytest.mark.parametrize("demo_analysis", ["PA14/SWCLK"], indirect=True)
 def test_demo_board_what_if_patch_preview_improves_metrics(demo_analysis: Any) -> None:
     base, _, inspected, analysis = demo_analysis
     native_ids = [p["patch_id"] for p in analysis["patches"] if p["kind"] == "add_stitching_via"]

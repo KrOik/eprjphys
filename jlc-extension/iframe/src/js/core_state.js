@@ -155,6 +155,8 @@
     analysis: null,
     lastCacheOrigin: null, // 'client' | 'server_memory' | 'server_disk' | 'computed'
     activeLayer: null,
+    userPickedLayerNet: null, // Manual tab selection survives late scene and analysis responses.
+    railSelectionVersion: 0,
     activeMode: 'drop_mv', // 'drop_mv' | 'j_a_mm2' | 'temp_c'
     activeRightTab: 'overview', // 'overview' | 'rails' | 'hotspots' | 'vias' | 'splits' | 'impedance' | 'patches' | 'vcs'
     inspectParseWarnings: [], // parse_warnings from /api/v1/inspect

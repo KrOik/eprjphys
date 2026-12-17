@@ -30,6 +30,14 @@
     <button id="btnAnalyze" class="btn btn-xs sr-only" type="button" disabled>同步并检查</button>
   </div>
 
+  <div id="railQuickBar" class="rail-quick-bar" role="group" aria-label="快速选择电源网络" hidden>
+    <span id="railQuickCount"></span>
+    <div id="railQuickList" class="rail-quick-list"></div>
+    <span id="railQuickLayer" class="rail-quick-layer"></span>
+    <span id="railQuickPath" class="rail-quick-path"></span>
+    <button id="btnQuickScanRails" class="btn btn-xs" type="button" title="扫描全板电源并按风险排序">全板体检</button>
+  </div>
+
   <div id="stitchDrawer" class="adv-bar">
     <label><input type="checkbox" data-stitch-step="pad" checked>① 焊盘扇出与短线</label>
     <label><input type="checkbox" data-stitch-step="power" checked>② 电源缝合</label>
