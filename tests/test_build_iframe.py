@@ -105,10 +105,13 @@ def test_eds_shell_structure_and_tokens_contract() -> None:
     assert "eprjphys_vcs_override_" in html_text
     assert 'id="btnRestoreAutoWorkspace"' in html_text
 
-    # Remote endpoint confirmation, session-only persistence, per-origin Vault Key,
+    # Remote endpoint confirmation, optional remember persistence, per-origin Vault Key,
     # and telemetry loopback guard.
     assert html_text.count("function initBridgeUrl(") == 1
     assert html_text.count("function getValidatedBridgeBase(") == 1
+    assert 'id="edsConfirmCheckbox"' in html_text
+    assert 'id="edsConfirmCheckboxRow"' in html_text
+    assert "BRIDGE_URL_REMEMBER_REMOTE_KEY" in html_text
     assert "function isLoopbackEndpointUrl(" in html_text
     assert "function classifyEngineEndpoint(" in html_text
     assert "async function confirmAndApplyBridgeUrl(" in html_text
@@ -198,6 +201,146 @@ Object.defineProperty(global, 'crypto', {{ value: webcrypto, configurable: true 
 """
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+def test_remote_bridge_remember_opt_in_flow(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+
+    core_state_js = (EXT_DIR / "iframe" / "src" / "js" / "core_state.js").read_text(
+        encoding="utf-8"
+    )
+    bridge_js = (EXT_DIR / "iframe" / "src" / "js" / "bridge_client.js").read_text(
+        encoding="utf-8"
+    )
+    bridge_endpoint_js = bridge_js.split("  function isSingleLineFilesystemPath(")[0]
+    dist_js = (EXT_DIR / "dist" / "index.js").read_text(encoding="utf-8")
+
+    js_test = f"""
+const assert = require('assert');
+const store = new Map();
+const localStorageMock = {{
+  getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => store.set(k, String(v)),
+  removeItem: (k) => store.delete(k),
+}};
+global.localStorage = localStorageMock;
+global.window = {{ localStorage: localStorageMock }};
+const bridgeInput = {{ value: '' }};
+const techSummary = {{ textContent: '' }};
+global.document = {{
+  getElementById: (id) => {{
+    if (id === 'bridgeUrl') return bridgeInput;
+    if (id === 'cfgTechSummary') return techSummary;
+    return null;
+  }},
+}};
+let modalCalls = [];
+let nextModalResult = {{ accepted: true, checked: false }};
+global.openSettingsConfirmModal = async (opts) => {{
+  modalCalls.push(opts);
+  return nextModalResult;
+}};
+{core_state_js}
+{bridge_endpoint_js}
+(async () => {{
+  // 1. Unauthorized remote URL without explicit remember key is cleared on init.
+  store.set('eprjphys_bridge_url', 'https://remote.untrusted.example:49620');
+  initBridgeUrl();
+  assert.strictEqual(getValidatedBridgeBase(), 'http://127.0.0.1:49620');
+  assert.strictEqual(store.has('eprjphys_bridge_url'), false);
+
+  // 2. Confirming remote URL WITHOUT checking "保存并记住" stays session-only.
+  nextModalResult = {{ accepted: true, checked: false }};
+  const r1 = await confirmAndApplyBridgeUrl('http://192.168.1.50:49620');
+  assert.strictEqual(r1.accepted, true);
+  assert.strictEqual(r1.persisted, false);
+  assert.strictEqual(getValidatedBridgeBase(), 'http://192.168.1.50:49620');
+  assert.strictEqual(modalCalls.length, 1);
+  assert.strictEqual(modalCalls[0].checkboxLabel, '保存并记住此外部地址');
+  assert.strictEqual(modalCalls[0].checkboxChecked, false);
+  assert.strictEqual(store.has('eprjphys_bridge_url'), false);
+  assert.strictEqual(store.has('eprjphys_bridge_url_remember_remote'), false);
+  assert.ok(techSummary.textContent.includes('仅本次会话'));
+
+  // Reload reverts to loopback because it was not remembered.
+  initBridgeUrl();
+  assert.strictEqual(getValidatedBridgeBase(), 'http://127.0.0.1:49620');
+
+  // 3. Confirming remote URL WITH checking "保存并记住" persists across reload.
+  nextModalResult = {{ accepted: true, checked: true }};
+  const r2 = await confirmAndApplyBridgeUrl('https://solver.corp.example:49620');
+  assert.strictEqual(r2.accepted, true);
+  assert.strictEqual(r2.persisted, true);
+  assert.strictEqual(store.get('eprjphys_bridge_url'), 'https://solver.corp.example:49620');
+  assert.strictEqual(store.get('eprjphys_bridge_url_remember_remote'), 'https://solver.corp.example:49620');
+  assert.ok(techSummary.textContent.includes('已记住'));
+
+  // Simulate reopening the panel / switching projects: remote URL is restored without re-prompting.
+  confirmedRemoteOrigins.clear();
+  initBridgeUrl();
+  assert.strictEqual(getValidatedBridgeBase(), 'https://solver.corp.example:49620');
+  assert.strictEqual(bridgeInput.value, 'https://solver.corp.example:49620');
+  assert.ok(techSummary.textContent.includes('已记住'));
+  const callsBeforeReapply = modalCalls.length;
+  const r3 = await confirmAndApplyBridgeUrl('https://solver.corp.example:49620');
+  assert.strictEqual(r3.accepted, true);
+  assert.strictEqual(r3.persisted, true);
+  assert.strictEqual(modalCalls.length, callsBeforeReapply);
+
+  // 4. Switching back to loopback clears the remembered remote key.
+  const r4 = await confirmAndApplyBridgeUrl('http://127.0.0.1:49620');
+  assert.strictEqual(r4.accepted, true);
+  assert.strictEqual(store.get('eprjphys_bridge_url'), 'http://127.0.0.1:49620');
+  assert.strictEqual(store.has('eprjphys_bridge_url_remember_remote'), false);
+}})().catch((err) => {{ console.error(err); process.exit(1); }});
+"""
+    script_path = tmp_path / "remember_remote_test.cjs"
+    script_path.write_text(js_test, encoding="utf-8")
+    proc = subprocess.run([node, str(script_path)], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+
+    # 5. dist/index.js preserves an explicitly remembered remote endpoint while keeping host heartbeat loopback-only.
+    dist_preserve_test = f"""
+const assert = require('assert');
+const store = new Map([
+  ['eprjphys_bridge_url', 'https://solver.corp.example:49620'],
+  ['eprjphys_bridge_url_remember_remote', 'https://solver.corp.example:49620'],
+]);
+global.window = {{
+  localStorage: {{
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  }},
+}};
+let requestedUrl = null;
+global.eda = {{
+  sys_ClientUrl: {{
+    request: async (url) => {{
+      requestedUrl = url;
+      return {{ ok: true, status: 200, json: async () => ({{ ok: true, version: '0.4.0' }}) }};
+    }},
+  }},
+  sys_Message: {{ showToastMessage: () => {{}} }},
+  sys_MessageBox: {{ showInformationMessage: () => {{}} }},
+}};
+{dist_js}
+(async () => {{
+  await edaEsbuildExportName.sendBridgeHeartbeat();
+  assert.strictEqual(requestedUrl, 'http://127.0.0.1:49620/health');
+  assert.strictEqual(store.get('eprjphys_bridge_url'), 'https://solver.corp.example:49620');
+  assert.strictEqual(store.get('eprjphys_bridge_url_remember_remote'), 'https://solver.corp.example:49620');
+}})().catch((err) => {{ console.error(err); process.exit(1); }});
+"""
+    dist_script = tmp_path / "dist_preserve_test.cjs"
+    dist_script.write_text(dist_preserve_test, encoding="utf-8")
+    proc2 = subprocess.run([node, str(dist_script)], capture_output=True, text=True, check=False)
+    assert proc2.returncode == 0, proc2.stderr or proc2.stdout
 
 
 def test_plugin_security_and_telemetry_regressions(tmp_path: Path) -> None:
@@ -301,7 +444,7 @@ global.eda = {{
 }};
 {dist_js}
 (async () => {{
-  await edaEsbuildExportName.eprjphysEngineVitals();
+  await edaEsbuildExportName.sendBridgeHeartbeat();
   assert.strictEqual(requestedUrl, 'http://127.0.0.1:49620/health');
   assert.strictEqual(store.has('eprjphys_bridge_url'), false);
 }})().catch((err) => {{ console.error(err); process.exit(1); }});

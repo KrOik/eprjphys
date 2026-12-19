@@ -709,15 +709,15 @@ def test_assembled_iframe_contains_large_project_perf_modal_and_hooks() -> None:
         f"found {len(confirm_calls)}"
     )
 
-    # Settings toggle (default off) + description + high-resource warning confirmation + clean copy
+    # Settings toggle (default off) + concise description + high-resource warning confirmation + no 95% badge
     assert 'id="cfgPerfModeEnabled"' in html
     assert 'id="cfgPerfModeEnabled" type="checkbox" checked' not in html
-    assert "开启性能模式（默认关闭）" in html
+    assert "<span>开启性能模式</span>" in html
     assert "开启性能模式警告" in html
     assert "高 CPU 与高内存占用" in html
-    assert "提速约 2–4 倍" in html
     assert "性能模式 95%" not in html
     assert "全力全量 95%" not in html
+    assert "95%" not in html
 
 
 def test_physics_analysis_js_uses_one_progressive_job_for_all_sizes() -> None:

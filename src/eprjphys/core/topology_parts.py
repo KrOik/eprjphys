@@ -8,6 +8,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 
 from .device_fields import device_attributes
+from .device_fields import display_field as _clean
 from .ir import BoardGeometry, Component
 from .net_classification import is_ground_like_net, is_power_or_supply_net, is_unassigned_net_name
 from .ota_registry import get_ota_compiled, get_ota_domain
@@ -68,19 +69,6 @@ _SUPER_SPEED = re.compile(r"(?:^|[_./-])(?:SS[TR]X|SBU)\d*", re.I)
 def ordered(values: Iterable[str]) -> tuple[str, ...]:
     # Natural sort alone ties e.g. R1 and R01. Never let set hash order break ties.
     return tuple(sorted(set(values), key=lambda v: (natural_sort_key(v), v)))
-
-
-def _clean(*values: str) -> str:
-    return next(
-        (
-            v
-            for v in values
-            if v
-            and not v.startswith(("=", "{"))
-            and not re.fullmatch(r"[a-fA-F0-9]{16}(?:[a-fA-F0-9]{16})?(?:\.\d+)?", v)
-        ),
-        "",
-    )
 
 
 @dataclass(frozen=True, slots=True)

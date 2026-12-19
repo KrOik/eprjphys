@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from typing import IO, Any, Literal
 
@@ -220,6 +222,28 @@ def encode_content_length_frame(payload: dict[str, Any]) -> bytes:
     return header + body
 
 
+def dispatch_stdio_frames(
+    stream: IO[bytes] | IO[str],
+    handler: Callable[[FramedMessage], None],
+    *,
+    framing: FramingMode,
+    max_workers: int,
+    thread_name_prefix: str,
+) -> None:
+    """Bound queued work and retire completed requests throughout a long stdio session."""
+    workers = max(1, int(max_workers))
+    pending: set[Future[None]] = set()
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=thread_name_prefix) as pool:
+        while (frame := read_stdio_frame(stream, mode=framing)) is not None:
+            pending.add(pool.submit(handler, frame))
+            if len(pending) >= 4 * workers:
+                done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                for task in done:
+                    task.result()
+        for task in pending:
+            task.result()
+
+
 def write_stdio_frame(
     stream: IO[bytes] | IO[str],
     payload: dict[str, Any],
@@ -251,6 +275,7 @@ __all__ = [
     "FramingMode",
     "default_stdin_stream",
     "default_stdout_stream",
+    "dispatch_stdio_frames",
     "encode_content_length_frame",
     "is_binary_stream",
     "read_stdio_frame",

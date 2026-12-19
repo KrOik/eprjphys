@@ -7,13 +7,13 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 import numpy as np
-from shapely.geometry import Point
 from shapely.ops import unary_union
 
 from eprjphys.core.intent import is_power_net_name
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.solvers.mesh_25d import (
     CopperMesh,
+    ViaClearances,
     _coerce_via_spec,
     _rasterize_geometry,
     _to_polygon_geom,
@@ -74,6 +74,7 @@ def build_planes(
     capacitance: bool,
     clearance_mm: float | None,
     trace_layers: frozenset[tuple[str, str]] = frozenset(),
+    progress=None,
 ) -> PlaneStack:
     names = copper.layer_names
     x, y = copper.x_coords_mm, copper.y_coords_mm
@@ -91,21 +92,24 @@ def build_planes(
             if (t.net, t.layer) in trace_layers and t.layer in names and t.net != gnd:
                 pours[t.net, names.index(t.layer)].append(_trace_to_polygon(t))
     rails = sorted({net for net, _ in pours})
-    for (net, li), polys in sorted(pours.items()):
+    clearances = {}
+    for i, ((net, li), polys) in enumerate(sorted(pours.items())):
+        if progress:
+            progress(i, len(pours))
         geom = unary_union(polys)
         if clearance_mm is not None:
-            holes = [
-                Point(v.x_mm, v.y_mm).buffer(0.5 * max(v.pad_mm, v.drill_mm) + clearance_mm)
-                for v in board.vias
-                if v.net != net
-                and v.start_layer in names
-                and v.end_layer in names
-                and min(names.index(v.start_layer), names.index(v.end_layer))
-                <= li
-                <= max(names.index(v.start_layer), names.index(v.end_layer))
-            ]
-            if holes:
-                geom = geom.difference(unary_union(holes))
+            if li not in clearances:
+                vias = [
+                    v
+                    for v in board.vias
+                    if v.start_layer in names
+                    and v.end_layer in names
+                    and min(names.index(v.start_layer), names.index(v.end_layer))
+                    <= li
+                    <= max(names.index(v.start_layer), names.index(v.end_layer))
+                ]
+                clearances[li] = ViaClearances(vias, clearance_mm)
+            geom = clearances[li].subtract(geom, net, quad_segs=16)
         mask = _rasterize_geometry(geom, x, y, dx, dy)
         rail[li, mask & ~copper.copper_mask[li] & (rail[li] == 0)] = rails.index(net) + 1
     coords = np.argwhere(rail)

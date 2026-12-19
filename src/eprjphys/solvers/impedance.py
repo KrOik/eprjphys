@@ -51,6 +51,7 @@ from eprjphys.core.payload import (
     truncate_top_n,
 )
 from eprjphys.core.performance_mode import current_performance_budget
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled, study_progress
 from eprjphys.solvers.return_path import is_high_speed_net
 
 SPEED_OF_LIGHT_M_S: float = 299_792_458.0
@@ -1764,6 +1765,7 @@ class DiffPairCheck:
     fix_suggestion: str = ""
     model: dict = field(default_factory=dict)
     fab_band: dict | None = None
+    section_stats: dict = field(default_factory=dict)
 
 
 def _q_point(pt: tuple[float, float]) -> list[float | None]:
@@ -1816,6 +1818,7 @@ def _dp_check_dict(c: DiffPairCheck) -> dict[str, Any]:
         "delay_skew_ps": quantize_float(c.delay_skew_ps, _PREC_PS),
         "max_skew_ps": quantize_float(c.max_skew_ps, _PREC_PS),
         "coupled_ratio": quantize_float(c.coupled_ratio, PREC_RATIO),
+        "section_stats": c.section_stats,
         "passed": bool(c.passed),
         "worst_point_mm": _q_point(c.worst_point_mm),
         "note": c.note,
@@ -2269,7 +2272,7 @@ def _build_se_check(
                 f"仅靠调整线宽达不到 {target:.0f} Ω，请调整到参考平面的介质厚度（叠层）"
             )
     if step_bad:
-        fixes.append(f"让 {stats.net} 全程保持同一线宽；换层时按各层叠层分别设定线宽")
+        fixes.append("按实际端点检查过渡段的电长度、反射和回流连续性。")
     if incomplete_diff_member:
         fixes.append("把差分对的另一根线也布通后再检查")
     report_topology = geom.topology
@@ -2368,6 +2371,9 @@ def _build_diff_check(
     width_acc = 0.0
     worst_dev = -1.0
     worst_pt: tuple[float, float] = _midpoint(short.segments[0])
+    outside_mm = 0.0
+    worst_z = 0.0
+    z_min, z_max = math.inf, -math.inf
 
     seg_samples_and_hits: list[
         tuple[TraceSegment, list[tuple[float, float, float]], dict[int, tuple[int, float]]]
@@ -2428,7 +2434,11 @@ def _build_diff_check(
             z_even_acc += z_even * wt
             z_odd_acc += z_odd * wt
             dev = abs(z_diff - target)
+            z_min, z_max = min(z_min, z_diff), max(z_max, z_diff)
+            if dev > tolerance_pct * target / 100:
+                outside_mm += wt
             if dev > worst_dev + 1.0e-9:
+                worst_z = z_diff
                 worst_dev = dev
                 worst_pt = (x, y)
 
@@ -2478,20 +2488,13 @@ def _build_diff_check(
     suggested_dw: float | None = None
     dfixes: list[str] = []
     if dev_bad:
-        if gap_mm is not None:
-            suggested_dw = suggest_diff_width_mm(geom, target, gap_mm)
-        if suggested_dw is not None:
-            dfixes.append(
-                f"保持线距 {gap_mm:.2f} mm，把线宽从 {width:.2f} mm 调整到 {suggested_dw:.2f} mm，"
-                f"差分阻抗可接近 {target:.0f} Ω"
-            )
-        else:
-            dfixes.append(f"调整差分线宽或线距，使差分阻抗接近 {target:.0f} Ω")
+        # An inverse textbook section is not a feasible routed pair. Report the
+        # sampled extent and leave geometry changes to constrained alternatives.
+        dfixes.append(f"采样超差长度 {outside_mm:.2f} mm。比较局部截面、参考铜和通道反射。")
     if skew_bad:
-        shorter = pos.net if pos.total_length_mm < neg.total_length_mm else neg.net
-        dfixes.append(f"在较短的 {shorter} 上加蛇形绕线，补齐约 {length_skew:.2f} mm 长度差")
+        dfixes.append("按源端和负载端复核分支与传播时延差。")
     if coupling_bad:
-        dfixes.append("让两根差分线全程保持相同间距并排走线")
+        dfixes.append("检查分离区段的回流和邻线耦合。")
     severity = max(
         abs(deviation) / max(tolerance_pct, 1.0e-9),
         delay_skew / max(max_skew_ps, 1.0e-9),
@@ -2522,6 +2525,13 @@ def _build_diff_check(
         worst_point_mm=(float(worst_pt[0]), float(worst_pt[1])),
         note="；".join(notes),
         suggested_width_mm=suggested_dw,
+        section_stats=dict(
+            sampled_mm=round(total_w, 4), outside_mm=round(outside_mm, 4),
+            min_ohm=round(z_min, 3), max_ohm=round(z_max, 3), worst_ohm=round(worst_z, 3),
+            width_range_mm=[min(s.width_mm for s in (*pos.segments, *neg.segments)),
+                            max(s.width_mm for s in (*pos.segments, *neg.segments))],
+            scope="shorter_leg_samples", solver=ctx.solver,
+        ),
         fix_suggestion="；".join(dfixes),
     )
     return check, severity
@@ -2684,10 +2694,24 @@ def scan_board_impedance(
         etch_factor=DEFAULT_ETCH_FACTOR if include_soldermask else None,
         detect_cpwg=detect_cpwg,
     )
-    if solver not in ("formula", "field_2d", "auto"):
+    solver_norm = str(solver).strip().lower() if isinstance(solver, str) else solver
+    solver_backend_hint: str | None = None
+    if solver_norm == "closed_form":
+        solver_norm = "formula"
+    elif solver_norm in ("bem", "fdm", "fem", "fvm"):
+        solver_backend_hint = solver_norm
+        solver_norm = "field_2d"
+    if solver_norm not in ("formula", "field_2d", "auto"):
         raise ValueError("Unknown impedance solver")
-    ctx.solver = solver
-    ctx.field_backend = field_backend
+    ctx.solver = solver_norm
+    ctx.field_backend = (
+        solver_backend_hint
+        if (
+            solver_backend_hint is not None
+            and (not isinstance(field_backend, str) or field_backend.strip().lower() == "auto")
+        )
+        else field_backend
+    )
     ctx.field_resolution = field_resolution
     if nets is None:
         candidates = sorted(
@@ -2708,7 +2732,8 @@ def scan_board_impedance(
             if _seg_length(seg) > 1.0e-9 and seg.width_mm > 0.0
         )
     stats_by_net: dict[str, _NetStats] = {}
-    for net in candidates:
+    for index, net in enumerate(candidates):
+        study_progress("study_impedance", f"阻抗 · {net}", index, len(candidates))
         st = _net_stats(ctx, net, traces_by_net[net])
         if st is not None:
             stats_by_net[net] = st
@@ -2730,6 +2755,7 @@ def scan_board_impedance(
 
     se_ranked: list[tuple[ImpedanceTraceCheck, float]] = []
     for net in sorted(stats_by_net):
+        check_solver_cancelled()
         se_ranked.append(
             _build_se_check(
                 ctx,
@@ -2745,6 +2771,7 @@ def scan_board_impedance(
 
     dp_ranked: list[tuple[DiffPairCheck, float]] = []
     for name, p, q in active_pairs:
+        check_solver_cancelled()
         dp_ranked.append(
             _build_diff_check(
                 ctx,

@@ -52,6 +52,20 @@ _PATCH_INVALIDATED_MODELS: dict[PatchKind, tuple[str, ...]] = {
     PatchKind.ADD_THERMAL_VIA: ("thermal", "via_check", "return_path"),
     PatchKind.ADD_PAD_VIA: ("dc_ir", "thermal", "via_check", "return_path"),
     PatchKind.ADD_STITCHING_VIA: ("return_path", "dc_ir", "thermal"),
+    PatchKind.MEANDER_TRACE: ("si_impedance", "si_channel", "crosstalk", "return_path", "dc_ir"),
+    PatchKind.MOVE_STITCHING_VIA: ("return_path", "dc_ir", "thermal", "si_impedance", "si_channel"),
+    PatchKind.ADD_KEEPOUT_REGION: ("return_path", "si_impedance", "crosstalk", "dc_ir", "thermal"),
+    PatchKind.SPLIT_ESD_BYPASS: ("si_impedance", "si_channel", "crosstalk", "return_path", "dc_ir"),
+    PatchKind.ADD_TEARDROP_POUR: ("dc_ir", "thermal", "return_path", "pdn"),
+    PatchKind.ROUTE_ANCHOR_SPAN: (
+        "si_impedance",
+        "si_channel",
+        "crosstalk",
+        "return_path",
+        "dc_ir",
+        "thermal",
+        "via_check",
+    ),
 }
 
 

@@ -339,7 +339,7 @@
     },
     {
       id: 'grp_signoff',
-      label: '项目签核 (eprjphys.yaml)',
+      label: '项目签核',
       subs: [
         {
           id: 'sub_mf_core',
@@ -356,7 +356,7 @@
             { id: 'mf_constraints', label: 'S4 几何与 BOM 规则', isDefault: false, tab: 'signoff' },
             { id: 'mf_gates', label: '28 项签核判定线', isDefault: false, tab: 'signoff' },
             { id: 'mf_waivers', label: '规则豁免清单', isDefault: false, tab: 'signoff' },
-            { id: 'mf_yaml', label: 'YAML 源码编辑', isDefault: false, tab: 'signoff' },
+            { id: 'mf_yaml', label: '文本配置编辑', isDefault: false, tab: 'signoff' },
           ],
         },
       ],
@@ -367,7 +367,7 @@
       subs: [
         {
           id: 'sub_pi_full',
-          label: 'power-intent.yaml',
+          label: '电源意图配置',
           items: [
             { id: 'pi_intent_full', label: '电源意图全量编辑', isDefault: true, tab: 'intent' },
           ],
@@ -388,17 +388,19 @@
     return unit === 'mil' ? (v / MIL_PER_MM) : v;
   }
 
-  function renderRulesTree() {
+  function renderRulesTree(opts) {
     const tree = $('rulesTreePane');
     if (!tree) return;
+    const prevScrollTop = tree.scrollTop;
+    const query = $('wbRuleSearch')?.value.trim().toLowerCase() || '';
     const html = RULES_TREE_GROUPS.map((grp) => {
-      const grpCollapsed = collapsedRuleGroups.has(grp.id);
+      const grpCollapsed = !query && collapsedRuleGroups.has(grp.id);
       const subsHtml = grp.subs.map((sub) => {
-        const filteredItems = rulesModalTopTab === 'manage'
-          ? sub.items
-          : sub.items.filter((it) => it.tab === rulesModalTopTab);
+        const filteredItems = sub.items.filter(it => query
+          ? [grp.label,sub.label,it.label,it.id].join(' ').toLowerCase().includes(query)
+          : rulesModalTopTab === 'manage' || it.tab === rulesModalTopTab);
         if (filteredItems.length === 0) return '';
-        const subCollapsed = collapsedRuleSubs.has(sub.id);
+        const subCollapsed = !query && collapsedRuleSubs.has(sub.id);
         const itemsHtml = filteredItems.map((it) => {
           const act = rulesModalSelectedNode === it.id ? ' active' : '';
           const defTag = it.isDefault ? '<span class="jlc-tree-default-tag">[默认]</span>' : '';
@@ -423,7 +425,10 @@
         '<div class="jlc-tree-group-body">' + subsHtml + '</div>' +
       '</div>';
     }).join('');
-    tree.innerHTML = html;
+    tree.innerHTML = html || (query ? '<div class="wb-rule-empty">没有匹配的规则</div>' : '');
+    if (query) {
+      tree.querySelectorAll('.jlc-tree-group-hdr,.jlc-tree-sub-hdr').forEach(btn=>{ btn.disabled = true; });
+    }
 
     tree.querySelectorAll('.jlc-tree-group-hdr[data-rule-group]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -450,6 +455,14 @@
         const nodeId = btn.getAttribute('data-rule-node');
         const presetKey = btn.getAttribute('data-rule-preset');
         rulesModalSelectedNode = nodeId;
+        if (query) {
+          $('wbRuleSearch').value = '';
+          collapsedRuleGroups.delete(btn.closest('.jlc-tree-group').querySelector('[data-rule-group]').dataset.ruleGroup);
+          collapsedRuleSubs.delete(btn.closest('.jlc-tree-sub').querySelector('[data-rule-sub]').dataset.ruleSub);
+          rulesModalTopTab = findTabForRuleNode(nodeId);
+          $('rulesTopTabs').querySelectorAll('[data-ruletab]').forEach(b=>
+            b.classList.toggle('active',b.dataset.ruletab === rulesModalTopTab));
+        }
         if (presetKey && DESIGN_RULE_PRESETS[presetKey]) {
           changePhysicalPreset(DESIGN_RULE_PRESETS[presetKey]);
         }
@@ -457,11 +470,22 @@
         renderRulesEditor();
       });
     });
+
+    if (opts && opts.resetScroll) {
+      tree.scrollTop = 0;
+    } else {
+      tree.scrollTop = prevScrollTop;
+    }
   }
+
+  let lastRenderedRuleNode = null;
 
   function renderRulesEditor() {
     const pane = $('rulesEditorPane');
     if (!pane) return;
+    const nodeChanged = lastRenderedRuleNode !== rulesModalSelectedNode;
+    const prevEditorScrollTop = pane.scrollTop;
+    lastRenderedRuleNode = rulesModalSelectedNode;
     const d = draftDesignRules;
     const styling = rulesModalSelectedNode === 'topo_cards' || rulesModalSelectedNode === 'topo_lines';
     const isManifest = typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && ManifestRulesEditor.isManifestNode(rulesModalSelectedNode);
@@ -472,10 +496,12 @@
     TopologyStyles.preview(d.topologyStyle);
     if (styling) {
       renderTopologyEditor(pane, d.topologyStyle, rulesModalSelectedNode === 'topo_lines');
+      pane.scrollTop = nodeChanged ? 0 : prevEditorScrollTop;
       return;
     }
     if (isManifest) {
       ManifestRulesEditor.renderNode(pane, rulesModalSelectedNode);
+      pane.scrollTop = nodeChanged ? 0 : prevEditorScrollTop;
       return;
     }
     const u = d.unit || 'mm';
@@ -756,6 +782,7 @@
         }
       });
     });
+    pane.scrollTop = nodeChanged ? 0 : prevEditorScrollTop;
   }
 
   async function applyDraftDesignRules(closeAfter) {
@@ -826,6 +853,10 @@
     const bd = $('rulesModalBackdrop');
     if (!bd) return;
     const o = opts && typeof opts === 'object' ? opts : {};
+    if ($('wbRuleSearch')) $('wbRuleSearch').value = '';
+    if (typeof WorkspaceLayout !== 'undefined' && WorkspaceLayout.standard() && rulesModalTopTab === 'manage') {
+      rulesModalTopTab = findTabForRuleNode(rulesModalSelectedNode);
+    }
     if (typeof initialNode === 'string' && initialNode.trim()) {
       rulesModalSelectedNode = initialNode.trim();
       rulesModalTopTab = findTabForRuleNode(rulesModalSelectedNode);
@@ -954,8 +985,10 @@
     }
     const topTabs = $('rulesTopTabs');
     if (topTabs) {
+      $('wbRuleSearch')?.addEventListener('input', () => renderRulesTree({ resetScroll: true }));
       topTabs.querySelectorAll('.jlc-rules-tab').forEach((tabBtn) => {
         tabBtn.addEventListener('click', () => {
+          if ($('wbRuleSearch')) $('wbRuleSearch').value = '';
           rulesModalTopTab = tabBtn.getAttribute('data-ruletab') || 'manage';
           topTabs.querySelectorAll('.jlc-rules-tab').forEach((b) => b.classList.toggle('active', b === tabBtn));
           if (rulesModalTopTab === 'power') rulesModalSelectedNode = 'dc_ir';
@@ -965,9 +998,63 @@
           else if (rulesModalTopTab === 'signoff') rulesModalSelectedNode = 'mf_project';
           else if (rulesModalTopTab === 'intent') rulesModalSelectedNode = 'pi_intent_full';
           else if (rulesModalTopTab === 'topology') rulesModalSelectedNode = 'topo_cards';
-          renderRulesTree();
+          renderRulesTree({ resetScroll: true });
           renderRulesEditor();
         });
+      });
+    }
+    const dialogEl = bd.querySelector('.jlc-rules-dialog');
+    const btnMax = $('btnRulesMaximize');
+    const syncMaximizeUi = (isMax) => {
+      if (bd && bd.classList && typeof bd.classList.toggle === 'function') {
+        bd.classList.toggle('rules-maximized', Boolean(isMax));
+      }
+      if (btnMax) {
+        btnMax.textContent = isMax ? '❐' : '□';
+        btnMax.title = isMax ? '还原窗口大小' : '最大化窗口';
+        if (typeof btnMax.setAttribute === 'function') {
+          btnMax.setAttribute('aria-pressed', String(Boolean(isMax)));
+        }
+      }
+    };
+    const toggleMaximize = () => {
+      if (!dialogEl) return;
+      const isMax = dialogEl.classList.toggle('maximized');
+      syncMaximizeUi(isMax);
+    };
+    if (btnMax) btnMax.addEventListener('click', toggleMaximize);
+    const headEl = dialogEl ? dialogEl.querySelector('.jlc-rules-head') : null;
+    if (headEl) {
+      headEl.addEventListener('dblclick', (ev) => {
+        if (ev.target && ev.target.closest && ev.target.closest('button')) return;
+        toggleMaximize();
+      });
+    }
+    const resizeHandle = $('rulesResizeHandle');
+    if (resizeHandle && dialogEl) {
+      resizeHandle.addEventListener('pointerdown', (ev) => {
+        ev.preventDefault();
+        dialogEl.classList.remove('maximized');
+        syncMaximizeUi(false);
+        const rect = dialogEl.getBoundingClientRect();
+        const startX = ev.clientX;
+        const startY = ev.clientY;
+        const startW = rect.width;
+        const startH = rect.height;
+        const onMove = (mEv) => {
+          const maxW = Math.max(640, window.innerWidth - 24);
+          const maxH = Math.max(420, window.innerHeight - 24);
+          const nextW = Math.min(maxW, Math.max(640, Math.round(startW + (mEv.clientX - startX) * 2)));
+          const nextH = Math.min(maxH, Math.max(420, Math.round(startH + (mEv.clientY - startY) * 2)));
+          dialogEl.style.width = nextW + 'px';
+          dialogEl.style.height = nextH + 'px';
+        };
+        const onUp = () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
       });
     }
   }

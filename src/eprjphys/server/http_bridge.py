@@ -10,7 +10,7 @@ and integrates:
 - Daemon lifecycle endpoints (`GET /status`, `POST /control/stop`, `GET /health`).
 - Multi-page broker lease & session endpoints (`/api/v1/sessions*`).
 - Loopback-only OTA bundle distribution (`/ota/manifest`, `/ota/bundles/<sha>.js`).
-- Optional JSON-RPC 2.0 MCP endpoint (`POST /mcp`) via injected `mcp_handler`.
+- Optional JSON-RPC 2.0 MCP endpoints (`POST /mcp` and `/mcp/pcb-probes`) via `mcp_handler`.
 - Local Hardware VCS, 2D Visual PCB Diff, and CI/CD Signoff endpoints
   (`/api/v1/vcs/*`, `/api/v1/ci/*`).
 - Transparent `envelope_json` framing, zero-PII `ExecutionHistory` & `TimingCollector`
@@ -71,6 +71,7 @@ from eprjphys.adapters.jlc_schematic import (
     extract_pinout_from_eda_netlist,
     extract_project_pinout,
     extract_schematic_layout_snapshot,
+    with_pcb_parity,
 )
 from eprjphys.adapters.kicad_pcb import load_kicad_board
 from eprjphys.adapters.lceda_cli import LcedaCliClient
@@ -78,7 +79,7 @@ from eprjphys.adapters.obj_mesh_loader import (
     ObjMeshExportRequiredError,
     resolve_obj_mesh_snapshot,
 )
-from eprjphys.adapters.topology import complete_rail_roles, draft_project_intent
+from eprjphys.adapters.topology import complete_rail_roles
 from eprjphys.core.dc_precheck import (
     DCPrecheck,
     EnvelopePolicy,
@@ -144,6 +145,7 @@ from eprjphys.core.performance_mode import (
 )
 from eprjphys.core.pinout import (
     PinRecord,
+    ProjectPinNetlist,
     build_project_pin_netlist,
     slice_pinout,
 )
@@ -183,6 +185,7 @@ from eprjphys.demo import (
     demo_board_bytes,
     demo_intent_text,
 )
+from eprjphys.naming import PCB_MCP_PATH, PCB_PROFILE
 from eprjphys.patching.generator import (
     IrDropHotspot,
     OverloadedViaSpec,
@@ -211,6 +214,7 @@ from eprjphys.pipeline import (
     inspect_rail_roles,
     intent_from_dict,
     intent_to_dict,
+    layout_cache_inputs,
     load_or_draft_intent,
     render_comparison_html,
     run_board_analysis,
@@ -276,6 +280,7 @@ from eprjphys.server.ota_scheduler import (
     OtaAutoUpdateScheduler,
 )
 from eprjphys.server.release_trust import BuildTrustResult, get_runtime_build_trust
+from eprjphys.solvers.board_studies import ChannelCache
 from eprjphys.solvers.collision_3d import audit_collision_3d
 from eprjphys.solvers.copper_dfm import run_copper_dfm
 from eprjphys.solvers.copper_preview import CopperCellEdit
@@ -285,17 +290,19 @@ from eprjphys.solvers.dc_ir_25d import (
     ViaCurrentResult,
     ViaSpec,
 )
+from eprjphys.solvers.decap_mounting import MountingCache
 from eprjphys.solvers.declarative_assertions import run_declarative_assertions
 from eprjphys.solvers.electrical_audit import run_electrical_audit
 from eprjphys.solvers.field_operator import RebuildRequiredError
 from eprjphys.solvers.field_whatif import DcViaStudy, ReturnStudy
-from eprjphys.solvers.gnd_return import parse_gnd_scan_config
+from eprjphys.solvers.gnd_return import GndPortCache, parse_gnd_scan_config
 from eprjphys.solvers.impedance import (
     BoardImpedanceReport,
     DiffPairCheck,
     ImpedanceTraceCheck,
     scan_board_impedance,
 )
+from eprjphys.solvers.layout_review import LayoutCache
 from eprjphys.solvers.operator_cache import CachedDiscretization
 from eprjphys.solvers.padcheck_2d import run_padcheck
 from eprjphys.solvers.plugin_contract import board_geometry_to_dict
@@ -317,6 +324,8 @@ from eprjphys.solvers.worker_frame import PreparedBoard
 from eprjphys.solvers.worker_runner import (
     SolverWorkerError,
     TerminableSolverRunner,
+    current_cancel,
+    current_deadline,
     validate_worker_timeout_ms,
 )
 from eprjphys.vcs.archive import extract_board_snapshot, materialized_board_path, read_board_bytes
@@ -363,6 +372,7 @@ from .progressive_jobs import (
     job_stages,
     progressive_tracker_scope,
 )
+from .result_pages import ResultPages
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -442,7 +452,6 @@ MIN_AMBIENT_TEMP_C: float = -50.0
 MAX_AMBIENT_TEMP_C: float = 200.0
 CACHE_ITEM_CAP: int = 200
 CACHE_SCHEMA_VERSION: str = f"{__version__}:bridge_v9"
-MAX_CONCURRENT_SOLVES: int = 2
 
 DEFAULT_IMPEDANCE_ER: float = 4.2
 DEFAULT_SE_TARGET_OHM: float = 50.0
@@ -506,6 +515,20 @@ class LargeProjectConfirmRequiredError(Exception):
         super().__init__("Large project requires explicit performance-mode confirmation.")
         self.large_project = large_project
         self.host_perf_profile = host_perf_profile
+
+
+def _project_readonly(path: str, data: Mapping[str, Any]) -> bool:
+    if path == "/api/v1/ci/run":
+        return not (data.get("out_dir") or data.get("write_visual_diff"))
+    if path == "/api/v1/vcs/visual-diff":
+        return not data.get("out_path")
+    if path in {"/api/v1/vcs/branches", "/api/v1/vcs/tags", "/api/v1/vcs/locks"}:
+        return data.get("action", "list") == "list"
+    if path == "/api/v1/vcs/ledger":
+        return data.get("action", "ledger") in ("ledger", "experiments")
+    return path in {
+        "/api/v1/vcs/status", "/api/v1/vcs/log", "/api/v1/vcs/diff", "/api/v1/ci/manifest/read"
+    }
 
 
 def _parse_performance_mode_params(data: Mapping[str, Any]) -> tuple[bool, float]:
@@ -604,6 +627,7 @@ class CachedBoardEntry:
     _sealed_raw: bytes | None = field(default=None, repr=False)
     vault_fingerprint: str = field(default_factory=vault_key_fingerprint)
     last_access: float = field(default_factory=time.monotonic)
+    analysis_history: list[dict] = field(default_factory=list)
 
     @property
     def raw_bytes(self) -> bytes | None:
@@ -638,6 +662,8 @@ class CachedBoardEntry:
     dc_via_studies: dict[str, DcViaStudy] = field(default_factory=dict)
     return_studies: dict[str, ReturnStudy] = field(default_factory=dict)
     study_lock: threading.Lock = field(default_factory=threading.Lock)
+    stitch_previews: OrderedDict = field(default_factory=OrderedDict, repr=False)
+    stitch_fields: OrderedDict = field(default_factory=OrderedDict, repr=False)
     rail_solves: OrderedDict[str, tuple[BoardAnalysisBundle, list[dict[str, Any]]]] = field(
         default_factory=OrderedDict, repr=False
     )
@@ -650,8 +676,64 @@ class CachedBoardEntry:
     rail_scan_cache: OrderedDict[str, dict[str, Any]] = field(
         default_factory=OrderedDict, repr=False
     )
+    last_inspect_payload: dict[str, Any] | None = field(default=None, repr=False)
+    last_analysis_payload: dict[str, Any] | None = field(default=None, repr=False)
+    last_rp_crossings: list[dict[str, Any]] = field(default_factory=list, repr=False)
     _rail_cache_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _rail_epoch: float = field(default_factory=time.monotonic, repr=False)
+    port_cache: GndPortCache = field(default_factory=GndPortCache, repr=False)
+    mountings: MountingCache = field(default_factory=MountingCache, repr=False)
+    channels: ChannelCache = field(default_factory=ChannelCache, repr=False)
+    layout_review: LayoutCache = field(default_factory=LayoutCache, repr=False)
+    _scene_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _scene: dict | None = field(default=None, repr=False)
+    _pins_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _pins: ProjectPinNetlist | None = field(default=None, repr=False)
+    _parity_pins: ProjectPinNetlist | None = field(default=None, repr=False)
+    _live_pins: tuple | None = field(default=None, repr=False)
+    source_sha256: str = field(default="", repr=False)
+
+    def live_pins(self, project, netlist):
+        """Share the latest EDA netlist across topology queries and pin exports."""
+        if self.vault_fingerprint != vault_key_fingerprint():
+            raise VaultAccessDeniedError()
+        key = project, hashlib.sha256(json.dumps(netlist, sort_keys=True).encode()).digest()
+        with self._pins_lock:
+            if not self._live_pins or self._live_pins[0] != key:
+                self._live_pins = key, extract_pinout_from_eda_netlist(
+                    netlist, project_name=project
+                )
+            return self._live_pins[1]
+
+    def pcb_scene(self):
+        with self._scene_lock:
+            if self._scene is None:
+                self._scene = build_pcb_scene(self.board)
+            return self._scene
+
+    def archive_pins(self, project: str, *, parity: bool = False) -> ProjectPinNetlist:
+        # Only the sealed upload belongs to this immutable snapshot. Managed
+        # files may change on disk, and live EDA netlists are separate inputs.
+        if self.vault_fingerprint != vault_key_fingerprint():
+            raise VaultAccessDeniedError()
+        if self._sealed_raw is None:
+            source = Path(self.managed_board_path) if self.managed_board_path else b""
+            return extract_project_pinout(
+                source, filename=self.filename, project_name=project,
+                include_pcb_parity=parity, board=self.board,
+            )
+        with self._pins_lock:
+            if self._pins is None or self._pins.project_name != project:
+                self._pins = extract_project_pinout(
+                    self.raw_bytes, filename=self.filename, project_name=project,
+                    include_pcb_parity=False, board=self.board,
+                )
+                self._parity_pins = None
+            if not parity:
+                return self._pins
+            if self._parity_pins is None:
+                self._parity_pins = with_pcb_parity(self._pins, self.board)
+            return self._parity_pins
 
     def expire_rail_results(self, ttl: float) -> None:
         # Bound the lifetime of in-process intermediate results as well; a
@@ -662,6 +744,7 @@ class CachedBoardEntry:
                 self.rail_solves.clear()
                 self.impedance_summary_cache.clear()
                 self.rp_violations_cache.clear()
+                self.last_rp_crossings = []
                 self._rail_epoch = now
 
     _net_layer_profiles: dict[str, NetLayerProfile] | None = field(
@@ -709,6 +792,14 @@ class CachedBoardEntry:
         return self.get_discretization(dx_mm, limit, preset=preset)
 
     def clear_operators(self) -> int:
+        self.port_cache = GndPortCache()
+        self.mountings = MountingCache()
+        self.channels = ChannelCache()
+        self.layout_review = LayoutCache()
+        with self._scene_lock:
+            self._scene = None
+        with self._pins_lock:
+            self._pins = self._parity_pins = self._live_pins = None
         # Match the study -> grid lock order used by the interactive previews.
         # Drop references; a running solve still owns its immutable snapshot.
         with self._rail_cache_lock:
@@ -716,6 +807,7 @@ class CachedBoardEntry:
             self._net_layer_profiles = None
             self.rail_scan_cache.clear()
             self.rp_violations_cache.clear()
+            self.last_rp_crossings = []
             self.impedance_summary_cache.clear()
         with self.study_lock, self._grid_lock:
             self.dc_via_studies.clear()
@@ -784,6 +876,37 @@ class BoardCache:
                 entry.last_access = time.monotonic()
                 self._entries.move_to_end(token)
             return entry
+
+    def latest(
+        self,
+        *,
+        board_token: str | None = None,
+        document_uuid: str | None = None,
+        project_uuid: str | None = None,
+    ) -> CachedBoardEntry | None:
+        """Return the matching or most recently accessed cached board for this vault."""
+        owner = vault_key_fingerprint()
+        with self._lock:
+            for entry in reversed(self._entries.values()):
+                if entry.vault_fingerprint != owner:
+                    continue
+                if board_token and entry.board_token != board_token:
+                    continue
+                if document_uuid and entry.document_uuid != document_uuid:
+                    continue
+                if project_uuid and entry.project_uuid != project_uuid:
+                    continue
+                entry.last_access = time.monotonic()
+                if board_token:
+                    self._entries.move_to_end(board_token)
+                return entry
+            return None
+
+    def workbench_entries(self):
+        owner = vault_key_fingerprint()
+        with self._lock:
+            return [entry for entry in reversed(self._entries.values())
+                    if entry.vault_fingerprint == owner and entry.last_inspect_payload]
 
     def put(self, entry: CachedBoardEntry) -> None:
         with self._lock:
@@ -2090,6 +2213,7 @@ def _scan_board_impedance_cached(
     detect_cpwg: bool = True,
     top_n: int = CACHE_ITEM_CAP,
     force_refresh: bool = False,
+    schedule=None,
 ) -> tuple[BoardImpedanceReport, bool]:
     use_cache = (
         impedance_cache is not None
@@ -2129,11 +2253,14 @@ def _scan_board_impedance_cached(
     if "detect_cpwg" in sig_params:
         imp_kwargs["detect_cpwg"] = bool(detect_cpwg)
 
-    report = scan_board_impedance(board, **imp_kwargs)
-    if use_cache:
-        assert impedance_cache is not None
-        impedance_cache.put(geometry_hash, report)
-    return report, False
+    def solve():
+        report = scan_board_impedance(board, **imp_kwargs)
+        if use_cache:
+            assert impedance_cache is not None
+            impedance_cache.put(geometry_hash, report)
+        return report, False
+
+    return schedule(solve) if schedule else solve()
 
 
 def _default_owner_identity() -> str:
@@ -2585,11 +2712,12 @@ def _pipe_read_exact(stream: Any, nbytes: int) -> bytes:
     return bytes(buf)
 
 
-def _subproc_extract_pinout(raw_bytes: bytes, safe_name: str) -> Any:
+def _subproc_extract_pinout(raw_bytes: bytes, safe_name: str, project_name=None) -> Any:
     with contextlib.suppress(ValueError, KeyError, OSError, zipfile.BadZipFile):
         return extract_project_pinout(
             raw_bytes,
             filename=safe_name,
+            project_name=project_name,
             include_pcb_parity=False,
         )
     return None
@@ -2615,17 +2743,22 @@ def _large_board_worker_loop() -> None:
             try:
                 op, args = pickle.loads(raw)
                 if op == "pinout":
-                    raw_bytes, safe_name = args
-                    res = _subproc_extract_pinout(raw_bytes, safe_name)
+                    res = _subproc_extract_pinout(*args)
                 elif op == "layout_audit":
                     board, intent, top_n, overrides, perf_enabled, perf_ratio = args
-                    with performance_budget_scope(perf_enabled, ratio=perf_ratio):
+                    review = LayoutCache()
+                    with (
+                        performance_budget_scope(perf_enabled, ratio=perf_ratio),
+                        review.scope(board),
+                    ):
                         res = _run_layout_audit_with_overrides(
                             board,
                             intent,
                             top_n=top_n,
                             layout_limit_overrides=overrides,
                         )
+                    # Ship measurements, never a second copy of the input board.
+                    res = (res, review.snapshot[1:] if review.snapshot else None)
                 else:
                     raise ValueError(f"Unsupported worker operation: {op}")
                 reply = pickle.dumps((True, res), protocol=5)
@@ -2698,11 +2831,45 @@ class _LargeBoardWorker:
                 if proc.stdout is not None:
                     proc.stdout.close()
 
-    def _call_sync(self, op: str, args: tuple[Any, ...]) -> Any:
+    def _call_sync(
+        self,
+        op: str,
+        args: tuple[Any, ...],
+        cancel_event: threading.Event | None = None,
+        deadline: float | None = None,
+    ) -> Any:
         frame = pickle.dumps((op, args), protocol=5)
         with self._lock:
+            if cancel_event is not None and cancel_event.is_set():
+                raise SolverWorkerError("Cancelled", error_code="CANCELLED")
+            if deadline is not None and time.monotonic() >= deadline:
+                raise SolverWorkerError(
+                    "Large-board worker timed out", error_code="SOLVER_WORKER_TIMEOUT"
+                )
             proc = self._ensure_proc_locked()
             assert proc.stdin is not None and proc.stdout is not None
+            done = threading.Event()
+            aborted: list[str] = []
+
+            def _watch() -> None:
+                while not done.wait(0.05):
+                    if cancel_event is not None and cancel_event.is_set():
+                        aborted.append("CANCELLED")
+                        with contextlib.suppress(OSError):
+                            if proc.poll() is None:
+                                proc.kill()
+                        return
+                    if deadline is not None and time.monotonic() >= deadline:
+                        aborted.append("SOLVER_WORKER_TIMEOUT")
+                        with contextlib.suppress(OSError):
+                            if proc.poll() is None:
+                                proc.kill()
+                        return
+
+            watcher: threading.Thread | None = None
+            if cancel_event is not None or deadline is not None:
+                watcher = threading.Thread(target=_watch, daemon=True)
+                watcher.start()
             try:
                 proc.stdin.write(len(frame).to_bytes(8, "little"))
                 proc.stdin.write(frame)
@@ -2715,8 +2882,18 @@ class _LargeBoardWorker:
                 if len(raw) < nbytes:
                     raise EOFError("Truncated reply from large-board worker")
             except Exception:
+                done.set()
                 self._kill_proc_locked()
+                if aborted:
+                    code = aborted[0]
+                    raise SolverWorkerError(
+                        "Large-board worker aborted", error_code=code
+                    ) from None
                 raise
+            finally:
+                done.set()
+                if watcher is not None:
+                    watcher.join(timeout=0.2)
         ok, payload = pickle.loads(raw)
         if not ok:
             raise RuntimeError(str(payload))
@@ -2727,19 +2904,21 @@ class _LargeBoardWorker:
             item = self._queue.get()
             if item is None:
                 return
-            op, args, fut = item
+            op, args, fut, cancel_event, deadline = item
             if fut.cancelled():
                 continue
             try:
-                fut.set_result(self._call_sync(op, args))
+                fut.set_result(self._call_sync(op, args, cancel_event, deadline))
             except BaseException as exc:
                 fut.set_exception(exc)
 
     def submit(self, op: str, *args: Any) -> Future[Any]:
         fut: Future[Any] = Future()
+        cancel_event = current_cancel.get()
+        deadline = current_deadline.get()
         with self._lock:
             self._ensure_thread_locked()
-        self._queue.put((op, args, fut))
+        self._queue.put((op, args, fut, cancel_event, deadline))
         return fut
 
     def shutdown(self) -> None:
@@ -2791,6 +2970,8 @@ def _inspect_board_bytes(
     document_uuid: str | None = None,
     project_name: str | None = None,
     intent_text: str | None = None,
+    defer_baseline: bool = False,
+    verify_document: bool = False,
 ) -> dict[str, Any]:
     if not raw_bytes:
         raise BridgeValidationError("Uploaded board payload is empty.", error_code="INVALID_FILE")
@@ -2803,7 +2984,9 @@ def _inspect_board_bytes(
         and len(raw_bytes) >= 1_500_000
     ):
         with contextlib.suppress(Exception):
-            early_fut_pins = _LARGE_BOARD_WORKER.submit("pinout", raw_bytes, safe_name)
+            early_fut_pins = _LARGE_BOARD_WORKER.submit(
+                "pinout", raw_bytes, safe_name, project_name
+            )
     if document_uuid == DEMO_PCB_UUID:
         intent_text = demo_intent_text()
     seed = _workspace_seed(safe_name, project_uuid, document_uuid, project_name)
@@ -2811,6 +2994,17 @@ def _inspect_board_bytes(
     token_hash.update(vault_key_fingerprint().encode())
     token_hash.update(_canonical_upload_digest(raw_bytes))
     board_token = token_hash.hexdigest()
+
+    if verify_document:
+        from eprjphys.adapters.pcb_documents import pcb_documents
+
+        with tempfile.TemporaryDirectory(prefix="eprjphys_verify_") as folder:
+            source = Path(folder) / safe_name
+            source.write_bytes(raw_bytes)
+            docs = pcb_documents(source)
+        if len(docs) != 1 or not document_uuid or docs[0].document_uuid != document_uuid:
+            raise BridgeValidationError("Expected a single PCB matching document_uuid.",
+                                        error_code="TARGET_DOCUMENT_MISMATCH")
 
     entry = None if force_refresh else cache.get(board_token)
     cache_hit = entry is not None
@@ -2830,7 +3024,9 @@ def _inspect_board_bytes(
                 and len(raw_bytes) >= 1_500_000
             ):
                 with contextlib.suppress(Exception):
-                    fut_pins = _LARGE_BOARD_WORKER.submit("pinout", raw_bytes, safe_name)
+                    fut_pins = _LARGE_BOARD_WORKER.submit(
+                        "pinout", raw_bytes, safe_name, project_name
+                    )
             try:
                 board = load_kicad_board(tmp_path) if is_kicad else load_jlc_board(tmp_path)
             except (
@@ -2852,17 +3048,16 @@ def _inspect_board_bytes(
                     ) from exc
                 raise
 
-            intent: PowerIntent | None = None
+            pins = None
             if fut_pins is not None:
                 with contextlib.suppress(Exception):
                     pins = fut_pins.result(timeout=15.0)
-                    if (
-                        pins is not None
-                        and getattr(pins, "source_kind", "") == "jlc_epro2_schematic"
-                    ):
-                        intent = draft_power_intent_from_board(board, pinout=pins)
-            if intent is None:
-                intent = draft_project_intent(board, tmp_path)
+            if pins is None and safe_suffix in {".epro2", ".eprj3"}:
+                with contextlib.suppress(ValueError, KeyError, OSError, zipfile.BadZipFile):
+                    pins = extract_project_pinout(
+                        tmp_path, board=board, project_name=project_name, include_pcb_parity=False
+                    )
+            intent = draft_power_intent_from_board(board, pinout=pins)
             geometry_hash = compute_geometry_hash(board)
             sealed_raw = _BOARD_BOX.seal(raw_bytes, aad=board_token.encode())
 
@@ -2882,6 +3077,8 @@ def _inspect_board_bytes(
             draft_intent=intent,
             geometry_hash=geometry_hash,
             _sealed_raw=sealed_raw,
+            _pins=pins,
+            source_sha256=hashlib.sha256(raw_bytes).hexdigest(),
             project_uuid=project_uuid,
             document_uuid=document_uuid,
             project_name=project_name,
@@ -2928,7 +3125,7 @@ def _inspect_board_bytes(
             document_uuid=document_uuid,
             project_name=project_name or entry.project_name,
             intent_text=intent_text,
-            defer_baseline_commit=bool(large_assessment.is_large),
+            defer_baseline_commit=defer_baseline or bool(large_assessment.is_large),
         )
     )
     entry.workspace_error = workspace_info.get("workspace_error")
@@ -3016,6 +3213,7 @@ def _inspect_board_bytes(
         git_rev = _fast_detect_git_revision(Path.cwd())
     if git_rev is not None:
         payload["git_revision"] = git_rev
+    entry.last_inspect_payload = dict(payload)
     return payload
 
 
@@ -3281,6 +3479,7 @@ def _format_patches_payload(patch_res: Any) -> tuple[list[dict[str, Any]], list[
         if p.kind == PatchKind.ADD_STITCHING_VIA:
             # Preserve the same snapped geometry for what-if, selection and native writes.
             patch_entry.update(
+                resolved_finding_ids=list(p.params.get("resolved_finding_ids", ())),
                 x_mm=px_mm, y_mm=py_mm, drill_mm=drill_mm, pad_mm=pad_mm,
                 hole_mil=drill_mm * MM_TO_MIL, diameter_mil=pad_mm * MM_TO_MIL,
             )
@@ -3444,6 +3643,22 @@ def _extract_phase3_request_options(
     }
 
 
+def _dc_scan_grid_key(board, dx_mm, limit):
+    """Caps above the complete copper envelope cannot coarsen a DC rail."""
+    from eprjphys.solvers.mesh_25d import _board_extent_mm
+
+    left, bottom, right, top = _board_extent_mm(board)
+    # Custom land polygons can extend beyond the nominal pad dimensions.
+    for pad in board.pads:
+        for polygon in pad.copper_polygons:
+            for x, y in polygon.exterior_mm:
+                left, right = min(left, x), max(right, x)
+                bottom, top = min(bottom, y), max(top, y)
+    nx = math.ceil((right - left) / dx_mm) + 2
+    ny = math.ceil((top - bottom) / dx_mm) + 2
+    return min(limit, nx * ny * len(board.copper_layers()))
+
+
 def _screening_limits(req: Mapping[str, Any]) -> dict[str, float]:
     try:
         return screening_options(req)
@@ -3533,6 +3748,7 @@ def _layout_input_hash(board, intent) -> str:
     Do not persist component fields or project metadata in the cache key.
     """
     context = {
+        "layout": layout_cache_inputs(board),
         "components": [
             [
                 c.refdes,
@@ -3547,11 +3763,9 @@ def _layout_input_hash(board, intent) -> str:
                 c.dnp,
                 c.pin_functions,
                 c.pin_types,
-                c.footprint_graphics,
             ]
             for c in sorted(board.components, key=lambda c: c.refdes)
         ],
-        "drills": [p.drill_outline_mm for p in board.pads if p.drill_outline_mm],
         "stackup": intent.stackup_preset,
         "grounds": sorted(intent.ground_nets),
         "rails": [
@@ -3593,6 +3807,7 @@ def _build_analysis_cache_key(
     """Canonical SHA-256 cache key for `/api/v1/analyze` (intentionally excludes `top_n`)."""
     canonical: dict[str, Any] = {
         "schema": CACHE_SCHEMA_VERSION,
+        "dc_reference": 2,
         "context": context,
         "geometry_hash": geometry_hash,
         "net": target_net,
@@ -4240,6 +4455,10 @@ def _build_findings_list(
                 "fix_native": sp["fix_native"],
                 "category": "return_path",
                 "rule": "地平面回流",
+                "kind": sp.get("kind"),
+                "kind_label": sp.get("kind_label"),
+                "ref_layer": sp.get("ref_layer"),
+                "length_mm": sp.get("length_mm"),
                 "severity_level": sp["severity_level"],
                 "title": sp["title"],
                 "net": sp["net"],
@@ -4332,6 +4551,76 @@ def _return_violations(
     return rp_payload
 
 
+def _return_feed_rows(entry: CachedBoardEntry, cache: _ReturnPathCache) -> list[dict[str, Any]]:
+    """Restore the rest of a sliced analysis from its board-wide audit on first use."""
+    with entry._rail_cache_lock:
+        last = entry.last_analysis_payload or {}
+        rows = entry.last_rp_crossings or last.get("return_path_violations") or []
+    total = (last.get("summary") or {}).get("split_crossings_count", 0)
+    if len(rows) >= total or not entry.geometry_hash:
+        return rows
+    key = _audit_geometry_key(entry.geometry_hash, entry.intent)
+    audit = cache.get(key + (":perf" if last.get("performance_mode") else ""))
+    if (
+        not audit
+        or len(audit.crossings) != total
+        or any(
+            row.get("id") != crossing.finding_id
+            for row, crossing in zip(rows, audit.crossings, strict=False)
+        )
+    ):
+        return rows
+    fixes = PatchGenerationResult(
+        [
+            AdditivePatch(p["patch_id"], PatchKind.ADD_STITCHING_VIA, p["net"], p["layer"], p)
+            for p in last.get("patches", [])
+            if p.get("resolved_finding_ids")
+        ]
+    )
+    restored = rows + _return_violations(audit.crossings[len(rows) :], fixes)
+    with entry._rail_cache_lock:
+        if last is entry.last_analysis_payload:
+            entry.last_rp_crossings = restored
+    return restored
+
+
+def _return_feed_page(rows, query, offset, limit):
+    """Build filter choices before narrowing the result, then page the matches."""
+
+    def param(key):
+        return (query.get(key) or [""])[0]
+
+    net, kind, term = param("net"), param("kind"), param("q").strip().casefold()
+    if param("hide_passed") == "1":
+        rows = [
+            r
+            for r in rows
+            if str(r.get("severity_level", "")).lower() not in {"ok", "pass", "info", "low"}
+        ]
+    result = {}
+    if param("facets") == "1":
+        result["nets"] = sorted({r["net"] for r in rows if r.get("net")})
+        result["kinds"] = {
+            r["kind"]: r.get("kind_label") or r["kind"] for r in rows if r.get("kind")
+        }
+    if net:
+        rows = [r for r in rows if r.get("net") == net]
+    if kind:
+        rows = [r for r in rows if r.get("kind") == kind]
+    if term:
+        fields = ("net", "layer", "layer_display", "ref_layer", "ref_layer_display", "message")
+        rows = [r for r in rows if any(term in str(r.get(k) or "").casefold() for k in fields)]
+    page = rows[offset : offset + limit]
+    return dict(
+        result,
+        total=len(rows),
+        offset=offset,
+        limit=limit,
+        has_more=offset + len(page) < len(rows),
+        items=page,
+    )
+
+
 def _enrich_layout_findings_mil(layout: dict[str, Any]) -> dict[str, Any]:
     rows = layout.get("findings")
     if isinstance(rows, list):
@@ -4373,7 +4662,8 @@ def _cached_gnd_scan(entry, cfg, budget, *, cache_options=None):
     probe = getattr(_pipeline, "get_cached_gnd_noise_scan", None)
     if probe is not None:
         hit = probe(
-            board, config=cfg, intent=entry.intent, surface="ext_ui", **(cache_options or {})
+            board, config=cfg, intent=entry.intent, surface="ext_ui",
+            _geometry_hash=entry.geometry_hash, **(cache_options or {})
         )
         return hit if hit is not None and hit.get("board_name") == board.name else None
 
@@ -4916,6 +5206,7 @@ def _compute_full_analysis_payload(
     if (
         not skip_board_audits
         and cached_layout is None
+        and (force_refresh or not entry.layout_review.has_board(eff_board))
         and stream is None
         and (len(eff_board.traces) + len(eff_board.vias) >= 10_000)
     ):
@@ -4967,15 +5258,21 @@ def _compute_full_analysis_payload(
         if fut_layout is not None:
             with contextlib.suppress(Exception):
                 res_layout = fut_layout.result()
+                if isinstance(res_layout, tuple):
+                    res_layout, measurements = res_layout
+                    if measurements:
+                        entry.layout_review.snapshot = (eff_board, *measurements)
                 if isinstance(res_layout, dict):
                     computed_layout = res_layout
         if computed_layout is None:
-            computed_layout = _run_layout_audit_with_overrides(
-                eff_board,
-                entry.intent,
-                top_n=CACHE_ITEM_CAP,
-                layout_limit_overrides=layout_limit_overrides,
-            )
+            review = LayoutCache() if force_refresh else entry.layout_review
+            with review.scope(eff_board), entry.mountings.inputs.scope(eff_board):
+                computed_layout = _run_layout_audit_with_overrides(
+                    eff_board,
+                    entry.intent,
+                    top_n=CACHE_ITEM_CAP,
+                    layout_limit_overrides=layout_limit_overrides,
+                )
         _enrich_layout_findings_mil(computed_layout)
         if layout_audit_cache is not None:
             layout_audit_cache.put(geometry_hash, layout_hash, overrides_fp, computed_layout)
@@ -5192,11 +5489,20 @@ def _compute_full_analysis_payload(
             if rp_payload_cached is not None:
                 rp_payload = rp_payload_cached
             else:
-                rp_payload = _return_violations(rp_rep.crossings[:CACHE_ITEM_CAP], patch_res)
+                all_rp_rows = _return_violations(rp_rep.crossings, patch_res)
+                rp_payload = all_rp_rows[:CACHE_ITEM_CAP]
                 with entry._rail_cache_lock:
+                    entry.last_rp_crossings = all_rp_rows
                     entry.rp_violations_cache[rp_viol_key] = [dict(row) for row in rp_payload]
                     while len(entry.rp_violations_cache) > 8:
                         entry.rp_violations_cache.popitem(last=False)
+            if rp_payload_cached is not None and (
+                len(entry.last_rp_crossings) != len(rp_rep.crossings)
+                or entry.last_rp_crossings[:CACHE_ITEM_CAP] != rp_payload
+            ):
+                all_rp_rows = _return_violations(rp_rep.crossings, patch_res)
+                with entry._rail_cache_lock:
+                    entry.last_rp_crossings = all_rp_rows
         else:
             rp_payload = []
         patches_payload, downgraded_payload = (
@@ -5747,6 +6053,19 @@ def _materialize_analysis_response(
         payload["performance_mode"] = True
     if "performance_budget" in full:
         payload["performance_budget"] = full["performance_budget"]
+    with entry._rail_cache_lock:
+        if full_splits and (
+            len(entry.last_rp_crossings) != summary["split_crossings_count"]
+            or entry.last_rp_crossings[:len(full_splits)] != full_splits
+        ):
+            entry.last_rp_crossings = full_splits
+        entry.last_analysis_payload = dict(payload)
+        entry.analysis_history.append({
+            "time": time.time(), "summary": dict(summary),
+            "geometry_hash": entry.geometry_hash,
+            "analysis_key": payload.get("analysis_key"),
+        })
+        del entry.analysis_history[:-50]
     if not seal:
         return payload, timing_headers
     return seal_structured_dict(payload, build_watermark_payload(surface="ext_ui")), timing_headers
@@ -6434,7 +6753,11 @@ def _analyze_cached_board_via_worker(
             }
         )
 
-    rp_payload = _return_violations(rp_crossings_objs[:top_n], patch_res)
+    rp_rows = _return_violations(rp_crossings_objs, patch_res)
+    rp_payload = rp_rows[:top_n]
+    if not skip_return_path:
+        with entry._rail_cache_lock:
+            entry.last_rp_crossings = rp_rows
     patches_payload, downgraded_payload = _format_patches_payload(patch_res)
 
     impedance_payload: dict[str, Any] | None = None
@@ -6468,12 +6791,14 @@ def _analyze_cached_board_via_worker(
             else None
         )
         if full_layout is None:
-            full_layout = _run_layout_audit_with_overrides(
-                board,
-                entry.intent,
-                top_n=CACHE_ITEM_CAP,
-                layout_limit_overrides=layout_limit_overrides,
-            )
+            review = LayoutCache() if force_refresh_worker else entry.layout_review
+            with review.scope(board), entry.mountings.inputs.scope(board):
+                full_layout = _run_layout_audit_with_overrides(
+                    board,
+                    entry.intent,
+                    top_n=CACHE_ITEM_CAP,
+                    layout_limit_overrides=layout_limit_overrides,
+                )
             if layout_audit_cache is not None:
                 layout_audit_cache.put(geometry_hash, layout_hash, overrides_fp, full_layout)
         layout = copy.deepcopy(full_layout)
@@ -6900,12 +7225,20 @@ class BridgeServer(ThreadingHTTPServer):
             self.return_path_cache = _ReturnPathCache(**cache_options)
             self.impedance_cache = _ImpedanceCache(**cache_options)
             self.layout_audit_cache = _LayoutAuditCache(**cache_options)
-        self.solve_semaphore: threading.Semaphore = threading.Semaphore(MAX_CONCURRENT_SOLVES)
+        self.scheduler = Scheduler()
+        self.solve_semaphore = threading.Semaphore(self.scheduler.capacity)
         self._key_locks_guard = threading.Lock()
         self._key_locks: weakref.WeakValueDictionary[str, _KeyLock] = weakref.WeakValueDictionary()
         self.max_body_bytes: int = int(max_body_bytes)
         self.quiet: bool = bool(quiet)
+        from eprjphys.server.panel import PanelMailbox
+
+        self.panel_mailbox = PanelMailbox()
         self.mcp_handler = mcp_handler
+        self.mcp_profile_supported = False
+        if mcp_handler is not None:
+            with contextlib.suppress(TypeError, ValueError):
+                self.mcp_profile_supported = "profile" in inspect.signature(mcp_handler).parameters
         self.build_info: dict[str, str] = get_build_info()
         self.build_trust: BuildTrustResult = get_runtime_build_trust(
             version=self.build_info["version"],
@@ -6963,8 +7296,8 @@ class BridgeServer(ThreadingHTTPServer):
         self._recent_timings: deque[dict[str, Any]] = deque(maxlen=MAX_RECENT_TIMINGS)
 
         self.life = Lifecycle(os.environ.get("EPRJPHYS_MANAGED")=="1")
-        self.scheduler=Scheduler()
         self.progressive_jobs = ProgressiveJobRegistry()
+        self.result_pages = ResultPages()
         self._started_mono: float = time.monotonic()
         self._total_requests_handled: int = 0
         self._shutdown_event_emitted: bool = False
@@ -7503,9 +7836,12 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
 
     via_specs = _parse_study_via_specs(raw_vias, board=entry.board, default_net=target_net)
 
+    budget = current_performance_budget()
+    grid_limit = budget.max_grid_cells if budget else 500_000
     key_obj = {
         "net": target_net,
         "dx_mm": dx_mm,
+        "max_grid_cells": grid_limit,
         "temp_c": ambient_temp_c,
         "srcs": sorted(srcs),
         "snks": sorted(snks),
@@ -7531,7 +7867,9 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
             if study is not None:
                 study_cache_hit = True
             else:
-                grid = entry.get_discretization(dx_mm, preset=entry.intent.stackup_preset)
+                grid = entry.get_discretization(
+                    dx_mm, grid_limit, preset=entry.intent.stackup_preset
+                )
                 model = CachedDCIRModel.from_board(
                     board,
                     net=target_net,
@@ -7542,6 +7880,7 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
                     sink_currents=options.get("sink_currents"),
                     sink_weights=options.get("sink_weights"),
                     dx_mm=dx_mm,
+                    max_grid_cells=grid_limit,
                     discretization=grid,
                 )
                 if not np.isclose(model.total_sink_current, current_a, atol=1e-12, rtol=1e-9):
@@ -7880,6 +8219,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         *,
         extra_headers: Mapping[str, str] | None = None,
         allow_envelope: bool = True,
+        preserve_order: bool = False,
     ) -> None:
         self._last_http_status = int(status)
         out_payload = (
@@ -7887,7 +8227,11 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             if (allow_envelope and self._wants_envelope_response())
             else payload
         )
-        body = _fast_dumps_canonical(out_payload).encode("utf-8")
+        # The MCP profile deliberately puts stable fields before transient references.
+        body = (
+            json.dumps(out_payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            if preserve_order else _fast_dumps_canonical(out_payload)
+        ).encode("utf-8")
         try:
             self.send_response(status)
             self._send_cors_headers()
@@ -8333,6 +8677,100 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, catalog_payload)
                 return
 
+            if path == "/api/v1/session/restore":
+                req_tok = (query.get("board_token") or [""])[0].strip() or None
+                req_doc = (query.get("document_uuid") or [""])[0].strip() or None
+                req_proj = (query.get("project_uuid") or [""])[0].strip() or None
+                entry = self.server.board_cache.latest(
+                    board_token=req_tok,
+                    document_uuid=req_doc,
+                    project_uuid=req_proj,
+                )
+                if entry is None or entry.last_inspect_payload is None:
+                    resp_s: dict[str, Any] = {
+                        "ok": True,
+                        "found": False,
+                        "cached_boards": len(self.server.board_cache),
+                        "cached_analyses": len(self.server.analysis_cache),
+                    }
+                    obs_result = {"ok": True, "found": False}
+                    self._send_json(HTTPStatus.OK, resp_s)
+                    return
+                inspect_copy = dict(entry.last_inspect_payload)
+                inspect_copy["cache_hit"] = True
+                inspect_copy["cached_boards"] = len(self.server.board_cache)
+                inspect_copy["cached_analyses"] = len(self.server.analysis_cache)
+                resp_s = {
+                    "ok": True,
+                    "found": True,
+                    "board_token": entry.board_token,
+                    "document_uuid": entry.document_uuid,
+                    "project_uuid": entry.project_uuid,
+                    "filename": entry.filename,
+                    "inspect": inspect_copy,
+                    "analysis": entry.last_analysis_payload,
+                    "cached_boards": len(self.server.board_cache),
+                    "cached_analyses": len(self.server.analysis_cache),
+                }
+                obs_result = {"ok": True, "found": True, "board_token": entry.board_token}
+                self._send_json(HTTPStatus.OK, resp_s)
+                return
+
+            if path == "/api/v1/stackup/presets":
+                from eprjphys.pipeline import list_stackup_presets_summary
+
+                raw_layers = (query.get("layer_count") or [""])[0].strip()
+                lc = int(raw_layers) if raw_layers.isdigit() else None
+                summary = list_stackup_presets_summary(layer_count=lc)
+                presets_out = []
+                for p in summary.get("presets") or []:
+                    pid = str(p.get("id") or "")
+                    lc_p = p.get("layer_count")
+                    th_p = p.get("board_thickness_mm")
+                    oc_p = p.get("outer_copper_oz")
+                    ic_p = p.get("inner_copper_oz")
+                    pp_p = p.get("prepreg_family") or ""
+                    vendor_p = p.get("vendor") or ""
+                    parts = [f"{lc_p}层" if lc_p else "", f"{th_p}mm" if th_p else ""]
+                    if oc_p:
+                        parts.append(f"外{oc_p}oz" + (f"/内{ic_p}oz" if ic_p else ""))
+                    if pp_p:
+                        parts.append(str(pp_p))
+                    label = " · ".join(x for x in parts if x)
+                    if vendor_p:
+                        label = f"{vendor_p} {label}" if label else str(vendor_p)
+                    presets_out.append({**p, "label": label or pid})
+                resp_p = {"ok": True, "count": len(presets_out), "presets": presets_out}
+                obs_result = {"ok": True, "count": len(presets_out)}
+                self._send_json(HTTPStatus.OK, resp_p)
+                return
+
+            if path == "/api/v1/return-violations":
+                req_tok = (query.get("board_token") or [""])[0].strip()
+                if not req_tok:
+                    raise BridgeValidationError("Missing required query parameter 'board_token'.")
+                entry = self.server.board_cache.get(req_tok)
+                if entry is None:
+                    raise BoardTokenNotFoundError(req_tok)
+                try:
+                    offset = max(0, int((query.get("offset") or ["0"])[0]))
+                except ValueError:
+                    offset = 0
+                try:
+                    limit = max(1, min(200, int((query.get("limit") or ["50"])[0])))
+                except ValueError:
+                    limit = 50
+                rows = _return_feed_rows(entry, self.server.return_path_cache)
+                resp_rv = {
+                    "ok": True,
+                    "board_token": entry.board_token,
+                    "available": len(rows),
+                    **_return_feed_page(rows, query, offset, limit),
+                }
+                obs_result = {"ok": True, "total": resp_rv["total"], "shown": len(resp_rv["items"])}
+                self._send_json(HTTPStatus.OK, resp_rv)
+                return
+
             if path == "/api/v1/ota/catalogs":
                 obs_result = self._handle_ota_catalogs_get()
                 return
@@ -8470,6 +8908,13 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
             body = self._read_body()
 
+            def schedule_read(owner, label, fn, lane="interactive"):
+                # Some handlers are scheduled before their own solve scope.
+                # Admit them with the same budget as progressive and cached reads.
+                enabled, ratio = _parse_performance_mode_params(self._decode_json_object(body))
+                with performance_budget_scope(enabled, ratio=ratio):
+                    return self.server.scheduler.run(owner, label, fn, lane)
+
             if path == "/api/v1/jobs/progress/cancel":
                 if not is_loopback_host(self.client_address[0]):
                     self._send_json(403, {"ok": False, "error_code": "LOCAL_CLIENT_REQUIRED"})
@@ -8487,7 +8932,12 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     jid = data.get("id")
                     if not isinstance(jid, str) or not jid:
                         raise BridgeValidationError("Missing job id")
-                    self._send_json(200, {"ok": self.server.scheduler.cancel(session_id, jid)})
+                    cancelled = self.server.scheduler.cancel(session_id, jid, force=True)
+                    if cancelled:
+                        self.server.progressive_jobs.cancel_by_scheduler_id(
+                            jid, vault_key_fingerprint()
+                        )
+                    self._send_json(200, {"ok": cancelled})
                     return
                 if path in {
                     "/api/v1/lifecycle/register",
@@ -8523,7 +8973,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 obs_result = self._handle_telemetry_config_post(body)
                 return
 
-            if path == "/mcp":
+            if path in ("/mcp", PCB_MCP_PATH):
+                profile = PCB_PROFILE if path == PCB_MCP_PATH else None
                 with self.server.track_active_request():
                     try:
                         rpc = json.loads(body)
@@ -8545,10 +8996,12 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                         )
                         obs_status, obs_result, obs_error_code = self.server.scheduler.run(
                             session_id, "CLI" if session_id.startswith("cli-") else "MCP",
-                            lambda: self._handle_mcp(body, query), lane
+                            lambda: self._handle_mcp(body, query, profile=profile), lane
                         )
                     else:
-                        obs_status, obs_result, obs_error_code = self._handle_mcp(body, query)
+                        obs_status, obs_result, obs_error_code = self._handle_mcp(
+                            body, query, profile=profile
+                        )
                 return
 
             if path == "/api/v1/inspect":
@@ -8613,7 +9066,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if path in {"/api/v1/what-if", "/api/what-if"}:
                 with self.server.track_active_request(), collector.span("what_if"):
-                    payload = self.server.scheduler.run(
+                    payload = schedule_read(
                         session_id, "what_if", lambda: self._handle_what_if(body), "interactive"
                     )
                     obs_result = {
@@ -8634,25 +9087,23 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
             from eprjphys.naming import BOARD_STUDIES
 
+            if path == "/api/v1/results/page":
+                self._handle_result_page(self._decode_json_object(body))
+                obs_result = {"ok": True}
+                return
+
             studies = {f"/api/v1/{cmd.domain}/{cmd.action}": cmd.action for cmd in BOARD_STUDIES}
             studies["/api/v1/signal/channel"] = "channel"
             if path in studies:
                 action = studies[path]
                 with self.server.track_active_request(), collector.span(action):
-                    self.server.scheduler.run(
-                        session_id,
-                        action,
-                        lambda: self._handle_board_study(body, action),
-                        "interactive",
-                    )
+                    self._handle_board_study(body, action)
                     obs_result = {"ok": True}
                 return
 
             if path in {"/api/v1/impedance", "/api/impedance"}:
                 with self.server.track_active_request(), collector.span("scan_impedance"):
-                    payload = self.server.scheduler.run(
-                        session_id, "impedance", lambda: self._handle_impedance(body), "interactive"
-                    )
+                    payload = self._handle_impedance(body)
                     obs_result = {
                         "ok": True,
                         "scanned_nets_count": payload.get("scanned_nets_count"),
@@ -8666,7 +9117,12 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/v1/gnd-return/identify":
                 with self.server.track_active_request(), collector.span("gnd_return_identify"):
-                    payload = self._handle_gnd_return_identify(body)
+                    payload = schedule_read(
+                        session_id,
+                        "gnd_return_identify",
+                        lambda: self._handle_gnd_return_identify(body),
+                        "interactive",
+                    )
                     obs_result = {
                         "ok": True,
                         "gnd_net": payload.get("primary_gnd_net"),
@@ -8681,34 +9137,42 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/v1/integrity":
                 with self.server.track_active_request(), collector.span("integrity"):
-                    self.server.scheduler.run(
+                    schedule_read(
                         session_id, "integrity", lambda: self._handle_integrity(body), "interactive"
                     )
                     obs_result = {"ok": True}
                 return
 
-            if path in {"/api/v1/stitch/coverage", "/api/v1/stitch/plan"}:
-                plan = path.endswith("/plan")
-                stage = "stitch_plan" if plan else "stitch_coverage"
+            if path == "/api/v1/stitch/map":
+                self._handle_stitch_map(self._decode_json_object(body))
+                obs_result = {"ok": True}
+                return
+
+            if path in {
+                "/api/v1/stitch/coverage",
+                "/api/v1/stitch/plan",
+                "/api/v1/stitch/evaluate",
+            }:
+                action = path.rsplit("/", 1)[1]
+                stage = "stitch_" + action
+                data = self._decode_json_object(body)
                 with self.server.track_active_request(), collector.span(stage):
-                    telemetry_props = self.server.scheduler.run(
-                        session_id, stage, lambda: self._handle_stitch(body, plan), "interactive"
-                    )
+                    if data.get("progressive") is True:
+                        telemetry_props = self._handle_stitch(data, action)
+                    else:
+                        telemetry_props = schedule_read(
+                            session_id,
+                            stage,
+                            lambda: self._handle_stitch(data, action),
+                            "interactive",
+                        )
                     obs_result = {"ok": True, **telemetry_props}
                 return
 
             if path == "/api/v1/gnd-return/scan":
                 with self.server.track_active_request(), collector.span("gnd_return_scan"):
                     data = self._decode_json_object(body)
-                    if data.get("progressive") is True:
-                        payload = self._handle_gnd_return_scan(data)
-                    else:
-                        payload = self.server.scheduler.run(
-                            session_id,
-                            "gnd_return_scan",
-                            lambda: self._handle_gnd_return_scan(data),
-                            "interactive",
-                        )
+                    payload = self._handle_gnd_return_scan(data)
                     obs_result = {
                         "ok": True,
                         "gnd_net": payload.get("gnd_net"),
@@ -8723,7 +9187,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 dc = path == "/api/v1/study/dc-via/preview"
                 stage = "dc_via_study_preview" if dc else "return_study_preview"
                 with self.server.track_active_request(), collector.span(stage):
-                    payload = self.server.scheduler.run(
+                    payload = schedule_read(
                         session_id, stage, lambda: self._handle_study_preview(body, dc=dc),
                         "interactive",
                     )
@@ -8741,7 +9205,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if path in {"/api/v1/recheck", "/api/recheck"}:
                 with self.server.track_active_request(), collector.span("recheck_board"):
-                    payload = self.server.scheduler.run(
+                    payload = schedule_read(
                         session_id, "recheck", lambda: self._handle_recheck(body), "interactive"
                     )
                     obs_result = {
@@ -8752,8 +9216,11 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if path in {"/api/v1/report/comparison", "/api/report/comparison"}:
                 with self.server.track_active_request(), collector.span("comparison_report"):
-                    obs_result = self.server.scheduler.run(
-                        session_id, "对比报告", lambda: self._handle_report_comparison(body)
+                    obs_result = schedule_read(
+                        session_id,
+                        "对比报告",
+                        lambda: self._handle_report_comparison(body),
+                        "normal",
                     )
                 return
 
@@ -8763,7 +9230,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     if data.get("progressive") is True:
                         payload = self._handle_scan_rails(data)
                     else:
-                        payload = self.server.scheduler.run(
+                        payload = schedule_read(
                             session_id, "scan_rails", lambda: self._handle_scan_rails(data),
                             "interactive",
                         )
@@ -8824,9 +9291,22 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if path in _GATE_CHECK_ROUTES:
                 stage = "gate_" + path.rsplit("/", 1)[-1]
+                if stage in {"gate_padcheck", "gate_dfm"}:
+                    request = self._decode_json_object(body)
+                    if request.get("progressive") is True:
+                        from eprjphys.solvers.gate_progress import gate_stages
+
+                        gate = stage[5:]
+                        with self._maybe_enforce_session_routing(request):
+                            self._start_progressive(
+                                "gate/" + gate, gate_stages(gate),
+                                lambda job: self._geometry_gate(gate, request, job),
+                            )
+                        obs_result = {"ok": True, "progressive": True}
+                        return
                 with self.server.track_active_request(), collector.span(stage):
                     obs_status, obs_result, telemetry_props, obs_error_code = (
-                        self.server.scheduler.run(
+                        schedule_read(
                             session_id,
                             stage,
                             lambda: self._dispatch_gate_check(path, body),
@@ -8836,12 +9316,16 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path in _VCS_CI_ROUTES:
-                obs_status, obs_result, obs_error, obs_error_code = self.server.scheduler.run(
-                    session_id,
-                    "工程事务",
-                    lambda: self._dispatch_vcs_or_ci(path, body, collector),
-                    "write",
-                )
+                data = self._decode_json_object(body, allow_empty=True)
+                enabled, ratio = _parse_performance_mode_params(data)
+                read = _project_readonly(path, data)
+                with performance_budget_scope(enabled, ratio=ratio):
+                    obs_status, obs_result, obs_error, obs_error_code = self.server.scheduler.run(
+                        session_id,
+                        "签核" if path == "/api/v1/ci/run" else "读取工程" if read else "工程事务",
+                        lambda: self._dispatch_vcs_or_ci(path, body, collector),
+                        "interactive" if read else "write",
+                    )
                 return
 
             obs_status = "failed"
@@ -9520,6 +10004,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         self,
         body: bytes,
         query: dict[str, list[str]],
+        *,
+        profile: str | None = None,
     ) -> tuple[str, Any, str | None]:
         if not body:
             err = {
@@ -9585,8 +10071,28 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             arguments = params.get("arguments")
             routing_source = arguments if isinstance(arguments, Mapping) else params
 
-        with self._maybe_enforce_session_routing(routing_source):
-            response = handler(payload, expose_raw)
+        if profile is not None:
+            if not self.server.mcp_profile_supported:
+                err = {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {
+                        "code": -32601,
+                        "message": "The MCP handler does not support the requested profile.",
+                        "data": {"error_code": "PROFILE_UNAVAILABLE", "executed": False},
+                    },
+                }
+                self._send_json(HTTPStatus.NOT_IMPLEMENTED, err)
+                return "failed", err, "PROFILE_UNAVAILABLE"
+            # Saved-board queries never target a live editor session, even if one
+            # happens to be open. The injected profile handler validates the arguments.
+            response = handler(payload, False, profile=profile)
+        else:
+            from eprjphys.server.panel import bridge_scope
+
+            self.server.lease_manager.evict_expired()
+            with bridge_scope(self.server), self._maybe_enforce_session_routing(routing_source):
+                response = handler(payload, expose_raw)
 
         if response is None:
             self._last_http_status = int(HTTPStatus.NO_CONTENT)
@@ -9596,7 +10102,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return "completed", {"ok": True, "notification": True}, None
 
-        self._send_json(HTTPStatus.OK, response)
+        self._send_json(HTTPStatus.OK, response, preserve_order=profile is not None)
         if isinstance(response, Mapping) and "error" in response:
             return "failed", {"ok": False, "method": payload.get("method")}, "JSONRPC_ERROR"
         return "completed", {"ok": True, "method": payload.get("method")}, None
@@ -9670,6 +10176,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             "lease_term": self.server.lease_manager.lease_term,
             "active_client_id": self.server.lease_manager.active_client_id,
         }
+        if data.get("workbench_protocol") == 1:
+            payload["workbench_command"] = self.server.panel_mailbox.poll(peer, data)
         self._send_json(HTTPStatus.OK, payload)
         return {"ok": True, "client_id": peer.client_id}
 
@@ -9875,6 +10383,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 raw_bytes,
                 filename,
                 force_refresh=force_refresh,
+                defer_baseline=bool(routing_data and routing_data.get("defer_baseline")),
                 return_path_cache=self.server.return_path_cache,
                 impedance_cache=self.server.impedance_cache,
                 layout_audit_cache=self.server.layout_audit_cache,
@@ -9896,7 +10405,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             raise BoardTokenNotFoundError(
                 f"Unknown or expired board_token: {board_token}. Call /api/v1/inspect first."
             )
-        scene = build_pcb_scene(entry.board)
+        scene = entry.pcb_scene()
         payload: dict[str, Any] = {
             "ok": True,
             "board_token": entry.board_token,
@@ -9942,7 +10451,13 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         live = data.get("eda_netlist")
         if live is not None and not isinstance(live, (Mapping, str)):
             raise BridgeValidationError("Expected an EDA netlist object or JSON string.")
-        pins = extract_pinout_from_eda_netlist(live, project_name=project) if live else None
+        pins = None
+        if live:
+            pins = (
+                entry.live_pins(project, live)
+                if entry
+                else extract_pinout_from_eda_netlist(live, project_name=project)
+            )
         if pins and not pins.components:
             pins = None
         if not (entry or raw or pins):
@@ -9972,13 +10487,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     if board is not None:
                         self._resolve_performance_mode(data, board)
                 if entry:
-                    source = entry.raw_bytes
-                    if source is None and entry.managed_board_path:
-                        source = Path(entry.managed_board_path)
-                    archive = extract_project_pinout(
-                        source or b"", filename=filename, project_name=project,
-                        include_pcb_parity=False, board=board,
-                    )
+                    archive = entry.archive_pins(project)
                     pins = merge_device_attributes(pins, archive)
                 if not pins or not pins.components:
                     raise BridgeValidationError("No component pins in this project.")
@@ -10112,10 +10621,19 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 raise BridgeValidationError(
                     "Parameter 'eda_netlist' must be a JSON object or JSON string."
                 )
-            netlist = extract_pinout_from_eda_netlist(
-                eda_netlist,
-                project_name=project_name or (Path(filename).stem if filename else "project"),
+            entry = (
+                self.server.board_cache.get(board_token_raw.strip())
+                if isinstance(board_token_raw, str) and board_token_raw.strip()
+                else None
             )
+            if entry:
+                project = project_name or entry.project_name or Path(entry.filename).stem
+                netlist = entry.live_pins(project, eda_netlist)
+            else:
+                netlist = extract_pinout_from_eda_netlist(
+                    eda_netlist,
+                    project_name=project_name or (Path(filename).stem if filename else "project"),
+                )
         elif isinstance(board_token_raw, str) and board_token_raw.strip():
             tok = board_token_raw.strip()
             entry = self.server.board_cache.get(tok)
@@ -10129,12 +10647,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 or (Path(entry.filename).stem if entry.filename else "project")
             )
             if entry._sealed_raw is not None:
-                netlist = extract_project_pinout(
-                    entry.raw_bytes,
-                    filename=entry.filename,
-                    project_name=resolved_proj,
-                    include_pcb_parity=include_pcb_parity,
-                )
+                netlist = entry.archive_pins(resolved_proj, parity=include_pcb_parity)
             elif entry.managed_board_path and Path(entry.managed_board_path).is_file():
                 netlist = extract_project_pinout(
                     Path(entry.managed_board_path),
@@ -10252,6 +10765,17 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             "analyze": "物理分析",
             "scan-rails": "扫描电源轨",
             "gnd-return/scan": "扫描地回流",
+            "stitch/coverage": "缝合覆盖检查",
+            "stitch/plan": "规划缝合孔",
+            "stitch/evaluate": "评估缝合方案",
+            "study/xtalk": "邻线串扰",
+            "study/pdntarget": "目标阻抗",
+            "study/channel": "信道与眼图",
+            "study/waveform": "信道与眼图",
+            "study/fabband": "制程公差与截面场",
+            "study/netlist": "信道模型导出",
+            "gate/padcheck": "焊盘检查",
+            "gate/dfm": "可制造性检查",
         }
 
         def execute():
@@ -10435,12 +10959,16 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             self._maybe_enforce_session_routing(data),
             performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
         ):
-            if data.get("progressive") is True:
-                if use_worker and data.get("worker_timeout_ms") is not None:
-                    validate_worker_timeout_ms(data["worker_timeout_ms"])
-                # Same validation, cache key and provenance logic as the sync path.
-                # Stop before acquiring a key lock, scheduler slot or solve permit.
+            progressive = data.get("progressive") is True
+            if progressive and use_worker and data.get("worker_timeout_ms") is not None:
+                validate_worker_timeout_ms(data["worker_timeout_ms"], **(
+                    {"max_timeout_ms": perf_budget.worker_timeout_ms} if perf_budget else {}
+                ))
+            # Resolve completed results before taking a queue slot or solve permit.
+            payload, timing_headers = {}, {}
+            if progressive or (not use_worker and not data.get("force_refresh")):
                 payload, timing_headers = _run_analysis(probe=True)
+            if progressive:
                 entry = self._require_cached_entry(data.get("board_token"))
                 if use_worker:
                     # Isolated workers return a different, already sliced schema.
@@ -10531,7 +11059,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
                     return self._start_progressive("analyze", stages, _compute)
                 payload["status"] = "done"
-            else:
+            elif not payload:
                 payload, timing_headers = self.server.scheduler.run(
                     self._request_session_id(),
                     "物理分析",
@@ -10547,7 +11075,6 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     coord_key
                     or blind_cache_id(current_vault_key(), hashlib.sha256(body).hexdigest()),
                 )
-
         payload["cached_boards"] = len(self.server.board_cache)
         payload["cached_analyses"] = len(self.server.analysis_cache)
         _stamp_performance_metadata(payload, perf_budget)
@@ -10607,6 +11134,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         if gh_clean is None and entry is not None and entry.geometry_hash:
             gh_clean = entry.geometry_hash
 
+        if tok_clean or not gh_clean:
+            self.server.result_pages.clear(vault_key_fingerprint(), tok_clean)
         with self.server.topology_lock:
             for key in list(self.server.topology_cache):
                 if key[0] == vault_key_fingerprint() and (not tok_clean or key[1] == tok_clean):
@@ -10692,7 +11221,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 "ok": False,
                 "error_code": "LARGE_PROJECT_CONFIRM_REQUIRED",
                 "user_title": "大型工程需二次确认",
-                "user_message": "当前为大型工程，请确认开启性能模式（全力全量 95%）或暂缓求解。",
+                "user_message": "当前为大型工程，请确认开启性能模式或暂缓求解。",
                 "large_project": exc.large_project,
                 "host_perf_profile": exc.host_perf_profile,
             },
@@ -10752,32 +11281,112 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         )
         return self._require_cached_entry(inspected["board_token"])
 
+    def _handle_result_page(self, data):
+        token = _vcs_opt_str(data, "board_token")
+        if token:
+            self._require_cached_entry(token)
+        kind = _vcs_opt_str(data, "kind")
+        key = _vcs_opt_str(data, "page_id")
+        index = data.get("index")
+        if kind not in {"channel", "padcheck", "dfm"} or not key or type(index) is not int:
+            raise BridgeValidationError("Invalid result page.")
+        with self._maybe_enforce_session_routing(data):
+            try:
+                page = self.server.result_pages.read(
+                    vault_key_fingerprint(),
+                    token,
+                    kind,
+                    key,
+                    index,
+                    session=self._request_session_id(),
+                )
+            except (KeyError, IndexError) as exc:
+                raise BridgeValidationError("结果页已过期或不存在，请重新运行检查。") from exc
+        self._send_json(
+            HTTPStatus.OK,
+            self._seal_gate_payload(
+                dict(ok=True, kind=kind, board_token=token, page_id=key, index=index, items=page)
+            ),
+        )
+
     def _handle_board_study(self, body, action):
+        from eprjphys.solvers.board_studies import study_stages
+
         from .board_studies import study_payload
 
         data = self._decode_json_object(body)
         entry = self._require_cached_entry(data.get("board_token"))
         perf_enabled, perf_ratio = self._resolve_performance_mode(data, entry.board)
-        with (
-            self._maybe_enforce_session_routing(data),
-            self.server.solve_semaphore,
-            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
-        ):
-            try:
-                result = study_payload(
-                    entry.board,
-                    entry.intent,
-                    action,
-                    data.get("config", data),
-                    "ext_ui",
-                    **self._solver_cache_options(
-                        study_payload, force_refresh=bool(data.get("force_refresh", False))
-                    ),
+        cfg = data.get("config", data)
+        if cfg is data:
+            cfg = {k: v for k, v in data.items() if k not in {"progressive", "lazy_lanes"}}
+        args = (entry.board, entry.intent, action, cfg, "ext_ui")
+        options = self._solver_cache_options(
+            study_payload, force_refresh=bool(data.get("force_refresh", False))
+        )
+
+        if action in {"channel", "waveform"} and data.get("lazy_lanes") is True:
+
+            def summarize(result):
+                return self.server.result_pages.channel(
+                    vault_key_fingerprint(),
+                    entry.board_token,
+                    result,
+                    session=self._request_session_id(),
                 )
+
+            options["project"] = summarize
+
+        def solve(job=None):
+            def schedule(resolve, key=None):
+                def run():
+                    semaphore = self.server.solve_semaphore
+                    while not semaphore.acquire(timeout=0.1):
+                        if job:
+                            job.check()
+                    try:
+                        if job:
+                            job.start(stages[0].id)
+                        with (
+                            entry.mountings.scope(entry.board),
+                            entry.channels.scope(entry.board),
+                            entry.layout_review.scope(entry.board),
+                        ):
+                            return resolve()
+                    finally:
+                        semaphore.release()
+
+                # A progressive request already owns a scheduler slot. Re-entering
+                # the queue here can deadlock when only one slot is available.
+                if job:
+                    return run()
+                return self.server.scheduler.run(
+                    self._request_session_id(), action, run, "interactive", key=key
+                )
+
+            try:
+                if "schedule" in inspect.signature(study_payload).parameters:
+                    result = study_payload(
+                        *args, schedule=schedule, geometry_hash=entry.geometry_hash, **options
+                    )
+                else:
+                    result = schedule(lambda: study_payload(*args, **options))
             except (ValueError, TypeError, KeyError) as exc:
                 raise BridgeValidationError(str(exc)) from exc
-        resp = dict(result, board_token=entry.board_token)
-        _stamp_performance_metadata(resp, perf_budget)
+            if job:
+                job.check()
+            resp = dict(result, board_token=entry.board_token)
+            _stamp_performance_metadata(resp, perf_budget)
+            return resp
+
+        with (
+            self._maybe_enforce_session_routing(data),
+            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+        ):
+            if data.get("progressive") is True and action != "readiness":
+                stages = study_stages(action)
+                return self._start_progressive("study/" + action, stages, solve)
+            resp = solve()
         self._send_json(HTTPStatus.OK, resp)
         return resp
 
@@ -10879,6 +11488,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 detect_cpwg=detect_cpwg,
                 top_n=top_n,
                 force_refresh=force_refresh,
+                schedule=lambda solve: self.server.scheduler.run(
+                    self._request_session_id(), "impedance", solve, "interactive"
+                ),
             )
 
         summary = _serialize_impedance_summary(report, top_n=top_n)
@@ -10900,12 +11512,20 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         raw_gnd = data.get("gnd_net")
         gnd_net = str(raw_gnd).strip() if isinstance(raw_gnd, str) and raw_gnd.strip() else None
 
-        with self._maybe_enforce_session_routing(data):
+        enabled, ratio = self._resolve_performance_mode(data, entry.board)
+        with (
+            self._maybe_enforce_session_routing(data),
+            performance_budget_scope(enabled, ratio=ratio),
+            entry.mountings.scope(entry.board),
+        ):
             ident = identify_board_gnd_noise(
                 entry.board,
                 surface="ext_ui",
                 gnd_net=gnd_net,
                 intent=entry.intent,
+                preview=data.get("preview") is True,
+                port_cache=entry.port_cache,
+                _geometry_hash=entry.geometry_hash,
             )
 
         payload = {
@@ -10944,11 +11564,28 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.OK, result)
         return result
 
-    def _handle_stitch(self, body, plan):
-        from eprjphys.pipeline import run_remedy_stitch, run_signal_coverage
+    def _handle_stitch_map(self, data):
+        import base64
+        import zlib
 
-        data = self._decode_json_object(body)
         entry = self._require_cached_entry(data.get("board_token"))
+        index = data.get("index")
+        with entry.study_lock:
+            maps = entry.stitch_fields.get(str(data.get("map_id"))) or ()
+        if type(index) is not int or not 0 <= index < len(maps):
+            raise BridgeValidationError("覆盖图已失效，请重新检查覆盖。")
+        raw = zlib.decompress(maps[index])
+        self._send_json(HTTPStatus.OK, dict(ok=True, data=base64.b64encode(raw).decode("ascii")))
+
+    def _handle_stitch(self, data, action):
+        import zlib
+
+        from eprjphys.pipeline import run_remedy_stitch, run_signal_coverage
+        from eprjphys.solvers.stitch_progress import stitch_stages
+
+        entry = self._require_cached_entry(data.get("board_token"))
+        plan = action == "plan"
+        review = action == "evaluate"
         allowed = {
             "pixel_mm",
             "ground_mm",
@@ -10960,7 +11597,11 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             "ground_nets",
             "scope",
         }
-        allowed.update({"steps", "with_physics"} if plan else {"include_fields"})
+        allowed.update(
+            {"steps", "with_physics", "power_scope", "use_hotspots"}
+            if plan
+            else {"include_fields", "coverage_scope"}
+        )
         options = {k: data[k] for k in allowed if data.get(k) is not None}
         rule_overrides = (
             data.get("rule_overrides") if isinstance(data.get("rule_overrides"), Mapping) else None
@@ -11000,25 +11641,93 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                         options["max_patches_per_kind"] = iv
         if data.get("apply"):
             raise ValueError("Write through the native extension command group")
+        for key in ("nets", "ground_nets"):
+            if key in options and (
+                not isinstance(options[key], list)
+                or not all(isinstance(n, str) for n in options[key])
+            ):
+                raise BridgeValidationError(f"Expected an array of names for {key}")
+        steps = options.get("steps", ("pad", "power", "return", "ground"))
+        if review:
+            with entry.study_lock:
+                snapshot = entry.stitch_previews.get(str(data.get("preview_id")))
+            if snapshot is None:
+                raise BridgeValidationError("方案已失效，请重新规划。")
+            steps = [step for step, _ in snapshot.batches]
+            options = dict(with_physics=True, review_preview=snapshot)
+        if not isinstance(steps, (str, list, tuple)):
+            raise BridgeValidationError("Invalid stitching steps")
         perf_enabled, perf_ratio = self._resolve_performance_mode(data, entry.board)
+        progressive = data.get("progressive") is True
+
+        def solve(job=None):
+            fields, previews = [], []
+
+            def store_map(raw):
+                fields.append(zlib.compress(raw, level=1))
+                return {"index": len(fields) - 1}
+
+            semaphore = self.server.solve_semaphore
+            while not semaphore.acquire(timeout=0.1):
+                if job:
+                    job.check()
+            try:
+                if job:
+                    job.check()
+                if plan or review:
+                    result = run_remedy_stitch(
+                        entry.board,
+                        surface="ext_ui",
+                        intent=entry.intent,
+                        capture_preview=previews.append if plan else None,
+                        **options,
+                    )
+                else:
+                    result = run_signal_coverage(
+                        entry.board,
+                        surface="ext_ui",
+                        store_map=store_map if data.get("lazy_maps") is True else None,
+                        **options,
+                    )
+                if job:
+                    job.check()
+                payload = {"board_token": entry.board_token, **result}
+                with entry.study_lock:
+                    for name, cache, value in (
+                        ("map_id", entry.stitch_fields, fields),
+                        ("preview_id", entry.stitch_previews, previews[0] if previews else None),
+                    ):
+                        if value:
+                            token = uuid.uuid4().hex
+                            cache[token] = value
+                            payload[name] = token
+                            while len(cache) > (2 if name == "map_id" else 4):
+                                cache.popitem(last=False)
+                _stamp_performance_metadata(payload, perf_budget)
+                return payload
+            finally:
+                semaphore.release()
+
         with (
             self._maybe_enforce_session_routing(data),
-            self.server.solve_semaphore,
             performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
         ):
-            if plan:
-                result = run_remedy_stitch(
-                    entry.board, surface="ext_ui", intent=entry.intent, **options
+            if progressive:
+                specs = stitch_stages(
+                    action,
+                    steps,
+                    options.get("with_physics"),
+                    options.get("use_hotspots"),
+                    options.get("coverage_scope", "all"),
                 )
-            else:
-                result = run_signal_coverage(entry.board, surface="ext_ui", **options)
-        resp_payload = {"board_token": entry.board_token, **result}
-        _stamp_performance_metadata(resp_payload, perf_budget)
-        self._send_json(HTTPStatus.OK, resp_payload)
+                self._start_progressive("stitch/" + action, specs, solve)
+                return {"progressive": True}
+            payload = solve()
+        self._send_json(HTTPStatus.OK, payload)
         return dict(
             layers_bucket=bucket_count(len(entry.board.copper_layers())),
             vias_bucket=bucket_count(len(entry.board.vias)),
-            steps_mask=result.get("steps_mask", 0),
+            steps_mask=payload.get("steps_mask", 0),
         )
 
     def _handle_gnd_return_scan(self, data: dict[str, Any]) -> dict[str, Any]:
@@ -11049,9 +11758,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 return payload
 
             def _solve(job=None):
-                with self.server.solve_semaphore:
+                with self.server.solve_semaphore, entry.mountings.scope(entry.board):
                     if job is not None:
-                        job.start("mesh_ports")
+                        job.start("mesh_ports", "读取地回流网格与端口")
                     grid = entry.get_discretization(cfg.dx_mm, cfg.max_ac_cells)
                     if job is not None:
                         job.check()
@@ -11060,6 +11769,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                         job.start("freq_batch", f"正在求解地回流频响（{cfg.n_points} 个频点）")
                     result = run_gnd_noise_scan(
                         entry.board,
+                        port_cache=entry.port_cache,
+                        _geometry_hash=entry.geometry_hash,
                         discretization=grid,
                         surface="ext_ui",
                         config=cfg,
@@ -11088,31 +11799,33 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 for key in ("antipad_clearance_mm", "cursor_freq_hz", "default_board_thickness_mm"):
                     if data.get(key) is not None:
                         _parse_finite_float(data[key], key, min_val=0.0)
-                probe_fn = getattr(_pipeline, "get_cached_gnd_noise_scan", None)
-                probe_opts = (
-                    self._solver_cache_options(probe_fn) if probe_fn is not None else None
-                )
-                cached = (
-                    None
-                    if force_refresh
-                    else _cached_gnd_scan(entry, cfg, perf_budget, cache_options=probe_opts)
-                )
-                if cached is None:
-                    with entry._grid_lock:
-                        warm = (cfg.dx_mm, cfg.max_ac_cells) in entry.discretizations
-                    stages = job_stages(
-                        "gnd-return/scan",
-                        entry.board,
-                        dx_mm=cfg.dx_mm,
-                        budget=perf_budget,
-                        n_points=cfg.n_points,
-                        cache_hits={"mesh_ports"} if warm else set(),
-                    )
-                    return self._start_progressive("gnd-return/scan", stages, _solve)
+            probe_fn = getattr(_pipeline, "get_cached_gnd_noise_scan", None)
+            probe_opts = self._solver_cache_options(probe_fn) if probe_fn is not None else None
+            cached = (
+                None
+                if force_refresh
+                else _cached_gnd_scan(entry, cfg, perf_budget, cache_options=probe_opts)
+            )
+            if cached is not None:
                 payload = _response(cached)
-                payload["status"] = "done"
+                if progressive:
+                    payload["status"] = "done"
+            elif progressive:
+                with entry._grid_lock:
+                    warm = (cfg.dx_mm, cfg.max_ac_cells) in entry.discretizations
+                stages = job_stages(
+                    "gnd-return/scan",
+                    entry.board,
+                    dx_mm=cfg.dx_mm,
+                    budget=perf_budget,
+                    n_points=cfg.n_points,
+                    cache_hits={"mesh_ports"} if warm else set(),
+                )
+                return self._start_progressive("gnd-return/scan", stages, _solve)
             else:
-                payload = _solve()
+                payload = self.server.scheduler.run(
+                    self._request_session_id(), "gnd_return_scan", _solve, "interactive"
+                )
         self._send_json(HTTPStatus.OK, payload)
         return payload
 
@@ -11123,6 +11836,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         with (
             self._maybe_enforce_session_routing(data),
             self.server.solve_semaphore,
+            entry.mountings.scope(entry.board),
             performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
         ):
             result = _preview_dc_via(entry, data) if dc else _preview_return(entry, data)
@@ -11718,9 +12432,14 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             if intent_path is not None:
                 # Legacy files can contain per-load extras outside the intent dataclass.
                 scan_inputs["extras"] = _pipeline._read_yaml_extra_rail_fields(intent_path)
+            # Available RAM varies between polls. Only distinguish budgets
+            # that can actually change the pitch of a power-only DC solve.
+            grid_key = cap
+            if perf_budget and not coupled and not include_loop_gnd:
+                grid_key = _dc_scan_grid_key(entry.board, dx_mm, cap)
             scan_inputs.update(
                 geometry=entry.geometry_hash,
-                max_grid_cells=cap,
+                max_grid_cells=grid_key,
                 threads=perf_budget.cpu_threads if perf_budget else None,
             )
             scan_key = hashlib.sha256(dumps_canonical(scan_inputs).encode()).hexdigest()
@@ -11759,16 +12478,20 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                         entry.rail_scan_cache.popitem(last=False)
                 return {} if job is not None else payload
 
-            if data.get("progressive") is True:
-                if not data.get("force_refresh"):
-                    with entry._rail_cache_lock:
-                        hit = entry.rail_scan_cache.get(scan_key)
-                        if hit is not None:
-                            entry.rail_scan_cache.move_to_end(scan_key)
+            progressive = data.get("progressive") is True
+            if not data.get("force_refresh"):
+                with entry._rail_cache_lock:
+                    hit = entry.rail_scan_cache.get(scan_key)
                     if hit is not None:
-                        payload = _response({**hit, "status": "done", "cache_hit": True})
-                        self._send_json(HTTPStatus.OK, payload)
-                        return payload
+                        entry.rail_scan_cache.move_to_end(scan_key)
+                if hit is not None:
+                    cached = {**hit, "cache_hit": True}
+                    if progressive:
+                        cached["status"] = "done"
+                    payload = _response(cached)
+                    self._send_json(HTTPStatus.OK, payload)
+                    return payload
+            if progressive:
                 count = len(intent.rails)
                 if max_rails is not None:
                     count = min(count, max_rails)
@@ -12369,10 +13092,19 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         self, path: str, body: bytes
     ) -> tuple[str, dict[str, Any] | None, dict[str, Any], str | None]:
         data = self._decode_json_object(body)
-        if path == "/api/v1/gate/padcheck":
-            return self._handle_gate_padcheck(data)
-        if path == "/api/v1/gate/dfm":
-            return self._handle_gate_dfm(data)
+        if path in {"/api/v1/gate/padcheck", "/api/v1/gate/dfm"}:
+            gate = path.rsplit("/", 1)[1]
+            with self._maybe_enforce_session_routing(data):
+                payload = self._geometry_gate(gate, data)
+            self._send_json(HTTPStatus.OK, payload)
+            total = payload.get("findings_slice", {}).get("total", len(payload.get("findings", [])))
+            props = dict(
+                gate=gate,
+                strict=bool(data.get("strict", False)),
+                passed=payload["passed"],
+                findings_bucket=bucket_count(total),
+            )
+            return "ok", {"ok": True, **props}, props, None
         if path == "/api/v1/gate/collision":
             return self._handle_gate_collision(data)
         if path == "/api/v1/gate/assertions":
@@ -12381,64 +13113,48 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             return self._handle_gate_electrical(data)
         raise BridgeValidationError(f"Unknown gate endpoint: {path}")
 
-    def _handle_gate_padcheck(
-        self, data: Mapping[str, Any]
-    ) -> tuple[str, dict[str, Any], dict[str, Any], str | None]:
-        board, _, token, _ = self._resolve_gate_board(data, required=True)
-        assert board is not None
+    def _geometry_gate(self, gate, data, job=None):
+        if job:
+            job.start("gate_model")
+        board, board_p, token, _ = self._resolve_gate_board(data, required=True)
         strict = bool(data.get("strict", False))
         rules = _vcs_opt_dict(data, "rules")
-        with self._maybe_enforce_session_routing(data):
+        if job:
+            job.check()
+        if gate == "padcheck":
             result = run_padcheck(board, strict=strict, rules=rules)
-        gate_passed = bool(result.get("ok", False))
-        raw_payload: dict[str, Any] = {**result, "ok": True, "passed": gate_passed}
-        if token:
-            raw_payload["board_token"] = token
-        payload = self._seal_gate_payload(self._slice_gate_findings(raw_payload, data))
-        self._send_json(HTTPStatus.OK, payload)
-        tprops = {
-            "gate": "padcheck",
-            "strict": strict,
-            "passed": gate_passed,
-            "findings_bucket": bucket_count(len(result.get("findings", []))),
-        }
-        return "ok", {"ok": True, **tprops}, tprops, None
-
-    def _handle_gate_dfm(
-        self, data: Mapping[str, Any]
-    ) -> tuple[str, dict[str, Any], dict[str, Any], str | None]:
-        board, board_p, token, _ = self._resolve_gate_board(data, required=True)
-        assert board is not None
-        base_root = board_p.parent if board_p is not None else None
-        design = self._resolve_gate_design(data, base_root=base_root)
-        strict = bool(data.get("strict", False))
-        rules = _vcs_opt_dict(data, "rules") or _vcs_opt_dict(data, "dfm_rules")
-        min_score_raw = data.get("min_score")
-        min_score = int(min_score_raw) if min_score_raw is not None else None
-        with self._maybe_enforce_session_routing(data):
+        else:
+            design = self._resolve_gate_design(data, base_root=board_p.parent if board_p else None)
+            rules = rules or _vcs_opt_dict(data, "dfm_rules")
+            min_score = int(data["min_score"]) if data.get("min_score") is not None else None
             result = run_copper_dfm(board, rules=rules, design=design, strict=strict)
-        if min_score is not None:
-            summary = dict(result.get("summary") or {})
-            score = int(summary.get("score", 100))
-            summary["min_score"] = min_score
-            summary["score_passed"] = score >= min_score
-            result = {**result, "summary": summary}
-            if score < min_score:
-                result["ok"] = False
-                result["verdict"] = "fail"
-        gate_passed = bool(result.get("ok", False))
-        raw_payload: dict[str, Any] = {**result, "ok": True, "passed": gate_passed}
+            if min_score is not None:
+                summary = dict(result.get("summary") or {})
+                score = int(summary.get("score", 100))
+                summary.update(min_score=min_score, score_passed=score >= min_score)
+                result = {**result, "summary": summary}
+                if score < min_score:
+                    result.update(ok=False, verdict="fail")
+        if job:
+            job.check()
+        raw = {**result, "ok": True, "passed": bool(result.get("ok", False))}
         if token:
-            raw_payload["board_token"] = token
-        payload = self._seal_gate_payload(self._slice_gate_findings(raw_payload, data))
-        self._send_json(HTTPStatus.OK, payload)
-        tprops = {
-            "gate": "dfm",
-            "strict": strict,
-            "passed": gate_passed,
-            "findings_bucket": bucket_count(len(result.get("findings", []))),
-        }
-        return "ok", {"ok": True, **tprops}, tprops, None
+            raw["board_token"] = token
+        if data.get("paged") is True and not data.get("summary_only"):
+            rows = result.get("findings", [])
+            size = 100
+            if len(rows) > size:
+                key = self.server.result_pages.save(
+                    vault_key_fingerprint(),
+                    token,
+                    gate,
+                    (rows[i : i + size] for i in range(0, len(rows), size)),
+                    session=self._request_session_id(),
+                )
+                if key:
+                    raw.update(page_id=key, page_size=size)
+                    data = dict(data, max_findings=size, findings_offset=0)
+        return self._seal_gate_payload(self._slice_gate_findings(raw, data))
 
     def _handle_gate_collision(
         self, data: Mapping[str, Any]
@@ -13323,11 +14039,18 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 out_p = base_root / out_p
 
         ci_board_for_gate: BoardGeometry | None = None
+        inspected_board = None
         ci_tok = _vcs_opt_str(data, "board_token")
         if ci_tok:
             ci_cached = self.server.board_cache.get(ci_tok)
             if ci_cached is not None:
                 ci_board_for_gate = ci_cached.board
+                if (
+                    ci_cached.source_sha256
+                    and board_p.suffix.lower() in {".epro2", ".eprj3"}
+                    and board_p.suffix.lower() == Path(ci_cached.filename).suffix.lower()
+                ):
+                    inspected_board = ci_cached.source_sha256, ci_cached.board
         perf_enabled, perf_ratio = self._resolve_performance_mode(data, ci_board_for_gate)
 
         if async_job:
@@ -13368,6 +14091,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     with server_ref.solve_semaphore:
                         report_async = run_ci_pipeline(
                             board_p,
+                            _inspected_board=inspected_board,
                             manifest_path=manifest_p,
                             manifest=manifest_obj,
                             target=target,
@@ -13430,7 +14154,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
             def _queued_ci() -> None:
                 try:
-                    server_ref.scheduler.run(async_owner, "签核", _run_async_ci, "background")
+                    lane = "write" if out_p or write_visual_diff else "background"
+                    server_ref.scheduler.run(async_owner, "签核", _run_async_ci, lane)
                 except JobRejectedError as exc:
                     with server_ref._ci_jobs_lock:
                         job_entry.update(status="error", error=str(exc))
@@ -13464,6 +14189,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         ):
             report = run_ci_pipeline(
                 board_p,
+                _inspected_board=inspected_board,
                 manifest_path=manifest_p,
                 manifest=manifest_obj,
                 target=target,

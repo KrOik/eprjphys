@@ -8,9 +8,8 @@ Design goals (aligned with JLCEDA-MCP efficiency & KV-cache prefix stability):
    no elapsed_ms, no random UUIDs) in the primary payload; natural-order sorting
    for designators (``U1 < U2 < U10``), pins (``1 < 2 < 10``, ``A1 < A2 < B1``),
    and networks.
-3. Immutable content-addressed digest prefix + scoped slicing (``designators``,
-   ``nets``, ``net_class``, ``pages``, ``offset``/``limit``) plus high-density
-   CSV export (~6 tokens/pin) to maximize LLM KV-cache prefix hit rates.
+3. Canonical identities for exports. The model-facing index omits them and
+   supports scoped page, component, net and pin reads with bounded row sizes.
 """
 
 from __future__ import annotations
@@ -268,6 +267,24 @@ class UnconnectedPin:
         return out
 
 
+PIN_CSV_COLUMNS = "designator pin net pin_name electrical_type net_class footprint value page"
+
+
+def pin_csv_row(p: PinRecord):
+    return [
+        p.designator, p.pin_number, p.net, p.pin_name, p.electrical_type,
+        p.net_class, p.footprint, p.value, p.page_title,
+    ]
+
+
+def pin_rows_csv(rows: Iterable[list[str]], *, columns: list[str] | None = None) -> str:
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(columns if columns is not None else PIN_CSV_COLUMNS.split())
+    writer.writerows(rows)
+    return buf.getvalue()
+
+
 @dataclass(frozen=True, slots=True)
 class ProjectPinNetlist:
     """Canonical, volatile-free project pinout & universal netlist snapshot."""
@@ -327,37 +344,8 @@ class ProjectPinNetlist:
         pins: Sequence[PinRecord] | None = None,
     ) -> str:
         """Export deterministic RFC-4180 LF CSV compatible with JLCEDA-MCP column aliases."""
-        rows = list(pins) if pins is not None else self.iter_pins()
-        buf = io.StringIO()
-        writer = csv.writer(buf, lineterminator="\n")
-        writer.writerow(
-            [
-                "designator",
-                "pin",
-                "net",
-                "pin_name",
-                "electrical_type",
-                "net_class",
-                "footprint",
-                "value",
-                "page",
-            ]
-        )
-        for p in rows:
-            writer.writerow(
-                [
-                    p.designator,
-                    p.pin_number,
-                    p.net,
-                    p.pin_name,
-                    p.electrical_type,
-                    p.net_class,
-                    p.footprint,
-                    p.value,
-                    p.page_title,
-                ]
-            )
-        return buf.getvalue()
+        rows = pins if pins is not None else self.iter_pins()
+        return pin_rows_csv(pin_csv_row(p) for p in rows)
 
     def to_canonical_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -382,16 +370,18 @@ def build_project_pin_netlist(
     parse_warnings: Iterable[str] = (),
     pcb_parity: dict[str, Any] | None = None,
     devices: dict[str, dict[str, str]] | None = None,
+    separate_pages: bool = False,
 ) -> ProjectPinNetlist:
     """Normalize, classify, sort, deduplicate, and content-hash raw pin records."""
-    # Deduplicate (designator, pin_number) keeping the richest record deterministically.
-    by_key: dict[tuple[str, str], PinRecord] = {}
+    # The project netlist has one electrical endpoint per designator and pin.
+    # A page directory instead preserves an occurrence on each sheet.
+    by_key: dict[tuple[str, str, str], PinRecord] = {}
     for rec in raw_pins:
         des = rec.designator.strip()
         pin = rec.pin_number.strip()
         if not des or not pin:
             continue
-        key = (des, pin)
+        key = (des, pin, rec.page_title.strip() if separate_pages else "")
         prev = by_key.get(key)
         if prev is None:
             by_key[key] = rec
@@ -624,17 +614,12 @@ def slice_pinout(
     safe_limit = max(1, min(int(limit), 2000))
     page_pins = matched_pins[safe_offset : safe_offset + safe_limit]
 
-    # Matched networks matching current filter
-    matched_nets = [
-        ng
-        for ng in netlist.nets
-        if (not net_filter or ng.net.upper() in net_filter)
-        and (not cls_filter or ng.net_class.lower() == cls_filter)
-        and (
-            not des_filter
-            or any(ep.designator.upper() in des_filter for ep in ng.pins)
-        )
-    ]
+    # Network metadata stays project-wide. Endpoints and NC flags belong to this slice.
+    matched_nets = {p.net for p in matched_pins if p.net}
+    endpoints: dict[str, list[str]] = {}
+    for p in page_pins:
+        if p.net:
+            endpoints.setdefault(p.net, []).append(f"{p.designator}.{p.pin_number}")
 
     result: dict[str, Any] = {
         "project_digest": netlist.project_digest(),
@@ -652,6 +637,11 @@ def slice_pinout(
             "returned_pins": len(page_pins),
             "offset": safe_offset,
             "has_more": (safe_offset + len(page_pins)) < len(matched_pins),
+            "next_offset": (
+                safe_offset + len(page_pins)
+                if safe_offset + len(page_pins) < len(matched_pins)
+                else None
+            ),
             "matched_nets": len(matched_nets),
         },
     }
@@ -660,18 +650,30 @@ def slice_pinout(
         result["csv"] = netlist.to_csv(pins=page_pins)
     else:
         result["pins"] = [p.to_compact_dict() for p in page_pins]
-        result["nets"] = [
-            ng.to_compact_dict() for ng in matched_nets[: min(len(matched_nets), safe_limit)]
-        ]
+        result["nets"] = []
+        for ng in netlist.nets:
+            if ng.net not in endpoints:
+                continue
+            row = {
+                "net": ng.net,
+                "net_class": ng.net_class,
+                "pin_count": len(ng.pins),
+                "endpoints": endpoints[ng.net],
+                "omitted": len(ng.pins) - len(endpoints[ng.net]),
+            }
+            if ng.is_auto_named:
+                row["is_auto_named"] = True
+            if ng.diff_mate:
+                row["diff_mate"] = ng.diff_mate
+            result["nets"].append(row)
 
     if include_unconnected:
-        unc = [
+        page_keys = {(p.designator, p.pin_number) for p in page_pins}
+        result["unconnected_pins"] = [
             u.to_dict()
             for u in netlist.unconnected_pins
-            if (not des_filter or u.designator.upper() in des_filter)
-            and (not net_filter or u.net.upper() in net_filter)
+            if (u.designator, u.pin_number) in page_keys
         ]
-        result["unconnected_pins"] = unc[:safe_limit]
 
     if netlist.pcb_parity is not None:
         result["pcb_parity"] = netlist.pcb_parity

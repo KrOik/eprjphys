@@ -749,6 +749,87 @@
       tctx.putImageData(out, 0, 0);
     }
 
+    function clearCompareBinCanvas(targetCanvas) {
+      if (!targetCanvas) return;
+      const ctx = targetCanvas.getContext('2d');
+      if (ctx && targetCanvas.width > 0 && targetCanvas.height > 0) {
+        ctx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
+      }
+      targetCanvas.dataset.compareState = 'pending';
+    }
+
+    function ensureSvgBlackForeground(svgText) {
+      const str = String(svgText || '');
+      if (/<svg\b[^>]*\bcolor\s*=/i.test(str)) {
+        return str.replace(/(<svg\b[^>]*\bcolor\s*=\s*["'])[^"']*(["'])/i, '$1black$2');
+      }
+      return str.replace(/<svg\b/i, '<svg color="black"');
+    }
+
+    function computeCompareRasterSize(widthMm, heightMm) {
+      const wMm = Math.max(0.5, Number(widthMm) || 10);
+      const hMm = Math.max(0.5, Number(heightMm) || 6);
+      const targetDpi = 240;
+      const maxPixels = 512;
+      const rawW = (wMm / 25.4) * targetDpi;
+      const rawH = (hMm / 25.4) * targetDpi;
+      const maxRaw = Math.max(rawW, rawH, 1);
+      const scale = maxRaw > maxPixels ? (maxPixels / maxRaw) : 1;
+      return {
+        pixelWidth: Math.max(16, Math.round(rawW * scale)),
+        pixelHeight: Math.max(16, Math.round(rawH * scale)),
+      };
+    }
+
+    function drawSvgToCompareBinCanvas(svgText, widthMm, heightMm, gen, binCanvas) {
+      const { pixelWidth, pixelHeight } = computeCompareRasterSize(widthMm, heightMm);
+      const normalizedSvg = ensureSvgBlackForeground(svgText);
+      const finishDraw = (img) => {
+        if (gen !== sState.compareGen) return;
+        const tmp = document.createElement('canvas');
+        tmp.width = pixelWidth;
+        tmp.height = pixelHeight;
+        const tctx = tmp.getContext('2d');
+        if (!tctx) return;
+        tctx.fillStyle = 'white';
+        tctx.fillRect(0, 0, pixelWidth, pixelHeight);
+        tctx.drawImage(img, 0, 0, pixelWidth, pixelHeight);
+        binarizeToCompareCanvas(tmp, binCanvas, { isCustom: false });
+        binCanvas.dataset.compareGen = String(gen);
+        binCanvas.dataset.compareState = 'ready';
+      };
+      const fallbackToPngRaster = () => {
+        if (gen !== sState.compareGen || !rendererReady()) return;
+        SilkscreenRenderer.rasterizeSvgToPng(
+          svgText,
+          widthMm,
+          heightMm,
+          { dpi: 240, maxPixels: 512 }
+        ).then((png) => {
+          if (gen !== sState.compareGen || !png || !png.dataUrl) return;
+          const img2 = new Image();
+          img2.onload = () => {
+            if (gen !== sState.compareGen) return;
+            const tmp = document.createElement('canvas');
+            tmp.width = img2.naturalWidth || img2.width || pixelWidth;
+            tmp.height = img2.naturalHeight || img2.height || pixelHeight;
+            const tctx = tmp.getContext('2d');
+            if (tctx) {
+              tctx.drawImage(img2, 0, 0);
+              binarizeToCompareCanvas(tmp, binCanvas, { isCustom: false });
+              binCanvas.dataset.compareGen = String(gen);
+              binCanvas.dataset.compareState = 'ready';
+            }
+          };
+          img2.src = png.dataUrl;
+        }).catch(() => {});
+      };
+      const img = new Image();
+      img.onload = () => finishDraw(img);
+      img.onerror = () => fallbackToPngRaster();
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(normalizedSvg);
+    }
+
     function renderComparePreview() {
       const wrap = $('silkCompareWrap');
       const btn = $('btnSilkCompare');
@@ -761,7 +842,11 @@
 
       const showCompare = sState.compareMode && hasContent;
       wrap.hidden = !showCompare;
-      if (!showCompare) return;
+      if (!showCompare) {
+        ++sState.compareGen;
+        clearCompareBinCanvas($('silkCompareBinCanvas'));
+        return;
+      }
 
       $('silkPreviewHost').hidden = true;
       $('silkCustomPreviewWrap').hidden = true;
@@ -795,6 +880,10 @@
         }
         const sourceForBin = (sState.customResult && sState.customResult.canvas) ? sState.customResult.canvas : origCanvas;
         binarizeToCompareCanvas(sourceForBin, binCanvas, { isCustom: true });
+        if (binCanvas) {
+          binCanvas.dataset.compareGen = String(gen);
+          binCanvas.dataset.compareState = 'ready';
+        }
         return;
       }
 
@@ -802,27 +891,14 @@
         origCanvas.hidden = true;
         origSvg.hidden = false;
         origSvg.innerHTML = namespaceSvgIds(sState.lastComposed.svg, 'cmp_' + (++sState.renderSeq));
-        SilkscreenRenderer.rasterizeSvgToPng(
+        clearCompareBinCanvas(binCanvas);
+        drawSvgToCompareBinCanvas(
           sState.lastComposed.svg,
           sState.lastComposed.widthMm,
           sState.lastComposed.heightMm,
-          { dpi: 240, maxPixels: 512 }
-        ).then((png) => {
-          if (gen !== sState.compareGen || !png || !png.dataUrl) return;
-          const img = new Image();
-          img.onload = () => {
-            if (gen !== sState.compareGen) return;
-            const tmp = document.createElement('canvas');
-            tmp.width = img.naturalWidth || img.width || 128;
-            tmp.height = img.naturalHeight || img.height || 128;
-            const tctx = tmp.getContext('2d');
-            if (tctx) {
-              tctx.drawImage(img, 0, 0);
-              binarizeToCompareCanvas(tmp, binCanvas, { isCustom: false });
-            }
-          };
-          img.src = png.dataUrl;
-        }).catch(() => {});
+          gen,
+          binCanvas
+        );
       }
     }
 
@@ -847,8 +923,17 @@
       return 'rgb(248, 250, 252)';
     }
 
-    function layerNameForBoardEngine(layerId) {
-      return (layerId === 4 || layerId === 2) ? 'BottomLayer' : 'TopLayer';
+    function syncBoardSide(scene) {
+      const bottom = sState.layerId === 4 || sState.layerId === 2;
+      const layers = (scene.layers || []).map(l => l.name).filter(Boolean);
+      const side = bottom ? 'bottom' : 'top';
+      for (const btn of $('silkBoardControls').querySelectorAll('[data-silk-side]')) {
+        btn.setAttribute('aria-pressed', String(btn.dataset.silkSide === side));
+      }
+      // Scene order follows the physical copper stack, including named outer layers.
+      const layer = layers[bottom ? layers.length - 1 : 0] || (bottom ? 'BottomLayer' : 'TopLayer');
+      boardEngine.setActiveLayer(layer);
+      $('silkBoardCanvas').dataset.layer = layer;
     }
 
     function buildTintedCustomCanvas(srcCanvas, colorStr) {
@@ -968,14 +1053,25 @@
       if (state && state.edaLayerColors && typeof boardEngine.setLayerColors === 'function') {
         boardEngine.setLayerColors(state.edaLayerColors);
       }
-      boardEngine.setActiveLayer(layerNameForBoardEngine(sState.layerId));
+      syncBoardSide(scene);
       const theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
       boardEngine.render(canvas, { theme });
-
       refreshBoardOverlaySource();
+      drawMark();
+    }
+
+    // The board renderer changes backing resolution at different zoom levels.
+    // Hit testing and this independent overlay both use camera CSS pixels.
+    function drawMark() {
+      const canvas = $('silkMarkCanvas');
+      const dpr = Math.max(1, window.devicePixelRatio || 1);
+      const w = Math.round(boardEngine.viewport.width * dpr);
+      const h = Math.round(boardEngine.viewport.height * dpr);
+      if (canvas.width !== w) canvas.width = w;
+      if (canvas.height !== h) canvas.height = h;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
-      const dpr = Math.max(1, window.devicePixelRatio || 1);
+      ctx.clearRect(0, 0, w, h);
       const [cx, cy] = boardEngine.worldToScreen(sState.xMm, sState.yMm);
       const scale = Math.max(0.1, boardEngine.cam ? boardEngine.cam.scale : 4);
       const dims = getOverlayDimsMm();
@@ -1101,6 +1197,7 @@
       const canvas = $('silkBoardCanvas');
       if (!canvas || !boardEngine) return;
       let dragKind = null; // 'mark' | 'resize' | 'rotate' | 'pan'
+      let pointerId = null;
       let dragStartSnap = null;
       let lastX = 0;
       let lastY = 0;
@@ -1119,14 +1216,19 @@
       canvas.addEventListener('wheel', (ev) => {
         if (!shouldShowBoardPreview()) return;
         ev.preventDefault();
+        if (dragKind) return;
         const rect = canvas.getBoundingClientRect();
         const factor = ev.deltaY < 0 ? 1.18 : 1 / 1.18;
         boardEngine.zoomAt(ev.clientX - rect.left, ev.clientY - rect.top, factor);
         renderBoardPreview();
       }, { passive: false });
 
-      canvas.addEventListener('mousedown', (ev) => {
-        if (!shouldShowBoardPreview()) return;
+      canvas.addEventListener('pointerdown', (ev) => {
+        if (dragKind || !shouldShowBoardPreview() || ev.button > 2) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        pointerId = ev.pointerId;
+        canvas.setPointerCapture(pointerId);
         const rect = canvas.getBoundingClientRect();
         const sx = ev.clientX - rect.left;
         const sy = ev.clientY - rect.top;
@@ -1139,7 +1241,7 @@
           sState.rotatingActive = true;
           setCanvasCursorClass('rotating-mark');
           ev.preventDefault();
-          renderBoardPreview();
+          drawMark();
         } else if (hit === 'nw' || hit === 'ne' || hit === 'sw' || hit === 'se') {
           dragKind = 'resize';
           dragStartSnap = captureSnapshot();
@@ -1182,8 +1284,9 @@
         else setCanvasCursorClass('');
       });
 
-      window.addEventListener('mousemove', (ev) => {
-        if (!dragKind) return;
+      canvas.addEventListener('pointermove', (ev) => {
+        if (!dragKind || ev.pointerId !== pointerId) return;
+        ev.stopPropagation();
         const rect = canvas.getBoundingClientRect();
         const sx = ev.clientX - rect.left;
         const sy = ev.clientY - rect.top;
@@ -1195,7 +1298,7 @@
           if ($('silkAnchorSelect')) $('silkAnchorSelect').value = 'manual';
           if ($('silkPosX')) $('silkPosX').value = String(sState.xMm);
           if ($('silkPosY')) $('silkPosY').value = String(sState.yMm);
-          renderBoardPreview();
+          drawMark();
         } else if (dragKind === 'resize') {
           const [cx, cy] = boardEngine.worldToScreen(sState.xMm, sState.yMm);
           const curDist = Math.max(4, Math.hypot(sx - cx, sy - cy));
@@ -1208,14 +1311,14 @@
           sState.widthMm = sState.composedWidthMm;
           updateDimensionReadouts();
           renderDfm(getActiveItems());
-          renderBoardPreview();
+          drawMark();
         } else if (dragKind === 'rotate') {
           const [cx, cy] = boardEngine.worldToScreen(sState.xMm, sState.yMm);
           const rawDeg = (-(Math.atan2(sy - cy, sx - cx) * 180) / Math.PI - 90 + 360) % 360;
           const deg = ev.shiftKey ? (Math.round(rawDeg / 15) * 15) % 360 : Math.round(rawDeg) % 360;
           sState.rotation = deg;
           syncRotationControl();
-          renderBoardPreview();
+          drawMark();
         } else if (dragKind === 'pan') {
           boardEngine.panBy(ev.clientX - lastX, ev.clientY - lastY);
           lastX = ev.clientX;
@@ -1224,8 +1327,9 @@
         }
       });
 
-      window.addEventListener('mouseup', () => {
-        if (!dragKind) return;
+      function endDrag(ev) {
+        if (!dragKind || ev.pointerId !== pointerId) return;
+        pointerId = null;
         const wasResize = dragKind === 'resize';
         const wasRotate = dragKind === 'rotate';
         const snap = dragStartSnap;
@@ -1234,9 +1338,12 @@
         sState.rotatingActive = false;
         setCanvasCursorClass('');
         if (wasResize) renderPreview();
-        else if (wasRotate) renderBoardPreview();
+        else if (wasRotate) drawMark();
         if (snap) commitUndoIfChanged(snap);
-      });
+      }
+      for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+        canvas.addEventListener(event, endDrag);
+      }
 
       if (typeof ResizeObserver !== 'undefined') {
         new ResizeObserver(() => {
@@ -1505,6 +1612,8 @@
         sState.widthMm = 0;
         updateDimensionReadouts();
         renderDfm([]);
+        renderComparePreview();
+        renderBoardPreview();
         return;
       }
 
@@ -2349,6 +2458,14 @@
         renderCustomImage();
       });
 
+      $('silkBoardControls').addEventListener('click', (ev) => {
+        const side = ev.target.closest('[data-silk-side]')?.dataset.silkSide;
+        if (!side) return;
+        const next = (sState.layerId <= 2 ? 1 : 3) + Number(side === 'bottom');
+        if (next === sState.layerId) return;
+        $('silkLayerSelect').value = String(next);
+        $('silkLayerSelect').dispatchEvent(new Event('change'));
+      });
       $('silkLayerSelect').addEventListener('change', (ev) => {
         const before = captureSnapshot();
         const nextLayer = Number(ev.target.value) || 3;

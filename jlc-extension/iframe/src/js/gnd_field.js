@@ -10,6 +10,7 @@
         paper: [getCssToken('--field-paper-top'), getCssToken('--field-paper-bottom')],
         bg: getCssToken('--field-backdrop'), grid: 'rgba(50,78,76,0.065)', edge: getCssToken('--field-edge'),
         cool: getCssToken('--field-cool'), warm: getCssToken('--field-warm'), ink: getCssToken('--field-plot-text'),
+        white: getCssToken('--field-white'),
       };
     }
     // Uniform steps in the selected linear or logarithmic coordinate.
@@ -148,10 +149,10 @@
         this.warm = true;
       }
 
-      setField(engine, field, ac, mode = 'vectors', showVias = true, palette = getFieldPalette()) {
+      setField(engine, field, ac, mode = 'none', selectedId = null, palette = getFieldPalette()) {
+        this.engine = engine;
         this.palette = palette;
         this.mode = mode;
-        this.showVias = showVias;
         if (this.field !== field) this.fresh = true;
         this.field = field;
         this.ac = ac;
@@ -161,15 +162,17 @@
         this.height = height;
         const [left, bottom] = engine.worldToScreen(...hm.origin_mm);
         const sx = hm.dx_mm * engine.cam.scale, sy = hm.dy_mm * engine.cam.scale;
-        const mask = engine.getCopperMask();
-        const key = [width, height, left, bottom, sx, sy, hm.layer, hm.nx, hm.ny, !!mask, mode].join('|');
-        this.vias = field.vias.map(v => {
-          const [x, y] = engine.worldToScreen(v.x_mm, v.y_mm);
-          return { ...v, x, y };
-        }).filter(v => v.x >= -16 && v.y >= -16 && v.x <= width + 16 && v.y <= height + 16);
+        // The board already supplies the holes. Project only the active probe.
+        this.selectedVia = null;
+        const via = selectedId == null ? null : field.vias.find(v => v.id === selectedId);
+        if (via) {
+          const [x, y] = engine.worldToScreen(via.x_mm, via.y_mm);
+          if (x >= 0 && y >= 0 && x < width && y < height) this.selectedVia = { ...via, x, y };
+        }
         this.dpr = dpr;
-        this.mask = mask;
-        this.coverage = engine.copperPixels();
+        this.mask = mode === 'none' ? undefined : engine.getCopperMask();
+        this.coverage = null;
+        const key = [width, height, left, bottom, sx, sy, hm.layer, hm.nx, hm.ny, !!this.mask, mode].join('|');
         if (this.key === key && this.grid === hm.cells) return;
         this.fresh = true;
         this.warm = true;
@@ -179,10 +182,10 @@
         this.bottom = bottom;
         this.sx = sx;
         this.sy = sy;
-        this.vx = new Float32Array(hm.nx * hm.ny).fill(NaN);
-        this.vy = new Float32Array(hm.nx * hm.ny).fill(NaN);
         this.points = [];
         if (mode === 'none' || field.legacy) return;
+        this.vx = new Float32Array(hm.nx * hm.ny).fill(NaN);
+        this.vy = new Float32Array(hm.nx * hm.ny).fill(NaN);
         const pitch = Math.max(clamp(height / 25, 15, 23), Math.sqrt(width * height / 2000));
         this.speed = clamp(height * 0.28, 62, 140);
         this.pitch = pitch;
@@ -209,7 +212,10 @@
         const col = Math.floor((x - this.left) / this.sx);
         const row = Math.floor((this.bottom - y) / this.sy);
         if (col < 0 || row < 0 || col >= hm.nx || row >= hm.ny || !Number.isFinite(values[row * hm.nx + col])) return false;
+        // A static map only needs pixel readback when placing a trial via.
+        if (this.mask === undefined) this.mask = this.engine.getCopperMask();
         if (!this.mask) return true;
+        if (!this.coverage) this.coverage = this.engine.copperPixels();
         const px = Math.floor(x * this.dpr), py = Math.floor(y * this.dpr);
         return this.coverage[4 * (py * this.mask.width + px) + 3] > 100;
       }
@@ -318,8 +324,51 @@
         ctx.stroke();
       }
 
-      draw(ctx, dt, selected) {
+      nearestVia(x, y) {
+        const [wx, wy] = this.engine.screenToWorld(x, y);
+        let best = null, distance2 = (6 / this.engine.cam.scale) ** 2;
+        for (const v of this.field.vias) {
+          const dx = v.x_mm - wx, dy = v.y_mm - wy;
+          const d2 = dx * dx + dy * dy;
+          if (d2 < distance2) { best = v; distance2 = d2; }
+        }
+        return best;
+      }
+
+      drawViaSelection(ctx) {
+        if (!this.selectedVia) return;
+        const { x, y } = this.selectedVia;
+        ctx.save();
+        ctx.beginPath();
+        for (const dx of [-1, 1]) {
+          for (const dy of [-1, 1]) {
+            ctx.moveTo(x + 3 * dx, y + 8 * dy);
+            ctx.lineTo(x + 8 * dx, y + 8 * dy);
+            ctx.lineTo(x + 8 * dx, y + 3 * dy);
+          }
+        }
+        ctx.strokeStyle = 'rgba(10,29,47,0.8)';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+        ctx.strokeStyle = this.palette.white || 'white';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      viaDirection() {
+        const v = this.selectedVia;
+        if (!v) return '';
+        const phase = this.ac ? this.phase : 0;
+        const current = v.re * Math.cos(phase) - v.im * Math.sin(phase);
+        return current > 1e-10 ? '入孔' : current < -1e-10 ? '出孔' : '近零';
+      }
+
+      advancePhase(dt) {
         if (this.ac) this.phase = (this.phase + dt * TAU / 6) % TAU;
+      }
+
+      draw(ctx, dt) {
         const phase = this.ac ? this.phase : 0;
         ctx.clearRect(0, 0, this.width, this.height);
         if (this.mode !== 'none' && this.field.jMax > 0) {
@@ -348,59 +397,6 @@
         this.fresh = false;
         // Keep static port labels unobstructed by passing streamlines.
         for (const box of this.labels) ctx.clearRect(...box);
-        for (const v of this.vias) {
-          if (this.showVias || v.id === selected) this.drawVia(ctx, v, phase, v.id === selected);
-        }
-      }
-
-      drawVia(ctx, v, phase, selected) {
-        const instantaneous = v.re * Math.cos(phase) - v.im * Math.sin(phase);
-        const gain = Math.sqrt(Math.min(1, v.abs));
-        const pulse = v.abs > 0 ? Math.abs(instantaneous) / v.abs : 0;
-        const r = (this.height < 220 ? 3 : 5) + 3.5 * gain;
-        const color = v.candidate ? this.palette.warm : this.palette.ink;
-        const ring = radius => {
-          ctx.beginPath();
-          ctx.arc(v.x, v.y, radius, 0, TAU);
-        };
-        ctx.save();
-        ctx.lineCap = 'round';
-        ctx.fillStyle = ctx.strokeStyle = color;
-        ctx.globalAlpha = 0.12 + 0.18 * pulse;
-        ring(r + 1.5 + gain * 6 * pulse);
-        ctx.fill();
-        ctx.globalAlpha = 1;
-        ctx.fillStyle = getCssToken('--field-white');
-        ring(r);
-        ctx.fill();
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-        if (Math.abs(instantaneous) > 1e-10) {
-          if (instantaneous > 0) {
-            const d = r * 0.42;
-            ctx.beginPath();
-            ctx.moveTo(v.x - d, v.y - d);
-            ctx.lineTo(v.x + d, v.y + d);
-            ctx.moveTo(v.x + d, v.y - d);
-            ctx.lineTo(v.x - d, v.y + d);
-            ctx.stroke();
-          } else {
-            ring(r * 0.38);
-            ctx.fillStyle = color;
-            ctx.fill();
-          }
-          const angle = phase + Math.atan2(v.im, v.re);
-          ctx.beginPath();
-          ctx.arc(v.x, v.y, r + 3, angle - 1.6, angle);
-          ctx.stroke();
-        }
-        if (selected) {
-          ctx.lineWidth = 1;
-          ctx.setLineDash([2, 3]);
-          ring(r + 6);
-          ctx.stroke();
-        }
-        ctx.restore();
       }
     }
 

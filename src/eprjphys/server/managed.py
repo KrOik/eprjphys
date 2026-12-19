@@ -102,8 +102,14 @@ def service(server):
     with life.lock:
         life.snapshot()
         for client in life.expired:
-            server.scheduler.cancel(client)
+            server.scheduler.cancel(client, check_vault=False)
         life.expired.clear()
+        if hasattr(server, "progressive_jobs"):
+            for job in server.progressive_jobs.cancel_abandoned():
+                server.scheduler.cancel(
+                    job.owner, job.scheduler_id, force=True, check_vault=False
+                )
+        server.scheduler.enforce_deadlines()
         if not life.managed:
             return
         busy = (

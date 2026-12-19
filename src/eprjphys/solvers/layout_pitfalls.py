@@ -17,18 +17,22 @@ from eprjphys.core.layout_limits import (
 )
 from eprjphys.core.observability import get_active_timing_collector
 from eprjphys.core.ota_registry import get_ota_compiled
+from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.telemetry import bucket_count, get_telemetry_tracker
 
 from .layout_copper import InvalidCopperError
 from .layout_model import LayoutAudit, LayoutContext, description
 from .layout_necks import check_necks, check_spokes
-from .layout_returns import check_decoupling, check_protection
+from .layout_returns import check_decoupling, check_protection, prepare_decoupling
+from .layout_review import LayoutCache, dispatch_review, merge_review, receive_review, review_worker
 from .layout_switching import (
+    check_crystal_keepout,
     check_feedback,
     check_kelvin,
     check_sensitive,
     check_thermal_pads,
 )
+from .progressive_hooks import check_solver_cancelled
 
 _BAT_POS_NET_RE = re.compile(
     r"(?:^|[_\-\s/])(?:V?BATT?\+|VBAT|B\+|BAT_?POS|CELL\+|PACK\+)(?:$|[_\-\s/])",
@@ -264,10 +268,64 @@ _CHECK_RULE_CODES: dict[Any, tuple[str, ...]] = {
     check_necks: ("LAY_POUR_NECK",),
     check_spokes: ("LAY_PAD_SPOKES",),
     check_sensitive: ("LAY_SENSITIVE_CLEARANCE",),
+    check_crystal_keepout: (
+        "LAY_CRYSTAL_VIA",
+        "LAY_CRYSTAL_NEXT_LAYER_VOID",
+        "LAY_CRYSTAL_THIN_POUR",
+    ),
     check_battery_b_minus_gnd_short: ("BATTERY_B_MINUS_DIRECT_GND_SHORT",),
     check_external_port_esd: ("EXTERNAL_PORT_MISSING_ESD_PROTECTION",),
     check_external_header_power: ("EXTERNAL_HEADER_UNPROTECTED_POWER",),
 }
+
+
+def _review_pass(ctx, check, **kwargs):
+    check_solver_cancelled()
+    try:
+        check(ctx, **kwargs)
+    except GEOSException:
+        # Retain independent checks. An invalid polygon must never certify a clean board.
+        ctx.audit.skipped[check.__name__ + "_invalid_geometry"] += 1
+
+
+def _run_checks(ctx, checks):
+    budget = current_performance_budget()
+    active = {codes[0] for _, codes in checks}
+    overlap = (
+        budget
+        and budget.cpu_threads >= 8
+        # One helper receives only the relevant layer geometry, no routing graphs.
+        and min(budget.available_ram_mb, budget.memory_limit_mb) >= 1800
+        and len(ctx.board.traces) >= 5000
+        and {"LAY_PROTECTION_STUB", "LAY_DECOUPLING_MISSING", "LAY_POUR_NECK", "LAY_PAD_SPOKES"}
+        <= active
+    )
+    dispatched = False
+    with review_worker(overlap) as pipe:
+        for fn, codes in checks:
+            if dispatched and codes[0] in ("LAY_POUR_NECK", "LAY_PAD_SPOKES"):
+                if codes[0] == "LAY_PAD_SPOKES":
+                    continue
+                try:
+                    merge_review(ctx.audit, receive_review(pipe))
+                    continue
+                except (EOFError, OSError):
+                    # Fall through to both independent local checks on worker exit.
+                    dispatched = False
+            if pipe is not None and codes[0] == "LAY_DECOUPLING_MISSING" and ctx.copper._prewarmed:
+                try:
+                    tasks = prepare_decoupling(ctx)
+                except GEOSException:
+                    ctx.audit.skipped[fn.__name__ + "_invalid_geometry"] += 1
+                    continue
+                try:
+                    dispatch_review(pipe, ctx, min(5, budget.cpu_threads // 2))
+                    dispatched = True
+                except (GEOSException, OSError, TypeError, AttributeError):
+                    pass
+                _review_pass(ctx, fn, tasks=tasks)
+            else:
+                _review_pass(ctx, fn)
 
 
 def audit_layout(
@@ -291,24 +349,30 @@ def audit_layout(
     elif layout_limit_overrides is not None:
         effective_limits = resolve_layout_limits(layout_limit_overrides)
     try:
-        try:
-            ctx = LayoutContext(board, intent)
-        except (GEOSException, InvalidCopperError):
-            audit.skipped["invalid_copper"] += 1
-            return audit
-        audit = ctx.audit
+        check_solver_cancelled()
         with use_layout_limits(effective_limits) as active_limits:
-            for check, codes in _CHECK_RULE_CODES.items():
-                if effective_limits is not None and not any(
-                    active_limits[c].enabled for c in codes
-                ):
-                    continue
+            cache, key = LayoutCache.current(board, intent, effective_limits is not None)
+            hit = cache.replay(board, key) if cache else None
+            if hit is not None:
+                audit = hit
+            else:
                 try:
-                    check(ctx)
-                except GEOSException:
-                    # Retain independent checks and flag the affected family. Do
-                    # not let an invalid polygon silently certify a clean board.
-                    audit.skipped[check.__name__ + "_invalid_geometry"] += 1
+                    ctx = LayoutContext(board, intent)
+                except (GEOSException, InvalidCopperError):
+                    audit.skipped["invalid_copper"] += 1
+                    return audit
+                audit = ctx.audit
+                if cache:
+                    audit._measurements = []
+                checks = [
+                    (fn, codes)
+                    for fn, codes in _CHECK_RULE_CODES.items()
+                    if effective_limits is None or any(active_limits[c].enabled for c in codes)
+                ]
+                _run_checks(ctx, checks)
+                check_solver_cancelled()
+                if cache:
+                    cache.publish(board, key, audit)
         audit.findings.sort(
             key=lambda f: (f.rule_code, f.net, f.refdes, f.pin, f.layer, f.x_mm, f.y_mm, f.measured)
         )

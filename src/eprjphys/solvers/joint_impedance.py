@@ -94,7 +94,7 @@ def series_model(mpn, supplied, component, volts, temp):
             ):
                 raise ValueError("Invalid MLCC derating curve.")
     try:
-        model = CapacitorModelSpec(**spec)
+        model = CapacitorModelSpec.from_dict(spec)
         derating = resolve_capacitor_derating(
             component, model.nominal_f, volts, temperature_c=temp, model_spec=model
         )
@@ -153,7 +153,7 @@ def bound_capacitors(board, ground, power, voltage, temp, intent):
             )
             cap = replace(cap, capacitance_f=derating["effective_f"], derating=derating)
             if spec is not None:
-                model = CapacitorModelSpec(**spec) if isinstance(spec, dict) else spec
+                model = CapacitorModelSpec.from_dict(spec)
                 cap = replace(cap, esr_ohm=model.esr_ohm, esl_h=model.esl_h + cap.mounting_esl_h)
         result[ref] = cap
     return result

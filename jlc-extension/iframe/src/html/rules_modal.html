@@ -3,7 +3,10 @@
   <div class="jlc-rules-dialog">
     <div class="jlc-rules-head">
       <span id="rulesModalTitle" class="jlc-rules-title">设计规则</span>
-      <button id="btnRulesCloseX" class="btn btn-xs btn-ghost" type="button" aria-label="关闭">×</button>
+      <div class="jlc-rules-head-actions">
+        <button id="btnRulesMaximize" class="btn btn-xs btn-ghost" type="button" aria-label="最大化或还原" title="最大化窗口">□</button>
+        <button id="btnRulesCloseX" class="btn btn-xs btn-ghost" type="button" aria-label="关闭">×</button>
+      </div>
     </div>
 
     <div id="rulesTopTabs" class="jlc-rules-tabs" role="tablist">
@@ -15,6 +18,7 @@
       <button class="jlc-rules-tab" data-ruletab="signoff" type="button" role="tab">项目签核</button>
       <button class="jlc-rules-tab" data-ruletab="intent" type="button" role="tab">电源意图</button>
       <button class="jlc-rules-tab" data-ruletab="topology" type="button" role="tab">拓扑样式</button>
+      <input class="wb-only" type="search" id="wbRuleSearch" placeholder="搜索全部规则" aria-label="搜索全部规则" />
     </div>
 
     <div class="jlc-rules-body">
@@ -47,5 +51,6 @@
         <button id="btnRulesCancel" class="jlc-rules-btn jlc-rules-btn-secondary" type="button">取消</button>
       </div>
     </div>
+    <div id="rulesResizeHandle" class="jlc-rules-resize-handle" title="拖拽缩放窗口" aria-hidden="true"></div>
   </div>
 </div>

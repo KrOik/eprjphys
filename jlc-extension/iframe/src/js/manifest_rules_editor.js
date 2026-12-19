@@ -98,6 +98,9 @@
       { id: 'LAY_POUR_NECK', title: '铺铜最小颈宽', category: '散热与铜皮', default_value: 0.3, unit: 'mm', minimum: true },
       { id: 'LAY_PAD_SPOKES', title: '热焊盘连接桥最小总宽', category: '散热与铜皮', default_value: 0.6, unit: 'mm', minimum: true },
       { id: 'LAY_SENSITIVE_CLEARANCE', title: '敏感网络最小隔离间距', category: '隔离与安全', default_value: 0.5, unit: 'mm', minimum: true },
+      { id: 'LAY_CRYSTAL_VIA', title: '晶振内部允许过孔数上限', category: '隔离与安全', default_value: 0, unit: '个', minimum: false },
+      { id: 'LAY_CRYSTAL_NEXT_LAYER_VOID', title: '晶振下一层允许覆铜面积上限', category: '隔离与安全', default_value: 0, unit: 'mm²', minimum: false },
+      { id: 'LAY_CRYSTAL_THIN_POUR', title: '晶振内部铺铜最小宽度', category: '隔离与安全', default_value: 0.3, unit: 'mm', minimum: true },
       { id: 'BATTERY_B_MINUS_DIRECT_GND_SHORT', title: '电池 B- 直连 GND 异常上限', category: '隔离与安全', default_value: 0, unit: '处', minimum: false },
       { id: 'EXTERNAL_PORT_MISSING_ESD_PROTECTION', title: '外部端口缺 ESD 防护上限', category: 'ESD/端口防护', default_value: 0, unit: '条', minimum: false },
       { id: 'EXTERNAL_HEADER_UNPROTECTED_POWER', title: '外部排针未保护电源上限', category: 'ESD/端口防护', default_value: 0, unit: '路', minimum: false },
@@ -126,6 +129,9 @@
       'LAY_DECOUPLING_LENGTH',
       'LAY_FEEDBACK_LENGTH',
       'LAY_POUR_NECK',
+      'LAY_CRYSTAL_VIA',
+      'LAY_CRYSTAL_NEXT_LAYER_VOID',
+      'LAY_CRYSTAL_THIN_POUR',
       'EXTERNAL_PORT_MISSING_ESD_PROTECTION',
     ];
 
@@ -377,6 +383,7 @@
       if (manifestLoading && !force) return manifestData;
       if (!state || !state.connected) {
         if (!manifestData) manifestData = ensureManifestStructure(null);
+        if (pendingWaiverPrefill) applyPendingWaiverPrefill();
         return manifestData;
       }
       manifestLoading = true;
@@ -413,15 +420,21 @@
       return manifestData;
     }
 
-    function applyPendingWaiverPrefill() {
+    function applyPendingWaiverPrefill(keepForRefresh) {
       if (!pendingWaiverPrefill) return;
       if (!manifestData) manifestData = ensureManifestStructure(null);
       const p = pendingWaiverPrefill;
-      pendingWaiverPrefill = null;
+      if (!keepForRefresh) pendingWaiverPrefill = null;
+      const ruleId = String(p.rule_id || '').trim();
+      const scope = String(p.scope || '*').trim() || '*';
+      const exists = Array.isArray(manifestData.waivers) && manifestData.waivers.some(
+        (w) => w && String(w.rule_id || '').trim() === ruleId && String(w.scope || '*').trim() === scope
+      );
+      if (exists) return;
       const defaultExp = new Date(Date.now() + 30 * 86400 * 1000).toISOString().slice(0, 10);
       manifestData.waivers.push({
-        rule_id: String(p.rule_id || '').trim(),
-        scope: String(p.scope || '*').trim() || '*',
+        rule_id: ruleId,
+        scope,
         reason: String(p.reason || '').trim(),
         approved_by: String(p.approved_by || (state && state.vcs && state.vcs.owner) || 'human:engineer').trim(),
         expires_on: p.expires_on || defaultExp,
@@ -432,7 +445,9 @@
     function prefillWaiver(item) {
       pendingWaiverPrefill = item && typeof item === 'object' ? Object.assign({}, item) : null;
       if (manifestData && pendingWaiverPrefill) {
-        applyPendingWaiverPrefill();
+        // Preserve pendingWaiverPrefill across the async loadManifestFromBridge() call
+        // triggered by openDesignRulesModal(), so server hydration does not wipe the draft row.
+        applyPendingWaiverPrefill(true);
       }
     }
 
@@ -636,7 +651,7 @@
           '<tr><td>解析后端</td><td><select id="mfProjBackend" class="jlc-rules-unit-select">' +
             ['auto', 'jlc', 'kicad'].map((bk) => '<option value="' + bk + '"' + (p.backend === bk ? ' selected' : '') + '>' + bk + '</option>').join('') +
           '</select></td></tr>' +
-          '<tr><td>电源意图文件（可选）</td><td><input type="text" class="jlc-mf-input-wide" id="mfProjIntent" placeholder="留空自动解析 power-intent.yaml" value="' + escapeHtml(p.intent || '') + '" /></td></tr>' +
+          '<tr><td>电源意图配置（可选）</td><td><input type="text" class="jlc-mf-input-wide" id="mfProjIntent" placeholder="留空自动解析项目电源意图" value="' + escapeHtml(p.intent || '') + '" /></td></tr>' +
           '<tr><td>默认分支</td><td><input type="text" class="jlc-mf-input-wide" id="mfProjDefBranch" value="' + escapeHtml(p.default_branch || 'main') + '" /></td></tr>' +
         '</tbody></table>' +
         '<div class="jlc-rules-sec-title">受保护分支（支持通配符，如 release/*）</div>' +
@@ -1169,10 +1184,12 @@
         const val = ov.value != null ? Number(ov.value) : Number(item.default_value);
         const pol = item.minimum ? '建议至少' : '建议不超过';
         const isModified = ov.enabled === false || (ov.value != null && Number(ov.value) !== Number(item.default_value));
+        const displayTitle = item.title_zh || item.title || item.id;
+        const displayCategory = item.category_zh || item.category || '';
         return '<tr' + (enabled ? '' : ' class="jlc-mf-row-disabled"') + '>' +
           '<td><label class="jlc-mf-chk"><input type="checkbox" data-ll-en="' + escapeHtml(item.id) + '"' + (enabled ? ' checked' : '') + ' />' +
-            '<span>' + escapeHtml(item.title || item.id) + '</span></label>' +
-            '<div class="jlc-mf-sub-id mono" data-eds-tech>' + escapeHtml(item.id) + (item.category ? (' · ' + escapeHtml(item.category)) : '') + '</div></td>' +
+            '<span>' + escapeHtml(displayTitle) + '</span></label>' +
+            (displayCategory ? '<div class="jlc-mf-sub-id">' + escapeHtml(displayCategory) + '</div>' : '') + '</td>' +
           '<td>' + escapeHtml(pol) + '</td>' +
           '<td><input type="number" step="0.1" min="0" class="jlc-rules-cell-input" data-ll-val="' + escapeHtml(item.id) + '" value="' + val + '"' + (!enabled ? ' disabled' : '') + ' /></td>' +
           '<td class="mono">' + escapeHtml(item.unit || 'mm') + '</td>' +
@@ -1228,14 +1245,14 @@
     // ---- View 7: mf_yaml ----
     function renderYamlView(pane) {
       pane.innerHTML =
-        renderStatusHeader('项目配置源码 (eprjphys.yaml)', '直接编辑保留注释的 YAML 源码；保存时会执行完整校验并原子写盘。') +
+        renderStatusHeader('项目签核文本配置', '直接编辑项目签核文本配置；保存时会执行完整校验并原子写盘。') +
         '<div class="jlc-rules-form-row">' +
           '<button type="button" class="jlc-rules-btn jlc-rules-btn-secondary" id="btnMfYamlReload">从磁盘重载</button>' +
-          '<button type="button" class="jlc-rules-btn jlc-rules-btn-secondary" id="btnMfYamlCopy">复制 YAML</button>' +
+          '<button type="button" class="jlc-rules-btn jlc-rules-btn-secondary" id="btnMfYamlCopy">复制配置</button>' +
           '<button type="button" class="jlc-rules-btn jlc-rules-btn-secondary" id="btnMfYamlReset">恢复默认模板</button>' +
         '</div>' +
         '<div data-eds-tech>' +
-          '<textarea id="mfYamlTextarea" class="jlc-mf-yaml-area mono" spellcheck="false" aria-label="项目配置 YAML 源码">' + escapeHtml(manifestYamlText || '') + '</textarea>' +
+          '<textarea id="mfYamlTextarea" class="jlc-mf-yaml-area mono" spellcheck="false" aria-label="项目签核文本配置">' + escapeHtml(manifestYamlText || '') + '</textarea>' +
         '</div>';
 
       const ta = pane.querySelector('#mfYamlTextarea');
@@ -1250,15 +1267,15 @@
         btnReload.addEventListener('click', async () => {
           await loadManifestFromBridge(true);
           renderYamlView(pane);
-          showBanner('已从磁盘重新加载 eprjphys.yaml。', 'info');
+          showBanner('已从磁盘重新加载项目签核配置。', 'info');
         });
       }
       const btnCopy = pane.querySelector('#btnMfYamlCopy');
       if (btnCopy) {
         btnCopy.addEventListener('click', async () => {
           const txt = ta ? ta.value : manifestYamlText;
-          const ok = await copyTextToClipboard(txt || '', { format: 'yaml', source: 'manifest_yaml' });
-          showBanner(ok ? '已复制 eprjphys.yaml 到剪贴板。' : '复制失败。', ok ? 'ok' : 'warn');
+          const ok = await copyTextToClipboard(txt || '', { format: 'text', source: 'manifest_config' });
+          showBanner(ok ? '已复制项目签核配置到剪贴板。' : '复制失败。', ok ? 'ok' : 'warn');
         });
       }
       const btnReset = pane.querySelector('#btnMfYamlReset');
@@ -1290,10 +1307,10 @@
       if (intentYamlMode) {
         bodyHtml =
           '<div class="jlc-rules-form-row">' +
-            '<button type="button" class="jlc-rules-btn jlc-rules-btn-secondary" id="btnPiYamlCopy">复制 YAML</button>' +
+            '<button type="button" class="jlc-rules-btn jlc-rules-btn-secondary" id="btnPiYamlCopy">复制配置</button>' +
           '</div>' +
           '<div data-eds-tech>' +
-            '<textarea id="piYamlTextarea" class="jlc-mf-yaml-area mono" spellcheck="false" aria-label="电源意图 YAML 源码">' + escapeHtml(intentYamlText || '') + '</textarea>' +
+            '<textarea id="piYamlTextarea" class="jlc-mf-yaml-area mono" spellcheck="false" aria-label="电源意图文本配置">' + escapeHtml(intentYamlText || '') + '</textarea>' +
           '</div>';
       } else {
         const subBar = '<div class="jlc-mf-pill-bar">' +
@@ -1441,10 +1458,19 @@
             '</div>';
         }
 
+        const curPreset = String(intent.stackup_preset || '').trim();
         bodyHtml =
           '<table class="jlc-rules-table"><tbody>' +
             '<tr><td style="width:150px;">环境温度 (°C)</td><td><input type="number" step="1" class="jlc-rules-cell-input" id="piAmbient" value="' + Number(intent.ambient_temp_c || 25) + '" /></td>' +
-              '<td style="width:120px;">叠层预设</td><td><input type="text" class="jlc-mf-cell-mid" id="piStackup" placeholder="如 jlc_4layer_7628" value="' + escapeHtml(intent.stackup_preset || '') + '" /></td></tr>' +
+              '<td style="width:100px;">叠层预设</td><td>' +
+                '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">' +
+                  '<input type="search" class="jlc-mf-cell-mid" id="piStackupFilter" placeholder="筛选层数/板厚/型号…" style="width:140px;flex:0 0 140px;" />' +
+                  '<select class="jlc-rules-unit-select" id="piStackup" style="flex:1;min-width:180px;">' +
+                    '<option value="">默认（跟随当前板卡叠层）</option>' +
+                    (curPreset ? '<option value="' + escapeHtml(curPreset) + '" selected>' + escapeHtml(curPreset) + '</option>' : '') +
+                  '</select>' +
+                '</div>' +
+              '</td></tr>' +
             '<tr><td>地网络列表（逗号）</td><td colspan="3"><input type="text" class="jlc-mf-input-wide mono" id="piGndNets" value="' + escapeHtml((intent.ground_nets || []).join(', ')) + '" /></td></tr>' +
           '</tbody></table>' +
           subBar + tblHtml;
@@ -1452,11 +1478,11 @@
 
       pane.innerHTML =
         '<div class="jlc-mf-head">' +
-          '<div><div class="jlc-rules-sec-title" style="margin:0;">电源意图全量配置 (power-intent.yaml v0.2)</div>' +
+          '<div><div class="jlc-rules-sec-title" style="margin:0;">电源意图全量配置</div>' +
           '<div class="jlc-rules-note" style="margin-top:2px;">保存时自动写入项目目录或托管工作区，并立即同步至物理分析、签核与设计对比。</div></div>' +
           '<div class="jlc-mf-head-badges">' +
             (intentDirty ? '<span class="badge warn">未保存</span>' : '') +
-            '<button type="button" class="jlc-rules-btn jlc-rules-btn-secondary" id="btnPiToggleYaml">' + (intentYamlMode ? '切换可视化编辑' : '编辑 YAML 源码') + '</button>' +
+            '<button type="button" class="jlc-rules-btn jlc-rules-btn-secondary" id="btnPiToggleYaml">' + (intentYamlMode ? '切换可视化编辑' : '编辑文本配置') + '</button>' +
           '</div>' +
         '</div>' + bodyHtml;
 
@@ -1477,8 +1503,8 @@
         const btnCp = pane.querySelector('#btnPiYamlCopy');
         if (btnCp) {
           btnCp.addEventListener('click', async () => {
-            const ok = await copyTextToClipboard((ta ? ta.value : intentYamlText) || '', { format: 'yaml', source: 'power_intent_yaml' });
-            showBanner(ok ? '已复制 power-intent.yaml 到剪贴板。' : '复制失败。', ok ? 'ok' : 'warn');
+            const ok = await copyTextToClipboard((ta ? ta.value : intentYamlText) || '', { format: 'text', source: 'power_intent_config' });
+            showBanner(ok ? '已复制电源意图配置到剪贴板。' : '复制失败。', ok ? 'ok' : 'warn');
           });
         }
         return;
@@ -1487,7 +1513,48 @@
       const ambEl = pane.querySelector('#piAmbient');
       if (ambEl) ambEl.addEventListener('change', () => { const v = parseFloat(ambEl.value); if (Number.isFinite(v)) { intent.ambient_temp_c = v; intentDirty = true; } });
       const stkEl = pane.querySelector('#piStackup');
-      if (stkEl) stkEl.addEventListener('change', () => { intent.stackup_preset = stkEl.value.trim() || null; intentDirty = true; });
+      const stkFilterEl = pane.querySelector('#piStackupFilter');
+      if (stkEl) {
+        const populateStackupOptions = (presets, query) => {
+          const q = String(query || '').trim().toLowerCase();
+          const curVal = String(intent.stackup_preset || '').trim();
+          const filtered = (presets || []).filter((p) => {
+            if (!q) return true;
+            const hay = (String(p.id || '') + ' ' + String(p.label || '') + ' ' + String(p.vendor || '') + ' ' + String(p.prepreg_family || '') + ' ' + String(p.layer_count || '') + '层').toLowerCase();
+            return hay.includes(q);
+          });
+          let optsHtml = '<option value="">默认（跟随当前板卡叠层）</option>';
+          let matchedCur = !curVal;
+          for (const p of filtered) {
+            const pid = String(p.id || '');
+            const selAttr = pid === curVal ? ' selected' : '';
+            if (pid === curVal) matchedCur = true;
+            optsHtml += '<option value="' + escapeHtml(pid) + '"' + selAttr + '>' + escapeHtml((p.label || pid) + ' (' + pid + ')') + '</option>';
+          }
+          if (!matchedCur && curVal) {
+            optsHtml += '<option value="' + escapeHtml(curVal) + '" selected>' + escapeHtml(curVal) + '</option>';
+          }
+          stkEl.innerHTML = optsHtml;
+        };
+        const ensurePresets = async () => {
+          if (!window.__epStackupPresetsCache) {
+            try {
+              const res = await bridgeRequest('/api/v1/stackup/presets', 'GET', null, { timeoutMs: 5000 });
+              window.__epStackupPresetsCache = (res && Array.isArray(res.presets)) ? res.presets : [];
+            } catch (_e) {
+              window.__epStackupPresetsCache = [];
+            }
+          }
+          populateStackupOptions(window.__epStackupPresetsCache, stkFilterEl ? stkFilterEl.value : '');
+        };
+        ensurePresets();
+        if (stkFilterEl) {
+          stkFilterEl.addEventListener('input', () => {
+            populateStackupOptions(window.__epStackupPresetsCache || [], stkFilterEl.value);
+          });
+        }
+        stkEl.addEventListener('change', () => { intent.stackup_preset = stkEl.value.trim() || null; intentDirty = true; });
+      }
       const gndEl = pane.querySelector('#piGndNets');
       if (gndEl) gndEl.addEventListener('change', () => { intent.ground_nets = gndEl.value.split(',').map((s) => s.trim()).filter(Boolean); intentDirty = true; });
 

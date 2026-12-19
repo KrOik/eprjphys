@@ -20,6 +20,31 @@ from eprjphys.solvers.return_linear import KrylovSweep, ReturnPattern, ScaledLU,
 from test_field_studies import board_case, dc_model, scan_config
 
 
+@pytest.mark.parametrize("fallback", [False, True])
+def test_large_return_sheet_pivoting_preserves_kcl(monkeypatch, fallback):
+    from scipy.sparse import diags
+
+    from eprjphys.solvers import return_linear
+
+    n = 2048
+    matrix = diags([-1, 2 + 0.002j, -1], [-1, 0, 1], shape=(n, n), format="csc")
+    rhs = np.zeros((n, 2), complex)
+    rhs[n // 2, 0], rhs[n // 3, 1] = 1, 1j
+    original = return_linear.splu
+    calls = []
+
+    def factor(a, **kw):
+        calls.append(kw.get("options", {}).get("SymmetricMode", False))
+        if fallback and len(calls) == 1:
+            raise RuntimeError("pivot failed")
+        return original(a, **kw)
+
+    monkeypatch.setattr(return_linear, "splu", factor)
+    result = ScaledLU(matrix).solve(rhs)
+    assert calls == ([True, False] if fallback else [True])
+    np.testing.assert_allclose(matrix @ result, rhs, atol=1e-10)
+
+
 @pytest.mark.parametrize("count", [6, 70])
 def test_augmented_reciprocal_network_multiple_sources(count, monkeypatch):
     rng = np.random.default_rng(8)

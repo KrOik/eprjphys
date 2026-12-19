@@ -1,0 +1,527 @@
+  const PhysicsPanel = (() => {
+    // Standard view owns presentation state only. The router, solver, PCB scene,
+    // selections, editors, and write/DRC gates remain shared with the advanced UI.
+    const key = 'eprjphys.physicsPanel';
+    let edition = 'standard';
+    try { if (localStorage.getItem(key) === 'advanced') edition = 'advanced'; } catch (_) {}
+    const standard = () => edition === 'standard';
+    // Use the rail's EDS stroke and sizing. Match by action, not by drag order.
+    const railPaths = {
+      physics:'M14 2 4 14h7l-1 8 10-12h-7z',
+      review:'M3 8V4h5m8 0h5v4M3 16v4h5m12 0-5-5 M16 11a5 5 0 1 1-10 0 5 5 0 1 1 10 0',
+      signoff:'M12 2 4 5v6c0 5 3 8 8 11 5-3 8-6 8-11V5z M8 11l3 3 5-5',
+      versions:'M6 3v12m0 0a3 3 0 1 1 0 6 3 3 0 1 1 0-6m12-6a3 3 0 1 1 0-6 3 3 0 1 1 0 6c0 6-5 9-9 9',
+      analytics:'M3 3v18h18M6 13l5-6 4 2 6-6M8 17v-2m5 2v-5m5 5V9',
+      btnRailGndReturn:'M2 11v2m4-6v10m4-14v18m4-13v8m4-11v14m4-9v4',
+      btnRailTopology:'M3 3h7v6H3zm11 12h7v6h-7zM6 9v6q0 3 3 3h5',
+      btnRailSilkscreen:'M4 21h16M4 17v-2q0-2 3-2h2c2-2-1-5-1-7a4 4 0 1 1 8 0c0 2-3 5-1 7h2q3 0 3 2v2z',
+      btnRailFilter:'M3 6h7v3a3.5 3.5 0 1 1-7 0zM5 3v3m3-3v3m-1.5 7v5a3 3 0 0 0 6 0V6a3 3 0 0 1 6 0v5M15 18v-4a3 3 0 0 1 6 0v4zM17 18v3m2-3v3',
+      btnRailRules:'M5 3v5m0 4v9m7-18v10m0 4v4m7-18v3m0 4v11M3 8h4v4H3zM10 13h4v4h-4zM17 6h4v4h-4z',
+    };
+    const railIcons = new Map();
+    function syncRailIcons() {
+      document.querySelectorAll('.eds-rail-item').forEach(btn=>{
+        const icon = btn.querySelector('.eds-rail-icon');
+        const path = railPaths[btn.dataset.ws || btn.id];
+        if (!icon || !path) return;
+        if (!railIcons.has(icon)) railIcons.set(icon,icon.firstElementChild);
+        if (!standard()) return icon.replaceChildren(railIcons.get(icon));
+        icon.innerHTML = '<svg viewBox="0 0 24 24"><path d="'+path+'"/></svg>';
+      });
+    }
+    const active = () => standard() && Router.current() === 'physics';
+    const app = () => $('edsApp');
+    const drawers = { advBar:'高级求解参数', intentDrawer:'供电与负载', stitchDrawer:'四步缝合与扇出' };
+    const esc = escapeHtml;
+    const button = (t, attrs, cls='') => `<button type="button" class="btn btn-xs ${cls}" ${attrs}>${esc(t)}</button>`;
+    const badge = (text, type='warn') => `<span class="badge ${type}">${esc(text)}</span>`;
+    const row = content => `<div class="overview-head-row">${content}</div>`;
+    const spacer = '<span class="spacer"></span>';
+    const menuItems = {
+      studies: [
+        ['电源与载流',['全板电源','rails'],['压降与载流','hotspots'],['过孔载流','vias']],
+        ['信号与回流',['地平面跨分割','splits'],['阻抗与差分','impedance'],['阻抗与阶跃','zprofile'],['开关串扰','crosstalk']],
+        ['改板',['四步缝合与扇出','btnStitchToggle']],
+      ],
+      more: [
+        ['工程',['打开文件…','btnLocalFile'],['导出引脚表','btnExportPinout']],
+        ['面板',['快速引导','btnPhysicsGuide'],['设置','btnOpenSettings']],
+      ],
+      display: [
+        ['热力场',['热力场叠加','chkShowHeatmapOverlay'],['等值线','chkFieldContours']],
+        ['画布高亮',['当前网络铜线','chkHlCopper'],['过孔','chkHlVias'],['元件','chkHlComponents']],
+        ['问题与改板',['热点及修改点','chkHlModified'],['总览叠加回流问题','splitsOverlay'],['总览叠加改板建议','patchOverlay']],
+      ],
+    };
+    let params, paramsAnchor, menuButton, side, sideAnchor, manualCollapse, lastBoard, lastNet;
+    let expanded = false, selected = null, preview = null, showBlocked = false;
+    let splitsOverlay = false, patchOverlay = false;
+    const showSplits = () => !active() || splitsOverlay || state.activeRightTab === 'splits';
+    const showPatches = () => !active() || patchOverlay || state.activeRightTab === 'patches';
+    function closeMenu() {
+      if (!menuButton) return;
+      menuButton.setAttribute('aria-expanded','false');
+      menuButton = null;
+      $('stdMenu').hidden = true;
+    }
+    function menu(btn) {
+      const old = menuButton;
+      closeMenu();
+      if (old === btn) return;
+      const name = btn.dataset.stdMenu;
+      const el = $('stdMenu');
+      menuButton = btn;
+      btn.setAttribute('aria-expanded','true');
+      el.innerHTML = menuItems[name].map(([group,...items]) =>
+        `<div class="so-menu-heading">${group}</div>` + items.map(([title,id]) => {
+          if (name === 'display') {
+            const on = id === 'splitsOverlay' ? splitsOverlay : id === 'patchOverlay' ? patchOverlay : $(id).checked;
+            return `<label class="so-menu-item"><span class="check-wrap"><input type="checkbox" data-filter="${id}" ${on?'checked':''}>${title}</span></label>`;
+          }
+          return button(title, `data-choice="${id}" ${$(id)?.disabled?'disabled':''}`, 'so-menu-item');
+        }).join('')).join('<div class="so-menu-sep"></div>');
+      el.hidden = false;
+      el.classList.add('open');
+      const rect = btn.getBoundingClientRect();
+      const zoom = el.getBoundingClientRect().width / el.offsetWidth;
+      el.style.left = Math.max(0,rect.right / zoom - el.offsetWidth) + 'px';
+      el.style.top = Math.max(0,Math.min((rect.bottom + 3) / zoom,innerHeight / zoom - el.offsetHeight)) + 'px';
+      el.querySelector('button:not(:disabled),input')?.focus({preventScroll:true});
+    }
+    function choose(id) {
+      closeMenu();
+      if (id === 'btnPhysicsGuide' && (side || preview || selected)) back();
+      if (id.startsWith('btn')) $(id)?.click();
+      else if (['zprofile','crosstalk'].includes(id)) document.querySelector(`[data-integrity-open="${id}"]`).click();
+      else { leaveDetail(); switchRightTab(id); }
+    }
+    function intro(overlay) {
+      overlay.innerHTML = '<div class="phy-guide-card"><h2 class="eds-ws-title">开始 PCB 检查</h2>' +
+        '<div class="phy-guide-steps">在嘉立创 EDA 中打开 PCB 后即可同步，也可直接打开本地文件。</div>' +
+        '<div class="phy-guide-actions">' + button('同步并检查','data-std-click="btnPhysicsPrimary" id="btnPhyGuideSync"','btn-primary') +
+        button('打开文件…','data-std-click="btnLocalFile"') + button('体验示例板','id="btnPhyGuideDemo"') + '</div></div>';
+      overlay.querySelector('#btnPhyGuideDemo').onclick = () => state.connected ? handleOpenBuiltinDemo() : EngineController.open();
+    }
+    function sync() {
+      const on = active();
+      app().classList.toggle('std-physics',on);
+      if (on && params.parentElement !== $('edsWsToolbar')) {
+        $('edsWsSubtitle').after(params);
+      } else if (!on && params.parentElement === $('edsWsToolbar')) paramsAnchor.after(params);
+      if (!on) {
+        closeMenu();
+        $('stdSide').hidden = $('stdStitchList').hidden = true;
+        syncInspectorCollapseState();
+        return;
+      }
+      const net = $('railSelect').value;
+      if (lastBoard !== state.boardToken || lastNet !== net) {
+        if (preview || (lastBoard && lastBoard !== state.boardToken)) releaseSide();
+        lastBoard = state.boardToken;
+        lastNet = net;
+        expanded = false;
+        if (selected) AppStore.clearSelection('physics');
+        selected = null;
+        manualCollapse = null;
+      }
+      app().classList.toggle('std-empty',!state.boardToken && !state.analysis && !state.activeBusyTasks);
+      app().classList.toggle('std-selected',!!selected);
+      app().classList.toggle('std-focused',!!selected && manualCollapse !== true);
+      app().classList.toggle('std-docked',!!side);
+      app().classList.toggle('std-planning',side === 'stitchDrawer');
+      app().classList.toggle('std-preview',!!preview);
+      $('stdSide').hidden = !side && !preview;
+      $('stdStitchList').hidden = side !== 'stitchDrawer' || !currentPlan();
+      if (side || preview) $('edsInspectorTitle').textContent = '检查器 · ' + (drawers[side] || '试算方案');
+      $('stdBack').hidden = !(selected || side || preview || expanded || state.activeRightTab !== 'overview');
+      $('stdExpand').hidden = !(state.analysis && !state.analysisProgress && state.activeRightTab === 'overview' && !selected && !side);
+      $('stdExpand').textContent = expanded ? '返回分组' : '展开问题';
+      $('stdActions').querySelector('[data-std-click]').disabled = !!(state.railScanRunning || state.txRunning || !state.boardToken);
+      syncInspectorCollapseState();
+    }
+    function releaseSide() {
+      if (side) {
+        sideAnchor.replaceWith($(side));
+        $(side).classList.remove('show');
+        if (side === 'advBar') { state.advOpen = false; updateAdvButtonLabel(); }
+        if (side === 'intentDrawer') { state.intentOpen = false; updateIntentToggleLabel(); }
+        if (side === 'stitchDrawer') $('btnStitchToggle').setAttribute('aria-expanded','false');
+        side = null;
+      }
+      if (preview) {
+        preview = null;
+        PhysicsComparison.close();
+      }
+      $('stdSide').replaceChildren();
+      $('stdSide').hidden = $('stdStitchList').hidden = true;
+    }
+    function leaveDetail() {
+      releaseSide();
+      selected = null;
+      expanded = false;
+      manualCollapse = null;
+      state.activeTarget = null;
+      AppStore.clearSelection('physics');
+      Router.renderInspector();
+    }
+    function back() {
+      leaveDetail();
+      switchRightTab('overview');
+      $('rightBody').scrollTop = 0;
+      fitPcbCanvasView();
+    }
+    function changeTab() {
+      if (!active()) return;
+      leaveDetail();
+      $('rightBody').scrollTop = 0;
+      scheduleHeatmapRender();
+    }
+    function setCollapsed(value) {
+      if (value && (side || preview)) return back();
+      manualCollapse = value;
+      sync();
+    }
+    function drawer(id,open) {
+      if (!active()) return;
+      if (!open) { if (side === id) back(); return; }
+      leaveDetail();
+      side = id;
+      sideAnchor = document.createComment(id);
+      $(id).before(sideAnchor);
+      $('stdSide').appendChild($(id));
+      $('stdSide').scrollTop = 0;
+      if (id === 'intentDrawer') switchRightTab('capacity');
+      if (id === 'stitchDrawer') updatePlan();
+      sync();
+    }
+    function setMode(next) {
+      if (edition === next) return;
+      closeMenu();
+      if (standard()) {
+        releaseSide();
+        selected = null;
+        expanded = false;
+        manualCollapse = null;
+      } else {
+        // A user can have all three legacy drawers open. Close their layout,
+        // retaining the inputs, edits and the uncommitted stitch plan.
+        state.intentOpen = state.advOpen = false;
+        for (const id of Object.keys(drawers)) $(id).classList.remove('show');
+        $('btnStitchToggle').setAttribute('aria-expanded','false');
+        updateIntentToggleLabel();
+        updateAdvButtonLabel();
+      }
+      edition = next === 'advanced' ? next : 'standard';
+      WorkspaceLayout.syncEdition();
+      syncRailIcons();
+      state.overviewFindingFilter = 'all';
+      try { localStorage.setItem(key,edition); } catch (_) {
+        showBanner('面板已切换。当前环境无法保存偏好，本次关闭后将恢复默认。','warn');
+      }
+      $('phyCanvasGuideOverlay')?.remove();
+      sync();
+      if (state.activeRightTab === 'capacity') switchRightTab('overview');
+      else renderRightPane();
+      Router.renderInspector();
+      Router.updateBadges();
+      renderHeatmap();
+    }
+    function findings() {
+      const a = state.analysis;
+      if (!a) return [];
+      const fallback = !Array.isArray(a.findings);
+      const rows = fallback ? buildFallbackFindings(a,a.summary?.net) : a.findings;
+      // The general feed can be truncated before the first layout check.
+      // Raw return-path records have IDs but no category on older bridges.
+      const seen = new Set(rows.map(f => f.id).filter(Boolean));
+      const merged = rows.slice();
+      for (const [category,items] of [['layout',a.layout_audit?.findings],['return_path',a.return_path_violations]]) {
+        if (!Array.isArray(items) || (fallback && category === 'return_path')) continue;
+        for (const item of items) {
+          if (item.id && seen.has(item.id)) continue;
+          if (item.id) seen.add(item.id);
+          merged.push({...item,category});
+        }
+      }
+      return merged;
+    }
+    function breakdown(items, classify) {
+      const counts = new Map();
+      for (const item of items) {
+        const kind = classify(item);
+        if (kind) counts.set(kind,(counts.get(kind)||0)+1);
+      }
+      return Array.from(counts,([kind,n])=>kind+' '+n+' 处').join('，');
+    }
+    function grouped(a) {
+      const s = a.summary || {};
+      const rows = findings().filter(f => normalizeSeverity(f.severity_level) !== 'ok');
+      const layout = rows.filter(isLayoutFinding);
+      const electrical = rows.filter(f => !isLayoutFinding(f) && f.category !== 'return_path');
+      const returns = rows.filter(f => f.category === 'return_path');
+      const imp = getImpedanceChecks();
+      const pair = imp?.dp.find(r => !r.passed);
+      const groups = [];
+      const add = (title,scope,count,msg,tab,items) => {
+        if (count > 0) groups.push({title,scope,count,msg,tab,items});
+      };
+      const net = s.net || $('railSelect').value;
+      add(electrical.length === 1 && electrical[0].rule_code === 'PHY_CURRENT_DENSITY' ? '走线电流集中' : '电热与载流',
+        [net,electrical.length === 1 && electrical[0].layer_display].filter(Boolean).join(' · '),
+        electrical.length, electrical[0]?.headline || electrical[0]?.title || '查看压降、温升与过孔负载','electrical',electrical);
+      const total = s.counts?.splits?.total ?? s.split_crossings_count ?? returns.length;
+      const nets = new Set(returns.map(r=>r.net).filter(Boolean));
+      add('高速回流不连续',returns.length >= total && nets.size === 1 ? [...nets][0] : '全板信号',total,
+        returns.length === total ? breakdown(returns,r=>r.kind_label || translateSplitKind(r.kind)) :
+          (returns[0]?.kind_label || '参考平面或换层回流异常')+'等，查看完整列表','splits',returns);
+      add('布局布线风险','全板',s.layout_findings_count ?? a.layout_audit?.finding_count ?? layout.length,
+        breakdown(layout,f=>/^EXTERNAL_/.test(f.rule_code) ? '接口保护' : classifyLayoutFindingBadge(f)) ||
+          '查看布局与布线检查项','layout',layout);
+      if (imp) add('阻抗偏差','全板信号',imp.raw.violations_count ?? [...imp.se,...imp.dp].filter(r=>r.passed===false).length,
+        pair?.note || '查看单端与差分阻抗检查结果','impedance',[...imp.se,...imp.dp]);
+      // Keep error groups ahead of warnings, without sorting solver-owned rows.
+      for (const g of groups) {
+        g.error = g.items.some(f=>normalizeSeverity(f.severity_level) === 'error');
+        g.first = g.items.find(f=>normalizeSeverity(f.severity_level) === 'error') || g.items[0];
+      }
+      return groups.sort((l,r)=>Number(r.error)-Number(l.error));
+    }
+    function openGroup(group) {
+      const f = group.first;
+      if (group.tab === 'electrical' && group.count === 1) {
+        selectFinding(f,f.id || 'std-power','finding');
+        return;
+      }
+      if (['splits','impedance'].includes(group.tab)) return choose(group.tab);
+      expanded = true;
+      state.overviewFindingFilter = group.tab === 'layout' ? 'layout' : 'electrical';
+      if (state.issueFilters) delete state.issueFilters.overview;
+      switchRightTab('overview');
+    }
+    function verdict(groups) {
+      const s = state.analysis?.summary;
+      const host = $('stdVerdict');
+      const g = groups[0];
+      if (!s || state.analysisProgress) {
+        host.textContent = state.analysisProgress?.stopped ? '检查中断 · 仅有部分结果' : s ? '正在补全检查结果…' : '等待检查';
+        return;
+      }
+      if (!g && (s.health_basis === 'unit_current_trial' || !s.health_level)) {
+        host.textContent = s.health_basis === 'unit_current_trial' ? '单位电流试算 · 请核对实际负载' : s.overall_summary || '请核对检查范围';
+        return;
+      }
+      const level = g?.error || s.health_level === 'error' ? 'fail' : g || s.health_level === 'warn' ? 'warn' : 'pass';
+      const text = level === 'pass' ? '检查通过' : level === 'fail' ? '严重' : '警告';
+      const title = g ? (g.tab === 'electrical' ? (s.net || '') + ' ' : '') + g.title : '检查结果';
+      host.innerHTML = row(EDS.VerdictBadge(level,{label:text}) + '<strong>' + esc(title) + '</strong>') +
+        row('<span class="eds-ws-subtitle">' + esc(g ? g.scope+' · '+g.count+' 项' : s.overall_summary || '请查看检查详情') +
+        '</span>'+spacer+(g ? button(g.tab==='electrical' && g.count===1?'定位热点':'查看明细','data-open-group') : ''));
+      host.title = s.overall_summary || title;
+      if (g) host.querySelector('button').onclick = () => openGroup(g);
+    }
+    function beforeResults(body) {
+      body.classList.remove('std-summary');
+      if (!standard()) return;
+      if (preview && (preview !== state.whatIfResult || state.whatIfStale || state.boardDirty ||
+          state.activeRightTab !== 'patches')) {
+        releaseSide();
+        manualCollapse = null;
+      }
+      if (selected && selected.analysis !== state.analysis) {
+        selected = null;
+        manualCollapse = null;
+        AppStore.clearSelection('physics');
+      }
+      sync();
+      verdict(state.analysis ? grouped(state.analysis) : []);
+    }
+    function renderResults(body) {
+      if (!standard()) return false;
+      const a = state.analysis;
+      const s = a.summary || {};
+      if (state.activeRightTab === 'capacity') {
+        const env = s.safe_current_envelope;
+        body.innerHTML = env ? renderSafeCurrentEnvelopeCard(env,s.net) :
+          EDS.EmptyState({description:state.analysisProgress?'等待载流结果…':'当前工况没有支路承载力结果。可检查供电端与负载配置后重新计算。'});
+        bindSafeCurrentEnvelopeCard(body,env,s.net);
+        return true;
+      }
+      if (preview && active()) {
+        PhysicsComparison.results(body,preview);
+        return true;
+      }
+      if (state.activeRightTab !== 'overview' || expanded || state.analysisProgress) return false;
+      const groups = grouped(a);
+      const focused = selected?.kind === 'finding' && selected.item;
+      body.classList.add('std-summary');
+      const list = focused ? [{title:focused.rule || '选中问题',scope:focused.net || s.net,count:1,
+        msg:focused.headline || focused.title,first:focused,tab:'electrical'}] : groups;
+      const html = list.map((g,i) => {
+        const action = focused ? '返回总览' : g.tab==='electrical' && g.count===1 ? '定位' : '查看明细';
+        const td = t=>`<td><div class="cell-main" title="${esc(t)}">${esc(t)}</div></td>`;
+        return `<tr class="row-clickable${focused?' row-active':''}" data-group="${i}">${td(g.title)}${td(g.scope)}`+
+          `<td>${badge(g.count,g.error?'err':'warn')}</td>${td(g.msg)}<td>${button(action,'')}</td></tr>`;
+      }).join('');
+      const comparison = state.comparisonResult ? button('改板前后对比','data-go-patches') : '';
+      body.innerHTML = (comparison ? row(comparison) : '') +
+        (html ? '<table><thead><tr><th>检查项</th><th>检查范围</th><th>条数</th><th>主要发现</th><th>操作</th></tr></thead><tbody>'+html+'</tbody></table>' :
+          EDS.EmptyState({description:s.overall_summary || '没有待显示的问题。'}));
+      body.querySelector('[data-go-patches]')?.addEventListener('click',()=>choose('patches'));
+      body.querySelectorAll('[data-group]').forEach(tr=>tr.onclick=()=>focused ? back() : openGroup(list[Number(tr.dataset.group)]));
+      return true;
+    }
+    function inspector(item) {
+      const section = EDS.InspectorSection;
+      const fixes = findingPatches(item,true);
+      const coords = item.x_mm != null && item.y_mm != null ? `(${fmtNum(item.x_mm,2)}, ${fmtNum(item.y_mm,2)}) mm` : '—';
+      return section('对象概要',row(severityBadgeHtml(item.severity_level)+'<strong>'+esc(item.rule || item.category || '检查项')+'</strong>')+
+        row(esc([item.net,item.layer_display || item.layer,coords].filter(Boolean).join(' · '))))+
+        section('判定依据与改法',findingGuidanceHtml(item))+
+        (fixes.length ? section('建议改动',fixes.map(p=>row(esc(p.layer_display || p.layer || '') + spacer + esc(p.target_width_mm != null ?
+          fmtNum(p.current_width_mm,3)+' → '+fmtNum(p.target_width_mm,3)+' mm' : p.kind_label || translatePatchKind(p.kind)))).join('')) : '')+
+        section('对象操作',(canLocateBoardInEda() || !fixes.length ? findingActionsHtml(item) : '')+(fixes.length ?
+          row(button('试算所选建议','data-std-preview','btn-primary')+'<span class="field-label">不会修改 PCB</span>') : ''))+
+        EDS.TechDetails('技术详情',[{label:'规则',value:item.rule_code},{label:'编号',value:item.id}]);
+    }
+    function select(sel) {
+      if (!active()) return;
+      if (!sel?.item || sel.ws !== 'physics') {
+        selected = null;
+        sync();
+        return;
+      }
+      if (side || preview) releaseSide();
+      selected = {...sel,analysis:state.analysis};
+      manualCollapse = false;
+      const item = sel.item;
+      sync();
+      if (sel.kind === 'finding' && !expanded && state.activeRightTab === 'overview') renderRightPane();
+      if (item.x_mm == null || item.y_mm == null) return;
+      const {x_mm:x,y_mm:y} = item;
+      if (state.analysis?.heatmaps?.some(h=>h.layer === item.layer)) pickPhysicsLayer(item.layer,$('railSelect').value);
+      if (item.rule_code === 'PHY_CURRENT_DENSITY') selectAnalysisMode('j_a_mm2');
+      state.activeTarget = {...state.activeTarget,xMm:x,yMm:y,layer:item.layer,net:item.net};
+      requestAnimationFrame(()=>{ if (selected?.item === item) focusPcbCanvasAt(x,y,13); });
+    }
+    function highlights(thermal) {
+      if (side === 'stitchDrawer') return {};
+      const result = buildPcbHighlightsFromState(thermal);
+      if (side === 'intentDrawer') {
+        result.components = (state.railRolesByNet[$('railSelect').value] || []).filter(r=>r.role !== 'ignore')
+          .map(r=>({ref:r.refdes,label:r.refdes}));
+        result.modifiedPoints = [];
+      }
+      return result;
+    }
+    function currentPlan() {
+      return !state.boardDirty && state.stitchPlan?.board_token === state.boardToken ? state.stitchPlan : null;
+    }
+    function updatePlan() {
+      if (side !== 'stitchDrawer') return;
+      const plan = currentPlan();
+      const host = $('stdStitchList');
+      host.hidden = !plan;
+      if (!plan) { showBlocked = false; host.replaceChildren(); return; }
+      const blocked = plan.blocked || [], holes = plan.patches || [];
+      const records = showBlocked ? blocked : holes;
+      const tab = (key,label,current) => `<button class="tab ${current?'active':''}" data-plan="${key}">${esc(label)}</button>`;
+      host.innerHTML = '<div class="pane-head"><div class="tabs tabs-flush">'+
+        tab('holes','候选孔位 '+holes.length,!showBlocked)+tab('blocked','阻塞位置 '+blocked.length,showBlocked)+
+        '</div><span class="field-label">○ 候选孔　× 阻塞位置</span></div>'+
+        '<table><thead><tr><th>编号</th><th>网络</th><th>说明</th><th>X (mm)</th><th>Y (mm)</th><th>操作</th></tr></thead><tbody></tbody></table>';
+      host.querySelectorAll('[data-plan]').forEach(el=>el.onclick=()=>{
+        showBlocked = el.dataset.plan === 'blocked';
+        updatePlan();
+      });
+      let offset = 0;
+      function append() {
+        host.querySelector('[data-next]')?.remove();
+        const html = records.slice(offset,offset+80).map((r,i)=>{
+          const p = r.params || r;
+          const info = showBlocked ? (p.reason === 'no_common_return_site' ? '未找到共用回流孔位' : p.reason) :
+            p.signal_net || r.kind_label || translatePatchKind(r.kind);
+          return `<tr><td>${i+offset+1}</td><td>${esc(r.net || p.net || '')}</td><td>${esc(info||'—')}</td>`+
+            `<td>${fmtNum(p.x_mm,3)}</td><td>${fmtNum(p.y_mm,3)}</td><td>${button('定位','data-pos="'+(i+offset)+'"')}</td></tr>`;
+        }).join('');
+        host.querySelector('tbody').insertAdjacentHTML('beforeend',html);
+        offset += 80;
+        if (offset < records.length) host.insertAdjacentHTML('beforeend',button('加载更多','data-next'));
+      }
+      append();
+      host.onclick = ev=>{
+        if (ev.target.closest('[data-next]')) append();
+        const index = ev.target.closest('[data-pos]')?.dataset.pos;
+        if (index == null) return;
+        const p = records[index].params || records[index];
+        state.activeTarget = {xMm:p.x_mm,yMm:p.y_mm};
+        focusPcbCanvasAt(p.x_mm,p.y_mm,8);
+      };
+    }
+    function compare(result,patches) {
+      if (!active() || side || state.boardDirty || state.activeRightTab !== 'patches' || !patches.length || !currentPcbScene()) return;
+      const pair = PhysicsComparison.geometry(result,patches,currentPcbScene());
+      if (!pair) return;
+      leaveDetail();
+      manualCollapse = false;
+      preview = result;
+      sync();
+      PhysicsComparison.open(result,patches,pair,()=>{
+        releaseSide();
+        manualCollapse = null;
+        renderRightPane();
+        Router.renderInspector();
+        scheduleHeatmapRender();
+      });
+      return true;
+    }
+    function init() {
+      syncRailIcons();
+      params = document.querySelector('.ws-phy-params');
+      paramsAnchor = document.createComment('physics controls');
+      params.before(paramsAnchor);
+      $('edsWsSecondary').before($('stdActions'));
+      $('edsInspectorBody').after($('stdSide'));
+      $('phySplitHandle').after($('stdStitchList'));
+      $('edsWsTitle').insertAdjacentHTML('afterend',button('‹ 返回总览','id="stdBack" hidden','std-only'));
+      $('stdBack').onclick = back;
+      $('stdExpand').onclick = () => {
+        if (expanded) return back();
+        expanded = true;
+        state.overviewFindingFilter = 'all';
+        if (state.issueFilters) delete state.issueFilters.overview;
+        renderRightPane();
+        $('rightBody').scrollTop = 0;
+      };
+      $('stdMenu').onchange = ev=>{
+        const id = ev.target.dataset.filter;
+        if (id === 'splitsOverlay') splitsOverlay = ev.target.checked;
+        else if (id === 'patchOverlay') {
+          patchOverlay = ev.target.checked;
+          if (patchOverlay && !$('chkShowPatchOverlay').checked) $('chkShowPatchOverlay').click();
+        } else if (id && $(id)) $(id).click();
+        scheduleHeatmapRender();
+      };
+      document.addEventListener('click',ev=>{
+        if (!active()) return;
+        const target = ev.target.closest('[data-std-click],[data-std-menu],[data-choice]');
+        if (target?.dataset.stdMenu) return menu(target);
+        if (target?.dataset.stdClick) return $(target.dataset.stdClick)?.click();
+        if (target?.dataset.choice) return choose(target.dataset.choice);
+        if (menuButton && !$('stdMenu')?.contains(ev.target) && !ev.target.closest('#pcbCanvasToolbar')) closeMenu();
+      });
+      document.addEventListener('keydown',ev=>{
+        if (!menuButton || ev.key !== 'Escape') return;
+        ev.preventDefault();
+        menuButton.focus();
+        closeMenu();
+      });
+      window.addEventListener('resize',closeMenu);
+      Bus.on('context',sync);
+      Bus.on('select',select);
+      Bus.on('navigate',sync);
+      sync();
+    }
+    return {init,standard,active,mode:()=>edition,setMode,sync,changeTab,drawer,updatePlan,
+      beforeResults,renderResults,highlights,inspector,findings,intro,showPatches,showSplits,
+      collapsed:()=>manualCollapse ?? !(side || selected || preview),setCollapsed,compare};
+  })();

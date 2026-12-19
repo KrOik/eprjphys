@@ -1,16 +1,38 @@
   // Endpoint state: loopback URLs persist in localStorage; remote third-party endpoints require
-  // explicit secondary confirmation and remain session-only (never persisted across reloads).
+  // explicit secondary confirmation and remain session-only unless the user checks "保存并记住".
   // OTA updates remain strictly loopback-only via validateLoopbackOtaOrigin().
   let activeBridgeOrigin = DEFAULT_BRIDGE_URL;
   const confirmedRemoteOrigins = new Set();
   const warnedRemoteAutoUploadOrigins = new Set();
 
+  function getRememberedRemoteOrigin() {
+    try {
+      const saved = String(window.localStorage.getItem(BRIDGE_URL_STORAGE_KEY) || '').trim().replace(/\/+$/, '');
+      const remembered = String(window.localStorage.getItem(BRIDGE_URL_REMEMBER_REMOTE_KEY) || '').trim().replace(/\/+$/, '');
+      const validSaved = saved ? parseEngineEndpointUrl(saved) : null;
+      const validRemembered = remembered ? parseEngineEndpointUrl(remembered) : null;
+      if (validSaved && validRemembered && validSaved === validRemembered && !isLoopbackEndpointUrl(validSaved)) {
+        return validSaved;
+      }
+    } catch (_e) {
+      // Ignore storage access errors
+    }
+    return null;
+  }
+
+  function isRememberedRemoteOrigin(origin) {
+    if (!origin || isLoopbackEndpointUrl(origin)) return false;
+    return getRememberedRemoteOrigin() === origin;
+  }
+
   function syncBridgeUrlInputDisplay() {
     if ($('bridgeUrl')) $('bridgeUrl').value = activeBridgeOrigin;
     if ($('cfgTechSummary')) {
       const info = classifyEngineEndpoint(activeBridgeOrigin);
+      const remembered = info && !info.isLoopback && isRememberedRemoteOrigin(activeBridgeOrigin);
+      const scopeLabel = remembered ? '已记住' : '仅本次会话';
       const tag = info && !info.isLoopback
-        ? (info.isRemotePlainHttp ? '（远程 · 明文 HTTP · 仅本次会话）' : '（远程 HTTPS · 仅本次会话）')
+        ? (info.isRemotePlainHttp ? '（远程 · 明文 HTTP · ' + scopeLabel + '）' : '（远程 HTTPS · ' + scopeLabel + '）')
         : '（本机回环）';
       $('cfgTechSummary').textContent = '求解器引擎端口：' + activeBridgeOrigin + ' ' + tag;
     }
@@ -32,9 +54,16 @@
       const valid = saved ? parseEngineEndpointUrl(saved) : null;
       if (valid && isLoopbackEndpointUrl(valid)) {
         activeBridgeOrigin = valid;
-      } else if (saved) {
-        // Never silently restore non-loopback endpoints from previous sessions.
-        window.localStorage.removeItem(BRIDGE_URL_STORAGE_KEY);
+      } else {
+        const remembered = getRememberedRemoteOrigin();
+        if (valid && remembered && valid === remembered) {
+          activeBridgeOrigin = valid;
+          confirmedRemoteOrigins.add(valid);
+        } else if (saved) {
+          // Never silently restore non-loopback endpoints without explicit opt-in.
+          window.localStorage.removeItem(BRIDGE_URL_STORAGE_KEY);
+          window.localStorage.removeItem(BRIDGE_URL_REMEMBER_REMOTE_KEY);
+        }
       }
     } catch (_e) {
       // Ignore storage access errors
@@ -59,7 +88,7 @@
       '风险提示：',
       '1. 连接后，您的完整 PCB 工程文件（.epro2 / .epcb2）、网表、工程标识与供电意图将被发送至该外部服务器处理。',
       '2. 开发者不对第三方或用户自建远程服务器的安全性、隐私保护与数据留存作任何担保。',
-      '3. 为保护隐私，该外部地址仅在本次面板会话中生效（不持久化），且已暂停自动静默上传，并为您派生独立隔离的会话密钥。',
+      '3. 默认仅在本次面板会话中生效（不持久化），且已暂停自动静默上传，并为您派生独立隔离的会话密钥；若勾选下方「保存并记住」，退出或切换工程后将自动沿用该地址。',
     ];
     if (info.isRemotePlainHttp) {
       lines.push(
@@ -84,35 +113,48 @@
       activeBridgeOrigin = info.origin;
       try {
         window.localStorage.setItem(BRIDGE_URL_STORAGE_KEY, info.origin);
+        window.localStorage.removeItem(BRIDGE_URL_REMEMBER_REMOTE_KEY);
       } catch (_e) {
         // Ignore storage errors
       }
       syncBridgeUrlInputDisplay();
-      return { accepted: true, changed: prev !== info.origin, origin: info.origin, info };
+      return { accepted: true, changed: prev !== info.origin, persisted: true, origin: info.origin, info };
     }
+    let rememberRemote = isRememberedRemoteOrigin(info.origin);
     if (!confirmedRemoteOrigins.has(info.origin)) {
       const title = info.isRemotePlainHttp
         ? '高风险确认：连接未加密的远程求解器 (HTTP)'
         : '安全确认：连接外部 / 第三方求解器引擎';
       const confirmLabel = info.isRemotePlainHttp ? '知悉明文风险并连接' : '确认风险并连接';
-      const ok = typeof openSettingsConfirmModal === 'function'
+      const modalRes = typeof openSettingsConfirmModal === 'function'
         ? await openSettingsConfirmModal({
             title,
             message: buildRemoteEndpointConfirmMessage(info),
             confirmLabel,
             cancelLabel: '取消并保持原地址',
+            checkboxLabel: '保存并记住此外部地址',
+            checkboxChecked: false,
           })
-        : window.confirm(buildRemoteEndpointConfirmMessage(info));
+        : { accepted: Boolean(window.confirm(buildRemoteEndpointConfirmMessage(info))), checked: false };
+      const ok = Boolean(modalRes && typeof modalRes === 'object' ? modalRes.accepted : modalRes);
       if (!ok) {
         syncBridgeUrlInputDisplay();
-        return { accepted: false, changed: false, origin: prev, info: classifyEngineEndpoint(prev) };
+        return { accepted: false, changed: false, persisted: false, origin: prev, info: classifyEngineEndpoint(prev) };
       }
+      rememberRemote = Boolean(modalRes && typeof modalRes === 'object' && modalRes.checked);
       confirmedRemoteOrigins.add(info.origin);
     }
     activeBridgeOrigin = info.origin;
-    // Do NOT persist non-loopback endpoints to localStorage.
+    if (rememberRemote) {
+      try {
+        window.localStorage.setItem(BRIDGE_URL_STORAGE_KEY, info.origin);
+        window.localStorage.setItem(BRIDGE_URL_REMEMBER_REMOTE_KEY, info.origin);
+      } catch (_e) {
+        // Ignore storage errors
+      }
+    }
     syncBridgeUrlInputDisplay();
-    return { accepted: true, changed: prev !== info.origin, origin: info.origin, info };
+    return { accepted: true, changed: prev !== info.origin, persisted: rememberRemote, origin: info.origin, info };
   }
 
   function isSingleLineFilesystemPath(str) {
@@ -435,12 +477,16 @@
     return el;
   }
 
-  // dialog 'close' does not bubble: capture it so a mirrored banner never survives a reopen.
-  document.addEventListener('close', (ev) => {
-    if (ev.target && ev.target.tagName === 'DIALOG') {
-      ev.target.querySelectorAll(':scope > .eds-dialog-banner').forEach((el) => el.remove());
-    }
-  }, true);
+  // The native close event can arrive a frame later, even after a reopen.
+  // Remove the mirror as the dialog closes, with a fallback for older hosts.
+  function clearDialogBanner(ev) {
+    const dlg = ev.target;
+    if (dlg?.tagName !== 'DIALOG') return;
+    if (ev.type === 'beforetoggle' ? ev.newState !== 'closed' : dlg.open) return;
+    dlg.querySelectorAll(':scope > .eds-dialog-banner').forEach((el) => el.remove());
+  }
+  document.addEventListener('beforetoggle', clearDialogBanner, true);
+  document.addEventListener('close', clearDialogBanner, true);
 
   function hideBanner() {
     $('banner').className = 'banner';
@@ -1126,7 +1172,54 @@
     throw new Error('无法解析求解器引擎响应');
   }
 
+  // All workspace reads and solves use the same feedback and timeout policy.
+  // Control traffic (polls, cancellation, health) keeps its short deadlines.
+  const workspaceTasks = {
+    inspect: '解析 PCB', 'board/scene': '读取 PCB 图层', 'session/restore': '恢复工程',
+    'pinout/extract': '读取引脚表', 'topology/extract': '解析拓扑',
+    analyze: '物理分析', 'scan-rails': '扫描全板电源', impedance: '扫描阻抗',
+    'return-violations': '读取跨分割问题', 'gnd-return/identify': '识别地回流端口',
+    'gnd-return/scan': '扫描地回流', 'study/return/preview': '地回流试算',
+    'study/dc-via/preview': '过孔试算', 'what-if': '改板试算', recheck: '复检',
+    'stitch/coverage': '检查缝合覆盖', 'stitch/plan': '规划缝合孔',
+    'stitch/evaluate': '评估缝合方案', 'stitch/map': '读取覆盖图',
+    'board/readiness': '检查准备度', 'signal/channel': 'TDR 与统计眼图',
+    'signal/waveform': 'TDR 与统计眼图',
+    'signal/fabband': '公差带与截面场', 'signal/xtalk': '邻线串扰',
+    'signal/netlist': '提取信道网表', 'power/pdntarget': '去耦与目标阻抗',
+    integrity: '完整性分析', 'ci/run': '签核', 'gate/collision': '碰撞检查',
+    'gate/padcheck': '焊盘检查', 'gate/dfm': '可制造性检查',
+    'gate/assertions': '断言检查', 'gate/electrical': '电气检查',
+    'report/comparison': '生成对比报告',
+    'vcs/status': '读取工程状态', 'vcs/log': '读取版本记录', 'vcs/ledger': '读取实验记录',
+    'vcs/diff': '比较工程版本', 'vcs/visual-diff': '生成可视化对比',
+    'vcs/branches': '工程分支', 'vcs/tags': '版本标签', 'vcs/locks': '工程锁',
+    'ci/manifest/read': '读取签核配置',
+  };
   async function bridgeRequest(path, method, bodyObj, options) {
+    const task = workspaceTasks[path.split('?')[0].slice('/api/v1/'.length)];
+    if (!task) return sendBridgeRequest(path, method, bodyObj, options);
+    const guard = typeof PerformanceGuard !== 'undefined' ? PerformanceGuard : null;
+    const performanceMode = bodyObj?.performance_mode ?? (state.perfModeEnabled ||
+      (guard?.prefersPerformance && guard.prefersPerformance(guard.assessLargeProject())));
+    const end = typeof EngineController !== 'undefined' && EngineController.trackRequest?.(task, performanceMode);
+    try {
+      if (performanceMode && guard) {
+        if (bodyObj && method === 'POST') bodyObj = guard.applyPayload({ ...bodyObj }, {
+          performanceMode, budgetRatio: bodyObj.resource_budget_ratio,
+        });
+        if (options && !('headers' in options || 'timeoutMs' in options || 'signal' in options)) {
+          options = { headers: options };
+        }
+        options = guard.mergeRequestOptions(options, { performanceMode });
+      }
+      return await sendBridgeRequest(path, method, bodyObj, options);
+    } finally {
+      if (end) end();
+    }
+  }
+
+  async function sendBridgeRequest(path, method, bodyObj, options) {
     const opts = options || {};
     const baseUrl = getValidatedBridgeBase();
     const url = baseUrl + path;
@@ -1142,8 +1235,6 @@
       }
       throw err;
     }
-    if (!control && method === 'POST' && state.connected &&
-        /analyze|impedance|what-if|study|integrity|gnd-return|ci\/run/.test(path)) EngineController.observeTask();
     const docUuid = control ? null : await refreshDocumentUuid();
     const signal = opts.signal;
     if (signal && signal.aborted) throw new DOMException('已取消', 'AbortError');
@@ -1306,14 +1397,16 @@
     if (loopGnd) tags.push('回路');
     if (roiZoom) tags.push('热点精算');
     const suffix = tags.length > 0 ? '(' + tags.join('·') + ')' : '';
-    btn.textContent = '高级' + suffix + (state.advOpen ? ' ▴' : ' ▾');
+    btn.textContent = '高级' + suffix;
+    btn.setAttribute('aria-expanded', String(state.advOpen));
   }
 
   function updateIntentToggleLabel() {
     const btn = $('btnIntentToggle');
     if (btn) {
       const dirtyMark = state.intentDirty ? '*' : '';
-      btn.textContent = '供电与负载' + dirtyMark + (state.intentOpen ? ' ▴' : ' ▾');
+      btn.textContent = '供电与负载' + dirtyMark;
+      btn.setAttribute('aria-expanded', String(state.intentOpen));
     }
     const dirtyTag = $('intentDirtyTag');
     if (dirtyTag) {
@@ -1361,6 +1454,9 @@
   }
 
   function updateDirtyUi() {
+    if (state.boardDirty && !state.txRunning && typeof invalidateStitchPreview === 'function') {
+      invalidateStitchPreview('PCB 已变化，请同步后重新规划。');
+    }
     const tag = $('dirtyTag');
     if (tag) {
       tag.classList.toggle('show', Boolean(state.boardDirty));

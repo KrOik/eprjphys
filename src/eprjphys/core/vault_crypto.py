@@ -175,6 +175,30 @@ def open_bytes(key: bytes, blob: bytes, *, aad: bytes = b"", context: bytes = b"
     return _xor(keys[:32], nonce, data)
 
 
+@contextmanager
+def local_client_scope(*, enabled: bool = True):
+    """Local CLI/stdio clients can reopen the loopback vault, never replace a scoped key."""
+    if (enabled and current_vault_key() is process_vault_key()
+            and default_local_vault_key_path().is_file()):
+        with vault_key_scope(load_or_create_local_vault_key()):
+            yield
+    else:
+        yield
+
+
+def board_zip_source(path: Path):
+    """Pass regular archives through, authenticate managed ZIPs in memory."""
+    from io import BytesIO
+
+    with path.open("rb") as stream:
+        if stream.read(4) != MAGIC_EPV1:
+            return path
+        stream.seek(0)
+        return BytesIO(open_bytes(
+            current_vault_key(), stream.read(), aad=path.name.encode(), context=b"managed-board"
+        ))
+
+
 def blind_cache_id(vault_key: bytes, logical_key: str) -> str:
     return hmac.digest(vault_key, logical_key.encode(), "sha256").hex()
 

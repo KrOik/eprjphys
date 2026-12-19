@@ -233,16 +233,113 @@
     return r;
   }
 
+  function vcsIsEmptyDetailText(val) {
+    if (val == null) return true;
+    const t = String(val).trim();
+    return !t || t === '{}' || t === '[]' || t === 'null';
+  }
+
+  function vcsStripEmptyDetailSuffix(text) {
+    return String(text || '').replace(/\s*(?:\(\{\}\)|（\{\}）)\s*$/g, '').trim();
+  }
+
+  function vcsValidateRefName(rawName, kind) {
+    const cleaned = String(rawName == null ? '' : rawName).trim();
+    const isTag = kind === 'tag';
+    if (!cleaned) {
+      return isTag
+        ? '请输入发布版本号（如 v1.0.0）。'
+        : '请输入新分支名称（例如 feat/usb-routing）。';
+    }
+    if (/\s/.test(cleaned)) {
+      return isTag
+        ? '发布版本号不能包含空格（例如可填 v1.0.0 或 human-edit）；如果您想填写修改说明并保存当前板卡，请使用上方的「提交版本 (Commit)」'
+        : '分支名称不能包含空格（例如可填 feat/usb-routing）。';
+    }
+    const parts = cleaned.split('/');
+    if (
+      cleaned.startsWith('/') ||
+      cleaned.endsWith('/') ||
+      cleaned.endsWith('.') ||
+      cleaned.includes('//') ||
+      cleaned.includes('..') ||
+      cleaned.includes('@{') ||
+      /[\x00-\x20\x7f~^:?*\[\\]/.test(cleaned) ||
+      parts.some((p) => !p || p === '.' || p === '..')
+    ) {
+      return isTag
+        ? '发布版本号包含无效字符（不能含 ~ ^ : ? * [ \\ 或连续 .. //，例如可填 v1.0.0）。'
+        : '分支名称包含无效字符（不能含 ~ ^ : ? * [ \\ 或连续 .. //，例如可填 feat/usb-routing）。';
+    }
+    return '';
+  }
+
+  function vcsSanitizeError(err) {
+    if (!err || typeof err !== 'object') return err;
+    const clone = Object.assign(new Error(err.message || ''), err);
+    if (vcsIsEmptyDetailText(clone.technical_detail)) {
+      clone.technical_detail = '';
+    }
+    if (clone.error_details && typeof clone.error_details === 'object' && !Array.isArray(clone.error_details)) {
+      if (Object.keys(clone.error_details).length === 0) {
+        clone.error_details = null;
+      }
+    }
+    let rawMsg = vcsStripEmptyDetailSuffix(clone.user_message || clone.message || '');
+    const code = String(clone.error_code || clone.code || '').toLowerCase();
+    const lowMsg = rawMsg.toLowerCase();
+
+    if (code.includes('invalid_ref') || lowMsg.includes('invalid tag name') || lowMsg.includes('invalid branch name')) {
+      const quoted = /['"]([^'"]*)['"]/.exec(rawMsg);
+      const badVal = quoted ? quoted[1] : '';
+      if (lowMsg.includes('branch')) {
+        rawMsg = /\s/.test(badVal)
+          ? '分支名称不能包含空格（例如可填 feat/usb-routing）。'
+          : '分支名称格式无效（不能包含空格或 ~ ^ : ? * [ \\ 等特殊字符）。';
+      } else if (/\s/.test(badVal) || lowMsg.includes('tag')) {
+        rawMsg = /\s/.test(badVal)
+          ? '发布版本号不能包含空格（例如可填 v1.0.0 或 human-edit）；如果您想填写修改说明并保存当前板卡，请使用上方的「提交版本 (Commit)」'
+          : '发布版本号格式无效（不能包含空格或 ~ ^ : ? * [ \\ 等特殊字符，例如可填 v1.0.0）。';
+      }
+    } else if (code.includes('tag_exists') || lowMsg.includes('tag already exists')) {
+      rawMsg = '该发布版本号已存在，请使用新的版本号（如 v1.0.1）。';
+    } else if (code.includes('branch_exists') || lowMsg.includes('branch already exists')) {
+      rawMsg = '该分支已存在，请直接切换分支或使用其他名称。';
+    } else if (code.includes('tag_gate') || lowMsg.includes('protected tag')) {
+      rawMsg = '发布前物理与 DRC 检查未通过；请先通过检查，或勾选「跳过检查直接发布」并填写说明。';
+    } else if (code.includes('empty_message') || lowMsg.includes('commit message must be non-empty')) {
+      rawMsg = '请先输入提交说明 (Commit Message) 后再提交版本。';
+    } else if (code.includes('ref_not_found') && lowMsg.includes('no commits yet')) {
+      rawMsg = '当前版本库尚无提交记录，请先在上方「提交当前改动 (Git Commit)」提交首个版本后再发布版本号。';
+    }
+
+    clone.message = rawMsg;
+    if (clone.user_message != null || clone.httpStatus != null) {
+      clone.user_message = rawMsg;
+    }
+    return clone;
+  }
+
+  function vcsShowErrorBanner(err, context, extraOpts) {
+    const cleanErr = vcsSanitizeError(err);
+    const opts = Object.assign({}, extraOpts || {});
+    if (!cleanErr || vcsIsEmptyDetailText(cleanErr.technical_detail)) {
+      opts.detail = '';
+    }
+    showErrorBanner(cleanErr, context, opts);
+  }
+
   function vcsSetConflictFromErr(err, fallbackTitle) {
-    const det = (err && err.error_details && typeof err.error_details === 'object') ? err.error_details : {};
+    const cleanErr = vcsSanitizeError(err);
+    const det = (cleanErr && cleanErr.error_details && typeof cleanErr.error_details === 'object') ? cleanErr.error_details : {};
     const lockObj = det.lock && typeof det.lock === 'object' ? det.lock : null;
-    const code = String((err && err.error_code) || '').toLowerCase();
-    const isConflict = (err && err.httpStatus === 409) || code.includes('lock') || code.includes('stale') || code.includes('tag_gate');
+    const code = String((cleanErr && cleanErr.error_code) || '').toLowerCase();
+    const isConflict = (cleanErr && cleanErr.httpStatus === 409) || code.includes('lock') || code.includes('stale') || code.includes('tag_gate');
     if (isConflict) {
       state.vcs.conflictAlert = {
         kind: code || 'conflict',
-        title: fallbackTitle || (code.includes('tag_gate') ? '受保护发布标签签核拦截' : '二进制锁或基线冲突'),
-        message: (err && (err.user_message || err.message)) || '操作被文件锁或签核检查阻止',
+        title: fallbackTitle || (code.includes('tag_gate') ? '发布前物理与 DRC 检查未通过' : '板卡协作锁或版本冲突'),
+        message: (cleanErr && (cleanErr.user_message || cleanErr.message)) || '操作被板卡锁定或发布前检查拦截',
         owner: lockObj ? String(lockObj.owner || '') : '',
         reason: lockObj ? String(lockObj.reason || '') : '',
         expiresAt: lockObj ? String(lockObj.expires_at_utc || '') : '',
@@ -277,7 +374,7 @@
       showBanner(created ? '工程版本仓库已初始化。' : '工程版本仓库已存在，已加载最新状态。', 'ok');
       await vcsRefreshAll({ silent: true });
     } catch (err) {
-      showErrorBanner(err, '初始化工程仓库失败');
+      vcsShowErrorBanner(err, '初始化工程仓库失败');
     } finally {
       state.vcs.statusBusy = false;
       notifyVcsUpdated('init-end');
@@ -363,7 +460,7 @@
         showBanner('工程状态已刷新：分支 ' + (state.vcs.branch || '未初始化') + '，共 ' + state.vcs.commits.length + ' 条提交。', 'info');
       }
     } catch (err) {
-      if (!o.silent) showErrorBanner(err, '刷新工程版本状态失败');
+      if (!o.silent) vcsShowErrorBanner(err, '刷新工程版本状态失败');
     } finally {
       state.vcs.statusBusy = false;
       ensureVcsLockTicker();
@@ -376,7 +473,8 @@
     if (!repoRoot || !branchName) return;
     if (branchName === state.vcs.branch) return;
     // Switching only moves HEAD (the open PCB is not replaced), so uncommitted work would
-    // land on the target branch with the next snapshot. Make that explicit first.
+    // land on the target branch with the next snapshot. Avoid window.confirm() because
+    // sandboxed iframes and automated browsers auto-dismiss it as false with 0 requests.
     const bs = state.vcs.boardStatus || null;
     const wtState = bs && bs.state ? String(bs.state) : '';
     const hasUncommitted = Boolean(
@@ -384,35 +482,32 @@
       wtState === 'modified' || wtState === 'metadata_only_change' || wtState === 'untracked' ||
       state.boardDirty
     );
-    if (hasUncommitted && typeof window.confirm === 'function') {
-      const ok = window.confirm(
-        '当前 PCB 有未提交的改动。\n\n' +
-        '切换分支只会改变“下一次快照记到哪条分支”，不会替换当前打开的 PCB；' +
-        '切换后提交，这些改动将记到分支「' + branchName + '」。\n\n是否继续切换？'
-      );
-      if (!ok) return;
-    }
     state.vcs.statusBusy = true;
     state.vcs.conflictAlert = null;
     notifyVcsUpdated('branch-switch-start');
     try {
-      await bridgeRequest('/api/v1/vcs/branches', 'POST', {
+      const resp = await bridgeRequest('/api/v1/vcs/branches', 'POST', {
         repo_root: repoRoot,
         action: 'switch',
         name: branchName,
       });
       state.vcs.branch = branchName;
+      if (resp && Array.isArray(resp.locks)) {
+        state.vcs.locks = resp.locks;
+      }
       if (typeof EDSStore !== 'undefined' && EDSStore && typeof EDSStore.patch === 'function') {
         EDSStore.patch('revision', { branch: branchName });
       }
       if (typeof renderContextBar === 'function') renderContextBar();
       showBanner(
-        '已切换至分支：' + branchName + '。当前打开的 PCB 未改变；如需该分支的板文件，可在终端运行 eprjphys chronicle retrieve ' + branchName + ' --out <路径> 导出后在嘉立创 EDA 中打开。',
-        'ok'
+        hasUncommitted
+          ? ('已切换至分支：' + branchName + '。注意：当前 PCB 有未提交改动，切换不会替换当前打开的 PCB；下次提交版本将记到分支「' + branchName + '」。')
+          : ('已切换至分支：' + branchName + '。当前打开的 PCB 未改变；如需该分支的板文件，可在终端运行 eprjphys chronicle retrieve ' + branchName + ' --out <路径> 导出后在嘉立创 EDA 中打开。'),
+        hasUncommitted ? 'warn' : 'ok'
       );
       await vcsRefreshAll({ silent: true });
     } catch (err) {
-      showErrorBanner(err, '切换分支失败');
+      vcsShowErrorBanner(err, '切换分支失败');
     } finally {
       state.vcs.statusBusy = false;
       notifyVcsUpdated('branch-switch-end');
@@ -420,13 +515,14 @@
   }
 
   async function vcsCreateBranch(nameArg) {
-    const repoRoot = vcsRequireRepoRoot();
     const name = String(nameArg != null ? nameArg : (state.vcs.newBranchName || '')).trim();
-    if (!repoRoot) return;
-    if (!name) {
-      showBanner('请输入新分支名称（例如 feat/pdn-opt）。', 'warn');
+    const branchErr = vcsValidateRefName(name, 'branch');
+    if (branchErr) {
+      showBanner(branchErr, 'warn');
       return;
     }
+    const repoRoot = vcsRequireRepoRoot();
+    if (!repoRoot) return;
     state.vcs.statusBusy = true;
     notifyVcsUpdated('branch-create-start');
     try {
@@ -441,7 +537,7 @@
       showBanner('已创建分支：' + name, 'ok');
       await vcsRefreshAll({ silent: true });
     } catch (err) {
-      showErrorBanner(err, '创建分支失败');
+      vcsShowErrorBanner(err, '创建分支失败');
     } finally {
       state.vcs.statusBusy = false;
       notifyVcsUpdated('branch-create-end');
@@ -457,7 +553,7 @@
       showBanner('请先在「连接工程」中指定板文件。', 'warn');
       return;
     }
-    const reason = String((opts && opts.reason != null ? opts.reason : state.vcs.lockReason) || '').trim() || 'UI 签出编辑';
+    const reason = String((opts && opts.reason != null ? opts.reason : state.vcs.lockReason) || '').trim() || '锁定当前板卡';
     const ttlSec = Number((opts && opts.ttlSeconds) || state.vcs.lockTtlSeconds || 3600);
     state.vcs.lockBusy = true;
     state.vcs.conflictAlert = null;
@@ -479,11 +575,11 @@
       if (resp.lock && resp.lock.lock_id) {
         state.vcs.activeLockToken = resp.lock.lock_id;
       }
-      showBanner('已签出并锁定板卡：' + boardPath + '（' + EDS.formatOwnerShort(owner) + ' 持有）', 'ok');
+      showBanner('已锁定当前板卡：' + boardPath + '（' + EDS.formatOwnerShort(owner) + ' 持有）', 'ok');
       await vcsRefreshAll({ silent: true, keepAlert: false });
     } catch (err) {
-      vcsSetConflictFromErr(err, '二进制文件锁冲突');
-      showErrorBanner(err, '签出加锁失败');
+      vcsSetConflictFromErr(err, '板卡协作锁冲突');
+      vcsShowErrorBanner(err, '锁定当前板卡失败');
     } finally {
       state.vcs.lockBusy = false;
       notifyVcsUpdated('lock-acquire-end');
@@ -497,7 +593,7 @@
     const lockInfo = vcsGetActiveLockState();
     const target = (opts && opts.target) || state.vcs.boardPath || (lockInfo.lock && lockInfo.lock.target) || '';
     if (!target && !state.vcs.activeLockToken) {
-      showBanner('当前没有需要释放的活动锁。', 'info');
+      showBanner('当前没有需要解除的板卡锁定。', 'info');
       return;
     }
     state.vcs.lockBusy = true;
@@ -515,11 +611,11 @@
       const resp = await bridgeRequest('/api/v1/vcs/locks', 'POST', payload);
       if (Array.isArray(resp.locks)) state.vcs.locks = resp.locks;
       state.vcs.activeLockToken = '';
-      showBanner('已释放板卡锁。', 'ok');
+      showBanner('已解除当前板卡锁定。', 'ok');
       await vcsRefreshAll({ silent: true });
     } catch (err) {
-      vcsSetConflictFromErr(err, '释放锁被拒绝');
-      showErrorBanner(err, '释放锁失败');
+      vcsSetConflictFromErr(err, '解除锁定被拒绝');
+      vcsShowErrorBanner(err, '解除锁定失败');
     } finally {
       state.vcs.lockBusy = false;
       notifyVcsUpdated('lock-release-end');
@@ -527,24 +623,31 @@
   }
 
   async function vcsCommitSnapshot(msgArg) {
+    const msg = String(msgArg != null ? msgArg : (state.vcs.commitMsg || '')).trim();
+    if (!msg) {
+      showBanner('请输入提交说明 (Commit Message) 后再提交版本。', 'warn');
+      return false;
+    }
     await ensureFreshBoardSyncedForVcs();
     const repoRoot = vcsRequireRepoRoot();
     const boardPath = String(state.vcs.boardPath || state.filename || '').trim();
-    const msg = String(msgArg != null ? msgArg : (state.vcs.commitMsg || '')).trim();
     const owner = String(state.vcs.owner || '').trim() || state.defaultOwner || 'human:engineer';
-    if (!repoRoot) return;
+    if (!repoRoot) return false;
     if (!boardPath && !state.boardToken) {
       showBanner('请先读取当前 PCB 或在「连接工程」中指定板文件。', 'warn');
-      return;
-    }
-    if (!msg) {
-      showBanner('请输入提交说明后再提交快照。', 'warn');
-      return;
+      return false;
     }
     state.vcs.commitBusy = true;
     state.vcs.conflictAlert = null;
     notifyVcsUpdated('commit-start');
+    let committed = false;
     try {
+      if (!state.vcs.initialized) {
+        const initPayload = { repo_root: repoRoot, default_branch: 'main' };
+        if (state.boardToken) initPayload.board_token = state.boardToken;
+        await bridgeRequest('/api/v1/vcs/init', 'POST', initPayload);
+        state.vcs.initialized = true;
+      }
       const lockInfo = vcsGetActiveLockState();
       const payload = {
         repo_root: repoRoot,
@@ -562,29 +665,33 @@
       const resp = await bridgeRequest('/api/v1/vcs/commit', 'POST', payload);
       const cid = resp && resp.commit && resp.commit.commit_id ? resp.commit.commit_id.slice(0, 8) : '';
       state.vcs.commitMsg = '';
-      showBanner('硬件快照已提交：' + (cid || 'HEAD') + ' · ' + msg, 'ok');
+      committed = true;
+      showBanner('版本已提交 (Git Commit)：' + (cid || 'HEAD') + ' · ' + msg, 'ok');
       await vcsRefreshAll({ silent: true });
     } catch (err) {
-      vcsSetConflictFromErr(err, '提交被锁或基线冲突阻止');
-      showErrorBanner(err, '提交硬件快照失败');
+      vcsSetConflictFromErr(err, '提交被协作锁或版本冲突拦截');
+      vcsShowErrorBanner(err, '提交版本失败');
     } finally {
       state.vcs.commitBusy = false;
       notifyVcsUpdated('commit-end');
     }
+    return committed;
   }
 
   async function vcsCreateReleaseTag(opts) {
-    const repoRoot = vcsRequireRepoRoot();
     const o = opts && typeof opts === 'object' ? opts : {};
     const tagName = String(o.name != null ? o.name : (state.vcs.tagName || '')).trim();
-    if (!repoRoot) return;
-    if (!tagName) {
-      showBanner('请输入发布标签名（例如 v1.1.0-fab）。', 'warn');
-      return;
+    const tagErr = vcsValidateRefName(tagName, 'tag');
+    if (tagErr) {
+      showBanner(tagErr, 'warn');
+      return false;
     }
+    const repoRoot = vcsRequireRepoRoot();
+    if (!repoRoot) return false;
     state.vcs.commitBusy = true;
     state.vcs.conflictAlert = null;
     notifyVcsUpdated('tag-start');
+    let created = false;
     try {
       const targetRef = o.ref || (
         (state.vcs.diffHeadRef && state.vcs.diffHeadRef !== '__WORKDIR__') ? state.vcs.diffHeadRef : 'HEAD'
@@ -608,17 +715,19 @@
         };
       }
       await bridgeRequest('/api/v1/vcs/tags', 'POST', payload);
+      created = true;
       state.vcs.tagName = '';
       state.vcs.tagOpen = false;
-      showBanner('已创建发布标签：' + tagName + '（指向 ' + String(targetRef).slice(0, 8) + '）。', 'ok');
+      showBanner('已发布版本 (Git Tag)：' + tagName + '（指向 ' + String(targetRef).slice(0, 8) + '）。', 'ok');
       await vcsRefreshAll({ silent: true });
     } catch (err) {
-      vcsSetConflictFromErr(err, '受保护发布标签签核拦截');
-      showErrorBanner(err, '创建发布标签失败');
+      vcsSetConflictFromErr(err, '发布前物理与 DRC 检查未通过');
+      vcsShowErrorBanner(err, '发布版本失败');
     } finally {
       state.vcs.commitBusy = false;
       notifyVcsUpdated('tag-end');
     }
+    return created;
   }
 
   function vcsBuildDiffRequestBody(extra) {
@@ -726,7 +835,7 @@
       showBanner('设计对比完成：共 ' + (sum.total_changes || 0) + ' 项变更。', (rc.critical || 0) > 0 ? 'warn' : 'ok');
       return data;
     } catch (err) {
-      showErrorBanner(err, '执行设计对比失败');
+      vcsShowErrorBanner(err, '执行设计对比失败');
       return null;
     } finally {
       state.vcs.diffBusy = false;
@@ -764,7 +873,7 @@
         showBanner('对比报告生成完成，但未返回报告内容。', 'warn');
       }
     } catch (err) {
-      showErrorBanner(err, '导出离线 2D 对比报告失败');
+      vcsShowErrorBanner(err, '导出离线 2D 对比报告失败');
     } finally {
       state.vcs.diffExportBusy = false;
       notifyVcsUpdated('diff-export-end');
@@ -974,7 +1083,7 @@
       }
       return finalResp;
     } catch (err) {
-      showErrorBanner(err, '运行多阶段硬件签核失败');
+      vcsShowErrorBanner(err, '运行多阶段硬件签核失败');
       return null;
     } finally {
       clearInterval(clockTimer);
@@ -1005,7 +1114,7 @@
       showBanner('已生成 eprjphys.yaml 与流水线配置模板。', 'ok');
       return state.vcs.ciTemplates;
     } catch (err) {
-      showErrorBanner(err, '生成流水线模板失败');
+      vcsShowErrorBanner(err, '生成流水线模板失败');
       return null;
     } finally {
       state.vcs.ciTplBusy = false;

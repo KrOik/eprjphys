@@ -25,12 +25,13 @@ from multiprocessing.shared_memory import SharedMemory
 from typing import Any
 
 import numpy as np
+from threadpoolctl import threadpool_limits
 
-from eprjphys.core.performance_mode import current_performance_budget
+from eprjphys.core.performance_mode import _detect_system_memory_mb, current_performance_budget
 from eprjphys.core.telemetry import get_telemetry_tracker
 
 from .progressive_hooks import check_solver_cancelled
-from .worker_runner import SolverWorkerError, current_cancel
+from .worker_runner import SolverWorkerError, current_cancel, current_deadline
 
 _THREAD_ENV = (
     "OMP_NUM_THREADS",
@@ -40,6 +41,36 @@ _THREAD_ENV = (
     "VECLIB_MAXIMUM_THREADS",
     "NUMEXPR_NUM_THREADS",
 )
+
+
+class _SweepThreads:
+    """Keep concurrent sparse sweeps from each launching a full BLAS pool."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.users = 0
+
+    @contextlib.contextmanager
+    def limit(self):
+        if not current_performance_budget():
+            yield
+            return
+        # BLAS limits are process-wide. Only the last overlapping sweep can
+        # restore them, even if the first one is cancelled out of order.
+        with self.lock:
+            if not self.users:
+                self.limiter = threadpool_limits(limits=1, user_api="blas")
+            self.users += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.users -= 1
+                if not self.users:
+                    self.limiter.restore_original_limits()
+
+
+sweep_threads = _SweepThreads()
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,9 +243,11 @@ def _check(deadline):
         raise SolverWorkerError("Sweep timed out", error_code="SOLVER_WORKER_TIMEOUT")
 
 
-def _run_shared(args):
+def _run_shared(args, emit=None):
     fn, descriptor, batch = args
     with SharedArrayBundle.attach(descriptor) as shared:
+        if emit is not None:
+            return fn(shared.views, batch, emit)
         return fn(shared.views, batch)
 
 
@@ -234,7 +267,10 @@ def _serve(pipe, threads):
             except EOFError:
                 return
             try:
-                result = _run_shared(args)
+                if len(args) == 4 and args[3]:
+                    result = _run_shared(args[:3], emit=lambda item: pipe.send(("progress", item)))
+                else:
+                    result = _run_shared(args[:3])
             except Exception as exc:
                 pipe.send((False, exc))
             else:
@@ -273,24 +309,37 @@ class _ResidentPool:
         with self.lock:
             self._stop()
 
-    def _collect(self, deadline, on_result=None):
+    def _collect(self, deadline, on_result=None, on_progress=None, *, extra=None):
         pending = {pipe: i for i, (_, pipe) in enumerate(self.workers)}
-        result = [None] * len(pending)
+        result = [None] * (len(pending) + (len(extra) if extra else 0))
+        # Optional work queue. Only the leasing thread touches the pipes.
+        next_batch = len(pending)
         while pending:
             _check(deadline)
             for pipe in wait(pending, timeout=0.025):
-                idx = pending.pop(pipe)
+                idx = pending[pipe]
                 try:
                     ok, value = pipe.recv()
                 except (EOFError, OSError) as exc:
+                    pending.pop(pipe, None)
                     raise SolverWorkerError(
                         "Parallel sweep worker exited", error_code="SOLVER_WORKER_EXIT"
                     ) from exc
+                if ok == "progress":
+                    if on_progress is not None:
+                        on_progress(idx, value)
+                    continue
+                pending.pop(pipe)
                 if not ok:
                     raise value
                 result[idx] = value
                 if on_result is not None:
                     on_result(idx, value)
+                if extra and next_batch < len(result):
+                    _check(deadline)
+                    pending[pipe] = next_batch
+                    pipe.send(extra[next_batch - len(self.workers)])
+                    next_batch += 1
         _check(deadline)
         return result
 
@@ -326,7 +375,18 @@ class _ResidentPool:
         self._collect(deadline)  # all interpreters and numerical libraries ready
         self.plan = plan
 
-    def run(self, plan, fn, state, batches, deadline, on_result=None):
+    def run(
+        self,
+        plan,
+        fn,
+        state,
+        batches,
+        deadline,
+        on_result=None,
+        *,
+        on_progress=None,
+        streaming=False,
+    ):
         while not self.lock.acquire(timeout=0.025):
             _check(deadline)
         try:
@@ -334,10 +394,17 @@ class _ResidentPool:
             with SharedArrayBundle(state) as shared:
                 try:
                     self._start(plan, deadline)
-                    for (_, pipe), batch in zip(self.workers, batches, strict=True):
+                    count = len(self.workers)
+                    extra = [(fn, shared.descriptor, batch) for batch in batches[count:]]
+                    for (_, pipe), batch in zip(self.workers, batches[:count], strict=True):
                         _check(deadline)
-                        pipe.send((fn, shared.descriptor, batch))
-                    return self._collect(deadline, on_result)
+                        msg = (
+                            (fn, shared.descriptor, batch, True)
+                            if streaming
+                            else (fn, shared.descriptor, batch)
+                        )
+                        pipe.send(msg)
+                    return self._collect(deadline, on_result, on_progress=on_progress, extra=extra)
                 except BaseException:
                     self._stop()
                     raise
@@ -369,6 +436,8 @@ class ParallelSweepExecutor:
         timeout_s=None,
         worker_memory_mb=256,
         shared_memory_mb=0,
+        max_blas_threads=None,
+        uniform_cost=False,
     ):
         self.budget = current_performance_budget()
         self.process_threshold = process_threshold
@@ -382,22 +451,67 @@ class ParallelSweepExecutor:
         self.shared_memory_mb = max(0, int(shared_memory_mb))
         cpu = self.budget.cpu_threads if self.budget else min(8, os.cpu_count() or 1)
         self.cpu_threads = max(1, min(cpu, max_workers or cpu))
+        self.max_blas_threads = max(1, max_blas_threads or self.cpu_threads)
+        self.uniform_cost = uniform_cost
+        # Sample once per executor so plan(), warm-up and dispatch agree. A
+        # second solve in the same request can have substantially less room.
+        self.available_mb = _detect_system_memory_mb()[1]
 
     def plan(self, count: int, work_size: int) -> SweepPlan:
         workers = min(self.cpu_threads, max(1, count))
+        ram = self.available_mb
         if self.budget:
-            ram = min(self.budget.memory_limit_mb, self.budget.available_ram_mb)
-            # The operator snapshot and primary field output live once, not
-            # once per worker. Reserve them before budgeting private LU fill.
-            workers = min(workers, max(1, (ram - self.shared_memory_mb) // self.worker_memory_mb))
-        hard_stop = self.timeout_s is not None or current_cancel.get() is not None
+            ram = min(ram, self.budget.memory_limit_mb, self.budget.available_ram_mb)
+        # The operator snapshot and primary field output live once, not
+        # once per worker. Reserve them before budgeting private LU fill.
+        workers = min(workers, max(1, (ram - self.shared_memory_mb) // self.worker_memory_mb))
+        if self.uniform_cost and workers > 1:
+            # On a fixed sparse pattern ten factors on seven workers still
+            # need two rounds. Five workers finish in two rounds with less LU fill.
+            workers = math.ceil(count / math.ceil(count / workers))
+        hard_stop = (
+            self.timeout_s is not None
+            or current_cancel.get() is not None
+            or current_deadline.get() is not None
+        )
         if hard_stop or (self.budget and workers > 1 and work_size >= self.process_threshold):
-            return SweepPlan("process", workers, self.cpu_threads // workers)
+            threads = min(self.max_blas_threads, self.cpu_threads // workers)
+            return SweepPlan("process", workers, threads)
         if workers > 1 and work_size >= self.thread_threshold:
             return SweepPlan("thread", workers, 1)
         return SweepPlan("serial", 1, 1)
 
-    def map_batches(self, fn, state, items, *, work_size, on_batch_done=None):
+    def warm_async(self, count, work_size):
+        """Overlap initial spawn with extraction. Never evict an active or warm pool."""
+        plan = self.plan(count, work_size)
+        if plan.backend != "process" or plan.workers < 2 or _RESIDENT.plan is not None:
+            return
+        if not _RESIDENT.lock.acquire(blocking=False):
+            return
+        try:
+            if _RESIDENT.workers:
+                _RESIDENT.lock.release()
+                return
+            timeout = self.budget.worker_timeout_ms / 1000 if self.budget else 180.0
+
+            def warm():
+                try:
+                    _RESIDENT._start(plan, time.monotonic() + timeout)
+                except Exception:
+                    # A speculative start is optional. The ordinary lease
+                    # retries, with its own deadline and error reporting.
+                    _RESIDENT._stop()
+                finally:
+                    _RESIDENT.lock.release()
+
+            threading.Thread(
+                target=copy_context().run, args=(warm,), daemon=True, name="channel-worker-start"
+            ).start()
+        except BaseException:
+            _RESIDENT.lock.release()
+            raise
+
+    def map_batches(self, fn, state, items, *, work_size, on_batch_done=None, chunks_per_worker=1):
         """Notify the parent in completion order but return bands in input order.
 
         on_batch_done(batch, result) runs on the caller, never in a child or in
@@ -410,11 +524,19 @@ class ParallelSweepExecutor:
         plan = self.plan(len(items), work_size)
         start = time.monotonic()
         timeout = self.timeout_s
-        if timeout is None and self.budget and plan.backend == "process":
-            timeout = self.budget.worker_timeout_ms / 1000
+        if timeout is None and plan.backend == "process":
+            if self.budget:
+                timeout = self.budget.worker_timeout_ms / 1000
+            elif current_cancel.get() is not None:
+                timeout = 180.0
         deadline = start + timeout if timeout is not None else None
+        inherited = current_deadline.get()
+        if inherited is not None:
+            deadline = inherited if deadline is None else min(deadline, inherited)
         _check(deadline)
         n = plan.workers
+        if plan.backend == "process" and chunks_per_worker > 1:
+            n = min(len(items), n * chunks_per_worker)
         batches = [items[i * len(items) // n : (i + 1) * len(items) // n] for i in range(n)]
         if plan.backend == "serial":
             value = fn(state, items)
@@ -424,11 +546,16 @@ class ParallelSweepExecutor:
         status = "error"
         try:
             if plan.backend == "process":
+
                 def notify(index, value):
                     on_batch_done(batches[index], value)
 
                 result = _RESIDENT.run(
-                    plan, fn, state, batches, deadline,
+                    plan,
+                    fn,
+                    state,
+                    batches,
+                    deadline,
                     notify if on_batch_done is not None else None,
                 )
             else:
@@ -445,6 +572,50 @@ class ParallelSweepExecutor:
                             result[index] = job.result()
                             on_batch_done(batches[index], result[index])
                         _check(deadline)
+            status = "ok"
+            return result
+        except SolverWorkerError as exc:
+            if exc.error_code == "CANCELLED":
+                status = "cancelled"
+            elif exc.error_code == "SOLVER_WORKER_TIMEOUT":
+                status = "timed_out"
+            raise
+        finally:
+            with contextlib.suppress(Exception):
+                get_telemetry_tracker().track(
+                    "solver.study",
+                    surface="solver",
+                    properties={"study": "parallel_sweep", "solver_backend": plan.backend},
+                    duration_ms=(time.monotonic() - start) * 1000,
+                    status=status,
+                )
+
+    def run_streaming(self, fn, state, payload, *, on_progress=None):
+        """Run a stateful sweep in a single killable worker when cancellation or timeout applies."""
+        _check(None)
+        hard_stop = (
+            self.timeout_s is not None
+            or current_cancel.get() is not None
+            or current_deadline.get() is not None
+        )
+        if not hard_stop:
+            return fn(state, payload, on_progress)
+        start = time.monotonic()
+        timeout = self.timeout_s
+        if timeout is None:
+            timeout = self.budget.worker_timeout_ms / 1000 if self.budget else 180.0
+        deadline = start + timeout
+        inherited = current_deadline.get()
+        if inherited is not None:
+            deadline = min(deadline, inherited)
+        _check(deadline)
+        plan = SweepPlan("process", 1, self.cpu_threads)
+        status = "error"
+        try:
+            notify = (lambda _idx, item: on_progress(item)) if on_progress is not None else None
+            [result] = _RESIDENT.run(
+                plan, fn, state, [payload], deadline, on_progress=notify, streaming=True
+            )
             status = "ok"
             return result
         except SolverWorkerError as exc:

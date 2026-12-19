@@ -1,5 +1,15 @@
   // ===== Schematic & Project Pinout Extraction, Preview, and Export =====
-  async function readHostProjectPinoutSafe() {
+  const pendingPinouts = new Map();
+  function readHostProjectPinoutSafe() {
+    const key = JSON.stringify([state.boardToken, state.documentUuid, state.requestGen]);
+    if (!pendingPinouts.has(key)) {
+      const pending = readLiveProjectPins().finally(() => pendingPinouts.delete(key));
+      pendingPinouts.set(key, pending);
+    }
+    return pendingPinouts.get(key);
+  }
+
+  async function readLiveProjectPins() {
     if (!hasEda()) return null;
 
     // 1. Prefer task_module handler if loaded in host/iframe context
@@ -132,7 +142,9 @@
 
   async function requestProjectPinout(opts) {
     const o = opts || {};
+    const token = state.boardToken;
     const edaNetlist = await readHostProjectPinoutSafe();
+    if (state.boardToken !== token) throw new Error('工程已切换，请重新读取引脚表。');
     if (!edaNetlist && !state.boardToken) {
       const err = new Error('请先同步或打开 PCB 工程，再导出引脚连接表。');
       err.error_code = 'NO_OPEN_PROJECT';
@@ -147,7 +159,7 @@
     }
 
     const payload = {
-      project_name: state.projectName || state.filename || 'eprjphys_project',
+      project_name: state.projectName || (token ? undefined : state.filename || 'eprjphys_project'),
       include_csv_full: Boolean(o.includeCsvFull),
       include_unconnected: true,
       include_pcb_parity: Boolean(state.boardToken),

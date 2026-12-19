@@ -15,6 +15,7 @@ from eprjphys.core.power_components import nets, resistor, supply_pin
 
 from .layout_copper import xy
 from .layout_model import ICS, description, pad_key
+from .progressive_hooks import check_solver_cancelled
 
 
 def _simple_planar_area(pts_2d: list[tuple[float, float]]) -> float | None:
@@ -255,27 +256,32 @@ def _best_loop(ctx, supply, ground, caps, *, exact=False):
         if best_key is None or key < best_key:
             best_total = total
             best_key = key
-            best_payload = (a, out, ret)
+            best_payload = (a, b, out, ret)
     if best_payload is None or best_total is None:
         return None
-    a, out, ret = best_payload
+    return _loop_reading(ground, *best_payload, total=best_total)
+
+
+def _loop_reading(ground, a, b, out, ret, *, total):
+    """Preserve the exact two lands traversed, including for multi-terminal capacitors."""
     points = tuple(out.points) + tuple(reversed(ret.points)) + (out.points[0],)
-    area = loop_area(points)
     return dict(
         capacitor=a.refdes,
+        capacitor_power_pin=a.pin,
+        capacitor_ground_pin=b.pin,
         ground_pin=ground.pin,
         ground_net=ground.net,
         power_mm=round(out.length, 6),
         return_mm=round(ret.length, 6),
-        connection_mm=round(best_total - out.length - ret.length, 6),
-        length_mm=round(best_total, 6),
-        area_mm2=round(area, 6),
+        connection_mm=round(total - out.length - ret.length, 6),
+        length_mm=round(total, 6),
+        area_mm2=round(loop_area(points), 6),
         layer_changes=out.hops + ret.hops,
         sparse=out.sparse or ret.sparse,
     )
 
 
-def check_decoupling(ctx):
+def prepare_decoupling(ctx):
     """Use the nearest physical ground pin in the supply's return domain."""
     audit = ctx.audit
     by_net = {}
@@ -300,6 +306,13 @@ def check_decoupling(ctx):
             caps, unknown = by_net[key]
             tasks.append((ref, p, g, key, caps, unknown))
 
+    return tasks
+
+
+def check_decoupling(ctx, *, tasks=None):
+    if tasks is None:
+        tasks=prepare_decoupling(ctx)
+    audit=ctx.audit
     los_fn = getattr(ctx.copper, "_direct_los_route", None)
     pre_solids = getattr(ctx.copper, "_solids", None)
     pre_routes = getattr(ctx.copper, "_routes", None)
@@ -307,6 +320,7 @@ def check_decoupling(ctx):
     supply_sources_by_net = {}
     gnd_sources_by_net = {}
     for idx_t, (_, p, g, _, caps, _) in enumerate(tasks):
+        check_solver_cancelled()
         if not caps:
             continue
         can_try_los = los_fn is not None and (
@@ -382,7 +396,7 @@ def check_decoupling(ctx):
                 uk = (tot_k, pad_key(ak), pad_key(bk))
                 if best_los is None or uk < best_los[0]:
                     best_los_tot = tot_k
-                    best_los = (uk, ak, out_k, ret_k)
+                    best_los = (uk, ak, bk, out_k, ret_k)
             next_untested_lb = (
                 _c_lb(ordered_c[stopped_at]) + pg_lb0
                 if stopped_at < len(ordered_c)
@@ -390,19 +404,9 @@ def check_decoupling(ctx):
             )
             cert_lb = min(min_non_los_lb, next_untested_lb)
             if best_los is not None and best_los_tot <= cert_lb + 1e-9:
-                _, a_best, out_b, ret_b = best_los
-                pts_b = tuple(out_b.points) + tuple(reversed(ret_b.points)) + (out_b.points[0],)
-                pre_loops[idx_t] = dict(
-                    capacitor=a_best.refdes,
-                    ground_pin=g.pin,
-                    ground_net=g.net,
-                    power_mm=round(out_b.length, 6),
-                    return_mm=round(ret_b.length, 6),
-                    connection_mm=round(best_los_tot - out_b.length - ret_b.length, 6),
-                    length_mm=round(best_los_tot, 6),
-                    area_mm2=round(loop_area(pts_b), 6),
-                    layer_changes=out_b.hops + ret_b.hops,
-                    sparse=out_b.sparse or ret_b.sparse,
+                _, a_best, b_best, out_b, ret_b = best_los
+                pre_loops[idx_t] = _loop_reading(
+                    g, a_best, b_best, out_b, ret_b, total=best_los_tot
                 )
                 continue
         supply_sources_by_net.setdefault(p.net, []).append(p)
@@ -419,6 +423,7 @@ def check_decoupling(ctx):
 
     len_lim_val = LAYOUT_LIMITS["LAY_DECOUPLING_LENGTH"].value
     for idx_t, (ref, p, g, key, caps, unknown) in enumerate(tasks):
+        check_solver_cancelled()
         if not caps and unknown:
             audit.skipped["unresolved_capacitance"] += 1
             continue
@@ -714,6 +719,7 @@ def check_protection(ctx):
     cand_prot = []
     filter_other_nets = set()
     for net, devices in sorted(ctx.attached.items()):
+        check_solver_cancelled()
         if net in ctx.grounds | ctx.switch:
             continue
         guards = [part for part in devices if _is_shunt(ctx, part)]

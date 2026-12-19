@@ -81,7 +81,7 @@ def hydrate_texts(files, base=None, trust_imported=False):
         for key, entries in raw.get("models", {}).items():
             models.setdefault(key, {}).update(entries)
         for key, cap in raw.get("capacitors", {}).items():
-            models.setdefault("capacitors", {})[key] = asdict(CapacitorModelSpec(**cap))
+            models.setdefault("capacitors", {})[key] = asdict(CapacitorModelSpec.from_dict(cap))
         for part in raw.get("parts", []):
             raw.setdefault("loads", []).extend(
                 asdict(entry) for entry in PartLoadModel(**part).loads

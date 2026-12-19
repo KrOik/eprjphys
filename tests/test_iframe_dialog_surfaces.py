@@ -198,11 +198,53 @@ def test_pinout_preview_uses_stylesheet_classes_not_inline_styles() -> None:
     assert ".pinout-preview-dialog" in built, "rebuild iframe: python jlc-extension/build_iframe.py"
 
 
+def test_rules_dialog_binds_before_shell_and_engine_startup() -> None:
+    """Exercise the synchronous boot step even on CI without Playwright."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required for dialog binding checks")
+    js = IFRAME_DIR / "src" / "js"
+    setup = """
+'use strict';
+const assert = require('node:assert/strict');
+const document = new EventTarget(), window = {};
+let maximized = false;
+const dialog = {
+  querySelector: () => null,
+  classList: {toggle(name) {
+    assert.equal(name, 'maximized');
+    maximized = !maximized;
+    return maximized;
+  }},
+};
+const elements = {rulesModalBackdrop: new EventTarget(), btnRulesMaximize: new EventTarget()};
+elements.rulesModalBackdrop.querySelector = sel => sel === '.jlc-rules-dialog' ? dialog : null;
+const $ = id => elements[id] || null;
+"""
+    checks = """
+bindDesignRulesModal();
+elements.btnRulesMaximize.dispatchEvent(new Event('click'));
+assert.equal(maximized, true);
+elements.btnRulesMaximize.dispatchEvent(new Event('click'));
+assert.equal(maximized, false);
+"""
+    subprocess.run(
+        [node, "-"],
+        input=setup
+        + (js / "topology_styles.js").read_text(encoding="utf-8")
+        + (js / "rules_config.js").read_text(encoding="utf-8")
+        + checks,
+        encoding="utf-8",
+        check=True,
+    )
+
+
 # ---------------------------------------------------------------------------
 # 4. Real browser: the opened preview is opaque (optional, needs Playwright + Chrome)
 # ---------------------------------------------------------------------------
 
 _BROWSER_PROBE = r"""
+const assert = require('node:assert/strict');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const { chromium } = require(process.env.PW_MODULE);
@@ -221,8 +263,8 @@ const SURFACES = [
   ['connect', "document.getElementById('edsConnectBackdrop').classList.add('open')",
     "document.getElementById('edsConnectBackdrop').classList.remove('open')",
     '#edsConnectBackdrop .eds-drawer'],
-  ['rules', "document.getElementById('rulesModalBackdrop').classList.add('open')",
-    "document.getElementById('rulesModalBackdrop').classList.remove('open')", '.jlc-rules-dialog'],
+  ['rules', "document.getElementById('btnRailRules').click()",
+    "document.getElementById('btnRulesCloseX').click()", '.jlc-rules-dialog'],
   ['filter-preset', "document.getElementById('btnRailFilter').click();"
     + "document.getElementById('fltCustomModal').hidden = false",
     "document.getElementById('fltCustomModal').hidden = true", '.flt-modal-dialog'],
@@ -251,6 +293,18 @@ const SURFACES = [
     };
   });
   await page.goto(pathToFileURL(path.resolve(process.argv[2])).href);
+  assert.deepEqual(errors, []);
+  assert.ok(await page.evaluate(() => !!window.__EPRJPHYS_EDS__), 'panel boot aborted');
+  // The close event is queued. It must not hide a drawer reopened in the same turn.
+  await page.click('#connPill', { timeout: 5000 });
+  await page.evaluate(async () => {
+    const drawer = document.getElementById('engineDrawer');
+    const closed = new Promise(done => drawer.addEventListener('close', done, { once: true }));
+    document.getElementById('engineClose').click();
+    document.getElementById('connPill').click();
+    await closed;
+  });
+  await page.click('#engineClose', { timeout: 5000 });
   const surfaces = {};
   for (const theme of ['light', 'dark']) {
     await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme);

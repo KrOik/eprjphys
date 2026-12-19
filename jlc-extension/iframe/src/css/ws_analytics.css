@@ -1,5 +1,15 @@
 /* ===== Analytics Workspace (ws_analytics.css — EDS tokens only, >=11px floor) ===== */
 
+#wsPanelAnalytics > .eds-empty {
+  position: relative;
+  z-index: 2;
+}
+
+#wsPanelAnalytics > .eds-empty .eds-empty-actions {
+  position: relative;
+  z-index: 2;
+}
+
 .wsa-root {
   display: flex;
   flex-direction: column;

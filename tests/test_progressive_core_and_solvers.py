@@ -493,7 +493,8 @@ def test_gnd_serial_reports_batches_before_the_last_point(monkeypatch, solver):
     monkeypatch.setattr(gnd, "_frequency_point", probe)
     with progressive_tracker_scope(t):
         result = gnd.solve_gnd_return_noise_scan(board, cfg)
-    assert seen[0] == 1 and seen[4] == 2
+    # The serial sweep publishes every two points, in addition to the mesh event.
+    assert seen[:5] == [1, 1, 2, 2, 3]
     assert result.to_dict() == ref.to_dict()
     _assert_curves(t, result)
 

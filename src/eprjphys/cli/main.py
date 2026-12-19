@@ -89,6 +89,58 @@ def _effective_cli_version() -> str:
     return trust.effective_version
 
 
+def _skill_directory() -> Path:
+    """Find the packaged skill, or the repository copy for editable installs."""
+    package = Path(__file__).resolve().parent.parent
+    directory = package / "skills" / "eprjphys"
+    if package.parent.name == "src" and not directory.is_dir():
+        directory = package.parent.parent / "skills" / "eprjphys"
+    if not (directory / "SKILL.md").is_file():
+        raise FileNotFoundError("This build does not include the EprjPhys skill.")
+    return directory
+
+
+def _probe_client_config(transport: str, profile: str = naming.PCB_PROFILE) -> dict:
+    """Print a portable stdio client entry without editing any client files."""
+    from eprjphys.server.launcher import is_frozen_build
+
+    # Keep the invoked venv interpreter, including a possible symlink on POSIX.
+    # Do not depend on the GUI client's PATH, current directory or Python import path.
+    frozen = is_frozen_build()
+    command = str(Path(sys.executable).absolute())
+    args = [] if frozen else ["-P", "-X", "utf8", "-m", "eprjphys"]
+    args.extend(["engine", transport])
+    if profile == naming.PCB_PROFILE:
+        args.extend(["--profile", profile])
+    entry = {"command": command, "args": args}
+    source = Path(__file__).resolve().parents[2]
+    if not frozen and source.name == "src" and (source.parent / "pyproject.toml").is_file():
+        entry["env"] = {"PYTHONPATH": str(source)}
+    return {"mcpServers": {"eprjphys": entry}}
+
+
+def _probe_codex_config(transport: str, profile: str = naming.PCB_PROFILE) -> str:
+    """Render the same launch command as a TOML snippet without reading client settings."""
+    config = (_probe_client_config(transport) if profile == naming.PCB_PROFILE
+              else _probe_client_config(transport, profile))
+    entry = config["mcpServers"]["eprjphys"]
+
+    def literal(value):
+        # JSON strings/arrays share the basic TOML escaping used here. Keep
+        # non-BMP characters literal, as TOML forbids escaped surrogate pairs.
+        return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007F")
+
+    lines = [
+        "[mcp_servers.eprjphys]",
+        f"command = {literal(entry['command'])}",
+        f"args = {literal(entry['args'])}",
+    ]
+    if entry.get("env"):
+        lines.extend(("", "[mcp_servers.eprjphys.env]"))
+        lines.extend(f"{literal(k)} = {literal(v)}" for k, v in entry["env"].items())
+    return "\n".join(lines)
+
+
 def _parse_csv_refs(raw: str | None) -> list[str]:
     if not raw:
         return []
@@ -247,6 +299,8 @@ def _cmd_mcp_stdio(
     port: int,
     expose_raw: bool = False,
     auto_start: bool = True,
+    profile: str = "standard",
+    framing: str = "auto",
 ) -> int:
     raw_names = DEFAULT_RAW_TOOL_NAMES | get_tool_registry().raw_tool_names()
     config = StdioProxyConfig(
@@ -255,12 +309,14 @@ def _cmd_mcp_stdio(
         auto_start=auto_start,
         expose_raw=expose_raw,
         raw_tool_names=raw_names,
+        profile=profile,
+        framing=framing,
     )
     proxy = StdioMcpProxy(config=config)
     return proxy.serve()
 
 
-def _fallback_mcp_stdio_loop(*, expose_raw: bool = False) -> int:
+def _fallback_mcp_stdio_loop(*, expose_raw: bool = False, profile: str = "standard") -> int:
     """Minimal JSON-RPC 2.0 NDJSON stdio fallback when `run_stdio_server` is unavailable."""
     for raw_line in sys.stdin:
         line = raw_line.strip()
@@ -277,14 +333,16 @@ def _fallback_mcp_stdio_loop(*, expose_raw: bool = False) -> int:
             sys.stdout.write(dumps_canonical(err) + "\n")
             sys.stdout.flush()
             continue
-        response = handle_jsonrpc_request(message, expose_raw=expose_raw)
+        response = handle_jsonrpc_request(message, expose_raw=expose_raw, profile=profile)
         if response is not None:
             sys.stdout.write(dumps_canonical(response) + "\n")
             sys.stdout.flush()
     return 0
 
 
-def _cmd_mcp_server(*, expose_raw: bool = False, framing: str = "auto") -> int:
+def _cmd_mcp_server(
+    *, expose_raw: bool = False, framing: str = "auto", profile: str = "standard"
+) -> int:
     """Launch the standard direct JSON-RPC 2.0 / MCP stdio server."""
     runner = getattr(mcp_server_mod, "run_stdio_server", None)
     if callable(runner):
@@ -292,8 +350,12 @@ def _cmd_mcp_server(*, expose_raw: bool = False, framing: str = "auto") -> int:
         kwargs: dict[str, Any] = {"expose_raw": expose_raw}
         if "framing" in sig:
             kwargs["framing"] = framing
+        if "profile" in sig:
+            kwargs["profile"] = profile
+        elif profile != "standard":
+            raise ValueError("This MCP server does not support the requested profile.")
         return int(runner(**kwargs))
-    return _fallback_mcp_stdio_loop(expose_raw=expose_raw)
+    return _fallback_mcp_stdio_loop(expose_raw=expose_raw, profile=profile)
 
 
 def _cmd_scan_rails(
@@ -789,6 +851,8 @@ def _cmd_ci_run(args: argparse.Namespace, *, pretty: bool) -> int:
         write_visual_diff=bool(args.visual_diff),
         commit_id=args.commit_id,
         require_full_signoff=bool(getattr(args, "require_full_signoff", False)),
+        host_drc=args.host_drc, intent_override=args.intent_override,
+        layout_limit_overrides=args.layout_limits, rule_overrides=args.rule_overrides,
     )
 
     artifacts = dict(result.get("artifacts") or {})
@@ -863,23 +927,18 @@ def _cmd_gate_local(args: argparse.Namespace, *, pretty: bool) -> int:
         return EXIT_NOT_RUNNABLE
 
     try:
-        if action == "padcheck":
-            from eprjphys.solvers.padcheck_2d import run_padcheck
+        if action in {"padcheck", "dfm"}:
+            from eprjphys.mcp.compact_views import compact_gate
+            from eprjphys.mcp.pcb_gates import run_pcb_gate
 
-            board = load_board(board_path)
-            result = run_padcheck(board, strict=strict)
-            code = gate_exit_code(result)
-            print(dumps_canonical(_seal_cli_gate_json(result), pretty=pretty))
-            return code
-
-        if action == "dfm":
-            from eprjphys.solvers.copper_dfm import run_copper_dfm
-
-            board = load_board(board_path)
-            design = _load_json_mapping(getattr(args, "design", None))
-            result = run_copper_dfm(board, design=design, strict=strict)
             min_score = getattr(args, "min_score", None)
+            result = run_pcb_gate(
+                action, board_path, pcb_index=args.pcb_index, strict=strict,
+                design=_load_json_mapping(getattr(args, "design", None)), min_score=min_score,
+            )
             code = gate_exit_code(result, min_score=min_score)
+            if args.summary:
+                result = compact_gate(result, cli=True)
             print(dumps_canonical(_seal_cli_gate_json(result), pretty=pretty))
             return code
 
@@ -1280,8 +1339,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=_effective_cli_version())
     sub = parser.add_subparsers(dest="domain", required=True, metavar="<domain>")
+    from eprjphys.mcp import workbench
+
     dom = _add_domain_parsers(sub)
-    dom["kit"].add_parser("about", help="Print package version.")
+    workbench.add_parsers(dom)
+    about = dom["kit"].add_parser("about", help="Print version, demo, skill path or MCP config.")
+    about.add_argument("--profile", choices=("standard", naming.PCB_PROFILE),
+                       default=naming.PCB_PROFILE, help="standard includes workspace, CI and VCS tools.")
+    about_output = about.add_mutually_exclusive_group()
+    about_output.add_argument(
+        "--skill-dir", action="store_true", help="Print the directory containing SKILL.md."
+    )
+    about_output.add_argument(
+        "--demo-board", action="store_true", help="Print the path to the bundled example PCB."
+    )
+    about_output.add_argument(
+        "--mcp-config", nargs="?", choices=("standalone", "tunnel"), const="standalone",
+        help="Print a configurable mcpServers JSON entry. Defaults to standalone.",
+    )
+    about_output.add_argument(
+        "--codex-config", nargs="?", choices=("standalone", "tunnel"), const="standalone",
+        help="Print MCP TOML for Codex. Defaults to standalone.",
+    )
 
     doctor_p = dom["kit"].add_parser(
         "preflight", help="Inspect solver stack and lceda-pro CLI availability."
@@ -1352,14 +1431,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_pretty_arg(validate_p)
 
+    from eprjphys.core.topology_index import TOPOLOGY_VIEWS
+
     topology = dom["board"].add_parser("topology", help="Extract board topology and paths.")
     topology.add_argument("board", type=Path)
+    topology.add_argument("--pcb-index", type=int, help="Limit topology to one PCB document.")
     topology.add_argument(
         "--domain", dest="topo_domain", choices=("all", "power", "data", "clock"), default="all"
     )
     topology.add_argument("--from-ref", default="", help="Starting device or net.")
     topology.add_argument("--to-ref", default="")
     topology.add_argument("--net", default="")
+    topology.add_argument("--view", choices=TOPOLOGY_VIEWS, help="Page a graph directory.")
+    topology.add_argument("--column", action="append", help="Select a column. Repeat in order.")
+    topology.add_argument("--offset", type=int, default=0, help="Resume at page.next_offset.")
+    topology.add_argument("--full", action="store_true", help="Include the full graph or page.")
     topology.add_argument("--max-hops", type=int, choices=range(1, 9), default=6)
     topology.add_argument("--limit", type=int, choices=range(1, 201), metavar="K", default=20)
     topology.add_argument("--include-power-in-query", action="store_true")
@@ -1367,6 +1453,8 @@ def build_parser() -> argparse.ArgumentParser:
         topology.add_argument("--out-" + ext, type=Path)
     topology.add_argument("--force", action="store_true", help="Replace existing report files.")
     _add_pretty_arg(topology)
+
+    from eprjphys.core.pinout_index import PIN_CLASSES, PIN_VIEWS
 
     pinout_p = dom["board"].add_parser(
         "pinout",
@@ -1377,6 +1465,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Input .epro2, .eprj3, .esch2, EDA netlist .json, or PCB file.",
     )
+    pinout_p.add_argument("--pcb-index", type=int, help="Use one PCB's pad records.")
     pinout_p.add_argument(
         "--format",
         choices=("compact_json", "csv"),
@@ -1397,12 +1486,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pinout_p.add_argument(
         "--net-class",
-        choices=("ground", "power", "diff_pair", "bus_signal", "signal", "auto_net"),
+        choices=PIN_CLASSES,
         default=None,
         help="Filter by universal net class.",
     )
-    pinout_p.add_argument("--offset", type=int, default=0, help="Pin pagination offset.")
-    pinout_p.add_argument("--limit", type=int, default=200, help="Maximum pins returned per slice.")
+    pinout_p.add_argument("--view", choices=PIN_VIEWS, help="Read a paged directory.")
+    pinout_p.add_argument("--column", action="append", help="Select a column. Repeat in order.")
+    pinout_p.add_argument("--pages", help="Comma-separated exact sheet titles.")
+    pinout_p.add_argument(
+        "--page", action="append", help="One sheet title, including any commas. Repeat as needed."
+    )
+    pinout_p.add_argument(
+        "--no-pcb-parity", action="store_false", dest="include_pcb_parity",
+        help="Skip the PCB cross-check for sheet-only reads.",
+    )
+    pinout_p.add_argument("--search", help="Search names within the selected scope.")
+    pinout_p.add_argument("--full", action="store_true", help="Include full slice metadata.")
+    pinout_p.add_argument("--offset", type=int, default=0, help="Resume at page.next_offset.")
+    pinout_p.add_argument("--limit", type=int, default=16, help="Maximum rows per slice.")
     pinout_p.add_argument(
         "-o",
         "--output",
@@ -1629,8 +1730,12 @@ def build_parser() -> argparse.ArgumentParser:
     register(dom)
 
     from eprjphys.cli.board_studies import register_studies
+    from eprjphys.cli.pad_probes import register_probes
+    from eprjphys.cli.xref import register_slice
 
     register_studies(dom)
+    register_probes(dom)
+    register_slice(dom)
     gnd_p = dom["signal"].add_parser(
         "gndnoise",
         help=(
@@ -1866,17 +1971,22 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Expose opt-in raw escape-hatch tools (hidden by default).",
     )
-    mcp_p.add_argument(
-        "--framing",
-        choices=("auto", "ndjson", "content-length"),
-        default="auto",
-        help="Stdio JSON-RPC framing mode (default: auto).",
-    )
     stdio_p = dom["engine"].add_parser(
         "tunnel",
         help="Run the non-blocking JSON-RPC 2.0 stdio proxy forwarding to the local daemon.",
     )
     _add_endpoint_args(stdio_p)
+    for transport in (mcp_p, stdio_p):
+        transport.add_argument(
+            "--profile", choices=("standard", naming.PCB_PROFILE), default="standard",
+            help="Expose only four read-only PCB measurement and retrieval tools with pcb-probes.",
+        )
+        transport.add_argument(
+            "--framing",
+            choices=("auto", "ndjson", "content-length"),
+            default="auto",
+            help="Stdio JSON-RPC framing mode (default: auto).",
+        )
     stdio_p.add_argument(
         "--expose-raw",
         action="store_true",
@@ -2207,6 +2317,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Explicit output path for sticky GFM PR comment Markdown.",
     )
+    for option in ("host-drc", "intent-override", "rule-overrides", "layout-limits"):
+        ci_run_p.add_argument("--" + option, type=json.loads, metavar="JSON")
     ci_run_p.add_argument(
         "--require-full-signoff",
         action="store_true",
@@ -2248,6 +2360,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--strict", action="store_true", help="Promote warnings to blocking errors (exit 1)."
     )
     _add_pretty_arg(dfm_p)
+    for check in (padcheck_p, dfm_p):
+        check.add_argument(
+            "--pcb-index", type=int, help="1-based selection from board neighborhood --view boards."
+        )
+        check.add_argument(
+            "--summary", action="store_true",
+            help="Show the verdict, counts, skipped checks and examples, keeping the exit status.",
+        )
 
     collision_p = dom["gate"].add_parser(
         "collision",
@@ -2532,6 +2652,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
+    if getattr(args, "workbench_tool", None):
+        from eprjphys.mcp import workbench
+
+        payload = workbench.cli(args)
+        print(dumps_canonical(payload, pretty=pretty))
+        return 0 if payload.get("ok") else 1
+
     if args.command in ("coverage", "stitch"):
         from eprjphys.pipeline import run_remedy_stitch, run_signal_coverage
 
@@ -2593,7 +2720,18 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
     }:
         return _cmd_gate_local(args, pretty=pretty)
     if args.command == "version":
-        print(_effective_cli_version())
+        if args.mcp_config:
+            print(json.dumps(_probe_client_config(args.mcp_config, args.profile), indent=2))
+            return 0
+        if args.codex_config:
+            print(_probe_codex_config(args.codex_config, args.profile))
+            return 0
+        if args.demo_board:
+            from eprjphys.demo import demo_board_path
+
+            print(demo_board_path().resolve(strict=True))
+            return 0
+        print(_skill_directory() if args.skill_dir else _effective_cli_version())
         return 0
     if args.command == "doctor":
         print(dumps_canonical(_cmd_doctor(), pretty=pretty))
@@ -2626,9 +2764,21 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             result["format_audit"] = audit_jlc_project_format(args.board).to_compact_dict(top_n=20)
         print(dumps_canonical(result, pretty=pretty))
         return 0
+    if args.command in {cmd.action for cmd in naming.PAD_PROBES}:
+        from eprjphys.cli.pad_probes import run as run_probe
+
+        result = run_probe(args)
+        print(dumps_canonical(result, pretty=pretty, sort_keys=False))
+        return 0
+    if args.domain == "xref" and args.cli_action == "slice":
+        from eprjphys.cli.xref import run as run_slice
+
+        result, code = run_slice(args)
+        print(dumps_canonical(result, pretty=pretty, sort_keys=False))
+        return code
     if args.command == "topology":
-        from eprjphys.adapters.topology import load_project_topology
-        from eprjphys.core.topology import topology_view
+        from eprjphys.core.topology_index import select_topology, topology_response
+        from eprjphys.mcp.project_cache import read_project
         from eprjphys.report.topology_report import (
             render_topology_csv,
             render_topology_markdown,
@@ -2637,6 +2787,8 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
 
         outputs = [(args.out_json, "--out-json"), (args.out_md, "--out-md"),
                    (args.out_csv, "--out-csv")]
+        if args.column and any(target for target, _ in outputs):
+            raise ValueError("Report files include the full graph. Use --column without exports.")
         used = {args.board.resolve()}
         for target, flag in outputs:
             if target:
@@ -2644,12 +2796,20 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
                     raise ValueError("Input board and output files must have distinct paths.")
                 used.add(target.resolve())
                 _refuse_overwrite(target, force=args.force, flag=flag)
-        topo = topology_view(
-            load_project_topology(args.board), domain=args.topo_domain,
+        project = read_project(args.board, args.pcb_index)
+        topo = select_topology(
+            project.topology[0], domain=args.topo_domain,
             from_ref=args.from_ref, to_ref=args.to_ref, net_filter=args.net,
             max_hops=args.max_hops, limit=args.limit,
-            include_power_in_query=args.include_power_in_query,
+            include_power_in_query=args.include_power_in_query, view=args.view,
         )
+        result = topology_response(
+            topo, view=args.view, offset=args.offset, limit=args.limit,
+            columns=args.column,
+            queried=bool(args.from_ref or args.to_ref),
+            full=args.full or (not args.view and any(target for target, _ in outputs)),
+        )
+        result.update(project.topology_scope)
         for target, flag in outputs:
             if target is None:
                 continue
@@ -2661,17 +2821,32 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             else:
                 text = render_topology_csv(topo)
             target.write_text(text, encoding="utf-8", newline="")
-        print(dumps_canonical(topo.to_canonical_dict(), pretty=pretty))
+        print(dumps_canonical(result, pretty=pretty, sort_keys=False))
         return 0
     if args.command == "pinout":
-        from eprjphys.adapters.jlc_schematic import extract_project_pinout
-        from eprjphys.core.pinout import slice_pinout
+        from eprjphys.mcp.project_cache import read_project
 
+        if args.column and args.output is not None:
+            raise ValueError("--output exports the entire project. Use --column without --output.")
         if args.output is not None:
             _refuse_overwrite(
                 args.output, force=bool(getattr(args, "force", False)), flag="-o/--output"
             )
-        netlist = extract_project_pinout(args.board)
+        pin_index = read_project(args.board, args.pcb_index).pinout(args.include_pcb_parity)
+        netlist = pin_index.netlist
+        result = pin_index.query(
+            designators=_parse_csv_refs(args.designators),
+            nets=_parse_csv_refs(args.nets),
+            net_class=args.net_class,
+            pages=[*_parse_csv_refs(args.pages), *(args.page or [])],
+            columns=args.column,
+            search=args.search,
+            view=args.view,
+            offset=args.offset,
+            limit=args.limit,
+            fmt=args.format,
+            full=args.full,
+        )
         if args.output is not None:
             args.output.parent.mkdir(parents=True, exist_ok=True)
             if args.output.suffix.lower() == ".csv":
@@ -2682,29 +2857,24 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
                     encoding="utf-8",
                 )
         if args.format == "csv" and args.output is None:
-            sliced = slice_pinout(
-                netlist,
-                designators=_parse_csv_refs(args.designators),
-                nets=_parse_csv_refs(args.nets),
-                net_class=args.net_class,
-                offset=args.offset,
-                limit=args.limit,
-                fmt="csv",
-            )
-            print(sliced["csv"], end="")
+            print(result["csv"], end="")
+            # Bare CSV has no page object. Preserve its shape on stdout and
+            # let downstream callers distinguish partial rows from a full export.
+            page = result.get("page", {})
+            if page.get("clipped_text"):
+                print(
+                    f"CSV text clipped. Recover this row with --offset {page['offset']} "
+                    "--limit 1 --full.",
+                    file=sys.stderr,
+                )
+            if page.get("next_offset") is not None:
+                print(
+                    f"More CSV rows. Continue with --offset {page['next_offset']}.", file=sys.stderr
+                )
         else:
-            result = slice_pinout(
-                netlist,
-                designators=_parse_csv_refs(args.designators),
-                nets=_parse_csv_refs(args.nets),
-                net_class=args.net_class,
-                offset=args.offset,
-                limit=args.limit,
-                fmt=args.format,
-            )
             if args.output is not None:
                 result["exported_path"] = str(args.output)
-            print(dumps_canonical(result, pretty=pretty))
+            print(dumps_canonical(result, pretty=pretty, sort_keys=False))
         return 0
     if args.command == "analyze":
         result = run_shared(
@@ -2866,7 +3036,7 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             out_json=args.out_json,
             pretty=pretty,
         )
-        print(dumps_canonical(result, pretty=pretty))
+        print(dumps_canonical(mcp_server_mod.model_view(result), pretty=pretty, sort_keys=False))
         if args.fail_on_regression and bool(result.get("regressed")):
             return 2
         return 0
@@ -2943,10 +3113,13 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
                 port=args.port,
                 expose_raw=args.expose_raw,
                 auto_start=not args.no_auto_start,
+                profile=args.profile,
+                framing=args.framing,
             )
         return _cmd_mcp_server(
             expose_raw=bool(getattr(args, "expose_raw", False)),
             framing=str(getattr(args, "framing", "auto")),
+            profile=args.profile,
         )
     if args.command == "timing-diff":
         return _cmd_timing_diff(
@@ -2976,6 +3149,18 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # A pipe on Windows can inherit the local code page even if the console is
+    # Unicode. Keep CLI JSON compatible with xref's byte reader and MCP clients.
+    # Leave streams supplied by an embedding process or a test harness alone.
+    streams = [
+        stream
+        for stream, original in ((sys.stdout, sys.__stdout__), (sys.stderr, sys.__stderr__))
+        if stream is original and getattr(stream, "encoding", None) != "utf-8"
+    ]
+    if streams:
+        from eprjphys.server.launcher import configure_utf8_console
+
+        configure_utf8_console(streams)
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     raw_argv, legacy_path = naming.rewrite_legacy_argv(raw_argv)
     if legacy_path is not None:
@@ -2995,7 +3180,10 @@ def main(argv: list[str] | None = None) -> int:
     exit_code = 1
     err_code: str | None = None
     try:
-        exit_code = _dispatch_cli_args(args, pretty=pretty)
+        from eprjphys.core.vault_crypto import local_client_scope
+
+        with local_client_scope(enabled=args.domain not in {"engine", "kit", "telemetry"}):
+            exit_code = _dispatch_cli_args(args, pretty=pretty)
         return exit_code
     except Exception as exc:
         err_payload = error_envelope(exc)

@@ -193,6 +193,172 @@
       );
     }
 
+    // Standalone, read-only geometry checks. A page switch only reads a finished snapshot.
+    const gateNames = {padcheck:'焊盘检查', dfm:'可制造性检查'};
+    let gateView = null;
+    let gateHost = null;
+
+    function gateSource() {
+      if (state.boardToken) return {board_token:state.boardToken};
+      return state.vcs.boardPath ? {board_path:state.vcs.boardPath} : null;
+    }
+
+    function gateCurrent(run) {
+      return gateView === run && JSON.stringify(gateSource()) === run.source;
+    }
+
+    function renderGeometryGates() {
+      const source = gateSource();
+      if (gateView && !gateCurrent(gateView)) {
+        gateView.controller?.abort();
+        gateView = null;
+      }
+      if (!source) return '';
+      return '<section class="so-section" data-so-geometry>' +
+        '<div class="so-section-head"><h3 class="so-section-title">单项制板检查</h3>' +
+        '<div class="so-gate-actions"><button type="button" class="btn btn-xs" data-gate-run="padcheck">焊盘检查</button>' +
+        '<button type="button" class="btn btn-xs" data-gate-run="dfm">可制造性检查 (DFM)</button></div></div>' +
+        '<div class="so-section-sub">' + (source.board_token ? '使用已同步的 PCB' : '使用工程板文件') +
+        '，单独运行，不更新整套签核结论。</div>' +
+        '<div data-gate-bar></div><div data-gate-status role="status"></div><div data-gate-list></div></section>';
+    }
+
+    function paintGeometryGate() {
+      if (!gateHost?.isConnected) return;
+      const run = gateView;
+      const bar = gateHost.querySelector('[data-gate-bar]');
+      const status = gateHost.querySelector('[data-gate-status]');
+      const list = gateHost.querySelector('[data-gate-list]');
+      gateHost.querySelectorAll('[data-gate-run]').forEach(b => { b.disabled = !!run?.busy; });
+      if (!run || !gateCurrent(run)) return;
+      if (run.busy && !run.reading) {
+        ProgressiveRunner.paint(bar, run.progress || {current_label_zh:gateNames[run.kind]}, {
+          onCancel:() => run.controller?.abort(),
+        });
+      } else {
+        ProgressiveRunner.paint(bar, null);
+      }
+      status.textContent = run.message || '';
+      if (!run.result) {
+        list.innerHTML = '';
+        return;
+      }
+      const r = run.result;
+      const counts = r.summary || {};
+      const total = r.findings_slice?.total ?? r.findings.length;
+      const size = r.page_size || total || 1;
+      const start = run.page * size;
+      const pages = Math.max(1, Math.ceil(total / size));
+      const label = r.runnable === false ? '条件不足' : (r.passed ? '无阻断项' : '存在阻断项');
+      let html = '<div class="so-gate-actions"><strong>' + gateNames[run.kind] + ' · ' + label +
+        '</strong> 错误 ' + Number(counts.errors || 0) + ' · 警告 ' + Number(counts.warnings || 0) +
+        ' · 共 ' + total + ' 项' + (counts.score != null ? ' · 评分 ' + Number(counts.score) : '') + '</div>';
+      if (pages > 1 && (r.page_id || run.localRows)) {
+        html += '<div class="so-gate-actions"><button class="btn btn-xs" type="button" data-gate-prev' +
+          (run.busy || !run.page ? ' disabled' : '') + '>上一页</button>' +
+          '<label>第 <input type="number" class="num-input" min="1" max="' + pages +
+          '" value="' + (run.page+1) + '" data-gate-page' + (run.busy ? ' disabled' : '') + '> / ' + pages +
+          ' 页</label><button class="btn btn-xs" type="button" data-gate-next' +
+          (run.busy || run.page+1>=pages ? ' disabled' : '') + '>下一页</button></div>';
+      }
+      const names = {error:'错误',warning:'警告',info:'提示'};
+      html += '<div class="so-gate-rows">' + run.rows.map((row,i) =>
+        '<div class="so-gate-row"><strong>' + (start+i+1) + ' · ' +
+        escapeHtml((names[row.severity] || row.severity) + ' ' + row.code) + '</strong> ' +
+        escapeHtml(row.message || '') + '</div>').join('') + '</div>';
+      list.innerHTML = html;
+      const prev = list.querySelector('[data-gate-prev]');
+      const next = list.querySelector('[data-gate-next]');
+      const jump = list.querySelector('[data-gate-page]');
+      if (prev) prev.onclick = () => loadGatePage(run,run.page-1);
+      if (next) next.onclick = () => loadGatePage(run,run.page+1);
+      if (jump) jump.onchange = () => {
+        const n = Number(jump.value);
+        if (Number.isInteger(n) && n >= 1 && n <= pages) loadGatePage(run,n-1);
+        else jump.value = String(run.page+1);
+      };
+    }
+
+    async function loadGatePage(run, index) {
+      if (run.busy || !gateCurrent(run) || index === run.page) return;
+      if (run.localRows) {
+        const size = run.result.page_size;
+        run.rows = run.localRows.slice(index * size, (index+1) * size);
+        run.page = index;
+        paintGeometryGate();
+        return;
+      }
+      run.busy = run.reading = true;
+      run.message = '正在读取结果页…';
+      run.controller = new AbortController();
+      paintGeometryGate();
+      try {
+        const reply = await bridgeRequest('/api/v1/results/page','POST',{
+          ...gateSource(), kind:run.kind, page_id:run.result.page_id, index,
+        },{signal:run.controller.signal,timeoutMs:30000});
+        if (!gateCurrent(run)) return;
+        if (reply.page_id !== run.result.page_id || reply.index !== index || !Array.isArray(reply.items)) {
+          throw new Error('未能读取该页，请重新检查。');
+        }
+        run.rows = reply.items;
+        run.page = index;
+        run.message = '';
+      } catch (err) {
+        run.message = err.message || '未能读取该页。';
+      } finally {
+        run.busy = run.reading = false;
+        run.controller = null;
+        paintGeometryGate();
+      }
+    }
+
+    async function runGeometryGate(kind) {
+      const source = gateSource();
+      if (!source || gateView?.busy || !gateNames[kind]) return;
+      const run = {kind, source:JSON.stringify(source), busy:true, controller:new AbortController(), page:0};
+      gateView = run;
+      paintGeometryGate();
+      try {
+        const result = await ProgressiveRunner.run({
+          endpoint:'/api/v1/gate/' + kind, payload:{...source,paged:true},
+          signal:run.controller.signal, timeoutMs:120000,
+          onProgress: p => {
+            if (!gateCurrent(run)) { run.controller?.abort(); return; }
+            run.progress = p;
+            paintGeometryGate();
+          },
+        });
+        if (!gateCurrent(run)) return;
+        const rows = result.findings || [];
+        // Keep the DOM bounded even when a legacy server sends all findings.
+        if (!result.page_id && rows.length > 100) {
+          run.localRows = rows;
+          run.result = {...result, page_size:100};
+          run.rows = rows.slice(0,100);
+        } else {
+          run.result = result;
+          run.rows = rows;
+        }
+      } catch (err) {
+        run.message = err.cancelled || run.controller.signal.aborted
+          ? '已取消' + gateNames[kind] + '。' : (err.message || '检查失败。');
+      } finally {
+        run.busy = false;
+        run.controller = null;
+        paintGeometryGate();
+      }
+    }
+
+    function bindGeometryGates(panel) {
+      gateHost = panel.querySelector('[data-so-geometry]');
+      if (!gateHost) return;
+      gateHost.querySelectorAll('[data-gate-run]').forEach(b => {
+        b.onclick = () => runGeometryGate(b.dataset.gateRun);
+      });
+      paintGeometryGate();
+    }
+
+
     async function runCollision3DCheck() {
       if (ui.collision3dBusy) return;
       const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
@@ -273,7 +439,7 @@
     function renderCollision3DSection() {
       if (!ui.collision3dResult && !ui.collision3dError && !ui.collision3dBusy) return '';
       if (ui.collision3dBusy && !ui.collision3dResult) {
-        return '<section class="so-section">' +
+        return '<section class="so-section" id="soCollision3dSection">' +
           '<div class="so-section-head">' +
             '<h3 class="so-section-title">3D 实体干涉核验</h3>' +
             '<span class="so-section-sub">正在采集 3D 模型网格并执行三维几何求交…</span>' +
@@ -281,7 +447,7 @@
         '</section>';
       }
       if (ui.collision3dError && !ui.collision3dResult) {
-        return '<section class="so-section">' +
+        return '<section class="so-section" id="soCollision3dSection">' +
           '<div class="so-section-head">' +
             '<h3 class="so-section-title">3D 实体干涉核验</h3>' +
             EDS.VerdictBadge('error', { label: '核验未完成' }) +
@@ -339,6 +505,7 @@
     }
 
     function bindCollision3DEvents(panel) {
+      bindGeometryGates(panel);
       const chk = panel.querySelector('#chkSoCollisionStrict');
       if (chk) {
         chk.addEventListener('change', () => {
@@ -993,6 +1160,34 @@
       '</section>';
     }
 
+    function formatWorkflowTemplateMeta(wfPath, allPaths) {
+      const raw = String(wfPath || '').replace(/\\/g, '/');
+      const fileName = raw.split('/').pop() || 'eprjphys-ci.yml';
+      const low = raw.toLowerCase();
+      let platform = '';
+      if (low.startsWith('.github/') || low.includes('/.github/') || low.includes('github')) {
+        platform = 'GitHub Actions';
+      } else if (low.startsWith('.gitea/') || low.includes('/.gitea/') || low.includes('gitea')) {
+        platform = 'Gitea Actions';
+      } else if (low.includes('gitlab')) {
+        platform = 'GitLab CI';
+      }
+      if (platform) {
+        return {
+          label: '下载 ' + platform + ' (' + fileName + ')',
+          title: '下载 ' + platform + ' 流水线配置：' + raw,
+          ariaLabel: '下载 ' + platform + ' 配置模板（' + raw + '）',
+        };
+      }
+      const dupCount = (allPaths || []).filter((p) => String(p || '').replace(/\\/g, '/').split('/').pop() === fileName).length;
+      const display = dupCount > 1 ? raw : fileName;
+      return {
+        label: '下载 ' + display,
+        title: '下载 CI 流水线配置：' + raw,
+        ariaLabel: '下载 CI 配置模板（' + raw + '）',
+      };
+    }
+
     function renderTemplatesDrawer() {
       const tpl = state.vcs.ciTemplates;
       if (!state.vcs.ciTplOpen || !tpl) return '';
@@ -1003,11 +1198,12 @@
           '<button type="button" class="btn btn-xs btn-ghost" id="btnSoCloseTpl">收起</button>' +
         '</div>' +
         '<div class="so-tpl-actions">' +
-          '<button type="button" class="btn btn-xs" id="btnSoCopyManifest">复制 eprjphys.yaml</button>' +
-          '<button type="button" class="btn btn-xs" id="btnSoDlManifest">下载 eprjphys.yaml</button>' +
-          wfPaths.map((wf) =>
-            '<button type="button" class="btn btn-xs so-dl-wf" data-wf="' + escapeHtml(wf) + '">下载 ' + escapeHtml(wf.split('/').pop()) + '</button>'
-          ).join('') +
+          '<button type="button" class="btn btn-xs" id="btnSoCopyManifest">复制项目配置</button>' +
+          '<button type="button" class="btn btn-xs" id="btnSoDlManifest">下载项目配置</button>' +
+          wfPaths.map((wf) => {
+            const meta = formatWorkflowTemplateMeta(wf, wfPaths);
+            return '<button type="button" class="btn btn-xs so-dl-wf" data-wf="' + escapeHtml(wf) + '" title="' + escapeHtml(meta.title) + '" aria-label="' + escapeHtml(meta.ariaLabel) + '">' + escapeHtml(meta.label) + '</button>';
+          }).join('') +
         '</div>' +
         '<pre class="so-tpl-pre">' + escapeHtml((tpl.manifest_yaml || '').slice(0, 3000)) + '</pre>' +
       '</section>';
@@ -1645,7 +1841,7 @@
               '<button type="button" class="so-menu-item" id="btnSoDlJunit" role="menuitem"' + (!hasEmitters ? ' disabled' : '') + '><span>下载 JUnit XML</span><span class="mono">.xml</span></button>' +
               '<div class="so-menu-sep"></div>' +
               '<div class="so-menu-heading">流水线模板</div>' +
-              '<button type="button" class="so-menu-item" id="btnSoGenTpl" role="menuitem"' + (state.vcs.ciTplBusy ? ' disabled' : '') + '><span>' + (state.vcs.ciTplBusy ? '正在生成模板…' : '生成 CI 配置模板') + '</span><span class="mono">YAML</span></button>' +
+              '<button type="button" class="so-menu-item" id="btnSoGenTpl" role="menuitem"' + (state.vcs.ciTplBusy ? ' disabled' : '') + '><span>' + (state.vcs.ciTplBusy ? '正在生成模板…' : '生成 CI 配置模板') + '</span><span class="mono">配置</span></button>' +
             '</div>' +
           '</div>';
 
@@ -1658,6 +1854,11 @@
         }
         const btnCollision3d = slotEl.querySelector('#btnSoCollision3d');
         if (btnCollision3d) {
+          const singleCheck = document.getElementById('wbCollision');
+          if (singleCheck) {
+            singleCheck.disabled = btnCollision3d.disabled;
+            singleCheck.textContent = btnCollision3d.textContent;
+          }
           btnCollision3d.addEventListener('click', () => {
             runCollision3DCheck();
           });
@@ -1747,6 +1948,7 @@
                 ? '<button type="button" class="btn btn-primary" id="btnSoEmptyRun">运行签核</button>'
                 : '<button type="button" class="btn btn-primary" id="btnSoEmptyConnect">连接工程…</button>',
             }) +
+            renderGeometryGates() +
             renderCollision3DSection() +
             renderPipelineGuideCard(false) +
             renderTemplatesDrawer() +
@@ -1799,7 +2001,7 @@
         panel.innerHTML = '<div class="so-root">' +
           header +
           renderStagePipeline(stages, sel) +
-          (rep._live ? '' : renderCollision3DSection()) +
+          (rep._live ? '' : renderGeometryGates() + renderCollision3DSection()) +
           renderReportMetricsStrip(rep, ctx) +
           renderFindingsSection(rep, groups, sel) +
           (rep._live ? '' : renderTemplatesDrawer()) +
@@ -1942,11 +2144,12 @@
         if (btnWaive && sel && sel.item) {
           btnWaive.addEventListener('click', () => {
             const f = sel.item;
+            const parsedLoc = parseFindingMessageAndLocation(f);
             if (typeof openDesignRulesModal === 'function') {
               openDesignRulesModal('mf_waivers', {
                 prefillWaiver: {
-                  rule_id: f.rule_id || '',
-                  scope: f.net || f.refdes || '*',
+                  rule_id: findingCode(f),
+                  scope: f.net || f.refdes || parsedLoc.fileLoc || '*',
                   reason: '',
                 },
               });

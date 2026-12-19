@@ -8,7 +8,8 @@ from itertools import pairwise
 
 import shapely as sh
 
-from eprjphys.core.net_classification import classify_high_speed_net_name
+from eprjphys.core.layout_limits import LAYOUT_LIMITS
+from eprjphys.core.net_classification import classify_high_speed_net_name, is_unassigned_net_name
 from eprjphys.core.power_components import nets, other, resistor
 
 from .layout_copper import xy
@@ -309,6 +310,9 @@ def _exposed(ctx, part, p):
 def check_thermal_pads(ctx):
     if len(ctx.copper.layers) < 2:
         return
+    by_net = {}
+    islands = {}
+    overlap_area = {}
     for ref, part in ctx.parts.items():
         if part.kind not in ICS | {"active_discrete"}:
             continue
@@ -317,10 +321,18 @@ def check_thermal_pads(ctx):
                 continue
             shape = pad_shape(p)
             total = connected = 0
-            for v, span in ctx.copper.spans[p.net]:
-                point = sh.Point(xy(v))
-                if v.is_tht_pad or p.layer not in span or not shape.covers(point):
+            if p.net not in by_net:
+                rows = [(v, span) for v, span in ctx.copper.spans[p.net] if not v.is_tht_pad]
+                by_net[p.net] = (
+                    rows,
+                    sh.STRtree(sh.points([xy(v) for v, _ in rows]) if rows else []),
+                )
+            rows, tree = by_net[p.net]
+            for pos in sorted(tree.query(shape, predicate="covers")):
+                v, span = rows[pos]
+                if p.layer not in span:
                     continue
+                point = tree.geometries[pos]
                 total += 1
                 # The via's own copper disc, or a round isolated land, does
                 # not constitute a heat-spreading destination.
@@ -330,14 +342,20 @@ def check_thermal_pads(ctx):
                     plane = ctx.copper.plane(p.net, layer)
                     if plane.is_empty:
                         continue
-                    if any(
-                        island.covers(point)
-                        and island.intersection(plane).area
-                        > max(1.0, math.pi * (v.pad_mm / 2) ** 2 * 2)
-                        for island in sh.get_parts(ctx.copper.solid(p.net, layer))
-                    ):
-                        connected += 1
-                        break
+                    key = p.net, layer
+                    if key not in islands:
+                        islands[key] = sh.STRtree(sh.get_parts(ctx.copper.solid(*key)))
+                    parts = islands[key]
+                    threshold = max(1.0, math.pi * (v.pad_mm / 2) ** 2 * 2)
+                    for hit in sorted(parts.query(point, predicate="covered_by")):
+                        if (key, hit) not in overlap_area:
+                            overlap_area[key, hit] = parts.geometries[hit].intersection(plane).area
+                        if overlap_area[key, hit] > threshold:
+                            connected += 1
+                            break
+                    else:
+                        continue
+                    break
             ctx.audit.record(
                 "LAY_THERMAL_VIAS",
                 connected,
@@ -425,3 +443,309 @@ def check_sensitive(ctx):
                     device_layer=level,
                     crossing=dist < 1e-9,
                 )
+
+
+def _bbox_overlaps(
+    a: tuple[float, float, float, float], b: tuple[float, float, float, float]
+) -> bool:
+    return a[0] <= b[2] and a[2] >= b[0] and a[1] <= b[3] and a[3] >= b[1]
+
+
+def _ring_bbox(pts) -> tuple[float, float, float, float] | None:
+    if not pts:
+        return None
+    xs = [float(p[0]) for p in pts]
+    ys = [float(p[1]) for p in pts]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _polygon_from_copper(poly):
+    if len(poly.exterior_mm) < 3:
+        return None
+    holes = [h for h in poly.holes_mm if len(h) >= 3]
+    geom = sh.Polygon(poly.exterior_mm, holes)
+    if not geom.is_valid:
+        geom = geom.buffer(0)
+    return None if geom.is_empty else geom
+
+
+def _max_inscribed_width(poly, upper_mm: float) -> float:
+    """Binary-search the maximum inscribed circle diameter of *poly* up to *upper_mm*."""
+    lo, hi = 0.0, max(0.0, float(upper_mm))
+    for _ in range(10):
+        mid = 0.5 * (lo + hi)
+        if poly.buffer(-0.5 * mid).is_empty:
+            hi = mid
+        else:
+            lo = mid
+    return round(lo, 6)
+
+
+def _mrr_long_side(poly) -> float:
+    mrr = poly.minimum_rotated_rectangle
+    if mrr.geom_type != "Polygon":
+        return float(mrr.length)
+    coords = list(mrr.exterior.coords)
+    if len(coords) < 4:
+        return 0.0
+    e1 = math.hypot(coords[1][0] - coords[0][0], coords[1][1] - coords[0][1])
+    e2 = math.hypot(coords[2][0] - coords[1][0], coords[2][1] - coords[1][1])
+    return max(e1, e2)
+
+
+def _next_adjacent_layer(layers: list[str], level: str) -> str | None:
+    if len(layers) < 2 or level not in layers:
+        return None
+    idx = layers.index(level)
+    if idx == 0:
+        return layers[1]
+    if idx == len(layers) - 1:
+        return layers[-2]
+    return layers[idx + 1]
+
+
+def check_crystal_keepout(ctx):
+    """Check crystal body keepout: no internal vias, next-layer voiding, no thin internal pours."""
+    layers = list(ctx.copper.layers)
+    layer_idx = {name: i for i, name in enumerate(layers)}
+    via_limit = LAYOUT_LIMITS["LAY_CRYSTAL_VIA"]
+    void_limit = LAYOUT_LIMITS["LAY_CRYSTAL_NEXT_LAYER_VOID"]
+    thin_limit = LAYOUT_LIMITS["LAY_CRYSTAL_THIN_POUR"]
+
+    for ref, part in sorted(ctx.parts.items()):
+        if part.placement and part.placement.dnp:
+            continue
+        if _sensitive(ctx, part) != "crystal":
+            continue
+        pads = ctx.pad_map[ref]
+        level = ctx.layer(ref)
+        if not pads or level not in layer_idx:
+            continue
+        region = ctx.hull(ref)
+        if region.is_empty or region.area <= 1e-6:
+            continue
+        rbounds = region.bounds
+        next_layer = _next_adjacent_layer(layers, level)
+        level_i = layer_idx[level]
+        next_i = layer_idx[next_layer] if next_layer is not None else None
+
+        # 1) No vias inside crystal footprint projection
+        if via_limit.enabled:
+            bad_vias = []
+            for v in ctx.board.vias:
+                if getattr(v, "is_tht_pad", False):
+                    continue
+                if not (rbounds[0] <= v.x_mm <= rbounds[2] and rbounds[1] <= v.y_mm <= rbounds[3]):
+                    continue
+                if v.start_layer in layer_idx and v.end_layer in layer_idx:
+                    lo_i, hi_i = sorted((layer_idx[v.start_layer], layer_idx[v.end_layer]))
+                    hits_level = lo_i <= level_i <= hi_i
+                    hits_next = next_i is not None and lo_i <= next_i <= hi_i
+                    if not (hits_level or hits_next):
+                        continue
+                if region.covers(sh.Point(v.x_mm, v.y_mm)):
+                    bad_vias.append(v)
+            bad_vias.sort(key=lambda v: (v.x_mm, v.y_mm, v.net))
+            if bad_vias:
+                first_via = bad_vias[0]
+                ctx.audit.record(
+                    "LAY_CRYSTAL_VIA",
+                    len(bad_vias),
+                    pad=pads[0],
+                    net=first_via.net or pads[0].net,
+                    layer=level,
+                    loc=(first_via.x_mm, first_via.y_mm),
+                    device_layer=level,
+                    via_count=len(bad_vias),
+                    via_nets=sorted({v.net for v in bad_vias if v.net}),
+                )
+            else:
+                ctx.audit.record(
+                    "LAY_CRYSTAL_VIA",
+                    0,
+                    pad=pads[0],
+                    layer=level,
+                    device_layer=level,
+                    via_count=0,
+                    via_nets=[],
+                )
+
+        # 2) Next adjacent layer must be voided under the crystal projection
+        if void_limit.enabled and next_layer is not None:
+            cand_nets: set[str] = set()
+            unassigned_geoms = []
+            for poly in ctx.board.polygons:
+                if poly.layer != next_layer:
+                    continue
+                pb = _ring_bbox(poly.exterior_mm)
+                if pb is None or not _bbox_overlaps(rbounds, pb):
+                    continue
+                if is_unassigned_net_name(poly.net):
+                    geom = _polygon_from_copper(poly)
+                    if geom is not None:
+                        unassigned_geoms.append(geom)
+                else:
+                    cand_nets.add(poly.net)
+            for tr in ctx.board.traces:
+                if tr.layer != next_layer or tr.width_mm <= 0:
+                    continue
+                hw = 0.5 * float(tr.width_mm)
+                tb = (
+                    min(tr.start_mm[0], tr.end_mm[0]) - hw,
+                    min(tr.start_mm[1], tr.end_mm[1]) - hw,
+                    max(tr.start_mm[0], tr.end_mm[0]) + hw,
+                    max(tr.start_mm[1], tr.end_mm[1]) + hw,
+                )
+                if not _bbox_overlaps(rbounds, tb):
+                    continue
+                if is_unassigned_net_name(tr.net):
+                    seg = sh.LineString([tr.start_mm, tr.end_mm])
+                    tr_geom = (
+                        seg.buffer(hw) if seg.length > 0 else sh.Point(tr.start_mm).buffer(hw)
+                    )
+                    unassigned_geoms.append(tr_geom)
+                else:
+                    cand_nets.add(tr.net)
+            for p in ctx.board.pads:
+                if p.layer != next_layer and not p.drill_mm:
+                    continue
+                if p.refdes == ref:
+                    continue
+                hw = 0.5 * max(float(p.width_mm), float(p.drill_mm), 0.05)
+                hh = 0.5 * max(float(p.height_mm), float(p.drill_mm), 0.05)
+                pb = (p.x_mm - hw, p.y_mm - hh, p.x_mm + hw, p.y_mm + hh)
+                if _bbox_overlaps(rbounds, pb) and not is_unassigned_net_name(p.net):
+                    cand_nets.add(p.net)
+
+            overlaps: list[tuple[float, str, object]] = []
+            for net in sorted(cand_nets):
+                metal = ctx.copper.solid(net, next_layer)
+                if metal.is_empty:
+                    continue
+                inter = region.intersection(metal)
+                if not inter.is_empty and inter.area > 1e-6:
+                    overlaps.append((float(inter.area), net, inter))
+            if unassigned_geoms:
+                u_inter = region.intersection(sh.union_all(unassigned_geoms))
+                if not u_inter.is_empty and u_inter.area > 1e-6:
+                    overlaps.append((float(u_inter.area), "", u_inter))
+
+            total_area = (
+                float(sh.union_all([g for _, _, g in overlaps]).area) if overlaps else 0.0
+            )
+            if total_area > 1e-3:
+                overlaps.sort(key=lambda item: (-item[0], item[1]))
+                _, primary_net, primary_geom = overlaps[0]
+                rep = primary_geom.representative_point()
+                ctx.audit.record(
+                    "LAY_CRYSTAL_NEXT_LAYER_VOID",
+                    total_area,
+                    pad=pads[0],
+                    net=primary_net or pads[0].net,
+                    layer=next_layer,
+                    loc=(float(rep.x), float(rep.y)),
+                    device_layer=level,
+                    next_layer=next_layer,
+                    overlap_area_mm2=round(total_area, 6),
+                    overlap_ratio=round(min(1.0, total_area / region.area), 4),
+                    overlap_nets=[n for _, n, _ in overlaps if n],
+                )
+            else:
+                ctx.audit.record(
+                    "LAY_CRYSTAL_NEXT_LAYER_VOID",
+                    0.0,
+                    pad=pads[0],
+                    layer=next_layer,
+                    device_layer=level,
+                    next_layer=next_layer,
+                    overlap_area_mm2=0.0,
+                    overlap_ratio=0.0,
+                    overlap_nets=[],
+                )
+
+        # 3) No thin copper pour strips/slivers inside crystal body on its own layer
+        if thin_limit.enabled and thin_limit.value > 0.0:
+            threshold = float(thin_limit.value)
+            pour_nets: set[str] = set()
+            unassigned_pours = []
+            for poly in ctx.board.polygons:
+                if poly.layer != level:
+                    continue
+                pb = _ring_bbox(poly.exterior_mm)
+                if pb is None or not _bbox_overlaps(rbounds, pb):
+                    continue
+                if is_unassigned_net_name(poly.net):
+                    geom = _polygon_from_copper(poly)
+                    if geom is not None:
+                        unassigned_pours.append(geom)
+                else:
+                    pour_nets.add(poly.net)
+
+            own_pads = sh.unary_union([pad_shape(p) for p in pads])
+            interior = region.difference(own_pads)
+            thin_hits: list[tuple[float, float, str, tuple[float, float]]] = []
+
+            if not interior.is_empty:
+                pour_sources: list[tuple[str, object]] = []
+                for net in sorted(pour_nets):
+                    plane = ctx.copper.plane(net, level)
+                    if not plane.is_empty:
+                        pour_sources.append((net, plane))
+                if unassigned_pours:
+                    pour_sources.append(("", sh.union_all(unassigned_pours)))
+
+                half_t = 0.5 * threshold
+                min_sliver_len = max(threshold, 0.3)
+                for net, pour_geom in pour_sources:
+                    clipped = pour_geom.intersection(interior)
+                    if clipped.is_empty:
+                        continue
+                    for piece in sh.get_parts(clipped):
+                        if piece.geom_type != "Polygon" or piece.area <= 0.005:
+                            continue
+                        eroded = piece.buffer(-half_t)
+                        if eroded.is_empty:
+                            width_mm = _max_inscribed_width(piece, threshold)
+                            if width_mm < threshold - 1e-6:
+                                rep = piece.representative_point()
+                                thin_hits.append(
+                                    (width_mm, float(piece.area), net, (float(rep.x), float(rep.y)))
+                                )
+                        else:
+                            opened = eroded.buffer(half_t)
+                            sliver = piece.difference(opened)
+                            for part_s in sh.get_parts(sliver):
+                                if part_s.geom_type != "Polygon" or part_s.area <= 0.01:
+                                    continue
+                                if _mrr_long_side(part_s) < min_sliver_len:
+                                    continue
+                                width_mm = _max_inscribed_width(part_s, threshold)
+                                if width_mm < threshold - 1e-6:
+                                    rep = part_s.representative_point()
+                                    thin_hits.append(
+                                        (
+                                            width_mm,
+                                            float(part_s.area),
+                                            net,
+                                            (float(rep.x), float(rep.y)),
+                                        )
+                                    )
+
+            if thin_hits:
+                thin_hits.sort(
+                    key=lambda item: (item[0], -item[1], item[2], item[3][0], item[3][1])
+                )
+                worst_w, worst_area, worst_net, worst_loc = thin_hits[0]
+                ctx.audit.record(
+                    "LAY_CRYSTAL_THIN_POUR",
+                    worst_w,
+                    pad=pads[0],
+                    net=worst_net or pads[0].net,
+                    layer=level,
+                    loc=worst_loc,
+                    device_layer=level,
+                    pour_area_mm2=round(worst_area, 6),
+                    thin_pour_count=len(thin_hits),
+                )
+            else:
+                ctx.audit.checked["LAY_CRYSTAL_THIN_POUR"] += 1

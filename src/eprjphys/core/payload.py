@@ -165,7 +165,8 @@ def _replacement_prefixes(base: Path | None = None) -> list[tuple[str, str]]:
     seen: set[str] = set()
     pairs: list[tuple[str, str]] = []
     for p, token in candidates:
-        for variant in (str(p), p.as_posix()):
+        # OSError formats a filename using repr(), doubling Windows separators.
+        for variant in (str(p), p.as_posix(), str(p).replace("\\", "\\\\")):
             clean = variant.rstrip("\\/")
             if not clean or clean in seen:
                 continue
@@ -200,7 +201,7 @@ def sanitize_error_text(
     # Normalize slashes right after sanitized tokens (`<temp>\foo\bar` -> `<temp>/foo/bar`).
     text = re.sub(
         r"(<(?:cwd|temp|home)>)([^\s'\"`<>|,;:\)\]]*)",
-        lambda m: m.group(1) + m.group(2).replace("\\", "/"),
+        lambda m: m.group(1) + re.sub(r"[\\/]+", "/", m.group(2)),
         text,
     )
     text = _TMP_INVOKE_JS_RE.sub("lceda_invoke_<tmp>.js", text)

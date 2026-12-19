@@ -144,11 +144,63 @@ def test_builtin_sample_and_cold_reference(bridge):
     assert p["current_source"] == "intent" and p["current_state"] == "trial"
     assert p["operating_current_a"] == pytest.approx(0.5)
     normalized = bridge("analyze", dict(params, analysis_mode="normalized"))["summary"]
-    assert normalized["precheck"]["excitation_a"] == 1.0
-    assert normalized["precheck"]["max_drop_mv_per_a"] == pytest.approx(
-        p["max_drop_mv_per_a"], rel=1e-6
-    )
-    assert bridge("analyze", params)["summary"]["current_a"] == 0.5
+    uncoupled = bridge("analyze", params)["summary"]
+    assert uncoupled["current_a"] == 0.5
+    unit_thermal = bridge("analyze", dict(params, analysis_mode="normalized", coupled=True))[
+        "summary"
+    ]
+    # Shared thermal maps cover the whole board. Standalone DC crops to the net.
+    # Match the physical lattice when testing 1 A vs 0.5 A cold linearity.
+    for unit, trial in ((normalized, uncoupled), (unit_thermal, operating)):
+        u, t = unit["precheck"], trial["precheck"]
+        assert u["excitation_a"] == 1.0 and t["excitation_a"] == pytest.approx(0.5)
+        for key in ("dx_mm", "dy_mm", "grid_lower_mm", "active_cells"):
+            assert u[key] == t[key]
+        assert u["max_drop_mv_per_a"] == pytest.approx(t["max_drop_mv_per_a"], rel=1e-6)
+    assert unit_thermal["precheck"]["thermal_basis"] == "unit_current_trial"
+    assert normalized["precheck"]["grid_lower_mm"] != p["grid_lower_mm"]
+    assert normalized["precheck"]["active_cells"] != p["active_cells"]
+
+
+def test_cold_reference_can_be_reproduced_across_crops_on_a_shared_grid():
+    import math
+
+    from eprjphys.core.dc_precheck import dc_reference
+    from eprjphys.pipeline import load_board
+    from eprjphys.solvers.dc_ir_25d import solve_dc_ir_from_board
+
+    board = load_board(demo_board_path())
+    dx = 0.5
+
+    def solve(amps, bounds):
+        return dc_reference(
+            solve_dc_ir_from_board(
+                board,
+                "3V3",
+                source_refs=["LDO1"],
+                sink_refs=["U1"],
+                dx_mm=dx,
+                dy_mm=dx,
+                temp_c=25,
+                total_current_a=amps,
+                bounds_mm=bounds,
+                ignore_disconnected_sinks=True,
+            )
+        )
+
+    cropped = solve(1, None)
+    full = board.bounding_box_mm()
+    unaligned = solve(0.5, full)
+    # Enlarge to cover the full board and retain the crop's sampling positions.
+    aligned = tuple(
+        x + math.floor((low - x) / dx) * dx
+        for x, low in zip(cropped["grid_lower_mm"], full[:2], strict=True)
+    ) + tuple(full[2:])
+    grown = solve(0.5, aligned)
+    assert cropped["active_cells"] == grown["active_cells"] != unaligned["active_cells"]
+    assert cropped["grid_lower_mm"] != grown["grid_lower_mm"]
+    assert cropped["max_drop_mv_per_a"] == pytest.approx(grown["max_drop_mv_per_a"], rel=1e-6)
+    assert cropped["max_drop_mv_per_a"] != pytest.approx(unaligned["max_drop_mv_per_a"], rel=1e-6)
 
 
 def test_intent_save_does_not_bulk_confirm(bridge, tmp_path):

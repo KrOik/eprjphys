@@ -5,6 +5,7 @@ var edaEsbuildExportName = (() => {
   const OFFICIAL_RELEASE_KEY_ID = '0de81f3d7120800d';
   const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:49620';
   const BRIDGE_URL_STORAGE_KEY = 'eprjphys_bridge_url';
+  const BRIDGE_URL_REMEMBER_REMOTE_KEY = 'eprjphys_bridge_url_remember_remote';
   const LOCALHOST_URL_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/i;
   const BUILD_STAMP_TOKEN = '__EPRJPHYS_BUILD_STAMP__';
   const BUILD_STAMP =
@@ -73,8 +74,19 @@ var edaEsbuildExportName = (() => {
           return valid;
         }
         if (saved) {
+          const remembered = String(
+            window.localStorage.getItem(BRIDGE_URL_REMEMBER_REMOTE_KEY) || '',
+          )
+            .trim()
+            .replace(/\/+$/, '');
+          const validRemembered = remembered ? validateEngineEndpointUrl(remembered) : null;
+          if (valid && validRemembered && valid === validRemembered) {
+            // Preserve explicitly remembered remote panel endpoint while keeping host heartbeat loopback-only.
+            return DEFAULT_BRIDGE_URL;
+          }
           // Never silently restore non-loopback endpoints from previous sessions.
           window.localStorage.removeItem(BRIDGE_URL_STORAGE_KEY);
+          window.localStorage.removeItem(BRIDGE_URL_REMEMBER_REMOTE_KEY);
         }
       }
     } catch (_e) {
@@ -302,7 +314,7 @@ var edaEsbuildExportName = (() => {
   }
 
   async function sendBridgeHeartbeat(baseUrl) {
-    const origin = validateLoopbackOtaOrigin(baseUrl || DEFAULT_BRIDGE_URL);
+    const origin = validateLoopbackOtaOrigin(baseUrl || getSavedBridgeUrl());
     const { ident, headers } = await buildIdentityHeaders();
     const payload = packJsonEnvelope('eprjphysHelloJson', {
       clientId: ident.clientId,
@@ -379,121 +391,9 @@ var edaEsbuildExportName = (() => {
     panelOpenedOnce = true;
   }
 
-  async function eprjphysEngineVitals() {
-    const baseUrl = getSavedBridgeUrl();
-    const url = baseUrl + '/health';
-    try {
-      if (
-        typeof eda === 'undefined' ||
-        !eda.sys_ClientUrl ||
-        typeof eda.sys_ClientUrl.request !== 'function'
-      ) {
-        throw new Error('缺少 eda.sys_ClientUrl.request API');
-      }
-      const { ident, headers } = await buildIdentityHeaders();
-      const resp = await eda.sys_ClientUrl.request(url, 'GET', undefined, { headers });
-      const rawData = await parseResponseJson(resp);
-      const data = unpackJsonEnvelope(rawData, 'eprjphysHealthJson', 'eprjphysResultJson');
-      const httpBad =
-        resp &&
-        ((typeof resp.ok === 'boolean' && !resp.ok) ||
-          (typeof resp.status === 'number' && resp.status >= 400));
-      if (httpBad || !data || data.ok !== true) {
-        const msg =
-          (data && (data.user_message || data.error)) ||
-          'HTTP ' + ((resp && resp.status) || 'Error');
-        const hints =
-          data && Array.isArray(data.hints) && data.hints.length > 0
-            ? '\n\n建议操作:\n' + data.hints.map((h, i) => i + 1 + '. ' + h).join('\n')
-            : '';
-        throw new Error(msg + hints);
-      }
-      const stack = Array.isArray(data.solver_stack)
-        ? data.solver_stack.join(', ')
-        : data.solver_stack && typeof data.solver_stack === 'object'
-          ? Object.entries(data.solver_stack)
-              .map(([k, v]) => k + ':' + v)
-              .join(', ')
-          : String(data.solver_stack || 'ready');
-      const serverStamp = data.build_stamp || 'unknown';
-      const serverTrust = data.build_trust && typeof data.build_trust === 'object' ? data.build_trust : null;
-      const serverVerified = Boolean(
-        serverTrust && serverTrust.verified === true && serverTrust.is_dev === false && data.is_dev === false,
-      );
-      const serverVerRaw = data.version || EFFECTIVE_VERSION;
-      const serverVer = serverVerified
-        ? serverVerRaw
-        : serverVerRaw.indexOf('-dev') >= 0
-          ? serverVerRaw
-          : serverVerRaw + '-dev';
-      const serverTag = serverVerified ? '[官方签名]' : '[开发构建 -dev]';
-      const extTag = IS_DEV_BUILD ? '[开发构建 -dev]' : '[官方签名]';
-      const cachedBoards = data.cached_boards != null ? data.cached_boards : 0;
-      const cachedAnalyses = data.cached_analyses != null ? data.cached_analyses : 0;
-      const msg =
-        '已连接 EprjPhys 求解器引擎 (' + baseUrl + ')\n' +
-        '引擎版本: ' + serverVer + ' ' + serverTag + ' (build: ' + serverStamp + ')\n' +
-        '扩展版本: ' + EFFECTIVE_VERSION + ' ' + extTag + ' (build: ' + ident.buildStamp + ' | clientId: ' + ident.clientId + ')\n' +
-        '当前文档 UUID: ' + (ident.documentUuid || '未打开 PCB') + '\n' +
-        '计算组件: ' + stack + '\n' +
-        '已缓存工程: ' + cachedBoards + ' 个 | 已缓存结果: ' + cachedAnalyses + ' 条';
-      showToast(
-        'EprjPhys 求解器引擎连接成功 (v' + serverVer + ')',
-        'success',
-      );
-      showInfo(msg, 'EprjPhys 求解器引擎状态');
-    } catch (err) {
-      const rawDetail = String((err && err.message) || err || '未知错误');
-      const truncatedDetail =
-        rawDetail.length > 220
-          ? rawDetail.slice(0, 220).trimEnd() + '…（已截断，原长 ' + rawDetail.length + ' 字符）'
-          : rawDetail;
-      const isTech =
-        /\b(?:Type|Reference|Syntax|Range|URI|Internal)Error\b|cannot read propert|is not a function|failed to fetch|econnrefused/i.test(
-          rawDetail.slice(0, 512),
-        ) || !/[\u4e00-\u9fff]/.test(rawDetail.slice(0, 512));
-      const summaryReason = isTech
-        ? '求解器引擎服务尚未启动、端口不可达，或尚未开启「外部交互权限」。'
-        : truncatedDetail;
-      const hint =
-        '未能连接 EprjPhys 求解器引擎 (' + baseUrl + ')。\n\n' +
-        '原因: ' + summaryReason + '\n\n' +
-        '排查步骤:\n' +
-        '1. 打开插件面板，在「设置 → 求解器引擎端口」中核对地址并启动服务。\n' +
-        '2. 在 EDA 专业版「设置 → 扩展管理器」中，为 EprjPhys 开启「外部交互权限」（用于访问求解器引擎端口与读取当前 PCB）。' +
-        (isTech ? '\n\n技术摘要: ' + truncatedDetail : '');
-      showToast('未能连接 EprjPhys 求解器引擎，请在插件面板中检查求解器引擎端口', 'error');
-      showInfo(hint, 'EprjPhys 求解器引擎未连接');
-    }
-  }
-
-  function eprjphysKitAbout() {
-    const buildTag = IS_DEV_BUILD
-      ? '[开发构建 · 未通过发布签名校验]'
-      : '[官方签名发布 · ' + ATTESTATION_FP + ']';
-    const content =
-      'EprjPhys v' + EFFECTIVE_VERSION + ' ' + buildTag + ' (build: ' + BUILD_STAMP + ')\n' +
-      '协议: GNU AGPL-3.0-only (本地确定性求解，支持本机与远程求解器引擎)\n\n' +
-      '核心能力:\n' +
-      '• 2.5D 多层电源铜皮直流压降 (DC IR-Drop)、Power+GND 回路压降、安全载流包络与热点 ROI 局部加密\n' +
-      '• 2.5D 各向异性电-热耦合 (ρ(T) 温漂、器件发热功耗与全板多电源轨一键体检)\n' +
-      '• GND 地回流与噪声扫描、高速信号跨分割/阻抗/去耦 PDN 目标阻抗预检与增量试算\n' +
-      '• 板级拓扑与器件识别（电源树 / 数据流 / 时钟视图）、布局隐患体检与联合补强修复\n' +
-      '• 丝印标识与常用符号工作台、滤波计算与端口 ESD 防护设计工作台\n' +
-      '• 虚拟试算 (What-If) → 原生 DRC 门控补孔/加宽 → 自动复检对比 → 离线 HTML 报告闭环\n' +
-      '• 硬件快照版本管理、可视化 Diff、质量趋势追踪与 CI 签核门禁\n' +
-      '• 仅限回环地址的 OTA 任务模块热更新与回滚机制\n\n' +
-      '建模边界声明:\n' +
-      '本工具为确定性板级预检/筛查引擎（稳态直流 + 准静态回流几何/二维截面场 + 2.5D 自然对流/线性辐射热模型），' +
-      '不包含全波三维电磁场或三维流体 CFD，不替代商业签核仿真。';
-    showInfo(content, '关于 EprjPhys');
-  }
-
   return {
     activate,
     eprjphysWorkbenchReveal,
-    eprjphysEngineVitals,
-    eprjphysKitAbout,
     getBuildInfo,
     getClientIdentity,
     sendBridgeHeartbeat,

@@ -61,17 +61,22 @@ const StitchCanvas = (() => {
     return result;
   }
   function draw(canvas,report,m,project,plan,alpha=1,dpr=1) {
-    const {image,token} = decode(m), ctx = canvas.getContext('2d');
-    const [ox,oy] = m.origin_mm;
-    const [left,bottom] = project(ox,oy);
-    const [right,top] = project(ox+m.nx*m.dx_mm,oy+m.ny*m.dx_mm);
-    const scale = Math.abs((right-left)/(m.nx*m.dx_mm));
+    const ctx = canvas.getContext('2d');
+    const styles = getComputedStyle(document.documentElement);
+    const token = key => styles.getPropertyValue('--'+key).trim();
+    const scale = Math.abs(project(1,0)[0]-project(0,0)[0]);
     ctx.save();
     ctx.setTransform(dpr,0,0,dpr,0,0);
-    ctx.imageSmoothingEnabled = false;
-    ctx.globalAlpha = alpha;
-    ctx.drawImage(image,left,top,right-left,bottom-top);
-    ctx.globalAlpha = 1;
+    if (m) {
+      const {image} = decode(m);
+      const [ox,oy] = m.origin_mm;
+      const [left,bottom] = project(ox,oy);
+      const [right,top] = project(ox+m.nx*m.dx_mm,oy+m.ny*m.dx_mm);
+      ctx.imageSmoothingEnabled = false;
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(image,left,top,right-left,bottom-top);
+      ctx.globalAlpha = 1;
+    }
     function ring(x,y,r,color,width) {
       ctx.strokeStyle = token(color);
       ctx.lineWidth = width;
@@ -79,10 +84,10 @@ const StitchCanvas = (() => {
       ctx.arc(...project(x,y),Math.max(2,r*scale),0,2*Math.PI);
       ctx.stroke();
     }
-    for (const [n,x,y,d] of report.holes || []) {
+    for (const [n,x,y,d] of (m && report.holes) || []) {
       if (n===m.net) ring(x,y,d/2,'pcb-layer-multi',1.5);
     }
-    for (const t of report.targets) {
+    for (const t of (m && report.targets) || []) {
       if (t.ends.some(e=>!e.served && (!e.ref_layer ||
            (e.ref_layer===m.layer && e.ground_net===m.net)))) {
         ring(t.x_mm,t.y_mm,.58,'pcb-layer-outline',2.5);

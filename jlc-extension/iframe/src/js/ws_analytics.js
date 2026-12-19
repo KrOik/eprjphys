@@ -393,6 +393,7 @@
         AppStore.select({
           ws: 'analytics',
           kind: 'metric',
+          automatic: true,
           id: firstKey,
           label: meta.label,
         });
@@ -691,6 +692,7 @@
 
         const entries = normalizeLedgerRevisions();
         if (entries.length === 0) {
+          if (panel.querySelector('#btnWsaGoSignoff')) return;
           panel.innerHTML = EDS.EmptyState({
             title: '暂无历史趋势数据',
             description: '运行签核后，历史指标将自动记录并在此绘制跨版本趋势。',
@@ -698,7 +700,12 @@
               '<button type="button" class="btn" id="btnWsaRefreshEmpty">刷新</button>',
           });
           const b1 = panel.querySelector('#btnWsaGoSignoff');
-          if (b1) b1.addEventListener('click', () => Router.navigate('signoff'));
+          if (b1) {
+            b1.addEventListener('click', () => {
+              if (typeof hideBanner === 'function') hideBanner();
+              Router.navigate('signoff');
+            });
+          }
           const b2 = panel.querySelector('#btnWsaRefreshEmpty');
           if (b2) b2.addEventListener('click', () => vcsRefreshAll({ silent: false }));
           return;
@@ -758,7 +765,10 @@
                 width: 380,
                 height: 122,
               }), 380);
-              return '<div class="wsa-chart-wrap' + (isSel ? ' selected' : '') + '" data-metric-key="' + escapeHtml(k) + '" tabindex="0" role="button">' +
+              const single = pts.length === 1
+                ? ' data-single-value="' + escapeHtml(formatValueWithUnit(pts[0].value, meta)) + '"'
+                : '';
+              return '<div class="wsa-chart-wrap' + (isSel ? ' selected' : '') + '" data-metric-key="' + escapeHtml(k) + '"' + single + ' tabindex="0" role="button">' +
                 chartHtml +
                 '<div class="wsa-chart-foot">' +
                   '<span class="wsa-polarity-tag' + (pol.isNeutral ? ' is-neutral' : '') + '">' + escapeHtml(pol.label) + '</span>' +

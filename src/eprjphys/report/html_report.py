@@ -1578,26 +1578,47 @@ def write_interactive_html_report(data: HtmlReportData, out_path: Path) -> Path:
     return out_path
 
 
-def encode_stitch_maps(audit, fields):
+def encode_stitch_maps(audit, fields, *, store=None):
     """Little-endian uint16 centi-mm. Reserve three codes for non-numeric states."""
     from base64 import b64encode
 
+    from eprjphys.solvers.progressive_hooks import check_solver_cancelled
+
     grid = audit.scene.grid
     maps = []
+
     def encode(key, kind, values, target, blocked=None):
-        raw = np.rint(np.clip(values*100,0,65532)).astype("<u2")
+        check_solver_cancelled()
+        raw = np.rint(np.clip(values * 100, 0, 65532)).astype("<u2")
         raw[~np.isfinite(values)] = 65534
         raw[~audit.scene.mask(key)] = 65535
         if blocked is not None:
             raw[blocked] = 65533
-        maps.append(dict(kind=kind,net=key[0],layer=key[1],nx=grid.shape[1],ny=grid.shape[0],
-                         dx_mm=grid.pixel_mm,origin_mm=[grid.x_min_mm,grid.y_min_mm],
-                         target_mm=target,encoding="u16le_centi_mm",
-                         data=b64encode(raw.tobytes()).decode("ascii")))
-    for key,values in audit.fields.items():
-        encode(key,"return_distance_mm",values,audit.target_distance_mm)
+        maps.append(
+            dict(
+                kind=kind,
+                net=key[0],
+                layer=key[1],
+                nx=grid.shape[1],
+                ny=grid.shape[0],
+                dx_mm=grid.pixel_mm,
+                origin_mm=[grid.x_min_mm, grid.y_min_mm],
+                target_mm=target,
+                encoding="u16le_centi_mm",
+                **(
+                    store(raw.tobytes())
+                    if store
+                    else {"data": b64encode(raw.tobytes()).decode("ascii")}
+                ),
+            )
+        )
+
+    for key, values in audit.fields.items():
+        encode(key, "return_distance_mm", values, audit.target_distance_mm)
     for f in fields:
-        encode((f.net,f.layer),"pour_stitch_distance_mm",f.dist_map_mm,f.target_mm,f.unstitchable)
+        encode(
+            (f.net, f.layer), "pour_stitch_distance_mm", f.dist_map_mm, f.target_mm, f.unstitchable
+        )
     return maps
 
 

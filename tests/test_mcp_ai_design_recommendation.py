@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -31,9 +32,98 @@ ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills" / "eprjphys"
 
 
+DEMO_WORKFLOW_FIXTURES = {
+    "pcb-queries": {
+        "view": "pads",
+        "refs": ["C18"],
+        "pad_names": ["U1.35", "U1.36"],
+        "columns": ["pad", "net", "status"],
+    },
+    "pad-measurements": {
+        "moves": [{"refdes": "C18", "rotate_deg": 90}],
+        "pairs": [
+            {"from_pad": "C18.2", "to_pad": "U1.36"},
+            {"from_pad": "C18.1", "to_pad": "U1.35"},
+        ],
+    },
+    "fixed-port-dc": {
+        "sources": ["C18.2"],
+        "sinks": [{"pad": "U1.36", "current_a": 0.01}],
+        "dx_mm": 0.2,
+        "check_dx_mm": 0.1,
+    },
+    "dc-ir-drop": {
+        "board_ref": "<board_ref>",
+        "net": "3V3",
+        "dx_mm": 0.5,
+        "skip_return_path": True,
+        "top_n": 10,
+    },
+    "decoupling-mlcc": {
+        "board_ref": "<board_ref>",
+        "config": {
+            "net": "3V3",
+            "dx_mm": 0.5,
+            "joint_synthesis": {
+                "budget": {"M": 1},
+                "candidates": {
+                    "mlcc": [
+                        {"refdes": "C16", "mpn": "C1005X5R1V155K050BC"},
+                        {"refdes": "C18", "mpn": "C1005X5R1V155K050BC"},
+                        {"refdes": "C19", "mpn": "C1005X5R1V155K050BC"},
+                        {"refdes": "C20", "mpn": "C1005X5R1V155K050BC"},
+                        {"refdes": "C21", "mpn": "C1005X5R1V155K050BC"},
+                        {"refdes": "C22", "mpn": "C1005X5R1V155K050BC"},
+                    ]
+                },
+                "pdn": {"band_hz": [100000, 30000000]},
+                "weights": {"dc": 0, "pdn": 1, "antiresonance": 0},
+                "include_singleton_summary": True,
+            },
+        },
+    },
+    "post-edit-review": {
+        "before_board_path": "before.epro2",
+        "after_board_path": "after.epro2",
+        "net": "3V3",
+        "current_a": 0.5,
+        "dx_mm": 0.5,
+        "expected_whatif_ref": "<result_ref>",
+    },
+    "joint-budget": {
+        "board_ref": "<board_ref>",
+        "config": {
+            "net": "3V3",
+            "dx_mm": 0.5,
+            "joint_synthesis": {
+                "budget": {"W": 2},
+                "candidates": {
+                    "widths": [
+                        {"trace_index": 201, "target_width_mm": 1.143},
+                        {"trace_index": 172, "target_width_mm": 1.143},
+                    ]
+                },
+                "targets": {"drop_mv": 8.5},
+                "include_singleton_summary": True,
+            },
+        },
+    },
+    "ground-return": {
+        "board_ref": "<board_ref>",
+        "config": {
+            "gnd_net": "GND",
+            "frequency_hz": 10000000,
+            "dx_mm": 0.5,
+            "reference_point": {"layer": "Top Layer", "x_mm": 6.975, "y_mm": 14.63},
+            "aggressors": [{"port_id": "a", "layer": "Top Layer", "x_mm": 29.78, "y_mm": 14.966}],
+            "victims": [{"port_id": "v", "layer": "Bottom Layer", "x_mm": 17.018, "y_mm": 8.561}],
+        },
+    },
+}
+
+
 def workflow_example(name):
-    text = (SKILL / "workflows" / f"{name}.md").read_text(encoding="utf-8")
-    return json.loads(re.search(r"```json\s+(.+?)```", text, re.S).group(1))
+    return copy.deepcopy(DEMO_WORKFLOW_FIXTURES[name])
 
 
 @pytest.fixture(autouse=True)
@@ -193,7 +283,17 @@ def mlcc(**options):
 
 def test_joint_mcp_discovery_and_large_response_keeps_decision_and_evidence():
     schema = {t["name"]: t["inputSchema"] for t in rpc("tools/list")["tools"]}
-    assert len(schema) == 53
+    assert len(schema) == 75
+    assert {
+        "eprjphys_workbench_mirror",
+        "eprjphys_gate_findings",
+        "eprjphys_workbench_savepoint",
+        "eprjphys_signal_tradeoff",
+        "eprjphys_signal_exposure",
+        "eprjphys_board_hazards",
+    } <= schema.keys()
+    for key in ("eprjphys_board_neighborhood", "eprjphys_power_resistance"):
+        assert {"required": ["board_ref"]} in schema[key]["anyOf"]
     assert {"required": ["board_ref"]} in schema["eprjphys_remedy_whatif"]["anyOf"]
     for tool in ("eprjphys_power_viastudy", "eprjphys_signal_loopstudy"):
         props = schema[tool]["properties"]
@@ -350,6 +450,7 @@ def test_saved_revisions_compare_prediction_only_at_matching_conditions(tmp_path
     trial = call(
         "remedy_whatif",
         board_path=str(before),
+        response_detail="full",
         candidate_patches=[
             {"trace_index": 0, "target_width_mm": 1.524},
         ],
@@ -359,8 +460,31 @@ def test_saved_revisions_compare_prediction_only_at_matching_conditions(tmp_path
     ref = trial["result_ref"]
     expected = trial["delta"]["max_drop_mv"]
     assert expected < 0
+    # The widened trace moved the net envelope by 0.254 mm, approximately
+    # half a cell. Independently reproduce both solves on the original grid.
+    from eprjphys.pipeline import load_board
+    from eprjphys.solvers.dc_ir_25d import solve_dc_ir_from_board
+
+    lower = trial["trial_conditions"]["grid_lower_mm"]
+    assert lower == pytest.approx([2.032, 7.112])
+    aligned = []
+    for path in (before, after):
+        result = solve_dc_ir_from_board(
+            load_board(path),
+            "+3V3",
+            source_refs=["J1"],
+            sink_refs=["U1"],
+            total_current_a=1,
+            dx_mm=0.5,
+            dy_mm=0.5,
+            temp_c=25,
+            bounds_mm=(lower[0] - 5, lower[1] - 10, 40, 20),
+        )
+        aligned.append(1000 * result.max_ir_drop_v)
+    assert expected == pytest.approx(aligned[1] - aligned[0], abs=0.001)
     for tool, options in (("remedy_outcome", kwargs), ("board_contrast", dict(dx_mm=0.5))):
-        actual = call(tool, **paths, expected_whatif_ref=ref, **options)
+        # Audit identities remain available with explicit full detail.
+        actual = call(tool, **paths, expected_whatif_ref=ref, response_detail="full", **options)
         assert actual["ok"] and actual["evaluation_kind"] == "actual_board_recheck", actual
         assert actual["board_changed"] and actual["geometry_changed"] and not actual["bom_changed"]
         assert actual["before_board_fingerprint"] == trial["board_fingerprint"]
@@ -637,6 +761,74 @@ def test_singleton_reporting_reuses_evaluations_and_keeps_original_order(monkeyp
         plan_joint_synthesis(board, terminals, dict(cfg, singleton_top_n=65))
 
 
+def test_skill_location_and_packaged_workflows_match_the_repo(capsys):
+    import tomllib
+
+    from eprjphys.cli.main import main
+
+    assert main(["kit", "about", "--skill-dir"]) == 0
+    skill_dir = Path(capsys.readouterr().out.strip())
+    metadata = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    wheel = metadata["tool"]["hatch"]["build"]["targets"]["wheel"]
+    files = [SKILL / "SKILL.md", *(SKILL / "workflows").glob("*.md")]
+    for path in files:
+        rel = path.relative_to(ROOT).as_posix()
+        assert wheel["force-include"][rel] == f"eprjphys/{rel}"
+        assert (skill_dir / path.relative_to(SKILL)).read_bytes() == path.read_bytes()
+
+
+def test_skill_and_workflows_are_project_agnostic_and_cache_friendly():
+    workflows = sorted((SKILL / "workflows").glob("*.md"))
+    assert len(workflows) == 11
+    forbidden_terms = (
+        "随包",
+        "示例板",
+        "试件",
+        "STM32",
+        "before.epro2",
+        "after.epro2",
+        "report.json",
+        "C1005X5R",
+        "USBLC6",
+        "C18",
+        "C16",
+        "C19",
+        "C20",
+        "C21",
+        "C22",
+        "U1.35",
+        "U1.36",
+        "U1.8",
+        "U1.23",
+        "USB1.1",
+        "LDO1",
+        "3V3",
+        "VPORT",
+        "VBUS",
+    )
+    required_headings = (
+        "## 能力定位与工程意义",
+        "## 调用方式与结构化字段",
+        "## 指标参数与可信边界解读",
+        "## Layout 与仿真优化方向",
+    )
+    for path in (SKILL / "SKILL.md", *workflows):
+        text = path.read_text(encoding="utf-8")
+        for term in forbidden_terms:
+            assert term not in text, f"{path.name} contains forbidden project-bound term {term!r}"
+        assert not re.search(r"```\s*(?:json|yaml)\b", text, re.IGNORECASE), (
+            f"{path.name} embeds an example JSON/YAML code block"
+        )
+        assert not re.search(r"<[^>\n]+>", text), (
+            f"{path.name} contains dynamic angle-bracket placeholder"
+        )
+    for path in workflows:
+        text = path.read_text(encoding="utf-8")
+        lines = {line.strip() for line in text.splitlines()}
+        for heading in required_headings:
+            assert heading in lines, f"{path.name} is missing required heading {heading!r}"
+
+
 def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path):
     """The independent client only sees JSON-RPC, input paths and the installed-style Skill."""
     before, after = _two_revisions(tmp_path)
@@ -645,10 +837,21 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
     original = _file_hashes(demo, intent, before, after)
     guide = (SKILL / "SKILL.md").read_text(encoding="utf-8")
     workflows = list((SKILL / "workflows").glob("*.md"))
-    assert len(workflows) == 6
+    assert {file.stem for file in workflows} == {
+        "copper-neck-strap",
+        "dc-ir-drop",
+        "decoupling-mlcc",
+        "fixed-port-dc",
+        "ground-return",
+        "joint-budget",
+        "pad-measurements",
+        "pcb-queries",
+        "physical-review",
+        "post-edit-review",
+        "workbench",
+    }
     for file in workflows:
         assert f"workflows/{file.name}" in guide
-        workflow_example(file.stem)
     env = dict(
         os.environ,
         PYTHONPATH=str(ROOT / "src"),
@@ -698,8 +901,11 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
         request("notifications/initialized")
         assert "dry_run=true" in init["instructions"] and "evidence_summary" in init["instructions"]
         tools = {t["name"]: t for t in request("tools/list")["tools"]}
-        assert len(tools) == 53
+        assert len(tools) == 75
+        assert "eprjphys_workbench_peers" in tools
         for suffix in (
+            "board_neighborhood",
+            "power_resistance",
             "power_solve",
             "remedy_propose",
             "remedy_whatif",
@@ -722,6 +928,25 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
 
         board = ask("board_sanity", board_path=str(demo))
         board_ref = board["board_ref"]
+        assert "board_fingerprint" not in board
+        pads = ask("board_neighborhood", board_ref=board_ref, **workflow_example("pcb-queries"))
+        assert pads["columns"] == ["pad", "net", "status"]
+        assert [(r[0], r[1]) for r in pads["rows"]] == [
+            ("C18.1", "GND"),
+            ("C18.2", "3V3"),
+            ("U1.35", "GND"),
+            ("U1.36", "3V3"),
+        ]
+        ports = workflow_example("pad-measurements")
+        geometry = ask("board_neighborhood", board_ref=board_ref, **ports)
+        assert geometry["summary"]["preview"]["hull_overlaps"] == 1
+        fixed = ask("power_resistance", board_ref=board_ref, pairs=ports["pairs"], dx_mm=0.2)
+        assert fixed["summary"]["solved"] == 2 and fixed["board_ref"] == board_ref
+        refined = ask("power_resistance", board_ref=board_ref, **workflow_example("fixed-port-dc"))
+        assert refined["summary"]["mesh_check"]["solved"] == 1
+        assert refined["baseline"]["results"][0]["resistance_mohm"] == pytest.approx(
+            fixed["baseline"]["results"][0]["resistance_mohm"]
+        )
         ask("intent_glance", board_ref=board_ref, net="3V3")
         opts = dict(workflow_example("dc-ir-drop"), board_ref=board_ref)
         solved = ask("power_solve", **opts)
@@ -733,7 +958,7 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
         route = trial["preview"]["patches"][0]
         assert route["patch_id"] == patch["patch_id"]
         dc = dict(
-            board=trial["board_fingerprint"],
+            board=board["board_name"],
             conditions=trial["trial_conditions"],
             rationale=patch["rationale"],
             target=route["target_object"],
@@ -742,7 +967,8 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
             drop_mv=trial["metrics_comparison"]["max_drop_mv"],
             limitations=trial["evidence_summary"],
         )
-        assert dc["board"] == solved["board_fingerprint"] == board["board_fingerprint"]
+        assert dc["board"] == solved["board_name"]
+        assert not any("board_fingerprint" in r for r in (trial, solved, fixed, geometry))
         assert dc["rationale"] and dc["width_mm"] > dc["target"]["original_width_mm"]
         assert len(dc["route"][0]["points"]) > 2
         assert dc["drop_mv"]["before"] == solved["max_ir_drop_mv"] > dc["drop_mv"]["after"]
@@ -754,7 +980,7 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
         winner = rows[0]
         alternate = next(r for r in rows if r["refdes"] == "C16")
         mlcc_card = dict(
-            board=caps["board_fingerprint"],
+            board=board["board_name"],
             rail=caps["net"],
             current_a=caps["current_a"],
             band_hz=cap_args["config"]["joint_synthesis"]["pdn"]["band_hz"],
@@ -808,8 +1034,7 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
         recheck = dict(
             geometry_changed=checked["geometry_changed"],
             bom_changed=checked["bom_changed"],
-            before=checked["before_board_fingerprint"],
-            after=checked["after_board_fingerprint"],
+            board_changed=checked["board_changed"],
             action=edit,
             conditions=checked["trial_conditions"],
             drop_mv=checked["prediction_vs_actual"],
@@ -817,7 +1042,8 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
             board_regressed=contrast["regressed"],
         )
         assert checked["evaluation_kind"] == contrast["evaluation_kind"] == "actual_board_recheck"
-        assert recheck["before"] != recheck["after"] and recheck["geometry_changed"]
+        assert recheck["board_changed"] and recheck["geometry_changed"]
+        assert not any("fingerprint" in k for r in (checked, contrast) for k in r)
         assert recheck["drop_mv"]["achievement_pct"] == pytest.approx(100.0)
         assert recheck["limitations"]["evidence_levels"]["hardware_measurement"] == "not_performed"
         assert _file_hashes(demo, intent, before, after) == original
@@ -921,7 +1147,7 @@ rails:
     )
     inputs = _file_hashes(before, after, file)
     args = dict(board_path=str(before), intent_path=str(file))
-    solve = call("power_solve", **args, net="+3V3", skip_return_path=True)
+    solve = call("power_solve", **args, net="+3V3", skip_return_path=True, response_detail="full")
     assert solve["ok"], solve
     assert solve["trial_conditions"]["ambient_temp_c"] == 48
     assert solve["trial_conditions"]["stackup_preset"] == "JLC021610"
@@ -959,6 +1185,7 @@ rails:
         after_board_path=str(after),
         intent_path=str(file),
         expected_whatif_ref=trial["result_ref"],
+        response_detail="full",
         **request,
     )
     assert actual["ok"] and actual["before_board_fingerprint"] == solve["board_fingerprint"], actual

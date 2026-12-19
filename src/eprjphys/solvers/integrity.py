@@ -14,6 +14,7 @@ from eprjphys.core.intent import (
     RegulatorIntent,
     draft_power_intent_from_board,
 )
+from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.telemetry import get_telemetry_tracker
 
 from .mesh_25d import BoardDiscretization
@@ -490,9 +491,11 @@ def analyze(board, action, intent=None, config=None):
                 dx = max(0.2, round(math.sqrt(area_mm2 * n_cu / 100_000.0), 3))
             elif (area_mm2 / (dx * dx)) * n_cu > 10_000.0:
                 dx = max(dx, round(math.sqrt(area_mm2 * n_cu / 10_000.0), 3))
+    budget = current_performance_budget()
+    grid_limit = budget.max_grid_cells if budget else 500_000
     while True:
         try:
-            grid = BoardDiscretization(board, dx)
+            grid = BoardDiscretization(board, dx, grid_limit)
             break
         except ValueError:
             if "dx_mm" in cfg or dx > 10.0:
@@ -512,7 +515,7 @@ def analyze(board, action, intent=None, config=None):
         ):
             fine_dx = min(0.25, max(0.2, round(dx * 0.5, 4)))
             try:
-                fine_grid = BoardDiscretization(board, fine_dx)
+                fine_grid = BoardDiscretization(board, fine_dx, grid_limit)
                 fine_cfg = {**cfg, "dx_mm": fine_dx}
                 dc, fields, temp = solve_power_tree(board, intent, grid=fine_grid, **fine_cfg)
                 dx, grid, solve_cfg = fine_dx, fine_grid, fine_cfg

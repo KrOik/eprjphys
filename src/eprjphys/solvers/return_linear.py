@@ -9,6 +9,7 @@ from scipy.sparse.csgraph import connected_components, reverse_cuthill_mckee
 from scipy.sparse.linalg import LinearOperator, gmres, splu
 
 from eprjphys.solvers.field_operator import AdmittancePattern, RebuildRequiredError
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 
 
 class ReturnPattern(AdmittancePattern):
@@ -123,14 +124,22 @@ class ScaledLU:
         a = matrix.tocsc(copy=True)
         a.data *= self.scale[a.indices] * np.repeat(self.scale, np.diff(a.indptr))
         a.eliminate_zeros()
-        # Favor matched row/column pivots only for port extraction. The
-        # reciprocal factors and the final physical KCL are checked separately.
-        options = (
-            {"diag_pivot_thresh": 0.1, "options": {"SymmetricMode": True}}
-            if prefer_symmetric
-            else {}
-        )
-        self.lu = splu(a, permc_spec="MMD_AT_PLUS_A", **options)
+        # Large reciprocal sheets have thousands of near-equal diagonal
+        # candidates. Unrestricted row swaps can make the LU nearly dense.
+        # Allow off-diagonal pivots for weak diagonals; retain the original
+        # factorization as a fallback. Physical residuals are checked separately.
+        if prefer_symmetric or a.shape[0] >= 2000:
+            try:
+                self.lu = splu(
+                    a,
+                    permc_spec="MMD_AT_PLUS_A",
+                    diag_pivot_thresh=0.1,
+                    options={"SymmetricMode": True},
+                )
+                return
+            except RuntimeError:
+                pass
+        self.lu = splu(a, permc_spec="MMD_AT_PLUS_A")
 
     def solve(self, rhs):
         scale = self.scale if rhs.ndim == 1 else self.scale[:, None]
@@ -442,6 +451,7 @@ class KrylovSweep:
         factors = self.affine.coefficients(a) if self.affine else None
         reduced = None
         for iteration in range(6 if p.modes is not None else 9):
+            check_solver_cancelled()
             if self.rank:
                 q = self.basis[:, : self.rank]
                 try:
@@ -502,6 +512,7 @@ class KrylovSweep:
                 break
         # A difficult pole may need a new expansion point. Never accept a
         # reduced answer on the basis of a small projected residual alone.
+        check_solver_cancelled()
         factor = ScaledLU(a)
         exact = factor.solve(b)
         self.fallbacks.append(freq)

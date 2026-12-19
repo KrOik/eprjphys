@@ -6,7 +6,8 @@ from collections import defaultdict
 from dataclasses import dataclass, field, replace
 
 from shapely import STRtree
-from shapely.geometry import LineString, Point
+from shapely import points as make_points
+from shapely.geometry import LineString
 
 from eprjphys.core.pinout import PinRecord, build_project_pin_netlist
 from eprjphys.core.topology import extract_board_topology
@@ -22,7 +23,7 @@ from .si_pair import (
     corner_capacitance,
     pair_sections,
 )
-from .si_via_ladder import via_from_board, via_summary
+from .si_via_ladder import ReturnIndex, via_from_board, via_summary
 
 
 @dataclass
@@ -189,26 +190,57 @@ def _passive(
     return [*elements, ("cap", pad)]
 
 
-def _path(board, net, edges):
+class RouteIndex:
+    """Stable board-order lookup, scoped to one assembly and its material stack."""
+
+    def __init__(self, board):
+        parts = {c.refdes: c for c in board.components if not c.dnp}
+        pads = defaultdict(list)
+        for p in board.pads:
+            pads[p.refdes].append(p)
+        links = {}
+        for ref, ps in pads.items():
+            if ref not in parts or not re.match(r"^[RC]\d", ref) or len(ps) != 2:
+                continue
+            if any((n := board.nets.get(p.net)) and (n.is_power or n.is_ground) for p in ps):
+                continue
+            if ps[0].net != ps[1].net:
+                links[ref] = ps
+
+        self.parts = parts
+        self.links = links
+        self.adjacent = defaultdict(set)
+        for p, q in links.values():
+            self.adjacent[p.net].add(q.net)
+            self.adjacent[q.net].add(p.net)
+        self.traces = self._group(board.traces)
+        self.vias = self._group(board.vias)
+        self.pads = self._group(board.pads)
+        self.returns = ReturnIndex(board)
+
+    @staticmethod
+    def _group(rows):
+        index = defaultdict(list)
+        for i, row in enumerate(rows):
+            index[row.net].append((i, row))
+        return index
+
+    @staticmethod
+    def selected(index, nets):
+        # Preserve the original order for equal distances and branch ties.
+        return (row for _, row in sorted(pair for n in nets for pair in index.get(n, ())))
+
+
+def _path(board, net, edges, index=None):
     edge = next((e for e in edges if net in e.nets), None)
-    parts = {c.refdes: c for c in board.components if not c.dnp}
-    pads = defaultdict(list)
-    for p in board.pads:
-        pads[p.refdes].append(p)
-    links = {}
-    for ref, ps in pads.items():
-        if ref not in parts or not re.match(r"^[RC]\d", ref) or len(ps) != 2:
-            continue
-        if any((n := board.nets.get(p.net)) and (n.is_power or n.is_ground) for p in ps):
-            continue
-        if ps[0].net != ps[1].net:
-            links[ref] = ps
+    index = index or RouteIndex(board)
+    parts, links = index.parts, index.links
     nets = {net}
-    while True:
-        new = {p.net for ps in links.values() if any(p.net in nets for p in ps) for p in ps}
-        if new <= nets:
-            break
-        nets.update(new)
+    pending = [net]
+    while pending:
+        added = index.adjacent[pending.pop()] - nets
+        pending.extend(added)
+        nets.update(added)
     graph = defaultdict(dict)
 
     def key(net, layer, pt):
@@ -218,7 +250,7 @@ def _path(board, net, edges):
         if a != b:
             graph[a][b] = graph[b][a] = obj
 
-    traces = [t for t in board.traces if t.net in nets and t.start_mm != t.end_mm]
+    traces = [t for t in index.selected(index.traces, nets) if t.start_mm != t.end_mm]
     if not traces:
         raise ValueError(f"No routed segments for {net}")
     points = defaultdict(set)
@@ -228,9 +260,7 @@ def _path(board, net, edges):
     # and subsequent layer links to this barrel's actual plated span.
     layers = [layer.name for layer in board.copper_layers()]
     barrels = []
-    for via in board.vias:
-        if via.net not in nets:
-            continue
+    for via in index.selected(index.vias, nets):
         if via.start_layer not in layers or via.end_layer not in layers:
             raise ValueError("Signal via has no mapped copper span")
         lo, hi = sorted((layers.index(via.start_layer), layers.index(via.end_layer)))
@@ -241,15 +271,13 @@ def _path(board, net, edges):
                 points[via.net, layer].add((via.x_mm, via.y_mm))
     indices = {}
     for group, coords in points.items():
-        indices[group] = STRtree([Point(p) for p in sorted(coords)])
+        ordered = sorted(coords)
+        indices[group] = STRtree(make_points(ordered)), ordered
     for t in traces:
         line = LineString([t.start_mm, t.end_mm])
-        tree = indices[t.net, t.layer]
+        tree, ordered = indices[t.net, t.layer]
         pts = sorted(
-            (
-                tree.geometries[i].coords[0]
-                for i in tree.query(line, predicate="dwithin", distance=1e-5)
-            ),
+            (ordered[i] for i in tree.query(line, predicate="dwithin", distance=1e-5)),
             key=lambda p: math.dist(t.start_mm, p),
         )
         for a, b in zip(pts, pts[1:], strict=False):
@@ -257,11 +285,7 @@ def _path(board, net, edges):
                 key(t.net, t.layer, a), key(t.net, t.layer, b), replace(t, start_mm=a, end_mm=b)
             )
     for via, span in barrels:
-        hits = [
-            k
-            for layer in span
-            if (k := key(via.net, layer, (via.x_mm, via.y_mm))) in graph
-        ]
+        hits = [k for layer in span if (k := key(via.net, layer, (via.x_mm, via.y_mm))) in graph]
         for a, b in zip(hits, hits[1:], strict=False):
             connect(a, b, via)
 
@@ -280,11 +304,8 @@ def _path(board, net, edges):
             connect(a, b, parts[ref])
     refs = {
         k: p.refdes
-        for p in board.pads
-        if p.net in nets
-        and p.refdes in parts
-        and not p.refdes.startswith(("R", "C", "TP"))
-        and (k := node(p))
+        for p in index.selected(index.pads, nets)
+        if p.refdes in parts and not p.refdes.startswith(("R", "C", "TP")) and (k := node(p))
     }
     ends = sorted(k for k in graph if len(graph[k]) == 1)
     source = next((k for k, r in refs.items() if edge and r == edge.source_ref), None)
@@ -326,6 +347,8 @@ def build_lane(
     roughness="hvlp",
     backdrill_to_layer=None,
     edges=None,
+    references=None,
+    route_index=None,
     series_resistance_overrides=None,
     default_series_resistance_ohm=DEFAULT_SERIES_RESISTANCE_OHM,
 ):
@@ -334,8 +357,11 @@ def build_lane(
     if len(nets) not in (1, 2) or len(set(nets)) != len(nets):
         raise ValueError("Select one signal or two distinct differential legs")
     edges = topology_edges(board) if edges is None else edges
+    route_index = route_index or RouteIndex(board)
     pair = len(nets) == 2
-    refs_map = ReferenceCuts(board) if pair else None
+    refs_map = references if pair else None
+    if pair and refs_map is None:
+        refs_map = ReferenceCuts(board)
     vias, warnings, routes, legs, delays = [], [], [], [], []
     tan = [
         s.loss_tangent
@@ -354,7 +380,9 @@ def build_lane(
                     warnings=warnings,
                 )
             if hasattr(obj, "drill_mm"):
-                spec = via_from_board(board, obj, a[1], b[1], backdrill_to_layer)
+                spec = via_from_board(
+                    board, obj, a[1], b[1], backdrill_to_layer, returns=route_index.returns
+                )
                 vias.append(dict(via_summary(spec), point_mm=a[2:], net=a[0]))
                 warnings.extend(vias[-1]["warnings"])
                 return [("barrel", spec, a[2:])]
@@ -407,7 +435,7 @@ def build_lane(
         return chain
 
     for net in nets:
-        graph, path, refs, notes = _path(board, net, edges)
+        graph, path, refs, notes = _path(board, net, edges, route_index)
         warnings.extend(notes)
         if routes:
             # Reference designators outrank geometry when a lane turns back on itself.

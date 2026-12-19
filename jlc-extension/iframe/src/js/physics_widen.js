@@ -2,6 +2,11 @@
   const WIDEN_TRACE_KIND = 'widen_trace';
   const SHOVE_TRACE_KIND = 'shove_trace';
   const ADD_COPPER_STRAP_KIND = 'add_copper_strap';
+  const MEANDER_TRACE_KIND = 'meander_trace';
+  const MOVE_STITCHING_VIA_KIND = 'move_stitching_via';
+  const ADD_KEEPOUT_REGION_KIND = 'add_keepout_region';
+  const SPLIT_ESD_BYPASS_KIND = 'split_esd_bypass';
+  const ADD_TEARDROP_POUR_KIND = 'add_teardrop_pour';
   const DEFAULT_TRACE_MATCH_TOL_MIL = 2.0;
   const MAX_TRACE_WIDTH_MIL = 2000;
 
@@ -17,8 +22,43 @@
     return Boolean(p) && String(p.kind || '').toLowerCase() === ADD_COPPER_STRAP_KIND;
   }
 
+  function isMeanderPatch(p) {
+    return Boolean(p) && String(p.kind || '').toLowerCase() === MEANDER_TRACE_KIND;
+  }
+
+  function isMoveStitchingViaPatch(p) {
+    return Boolean(p) && String(p.kind || '').toLowerCase() === MOVE_STITCHING_VIA_KIND;
+  }
+
+  function isAddKeepoutRegionPatch(p) {
+    return Boolean(p) && String(p.kind || '').toLowerCase() === ADD_KEEPOUT_REGION_KIND;
+  }
+
+  function isSplitEsdBypassPatch(p) {
+    return Boolean(p) && String(p.kind || '').toLowerCase() === SPLIT_ESD_BYPASS_KIND;
+  }
+
+  function isAddTeardropPourPatch(p) {
+    return Boolean(p) && String(p.kind || '').toLowerCase() === ADD_TEARDROP_POUR_KIND;
+  }
+
+  function isTaskDirectPatch(p) {
+    return (
+      isMeanderPatch(p) ||
+      isMoveStitchingViaPatch(p) ||
+      isAddKeepoutRegionPatch(p) ||
+      isSplitEsdBypassPatch(p) ||
+      isAddTeardropPourPatch(p)
+    );
+  }
+
   function isLinePatch(p) {
-    return isWidenPatch(p) || isShovePatch(p) || isCopperStrapPatch(p);
+    return (
+      isWidenPatch(p) ||
+      isShovePatch(p) ||
+      isCopperStrapPatch(p) ||
+      isTaskDirectPatch(p)
+    );
   }
 
   function hasTraceApi() {
@@ -49,6 +89,35 @@
     if (isWidenPatch(p)) return hasTraceApi();
     if (isShovePatch(p)) return hasTraceApi() && hasTraceCreateApi();
     if (isCopperStrapPatch(p)) return hasTraceCreateApi();
+    if (isMeanderPatch(p)) return hasTraceApi() && hasTraceCreateApi();
+    if (isMoveStitchingViaPatch(p)) {
+      return Boolean(hasEda() && eda.pcb_PrimitiveVia && typeof eda.pcb_PrimitiveVia.getAll === 'function');
+    }
+    if (isAddKeepoutRegionPatch(p)) {
+      return Boolean(
+        hasEda() &&
+          (eda.pcb_PrimitiveRegion ||
+            eda.pcb_PrimitivePour ||
+            eda.pcb_PrimitivePolyline ||
+            eda.pcb_PrimitiveVia)
+      );
+    }
+    if (isSplitEsdBypassPatch(p)) {
+      return Boolean(
+        hasEda() &&
+          eda.pcb_PrimitiveLine &&
+          typeof eda.pcb_PrimitiveLine.getAll === 'function' &&
+          typeof eda.pcb_PrimitiveLine.delete === 'function'
+      );
+    }
+    if (isAddTeardropPourPatch(p)) {
+      return Boolean(
+        hasEda() &&
+          ((eda.pcb_PrimitiveFill && typeof eda.pcb_PrimitiveFill.create === 'function') ||
+            (eda.pcb_PrimitivePour && typeof eda.pcb_PrimitivePour.create === 'function') ||
+            hasTraceCreateApi())
+      );
+    }
     return false;
   }
 
@@ -183,6 +252,22 @@
     SHOVE_SEGMENT_CREATE_FAILED: '创建让位过渡段失败',
     SHOVE_TRACE_MODIFY_FAILED: '更新让位主线段失败',
     STRAP_CREATE_FAILED: '创建咽喉补铜线段失败',
+    PRIMITIVE_ARC_API_UNAVAILABLE: '宿主缺少 pcb_PrimitiveArc 圆弧接口',
+    INVALID_MEANDER_TRACE_PATCH: '缺少等长蛇形几何或图层信息',
+    MEANDER_DELETE_FAILED: '删除原始走线段失败',
+    MEANDER_LINE_CREATE_FAILED: '创建等长蛇形直线段失败',
+    MEANDER_ARC_CREATE_FAILED: '创建等长蛇形圆弧段失败',
+    PRIMITIVE_VIA_API_UNAVAILABLE: '宿主缺少 pcb_PrimitiveVia 过孔查询接口',
+    INVALID_MOVE_VIA_PATCH: '缺少缝合地孔原坐标或目标坐标',
+    STITCHING_VIA_NOT_FOUND: '未在画布上匹配到对应 GND 缝合过孔',
+    PRIMITIVE_VIA_DELETE_UNAVAILABLE: '宿主缺少过孔删除接口',
+    PRIMITIVE_VIA_MODIFY_UNAVAILABLE: '宿主缺少过孔移位接口',
+    INVALID_KEEPOUT_PATCH: '缺少禁布区多边形或内部过孔坐标',
+    KEEPOUT_REGION_API_UNAVAILABLE: '当前宿主未提供禁布区创建接口（请手动放置晶振禁铺铜区域）',
+    INVALID_SPLIT_ESD_PATCH: '缺少直通式 ESD 旁路铜线坐标',
+    ESD_BYPASS_TRACE_NOT_FOUND: '未在画布上匹配到直通式 ESD 内部旁路走线',
+    INVALID_TEARDROP_POUR_PATCH: '缺少泪滴铺铜几何或图层信息',
+    TEARDROP_POUR_API_UNAVAILABLE: '当前宿主未提供泪滴铺铜接口',
   };
 
   /** Apply one widen_trace patch inside the caller's open command group. Never throws. */
@@ -533,7 +618,19 @@
     const widenPatches = selected.filter((p) => isWidenPatch(p));
     const shovePatches = selected.filter((p) => isShovePatch(p));
     const strapPatches = selected.filter((p) => isCopperStrapPatch(p));
-    const hasRoutedLinePatches = shovePatches.length > 0 || strapPatches.length > 0;
+    const meanderPatches = selected.filter((p) => isMeanderPatch(p));
+    const moveViaPatches = selected.filter((p) => isMoveStitchingViaPatch(p));
+    const keepoutPatches = selected.filter((p) => isAddKeepoutRegionPatch(p));
+    const splitEsdPatches = selected.filter((p) => isSplitEsdBypassPatch(p));
+    const teardropPatches = selected.filter((p) => isAddTeardropPourPatch(p));
+    const hasRoutedLinePatches =
+      shovePatches.length > 0 ||
+      strapPatches.length > 0 ||
+      meanderPatches.length > 0 ||
+      moveViaPatches.length > 0 ||
+      keepoutPatches.length > 0 ||
+      splitEsdPatches.length > 0 ||
+      teardropPatches.length > 0;
     if (
       !hasEda() ||
       !eda.pcb_Drc ||
@@ -555,6 +652,10 @@
       }
       if (strapPatches.length > 0 && !hasTraceCreateApi()) {
         showBanner('当前嘉立创 EDA 版本缺少 pcb_PrimitiveLine 创建接口，无法自动执行局部咽喉补铜。', 'warn');
+        return;
+      }
+      if (meanderPatches.length > 0 && (!hasTraceApi() || !hasTraceCreateApi())) {
+        showBanner('当前嘉立创 EDA 版本缺少 pcb_PrimitiveLine 读写接口，无法自动执行等长蛇形绕线。', 'warn');
         return;
       }
     }
@@ -591,10 +692,26 @@
         if (widenPatches.length > 0) parts.push(widenPatches.length + ' 段加宽走线');
         if (shovePatches.length > 0) parts.push(shovePatches.length + ' 处偏心让位加宽');
         if (strapPatches.length > 0) parts.push(strapPatches.length + ' 处局部咽喉补铜');
+        if (meanderPatches.length > 0) parts.push(meanderPatches.length + ' 处等长蛇形绕线');
+        if (moveViaPatches.length > 0) parts.push(moveViaPatches.length + ' 个缝合地孔移让');
+        if (keepoutPatches.length > 0) parts.push(keepoutPatches.length + ' 处晶振禁布区');
+        if (splitEsdPatches.length > 0) parts.push(splitEsdPatches.length + ' 处直通式 ESD 旁路断开');
+        if (teardropPatches.length > 0) parts.push(teardropPatches.length + ' 处泪滴铺铜过渡');
         showBanner('正在执行原生改板事务（' + parts.join('、') + '）+ 重铺铜 + DRC 校验…', 'info');
-        const txResult = await eprjphysTaskModule.handlers['/bridge/eprjphys/apply-patches']({
-          patches: selected.map(buildNativeApplyPatchPayload),
-        });
+        const txReq = {
+          patches: selected.map((p) => (
+            isTaskDirectPatch(p)
+              ? Object.assign({}, p, { layer_id: p.layer_id != null ? p.layer_id : wtLayerId(p) })
+              : buildNativeApplyPatchPayload(p)
+          )),
+          waiveEsdUnrouted: state.waiveEsdUnrouted !== false,
+        };
+        const esdPairsMm =
+          (state.analysis && Array.isArray(state.analysis.esd_pin_pairs_mm) && state.analysis.esd_pin_pairs_mm) ||
+          (Array.isArray(state.esdPinPairsMm) ? state.esdPinPairsMm : null);
+        if (esdPairsMm) txReq.esd_pin_pairs_mm = esdPairsMm;
+        if (Array.isArray(state.esdPinPairsMil)) txReq.esd_pin_pairs_mil = state.esdPinPairsMil;
+        const txResult = await eprjphysTaskModule.handlers['/bridge/eprjphys/apply-patches'](txReq);
         const resList = Array.isArray(txResult && txResult.results) ? txResult.results : [];
         const skippedItems = resList.filter((r) => r && r.status !== 'applied');
         const skippedNoteTx = skippedItems.length > 0

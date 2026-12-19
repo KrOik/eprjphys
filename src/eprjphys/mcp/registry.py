@@ -184,6 +184,8 @@ class ToolDefinition:
             if key in schema.get("required", ()) and "board_ref" in props:
                 schema["required"].remove(key)
                 choices = [{"required": [key]}, {"required": ["board_ref"]}]
+                if "page_ref" in props:
+                    choices.append({"required": ["page_ref", "offset"]})
                 if "patch_refs" in props:
                     choices.append({"required": ["patch_refs"], "properties": {
                         "patch_refs": {"minItems": 1}
@@ -397,11 +399,13 @@ class ToolDefinitionRegistry:
         *,
         expose_raw: bool = False,
         schema_key: str = "inputSchema",
+        include: frozenset[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Return normalized tool descriptors respecting progressive exposure."""
         return [
             self._tools[name].to_mcp_dict(schema_key=schema_key)
             for name in self._order
+            if include is None or name in include
             if expose_raw or not self._tools[name].raw
         ]
 

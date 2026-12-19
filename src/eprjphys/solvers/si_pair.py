@@ -9,13 +9,14 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 
 import numpy as np
-from shapely import STRtree, get_coordinates
+from shapely import STRtree, get_coordinates, prepare
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 from eprjphys.core.net_classification import is_ground_like_net, is_power_or_supply_net
 
 from .mesh_25d import _to_polygon_geom
+from .progressive_hooks import check_solver_cancelled
 from .si_line_rlgc import C0, MIX, LineSpec
 from .si_via_ladder import via_elements
 
@@ -46,7 +47,9 @@ class ReferenceCuts:
 
     def __init__(self, board):
         self.planes = {}
+        self.boundaries = {}
         for layer in board.copper_layers():
+            check_solver_cancelled()
             by_net = defaultdict(list)
             for p in board.polygons_on_layer(layer.name):
                 net = board.nets.get(p.net)
@@ -58,6 +61,12 @@ class ReferenceCuts:
                     by_net[p.net].append(_to_polygon_geom(p))
             if by_net:
                 self.planes[layer.name] = tuple(unary_union(polys) for polys in by_net.values())
+                for plane in self.planes[layer.name]:
+                    boundary = plane.boundary
+                    prepare(plane)
+                    if boundary is not None:
+                        prepare(boundary)
+                        self.boundaries[id(plane)] = boundary
 
     def split(self, a, b, geometry, line):
         path = LineString([a, b])
@@ -69,7 +78,10 @@ class ReferenceCuts:
         )
         for group in refs:
             for ref in group:
-                parts = path.intersection(ref.boundary)
+                boundary = self.boundaries.get(id(ref))
+                if boundary is None or not boundary.intersects(path):
+                    continue
+                parts = path.intersection(boundary)
                 for point in get_coordinates(parts):
                     cuts.add(path.project(Point(point)))
         positions = sorted(cuts)

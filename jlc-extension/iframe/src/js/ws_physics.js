@@ -9,6 +9,10 @@
     let shown = false;
     const attempted = new WeakSet();
     return (manual = false) => {
+      if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel.standard()) {
+        if (!manual) return;
+        steps[0].target = state.boardToken ? '#railSelect' : '#phyCanvasGuideOverlay';
+      } else steps[0].target = '#railQuickBar';
       const guide = typeof EDS !== 'undefined' && EDS?.SpotlightGuide;
       if (!manual) {
         if (shown || !state.analysis || attempted.has(state.analysis) || Router.current() !== 'physics') return;
@@ -32,6 +36,9 @@
 
   (() => {
     function renderPhysicsInspector(sel, ctx) {
+      if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel.standard() && sel?.item?.headline) {
+        return PhysicsPanel.inspector(sel.item);
+      }
       if (!sel || !sel.item) {
         const prov = buildActiveProvenance('net');
         if (!state.analysis) {
@@ -378,6 +385,10 @@
       },
       renderInspector: renderPhysicsInspector,
       bindInspector(body, sel, ctx) {
+        if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel.standard() && sel?.item) {
+          const preview = body.querySelector('[data-std-preview]');
+          if (preview) preview.onclick = () => openSelectedRepairs(findingPatches(sel.item, true), true);
+        }
         if (sel && sel.item && sel.item.headline) bindFindingActions(body, sel.item, sel.id);
         const btnLoc = body.querySelector('#btnInsPhyLocate');
         if (btnLoc && sel && sel.item) {
@@ -401,15 +412,13 @@
         domains: ['design_rules', 'layout_limits', 'power_intent', 'si_study'],
         onInvalidate: () => {
           state.rulesDirty = true;
+          if (typeof invalidateStitchPreview === 'function') invalidateStitchPreview('规则已更改，请重新规划。');
           if (typeof invalidateBoardClientCache === 'function') {
             invalidateBoardClientCache(state.geometryHash || state.boardToken);
           }
         },
         onReload: async () => {
           if (!state.boardToken || state.txRunning || state.analysisRun) return;
-          if ($('stitchDrawer') && $('stitchDrawer').classList.contains('show') && typeof runStitchPreview === 'function' && state.stitchReport) {
-            runStitchPreview(Boolean(state.stitchPlan));
-          }
           if ($('railSelect') && $('railSelect').value && typeof handleAnalyze === 'function') {
             await handleAnalyze({ forceRefresh: true });
           } else if (typeof renderRightPane === 'function') {

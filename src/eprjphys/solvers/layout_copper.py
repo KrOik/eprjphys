@@ -28,6 +28,8 @@ from shapely.geometry.polygon import orient
 from eprjphys.core.ir import BoardGeometry, Pad, copper_layer_z_mm
 from eprjphys.core.net_classification import is_unassigned_net_name
 
+from .copper_inputs import CopperInputs
+from .progressive_hooks import check_solver_cancelled
 from .stitch_coverage import pad_shape, through_holes
 
 
@@ -109,21 +111,27 @@ def _levels(board):
     return {n: i * 1.6 / max(1, len(names) - 1) for i, n in enumerate(sorted(names, key=rank))}
 
 
-def layout_pads(board):
+def physical_lands(board: BoardGeometry) -> list[Pad]:
+    """Include isolated/NC lands and drill obstacles when checking physical space."""
     # Archive adapters may mark multiple unresolved pins at a single component
     # centre. Such synthetic lands must never create a shortcut in a plane.
     nets = defaultdict(set)
     for p in board.pads:
-        if not p.copper_polygons:
+        if not p.is_placeholder and not p.copper_polygons:
             nets[p.refdes, p.layer, xy(p)].add(p.net)
     return [
         p
         for p in board.pads
-        if p.width_mm > 0
-        and p.height_mm > 0
-        and (not p.drill_mm or p.plated)
-        and not is_unassigned_net_name(p.net)
+        if not p.is_placeholder
+        and (p.is_conductive or p.drill_mm > 0)
         and (p.copper_polygons or len(nets[p.refdes, p.layer, xy(p)]) == 1)
+    ]
+
+
+def layout_pads(board):
+    return [
+        p for p in physical_lands(board)
+        if p.is_conductive and not is_unassigned_net_name(p.net)
     ]
 
 
@@ -463,6 +471,7 @@ class CopperAtlas:
                 self._raw_contacts[key].append(v)
 
         self._prebuilt_poly_wkb = _get_clean_board_polygons(board)
+        self._inputs=CopperInputs.current(board)
         self.fills = _LazyCopperMap(self._raw_fills, self._build_fills)
         self.lines = _LazyCopperMap(self._raw_lines, self._build_lines)
         self.contacts = _LazyCopperMap(self._raw_contacts, self._build_contacts)
@@ -555,6 +564,10 @@ class CopperAtlas:
     def _build_fills(self, _key, polys):
         wkb_map = self._prebuilt_poly_wkb
         if not wkb_map:
+            if self._inputs:
+                def build(p):
+                    return _polygon(p.exterior_mm,p.holes_mm)
+                return [self._inputs.polygon(p,build) for p in polys]
             return [_polygon(p.exterior_mm, p.holes_mm) for p in polys]
         out = []
         for p in polys:
@@ -1532,6 +1545,7 @@ class CopperAtlas:
         if ex is not None:
             def _store_layer_results(results):
                 for key, built_f, fill_u, plane_g, solid_g in results:
+                    check_solver_cancelled()
                     if built_f is not None:
                         dict.__setitem__(self.fills, key, built_f)
                     self._fill_unions[key] = fill_u
@@ -1560,6 +1574,7 @@ class CopperAtlas:
 
             global_nets = sorted(n for n in heavy_ref_nets if n not in self._routes)
             for n in global_nets:
+                check_solver_cancelled()
                 for lyr in self.layers:
                     if (n, lyr) in self._raw_fills:
                         _ = self.fills[n, lyr]
@@ -2105,50 +2120,19 @@ def _mesh_edges_arrays(poly, points: np.ndarray, n_anchors: int):
                 if len(missing_a):
                     tree = sh.STRtree(triangles)
                     pts_miss = sh.points(points[missing_a])
-                    q_pad = sh.box(
-                        points[missing_a, 0] - 0.045,
-                        points[missing_a, 1] - 0.045,
-                        points[missing_a, 0] + 0.045,
-                        points[missing_a, 1] + 0.045,
-                    )
-                    ai, ti = tree.query(q_pad)
-                    first_tri = {}
+                    # Anchors must lie in their triangle. Snapping to a nearby
+                    # triangle may jump a clearance slot or an antipad.
+                    ai, ti = tree.query(pts_miss, predicate="intersects")
                     if len(ai):
-                        hit_m = sh.intersects(triangles[ti], pts_miss[ai])
-                        for a_sub, t_idx in zip(
-                            ai[hit_m].tolist(), ti[hit_m].tolist(), strict=True
-                        ):
-                            if a_sub not in first_tri or t_idx < first_tri[a_sub]:
-                                first_tri[a_sub] = t_idx
-                        if len(first_tri) < len(missing_a) and (~hit_m).any():
-                            rem_mask = ~hit_m
-                            near_d = sh.distance(triangles[ti[rem_mask]], pts_miss[ai[rem_mask]])
-                            best_d = {}
-                            for a_sub, t_idx, d_v in zip(
-                                ai[rem_mask].tolist(),
-                                ti[rem_mask].tolist(),
-                                near_d.tolist(),
-                                strict=True,
-                            ):
-                                if a_sub in first_tri or d_v > 0.045:
-                                    continue
-                                prev = best_d.get(a_sub)
-                                if prev is None or (d_v, t_idx) < prev:
-                                    best_d[a_sub] = (d_v, t_idx)
-                            for a_sub, (_, t_idx) in best_d.items():
-                                first_tri[a_sub] = t_idx
-                    if first_tri:
-                        au_list = []
-                        av_list = []
-                        for a_sub, t_i in first_tri.items():
-                            wp = int(missing_a[a_sub])
-                            for wq in tri_idx[t_i, :3].tolist():
-                                if wq >= 0 and wp != wq:
-                                    au_list.append(wp)
-                                    av_list.append(wq)
-                        if au_list:
-                            chunks_u.append(np.asarray(au_list, dtype=np.int32))
-                            chunks_v.append(np.asarray(av_list, dtype=np.int32))
+                        first = np.full(len(missing_a), len(triangles), dtype=np.intp)
+                        np.minimum.at(first, ai, ti)
+                        valid = first < len(triangles)
+                        au = np.repeat(missing_a[valid], 3)
+                        av = tri_idx[first[valid], :3].ravel()
+                        ok = (av >= 0) & (au != av)
+                        if ok.any():
+                            chunks_u.append(au[ok].astype(np.int32))
+                            chunks_v.append(av[ok].astype(np.int32))
     else:
         edges = sh.delaunay_triangles(sh.MultiPoint(points), only_edges=True)
         edge_parts = sh.get_parts(edges)
@@ -2248,10 +2232,8 @@ def _compute_island_blocks(poly, anchors):
                                 if bool(sh.covers(sub_p, anc_pts).all()):
                                     mesh_poly = sub_p
                                     break
-        if int(sh.get_num_coordinates(mesh_poly)) >= 96:
-            simp_p = sh.simplify(mesh_poly, 0.032, preserve_topology=True)
-            if simp_p.geom_type == "Polygon" and not simp_p.is_empty:
-                mesh_poly = simp_p
+        # Triangulate actual edges. Topology-preserving simplification can still
+        # shrink an antipad or bridge the outside of a curved copper boundary.
         poly_xy = sh.get_coordinates(mesh_poly)
         raw_pts = np.vstack((anc_arr, poly_xy)) if len(poly_xy) else anc_arr
         _, first_idx = np.unique(_xy_void_keys(raw_pts), return_index=True)
@@ -3634,13 +3616,20 @@ class _Network:
         n = len(path)
         xyz_list = self.xyz
         while i < n - 1:
-            end_run = i + 1
+            end_run = i
             poly = self.island[path[i]]
-            while end_run + 1 < n and self.island[path[end_run + 1]] is poly:
+            level = self.level[path[i]]
+            # Coincident plane templates reuse the same Polygon on different
+            # layers. A visibility shortcut must never consume a barrel edge.
+            while (
+                end_run + 1 < n
+                and self.level[path[end_run + 1]] == level
+                and self.island[path[end_run + 1]] is poly
+            ):
                 end_run += 1
-            if end_run == i + 1:
-                yield path[end_run]
-                i = end_run
+            if end_run <= i + 1 or poly.is_empty:
+                i += 1
+                yield path[i]
                 continue
 
             entry = _ensure_poly_edge_index(poly, self._pull_idx)
@@ -3717,6 +3706,29 @@ class _Network:
             yield from out_run
             i = end_run
 
+    def _shorten_sparse_path(self, path):
+        """An undirected copper path must not depend on which pad was queried first.
+
+        Greedy visibility shortcuts can leave different bends from opposite ends.
+        Compare complete paths, retaining the layer changes in each. Start from a
+        canonical orientation so equal lengths also select the same polyline.
+        """
+        reverse = path[0] > path[-1]
+        nodes = path[::-1] if reverse else path
+        chosen = tuple(self._pull(nodes))
+        if len(nodes) > 3 and len(chosen) > 2:
+            other = tuple(self._pull(nodes[::-1]))[::-1]
+            if other != chosen:
+
+                def key(candidate):
+                    length = math.fsum(
+                        math.dist(self.xyz[i], self.xyz[j]) for i, j in pairwise(candidate)
+                    )
+                    return length, len(candidate), candidate
+
+                chosen = min(chosen, other, key=key)
+        return chosen[::-1] if reverse else chosen
+
     def route(self, start, end):
         if (start, end) in self.cache:
             return self.cache[start, end]
@@ -3724,6 +3736,14 @@ class _Network:
         e_nodes = self.ports.get(end)
         if not s_nodes or not e_nodes:
             return None
+        # Equal-cost paths across parallel planes need a consistent search root
+        # before visibility shortcuts are compared. Keep the caller's orientation.
+        if s_nodes > e_nodes:
+            rev = self._ordered_route(end, start, e_nodes, s_nodes)
+            return rev.reversed() if rev is not None else None
+        return self._ordered_route(start, end, s_nodes, e_nodes)
+
+    def _ordered_route(self, start, end, s_nodes, e_nodes):
         if self._csr is not None:
             comp = self._comp_id
             if comp is not None and {comp[s] for s in s_nodes}.isdisjoint(
@@ -3794,7 +3814,7 @@ class _Network:
                     return None
         else:
             if start not in self.roots and end in self.roots:
-                rev = self.route(end, start)
+                rev = self._ordered_route(end, start, e_nodes, s_nodes)
                 return rev.reversed() if rev is not None else None
             dist, prev = self._search(start)
             candidates = [(dist[k], k) for k in e_nodes if k in dist]
@@ -3810,9 +3830,9 @@ class _Network:
             path.reverse()
         sparse = not self.sparse.isdisjoint(path)
         if sparse:
-            path = list(self._pull(path))
+            path = self._shorten_sparse_path(path)
         points = tuple(self.xyz[k] for k in path)
-        length = sum(math.dist(a, b) for a, b in pairwise(points))
+        length = math.fsum(math.dist(a, b) for a, b in pairwise(points))
         route = Route(length, points, tuple(self.level[k] for k in path), sparse)
         self.cache[start, end] = route
         self.cache[end, start] = route.reversed()

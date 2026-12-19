@@ -1,0 +1,613 @@
+"""End-to-end workbench sources, encrypted hardware CI, and host-free panel contracts."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import threading
+import time
+import urllib.request
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from eprjphys.adapters.jlc_format_audit import audit_jlc_project_format
+from eprjphys.cli.main import main
+from eprjphys.core.envelope import unpack_envelope
+from eprjphys.core.vault_crypto import vault_key_scope
+from eprjphys.mcp import server as mcp
+from eprjphys.mcp.project_cache import read_project
+from eprjphys.pipeline import load_board_cached
+from eprjphys.server.http_bridge import create_bridge_server
+from eprjphys.vcs.store import HardwareRepo
+
+ROOT = Path(__file__).resolve().parents[1]
+BOARD = ROOT / "tests/fixtures/public/mini_2layer.epro2"
+IDENTITY = {"project_uuid": "project1", "document_uuid": "pcb_mini2"}
+
+
+@pytest.fixture
+def bridge(tmp_path, monkeypatch):
+    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "private"))
+    monkeypatch.setenv("EPRJPHYS_LOCAL_VAULT_KEY_PATH", str(tmp_path / "vault.key"))
+    server = create_bridge_server(port=0, quiet=True, mcp_handler=mcp.handle_jsonrpc_request)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def post(server, path, payload):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{server.server_port}{path}",
+        json.dumps(payload).encode(),
+        {"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=12) as stream:
+        return unpack_envelope(json.load(stream))
+
+
+def rpc(server, tool, **args):
+    reply = post(
+        server,
+        "/mcp",
+        {
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "id": 1,
+            "params": {"name": "eprjphys_" + tool, "arguments": args},
+        },
+    )
+    assert "result" in reply, reply
+    return reply["result"]["structuredContent"]
+
+
+def saved(server):
+    data = rpc(server, "workbench_mirror", gateway_export=str(BOARD), **IDENTITY)
+    assert data["ok"], data
+    return data
+
+
+def test_encrypted_savepoint_and_review_probes(bridge):
+    data = saved(bridge)
+    selector = dict(board_ref=data["board_ref"], repo_root=data["repo_root"])
+    first = rpc(bridge, "workbench_savepoint", **selector, expected_head="unborn",
+                message="round 1", review={"rise_ps": 480})
+    assert first["ok"] and first["created"] and first["report_id"], first
+    second = rpc(bridge, "workbench_savepoint", **selector, expected_head=first["commit_id"],
+                 message="repeat", review={"rise_ps": 480})
+    assert second["reused"] and second["commit_id"] == first["commit_id"]
+    for action in ("signal_exposure", "board_hazards"):
+        report = rpc(bridge, action, board_ref=data["board_ref"], config={"top_n": 2})
+        assert report["ok"], report
+
+
+def test_managed_revision_and_evidence(bridge, capsys):
+    # A stale export must never overwrite another board.
+    bad = rpc(
+        bridge,
+        "workbench_mirror",
+        gateway_export=str(BOARD),
+        project_uuid="project1",
+        document_uuid="wrong",
+    )
+    assert not bad["ok"]
+    data = saved(bridge)
+    assert data["status"]["head_commit_id"] is None
+    root = data["repo_root"]
+    path = Path(data["board_path"])
+    assert path.read_bytes().startswith(b"EPV1")
+    assert rpc(bridge, "board_sanity", board_ref=data["board_ref"])["valid_parse"]
+    assert rpc(bridge, "board_neighborhood", board_path=str(path), view="boards")["ok"]
+    assert main(["workbench", "peers", "--port", str(bridge.server_port)]) == 0
+    peers = json.loads(capsys.readouterr().out)
+    assert peers["peers"] == []
+    assert peers["cached_boards"][0]["board_token"] == data["board_token"]
+    mismatch = rpc(bridge, "workspace_status", project_uuid="bad", board_token=data["board_token"])
+    assert not mismatch["ok"]
+    assert rpc(bridge, "workbench_directory", **IDENTITY)["ok"]
+    with vault_key_scope(b"z" * 32), pytest.raises(ValueError):
+        load_board_cached(path)
+    with vault_key_scope(b"z" * 32), pytest.raises(ValueError):
+        _ = read_project(path).board
+    commit = rpc(bridge, "chronicle_snapshot", board_ref=data["board_ref"], message="managed board")
+    assert commit["ok"], commit
+    assert main(["chronicle", "overview", "--repo", root]) == 0
+    assert commit["commit_id"] in capsys.readouterr().out
+    selection = {"repo_root": root, "commit_id": commit["commit_id"]}
+    check = rpc(bridge, "gate_verdict", board_path=str(path), response_detail="full", **selection)
+    assert check["ok"] and check.get("report_id"), check
+    assert not check.get("recording_error")
+    digest = check["report_id"]
+    assert (
+        (Path(root) / ".eprjphys/objects/sha256" / digest[:2] / digest[2:])
+        .read_bytes()
+        .startswith(b"EPV1")
+    )
+    report = rpc(bridge, "gate_status", response_detail="full", **selection)
+    assert report["report_id"] == digest
+    findings = rpc(bridge, "gate_findings", limit=1, **selection)
+    assert findings["total"] == check["finding_count"]
+    compared = rpc(bridge, "gate_compare", base_report_id=digest, **selection)
+    assert compared["total"] == 0
+    assert main(["gate", "findings", "--repo-root", root, "--report-id", digest]) == 0
+    assert json.loads(capsys.readouterr().out)["total"] == findings["total"]
+
+
+def test_routed_panel(bridge):
+    data = saved(bridge)
+    session = {
+        **IDENTITY,
+        "client_id": "panel1",
+        "is_ready": True,
+        "document_type": "pcb",
+        "board_token": data["board_token"],
+        "workbench_protocol": 1,
+    }
+    post(bridge, "/api/v1/sessions/register", session)
+    beat = "/api/v1/sessions/heartbeat"
+    post(bridge, beat, session)
+    target = {"target_client_id": "panel1", "target_document_uuid": "pcb_mini2"}
+    peers = rpc(bridge, "session_list")
+    assert peers["peers"][0]["project_uuid"] == IDENTITY["project_uuid"]
+    assert rpc(bridge, "board_sanity", **target)["valid_parse"]
+    with ThreadPoolExecutor(1) as pool:
+        for name, action in [("board_current", "current"), ("board_sync", "mirror")]:
+            future = pool.submit(rpc, bridge, name, **target)
+            for _ in range(40):
+                command = post(bridge, beat, session)["workbench_command"]
+                if command or future.done():
+                    break
+                time.sleep(0.025)
+            assert command and command["action"] == action
+            assert not post(bridge, beat, session)["workbench_command"]
+            result = {
+                **IDENTITY,
+                "id": command["id"],
+                "ok": True,
+                "board_token": data["board_token"],
+            }
+            post(bridge, beat, {**session, "workbench_result": result})
+            reply = future.result(timeout=5)
+            assert reply["board_token"] == data["board_token"]
+    post(bridge, "/api/v1/sessions/disconnect", session)
+    assert rpc(bridge, "workbench_peers")["peers"] == []
+
+
+def test_preflight_precedes_all_writes(monkeypatch):
+    calls = []
+
+    def fail(*a, **kw):
+        raise ValueError("cannot load board")
+
+    monkeypatch.setattr(mcp, "_mint_or_reuse_board_handle", fail)
+    monkeypatch.setattr(mcp, "run_vcs_commit", lambda *a, **k: calls.append("commit"))
+    monkeypatch.setattr(mcp, "run_ci_pipeline", lambda *a, **k: calls.append("ci"))
+    for tool, extra in [("chronicle_snapshot", {"message": "x"}), ("gate_verdict", {})]:
+        result = mcp.dispatch_tool("eprjphys_" + tool, {"board_path": str(BOARD), **extra})
+        assert not result["ok"]
+    assert calls == []
+
+
+def test_new_profile_and_legacy_ledger(tmp_path, capsys):
+    assert main(["kit", "about", "--mcp-config", "tunnel", "--profile", "standard"]) == 0
+    args = json.loads(capsys.readouterr().out)["mcpServers"]["eprjphys"]["args"]
+    assert args[-2:] == ["engine", "tunnel"]
+    repo = HardwareRepo(tmp_path)
+    repo.init()
+    repo.append_ledger({"target": "physics-full", "exit_code": 0, "status": "pass"})
+    reply = mcp.dispatch_tool("eprjphys_gate_findings", {"repo_root": str(tmp_path)})
+    assert reply["error_code"] == "REPORT_NOT_ARCHIVED"
+
+
+@pytest.mark.parametrize("kind", ["Footprint", "Symbol"])
+def test_self_title_exemption_is_narrow(tmp_path, kind):
+    path = tmp_path / "lib.epro2"
+    records = [
+        ("DOCHEAD", {"docType": kind.upper(), "uuid": "123456789abcdef0"}),
+        ("ATTR", {"key": kind, "value": "SOIC", "parentId": ""}),
+        ("META", {"title": "SOIC"}),
+        ("ATTR", {"key": kind, "value": "missing", "parentId": ""}),
+        ("ATTR", {"key": kind, "value": "SOIC", "parentId": "123456789abcdef0"}),
+    ]
+    content = "".join(
+        json.dumps({"type": t, "id": str(i), "ticket": i}) + "||" + json.dumps(body) + "|\n"
+        for i, (t, body) in enumerate(records, 1)
+    )
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("lib.epru", content)
+    findings = audit_jlc_project_format(path).findings
+    assert [f.record_id for f in findings if f.code == "MISSING_" + kind.upper() + "_REF"] == [
+        "4",
+        "5",
+    ]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node required for EDA host mock")
+def test_native_panel_contract():
+    source = (ROOT / "jlc-extension/iframe/src/js/workbench_bridge.js").read_text(encoding="utf8")
+    harness = """
+    const assert = require('node:assert/strict');
+    const state = {
+      loadedDocumentUuid:'doc',loadedBoardIdentity:{projectUuid:'project'},boardToken:'token'};
+    const MIL_PER_MM = 1/0.0254;
+    const Router = {order:['versions'],navigate(ws){this.ws=ws},current(){return this.ws}};
+    const eda = {dmt_EditorControl:{zoomTo(x,y,z){assert.equal(Math.round(x),100);return true}}};
+    const readEdaProjectContext=async()=>({
+      documentUuid:'doc',projectUuid:'project',hasOpenPcb:true});
+    const collectHostDrcForSignoff=async()=>({ok:true,count:2});
+    const buildRuleOverridesPayload=()=>({rule:1});
+    const ManifestRulesEditor={getLayoutLimitsPayload:()=>({limit:42})};
+    const handleReadCurrentPcb=async()=>({board_token:'token'});
+    (async()=>{
+      const params={document_uuid:'doc',project_uuid:'project',
+        workspace:'versions',x_mm:2.54,y_mm:0};
+      for (const action of ['current','mirror','native','thresholds','focus','zoom']){
+        const reply=await WorkbenchBridge.execute({...params,action});
+        assert.equal(reply.ok,true,reply.error);
+      }
+      const wrong={...params,action:'zoom',document_uuid:'other'};
+      assert.equal((await WorkbenchBridge.execute(wrong)).ok,false);
+      assert.equal((await WorkbenchBridge.execute({...params,action:'eval'})).ok,false);
+    })().catch(err=>{ console.error(err);process.exitCode=1 });
+    """
+    subprocess.run(["node", "-"], input=source + harness, text=True, encoding="utf8", check=True)
+
+
+def test_compare_separate_repositories_and_filters(tmp_path):
+    def archive(name, findings, losses):
+        repo = HardwareRepo(tmp_path / name)
+        repo.init(encrypted=True)
+        row = {
+            "commit_id": name,
+            "target": "physics-full",
+            "exit_code": 0,
+            "source_sha256": name,
+            "conditions_hash": "test",
+            "metrics": {"loss": losses},
+        }
+        report = {**row, "findings": findings}
+        row["report_id"] = repo.put_blob(json.dumps(report).encode())
+        repo.append_ledger(row)
+        return str(repo.root_dir), row["report_id"]
+
+    finding = {
+        "rule_id": "LAYOUT",
+        "stage": "S3:physics",
+        "severity": "warning",
+        "blocks_signoff": False,
+        "x_mm": 1.25,
+        "y_mm": 0.3,
+    }
+    blocked = {**finding, "severity": "error", "blocks_signoff": True}
+    left, a = archive("left", [finding, finding], 3)
+    right, b = archive("right", [blocked, finding], 4)
+    compare = mcp.dispatch_tool(
+        "eprjphys_gate_regression",
+        {
+            "base_repo_root": left,
+            "repo_root": right,
+            "base_report_id": a,
+            "report_id": b,
+            "limit": 1,
+        },
+    )
+    assert compare["added"] == compare["removed"] == 1
+    assert compare["metric_changes"]["loss"]["delta"] == 1
+    assert compare["next_offset"] == 1
+    for condition, item in [(True, blocked), (False, finding)]:
+        page = mcp.dispatch_tool(
+            "eprjphys_gate_findings",
+            {"repo_root": right, "blocking": condition, "stage": "S3:physics"},
+        )
+        assert page["items"] == [item]
+
+
+def test_live_job_visibility(bridge):
+    from eprjphys.core.vault_crypto import vault_key_fingerprint
+
+    job = {
+        "vault": vault_key_fingerprint(bridge.ephemeral_vault_key),
+        "status": "running",
+        "progress": {"findings": [{"x_mm": 0.5, "blocks_signoff": True}]},
+    }
+    with bridge._ci_jobs_lock:
+        bridge.ci_jobs["one"] = job
+        bridge.ci_jobs["two"] = {**job, "vault": "unrelated"}
+    try:
+        assert rpc(bridge, "gate_scorecard", job_id="one")["complete"] is False
+        assert rpc(bridge, "gate_findings", job_id="one", blocking=True)["total"] == 1
+        assert not rpc(bridge, "gate_findings", job_id="two")["ok"]
+    finally:
+        with bridge._ci_jobs_lock:
+            bridge.ci_jobs.clear()
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node required for EDA panel contract")
+def test_panel_heartbeat_to_shared_engine(bridge):
+    # Exercise the actual panel polling code with a host stub and the real HTTP/MCP handlers.
+    source = (ROOT / "jlc-extension/iframe/src/js/workbench_bridge.js").read_text(encoding="utf8")
+    harness = """
+    const state={connected:true}, CLIENT_ID="testPanel", BUILD_STAMP="test";
+    const hasEda=()=>true, isLoopbackEndpointUrl=()=>true;
+    const window={addEventListener:()=>{}};
+    const getValidatedBridgeBase=()=>"http://127.0.0.1:"+process.argv[2];
+    const readEdaProjectContext=async()=>({hasOpenPcb:true,projectUuid:"p",documentUuid:"d"});
+    const bridgeRequest=async(path,method,payload)=>{
+      const res=await fetch(getValidatedBridgeBase()+path, {
+        method,headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)
+      });
+      const data=await res.json();
+      if (!res.ok) { console.error(data);process.exit(1); }
+      return data.envelope_json ? JSON.parse(data.envelope_json) : data;
+    };
+    WorkbenchBridge.start();
+    """
+    with subprocess.Popen(
+        ["node", "-", str(bridge.server_port)], stdin=subprocess.PIPE, text=True, encoding="utf-8"
+    ) as proc:
+        try:
+            proc.stdin.write(source + harness)
+            proc.stdin.close()
+            for _ in range(90):
+                if rpc(bridge, "workbench_peers")["peers"]:
+                    break
+                assert proc.poll() is None
+                time.sleep(0.05)
+            else:
+                pytest.fail("No panel heartbeat")
+            current = rpc(
+                bridge,
+                "workbench_current",
+                target_client_id="testPanel",
+                target_document_uuid="d",
+                project_uuid="p",
+            )
+            assert current["ok"] and current["project_uuid"] == "p"
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+
+def test_library_symbol_defaults_resolve_only_to_embedded_footprints():
+    path = ROOT / "src/eprjphys/demo/eprjphys_demo.epro2"
+    assert audit_jlc_project_format(path).error_count == 0
+
+
+def test_anchor_span_patch_to_native_mil_conversion_and_lock_defaults():
+    from eprjphys.mcp.workbench import _anchor_span_patch_to_native_mil, definitions
+
+    tool_defs = {t.name: t for t in definitions()}
+    assert tool_defs["eprjphys_remedy_anchors"].read_only is True
+    assert tool_defs["eprjphys_workbench_orchestrate"].read_only is False
+
+    patch = {
+        "patch_id": "p_span_1",
+        "kind": "route_anchor_span",
+        "net": "USB_DP",
+        "layer": "TopLayer",
+        "params": {
+            "span_id": "usb_trunk",
+            "role": "trunk",
+            "replace_existing_span": True,
+            "old_segments_mm": [[2.54, 5.08, 7.62, 5.08]],
+            "tracks_mm": [
+                {
+                    "net": "USB_DP",
+                    "layer": "TopLayer",
+                    "width_mm": 0.254,
+                    "lines_mm": [[0.0, 0.0, 2.54, 0.0]],
+                    "arcs_mm": [[2.54, 0.0, 5.08, 2.54, 90.0]],
+                }
+            ],
+            "vias_mm": [
+                {
+                    "net": "USB_DP",
+                    "x_mm": 5.08,
+                    "y_mm": 2.54,
+                    "drill_mm": 0.254,
+                    "pad_mm": 0.508,
+                    "start_layer": "TopLayer",
+                    "end_layer": "BottomLayer",
+                }
+            ],
+        },
+    }
+    native = _anchor_span_patch_to_native_mil(patch)
+    assert native["kind"] == "route_anchor_span"
+    assert native["span_id"] == "usb_trunk"
+    assert native["lock"] is True
+    assert native["replace_existing_span"] is True
+    assert native["old_segments_mil"] == [[100.0, 200.0, 300.0, 200.0]]
+    assert len(native["tracks_mil"]) == 1
+    tr = native["tracks_mil"][0]
+    assert tr["layerId"] == 1
+    assert tr["width_mil"] == pytest.approx(10.0, abs=1e-3)
+    assert tr["lines_mil"] == [[0.0, 0.0, 100.0, 0.0]]
+    assert tr["arcs_mil"] == [[100.0, 0.0, 200.0, 100.0, 90.0]]
+    assert len(native["vias_mil"]) == 1
+    via = native["vias_mil"][0]
+    assert via["x_mil"] == pytest.approx(200.0, abs=1e-3)
+    assert via["y_mil"] == pytest.approx(100.0, abs=1e-3)
+    assert via["drill_mil"] == pytest.approx(10.0, abs=1e-3)
+    assert via["pad_mil"] == pytest.approx(20.0, abs=1e-3)
+    assert via["startLayerId"] == 1
+    assert via["endLayerId"] == 2
+    assert "gateway_ops" not in native
+
+    meander = _anchor_span_patch_to_native_mil(
+        {
+            "patch_id": "p_m_1",
+            "kind": "meander_trace",
+            "net": "USB_DM",
+            "layer": "TopLayer",
+            "lock": True,
+            "meander_edits": [
+                {
+                    "net": "USB_DM",
+                    "layer": "TopLayer",
+                    "original_mm": [0.0, 0.0, 2.54, 0.0],
+                    "lines_mm": [[0.0, 0.0, 1.27, 0.0]],
+                    "arcs_mm": [],
+                }
+            ],
+        }
+    )
+    assert meander["kind"] == "meander_trace"
+    assert meander["lock"] is True
+    assert meander["original_mil"] == [0.0, 0.0, 100.0, 0.0]
+
+
+def test_remedy_anchors_and_workbench_orchestrate_drc_retry(bridge, monkeypatch):
+    from eprjphys.patching import anchor_router as real_ar
+
+    calls = []
+
+    class _FakePlan:
+        def __init__(self, extra_keepouts):
+            self.status = "planned"
+            self.blocked_reason = None
+            self.diff_pairs = [{"name": "USB", "positive_net": "USB_DP", "negative_net": "USB_DM"}]
+            self.equal_groups = [{"name": "USB", "nets": ["USB_DP", "USB_DM"]}]
+            self._extra_keepouts = extra_keepouts
+
+        def to_compact_dict(self):
+            shift = 0.5 if self._extra_keepouts else 0.0
+            return {
+                "status": "planned",
+                "patches": [
+                    {
+                        "patch_id": f"span_{len(self._extra_keepouts)}",
+                        "kind": "route_anchor_span",
+                        "net": "USB_DP",
+                        "layer": "TopLayer",
+                        "params": {
+                            "span_id": "usb_trunk",
+                            "role": "trunk",
+                            "lock": True,
+                            "tracks_mm": [
+                                {
+                                    "net": "USB_DP",
+                                    "layer": "TopLayer",
+                                    "width_mm": 0.254,
+                                    "lines_mm": [[0.0, shift, 2.54, shift]],
+                                    "arcs_mm": [],
+                                }
+                            ],
+                            "vias_mm": [],
+                        },
+                    }
+                ],
+                "spans": [{"span_id": "usb_trunk", "status": "routed"}],
+            }
+
+    def _fake_cfg_from_dict(data):
+        return dict(data)
+
+    def _fake_plan_anchor_routes(board, cfg):
+        keepouts = list(cfg.get("extra_keepouts_mm") or ())
+        calls.append(keepouts)
+        return _FakePlan(keepouts)
+
+    monkeypatch.setattr(real_ar, "anchor_route_config_from_dict", _fake_cfg_from_dict)
+    monkeypatch.setattr(real_ar, "plan_anchor_routes", _fake_plan_anchor_routes)
+
+    data = saved(bridge)
+    planned = rpc(
+        bridge,
+        "remedy_anchors",
+        board_ref=data["board_ref"],
+        pair="USB",
+        anchors=[{"node_id": "a1", "x_mm": 2.54, "y_mm": 0.0, "layer": "TopLayer", "kind": "portal"}],
+        spans=[
+            {
+                "span_id": "usb_trunk",
+                "role": "trunk",
+                "start_endpoint": "U1.1",
+                "end_endpoint": "J1.1",
+                "via_anchors": ["a1"],
+                "pair": "USB",
+            }
+        ],
+        match_scope="path_cumulative",
+    )
+    assert planned["ok"], planned
+    assert planned["patch_refs"], planned
+    assert "gateway_ops" not in planned
+
+    session = {
+        **IDENTITY,
+        "client_id": "panel_orch",
+        "is_ready": True,
+        "document_type": "pcb",
+        "board_token": data["board_token"],
+        "workbench_protocol": 1,
+    }
+    post(bridge, "/api/v1/sessions/register", session)
+    beat = "/api/v1/sessions/heartbeat"
+    post(bridge, beat, session)
+    target = {"target_client_id": "panel_orch", "target_document_uuid": "pcb_mini2"}
+
+    received_commands = []
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(
+            rpc,
+            bridge,
+            "workbench_orchestrate",
+            board_ref=data["board_ref"],
+            patch_refs=planned["patch_refs"],
+            pair="USB",
+            max_retries=1,
+            **target,
+        )
+        for attempt_idx in range(2):
+            command = None
+            for _ in range(60):
+                command = post(bridge, beat, session)["workbench_command"]
+                if command or future.done():
+                    break
+                time.sleep(0.025)
+            assert command and command["action"] == "orchestrate"
+            received_commands.append(command)
+            if attempt_idx == 0:
+                reply_payload = {
+                    **IDENTITY,
+                    "id": command["id"],
+                    "ok": True,
+                    "committed": False,
+                    "rolledBack": True,
+                    "newErrorSamples": [{"x_mil": 100.0, "y_mil": 200.0}],
+                }
+            else:
+                reply_payload = {
+                    **IDENTITY,
+                    "id": command["id"],
+                    "ok": True,
+                    "committed": True,
+                    "rolledBack": False,
+                }
+            post(bridge, beat, {**session, "workbench_result": reply_payload})
+        result = future.result(timeout=5)
+
+    assert result["ok"] is True, result
+    assert result["committed"] is True
+    assert result["attempts"] == 2
+    assert result["extra_keepouts_mm"] == [[2.54, 5.08, 0.5]]
+    assert "gateway_ops" not in result
+    assert len(received_commands) == 2
+    first_patch = received_commands[0]["patches"][0]
+    assert first_patch["kind"] == "route_anchor_span"
+    assert first_patch["lock"] is True
+    assert first_patch["tracks_mil"][0]["lines_mil"] == [[0.0, 0.0, 100.0, 0.0]]
+    assert "gateway_ops" not in received_commands[0]
+    second_patch = received_commands[1]["patches"][0]
+    assert second_patch["tracks_mil"][0]["lines_mil"] == [
+        [0.0, pytest.approx(19.685, abs=1e-2), 100.0, pytest.approx(19.685, abs=1e-2)]
+    ]
+    post(bridge, "/api/v1/sessions/disconnect", session)

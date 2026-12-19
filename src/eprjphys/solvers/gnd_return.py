@@ -26,6 +26,7 @@ from __future__ import annotations
 import base64
 import math
 import re
+import threading
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -69,7 +70,7 @@ from eprjphys.solvers.mesh_25d import (
     _CachedViaMeta,
 )
 from eprjphys.solvers.operator_cache import CachedDiscretization
-from eprjphys.solvers.parallel_pool import ParallelSweepExecutor, shared_complex_rows
+from eprjphys.solvers.parallel_pool import ParallelSweepExecutor, shared_complex_rows, sweep_threads
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled, record_progress_hook
 from eprjphys.solvers.return_crossing import ImageNetwork, solve_image_ports
 from eprjphys.solvers.return_geometry import (
@@ -82,6 +83,7 @@ from eprjphys.solvers.return_linear import KrylovSweep, ReturnPattern, ScaledLU,
 from eprjphys.solvers.return_planes import EPS_0 as EPS_0
 from eprjphys.solvers.return_planes import MU_0, PlaneStack, SheetCoupling, build_planes, is_power
 from eprjphys.solvers.return_waveform import bounce_sweep, reconstruct_bounce
+from eprjphys.solvers.worker_runner import current_cancel
 
 DEFAULT_ER: float = 4.4
 DEFAULT_TAN_DELTA: float = 0.02
@@ -789,6 +791,9 @@ def _auto_detect_decaps(
     copper_layer_names: Sequence[str],
     default_board_thickness_mm: float = 1.6,
     intent: PowerIntent | None = None,
+    deferred_pairs: list | None = None,
+    *,
+    power_nets: set[str] | None = None,
 ) -> list[DecapElement]:
     """Identify decoupling capacitors ``C*`` bridging a power net and *gnd_net*."""
     comp_map: dict[str, Component] = {c.refdes: c for c in board.components if c.refdes}
@@ -797,7 +802,6 @@ def _auto_detect_decaps(
         if pad.refdes:
             pads_by_ref.setdefault(pad.refdes, []).append(pad)
 
-    z = _board_layer_z_positions_mm(board, default_board_thickness_mm)
     pad_pairs = []
     decaps: list[DecapElement] = []
     if intent is not None:
@@ -815,6 +819,10 @@ def _auto_detect_decaps(
             and (is_power(board, p.net) or (intent and intent.get_rail(p.net)))
         ]
         if not gnd_pads or not pwr_pads:
+            continue
+        # Filter after resolving the original first power pad. A multi-pad
+        # part must not silently change rails when a subset is requested.
+        if power_nets is not None and pwr_pads[0].net not in power_nets:
             continue
         gpad = gnd_pads[0]
         comp = comp_map.get(ref)
@@ -864,6 +872,25 @@ def _auto_detect_decaps(
         )
     if not pad_pairs:
         return []
+    if deferred_pairs is not None:
+        deferred_pairs.extend(pad_pairs)
+        return decaps
+    return _mount_decaps(board, default_board_thickness_mm, decaps, pad_pairs)
+
+
+def _mount_decaps(board, thickness, decaps, pad_pairs):
+    z = _board_layer_z_positions_mm(board, thickness)
+    tracker = current_progressive_tracker()
+    if tracker:
+        tracker.update_subprogress("mesh_ports", 0.0, f"提取 {len(pad_pairs)} 个去耦电容的安装路径")
+
+    def progress(done, total):
+        check_solver_cancelled()
+        if tracker:
+            tracker.update_subprogress(
+                "mesh_ports", 0.5 * done / total, f"去耦电容安装路径 {done}/{total}"
+            )
+
     return [
         replace(
             cap,
@@ -875,7 +902,7 @@ def _auto_detect_decaps(
             mounting=details,
         )
         for cap, (delta, area, pc, gc, details) in zip(
-            decaps, extract_mountings(board, z, pad_pairs), strict=True
+            decaps, extract_mountings(board, z, pad_pairs, progress=progress), strict=True
         )
     ]
 
@@ -889,6 +916,7 @@ def auto_identify_gnd_noise_setup(
     max_aggressors: int = 8,
     max_victims: int = 8,
     default_board_thickness_mm: float = 1.6,
+    deferred_pairs: list | None = None,
 ) -> GndNoiseIdentification:
     """Deterministically identify copper GND topology, decaps, aggressors, and victims."""
     if gnd_net is not None:
@@ -911,9 +939,12 @@ def auto_identify_gnd_noise_setup(
     # Per-layer copper area & via summary on primary_gnd.
     gnd_vias = [v for v in board.vias if v.net == primary_gnd]
     layer_summaries: list[dict[str, Any]] = []
+    traces_by_net: dict[str, list[TraceSegment]] = {}
+    for trace in board.traces:
+        traces_by_net.setdefault(trace.net, []).append(trace)
     for ly in copper_layers:
         polys = board.polygons_on_layer(ly.name, net=primary_gnd)
-        traces = [t for t in board.traces if t.net == primary_gnd and t.layer == ly.name]
+        traces = [t for t in traces_by_net.get(primary_gnd, ()) if t.layer == ly.name]
         area_mm2 = 0.0
         hole_count = 0
         for p in polys:
@@ -936,7 +967,7 @@ def auto_identify_gnd_noise_setup(
         )
 
     decaps = _auto_detect_decaps(
-        board, primary_gnd, layer_names, default_board_thickness_mm, eff_intent
+        board, primary_gnd, layer_names, default_board_thickness_mm, eff_intent, deferred_pairs
     )
     comp_map: dict[str, Component] = {c.refdes: c for c in board.components if c.refdes}
     pin_names_by_ref: dict[str, set[str]] = {}
@@ -1109,7 +1140,9 @@ def auto_identify_gnd_noise_setup(
             if sw_nets
             else next((n for n in ref_nets if is_power_net_name(n)), primary_gnd)
         )
-        t_layer, t_path = _collect_trace_polyline(board.traces, assoc_net, (gpad.x_mm, gpad.y_mm))
+        t_layer, t_path = _collect_trace_polyline(
+            traces_by_net.get(assoc_net, ()), assoc_net, (gpad.x_mm, gpad.y_mm)
+        )
         i_est = max(0.25, min(5.0, rail_current_by_ref.get(ref, 0.8)))
         aggressors.append(
             NoiseAggressorSpec(
@@ -1156,7 +1189,9 @@ def auto_identify_gnd_noise_setup(
         if gpad is None:
             continue
         hs_net = hs_nets[0]
-        t_layer, t_path = _collect_trace_polyline(board.traces, hs_net, (gpad.x_mm, gpad.y_mm))
+        t_layer, t_path = _collect_trace_polyline(
+            traces_by_net.get(hs_net, ()), hs_net, (gpad.x_mm, gpad.y_mm)
+        )
         aggressors.append(
             NoiseAggressorSpec(
                 port_id=f"agg_hs_{ref}",
@@ -1526,6 +1561,49 @@ def auto_identify_gnd_noise_setup(
         gnd_pads_catalog=gnd_pads_catalog,
         notes=notes,
     )
+
+
+class GndPortCache:
+    """Owned by a single inspected board. Preview needn't wait for mounting extraction."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._mount_lock = threading.Lock()
+        self._key = self._requested = self._base = self._complete = None
+        self._pairs = []
+
+    def identify(
+        self, board, *, gnd_net, intent, pinout=None, default_board_thickness_mm=1.6, preview=False
+    ):
+        key = (id(board), repr(intent), repr(pinout), default_board_thickness_mm)
+        with self._lock:
+            if key != self._key or gnd_net not in (self._requested, self._base.primary_gnd_net):
+                pairs = []
+                base = auto_identify_gnd_noise_setup(
+                    board,
+                    gnd_net=gnd_net,
+                    intent=intent,
+                    pinout=pinout,
+                    default_board_thickness_mm=default_board_thickness_mm,
+                    deferred_pairs=pairs,
+                )
+                self._key, self._requested = key, gnd_net
+                self._base, self._pairs, self._complete = base, pairs, None
+            base, pairs = self._base, self._pairs
+            if preview or not pairs:
+                return deepcopy(self._complete or base)
+        # Never publish an incomplete or cancelled extraction. The solver can
+        # mutate its own copy of ports without affecting another sweep.
+        with self._mount_lock:
+            with self._lock:
+                if self._base is base and self._complete:
+                    return deepcopy(self._complete)
+            caps = _mount_decaps(board, default_board_thickness_mm, base.decaps, pairs)
+            result = replace(base, decaps=caps)
+            with self._lock:
+                if self._base is base:
+                    self._complete = result
+            return deepcopy(result)
 
 
 # ---------------------------------------------------------------------------
@@ -2012,6 +2090,15 @@ def _build_gnd_mesh(
             p.get("landing") == "trace" and p["contact"] == contact for p in c.mounting["power"]
         )
     )
+    tracker = current_progressive_tracker()
+
+    def plane_progress(i, total):
+        check_solver_cancelled()
+        if tracker:
+            tracker.update_subprogress(
+                "mesh_ports", 0.63 + 0.25 * i / total, f"构建电源平面 {i + 1}/{total}"
+            )
+
     planes = build_planes(
         board,
         copper,
@@ -2020,8 +2107,11 @@ def _build_gnd_mesh(
         enabled=cfg.include_plane_capacitance or cfg.include_decaps,
         capacitance=cfg.include_plane_capacitance,
         trace_layers=trace_layers,
+        progress=plane_progress,
         clearance_mm=cfg.antipad_clearance_mm if cfg.subtract_foreign_via_antipads else None,
     )
+    if tracker:
+        tracker.update_subprogress("mesh_ports", 0.88, "计算层间耦合并映射去耦电容")
     ac_u, ac_v = np.r_[h_u, planes.h_u], np.r_[h_v, planes.h_v]
     coords = np.vstack((active_coords, planes.coords))
     ac_geom = np.r_[h_geom, planes.h_geom]
@@ -2984,15 +3074,19 @@ def _prepare_scan(
     intent: PowerIntent | None = None,
     pinout: ProjectPinNetlist | None = None,
     discretization: BoardDiscretization | None = None,
+    port_cache: GndPortCache | None = None,
 ) -> _ScanSetup:
     cfg = deepcopy(config) if config is not None else GndReturnScanConfig()
-    ident = auto_identify_gnd_noise_setup(
+    identify = port_cache.identify if port_cache else auto_identify_gnd_noise_setup
+    ident = identify(
         board,
         gnd_net=cfg.gnd_net,
         intent=intent,
         pinout=pinout,
         default_board_thickness_mm=cfg.default_board_thickness_mm,
     )
+    if tracker := current_progressive_tracker():
+        tracker.update_subprogress("mesh_ports", 0.5, "构建地回流网格与过孔连接")
     gnd_net = ident.primary_gnd_net
 
     aggressors = list(cfg.aggressors) if cfg.aggressors is not None else list(ident.aggressors)
@@ -3069,6 +3163,8 @@ def _prepare_scan(
         vic_gnd_nodes_l.append(hit[0])
     vic_gnd_nodes = np.array(vic_gnd_nodes_l, dtype=np.int32)
 
+    if tracker:
+        tracker.update_subprogress("mesh_ports", 0.96, "映射激励端口与走线互感")
     trace_stencils = _build_trace_mutual_stencils(mesh, active_aggs)
 
     return _ScanSetup(
@@ -3198,6 +3294,51 @@ def _write_frequency_band(args, batch):
     return _solve_frequency_band(state, (f for _, f in batch), rows=rows)
 
 
+def _run_serial_sweep_worker(args, payload, emit=None):
+    """Run stateful Krylov/serial sweep (with adaptive refinement) in a killable worker."""
+    state, layout = args
+    frequencies_hz, n_f, use_krylov = payload
+    frequencies_hz = list(frequencies_hz)
+    n_agg = len(state[2])
+    rows = layout.writer(0, n_f) if layout is not None else None
+    sweep = KrylovSweep(state[-1]) if (use_krylov and state[-1] is not None) else None
+    points = []
+    z_self_loop = np.zeros((n_f, n_agg), dtype=np.complex128)
+    worst_residual = 0.0
+    fi = 0
+    while fi < len(frequencies_hz):
+        pending = frequencies_hz[fi:]
+        for freq in pending:
+            check_solver_cancelled()
+            if emit is not None:
+                emit(("start", fi, freq))
+            point = _frequency_point(state, freq, sweep)
+            z_self_loop[fi] = point.z_loop
+            worst_residual = max(worst_residual, point.residual)
+            if rows is not None:
+                np.concatenate(
+                    (point.voltage, point.horizontal, point.vias), out=rows[fi]
+                )
+                point.voltage = point.horizontal = point.vias = np.empty(0, complex)
+            points.append(point)
+            fi += 1
+            if emit is not None:
+                emit(("point", freq, point, fi, len(frequencies_hz)))
+        check_solver_cancelled()
+        if fi < n_f and worst_residual <= 1e-7:
+            frequencies_hz.extend(peak_samples(frequencies_hz, z_self_loop[:fi], n_f - fi))
+        if emit is not None:
+            emit(("flush", n_f if fi < len(frequencies_hz) else fi))
+    return (
+        frequencies_hz,
+        points,
+        sweep.max_rank if sweep else 0,
+        list(sweep.anchors) if sweep else [],
+        list(sweep.fallbacks) if sweep else [],
+        sweep.reduced if sweep else 0,
+    )
+
+
 def _dispatch_frequency_bands(executor, state, frequencies, *, on_band=None):
     mesh = state[0]
     n = state[-1].n if state[-1] is not None else mesh.n_gnd_nodes
@@ -3246,7 +3387,7 @@ class _ScanProgress:
             },
             stage_id="mesh_ports", mark_stage_done=True,
         )
-        tracker.start_stage("freq_batch")
+        tracker.update_subprogress("freq_batch", 0.0, "准备频域矩阵")
         record_progress_hook("mesh_ports", mesh.n_gnd_nodes)
 
     def add(self, freq, point):
@@ -3280,6 +3421,7 @@ class _ScanProgress:
         })
 
 
+@sweep_threads.limit()
 def solve_gnd_return_noise_scan(
     board: BoardGeometry,
     config: GndReturnScanConfig | None = None,
@@ -3287,14 +3429,16 @@ def solve_gnd_return_noise_scan(
     intent: PowerIntent | None = None,
     pinout: ProjectPinNetlist | None = None,
     discretization: BoardDiscretization | None = None,
+    port_cache: GndPortCache | None = None,
 ) -> GndReturnScanResult:
     """Run full 2.5D ``R(f) + j*omega*L + j*omega*C`` copper GND return and noise coupling scan."""
     tracker = current_progressive_tracker()
     check_solver_cancelled()
     if tracker is not None:
-        tracker.start_stage("mesh_ports")
+        tracker.update_subprogress("mesh_ports", 0.0, "识别端口与去耦电容")
     setup = _prepare_scan(
-        board, config, intent=intent, pinout=pinout, discretization=discretization
+        board, config, intent=intent, pinout=pinout, discretization=discretization,
+        port_cache=port_cache,
     )
     cfg, ident, mesh = setup.cfg, setup.ident, setup.mesh
     ref_anchor, gnd_net = setup.ref_anchor, ident.primary_gnd_net
@@ -3372,30 +3516,90 @@ def solve_gnd_return_noise_scan(
         thread_threshold=500 * original_count,
         worker_memory_mb=worker_mb,
         shared_memory_mb=shared_mb,
+        max_blas_threads=1,
+        uniform_cost=True,
     )
     plan = executor.plan(original_count, unknowns * original_count)
-    # A Galerkin sweep owns one evolving global basis and must not be split.
+    # Multiple independent complex RHS consume the bounded Galerkin basis
+    # quickly. On broad bands a failed projection then pays for both the
+    # reduction and a fresh LU. Factor once per point for the entire RHS block
+    # when independent workers are available. Keep narrow-band LU reuse.
+    ac_min = min((f for f in frequencies_hz if f > 0), default=0)
+    narrow_band = ac_min > 0 and max(frequencies_hz) <= 1.25 * ac_min
+    parallel_direct = (
+        cfg.sweep_solver == "auto"
+        and not narrow_band
+        and n_agg >= 4
+        and unknowns >= 2_000
+        and plan.backend == "process"
+        and plan.workers > 1
+    )
+    prefer_krylov = (
+        ac_pattern is not None
+        and (
+            cfg.sweep_solver == "krylov"
+            or (
+                cfg.sweep_solver == "auto"
+                and not parallel_direct
+                and original_count >= 7
+                and (
+                    (ac_pattern.n >= 2_000 and not narrow_band)
+                    or (plan.workers == 1 and ac_pattern.n >= 512)
+                )
+            )
+        )
+    )
     parallel = (
-        cfg.sweep_solver != "krylov"
+        not prefer_krylov
+        and cfg.sweep_solver != "krylov"
         and (executor.budget is not None or plan.backend == "process")
         and plan.backend != "serial"
     )
+    use_krylov = (
+        not parallel
+        and ac_pattern is not None
+        and (
+            prefer_krylov
+            or (cfg.sweep_solver == "auto" and ac_pattern.n >= 512 and original_count >= 7)
+        )
+    )
     sweep = None
-    if not parallel and ac_pattern is not None and (
-        cfg.sweep_solver == "krylov"
-        or (cfg.sweep_solver == "auto" and ac_pattern.n >= 512 and original_count >= 7)
-    ):
-        sweep = KrylovSweep(ac_pattern)
+    if use_krylov:
         # Enrich first at widely separated frequencies, then reuse across the interior.
         ac = [f for f in frequencies_hz if f > 0]
         anchors = [ac[0], ac[len(ac) // 2], ac[-1]]
         frequencies_hz = ([0.0] if frequencies_hz[0] == 0 else []) + list(
             dict.fromkeys(anchors + ac)
         )
-    state = (mesh, cfg, agg_gnd_nodes, agg_cav_nodes, vic_gnd_nodes, trace_stencils, ac_pattern)
+    band_config = replace(cfg, sweep_solver="direct") if parallel_direct else cfg
+    state = (
+        mesh, band_config, agg_gnd_nodes, agg_cav_nodes, vic_gnd_nodes, trace_stencils, ac_pattern
+    )
     anchors_used, fallbacks, reused = [], [], 0
+    krylov_rank, reduced_points = 0, 0
     worst_residual = worst_leakage = 0.0
     fi = 0
+
+    def _record_point(idx, point):
+        nonlocal worst_residual, worst_leakage
+        worst_residual = max(worst_residual, point.residual)
+        worst_leakage = max(worst_leakage, point.leakage)
+        primary_v_cols.append(point.voltage)
+        primary_ih_cols.append(point.horizontal)
+        primary_via_cols.append(point.vias)
+        z_self_loop[idx], z_self_gnd[idx] = point.z_loop, point.z_gnd
+        z_transfer_gnd[idx] = point.z_transfer
+        if len(mesh.h_u):
+            sums = np.bincount(
+                mesh.h_layer, weights=np.abs(point.horizontal), minlength=n_layers
+            ).astype(np.float64)
+            total = float(np.sum(sums))
+            if total > 1.0e-18:
+                layer_share_pct[idx] = 100.0 * (sums / total)
+        via_share_pct[idx] = min(100.0, 100.0 * float(np.sum(np.abs(point.vias))))
+        decap_share_pct[idx] = point.decap_share
+        plane_cap_share_pct[idx] = point.plane_share
+
     # Adaptive refinement appends new points; dispatch only those, never the
     # original grid twice. Each band and the parent preserve the input order.
     def report_band(freqs, band):
@@ -3407,52 +3611,97 @@ def solve_gnd_return_noise_scan(
     def serial_points(freqs):
         for freq in freqs:
             check_solver_cancelled()
+            if tracker:
+                tracker.update_subprogress(
+                    "freq_batch",
+                    fi / n_f,
+                    f"正在求解第 {fi + 1} 个频点 · {_format_freq_label(freq)}",
+                )
             yield _frequency_point(state, freq, sweep)
 
-    while fi < len(frequencies_hz):
-        pending = frequencies_hz[fi:]
-        if parallel:
-            bands = _dispatch_frequency_bands(
-                executor, state, pending, on_band=report_band if progress is not None else None,
-            )
-            for _, anchors, failed, hits in bands:
-                anchors_used.extend(anchors)
-                fallbacks.extend(failed)
-                reused += hits
-            points = (point for band, *_ in bands for point in band)
-        else:
-            points = serial_points(pending)
+    killable_serial = (
+        not parallel and (current_cancel.get() is not None or executor.timeout_s is not None)
+    )
+    if killable_serial:
+        nv = mesh.n_gnd_nodes
+        nh = nv + len(mesh.h_u)
 
-        for point in points:
-            worst_residual = max(worst_residual, point.residual)
-            worst_leakage = max(worst_leakage, point.leakage)
-            primary_v_cols.append(point.voltage)
-            primary_ih_cols.append(point.horizontal)
-            primary_via_cols.append(point.vias)
-            z_self_loop[fi], z_self_gnd[fi] = point.z_loop, point.z_gnd
-            z_transfer_gnd[fi] = point.z_transfer
-            if len(mesh.h_u):
-                sums = np.bincount(
-                    mesh.h_layer, weights=np.abs(point.horizontal), minlength=n_layers
-                ).astype(np.float64)
-                total = float(np.sum(sums))
-                if total > 1.0e-18:
-                    layer_share_pct[fi] = 100.0 * (sums / total)
-            via_share_pct[fi] = min(100.0, 100.0 * float(np.sum(np.abs(point.vias))))
-            decap_share_pct[fi] = point.decap_share
-            plane_cap_share_pct[fi] = point.plane_share
-            if progress is not None and not parallel:
-                progress.add(frequencies_hz[fi], point)
-                if len(progress.pending) >= 4 and fi + 1 < len(frequencies_hz):
-                    progress.flush(n_f)
-            fi += 1
-        check_solver_cancelled()
-        if fi < n_f and worst_residual <= 1e-7:
-            frequencies_hz.extend(peak_samples(frequencies_hz, z_self_loop[:fi], n_f - fi))
-        # Until refinement stops the only safe denominator is the upper bound.
-        # Report the actual count on the final band, even if no peak was added.
-        if progress is not None:
-            progress.flush(n_f if fi < len(frequencies_hz) else fi)
+        def on_stream(event):
+            kind = event[0]
+            if kind == "start":
+                _, idx, freq = event
+                if tracker:
+                    tracker.update_subprogress(
+                        "freq_batch",
+                        idx / n_f,
+                        f"正在求解第 {idx + 1} 个频点 · {_format_freq_label(freq)}",
+                    )
+            elif kind == "point":
+                _, freq, point, done_count, total_now = event
+                if progress is not None:
+                    progress.add(freq, point)
+                    if len(progress.pending) >= 2 and done_count < total_now:
+                        progress.flush(n_f)
+            elif kind == "flush":
+                _, denom = event
+                if progress is not None:
+                    progress.flush(denom)
+
+        with shared_complex_rows(n_f, nh + len(mesh.via_u)) as (layout, rows):
+            (
+                frequencies_hz,
+                solved_points,
+                krylov_rank,
+                anchors_used,
+                fallbacks,
+                reduced_points,
+            ) = executor.run_streaming(
+                _run_serial_sweep_worker,
+                (state, layout),
+                (frequencies_hz, n_f, use_krylov),
+                on_progress=on_stream,
+            )
+            for idx, point in enumerate(solved_points):
+                row = rows[idx]
+                point.voltage, point.horizontal, point.vias = row[:nv], row[nv:nh], row[nh:]
+                _record_point(idx, point)
+            fi = len(solved_points)
+    else:
+        if use_krylov:
+            sweep = KrylovSweep(ac_pattern)
+        while fi < len(frequencies_hz):
+            pending = frequencies_hz[fi:]
+            if parallel:
+                bands = _dispatch_frequency_bands(
+                    executor, state, pending, on_band=report_band if progress is not None else None,
+                )
+                for _, anchors, failed, hits in bands:
+                    anchors_used.extend(anchors)
+                    fallbacks.extend(failed)
+                    reused += hits
+                points = (point for band, *_ in bands for point in band)
+            else:
+                points = serial_points(pending)
+
+            for point in points:
+                _record_point(fi, point)
+                if progress is not None and not parallel:
+                    progress.add(frequencies_hz[fi], point)
+                    if len(progress.pending) >= 2 and fi + 1 < len(frequencies_hz):
+                        progress.flush(n_f)
+                fi += 1
+            check_solver_cancelled()
+            if fi < n_f and worst_residual <= 1e-7:
+                frequencies_hz.extend(peak_samples(frequencies_hz, z_self_loop[:fi], n_f - fi))
+            # Until refinement stops the only safe denominator is the upper bound.
+            # Report the actual count on the final band, even if no peak was added.
+            if progress is not None:
+                progress.flush(n_f if fi < len(frequencies_hz) else fi)
+        if sweep is not None:
+            krylov_rank = sweep.max_rank
+            anchors_used = list(sweep.anchors)
+            fallbacks = list(sweep.fallbacks)
+            reduced_points = sweep.reduced
 
     if tracker is not None:
         tracker.finish_stage("freq_batch")
@@ -3998,14 +4247,14 @@ def solve_gnd_return_noise_scan(
         "balance_passed": balance_passed,
         "max_kcl_residual_a": worst_residual,
         "max_leakage_a_per_amp": worst_leakage,
-        "sweep_solver": "krylov" if sweep else "gmres" if reused else "direct",
+        "sweep_solver": "krylov" if use_krylov else "gmres" if reused else "direct",
         "sweep_backend": plan.backend if parallel else "serial",
         "sweep_workers": plan.workers if parallel else 1,
         "gmres_reused_points": reused,
-        "krylov_rank": sweep.max_rank if sweep else 0,
-        "anchor_frequencies_hz": sweep.anchors if sweep else anchors_used,
-        "direct_fallback_hz": sweep.fallbacks if sweep else fallbacks,
-        "reduced_points": sweep.reduced if sweep else 0,
+        "krylov_rank": krylov_rank,
+        "anchor_frequencies_hz": anchors_used,
+        "direct_fallback_hz": fallbacks,
+        "reduced_points": reduced_points,
         "refinement_points": n_f - original_count,
         "ac_floating_components": ac_pattern.gauges if ac_pattern else 0,
         "dc_component_count": int(np.max(mesh.dc_labels)) + 1,
@@ -4256,6 +4505,8 @@ def parse_gnd_scan_config(raw: Mapping[str, Any] | None) -> GndReturnScanConfig:
     else:
         max_cells = int(raw_max_cells)
     solver = str(raw.get("sweep_solver", "auto"))
+    if solver == "iterative":
+        solver = "krylov"
     if solver not in ("auto", "direct", "krylov"):
         raise ValueError("Unknown sweep_solver.")
 

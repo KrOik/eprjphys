@@ -5,6 +5,7 @@
     let focusItem = null, layers, center = '';
     const panel = $('topologyWorkbenchPanel');
     const narrow = matchMedia('(max-width: 959px)');
+    const standardView = () => typeof WorkspaceLayout !== 'undefined' && WorkspaceLayout.standard();
     const esc = escapeHtml;
     const list = values => values.map(v => esc(String(v))).join('、') || '—';
     const unique = values => [...new Set(values.filter(Boolean))];
@@ -74,6 +75,8 @@
     function select(item, focus = false, keepMark = false) {
       if (!keepMark) layers.clear();
       selection = item;
+      panel.classList.toggle('wb-has-selection',!!item);
+      if (standardView() && item && !panel.classList.contains('maximized')) inspector(true);
       if (focus && item) {
         if (item.node || item.group) graph.expanded.add(item.group || item.node.category_zh);
         arrange(item);
@@ -414,6 +417,14 @@
     function inspector(show) {
       panel.classList.toggle('inspector-off',!show);
       $('btnTopoInspector').setAttribute('aria-expanded',String(show));
+      const list = $('wbTopoList');
+      if (list) {
+        list.setAttribute('aria-expanded',String(show));
+        list.classList.toggle('active',show);
+      }
+    }
+    function syncLayout() {
+      inspector(standardView() ? !!selection : !narrow.matches);
     }
     function maximize(value) {
       panel.classList.toggle('maximized',value);
@@ -489,8 +500,8 @@
       $('btnTopoInspector').addEventListener('click',() => inspector(panel.classList.contains('inspector-off')));
       $('btnTopoHideInspector').addEventListener('click',() => inspector(false));
       $('btnTopoMax').addEventListener('click',() => maximize(!panel.classList.contains('maximized')));
-      narrow.addEventListener('change',() => inspector(!narrow.matches));
-      inspector(!narrow.matches);
+      narrow.addEventListener('change',syncLayout);
+      syncLayout();
     }
     function toggle(value) {
       opened = value;
@@ -614,9 +625,13 @@
         }
       });
       $('topoPaths').addEventListener('dblclick',locate);
-      $('topoSearchInput').addEventListener('input',render);
+      $('topoSearchInput').addEventListener('input',()=>{
+        if (standardView() && $('topoSearchInput').value) inspector(true);
+        render();
+      });
       $('topoCategory').addEventListener('change',() => {
         directory = Boolean($('topoCategory').value);
+        if (standardView() && directory) inspector(true);
         EpTelemetry.track('topology.category',{ filtered:directory });
         render();
       });
@@ -680,5 +695,5 @@
       }
       invalidate();
     }
-    return { open, close, bind, invalidate, isOpen:() => opened, redraw:() => graph?.requestDraw() };
+    return { open, close, bind, invalidate, syncLayout, isOpen:() => opened, redraw:() => graph?.requestDraw() };
   })();

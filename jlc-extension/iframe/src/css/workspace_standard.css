@@ -1,0 +1,102 @@
+/* Task views use the native EDS controls. Advanced mode ignores all grouping. */
+body:not(.wb-standard) .wb-only, .wb-standard .wb-inactive { display:none !important; }
+.wb-tabs {
+  flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap;
+  background:var(--bg-header); border-bottom:1px solid var(--border-seam);
+}
+.wb-tabs .tab { flex:0 0 auto; height:var(--row-h); }
+.wb-standard .wb-only.btn[aria-expanded="true"] {
+  color:var(--accent-on); background:var(--accent); border-color:var(--accent);
+}
+.wb-standard .wb-only.btn[aria-expanded]::after {
+  content:"▾"; font-size:var(--fs-meta); margin-left:var(--sp-1);
+}
+.wb-standard .wb-only.btn[aria-expanded="true"]::after { content:"▴"; }
+.wb-standard:not([data-work-area="physics"]) #edsWsToolbar {
+  flex-wrap:wrap; height:auto; padding-block:var(--sp-1); overflow:visible;
+}
+.wb-standard:not([data-work-area="physics"]) #edsWsSecondary { flex-wrap:wrap; flex-shrink:1; }
+.wb-standard:not([data-work-area="physics"]) #edsWsPrimarySlot { margin-left:auto; }
+.wb-standard:not([data-work-area="physics"]) #edsWsSubtitle { display:none; }
+
+/* Review is useful before the first comparison with just two references. */
+.wb-standard .ws-rev-root:has(.ws-rev-stage-empty) :is(
+  #wsRevDrawer,.ws-rev-canvas-status,.ws-rev-group:has(.ws-rev-seg),
+  #wsRevLabels,#wsRevDiffOnly,#wsRevFit,#wsRevEmptyRunBtn),
+.wb-standard .ws-rev-filters .ws-rev-legend,
+.wb-standard .ws-rev-filters:has(.wb-inactive) { display:none; }
+.wb-standard .ws-rev-drawer-right { display:flex; align-items:center; gap:var(--sp-2); }
+.wb-standard .ws-rev-drawer-bar { flex-wrap:wrap; height:auto; min-height:var(--toolbar-h); }
+.wb-standard .ws-rev-chk-group { flex-wrap:wrap; }
+
+/* Signoff keeps the verdict and any running progress visible. */
+.wb-standard #edsApp:has(#wbSignoff) #btnSoCollision3d, .wb-standard #btnSoEmptyRun,
+.wb-standard #btnWsaRefreshEmpty { display:none; }
+.wb-standard .so-root { gap:var(--sp-2); padding:var(--sp-2); }
+.wb-standard #wbSignoff { margin:calc(-1 * var(--sp-2)) calc(-1 * var(--sp-2)) 0; }
+.wb-standard .so-root:has(#wbSignoff) > [data-integrity-open="margins"] { display:none; }
+.wb-standard .so-root .so-gate-actions { flex-wrap:wrap; }
+.wb-checks { display:flex; gap:var(--sp-1); flex-wrap:wrap; }
+.wb-standard .so-root > .so-section[data-so-geometry]:has([data-prog-cancel]) { display:flex !important; }
+.wb-standard .so-root > .so-section { flex:none; }
+.wb-standard .so-root > .eds-empty, .wb-standard #wsPanelAnalytics > .eds-empty {
+  flex:1 1 auto; display:flex; flex-direction:column; align-items:center; justify-content:center;
+}
+.wb-standard .so-root > .eds-empty .eds-empty-desc { max-width:520px; }
+.wb-standard .so-stage-grid { grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); }
+.wb-standard .so-verdict-banner { order:-1; }
+.wb-standard .wsv-graph-header { justify-content:flex-start; gap:var(--sp-2); flex-wrap:wrap; height:auto; min-height:var(--toolbar-h); }
+.wb-standard .wsv-graph-header .num { margin-left:auto; }
+.wb-standard .wsa-filter-group { flex-wrap:wrap; }
+.wb-standard .wsa-bar-right { margin-left:auto; }
+.wb-standard .wsa-scroll .wsa-chart-grid { grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr)); }
+
+/* Ground return. In curve mode the native compact controls remain beside the chart. */
+.wb-standard .gnd-wb-toolbar { flex-wrap:wrap; height:auto; }
+.wb-standard #gndWorkbenchPanel:not(:has(#wbGndOptions[aria-expanded="true"])) :is(#gndModelTag,#btnGndAutoIdentify),
+.wb-standard .gnd-wb-right .gnd-map-pane:not(.wb-show-dock) .gnd-result-dock,
+.wb-standard .gnd-wb-left :is(#wbGndDock,#wbField),
+.wb-standard .gnd-wb-right .gnd-result-title { display:none; }
+.wb-standard .gnd-wb-left .gnd-result-dock .gnd-plot-setup { display:flex !important; }
+.wb-standard .gnd-wb-right .gnd-map-pane:not(.wb-show-dock) { grid-template-columns:minmax(0,1fr); }
+.wb-standard .gnd-wb-right .gnd-result-bar { flex-wrap:wrap; height:auto; min-height:var(--toolbar-h); padding-block:var(--sp-1); }
+.wb-standard .gnd-wb-right .gnd-result-dock .gnd-plot-sweep { flex:1; }
+.wb-standard .gnd-wb-right .gnd-checks { display:grid; grid-template-columns:1fr 1fr; }
+.wb-standard .gnd-wb-right .gnd-checks label { white-space:nowrap; }
+.wb-standard #wbField .tab { border-radius:0; flex:1; }
+.wb-standard .gnd-map-pane #wbGndDock[aria-expanded="true"] { background:var(--accent); color:var(--accent-on); }
+
+/* Let the graph occupy the canvas until a path, component or search needs a list. */
+.wb-standard #btnTopoInspector,
+.wb-standard #topologyWorkbenchPanel:not(.wb-has-selection) :is(#topoPaths + .topo-bar,#topoDetails) { display:none; }
+.wb-standard #topologyWorkbenchPanel:not(.wb-has-selection) #topoPaths { flex:1 1 auto; }
+.wb-standard .topo-controls { flex-wrap:wrap; height:auto; min-height:var(--toolbar-h); }
+.wb-standard #topoSearchInput { min-width:120px; }
+
+/* Placement, conversion, and source metadata share the original inspector. */
+.wb-standard .silk-presets-box { display:none; }
+.wb-standard #wbSilk { position:sticky; top:0; z-index:2; }
+.wb-standard #wbSilk .tab { flex:1; }
+.wb-standard #silkDfmCard { order:1; }
+.wb-standard #silkLegalDisclaimerCard { order:2; }
+.wb-standard .silk-insp-section:has(#silkEdaHint) > .silk-insp-head { display:none; }
+.wb-standard .silk-topbar { flex-wrap:wrap; height:auto; min-height:var(--toolbar-h); }
+.wb-standard .silk-topbar .silk-actions { margin-left:auto; }
+
+/* Filter and port protection keep the selected parameters and output in view. */
+.wb-standard #fltTopMeta { display:none; }
+.wb-standard .flt-workarea { grid-template-columns: minmax(282px,31%) minmax(0,1fr); }
+.wb-standard .flt-card { flex:none; }
+.wb-standard .flt-left .wb-tabs,.wb-standard .flt-main .wb-tabs { position:sticky; top:0; z-index:2; }
+.wb-standard .flt-left .wb-tabs .tab { flex:1; }
+.wb-standard .flt-main .flt-card:has(#fltBodeChart) h3,
+.wb-standard .flt-main .flt-sch-card h3 { display:none; }
+.wb-standard .flt-main .flt-card:has(#fltBodeChart) .flt-card-head { justify-content:flex-end; }
+.wb-standard #wbRuleSearch { margin-left:auto; align-self:center; max-width:158px; min-width:95px; }
+.wb-standard .jlc-rules-tabs { flex-wrap:wrap; min-height:var(--toolbar-h); height:auto; }
+.wb-rule-empty { padding:var(--sp-3); color:var(--text-muted); }
+.wb-standard #rulesTreePane button:disabled .jlc-tree-chevron { visibility:hidden; }
+@media (max-width:820px) {
+  .wb-standard .flt-workarea { grid-template-columns:minmax(250px,40%) minmax(0,1fr); }
+  .wb-standard .flt-topbar { flex-wrap:wrap; height:auto; min-height:var(--toolbar-h); }
+}

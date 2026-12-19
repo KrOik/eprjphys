@@ -25,7 +25,7 @@ from eprjphys.core.net_classification import (
     is_unassigned_net_name,
 )
 from eprjphys.core.payload import crossing_sort_key, make_finding_id
-from eprjphys.solvers.geodesic_2d import RasterGrid2D, geodesic_distance_mm
+from eprjphys.solvers.geodesic_2d import RasterGrid2D, flood_void_boundary, geodesic_distance_mm
 from eprjphys.solvers.layout_copper import register_clean_board_polygons
 from eprjphys.solvers.raster_ops import LayerSpatialIndex, geometry_map, geometry_stage
 from eprjphys.solvers.stitch_coverage import (
@@ -608,12 +608,9 @@ class _FastCopperScene(CopperScene):
             str, list[tuple[str, str, BaseGeometry, float, float, float, float, bool]]
         ] = {}
         self._ref_memo: dict[tuple[float, float, str], tuple[str | None, str | None]] = {}
+        self._refs_memo: dict[tuple[float, float, str], tuple[tuple[str, str], ...]] = {}
 
-    def reference(self, v: Via, layer: str) -> tuple[str | None, str | None]:
-        mkey = (v.x_mm, v.y_mm, layer)
-        cached = self._ref_memo.get(mkey)
-        if cached is not None:
-            return cached
+    def _ensure_ordered_ref_zones(self, layer: str):
         z_list = self._ordered_ref_zones.get(layer)
         if z_list is None:
             i = self.layers.index(layer)
@@ -630,28 +627,54 @@ class _FastCopperScene(CopperScene):
                     raw_opts.append((d_ij, j, order, not_pref, net, ref, zone))
             raw_opts.sort(key=lambda item: item[:6])
             z_list = []
-            for _d, _j, _ord, _np, net_o, ref_o, zone_g in raw_opts:
+            for d_ij, _j, _ord, _np, net_o, ref_o, zone_g in raw_opts:
                 bx0, by0, bx1, by1 = zone_g.bounds
                 rect_a = (bx1 - bx0) * (by1 - by0)
                 is_rect = rect_a > 0.0 and abs(float(zone_g.area) - rect_a) <= 1e-4 * rect_a
                 if not is_rect:
                     prepare(zone_g)
-                z_list.append((net_o, ref_o, zone_g, bx0, by0, bx1, by1, is_rect))
+                z_list.append((d_ij, net_o, ref_o, zone_g, bx0, by0, bx1, by1, is_rect))
             self._ordered_ref_zones[layer] = z_list
+        return z_list
+
+    def references(self, v: Via, layer: str) -> tuple[tuple[str, str], ...]:
+        mkey = (v.x_mm, v.y_mm, layer)
+        cached = self._refs_memo.get(mkey)
+        if cached is not None:
+            return cached
+        z_list = self._ensure_ordered_ref_zones(layer)
         vx, vy = v.x_mm, v.y_mm
         pt: Point | None = None
-        res: tuple[str | None, str | None] = (None, None)
-        for net_o, ref_o, zone_g, bx0, by0, bx1, by1, is_rect in z_list:
+        min_d: int | None = None
+        res_list: list[tuple[str, str]] = []
+        for d_ij, net_o, ref_o, zone_g, bx0, by0, bx1, by1, is_rect in z_list:
+            if min_d is not None and d_ij > min_d:
+                break
             if vx < bx0 or vx > bx1 or vy < by0 or vy > by1:
                 continue
-            if is_rect:
-                res = (net_o, ref_o)
-                break
-            if pt is None:
-                pt = Point(vx, vy)
-            if zone_g.covers(pt):
-                res = (net_o, ref_o)
-                break
+            hit = is_rect
+            if not hit:
+                if pt is None:
+                    pt = Point(vx, vy)
+                hit = zone_g.covers(pt)
+            if hit:
+                if min_d is None:
+                    min_d = d_ij
+                pair = (net_o, ref_o)
+                if pair not in res_list:
+                    res_list.append(pair)
+        res = tuple(res_list)
+        if len(self._refs_memo) < 65536:
+            self._refs_memo[mkey] = res
+        return res
+
+    def reference(self, v: Via, layer: str) -> tuple[str | None, str | None]:
+        mkey = (v.x_mm, v.y_mm, layer)
+        cached = self._ref_memo.get(mkey)
+        if cached is not None:
+            return cached
+        refs = self.references(v, layer)
+        res: tuple[str | None, str | None] = refs[0] if refs else (None, None)
         if len(self._ref_memo) < 65536:
             self._ref_memo[mkey] = res
         return res
@@ -736,7 +759,7 @@ class _FastCopperScene(CopperScene):
             ok = np.asarray(shapely.covers(fill_g, c_pts), dtype=bool)
             rem = np.flatnonzero(~ok)
             if len(rem):
-                rem_disks = shapely.buffer(c_pts[rem], c_r[rem], quad_segs=16)
+                rem_disks = shapely.buffer(c_pts[rem], c_r[rem] + 0.6, quad_segs=16)
                 hit_rem = np.asarray(shapely.intersects(fill_g, rem_disks), dtype=bool)
                 if hit_rem.any():
                     ok[rem[hit_rem]] = True
@@ -776,9 +799,20 @@ class _FastCopperScene(CopperScene):
                 sl_s = grid.window(v_s.x_mm, v_s.y_mm, rad_s)
                 d_s = grid.offsets(v_s.x_mm, v_s.y_mm, sl_s)
                 rc_s = np.argwhere(mask_j[sl_s] & (d_s <= rad_s))
+                if not rc_s.size:
+                    ext_r = v_s.pad_mm * 0.5 + max(0.6, 2.5 * px)
+                    sl_s = grid.window(v_s.x_mm, v_s.y_mm, ext_r)
+                    d_s = grid.offsets(v_s.x_mm, v_s.y_mm, sl_s)
+                    center_s = np.subtract(grid.rc(v_s.x_mm, v_s.y_mm), [s.start for s in sl_s])
+                    edge_s = mask_j[sl_s] & (d_s >= v_s.drill_mm * 0.5)
+                    rc_s = flood_void_boundary(edge_s, d_s <= ext_r, tuple(center_s))
+                if not rc_s.size:
+                    continue
                 cost_s = np.maximum(0.0, d_s[tuple(rc_s.T)] - v_s.drill_mm * 0.5)
                 seed_rcs.append(rc_s + [s.start for s in sl_s])
                 seed_costs.append(cost_s)
+            if not seed_rcs:
+                return csig, gid_j, mask_j, np.full(grid.shape, np.inf)
             dist_j = geodesic_distance_mm(
                 mask_j,
                 np.vstack(seed_rcs),
@@ -829,6 +863,9 @@ class _FastCopperScene(CopperScene):
         if cached is not None:
             return cached
         seeds = [self.entries(key, v, source=True) for v in seed_vias]
+        seeds = [(rc_i, c_i) for rc_i, c_i in seeds if rc_i.size]
+        if not seeds:
+            return np.full(self.grid.shape, np.inf)
         rc, cost = zip(*seeds, strict=True)
         res = geodesic_distance_mm(
             self.mask(key), np.vstack(rc), self.grid.pixel_mm, initial_offsets=np.concatenate(cost)
@@ -2095,9 +2132,9 @@ def scan_return_geometry(
                         eff_conn = (v_h.start_layer, v_h.end_layer)
                     if len(eff_conn) >= 2:
                         for lyr_c in eff_conn:
-                            rk = fast_scene.reference(v_h, lyr_c)
-                            if rk in fast_scene.fill:
-                                needed_gnd_keys.add(rk)  # type: ignore[arg-type]
+                            for rk in fast_scene.references(v_h, lyr_c):
+                                if rk in fast_scene.fill:
+                                    needed_gnd_keys.add(rk)  # type: ignore[arg-type]
                 if len(needed_gnd_keys) >= 2:
                     fast_scene.precompute_ground_distances(sorted(needed_gnd_keys))
             audit = measure_board_return_vias(
@@ -2144,6 +2181,7 @@ def scan_return_geometry(
 
             n_unserved = len(unserved_meta)
             unserved_pts: list[Point2D] = [(0.0, 0.0)] * n_unserved
+            unserved_has_drc_site = [True] * n_unserved
             if n_unserved > 0:
                 _ang8 = np.arange(8, dtype=float) * (math.pi / 4.0)
                 _cos8 = np.cos(_ang8)
@@ -2296,11 +2334,18 @@ def scan_return_geometry(
                             len(need_fb_local), 24
                         )
                         for loc_f, idx_u in enumerate(need_fb_local):
-                            j_p = int(np.argmax(fb_clr[loc_f])) if fb_clr[loc_f].any() else 0
-                            unserved_pts[idx_u] = (
-                                float(u_cx[idx_u, j_p]),
-                                float(u_cy[idx_u, j_p]),
-                            )
+                            if fb_clr[loc_f].any():
+                                j_p = int(np.argmax(fb_clr[loc_f]))
+                                unserved_pts[idx_u] = (
+                                    float(u_cx[idx_u, j_p]),
+                                    float(u_cy[idx_u, j_p]),
+                                )
+                            else:
+                                unserved_has_drc_site[idx_u] = False
+                                unserved_pts[idx_u] = (
+                                    float(u_cx[idx_u, 0]),
+                                    float(u_cy[idx_u, 0]),
+                                )
 
             for idx_u, (
                 target,
@@ -2314,6 +2359,10 @@ def scan_return_geometry(
                 _rf,
                 _ol,
             ) in enumerate(unserved_meta):
+                if obstacle_index is not None and not unserved_has_drc_site[idx_u]:
+                    # No DRC-compliant stitching via site exists nearby (e.g., dense BGA fanout);
+                    # suppress unactionable missing-return-via warning.
+                    continue
                 pt = unserved_pts[idx_u]
                 d = target.distance_mm
                 extra = (

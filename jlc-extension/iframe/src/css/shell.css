@@ -102,9 +102,10 @@ select optgroup {
 .eds-app {
   display: grid;
   grid-template-columns: var(--rail-w) minmax(0, 1fr);
-  grid-template-rows: var(--ctx-h) minmax(0, 1fr) var(--status-h);
+  grid-template-rows: var(--ctx-h) auto minmax(0, 1fr) var(--status-h);
   grid-template-areas:
     "rail ctx"
+    "rail feedback"
     "rail body"
     "status status";
   height: 100vh;
@@ -390,9 +391,12 @@ select optgroup {
   position: relative;
 }
 
-.eds-main-col {
+.eds-main-col { display: flex; }
+.eds-page {
   flex: 1 1 auto;
-  display: flex;
+  position: relative;
+  color: var(--text-primary);
+  font-size: var(--fs-body);
   flex-direction: column;
   min-width: 0;
   min-height: 0;
@@ -405,7 +409,10 @@ select optgroup {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  height: var(--toolbar-h);
+  min-height: var(--toolbar-h);
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  white-space: nowrap;
   padding: 0 var(--sp-2);
   background: var(--bg-header);
   border-bottom: 1px solid var(--border-seam);
@@ -951,6 +958,9 @@ select:disabled {
 
 /* ===== Global Banner & Parse Warnings ===== */
 .banner {
+  grid-area: feedback;
+  max-height: 28vh;
+  overflow: auto;
   display: none;
   align-items: flex-start;
   justify-content: space-between;

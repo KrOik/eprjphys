@@ -664,6 +664,7 @@ class CachedDCIRModel:
         dx_mm: float = 0.5,
         dy_mm: float = 0.5,
         bounds_mm: tuple[float, float, float, float] | None = None,
+        grid_origin_mm: tuple[float, float] | None = None,
         subtract_foreign_via_antipads: bool = True,
         antipad_clearance_mm: float = 0.1,
         default_board_thickness_mm: float = 1.6,
@@ -684,6 +685,7 @@ class CachedDCIRModel:
                 or antipad_clearance_mm != 0.1
                 or default_board_thickness_mm != 1.6
                 or auto_coarsen
+                or grid_origin_mm is not None
                 or bounds_mm not in (None, discretization.bounds_mm)
             ):
                 raise ValueError("Incompatible geometry overrides for shared discretization.")
@@ -720,6 +722,7 @@ class CachedDCIRModel:
                 dx_mm=dx_mm,
                 dy_mm=dy_mm,
                 bounds_mm=bounds_mm,
+                grid_origin_mm=grid_origin_mm,
                 default_board_thickness_mm=default_board_thickness_mm,
                 max_grid_cells=max_grid_cells,
                 auto_coarsen=auto_coarsen,

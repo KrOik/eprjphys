@@ -39,6 +39,26 @@ from test_large_project_performance_mode import _post_bytes, _post_json
 from test_worker_coordinator_dag import _make_mini_board, _write_test_plugin_module
 
 
+def test_performance_sweeps_restore_blas_after_last_exit(budget):
+    from threadpoolctl import threadpool_info
+
+    from eprjphys.solvers.parallel_pool import sweep_threads
+
+    def counts():
+        return [p["num_threads"] for p in threadpool_info() if p["user_api"] == "blas"]
+
+    before = counts()
+    first, second = sweep_threads.limit(), sweep_threads.limit()
+    first.__enter__()
+    second.__enter__()
+    first.__exit__(None, None, None)
+    try:
+        assert counts() == [1] * len(before)
+    finally:
+        second.__exit__(None, None, None)
+    assert counts() == before
+
+
 @pytest.fixture(autouse=True)
 def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))

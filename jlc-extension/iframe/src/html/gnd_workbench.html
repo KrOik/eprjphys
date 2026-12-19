@@ -1,7 +1,7 @@
 <!-- Independent Full-Width Copper GND Return & Noise Scan Workbench (Sidebar Rail Entry) -->
-<section class="gnd-wb-panel" id="gndWorkbenchPanel" aria-label="铜层 GND 地回流与噪声扫描独立面板">
+<section class="gnd-wb-panel eds-page" id="gndWorkbenchPanel" aria-label="铜层 GND 地回流与噪声扫描独立面板">
   <!-- Header Bar: Title + Unique Primary Action -->
-  <div class="gnd-wb-toolbar">
+  <div class="gnd-wb-toolbar eds-ws-toolbar">
     <h1 class="gnd-wb-title">铜层 GND 地回流与噪声扫描</h1>
     <span class="gnd-wb-model-tag" id="gndModelTag" data-term="model_25d" tabindex="0">2.5D R(f)+jωL+jωC · DC~300 MHz</span>
     <span class="spacer"></span>
@@ -44,11 +44,11 @@
     </label>
     <label class="check-wrap" title="计入自动识别的 C* 去耦电容 ESR + ESL + C 回流闭环">
       <input id="chkGndDecaps" type="checkbox" checked />
-      <span>去耦电容回路</span>
+      <span data-term="decap" tabindex="0">去耦电容回路</span>
     </label>
     <label class="check-wrap" title="计入相邻信号走线互感牵引，高频回流收拢于走线正下方并暴露跨分割绕流">
       <input id="chkGndTraceMutual" type="checkbox" checked />
-      <span>走线互感收拢</span>
+      <span data-term="mutual" tabindex="0">走线互感收拢</span>
     </label>
     <span class="spacer"></span>
     <span class="field-label mono" id="gndMeshInfo">等待读取 PCB</span>
@@ -62,7 +62,7 @@
       <label class="field-group"><span>自定义网格</span><input id="gndAdvDxMm" class="num-input" type="number" step="0.1" min="0.2" max="10" placeholder="沿用下拉" style="width:62px;" /><span>mm</span></label>
       <label class="field-group"><span>环境温度</span><input id="gndAdvAmbientTempC" class="num-input" type="number" step="1" min="-40" max="150" placeholder="规则默认" style="width:58px;" /><span>°C</span></label>
       <label class="field-group"><span>反焊盘净空</span><input id="gndAdvAntipadClearanceMm" class="num-input" type="number" step="0.05" min="0" max="5" placeholder="规则默认" style="width:58px;" /><span>mm</span></label>
-      <label class="field-group"><span>扫频求解器</span><select id="gndAdvSweepSolver" class="gnd-wb-select" aria-label="扫频求解器"><option value="auto" selected>自动</option><option value="direct">直接稀疏 LU</option><option value="iterative">迭代法</option></select></label>
+      <label class="field-group"><span>扫频求解器</span><select id="gndAdvSweepSolver" class="gnd-wb-select" aria-label="扫频求解器"><option value="auto" selected>自动</option><option value="direct">直接稀疏 LU</option><option value="krylov">降阶加速</option></select></label>
       <label class="check-wrap"><input id="chkGndAdvIncludeDc" type="checkbox" checked /><span>含 DC 频点</span></label>
       <label class="check-wrap"><input id="chkGndAdvSkinEffect" type="checkbox" checked /><span>趋肤效应</span></label>
       <label class="check-wrap"><input id="chkGndAdvInductance" type="checkbox" checked /><span>计入电感 jωL</span></label>
@@ -114,13 +114,13 @@
               </select>
               <label for="gndVectorMode">叠加</label>
               <select id="gndVectorMode" title="底图为场量幅值，矢量和流线表示当前相位下的电流">
+                <option value="none" title="仅幅值">仅幅值</option>
                 <option value="vectors" title="电流矢量">电流矢量</option>
                 <option value="stream" title="电流流线">电流流线</option>
-                <option value="none" title="仅幅值">仅幅值</option>
               </select>
               <div class="gnd-checks">
                 <label title="按当前量程每隔 1/8 绘制等值线"><input type="checkbox" id="chkGndContours" title="按当前量程每隔 1/8 绘制等值线" />等值线</label>
-                <label title="显示铜层过孔与入孔/出孔电流方向"><input type="checkbox" id="chkGndVias" checked />过孔</label>
+                <label title="按板上尺寸叠加过孔几何。关闭后仍可悬停读数、单击查看分流"><input type="checkbox" id="chkGndVias" />过孔</label>
                 <label title="显示攻击源、敏感端与 0 V 参考锚点标注"><input type="checkbox" id="chkGndPins" checked />端口</label>
                 <label title="以低对比度细线按需叠加本层异网参考走线"><input type="checkbox" id="chkGndRefTraces" />参考走线</label>
                 <label title="按缩放级别叠加本层主要器件简化外框（隐藏繁杂丝印）"><input type="checkbox" id="chkGndCompOutlines" />器件轮廓</label>
@@ -184,7 +184,7 @@
             <div class="gnd-map-canvas-inner">
               <canvas id="gndFieldCanvas" aria-label="回流场，滚轮缩放、拖拽平移、点击过孔查看分流"></canvas>
               <output id="gndProbe" hidden></output>
-              <div id="gndViaInfo" hidden></div>
+              <div id="gndViaInfo" hidden><span id="gndViaDetails"></span> · <span id="gndViaDirection"></span></div>
             </div>
           </div>
         </div>

@@ -23,19 +23,21 @@ import os
 import threading
 import uuid
 from collections.abc import Callable, Iterable
-from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 from typing import IO, Any
 
+import eprjphys.mcp.pad_probes as pad_probes
 from eprjphys.mcp.stdio_framing import (
     ConcreteFraming,
     FramedMessage,
     FramingMode,
     default_stdin_stream,
     default_stdout_stream,
-    read_stdio_frame,
+    dispatch_stdio_frames,
     write_stdio_frame,
 )
+from eprjphys.naming import PCB_MCP_PATH, resolve_mcp_alias
 from eprjphys.server.daemon import (
     DEFAULT_DAEMON_HOST,
     DEFAULT_DAEMON_PORT,
@@ -80,6 +82,11 @@ class StdioProxyConfig:
     agent_instructions: str | None = None
     daemon_config: DaemonConfig | None = None
     framing: FramingMode = "auto"
+    profile: str = "standard"
+
+    def __post_init__(self) -> None:
+        if self.profile not in {"standard", pad_probes.PROFILE}:
+            raise ValueError("Unknown MCP profile.")
 
     def resolved_daemon_config(self) -> DaemonConfig:
         if self.daemon_config is not None:
@@ -120,6 +127,7 @@ class StdioMcpProxy:
         max_workers: int = 16,
         agent_instructions: str | None = None,
         framing: FramingMode = "auto",
+        profile: str = "standard",
         ensure_daemon_fn: Callable[[DaemonConfig], Any] | None = None,
     ) -> None:
         if config is not None:
@@ -138,6 +146,7 @@ class StdioMcpProxy:
                 max_workers=max_workers,
                 agent_instructions=agent_instructions,
                 framing=framing,
+                profile=profile,
             )
         self._lease_id = "mcp-" + uuid.uuid4().hex
         self._lease_done = threading.Event()
@@ -174,6 +183,43 @@ class StdioMcpProxy:
             )
 
         params = message.get("params")
+
+        if self._config.profile == pad_probes.PROFILE and method == "tools/call":
+            name = params.get("name") if isinstance(params, dict) else None
+            args = params.get("arguments", {}) if isinstance(params, dict) else {}
+            if not isinstance(name, str) or not isinstance(args, dict):
+                if not has_id:
+                    return None
+                return _jsonrpc_error(
+                    req_id, JSONRPC_INVALID_PARAMS, "Expected a tool name and argument object.",
+                    data={"executed": False, "forwarded": False, "error_code": "INVALID_ARGUMENT"},
+                )
+            canonical, checked, _ = resolve_mcp_alias(name, args)
+            if not pad_probes.profile_allows(canonical, checked):
+                if not has_id:
+                    return None
+                return _jsonrpc_error(
+                    req_id, JSONRPC_INVALID_PARAMS,
+                    "Unavailable in the read-only pcb-probes profile.",
+                    data={
+                        "executed": False, "forwarded": False, "error_code": "PROFILE_RESTRICTED"
+                    },
+                )
+            # The daemon may have been launched in another working directory.
+            args = dict(args)
+            for key in ("board_path", "after_board_path"):
+                value = args.get(key)
+                if isinstance(value, str) and value.strip():
+                    try:
+                        args[key] = str(Path(value).resolve())
+                    except (ValueError, OSError, RuntimeError):
+                        if not has_id:
+                            return None
+                        return _jsonrpc_error(
+                            req_id, JSONRPC_INVALID_PARAMS, f"Cannot resolve {key} locally.",
+                            data={"executed": False, "forwarded": False, "field": key},
+                        )
+            message = {**message, "params": {**params, "arguments": args}}
 
         # Local policy gate: block raw tools before any network/daemon contact.
         if not self._config.expose_raw and method == "tools/call":
@@ -255,8 +301,6 @@ class StdioMcpProxy:
         out_stream: IO[bytes] | IO[str] = default_stdout_stream() if stdout is None else stdout
         configured_framing = self._config.framing
 
-        futures: list[Future[None]] = []
-
         def _reply_framing(detected: ConcreteFraming) -> ConcreteFraming:
             if configured_framing == "auto":
                 return detected
@@ -284,18 +328,13 @@ class StdioMcpProxy:
                 )
 
         try:
-            with ThreadPoolExecutor(
-                max_workers=max(1, int(self._config.max_workers)),
+            dispatch_stdio_frames(
+                in_stream,
+                _process_and_write,
+                framing=configured_framing,
+                max_workers=self._config.max_workers,
                 thread_name_prefix="eprjphys-stdio-proxy",
-            ) as pool:
-                while True:
-                    frame = read_stdio_frame(in_stream, mode=configured_framing)
-                    if frame is None:
-                        break
-                    futures.append(pool.submit(_process_and_write, frame))
-
-                for fut in futures:
-                    fut.result()
+            )
 
         finally:
             self._lease_done.set()
@@ -358,11 +397,12 @@ class StdioMcpProxy:
                 "X-EprjPhys-Client-Id": self._lease_id,
                 "Content-Length": str(len(body)),
             }
-            if self._config.expose_raw:
+            probes = self._config.profile == pad_probes.PROFILE
+            if self._config.expose_raw and not probes:
                 headers["X-EprjPhys-Expose-Raw"] = "1"
             conn.request(
                 "POST",
-                self._config.mcp_path,
+                PCB_MCP_PATH if probes else self._config.mcp_path,
                 body=body,
                 headers=headers,
             )
@@ -403,6 +443,13 @@ class StdioMcpProxy:
         if not expect_response:
             return None
 
+        if probes and resp.status in (404, 405, 501):
+            return _jsonrpc_error(
+                req_id, JSONRPC_SERVER_ERROR,
+                "The daemon lacks pcb-probes. Use engine standalone --profile pcb-probes "
+                "or update the shared engine.",
+                data={"error_code": "PROFILE_UNAVAILABLE", "executed": False, "forwarded": True},
+            )
         if resp.status == 204 or not raw_resp:
             return None
 
@@ -461,6 +508,23 @@ class StdioMcpProxy:
         result = response.get("result")
         if not isinstance(result, dict):
             return response
+
+        if self._config.profile == pad_probes.PROFILE and method == "tools/list":
+            tools = result.get("tools")
+            if (
+                not isinstance(tools, list)
+                or len(tools) != len(pad_probes.PROFILE_TOOLS)
+                or not all(
+                    isinstance(t, dict) and isinstance(t.get("name"), str) and not t.get("raw")
+                    for t in tools
+                )
+                or {t["name"] for t in tools} != pad_probes.PROFILE_TOOLS
+            ):
+                return _jsonrpc_error(
+                    response.get("id"), JSONRPC_SERVER_ERROR,
+                    "Unexpected tool list. Use engine standalone --profile pcb-probes.",
+                    data={"error_code": "PROFILE_UNAVAILABLE", "forwarded": True},
+                )
 
         if not self._config.expose_raw and method == "tools/list":
             tools = result.get("tools")

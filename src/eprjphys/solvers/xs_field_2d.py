@@ -701,8 +701,13 @@ def solve_cross_section(
     cache_dir=None,
     cache_size=128,
 ):
-    if backend == "auto":
+    backend_norm = backend.strip().lower() if isinstance(backend, str) else backend
+    if backend_norm in ("auto", "bem"):
         backend = "fem" if find_spec("skfem") else "fvm"
+    elif backend_norm == "fdm":
+        backend = "fvm"
+    else:
+        backend = backend_norm
     if backend not in ("fvm", "fem") or not 3 <= resolution <= 60:
         raise ValueError("Invalid mesh resolution or field backend")
     if min(xs.width_mm, xs.h_mm, xs.er) <= 0 or xs.t_mm < 0:

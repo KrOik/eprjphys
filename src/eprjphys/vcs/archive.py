@@ -663,6 +663,12 @@ def _build_geometry(board: BoardGeometry) -> dict[str, Any]:
     }
 
 
+def extract_board_bom(target: Path, board: BoardGeometry) -> list[dict[str, Any]]:
+    """Read only the metadata needed to enrich an already parsed board's BOM."""
+    comp_ext = _scan_jlc_metadata(target)[0] if _is_jlc_source(target, board) else {}
+    return _build_bom(board, comp_ext)
+
+
 def extract_board_snapshot(board_path: str | Path) -> dict[str, Any]:
     with materialized_board_path(board_path) as path:
         return _extract_snapshot(path)

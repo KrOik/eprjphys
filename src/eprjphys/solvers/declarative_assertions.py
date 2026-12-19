@@ -697,6 +697,8 @@ class _BoardIndex:
             return None
         pts: list[tuple[float, float]] = []
         for pad in self.pads.get(ref, []):
+            if pad.is_placeholder:
+                return None  # an incomplete extent cannot establish alignment or edge inset
             b = self.pad_geom(pad).bounds
             pts.extend(((b[0], b[1]), (b[2], b[3])))
         for g in comp.footprint_graphics:
@@ -726,6 +728,8 @@ class _BoardIndex:
                 return None, f"'{ref}' has no pad '{pin}'"
         if not pads:
             return None, f"'{ref}' has no pads on the board"
+        if any(p.is_placeholder for p in pads):
+            return None, f"'{tok}' has unresolved pad geometry"
         return pads, ""
 
 
@@ -763,7 +767,8 @@ def _review_rows(rep: GateReport, idx: _BoardIndex, rows: list[dict[str, Any]]) 
                 f'row "{name}": no explicit toleranceMil / tolerance_mm; baseline not judged.',
             )
             continue
-        missing = [r for r in refs if r not in idx.comps]
+        bodies = {r: idx.body_bbox(r) for r in refs}
+        missing = [r for r in refs if bodies[r] is None]
         if missing:
             rep.error(
                 "R005",
@@ -774,7 +779,7 @@ def _review_rows(rep: GateReport, idx: _BoardIndex, rows: list[dict[str, Any]]) 
             continue
         centres: list[tuple[str, float, float]] = []
         for ref in refs:
-            b = idx.body_bbox(ref)
+            b = bodies[ref]
             assert b is not None
             centres.append((ref, 0.5 * (b[0] + b[2]), 0.5 * (b[1] + b[3])))
         cross = [c[2] if axis == "x" else c[1] for c in centres]
@@ -940,8 +945,8 @@ def _review_edges(rep: GateReport, idx: _BoardIndex, edges: list[dict[str, Any]]
         if body is None:
             rep.error(
                 "R005",
-                f"edges: unknown reference {ref or '(missing ref)'}.",
-                fix="Check the ref against the board placement.",
+                f"edges: no resolved body for {ref or '(missing ref)'}.",
+                fix="Check the ref and footprint geometry against the board placement.",
                 refdes=(ref,) if ref else (),
             )
             continue

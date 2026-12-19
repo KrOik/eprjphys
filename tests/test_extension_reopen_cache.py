@@ -30,7 +30,7 @@ function storage() {
   };
 }
 
-function page(localStorage, desktop = true) {
+function page(localStorage, desktop = true, sessionStorage = storage()) {
   const elements = new Map(), requests = [], banners = [], timers = [];
   const noop = () => {};
   function element(id) {
@@ -60,9 +60,10 @@ function page(localStorage, desktop = true) {
     return ctx.reply(req);
   };
   const ctx = vm.createContext({
-    console, URL, AbortController, DOMException, TextEncoder, atob, btoa,
+    console, URL, URLSearchParams, AbortController, DOMException, TextEncoder, atob, btoa,
     crypto: webcrypto, localStorage, requests, banners, element,
-    window: {localStorage, fetch: (url, o) => send(url, o.method, o.body, o.headers)},
+    window: { localStorage, sessionStorage,
+              fetch: (url, o) => send(url, o.method, o.body, o.headers) },
     document: {getElementById: element, createElement: () => element(Symbol()),
                addEventListener: noop, querySelectorAll: () => []},
     eda: desktop ? {sys_ClientUrl: {request: (url, method, body, o) =>
@@ -217,6 +218,55 @@ assert.equal(keys[0], keys[2]);
 assert.notEqual(keys[0], keys[1]);
 """
     )
+
+
+def test_reopen_restores_only_the_active_eda_board() -> None:
+    run_js(r"""
+const store = storage(), tab = storage(), first = page(store, true, tab);
+first.large('stable', 'pcb-a', 'board-a');
+first.savePanelSessionPointer({selectedRail: '3V3'});
+assert.equal(first.loadPanelSessionPointer().boardToken, 'board-a');
+assert.equal(page(store).loadPanelSessionPointer(), null);
+assert.equal(store.values.size, 0);
+
+const next = page(store, true, tab);
+next.eda.dmt_Pcb = {getCurrentPcbInfo: async () => ({uuid: 'pcb-b'})};
+next.reply = () => ({
+  ok: true, found: true, document_uuid: 'pcb-a', inspect: {board_token: 'board-a'}
+});
+assert.equal(await next.restoreCachedSession(), false);
+const params = new URL(next.requests[0].url).searchParams;
+assert.equal(params.get('document_uuid'), 'pcb-b');
+assert.equal(params.has('board_token'), false);
+assert.ok(!next.s.boardToken);
+
+next.reply = () => ({
+  ok: true, found: true, document_uuid: 'pcb-b', inspect: {board_token: 'board-b'}
+});
+assert.equal(await next.restoreCachedSession(), true);
+assert.equal(next.s.boardToken, 'board-b');
+assert.equal(next.s.loadedDocumentUuid, 'pcb-b');
+""")
+
+
+def test_preview_does_not_load_another_panels_latest_board() -> None:
+    run_js(r"""
+const preview = page(storage(), false);
+assert.equal(await preview.restoreCachedSession(), false);
+assert.equal(preview.requests.length, 0);
+
+const tab = storage(), original = page(storage(), false, tab);
+original.s.boardToken = 'sample';
+original.savePanelSessionPointer();
+const reopened = page(storage(), false, tab);
+reopened.reply = () => ({ok: true, found: true, inspect: {board_token: 'other'}});
+assert.equal(await reopened.restoreCachedSession(), false);
+assert.ok(!reopened.s.boardToken);
+assert.equal(new URL(reopened.requests[0].url).searchParams.get('board_token'), 'sample');
+reopened.reply = () => ({ok: true, found: true, inspect: {board_token: 'sample'}});
+assert.equal(await reopened.restoreCachedSession(), true);
+assert.equal(reopened.s.boardToken, 'sample');
+""")
 
 
 def test_reopen_keeps_both_request_keys_and_shows_each_cache_tier() -> None:

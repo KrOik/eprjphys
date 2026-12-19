@@ -5,7 +5,8 @@
     const LARGE_PRIMITIVES_THRESHOLD = 15000;
     const LARGE_NETS_THRESHOLD = 300;
     const PERF_BUDGET_RATIO = 0.95;
-    const PERF_MIN_TIMEOUT_MS = 300000;
+    // A synchronous response may include both admission and worker execution.
+    const PERF_MIN_TIMEOUT_MS = 2 * 900000 + 30000;
 
     const PROJECT_PREFS = 'eprjphys_perf_projects_v1';
     const MAX_PROJECTS = 32;
@@ -289,10 +290,10 @@
           parts.push('约 ' + (memMb / 1024).toFixed(1) + ' GB 内存配额');
         }
         if (parts.length > 0) {
-          return '开启后将调动本机 ' + parts.join(' 与 ') + '，通过固定稀疏槽位、预条件子复用、并行光栅化与常驻进程池解除网格自动粗化与扫描截断，执行全量求解（同等精度实测提速约 2–4 倍）。';
+          return '开启后将调动本机 ' + parts.join('、') + ' 执行全量求解。';
         }
       }
-      return '开启后将充分调动本机多核线程与内存配额，通过固定稀疏槽位、预条件子复用、并行光栅化与常驻进程池解除网格自动粗化与扫描截断，执行全量求解（同等精度实测提速约 2–4 倍）。';
+      return '开启后将充分调动多核与内存执行全量求解。';
     }
 
     function renderDialogContent(taskLabel, assessment) {

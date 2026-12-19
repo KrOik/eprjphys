@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from copy import copy
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -17,7 +20,10 @@ from eprjphys.core.net_classification import (
     is_unassigned_net_name,
 )
 from eprjphys.core.payload import coverage_layer_sort_key, stitch_target_sort_key
+from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.solvers.geodesic_2d import RasterGrid2D, flood_void_boundary, geodesic_distance_mm
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
+from eprjphys.solvers.stitch_progress import advance
 
 
 def ground_radius_mm(
@@ -109,7 +115,10 @@ class CopperScene:
         for p in board.pours:
             if len(p.exterior_mm) >= 3:
                 regions[p.net, p.layer].append((p.order, _poly(p)))
-        self.fill = {k: shp.union_all(g) for k, g in groups.items()}
+        self.fill = {}
+        for k, g in groups.items():
+            check_solver_cancelled()
+            self.fill[k] = shp.union_all(g)
         self.outline = None
         self.warnings = []
         if board.outline:
@@ -134,7 +143,9 @@ class CopperScene:
                 if p.geom_type == "Polygon"
             ]
             contacts[k].append(self.fill[k])
-        for t in board.traces:
+        for i, t in enumerate(board.traces):
+            if i % 512 == 0:
+                check_solver_cancelled()
             contacts[t.net, t.layer].append(
                 LineString([t.start_mm, t.end_mm]).buffer(t.width_mm / 2)
             )
@@ -142,7 +153,11 @@ class CopperScene:
             if p.drill_mm <= 0:
                 contacts[p.net, p.layer].append(pad_shape(p))
         self.contacts = {k: shp.STRtree(gs) for k, gs in contacts.items()}
-        self.connected = {v: self._ends(v) for v in self.holes}
+        self.connected = {}
+        for i, v in enumerate(self.holes):
+            if i % 128 == 0:
+                check_solver_cancelled()
+            self.connected[v] = self._ends(v)
         nets = set(board.nets) | {n for n, _ in groups} | {v.net for v in self.holes}
         self.grounds = (
             set(ground_nets)
@@ -162,6 +177,30 @@ class CopperScene:
         )
         self._masks = {}
 
+    def after_stitch(self, board):
+        """Append-only virtual stage. Share fixed copper, grids and read-only masks."""
+        if board is self.board:
+            return self
+        if self.outline is None and board.bounding_box_mm() != self.board.bounding_box_mm():
+            return CopperScene(board, self.grid.pixel_mm, self.grounds)
+        scene = copy(self)
+        scene.board = board
+        scene.holes = through_holes(board, self.layers)
+        scene.contacts = self.contacts.copy()
+        added = defaultdict(list)
+        for t in board.traces[len(self.board.traces) :]:
+            added[t.net, t.layer].append(LineString([t.start_mm, t.end_mm]).buffer(t.width_mm / 2))
+        for key, traces in added.items():
+            if key in self.contacts:
+                traces.extend(self.contacts[key].geometries)
+            scene.contacts[key] = shp.STRtree(traces)
+        changed = {net for net, _ in added}
+        scene.connected = {
+            v: self.connected[v] if v in self.connected and v.net not in changed else scene._ends(v)
+            for v in scene.holes
+        }
+        return scene
+
     def _ends(self, v):
         if v.start_layer not in self.layers or v.end_layer not in self.layers:
             return ()
@@ -174,7 +213,8 @@ class CopperScene:
             and tree.query(pt, predicate="dwithin", distance=v.pad_mm / 2).size
         )
 
-    def reference(self, v, layer):
+    def references(self, v, layer):
+        """Return all ground-plane keys at the minimum layer distance covering `v`."""
         i = self.layers.index(layer)
         point = Point(v.x_mm, v.y_mm)
         options = [
@@ -185,7 +225,22 @@ class CopperScene:
             for order, zone in zones
             if zone.covers(point)
         ]
-        return min(options)[-2:] if options else (None, None)
+        if not options:
+            return ()
+        options.sort()
+        min_d = options[0][0]
+        seen = []
+        for item in options:
+            if item[0] > min_d:
+                break
+            pair = (item[-2], item[-1])
+            if pair not in seen:
+                seen.append(pair)
+        return tuple(seen)
+
+    def reference(self, v, layer):
+        refs = self.references(v, layer)
+        return refs[0] if refs else (None, None)
 
     def mask(self, key):
         if key not in self._masks:
@@ -193,7 +248,7 @@ class CopperScene:
         return self._masks[key]
 
     def entries(self, key, v, *, source=False):
-        """Touch an annulus, or hop across only the local signal antipad."""
+        """Touch an annulus, or hop across only the local signal/thermal antipad."""
         grid = self.grid
         px = grid.pixel_mm
         radius = v.pad_mm / 2 + (px if source else max(0.5, 2 * px))
@@ -202,23 +257,44 @@ class CopperScene:
         mask = self.mask(key)[sl]
         if source:
             rc = np.argwhere(mask & (d <= radius))
+            if not rc.size:
+                # Thermal-relief GND vias sit inside a clearance ring in `fill`
+                # and connect via spokes; seed from the thermal-relief rim.
+                ext_r = v.pad_mm / 2 + max(0.6, 2.5 * px)
+                sl = grid.window(v.x_mm, v.y_mm, ext_r)
+                d = grid.offsets(v.x_mm, v.y_mm, sl)
+                mask = self.mask(key)[sl]
+                center = np.subtract(grid.rc(v.x_mm, v.y_mm), [s.start for s in sl])
+                edge = mask & (d >= v.drill_mm / 2)
+                rc = flood_void_boundary(edge, d <= ext_r, tuple(center))
         else:
             center = np.subtract(grid.rc(v.x_mm, v.y_mm), [s.start for s in sl])
             # Some imports omit the cutout. Never charge distance from the hole centre.
             edge = mask & (d >= v.drill_mm / 2)
             rc = flood_void_boundary(edge, d <= radius, tuple(center))
+            if not rc.size:
+                # Dense BGA / diff-pair merged antipads can exceed 0.5 mm clearance.
+                ext_r = v.pad_mm / 2 + max(1.25, 4 * px)
+                sl = grid.window(v.x_mm, v.y_mm, ext_r)
+                d = grid.offsets(v.x_mm, v.y_mm, sl)
+                mask = self.mask(key)[sl]
+                center = np.subtract(grid.rc(v.x_mm, v.y_mm), [s.start for s in sl])
+                edge = mask & (d >= v.drill_mm / 2)
+                rc = flood_void_boundary(edge, d <= ext_r, tuple(center))
         costs = np.maximum(0, d[tuple(rc.T)] - v.drill_mm / 2)
         return rc + [s.start for s in sl], costs
 
     def distances(self, key, *, multi=False):
+        check_solver_cancelled()
         seeds = [
             self.entries(key, v, source=True)
             for v, ends in self.connected.items()
             if v.net == key[0]
             and key[1] in ends
             and (not multi or len(ends) >= 2)
-            and self.fill[key].distance(Point(v.x_mm, v.y_mm)) <= v.pad_mm / 2
+            and self.fill[key].distance(Point(v.x_mm, v.y_mm)) <= v.pad_mm / 2 + 0.6
         ]
+        seeds = [(rc_i, c_i) for rc_i, c_i in seeds if rc_i.size]
         if not seeds:
             return np.full(self.grid.shape, np.inf)
         rc, cost = zip(*seeds, strict=True)
@@ -291,9 +367,13 @@ def measure_board_return_vias(
     fields, targets = {}, []
     if include_fields:
         for key in sorted(scene.fill):
+            check_solver_cancelled()
             if key[0] in scene.grounds:
                 fields[key] = scene.distances(key)
-    for v, connected in scene.connected.items():
+    for i, (v, connected) in enumerate(scene.connected.items()):
+        if i % 32 == 0:
+            advance("vias", f"检查过孔 {i + 1}/{len(scene.connected)}", i, len(scene.connected))
+            advance("return", "定位缺少回流路径的过孔", fraction=0.2 * i / len(scene.connected))
         if v.net in scene.grounds or is_unassigned_net_name(v.net):
             continue
         if nets is not None and v.net not in nets:
@@ -318,19 +398,49 @@ def measure_board_return_vias(
             connected = (v.start_layer, v.end_layer)
         results = []
         if len(connected) >= 2:
+            get_refs = getattr(scene, "references", None)
+            layer_ref_sets = []
             for layer in connected:
-                key = scene.reference(v, layer)
-                distance = math.inf
-                if key in scene.fill:
-                    if key not in fields:
-                        fields[key] = scene.distances(key)
-                    rc, cost = scene.entries(key, v)
-                    distance = float(np.min(fields[key][tuple(rc.T)] + cost, initial=np.inf))
-                results.append(
-                    ReturnEnd(
-                        layer, *key, distance, distance <= target_distance_mm + scene.grid.pixel_mm
+                cands_k = get_refs(v, layer) if callable(get_refs) else (scene.reference(v, layer),)
+                if not cands_k:
+                    cands_k = ((None, None),)
+                layer_ref_sets.append((layer, cands_k))
+            # If all connected layers share a common valid reference plane (e.g. Top & S03
+            # both adjacent to GND02), return current stays on the same reference plane.
+            common_refs = set(layer_ref_sets[0][1])
+            for _, cands_k in layer_ref_sets[1:]:
+                common_refs &= set(cands_k)
+            common_valid = [k for k in common_refs if k in scene.fill]
+            if common_valid:
+                shared_key = common_valid[0]
+                for layer, _ in layer_ref_sets:
+                    results.append(ReturnEnd(layer, *shared_key, 0.0, True))
+            else:
+                for layer, cands_k in layer_ref_sets:
+                    best_key = cands_k[0]
+                    best_distance = math.inf
+                    for key in cands_k:
+                        distance = math.inf
+                        if key in scene.fill:
+                            if key not in fields:
+                                fields[key] = scene.distances(key)
+                            rc, cost = scene.entries(key, v)
+                            distance = float(
+                                np.min(fields[key][tuple(rc.T)] + cost, initial=np.inf)
+                            )
+                        if distance < best_distance:
+                            best_distance = distance
+                            best_key = key
+                            if best_distance <= target_distance_mm + scene.grid.pixel_mm:
+                                break
+                    results.append(
+                        ReturnEnd(
+                            layer,
+                            *best_key,
+                            best_distance,
+                            best_distance <= target_distance_mm + scene.grid.pixel_mm,
+                        )
                     )
-                )
         targets.append(ReturnTarget(v, connected, tuple(results)))
     return ReturnAudit(
         scene,
@@ -364,6 +474,39 @@ class CoverageLayer:
         return float(np.count_nonzero(self.unstitchable) * self.pixel_mm**2)
 
 
+def iter_pour_batches(scene, selected, *, stage="pours", **distances):
+    """Bound outstanding rasters. Only independent immutable nets overlap.
+
+    Each raster owns its cells. New holes are still committed by the consumer
+    in serial order, including checks against all previously placed holes.
+    """
+    budget = current_performance_budget()
+    parallel = (
+        budget and budget.cpu_threads >= 2 and budget.available_ram_mb > 1600 and len(selected) >= 4
+    )
+
+    def compute(net):
+        check_solver_cancelled()
+        return measure_pour_stitch_coverage(scene.board, scene=scene, nets=[net], **distances)
+
+    def progress(i):
+        advance(stage, f"{selected[i]} · 网络 {i + 1}/{len(selected)}", i, len(selected))
+
+    if not parallel:
+        for i, net in enumerate(selected):
+            progress(i)
+            yield compute(net)
+        return
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="pour-grid") as executor:
+        queue = []
+        for i in range(len(selected)):
+            progress(i)
+            while len(queue) < 2 and i + len(queue) < len(selected):
+                net = selected[i + len(queue)]
+                queue.append(executor.submit(copy_context().run, compute, net))
+            yield queue.pop(0).result()
+
+
 def measure_pour_stitch_coverage(
     board,
     *,
@@ -382,9 +525,9 @@ def measure_pour_stitch_coverage(
         raise ValueError("Expected a positive power distance")
     px = scene.grid.pixel_mm
     fields = []
-    for n in scene.multilayer:
-        if nets is not None and n not in nets:
-            continue
+    selected = [n for n in scene.multilayer if nets is None or n in nets]
+    for n in selected:
+        check_solver_cancelled()
         radius = ground_mm if n in scene.grounds else power_mm
         zones = {}
         for key in scene.fill:
@@ -393,6 +536,7 @@ def measure_pour_stitch_coverage(
                 zones[key] = scene.mask(key) & scene.grid.mask(zone)
         shared = np.sum(list(zones.values()), axis=0) >= 2
         for key, zone in zones.items():
+            check_solver_cancelled()
             mask = scene.mask(key)
             eligible = shared & zone
             d = scene.distances(key, multi=True)

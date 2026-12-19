@@ -668,14 +668,14 @@
     }
 
     // ===== Selection & Deep Link Resolution =====
-    function selectEcnById(ecnId, shouldFocus) {
+    function selectEcnById(ecnId, shouldFocus, automatic = false) {
       const diff = state.vcs.diffData;
       const items = (diff && diff.ecn_items) || [];
       const found = items.find((e) => e.id === ecnId) || null;
       if (!found) return false;
       revUi.selectedEcnId = found.id;
       const lbl = found.id + (found.refdes ? (' · ' + found.refdes) : (found.net ? (' · ' + found.net) : ''));
-      AppStore.select({ ws: 'review', kind: 'ecn', id: found.id, item: found, label: lbl });
+      AppStore.select({ ws: 'review', kind: 'ecn', id: found.id, item: found, label: lbl, automatic });
       if (shouldFocus && found.bbox_mm) {
         focusBbox(found.bbox_mm);
       } else if (found.bbox_mm) {
@@ -725,6 +725,10 @@
         selectEcnById(match.id, true);
         return true;
       }
+      // Clear stale non-ECN selection (e.g. Signoff finding deep-link) when no ECN matched
+      if (AppStore.selection && AppStore.selection.ws === 'review' && AppStore.selection.kind !== 'ecn') {
+        AppStore.selection = null;
+      }
       // Fallback: if finding carries coordinates directly, highlight bbox even without ECN match
       if (typeof target === 'object') {
         if (Array.isArray(target.bbox_mm) && target.bbox_mm.length === 4) {
@@ -760,7 +764,7 @@
           revUi.pendingSelect = null;
           resolveDeepSelect(target);
         } else if ((data.ecn_items || []).length > 0 && !revUi.selectedEcnId) {
-          selectEcnById(data.ecn_items[0].id, false);
+          selectEcnById(data.ecn_items[0].id, false, true);
         }
         if (Router.current() === 'review') {
           Router.refreshActive();
@@ -948,8 +952,16 @@
     }
 
     function renderReviewInspector(sel, ctx) {
+      const clearStaleNonEcnHeader = () => {
+        if (sel && sel.ws === 'review' && sel.kind !== 'ecn') {
+          if (AppStore.selection === sel) AppStore.selection = null;
+          const titleEl = $('edsInspectorTitle');
+          if (titleEl) titleEl.textContent = '检查器';
+        }
+      };
       const diff = state.vcs.diffData;
       if (!diff) {
+        clearStaleNonEcnHeader();
         return EDS.EmptyState({
           title: '未运行设计对比',
           description: '选择 A / B 对比版本并点击「运行对比」后，在此检查选中变更的前后值与物理归因。',
@@ -961,6 +973,7 @@
         : ((diff.ecn_items || []).find((e) => e.id === revUi.selectedEcnId) || null);
 
       if (!ecn) {
+        clearStaleNonEcnHeader();
         const overview = allAttrs.length > 0
           ? EDS.InspectorSection('物理归因概览', allAttrs.slice(0, 4).map((a, idx) =>
               renderAttrMetricAtom(a, ctx, { compact: false, attrIndex: idx })
@@ -1070,6 +1083,9 @@
           } else {
             revUi.pendingSelect = opts.select;
             needDiffForDeepLink = true;
+            if (AppStore.selection && AppStore.selection.ws === 'review' && AppStore.selection.kind !== 'ecn') {
+              AppStore.selection = null;
+            }
           }
         }
       }
@@ -1394,7 +1410,14 @@
       const hud = panel.querySelector('#wsRevHud');
       const coordEl = panel.querySelector('#wsRevCoord');
       const swipeHandle = panel.querySelector('#wsRevSwipeHandle');
+      revUi.stageObserver?.disconnect();
       if (!cv || !stage) return;
+      // Opening the inspector or the comparison settings resizes the drawing
+      // without resizing the window. Keep the pixel grid and hit testing aligned.
+      if (typeof ResizeObserver !== 'undefined') {
+        revUi.stageObserver = new ResizeObserver(scheduleDraw);
+        revUi.stageObserver.observe(stage);
+      }
 
       cv.addEventListener('mousedown', (ev) => {
         if ((ev.button !== 0 && ev.button !== 1) || !state.vcs.diffData) return;
@@ -1612,6 +1635,7 @@
       renderInspector: renderReviewInspector,
       bindInspector: bindReviewInspector,
       unmount() {
+        revUi.stageObserver?.disconnect();
         if (revUi.rafId != null) {
           cancelAnimationFrame(revUi.rafId);
           revUi.rafId = null;

@@ -96,6 +96,47 @@ def test_coalesce_cancel_and_fairness():
     assert seen == [1, 2, 3, 0, 4, 5]
 
 
+def test_parallel_readers_respect_write_barrier_and_cancel_one_job():
+    from eprjphys.core.performance_mode import performance_budget_scope
+    from eprjphys.solvers.worker_runner import current_cancel
+
+    scheduler = Scheduler(capacity=3)
+    release = threading.Event()
+    seen = []
+
+    def submit(label, lane="interactive"):
+        def read():
+            seen.append(label)
+            if label in ("a", "b", "c"):
+                assert release.wait(8)
+                return current_cancel.get().is_set()
+
+        with performance_budget_scope(True):
+            return scheduler.run("user", label, read, lane)
+
+    with ThreadPoolExecutor(5) as pool:
+        readers = [pool.submit(submit, name) for name in "abc"]
+        try:
+            wait_for(lambda: scheduler.snapshot()["running"] == 3)
+            write = pool.submit(submit, "clear", "write")
+            wait_for(lambda: scheduler.snapshot()["queued"] == 1)
+            final = pool.submit(submit, "late")
+            wait_for(lambda: scheduler.snapshot()["queued"] == 2)
+            snapshot = scheduler.snapshot("user")
+            assert all(j["mine"] for j in snapshot["items"])
+            b = next(j for j in snapshot["items"] if j["label"] == "b")
+            assert scheduler.cancel("user", b["id"])
+        finally:
+            release.set()
+        with pytest.raises(JobRejectedError, match="CANCELLED"):
+            readers[1].result()
+        assert not readers[0].result() and not readers[2].result()
+        write.result()
+        final.result()
+    assert seen[-2:] == ["clear", "late"]
+    assert not scheduler.snapshot()["items"]
+
+
 def test_lifecycle_http(monkeypatch):
     monkeypatch.setenv("EPRJPHYS_MANAGED", "1")
     server = create_bridge_server(port=0)

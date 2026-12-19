@@ -630,9 +630,17 @@
 }
 
 .eds-status-compute {
-  max-width: 36vw;
+  flex: 0 1 auto;
+  max-width: 58vw;
+}
+.eds-status-compute #edsComputeHudText {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+@media (max-width: 920px) {
+  .eds-statusbar:has(.eds-status-compute.is-computing) #serverCacheInfo,
+  .eds-statusbar:has(.eds-status-compute.is-computing) #edsComputeHudSep { display:none; }
 }
 
 .eds-status-compute .eds-loader-bars {

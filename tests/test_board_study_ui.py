@@ -23,7 +23,9 @@ def test_signal_panel_interactions():
     intent = load_power_intent(ROOT / "src/eprjphys/demo/power-intent.yaml")
     samples = {
         key: run_study(board, intent, key, dict(fields=True, backend="fvm", points=129))
-        for key in ("readiness", "fabband", "pdntarget", "channel", "netlist")
+        for key in (
+            "readiness", "fabband", "pdntarget", "channel", "netlist", "exposure", "hazards"
+        )
     }
     samples["xtalk"] = dict(
         count=1,
@@ -41,18 +43,24 @@ def test_signal_panel_interactions():
     )
     source = "\n".join(
         (JS / name).read_text(encoding="utf8")
-        for name in ("store.js", "components.js", "gnd_charts.js", "physics_impedance.js")
+        for name in (
+            "store.js",
+            "components.js",
+            "gnd_charts.js",
+            "progressive_runner.js",
+            "physics_impedance.js",
+        )
     )
     harness = r"""
 const assert = require("node:assert/strict");
 const state = {boardToken: "demo"}, window = {};
-let count = 0, point = null, download = false;
+let count = 0, point = null, download = false, hold = false, stops = 0, calls = 0;
 const buttons = Object.keys(samples).map(study=>({dataset:{study}}));
 const escapeHtml = String, fmtNum = x => x.toFixed(2);
 const locateTarget = x=>{point=x};
 function element(type) {
   const nodes = {}, row = {}, classes = new Set();
-  return {isConnected:true, width:680, height:280, row,
+  return {isConnected:true, style:{}, width:680, height:280, row,
     classList: {
       toggle(name, on) { if(on) classes.add(name); else classes.delete(name); return on },
       contains(name) { return classes.has(name) }
@@ -74,8 +82,18 @@ function element(type) {
 const document={createElement:element}, host=element("host");
 async function bridgeRequest(path,method,body) {
   assert.equal(method,"POST");
+  if (path.endsWith("/cancel")) {
+    assert.equal(body.job_id, "busy");
+    stops++;
+    return {ok:true};
+  }
+  calls++;
   assert.equal(body.board_token,"demo");
-  assert.deepEqual(body.config.nets,["USB_D+_PA12","USB_D-_PA11"]);
+  if (/\/(readiness|pdntarget|hazards)$/.test(path)) assert.equal(body.config.nets, undefined);
+  else assert.deepEqual(body.config.nets,["USB_D+_PA12","USB_D-_PA11"]);
+  if (path.endsWith("/readiness")) assert.equal(body.config.include_layout, false);
+  else assert.equal(body.progressive, true);
+  if (hold) return {ok:true,progressive_job:true,job_id:"busy",progress:{percent:13}};
   return samples[path.split("/").at(-1)];
 }
 (async()=>{
@@ -98,12 +116,36 @@ async function bridgeRequest(path,method,body) {
     }
     if(action==="channel") assert(main.innerHTML.split('class="eds-mc-svg"').length>=3);
     if(action==="pdntarget") assert(main.innerHTML.includes("<svg"));
+    if(action==="exposure") assert(main.innerHTML.includes("时钟与开关节点附近"));
+    if(action==="hazards") assert(main.innerHTML.includes("器件通道"));
     if(action==="xtalk"){
       main.row.onclick();
       assert.deepEqual(point,{x_mm:1,y_mm:2});
     }
     if(action==="netlist") assert.equal(download,"channels.zip");
   }
+  const picker=host.child.querySelector('.si-net-picker');
+  const requests=calls;
+  picker.onchange();
+  await new Promise(resolve=>setTimeout(resolve,5));
+  assert.equal(calls, requests);
+  hold=true;
+  const study=buttons.find(b=>b.dataset.study==="xtalk");
+  const pending=study.onclick();
+  await new Promise(resolve=>setTimeout(resolve,5));
+  const progress=host.child.querySelector('.si-progress');
+  assert(progress.innerHTML.includes("13%") && progress.innerHTML.includes("取消"));
+  progress.onclick({target:{closest:()=>true}});
+  await pending;
+  assert.equal(stops,1);
+  assert(main.textContent.includes("已取消"));
+  assert.equal(progress.style.display,"none");
+  const second=study.onclick();
+  await new Promise(resolve=>setTimeout(resolve,5));
+  picker.onchange();
+  await second;
+  assert.equal(stops,2);
+  assert(main.textContent.includes("网络已切换"));
 })().catch(err=>{console.error(err);process.exitCode=1});
 """
     result = subprocess.run(

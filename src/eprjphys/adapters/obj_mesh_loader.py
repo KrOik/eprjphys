@@ -208,7 +208,9 @@ def load_obj_mesh_snapshot(
     # so the content signature, not the suffix, decides.
     if target.suffix.lower() == ".zip" or zipfile.is_zipfile(target):
         try:
-            with zipfile.ZipFile(target, "r") as zf:
+            from eprjphys.core.vault_crypto import board_zip_source
+
+            with zipfile.ZipFile(board_zip_source(target), "r") as zf:
                 return _load_obj_from_zip(zf, source_label=label)
         except zipfile.BadZipFile as exc:
             raise ValueError(f"Corrupt 3D mesh ZIP archive {label!r}: {exc}") from exc

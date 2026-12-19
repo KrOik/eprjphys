@@ -1,8 +1,12 @@
 """Compare the same load case and the same image ports before/after each stage."""
 
 from collections import defaultdict
+from dataclasses import dataclass
 
+from eprjphys.core.intent import PowerIntent
+from eprjphys.patching.models import AdditivePatch
 from eprjphys.solvers.gnd_return import _auto_detect_decaps, evaluate_crossings
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.return_geometry import (
     BoardReturnPathCrossing,
     ReturnPathIssueKind,
@@ -10,11 +14,56 @@ from eprjphys.solvers.return_geometry import (
 )
 
 
+@dataclass(frozen=True)
+class PowerBaseline:
+    """Retain the exact load case and comparison metrics, not full solver grids."""
+
+    inputs: dict
+    drop_mv: float
+    utilization: float
+    hotspots: tuple
+    assessments: tuple
+
+    @classmethod
+    def from_case(cls, case):
+        inputs = {
+            key: getattr(case, key)
+            for key in (
+                "source_refs",
+                "sink_refs",
+                "current_a",
+                "voltage_v",
+                "sink_currents",
+                "sink_weights",
+            )
+        }
+        return cls(
+            inputs,
+            case.ir_result.max_ir_drop_v * 1e3,
+            case.via_report.max_utilization,
+            tuple(case.ir_result.hotspots),
+            tuple(case.via_report.assessments),
+        )
+
+
+@dataclass(frozen=True)
+class StitchPreview:
+    grounds: set[str]
+    power_nets: list[str]
+    batches: tuple[tuple[str, list[AdditivePatch]], ...]
+    baselines: dict[str, PowerBaseline]
+    errors: dict[str, str] | None
+    intent: PowerIntent | None
+
+
 def compare_mounting(before, after, patches, grounds):
     layers = [layer_name.name for layer_name in before.copper_layers()]
     refs = {p.params["refdes"] for p in patches}
 
     def detect(board):
+        check_solver_cancelled()
+        if not refs:
+            return {}
         return {
             c.refdes: c.mounting_esl_h * 1e9
             for n in sorted(grounds)
@@ -71,6 +120,7 @@ def compare_returns(before, patches):
         )
         grouped[patch.net].append((patch.patch_id, c))
     for net, items in grouped.items():
+        check_solver_cancelled()
         ids, crossings = zip(*items, strict=True)
         values = evaluate_crossings(before, crossings, 100e6, gnd=net)
         results.extend(dict(patch_id=k, **v) for k, v in zip(ids, values, strict=True))

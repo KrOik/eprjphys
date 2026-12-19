@@ -205,9 +205,9 @@ def test_rule_thresholds_and_layout_limits_catalog_unit() -> None:
     assert grade_current_density(45.0, thresholds=t_snake) == "error"
     assert grade_temperature(50.0, 10.0, thresholds=t_snake) == "warn"
 
-    # 2. All 17 LAYOUT_LIMITS present in catalog and resolvable with overrides/disable
+    # 2. All 20 LAYOUT_LIMITS present in catalog and resolvable with overrides/disable
     catalog = serialize_layout_limits_catalog()
-    assert len(catalog) == 17
+    assert len(catalog) == 20
     assert {item["id"] for item in catalog} == set(LAYOUT_LIMITS.keys())
     for item in catalog:
         assert item["title_zh"]

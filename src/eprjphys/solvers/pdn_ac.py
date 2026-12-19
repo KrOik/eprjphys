@@ -113,7 +113,7 @@ def _solve_anchor_band(model, band):
     return [_solve_anchor(model, f) for f in band]
 
 
-def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp):
+def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *, full_prefix=0):
     meshes = {net: grid.copper(net) for net in nets}
     coords = []
     edges = []
@@ -167,6 +167,10 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp):
             )
             parent[far] = far[first[idx.ravel()]]
     live, idx = np.unique(parent[active], return_inverse=True)
+    # Only an actual contraction needs separate low-frequency solves. Skip
+    # those anchors here: the caller supplies them from the full return mesh.
+    prefix = full_prefix if len(live) < len(idx) else 0
+    frequencies = anchors[prefix:]
     project = coo_matrix(
         (np.ones(len(idx)), (np.flatnonzero(active), idx)), shape=(total, len(live))
     ).tocsr()
@@ -232,21 +236,25 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp):
         m.thicknesses_m, temp, geom, level, gaps, coupling, via_r_arr, via_l,
         caps_arr, diff, base_total, inc, inc_complex,
     )
-    # Account for complex LU fill and both port matrices when sizing the pool.
-    worker_mb = 192 + (2048 * len(inc) + 3 * inc_complex.nbytes) // (1024 * 1024)
+    # Coupled multilayer SuperLU factors can take ~1.6 GiB per 225k unknowns,
+    # in addition to the port block and interpreter. Share the operator only.
+    worker_mb = 192 + (8192 * len(inc) + 3 * inc_complex.nbytes) // (1024 * 1024)
     shared_mb = (inc.nbytes + inc_complex.nbytes + 32 * diff.nnz) // (1024 * 1024)
     executor = ParallelSweepExecutor(
-        thread_threshold=500 * len(anchors),
+        thread_threshold=500 * len(frequencies),
         worker_memory_mb=worker_mb,
         shared_memory_mb=shared_mb,
+        max_blas_threads=1,
+        uniform_cost=True,
     )
-    work_size = len(inc) * len(anchors)
-    plan = executor.plan(len(anchors), work_size)
-    bands = executor.map_batches(_solve_anchor_band, model, anchors, work_size=work_size)
+    work_size = len(inc) * len(frequencies)
+    plan = executor.plan(len(frequencies), work_size)
+    bands = executor.map_batches(_solve_anchor_band, model, frequencies, work_size=work_size)
     result = [z for band in bands for z in band]
     return np.array(result), dict(
         cells=int(active.sum()), unknowns=inc.shape[0], anchors=len(anchors),
         sweep_backend=plan.backend, sweep_workers=plan.workers,
+        coarse_anchors=len(frequencies) if len(live) < len(idx) else 0,
     )
 
 
@@ -337,7 +345,7 @@ def sweep(
                 cap = None
                 esr_ohm, esl_h, spice_key, nominal_f = r, inductance, None, c
             else:
-                cap = CapacitorModelSpec(**spec)
+                cap = CapacitorModelSpec.from_dict(spec)
                 esr_ohm, esl_h, spice_key, nominal_f = (
                     cap.esr_ohm,
                     cap.esl_h,
@@ -400,18 +408,21 @@ def sweep(
     if not ideal:
         nets.append(gnd)
 
-    def reduce_copper(freq, coarse):
-        return _copper(grid, board, nets, gnd, ports, freq, base, coarse, float(temperature.mean()))
-
-    coarse = config.get("near_rail", True) and not ideal
-    cu, stats = reduce_copper(anchors, coarse)
-    stats["full_return_anchors"] = len(anchors)
     # Use the uncontracted return below the VRM crossover, including the
     # first anchor above it so interpolation cannot alter the low-frequency path.
-    if coarse and stats["unknowns"] + 1 < stats["cells"]:
-        depth = min(len(anchors), int(np.searchsorted(anchors, reg.loop_bandwidth_hz)) + 1)
-        cu[:depth], _ = reduce_copper(anchors[:depth], False)
+    depth = min(len(anchors), int(np.searchsorted(anchors, reg.loop_bandwidth_hz)) + 1)
+    coarse = config.get("near_rail", True) and not ideal and depth < len(anchors)
+    temp = float(temperature.mean())
+    cu, stats = _copper(
+        grid, board, nets, gnd, ports, anchors, base, coarse, temp, full_prefix=depth
+    )
+    stats["full_return_anchors"] = len(anchors)
+    if stats["coarse_anchors"]:
+        low, full = _copper(grid, board, nets, gnd, ports, anchors[:depth], base, False, temp)
+        cu = np.concatenate((low, cu))
         stats["full_return_anchors"] = depth
+        stats["full_return_workers"] = full["sweep_workers"]
+        stats["full_return_unknowns"] = full["unknowns"]
     # Interpolate real part and effective inductance separately to preserve R+jwL.
     result = []
     delta = np.array(admittance).T - base

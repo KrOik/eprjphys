@@ -12,6 +12,36 @@
   background: var(--bg-dialog);
 }
 
+/* Keep standalone voltage margin budget button compact in Advanced mode */
+.so-root > [data-integrity-open="margins"] {
+  align-self: flex-start;
+  flex-shrink: 0;
+}
+
+/* Prevent Signoff subtitle truncation in Advanced mode at 1080x720 */
+body:not(.wb-standard) #edsWsToolbar:has(#soTargetSelect) {
+  flex-wrap: wrap;
+  height: auto;
+  padding-block: var(--sp-1);
+  row-gap: var(--sp-1);
+  overflow: visible;
+}
+
+body:not(.wb-standard) #edsWsToolbar:has(#soTargetSelect) #edsWsSubtitle {
+  flex: 0 1 auto;
+  min-width: fit-content;
+  max-width: 100%;
+}
+
+body:not(.wb-standard) #edsWsToolbar:has(#soTargetSelect) #edsWsSecondary {
+  flex-wrap: wrap;
+  flex-shrink: 1;
+}
+
+body:not(.wb-standard) #edsWsToolbar:has(#soTargetSelect) #edsWsPrimarySlot {
+  margin-left: auto;
+}
+
 /* --- Verdict Banner (4.4 vocabulary, never a bare PASS) --- */
 .so-verdict-banner {
   display: flex;
@@ -887,3 +917,11 @@
     display: none;
   }
 }
+
+.so-gate-actions {
+  display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-2); margin:var(--sp-1) 0;
+  font-variant-numeric:tabular-nums;
+}
+.so-gate-actions input { width:6em; }
+.so-gate-rows { max-height:38vh; overflow:auto; }
+.so-gate-row { padding:var(--sp-2) 0; border-bottom:1px solid var(--border-subtle); overflow-wrap:anywhere; }

@@ -20,11 +20,11 @@
       <input id="inputCurrent" class="num-input num-input-current" type="number" step="0.1" min="0.01" value="" placeholder="自动反推" title="最大工作负载电流 (A)；留空时自动反推各支路安全承载力" aria-label="电流" />
       <span class="unit-label">A</span>
     </span>
-    <button id="btnStitchToggle" type="button" class="btn btn-xs" aria-controls="stitchDrawer" aria-expanded="false">四步缝合与扇出 ▾</button>
-    <button id="btnAdvToggle" class="btn btn-xs" type="button" title="检查精度、温升、含地回路压降与热点区域精算选项">高级 ▾</button>
+    <button id="btnStitchToggle" type="button" class="btn btn-xs" aria-controls="stitchDrawer" aria-expanded="false">四步缝合与扇出</button>
+    <button id="btnAdvToggle" class="btn btn-xs" type="button" aria-controls="advBar" aria-expanded="false" title="检查精度、温升、含地回路压降与热点区域精算选项">高级</button>
     <button class="btn btn-xs" type="button" data-integrity-open="zprofile">阻抗与阶跃</button>
     <button class="btn btn-xs" type="button" data-integrity-open="crosstalk">开关串扰</button>
-    <button id="btnIntentToggle" class="btn btn-xs" type="button" title="设置供电器件、用电器件及其电流">供电与负载 ▾</button>
+    <button id="btnIntentToggle" class="btn btn-xs" type="button" aria-controls="intentDrawer" aria-expanded="false" title="设置供电器件、用电器件及其电流">供电与负载</button>
     <span class="spacer"></span>
     <span id="cachePill" class="cache-pill sr-only" title="当前结果缓存来源"></span>
     <button id="btnAnalyze" class="btn btn-xs sr-only" type="button" disabled>同步并检查</button>
@@ -39,18 +39,32 @@
   </div>
 
   <div id="stitchDrawer" class="adv-bar">
-    <label><input type="checkbox" data-stitch-step="pad" checked>① 焊盘扇出与短线</label>
-    <label><input type="checkbox" data-stitch-step="power" checked>② 电源缝合</label>
+    <div class="stitch-row"><strong>规划范围</strong>
+    <label><input type="checkbox" data-stitch-step="pad">① 焊盘扇出与短线</label>
+    <label><input type="checkbox" data-stitch-step="power">② 电源缝合</label>
     <label><input type="checkbox" data-stitch-step="return" checked>③ 换层回流</label>
-    <label><input type="checkbox" data-stitch-step="ground" checked>④ 地缝合</label>
+    <label><input type="checkbox" data-stitch-step="ground">④ 地缝合</label>
+    <button type="button" id="btnStitchAll" class="btn btn-xs">全选四步</button>
+    <label>电源范围 <select id="stitchPowerScope" class="dx-select" title="限定网络非空时优先采用指定网络"><option value="power">已识别电源</option><option value="all">所有非地多层铺铜</option></select></label>
+    <label title="规划前计算电源压降和过孔负载，用于加密高负载区域"><input type="checkbox" id="stitchHotspots">按载流热点加密</label>
+    </div>
+    <div class="stitch-row"><strong>覆盖距离</strong>
     <label>最高频率 <input class="num-input" id="stitchMHz" type="number" min="0.01" step="any" placeholder="可选"> MHz</label>
     <label>地 <input class="num-input" id="stitchGround" type="number" min="0.1" step="0.1" value="3"> mm</label>
     <label>电源 <input class="num-input" id="stitchPower" type="number" min="0.1" step="0.1" value="10"> mm</label>
     <label>回流 <input class="num-input" id="stitchReturn" type="number" min="0.1" step="0.1" value="1.5"> mm</label>
-    <button id="btnStitchScan" type="button" class="btn btn-xs">检查覆盖</button>
-    <button id="btnStitchPlan" type="button" class="btn btn-primary btn-xs">预览四步方案</button>
-    <button id="btnStitchApply" type="button" class="btn btn-amber btn-xs" disabled>一键 DRC 剪枝应用</button>
-    <select id="stitchField" aria-label="缝合覆盖图层"><option value="">常规物理场</option></select>
+    </div>
+    <div class="stitch-row">
+      <label>覆盖范围 <select id="stitchCoverageScope" class="dx-select">
+        <option value="all">回流与铺铜</option><option value="return">仅换层回流</option><option value="pour">仅铺铜</option>
+      </select></label>
+      <button id="btnStitchScan" type="button" class="btn btn-xs" title="只检查现有铺铜与回流过孔，不规划新孔">检查覆盖</button>
+      <button id="btnStitchPlan" type="button" class="btn btn-primary btn-xs" title="只规划勾选的步骤，在画布上预览">规划选中步骤</button>
+      <button id="btnStitchEvaluate" type="button" class="btn btn-xs" title="复用当前方案的孔位，比较安装电感、压降与回流" disabled>评估当前方案</button>
+      <select id="stitchField" aria-label="缝合覆盖图层"><option value="">常规物理场</option></select>
+      <button id="btnStitchApply" type="button" class="btn btn-amber btn-xs" disabled>一键 DRC 剪枝应用</button>
+    </div>
+    <div id="stitchProgress" style="display:none" aria-live="polite"></div>
     <details id="stitchAdvDrawer" style="width:100%;margin-top:4px;font-size:var(--fs-meta);">
       <summary style="cursor:pointer;color:var(--text-secondary);">高级缝合参数</summary>
       <div style="display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding-top:4px;">
@@ -59,10 +73,9 @@
         <label>回流范围 <select id="stitchScope" class="dx-select" aria-label="回流缝合范围"><option value="all_non_ground" selected>全部非地网络</option><option value="high_speed_only">仅高速网络</option></select></label>
         <label>限定网络 <input class="num-input" id="stitchNets" type="text" style="width:110px;" placeholder="逗号分隔，留空全板" /></label>
         <label>地网络 <input class="num-input" id="stitchGroundNets" type="text" style="width:96px;" placeholder="留空自动识别" /></label>
-        <label class="check-wrap"><input id="chkStitchPhysics" type="checkbox" checked /><span>含物理增益预估</span></label>
       </div>
     </details>
-    <span class="adv-tip" id="stitchStatus" role="status">指定最高频率后按 λ/20 限制地缝合间距。</span>
+    <span class="adv-tip" id="stitchStatus" role="status">覆盖检查与规划可独立运行。评估复用当前孔位，只有应用会写入 PCB。</span>
   </div>
   <!-- Collapsible Advanced Options -->
   <div id="advBar" class="adv-bar">
@@ -124,11 +137,11 @@
       <span id="intentSourcePill" class="badge info">自动识别</span>
       <span id="intentDirtyTag" class="badge warn" style="display:none">未保存修改</span>
       <span class="field-group">
-        <span class="field-label">意图文件</span>
-        <input id="intentPathInput" class="intent-path-input" type="text" placeholder="power-intent.yaml（留空默认）" spellcheck="false" />
+        <span class="field-label">意图配置</span>
+        <input id="intentPathInput" class="intent-path-input" type="text" placeholder="留空使用默认项目配置" spellcheck="false" />
       </span>
-      <button id="btnLoadIntent" class="btn btn-xs" type="button" disabled title="从服务端加载 power-intent.yaml 及当前网络自动识别角色">加载 power-intent.yaml</button>
-      <button id="btnSaveIntent" class="btn btn-xs btn-primary" type="button" disabled title="保存当前源/负载角色、负载电流与器件发热功耗到 power-intent.yaml">保存 power-intent.yaml</button>
+      <button id="btnLoadIntent" class="btn btn-xs" type="button" disabled title="从服务端加载电源意图配置及当前网络自动识别角色">加载电源意图</button>
+      <button id="btnSaveIntent" class="btn btn-xs btn-primary" type="button" disabled title="保存当前源/负载角色、负载电流与器件发热功耗">保存电源意图</button>
       <button id="btnResetIntent" class="btn btn-xs" type="button" disabled title="恢复为当前 PCB 自动识别的源/负载角色">恢复自动识别</button>
     </div>
     <div class="intent-grid">
@@ -157,6 +170,7 @@
   <div id="phyProgressiveBar" class="phy-progressive-bar" style="display:none" role="status" aria-live="polite"></div>
   <!-- Single-Row MetricAtom KPI Strip (Tmax & ΔT separated; rendered via EDS.MetricAtom) -->
   <div class="ws-phy-kpis" id="phyKpiStrip">
+    <div id="stdVerdict" class="std-only eds-metric-atom compact"></div>
     <div id="kpiCardDrop" class="eds-metric-atom compact"></div>
     <div id="kpiCardJ" class="eds-metric-atom compact"></div>
     <div id="kpiCardTmax" class="eds-metric-atom compact"></div>
@@ -165,6 +179,7 @@
 
   <!-- Hero Heatmap Viewport + Issue Sub-Nav (old 版本与CI tab removed) -->
   <div class="ws-phy-split">
+    <div id="stdComparison" hidden></div>
     <div class="ws-phy-hero">
       <div class="pane-head">
         <div id="layerTabs" class="tabs tabs-flush">
@@ -181,6 +196,8 @@
             <button class="tab" data-mode="temp_c" type="button" title="查看板面温度分布（需在高级选项中勾选同时评估温升）">温度</button>
           </div>
           <button id="btnClearHighlight" class="btn btn-xs" type="button" title="清除嘉立创 EDA 画布上所有网络高亮及当前选中标记">清除高亮</button>
+          <button class="std-only btn btn-xs" data-std-menu="display" aria-expanded="false" type="button">显示设置 ▾</button>
+          <button class="std-only btn btn-xs" data-std-click="btnCanvasFit" type="button">适配视图</button>
         </div>
       </div>
       <div class="canvas-toolbar" id="pcbCanvasToolbar">
@@ -233,6 +250,7 @@
       <div class="pane-head pane-head-right">
         <div id="rightTabs" class="tabs tabs-flush">
           <button class="tab active" data-rtab="overview" type="button">问题总览<span id="tabCntOverview" class="tab-count" style="display:none">0</span></button>
+          <button class="std-only tab" data-rtab="capacity" type="button">支路承载力</button>
           <button class="tab" data-rtab="rails" type="button">全板电源<span id="tabCntRails" class="tab-count" style="display:none">0</span></button>
           <button class="tab" data-rtab="hotspots" type="button">压降与载流</button>
           <button class="tab" data-rtab="vias" type="button">过孔载流<span id="tabCntVias" class="tab-count" style="display:none">0</span></button>
@@ -240,6 +258,8 @@
           <button class="tab" data-rtab="impedance" type="button">阻抗与差分<span id="tabCntImpedance" class="tab-count" style="display:none">0</span></button>
           <button class="tab" data-rtab="patches" type="button">改板建议<span id="tabCntPatches" class="tab-count" style="display:none">0</span></button>
         </div>
+        <button type="button" class="std-only btn btn-xs" id="stdExpand">展开问题</button>
+        <button type="button" class="std-only btn btn-xs" id="stdExportTrial" hidden>导出对比报告</button>
         <label class="check-wrap hide-passed-toggle" title="勾选后隐藏各列表中的「通过 / 正常」条目，只聚焦需要关注或修改的项目">
           <input id="chkHidePassed" type="checkbox" checked />
           <span>隐藏已通过</span>
@@ -254,3 +274,4 @@
     </div>
   </div>
 </div>
+@@include html/physics_standard.html

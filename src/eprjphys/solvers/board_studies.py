@@ -1,10 +1,18 @@
 """Common deterministic board studies for CI, daemon, CLI and MCP."""
 
+import json
+import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import replace
 
 import numpy as np
 
 from eprjphys.core.interface_profiles import GENERIC, PROFILES, match_interface_profile
+from eprjphys.core.ota_registry import get_active_ota_snapshot
+from eprjphys.core.performance_mode import current_performance_budget
+from eprjphys.core.progressive import StageSpec
 from eprjphys.core.readiness import evaluate_board_readiness
 from eprjphys.core.telemetry import get_telemetry_tracker
 
@@ -13,13 +21,39 @@ from .impedance import (
     detect_topology_diff_pairs,
     scan_board_impedance,
 )
+from .parallel_pool import ParallelSweepExecutor
 from .pdn_ic_target import evaluate_pdn_targets
-from .si_channel import analyze_channel
-from .si_crosstalk import scan_crosstalk
+from .progressive_hooks import check_solver_cancelled, study_progress
+from .si_channel import _eye, _receiver_params, analyze_channel
 from .si_export import export_bus
-from .si_route import build_lane, topology_edges
+from .si_eye import receiver_eye
+from .si_pair import ReferenceCuts
+from .si_route import RouteIndex, build_lane, topology_edges
 from .stackup_comparison import compare_stackups
 from .xs_field_2d import extract_cross_section, solve_cross_section
+
+
+def study_stages(action):
+    stages = []
+    if action in {"channel", "waveform", "netlist", "fabband"}:
+        stages.append(("study_impedance", "提取走线阻抗", 3))
+    if action in {"channel", "waveform", "netlist"}:
+        stages.append(("study_lanes", "提取信道路径", 5))
+    if action == "pdntarget":
+        stages.append(("mesh_ports", "提取有效负载的去耦路径", 6))
+    labels = {
+        "pdntarget": "计算目标阻抗",
+        "xtalk": "检查邻线串扰",
+        "exposure": "扫描干扰源与邻线",
+        "hazards": "检查覆铜和器件通道",
+        "tradeoff": "比较差分截面",
+        "fabband": "计算制程公差与截面场",
+        "netlist": "导出信道模型",
+        "channel": "计算信道与眼图",
+        "waveform": "计算信道与眼图",
+    }
+    stages.append(("study_solve", labels[action], 6))
+    return [StageSpec(key, label, weight, weight * 1000) for key, label, weight in stages]
 
 
 def _profile(board, name, config):
@@ -69,6 +103,10 @@ def _lanes(board, report, config):
             paired.update((p, n))
     selected = pairs + [(n,) for n in report.scanned_nets if n not in paired]
     edges = topology_edges(board)
+    # Plane unions depend only on this study's assembly and stackup. Reuse
+    # the exact cuts for every differential lane, including export studies.
+    references = None
+    route_index = RouteIndex(board) if selected else None
     lanes = []
     profiles = []
     skipped = []
@@ -81,13 +119,18 @@ def _lanes(board, report, config):
         default_res_ohm = float(raw_default_res)
         if not np.isfinite(default_res_ohm) or default_res_ohm < 0:
             raise ValueError("default_series_resistance_ohm must be a non-negative number")
-    for names in selected:
+    for index, names in enumerate(selected):
+        study_progress("study_lanes", f"提取 {' / '.join(names)}", index, len(selected))
         prof = _profile(board, names[0], config)
         try:
+            if len(names) == 2 and references is None:
+                references = ReferenceCuts(board)
             lane = build_lane(
                 board,
                 names,
                 edges=edges,
+                references=references,
+                route_index=route_index,
                 roughness=config.get("roughness", "hvlp"),
                 backdrill_to_layer=config.get("backdrill_to_layer"),
                 series_resistance_overrides=res_overrides,
@@ -103,6 +146,208 @@ def _lanes(board, report, config):
 
 def _pick(data, keys):
     return {k: data[k] for k in keys.split() if k in data}
+
+
+_active_channels = ContextVar("active_channels", default=None)
+_ROUTE_KEYS = (
+    "variant stackup_preset nets roughness backdrill_to_layer "
+    "series_resistance_overrides default_series_resistance_ohm backend resolution "
+    "tolerance_pct se_target_ohm solver process include_soldermask top_n"
+)
+
+
+class ChannelCache:
+    """One bounded working set per immutable, inspected board. No global PCB keys."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.record = None
+
+    @contextmanager
+    def scope(self, board):
+        token = _active_channels.set((board, self))
+        try:
+            yield
+        finally:
+            _active_channels.reset(token)
+
+    def lookup(self, board, key):
+        with self.lock:
+            record = self.record
+        if record and record[0] is board and record[1] == key:
+            return record[2:]
+        return None
+
+    def publish(self, board, key, lanes, skipped, grid, responses):
+        check_solver_cancelled()
+        with self.lock:
+            self.record = (board, key, lanes, skipped, grid, responses)
+
+
+def _channel_batch(options, batch):
+    return [
+        (i, analyze_channel(lane, profile, _previous=old, **options))
+        for i, lane, profile, old in batch
+    ]
+
+
+def _receiver_batch(points, batch):
+    # Transfer only the complex transfer vector, never all the cached
+    # multiport matrices, TDR plots and routes, on receiver edits.
+    updates = []
+    for index, limit, h, profile, refresh_eye in batch:
+        f = np.linspace(0, limit, points)
+        eye = _eye(f, h, profile) if refresh_eye else None
+        sbr = receiver_eye(f, h, profile)
+        updates.append((index, (eye, sbr)))
+    return updates
+
+
+def _channel_executor():
+    return ParallelSweepExecutor(max_workers=6, worker_memory_mb=384)
+
+
+def _prepare_workers(board, cfg):
+    budget = current_performance_budget()
+    points = cfg.get("points", 1025)
+    if (
+        budget
+        and cfg.get("spectrum") is False
+        and isinstance(points, int)
+        and 33 <= points <= 4097
+        and len(board.traces) >= 5000
+        and not cfg.get("nets")
+        and len(board.nets) >= 50
+    ):
+        _channel_executor().warm_async(24, points * len(board.traces))
+
+
+def _solve_channels(lanes, profiles, cfg, *, previous=None, keep=False):
+    """Distribute independent channels, never split a lane or change its sample grid."""
+    options = _pick(cfg, "points f_max_hz connector_ends spectrum ref")
+    points = options.get("points", 1025)
+    if keep:
+        options["_keep"] = True
+    items = [
+        (i, lane, p, previous[i] if previous is not None else None)
+        for i, (lane, p) in enumerate(zip(lanes, profiles, strict=True))
+    ]
+    if previous is not None and all(p == prior.profile for _, _, p, prior in items):
+        study_progress("study_solve", "复用已验证的信道响应", len(items), len(items))
+        return previous
+    if previous is not None and all(
+        (p.rate_gbps, p.rise_ps, p.tx_ohm, p.rx_ohm, p.rx_pf)
+        == (
+            old.profile.rate_gbps,
+            old.profile.rise_ps,
+            old.profile.tx_ohm,
+            old.profile.rx_ohm,
+            old.profile.rx_pf,
+        )
+        for _, _, p, old in items
+    ):
+        edits = []
+        for i, _, p, old in items:
+            if _receiver_params(p) != _receiver_params(old.profile):
+                limit = options.get("f_max_hz") or max(5 * p.nyquist_hz, 1.5e12 / p.rise_ps)
+                refresh = (p.min_eye_mv, p.swing_mv) != (
+                    old.profile.min_eye_mv,
+                    old.profile.swing_mv,
+                )
+                edits.append((i, limit, old.transfer, p, refresh))
+        changes = {}
+        if len(edits) >= 24 and current_performance_budget():
+            done = 0
+
+            def edited(batch, result):
+                nonlocal done
+                changes.update(result)
+                done += len(batch)
+                study_progress("study_solve", f"更新接收机 {done}/{len(edits)}", done, len(edits))
+
+            _channel_executor().map_batches(
+                _receiver_batch,
+                points,
+                edits,
+                work_size=len(edits) * points * 12,
+                on_batch_done=edited,
+                chunks_per_worker=8,
+            )
+        results = []
+        for i, lane, p, old in items:
+            check_solver_cancelled()
+            if not changes:
+                study_progress("study_solve", "更新信道指标", i, len(items))
+            results.append(
+                analyze_channel(lane, p, _previous=old, _receiver=changes.get(i), **options)
+            )
+        return results
+    # Transport full spectra as contiguous numeric columns. Bound the extra
+    # in-flight buffers (frequency, H and up to 16 complex S parameters).
+    spectrum = options.get("spectrum", True)
+    if (
+        current_performance_budget()
+        and len(items) >= 24
+        and isinstance(points, int)
+        and 33 <= points <= 4097
+        and (not spectrum or (not keep and len(items) * points * 35 * 8 <= 128 * 1024**2))
+    ):
+        executor = _channel_executor()
+
+        def cost(item):
+            lane = item[1]
+            # Four-port cascades are more expensive than a two-port product.
+            return 12 + 8 * len(lane.sections or ()) + sum(len(chain) for chain in lane.modes)
+
+        work = points * sum(map(cost, items))
+        plan = executor.plan(len(items), work)
+        if plan.backend == "process" and plan.workers > 1:
+            if spectrum:
+                options["_array_spectrum"] = True
+            # Feed expensive cascades first. Small leases allow fast workers
+            # to claim another batch while a long differential pair finishes.
+            ordered = sorted(items, key=cost, reverse=True)
+            chunks_per_worker = min(12, max(1, len(items) // (4 * plan.workers)))
+            # Interleave costly lanes for small, single-wave sweeps too.
+            n = plan.workers * chunks_per_worker
+            spans = [(i * len(items) // n, (i + 1) * len(items) // n) for i in range(n)]
+            remaining = iter(ordered)
+            ordered = [None] * len(items)
+            for offset in range((len(items) + n - 1) // n):
+                for lo, hi in spans:
+                    if lo + offset < hi:
+                        ordered[lo + offset] = next(remaining)
+            done = 0
+
+            def completed(batch, _result):
+                nonlocal done
+                done += len(batch)
+                detail = f"已求解 {done}/{len(items)} 条信道"
+                study_progress("study_solve", detail, done, len(items))
+
+            study_progress("study_solve", f"并行求解 {len(items)} 条信道", 0, len(items))
+            chunks = executor.map_batches(
+                _channel_batch,
+                options,
+                ordered,
+                work_size=work,
+                on_batch_done=completed,
+                **({"chunks_per_worker": chunks_per_worker} if chunks_per_worker > 1 else {}),
+            )
+            results = [None] * len(items)
+            for chunk in chunks:
+                for i, result in chunk:
+                    if spectrum:
+                        result["spectrum"] = {
+                            key: column.tolist() for key, column in result["spectrum"].items()
+                        }
+                    results[i] = result
+            return results
+    results = []
+    for index, lane, profile, old in items:
+        study_progress("study_solve", f"求解 {' / '.join(lane.nets)}", index, len(items))
+        results.append(analyze_channel(lane, profile, _previous=old, **options))
+    return results
 
 
 def study_board(board, intent, cfg):
@@ -121,6 +366,7 @@ def run_study(board, intent, action, config=None, *, surface="cli"):
     cfg = config or {}
     if not isinstance(cfg, dict):
         raise ValueError("Supply a configuration object")
+    source_board = board
     board = study_board(board, intent, cfg)
     nets = cfg.get("nets")
     if nets is not None and (
@@ -134,6 +380,9 @@ def run_study(board, intent, action, config=None, *, surface="cli"):
         "readiness",
         "pdntarget",
         "xtalk",
+        "exposure",
+        "hazards",
+        "tradeoff",
         "fabband",
         "netlist",
         "waveform",
@@ -151,20 +400,43 @@ def run_study(board, intent, action, config=None, *, surface="cli"):
                 cfg, "ripple_pct step_a points f_min_hz f_max_hz mask source_r_ohm source_l_nh"
             ),
         )
-    if action == "xtalk":
-        return scan_crosstalk(board, nets, **_pick(cfg, "rise_ps threshold_pct refine top_n"))
-    report = scan_board_impedance(
-        board,
-        nets=nets,
-        top_n=max(top, len(board.traces), 1),
-        include_fab_band=action == "fabband",
-        field_backend=cfg.get("backend", "auto"),
-        field_resolution=cfg.get("resolution", 6),
-        **_pick(
-            cfg, "tolerance_pct se_target_ohm solver process stackup_preset include_soldermask"
-        ),
+    if action in {"xtalk", "exposure", "hazards", "tradeoff"}:
+        from .design_review import study
+
+        return study(board, intent, action, cfg)
+    cache = cached = None
+    if action in {"channel", "waveform", "netlist"}:
+        active = _active_channels.get()
+        if active and active[0] is source_board:
+            cache = active[1]
+            route_key = json.dumps(
+                [intent.stackup_preset, get_active_ota_snapshot().sha256, _pick(cfg, _ROUTE_KEYS)],
+                sort_keys=True,
+            )
+            cached = cache.lookup(source_board, route_key)
+        if cached is None and action != "netlist":
+            _prepare_workers(board, cfg)
+    field_backend = cfg.get("backend") or cfg.get("field_backend") or "auto"
+    field_resolution = (
+        cfg.get("resolution")
+        if cfg.get("resolution") is not None
+        else cfg.get("field_resolution", 6)
     )
+    if not cached:
+        report = scan_board_impedance(
+            board,
+            nets=nets,
+            top_n=max(top, len(board.traces), 1),
+            include_fab_band=action == "fabband",
+            field_backend=field_backend,
+            field_resolution=field_resolution,
+            **_pick(
+                cfg, "tolerance_pct se_target_ohm solver process stackup_preset include_soldermask"
+            ),
+        )
+    study_progress("study_impedance", finish=True)
     if action == "fabband":
+        study_progress("study_solve")
         result = report.to_compact_dict(top_n=top)
         checks = report.single_ended_checks + report.diff_pair_checks
         result["fab_band_violations_count"] = sum(
@@ -195,12 +467,28 @@ def run_study(board, intent, action, config=None, *, surface="cli"):
                 **solve_cross_section(
                     section,
                     fields=True,
-                    backend=cfg.get("backend", "auto"),
-                    resolution=cfg.get("resolution", 6),
+                    backend=field_backend,
+                    resolution=field_resolution,
                 ),
             )
         return result
-    lanes, profiles, skipped = _lanes(board, report, cfg)
+    previous = None
+    grid = None
+    if cache and cfg.get("spectrum") is False:
+        grid = json.dumps(_pick(cfg, "points f_max_hz connector_ends ref"), sort_keys=True)
+    if cached:
+        lanes, skipped, prior_grid, states = cached
+        study_progress("study_lanes", "复用走线阻抗与信道路径")
+        profiles = [_profile(board, lane.nets[0], cfg) for lane in lanes]
+        for row in skipped:
+            _profile(board, row["nets"][0], cfg)
+        if grid is not None and grid == prior_grid:
+            previous = states
+    else:
+        study_progress("study_lanes", "识别电路拓扑")
+        lanes, profiles, skipped = _lanes(board, report, cfg)
+    study_progress("study_lanes", finish=True)
+    study_progress("study_solve")
     if action == "netlist":
         if not lanes:
             raise ValueError(f"No exportable lanes. {skipped}")
@@ -214,8 +502,8 @@ def run_study(board, intent, action, config=None, *, surface="cli"):
             f"{layer.name} {layer.thickness_m * 1000:g} {layer.permittivity or '-'}"
             for layer in board.ordered_stackup()
         )
-        return dict(
-            skipped=skipped,
+        result = dict(
+            skipped=deepcopy(skipped),
             warnings=sorted({w for lane in lanes for w in lane.warnings}),
             **export_bus(
                 lanes,
@@ -226,10 +514,43 @@ def run_study(board, intent, action, config=None, *, surface="cli"):
                 **_pick(cfg, "version ref connector_ends"),
             ),
         )
-    results = [
-        analyze_channel(lane, p, **_pick(cfg, "points f_max_hz connector_ends spectrum ref"))
-        for lane, p in zip(lanes, profiles, strict=True)
-    ]
+        if cache and not cached and len(lanes) <= 512:
+            cache.publish(source_board, route_key, lanes, skipped, None, None)
+        return result
+    points = cfg.get("points", 1025)
+    # 2/4-port complex128 matrices, plus one transfer vector per lane.
+    retain = (
+        grid is not None
+        and isinstance(points, int)
+        and 33 <= points <= 4097
+        and len(lanes) <= 512
+        and len(grid) < 65536
+        and sum(17 if len(lane.modes) == 2 or lane.sections is not None else 5 for lane in lanes)
+        * points
+        * 16
+        <= 64 * 1024**2
+    )
+    if retain:
+        states = _solve_channels(lanes, profiles, cfg, previous=previous, keep=True)
+        # A caller may mutate public reports. Keep these out of the next edit.
+        results = []
+        for state in states:
+            check_solver_cancelled()
+            results.append(deepcopy(state.result))
+        skipped_out = deepcopy(skipped)
+        cache.publish(source_board, route_key, lanes, skipped, grid, states)
+        skipped = skipped_out
+    else:
+        results = _solve_channels(lanes, profiles, cfg)
+        if cache and not cached and len(lanes) <= 512:
+            cache.publish(source_board, route_key, lanes, skipped, None, None)
+        if cache:
+            # A full spectrum can be very large; detach only mutable route evidence.
+            skipped = deepcopy(skipped)
+            for result in results:
+                for name in ("route", "vias", "partner_route"):
+                    if name in result:
+                        result[name] = deepcopy(result[name])
     mixed = [r["mixed_mode"] for r in results if "mixed_mode" in r]
     receivers = [r["equalization"]["after"] for r in results]
     return dict(
