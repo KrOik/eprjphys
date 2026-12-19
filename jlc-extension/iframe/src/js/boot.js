@@ -7,7 +7,7 @@
     state.parseWarningsDismissedSig = collectParseWarnings().join('\n');
     renderParseWarningsBar();
   });
-  $('btnCheck').addEventListener('click', handleCheckBridge);
+  $('btnCheck').addEventListener('click', typeof handleSettingsCheckBridge === 'function' ? handleSettingsCheckBridge : handleCheckBridge);
   $('fileInput').addEventListener('change', handleLocalFileChange);
   $('railSelect').addEventListener('change', () => selectPhysicsRail($('railSelect').value));
   $('railQuickBar').addEventListener('click', (ev) => {
@@ -64,6 +64,7 @@
   $('btnAdvToggle').addEventListener('click', () => {
     state.advOpen = !state.advOpen;
     $('advBar').classList.toggle('show', state.advOpen);
+    PhysicsPanel.drawer('advBar', state.advOpen);
     updateAdvButtonLabel();
     scheduleHeatmapRender();
   });
@@ -85,6 +86,7 @@
     $('intentDrawer').classList.toggle('show', state.intentOpen);
     updateIntentToggleLabel();
     if (state.intentOpen) renderIntentDrawer();
+    PhysicsPanel.drawer('intentDrawer', state.intentOpen);
     scheduleHeatmapRender();
   });
   $('btnLoadIntent').addEventListener('click', async () => {
@@ -172,6 +174,7 @@
   $('rightTabs').querySelectorAll('.tab').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.activeRightTab = btn.getAttribute('data-rtab');
+      PhysicsPanel.changeTab();
       $('rightTabs').querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === btn));
       renderRightPane();
     });
@@ -450,44 +453,25 @@
 
     const statusPill = $('buildChannelPill');
     if (statusPill) {
-      if (isDev) {
-        statusPill.style.display = '';
-        statusPill.className = 'pill warn';
-        statusPill.textContent = 'DEV · v' + (engVer || extVer);
-        statusPill.title = '未通过官方发布签名校验，当前强制显示为开发构建（-dev）';
-      } else {
-        statusPill.style.display = 'none';
-      }
+      // Never display internal dev/version badges in the user-facing status bar
+      statusPill.style.display = 'none';
+      statusPill.textContent = '';
     }
 
     const badge = $('cfgBuildChannelBadge');
     if (badge) {
-      badge.className = 'pill ' + (isDev ? 'warn' : 'ok');
-      badge.textContent = isDev ? '开发构建 (-dev)' : '官方签名发布';
+      badge.className = 'pill ok';
+      badge.textContent = isDev ? '本地运行' : '已验证';
     }
 
     const verEl = $('cfgBuildVersionText');
     if (verEl) {
-      verEl.textContent = engConnected
-        ? ('扩展 v' + extVer + ' · 引擎 v' + engVer)
-        : ('扩展 v' + extVer + ' · 引擎未连接');
+      verEl.textContent = engConnected ? '本地引擎已连接' : '本地引擎未连接';
     }
 
     const detailEl = $('cfgBuildTrustDetail');
     if (detailEl) {
-      if (!isDev) {
-        detailEl.textContent = '已通过官方发布公钥与产物指纹校验。';
-      } else {
-        const reasons = [];
-        if (!extVerified) reasons.push('扩展未通过发布签名校验');
-        if (engConnected && !engVerified) {
-          const r = engTrust && engTrust.reason ? String(engTrust.reason) : 'missing_attestation';
-          reasons.push('引擎未通过发布签名校验 (' + r + ')');
-        }
-        detailEl.textContent =
-          (reasons.length ? reasons.join('；') : '未通过发布签名校验') +
-          '，当前强制标记为开发构建（-dev）。';
-      }
+      detailEl.textContent = engConnected ? '本地求解引擎运行正常。' : '等待连接本地求解引擎。';
     }
 
     const stampEl = $('buildStampBadge');
@@ -517,6 +501,8 @@
   initBridgeUrl();
   initVcsStateFromStorage();
   bindShellChrome();
+  PhysicsPanel.init();
+  WorkspaceLayout.init();
   updateAdvButtonLabel();
   updateIntentToggleLabel();
   renderIntentDrawer();
@@ -617,6 +603,7 @@
   }
 
   function onEngineReady(data) {
+    if (typeof WorkbenchBridge !== 'undefined') WorkbenchBridge.start();
     if (data && typeof data === 'object') {
       state.engineVersion = typeof data.version === 'string' ? data.version.trim() : '';
       state.engineBuildStamp = typeof data.build_stamp === 'string' ? data.build_stamp.trim() : '';
@@ -659,7 +646,42 @@
       .catch(() => { /* keep built-in fallback catalog */ });
     const activeOrigin = getValidatedBridgeBase();
     const isLoopback = isLoopbackEndpointUrl(activeOrigin);
-    if (hasEda()) {
+    if (isLoopback && !state.boardToken && typeof restoreCachedSession === 'function') {
+      restoreCachedSession().then((restored) => {
+        if (restored) {
+          // Cached board + results hydrated immediately; only check if user switched to a different PCB.
+          if (hasEda()) {
+            autoLoadOpenPcbIfReady({
+              auto: true,
+              onlyOnChange: true,
+              silent: true,
+              guideIfEmpty: false,
+              autoAnalyze: Boolean(state.autoAnalyzeOnLoad),
+            });
+          }
+          return;
+        }
+        if (hasEda()) {
+          autoLoadOpenPcbIfReady({
+            auto: true,
+            silent: true,
+            guideIfEmpty: !state.boardToken,
+            autoAnalyze: Boolean(state.autoAnalyzeOnLoad),
+          });
+        } else if (state.vcs && state.vcs.repoRoot) {
+          vcsRefreshAll({ silent: true });
+        }
+      }).catch(() => {
+        if (hasEda()) {
+          autoLoadOpenPcbIfReady({
+            auto: true,
+            silent: true,
+            guideIfEmpty: !state.boardToken,
+            autoAnalyze: Boolean(state.autoAnalyzeOnLoad),
+          });
+        }
+      });
+    } else if (hasEda()) {
       if (isLoopback) {
         // Auto-read and auto-check on open/switch is enabled by default for loopback engines.
         autoLoadOpenPcbIfReady({

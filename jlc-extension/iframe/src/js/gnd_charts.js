@@ -2,7 +2,7 @@
   // Zero raw hex colors (EDS --series-1..6 & --chart-cursor tokens only), >=11px floor,
   // color-blind accessible dash + marker styles, log-frequency with DC anchor,
   // brush drag-to-zoom, double-click reset, hover crosshair/tooltip, and click-to-pin callout.
-  const GndCharts = (() => {
+  const GndCharts = (function createCharts() {
     const SERIES_DASH = ['', '6 3', '2 2', '8 3 2 3', '10 3', '4 2 2 2'];
     const SERIES_MARKERS = ['circle', 'square', 'diamond', 'triangle', 'circle', 'square'];
 
@@ -553,7 +553,7 @@
     }
 
     function bindInteractions(containerEl, callbacks) {
-      if (!containerEl) return;
+      if (!containerEl || !containerEl.addEventListener) return;
       const cb = callbacks || {};
       const onFreqCursor = typeof cb.onFreqCursor === 'function' ? cb.onFreqCursor : null;
       const onRerender = typeof cb.onRerender === 'function' ? cb.onRerender : null;
@@ -762,6 +762,50 @@
       });
     }
 
+    // A result owns its metadata, pins and zoom. Keep IDs stable across redraws
+    // without retaining arrays from previous studies in the workbench maps.
+    function mount(container, draw, onFreqCursor) {
+      const group = createCharts();
+      const prefix = 'study_' + Math.random().toString(36).slice(2) + '_';
+      const sizes = [];
+      // CSS owns the available area. Rebuild the SVG in CSS pixels so the
+      // axis labels and hit targets keep their size even on ultrawide panels.
+      const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(entries => {
+        let changed = false;
+        for (const { target } of entries) {
+          if (!target.isConnected || !container.contains(target)) {
+            observer.unobserve(target);
+            continue;
+          }
+          const index = Number(target.dataset.plotIndex);
+          const width = target.clientWidth, height = target.clientHeight;
+          if (width < 200 || height < 96) continue;
+          if (sizes[index]?.width === width && sizes[index]?.height === height) continue;
+          sizes[index] = { width, height };
+          changed = true;
+        }
+        if (changed) redraw();
+      });
+      const redraw = () => {
+        observer?.disconnect();
+        let index = 0;
+        container.innerHTML = draw(options => {
+          const i = index++;
+          return group.render({ ...options, ...sizes[i], chartId: prefix + i });
+        });
+        if (observer) container.querySelectorAll('.eds-mc-stage').forEach((stage, i) => {
+          if (getComputedStyle(stage).getPropertyValue('--study-plot-height')) {
+            stage.dataset.plotIndex = i;
+            observer.observe(stage);
+          }
+        });
+        EDS.annotateTerms?.(container);
+        group.bindInteractions(container, { onRerender: redraw, onFreqCursor });
+      };
+      redraw();
+      return redraw;
+    }
+
     function clientXToFreqIndex(hitRect, clientX, frequenciesHz) {
       if (!hitRect || !Array.isArray(frequenciesHz) || frequenciesHz.length === 0) return 0;
       const box = hitRect.getBoundingClientRect();
@@ -799,6 +843,7 @@
 
     return {
       render,
+      mount,
       bindInteractions,
       resetAll,
       resetZoom,

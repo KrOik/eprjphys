@@ -50,11 +50,7 @@ def resolve_capacitor_derating(
     if model_spec is not None:
         from .component_models import CapacitorModelSpec
 
-        spec = (
-            model_spec
-            if isinstance(model_spec, CapacitorModelSpec)
-            else CapacitorModelSpec(**model_spec)
-        )
+        spec = CapacitorModelSpec.from_dict(model_spec)
         out = spec.derate(voltage_v, temperature_c)
         out.setdefault("source", "model")
         out.setdefault("overvoltage", bool(out.get("outside_rating")))

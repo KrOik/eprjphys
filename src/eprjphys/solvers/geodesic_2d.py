@@ -60,47 +60,33 @@ class RasterGrid2D:
         return np.hypot(xx - x, yy - y)
 
     def mask(self, geometry):
-        shapely.prepare(geometry)
-        xx, yy = self.xy(np.arange(self.shape[0])[:, None], np.arange(self.shape[1]))
-        return shapely.contains_xy(geometry, xx, yy)
-
-
-def _envelope(f):
-    """Squared transform along the last axis, independent row stacks in parallel."""
-    m, n = f.shape
-    rows = np.arange(m)
-    vertices = np.zeros((m, n), dtype=np.int32)
-    cuts = np.full((m, n), -np.inf)
-    k = np.zeros(m, dtype=np.int32)
-    for q in range(1, n):
-        active = rows
-        while active.size:
-            pos = k[active]
-            v = vertices[active, pos]
-            cross = (f[active, q] - f[active, v]) / (2 * (q - v)) + (q + v) * 0.5
-            push = cross > cuts[active, pos]
-            a = active[push]
-            k[a] += 1
-            vertices[a, k[a]] = q
-            cuts[a, k[a]] = cross[push]
-            active = active[~push]
-            k[active] -= 1
-    out = np.empty_like(f)
-    for q in reversed(range(n)):
-        while np.any(back := (cuts[rows, k] > q)):
-            k[back] -= 1
-        v = vertices[rows, k]
-        out[:, q] = (q - v).astype(float) ** 2 + f[rows, v]
-    return out
+        out = np.zeros(self.shape, dtype=bool)
+        if geometry.is_empty:
+            return out
+        left, bottom, right, top = geometry.bounds
+        lo = self.rc(left, bottom)
+        hi = self.rc(right, top)
+        rows, cols = [
+            np.arange(max(0, a - 1), min(size, b + 2))
+            for a, b, size in zip(lo, hi, self.shape, strict=True)
+        ]
+        if rows.size and cols.size:
+            shapely.prepare(geometry)
+            xx, yy = self.xy(rows[:, None], cols)
+            out[rows[0] : rows[-1] + 1, cols[0] : cols[-1] + 1] = shapely.contains_xy(
+                geometry, xx, yy
+            )
+        return out
 
 
 def exact_edt_mm(mask, pixel_mm=0.1):
-    """Distance to the nearest false pixel. Pad explicitly for exterior obstacles."""
+    """Exact Euclidean distance at cell centres, including all-free boards."""
+    from scipy.ndimage import distance_transform_edt
+
     mask = np.asarray(mask, dtype=bool)
     if mask.all():
         return np.full(mask.shape, np.inf)
-    far = float(sum(n * n for n in mask.shape) + 1)
-    return np.sqrt(_envelope(_envelope(np.where(mask, far, 0.0)).T).T) * pixel_mm
+    return distance_transform_edt(mask) * pixel_mm
 
 
 def flood_void_boundary(fill_mask, window_disc, center_rc):

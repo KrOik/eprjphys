@@ -82,8 +82,17 @@ var eprjphysTaskModule = (() => {
   const WIDEN_TRACE_KIND = 'widen_trace';
   const SHOVE_TRACE_KIND = 'shove_trace';
   const ADD_COPPER_STRAP_KIND = 'add_copper_strap';
+  const MEANDER_TRACE_KIND = 'meander_trace';
+  const MOVE_STITCHING_VIA_KIND = 'move_stitching_via';
+  const ADD_KEEPOUT_REGION_KIND = 'add_keepout_region';
+  const SPLIT_ESD_BYPASS_KIND = 'split_esd_bypass';
+  const ADD_TEARDROP_POUR_KIND = 'add_teardrop_pour';
+  const ROUTE_ANCHOR_SPAN_KIND = 'route_anchor_span';
   const MM_TO_MIL = 1 / 0.0254;
+  const MIL_TO_MM = 0.0254;
   const DEFAULT_TRACE_MATCH_TOL_MIL = 2.0;
+  const DEFAULT_VIA_MATCH_TOL_MIL = 4.0;
+  const DEFAULT_ESD_BOX_MARGIN_MIL = 45.0;
   const MAX_TRACE_WIDTH_MIL = 2000;
   const DRC_COORD_ROUND_MIL = 1;
   const MAX_NEW_ERROR_SAMPLES = 5;
@@ -188,64 +197,319 @@ var eprjphysTaskModule = (() => {
 
   function extractDrcInfo(drcResult) {
     if (drcResult === null || drcResult === undefined) {
-      return { count: 0, incomplete: false, fingerprints: null };
+      return { count: 0, incomplete: true, hasCount: false, fingerprints: null, items: null };
     }
     if (typeof drcResult === 'number') {
-      return { count: drcResult, incomplete: false, fingerprints: null };
+      if (!Number.isFinite(drcResult) || drcResult < 0) {
+        return { count: 0, incomplete: true, hasCount: false, fingerprints: null, items: null };
+      }
+      return { count: drcResult, incomplete: false, hasCount: true, fingerprints: null, items: null };
     }
     if (Array.isArray(drcResult)) {
       return {
         count: drcResult.length,
         incomplete: false,
+        hasCount: true,
         fingerprints: fingerprintMultiset(drcResult),
+        items: drcResult,
       };
     }
     if (typeof drcResult === 'object') {
-      const incomplete =
-        drcResult.state === 'incomplete' || Number(drcResult.failedItems || 0) > 0;
+      let incomplete =
+        drcResult.state === 'incomplete' ||
+        drcResult.incomplete === true ||
+        Number(drcResult.failedItems || 0) > 0;
       const list = Array.isArray(drcResult.violations)
         ? drcResult.violations
         : Array.isArray(drcResult.errors)
           ? drcResult.errors
-        : Array.isArray(drcResult.items)
-          ? drcResult.items
-          : Array.isArray(drcResult.list)
-            ? drcResult.list
-            : null;
+          : Array.isArray(drcResult.items)
+            ? drcResult.items
+            : Array.isArray(drcResult.list)
+              ? drcResult.list
+              : null;
+      const countKeys = ['totalCount', 'errorCount', 'count', 'total'];
+      let explicitCount = null;
+      for (let i = 0; i < countKeys.length; i += 1) {
+        const rawVal = drcResult[countKeys[i]];
+        if (rawVal !== undefined && rawVal !== null) {
+          if (typeof rawVal !== 'number' || !Number.isFinite(rawVal) || rawVal < 0) {
+            incomplete = true;
+          } else if (explicitCount === null || rawVal > explicitCount) {
+            explicitCount = rawVal;
+          }
+        }
+      }
       if (list) {
-        return { count: list.length, incomplete, fingerprints: fingerprintMultiset(list) };
+        if (
+          (drcResult.state === 'failed' && list.length === 0) ||
+          (explicitCount !== null && explicitCount > list.length)
+        ) {
+          incomplete = true;
+        }
+        return {
+          count: list.length,
+          incomplete,
+          hasCount: true,
+          fingerprints: fingerprintMultiset(list),
+          items: list,
+        };
       }
-      if (typeof drcResult.totalCount === 'number') {
-        return { count: drcResult.totalCount, incomplete, fingerprints: null };
+      if (explicitCount !== null) {
+        if (drcResult.state === 'failed' && explicitCount === 0) {
+          incomplete = true;
+        }
+        return {
+          count: explicitCount,
+          incomplete,
+          hasCount: true,
+          fingerprints: null,
+          items: null,
+        };
       }
-      if (typeof drcResult.errorCount === 'number') {
-        return { count: drcResult.errorCount, incomplete, fingerprints: null };
-      }
-      if (typeof drcResult.count === 'number') {
-        return { count: drcResult.count, incomplete, fingerprints: null };
-      }
-      if (typeof drcResult.total === 'number') {
-        return { count: drcResult.total, incomplete, fingerprints: null };
-      }
-      if (drcResult.result) {
+      if (drcResult.result !== undefined) {
         const inner = extractDrcInfo(drcResult.result);
         return {
           count: inner.count,
           incomplete: incomplete || inner.incomplete,
+          hasCount: inner.hasCount,
           fingerprints: inner.fingerprints,
+          items: inner.items,
         };
       }
     }
-    return { count: 0, incomplete: false, fingerprints: null };
+    return { count: 0, incomplete: true, hasCount: false, fingerprints: null, items: null };
+  }
+
+  const NON_WAIVABLE_ESD_DRC_RE =
+    /(safe\s*spacing|clearance|short|bridge|bridging|overlap|collision|differential|diff[_\s-]*pair|skew|equal[_\s-]*length|width|annular|drill|hole|keepout|keep[_\s-]*out|silk|solder|courtyard|outline|edge|间距|安全间距|净距|短路|重叠|差分|等长|线宽|孔径|禁布|丝印|阻焊|板框)/i;
+  const WAIVABLE_ESD_UNROUTED_DRC_RE =
+    /(unrouted|ratline|ratsnest|connection|connectivity|incomplete\s*net|broken\s*net|open\s*net|unconnected|floating\s*net|netlist|未连接|飞线|连接错误|网络未连通|未布通|断路|开路)/i;
+
+  function parseEsdPinPairBoxesMil(req, patches) {
+    const boxes = [];
+    function pushBox(x0, y0, x1, y1, margin, net, refdes) {
+      if (![x0, y0, x1, y1].every(isFiniteNum)) return;
+      const padM = isFiniteNum(margin) && margin >= 0 ? margin : DEFAULT_ESD_BOX_MARGIN_MIL;
+      boxes.push({
+        minX: Math.min(x0, x1) - padM,
+        maxX: Math.max(x0, x1) + padM,
+        minY: Math.min(y0, y1) - padM,
+        maxY: Math.max(y0, y1) + padM,
+        net: typeof net === 'string' ? net.trim() : '',
+        refdes: typeof refdes === 'string' ? refdes.trim() : '',
+      });
+    }
+    function consumeList(list, scale) {
+      if (!Array.isArray(list)) return;
+      for (let i = 0; i < list.length; i += 1) {
+        const entry = list[i];
+        if (!entry) continue;
+        if (Array.isArray(entry) && entry.length >= 4) {
+          pushBox(
+            toFiniteNum(entry[0]) * scale,
+            toFiniteNum(entry[1]) * scale,
+            toFiniteNum(entry[2]) * scale,
+            toFiniteNum(entry[3]) * scale,
+            DEFAULT_ESD_BOX_MARGIN_MIL,
+            '',
+            '',
+          );
+          continue;
+        }
+        if (typeof entry !== 'object') continue;
+        const net = firstDefined(entry.net, entry.netName);
+        const refdes = firstDefined(entry.refdes, entry.designator, entry.ref);
+        const marginRaw =
+          entry.margin_mil !== undefined
+            ? toFiniteNum(entry.margin_mil)
+            : entry.margin_mm !== undefined
+              ? toFiniteNum(entry.margin_mm) * MM_TO_MIL
+              : NaN;
+        const rawBbox = Array.isArray(entry.bbox_mil)
+          ? { arr: entry.bbox_mil, k: 1 }
+          : Array.isArray(entry.bbox_mm)
+            ? { arr: entry.bbox_mm, k: MM_TO_MIL }
+            : Array.isArray(entry.bbox)
+              ? { arr: entry.bbox, k: scale }
+              : null;
+        if (rawBbox && rawBbox.arr.length >= 4) {
+          pushBox(
+            toFiniteNum(rawBbox.arr[0]) * rawBbox.k,
+            toFiniteNum(rawBbox.arr[1]) * rawBbox.k,
+            toFiniteNum(rawBbox.arr[2]) * rawBbox.k,
+            toFiniteNum(rawBbox.arr[3]) * rawBbox.k,
+            marginRaw,
+            net,
+            refdes,
+          );
+          continue;
+        }
+        const pa =
+          (entry.pad_a_mil && readPoint(entry.pad_a_mil)) ||
+          (entry.pad_a_mm && (function (p) { return p ? { x: p.x * MM_TO_MIL, y: p.y * MM_TO_MIL } : null; })(readPoint(entry.pad_a_mm))) ||
+          (entry.pad_a && (function (p) { return p ? { x: p.x * scale, y: p.y * scale } : null; })(readPoint(entry.pad_a)));
+        const pb =
+          (entry.pad_b_mil && readPoint(entry.pad_b_mil)) ||
+          (entry.pad_b_mm && (function (p) { return p ? { x: p.x * MM_TO_MIL, y: p.y * MM_TO_MIL } : null; })(readPoint(entry.pad_b_mm))) ||
+          (entry.pad_b && (function (p) { return p ? { x: p.x * scale, y: p.y * scale } : null; })(readPoint(entry.pad_b)));
+        if (pa && pb) {
+          pushBox(pa.x, pa.y, pb.x, pb.y, marginRaw, net, refdes);
+          continue;
+        }
+        if ([entry.x0, entry.y0, entry.x1, entry.y1].map(toFiniteNum).every(isFiniteNum)) {
+          pushBox(
+            toFiniteNum(entry.x0) * scale,
+            toFiniteNum(entry.y0) * scale,
+            toFiniteNum(entry.x1) * scale,
+            toFiniteNum(entry.y1) * scale,
+            marginRaw,
+            net,
+            refdes,
+          );
+        }
+      }
+    }
+    if (req && typeof req === 'object') {
+      consumeList(req.esd_pin_pairs_mil || req.esdPinPairsMil, 1);
+      consumeList(req.esd_pin_pairs_mm || req.esdPinPairsMm, MM_TO_MIL);
+    }
+    if (Array.isArray(patches)) {
+      for (let i = 0; i < patches.length; i += 1) {
+        const p = patches[i];
+        if (!p || normalizePatchKind(p) !== SPLIT_ESD_BYPASS_KIND) continue;
+        const params = p.params && typeof p.params === 'object' ? p.params : {};
+        const segs = parseEsdSegmentsMil(p);
+        if (segs && segs.length > 0) {
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          for (let j = 0; j < segs.length; j += 1) {
+            minX = Math.min(minX, segs[j].sx, segs[j].ex);
+            maxX = Math.max(maxX, segs[j].sx, segs[j].ex);
+            minY = Math.min(minY, segs[j].sy, segs[j].ey);
+            maxY = Math.max(maxY, segs[j].sy, segs[j].ey);
+          }
+          pushBox(
+            minX,
+            minY,
+            maxX,
+            maxY,
+            DEFAULT_ESD_BOX_MARGIN_MIL,
+            firstDefined(p.net, params.net),
+            firstDefined(p.refdes, params.refdes),
+          );
+        }
+      }
+    }
+    return boxes;
+  }
+
+  function pointInBoxMil(pt, box) {
+    return (
+      Boolean(pt) &&
+      pt.x >= box.minX &&
+      pt.x <= box.maxX &&
+      pt.y >= box.minY &&
+      pt.y <= box.maxY
+    );
+  }
+
+  function isWaivableEsdUnroutedItem(item, esdBoxes) {
+    if (!item || typeof item !== 'object' || !Array.isArray(esdBoxes) || esdBoxes.length === 0) {
+      return false;
+    }
+    const textParts = [
+      item.rule,
+      item.ruleName,
+      item.errorType,
+      item.errorCode,
+      item.code,
+      item.type,
+      item.category,
+      item.message,
+      item.description,
+      item.detail,
+      item.desc,
+      item.title,
+      item.name,
+      item.explanation,
+    ];
+    const fullText = textParts.filter((v) => v !== undefined && v !== null && v !== '').join(' ');
+    if (!fullText) return false;
+    if (NON_WAIVABLE_ESD_DRC_RE.test(fullText)) return false;
+    if (!WAIVABLE_ESD_UNROUTED_DRC_RE.test(fullText)) return false;
+
+    const pos = item.position && typeof item.position === 'object' ? item.position : null;
+    const pt =
+      readPoint(pos) ||
+      readPoint({
+        x: firstDefined(item.x, item.centerX, item.x_mil),
+        y: firstDefined(item.y, item.centerY, item.y_mil),
+      });
+    const pt1 =
+      readPoint(item.start || item.p1) ||
+      readPoint({ x: item.x1 ?? item.startX, y: item.y1 ?? item.startY });
+    const pt2 =
+      readPoint(item.end || item.p2) ||
+      readPoint({ x: item.x2 ?? item.endX, y: item.y2 ?? item.endY });
+    if (!pt && !(pt1 && pt2)) return false;
+
+    const itemNet = String(firstDefined(item.net, item.netName)).trim();
+    for (let i = 0; i < esdBoxes.length; i += 1) {
+      const box = esdBoxes[i];
+      if (box.net && itemNet && box.net !== itemNet) continue;
+      if (pt && pointInBoxMil(pt, box)) return true;
+      if (pt1 && pt2 && pointInBoxMil(pt1, box) && pointInBoxMil(pt2, box)) return true;
+    }
+    return false;
   }
 
   // Multiset diff: an error is "new" when its fingerprint occurs more often after
   // patching than before. Fixing one error while introducing a different one
   // therefore yields newErrors === 1 even though the total count is unchanged.
-  function diffDrcInfo(beforeInfo, afterInfo) {
+  function diffDrcInfo(beforeInfo, afterInfo, options) {
+    const waiveEsd = Boolean(options && options.waiveEsdUnrouted);
+    const esdBoxes = options && Array.isArray(options.esdBoxes) ? options.esdBoxes : [];
     if (beforeInfo && afterInfo && beforeInfo.fingerprints && afterInfo.fingerprints) {
-      let added = 0;
       let resolved = 0;
+      beforeInfo.fingerprints.forEach((beforeCnt, fp) => {
+        const afterCnt = afterInfo.fingerprints.get(fp) || 0;
+        if (beforeCnt > afterCnt) resolved += beforeCnt - afterCnt;
+      });
+      if (waiveEsd && esdBoxes.length > 0 && Array.isArray(afterInfo.items)) {
+        const remainingBefore = new Map(beforeInfo.fingerprints);
+        let added = 0;
+        let waivedEsdErrors = 0;
+        const samples = [];
+        const waivedEsdSamples = [];
+        for (let i = 0; i < afterInfo.items.length; i += 1) {
+          const item = afterInfo.items[i];
+          const fp = buildDrcFingerprint(item);
+          const rem = remainingBefore.get(fp) || 0;
+          if (rem > 0) {
+            remainingBefore.set(fp, rem - 1);
+            continue;
+          }
+          if (isWaivableEsdUnroutedItem(item, esdBoxes)) {
+            waivedEsdErrors += 1;
+            if (waivedEsdSamples.length < MAX_NEW_ERROR_SAMPLES) waivedEsdSamples.push(fp);
+          } else {
+            added += 1;
+            if (samples.length < MAX_NEW_ERROR_SAMPLES) samples.push(fp);
+          }
+        }
+        return {
+          mode: 'fingerprint',
+          newErrors: added,
+          resolvedErrors: resolved,
+          samples,
+          waivedEsdErrors,
+          waivedEsdSamples,
+        };
+      }
+      let added = 0;
       const samples = [];
       afterInfo.fingerprints.forEach((afterCnt, fp) => {
         const beforeCnt = beforeInfo.fingerprints.get(fp) || 0;
@@ -254,11 +518,14 @@ var eprjphysTaskModule = (() => {
           if (samples.length < MAX_NEW_ERROR_SAMPLES) samples.push(fp);
         }
       });
-      beforeInfo.fingerprints.forEach((beforeCnt, fp) => {
-        const afterCnt = afterInfo.fingerprints.get(fp) || 0;
-        if (beforeCnt > afterCnt) resolved += beforeCnt - afterCnt;
-      });
-      return { mode: 'fingerprint', newErrors: added, resolvedErrors: resolved, samples };
+      return {
+        mode: 'fingerprint',
+        newErrors: added,
+        resolvedErrors: resolved,
+        samples,
+        waivedEsdErrors: 0,
+        waivedEsdSamples: [],
+      };
     }
     const b = beforeInfo ? Number(beforeInfo.count) || 0 : 0;
     const a = afterInfo ? Number(afterInfo.count) || 0 : 0;
@@ -267,6 +534,8 @@ var eprjphysTaskModule = (() => {
       newErrors: Math.max(0, a - b),
       resolvedErrors: Math.max(0, b - a),
       samples: [],
+      waivedEsdErrors: 0,
+      waivedEsdSamples: [],
     };
   }
 
@@ -460,6 +729,24 @@ var eprjphysTaskModule = (() => {
         eda &&
         eda.pcb_PrimitiveLine &&
         typeof eda.pcb_PrimitiveLine.create === 'function',
+    );
+  }
+
+  function hasTraceDeleteApi() {
+    return Boolean(
+      typeof eda !== 'undefined' &&
+        eda &&
+        eda.pcb_PrimitiveLine &&
+        typeof eda.pcb_PrimitiveLine.delete === 'function',
+    );
+  }
+
+  function hasArcCreateApi() {
+    return Boolean(
+      typeof eda !== 'undefined' &&
+        eda &&
+        eda.pcb_PrimitiveArc &&
+        typeof eda.pcb_PrimitiveArc.create === 'function',
     );
   }
 
@@ -867,6 +1154,1572 @@ var eprjphysTaskModule = (() => {
     };
   }
 
+  function parseMeanderSegment(raw, scale) {
+    if (Array.isArray(raw) && raw.length >= 5) {
+      const sx = toFiniteNum(raw[0]) * scale;
+      const sy = toFiniteNum(raw[1]) * scale;
+      const ex = toFiniteNum(raw[2]) * scale;
+      const ey = toFiniteNum(raw[3]) * scale;
+      const width = toFiniteNum(raw[4]) * scale;
+      if (![sx, sy, ex, ey, width].every(isFiniteNum) || width <= 0 || width > MAX_TRACE_WIDTH_MIL) {
+        return null;
+      }
+      if (!(Math.hypot(ex - sx, ey - sy) > 1e-4)) return null;
+      return { sx, sy, ex, ey, width };
+    }
+    if (raw && typeof raw === 'object') {
+      const s = readPoint(raw.start_mil || raw.start_mm || raw.start || { x: raw.sx ?? raw.startX ?? raw.x1, y: raw.sy ?? raw.startY ?? raw.y1 });
+      const e = readPoint(raw.end_mil || raw.end_mm || raw.end || { x: raw.ex ?? raw.endX ?? raw.x2, y: raw.ey ?? raw.endY ?? raw.y2 });
+      const wRaw = firstDefined(raw.width_mil, raw.width_mm, raw.width, raw.lineWidth);
+      const width = toFiniteNum(wRaw) * scale;
+      if (!s || !e || !isFiniteNum(width) || width <= 0 || width > MAX_TRACE_WIDTH_MIL) return null;
+      const sx = s.x * scale;
+      const sy = s.y * scale;
+      const ex = e.x * scale;
+      const ey = e.y * scale;
+      if (!(Math.hypot(ex - sx, ey - sy) > 1e-4)) return null;
+      return { sx, sy, ex, ey, width };
+    }
+    return null;
+  }
+
+  function parseMeanderArc(raw, scale) {
+    if (Array.isArray(raw) && raw.length >= 6) {
+      const sx = toFiniteNum(raw[0]) * scale;
+      const sy = toFiniteNum(raw[1]) * scale;
+      const ex = toFiniteNum(raw[2]) * scale;
+      const ey = toFiniteNum(raw[3]) * scale;
+      const arcAngle = toFiniteNum(raw[4]);
+      const width = toFiniteNum(raw[5]) * scale;
+      if (![sx, sy, ex, ey, arcAngle, width].every(isFiniteNum) || width <= 0 || width > MAX_TRACE_WIDTH_MIL) {
+        return null;
+      }
+      if (Math.abs(arcAngle) < 1e-4) return null;
+      return { sx, sy, ex, ey, arcAngle, width };
+    }
+    if (raw && typeof raw === 'object') {
+      const s = readPoint(raw.start_mil || raw.start_mm || raw.start || { x: raw.sx ?? raw.startX ?? raw.x1, y: raw.sy ?? raw.startY ?? raw.y1 });
+      const e = readPoint(raw.end_mil || raw.end_mm || raw.end || { x: raw.ex ?? raw.endX ?? raw.x2, y: raw.ey ?? raw.endY ?? raw.y2 });
+      const arcAngle = toFiniteNum(firstDefined(raw.arcAngle, raw.arc_angle, raw.arc_angle_deg, raw.angle_deg, raw.angle));
+      const wRaw = firstDefined(raw.width_mil, raw.width_mm, raw.width, raw.lineWidth);
+      const width = toFiniteNum(wRaw) * scale;
+      if (!s || !e || !isFiniteNum(arcAngle) || Math.abs(arcAngle) < 1e-4 || !isFiniteNum(width) || width <= 0 || width > MAX_TRACE_WIDTH_MIL) {
+        return null;
+      }
+      return { sx: s.x * scale, sy: s.y * scale, ex: e.x * scale, ey: e.y * scale, arcAngle, width };
+    }
+    return null;
+  }
+
+  function parseMeanderEditsMil(p) {
+    const params = p && p.params && typeof p.params === 'object' ? p.params : null;
+    const rawList = Array.isArray(p.meander_edits)
+      ? p.meander_edits
+      : Array.isArray(p.edits)
+        ? p.edits
+        : params && Array.isArray(params.meander_edits)
+          ? params.meander_edits
+          : [p];
+    const edits = [];
+    for (let i = 0; i < rawList.length; i += 1) {
+      const item = rawList[i];
+      if (!item || typeof item !== 'object') return null;
+      const net = typeof item.net === 'string' && item.net ? item.net : (typeof p.net === 'string' ? p.net : '');
+      const layerId = resolveLayerId(item) !== undefined ? resolveLayerId(item) : resolveLayerId(p);
+      if (!net || layerId === undefined) return null;
+
+      let orig = null;
+      if (item.original_mil !== undefined) {
+        orig = parseMeanderSegment(item.original_mil, 1);
+      } else if (item.original_mm !== undefined) {
+        orig = parseMeanderSegment(item.original_mm, MM_TO_MIL);
+      } else if (item.original !== undefined) {
+        orig = parseMeanderSegment(item.original, 1);
+      }
+      if (!orig) return null;
+
+      const rawLines = Array.isArray(item.lines_mil)
+        ? { list: item.lines_mil, scale: 1 }
+        : Array.isArray(item.lines_mm)
+          ? { list: item.lines_mm, scale: MM_TO_MIL }
+          : { list: [], scale: 1 };
+      const lines = [];
+      for (let j = 0; j < rawLines.list.length; j += 1) {
+        const seg = parseMeanderSegment(rawLines.list[j], rawLines.scale);
+        if (!seg) return null;
+        lines.push(seg);
+      }
+
+      const rawArcs = Array.isArray(item.arcs_mil)
+        ? { list: item.arcs_mil, scale: 1 }
+        : Array.isArray(item.arcs_mm)
+          ? { list: item.arcs_mm, scale: MM_TO_MIL }
+          : { list: [], scale: 1 };
+      const arcs = [];
+      for (let j = 0; j < rawArcs.list.length; j += 1) {
+        const arc = parseMeanderArc(rawArcs.list[j], rawArcs.scale);
+        if (!arc) return null;
+        arcs.push(arc);
+      }
+
+      if (lines.length === 0 && arcs.length === 0) return null;
+      edits.push({ net, layerId, original: orig, lines, arcs });
+    }
+    return edits.length > 0 ? edits : null;
+  }
+
+  async function applyMeanderTracePatch(p) {
+    const kind = MEANDER_TRACE_KIND;
+    if (
+      typeof eda === 'undefined' ||
+      !eda ||
+      !eda.pcb_PrimitiveLine ||
+      typeof eda.pcb_PrimitiveLine.getAll !== 'function' ||
+      !hasTraceCreateApi() ||
+      !hasTraceDeleteApi()
+    ) {
+      return { status: 'skipped', kind, reason: 'PRIMITIVE_LINE_API_UNAVAILABLE' };
+    }
+    const edits = parseMeanderEditsMil(p);
+    if (!edits || edits.length === 0) {
+      return { status: 'skipped', kind, reason: 'INVALID_MEANDER_TRACE_PATCH' };
+    }
+    const needsArc = edits.some((e) => e.arcs.length > 0);
+    if (needsArc && !hasArcCreateApi()) {
+      return { status: 'skipped', kind, reason: 'PRIMITIVE_ARC_API_UNAVAILABLE' };
+    }
+
+    const linesCache = new Map();
+    const usedIds = new Set();
+    const matchedPlan = [];
+    for (let i = 0; i < edits.length; i += 1) {
+      const edit = edits[i];
+      const cacheKey = edit.net + '|' + edit.layerId;
+      let netLines = linesCache.get(cacheKey);
+      if (!netLines) {
+        try {
+          const fetched = await eda.pcb_PrimitiveLine.getAll(edit.net, edit.layerId);
+          netLines = Array.isArray(fetched) ? fetched : [];
+        } catch (err) {
+          return {
+            status: 'error',
+            kind,
+            reason: 'TRACE_LOOKUP_FAILED',
+            detail: err && err.message ? err.message : String(err),
+          };
+        }
+        linesCache.set(cacheKey, netLines);
+      }
+      const remaining = netLines.filter((ln) => {
+        const g = readLineGeometry(ln);
+        return g && !usedIds.has(g.id);
+      });
+      const match = findMatchingLine(
+        remaining,
+        {
+          net: edit.net,
+          start_mil: [edit.original.sx, edit.original.sy],
+          end_mil: [edit.original.ex, edit.original.ey],
+          match_tol_mil: p.match_tol_mil,
+        },
+        edit.layerId,
+      );
+      if (!match) {
+        return { status: 'skipped', kind, reason: 'TRACE_SEGMENT_NOT_FOUND' };
+      }
+      usedIds.add(match.id);
+      matchedPlan.push({ edit, match });
+    }
+
+    const params = p && p.params && typeof p.params === 'object' ? p.params : {};
+    const lock = p.lock === true || params.lock === true;
+    const deletedIds = [];
+    const createdLineIds = [];
+    const createdArcIds = [];
+    const touchedNets = new Set();
+    for (let i = 0; i < matchedPlan.length; i += 1) {
+      const { edit, match } = matchedPlan[i];
+      touchedNets.add(edit.net);
+      const delRes = await eda.pcb_PrimitiveLine.delete(match.id);
+      if (delRes === false) {
+        throw new Error('MEANDER_DELETE_FAILED');
+      }
+      deletedIds.push(match.id);
+
+      for (let j = 0; j < edit.lines.length; j += 1) {
+        const seg = edit.lines[j];
+        const created = await eda.pcb_PrimitiveLine.create(
+          edit.net,
+          edit.layerId,
+          seg.sx,
+          seg.sy,
+          seg.ex,
+          seg.ey,
+          seg.width,
+          Boolean(lock),
+        );
+        if (created === false || created === null) {
+          throw new Error('MEANDER_LINE_CREATE_FAILED');
+        }
+        const cid = callState(created, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+        if (cid !== undefined && cid !== null && cid !== '') createdLineIds.push(cid);
+      }
+
+      for (let j = 0; j < edit.arcs.length; j += 1) {
+        const arc = edit.arcs[j];
+        const createdArc = await eda.pcb_PrimitiveArc.create(
+          edit.net,
+          edit.layerId,
+          arc.sx,
+          arc.sy,
+          arc.ex,
+          arc.ey,
+          arc.arcAngle,
+          arc.width,
+          1,
+          Boolean(lock),
+        );
+        if (createdArc === false || createdArc === null) {
+          throw new Error('MEANDER_ARC_CREATE_FAILED');
+        }
+        const aid = callState(createdArc, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+        if (aid !== undefined && aid !== null && aid !== '') createdArcIds.push(aid);
+      }
+    }
+
+    const allCreated = createdLineIds.concat(createdArcIds);
+    return {
+      status: 'applied',
+      kind,
+      net: p.net || (matchedPlan[0] && matchedPlan[0].edit.net) || '',
+      nets: Array.from(touchedNets),
+      primitiveId: allCreated[0] || null,
+      primitiveIds: allCreated,
+      deletedIds,
+      createdLineIds,
+      createdArcIds,
+      segmentCount: matchedPlan.length,
+      lineCount: createdLineIds.length,
+      arcCount: createdArcIds.length,
+      locked: Boolean(lock),
+    };
+  }
+
+  function readViaGeometry(via) {
+    const x = toFiniteNum(callState(via, 'getState_X', ['x', 'centerX', 'x_mil']));
+    const y = toFiniteNum(callState(via, 'getState_Y', ['y', 'centerY', 'y_mil']));
+    if (!isFiniteNum(x) || !isFiniteNum(y)) return null;
+    const id = callState(via, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+    if (id === undefined || id === null || id === '') return null;
+    const net = callState(via, 'getState_Net', ['net', 'netName']);
+    const hole = toFiniteNum(
+      callState(via, 'getState_HoleDiameter', ['holeDiameter', 'hole', 'hole_mil', 'drill']),
+    );
+    const diameter = toFiniteNum(
+      callState(via, 'getState_Diameter', ['diameter', 'padDiameter', 'diameter_mil', 'pad']),
+    );
+    const viaType = toFiniteNum(callState(via, 'getState_ViaType', ['viaType', 'type']));
+    return { id, x, y, net, hole, diameter, viaType };
+  }
+
+  async function fetchViasForNet(net) {
+    if (!eda || !eda.pcb_PrimitiveVia || typeof eda.pcb_PrimitiveVia.getAll !== 'function') {
+      return [];
+    }
+    let vias = [];
+    if (net) {
+      const byNet = await eda.pcb_PrimitiveVia.getAll(net);
+      if (Array.isArray(byNet) && byNet.length > 0) {
+        vias = byNet;
+      }
+    }
+    if (vias.length === 0) {
+      const all = await eda.pcb_PrimitiveVia.getAll();
+      if (Array.isArray(all)) vias = all;
+    }
+    return vias;
+  }
+
+  function scalePoint(raw, scale) {
+    const pt = readPoint(raw);
+    return pt ? { x: pt.x * scale, y: pt.y * scale } : null;
+  }
+
+  async function applyMoveStitchingViaPatch(p) {
+    const kind = MOVE_STITCHING_VIA_KIND;
+    if (
+      typeof eda === 'undefined' ||
+      !eda ||
+      !eda.pcb_PrimitiveVia ||
+      typeof eda.pcb_PrimitiveVia.getAll !== 'function'
+    ) {
+      return { status: 'skipped', kind, reason: 'PRIMITIVE_VIA_API_UNAVAILABLE' };
+    }
+    const params = p && p.params && typeof p.params === 'object' ? p.params : {};
+    const fromPt =
+      scalePoint(p.from_mil !== undefined ? p.from_mil : params.from_mil, 1) ||
+      scalePoint(p.from_mm !== undefined ? p.from_mm : params.from_mm, MM_TO_MIL);
+    const toPt =
+      scalePoint(p.to_mil !== undefined ? p.to_mil : params.to_mil, 1) ||
+      scalePoint(p.to_mm !== undefined ? p.to_mm : params.to_mm, MM_TO_MIL);
+    const rawAction = String(firstDefined(p.action, params.action, '')).trim().toLowerCase();
+    const isDelete = rawAction === 'delete' || (!rawAction && !toPt && (p.to_mil === null || p.to_mm === null || params.to_mm === null));
+    if (!fromPt || (!isDelete && !toPt)) {
+      return { status: 'skipped', kind, reason: 'INVALID_MOVE_VIA_PATCH' };
+    }
+    const net = String(firstDefined(p.net, params.net, 'GND')).trim() || 'GND';
+    const tolRaw = toFiniteNum(firstDefined(p.match_tol_mil, params.match_tol_mil));
+    const tol = isFiniteNum(tolRaw) && tolRaw > 0 ? Math.min(tolRaw, 80) : DEFAULT_VIA_MATCH_TOL_MIL;
+
+    let vias;
+    try {
+      vias = await fetchViasForNet(net);
+    } catch (err) {
+      return {
+        status: 'error',
+        kind,
+        reason: 'VIA_LOOKUP_FAILED',
+        detail: err && err.message ? err.message : String(err),
+      };
+    }
+
+    let match = null;
+    let bestDist = Infinity;
+    const netUpper = net.toUpperCase();
+    for (let i = 0; i < vias.length; i += 1) {
+      const g = readViaGeometry(vias[i]);
+      if (!g) continue;
+      if (net && typeof g.net === 'string' && g.net && g.net.trim().toUpperCase() !== netUpper) {
+        continue;
+      }
+      const d = Math.hypot(g.x - fromPt.x, g.y - fromPt.y);
+      if (d <= tol && d < bestDist) {
+        bestDist = d;
+        match = g;
+      }
+    }
+    if (!match) {
+      return { status: 'skipped', kind, reason: 'STITCHING_VIA_NOT_FOUND' };
+    }
+
+    if (isDelete) {
+      if (typeof eda.pcb_PrimitiveVia.delete !== 'function') {
+        return { status: 'skipped', kind, reason: 'PRIMITIVE_VIA_DELETE_UNAVAILABLE' };
+      }
+      const delRes = await eda.pcb_PrimitiveVia.delete(match.id);
+      if (delRes === false) {
+        throw new Error('VIA_DELETE_FAILED');
+      }
+      return {
+        status: 'applied',
+        kind,
+        action: 'delete',
+        net,
+        primitiveId: match.id,
+        primitiveIds: [],
+        deletedIds: [match.id],
+        fromMil: [match.x, match.y],
+      };
+    }
+
+    if (typeof eda.pcb_PrimitiveVia.modify === 'function') {
+      try {
+        const modRes = await eda.pcb_PrimitiveVia.modify(match.id, { x: toPt.x, y: toPt.y });
+        if (modRes !== false && modRes !== null) {
+          return {
+            status: 'applied',
+            kind,
+            action: 'move',
+            method: 'modify',
+            net,
+            primitiveId: match.id,
+            primitiveIds: [match.id],
+            fromMil: [match.x, match.y],
+            toMil: [toPt.x, toPt.y],
+          };
+        }
+      } catch (_modErr) {
+        // Fall through to delete + create when modify signature differs.
+      }
+    }
+
+    if (
+      typeof eda.pcb_PrimitiveVia.delete !== 'function' ||
+      typeof eda.pcb_PrimitiveVia.create !== 'function'
+    ) {
+      return { status: 'skipped', kind, reason: 'PRIMITIVE_VIA_MODIFY_UNAVAILABLE' };
+    }
+    let holeMil = toFiniteNum(p.hole_mil !== undefined ? p.hole_mil : params.hole_mil);
+    if (!isFiniteNum(holeMil)) {
+      const drillMm = toFiniteNum(p.drill_mm !== undefined ? p.drill_mm : params.drill_mm);
+      holeMil = isFiniteNum(drillMm) ? drillMm * MM_TO_MIL : (isFiniteNum(match.hole) ? match.hole : 12);
+    }
+    let diaMil = toFiniteNum(p.diameter_mil !== undefined ? p.diameter_mil : params.diameter_mil);
+    if (!isFiniteNum(diaMil)) {
+      const padMm = toFiniteNum(p.pad_mm !== undefined ? p.pad_mm : params.pad_mm);
+      diaMil = isFiniteNum(padMm)
+        ? padMm * MM_TO_MIL
+        : (isFiniteNum(match.diameter) ? match.diameter : Math.max(24, holeMil * 1.8));
+    }
+    const viaType = isFiniteNum(match.viaType) ? match.viaType : 2;
+    const delRes = await eda.pcb_PrimitiveVia.delete(match.id);
+    if (delRes === false) {
+      throw new Error('VIA_DELETE_FAILED');
+    }
+    const created = await eda.pcb_PrimitiveVia.create(
+      net,
+      toPt.x,
+      toPt.y,
+      holeMil,
+      diaMil,
+      viaType,
+      null,
+      null,
+      false,
+    );
+    if (created === false || created === null || !created) {
+      throw new Error('VIA_MOVE_CREATE_FAILED');
+    }
+    const cid = callState(created, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+    return {
+      status: 'applied',
+      kind,
+      action: 'move',
+      method: 'recreate',
+      net,
+      primitiveId: cid != null ? cid : null,
+      primitiveIds: cid != null ? [cid] : [],
+      deletedIds: [match.id],
+      fromMil: [match.x, match.y],
+      toMil: [toPt.x, toPt.y],
+    };
+  }
+
+  function parsePolygonPointsMil(p, params) {
+    const rawPoly = Array.isArray(p.polygon_mil)
+      ? { list: p.polygon_mil, k: 1 }
+      : Array.isArray(params.polygon_mil)
+        ? { list: params.polygon_mil, k: 1 }
+        : Array.isArray(p.polygon_mm)
+          ? { list: p.polygon_mm, k: MM_TO_MIL }
+          : Array.isArray(params.polygon_mm)
+            ? { list: params.polygon_mm, k: MM_TO_MIL }
+            : null;
+    if (rawPoly && rawPoly.list.length >= 3) {
+      const pts = [];
+      for (let i = 0; i < rawPoly.list.length; i += 1) {
+        const pt = scalePoint(rawPoly.list[i], rawPoly.k);
+        if (!pt) return null;
+        pts.push(pt);
+      }
+      return pts.length >= 3 ? pts : null;
+    }
+    const rawBbox = Array.isArray(p.bbox_mil)
+      ? { arr: p.bbox_mil, k: 1 }
+      : Array.isArray(params.bbox_mil)
+        ? { arr: params.bbox_mil, k: 1 }
+        : Array.isArray(p.bbox_mm)
+          ? { arr: p.bbox_mm, k: MM_TO_MIL }
+          : Array.isArray(params.bbox_mm)
+            ? { arr: params.bbox_mm, k: MM_TO_MIL }
+            : null;
+    if (rawBbox && rawBbox.arr.length >= 4) {
+      const x0 = toFiniteNum(rawBbox.arr[0]) * rawBbox.k;
+      const y0 = toFiniteNum(rawBbox.arr[1]) * rawBbox.k;
+      const x1 = toFiniteNum(rawBbox.arr[2]) * rawBbox.k;
+      const y1 = toFiniteNum(rawBbox.arr[3]) * rawBbox.k;
+      if ([x0, y0, x1, y1].every(isFiniteNum) && Math.abs(x1 - x0) > 1e-4 && Math.abs(y1 - y0) > 1e-4) {
+        return [
+          { x: x0, y: y0 },
+          { x: x1, y: y0 },
+          { x: x1, y: y1 },
+          { x: x0, y: y1 },
+        ];
+      }
+    }
+    return null;
+  }
+
+  function buildHostPolygonArg(ptsMil) {
+    const pairs = ptsMil.map((pt) => [pt.x, pt.y]);
+    if (
+      typeof eda !== 'undefined' &&
+      eda &&
+      eda.pcb_MathPolygon &&
+      typeof eda.pcb_MathPolygon.createPolygon === 'function'
+    ) {
+      try {
+        const pathTokens = [ptsMil[0].x, ptsMil[0].y, 'L'];
+        for (let i = 1; i < ptsMil.length; i += 1) {
+          pathTokens.push(ptsMil[i].x, ptsMil[i].y);
+        }
+        const mathPoly = eda.pcb_MathPolygon.createPolygon(pathTokens);
+        if (mathPoly) return mathPoly;
+      } catch (_e1) {
+        try {
+          const mathPoly2 = eda.pcb_MathPolygon.createPolygon(pairs);
+          if (mathPoly2) return mathPoly2;
+        } catch (_e2) {
+          // Fall back to coordinate pairs array.
+        }
+      }
+    }
+    return pairs;
+  }
+
+  async function applyKeepoutRegionPatch(p) {
+    const kind = ADD_KEEPOUT_REGION_KIND;
+    const params = p && p.params && typeof p.params === 'object' ? p.params : {};
+    const polyPts = parsePolygonPointsMil(p, params);
+    const rawRemoveVias = Array.isArray(p.remove_vias_mil)
+      ? { list: p.remove_vias_mil, k: 1 }
+      : Array.isArray(params.remove_vias_mil)
+        ? { list: params.remove_vias_mil, k: 1 }
+        : Array.isArray(p.remove_vias_mm)
+          ? { list: p.remove_vias_mm, k: MM_TO_MIL }
+          : Array.isArray(params.remove_vias_mm)
+            ? { list: params.remove_vias_mm, k: MM_TO_MIL }
+            : { list: [], k: 1 };
+    const removeViasMil = [];
+    for (let i = 0; i < rawRemoveVias.list.length; i += 1) {
+      const pt = scalePoint(rawRemoveVias.list[i], rawRemoveVias.k);
+      if (pt) removeViasMil.push(pt);
+    }
+    if ((!polyPts || polyPts.length < 3) && removeViasMil.length === 0) {
+      return { status: 'skipped', kind, reason: 'INVALID_KEEPOUT_PATCH' };
+    }
+
+    const rawLayers = Array.isArray(p.layers)
+      ? p.layers
+      : Array.isArray(params.layers)
+        ? params.layers
+        : p.layer
+          ? [p.layer]
+          : ['TopLayer', 'BottomLayer'];
+    const layerIds = [];
+    for (let i = 0; i < rawLayers.length; i += 1) {
+      const lid =
+        typeof rawLayers[i] === 'number'
+          ? rawLayers[i]
+          : resolveLayerId({ layer: String(rawLayers[i]) });
+      if (isFiniteNum(lid) && layerIds.indexOf(lid) < 0) layerIds.push(lid);
+    }
+    if (layerIds.length === 0) layerIds.push(1, 2);
+
+    const prohibitTypes = Array.isArray(p.prohibit_types)
+      ? p.prohibit_types
+      : Array.isArray(params.prohibit_types)
+        ? params.prohibit_types
+        : ['copper_pour', 'via'];
+
+    const deletedViaIds = [];
+    if (
+      removeViasMil.length > 0 &&
+      typeof eda !== 'undefined' &&
+      eda &&
+      eda.pcb_PrimitiveVia &&
+      typeof eda.pcb_PrimitiveVia.getAll === 'function' &&
+      typeof eda.pcb_PrimitiveVia.delete === 'function'
+    ) {
+      const allVias = await fetchViasForNet('');
+      const tolRaw = toFiniteNum(firstDefined(p.match_tol_mil, params.match_tol_mil));
+      const tol = isFiniteNum(tolRaw) && tolRaw > 0 ? Math.min(tolRaw, 80) : DEFAULT_VIA_MATCH_TOL_MIL;
+      const toDeleteIds = new Set();
+      for (let i = 0; i < removeViasMil.length; i += 1) {
+        const target = removeViasMil[i];
+        for (let j = 0; j < allVias.length; j += 1) {
+          const g = readViaGeometry(allVias[j]);
+          if (g && Math.hypot(g.x - target.x, g.y - target.y) <= tol) {
+            toDeleteIds.add(g.id);
+          }
+        }
+      }
+      for (const vid of toDeleteIds) {
+        const delRes = await eda.pcb_PrimitiveVia.delete(vid);
+        if (delRes === false) {
+          throw new Error('KEEPOUT_VIA_DELETE_FAILED');
+        }
+        deletedViaIds.push(vid);
+      }
+    }
+
+    const createdRegionIds = [];
+    let backend = null;
+    let degraded = false;
+    const probeWarnings = [];
+
+    if (polyPts && polyPts.length >= 3 && typeof eda !== 'undefined' && eda) {
+      const polyArg = buildHostPolygonArg(polyPts);
+      const coordPairs = polyPts.map((pt) => [pt.x, pt.y]);
+      const closedPairs = coordPairs.concat([coordPairs[0]]);
+      for (let i = 0; i < layerIds.length; i += 1) {
+        const lid = layerIds[i];
+        let created = null;
+        if (eda.pcb_PrimitiveRegion && typeof eda.pcb_PrimitiveRegion.create === 'function') {
+          try {
+            created = await eda.pcb_PrimitiveRegion.create(lid, polyArg, prohibitTypes, false);
+            if (created) backend = 'pcb_PrimitiveRegion';
+          } catch (e1) {
+            try {
+              created = await eda.pcb_PrimitiveRegion.create({
+                layer: lid,
+                polygon: coordPairs,
+                prohibitTypes,
+              });
+              if (created) backend = 'pcb_PrimitiveRegion';
+            } catch (e2) {
+              probeWarnings.push(
+                'pcb_PrimitiveRegion: ' + (e2 && e2.message ? e2.message : String(e1)),
+              );
+            }
+          }
+        }
+        if (!created && eda.pcb_PrimitivePour) {
+          const cutoutFn =
+            typeof eda.pcb_PrimitivePour.createCutout === 'function'
+              ? eda.pcb_PrimitivePour.createCutout.bind(eda.pcb_PrimitivePour)
+              : typeof eda.pcb_PrimitivePour.createNoSolidRegion === 'function'
+                ? eda.pcb_PrimitivePour.createNoSolidRegion.bind(eda.pcb_PrimitivePour)
+                : null;
+          if (cutoutFn) {
+            try {
+              created = await cutoutFn(lid, polyArg);
+              if (created) backend = 'pcb_PrimitivePour';
+            } catch (ePour) {
+              probeWarnings.push(
+                'pcb_PrimitivePour: ' + (ePour && ePour.message ? ePour.message : String(ePour)),
+              );
+            }
+          }
+        }
+        if (
+          !created &&
+          eda.pcb_PrimitivePolyline &&
+          typeof eda.pcb_PrimitivePolyline.create === 'function'
+        ) {
+          try {
+            created = await eda.pcb_PrimitivePolyline.create('', lid, closedPairs, 4, false);
+            if (created) {
+              backend = 'pcb_PrimitivePolyline';
+              degraded = true;
+            }
+          } catch (ePoly) {
+            probeWarnings.push(
+              'pcb_PrimitivePolyline: ' + (ePoly && ePoly.message ? ePoly.message : String(ePoly)),
+            );
+          }
+        }
+        if (created && created !== false) {
+          const rid = callState(created, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+          createdRegionIds.push(rid != null && rid !== '' ? rid : 'region_L' + lid);
+        }
+      }
+    }
+
+    if (createdRegionIds.length === 0 && deletedViaIds.length === 0) {
+      return {
+        status: 'skipped',
+        kind,
+        reason: 'KEEPOUT_REGION_API_UNAVAILABLE',
+        degraded: true,
+        layers: layerIds,
+        probeWarnings,
+      };
+    }
+
+    return {
+      status: 'applied',
+      kind,
+      refdes: String(firstDefined(p.refdes, params.refdes, '')),
+      backend: backend || 'via_cleanup_only',
+      degraded: degraded || (Boolean(polyPts) && createdRegionIds.length < layerIds.length),
+      layers: layerIds,
+      deletedViaIds,
+      createdRegionIds,
+      primitiveId: createdRegionIds[0] || deletedViaIds[0] || null,
+      primitiveIds: createdRegionIds,
+      probeWarnings: probeWarnings.length > 0 ? probeWarnings : undefined,
+    };
+  }
+
+  function parseEsdSegmentsMil(p) {
+    const params = p && p.params && typeof p.params === 'object' ? p.params : {};
+    const rawSegs = Array.isArray(p.segments_mil)
+      ? { list: p.segments_mil, k: 1 }
+      : Array.isArray(params.segments_mil)
+        ? { list: params.segments_mil, k: 1 }
+        : Array.isArray(p.segments_mm)
+          ? { list: p.segments_mm, k: MM_TO_MIL }
+          : Array.isArray(params.segments_mm)
+            ? { list: params.segments_mm, k: MM_TO_MIL }
+            : null;
+    const out = [];
+    if (rawSegs) {
+      for (let i = 0; i < rawSegs.list.length; i += 1) {
+        const item = rawSegs.list[i];
+        const k = rawSegs.k;
+        if (Array.isArray(item) && item.length >= 4 && typeof item[0] === 'number') {
+          const sx = toFiniteNum(item[0]) * k;
+          const sy = toFiniteNum(item[1]) * k;
+          const ex = toFiniteNum(item[2]) * k;
+          const ey = toFiniteNum(item[3]) * k;
+          if ([sx, sy, ex, ey].every(isFiniteNum) && Math.hypot(ex - sx, ey - sy) > 1e-4) {
+            out.push({ sx, sy, ex, ey, net: '', layerId: undefined });
+          }
+        } else if (Array.isArray(item) && item.length >= 2 && Array.isArray(item[0])) {
+          const a = scalePoint(item[0], k);
+          const b = scalePoint(item[1], k);
+          if (a && b && Math.hypot(b.x - a.x, b.y - a.y) > 1e-4) {
+            out.push({ sx: a.x, sy: a.y, ex: b.x, ey: b.y, net: '', layerId: undefined });
+          }
+        } else if (item && typeof item === 'object') {
+          const a =
+            scalePoint(item.start_mil, 1) ||
+            scalePoint(item.start_mm, MM_TO_MIL) ||
+            scalePoint(item.start || { x: item.sx ?? item.x1, y: item.sy ?? item.y1 }, k);
+          const b =
+            scalePoint(item.end_mil, 1) ||
+            scalePoint(item.end_mm, MM_TO_MIL) ||
+            scalePoint(item.end || { x: item.ex ?? item.x2, y: item.ey ?? item.y2 }, k);
+          if (a && b && Math.hypot(b.x - a.x, b.y - a.y) > 1e-4) {
+            out.push({
+              sx: a.x,
+              sy: a.y,
+              ex: b.x,
+              ey: b.y,
+              net: typeof item.net === 'string' ? item.net : '',
+              layerId: resolveLayerId(item),
+            });
+          }
+        }
+      }
+    }
+    if (out.length === 0) {
+      const a = scalePoint(p.start_mil, 1) || scalePoint(p.start_mm || params.start_mm, MM_TO_MIL);
+      const b = scalePoint(p.end_mil, 1) || scalePoint(p.end_mm || params.end_mm, MM_TO_MIL);
+      if (a && b && Math.hypot(b.x - a.x, b.y - a.y) > 1e-4) {
+        out.push({ sx: a.x, sy: a.y, ex: b.x, ey: b.y, net: '', layerId: undefined });
+      }
+    }
+    return out;
+  }
+
+  async function applySplitEsdBypassPatch(p) {
+    const kind = SPLIT_ESD_BYPASS_KIND;
+    if (
+      typeof eda === 'undefined' ||
+      !eda ||
+      !eda.pcb_PrimitiveLine ||
+      typeof eda.pcb_PrimitiveLine.getAll !== 'function' ||
+      !hasTraceDeleteApi()
+    ) {
+      return { status: 'skipped', kind, reason: 'PRIMITIVE_LINE_API_UNAVAILABLE' };
+    }
+    const params = p && p.params && typeof p.params === 'object' ? p.params : {};
+    const segs = parseEsdSegmentsMil(p);
+    if (!segs || segs.length === 0) {
+      return { status: 'skipped', kind, reason: 'INVALID_SPLIT_ESD_PATCH' };
+    }
+    const baseNet = String(firstDefined(p.net, params.net, '')).trim();
+    const baseLayerId =
+      resolveLayerId(p) !== undefined ? resolveLayerId(p) : resolveLayerId(params);
+    const tolRaw = toFiniteNum(firstDefined(p.match_tol_mil, params.match_tol_mil));
+    const tol = isFiniteNum(tolRaw) && tolRaw > 0 ? Math.min(tolRaw, 50) : 4.0;
+
+    const linesCache = new Map();
+    const matchedIds = [];
+    const seenIds = new Set();
+    for (let i = 0; i < segs.length; i += 1) {
+      const seg = segs[i];
+      const net = seg.net || baseNet;
+      const layerId = seg.layerId !== undefined ? seg.layerId : baseLayerId;
+      const cacheKey = net + '|' + (layerId !== undefined ? layerId : 'all');
+      let netLines = linesCache.get(cacheKey);
+      if (!netLines) {
+        try {
+          const fetched = await eda.pcb_PrimitiveLine.getAll(net || undefined, layerId);
+          netLines = Array.isArray(fetched) ? fetched : [];
+        } catch (err) {
+          return {
+            status: 'error',
+            kind,
+            reason: 'TRACE_LOOKUP_FAILED',
+            detail: err && err.message ? err.message : String(err),
+          };
+        }
+        linesCache.set(cacheKey, netLines);
+      }
+      const remaining = netLines.filter((ln) => {
+        const g = readLineGeometry(ln);
+        return g && !seenIds.has(g.id);
+      });
+      const match = findMatchingLine(
+        remaining,
+        {
+          net,
+          start_mil: [seg.sx, seg.sy],
+          end_mil: [seg.ex, seg.ey],
+          match_tol_mil: tol,
+        },
+        layerId,
+      );
+      if (match) {
+        seenIds.add(match.id);
+        matchedIds.push(match.id);
+      }
+    }
+
+    if (matchedIds.length === 0) {
+      return { status: 'skipped', kind, reason: 'ESD_BYPASS_TRACE_NOT_FOUND' };
+    }
+    for (let i = 0; i < matchedIds.length; i += 1) {
+      const delRes = await eda.pcb_PrimitiveLine.delete(matchedIds[i]);
+      if (delRes === false) {
+        throw new Error('ESD_BYPASS_DELETE_FAILED');
+      }
+    }
+    return {
+      status: 'applied',
+      kind,
+      refdes: String(firstDefined(p.refdes, params.refdes, '')),
+      net: baseNet,
+      deletedIds: matchedIds,
+      segmentCount: matchedIds.length,
+      primitiveId: matchedIds[0],
+      primitiveIds: [],
+    };
+  }
+
+  async function applyTeardropPourPatch(p) {
+    const kind = ADD_TEARDROP_POUR_KIND;
+    const params = p && p.params && typeof p.params === 'object' ? p.params : {};
+    const net = String(firstDefined(p.net, params.net, '')).trim();
+    const layerId = resolveLayerId(p) !== undefined ? resolveLayerId(p) : resolveLayerId(params);
+    if (!net || layerId === undefined) {
+      return { status: 'skipped', kind, reason: 'INVALID_TEARDROP_POUR_PATCH' };
+    }
+    const polyPts = parsePolygonPointsMil(p, params);
+    const rawLines = Array.isArray(p.lines_mil)
+      ? { list: p.lines_mil, k: 1 }
+      : Array.isArray(params.lines_mil)
+        ? { list: params.lines_mil, k: 1 }
+        : Array.isArray(p.lines_mm)
+          ? { list: p.lines_mm, k: MM_TO_MIL }
+          : Array.isArray(params.lines_mm)
+            ? { list: params.lines_mm, k: MM_TO_MIL }
+            : { list: [], k: 1 };
+    const fanLines = [];
+    for (let i = 0; i < rawLines.list.length; i += 1) {
+      const seg = parseMeanderSegment(rawLines.list[i], rawLines.k);
+      if (!seg) return { status: 'skipped', kind, reason: 'INVALID_TEARDROP_POUR_PATCH' };
+      fanLines.push(seg);
+    }
+    if ((!polyPts || polyPts.length < 3) && fanLines.length === 0) {
+      return { status: 'skipped', kind, reason: 'INVALID_TEARDROP_POUR_PATCH' };
+    }
+
+    const createdFillIds = [];
+    const createdLineIds = [];
+    let backend = null;
+
+    if (polyPts && polyPts.length >= 3 && typeof eda !== 'undefined' && eda) {
+      const polyArg = buildHostPolygonArg(polyPts);
+      const coordPairs = polyPts.map((pt) => [pt.x, pt.y]);
+      let createdFill = null;
+      if (eda.pcb_PrimitiveFill && typeof eda.pcb_PrimitiveFill.create === 'function') {
+        try {
+          createdFill = await eda.pcb_PrimitiveFill.create(layerId, polyArg, net);
+          if (createdFill) backend = 'pcb_PrimitiveFill';
+        } catch (_eFill1) {
+          try {
+            createdFill = await eda.pcb_PrimitiveFill.create({
+              net,
+              layer: layerId,
+              polygon: coordPairs,
+            });
+            if (createdFill) backend = 'pcb_PrimitiveFill';
+          } catch (_eFill2) {
+            createdFill = null;
+          }
+        }
+      }
+      if (!createdFill && eda.pcb_PrimitivePour && typeof eda.pcb_PrimitivePour.create === 'function') {
+        try {
+          createdFill = await eda.pcb_PrimitivePour.create(net, layerId, polyArg, undefined, true);
+          if (createdFill) backend = 'pcb_PrimitivePour';
+        } catch (_ePour1) {
+          try {
+            createdFill = await eda.pcb_PrimitivePour.create({
+              net,
+              layer: layerId,
+              polygon: coordPairs,
+            });
+            if (createdFill) backend = 'pcb_PrimitivePour';
+          } catch (_ePour2) {
+            createdFill = null;
+          }
+        }
+      }
+      if (createdFill && createdFill !== false) {
+        const fid = callState(createdFill, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+        createdFillIds.push(fid != null && fid !== '' ? fid : 'fill_L' + layerId);
+      }
+    }
+
+    if (fanLines.length > 0 && hasTraceCreateApi()) {
+      for (let i = 0; i < fanLines.length; i += 1) {
+        const seg = fanLines[i];
+        const created = await eda.pcb_PrimitiveLine.create(
+          net,
+          layerId,
+          seg.sx,
+          seg.sy,
+          seg.ex,
+          seg.ey,
+          seg.width,
+          false,
+        );
+        if (created === false || created === null) {
+          throw new Error('TEARDROP_LINE_CREATE_FAILED');
+        }
+        const cid = callState(created, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+        if (cid !== undefined && cid !== null && cid !== '') createdLineIds.push(cid);
+      }
+      if (!backend) backend = 'pcb_PrimitiveLine';
+    }
+
+    if (createdFillIds.length === 0 && createdLineIds.length === 0) {
+      return {
+        status: 'skipped',
+        kind,
+        reason: 'TEARDROP_POUR_API_UNAVAILABLE',
+        degraded: true,
+      };
+    }
+    const allIds = createdFillIds.concat(createdLineIds);
+    return {
+      status: 'applied',
+      kind,
+      net,
+      layerId,
+      backend: backend || 'pcb_PrimitiveLine',
+      degraded: Boolean(polyPts && polyPts.length >= 3 && createdFillIds.length === 0),
+      createdFillIds,
+      createdLineIds,
+      primitiveId: allIds[0] || null,
+      primitiveIds: allIds,
+    };
+  }
+
+  function parseAnchorSpanLine(raw, defaultWidthMil, scale) {
+    if (Array.isArray(raw) && raw.length >= 4) {
+      const sx = toFiniteNum(raw[0]) * scale;
+      const sy = toFiniteNum(raw[1]) * scale;
+      const ex = toFiniteNum(raw[2]) * scale;
+      const ey = toFiniteNum(raw[3]) * scale;
+      const width =
+        raw.length >= 5 && isFiniteNum(toFiniteNum(raw[4]))
+          ? toFiniteNum(raw[4]) * scale
+          : defaultWidthMil;
+      if (![sx, sy, ex, ey, width].every(isFiniteNum) || width <= 0 || width > MAX_TRACE_WIDTH_MIL) {
+        return null;
+      }
+      if (!(Math.hypot(ex - sx, ey - sy) > 1e-4)) return null;
+      return { sx, sy, ex, ey, width };
+    }
+    if (raw && typeof raw === 'object') {
+      const s =
+        scalePoint(raw.start_mil, 1) ||
+        scalePoint(raw.start_mm, MM_TO_MIL) ||
+        scalePoint(raw.start || { x: raw.sx ?? raw.startX ?? raw.x1, y: raw.sy ?? raw.startY ?? raw.y1 }, scale);
+      const e =
+        scalePoint(raw.end_mil, 1) ||
+        scalePoint(raw.end_mm, MM_TO_MIL) ||
+        scalePoint(raw.end || { x: raw.ex ?? raw.endX ?? raw.x2, y: raw.ey ?? raw.endY ?? raw.y2 }, scale);
+      let width = toFiniteNum(raw.width_mil);
+      if (!isFiniteNum(width)) {
+        const wMm = toFiniteNum(raw.width_mm);
+        width = isFiniteNum(wMm)
+          ? wMm * MM_TO_MIL
+          : isFiniteNum(toFiniteNum(firstDefined(raw.width, raw.lineWidth)))
+            ? toFiniteNum(firstDefined(raw.width, raw.lineWidth)) * scale
+            : defaultWidthMil;
+      }
+      if (!s || !e || !isFiniteNum(width) || width <= 0 || width > MAX_TRACE_WIDTH_MIL) return null;
+      if (!(Math.hypot(e.x - s.x, e.y - s.y) > 1e-4)) return null;
+      return { sx: s.x, sy: s.y, ex: e.x, ey: e.y, width };
+    }
+    return null;
+  }
+
+  function parseAnchorSpanArc(raw, defaultWidthMil, scale) {
+    if (Array.isArray(raw) && raw.length >= 5) {
+      const sx = toFiniteNum(raw[0]) * scale;
+      const sy = toFiniteNum(raw[1]) * scale;
+      const ex = toFiniteNum(raw[2]) * scale;
+      const ey = toFiniteNum(raw[3]) * scale;
+      const arcAngle = toFiniteNum(raw[4]);
+      const width =
+        raw.length >= 6 && isFiniteNum(toFiniteNum(raw[5]))
+          ? toFiniteNum(raw[5]) * scale
+          : defaultWidthMil;
+      if (![sx, sy, ex, ey, arcAngle, width].every(isFiniteNum) || width <= 0 || width > MAX_TRACE_WIDTH_MIL) {
+        return null;
+      }
+      if (Math.abs(arcAngle) < 1e-4) return null;
+      return { sx, sy, ex, ey, arcAngle, width };
+    }
+    if (raw && typeof raw === 'object') {
+      const s =
+        scalePoint(raw.start_mil, 1) ||
+        scalePoint(raw.start_mm, MM_TO_MIL) ||
+        scalePoint(raw.start || { x: raw.sx ?? raw.startX ?? raw.x1, y: raw.sy ?? raw.startY ?? raw.y1 }, scale);
+      const e =
+        scalePoint(raw.end_mil, 1) ||
+        scalePoint(raw.end_mm, MM_TO_MIL) ||
+        scalePoint(raw.end || { x: raw.ex ?? raw.endX ?? raw.x2, y: raw.ey ?? raw.endY ?? raw.y2 }, scale);
+      const arcAngle = toFiniteNum(
+        firstDefined(raw.angleDeg, raw.arcAngle, raw.arc_angle, raw.arc_angle_deg, raw.angle_deg, raw.angle),
+      );
+      let width = toFiniteNum(raw.width_mil);
+      if (!isFiniteNum(width)) {
+        const wMm = toFiniteNum(raw.width_mm);
+        width = isFiniteNum(wMm)
+          ? wMm * MM_TO_MIL
+          : isFiniteNum(toFiniteNum(firstDefined(raw.width, raw.lineWidth)))
+            ? toFiniteNum(firstDefined(raw.width, raw.lineWidth)) * scale
+            : defaultWidthMil;
+      }
+      if (!s || !e || !isFiniteNum(arcAngle) || Math.abs(arcAngle) < 1e-4 || !isFiniteNum(width) || width <= 0 || width > MAX_TRACE_WIDTH_MIL) {
+        return null;
+      }
+      return { sx: s.x, sy: s.y, ex: e.x, ey: e.y, arcAngle, width };
+    }
+    return null;
+  }
+
+  function parseAnchorSpanOldSegmentsMil(p, params) {
+    const rawSegs = Array.isArray(p.old_segments_mil)
+      ? { list: p.old_segments_mil, k: 1 }
+      : Array.isArray(params.old_segments_mil)
+        ? { list: params.old_segments_mil, k: 1 }
+        : Array.isArray(p.old_segments_mm)
+          ? { list: p.old_segments_mm, k: MM_TO_MIL }
+          : Array.isArray(params.old_segments_mm)
+            ? { list: params.old_segments_mm, k: MM_TO_MIL }
+            : null;
+    if (!rawSegs || rawSegs.list.length === 0) return [];
+    const out = [];
+    for (let i = 0; i < rawSegs.list.length; i += 1) {
+      const item = rawSegs.list[i];
+      const k = rawSegs.k;
+      if (Array.isArray(item) && item.length >= 4 && typeof item[0] === 'number') {
+        const sx = toFiniteNum(item[0]) * k;
+        const sy = toFiniteNum(item[1]) * k;
+        const ex = toFiniteNum(item[2]) * k;
+        const ey = toFiniteNum(item[3]) * k;
+        if ([sx, sy, ex, ey].every(isFiniteNum) && Math.hypot(ex - sx, ey - sy) > 1e-4) {
+          out.push({ sx, sy, ex, ey, net: '', layerId: undefined });
+        }
+      } else if (item && typeof item === 'object') {
+        const a =
+          scalePoint(item.start_mil, 1) ||
+          scalePoint(item.start_mm, MM_TO_MIL) ||
+          scalePoint(item.start || { x: item.sx ?? item.startX ?? item.x1, y: item.sy ?? item.startY ?? item.y1 }, k);
+        const b =
+          scalePoint(item.end_mil, 1) ||
+          scalePoint(item.end_mm, MM_TO_MIL) ||
+          scalePoint(item.end || { x: item.ex ?? item.endX ?? item.x2, y: item.ey ?? item.endY ?? item.y2 }, k);
+        if (a && b && Math.hypot(b.x - a.x, b.y - a.y) > 1e-4) {
+          out.push({
+            sx: a.x,
+            sy: a.y,
+            ex: b.x,
+            ey: b.y,
+            net: typeof item.net === 'string' ? item.net.trim() : '',
+            layerId: resolveLayerId(item),
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  function parseAnchorSpanTracksMil(p, params) {
+    const rawTracks = Array.isArray(p.tracks_mil)
+      ? { list: p.tracks_mil, k: 1 }
+      : Array.isArray(params.tracks_mil)
+        ? { list: params.tracks_mil, k: 1 }
+        : Array.isArray(p.tracks_mm)
+          ? { list: p.tracks_mm, k: MM_TO_MIL }
+          : Array.isArray(params.tracks_mm)
+            ? { list: params.tracks_mm, k: MM_TO_MIL }
+            : null;
+    if (!rawTracks) return [];
+    const baseNet = String(firstDefined(p.net, params.net, '')).trim();
+    const baseLayerId =
+      resolveLayerId(p) !== undefined ? resolveLayerId(p) : resolveLayerId(params);
+    const tracks = [];
+    for (let i = 0; i < rawTracks.list.length; i += 1) {
+      const tr = rawTracks.list[i];
+      if (!tr || typeof tr !== 'object') return null;
+      const net = String(firstDefined(tr.net, baseNet, '')).trim();
+      const layerId = resolveLayerId(tr) !== undefined ? resolveLayerId(tr) : baseLayerId;
+      if (!net || layerId === undefined) return null;
+
+      let defaultWidthMil = toFiniteNum(tr.width_mil);
+      if (!isFiniteNum(defaultWidthMil)) {
+        const wMm = toFiniteNum(tr.width_mm);
+        if (isFiniteNum(wMm)) {
+          defaultWidthMil = wMm * MM_TO_MIL;
+        } else {
+          const wFallback = toFiniteNum(firstDefined(tr.width, tr.lineWidth));
+          if (isFiniteNum(wFallback)) defaultWidthMil = wFallback * rawTracks.k;
+        }
+      }
+
+      const rawLines = Array.isArray(tr.lines_mil)
+        ? { list: tr.lines_mil, k: 1 }
+        : Array.isArray(tr.lines_mm)
+          ? { list: tr.lines_mm, k: MM_TO_MIL }
+          : Array.isArray(tr.lines)
+            ? { list: tr.lines, k: rawTracks.k }
+            : { list: [], k: rawTracks.k };
+      const lines = [];
+      for (let j = 0; j < rawLines.list.length; j += 1) {
+        const seg = parseAnchorSpanLine(rawLines.list[j], defaultWidthMil, rawLines.k);
+        if (!seg) return null;
+        lines.push(seg);
+      }
+
+      const rawArcs = Array.isArray(tr.arcs_mil)
+        ? { list: tr.arcs_mil, k: 1 }
+        : Array.isArray(tr.arcs_mm)
+          ? { list: tr.arcs_mm, k: MM_TO_MIL }
+          : Array.isArray(tr.arcs)
+            ? { list: tr.arcs, k: rawTracks.k }
+            : { list: [], k: rawTracks.k };
+      const arcs = [];
+      for (let j = 0; j < rawArcs.list.length; j += 1) {
+        const arc = parseAnchorSpanArc(rawArcs.list[j], defaultWidthMil, rawArcs.k);
+        if (!arc) return null;
+        arcs.push(arc);
+      }
+
+      if (lines.length === 0 && arcs.length === 0) return null;
+      tracks.push({ net, layerId, lines, arcs });
+    }
+    return tracks;
+  }
+
+  function parseAnchorSpanViasMil(p, params) {
+    const rawVias = Array.isArray(p.vias_mil)
+      ? { list: p.vias_mil, k: 1 }
+      : Array.isArray(params.vias_mil)
+        ? { list: params.vias_mil, k: 1 }
+        : Array.isArray(p.vias_mm)
+          ? { list: p.vias_mm, k: MM_TO_MIL }
+          : Array.isArray(params.vias_mm)
+            ? { list: params.vias_mm, k: MM_TO_MIL }
+            : null;
+    if (!rawVias) return [];
+    const baseNet = String(firstDefined(p.net, params.net, '')).trim();
+    const vias = [];
+    for (let i = 0; i < rawVias.list.length; i += 1) {
+      const v = rawVias.list[i];
+      if (!v || typeof v !== 'object') return null;
+      const net = String(firstDefined(v.net, baseNet, '')).trim();
+      const x = isFiniteNum(toFiniteNum(v.x_mil))
+        ? toFiniteNum(v.x_mil)
+        : isFiniteNum(toFiniteNum(v.x_mm))
+          ? toFiniteNum(v.x_mm) * MM_TO_MIL
+          : toFiniteNum(v.x) * rawVias.k;
+      const y = isFiniteNum(toFiniteNum(v.y_mil))
+        ? toFiniteNum(v.y_mil)
+        : isFiniteNum(toFiniteNum(v.y_mm))
+          ? toFiniteNum(v.y_mm) * MM_TO_MIL
+          : toFiniteNum(v.y) * rawVias.k;
+      const drill = isFiniteNum(toFiniteNum(firstDefined(v.drill_mil, v.hole_mil)))
+        ? toFiniteNum(firstDefined(v.drill_mil, v.hole_mil))
+        : isFiniteNum(toFiniteNum(firstDefined(v.drill_mm, v.hole_mm)))
+          ? toFiniteNum(firstDefined(v.drill_mm, v.hole_mm)) * MM_TO_MIL
+          : toFiniteNum(firstDefined(v.drill, v.hole)) * rawVias.k;
+      const pad = isFiniteNum(toFiniteNum(firstDefined(v.pad_mil, v.diameter_mil)))
+        ? toFiniteNum(firstDefined(v.pad_mil, v.diameter_mil))
+        : isFiniteNum(toFiniteNum(firstDefined(v.pad_mm, v.diameter_mm)))
+          ? toFiniteNum(firstDefined(v.pad_mm, v.diameter_mm)) * MM_TO_MIL
+          : toFiniteNum(firstDefined(v.pad, v.diameter)) * rawVias.k;
+      if (!net || ![x, y, drill, pad].every(isFiniteNum) || drill <= 0 || pad <= drill) {
+        return null;
+      }
+      const viaTypeRaw = toFiniteNum(firstDefined(v.viaType, v.via_type));
+      const viaType = isFiniteNum(viaTypeRaw) ? viaTypeRaw : 0;
+      const startLayerId = toFiniteNum(firstDefined(v.startLayerId, v.start_layer_id));
+      const endLayerId = toFiniteNum(firstDefined(v.endLayerId, v.end_layer_id));
+      vias.push({
+        net,
+        x,
+        y,
+        drill,
+        pad,
+        viaType,
+        startLayerId: isFiniteNum(startLayerId) ? startLayerId : null,
+        endLayerId: isFiniteNum(endLayerId) ? endLayerId : null,
+      });
+    }
+    return vias;
+  }
+
+  async function applyRouteAnchorSpanPatch(p) {
+    const kind = ROUTE_ANCHOR_SPAN_KIND;
+    const params = p && p.params && typeof p.params === 'object' ? p.params : {};
+    const lock =
+      p.lock !== undefined
+        ? Boolean(p.lock)
+        : params.lock !== undefined
+          ? Boolean(params.lock)
+          : true;
+    const replaceExisting =
+      p.replace_existing_span !== undefined
+        ? Boolean(p.replace_existing_span)
+        : Boolean(params.replace_existing_span);
+
+    const tracks = parseAnchorSpanTracksMil(p, params);
+    const vias = parseAnchorSpanViasMil(p, params);
+    if (tracks === null || vias === null || (tracks.length === 0 && vias.length === 0)) {
+      return { status: 'skipped', kind, reason: 'INVALID_ROUTE_ANCHOR_SPAN_PATCH' };
+    }
+
+    const needsLines = tracks.some((t) => t.lines.length > 0);
+    const needsArcs = tracks.some((t) => t.arcs.length > 0);
+    const needsVias = vias.length > 0;
+    const oldSegments = replaceExisting ? parseAnchorSpanOldSegmentsMil(p, params) : [];
+
+    if (needsLines && !hasTraceCreateApi()) {
+      return { status: 'skipped', kind, reason: 'PRIMITIVE_LINE_API_UNAVAILABLE' };
+    }
+    if (needsArcs && !hasArcCreateApi()) {
+      return { status: 'skipped', kind, reason: 'PRIMITIVE_ARC_API_UNAVAILABLE' };
+    }
+    if (
+      needsVias &&
+      (typeof eda === 'undefined' ||
+        !eda ||
+        !eda.pcb_PrimitiveVia ||
+        typeof eda.pcb_PrimitiveVia.create !== 'function')
+    ) {
+      return { status: 'skipped', kind, reason: 'PRIMITIVE_VIA_API_UNAVAILABLE' };
+    }
+    if (
+      oldSegments.length > 0 &&
+      (typeof eda === 'undefined' ||
+        !eda ||
+        !eda.pcb_PrimitiveLine ||
+        typeof eda.pcb_PrimitiveLine.getAll !== 'function' ||
+        !hasTraceDeleteApi())
+    ) {
+      return { status: 'skipped', kind, reason: 'PRIMITIVE_LINE_API_UNAVAILABLE' };
+    }
+
+    const deletedIds = [];
+    if (oldSegments.length > 0) {
+      const baseNet = String(firstDefined(p.net, params.net, '')).trim();
+      const baseLayerId =
+        resolveLayerId(p) !== undefined ? resolveLayerId(p) : resolveLayerId(params);
+      const tolRaw = toFiniteNum(firstDefined(p.match_tol_mil, params.match_tol_mil));
+      const tol = isFiniteNum(tolRaw) && tolRaw > 0 ? Math.min(tolRaw, 50) : DEFAULT_TRACE_MATCH_TOL_MIL;
+      const linesCache = new Map();
+      const seenIds = new Set();
+      const toDeleteIds = [];
+      for (let i = 0; i < oldSegments.length; i += 1) {
+        const seg = oldSegments[i];
+        const segNet = seg.net || baseNet;
+        const segLayerId = seg.layerId !== undefined ? seg.layerId : baseLayerId;
+        const cacheKey = segNet + '|' + (segLayerId !== undefined ? segLayerId : 'all');
+        let netLines = linesCache.get(cacheKey);
+        if (!netLines) {
+          try {
+            const fetched = await eda.pcb_PrimitiveLine.getAll(segNet || undefined, segLayerId);
+            netLines = Array.isArray(fetched) ? fetched : [];
+          } catch (err) {
+            return {
+              status: 'error',
+              kind,
+              reason: 'TRACE_LOOKUP_FAILED',
+              detail: err && err.message ? err.message : String(err),
+            };
+          }
+          linesCache.set(cacheKey, netLines);
+        }
+        const remaining = netLines.filter((ln) => {
+          const g = readLineGeometry(ln);
+          return g && !seenIds.has(g.id);
+        });
+        const match = findMatchingLine(
+          remaining,
+          {
+            net: segNet,
+            start_mil: [seg.sx, seg.sy],
+            end_mil: [seg.ex, seg.ey],
+            match_tol_mil: tol,
+          },
+          segLayerId,
+        );
+        if (match) {
+          seenIds.add(match.id);
+          toDeleteIds.push(match.id);
+        }
+      }
+      for (let i = 0; i < toDeleteIds.length; i += 1) {
+        const delRes = await eda.pcb_PrimitiveLine.delete(toDeleteIds[i]);
+        if (delRes === false) {
+          throw new Error('ANCHOR_SPAN_DELETE_FAILED');
+        }
+        deletedIds.push(toDeleteIds[i]);
+      }
+    }
+
+    const createdLineIds = [];
+    const createdArcIds = [];
+    const createdViaIds = [];
+    const touchedNets = new Set();
+
+    for (let i = 0; i < tracks.length; i += 1) {
+      const tr = tracks[i];
+      touchedNets.add(tr.net);
+      for (let j = 0; j < tr.lines.length; j += 1) {
+        const seg = tr.lines[j];
+        const created = await eda.pcb_PrimitiveLine.create(
+          tr.net,
+          tr.layerId,
+          seg.sx,
+          seg.sy,
+          seg.ex,
+          seg.ey,
+          seg.width,
+          Boolean(lock),
+        );
+        if (created === false || created === null) {
+          throw new Error('ANCHOR_SPAN_LINE_CREATE_FAILED');
+        }
+        const cid = callState(created, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+        if (cid !== undefined && cid !== null && cid !== '') createdLineIds.push(cid);
+      }
+      for (let j = 0; j < tr.arcs.length; j += 1) {
+        const arc = tr.arcs[j];
+        const createdArc = await eda.pcb_PrimitiveArc.create(
+          tr.net,
+          tr.layerId,
+          arc.sx,
+          arc.sy,
+          arc.ex,
+          arc.ey,
+          arc.arcAngle,
+          arc.width,
+          1,
+          Boolean(lock),
+        );
+        if (createdArc === false || createdArc === null) {
+          throw new Error('ANCHOR_SPAN_ARC_CREATE_FAILED');
+        }
+        const aid = callState(createdArc, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+        if (aid !== undefined && aid !== null && aid !== '') createdArcIds.push(aid);
+      }
+    }
+
+    for (let i = 0; i < vias.length; i += 1) {
+      const v = vias[i];
+      touchedNets.add(v.net);
+      const createdVia = await eda.pcb_PrimitiveVia.create(
+        v.net,
+        v.x,
+        v.y,
+        v.drill,
+        v.pad,
+        v.viaType,
+        null,
+        null,
+        Boolean(lock),
+      );
+      if (createdVia === false || createdVia === null) {
+        throw new Error('ANCHOR_SPAN_VIA_CREATE_FAILED');
+      }
+      const vid = callState(createdVia, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+      if (vid !== undefined && vid !== null && vid !== '') createdViaIds.push(vid);
+    }
+
+    const allCreated = createdLineIds.concat(createdArcIds, createdViaIds);
+    const netsList = Array.from(touchedNets);
+    const primaryNet = String(firstDefined(p.net, params.net, netsList[0], '')).trim();
+    const spanId = String(firstDefined(p.span_id, p.spanId, params.span_id, params.spanId, '')).trim();
+    return {
+      status: 'applied',
+      kind,
+      spanId,
+      net: primaryNet,
+      nets: netsList,
+      primitiveId: allCreated[0] || null,
+      primitiveIds: allCreated,
+      deletedIds,
+      createdLineIds,
+      createdArcIds,
+      createdViaIds,
+      lineCount: createdLineIds.length,
+      arcCount: createdArcIds.length,
+      viaCount: createdViaIds.length,
+      locked: Boolean(lock),
+    };
+  }
+
+  async function syncDiffRules(diffPairs, equalGroups) {
+    const out = {
+      ok: true,
+      diffPairsCreated: [],
+      diffPairsExisting: [],
+      equalGroupsCreated: [],
+      equalGroupsExisting: [],
+      equalGroupNetsAdded: [],
+      errors: [],
+    };
+    if (typeof eda === 'undefined' || !eda || !eda.pcb_Drc) {
+      out.ok = false;
+      out.errors.push('EDA_DRC_API_UNAVAILABLE');
+      return out;
+    }
+
+    const pairsList = Array.isArray(diffPairs) ? diffPairs : [];
+    if (pairsList.length > 0) {
+      const existingNames = new Set();
+      const existingNetKeys = new Set();
+      try {
+        if (typeof eda.pcb_Drc.getAllDifferentialPairs === 'function') {
+          const existing = await eda.pcb_Drc.getAllDifferentialPairs();
+          if (Array.isArray(existing)) {
+            for (let i = 0; i < existing.length; i += 1) {
+              const item = existing[i];
+              if (typeof item === 'string' && item) {
+                existingNames.add(item);
+              } else if (item && typeof item === 'object') {
+                const nm = firstDefined(item.name, item.pairName, item.id);
+                if (nm) existingNames.add(String(nm));
+                const pn = firstDefined(item.positiveNet, item.positive_net, item.positive, item.posNet, item.p);
+                const nn = firstDefined(item.negativeNet, item.negative_net, item.negative, item.negNet, item.n);
+                if (pn && nn) {
+                  existingNetKeys.add([String(pn), String(nn)].sort().join('\0'));
+                }
+              }
+            }
+          }
+        }
+      } catch (err) {
+        out.errors.push('getAllDifferentialPairs: ' + (err && err.message ? err.message : String(err)));
+      }
+
+      for (let i = 0; i < pairsList.length; i += 1) {
+        const pair = pairsList[i];
+        if (!pair || typeof pair !== 'object') continue;
+        const pos = String(firstDefined(pair.positive_net, pair.positiveNet, pair.positive, pair.pos_net, pair.p)).trim();
+        const neg = String(firstDefined(pair.negative_net, pair.negativeNet, pair.negative, pair.neg_net, pair.n)).trim();
+        const name = String(firstDefined(pair.name, pos && neg ? pos + '_' + neg : '')).trim();
+        if (!name || !pos || !neg) continue;
+        const netKey = [pos, neg].sort().join('\0');
+        if (existingNames.has(name) || existingNetKeys.has(netKey)) {
+          out.diffPairsExisting.push(name);
+          continue;
+        }
+        if (typeof eda.pcb_Drc.createDifferentialPair !== 'function') {
+          out.errors.push('createDifferentialPair unavailable');
+          continue;
+        }
+        try {
+          await eda.pcb_Drc.createDifferentialPair(name, pos, neg);
+          existingNames.add(name);
+          existingNetKeys.add(netKey);
+          out.diffPairsCreated.push(name);
+        } catch (err) {
+          out.errors.push('createDifferentialPair(' + name + '): ' + (err && err.message ? err.message : String(err)));
+        }
+      }
+    }
+
+    const groupsList = Array.isArray(equalGroups) ? equalGroups : [];
+    if (groupsList.length > 0) {
+      const existingGroups = new Map();
+      try {
+        if (typeof eda.pcb_Drc.getAllEqualLengthNetGroups === 'function') {
+          const existing = await eda.pcb_Drc.getAllEqualLengthNetGroups();
+          if (Array.isArray(existing)) {
+            for (let i = 0; i < existing.length; i += 1) {
+              const item = existing[i];
+              if (typeof item === 'string' && item) {
+                existingGroups.set(item, new Set());
+              } else if (item && typeof item === 'object') {
+                const nm = firstDefined(item.name, item.groupName, item.id);
+                if (nm) {
+                  const nets = Array.isArray(item.nets)
+                    ? item.nets
+                    : Array.isArray(item.netNames)
+                      ? item.netNames
+                      : [];
+                  existingGroups.set(String(nm), new Set(nets.map((n) => String(n))));
+                }
+              }
+            }
+          }
+        }
+      } catch (err) {
+        out.errors.push('getAllEqualLengthNetGroups: ' + (err && err.message ? err.message : String(err)));
+      }
+
+      for (let i = 0; i < groupsList.length; i += 1) {
+        const grp = groupsList[i];
+        if (!grp || typeof grp !== 'object') continue;
+        const name = String(firstDefined(grp.name, grp.groupName)).trim();
+        const nets = Array.isArray(grp.nets)
+          ? grp.nets.map((n) => String(n).trim()).filter(Boolean)
+          : [];
+        if (!name) continue;
+        let memberSet = existingGroups.get(name);
+        if (memberSet) {
+          out.equalGroupsExisting.push(name);
+        } else {
+          if (typeof eda.pcb_Drc.createEqualLengthNetGroup !== 'function') {
+            out.errors.push('createEqualLengthNetGroup unavailable');
+            continue;
+          }
+          try {
+            await eda.pcb_Drc.createEqualLengthNetGroup(name);
+            memberSet = new Set();
+            existingGroups.set(name, memberSet);
+            out.equalGroupsCreated.push(name);
+          } catch (err) {
+            out.errors.push('createEqualLengthNetGroup(' + name + '): ' + (err && err.message ? err.message : String(err)));
+            continue;
+          }
+        }
+        if (typeof eda.pcb_Drc.addNetToEqualLengthNetGroup === 'function') {
+          for (let j = 0; j < nets.length; j += 1) {
+            const netName = nets[j];
+            if (memberSet.has(netName)) continue;
+            try {
+              await eda.pcb_Drc.addNetToEqualLengthNetGroup(name, netName);
+              memberSet.add(netName);
+              out.equalGroupNetsAdded.push({ group: name, net: netName });
+            } catch (err) {
+              out.errors.push(
+                'addNetToEqualLengthNetGroup(' + name + ',' + netName + '): ' +
+                  (err && err.message ? err.message : String(err)),
+              );
+            }
+          }
+        }
+      }
+    }
+
+    if (out.errors.length > 0) out.ok = false;
+    return out;
+  }
+
   async function runGuarded(taskFn) {
     assertCanExecute();
     activeTasks += 1;
@@ -1122,12 +2975,22 @@ var eprjphysTaskModule = (() => {
           const beforeInfo = extractDrcInfo(beforeDrc);
           const stitch = kinds.some(k => k === ADD_PAD_VIA_KIND || k === 'add_stitching_via');
           const prune = req.pruneOnDrcError === true || (stitch && req.pruneOnDrcError !== false);
+          const waiveEsdUnrouted =
+            req.waiveEsdUnrouted !== false && req.waive_esd_unrouted !== false;
+          const esdBoxes = waiveEsdUnrouted ? parseEsdPinPairBoxesMil(req, patches) : [];
           const excluded = new Set();
           const missingStubs = new Set();
-          const incomplete = (raw, info) => info.incomplete || raw == null || (stitch &&
-            ((!info.fingerprints && !(raw.state === 'passed' && !info.count)) ||
-              (raw.state === 'failed' && !info.count) ||
-              Number(raw.errorCount || 0) > info.count));
+          const incomplete = (raw, info) =>
+            !info ||
+            info.incomplete ||
+            !info.hasCount ||
+            raw == null ||
+            (typeof raw === 'object' &&
+              !Array.isArray(raw) &&
+              ((raw.state === 'failed' && !info.count) ||
+                Number(raw.errorCount || 0) > info.count ||
+                Number(raw.totalCount || 0) > info.count)) ||
+            (stitch && (!info.fingerprints && !(raw.state === 'passed' && !info.count)));
           if (incomplete(beforeDrc, beforeInfo)) {
             return packEnvelope(
               'eprjphysPatchJson',
@@ -1169,6 +3032,18 @@ var eprjphysTaskModule = (() => {
                 res = await applyShoveTracePatch(p);
               } else if (kind === ADD_COPPER_STRAP_KIND) {
                 res = await applyCopperStrapPatch(p);
+              } else if (kind === MEANDER_TRACE_KIND) {
+                res = await applyMeanderTracePatch(p);
+              } else if (kind === MOVE_STITCHING_VIA_KIND) {
+                res = await applyMoveStitchingViaPatch(p);
+              } else if (kind === ADD_KEEPOUT_REGION_KIND) {
+                res = await applyKeepoutRegionPatch(p);
+              } else if (kind === SPLIT_ESD_BYPASS_KIND) {
+                res = await applySplitEsdBypassPatch(p);
+              } else if (kind === ADD_TEARDROP_POUR_KIND) {
+                res = await applyTeardropPourPatch(p);
+              } else if (kind === ROUTE_ANCHOR_SPAN_KIND) {
+                res = await applyRouteAnchorSpanPatch(p);
               } else {
                 res = { status: 'skipped', kind, reason: 'UNSUPPORTED_PATCH_KIND' };
               }
@@ -1212,7 +3087,10 @@ var eprjphysTaskModule = (() => {
             assertCanExecute();
             const afterDrc = await eda.pcb_Drc.checkDetailed();
             const afterInfo = extractDrcInfo(afterDrc);
-            const diff = diffDrcInfo(beforeInfo, afterInfo);
+            const diff = diffDrcInfo(beforeInfo, afterInfo, {
+              waiveEsdUnrouted,
+              esdBoxes,
+            });
 
             const invalid = incomplete(afterDrc, afterInfo);
             if (invalid || diff.newErrors > 0) {
@@ -1237,6 +3115,7 @@ var eprjphysTaskModule = (() => {
                   afterErrors: afterInfo.count,
                   newErrors: diff.newErrors,
                   resolvedErrors: diff.resolvedErrors,
+                  waivedEsdErrors: diff.waivedEsdErrors || 0,
                   drcDiffMode: diff.mode,
                   newErrorSamples: diff.samples,
                   drcIncomplete: invalid,
@@ -1253,24 +3132,74 @@ var eprjphysTaskModule = (() => {
               throw new Error('COMMIT_FAILED');
             }
             groupId = null;
-            return packEnvelope(
-              'eprjphysPatchJson',
-              {
-                ok: true,
-                committed: true,
-                prunedCount: excluded.size,
-                rounds: round + 1,
-                appliedCount,
-                skippedCount,
-                beforeErrors: beforeInfo.count,
-                afterErrors: afterInfo.count,
-                newErrors: 0,
-                resolvedErrors: diff.resolvedErrors,
-                drcDiffMode: diff.mode,
-                results,
-              },
-              false,
-            );
+
+            const netsToMeasure = new Set();
+            for (let i = 0; i < results.length; i += 1) {
+              const r = results[i];
+              if (
+                !r ||
+                r.status !== 'applied' ||
+                (r.kind !== MEANDER_TRACE_KIND && r.kind !== ROUTE_ANCHOR_SPAN_KIND)
+              ) {
+                continue;
+              }
+              if (Array.isArray(r.nets)) {
+                for (let j = 0; j < r.nets.length; j += 1) {
+                  if (r.nets[j]) netsToMeasure.add(r.nets[j]);
+                }
+              } else if (r.net) {
+                netsToMeasure.add(r.net);
+              }
+            }
+            const measuredLengthsMm = {};
+            if (
+              netsToMeasure.size > 0 &&
+              eda.pcb_Net &&
+              typeof eda.pcb_Net.getNetLength === 'function'
+            ) {
+              for (const netName of netsToMeasure) {
+                try {
+                  const rawLen = await eda.pcb_Net.getNetLength(netName);
+                  const lenMil = toFiniteNum(
+                    rawLen && typeof rawLen === 'object'
+                      ? firstDefined(rawLen.length, rawLen.totalLength, rawLen.value)
+                      : rawLen,
+                  );
+                  if (isFiniteNum(lenMil)) {
+                    measuredLengthsMm[netName] = Number((lenMil * MIL_TO_MM).toFixed(4));
+                  }
+                } catch (_lenErr) {
+                  // Best-effort readback after commit
+                }
+              }
+            }
+
+            const committedPayload = {
+              ok: true,
+              committed: true,
+              prunedCount: excluded.size,
+              rounds: round + 1,
+              appliedCount,
+              skippedCount,
+              beforeErrors: beforeInfo.count,
+              afterErrors: afterInfo.count,
+              newErrors: 0,
+              resolvedErrors: diff.resolvedErrors,
+              waivedEsdErrors: diff.waivedEsdErrors || 0,
+              drcDiffMode: diff.mode,
+              results,
+            };
+            if (diff.waivedEsdSamples && diff.waivedEsdSamples.length > 0) {
+              committedPayload.waivedEsdSamples = diff.waivedEsdSamples;
+            }
+            if (
+              kinds.indexOf(MEANDER_TRACE_KIND) >= 0 ||
+              kinds.indexOf(ROUTE_ANCHOR_SPAN_KIND) >= 0 ||
+              Object.keys(measuredLengthsMm).length > 0
+            ) {
+              committedPayload.measuredLengthsMm = measuredLengthsMm;
+            }
+            return packEnvelope('eprjphysPatchJson', committedPayload, false);
           }
         } catch (err) {
           let rolledBack = false;
@@ -1763,6 +3692,7 @@ var eprjphysTaskModule = (() => {
     extractDrcInfo,
     diffDrcInfo,
     buildDrcFingerprint,
+    syncDiffRules,
     handlers,
   };
 })();

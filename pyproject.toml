@@ -7,12 +7,12 @@ name = "eprjphys"
 version = "0.4.0"
 description = "Deterministic board-level electro-thermal, PDN, GND return-path, impedance, topology, and layout pre-check kernel for JLC EDA Pro (.eprj3 / .epro2)"
 readme = "README.md"
-license = { text = "AGPL-3.0-only" }
+license = { text = "Apache-2.0" }
 requires-python = ">=3.11"
 keywords = ["eda", "pcb", "jlc-eda", "eprj3", "ir-drop", "thermal", "return-path", "pdn", "impedance", "topology", "esd", "drc"]
 classifiers = [
     "Development Status :: 4 - Beta",
-    "License :: OSI Approved :: GNU Affero General Public License v3",
+    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -22,6 +22,7 @@ classifiers = [
 dependencies = [
     "numpy>=1.26.0",
     "scipy>=1.13.0",
+    "threadpoolctl>=3.5",
     "shapely>=2.0.0",
     "pyyaml>=6.0.1",
     "psutil>=6",
@@ -47,6 +48,18 @@ eprjphys = "eprjphys.cli.main:main"
 packages = ["src/eprjphys"]
 
 [tool.hatch.build.targets.wheel.force-include]
+"skills/eprjphys/workflows/workbench.md" = "eprjphys/skills/eprjphys/workflows/workbench.md"
+"skills/eprjphys/workflows/physical-review.md" = "eprjphys/skills/eprjphys/workflows/physical-review.md"
+"skills/eprjphys/SKILL.md" = "eprjphys/skills/eprjphys/SKILL.md"
+"skills/eprjphys/workflows/copper-neck-strap.md" = "eprjphys/skills/eprjphys/workflows/copper-neck-strap.md"
+"skills/eprjphys/workflows/dc-ir-drop.md" = "eprjphys/skills/eprjphys/workflows/dc-ir-drop.md"
+"skills/eprjphys/workflows/decoupling-mlcc.md" = "eprjphys/skills/eprjphys/workflows/decoupling-mlcc.md"
+"skills/eprjphys/workflows/fixed-port-dc.md" = "eprjphys/skills/eprjphys/workflows/fixed-port-dc.md"
+"skills/eprjphys/workflows/ground-return.md" = "eprjphys/skills/eprjphys/workflows/ground-return.md"
+"skills/eprjphys/workflows/joint-budget.md" = "eprjphys/skills/eprjphys/workflows/joint-budget.md"
+"skills/eprjphys/workflows/pad-measurements.md" = "eprjphys/skills/eprjphys/workflows/pad-measurements.md"
+"skills/eprjphys/workflows/pcb-queries.md" = "eprjphys/skills/eprjphys/workflows/pcb-queries.md"
+"skills/eprjphys/workflows/post-edit-review.md" = "eprjphys/skills/eprjphys/workflows/post-edit-review.md"
 "jlc-extension/iframe/src/css/components.css" = "eprjphys/report/integrity_assets/css/components.css"
 "jlc-extension/iframe/src/css/gnd_workbench.css" = "eprjphys/report/integrity_assets/css/gnd_workbench.css"
 "jlc-extension/iframe/src/css/integrity.css" = "eprjphys/report/integrity_assets/css/integrity.css"

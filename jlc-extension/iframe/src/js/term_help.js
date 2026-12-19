@@ -1,4 +1,30 @@
   const EDS_TERM_CATALOG = {
+    tdr: { title: '时域反射 TDR', explanation: '用阶跃信号的反射估算沿线阻抗。横轴为时间（ps），纵轴为阻抗（Ω）。峰谷可帮助定位过孔、换层或线宽变化造成的不连续。' },
+    ctle: { title: '连续时间线性均衡 CTLE', explanation: '接收机提高高频分量的相对增益，补偿信道高频损耗。上限以 dB 表示，增益过大也会放大噪声。' },
+    eq: { title: '接收机均衡', explanation: 'CTLE 调整不同频率的增益，DFE 利用已接收符号补偿残留干扰。可关闭均衡与原始眼图进行比较。' },
+    dfe: { title: '判决反馈均衡 DFE', explanation: '根据已判决的符号消除它们对当前符号的残留影响。每个抽头对应一个延迟间隔，系数表示补偿量。' },
+    rj: { title: '随机抖动 RJ', explanation: '信号边沿到达时间的随机波动，通常用标准差表示，单位为皮秒（ps）。它会缩小给定误码率下的眼宽。' },
+    dj: { title: '确定性抖动 DJ', explanation: '与数据模式、串扰或周期性干扰有关的有界时间偏移，常用峰峰值表示，单位为皮秒（ps）。' },
+    ber: { title: '目标误码率 BER', explanation: '错误比特数占总传输比特数的比率。1e-12 表示平均每万亿比特允许约 1 个错误。目标越严，统计眼图的可用开口通常越小。' },
+    isi: { title: '码间干扰 ISI', explanation: '相邻符号的残留波形叠加到当前采样点。主脉冲之前和之后的干扰分别称为前游标和后游标干扰。' },
+    pda: { title: '峰值失真分析 PDA', explanation: '把相邻符号对采样点的影响按最不利组合叠加，估算高低电平边界。可与按目标误码率求出的统计眼图比较。' },
+    eye: { title: '统计眼图', explanation: '在目标误码率下估算不同采样时刻的电压边界。两条边界间的开口反映可用的电压与时间裕量。' },
+    eye_h: { title: '眼高', explanation: '采样时刻高低电平边界之间的电压间隔，单位为 mV。间隔越大，接收机可容忍的电压噪声越大。' },
+    eye_w: { title: '眼宽与单位间隔 UI', explanation: '眼宽是可靠采样的时间窗口。1 UI 为一个符号周期，例如符号速率为 5 GBd 时，1 UI 为 200 ps。' },
+    nyquist: { title: '奈奎斯特频率处的插入损耗', explanation: '在符号速率一半的频率上衡量信号通过信道后的衰减，以 dB 表示。' },
+    sdd21: { title: '差模传输 Sdd21', explanation: '从端口 1 输入差模信号，在端口 2 测得的差模传输系数。幅度越接近 0 dB，差模插入损耗通常越小。' },
+    sdd11: { title: '差模反射 Sdd11', explanation: '差模信号在输入端反射回来的比例。数值越负，反射越弱，阻抗匹配通常越好。' },
+    scd21: { title: '差模转共模 Scd21', explanation: '差模输入在接收端转换为共模的比例。差分对不对称会增加转换，可能带来辐射干扰。' },
+    sdc21: { title: '共模转差模 Sdc21', explanation: '共模输入在接收端转换成差模的比例。数值越负，共模噪声对差分接收的干扰通常越小。' },
+    sparam: { title: '散射参数 S', explanation: '按频率描述各端口入射波、反射波与传输波的关系。混合模下标 d 和 c 分别表示差模和共模。' },
+    xtalk: { title: '近端与远端串扰 NEXT / FEXT', explanation: '相邻走线耦合产生的干扰。靠近干扰源驱动端测量的是近端串扰，另一端测量的是远端串扰。' },
+    pdn: { title: '电源分配网络 PDN 与目标阻抗', explanation: '供电路径需要在负载电流变化时稳定电压。目标阻抗通常按允许的电压变化量除以阶跃电流计算。' },
+    esl: { title: '等效串联电感 ESL', explanation: '器件及安装路径带来的寄生电感，单位为 nH。频率越高，它对去耦阻抗的影响越大。' },
+    esr: { title: '等效串联电阻 ESR', explanation: '电容等器件损耗的等效电阻，单位常用 mΩ。它影响谐振点的最低阻抗和阻尼。' },
+    vrm: { title: '电压调节模块 VRM', explanation: '向电源网络提供稳定电压的电源模块。其输出电阻、电感和反馈速度会影响负载变化时的端电压。' },
+    fab: { title: '制板公差带', explanation: '根据线宽、介质厚度、介电常数等工艺波动估计阻抗范围，用于判断量产时能否满足阻抗要求。' },
+    mutual: { title: '走线互感耦合', explanation: '信号电流变化产生的磁场会在附近回路中感应电压，影响交流回流电流在铜层上的分布。' },
+    decap: { title: '去耦电容回路', explanation: '电容、焊盘、过孔和连接铜箔共同构成局部高频供电回路。回路电感会限制高频去耦效果。' },
     z_mag: { title: '阻抗幅值 |Z|', explanation: '同一频率下电压与电流相量之比的模，单位为 Ω。幅值不包含相位信息。' },
     z11: { title: '端口自阻抗 |Z11(f)|', explanation: '在端口 1 注入交流电流，测量该端口每安培产生的电压幅值。尖峰表示该频段更易产生电压波动。' },
     z21: { title: '转移阻抗 |Z21|', explanation: '端口 1 每注入 1 A 电流，在端口 2 引起的电压幅值。例如 5 mΩ 对应 5 mV/A。' },
@@ -24,6 +50,32 @@
   EDS.TermText = (key, label, extraClass = '') =>
     '<span class="eds-term-trigger ' + escapeHtml(extraClass) + '" tabindex="0" title="" data-term="' +
       escapeHtml(key) + '">' + escapeHtml(label) + '</span>';
+
+  // Only match interface labels. Never rewrite user data, network names or controls.
+  const studyTerms = [
+    [/^均衡$/,'eq'], [/Sdd21/i,'sdd21'], [/Sdd11/i,'sdd11'], [/Scd21/i,'scd21'], [/Sdc21/i,'sdc21'],
+    [/奈奎斯特/,'nyquist'], [/眼高/,'eye_h'], [/眼宽|^UI$/,'eye_w'], [/PDA/,'pda'],
+    [/统计眼图|高电平下界|低电平上界/,'eye'], [/时域阻抗|TDR/,'tdr'],
+    [/CTLE/,'ctle'], [/DFE/,'dfe'], [/ISI/,'isi'], [/BER|误码率/,'ber'],
+    [/^RJ\b/,'rj'], [/^DJ\b/,'dj'], [/S 参数/,'sparam'], [/串扰|近端 %|远端 %/,'xtalk'],
+    [/目标阻抗|PDN/,'pdn'], [/ESL|回路 nH/,'esl'], [/ESR/,'esr'], [/VRM/,'vrm'],
+    [/^Z0|阻抗 Z0/,'z0'], [/Zdiff|差分阻抗/i,'zdiff'], [/自谐振/,'srf'],
+    [/^公差带/,'fab'], [/^走线互感/,'mutual'], [/^去耦电容回路/,'decap'],
+  ];
+  EDS.annotateTerms = root => {
+    if (!root?.querySelectorAll) return;
+    const selectors = 'th, .eds-ma-label, .si-mixed-lbl, .si-mixed-head, .si-eq-field, .si-eq-summary-lbl, ' +
+      '.si-isi-meta, .field-group > span, .eds-mc-leg-label, .eds-mc-axis-lbl, [data-study], .field-label, .section-title';
+    for (const el of root.querySelectorAll(selectors)) {
+      if (el.closest('[data-term]')) continue;
+      const label = (el.matches('label') ? el.firstChild?.textContent || '' : el.textContent).trim();
+      const key = studyTerms.find(([pattern]) => pattern.test(label))?.[1];
+      if (!key) continue;
+      el.setAttribute('data-term', key);
+      if (!el.matches('button, label')) el.setAttribute('tabindex', '0');
+      el.closest('.eds-mc-leg-item')?.removeAttribute('title');
+    }
+  };
 
   (() => {
     const tip = document.createElement('div');

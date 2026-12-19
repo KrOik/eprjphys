@@ -665,3 +665,108 @@ def test_external_header_unprotected_power_and_fused_header():
     assert not any(
         f["rule_code"] == "EXTERNAL_HEADER_UNPROTECTED_POWER" for f in res_ok["findings"]
     )
+
+
+def _crystal_board(*, layer=TOP):
+    b = _board(TOP, "In1", "In2", BOT)
+    _part(
+        b,
+        "Y1",
+        "8MHz",
+        [
+            ("XIN", "1", -1.2, -0.8),
+            ("GND", "2", 1.2, -0.8),
+            ("XOUT", "3", 1.2, 0.8),
+            ("GND", "4", -1.2, 0.8),
+        ],
+        layer=layer,
+    )
+    return b
+
+
+def test_crystal_internal_via_triggers_and_outside_via_is_clean():
+    b = _crystal_board()
+    b.vias.append(Via("GND", 0.0, 0.0, 0.3, 0.6, TOP, BOT))
+    res = run_layout_audit(b)
+    hits = [f for f in res["findings"] if f["rule_code"] == "LAY_CRYSTAL_VIA"]
+    assert len(hits) == 1
+    assert hits[0]["refdes"] == "Y1"
+    assert hits[0]["measured"] == 1
+    assert hits[0]["evidence"]["via_count"] == 1
+
+    # Moving the via outside the crystal hull clears the violation.
+    b.vias = [Via("GND", 3.0, 0.0, 0.3, 0.6, TOP, BOT)]
+    res_ok = run_layout_audit(b)
+    assert res_ok["checked"]["LAY_CRYSTAL_VIA"] == 1
+    assert not any(f["rule_code"] == "LAY_CRYSTAL_VIA" for f in res_ok["findings"])
+
+
+def test_crystal_next_layer_void_triggers_and_cutout_passes():
+    b = _crystal_board(layer=TOP)
+    b.polygons.append(CopperPolygon("GND", "In1", _box(-5, -5, 5, 5)))
+    res = run_layout_audit(b)
+    hits = [f for f in res["findings"] if f["rule_code"] == "LAY_CRYSTAL_NEXT_LAYER_VOID"]
+    assert len(hits) == 1
+    assert hits[0]["refdes"] == "Y1"
+    assert hits[0]["layer"] == "In1"
+    assert hits[0]["measured"] > 1.0
+
+    # Voiding In1 under Y1 while keeping In2 solid clears the violation.
+    b.polygons = [
+        CopperPolygon("GND", "In1", _box(-5, -5, 5, 5), holes_mm=(_box(-2.5, -2.0, 2.5, 2.0),)),
+        CopperPolygon("GND", "In2", _box(-5, -5, 5, 5)),
+    ]
+    res_ok = run_layout_audit(b)
+    assert res_ok["checked"]["LAY_CRYSTAL_NEXT_LAYER_VOID"] == 1
+    assert not any(f["rule_code"] == "LAY_CRYSTAL_NEXT_LAYER_VOID" for f in res_ok["findings"])
+
+    # Bottom-side crystal checks its adjacent inner layer (In2).
+    b_bot = _crystal_board(layer=BOT)
+    b_bot.polygons.append(CopperPolygon("GND", "In2", _box(-5, -5, 5, 5)))
+    res_bot = run_layout_audit(b_bot)
+    bot_hits = [f for f in res_bot["findings"] if f["rule_code"] == "LAY_CRYSTAL_NEXT_LAYER_VOID"]
+    assert len(bot_hits) == 1
+    assert bot_hits[0]["layer"] == "In2"
+
+
+def test_crystal_internal_thin_pour_triggers_and_wide_or_void_passes():
+    b = _crystal_board(layer=TOP)
+    # Thin 0.15 mm copper pour strip running through the middle of the crystal.
+    b.polygons.append(CopperPolygon("GND", TOP, _box(-0.075, -0.8, 0.075, 0.8)))
+    res = run_layout_audit(b)
+    hits = [f for f in res["findings"] if f["rule_code"] == "LAY_CRYSTAL_THIN_POUR"]
+    assert len(hits) == 1
+    assert hits[0]["refdes"] == "Y1"
+    assert hits[0]["layer"] == TOP
+    assert hits[0]["measured"] == pytest.approx(0.15, abs=0.02)
+
+    # Wide pour (1.0 mm) or no pour inside crystal does not trigger thin-pour warning.
+    b.polygons = [CopperPolygon("GND", TOP, _box(-0.5, -0.5, 0.5, 0.5))]
+    res_wide = run_layout_audit(b)
+    assert not any(f["rule_code"] == "LAY_CRYSTAL_THIN_POUR" for f in res_wide["findings"])
+
+    b.polygons = []
+    res_empty = run_layout_audit(b)
+    assert res_empty["checked"]["LAY_CRYSTAL_THIN_POUR"] == 1
+    assert not any(f["rule_code"] == "LAY_CRYSTAL_THIN_POUR" for f in res_empty["findings"])
+
+
+def test_crystal_checks_surface_in_s3_physics_signoff():
+    from eprjphys.core.intent import PowerIntent
+    from eprjphys.vcs.ci_runner import _layout_checks
+
+    b = _crystal_board(layer=TOP)
+    b.vias.append(Via("GND", 0.0, 0.0, 0.3, 0.6, TOP, BOT))
+    b.polygons.append(CopperPolygon("GND", "In1", _box(-5, -5, 5, 5)))
+    b.polygons.append(CopperPolygon("GND", TOP, _box(-0.075, -0.8, 0.075, 0.8)))
+    rows, counts = _layout_checks(b, PowerIntent(), "S3:physics")
+    crystal_rows = {
+        r["rule_id"]: r for r in rows if str(r.get("rule_id", "")).startswith("LAY_CRYSTAL_")
+    }
+    assert set(crystal_rows) == {
+        "LAY_CRYSTAL_VIA",
+        "LAY_CRYSTAL_NEXT_LAYER_VOID",
+        "LAY_CRYSTAL_THIN_POUR",
+    }
+    assert all(r["stage"] == "S3:physics" for r in crystal_rows.values())
+    assert counts["layout_findings_count"] >= 3

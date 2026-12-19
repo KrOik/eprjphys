@@ -52,9 +52,13 @@ from eprjphys.solvers.padcheck_2d import (
     ordered_copper_layers,
     pad_copper_polygon,
     pad_drill_polygon,
+    report_missing_pad_geometry,
     trace_polygon,
     via_copper_polygon,
 )
+
+from .gate_progress import checked, gate_step
+from .progressive_hooks import study_progress
 
 _EPS = 1e-6
 # The reference compares every threshold with a 0.001 mil tolerance.
@@ -532,14 +536,24 @@ def _check_d001(report: GateReport, copper: list[_Copper], cfg: ResolvedDfmRules
             by_layer[lname].append(idx)
     seen: set[tuple[int, int]] = set()
     limit = cfg.clearance_mm - _TOL_MM
-    for layer in sorted(by_layer):
+    # Reuse each via's query envelope across its plated span. Preserve the
+    # original round-buffer bounds even for near-threshold pairs, since the
+    # first direction found determines the reported pair_kind and location.
+    windows = []
+    for first in range(0, len(copper), 1024):
+        study_progress("gate_clearance", "准备间距检查")
+        geoms = [item.geom for item in copper[first : first + 1024]]
+        expanded = shp.buffer(geoms, cfg.clearance_mm, quad_segs=16)
+        windows.extend(shp.envelope(expanded))
+    for k, layer in enumerate(sorted(by_layer)):
+        study_progress("gate_clearance", f"铜间距 · {layer}", k, len(by_layer))
         ids = by_layer[layer]
         if len(ids) < 2:
             continue
         tree = STRtree([copper[i].geom for i in ids])
-        for ia in ids:
+        for ia in checked(ids):
             a = copper[ia]
-            for hit in sorted(int(h) for h in tree.query(a.geom.buffer(cfg.clearance_mm))):
+            for hit in sorted(int(h) for h in tree.query(windows[ia])):
                 ib = ids[hit]
                 pair = (min(ia, ib), max(ia, ib))
                 if ib == ia or pair in seen:
@@ -623,7 +637,7 @@ def _check_d003(
     edges = [outline.exterior, *(cp.exterior for cp in cutouts)]
     inside = outline.buffer(_TOL_MM)
     limit = cfg.edge_clearance_mm - _TOL_MM
-    for item in copper:
+    for item in checked(copper):
         geom = item.geom
         c = geom.centroid
         common: dict[str, Any] = {
@@ -656,6 +670,13 @@ def _check_d003(
             )
 
 
+def _contact_candidates(tree: STRtree, geom: BaseGeometry):
+    """Bounding-box filter only. The caller checks exact distances and layer spans."""
+    x0, y0, x1, y1 = geom.bounds
+    margin = _TOUCH_MM + _EPS
+    return tree.query(box(x0 - margin, y0 - margin, x1 + margin, y1 + margin))
+
+
 def _check_d004(
     report: GateReport,
     board: BoardGeometry,
@@ -668,11 +689,11 @@ def _check_d004(
         return _has_net(net) and not _NC_NET_RE.match(net.strip())
 
     items_by_net: dict[str, list[_Copper]] = defaultdict(list)
-    for item in copper:
+    for item in checked(copper):
         if _routable(item.net):
             items_by_net[item.net].append(item)
     fills_by_net: dict[str, list[tuple[BaseGeometry, frozenset[str]]]] = defaultdict(list)
-    for poly in board.polygons:
+    for poly in checked(board.polygons):
         if not _routable(poly.net):
             continue
         geom = _valid_polygon(poly.exterior_mm, poly.holes_mm)
@@ -683,7 +704,8 @@ def _check_d004(
         fills_by_net[poly.net].append((geom, layers))
 
     pour_joined_pads = 0
-    for net in sorted(items_by_net):
+    for n, net in enumerate(sorted(items_by_net)):
+        study_progress("gate_routing", f"连通检查 · {net}", n, len(items_by_net))
         items = items_by_net[net]
         pad_ids = [i for i, it in enumerate(items) if it.kind == "pad"]
         if len(pad_ids) < 2:
@@ -691,27 +713,45 @@ def _check_d004(
         fills = fills_by_net.get(net, [])
         n_items = len(items)
         uf = _UnionFind(n_items + len(fills))
-        for i in range(n_items):
-            for j in range(i + 1, n_items):
-                a, b = items[i], items[j]
+        # A large GND plane can have thousands of tracks and vias. Query
+        # neighbors one item at a time to avoid materializing all pairs.
+        tree = STRtree([item.geom for item in items])
+        for i, a in enumerate(checked(items)):
+            for hit in _contact_candidates(tree, a.geom):
+                j = int(hit)
+                if j <= i:
+                    continue
+                b = items[j]
                 if a.kind == b.kind == "pad":
                     continue  # pads alone never connect (reference rule)
                 if _layers_compatible(a.layers, b.layers) and a.geom.distance(b.geom) <= _TOUCH_MM:
                     uf.union(i, j)
+        fill_tree = STRtree([f for f, _ in fills]) if len(fills) > 1 else None
         for k, (fill, fill_layers) in enumerate(fills):
             node = n_items + k
-            for i, item in enumerate(items):
+            shp.prepare(fill)
+            for hit in _contact_candidates(tree, fill):
+                i = int(hit)
+                item = items[i]
                 if not _layers_compatible(item.layers, fill_layers):
                     continue
                 if item.kind == "pad":
                     # A pour joins a pad only where its copper actually overlaps it:
                     # a border ring around the pad or a fill on another layer does not.
-                    if float(fill.intersection(item.geom).area) > _EPS:
+                    if fill.disjoint(item.geom):
+                        continue
+                    overlap = item.geom if fill.covers(item.geom) else fill.intersection(item.geom)
+                    if float(overlap.area) > _EPS:
                         uf.union(node, i)
                         pour_joined_pads += 1
-                elif fill.distance(item.geom) <= _TOUCH_MM:
+                elif fill.intersects(item.geom) or fill.distance(item.geom) <= _TOUCH_MM:
                     uf.union(node, i)
-            for k2 in range(k + 1, len(fills)):
+            if fill_tree is None:
+                continue
+            for hit in fill_tree.query(fill):
+                k2 = int(hit)
+                if k2 <= k:
+                    continue
                 other, other_layers = fills[k2]
                 if _layers_compatible(fill_layers, other_layers) and fill.intersects(other):
                     uf.union(node, n_items + k2)
@@ -779,7 +819,7 @@ def _check_d007(report: GateReport, pads: list[Pad], cfg: ResolvedDfmRules) -> N
         f"{len(orphan)} pad(s) have no net: {names}",
         fix="Restore the pin-to-net mapping, or declare the pin as no-connect.",
         refdes=_refs(*(p.refdes for p in orphan)),
-        at_mm=(orphan[0].x_mm, orphan[0].y_mm),
+        at_mm=None if orphan[0].is_placeholder else (orphan[0].x_mm, orphan[0].y_mm),
         metrics={"pad_count": len(orphan)},
     )
 
@@ -828,7 +868,7 @@ def _check_vias(report: GateReport, vias: list[Via], cfg: ResolvedDfmRules) -> N
 
 def _check_pad_holes(report: GateReport, pads: list[Pad], cfg: ResolvedDfmRules) -> None:
     for pad in pads:
-        if pad.drill_mm <= 0:
+        if pad.is_placeholder or pad.drill_mm <= 0:
             continue
         common: dict[str, Any] = {
             "refdes": _refs(pad.refdes),
@@ -970,8 +1010,12 @@ def _check_bodies(
         if body is not None:
             bodies.append((comp, body, layer_side(comp.layer) or "top"))
 
+    body_tree = STRtree([g for _, g, _ in bodies])
     for i, (ca, ga, sa) in enumerate(bodies):
-        for cb, gb, sb in bodies[i + 1 :]:
+        for j in sorted(body_tree.query(ga)):
+            if j <= i:
+                continue
+            cb, gb, sb = bodies[j]
             if sa != sb or (ca.refdes and ca.refdes == cb.refdes):
                 continue
             overlap = float(ga.intersection(gb).area)
@@ -1071,6 +1115,7 @@ def run_copper_dfm(
         return report.build()
 
     cfg = resolve_dfm_rules(board, rules=rules, design=design, ground_nets=ground_nets)
+    report_missing_pad_geometry(report, board)
     if placed_only is None:
         placed_only = not (board.traces or board.vias or board.polygons or board.pours)
     all_layers = ordered_copper_layers(board)
@@ -1078,7 +1123,7 @@ def run_copper_dfm(
     copper: list[_Copper] = []
     pad_entries: list[tuple[Pad, BaseGeometry, frozenset[str]]] = []
     pad_geoms: dict[str, list[BaseGeometry]] = defaultdict(list)
-    for pad in board.pads:
+    for pad in checked(board.pads):
         geom = pad_copper_polygon(pad)
         if geom is None:
             continue
@@ -1087,22 +1132,25 @@ def run_copper_dfm(
         if pad.refdes:
             pad_geoms[pad.refdes].append(geom)
         copper.append(_Copper("pad", pad.net, pad.refdes, pad.pin, geom, layers))
-    for via in board.vias:
+    for via in checked(board.vias):
         geom = via_copper_polygon(via)
         if geom is not None:
             copper.append(_Copper("via", via.net, "", "", geom, _via_layers(via, all_layers)))
-    for trace in board.traces:
+    for trace in checked(board.traces):
         geom = trace_polygon(trace)
         if geom is not None:
             layer = canonical_layer(trace.layer)
             copper.append(_Copper("track", trace.net, "", "", geom, frozenset({layer})))
 
     outline, cutouts = _resolve_outline(report, board)
+    gate_step("model", "clearance")
     _check_d002(report, board.traces, cfg)
     _check_d001(report, copper, cfg)
+    gate_step("clearance", "outline")
     if outline is not None:
         _check_d003(report, copper, outline, cutouts, cfg)
     components_checked = _check_bodies(report, board, pad_geoms, outline)
+    gate_step("outline", "routing")
     pour_joined_pads = 0
     if placed_only:
         report.skip("D004", "placed-only board (no tracks, vias or pours): routing not judged")
@@ -1115,6 +1163,7 @@ def run_copper_dfm(
     _check_d011(report, board, pad_entries)
     _check_d012(report, board.traces, cfg)
 
+    gate_step("routing", "results")
     weights = _effective_weights()
     penalty = sum(weights.get(f.code, 0) for f in report.final_findings())
     score = max(0.0, 100.0 - penalty)

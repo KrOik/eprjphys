@@ -26,7 +26,6 @@ import uuid
 import zipfile
 from collections import deque
 from collections.abc import Mapping, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -35,14 +34,14 @@ from typing import IO, Any
 import numpy as np
 import yaml
 
+import eprjphys.mcp.pad_probes as pad_probes
+import eprjphys.mcp.project_cache as project_cache
+import eprjphys.mcp.query_pages as query_pages
 import eprjphys.server.build_info as _build_info_mod
 from eprjphys import __version__, naming
 from eprjphys.adapters import load_board
 from eprjphys.adapters.jlc_eprj3 import inspect_lceda_cli, load_jlc_board
-from eprjphys.adapters.jlc_schematic import (
-    extract_project_pinout,
-    extract_schematic_layout_snapshot,
-)
+from eprjphys.adapters.jlc_schematic import extract_schematic_layout_snapshot
 from eprjphys.adapters.lceda_cli import LcedaCliClient, LcedaCliError
 from eprjphys.adapters.obj_mesh_loader import resolve_obj_mesh_snapshot
 from eprjphys.core.dc_precheck import screening_options
@@ -88,12 +87,13 @@ from eprjphys.core.payload import (
     truncate_top_n,
     via_sort_key,
 )
-from eprjphys.core.pinout import slice_pinout
+from eprjphys.core.pinout_index import PIN_CLASSES, PIN_VIEWS
 from eprjphys.core.telemetry import (
     VALID_PROVIDERS,
     get_telemetry_tracker,
     sanitize_tool_args,
 )
+from eprjphys.core.topology_index import TOPOLOGY_VIEWS
 from eprjphys.core.units import mm_to_m, oz_to_m
 from eprjphys.core.watermark import (
     SURFACE_CODES,
@@ -111,7 +111,14 @@ from eprjphys.core.watermark import (
 from eprjphys.core.watermark import (
     build_payload as build_watermark_payload,
 )
-from eprjphys.mcp.compact_views import build_compact_tool_summary
+from eprjphys.mcp import workbench
+from eprjphys.mcp.compact_views import (
+    build_compact_tool_summary,
+    compact_error,
+    compact_gate,
+    compact_probe,
+    model_view,
+)
 from eprjphys.mcp.design_plan import DesignPlanError, DesignPlanRunner, PlanRunState
 from eprjphys.mcp.handle_store import HandleStore, HandleStoreError
 from eprjphys.mcp.registry import (
@@ -121,14 +128,14 @@ from eprjphys.mcp.registry import (
     ToolDefinition,
     ToolDefinitionRegistry,
 )
-from eprjphys.mcp.response_store import ResponseStore
+from eprjphys.mcp.response_store import MAX_PATH_CHARS, MAX_READ_PATHS, ResponseStore
 from eprjphys.mcp.stdio_framing import (
     ConcreteFraming,
     FramedMessage,
     FramingMode,
     default_stdin_stream,
     default_stdout_stream,
-    read_stdio_frame,
+    dispatch_stdio_frames,
     write_stdio_frame,
 )
 from eprjphys.mcp.trial_schema import CATALOG, GEOMETRY_REQUESTS, JOINT_SYNTHESIS, PDN
@@ -199,6 +206,7 @@ from eprjphys.vcs import (
 
 DEFAULT_PROTOCOL_VERSION: str = "2024-11-05"
 COMPACT_RESULT_THRESHOLD_BYTES: int = 16_384
+_PCB_GATES = frozenset(naming.tool("gate", action) for action in ("padcheck", "dfm"))
 MAX_RECENT_TIMINGS: int = 64
 
 JSONRPC_PARSE_ERROR: int = -32700
@@ -835,15 +843,21 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
     ToolDefinition(
         name="eprjphys_board_topology",
         description=(
-            "Inspect power, clock and data trees. Query shortest device or net to device "
-            "paths and unique component counts. Use full detail for ports and net directory."
+            "Inspect power, clock or data paths. Select a view and offset to page devices, "
+            "rails, clocks, edges or paths. For multiple PCBs, select pcb_index for physical "
+            "data or omit it for project pages. Full detail without view includes the graph."
         ),
         input_schema={
             "type": "object",
             "properties": {
                 "board_path": {"type": "string"},
                 "board_ref": {"type": "string"},
+                "pcb_index": pad_probes.PCB_INDEX,
+                "page_ref": query_pages.PAGE_REF,
+                "columns": query_pages.COLUMNS,
                 "domain": {"type": "string", "enum": ["all", "data", "power", "clock"]},
+                "view": {"type": "string", "enum": list(TOPOLOGY_VIEWS)},
+                "offset": {"type": "integer", "minimum": 0},
                 "from_ref": {"type": "string"},
                 "to_ref": {"type": "string"},
                 "net_filter": {"type": "string"},
@@ -851,6 +865,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                 "limit": {"type": "integer", "default": 20, "minimum": 1, "maximum": 200},
                 "include_power_in_query": {"type": "boolean", "default": False},
             },
+            "required": ["board_path"],
             "additionalProperties": False,
         },
         raw=False,
@@ -861,33 +876,38 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
     ToolDefinition(
         name="eprjphys_board_pinout",
         description=(
-            "Extract universal project schematic pinout and netlist (power, ground, diff-pairs, "
-            "buses, general signals, auto-nets, and unconnected pins) with deterministic "
-            "KV-cache-friendly prefix stability, scoped filtering, and compact CSV/JSON output."
+            "Read page, part, net or pin directories. Use board_neighborhood view=pads for "
+            "PCB endpoints. Resume at page.next_offset. out_path exports the whole project."
         ),
         input_schema={
             "type": "object",
             "properties": {
                 "board_path": {"type": "string"},
                 "board_ref": {"type": "string"},
+                "pcb_index": pad_probes.PCB_INDEX,
+                "page_ref": query_pages.PAGE_REF,
+                "columns": query_pages.COLUMNS,
                 "designators": {"type": "array", "items": {"type": "string"}},
                 "nets": {"type": "array", "items": {"type": "string"}},
                 "net_class": {
                     "type": "string",
-                    "enum": ["ground", "power", "diff_pair", "bus_signal", "signal", "auto_net"],
+                    "enum": list(PIN_CLASSES),
                 },
                 "pages": {"type": "array", "items": {"type": "string"}},
+                "view": {"type": "string", "enum": list(PIN_VIEWS)},
+                "search": {"type": "string", "minLength": 1},
                 "format": {
                     "type": "string",
                     "enum": ["compact_json", "csv"],
                     "default": "compact_json",
                 },
                 "offset": {"type": "integer", "default": 0, "minimum": 0},
-                "limit": {"type": "integer", "default": 200, "minimum": 1, "maximum": 2000},
+                "limit": {"type": "integer", "default": 16, "minimum": 1, "maximum": 2000},
                 "include_unconnected": {"type": "boolean", "default": True},
                 "include_pcb_parity": {"type": "boolean", "default": True},
                 "out_path": {"type": "string"},
             },
+            "required": ["board_path"],
             "additionalProperties": False,
         },
         raw=False,
@@ -1012,15 +1032,25 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
     ToolDefinition(
         name="eprjphys_xref_slice",
         description=(
-            "Read a paginated slice, safe dot/bracket path, or substring search from a stored "
-            "result_ref (res_<10hex>)."
+            "Use path for one field, paths alone for up to 8 fields, or search for text. "
+            "Only an array path accepts columns (relative fields per row). "
+            "Never combine paths and columns. Resume at next_offset. directory lists children."
         ),
         input_schema={
             "type": "object",
             "properties": {
                 "result_ref": {"type": "string", "minLength": 1},
                 "path": {"type": "string"},
+                "paths": {
+                    "type": "array", "minItems": 1, "maxItems": MAX_READ_PATHS,
+                    "items": {"type": "string", "minLength": 1, "maxLength": MAX_PATH_CHARS},
+                },
+                "columns": {
+                    "type": "array", "minItems": 1, "maxItems": MAX_READ_PATHS,
+                    "items": {"type": "string", "minLength": 1, "maxLength": MAX_PATH_CHARS},
+                },
                 "search": {"type": "string"},
+                "directory": {"type": "boolean"},
                 "offset": {"type": "integer", "default": 0, "minimum": 0},
                 "limit": {"type": "integer", "default": 50, "minimum": 1, "maximum": 12000},
             },
@@ -1305,6 +1335,10 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                 "write_sarif": {"type": "boolean", "default": False},
                 "write_junit": {"type": "boolean", "default": False},
                 "write_pr_comment": {"type": "boolean", "default": False},
+                "host_drc": {"type": "object"},
+                "intent": {"type": "object"},
+                "rule_overrides": {"type": "object"},
+                "layout_limits": {"type": "object"},
                 "require_full_signoff": {"type": "boolean", "default": False},
                 "top_n": {"type": "integer", "default": 20, "minimum": 1, "maximum": 200},
             },
@@ -1326,6 +1360,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
             "properties": {
                 "board_path": {"type": "string"},
                 "board_ref": {"type": "string"},
+                "pcb_index": pad_probes.PCB_INDEX,
                 "strict": {"type": "boolean", "default": False},
                 "rules": {"type": "object"},
             },
@@ -1347,6 +1382,7 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
             "properties": {
                 "board_path": {"type": "string"},
                 "board_ref": {"type": "string"},
+                "pcb_index": pad_probes.PCB_INDEX,
                 "design_path": {"type": "string"},
                 "design": {"type": "object"},
                 "rules": {"type": "object"},
@@ -1572,6 +1608,8 @@ _EXTRA_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         inject_target_params=True,
         read_only=False,
     ),
+    *pad_probes.definitions(),
+    *workbench.definitions(),
 )
 
 _PLAN_DENIED_RECURSIVE_TOOLS: frozenset[str] = frozenset(
@@ -1589,6 +1627,7 @@ def build_tool_registry() -> ToolDefinitionRegistry:
 
 _RESPONSE_STORE = ResponseStore()
 _HANDLE_STORE = HandleStore()
+_PAGE_REFS = query_pages.PageReferences()
 _EXECUTION_HISTORY = ExecutionHistory()
 _API_POLICY = ApiInvokePolicy()
 _REGISTRY = build_tool_registry()
@@ -1633,7 +1672,9 @@ def get_plan_runner() -> DesignPlanRunner:
 def reset_runtime_stores() -> None:
     """Clear in-memory response, handle, history, and timing caches (for tests)."""
     _RESPONSE_STORE.clear()
+    project_cache.clear_projects()
     _HANDLE_STORE.clear()
+    _PAGE_REFS.clear()
     _EXECUTION_HISTORY.clear()
     with _TIMING_LOCK:
         _RECENT_TIMINGS.clear()
@@ -4512,6 +4553,10 @@ def run_ci_signoff(
     write_sarif: bool = False,
     write_junit: bool = False,
     write_pr_comment: bool = False,
+    host_drc: dict | None = None,
+    intent: dict | None = None,
+    rule_overrides: dict | None = None,
+    layout_limits: dict | None = None,
     require_full_signoff: bool = False,
     top_n: int = 20,
 ) -> dict[str, Any]:
@@ -4532,6 +4577,12 @@ def run_ci_signoff(
                 field_name="board_path",
             )
 
+    # Resolve handles before any durable writes. A failed parse must not
+    # turn an already recorded check or commit into an apparent failure.
+    board_ref = (
+        _mint_or_reuse_board_handle(resolved_board, board_name=resolved_board.name)
+        if resolved_board.exists() else None
+    )
     raw_report = run_ci_pipeline(
         resolved_board,
         manifest_path=m_path,
@@ -4543,6 +4594,8 @@ def run_ci_signoff(
         write_visual_diff=write_visual_diff,
         commit_id=commit_id,
         require_full_signoff=require_full_signoff,
+        host_drc=host_drc, intent_override=intent, rule_overrides=rule_overrides,
+        layout_limit_overrides=layout_limits,
     )
 
     findings = list(raw_report.get("findings") or [])
@@ -4555,7 +4608,8 @@ def run_ci_signoff(
     compact: dict[str, Any] = {
         "schema_version": raw_report.get("schema_version"),
         "status": raw_report.get("status"),
-        "passed": int(raw_report.get("exit_code", 1)) == 0,
+        "passed": int(raw_report.get("exit_code", 1)) == 0
+        and (raw_report.get("signoff") or {}).get("level") != "fail",
         "exit_code": int(raw_report.get("exit_code", 1)),
         "target": raw_report.get("target"),
         "project": raw_report.get("project"),
@@ -4563,6 +4617,8 @@ def run_ci_signoff(
         "source_sha256": raw_report.get("source_sha256"),
         "source_integrity_verified": bool(raw_report.get("source_integrity_verified")),
         "stages": list(raw_report.get("stages") or []),
+        "report_id": raw_report.get("report_id"),
+        "recording_error": raw_report.get("recording_error"),
         "finding_count": len(findings),
         "waived_count": len(waived),
         "top_findings": findings[: max(1, int(top_n))],
@@ -4582,11 +4638,8 @@ def run_ci_signoff(
         if write_junit:
             compact["junit_xml"] = emit_junit_xml(raw_report)
 
-    if resolved_board.exists():
-        compact["board_ref"] = _mint_or_reuse_board_handle(
-            resolved_board,
-            board_name=str(raw_report.get("board") or resolved_board.name),
-        )
+    if board_ref:
+        compact["board_ref"] = board_ref
     return compact
 
 
@@ -4608,22 +4661,31 @@ def _board_snapshot(board_path: Path, *, refresh: bool = False) -> str | None:
     return compute_board_revision_fingerprint(load_board_cached(board_path, force_refresh=refresh))
 
 
-def _verify_board_and_patch_handles(args: Mapping[str, Any]) -> None:
+def _verify_board_and_patch_handles(
+    args: Mapping[str, Any], *, indexed: bool = False
+) -> project_cache.Project | None:
     """Refresh once per input board, even if size and modification time were preserved."""
     refs = [args.get("board_ref"), args.get("patch_ref")]
     refs.extend(args.get("patch_refs") or [])
     current: dict[str, str | None] = {}
+    project = None
     for handle in refs:
         if not handle:
             continue
-        rec = _HANDLE_STORE.resolve(handle)
+        rec = _HANDLE_STORE.resolve(
+            handle, expected_prefix="c" if args.get("board_ref") == handle else "p"
+        )
         expected = rec.metadata.get("board_fingerprint")
         if expected is None:
             continue
         path = rec.payload["board_path"]
         if path not in current:
             try:
-                current[path] = _board_snapshot(Path(path), refresh=True)
+                if indexed:
+                    project = project_cache.read_project(Path(path), rec.payload.get("pcb_index"))
+                    current[path] = project.handle_revision
+                else:
+                    current[path] = _board_snapshot(Path(path), refresh=True)
             except (OSError, ValueError, zipfile.BadZipFile) as exc:
                 raise HandleStoreError(
                     "HANDLE_CONFLICT", "Board snapshot cannot be reloaded.", handle=handle,
@@ -4634,6 +4696,7 @@ def _verify_board_and_patch_handles(args: Mapping[str, Any]) -> None:
                 "HANDLE_CONFLICT", "Board geometry or BOM changed. Refresh the board and patches.",
                 handle=handle, details={"reason": "stale_board_snapshot"},
             )
+    return project
 
 
 def _mint_board_handle(
@@ -4643,11 +4706,14 @@ def _mint_board_handle(
     target_net: str | None = None,
     metadata: Mapping[str, Any] | None = None,
     board_fingerprint: str | None = None,
+    pcb_index: int | None = None,
 ) -> str:
     resolved_str = str(board_path.resolve())
     fp = board_fingerprint or _board_snapshot(board_path)
     key: dict[str, Any] = {"kind": "board", "board_path": resolved_str, "snapshot": fp}
     payload: dict[str, Any] = {"board_path": resolved_str}
+    if pcb_index is not None:
+        key["pcb_index"] = payload["pcb_index"] = pcb_index
     if target_net is not None:
         key["net"] = target_net
         payload["net"] = target_net
@@ -4714,15 +4780,37 @@ def _expand_handle_args(
         return dict(raw_args)
 
     allowed_props = set((tool.input_schema.get("properties") or {}).keys())
+    if tool_name in query_pages.SUPPORTED and raw_args.get("page_ref") is not None:
+        expanded = _PAGE_REFS.expand(tool_name, raw_args)
+        if raw_args.get("board_ref"):
+            _HANDLE_STORE.resolve(raw_args["board_ref"], expected_prefix="c")
+        return expanded
     expanded = dict(raw_args)
     user_keys = set(raw_args.keys())
+    if tool_name == "eprjphys_board_sanity" and (
+        expanded.get("target_client_id") or expanded.get("target_document_uuid")
+    ) and not (expanded.get("board_ref") or expanded.get("board_path")):
+        expanded["board_path"] = workbench.bound_board(expanded)
+
 
     if "board_ref" in expanded and expanded["board_ref"] is not None:
+        # Handles always store resolved paths. A client may repeat the original
+        # relative path with its handle. Keep the normal cross-board checks.
+        given = expanded.get("board_path")
+        if isinstance(given, str) and given.strip():
+            with contextlib.suppress(OSError, RuntimeError, ValueError):
+                expanded["board_path"] = str(Path(given).resolve())
         expanded = _HANDLE_STORE.expand(
             expanded,
             handle_field="board_ref",
             expected_prefix="c",
         )
+        if "pcb_index" in expanded and "pcb_index" not in allowed_props:
+            raise HandleStoreError(
+                "HANDLE_CONFLICT",
+                "This tool cannot preserve a selected PCB document. Use a single-board export.",
+                handle=raw_args["board_ref"], details={"reason": "unsupported_pcb_scope"},
+            )
         if (
             tool_name in {"eprjphys_remedy_outcome", "eprjphys_board_contrast"}
             and "board_path" in expanded
@@ -4756,8 +4844,21 @@ def _expand_handle_args(
         and isinstance(expanded.get("patch_refs"), list)
         and expanded["patch_refs"]
     ):
-        for ref in expanded["patch_refs"]:
-            rec = _HANDLE_STORE.resolve(ref, expected_prefix="p")
+        multi_net_si_kinds = {
+            "meander_trace",
+            "move_stitching_via",
+            "add_keepout_region",
+            "split_esd_bypass",
+            "add_teardrop_pour",
+        }
+        resolved_records = [
+            (ref, _HANDLE_STORE.resolve(ref, expected_prefix="p"))
+            for ref in expanded["patch_refs"]
+        ]
+        has_multi_net_si = any(
+            rec.metadata.get("kind") in multi_net_si_kinds for _, rec in resolved_records
+        )
+        for ref, rec in resolved_records:
             path = rec.payload["board_path"]
             given = expanded.get("board_path")
             if given is not None and not isinstance(given, str):
@@ -4768,13 +4869,38 @@ def _expand_handle_args(
                     details={"reason": "cross_board_reference"},
                 )
             net = rec.metadata["analysis_net"]
-            if expanded.get("net") and expanded["net"] != net:
-                raise HandleStoreError(
-                    "HANDLE_CONFLICT", "Patch belongs to another rail.", handle=ref,
-                    details={"reason": "cross_net_reference"},
-                )
+            if not has_multi_net_si:
+                if expanded.get("net") and expanded["net"] != net:
+                    raise HandleStoreError(
+                        "HANDLE_CONFLICT", "Patch belongs to another rail.", handle=ref,
+                        details={"reason": "cross_net_reference"},
+                    )
+                expanded["net"] = net
+            elif net and not expanded.get("net") and rec.metadata.get("kind") not in {
+                "move_stitching_via",
+                "add_keepout_region",
+            }:
+                expanded["net"] = net
             expanded["board_path"] = path
-            expanded["net"] = net
+
+    # Never default a managed PCB commit to the client's working directory.
+    if tool_name in {
+        "eprjphys_chronicle_snapshot",
+        "eprjphys_chronicle_overview",
+        "eprjphys_gate_verdict",
+        "eprjphys_workbench_savepoint",
+    } and isinstance(expanded.get("board_path"), str):
+        managed = Path(expanded["board_path"]).resolve()
+        if (managed.parent / ".eprjphys/config.json").is_file() and managed.is_file():
+            from eprjphys.core.vault_crypto import MAGIC_EPV1
+
+            with managed.open("rb") as stream:
+                if stream.read(4) == MAGIC_EPV1:
+                    if (expanded.get("repo_root")
+                            and Path(expanded["repo_root"]).resolve() != managed.parent):
+                        raise ToolArgumentError("Managed PCB and repository disagree.",
+                                                code="WORKSPACE_MISMATCH")
+                    expanded["repo_root"] = str(managed.parent)
 
     # Drop any handle-injected keys that the target tool schema does not accept
     # (e.g. a rail-scoped board_ref passed into eprjphys_board_sanity), while keeping
@@ -4833,8 +4959,9 @@ def _make_structured_error(
             retry_safe=False,
             phase="handle_resolution",
             next_action=(
-                "Re-run eprjphys_board_sanity, eprjphys_power_solve, or eprjphys_remedy_propose "
-                "to obtain a fresh handle."
+                "Restart the query with board_path and the original filters at offset 0."
+                if (exc.handle or "").startswith("q_")
+                else "Re-read with board_path, check the selected PCB and regenerate any patches."
             ),
             details={"handle": exc.handle, **exc.details},
             executed=False,
@@ -4936,6 +5063,21 @@ def _compact_if_oversized(
     response_detail: str,
     compact_threshold_bytes: int,
 ) -> dict[str, Any]:
+    # A failed engineering check is a completed analysis. Preserve its failed
+    # verdict while keeping thousands of individual violations off the wire.
+    if (
+        response_detail != "full"
+        and tool_name in _PCB_GATES
+        and payload.get("runnable") is True
+        and isinstance(payload.get("findings"), list)
+    ):
+        tables = ("findings", "unresolved_pads")
+        if all(len(payload.get(name) or ()) < 256 for name in tables):
+            serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            if len(serialized.encode()) <= min(4096, compact_threshold_bytes):
+                return payload
+        ref = _RESPONSE_STORE.save(payload, tool_name=tool_name, row_fields=tables)
+        return compact_gate(payload, result_ref=ref)
     if tool_name == "eprjphys_xref_slice" or payload.get("ok") is not True:
         return payload
     prediction = tool_name in {
@@ -4943,6 +5085,23 @@ def _compact_if_oversized(
     }
     if response_detail == "full" and not prediction:
         return payload
+    if tool_name in pad_probes.ACTIONS and "baseline" in payload:
+        ref = _RESPONSE_STORE.save(
+            payload, tool_name=tool_name,
+            nested_fields=(
+                "pads", "items", "lost_contacts", "new_contacts", "pad_exceptions",
+                "points_mm", "layers", "crossing_pair_indices",
+            ),
+        )
+        tail = {"board_ref": payload["board_ref"]}
+        if ref is None:
+            tail["details_omitted"] = True
+            tail["next_action"] = "Narrow the selection or request full detail."
+        else:
+            tail["result_ref"] = ref
+        room = 4096 - len(json.dumps(tail, separators=(",", ":")).encode())
+        result = compact_probe(payload, budget=room, changes_only=response_detail == "changes")
+        return {**result, **tail}
     serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     fits = len(serialized.encode("utf-8")) <= compact_threshold_bytes
     if fits and not prediction:
@@ -4950,7 +5109,17 @@ def _compact_if_oversized(
 
     ref = _RESPONSE_STORE.save(payload, tool_name=tool_name)
     if ref is None:
-        return payload
+        if response_detail == "full":
+            return payload
+        # A failure to store a huge result must never turn into an unbounded reply.
+        return {
+            "ok": True,
+            "truncated": True,
+            "details_omitted": True,
+            "available_keys": [str(k)[:64] for k in list(payload)[:24]],
+            "next_action": "Result exceeds store capacity. Narrow scope or request full detail.",
+            **{k: payload[k] for k in ("board_ref", "board_changed", "passed") if k in payload},
+        }
     if response_detail == "full" or (
         fits and len(serialized.encode("utf-8")) + len(ref) + 16 <= compact_threshold_bytes
     ):
@@ -5003,6 +5172,8 @@ def _compact_if_oversized(
         "branch",
         "state",
         "finding_count",
+        "report_id", "recording_error", "job_id", "job_status", "complete",
+        "passed", "signoff", "total", "next_offset", "details_available",
         "waived_count",
         "out_html",
         "out_dir",
@@ -5050,14 +5221,15 @@ def _compact_if_oversized(
         if "device_index" in payload:
             summary["device_index"] = dict(list(payload["device_index"].items())[:12])
         for key in ("power_tree", "clock_tree", "query_paths", "data_paths"):
-            summary[key] = payload[key][:3]
+            if key in payload:
+                summary[key] = payload[key][:3]
     summary["truncated"] = True
     summary["result_ref"] = ref
     summary["stored_chars"] = len(serialized)
     summary["available_keys"] = sorted(payload.keys())
     summary["next_action"] = (
         f"Payload exceeded {compact_threshold_bytes} bytes; call "
-        f"eprjphys_xref_slice(result_ref='{ref}', path=..., search=..., offset=0, limit=50) "
+        "eprjphys_xref_slice with result_ref and either path or search "
         "to inspect details, or re-run with response_detail='full'."
     )
     if "layout_audit" in payload:
@@ -5310,22 +5482,28 @@ def _load_design_spec_dict(
 def run_gate_padcheck(
     *,
     board_path: str | None = None,
+    pcb_index: int | None = None,
+    project: project_cache.Project | None = None,
     strict: bool = False,
     rules: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run true-polygon 2D pad/mask/cutout/body clearance checks."""
     if not board_path:
         raise ValueError("Provide 'board_path' or 'board_ref' for gate padcheck.")
-    from eprjphys.solvers.padcheck_2d import run_padcheck
+    from eprjphys.mcp.pcb_gates import run_pcb_gate
 
-    board = load_board(board_path)
-    out = run_padcheck(board, strict=strict, rules=rules)
-    return seal_structured_dict({"ok": True, **out}, build_watermark_payload(surface="mcp"))
+    out = run_pcb_gate(
+        "padcheck", Path(board_path), pcb_index=pcb_index, project=project,
+        strict=strict, rules=rules,
+    )
+    return seal_structured_dict(out, build_watermark_payload(surface="mcp"))
 
 
 def run_gate_dfm(
     *,
     board_path: str | None = None,
+    pcb_index: int | None = None,
+    project: project_cache.Project | None = None,
     design_path: str | None = None,
     design: dict[str, Any] | None = None,
     rules: dict[str, Any] | None = None,
@@ -5335,18 +5513,13 @@ def run_gate_dfm(
     """Run local copper DRC and JLCPCB DFM prechecks (D001-D014)."""
     if not board_path:
         raise ValueError("Provide 'board_path' or 'board_ref' for gate dfm.")
-    from eprjphys.solvers.copper_dfm import run_copper_dfm
+    from eprjphys.mcp.pcb_gates import run_pcb_gate
 
-    board = load_board(board_path)
-    design_dict = _load_design_spec_dict(design_path, design)
-    out = run_copper_dfm(board, rules=rules, design=design_dict, strict=strict)
-    if min_score is not None:
-        score = int((out.get("summary") or {}).get("score", 100))
-        out["min_score"] = int(min_score)
-        out["min_score_passed"] = score >= int(min_score)
-        if score < int(min_score):
-            out["verdict"] = "fail"
-    return seal_structured_dict({"ok": True, **out}, build_watermark_payload(surface="mcp"))
+    out = run_pcb_gate(
+        "dfm", Path(board_path), pcb_index=pcb_index, project=project, rules=rules,
+        design=_load_design_spec_dict(design_path, design), strict=strict, min_score=min_score,
+    )
+    return seal_structured_dict(out, build_watermark_payload(surface="mcp"))
 
 
 def run_gate_collision(
@@ -5482,7 +5655,11 @@ def _execute_validated_tool(
     allowed_output_roots: tuple[Path, ...] | None,
     expose_raw: bool,
     session_id: str,
+    project: project_cache.Project | None = None,
 ) -> dict[str, Any]:
+    if name in workbench.ACTIONS:
+        return workbench.execute(name, validated_args)
+
     if name == "eprjphys_kit_preflight":
         return {"ok": True, **run_doctor()}
 
@@ -5509,56 +5686,112 @@ def _execute_validated_tool(
         )
         return {"ok": True, **out, "board_ref": board_ref}
 
+    if name in pad_probes.ACTIONS:
+        board_path = Path(_require_str_arg(validated_args, "board_path"))
+        after_ref = validated_args.get("after_board_ref")
+        detail = validated_args.get("response_detail", "compact")
+        if detail == "changes" and not (
+            after_ref or validated_args.get("after_board_path") or validated_args.get("moves")
+        ):
+            raise ToolArgumentError(
+                "A single saved board has no delta. Omit response_detail for absolute values.",
+                field_name="response_detail",
+                hint="Compare in one call with board_ref and after_board_ref or after_board_path. "
+                "Omit response_detail for both readings and deltas."
+                + (" Use moves for a trial." if name == "eprjphys_board_neighborhood" else ""),
+            )
+        after_project = None
+        if after_ref is not None:
+            if "after_board_path" in validated_args or "after_pcb_index" in validated_args:
+                raise HandleStoreError(
+                    "HANDLE_CONFLICT", "Use after_board_ref alone for the second board.",
+                    handle=after_ref, details={"reason": "multiple_after_selectors"},
+                )
+            after_project = _verify_board_and_patch_handles({"board_ref": after_ref}, indexed=True)
+            if after_project is None:
+                raise HandleStoreError(
+                    "HANDLE_CONFLICT", "Select the second PCB again.", handle=after_ref,
+                )
+        pcb_index = validated_args.get("pcb_index")
+        project = project.select(pcb_index) if project else project_cache.read_project(
+            board_path, pcb_index
+        )
+        options = {
+            key: value for key, value in validated_args.items()
+            if key not in {"board_path", "board_ref", "after_board_ref", "response_detail"}
+        }
+        if after_project is not None:
+            options["after_board_path"] = str(after_project.path)
+        out = pad_probes.run_probe(
+            pad_probes.ACTIONS[name], board_path, options,
+            project=project, after_project=after_project, detail=detail,
+        )
+        if out["evaluation_kind"] != "pcb_documents":
+            out["board_ref"] = _mint_board_handle(
+                board_path, board_name=project.board.name,
+                board_fingerprint=project.handle_revision, **project.scope,
+            )
+        return _PAGE_REFS.attach(name, validated_args, project, out)
+
     if name == "eprjphys_board_topology":
-        from eprjphys.adapters.topology import topology_sources
-        from eprjphys.core.topology import extract_board_topology, topology_view
+        from eprjphys.core.topology_index import select_topology, topology_response
 
         board_path = Path(_require_str_arg(validated_args, "board_path"))
         params = {k: validated_args[k] for k in (
             "domain", "from_ref", "to_ref", "net_filter", "max_hops", "limit",
             "include_power_in_query",
         ) if k in validated_args}
-        pinout, board = topology_sources(board_path)
-        topo = topology_view(extract_board_topology(pinout, board), **params)
-        result = topo.to_canonical_dict()
-        if validated_args.get("response_detail") != "full":
-            for key in ("nodes", "edges", "net_directory"):
-                result.pop(key)
-            result["data_paths"] = result["data_paths"][:8]
-            result["device_index"] = {
-                n.refdes: [n.category_zh, n.model or n.value] for n in topo.nodes
-            }
-            for path in result["data_paths"] + result["query_paths"]:
-                path.pop("hops")
-        # Match the geometry name used by board.sanity, even for multi-board archives.
-        ref = _mint_or_reuse_board_handle(
-            board_path, board_name=board.name if board else topo.project_name
+        pcb_index = validated_args.get("pcb_index")
+        project = project.select(pcb_index) if project else project_cache.read_project(
+            board_path, pcb_index
         )
-        return {"ok": True, "board_ref": ref, **result}
+        graph, board = project.topology
+        view = validated_args.get("view")
+        topo = select_topology(graph, view=view, **params)
+        result = topology_response(
+            topo, view=view, offset=validated_args.get("offset", 0),
+            columns=validated_args.get("columns"),
+            limit=validated_args.get("limit", 20),
+            queried=bool(params.get("from_ref") or params.get("to_ref")),
+            full=validated_args.get("response_detail") == "full",
+        )
+        result.update(project.topology_scope)
+        if result.get("topology_scope") == "project_pages":
+            # Keep the existing archive handle shared with board.sanity. No geometry
+            # from this compatibility read is passed to the page graph.
+            try:
+                board = project.board
+            except (ValueError, FileNotFoundError):
+                board = None
+        if board is not None:
+            result["board_ref"] = _mint_board_handle(
+                board_path, board_name=board.name,
+                board_fingerprint=project.handle_revision, **project.scope,
+            )
+        return _PAGE_REFS.attach(name, validated_args, project, {"ok": True, **result})
 
     if name == "eprjphys_board_pinout":
         board_path = Path(_require_str_arg(validated_args, "board_path"))
+        if "columns" in validated_args and "out_path" in validated_args:
+            raise ValueError("out_path exports the entire project. Use columns without out_path.")
         out_path = _validate_output_path(
             validated_args.get("out_path"),
             allowed_suffixes=(".json", ".csv"),
             allowed_roots=allowed_output_roots,
+        ) if "out_path" in validated_args else None
+        pcb_index = validated_args.get("pcb_index")
+        project = project.select(pcb_index) if project else project_cache.read_project(
+            board_path, pcb_index
         )
-        netlist = extract_project_pinout(
-            board_path,
-            include_pcb_parity=bool(validated_args.get("include_pcb_parity", True)),
-        )
-        fmt_raw = str(validated_args.get("format") or "compact_json")
-        fmt_val = "csv" if fmt_raw == "csv" else "compact_json"
-        sliced = slice_pinout(
-            netlist,
-            designators=validated_args.get("designators"),
-            nets=validated_args.get("nets"),
-            net_class=validated_args.get("net_class"),
-            pages=validated_args.get("pages"),
-            offset=int(validated_args.get("offset", 0)),
-            limit=int(validated_args.get("limit", 200)),
-            fmt=fmt_val,
-            include_unconnected=bool(validated_args.get("include_unconnected", True)),
+        index = project.pinout(validated_args.get("include_pcb_parity", True))
+        netlist = index.netlist
+        sliced = index.query(
+            **{k: validated_args[k] for k in (
+                "view", "columns", "designators", "nets", "net_class", "pages", "offset", "limit",
+                "search", "include_unconnected",
+            ) if k in validated_args},
+            fmt=validated_args.get("format", "compact_json"),
+            full=validated_args.get("response_detail") == "full",
         )
         if out_path is not None:
             out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -5570,7 +5803,8 @@ def _execute_validated_tool(
                     encoding="utf-8",
                 )
             sliced["exported_path"] = str(out_path)
-        return {"ok": True, **sliced}
+            sliced["project_digest"]["content_hash"] = netlist.content_hash
+        return _PAGE_REFS.attach(name, validated_args, project, {"ok": True, **sliced})
 
     if name == "eprjphys_intent_draft":
         in_path = Path(_require_str_arg(validated_args, "input_path"))
@@ -6031,9 +6265,13 @@ def _execute_validated_tool(
         res = _RESPONSE_STORE.read(
             str(validated_args["result_ref"]),
             path=validated_args.get("path"),
+            paths=validated_args.get("paths"),
+            columns=validated_args.get("columns"),
             search=validated_args.get("search"),
             offset=int(validated_args.get("offset", 0)),
             limit=int(validated_args.get("limit", 50)),
+            directory=validated_args.get("directory", False),
+            budget=4096,
         )
         if res.get("ok") is False:
             err_code = str(res.get("error_code") or "RESULT_READ_ERROR")
@@ -6044,13 +6282,13 @@ def _execute_validated_tool(
                 retry_safe=False,
                 phase="result_read",
                 next_action=(
-                    "Verify result_ref/path/search parameters or re-run the producing tool."
+                    "Check result_ref, path, paths, columns or search, or retry the producing tool."
                 ),
                 details={k: v for k, v in res.items() if k not in {"ok", "error", "error_code"}},
                 executed=False,
             )
             env["error_type"] = "ValueError"
-            return env
+            return compact_error(env)
         return res
 
     if name == "eprjphys_xref_decode":
@@ -6141,6 +6379,7 @@ def _execute_validated_tool(
             "recent_timings_count": len(timings_copy),
             "response_store": _RESPONSE_STORE.stats(),
             "handle_store": _HANDLE_STORE.stats(),
+            "project_cache": project_cache.cache_info(),
         }
 
     if name == "eprjphys_chronicle_overview":
@@ -6156,6 +6395,7 @@ def _execute_validated_tool(
 
     if name == "eprjphys_chronicle_snapshot":
         b_path = Path(_require_str_arg(validated_args, "board_path"))
+        board_ref = _mint_or_reuse_board_handle(b_path, board_name=b_path.name)
         out = run_vcs_commit(
             b_path,
             _require_str_arg(validated_args, "message"),
@@ -6166,10 +6406,6 @@ def _execute_validated_tool(
             require_lock=bool(validated_args.get("require_lock", False)),
             auto_init=bool(validated_args.get("auto_init", False)),
             metadata=validated_args.get("metadata"),
-        )
-        board_ref = _mint_or_reuse_board_handle(
-            b_path,
-            board_name=str((out.get("summary") or {}).get("board_name") or b_path.name),
         )
         return {"ok": True, **out, "board_ref": board_ref}
 
@@ -6269,6 +6505,9 @@ def _execute_validated_tool(
             write_sarif=bool(validated_args.get("write_sarif", False)),
             write_junit=bool(validated_args.get("write_junit", False)),
             write_pr_comment=bool(validated_args.get("write_pr_comment", False)),
+            host_drc=validated_args.get("host_drc"), intent=validated_args.get("intent"),
+            rule_overrides=validated_args.get("rule_overrides"),
+            layout_limits=validated_args.get("layout_limits"),
             require_full_signoff=bool(validated_args.get("require_full_signoff", False)),
             top_n=int(validated_args.get("top_n", 20)),
         )
@@ -6277,6 +6516,8 @@ def _execute_validated_tool(
     if name == naming.tool("gate", "padcheck"):
         return run_gate_padcheck(
             board_path=validated_args.get("board_path"),
+            pcb_index=validated_args.get("pcb_index"),
+            project=project,
             strict=bool(validated_args.get("strict", False)),
             rules=validated_args.get("rules"),
         )
@@ -6284,6 +6525,8 @@ def _execute_validated_tool(
     if name == naming.tool("gate", "dfm"):
         return run_gate_dfm(
             board_path=validated_args.get("board_path"),
+            pcb_index=validated_args.get("pcb_index"),
+            project=project,
             design_path=validated_args.get("design_path"),
             design=validated_args.get("design"),
             rules=validated_args.get("rules"),
@@ -6460,10 +6703,20 @@ def dispatch_tool(
                 expanded_args,
                 expose_raw=expose_raw,
             )
-            _verify_board_and_patch_handles(raw_args)
+            if name in query_pages.SUPPORTED and raw_args.get("page_ref") is not None:
+                project = _PAGE_REFS.verify(raw_args["page_ref"])
+            else:
+                project = _verify_board_and_patch_handles(
+                    raw_args,
+                    indexed=(
+                        name in pad_probes.ACTIONS or name in query_pages.SUPPORTED
+                        or name in _PCB_GATES
+                    ),
+                )
             if (
                 name in {"eprjphys_board_sanity", "eprjphys_power_solve",
                          "eprjphys_remedy_whatif", "eprjphys_remedy_propose",
+                         "eprjphys_remedy_meander",
                          "eprjphys_power_viastudy", "eprjphys_signal_loopstudy"}
                 and raw_args.get("board_path") and not raw_args.get("board_ref")
                 and not raw_args.get("patch_refs")
@@ -6491,11 +6744,15 @@ def dispatch_tool(
                     allowed_output_roots=allowed_output_roots,
                     expose_raw=expose_raw,
                     session_id=session_id,
+                    project=project,
                 )
 
+            if raw_args.get("page_ref") and response_detail != "full":
+                raw_result = _PAGE_REFS.continuation(raw_result)
             if raw_result.get("board_ref") and name in {
                 "eprjphys_board_sanity", "eprjphys_power_solve", "eprjphys_remedy_propose",
-                "eprjphys_remedy_whatif", "eprjphys_power_viastudy", "eprjphys_signal_loopstudy",
+                "eprjphys_remedy_whatif", "eprjphys_remedy_meander",
+                "eprjphys_power_viastudy", "eprjphys_signal_loopstudy",
             }:
                 rec = _HANDLE_STORE.resolve(raw_result["board_ref"], expected_prefix="c")
                 raw_result["board_fingerprint"] = rec.fingerprint
@@ -6508,7 +6765,7 @@ def dispatch_tool(
             return _mark_legacy_alias(result, legacy_name, name)
     except Exception as exc:
         caught_exc = exc
-        result = _make_structured_error(exc, tool_name=name)
+        result = compact_error(_make_structured_error(exc, tool_name=name))
         return _mark_legacy_alias(result, legacy_name, name)
     finally:
         reset_timing_collector(token)
@@ -6585,6 +6842,10 @@ def _jsonrpc_error_response(
     *,
     data: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if data is not None:
+        bounded = compact_error({**data, "message": message})
+        message = bounded.pop("message")
+        data = bounded
     err: dict[str, Any] = {"code": int(code), "message": message}
     if data is not None:
         err["data"] = data
@@ -6602,6 +6863,7 @@ def handle_jsonrpc_request(
     allowed_output_roots: tuple[Path, ...] | None = None,
     session_id: str = "default",
     compact_threshold_bytes: int = COMPACT_RESULT_THRESHOLD_BYTES,
+    profile: str = "standard",
 ) -> dict[str, Any] | None:
     """Process one MCP JSON-RPC 2.0 request (matching both BridgeServer and stdio server)."""
     if not isinstance(message, dict):
@@ -6614,6 +6876,15 @@ def handle_jsonrpc_request(
 
     has_id = "id" in message
     req_id = message.get("id")
+    if profile not in {"standard", pad_probes.PROFILE}:
+        if not has_id:
+            return None
+        return _jsonrpc_error_response(
+            req_id,
+            JSONRPC_INVALID_PARAMS,
+            "Unknown MCP profile.",
+            data={"executed": False, "error_code": "UNKNOWN_PROFILE"},
+        )
     if "jsonrpc" in message and message.get("jsonrpc") != "2.0":
         if not has_id:
             return None
@@ -6655,7 +6926,9 @@ def handle_jsonrpc_request(
                 "protocolVersion": proto,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "eprjphys", "version": __version__},
-                "instructions": _MCP_INSTRUCTIONS,
+                "instructions": (
+                    pad_probes.PROFILE_GUIDE if profile == pad_probes.PROFILE else _MCP_INSTRUCTIONS
+                ),
             },
         }
 
@@ -6663,15 +6936,24 @@ def handle_jsonrpc_request(
         return {"jsonrpc": "2.0", "id": req_id, "result": {}}
 
     if method == "tools/list":
+        tools = _REGISTRY.list_tools(
+            expose_raw=expose_raw,
+            schema_key="inputSchema",
+            include=pad_probes.PROFILE_TOOLS if profile == pad_probes.PROFILE else None,
+        )
+        if profile == pad_probes.PROFILE:
+            for tool in tools:
+                for field in pad_probes.PROFILE_EXCLUDED_FIELDS:
+                    tool["inputSchema"]["properties"].pop(field, None)
+                if tool["name"] == "eprjphys_board_pinout":
+                    tool["description"] = (
+                        "Browse sheets by path or a selected PCB by board_ref. Sheet and PCB "
+                        "nets can differ. Choose terminals with board_neighborhood view=pads."
+                    )
         return {
             "jsonrpc": "2.0",
             "id": req_id,
-            "result": {
-                "tools": _REGISTRY.list_tools(
-                    expose_raw=expose_raw,
-                    schema_key="inputSchema",
-                )
-            },
+            "result": {"tools": tools},
         }
 
     if method == "tools/call":
@@ -6701,6 +6983,12 @@ def handle_jsonrpc_request(
 
         # Pre-dispatch validation for tool visibility / schema errors -> JSON-RPC -32602.
         check_name, check_args, _legacy = naming.resolve_mcp_alias(tool_name, raw_arguments)
+        if profile == pad_probes.PROFILE and not pad_probes.profile_allows(check_name, check_args):
+            return _jsonrpc_error_response(
+                req_id, JSONRPC_INVALID_PARAMS,
+                "Unavailable in the read-only pcb-probes profile. See tools/list.",
+                data={"executed": False, "error_code": "PROFILE_RESTRICTED"},
+            )
         try:
             if not _REGISTRY.is_tool_allowed(check_name, expose_raw=expose_raw):
                 _REGISTRY.validate_arguments(check_name, check_args, expose_raw=expose_raw)
@@ -6738,6 +7026,9 @@ def handle_jsonrpc_request(
         if not has_id:
             return None
         is_error = not bool(result.get("ok", True))
+        detail = (raw_arguments or {}).get("response_detail")
+        if not is_error and detail != "full":
+            result = model_view(result)
         return {
             "jsonrpc": "2.0",
             "id": req_id,
@@ -6745,7 +7036,7 @@ def handle_jsonrpc_request(
                 "content": [
                     {
                         "type": "text",
-                        "text": dumps_canonical(result),
+                        "text": dumps_canonical(result, sort_keys=False),
                     }
                 ],
                 "structuredContent": result,
@@ -6773,6 +7064,7 @@ def run_stdio_server(
     compact_threshold_bytes: int = COMPACT_RESULT_THRESHOLD_BYTES,
     max_workers: int = 8,
     framing: FramingMode = "auto",
+    profile: str = "standard",
 ) -> int:
     """Run the standalone JSON-RPC 2.0 MCP server directly over stdio.
 
@@ -6781,10 +7073,11 @@ def run_stdio_server(
     framing format as each incoming request. Dispatches requests concurrently
     so slow ``tools/call`` runs do not block ``ping`` or ``tools/list``.
     """
+    if profile not in {"standard", pad_probes.PROFILE}:
+        raise ValueError("Unknown MCP profile.")
     in_stream: IO[bytes] | IO[str] = default_stdin_stream() if stdin is None else stdin
     out_stream: IO[bytes] | IO[str] = default_stdout_stream() if stdout is None else stdout
     write_lock = threading.Lock()
-    futures: list[Future[None]] = []
 
     def _reply_framing(detected: ConcreteFraming) -> ConcreteFraming:
         if framing == "auto":
@@ -6814,13 +7107,17 @@ def run_stdio_server(
                 )
             else:
                 try:
-                    resp = handle_jsonrpc_request(
-                        decoded,
-                        expose_raw=expose_raw,
-                        allowed_output_roots=allowed_output_roots,
-                        session_id=session_id,
-                        compact_threshold_bytes=compact_threshold_bytes,
-                    )
+                    from eprjphys.core.vault_crypto import local_client_scope
+
+                    with local_client_scope():
+                        resp = handle_jsonrpc_request(
+                            decoded,
+                            expose_raw=expose_raw,
+                            allowed_output_roots=allowed_output_roots,
+                            session_id=session_id,
+                            compact_threshold_bytes=compact_threshold_bytes,
+                            profile=profile,
+                        )
                 except Exception as exc:
                     req_id = decoded.get("id") if isinstance(decoded, dict) else None
                     resp = _jsonrpc_error_response(
@@ -6839,19 +7136,13 @@ def run_stdio_server(
                 framing=_reply_framing(frame.framing),
             )
 
-    workers = max(1, int(max_workers))
-    with ThreadPoolExecutor(
-        max_workers=workers,
+    dispatch_stdio_frames(
+        in_stream,
+        _handle_frame,
+        framing=framing,
+        max_workers=max_workers,
         thread_name_prefix="eprjphys-mcp-stdio",
-    ) as pool:
-        while True:
-            frame = read_stdio_frame(in_stream, mode=framing)
-            if frame is None:
-                break
-            futures.append(pool.submit(_handle_frame, frame))
-
-        for fut in futures:
-            fut.result()
+    )
 
     return 0
 
@@ -6874,6 +7165,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Stdio framing mode (default: auto-detect NDJSON or Content-Length).",
     )
     parser.add_argument(
+        "--profile", choices=("standard", pad_probes.PROFILE), default="standard",
+        help="Use pcb-probes for a minimal read-only PCB measurement tool list.",
+    )
+    parser.add_argument(
         "--max-workers",
         type=int,
         default=8,
@@ -6891,6 +7186,7 @@ def main(argv: list[str] | None = None) -> int:
         max_workers=int(args.max_workers),
         session_id=str(args.session_id),
         framing=args.framing,
+        profile=args.profile,
     )
 
 

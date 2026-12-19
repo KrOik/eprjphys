@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from eprjphys.core.accuracy_catalog import tags
 from eprjphys.core.net_classification import is_ground_like_net
@@ -37,13 +38,57 @@ class ViaSpec:
             raise ValueError("Invalid via dimensions")
 
 
-def via_from_board(board, via, entry, exit_layer, backdrill_to_layer=None, **kwargs):
-    z = {}
-    depth = 0
-    for layer in board.ordered_stackup():
-        if layer.kind == "copper":
-            z[layer.name] = depth + layer.thickness_m * 500
-        depth += layer.thickness_m * 1e3
+class ReturnIndex:
+    """Index plated reference connections once per board study."""
+
+    def __init__(self, board):
+        self.z = {}
+        depth = 0
+        for layer in board.ordered_stackup():
+            if layer.kind == "copper":
+                self.z[layer.name] = depth + layer.thickness_m * 500
+            depth += layer.thickness_m * 1e3
+
+        def ground(net):
+            return is_ground_like_net(net) or (net in board.nets and board.nets[net].is_ground)
+
+        existing = {(v.x_mm, v.y_mm) for v in board.vias}
+        self.spans = [
+            (v.x_mm, v.y_mm, v.start_layer, v.end_layer) for v in board.vias if ground(v.net)
+        ]
+        # A plated pin bridges all layers. A real barrel at the same
+        # coordinate takes precedence, even when on a different net.
+        for pad in board.pads:
+            xy = pad.x_mm, pad.y_mm
+            if xy not in existing and pad.plated and pad.drill_mm > 0 and ground(pad.net):
+                self.spans.append((*xy, None, None))
+                existing.add(xy)
+        self.tree = cKDTree([v[:2] for v in self.spans]) if self.spans else None
+
+    def radii(self, via, a, b):
+        if self.tree is None:
+            return ()
+        radii = []
+        # Query a slightly larger square and keep the original exact radial
+        # and plated-span tests, including points exactly on the 3 mm circle.
+        for i in self.tree.query_ball_point((via.x_mm, via.y_mm), 3.000001, p=math.inf):
+            x, y, start, end = self.spans[i]
+            if start is not None and (
+                min(self.z.get(start, b), self.z.get(end, b)) > a
+                or max(self.z.get(start, a), self.z.get(end, a)) < b
+            ):
+                continue
+            r = math.hypot(x - via.x_mm, y - via.y_mm)
+            if 0 < r <= 3:
+                radii.append(r)
+        return tuple(sorted(radii)[:12])
+
+
+def via_from_board(
+    board, via, entry, exit_layer, backdrill_to_layer=None, *, returns=None, **kwargs
+):
+    returns = returns if returns is not None else ReturnIndex(board)
+    z = returns.z
     start, end = sorted([z[via.start_layer], z[via.end_layer]])
     a, b = sorted([z[entry], z[exit_layer]])
     if not start <= a < b <= end:
@@ -56,32 +101,7 @@ def via_from_board(board, via, entry, exit_layer, backdrill_to_layer=None, **kwa
             end = cut
         else:
             raise ValueError("Backdrill intersects signal path or outside via")
-    radii = sorted(
-        r
-        for v in board.vias
-        if (is_ground_like_net(v.net) or (v.net in board.nets and board.nets[v.net].is_ground))
-        and min(z.get(v.start_layer, b), z.get(v.end_layer, b)) <= a
-        and max(z.get(v.start_layer, a), z.get(v.end_layer, a)) >= b
-        and 0 < (r := math.hypot(v.x_mm - via.x_mm, v.y_mm - via.y_mm)) <= 3
-    )[:12]
-    # A plated through-hole ground pin also bridges the reference planes.
-    existing = {(v.x_mm, v.y_mm) for v in board.vias}
-    for pad in board.pads:
-        if (pad.x_mm, pad.y_mm) in existing:
-            continue
-        if (
-            pad.plated
-            and pad.drill_mm > 0
-            and (
-                is_ground_like_net(pad.net)
-                or (pad.net in board.nets and board.nets[pad.net].is_ground)
-            )
-        ):
-            r = math.hypot(pad.x_mm - via.x_mm, pad.y_mm - via.y_mm)
-            if 0 < r <= 3:
-                radii.append(r)
-                existing.add((pad.x_mm, pad.y_mm))
-    radii = sorted(radii)[:12]
+    radii = returns.radii(via, a, b)
     lengths = tuple(np.diff(sorted(x for x in z.values() if a <= x <= b)))
     ers = [s.permittivity for s in board.stackup if s.kind == "dielectric" and s.permittivity]
     left, right = a - start, end - b

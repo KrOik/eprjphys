@@ -151,11 +151,16 @@ def test_extension_menu_ids_match_register_fns() -> None:
     expected = {naming.extension_id(d, a) for d, a, _ in naming.EXTENSION_ACTIONS}
     index_js = (ROOT / "jlc-extension" / "dist" / "index.js").read_text("utf-8")
     for menus in manifest["headerMenus"].values():
+        ids: set[str] = set()
+        fns: set[str] = set()
         for menu in menus:
             assert menu["id"].startswith("eprjphys")
-            ids = {item["id"] for item in menu["menuItems"]}
-            fns = {item["registerFn"] for item in menu["menuItems"]}
-            assert ids == fns == expected
+            assert isinstance(menu.get("menuItems"), list) and menu["menuItems"]
+            for item in menu["menuItems"]:
+                assert item["id"].startswith("eprjphys")
+                ids.add(item["id"])
+                fns.add(item["registerFn"])
+        assert ids == fns == expected
     for fn in expected:
         assert re.search(rf"function {fn}\b", index_js), fn
 

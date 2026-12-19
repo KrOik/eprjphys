@@ -52,8 +52,12 @@
       const sp = splits[i];
       const sev = normalizeSeverity(sp.severity_level, sp.severity);
       out.push({
-        id: sp.id || 'sp_' + i + '_' + (sp.net || ''),
+        id: splitTargetId(sp),
         category: 'return_path',
+        kind: sp.kind,
+        kind_label: sp.kind_label,
+        ref_layer: sp.ref_layer,
+        length_mm: sp.length_mm,
         rule: '地平面跨分割',
         severity_level: sev,
         title: sp.title || (sp.net + ' ' + (sp.kind_label || translateSplitKind(sp.kind))),
@@ -118,6 +122,10 @@
   }
 
   function renderPhysicsGuideIntro(overlay) {
+    if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel.standard()) {
+      PhysicsPanel.intro(overlay);
+      return;
+    }
     overlay.innerHTML =
       '<div class="phy-guide-card' + ($('railQuickBar') ? '' : ' section-box') + '">' +
         '<div class="phy-guide-steps"><span>①选电源网络</span> → ' +

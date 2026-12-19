@@ -30,7 +30,8 @@ Surface = Literal["cli", "mcp"]
 
 DOMAINS: Mapping[str, str] = MappingProxyType(
     {
-        "board": "Board file structure check and two-revision physics contrast",
+        "workbench": "Connected EDA panels and private hardware workspaces",
+        "board": "Board structure, local geometry and two-revision physics contrast",
         "chronicle": "Hardware revision store (content-addressed VCS)",
         "engine": "Local engine service, daemon, and MCP channels",
         "gate": "Hardware CI signoff",
@@ -49,7 +50,7 @@ DOMAINS: Mapping[str, str] = MappingProxyType(
 
 # Extension-only domain (GUI panel); not part of the CLI/MCP domain table.
 EXTENSION_ONLY_DOMAINS: Mapping[str, str] = MappingProxyType(
-    {"workbench": "JLC EDA extension main panel"}
+    {}
 )
 
 
@@ -109,15 +110,90 @@ BOARD_STUDIES = (
         (("signal", "channel"),),
         ("eprjphys_signal_channel",),
     ),
-    CommandName("signal", "xtalk", _BOTH, "Scan edge and broadside NEXT/FEXT coupling."),
+    CommandName("signal", "xtalk", _BOTH,
+                "Scan edge and broadside NEXT/FEXT coupling. "
+                "Config: profile, rise_ps, refine, threshold_pct, top_n."),
+    CommandName("signal", "exposure", _BOTH,
+                "Rank interference around clock, switching and explicit source nets. "
+                "Config: sources, radius_mm, profile, rise_ps, source_edges_ps, "
+                "source_swings_mv, source_tones, refine, top_n."),
+    CommandName("signal", "tradeoff", _BOTH,
+                "Batch compare differential sections. Config: pair [P,N], candidates "
+                "[{width_mm,gap_mm}], target_ohm, max_span_mm, solver, top_n. Preview only."),
+    CommandName("board", "hazards", _BOTH,
+                "Inspect pour necks, thin remnants, islands and same-net component bridges. "
+                "Config: width_mm, internal_links [{ref,pins,evidence}], top_n."),
     CommandName(
         "signal", "netlist", _BOTH, "Export Touchstone and passive SPICE as a ZIP archive."
     ),
     CommandName("power", "pdntarget", _BOTH, "Compare each load impedance against a target mask."),
 )
 
+PCB_PROFILE = "pcb-probes"
+PCB_MCP_PATH = f"/mcp/{PCB_PROFILE}"
+PAD_PROBES = (
+    CommandName(
+        "board", "neighborhood", _BOTH,
+        "Inspect parts, pad pairs and local obstacles. Preview or verify moves and target poses.",
+    ),
+    CommandName(
+        "power", "resistance", _BOTH,
+        "Solve DC copper resistance and drop at explicit pads on saved boards.",
+    ),
+)
+
+LIVE_COMMANDS = (
+    CommandName("workbench", "savepoint", _BOTH,
+                "Commit a synchronized revision and CI settings, run gates, compare parent. "
+                "Use after each saved layout change. expected_head is a commit ID or unborn."),
+    CommandName("workbench", "native", _BOTH,
+                "Run host DRC on the selected PCB and return host_drc for gate verdict."),
+    CommandName("workbench", "peers", _BOTH,
+                "List connected PCB panels and separately identify cached boards in this vault.",
+                legacy_mcp=("eprjphys_session_list",)),
+    CommandName("workbench", "current", _BOTH,
+                "Read active project and PCB identity without implicitly exporting or committing.",
+                legacy_mcp=("eprjphys_board_current",)),
+    CommandName("workbench", "mirror", _BOTH,
+                "Synchronize the selected live PCB to its private workspace without committing.",
+                legacy_mcp=("eprjphys_board_sync",)),
+    CommandName("workbench", "directory", _BOTH,
+                "Resolve a synchronized board, its private workspace, revision and lock state.",
+                legacy_mcp=("eprjphys_workspace_status",)),
+    CommandName("workbench", "zoom", _BOTH,
+                "Focus the selected PCB canvas at x_mm, y_mm without editing geometry.",
+                legacy_mcp=("eprjphys_canvas_locate",)),
+    CommandName("workbench", "focus", _BOTH,
+                "Reveal a workspace in the connected EprjPhys panel.",
+                legacy_mcp=("eprjphys_workspace_open",)),
+    CommandName("workbench", "thresholds", _BOTH,
+                "Read saved CI rules or current live panel overrides and limits.",
+                legacy_mcp=("eprjphys_rules_read",)),
+    CommandName("workbench", "activity", _BOTH,
+                "Page through recent physics analysis summaries for the synchronized board.",
+                legacy_mcp=("eprjphys_analysis_history",)),
+    CommandName("remedy", "meander", _BOTH,
+                "Plan uniform-width differential or single-net length-matching meanders."),
+    CommandName("workbench", "equalize", _BOTH,
+                "Apply length-matching meander patches and sync diff/equal-length rules in live EDA."),
+    CommandName("remedy", "anchors", _BOTH,
+                "Plan constrained anchor-to-anchor trunk/branch routes, interval meanders, and optional DSN isolation."),
+    CommandName("workbench", "orchestrate", _BOTH,
+                "Atomically apply locked anchor-span routes and interval meanders in live EDA."),
+    CommandName("gate", "scorecard", _BOTH,
+                "Read CI status by commit, target and optional report ID.",
+                legacy_mcp=("eprjphys_gate_status",)),
+    CommandName("gate", "findings", _BOTH,
+                "Page through archived CI findings including coordinates, stage and severity."),
+    CommandName("gate", "regression", _BOTH,
+                "Compare two CI reports, finding changes and metric differences.",
+                legacy_mcp=("eprjphys_gate_compare",)),
+)
+
 COMMANDS: tuple[CommandName, ...] = (
+    *LIVE_COMMANDS,
     *BOARD_STUDIES,
+    *PAD_PROBES,
     CommandName("power", "zprofile", _BOTH, "Sweep differential PDN impedance and load steps."),
     CommandName("power", "margins", _BOTH, "Check two-sided voltage tolerance budgets."),
     CommandName(
@@ -515,8 +591,8 @@ COMMANDS: tuple[CommandName, ...] = (
     CommandName(
         "xref",
         "slice",
-        _MCP,
-        "Read a slice/path/search from a stored result_ref.",
+        _BOTH,
+        "Read fields, columns or text from a local JSON document or an MCP result_ref.",
         (),
         ("eprjphys_result_read",),
     ),
@@ -551,8 +627,6 @@ COMMANDS: tuple[CommandName, ...] = (
 EXTENSION_ACTIONS: tuple[tuple[str, str, str], ...] = (
     # (domain, action, legacy registerFn)
     ("workbench", "reveal", "openPanel"),
-    ("engine", "vitals", "checkBridge"),
-    ("kit", "about", "about"),
 )
 
 BLOCKLIST: frozenset[str] = frozenset(
@@ -711,6 +785,9 @@ __all__ = [
     "LEGACY_MCP_ALIASES",
     "LEGACY_REMOVAL_VERSION",
     "LOCK_TOOL_ACTIONS",
+    "PAD_PROBES",
+    "PCB_PROFILE",
+    "PCB_MCP_PATH",
     "PREFIX",
     "canonical_mcp_name",
     "extension_id",

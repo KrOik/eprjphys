@@ -8,18 +8,27 @@ from __future__ import annotations
 
 import heapq
 import math
+import threading
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from itertools import combinations
 
 import numpy as np
 import shapely
+from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
 from shapely.geometry import LineString, Point, box
 from shapely.ops import nearest_points, unary_union
 
+from eprjphys.core.performance_mode import current_performance_budget
+
+from .copper_inputs import CopperInputs
 from .frequency_stage import frequency_stage
-from .mesh_25d import _to_polygon_geom
+from .mesh_25d import ViaClearances, _to_polygon_geom
+from .progressive_hooks import check_solver_cancelled
 
 _SEARCH_MM = 6.0
 _MAX_PER_SIDE = 4
@@ -78,22 +87,48 @@ def _route(poly, start, ends, guides):
     if start in pending:
         pending.remove(start)
         paths[start] = (start,)
-    for end in sorted(pending):
-        if poly.covers(LineString([start, end])):
-            paths[end] = (start, end)
-            pending.remove(end)
+    if pending:
+        ordered = sorted(pending)
+        lines = shapely.linestrings([(start, end) for end in ordered])
+        for end, covered in zip(ordered, shapely.covers(poly, lines), strict=True):
+            if covered:
+                paths[end] = (start, end)
+                pending.remove(end)
     if not pending:
         return paths
 
+    # The caller keeps the nearest paths within 2.5 mm of the shortest
+    # and needs one extra path to flag truncation. A straight-line distance
+    # is a lower bound even when a trace bends around a void.
+    lengths = sorted(math.dist(start, end) for end in paths)
+    lower_bound = {end: math.dist(start, end) for end in pending}
+
+    def distance_limit():
+        limit = min(_SEARCH_MM, lengths[0] + 2.5) if lengths else _SEARCH_MM
+        if len(lengths) > _MAX_PER_SIDE:
+            limit = min(limit, lengths[_MAX_PER_SIDE])
+        return limit + 1e-9
+
     def search(vertices):
+        limit = distance_limit()
+        if min(lower_bound[end] for end in pending) > limit:
+            return
         nodes = [start, *sorted(set(vertices).union(pending) - {start})]
         xy = np.asarray(nodes)
+        # Lower bound from each vertex to any outstanding terminal. Keep
+        # dense searches unmodified because their ordered edge cap matters.
+        remaining = None
+        if 12 <= len(nodes) <= 512:
+            remaining = cdist(xy, np.asarray(list(pending))).min(axis=1)
         dist = np.full(len(nodes), np.inf)
         dist[0] = 0
         prev = np.zeros(len(nodes), int)
         queue = [(0.0, 0)]
         while queue and pending:
+            check_solver_cancelled()
             d, i = heapq.heappop(queue)
+            if d > limit:
+                break
             if d > dist[i]:
                 continue
             if nodes[i] in pending:
@@ -104,10 +139,15 @@ def _route(poly, start, ends, guides):
                     chain.append(nodes[j])
                 paths[nodes[i]] = tuple(reversed(chain))
                 pending.remove(nodes[i])
-                if not pending:
+                lengths.append(d)
+                lengths.sort()
+                limit = distance_limit()
+                if not pending or min(lower_bound[end] for end in pending) > limit:
                     break
             trial = d + np.linalg.norm(xy - xy[i], axis=1)
-            idx = np.flatnonzero((trial < dist - 1e-10) & (trial <= _SEARCH_MM))
+            idx = np.flatnonzero((trial < dist - 1e-10) & (trial <= min(limit, _SEARCH_MM)))
+            if remaining is not None:
+                idx = idx[trial[idx] + remaining[idx] <= limit + 1e-9]
             if len(idx) > 128 and len(nodes) > 512:
                 # Bound work on dense exports without relaxing copper containment.
                 idx = np.union1d(
@@ -126,7 +166,7 @@ def _route(poly, start, ends, guides):
     # of a narrow elbow when an unambiguous centerline path is available.
     if guides:
         search(guides)
-    if pending:
+    if pending and min(lower_bound[end] for end in pending) <= distance_limit():
         search([*guides, *_reflex(poly)])
     return paths
 
@@ -160,12 +200,19 @@ class MountingIndex:
 
     def __init__(self, board, z_mm):
         self.z = z_mm
+        self.inputs = CopperInputs.current(board)
         self.traces = defaultdict(list)
         self.pours = defaultdict(list)
         self.vias = defaultdict(list)
         self.pads = defaultdict(list)
         self._copper = {}
+        self._via_points = {}
         self._landings = {}
+        self._landing_trees = {}
+        self._rings = {}
+        self._pending = {}
+        self._disks = {}
+        self._boundaries = {}
         self.clearance = getattr(board.design_rules, "min_clearance_mm", None) or 0.1
         for v in board.vias:
             if v.start_layer not in self.z or v.end_layer not in self.z:
@@ -185,26 +232,29 @@ class MountingIndex:
     def _layer(self, net, layer):
         key = net, layer
         if key not in self._copper:
-            pours = [_to_polygon_geom(p) for p in self.pours[key]]
-            foreign = (
-                [
-                    Point(v.x_mm, v.y_mm).buffer(max(v.drill_mm, v.pad_mm) / 2 + self.clearance, 8)
-                    for v in self.vias[layer]
-                    if v.net != net
-                ]
-                if pours
+            pours = [
+                self.inputs.polygon(p, _to_polygon_geom) if self.inputs else _to_polygon_geom(p)
+                for p in self.pours[key]
+            ]
+            plane = unary_union(pours)
+            if pours:
+                if layer not in self._via_points:
+                    self._via_points[layer] = ViaClearances(self.vias[layer], self.clearance)
+                plane = self._via_points[layer].subtract(plane, net, quad_segs=8)
+            traces = self.traces[key]
+            lines = shapely.linestrings([(t.start_mm, t.end_mm) for t in traces]) if traces else []
+            strips = (
+                shapely.buffer(lines, [t.width_mm / 2 for t in traces], quad_segs=6)
+                if traces
                 else []
             )
-            plane = unary_union(pours)
-            if foreign:
-                plane = plane.difference(unary_union(foreign))
-            traces = self.traces[key]
-            lines = [LineString([t.start_mm, t.end_mm]) for t in traces]
-            strips = [line.buffer(t.width_mm / 2, 6) for line, t in zip(lines, traces, strict=True)]
             pads = [_land(p) for p in self.pads[key]]
+            strips = unary_union(strips)
+            shapely.prepare(plane)
+            shapely.prepare(strips)
             self._copper[key] = (
                 plane,
-                unary_union(strips),
+                strips,
                 shapely.STRtree(lines),
                 unary_union(pads),
             )
@@ -219,18 +269,25 @@ class MountingIndex:
         for via in self.vias[layer]:
             if via.net != net or via.drill_mm <= 0:
                 continue
+            check_solver_cancelled()
             lo, hi = sorted((self.z[via.start_layer], self.z[via.end_layer]))
-            point = Point(via.x_mm, via.y_mm)
             if via.pad_mm <= via.drill_mm:
                 continue
-            annulus = point.buffer(via.pad_mm / 2).difference(point.buffer(via.drill_mm / 2))
+            if id(via) not in self._rings:
+                point = Point(via.x_mm, via.y_mm)
+                self._rings[id(via)] = point.buffer(via.pad_mm / 2).difference(
+                    point.buffer(via.drill_mm / 2)
+                )
+            annulus = self._rings[id(via)]
             for target in layers:
                 if target == layer or not lo <= self.z[target] <= hi:
                     continue
                 plane, traces, _, _ = self._layer(net, target)
                 # Real exports often remove the drill disk from a copper fill.
                 # An overlap with the annulus counts, a tangent does not.
-                if plane.intersects(annulus) and plane.intersection(annulus).area > 1e-10:
+                if (plane.covers(annulus) and annulus.area > 1e-10) or (
+                    plane.intersects(annulus) and plane.intersection(annulus).area > 1e-10
+                ):
                     kind = "pour"
                 elif traces.intersects(annulus) and traces.intersection(annulus).area > 1e-10:
                     kind = "trace"
@@ -241,17 +298,85 @@ class MountingIndex:
                 if xy not in candidates or depth < candidates[xy][0]:
                     candidates[xy] = depth, target, via, kind
                 break
+        if len(candidates) >= 64:
+            coords = list(candidates)
+            self._landing_trees[key] = (cKDTree(coords), coords)
         self._landings[key] = candidates
         return candidates
+
+    def _window(self, pad, pool=None):
+        start = pad.x_mm, pad.y_mm
+        landings = self._contacts(pad.net, pad.layer)
+        coords = landings
+        spatial = self._landing_trees.get((pad.net, pad.layer))
+        if spatial:
+            lookup, all_xy = spatial
+            # Keep board order for ties. The enlarged box is only a broad phase.
+            coords = (
+                all_xy[i]
+                for i in sorted(lookup.query_ball_point(start, _SEARCH_MM + 1e-7, p=np.inf))
+            )
+        nearby = {xy: landings[xy] for xy in coords if math.dist(start, xy) <= _SEARCH_MM}
+        if not nearby:
+            return landings, nearby, None
+        plane, strips, tree, pads = self._layer(pad.net, pad.layer)
+        x, y = start
+        r = _SEARCH_MM + 0.01
+        bounds = box(x - r, y - r, x + r, y + r)
+        disks = []
+        # Adjacent decaps share many of the same terminals. Keep exactly the
+        # same disk and union order, including coincident vias of different sizes.
+        for xy, (_, _, v, _) in nearby.items():
+            disk_key = xy, v.pad_mm
+            if disk_key not in self._disks:
+                self._disks[disk_key] = Point(xy).buffer(v.pad_mm / 2, 8)
+            disks.append(self._disks[disk_key])
+        # Only immutable operands cross threads. Each worker prepares and
+        # queries its own clipped polygon, never the shared plane index.
+        args = (start, bounds, (plane, strips, pads), disks, tree, list(nearby))
+        local = (
+            self._paths(*args)
+            if pool is None
+            else pool.submit(copy_context().run, self._paths, *args)
+        )
+        return landings, nearby, local
+
+    def _paths(self, start, bounds, copper_layers, disks, tree, coords):
+        check_solver_cancelled()
+        part = self._island(start, bounds, copper_layers, disks)
+        if part is None:
+            return {}
+        shapely.prepare(part)
+        ends = [coords[i] for i in np.flatnonzero(shapely.covers(part, shapely.points(coords)))]
+        if not ends:
+            return {}
+        points = shapely.get_coordinates(tree.geometries[tree.query(bounds)])
+        guides = {
+            tuple(pt)
+            for pt in points[shapely.covers(part, shapely.points(points))].tolist()
+            if math.dist(pt, start) < _SEARCH_MM + 0.01
+        }
+        return _route(part, start, ends, guides)
+
+    @staticmethod
+    def _island(start, bounds, copper_layers, disks):
+        shapes = [g.intersection(bounds) for g in copper_layers if not g.is_empty]
+        shapes.extend(disks)
+        copper = unary_union(shapes)
+        pieces = shapely.get_parts(copper)
+        for i in np.flatnonzero(shapely.covers(pieces, Point(start))):
+            if pieces[i].geom_type == "Polygon":
+                return shapely.geometry.polygon.orient(pieces[i])
+        return None
 
     def fanouts(self, pad):
         if pad.layer not in self.z:
             return [], "unsupported_pad_layer"
         start = pad.x_mm, pad.y_mm
-        landings = self._contacts(pad.net, pad.layer)
-        nearby = {
-            xy: record for xy, record in landings.items() if math.dist(start, xy) <= _SEARCH_MM
-        }
+        ready = self._pending.pop(id(pad), None)
+        landings, nearby, paths = ready or self._window(pad)
+        if ready and paths is not None:
+            paths = paths.result()
         key = pad.net, pad.layer
         missing_routing = not self.pours[key] and not self.traces[key]
         if not nearby:
@@ -275,32 +400,7 @@ class MountingIndex:
                     "missing_routing_estimate",
                 )
             ], "remote_estimate"
-        plane, strips, tree, pads = self._layer(pad.net, pad.layer)
-        x, y = start
-        r = _SEARCH_MM + 0.01
-        bounds = box(x - r, y - r, x + r, y + r)
-        shapes = [g.intersection(bounds) for g in (plane, strips, pads) if not g.is_empty]
-        shapes.extend(Point(xy).buffer(v.pad_mm / 2, 8) for xy, (_, _, v, _) in nearby.items())
-        copper = unary_union(shapes)
-        part = next(
-            (
-                p
-                for p in shapely.get_parts(copper)
-                if p.geom_type == "Polygon" and p.covers(Point(start))
-            ),
-            None,
-        )
-        paths = {}
-        if part is not None:
-            part = shapely.geometry.polygon.orient(part)
-            ends = [xy for xy in nearby if part.covers(Point(xy))]
-            guides = {
-                pt
-                for j in tree.query(bounds)
-                for pt in tree.geometries[j].coords
-                if math.dist(pt, start) < r and part.covers(Point(pt))
-            }
-            paths = _route(part, start, ends, guides)
+        plane, strips, tree, _ = self._layer(pad.net, pad.layer)
         fallback = not paths and missing_routing
         if fallback:
             # Legacy abstract coupons may omit all pad-layer routing. Only
@@ -318,7 +418,9 @@ class MountingIndex:
             for a, b in zip(points, points[1:], strict=False):
                 mid = Point((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
                 if plane.covers(mid):
-                    width = max(0.1, min(1.5, 2 * plane.boundary.distance(mid)))
+                    if key not in self._boundaries:
+                        self._boundaries[key] = plane.boundary
+                    width = max(0.1, min(1.5, 2 * self._boundaries[key].distance(mid)))
                     kinds.add("pour")
                 elif strips.covers(mid):
                     j = tree.nearest(mid)
@@ -342,9 +444,7 @@ class MountingIndex:
         if pad.layer not in self.z:
             return None
         plane, strips, _, pads = self._layer(pad.net, pad.layer)
-        targets = [plane] + ([strips] if allow_traces else [])
-        target = unary_union([g for g in targets if not g.is_empty])
-        if target.is_empty:
+        if plane.is_empty and (not allow_traces or strips.is_empty):
             if (
                 allow_traces
                 and not self.pours[pad.net, pad.layer]
@@ -353,18 +453,20 @@ class MountingIndex:
                 return (pad.layer, pad.x_mm, pad.y_mm)
             return None
         x, y = pad.x_mm, pad.y_mm
+        pt = Point(x, y)
+        if plane.covers(pt) or (allow_traces and strips.covers(pt)):
+            return (pad.layer, x, y)
         r = _SEARCH_MM + 0.01
         bounds = box(x - r, y - r, x + r, y + r)
-        copper = unary_union(
-            [g.intersection(bounds) for g in (plane, strips, pads) if not g.is_empty]
-        )
-        pt = Point(x, y)
+        local = [g.intersection(bounds) for g in (plane, strips, pads)]
+        copper = unary_union(local)
         part = next(
             (p for p in shapely.get_parts(copper) if p.geom_type == "Polygon" and p.covers(pt)),
             None,
         )
         if part is None:
             return None
+        target = unary_union(local[:2]) if allow_traces else local[0]
         hit = target.intersection(part)
         if hit.is_empty:
             return None
@@ -503,7 +605,162 @@ def extract_mounting(index, power, ground):
     )
 
 
-def extract_mountings(board, z, pairs):
+_active_mountings = ContextVar("active_mountings", default=None)
+
+
+class MountingCache:
+    """Share physical paths for one immutable board, never electrical bias or DNP values."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._board = self._layers = self._index = None
+        self._paths = {}
+        self.inputs = CopperInputs()
+
+    @contextmanager
+    def scope(self, board):
+        token = _active_mountings.set((board, self))
+        try:
+            with self.inputs.scope(board):
+                yield
+        finally:
+            _active_mountings.reset(token)
+
+    def resolve(self, board, z, pairs, progress):
+        # A target-impedance sweep and a full return scan often overlap
+        # without selecting the same set of capacitors. Reuse only paths
+        # on the same immutable board and physical layer stack.
+        layers = tuple(z.items())
+        keys = [(id(p), id(g)) for p, g in pairs]
+        while not self._lock.acquire(timeout=0.05):
+            check_solver_cancelled()
+        try:
+            check_solver_cancelled()
+            if board is not self._board or layers != self._layers:
+                self._index = None
+                self._board, self._layers = board, layers
+                self._paths.clear()
+            missing = {
+                key: pair for key, pair in zip(keys, pairs, strict=True) if key not in self._paths
+            }
+            if missing:
+
+                def report(done, total):
+                    progress(len(keys) - total + done, len(keys))
+
+                index = self._index or MountingIndex(board, z)
+                # Only the owner under the cancellable lock may extend the index.
+                # Failed or cancelled preparations never leave pending windows.
+                self._index = None
+                results = _extract_mountings(
+                    board, z, list(missing.values()), report if progress else None, index=index
+                )
+                check_solver_cancelled()
+                index._pending.clear()
+                self._index = index
+                self._paths.update(zip(missing, results, strict=True))
+            elif progress and pairs:
+                progress(len(pairs), len(pairs))
+            return [self._paths[key] for key in keys]
+        finally:
+            self._lock.release()
+
+
+def extract_mountings(board, z, pairs, *, progress=None):
+    active = _active_mountings.get()
+    if active and active[0] is board:
+        return active[1].resolve(board, z, pairs, progress)
+    return _extract_mountings(board, z, pairs, progress)
+
+
+def _extract_mountings(board, z, pairs, progress, *, index=None):
     with frequency_stage("decap_mounting", len(pairs)):
-        index = MountingIndex(board, z)
-        return [extract_mounting(index, p, g) for p, g in pairs]
+        index = index or MountingIndex(board, z)
+        result = []
+
+        def solve(pair):
+            check_solver_cancelled()
+            result.append(extract_mounting(index, *pair))
+            if progress:
+                progress(len(result), len(pairs))
+
+        budget = current_performance_budget()
+        if (
+            not budget
+            or budget.cpu_threads < 2
+            or len(pairs) < 24
+            or min(budget.memory_limit_mb, budget.available_ram_mb) < 1800
+        ):
+            for pair in pairs:
+                solve(pair)
+            return result
+
+        workers = min(4, budget.cpu_threads)
+        groups = defaultdict(dict)
+        for pair in pairs:
+            for pad in pair:
+                if pad.layer in z:
+                    groups[pad.net][pad.layer] = None
+
+        def prepare(net, layers):
+            # Each net owns its prepared copper for the entire setup pass.
+            for layer in layers:
+                check_solver_cancelled()
+                index._contacts(net, layer)
+                index._layer(net, layer)
+
+        def build_layer(key):
+            check_solver_cancelled()
+            index._layer(*key)
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for layer in z:
+                if layer not in index._via_points:
+                    index._via_points[layer] = ViaClearances(index.vias[layer], index.clearance)
+            # Large reference nets dominate preparation. Build their distinct
+            # layers concurrently before any thread queries prepared copper.
+            heavy = {}
+            for net, layers in groups.items():
+                if sum(v.net == net for v in index.vias[next(iter(layers))]) >= 128:
+                    keys = [
+                        (net, layer)
+                        for layer in z
+                        if (net, layer) not in index._copper
+                        and (index.pours[net, layer] or index.traces[net, layer])
+                    ]
+                    if keys:
+                        heavy[net] = keys
+            # Start the most expensive layer unions first. Unrelated networks
+            # may prepare contacts while the final layer finishes.
+            layer_jobs = []
+            for keys in heavy.values():
+                keys.sort(
+                    key=lambda key: sum(
+                        len(p.exterior_mm) + sum(map(len, p.holes_mm)) for p in index.pours[key]
+                    ),
+                    reverse=True,
+                )
+                layer_jobs.extend(pool.submit(copy_context().run, build_layer, key) for key in keys)
+            builds = [
+                pool.submit(copy_context().run, prepare, n, layers)
+                for n, layers in groups.items()
+                if n not in heavy
+            ]
+            for future in layer_jobs:
+                future.result()
+            builds.extend(pool.submit(copy_context().run, prepare, n, groups[n]) for n in heavy)
+            for future in builds:
+                future.result()
+
+            # Bound speculative work and memory, then solve and publish in
+            # board order. The next windows overlap the current path search.
+            ahead = 0
+            for i, pair in enumerate(pairs):
+                while ahead < min(len(pairs), i + workers * 2):
+                    check_solver_cancelled()
+                    for pad in pairs[ahead]:
+                        if pad.layer in z and id(pad) not in index._pending:
+                            index._pending[id(pad)] = index._window(pad, pool)
+                    ahead += 1
+                solve(pair)
+        return result

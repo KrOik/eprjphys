@@ -173,10 +173,24 @@ def resolve_precheck(
     )
 
 
+def dc_grid(ir: Any) -> dict[str, Any]:
+    """Record physical sampling positions without retaining a voltage map."""
+    dx = float(ir.dx_mm)
+    dy = float(getattr(ir, "dy_mm", dx))
+    out: dict[str, Any] = {"dx_mm": dx, "dy_mm": dy}
+    x = getattr(ir, "x_coords_mm", None)
+    y = getattr(ir, "y_coords_mm", None)
+    if x is not None and y is not None and len(x) and len(y):
+        out["grid_lower_mm"] = [float(x[0]) - dx / 2, float(y[0]) - dy / 2]
+    return out
+
+
 def dc_reference(ir: Any) -> dict[str, Any]:
     """Capture scalars only, before temperature feedback changes the conductance."""
     i = float(ir.total_current_a)
-    out = {"total_current_a": i, "dx_mm": float(ir.dx_mm)}
+    out = {"total_current_a": i, **dc_grid(ir)}
+    if getattr(ir, "active_cell_count", None) is not None:
+        out["active_cells"] = int(ir.active_cell_count)
     if ir.skipped_sinks:
         return {**out, "status": "incomplete_loads"}
     if ir.balance is None or not ir.balance.passed:

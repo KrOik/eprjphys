@@ -246,6 +246,7 @@ class _DocumentContext:
     doc_type: str
     doc_uuid: str
     has_ticket_head: bool
+    title: str = ""
     live_ids: set[str] = field(default_factory=set)
     seen_ticket_id_pairs: set[tuple[Any, str]] = field(default_factory=set)
     nets: set[str] = field(default_factory=set)
@@ -799,6 +800,12 @@ def _audit_record_stream(
                 current_doc.pad_nets[rec_id_str] = (line_no, comp_id, pad_net)
             continue
 
+        if rec_type_str == "META":
+            if is_tombstone:
+                current_doc.title = ""
+            elif isinstance(body, dict) and "title" in body:
+                current_doc.title = str(body.get("title") or "").strip()
+
         if rec_type_str == "ATTR" and rec_id_str:
             if is_tombstone:
                 current_doc.attrs.pop(rec_id_str, None)
@@ -849,8 +856,11 @@ def _audit_record_stream(
 def _validate_cross_document_links(collector: _AuditCollector) -> None:
     """Run second-pass cross-document, PAD_NET, ATTR.parentId, and embedded ref checks."""
     # Build global live-ID set across all documents for cross-doc ATTR.parentId support.
+    footprint_titles = set()
     for doc in collector.documents:
         collector.all_live_ids.update(doc.live_ids)
+        if doc.doc_type == "FOOTPRINT" and doc.doc_uuid and doc.title:
+            footprint_titles.add(doc.title)
 
     # 1. `.eprj3` / `.ecfg` / `.evar` -> `.esch2` SCH_PAGE UUID mapping.
     for file_rel, line_no, page_uuid in collector.declared_sch_pages:
@@ -961,6 +971,21 @@ def _validate_cross_document_links(collector: _AuditCollector) -> None:
             ):
                 ref_kind = key_str.upper()
                 ref_uuid = val.strip()
+                # A library document may label itself with META.title (even when
+                # META follows ATTR). A component's actual reference still needs an ID.
+                if (
+                    not parent_id and ref_kind in {"SYMBOL", "FOOTPRINT"}
+                    and doc.doc_type == ref_kind and ref_uuid == doc.title
+                ):
+                    continue
+                # SYMBOL library templates can also declare their default footprint
+                # by name. Accept only an embedded footprint title, never an arbitrary
+                # label, PCB component reference, or device UUID.
+                if (
+                    not parent_id and doc.doc_type == "SYMBOL" and ref_kind == "FOOTPRINT"
+                    and ref_uuid in footprint_titles
+                ):
+                    continue
                 known_set = collector.embedded_uuids.get(ref_kind, set())
                 if (
                     ref_uuid not in known_set
@@ -1083,7 +1108,9 @@ def audit_jlc_project_format(path: Path) -> FormatAuditResult:
                 _audit_record_stream(_iter_file_lines(file_path), rel, collector)
     elif target.suffix.lower() in _ZIP_CONTAINER_SUFFIXES or zipfile.is_zipfile(target):
         try:
-            with zipfile.ZipFile(target, "r") as zf:
+            from eprjphys.core.vault_crypto import board_zip_source
+
+            with zipfile.ZipFile(board_zip_source(target), "r") as zf:
                 infos = [info for info in zf.infolist() if not info.is_dir()]
                 for info in infos:
                     _validate_zip_member(info.filename)

@@ -11,6 +11,7 @@ import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from contextvars import copy_context
 from time import perf_counter
 from typing import Any
 
@@ -22,6 +23,7 @@ from eprjphys.core.observability import get_active_timing_collector
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.telemetry import bucket_count, get_telemetry_tracker
 from eprjphys.solvers.field_operator import RebuildRequiredError, _solve_local
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 
 _PARDISO_LOCK = threading.Lock()
 _METHODS = {"auto", "spsolve", "splu", "pardiso", "pyamg", "pcg"}
@@ -790,6 +792,7 @@ class _BuiltinSchurStencilHierarchy:
         def solve_chunk(indices):
             iters, residual = 0, 0.0
             for i in indices:
+                check_solver_cancelled()
                 guess = x0[:, i] if x0 is not None else None
                 sol, count, err = self._solve_one_exact(matrix, rhs[:, i], guess, limit, rtol)
                 result[:, i] = sol
@@ -800,7 +803,9 @@ class _BuiltinSchurStencilHierarchy:
         if workers == 1:
             return result, *solve_chunk(range(width))
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="spd") as pool:
-            stats = list(pool.map(solve_chunk, np.array_split(np.arange(width), workers)))
+            chunks = np.array_split(np.arange(width), workers)
+            futures = [pool.submit(copy_context().run, solve_chunk, c) for c in chunks]
+            stats = [f.result() for f in futures]
         return result, max(i for i, _ in stats), max(r for _, r in stats)
 
     def full_matvec(self, r: np.ndarray) -> np.ndarray:
@@ -1047,6 +1052,7 @@ def _solve_blocks(solve: Callable, rhs: np.ndarray, block_size: int) -> np.ndarr
     result[:, :block_size] = first
     del first
     for start in range(block_size, rhs.shape[1], block_size):
+        check_solver_cancelled()
         block = slice(start, start + block_size)
         result[:, block] = solve(np.asfortranarray(rhs[:, block]))
     return result
@@ -1058,7 +1064,10 @@ def _pcg(matrix, rhs, preconditioner, x0, limit, rtol):
     def step(_):
         nonlocal count
         count += 1
+        if (count & 7) == 0:
+            check_solver_cancelled()
 
+    check_solver_cancelled()
     sol, info = cg(
         matrix, rhs, M=preconditioner, x0=x0, rtol=rtol, atol=0.0, maxiter=limit, callback=step
     )
@@ -1078,6 +1087,7 @@ def _pcg_columns(matrix, rhs, preconditioner, x0, limit, rtol, workers):
     def solve_chunk(indices):
         iters, residual = 0, 0.0
         for i in indices:
+            check_solver_cancelled()
             guess = x0[:, i] if x0 is not None else None
             sol, count, err = _pcg(matrix, rhs[:, i], preconditioner, guess, limit, rtol)
             result[:, i] = sol
@@ -1088,7 +1098,9 @@ def _pcg_columns(matrix, rhs, preconditioner, x0, limit, rtol, workers):
     if workers == 1:
         return result, *solve_chunk(range(width))
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="spd") as pool:
-        stats = list(pool.map(solve_chunk, np.array_split(np.arange(width), workers)))
+        chunks = np.array_split(np.arange(width), workers)
+        futures = [pool.submit(copy_context().run, solve_chunk, c) for c in chunks]
+        stats = [f.result() for f in futures]
     return result, max(i for i, _ in stats), max(r for _, r in stats)
 
 

@@ -16,10 +16,20 @@
   background: rgba(0, 0, 0, 0.62);
 }
 .jlc-rules-backdrop.open { display: flex; }
+.jlc-rules-backdrop.rules-maximized,
+.jlc-rules-backdrop:has(.jlc-rules-dialog.maximized) {
+  padding: 0;
+}
 
 .jlc-rules-dialog {
-  width: min(960px, 96vw);
-  height: min(610px, 90vh);
+  width: min(860px, 86vw);
+  height: min(580px, 82vh);
+  min-width: min(640px, 94vw);
+  min-height: min(420px, 82vh);
+  max-width: 98vw;
+  max-height: 96vh;
+  position: relative;
+  resize: both;
   display: flex;
   flex-direction: column;
   background: var(--bg-dialog);
@@ -33,6 +43,36 @@
   transition: none;
   isolation: isolate;
   contain: layout paint;
+}
+.jlc-rules-dialog.maximized {
+  width: 100vw !important;
+  height: 100vh !important;
+  max-width: 100vw !important;
+  max-height: 100vh !important;
+  border-radius: 0;
+  border: none;
+}
+.jlc-rules-dialog.maximized .jlc-rules-resize-handle {
+  display: none;
+}
+.jlc-rules-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.jlc-rules-resize-handle {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  z-index: 10;
+  background: linear-gradient(135deg, transparent 50%, var(--border-control-hi) 50%, var(--border-control-hi) 62%, transparent 62%, transparent 74%, var(--border-control-hi) 74%, var(--border-control-hi) 86%, transparent 86%);
+  opacity: 0.7;
+}
+.jlc-rules-resize-handle:hover {
+  opacity: 1;
 }
 
 .jlc-rules-head {
@@ -91,6 +131,8 @@
   width: 216px;
   flex-shrink: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   padding: var(--sp-2) var(--sp-2);
   border-right: 1px solid var(--border-seam);
   background: var(--bg-recessed);

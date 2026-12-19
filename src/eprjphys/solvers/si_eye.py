@@ -83,6 +83,8 @@ def _statistical_gap(cursor, interference, tail):
 
 def _erode(gap, radius):
     """Minimum of a piecewise-linear contour within a fractional phase radius."""
+    if not radius:
+        return gap
     x = np.arange(gap.shape[-1])
     r = min(radius * _SAMPLES, _SAMPLES / 2)
     whole = int(r)
@@ -145,7 +147,13 @@ def _optimize(taps, main, peak, span, boost, profile, radius, count):
             tap = np.clip(post[_CENTERS], -limits, limits)
             coeff.append(tap)
             candidates += abs(post) - abs(post - tap[:, None])
-        robust = _erode(candidates * profile.swing_mv, radius)
+        if depth:
+            robust = _erode(candidates * profile.swing_mv, radius)
+        else:
+            # All sampling centers have the identical unequalized contour.
+            robust = np.broadcast_to(
+                _erode(gap[None, :] * profile.swing_mv, radius), candidates.shape
+            )
         height, width = _openings(robust, _CENTERS, profile.min_eye_mv)
         # Never trade a passing mask for a larger vertical opening. A weak
         # height regularizer resolves near-identical interpolated widths:
@@ -155,27 +163,22 @@ def _optimize(taps, main, peak, span, boost, profile, radius, count):
         )
         passes = (height >= profile.min_eye_mv) & (width >= profile.min_eye_ui)
         objective = margin + 0.001 * np.minimum(height / profile.swing_mv, 2.0)
-        for i, center in enumerate(_CENTERS):
-            score = (
-                bool(passes[i]),
-                float(objective[i]),
-                float(height[i]),
-                float(width[i]),
-                -boost,
-                -depth,
-                -abs(int(center) - 96),
+        # Stable lexicographic maximum with the same first-center tie break.
+        i = np.lexsort((abs(_CENTERS - 96), -width, -height, -objective, ~passes))[0]
+        center = int(_CENTERS[i])
+        score = (
+            bool(passes[i]),
+            float(objective[i]),
+            float(height[i]),
+            float(width[i]),
+            -boost,
+            -depth,
+            -abs(center - 96),
+        )
+        if best is None or score > best.score:
+            best = _Candidate(
+                boost, center, np.array([v[i] for v in coeff]), score, taps, main, peak, span
             )
-            if best is None or score > best.score:
-                best = _Candidate(
-                    boost,
-                    int(center),
-                    np.array([v[i] for v in coeff]),
-                    score,
-                    taps,
-                    main,
-                    peak,
-                    span,
-                )
     return best
 
 

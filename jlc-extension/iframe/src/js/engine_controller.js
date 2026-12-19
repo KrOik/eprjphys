@@ -31,6 +31,23 @@
     function text(id, value) {
       $(id).textContent = value;
     }
+    const requests = new Set();
+    let activityTimer = null;
+    function trackRequest(label, performanceMode) {
+      const task = { label, performanceMode, started: Date.now() };
+      requests.add(task);
+      if (!activityTimer) activityTimer = setInterval(() => syncComputeHud(), 1000);
+      observeTask();
+      return () => {
+        requests.delete(task);
+        if (!requests.size) {
+          clearInterval(activityTimer);
+          activityTimer = null;
+        }
+        syncComputeHud();
+        if (current && !probe) schedule(300);
+      };
+    }
     function syncComputeHud(activePhase, jobsObj) {
       const hud = $('edsComputeHud');
       const sep = $('edsComputeHudSep');
@@ -38,29 +55,39 @@
       const p = activePhase || phase;
       const j = jobsObj || (current && current.jobs) || {};
       const busyClient = typeof state !== 'undefined' && state && Number(state.activeBusyTasks) > 0;
-      const perfActive = typeof state !== 'undefined' && state && Number(state.activePerfModeTasks) > 0;
+      const pending = [...requests];
+      const perfActive = pending.some(task => task.performanceMode) ||
+        (typeof state !== 'undefined' && state && Number(state.activePerfModeTasks) > 0);
       const progressive = typeof ProgressiveRunner !== 'undefined' && ProgressiveRunner.getActiveHudSummary();
-      const isComputing = progressive || p === 'BUSY' || busyClient || perfActive;
+      const isComputing = requests.size || progressive || p === 'BUSY' || busyClient || perfActive;
+      hud.classList?.toggle('is-computing', Boolean(isComputing));
+      const pill = $('connPill');
+      if (pill && pill.dataset) {
+        if (isComputing && (phase === 'READY' || phase === 'BUSY')) {
+          if (!pill.dataset.restLabel) pill.dataset.restLabel = pill.textContent;
+          pill.textContent = '处理中';
+          pill.classList.toggle('is-busy', true);
+        } else if (pill.dataset.restLabel) {
+          pill.textContent = pill.dataset.restLabel;
+          delete pill.dataset.restLabel;
+          pill.classList.toggle('is-busy', false);
+        }
+      }
       if (!isComputing) {
         hud.style.display = 'none';
         if (sep) sep.style.display = 'none';
         return;
       }
-      const runningItem = Array.isArray(j.items)
-        ? j.items.find((it) => it && (it.state === 'RUNNING' || !it.position))
-        : null;
-      let label;
-      if (progressive) {
-        label = (perfActive ? '性能模式 · ' : '') + '正在计算 (' + progressive.text + ')';
-      } else if (perfActive) {
-        label = runningItem && runningItem.label
-          ? ('性能模式 · 正在计算 · ' + runningItem.label)
-          : '性能模式 · 正在计算…';
-      } else {
-        label = runningItem && runningItem.label
-          ? ('正在计算 · ' + runningItem.label)
-          : ((j.running || 0) > 0 ? ('正在计算 · ' + j.running + ' 项任务') : '正在求解…');
-      }
+      const local = [...(progressive?.details || []),
+        ...pending.map(t => t.label + ' · 已用 ' + Math.floor((Date.now() - t.started) / 1000) + 's')];
+      const items = Array.isArray(j.items) ? j.items : [];
+      const counts = j.running || j.queued
+        ? (j.running || 0) + ' 运行 / ' + (j.queued || 0) + ' 等待'
+        : local.length > 1 ? local.length + ' 项处理中' : '';
+      const title = local.at(-1) || progressive?.text || items[0]?.label || '正在计算…';
+      const label = [perfActive && '性能模式', counts, title].filter(Boolean).join(' · ');
+      hud.title = [...local, ...items.map(item => (item.position ? '排队 ' + item.position : '运行中') +
+        ' · ' + item.label + ' · ' + item.elapsed_s + 's')].join('\n');
       const txtEl = $('edsComputeHudText');
       if (txtEl) txtEl.textContent = label;
       hud.style.display = 'inline-flex';
@@ -177,10 +204,30 @@
       }
     }
 
+    function closeDrawer() {
+      dismissed = true;
+      if (!drawer) return;
+      try {
+        if (typeof drawer.close === 'function' && drawer.open) {
+          drawer.close();
+        }
+      } catch (_e) {
+        // Fallback below handles WebViews where dialog.close() throws or no-ops
+      }
+      // The stylesheet hides the drawer without [open]. A queued close event
+      // can arrive after a subsequent showModal(), so never hide it inline.
+      drawer.removeAttribute('open');
+    }
+
     function open() {
       closeOverlayBackdrops();
       if (current && !probe) schedule(150);
-      if (!drawer.open) drawer.showModal();
+      if (drawer) {
+        if (!drawer.open) {
+          if (typeof drawer.showModal === 'function') drawer.showModal();
+          else drawer.setAttribute('open', '');
+        }
+      }
       if (current) {
         fetchAndRenderJobs();
         bridgeRequest('/status', 'GET', null, { timeoutMs: 2000 })
@@ -241,6 +288,7 @@
       else if (ready && typeof updateServerCacheInfo === 'function') updateServerCacheInfo(d);
       const pillEl = $('connPill');
       if (pillEl) {
+        if (pillEl.dataset) delete pillEl.dataset.restLabel;
         const showPillBars = phase === 'PROBING' || phase === 'STARTING';
         pillEl.classList.toggle('is-busy', isBusy);
         pillEl.classList.toggle('warn', ready && isRemote);
@@ -544,9 +592,26 @@
       drawer.onclose = () => {
         dismissed = true;
       };
+      drawer.addEventListener('cancel', (ev) => {
+        ev.preventDefault();
+        closeDrawer();
+      });
+      drawer.addEventListener('click', (ev) => {
+        if (ev.target === drawer) closeDrawer();
+      });
       const closeDrawerIfOpen = () => {
-        if (drawer.open) drawer.close();
+        if (drawer && (drawer.open || drawer.hasAttribute('open'))) closeDrawer();
       };
+      for (const closeBtnId of ['engineClose', 'engineLater']) {
+        const closeBtn = $(closeBtnId);
+        if (closeBtn) {
+          closeBtn.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            closeDrawer();
+          });
+        }
+      }
       for (const triggerId of ['btnOpenSettings', 'ctxProjectBtn', 'btnRailRules']) {
         const triggerEl = $(triggerId);
         if (triggerEl) triggerEl.addEventListener('click', closeDrawerIfOpen, true);
@@ -582,8 +647,6 @@
           const ok = await copyTextToClipboard(SERVE_START_CMD);
           text('engineHint', ok ? '已复制启动命令' : SERVE_START_CMD);
         },
-        Close: () => drawer.close(),
-        Later: () => drawer.close(),
         Wake: () => launch('start'),
         Retry: retryNow,
         Restart: () => stopEngine(true),
@@ -630,6 +693,7 @@
       retryNow,
       open,
       observeTask,
+      trackRequest,
       syncComputeHud,
       get phase() {
         return phase;

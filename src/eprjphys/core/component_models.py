@@ -1,7 +1,9 @@
 """Portable part libraries. Default MLCC curves are estimates, not vendor limits."""
 
-from dataclasses import asdict, dataclass, field
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import yaml
@@ -42,6 +44,15 @@ class CapacitorModelSpec:
     hours: float = 1
     kappa_rated: float = 1
     spice: str | None = None
+    part: str | None = None
+
+    @classmethod
+    def from_dict(cls, raw: "CapacitorModelSpec | Mapping[str, Any]") -> "CapacitorModelSpec":
+        if isinstance(raw, cls):
+            return raw
+        if not isinstance(raw, Mapping):
+            raise TypeError(f"Expected CapacitorModelSpec or mapping, got {type(raw).__name__}")
+        return cls(**normalize_capacitor_model_dict(raw))
 
     def derate(self, voltage_v: float, temperature_c: float = 25) -> dict:
         key = self.dielectric.upper().replace("NP0", "C0G")
@@ -96,6 +107,80 @@ class CapacitorModelSpec:
         )
 
 
+_CAP_SPEC_FIELDS: frozenset[str] = frozenset(f.name for f in fields(CapacitorModelSpec))
+_CAP_NON_NULL_DEFAULTS: frozenset[str] = frozenset(
+    {
+        "dielectric",
+        "tolerance",
+        "esr_ohm",
+        "esl_h",
+        "bias_curve",
+        "temperature_curve",
+        "hours",
+        "kappa_rated",
+    }
+)
+
+
+def normalize_capacitor_model_dict(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalize a capacitor model mapping into canonical `CapacitorModelSpec` kwargs.
+
+    Accepts unit aliases (`c_nf`/`c_uf`/`c_pf`, `esr_mohm`, `esl_nh`), preserves an
+    optional `part` string label, and unpacks nested `part`/`model_spec` dicts written
+    by joint-optimization BOM suggestions.
+    """
+    merged: dict[str, Any] = {}
+    nested_part_label: str | None = None
+    for nested_key in ("model_spec", "part"):
+        nested = raw.get(nested_key)
+        if isinstance(nested, Mapping):
+            for k, v in nested.items():
+                if v is not None:
+                    merged[k] = v
+            for label_key in ("part", "mpn", "value"):
+                cand = nested.get(label_key)
+                if isinstance(cand, str) and cand.strip():
+                    nested_part_label = cand.strip()
+                    break
+
+    for k, v in raw.items():
+        if k in ("model_spec", "part") and isinstance(v, Mapping):
+            continue
+        if v is not None or k not in merged:
+            merged[k] = v
+
+    if merged.get("nominal_f") is None:
+        if merged.get("c_nf") is not None:
+            merged["nominal_f"] = float(merged["c_nf"]) * 1e-9
+        elif merged.get("c_uf") is not None:
+            merged["nominal_f"] = float(merged["c_uf"]) * 1e-6
+        elif merged.get("c_pf") is not None:
+            merged["nominal_f"] = float(merged["c_pf"]) * 1e-12
+    if merged.get("esr_ohm") is None and merged.get("esr_mohm") is not None:
+        merged["esr_ohm"] = float(merged["esr_mohm"]) * 1e-3
+    if merged.get("esl_h") is None and merged.get("esl_nh") is not None:
+        merged["esl_h"] = float(merged["esl_nh"]) * 1e-9
+
+    raw_part = merged.get("part")
+    if isinstance(raw_part, str) and raw_part.strip():
+        merged["part"] = raw_part.strip()
+    elif nested_part_label:
+        merged["part"] = nested_part_label
+    elif isinstance(merged.get("mpn"), str) and merged["mpn"].strip():
+        merged["part"] = merged["mpn"].strip()
+    else:
+        merged.pop("part", None)
+
+    out: dict[str, Any] = {}
+    for k, v in merged.items():
+        if k not in _CAP_SPEC_FIELDS:
+            continue
+        if v is None and k in _CAP_NON_NULL_DEFAULTS:
+            continue
+        out[k] = v
+    return out
+
+
 def save_library(path: Path, loads: list[PartLoadModel], capacitors: dict[str, CapacitorModelSpec]):
     data = dict(
         parts=[asdict(x) for x in loads], capacitors={k: asdict(v) for k, v in capacitors.items()}
@@ -107,7 +192,7 @@ def load_library(path: Path):
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     return (
         [PartLoadModel(**x) for x in data.get("parts", [])],
-        {k: CapacitorModelSpec(**v) for k, v in data.get("capacitors", {}).items()},
+        {k: CapacitorModelSpec.from_dict(v) for k, v in data.get("capacitors", {}).items()},
     )
 
 

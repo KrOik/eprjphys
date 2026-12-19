@@ -11,6 +11,7 @@ from eprjphys.core.intent import BoostSpec, PowerRailIntent
 from .decap_ports import contacts
 from .gnd_return import _auto_detect_decaps, _dielectric_between_layers
 from .mesh_25d import _board_layer_z_positions_mm
+from .progressive_hooks import study_progress
 
 
 def power_flow(rails, converters):
@@ -159,12 +160,14 @@ def evaluate_pdn_targets(
     results = []
     warnings = []
     dnp = {c.refdes for c in board.components if c.dnp}
-    caps = {}
+    # Resolve the same load eligibility and warning order before extracting
+    # mounting paths. Only a load with a target consumes its rail's decaps.
+    targets = []
+    needed = {}
     for rail in rails:
         gnd = rail.return_gnd_net or intent.primary_ground_net() or "GND"
-        if gnd not in caps:
-            caps[gnd] = _auto_detect_decaps(board, gnd, layers, intent=intent)
         loads = [r for r in rail.load_refs if r not in dnp]
+        valid = []
         for ref in loads:
             pads = [p for p in board.pads_on_net(rail.net) if p.refdes == ref]
             load = next((x for x in intent.loads if x.net == rail.net and x.refdes == ref), None)
@@ -176,6 +179,20 @@ def evaluate_pdn_targets(
             if not pads or not delta or not rail.nominal_voltage_v:
                 warnings.append(f"{rail.net}/{ref}: missing pads, step or voltage")
                 continue
+            valid.append((ref, pads, delta))
+        if valid:
+            targets.append((rail, gnd, valid))
+            needed.setdefault(gnd, set()).add(rail.net)
+
+    caps = {
+        gnd: _auto_detect_decaps(board, gnd, layers, intent=intent, power_nets=nets)
+        for gnd, nets in needed.items()
+    }
+    study_progress("mesh_ports", finish=True)
+    count = sum(len(valid) for _, _, valid in targets)
+    for rail, gnd, valid in targets:
+        for ref, pads, delta in valid:
+            study_progress("study_solve", f"目标阻抗 · {rail.net} / {ref}", len(results), count)
             target = abs(rail.nominal_voltage_v) * ripple_pct / 100 / delta
             limit = np.full_like(f, target)
             if mask is not None:

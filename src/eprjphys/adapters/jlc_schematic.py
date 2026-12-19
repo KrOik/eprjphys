@@ -20,8 +20,9 @@ import json
 import math
 import re
 import zipfile
-from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,7 @@ from eprjphys.adapters.jlc_eprj3 import (
     load_jlc_board,
 )
 from eprjphys.adapters.kicad_pcb import load_kicad_board
+from eprjphys.core.device_fields import display_field
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.pinout import (
     PinRecord,
@@ -514,7 +516,9 @@ def _iter_archive_record_streams(
         return
 
     if zipfile.is_zipfile(path):
-        with zipfile.ZipFile(path, "r") as zf:
+        from eprjphys.core.vault_crypto import board_zip_source
+
+        with zipfile.ZipFile(board_zip_source(path), "r") as zf:
             infos = [i for i in zf.infolist() if not i.is_dir()]
             for info in infos:
                 _validate_zip_member(info.filename)
@@ -536,11 +540,34 @@ def _iter_archive_record_streams(
         yield path.name, iter(path.read_bytes().splitlines())
 
 
+def _page_labels(pages):
+    """Readable, case-insensitively unique selectors in stable source order."""
+    titles = [
+        display_field(str(p["title"]).strip()) or f"Page {i}"
+        for i, p in enumerate(pages, 1)
+    ]
+    reserved = Counter(name.casefold() for name in titles)
+    sequence = Counter()
+    for name in titles:
+        key = name.casefold()
+        if reserved[key] == 1:
+            yield name
+            continue
+        while True:
+            sequence[key] += 1
+            label = f"{name} [{sequence[key]}]"
+            if label.casefold() not in reserved:
+                reserved[label.casefold()] = 1
+                yield label
+                break
+
+
 def _parse_jlc_schematic_documents(
     streams: Iterable[tuple[str, Iterator[bytes]]],
     devices: dict[str, dict[str, str]],
     *,
     layout_out: SchematicLayoutSnapshot | None = None,
+    unique_labels: bool = False,
 ) -> tuple[list[PinRecord], list[str], list[str]]:
     """Parse JLCEDA Pro SYMBOL + SCH_PAGE + INSTANCE records into pin records."""
     symbols: dict[str, _SymbolDef] = {}
@@ -801,8 +828,8 @@ def _parse_jlc_schematic_documents(
     all_pins: list[PinRecord] = []
     page_titles: list[str] = []
 
-    for page in pages_data:
-        title = str(page["title"])
+    titles = _page_labels(pages_data) if unique_labels else (str(p["title"]) for p in pages_data)
+    for page, title in zip(pages_data, titles, strict=True):
         page_titles.append(title)
         uf = _UnionFind()
         # Spatial hash bucket -> representative node id
@@ -1180,8 +1207,6 @@ def _compute_pcb_parity(
 
 def enrich_component_fields(board, source):
     """Join sanitized schematic fields by designator while retaining PCB overrides."""
-    from dataclasses import replace
-
     devices = {}
     pins, _, _ = _parse_jlc_schematic_documents(_iter_archive_record_streams(source), devices)
     names: dict[str, dict[str, str]] = {}
@@ -1206,6 +1231,13 @@ def enrich_component_fields(board, source):
         ]
 
 
+def with_pcb_parity(netlist: ProjectPinNetlist, board: BoardGeometry) -> ProjectPinNetlist:
+    """Compare cached schematic pins to an already parsed board, without opening the archive."""
+    if netlist.source_kind == "jlc_epro2_schematic" and (pins := _board_pins(board)):
+        return replace(netlist, pcb_parity=_compute_pcb_parity(netlist.iter_pins(), pins))
+    return netlist
+
+
 def extract_project_pinout(
     source: Path | str | bytes,
     *,
@@ -1213,6 +1245,8 @@ def extract_project_pinout(
     project_name: str | None = None,
     include_pcb_parity: bool = True,
     board: BoardGeometry | None = None,
+    board_loader: Callable[[], BoardGeometry | None] | None = None,
+    page_pins: list[PinRecord] | None = None,
 ) -> ProjectPinNetlist:
     """Extract universal pinout & netlist from ``.epro2``/``.eprj3``/``.esch2`` or EDA netlist."""
     src_obj: Path | bytes = Path(source) if isinstance(source, str) else source
@@ -1250,28 +1284,38 @@ def extract_project_pinout(
     # 2. Parse JLC schematic archive / directory / .esch2
     streams = _iter_archive_record_streams(src_obj, filename=filename)
     devices: dict[str, dict[str, str]] = {}
-    sch_pins, page_titles, warnings = _parse_jlc_schematic_documents(streams, devices)
+    sch_pins, page_titles, warnings = _parse_jlc_schematic_documents(
+        streams, devices, unique_labels=page_pins is not None
+    )
+    if page_pins is not None and len(page_titles) > 1:
+        # A directory may need more rows than a canonical electrical netlist.
+        # Hand off the already parsed records without scanning the archive again.
+        page_pins.extend(sch_pins)
 
     def fallback() -> list[PinRecord]:
         if board is not None:
             return _board_pins(board)
+        if board_loader is not None:
+            loaded = board_loader()
+            return _board_pins(loaded) if loaded is not None else []
         return _extract_pcb_fallback_pins(src_obj, filename=filename)
 
     if sch_pins:
-        parity: dict[str, Any] | None = None
-        if include_pcb_parity:
-            pcb_pins = fallback()
-            if pcb_pins:
-                parity = _compute_pcb_parity(sch_pins, pcb_pins)
-        return build_project_pin_netlist(
+        netlist = build_project_pin_netlist(
             sch_pins,
             project_name=resolved_name,
             source_kind="jlc_epro2_schematic",
             pages=page_titles,
             parse_warnings=warnings,
-            pcb_parity=parity,
             devices=devices,
         )
+        if include_pcb_parity and (pcb_pins := fallback()):
+            # Compare the canonical endpoints the caller can actually inspect, rather than
+            # the last raw occurrence of a repeated pin in the input stream.
+            return replace(
+                netlist, pcb_parity=_compute_pcb_parity(netlist.iter_pins(), pcb_pins)
+            )
+        return netlist
 
     # 3. PCB-only fallback when archive contains no schematic sheets
     pcb_pins = fallback()

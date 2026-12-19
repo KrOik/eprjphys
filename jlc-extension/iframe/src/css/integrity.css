@@ -55,7 +55,7 @@
 .pi-study .eds-mc-hit { fill:transparent; cursor:crosshair; }
 
 /* T4: Auto Power Tree Summary in #intentDrawer */
-.apt-body { display:flex; flex-direction:column; gap:var(--sp-2); }
+.apt-body { display:flex; flex-direction:column; gap:var(--sp-2); overflow-wrap:anywhere; }
 .apt-badges { display:flex; flex-wrap:wrap; gap:var(--sp-1); }
 .apt-badge {
   display:inline-flex; align-items:center; gap:var(--sp-1);
@@ -71,7 +71,7 @@
   border-color:var(--accent);
 }
 .apt-badge-accent strong { color:var(--accent-fg); }
-.apt-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr)); gap:var(--sp-2); }
+.apt-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr)); gap:var(--sp-2); }
 .apt-block {
   border:1px solid var(--border-subtle); border-radius:var(--radius);
   background:var(--bg-recessed); overflow:auto;
@@ -89,7 +89,7 @@
   padding:var(--sp-1) var(--sp-2); text-align:left;
   border-bottom:1px solid var(--border-subtle); color:var(--text-primary);
 }
-.apt-table th { color:var(--text-secondary); font-weight:var(--fw-strong); background:var(--bg-header); }
+.apt-table th { color:var(--text-secondary); font-weight:var(--fw-strong); background:var(--bg-header); white-space:nowrap; }
 .apt-table .apt-num { text-align:right; white-space:nowrap; }
 .apt-mono { font-family:var(--font-mono); }
 .apt-detail { color:var(--text-secondary); white-space:normal; }

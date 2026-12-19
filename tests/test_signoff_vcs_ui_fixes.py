@@ -265,6 +265,253 @@ console.log(JSON.stringify({{ clean: renderBoth(false), dirty: renderBoth(true) 
     assert "有未提交改动" in dirty_ins
 
 
+def test_versions_git_commit_ux_plain_terms_and_tag_space_validation(tmp_path: Path) -> None:
+    """Versions workspace renders prominent Git Commit box, plain Git terms, and friendly tag validation."""
+    from eprjphys.vcs.store import HardwareRepo, VcsError
+
+    shell_html = (REPO_ROOT / "jlc-extension" / "iframe" / "src" / "html" / "shell_body.html").read_text(
+        encoding="utf-8"
+    )
+    assert "版本管理 (Git)" in shell_html
+    assert "版本与锁" not in shell_html
+
+    # Backend store.py tag validation gives plain-Chinese guidance when spaces are entered
+    repo = HardwareRepo(tmp_path / "git_ux_repo")
+    repo.init()
+    with pytest.raises(VcsError) as exc_info:
+        repo.create_tag("human edit")
+    assert exc_info.value.error_code == "VCS_INVALID_REF"
+    assert "发布版本号不能包含空格" in str(exc_info.value)
+    assert "提交版本 (Commit)" in str(exc_info.value)
+
+    ws_versions_path = json.dumps(str(SRC_JS / "ws_versions.js"))
+    vcs_client_path = json.dumps(str(SRC_JS / "vcs_client.js"))
+    bridge_client_path = json.dumps(str(SRC_JS / "bridge_client.js"))
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+
+const registered = {{}};
+const banners = [];
+const requests = [];
+const elMap = {{
+  banner: {{ className: '' }},
+  bannerBody: {{ innerHTML: '' }},
+  bannerActions: {{ innerHTML: '', appendChild() {{}} }},
+}};
+const sandbox = {{
+  console,
+  setTimeout: (fn) => {{ fn(); return 1; }},
+  clearTimeout() {{}},
+  setInterval: () => 1,
+  clearInterval() {{}},
+  URL: {{ createObjectURL: () => '', revokeObjectURL() {{}} }},
+  Blob: function() {{}},
+  DOMException: Error,
+  AbortController: function() {{ this.signal = {{ aborted: false, addEventListener() {{}}, removeEventListener() {{}} }}; this.abort = () => {{}}; }},
+  $: (id) => elMap[id] || null,
+  document: {{
+    addEventListener() {{}},
+    querySelectorAll: () => [],
+    createElement: () => ({{ style: {{}}, addEventListener() {{}}, appendChild() {{}} }}),
+    body: {{ appendChild() {{}}, removeChild() {{}} }},
+  }},
+  window: {{ localStorage: {{ getItem: () => null, setItem() {{}}, removeItem() {{}} }} }},
+  hasEda: () => false,
+  scheduleHeatmapRender() {{}},
+  CLIENT_ID: 'test-client',
+  BUILD_STAMP: 'test-build',
+  DEFAULT_BRIDGE_URL: 'http://127.0.0.1:49620',
+  BRIDGE_URL_STORAGE_KEY: 'b_url',
+  BRIDGE_URL_REMEMBER_REMOTE_KEY: 'b_rem',
+  SERVE_START_CMD: 'eprjphys serve',
+  OTA_LOOPBACK_RE: /^http:\\/\\/127\\.0\\.0\\.1(?::(\\d+))?$/,
+  VCS_OVERRIDE_STORAGE_PREFIX: 'vcs_ovr_',
+  VCS_REPO_STORAGE_KEY: 'vcs_repo',
+  VCS_BOARD_STORAGE_KEY: 'vcs_board',
+  VCS_OWNER_STORAGE_KEY: 'vcs_owner',
+  MAX_ERROR_TITLE_CHARS: 80,
+  MAX_ERROR_MESSAGE_CHARS: 260,
+  MAX_ERROR_HINT_CHARS: 180,
+  MAX_ERROR_DETAIL_CHARS: 600,
+  MAX_ERROR_SCAN_CHARS: 600,
+  TECH_ERROR_TEXT_RE: /Traceback|TypeError|ReferenceError/,
+  LONG_CLASS_CHAIN_RE: /(?:[A-Za-z0-9_]+\\.){{4,}}[A-Za-z0-9_]+/,
+  LONG_IDENT_TOKEN_RE: /[A-Za-z0-9_]{{45,}}/,
+  state: {{
+    connected: true,
+    filename: 'PCB1.epro2',
+    boardToken: 'tok_pcb1',
+    defaultOwner: 'human:engineer',
+    vcs: {{
+      repoRoot: '/repo',
+      boardPath: 'PCB1.epro2',
+      initialized: true,
+      branch: 'main',
+      commitMsg: '',
+      tagName: '',
+      tagRequireChecks: true,
+      tagUseWaiver: true,
+      headCommit: {{ commit_id: 'abcdef123456', branch: 'main', message: 'init' }},
+      commits: [
+        {{ commit_id: 'abcdef123456', branch: 'main', message: 'init', parent_ids: [], timestamp_utc: '2026-12-19T10:00:00Z' }},
+      ],
+      branches: [{{ name: 'main', commit_id: 'abcdef123456', is_current: true }}],
+      tags: [],
+      locks: [],
+      ledger: [],
+    }},
+  }},
+  CHECK_TARGET_LABELS: {{ 'pr-fast': '快速物理与 DRC 检查' }},
+  checkTargetLabel: (t) => t === 'pr-fast' ? '快速物理与 DRC 检查' : String(t || ''),
+  escapeHtml: (s) => String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'),
+  edsNum: (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null),
+  truncateErrorText: (s, n) => String(s || '').slice(0, n || 260),
+  extractRawErrorInfo: (e) => ({{
+    raw: String((e && (e.user_message || e.message)) || e || ''),
+    scanText: String((e && (e.user_message || e.message)) || e || ''),
+    fullDetail: String((e && (e.technical_detail || e.message)) || ''),
+    origLen: String((e && e.message) || '').length,
+    missingMessage: !e,
+  }}),
+  AppStore: {{
+    selection: null,
+    refresh() {{}},
+    select(s) {{ this.selection = s; }},
+  }},
+  Bus: {{ on() {{}}, emit() {{}} }},
+  EDS: {{
+    formatOwnerShort: (s) => String(s || '').replace(/^human:/, ''),
+    formatDuration: (s) => String(s) + 's',
+    VerdictBadge: (l) => '<span>' + l + '</span>',
+    RoleBadge: (r) => '<span>' + r + '</span>',
+    InspectorSection: (t, b) => '<section><h4>' + t + '</h4>' + b + '</section>',
+    TechDetails: () => '',
+    EmptyState: (o) => '<div>' + o.title + '</div>',
+  }},
+  Router: {{
+    register(id, mod) {{ registered[id] = mod; }},
+    current: () => 'versions',
+    refreshActive() {{}},
+    renderInspector() {{}},
+    updateBadges() {{}},
+    updateToolbar() {{}},
+  }},
+}};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync({bridge_client_path}, 'utf8'), sandbox);
+vm.runInContext(fs.readFileSync({vcs_client_path}, 'utf8'), sandbox);
+vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
+
+// Intercept bridgeRequest to verify tag space pre-validation makes 0 network calls
+sandbox.bridgeRequest = async (path, method, body) => {{
+  requests.push({{ path, method, body }});
+  return {{ ok: true }};
+}};
+
+(async () => {{
+  const ctx = {{
+    project: {{ connected: true, initialized: true, name: 'PCB1' }},
+    board: {{ displayName: 'PCB1.epro2', loaded: true }},
+    revision: {{ branch: 'main', sha: 'abcdef123456', dirty: true }},
+    lock: {{ status: 'unlocked', owner: '', remainingSec: 0 }},
+  }};
+  const secondarySlot = {{
+    buttons: [],
+    appendChild(btn) {{ this.buttons.push(btn); }},
+  }};
+  registered.versions.renderSecondaryActions(secondarySlot, ctx);
+  const tagToolbarBtn = secondarySlot.buttons.find((b) => b.textContent === '发布版本 (Git Tag)');
+  const panel = {{ innerHTML: '', querySelector: () => null, querySelectorAll: () => [] }};
+  registered.versions.render(panel, ctx);
+  const defaultHtml = panel.innerHTML;
+
+  // Open secondary Release/Tag composer and confirm primary Commit composer stays on top!
+  if (tagToolbarBtn && tagToolbarBtn.onclick) tagToolbarBtn.onclick();
+  // Trigger via addEventListener capture
+  let tagOpenHandler = null;
+  const secondarySlot2 = {{
+    appendChild(btn) {{
+      if (btn.textContent === '发布版本 (Git Tag)') tagOpenHandler = btn._click;
+    }},
+  }};
+  sandbox.document.createElement = () => ({{
+    style: {{}},
+    addEventListener(ev, fn) {{ if (ev === 'click') this._click = fn; }},
+    appendChild() {{}},
+  }});
+  registered.versions.renderSecondaryActions(secondarySlot2, ctx);
+  if (tagOpenHandler) tagOpenHandler();
+  const panelWithTag = {{ innerHTML: '', querySelector: () => null, querySelectorAll: () => [] }};
+  registered.versions.render(panelWithTag, ctx);
+
+  // 1) Pre-flight tag validation on "human edit"
+  const tagOk = await sandbox.vcsCreateReleaseTag({{ name: 'human edit' }});
+  const spaceBannerHtml = elMap.bannerBody.innerHTML;
+
+  // 2) Simulated backend 400 error with empty details {{}} -> must NEVER render ({{}}) or <details><pre>{{}}</pre>
+  const err400 = new Error("Invalid tag name: 'human edit'");
+  err400.httpStatus = 400;
+  err400.error_code = 'vcs_invalid_ref';
+  err400.user_message = "Invalid tag name: 'human edit'";
+  err400.technical_detail = '{{}}';
+  err400.error_details = {{}};
+  sandbox.vcsShowErrorBanner(err400, '发布版本失败');
+  const errBannerHtml = elMap.bannerBody.innerHTML;
+
+  const prim = registered.versions.getPrimaryAction(ctx);
+
+  console.log(JSON.stringify({{
+    title: registered.versions.title,
+    primaryLabel: prim && prim.label,
+    primaryDisabled: Boolean(prim && prim.disabled),
+    defaultHtml,
+    withTagHtml: panelWithTag.innerHTML,
+    tagOk,
+    requestCount: requests.length,
+    spaceBannerHtml,
+    errBannerHtml,
+  }}));
+}})();
+"""
+    res = _run_node(script)
+    assert res["title"] == "版本管理 (Git)"
+    assert res["primaryLabel"] == "提交版本 (Commit)"
+    assert res["primaryDisabled"] is False
+
+    default_html = res["defaultHtml"]
+    assert "提交当前改动 (Git Commit)" in default_html
+    assert "输入提交说明 (Commit Message)，例如：优化 USB 差分走线与晶振禁区" in default_html
+    assert "提交版本 (Commit)" in default_html
+    assert "提交记录 (Git Log)" in default_html
+    assert "锁定当前板卡" in default_html
+
+    # Old obscure jargon eliminated
+    for old_jargon in ("版本与锁", "提交泳道图", "打发布标签", "创建发布标签", "硬件签核校验", "豁免签批", "签出（加锁）", "默认签核目标"):
+        assert old_jargon not in default_html
+        assert old_jargon not in res["withTagHtml"]
+
+    with_tag_html = res["withTagHtml"]
+    assert "提交当前改动 (Git Commit)" in with_tag_html
+    assert "发布版本 (Git Tag)" in with_tag_html
+    assert "输入发布版本号（如 v1.0.0）" in with_tag_html
+    assert "发布前运行物理与 DRC 检查" in with_tag_html
+    assert "跳过检查直接发布" in with_tag_html
+    assert with_tag_html.index("提交当前改动 (Git Commit)") < with_tag_html.index("输入发布版本号（如 v1.0.0）")
+
+    # Space in tag name rejected pre-flight with plain Chinese guidance & 0 HTTP calls
+    assert res["tagOk"] is False
+    assert res["requestCount"] == 0
+    assert "发布版本号不能包含空格" in res["spaceBannerHtml"]
+    assert "提交版本 (Commit)" in res["spaceBannerHtml"]
+
+    # Backend 400 with empty `{}` details never leaks raw English or empty `{}` details block
+    assert "发布版本号不能包含空格" in res["errBannerHtml"]
+    assert "Invalid tag name" not in res["errBannerHtml"]
+    assert "{}" not in res["errBannerHtml"]
+    assert "<details" not in res["errBannerHtml"]
+
+
 def test_review_toolbar_css_allows_clean_wrapping() -> None:
     """Design Review top toolbar must wrap cleanly instead of clipping controls at 1080px."""
     css = (SRC_CSS / "ws_review.css").read_text(encoding="utf-8")

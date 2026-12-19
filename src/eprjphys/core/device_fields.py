@@ -3,6 +3,20 @@ from collections.abc import Mapping
 from typing import Any
 
 
+def display_field(*values: str | None) -> str:
+    """Prefer a readable value over an EDA expression, object UUID or library digest."""
+    return next(
+        (
+            v for v in values if v and not v.startswith(("=", "{"))
+            and not re.fullmatch(
+                r"(?:[a-fA-F0-9]{16}|[a-fA-F0-9]{32}|[a-fA-F0-9]{64}|"
+                r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})(?:\.\d+)?", v
+            )
+        ),
+        "",
+    )
+
+
 def device_attributes(attrs: Mapping[str, Any]) -> dict[str, str]:
     """Keep product identity, never arbitrary custom fields or links from a project."""
     aliases = {

@@ -70,33 +70,68 @@
 
   function normalizeThemeValue(raw) {
     if (raw == null) return null;
+    if (typeof raw === 'object') {
+      if (typeof raw.isDark === 'boolean') return raw.isDark ? 'dark' : 'light';
+      const inner = raw.theme || raw.mode || raw.name || raw.colorScheme || raw.value;
+      if (inner != null && inner !== raw) return normalizeThemeValue(inner);
+      return null;
+    }
     const s = String(raw).trim().toLowerCase();
     if (!s) return null;
-    if (s === 'dark' || s.indexOf('dark') >= 0 || s.indexOf('night') >= 0 || s === 'black') return 'dark';
-    if (s === 'light' || s.indexOf('light') >= 0 || s.indexOf('day') >= 0 || s === 'white') return 'light';
+    if (s === 'dark' || s.indexOf('dark') >= 0 || s.indexOf('night') >= 0 || s === 'black' || s.indexOf('深') >= 0 || s.indexOf('暗') >= 0 || s.indexOf('黑') >= 0) return 'dark';
+    if (s === 'light' || s.indexOf('light') >= 0 || s.indexOf('day') >= 0 || s === 'white' || s.indexOf('浅') >= 0 || s.indexOf('亮') >= 0 || s.indexOf('白') >= 0) return 'light';
+    return null;
+  }
+
+  function detectThemeFromParentDom() {
+    try {
+      const win = window.parent && window.parent !== window ? window.parent : null;
+      const doc = win && win.document;
+      if (!doc || !doc.documentElement) return null;
+      const attrTheme = normalizeThemeValue(
+        doc.documentElement.getAttribute('data-theme') ||
+        (doc.body && doc.body.getAttribute('data-theme'))
+      );
+      if (attrTheme) return attrTheme;
+      const cls = ((doc.documentElement.className || '') + ' ' + ((doc.body && doc.body.className) || '')).toLowerCase();
+      if (/\b(dark|theme-dark|dark-theme|eda-dark)\b/.test(cls)) return 'dark';
+      if (/\b(light|theme-light|light-theme|eda-light)\b/.test(cls)) return 'light';
+      for (const el of [doc.body, doc.documentElement]) {
+        if (!el) continue;
+        const bg = win.getComputedStyle(el).backgroundColor;
+        const m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i.exec(String(bg || ''));
+        if (!m) continue;
+        const alpha = m[4] != null ? parseFloat(m[4]) : 1;
+        if (alpha < 0.2) continue;
+        const lum = 0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3]);
+        return lum < 128 ? 'dark' : 'light';
+      }
+    } catch (_e) {
+      // Cross-origin parent frame; ignore
+    }
     return null;
   }
 
   async function detectHostThemeFromEda() {
-    if (!hasEda()) return null;
-    try {
-      if (eda.sys_Window && typeof eda.sys_Window.getCurrentTheme === 'function') {
-        const res = await eda.sys_Window.getCurrentTheme();
-        const norm = normalizeThemeValue(res);
-        if (norm) return norm;
+    if (hasEda()) {
+      const probes = [
+        () => eda.sys_Window && typeof eda.sys_Window.getCurrentTheme === 'function' ? eda.sys_Window.getCurrentTheme() : null,
+        () => eda.sys_Window && typeof eda.sys_Window.getTheme === 'function' ? eda.sys_Window.getTheme() : null,
+        () => eda.sys_Environment && typeof eda.sys_Environment.getTheme === 'function' ? eda.sys_Environment.getTheme() : null,
+        () => eda.sys_PanelControl && typeof eda.sys_PanelControl.getTheme === 'function' ? eda.sys_PanelControl.getTheme() : null,
+      ];
+      for (const probe of probes) {
+        try {
+          const res = await probe();
+          const norm = normalizeThemeValue(res);
+          if (norm) return norm;
+        } catch (_e) {
+          // Host API unavailable
+        }
       }
-    } catch (_e) {
-      // Host API unavailable
     }
-    try {
-      if (eda.sys_Environment && typeof eda.sys_Environment.getTheme === 'function') {
-        const res = await eda.sys_Environment.getTheme();
-        const norm = normalizeThemeValue(res);
-        if (norm) return norm;
-      }
-    } catch (_e2) {
-      // Host API unavailable
-    }
+    const parentTheme = detectThemeFromParentDom();
+    if (parentTheme) return parentTheme;
     return null;
   }
 
@@ -108,7 +143,8 @@
     } catch (_e) {
       // ignore
     }
-    return 'light';
+    // JLC EDA Pro defaults to dark chrome; avoid flashing light when OS prefers-color-scheme is unavailable
+    return hasEda() ? 'dark' : 'light';
   }
 
   function getUrlThemeOverride() {
@@ -197,6 +233,9 @@
     } else {
       applyTheme(detectSystemTheme(), false);
       refreshHostThemeIfAuto();
+      setTimeout(() => {
+        if (currentThemeMode === 'auto') refreshHostThemeIfAuto();
+      }, 450);
     }
     try {
       if (window.matchMedia) {

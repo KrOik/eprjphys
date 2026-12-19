@@ -21,10 +21,16 @@
 
     function getActiveHudSummary() {
       let latest = null;
-      for (const p of active.values()) latest = p;
+      const details = [];
+      for (const p of active.values()) {
+        latest = p;
+        const stage = p.current_detail_zh || p.current_label_zh || '';
+        details.push([p.task, stage, percent(p) + '%', formatEta(p.eta_ms, true),
+          '已用 ' + Math.floor((p.elapsed_ms || 0) / 1000) + 's'].filter(Boolean).join(' · '));
+      }
       return latest && {
         percent: percent(latest), eta_ms: latest.eta_ms,
-        text: percent(latest) + '% · ' + formatEta(latest.eta_ms, true),
+        text: details[details.length - 1], details,
       };
     }
 
@@ -52,6 +58,11 @@
       const cancel = opts.cancelable
         ? '<button type="button" class="btn btn-xs" data-ep-track="progressive_cancel" data-prog-cancel>取消</button>'
         : '';
+      if (opts.indeterminate) {
+        return '<div class="prog-row"><i class="prog-pulse" aria-hidden="true"></i>' +
+          '<span class="prog-label">' + escapeHtml(title) + '</span><span>已用 ' +
+          Math.floor((p.elapsed_ms || 0) / 1000) + ' 秒</span>' + cancel + '</div>';
+      }
       return '<div class="prog-row"><i class="prog-pulse" aria-hidden="true"></i>' +
         '<span class="prog-label" title="' + escapeHtml(title) + '">' + escapeHtml(title) + '</span>' +
         '<strong>' + escapeHtml(String(count)) + ' ' + pct + '%</strong>' +
@@ -115,7 +126,9 @@
       function publish() {
         if (stopped) return;
         const p = interpolate();
-        active.set(key, p);
+        const task = typeof workspaceTasks !== 'undefined'
+          ? workspaceTasks[endpoint.slice('/api/v1/'.length)] : '';
+        active.set(key, { ...p, task });
         syncHud();
         if (onProgress) onProgress(p);
       }

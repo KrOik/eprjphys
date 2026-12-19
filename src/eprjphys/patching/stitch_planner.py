@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import heapq
 import math
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from itertools import islice
 
 import numpy as np
 import shapely as shp
@@ -12,14 +14,16 @@ from shapely import LineString, Point, Polygon
 
 from eprjphys.core.ir import BoardGeometry, Via
 from eprjphys.patching.models import AdditivePatch, PatchKind
-from eprjphys.patching.virtual_apply import apply_patches_to_geometry
+from eprjphys.patching.virtual_apply import _apply_add_via
 from eprjphys.solvers.geodesic_2d import exact_edt_mm, geodesic_distance_mm
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.stitch_coverage import (
     CopperScene,
+    iter_pour_batches,
     measure_board_return_vias,
-    measure_pour_stitch_coverage,
     pad_shape,
 )
+from eprjphys.solvers.stitch_progress import advance, complete
 
 STEPS = ("pad", "power", "return", "ground")
 SIZES = ((0.60, 0.30), (0.45, 0.25))
@@ -173,7 +177,10 @@ def _snap(x, y):
 def _cuts(geom, disc, radius):
     if not geom.intersects(disc):
         return False
-    local = geom.intersection(disc.centroid.buffer(3 * radius))
+    window = disc.centroid.buffer(3 * radius)
+    if geom.covers(window):
+        return False
+    local = geom.intersection(window)
 
     def components(shape):
         return sum(g.area > 1e-10 for g in shp.get_parts(shape))
@@ -231,16 +238,31 @@ class _Placement:
         solids += [
             (Point(v.x_mm, v.y_mm).buffer(v.pad_mm / 2), v.net, None, True) for v in scene.holes
         ]
-        solids += [
-            (LineString([t.start_mm, t.end_mm]).buffer(t.width_mm / 2), t.net, t.layer, False)
-            for t in board.traces
-        ]
+        # Virtual edits append only. Reuse the exact same GEOS buffers at later stages.
+        if not hasattr(scene, "trace_obstacles"):
+            scene.trace_obstacles = []
+        for i in range(len(scene.trace_obstacles), len(board.traces)):
+            if i % 512 == 0:
+                check_solver_cancelled()
+            t = board.traces[i]
+            scene.trace_obstacles.append(
+                (LineString([t.start_mm, t.end_mm]).buffer(t.width_mm / 2), t.net, t.layer, False)
+            )
+        solids.extend(scene.trace_obstacles[: len(board.traces)])
         solids += [
             (Polygon(k.exterior_mm).buffer(0), None, None, True)
             for k in board.keepouts
             if len(k.exterior_mm) >= 3
         ]
         self.solids = solids
+        self._owners = None
+        self._trace_nets = np.asarray(
+            [None if hard else owner for _, owner, _, hard in solids], dtype=object
+        )
+        self._codes = {}
+        self._free_mask = None
+        self._fill_keys = list(scene.fill)
+        self._fill_tree = shp.STRtree(list(scene.fill.values()))
         self.tree = shp.STRtree([s[0] for s in solids])
         for shape in scene.fill.values():
             shp.prepare(shape)
@@ -255,24 +277,60 @@ class _Placement:
         # A stub extends at most 1.2 mm, a neck check at most 3 * 0.45 mm.
         return math.floor(xy[0] / 4), math.floor(xy[1] / 4)
 
-    def clearance_mask(self, net):
-        """Cull impossible sites cheaply. The exact snapped geometry is checked again."""
+    def blocking(self, indices, net):
+        return self._trace_nets[indices] != net
+
+    def _raster_owners(self):
+        """Classify original cell centres once. 0 = empty, -1 = hard or mixed.
+
+        A cell inside traces of only one net is exempt exclusively for that net.
+        Keep the exact snapped disc/line and copper-neck tests in clear().
+        """
         grid = self.scene.grid
-        free = (
-            grid.mask(self.scene.outline)
-            if self.scene.outline is not None
-            else np.ones(grid.shape, dtype=bool)
+        owners = np.zeros(grid.shape, dtype=np.int32)
+        codes = np.array(
+            [
+                -1 if hard else self._codes.setdefault(net, len(self._codes) + 1)
+                for _, net, _, hard in self.solids
+            ],
+            dtype=np.int32,
         )
-        obstacles = [shape for shape, owner, _, hard in self.solids if hard or owner != net]
-        if obstacles:
-            # Collection membership suffices. Avoid a polygon union of every trace.
-            free &= ~grid.mask(shp.GeometryCollection(obstacles))
-        if free.all():
-            return free
-        depth = exact_edt_mm(free, grid.pixel_mm)
+        stride = max(1, 16384 // grid.shape[1])
+        for row in range(0, grid.shape[0], stride):
+            check_solver_cancelled()
+            part = owners[row : row + stride]
+            x, y = grid.xy(np.arange(row, row + len(part))[:, None], np.arange(grid.shape[1]))
+            x, y = np.broadcast_arrays(x, y)
+            hits, shapes = self.tree.query(shp.points(x.ravel(), y.ravel()), predicate="within")
+            cell = part.ravel()
+            cell[hits] = codes[shapes]
+            cell[hits[cell[hits] != codes[shapes]]] = -1
+        if self.scene.outline is not None:
+            owners[~grid.mask(self.scene.outline)] = -1
+        self._owners = owners
+
+    def clearance_mask(self, net):
+        if self._owners is None:
+            self._raster_owners()
+        code = self._codes.get(net)
+        if code is None and self._free_mask is not None:
+            return self._free_mask
+        free = self._owners == 0
+        if code is not None:
+            free |= self._owners == code
+        depth = exact_edt_mm(free, self.scene.grid.pixel_mm)
         snap = math.sqrt(2) * 0.0254 / 2
         min_radius = min(self.via_keepout_radius(s) for s in self.sizes)
-        return depth >= min_radius - snap
+        valid = depth >= min_radius - snap
+        if code is None:
+            self._free_mask = valid
+        return valid
+
+    def _foreign(self, disc, net):
+        for idx in self._fill_tree.query(disc):
+            key = self._fill_keys[idx]
+            if key[0] != net and self.scene.fill[key].intersects(disc):
+                yield key, self.scene.fill[key]
 
     def clear(self, net, xy, size, line=None):
         radius = self.via_keepout_radius(size)
@@ -302,9 +360,7 @@ class _Placement:
                 for g, owner, hole in self.extra.get(cell, ())
             ):
                 return False
-        for key, g in self.scene.fill.items():
-            if key[0] == net or not g.intersects(disc):
-                continue
+        for key, g in self._foreign(disc, net):
             nearby = [
                 v
                 for cell in neighbors
@@ -330,9 +386,8 @@ class _Placement:
             self.extra[self._bucket(xy)].append((stub, net, False))
         self.extra[self._bucket(xy)].append((Point(xy).buffer(size[0] / 2), net, True))
         disc = Point(xy).buffer(self.via_keepout_radius(size))
-        for key, g in self.scene.fill.items():
-            if key[0] != net and g.intersects(disc):
-                self.voids[key, self._bucket(xy)].append(disc)
+        for key, _ in self._foreign(disc, net):
+            self.voids[key, self._bucket(xy)].append(disc)
         patch = AdditivePatch(
             f"stitch-{self.step}-{len(self.plan.patches) + 1:05d}",
             kind,
@@ -366,6 +421,12 @@ def _doglegs(a, b):
     yield [a, (b[0] - sx, b[1] - sy), b]
 
 
+_DIRECTIONS = [(math.cos(math.tau * i / 48), math.sin(math.tau * i / 48)) for i in range(48)]
+_FANOUT_OFFSETS = np.array(
+    [(step * 0.05 * u, step * 0.05 * v) for u, v in _DIRECTIONS for step in range(1, 25)]
+)
+
+
 def _fanout(p, comp, place, landing, size, width):
     outward = (p.x_mm - comp.x_mm, p.y_mm - comp.y_mm) if comp else (0.0, 0.0)
     norm = math.hypot(*outward)
@@ -376,25 +437,36 @@ def _fanout(p, comp, place, landing, size, width):
     if not shape.covers(Point(center)):
         center = (p.x_mm, p.y_mm)
     candidates = []
-    for i in range(48):
-        angle = math.tau * i / 48
-        u, v = math.cos(angle), math.sin(angle)
+    # Positions are whole mils (exact multiples of 254 ten-thousandths of a mm).
+    # Using the integer numerator avoids double rounding decimal half cases.
+    coords = np.rint((_FANOUT_OFFSETS + (p.x_mm, p.y_mm)) / 0.0254) * 254 / 10000
+    valid = np.zeros(len(coords), dtype=bool)
+    for plane in landing:
+        valid |= shp.intersects_xy(plane, *coords.T)
+    if not valid.any():
+        return False
+    ids = np.flatnonzero(valid)
+    pts = shp.points(coords[ids])
+    radius = place.via_keepout_radius(size)
+    feasible = shp.distance(shape, pts) >= radius
+    # Inscribed circle is only a rejection filter. Exact disc + stubs follow.
+    possible = np.flatnonzero(feasible)
+    hits, obstacles = place.tree.query(pts[possible], predicate="dwithin", distance=radius * 0.998)
+    feasible[possible[hits[place.blocking(obstacles, p.net)]]] = False
+    for idx in ids[feasible]:
+        xy = tuple(coords[idx].tolist())
+        u, v = _DIRECTIONS[idx // 24]
         align = (outward[0] * u + outward[1] * v) / norm if norm else 1.0
-        for step in range(1, 25):
-            xy = _snap(p.x_mm + step * 0.05 * u, p.y_mm + step * 0.05 * v)
-            pt = Point(xy)
-            if shape.distance(pt) < place.via_keepout_radius(size) or not landing.covers(pt):
+        for points in _doglegs(center, xy):
+            if any(
+                math.dist(a, b) < 0.0254 - 1e-7
+                for a, b in zip(points[:-1], points[1:], strict=True)
+            ):
                 continue
-            for points in _doglegs(center, xy):
-                if any(
-                    math.dist(a, b) < 0.0254 - 1e-7
-                    for a, b in zip(points[:-1], points[1:], strict=True)
-                ):
-                    continue
-                length = LineString(points).length
-                if length <= 1.2:
-                    score = 2 * length - math.dist(center, xy) + 0.4 * (1 - align)
-                    candidates.append((score, xy, points))
+            length = LineString(points).length
+            if length <= 1.2:
+                score = 2 * length - math.dist(center, xy) + 0.4 * (1 - align)
+                candidates.append((score, xy, points))
     for _, xy, points in sorted(candidates, key=lambda c: c[0]):
         if place.clear(p.net, xy, size, (points, p.layer, width)):
             place.add(
@@ -409,6 +481,44 @@ def _fanout(p, comp, place, landing, size, width):
             )
             return True
     return False
+
+
+def _pad_connected(traces, tree, center, nearby):
+    parts = shp.get_parts(shp.union_all(traces))
+    targets = [Point(v.x_mm, v.y_mm) for v in nearby]
+    reached = set(np.flatnonzero(shp.covers(parts, center)))
+    if tree is None:
+        return any(
+            parts[i].distance(point) <= v.pad_mm / 2
+            for i in reached
+            for point, v in zip(targets, nearby, strict=True)
+        )
+    hits = set(tree.query(center, predicate="covered_by"))
+    through = set()
+    for point, v in zip(targets, nearby, strict=True):
+        through.update(tree.query(point, predicate="dwithin", distance=v.pad_mm / 2))
+    if hits & through:
+        return True
+    links = defaultdict(set)
+    for i, j in tree.query(parts, predicate="intersects").T:
+        area = tree.geometries[j]
+        if area.touches(parts[i]) and not area.relate_pattern(parts[i], "****1****"):
+            continue
+        links[i].add(j)
+    seen = set()
+    while True:
+        seen.update(reached)
+        for i in reached:
+            hits.update(links[i])
+            if hits & through or any(
+                parts[i].distance(point) <= v.pad_mm / 2
+                for point, v in zip(targets, nearby, strict=True)
+            ):
+                return True
+        extra = {i for i, ids in links.items() if ids & hits} - seen
+        if not extra:
+            return False
+        reached = extra
 
 
 def plan_pad_vias(
@@ -443,11 +553,21 @@ def plan_pad_vias(
     )
     comps = {c.refdes: c for c in board.components}
     domains = {}
+    inset = {}
+    plane_trees = {}
 
     def order(p):
         return (not p.refdes.upper().startswith("C"), p.refdes, p.pin, p.x_mm, p.y_mm)
 
-    for p in sorted(board.pads, key=order):
+    holes = defaultdict(list)
+    for v, ends in scene.connected.items():
+        if len(ends) >= 2:
+            holes[v.net, place._bucket((v.x_mm, v.y_mm))].append((v, ends))
+    for index, p in enumerate(sorted(board.pads, key=order)):
+        if index % 16 == 0:
+            advance(
+                "pad", f"{p.refdes} · 焊盘 {index + 1}/{len(board.pads)}", index, len(board.pads)
+            )
         if (
             p.drill_mm > 0
             or len(scene.layers) < 2
@@ -459,22 +579,29 @@ def plan_pad_vias(
         if comp and comp.dnp:
             continue
         center = p.x_mm, p.y_mm
+        row, col = place._bucket(center)
         nearby = [
             v
-            for v, ends in scene.connected.items()
-            if v.net == p.net
-            and p.layer in ends
-            and len(ends) >= 2
-            and math.dist(center, (v.x_mm, v.y_mm)) <= 1.0
+            for i in range(row - 1, row + 2)
+            for j in range(col - 1, col + 2)
+            for v, ends in holes.get((p.net, (i, j)), ())
+            if p.layer in ends and math.dist(center, (v.x_mm, v.y_mm)) <= 1.0
         ]
         if nearby:
             tree = scene.contacts[p.net, p.layer]
-            copper = shp.union_all(tree.geometries[tree.query(Point(center).buffer(1.5))])
-            if any(
-                part.covers(Point(center))
-                and any(part.distance(Point(v.x_mm, v.y_mm)) <= v.pad_mm / 2 for v in nearby)
-                for part in shp.get_parts(copper)
-            ):
+            pt = Point(center)
+            pieces = tree.geometries[tree.query(pt.buffer(1.5))]
+            plane = scene.fill.get((p.net, p.layer))
+            traces = [g for g in pieces if g is not plane]
+            # Polygons merge through a shared edge or overlapping interiors,
+            # never a lone point. Walk just those components, avoiding a new
+            # full-plane union for every pad on the same net.
+            key = (p.net, p.layer)
+            if len(traces) < len(pieces) and key not in plane_trees:
+                parts = shp.get_parts(plane)
+                shp.prepare(parts)
+                plane_trees[key] = shp.STRtree(parts)
+            if _pad_connected(traces, plane_trees.get(key), pt, nearby):
                 continue
         if max_patches_per_kind is not None and len(place.plan.patches) >= int(
             max_patches_per_kind
@@ -491,16 +618,19 @@ def plan_pad_vias(
         for size in place.sizes:
             key = p.net, p.layer, size
             if key not in domains:
-                domains[key] = shp.union_all(
-                    [
-                        g.buffer(-size[0] / 2)
-                        for (n, layer_name), g in scene.fill.items()
-                        if n == p.net and layer_name != p.layer
-                    ]
-                )
-                shp.prepare(domains[key])
+                domains[key] = []
+                for (n, layer_name), g in scene.fill.items():
+                    if n != p.net or layer_name == p.layer:
+                        continue
+                    check_solver_cancelled()
+                    tag = (n, layer_name, size[0])
+                    if tag not in inset:
+                        inset[tag] = g.buffer(-size[0] / 2)
+                        shp.prepare(inset[tag])
+                    if not inset[tag].is_empty:
+                        domains[key].append(inset[tag])
             landing = domains[key]
-            if not landing.is_empty and _fanout(p, comp, place, landing, size, width):
+            if landing and _fanout(p, comp, place, landing, size, width):
                 break
         else:
             place.block(p.net, center, "no_clear_fanout_or_solid_landing", p.layer)
@@ -541,7 +671,7 @@ def _update(field, grid, via):
     np.minimum(field.dist_map_mm[sl], local, out=field.dist_map_mm[sl])
 
 
-def _stitch_net(place, fields, index, hot):
+def _stitch_net(place, fields, index, hot, total=1):
     scene = place.scene
     grid = scene.grid
     net, radius = fields[0].net, fields[0].target_mm
@@ -551,6 +681,8 @@ def _stitch_net(place, fields, index, hot):
     for x, y in hot:
         sl = grid.window(x, y, 5.0)
         goals[sl][grid.offsets(x, y, sl) <= 5] = min(radius, 3.0)
+    if not shared.any():
+        return
     usable = shared & place.clearance_mask(net)
 
     def attempt(rc):
@@ -574,6 +706,11 @@ def _stitch_net(place, fields, index, hot):
     pitch = max(1, int(round(math.sqrt(2) * radius / px)))
     start = (pitch // 2 + index * (pitch // 2)) % pitch
     for r in range(start, grid.shape[0], pitch):
+        advance(
+            place.step,
+            f"{net} · 搜索孔位 · 已规划 {len(place.plan.patches)} 孔",
+            fraction=(index + 0.25 + 0.25 * r / grid.shape[0]) / total,
+        )
         for c in range(start, grid.shape[1], pitch):
             if any(f.eligible[r, c] and f.dist_map_mm[r, c] > goals[r, c] + 1e-10 for f in fields):
                 attempt((r, c))
@@ -581,19 +718,62 @@ def _stitch_net(place, fields, index, hot):
     # An unreachable finger may need a via at its root. Search backwards on the
     # same copper, never across a slot, and suppress only provably blocked regions.
     pending = [f.fill_mask & ~f.unstitchable for f in fields]
-    while True:
-        best = None
-        for i, f in enumerate(fields):
-            pending[i] &= f.dist_map_mm > goals + 1e-10
-            if pending[i].any():
-                scores = np.where(pending[i], f.dist_map_mm, -1.0)
-                idx = scores.argmax()
-                score = float(scores.flat[idx])
-                if best is None or score > best[0]:
-                    best = score, i, np.unravel_index(idx, grid.shape)
-        if best is None:
-            break
-        _, i, rc = best
+    # Distances and pending sets only shrink. Stale row-block maxima are
+    # upper bounds. Refresh lazily, preserving field and row-major tie order.
+    pending_heap = []
+    # A failed placement used to run a full-board multi-source Dijkstra after
+    # every rejection. Save that exact seed set instead. When its next maximum
+    # comes up, examine only that tile plus a full distance-limit halo.
+    last_seeds = {}
+    checked_tiles = {}
+    halo = math.ceil(radius / px) + 1
+    tile = max(32, min(128, 2 * halo))
+    probes = 0
+
+    def refresh(i, start):
+        rows = slice(start, start + 16)
+        d = fields[i].dist_map_mm[rows]
+        pending[i][rows] &= d > goals[rows] + 1e-10
+        if pending[i][rows].any():
+            scores = np.where(pending[i][rows], d, -1.0)
+            j = int(scores.argmax())
+            heapq.heappush(pending_heap, (-scores.flat[j], i, start, j))
+
+    for i in range(len(fields)):
+        for start in range(0, grid.shape[0], 16):
+            refresh(i, start)
+    initial_blocks = max(len(pending_heap), 1)
+    while pending_heap:
+        check_solver_cancelled()
+        neg, i, start, j = heapq.heappop(pending_heap)
+        rc = (start + j // grid.shape[1], j % grid.shape[1])
+        if not pending[i][rc] or fields[i].dist_map_mm[rc] != -neg:
+            refresh(i, start)
+            continue
+        probes += 1
+        if probes % 32 == 0:
+            advance(
+                place.step,
+                f"{net} · 补查盲区 {probes} 处 · 已规划 {len(place.plan.patches)} 孔",
+                fraction=(index + 1 - 0.5 * len(pending_heap) / initial_blocks) / total,
+            )
+        if i in last_seeds and not last_seeds[i][rc]:
+            corner = tuple(n // tile * tile for n in rc)
+            if corner not in checked_tiles[i]:
+                checked_tiles[i].add(corner)
+                window = tuple(slice(max(0, n - halo), n + tile + halo) for n in corner)
+                inside = tuple(
+                    slice(n - w.start, n - w.start + tile)
+                    for n, w in zip(corner, window, strict=True)
+                )
+                distance = geodesic_distance_mm(
+                    fields[i].fill_mask[window], last_seeds[i][window], px, limit_mm=radius
+                )
+                pending[i][window][inside] &= np.isfinite(distance[inside])
+            if not pending[i][rc]:
+                refresh(i, start)
+                continue
+        heapq.heappush(pending_heap, (neg, i, start, j))
         if attempt(rc):
             pending[i][rc] = False
             continue
@@ -612,13 +792,9 @@ def _stitch_net(place, fields, index, hot):
         else:
             place.block(net, xy, "no_legal_stitch", f.layer)
             pending[i][rc] = False
-            # Recompute what remains reachable from any still available site.
-            remaining = f.eligible & usable
-            if remaining.any():
-                pending[i] &= np.isfinite(
-                    geodesic_distance_mm(f.fill_mask, remaining, px, limit_mm=radius)
-                )
-            else:
+            last_seeds[i] = f.eligible & usable
+            checked_tiles[i] = set()
+            if not last_seeds[i].any():
                 pending[i][:] = False
 
 
@@ -673,10 +849,11 @@ def plan_pour_stitching(
         for n in scene.multilayer
         if (nets is None or n in nets) and (n in scene.grounds) == (stitch_class == "ground")
     ]
-    for index, net in enumerate(selected):
+    batches = iter_pour_batches(scene, selected, stage=stitch_class, **distances)
+    for index, fields in enumerate(batches):
+        net = selected[index]
         hot = _hotspots(net, dc_ir_result, via_check_report, eff_current_limit, eff_via_warn)
-        fields = measure_pour_stitch_coverage(board, scene=scene, nets=[net], **distances)
-        _stitch_net(place, fields, index, hot)
+        _stitch_net(place, fields, index, hot, len(selected))
     if max_patches_per_kind is not None:
         place.plan.patches = place.plan.patches[: max(0, int(max_patches_per_kind))]
     return place.plan
@@ -693,9 +870,13 @@ def iter_joint_stitch_sites(scene: CopperScene, net: str, **rule_kwargs):
         scene.board, scene=scene, stitch_class=kind, nets=[net], **rule_kwargs
     )
     for patch in plan.patches:
-        yield {"net": net, **{k: patch.params[k] for k in (
-            "x_mm", "y_mm", "drill_mm", "pad_mm", "start_layer", "end_layer"
-        )}}
+        yield {
+            "net": net,
+            **{
+                k: patch.params[k]
+                for k in ("x_mm", "y_mm", "drill_mm", "pad_mm", "start_layer", "end_layer")
+            },
+        }
 
 
 def _return_distance(scene, v, refs, distance):
@@ -760,10 +941,48 @@ def _return_sites(v, distance, sizes, snap=_snap):
         for size in sizes:
             for i in range(36):
                 a = math.tau * i / 36
-                yield snap(
-                    v.x_mm + step * 0.05 * math.cos(a),
-                    v.y_mm + step * 0.05 * math.sin(a),
-                ), size
+                yield (
+                    snap(
+                        v.x_mm + step * 0.05 * math.cos(a),
+                        v.y_mm + step * 0.05 * math.sin(a),
+                    ),
+                    size,
+                )
+
+
+def _valid_return_sites(v, distance, place, refs, path, limit, net):
+    # Test in small batches, then visit feasible sites in original radial order.
+    sites = _return_sites(v, distance, place.sizes)
+    while batch := list(islice(sites, 128)):
+        check_solver_cancelled()
+        keep = np.zeros(len(batch), dtype=bool)
+        for size in place.sizes:
+            ids = [
+                i
+                for i, (xy, sz) in enumerate(batch)
+                if sz == size
+                and math.dist((v.x_mm, v.y_mm), xy) >= v.pad_mm / 2 + place.via_keepout_radius(size)
+            ]
+            if not ids:
+                continue
+            points = np.asarray([batch[i][0] for i in ids])
+            valid = np.ones(len(ids), dtype=bool)
+            for key in refs:
+                valid &= shp.intersects_xy(place.scene.fill[key], *points.T)
+            if valid.any():
+                # Reject only points strictly inside the inscribed disc. A surviving
+                # site still goes through clear(), in exact candidate order.
+                idx = np.flatnonzero(valid)
+                hits, obs = place.tree.query(
+                    shp.points(points[idx]),
+                    predicate="dwithin",
+                    distance=place.via_keepout_radius(size) * 0.998,
+                )
+                valid[idx[hits[place.blocking(obs, net)]]] = False
+            if valid.any():
+                keep[np.array(ids)[valid]] = path(points[valid], size) <= limit
+        for i in np.flatnonzero(keep):
+            yield batch[i]
 
 
 def plan_return_vias(
@@ -798,7 +1017,15 @@ def plan_return_vias(
         board, scene=scene, target_distance_mm=target_distance_mm, scope=scope, nets=nets
     )
     placed = defaultdict(list)
-    for target in audit.unserved:
+    unserved = audit.unserved
+    for index, target in enumerate(unserved):
+        advance(
+            "return",
+            f"{target.via.net} · 待补孔 {index + 1}/{len(unserved)}",
+            index,
+            len(unserved),
+            fraction=0.2 + 0.8 * index / len(unserved),
+        )
         v = target.via
         center = (v.x_mm, v.y_mm)
         groups = defaultdict(list)
@@ -817,12 +1044,10 @@ def plan_return_vias(
                 if math.dist(center, xy) < target_distance_mm + 1
             ):
                 continue
-            for xy, size in _return_sites(v, target_distance_mm, place.sizes):
-                if math.dist(center, xy) < v.pad_mm / 2 + place.via_keepout_radius(size):
-                    continue
-                if not all(scene.fill[k].covers(Point(xy)) for k in refs):
-                    continue
-                if path(xy, size) <= limit and place.clear(net, xy, size):
+            for xy, size in _valid_return_sites(
+                v, target_distance_mm, place, refs, path, limit, net
+            ):
+                if place.clear(net, xy, size):
                     place.add(
                         net,
                         xy,
@@ -845,10 +1070,27 @@ def plan_return_vias(
     return place.plan
 
 
+def append_stitch_batch(board, patches):
+    """Only vias and short stubs are appended. Keep input lists untouched."""
+    if not patches:
+        return board
+    updated = replace(board, traces=list(board.traces), vias=list(board.vias))
+    for patch in patches:
+        check_solver_cancelled()
+        if patch.kind not in (PatchKind.ADD_PAD_VIA, PatchKind.ADD_STITCHING_VIA):
+            raise ValueError("Expected stitching vias")
+        reason = _apply_add_via(updated, patch)
+        if reason:
+            raise ValueError(f"Invalid virtual batch {patch.patch_id}: {reason}")
+    return updated
+
+
 def plan_four_step_stitch(
     board,
     *,
     steps=STEPS,
+    scene=None,
+    power_nets=None,
     ground_nets=None,
     nets=None,
     scope="all_non_ground",
@@ -889,18 +1131,19 @@ def plan_four_step_stitch(
         min_trace_width_mm=min_trace_width_mm,
         max_trace_width_mm=max_trace_width_mm,
     )
-    _, _, _, effective_rules = resolve_stitch_rules(
-        board, **via_rule_kwargs, **trace_rule_kwargs
-    )
+    _, _, _, effective_rules = resolve_stitch_rules(board, **via_rule_kwargs, **trace_rule_kwargs)
     if j_error_a_mm2 is not None:
         effective_rules["j_error_a_mm2"] = round(float(j_error_a_mm2), 4)
     if via_target_temp_rise_c is not None:
         effective_rules["via_target_temp_rise_c"] = round(float(via_target_temp_rise_c), 4)
     plan = StitchPlan(board=board, effective_rules=effective_rules)
+    scene = scene or CopperScene(board, pixel_mm, ground_nets)
     for step in STEPS:
         if step not in steps:
             continue
-        scene = CopperScene(plan.board, pixel_mm, ground_nets)
+        if step != "power" or not before_power:
+            advance(step, "建立候选位置索引")
+        scene = scene.after_stitch(plan.board)
         if step == "pad":
             batch = plan_pad_vias(
                 plan.board,
@@ -923,11 +1166,12 @@ def plan_four_step_stitch(
         else:
             if step == "power" and before_power:
                 dc_ir_result, via_check_report = before_power(scene)
+                advance(step, "建立候选位置索引")
             batch = plan_pour_stitching(
                 plan.board,
                 scene=scene,
                 stitch_class=step,
-                nets=nets,
+                nets=power_nets if step == "power" and power_nets is not None else nets,
                 dc_ir_result=dc_ir_result if step == "power" else None,
                 via_check_report=via_check_report if step == "power" else None,
                 j_error_a_mm2=j_error_a_mm2 if step == "power" else None,
@@ -938,9 +1182,8 @@ def plan_four_step_stitch(
                 **distances,
             )
         before = plan.board
-        plan.board, summary = apply_patches_to_geometry(before, batch.patches)
-        if summary.skipped_patches:
-            raise ValueError(f"Invalid virtual batch {summary.skipped_patches}")
+        plan.board = append_stitch_batch(before, batch.patches)
+        complete(step)
         plan.stages[step] = (before, plan.board, batch.patches)
         plan.patches.extend(batch.patches)
         plan.blocked.extend(batch.blocked)

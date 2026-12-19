@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -381,6 +382,49 @@ class SeriesLinkIntent:
         if self.input_net == self.output_net or min(self.resistance_ohm, self.esl_h) < 0:
             raise ValueError("A series link needs distinct nets and passive impedances")
 
+    @classmethod
+    def from_dict(cls, raw: SeriesLinkIntent | Mapping[str, Any]) -> SeriesLinkIntent:
+        if isinstance(raw, cls):
+            return raw
+        if not isinstance(raw, Mapping):
+            raise TypeError(f"Expected SeriesLinkIntent or mapping, got {type(raw).__name__}")
+        refdes = str(raw.get("refdes") or "").strip()
+        input_net_raw = raw.get("input_net")
+        if input_net_raw is None or not str(input_net_raw).strip():
+            input_net_raw = raw.get("net_a")
+        output_net_raw = raw.get("output_net")
+        if output_net_raw is None or not str(output_net_raw).strip():
+            output_net_raw = raw.get("net_b")
+        input_net = str(input_net_raw or "").strip()
+        output_net = str(output_net_raw or "").strip()
+
+        if raw.get("resistance_ohm") is not None:
+            resistance_ohm = float(raw["resistance_ohm"])
+        elif raw.get("dcr_ohm") is not None:
+            resistance_ohm = float(raw["dcr_ohm"])
+        elif raw.get("r_mohm") is not None:
+            resistance_ohm = float(raw["r_mohm"]) * 1e-3
+        else:
+            resistance_ohm = 0.0
+
+        if raw.get("esl_h") is not None:
+            esl_h = float(raw["esl_h"])
+        elif raw.get("esl_nh") is not None:
+            esl_h = float(raw["esl_nh"]) * 1e-9
+        else:
+            esl_h = 0.0
+
+        return cls(
+            refdes=refdes,
+            input_net=input_net,
+            output_net=output_net,
+            resistance_ohm=resistance_ohm,
+            esl_h=esl_h,
+            spice=raw.get("spice"),
+            diode=raw.get("diode"),
+            confirmed=bool(raw.get("confirmed", False)),
+        )
+
 
 @dataclass(slots=True)
 class BuckSpec:
@@ -692,7 +736,7 @@ def _attach_power_tree(intent, board, parts):
     intent.ground_nets = sorted(set(intent.ground_nets) | set(plan.ground_nets))
     intent.regulators = [RegulatorIntent(**r) for r in plan.regulators]
     intent.loads = [LoadGroupIntent(**r) for r in plan.loads]
-    intent.series_links = [SeriesLinkIntent(**r) for r in plan.series_links]
+    intent.series_links = [SeriesLinkIntent.from_dict(r) for r in plan.series_links]
     intent.analysis = plan.analysis
     intent.models = plan.models
     intent.provenance = plan.provenance
@@ -933,6 +977,17 @@ def power_intent_from_dict(raw: dict[str, Any]) -> PowerIntent:
     )
     raw_dismissed = raw.get("dismissed_items") or {}
     raw_c_at_bias = raw.get("c_at_bias") or {}
+    raw_models = dict(raw.get("models") or {})
+    if isinstance(raw_models.get("capacitors"), Mapping):
+        from .component_models import normalize_capacitor_model_dict
+
+        norm_caps: dict[str, Any] = {}
+        for cap_key, cap_val in raw_models["capacitors"].items():
+            if isinstance(cap_val, Mapping):
+                norm_caps[str(cap_key)] = normalize_capacitor_model_dict(cap_val)
+            else:
+                norm_caps[str(cap_key)] = cap_val
+        raw_models["capacitors"] = norm_caps
     return PowerIntent(
         schema_version=str(raw.get("schema_version") or "0.1"),
         ambient_temp_c=float(
@@ -944,8 +999,8 @@ def power_intent_from_dict(raw: dict[str, Any]) -> PowerIntent:
         stackup_preset=stackup_preset,
         regulators=[_parse_regulator_intent(i) for i in (raw.get("regulators") or [])],
         loads=[LoadGroupIntent(**i) for i in (raw.get("loads") or [])],
-        series_links=[SeriesLinkIntent(**i) for i in (raw.get("series_links") or [])],
-        models=dict(raw.get("models") or {}),
+        series_links=[SeriesLinkIntent.from_dict(i) for i in (raw.get("series_links") or [])],
+        models=raw_models,
         analysis=dict(raw.get("analysis") or {}),
         provenance=list(raw.get("provenance") or []),
         dismissed_items={str(k): str(v) for k, v in raw_dismissed.items()},

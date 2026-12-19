@@ -18,31 +18,26 @@
     const select = (key, text, choices, value) => '<label>'+esc(text)+'<select data-pick="'+key+'">'+choices.map(([id,t])=>
       '<option value="'+esc(id)+'"'+(String(value)===String(id)?' selected':'')+'>'+esc(t)+'</option>').join('')+'</select></label>';
     const notify = action => window.EpTelemetry?.trackPrimaryAction('physics',action);
-    function chart(x,lines,unit,logX=true,logY=false,index=null,xUnit='Hz',markers=[]) {
-      return GndCharts.render({xValues:x,xScale:logX?'log':'linear',xFormat:logX?'freq':'num',xUnit,
-        yScale:logY?'log':'linear',yUnit:unit,cursorIndex:index,interactiveFreq:true,
-        width:560,height:226,markers,series:lines.map(([title,values],i)=>({id:'pi'+i,label:title,values}))});
-    }
     function cursor(el,x,log,index,draw) {
-      const fill = i => {
-        el.querySelector('output').textContent = log ? GndCharts.fmtFreqShort(x[i])+'Hz' : n(x[i],5)+' µs';
-        el.querySelector('input').value=i;
-        el.querySelector('.pi-grid').innerHTML=draw(i);
-      };
       const slider=el.querySelector('input');
-      slider.max=x.length-1;
-      slider.onchange=()=>notify('integrity_cursor');
-      slider.oninput=()=>fill(Number(slider.value));
-      el.onclick=e=>{
-        const hit=e.target.closest('.eds-mc-hit');
-        if (!hit) return;
-        const r=hit.getBoundingClientRect();
-        const target=x[0]+(x[x.length-1]-x[0])*(e.clientX-r.left)/r.width;
-        const i=log ? GndCharts.clientXToFreqIndex(hit,e.clientX,x) : x.reduce((a,t,k)=>Math.abs(target-t)<Math.abs(target-x[a])?k:a,0);
-        fill(i);
-        notify('integrity_cursor');
+      let current = Math.min(index,x.length-1);
+      const fill = i => {
+        current = i;
+        el.querySelector('output').textContent = log ? GndCharts.fmtFreqShort(x[i])+'Hz' : n(x[i],5)+' µs';
+        slider.value=i;
       };
-      fill(Math.min(index,x.length-1));
+      slider.max=x.length-1;
+      fill(current);
+      const redraw = GndCharts.mount(el.querySelector('.pi-grid'), render => {
+        const chart = (lines,unit,logY=false,markers=[]) => render({
+          xValues:x,xScale:log?'log':'linear',xFormat:log?'freq':'num',xUnit:log?'Hz':'µs',
+          yScale:logY?'log':'linear',yUnit:unit,cursorIndex:current,interactiveFreq:true,
+          width:560,height:226,markers,series:lines.map(([title,values],i)=>({id:'pi'+i,label:title,values}))
+        });
+        return draw(chart);
+      }, i => { fill(i); redraw(); notify('integrity_cursor'); });
+      slider.onchange=()=>notify('integrity_cursor');
+      slider.oninput=()=>{ fill(Number(slider.value)); redraw(); };
     }
     function cursorBox(id) {
       return '<div data-cursor="'+id+'" class="pi-stack"><div class="pi-bar"><span>同步游标</span><input aria-label="同步游标" type="range" min="0" step="1"><output></output></div><div class="pi-grid"></div></div>';
@@ -93,6 +88,7 @@
       else window.addEventListener('load',()=>window.__epStampCanvas?.(canvas),{once:true});
     }
     function mount(root,data,locate) {
+      EDS.bindResultHover(root);
       const ui={probe:0,source:0,victim:0,state:'high',bw:data.bandwidth,field:'e_v_m',segment:0};
       const render=()=>{
         const p=data.profiles[ui.probe],b=data.budgets[ui.probe]?.[ui.bw],dc=data.dc;
@@ -197,6 +193,7 @@
             '<canvas class="pi-field" width="640" height="480"></canvas><div class="pi-hint">0 — '+Math.max(...source.field[ui.field].flat()).toPrecision(4)+units+' · X '+n(source.field.x_mm[0])+' … '+n(source.field.x_mm.at(-1))+' mm · Y '+n(source.field.y_mm[0])+' … '+n(source.field.y_mm.at(-1))+' mm</div>')+'</div>');
         }
         root.innerHTML=sections.join('');
+        EDS.annotateTerms?.(root);
         root.querySelectorAll('[data-pick]').forEach(sel=>sel.onchange=()=>{
           const k=sel.dataset.pick;
           ui[k]=sel.value;
@@ -212,13 +209,13 @@
           if(p.mask_ohm) lines.push(['目标',p.mask_ohm]);
           p.capacitors.forEach(c=>lines.push([c.refdes,c.impedance_ohm]));
           const bw=f.findIndex(v=>v>=p.bandwidth_hz);
-          cursor(box('freq'),f,true,Math.max(0,f.indexOf(p.worst_hz)),i=>
-            panel(p.die_probe?'芯片内部阻抗':'焊盘驱动点阻抗',chart(f,lines,'Ω',true,true,i,'Hz',bw>=0?[{xIndex:bw,label:'环路带宽'}]:[]))+
-            panel('电阻与电抗',chart(f,[['R',p.resistance_ohm],['X',p.reactance_ohm]],'Ω',true,false,i)));
+          cursor(box('freq'),f,true,Math.max(0,f.indexOf(p.worst_hz)),chart=>
+            panel(p.die_probe?'芯片内部阻抗':'焊盘驱动点阻抗',chart(lines,'Ω',true,bw>=0?[{xIndex:bw,label:'环路带宽'}]:[]))+
+            panel('电阻与电抗',chart([['R',p.resistance_ohm],['X',p.reactance_ohm]],'Ω')));
         }
-        if(t) cursor(box('time'),t.time_us,false,t[ui.bw].voltage_mv.indexOf(Math.min(...t[ui.bw].voltage_mv)),i=>
-          panel('负载阶跃',chart(t.time_us,[['电流',t.current_a]],'A',false,false,i,'µs'))+
-          panel('闭环电压偏移',chart(t.time_us,[[ui.bw==='scope'?'20 MHz':'全带宽',t[ui.bw].voltage_mv]],'mV',false,false,i,'µs')));
+        if(t) cursor(box('time'),t.time_us,false,t[ui.bw].voltage_mv.indexOf(Math.min(...t[ui.bw].voltage_mv)),chart=>
+          panel('负载阶跃',chart([['电流',t.current_a]],'A'))+
+          panel('闭环电压偏移',chart([[ui.bw==='scope'?'20 MHz':'全带宽',t[ui.bw].voltage_mv]],'mV')));
         if(source) paint(root.querySelector('.pi-field'),null,null,source.field,ui.field);
         if(hotLoops.length) {
           const loopRows = root.querySelectorAll('.pi-hotloops [data-row]');
@@ -245,8 +242,8 @@
           const titles=['容性','感性','共享地','合计'];
           const ts=wave.waves_mv[0].map((_,j)=>1e6*j/source.frequency_hz[0]/wave.waves_mv[0].length);
           const curves=y=>y.map((values,j)=>[titles[j],values]);
-          cursor(box('noise'),source.frequency_hz,true,0,i=>panel('接收端谐波',chart(source.frequency_hz,curves(wave.spectrum_mv),'mV',true,false,i)));
-          cursor(box('pulse'),ts,false,wave.peak_index,i=>panel('接收端噪声',chart(ts,curves(wave.waves_mv),'mV',false,false,i,'µs')));
+          cursor(box('noise'),source.frequency_hz,true,0,chart=>panel('接收端谐波',chart(curves(wave.spectrum_mv),'mV')));
+          cursor(box('pulse'),ts,false,wave.peak_index,chart=>panel('接收端噪声',chart(curves(wave.waves_mv),'mV')));
           const rows=root.querySelectorAll('.pi-segments [data-row]');
           const choose=(i,jump)=>{
             ui.segment=i;

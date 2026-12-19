@@ -134,7 +134,7 @@
       renderedQuickRails = rails;
       list.replaceChildren();
       $('railQuickCount').textContent = '共 ' + rails.length + ' 路电源';
-      for (const rail of rails) {
+      for (const rail of railsByVoltage(rails)) {
         const pill = document.createElement('button');
         pill.type = 'button';
         pill.className = 'rail-quick-pill';
@@ -190,6 +190,29 @@
     if ($('btnAnalyze')) $('btnAnalyze').disabled = state.txRunning || !state.boardToken || !state.rails.length;
   }
 
+  function railMagnitude(rail) {
+    const voltage = rail.nominal_voltage_v;
+    return voltage != null && String(voltage).trim() && Number.isFinite(Number(voltage))
+      ? Math.abs(Number(voltage)) : Infinity;
+  }
+
+  function railsByVoltage(rails) {
+    return [...rails].sort((a, b) => railMagnitude(a) - railMagnitude(b) ||
+      a.net.localeCompare(b.net, 'zh-CN', { numeric: true }));
+  }
+
+  function renderRailOptions(sel, selected) {
+    sel.replaceChildren();
+    for (const r of railsByVoltage(state.rails)) {
+      const opt = document.createElement('option');
+      opt.value = r.net;
+      const tag = r.analyzable === false ? ' [' + (r.unanalysable_reason || '元件不足，无法形成回路') + ']' : '';
+      opt.textContent = r.net + (Number.isFinite(railMagnitude(r)) ? ' ' + r.nominal_voltage_v + 'V' : '') + tag;
+      opt.selected = r.net === selected;
+      sel.appendChild(opt);
+    }
+  }
+
   async function selectPhysicsRail(net, opts = {}) {
     const sel = $('railSelect');
     if (state.txRunning || !sel || !net || !state.boardToken) return false;
@@ -200,12 +223,7 @@
       if (!scanned) return false;
       rail = { analyzable: true, ...scanned };
       state.rails = [...state.rails, rail];
-      if (!Array.from(sel.options).some((o) => o.value === net)) {
-        const option = document.createElement('option');
-        option.value = net;
-        option.textContent = net;
-        sel.appendChild(option);
-      }
+      renderRailOptions(sel, net);
     }
     const canAnalyze = rail.analyzable !== false && !state.boardDirty && state.connected;
     const sameResult = canAnalyze && state.analysis?.summary?.net === net;
@@ -308,6 +326,7 @@
         sample: o.sample || undefined,
         filename: filename || 'current_board.epro2',
         content_base64: contentBase64,
+        defer_baseline: o.deferBaseline || undefined,
         force_refresh: Boolean(o.forceRefresh),
         client_id: CLIENT_ID,
         build_stamp: BUILD_STAMP,
@@ -323,6 +342,7 @@
         filename: data.filename || filename, base64: contentBase64, sample: o.sample, identity,
       }, () => reqGen === state.requestGen && !o.signal?.aborted)) return data;
       const prevGeom = state.geometryHash;
+      if (typeof invalidateStitchPreview === 'function') invalidateStitchPreview('已同步 PCB，请重新规划。');
       state.boardToken = data.board_token;
       TopologyWorkbench.invalidate();
       state.geometryHash = data.geometry_hash || data.board_token;
@@ -330,6 +350,7 @@
       state.sample = data.sample || null;
       state.loadedBoardIdentity = identity;
       state.loadedDocumentUuid = identity && identity.documentUuid;
+      savePanelSessionPointer();
       state.workspaceError = data.workspace_error || '';
       state.workspaceErrorDetail = data.workspace_error_detail || '';
       state.rails = Array.isArray(data.rails) ? data.rails : [];
@@ -398,16 +419,7 @@
       }
 
       const defaultNet = data.default_rail || (state.rails.find((r) => r.analyzable) || state.rails[0]).net;
-      for (const r of state.rails) {
-        const opt = document.createElement('option');
-        opt.value = r.net;
-        const reasonText = r.unanalysable_reason || '元件不足，无法形成回路';
-        const tag = r.analyzable ? '' : ' [' + reasonText + ']';
-        const vStr = r.nominal_voltage_v ? ' ' + r.nominal_voltage_v + 'V' : '';
-        opt.textContent = r.net + vStr + tag;
-        if (r.net === defaultNet) opt.selected = true;
-        sel.appendChild(opt);
-      }
+      renderRailOptions(sel, defaultNet);
       sel.disabled = false;
       if ($('btnAnalyze')) $('btnAnalyze').disabled = false;
       if ($('btnScanRails')) $('btnScanRails').disabled = false;
@@ -477,6 +489,159 @@
     } finally {
       state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
     }
+  }
+
+  const SESSION_POINTER_KEY = 'eprjphys_last_session_v1';
+
+  function savePanelSessionPointer(extra) {
+    try {
+      if (!state.boardToken) return;
+      const sel = $('railSelect');
+      const payload = Object.assign({
+        boardToken: state.boardToken,
+        documentUuid: state.loadedDocumentUuid || (state.loadedBoardIdentity && state.loadedBoardIdentity.documentUuid) || '',
+        projectUuid: (state.loadedBoardIdentity && state.loadedBoardIdentity.projectUuid) || '',
+        selectedRail: (sel && sel.value) || (state.analysis && state.analysis.summary && state.analysis.summary.net) || '',
+      }, extra || {});
+      // The engine already caches boards by document. Keep this hint tab-local.
+      window.sessionStorage.setItem(SESSION_POINTER_KEY, JSON.stringify(payload));
+    } catch (_e) {}
+  }
+
+  function loadPanelSessionPointer() {
+    try {
+      const raw = window.sessionStorage.getItem(SESSION_POINTER_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  async function restoreCachedSession() {
+    if (state.boardToken) return true;
+    let saved = loadPanelSessionPointer();
+    let edaId = null;
+    if (hasEda()) {
+      let timer;
+      try {
+        edaId = await Promise.race([
+          readEdaProjectContext(),
+          new Promise((resolve) => { timer = setTimeout(() => resolve(null), 1500); }),
+        ]);
+      } catch (_e) {
+        return false;
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!edaId || (edaId.probedPcb && !edaId.hasOpenPcb)) return false;
+      if (saved && (saved.documentUuid !== (edaId.documentUuid || '') ||
+          saved.projectUuid !== (edaId.projectUuid || ''))) saved = null;
+    }
+    // An unscoped lookup can return a different panel's most recent board.
+    if (!edaId?.documentUuid && !saved?.boardToken) return false;
+    const params = new URLSearchParams();
+    if (edaId && edaId.documentUuid) params.set('document_uuid', edaId.documentUuid);
+    if (edaId && edaId.projectUuid) params.set('project_uuid', edaId.projectUuid);
+    if (saved && saved.boardToken) params.set('board_token', saved.boardToken);
+    const qs = params.toString();
+    let resp = null;
+    try {
+      resp = await bridgeRequest('/api/v1/session/restore' + (qs ? '?' + qs : ''), 'GET', null, { timeoutMs: 6000 });
+    } catch (_e) {
+      return false;
+    }
+    if (!resp || !resp.found || !resp.inspect) return false;
+    if (state.boardToken) return true;
+    const data = resp.inspect;
+    const boardToken = data.board_token || resp.board_token;
+    // The engine can fall back to the last cached board even on a miss.
+    if (!boardToken || (!edaId?.documentUuid && boardToken !== saved?.boardToken)) return false;
+    if (edaId?.documentUuid && resp.document_uuid !== edaId.documentUuid) return false;
+    if (edaId?.projectUuid && resp.project_uuid !== edaId.projectUuid) return false;
+
+    const restoredIdentity = edaId || {
+      documentUuid: resp.document_uuid || (saved && saved.documentUuid) || '',
+      projectUuid: resp.project_uuid || (saved && saved.projectUuid) || '',
+      projectName: '',
+    };
+    if (typeof invalidateStitchPreview === 'function') invalidateStitchPreview('已同步 PCB，请重新规划。');
+    state.boardToken = boardToken;
+    TopologyWorkbench.invalidate();
+    state.geometryHash = data.geometry_hash || state.boardToken;
+    state.filename = data.filename || resp.filename || 'PCB.epro2';
+    state.sample = data.sample || null;
+    state.loadedBoardIdentity = restoredIdentity;
+    state.loadedDocumentUuid = restoredIdentity.documentUuid || '';
+    state.workspaceError = data.workspace_error || '';
+    state.workspaceErrorDetail = data.workspace_error_detail || '';
+    state.rails = Array.isArray(data.rails) ? data.rails : [];
+    state.boardSummary = data.board_summary || null;
+    if (data.git_revision && typeof data.git_revision === 'object') {
+      state.gitRevision = data.git_revision;
+    }
+    setParseWarnings('inspect', data.parse_warnings);
+    if (data.workspace && typeof applyAutoWorkspaceFromInspect === 'function') {
+      applyAutoWorkspaceFromInspect(data.workspace, { silent: true });
+    }
+    if (typeof updateServerCacheInfo === 'function') {
+      updateServerCacheInfo(resp);
+    }
+
+    const layersCount = state.boardSummary && Array.isArray(state.boardSummary.layers)
+      ? state.boardSummary.layers.length
+      : (state.boardSummary && state.boardSummary.counts && state.boardSummary.counts.copper_layers) || 0;
+    const infoText = state.filename + (layersCount ? (' · ' + layersCount + '层') : '');
+    if ($('boardInfo')) {
+      $('boardInfo').textContent = infoText;
+      $('boardInfo').title = infoText;
+    }
+
+    const sel = $('railSelect');
+    const cachedAnalysis = resp.analysis && typeof resp.analysis === 'object' ? resp.analysis : null;
+    const preferredNet = (cachedAnalysis && cachedAnalysis.summary && cachedAnalysis.summary.net)
+      || (saved && saved.selectedRail)
+      || data.default_rail
+      || ((state.rails.find((r) => r.analyzable) || state.rails[0] || {}).net || '');
+
+    if (sel) {
+      sel.innerHTML = '';
+      if (state.rails.length === 0) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = '未识别到电源网络';
+        sel.appendChild(opt);
+        sel.disabled = true;
+      } else {
+        renderRailOptions(sel, preferredNet);
+        sel.disabled = false;
+      }
+    }
+    if ($('btnAnalyze')) $('btnAnalyze').disabled = state.rails.length === 0;
+    if ($('btnScanRails')) $('btnScanRails').disabled = state.rails.length === 0;
+    if ($('btnLoadIntent')) $('btnLoadIntent').disabled = !state.boardToken;
+    if ($('btnSaveIntent')) $('btnSaveIntent').disabled = !state.boardToken;
+    if ($('btnResetIntent')) $('btnResetIntent').disabled = !state.boardToken;
+    state.railRolesByNet = seedRailRolesFromRails(state.rails);
+    syncRailInputs();
+    if (sel && sel.value) {
+      state.activeTarget = { net: sel.value };
+    }
+    focusRailPrimaryLayer();
+    setConnStatus(true, '已连接', resp);
+    renderRailQuickBar();
+
+    if (cachedAnalysis && typeof applyAnalysisResult === 'function') {
+      const aNet = (cachedAnalysis.summary && cachedAnalysis.summary.net) || (sel ? sel.value : '');
+      const coupled = Boolean(cachedAnalysis.summary && cachedAnalysis.summary.peak_temp_c != null);
+      applyAnalysisResult(cachedAnalysis, 'engine_cache', aNet, coupled, { silent: true });
+    } else {
+      renderHeatmap();
+    }
+    savePanelSessionPointer();
+    AppStore.refresh();
+    return true;
   }
 
   function syncRailInputs() {
@@ -587,6 +752,7 @@
         return null;
       }
       edaCtx = typeof readEdaProjectContext === 'function' ? await readEdaProjectContext() : {};
+      if (o.binding) WorkbenchBridge.assertBinding(o.binding, edaCtx);
       // Guard before calling getDocumentFile so launching the plugin without an open project/PCB
       // shows friendly guidance instead of triggering a raw host/JS class error.
       if (
@@ -624,7 +790,9 @@
         ? docFile.name
         : (exportBase + '.epro2');
       const b64 = await fileOrBlobToBase64(docFile);
+      if (o.binding) WorkbenchBridge.assertBinding(o.binding, await readEdaProjectContext());
       return await inspectBoardBase64(fname, b64, {
+        deferBaseline: Boolean(o.binding),
         identity: edaCtx,
         silent: Boolean(o.silent),
         forceRefresh: Boolean(o.forceRefresh),

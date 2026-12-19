@@ -18,6 +18,12 @@ class PatchKind(StrEnum):
     ADD_CURRENT_VIA = "add_current_via"
     ADD_PAD_VIA = "add_pad_via"
     ADD_STITCHING_VIA = "add_stitching_via"
+    MEANDER_TRACE = "meander_trace"
+    MOVE_STITCHING_VIA = "move_stitching_via"
+    ADD_KEEPOUT_REGION = "add_keepout_region"
+    SPLIT_ESD_BYPASS = "split_esd_bypass"
+    ADD_TEARDROP_POUR = "add_teardrop_pour"
+    ROUTE_ANCHOR_SPAN = "route_anchor_span"
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,10 +52,21 @@ class AdditivePatch:
             raw_params.pop("start_layer", None)
             raw_params.pop("end_layer", None)
 
-        # Do not round nanohenries or microfarads to a geometric precision.
+        # Do not round nanohenries, microfarads, or lossless route/meander/via/keepout/esd edit ledgers.
         compact_params = (
             raw_params
-            if self.kind == PatchKind.FIT_MLCC or "routes_mm" in raw_params
+            if self.kind
+            in {
+                PatchKind.FIT_MLCC,
+                PatchKind.MEANDER_TRACE,
+                PatchKind.MOVE_STITCHING_VIA,
+                PatchKind.ADD_KEEPOUT_REGION,
+                PatchKind.SPLIT_ESD_BYPASS,
+                PatchKind.ADD_TEARDROP_POUR,
+                PatchKind.ROUTE_ANCHOR_SPAN,
+            }
+            or "routes_mm" in raw_params
+            or "meander_edits" in raw_params
             else compact_value(
                 raw_params,
                 omit_none=True,

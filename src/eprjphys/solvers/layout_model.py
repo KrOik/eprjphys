@@ -67,6 +67,10 @@ class LayoutAudit:
         limit = LAYOUT_LIMITS[code]
         if not math.isfinite(measured):
             raise ValueError("Layout measurements must be finite")
+        if hasattr(self, "_measurements"):
+            self._measurements.append(
+                (code, measured, dict(pad=pad, net=net, layer=layer, loc=loc, **data))
+            )
         self.checked[code] += 1
         if not limit.tripped(measured):
             return
@@ -87,6 +91,22 @@ class LayoutAudit:
                 data,
             )
         )
+
+
+def footprint_hull(place, shapes):
+    """Approximate occupied area in board coordinates, not a certified courtyard."""
+    outlines = list(shapes)
+    if place:
+        # JLC graphics already include rotation and mirroring. Ignore the opposite face.
+        for graphic in place.footprint_graphics:
+            if graphic.layer != place.layer:
+                continue
+            for path in graphic.paths_mm:
+                if len(path) < 2:
+                    continue
+                line = sh.LineString(path)
+                outlines.append(line.buffer(graphic.width_mm / 2) if graphic.width_mm > 0 else line)
+    return sh.GeometryCollection(outlines).convex_hull
 
 
 class LayoutContext:
@@ -150,22 +170,7 @@ class LayoutContext:
         ] or pads
 
     def hull(self, ref):
-        shapes = [pad_shape(p) for p in self.pad_map[ref]]
-        # JLC footprint outline paths are already rotated and mirrored into
-        # board coordinates. Exclude drawings on the opposite board face.
-        place = self.parts[ref].placement
-        if place:
-            for graphic in place.footprint_graphics:
-                if graphic.layer != place.layer:
-                    continue
-                for path in graphic.paths_mm:
-                    if len(path) < 2:
-                        continue
-                    line = sh.LineString(path)
-                    shapes.append(
-                        line.buffer(graphic.width_mm / 2) if graphic.width_mm > 0 else line
-                    )
-        return sh.union_all(shapes).convex_hull
+        return footprint_hull(self.parts[ref].placement, map(pad_shape, self.pad_map[ref]))
 
     def layer(self, ref):
         place = self.parts[ref].placement

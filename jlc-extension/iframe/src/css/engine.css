@@ -1,3 +1,6 @@
+#engineDrawer:not([open]) {
+  display: none;
+}
 #engineDrawer {
   position: fixed;
   inset: 0 0 0 auto;

@@ -332,6 +332,28 @@ def describe_layout_issue(
         device = "晶振" if ev["device"] == "crystal" else "基准源"
         subject = f"{net} 与{layer_display_name(ev['device_layer'])}{device} {name} 之间"
         context = "走线从器件投影区穿过或触及边界" if ev["crossing"] else "走线靠近器件边缘"
+    elif code == "LAY_CRYSTAL_VIA":
+        subject = f"{layer_display_name(ev['device_layer'])}晶振 {name}（{net}）"
+        via_nets = "、".join(ev.get("via_nets") or [])
+        context = (
+            f"晶振本体投影区内检测到 {ev['via_count']} 个过孔"
+            + (f"（涉及网络：{via_nets}）" if via_nets else "")
+        )
+    elif code == "LAY_CRYSTAL_NEXT_LAYER_VOID":
+        next_zh = layer_display_name(ev["next_layer"])
+        subject = f"{layer_display_name(ev['device_layer'])}晶振 {name} 下方{next_zh}（{net}）"
+        ratio_pct = float(ev.get("overlap_ratio", 0.0)) * 100.0
+        overlap_nets = "、".join(ev.get("overlap_nets") or [])
+        context = (
+            f"晶振投影区在{next_zh}仍有覆铜/走线覆盖（约占投影面积 {ratio_pct:.1f}%）"
+            + (f"，涉及网络：{overlap_nets}" if overlap_nets else "")
+        )
+    elif code == "LAY_CRYSTAL_THIN_POUR":
+        subject = f"{layer_display_name(ev['device_layer'])}晶振 {name} 内部铺铜（{net}）"
+        context = (
+            f"晶振本体内部渗入 {ev.get('thin_pour_count', 1)} 处细铺铜铜线，"
+            f"最窄处面积约 {ev.get('pour_area_mm2', 0.0):.3f} mm²"
+        )
     unit = limit.unit
     estimate = code in {"LAY_DECOUPLING_LENGTH", "LAY_DECOUPLING_AREA"} or (
         ev.get("sparse") or ev.get("inline_mm")

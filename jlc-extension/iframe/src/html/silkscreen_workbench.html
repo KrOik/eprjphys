@@ -1,5 +1,5 @@
-<section id="silkscreenWorkbenchPanel" class="silk-panel" aria-label="丝印标识与常用符号">
-  <header class="silk-bar silk-topbar">
+<section id="silkscreenWorkbenchPanel" class="silk-panel eds-page" aria-label="丝印标识与常用符号">
+  <header class="silk-bar silk-topbar eds-ws-toolbar">
     <h2>丝印标识</h2>
     <div class="silk-group" id="silkModes" role="group" aria-label="丝印工作模式">
       <button type="button" class="btn" data-mode="single" aria-pressed="true">单标模式</button>
@@ -53,6 +53,8 @@
           <button type="button" class="silk-swatch" data-mask="enig" aria-pressed="false" title="沉金裸铜">沉金</button>
         </div>
         <div class="silk-board-tools" id="silkBoardControls" hidden>
+          <button type="button" class="btn btn-xs" data-silk-side="top" aria-pressed="true">顶层</button>
+          <button type="button" class="btn btn-xs" data-silk-side="bottom" aria-pressed="false">底层</button>
           <button type="button" class="btn btn-xs" id="btnSilkRotL" title="逆时针旋转 90°">-90°</button>
           <button type="button" class="btn btn-xs" id="btnSilkRotR" title="顺时针旋转 90°">+90°</button>
           <button type="button" class="btn btn-xs" id="btnSilkBoardFit" title="适配视图">适配视图</button>
@@ -66,6 +68,7 @@
       <div class="silk-stage show-grid" id="silkPreviewStage" data-mask="green">
         <div class="silk-board-wrap" id="silkBoardPreviewWrap" hidden>
           <canvas id="silkBoardCanvas" aria-label="PCB 实时丝印放置预览，拖拽标识定位，四角缩放，顶部手柄旋转，滚轮缩放"></canvas>
+          <canvas id="silkMarkCanvas" aria-hidden="true"></canvas>
           <div id="silkBoardHint" class="silk-board-hint">拖拽移动 · 四角缩放 · 顶部手柄旋转（Shift 15° 对齐）· 滚轮缩放</div>
         </div>
         <div class="silk-stage-inner" id="silkPreviewHost" aria-label="丝印矢量预览"></div>
@@ -177,10 +180,10 @@
           <div class="silk-field">
             <label for="silkLayerSelect">目标图层</label>
             <select id="silkLayerSelect">
-              <option value="3">Top Silkscreen (Layer 3)</option>
-              <option value="4">Bottom Silkscreen (Layer 4)</option>
-              <option value="1">Top Copper (Layer 1)</option>
-              <option value="2">Bottom Copper (Layer 2)</option>
+              <option value="3">顶层丝印 (Layer 3)</option>
+              <option value="4">底层丝印 (Layer 4)</option>
+              <option value="1">顶层铜箔 (Layer 1)</option>
+              <option value="2">底层铜箔 (Layer 2)</option>
             </select>
           </div>
           <div class="silk-field-row">

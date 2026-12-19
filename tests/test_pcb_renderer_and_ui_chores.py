@@ -531,14 +531,79 @@ assert.equal(read('Bot','after').vias[0].re,-0.25);
     )
 
 
+def test_gnd_field_probes_one_via_without_animating_the_board() -> None:
+    if not (node := shutil.which("node")):
+        pytest.skip("node executable not available on PATH")
+    script = r'''
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const {Flow} = new Function(fs.readFileSync(process.argv[1], 'utf8') + ';return GndField;')();
+const flow = new Flow();
+let projections = 0, readbacks = 0, offset = 0;
+const engine = {
+  viewport: {width: 1000, height: 600, dpr: 1}, cam: {scale: 10},
+  worldToScreen(x, y) { projections++; return [x * 10 + offset, 600 - y * 10]; },
+  screenToWorld(x, y) { return [(x - offset) / 10, (600 - y) / 10]; },
+  getCopperMask() { return {width: 1000}; },
+  copperPixels() { readbacks++; return new Uint8Array(4 * 1000 * 600); },
+};
+const field = {
+  hm: {origin_mm: [0, 0], dx_mm: 1, dy_mm: 1, nx: 100, ny: 60, cells: {}},
+  values: new Float32Array(6000), jMax: 0,
+  vias: Array.from({length: 1500}, (_, id) => ({
+    id, x_mm: 1 + (id % 50) * 2, y_mm: 1 + Math.floor(id / 50) * 2, re: 1, im: 0, abs: 1,
+  })),
+};
+flow.setField(engine, field, true);
+assert.equal(projections, 1, 'only project the grid origin on the overview');
+assert.equal(readbacks, 0);
+assert.equal(flow.selectedVia, null);
+assert.equal(flow.nearestVia(11, 589).id, 0);
+assert.equal(flow.nearestVia(20, 590), null);
+flow.drawViaSelection({}); // No drawing at all without a selection.
+flow.setField(engine, field, true, 'none', 0);
+assert.equal(flow.selectedVia.id, 0);
+assert.equal(flow.viaDirection(), '入孔');
+flow.advancePhase(1.5);
+assert.equal(flow.viaDirection(), '近零');
+flow.advancePhase(1.5);
+assert.equal(flow.viaDirection(), '出孔');
+assert.equal(readbacks, 0);
+assert.equal(projections, 3);
+let segments = 0;
+const ctx = {save(){}, restore(){}, beginPath(){}, moveTo(){}, lineTo(){segments++;}, stroke(){}};
+flow.drawViaSelection(ctx);
+assert.equal(segments, 8, 'four open corners, with no fill or circular markers');
+assert.equal(flow.valid(10, 590), false, 'trial placement still checks copper in magnitude mode');
+assert.equal(readbacks, 1);
+offset = -30;
+flow.setField(engine, field, true, 'none', 0);
+assert.equal(flow.selectedVia, null, 'panning the probe off screen hides the readout');
+assert.equal(flow.nearestVia(20, 590).id, 2);
+offset = 0;
+flow.setField(engine, field, false, 'vectors', 0);
+assert.equal(flow.viaDirection(), '入孔', 'DC ignores the AC phase');
+flow.draw({clearRect(){}}, 1/60); // No per-via drawing on the motion canvas.
+flow.setField(engine, {...field, vias: []}, true, 'none', 0);
+assert.equal(flow.selectedVia, null, 'changing layers clears an unavailable probe');
+'''
+    subprocess.run(
+        [node, "-e", script, str(PCB_ENGINE_JS.with_name("gnd_field.js"))],
+        check=True,
+    )
+
+
 def test_pcb_pages_keep_separate_controls_and_share_viewport() -> None:
     src = PCB_ENGINE_JS.parent.parent
     physics = (src / "html/ws_physics.html").read_text(encoding="utf-8")
     workbench = (src / "html/gnd_workbench.html").read_text(encoding="utf-8")
     assert 'id="heatmapCanvas"' in physics and 'id="heatmapCanvas"' not in workbench
     assert 'data-mode="gnd_return"' not in physics
+    assert re.search(r'id="gndVectorMode"[^>]*>\s*<option value="none"', workbench)
+    assert re.search(r'<input type="checkbox" id="chkGndVias"\s*/>', workbench)
     for control in (
         "gndFieldCanvas",
+        "gndViaDirection",
         "gndPhaseAngle",
         "gndFrequency",
         "gndCompare",
@@ -555,3 +620,187 @@ def test_pcb_pages_keep_separate_controls_and_share_viewport() -> None:
     gnd_js = (src / "js" / "gnd_workbench.js").read_text(encoding="utf-8")
     assert "hitTest: false" in gnd_js
     assert "profile: 'gnd_field'" in gnd_js
+
+
+def test_pcb_canvas_engine_adaptive_ppi_lod_and_batching() -> None:
+    """Verify zoom-adaptive PPI/DPR, LOD culling, draw-call batching, and reprojection math."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node executable not available on PATH")
+    assert PCB_ENGINE_JS.exists(), f"Missing {PCB_ENGINE_JS}"
+
+    test_script = r"""
+const assert = require('node:assert/strict');
+const mod = require(process.argv[1]);
+const PcbCanvasEngine = typeof mod === 'function' ? mod : globalThis.PcbCanvasEngine;
+
+// Build a dense 6,000+ primitive board (simulating a multi-BGA PCB)
+const traces = [];
+const widths = [0.1, 0.15, 0.2, 0.3];
+for (let i = 0; i < 2000; i += 1) {
+  const x = 5 + (i % 100) * 1.4;
+  const y = 5 + Math.floor(i / 100) * 4.0;
+  // Mix of longer traces and tiny sub-pixel stubs (0.1mm)
+  const len = i % 2 === 0 ? 1.2 : 0.08;
+  traces.push({ layer: 'TopLayer', net: 'SIG', w: widths[i % widths.length], x1: x, y1: y, x2: x + len, y2: y });
+}
+const pads = [];
+for (let i = 0; i < 2000; i += 1) {
+  const x = 5 + (i % 80) * 1.8;
+  const y = 5 + Math.floor(i / 80) * 3.5;
+  pads.push({ layer: 'TopLayer', net: 'SIG', ref: 'U1', x, y, w: 0.35, h: 0.35 });
+}
+const vias = [];
+for (let i = 0; i < 1500; i += 1) {
+  const x = 6 + (i % 75) * 1.9;
+  const y = 6 + Math.floor(i / 75) * 4.2;
+  vias.push({ net: 'GND', x, y, pad: 0.45, drill: 0.2, start_layer: 'TopLayer', end_layer: 'BottomLayer' });
+}
+const components = [];
+for (let i = 0; i < 600; i += 1) {
+  const x = 8 + (i % 40) * 3.2;
+  const y = 8 + Math.floor(i / 40) * 5.0;
+  components.push({
+    ref: 'R' + i,
+    layer: 'TopLayer',
+    x,
+    y,
+    w: 1.0,
+    h: 0.5,
+    graphics: [{ layer: 'TopLayer', fill: false, w: 0.12, paths: [[[x - 0.5, y - 0.25], [x + 0.5, y - 0.25], [x + 0.5, y + 0.25]]] }],
+  });
+}
+
+const denseScene = {
+  bbox_mm: [0, 0, 160, 100],
+  layers: [{ name: 'TopLayer' }, { name: 'BottomLayer' }],
+  outline: { exterior: [[0, 0], [160, 0], [160, 100], [0, 100]], cutouts: [] },
+  pours: [{
+    layer: 'TopLayer',
+    net: 'GND',
+    ext: [[2, 2], [158, 2], [158, 98], [2, 98]],
+    holes: Array.from({ length: 20 }, (_, i) => {
+      const hx = 10 + i * 5;
+      return [[hx, 10], [hx + 0.15, 10], [hx + 0.15, 10.15], [hx, 10.15]];
+    }),
+  }],
+  traces,
+  pads,
+  vias,
+  components,
+};
+
+function makeMockCtx() {
+  const counts = { fill: 0, stroke: 0, rect: 0, roundRect: 0, arc: 0, fillRect: 0, strokeRect: 0, lineTo: 0 };
+  const ctx = {
+    fillStyle: '', strokeStyle: '', lineWidth: 1, lineCap: 'butt', lineJoin: 'miter',
+    font: '', textAlign: 'left', textBaseline: 'alphabetic', globalAlpha: 1,
+    save() {}, restore() {}, beginPath() {}, closePath() {}, moveTo() {},
+    lineTo() { counts.lineTo += 1; },
+    rect() { counts.rect += 1; },
+    roundRect() { counts.roundRect += 1; },
+    arc() { counts.arc += 1; },
+    translate() {}, rotate() {}, scale() {}, setTransform() {}, setLineDash() {}, drawImage() {},
+    measureText(t) { return { width: String(t || '').length * 6 }; },
+    clearRect() {}, fillText() {}, strokeText() {},
+    fillRect() { counts.fillRect += 1; },
+    strokeRect() { counts.strokeRect += 1; },
+    fill() { counts.fill += 1; },
+    stroke() { counts.stroke += 1; },
+  };
+  return { ctx, counts };
+}
+
+const engine = new PcbCanvasEngine();
+engine.setScene(denseScene, { fit: false });
+engine.fitToBoard(800, 500, 22);
+
+// 1. Global overview on HiDPI (dpr=2): lowers backing PPI & enables aggressive LOD + batching
+const mOverview = makeMockCtx();
+engine.render({ ctx: mOverview.ctx, width: 800, height: 500, dpr: 2 });
+const qOverview = engine.getRenderQuality();
+assert.equal(qOverview.tier, 'overview');
+assert.equal(qOverview.isHeavy, true);
+assert(qOverview.dpr < 1.0, `Expected overview dpr < 1.0 on heavy board, got ${qOverview.dpr}`);
+assert(qOverview.baseDpr < qOverview.dpr, `Expected baseDpr < dpr in overview, got ${qOverview.baseDpr} vs ${qOverview.dpr}`);
+assert.equal(qOverview.heatmapCap, 512);
+assert(qOverview.compGraphicMinPx >= 12);
+assert(qOverview.minTraceLenPx > 0);
+// Batching check: 2000 traces + 2000 pads + 1500 vias + 600 components should take < 30 total fill+stroke calls!
+assert(
+  mOverview.counts.stroke < 25,
+  `Expected batched stroke calls < 25 in overview, got ${mOverview.counts.stroke}`,
+);
+assert(
+  mOverview.counts.fill < 25,
+  `Expected batched fill calls < 25 in overview, got ${mOverview.counts.fill}`,
+);
+// Tiny 0.35mm pads (~1.6px) must be drawn as fast rects, not roundRects
+assert.equal(mOverview.counts.roundRect, 0, 'Expected tiny overview pads to skip roundRect');
+
+// 2. Interactive drag/zoom tier drops PPI & heatmap cap even further
+engine._interacting = true;
+const mInter = makeMockCtx();
+engine.render({ ctx: mInter.ctx, width: 800, height: 500, dpr: 2 });
+const qInter = engine.getRenderQuality();
+assert.equal(qInter.tier, 'interactive');
+assert(qInter.dpr <= 0.65, `Expected interactive dpr <= 0.65, got ${qInter.dpr}`);
+assert(qInter.baseDpr <= 0.55, `Expected interactive baseDpr <= 0.55, got ${qInter.baseDpr}`);
+assert.equal(qInter.heatmapCap, 320);
+engine._interacting = false;
+
+// 3. Moderate zoom (2x) upgrades to 'medium' tier with higher PPI & heatmapCap
+engine.zoomAt(400, 250, 2.0);
+const mMed = makeMockCtx();
+engine.render({ ctx: mMed.ctx, width: 800, height: 500, dpr: 2 });
+const qMed = engine.getRenderQuality();
+assert.equal(qMed.tier, 'medium');
+assert(qMed.dpr > qOverview.dpr, `Expected medium dpr (${qMed.dpr}) > overview dpr (${qOverview.dpr})`);
+assert.equal(qMed.heatmapCap, 768);
+
+// 4. Deep zoom (focusPoint span 10mm) upgrades to 'detail' tier at full native HiDPI (dpr=2)
+engine.focusPoint(40, 30, 10);
+const mDetail = makeMockCtx();
+engine.render({ ctx: mDetail.ctx, width: 800, height: 500, dpr: 2 });
+const qDetail = engine.getRenderQuality();
+assert.equal(qDetail.tier, 'detail');
+assert.equal(qDetail.dpr, 2);
+assert.equal(qDetail.baseDpr, 2);
+assert.equal(qDetail.heatmapCap, 1536);
+assert.equal(qDetail.compGraphicMinPx, 0);
+assert.equal(qDetail.minTraceLenPx, 0);
+assert(mDetail.counts.roundRect > 0, 'Expected zoomed-in pads to restore roundRect detail');
+
+// 5. Reprojection rect math preserves world-to-screen alignment during zoom-in from overview
+engine.fitToBoard(800, 500, 22);
+const meta = {
+  scale: engine.cam.scale,
+  offsetX: engine.cam.offsetX,
+  offsetY: engine.cam.offsetY,
+  width: 800,
+  height: 500,
+};
+const [sx0, sy0] = engine.worldToScreen(80, 50);
+engine.zoomAt(400, 250, 1.5);
+const rect = engine._computeReprojectRect(meta);
+assert(Array.isArray(rect) && rect.length === 4, 'Expected valid reprojection rect on 1.5x zoom from overview');
+const [dx, dy, dw, dh] = rect;
+const mappedX = dx + (sx0 / meta.width) * dw;
+const mappedY = dy + (sy0 / meta.height) * dh;
+const [sx1, sy1] = engine.worldToScreen(80, 50);
+assert(Math.abs(mappedX - sx1) < 1e-6, `Reprojected X mismatch: ${mappedX} vs ${sx1}`);
+assert(Math.abs(mappedY - sy1) < 1e-6, `Reprojected Y mismatch: ${mappedY} vs ${sy1}`);
+
+console.log(JSON.stringify({ ok: true, qOverview, qInter, qMed, qDetail }));
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", test_script, str(PCB_ENGINE_JS)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, (
+        f"Adaptive PPI/LOD unit check failed:\n{proc.stderr}\n{proc.stdout}"
+    )
+    result = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert result["ok"] is True

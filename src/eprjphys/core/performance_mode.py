@@ -9,9 +9,11 @@ from __future__ import annotations
 import contextlib
 import math
 import os
+import sys
 from collections.abc import Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -29,7 +31,7 @@ LARGE_NETS_THRESHOLD: int = 300
 PERFORMANCE_MODE_RATIO: float = 0.95
 DEFAULT_PERF_MAX_AC_CELLS: int = 120_000
 DEFAULT_PERF_MAX_FIELD_CROSSINGS: int = 24
-DEFAULT_PERF_WORKER_TIMEOUT_MS: int = 300_000
+DEFAULT_PERF_WORKER_TIMEOUT_MS: int = 900_000
 DEFAULT_PERF_MAX_INPUT_BYTES: int = 64_000_000
 DEFAULT_PERF_MAX_OUTPUT_BYTES: int = 32_000_000
 
@@ -47,6 +49,33 @@ def _estimate_grid_cells(
     return int(copper_layers * nx * ny)
 
 
+def _cgroup_memory_mb(membership: Path, root: Path) -> tuple[int, int] | None:
+    """Find the tightest v2 memory ceiling and remaining space, including parents."""
+    try:
+        group = next(
+            line[3:] for line in membership.read_text().splitlines() if line.startswith("0::/")
+        )
+    except (OSError, StopIteration, UnicodeError):
+        return None
+    if ".." in group.split("/"):
+        return None
+    path = root / group.lstrip("/")
+    limits = []
+    while True:
+        try:
+            limit = int((path / "memory.max").read_text())
+            used = int((path / "memory.current").read_text())
+            limits.append((limit, max(0, limit - used)))
+        except (OSError, ValueError):
+            pass  # No controller, unlimited ("max"), or unavailable here.
+        if path == root:
+            break
+        path = path.parent
+    if not limits:
+        return None
+    return min(v[0] for v in limits) // 2**20, min(v[1] for v in limits) // 2**20
+
+
 def _detect_system_memory_mb() -> tuple[int, int]:
     """Return `(total_ram_mb, available_ram_mb)` via psutil with safe fallbacks."""
     try:
@@ -55,10 +84,14 @@ def _detect_system_memory_mb() -> tuple[int, int]:
         vm = psutil.virtual_memory()
         total_mb = max(1024, int(vm.total // (1024 * 1024)))
         avail_mb = max(256, int(vm.available // (1024 * 1024)))
-        return total_mb, min(avail_mb, total_mb)
     except Exception:
-        pass
-    return 8192, 4096
+        total_mb, avail_mb = 8192, 4096
+    if sys.platform.startswith("linux"):
+        group = _cgroup_memory_mb(Path("/proc/self/cgroup"), Path("/sys/fs/cgroup"))
+        if group is not None:
+            total_mb = min(total_mb, group[0])
+            avail_mb = min(avail_mb, group[1])
+    return total_mb, min(avail_mb, total_mb)
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +152,11 @@ class PerformanceBudget:
     max_input_bytes: int
     max_output_bytes: int
 
+    @property
+    def solve_slots(self) -> int:
+        """Share one host limit between request admission and the worker launcher."""
+        return max(2, min(64, self.cpu_threads, self.memory_limit_mb // 1024))
+
     def to_public_dict(self) -> dict[str, Any]:
         return {
             "enabled": bool(self.enabled),
@@ -126,6 +164,7 @@ class PerformanceBudget:
             "cpu_total_threads": int(self.cpu_total_threads),
             "cpu_threads": int(self.cpu_threads),
             "perf_cpu_threads": int(self.cpu_threads),
+            "solve_slots": self.solve_slots,
             "total_ram_mb": int(self.total_ram_mb),
             "available_ram_mb": int(self.available_ram_mb),
             "memory_limit_mb": int(self.memory_limit_mb),

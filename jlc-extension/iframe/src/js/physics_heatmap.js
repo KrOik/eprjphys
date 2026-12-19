@@ -269,6 +269,7 @@
     if (current) {
       const index = maps.findIndex(m => m.layer === layer && m.net === current.net && m.kind === current.kind);
       field.value = index < 0 ? '' : String(index);
+      if (index >= 0 && typeof loadStitchMap === 'function') loadStitchMap();
     }
     if (typeof EpTelemetry !== 'undefined') EpTelemetry?.recordCanvasInteraction?.('heatmap', 'layer');
     renderLayerTabs();
@@ -525,12 +526,13 @@
     }
 
     // 2. Return-path split crossings -> modifiedPoints
-    const splits = (state.analysis && state.analysis.return_path_violations) || [];
+    const splits = typeof PhysicsPanel !== 'undefined' && !PhysicsPanel.showSplits()
+      ? [] : (state.analysis && state.analysis.return_path_violations) || [];
     for (let i = 0; i < splits.length; i += 1) {
       const sp = splits[i];
       if (!Number.isFinite(Number(sp.x_mm)) || !Number.isFinite(Number(sp.y_mm))) continue;
       if (state.hidePassed && normalizeSeverity(sp.severity_level, sp.severity) === 'ok') continue;
-      const spKey = 'sp_' + i + '_' + (sp.net || '');
+      const spKey = splitTargetId(sp);
       modifiedPoints.push({
         kind: 'split',
         idx: i,
@@ -547,7 +549,8 @@
 
     // 3. Candidate / applied patches -> modifiedPoints (+ copperSegments for widen_trace)
     const patchesOverlay = (state.analysis && state.analysis.patches) || [];
-    if (state.showPatchOverlay && patchesOverlay.length > 0) {
+    const drawPatches = state.showPatchOverlay && (typeof PhysicsPanel === 'undefined' || PhysicsPanel.showPatches());
+    if (drawPatches && patchesOverlay.length > 0) {
       for (let i = 0; i < patchesOverlay.length; i += 1) {
         const p = patchesOverlay[i];
         const xMm = p.x_mm != null && Number.isFinite(Number(p.x_mm))
@@ -627,7 +630,7 @@
     // 3b. Joint synthesis geometric patches overlay (vias & trace widenings; MLCC swaps are BOM-only)
     const jsRes = state.jointSynthesisResult;
     if (
-      state.showPatchOverlay &&
+      drawPatches &&
       jsRes &&
       jsRes.ok &&
       (!jsRes.board_token || jsRes.board_token === state.boardToken) &&
@@ -1140,12 +1143,16 @@
     if (unloaded) renderPhysicsCanvasGuide('intro');
     if (!canvas.clientWidth || !canvas.clientHeight) return;
     const report = state.stitchReport;
-    const m = report && report.board_token === state.boardToken &&
-      $('stitchDrawer').classList.contains('show') && report.maps[$('stitchField').value];
+    const drawer = $('stitchDrawer')?.classList.contains('show');
+    const selectedMap = drawer && report && report.board_token === state.boardToken &&
+      report.maps[$('stitchField').value];
+    const m = selectedMap?.data ? selectedMap : null;
+    const plan = drawer && state.stitchPlan?.board_token === state.boardToken && !state.boardDirty
+      ? state.stitchPlan : null;
     // A stitching map may display another net. Only offer a return for the rail view.
     const overlay = $('phyCanvasGuideOverlay');
     if (!unloaded && overlay) {
-      const hide = Boolean(m) || !overlay.classList.contains('is-net-empty');
+      const hide = Boolean(m || plan) || !overlay.classList.contains('is-net-empty');
       if (overlay.hidden !== hide) overlay.hidden = hide;
     }
     const thermal = m || getActiveHeatmap();
@@ -1153,21 +1160,26 @@
       mode:m.kind, vmin:0,vmax:m.target_mm,colorRamp} : scalarPlot(thermal);
     const theme = getCanvasThemeTokens();
     const engine = getPcbCanvasEngine();
+    const standard = typeof PhysicsPanel !== 'undefined' && PhysicsPanel.active();
     state.plotRect = renderPcbViewport(canvas, {
       layer: state.activeLayer, theme, target: state.activeTarget,
-      highlights: buildPcbHighlightsFromState(thermal),
-      plot: plot && { ...plot, visible: !m && state.showHeatmapOverlay, contours: $('chkFieldContours').checked },
+      highlights: standard ? PhysicsPanel.highlights(thermal) : buildPcbHighlightsFromState(thermal),
+      plot: plot && { ...plot, visible: !m && state.showHeatmapOverlay && !(standard && drawer), contours: $('chkFieldContours').checked },
     });
     if (m && state.plotRect) {
       $('legendMin').textContent = '0 mm';
       $('legendMax').textContent = '阈值 ' + fmtNum(m.target_mm,2) + ' mm';
       StitchCanvas.draw(canvas, report, m, (x,y)=>engine.worldToScreen(x,y),
-        state.stitchPlan, state.showHeatmapOverlay ? 0.72 : 0, engine.viewport.dpr);
+        plan, state.showHeatmapOverlay ? 0.72 : 0, engine.viewport.dpr);
       EpWatermark.applyToCanvas(canvas);
     } else if (state.plotRect) {
       drawRefinementBoxesOverlay(canvas, engine, theme);
-      drawLinePatchGeometryOverlay(canvas, engine, theme);
+      if (!standard || (PhysicsPanel.showPatches() && !drawer)) drawLinePatchGeometryOverlay(canvas, engine, theme);
       drawLayoutFindingOverlay(canvas, engine, theme);
+      if (plan) {
+        StitchCanvas.draw(canvas, null, null, (x,y)=>engine.worldToScreen(x,y), plan, 0, engine.viewport.dpr);
+        EpWatermark.applyToCanvas(canvas);
+      }
     }
     state.canvasPatchHitboxes = state.plotRect ? engine.getPatchHitboxes() : [];
     if (!state.plotRect) {

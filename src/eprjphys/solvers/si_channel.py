@@ -1,6 +1,6 @@
 """Frequency-domain channel, matched-load TDR, and linear NRZ eye."""
 
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, replace
 
 import numpy as np
 
@@ -10,19 +10,42 @@ from eprjphys.core.touchstone import parse_touchstone
 
 from .frequency_stage import frequency_stage
 from .si_eye import receiver_eye
-from .si_line_rlgc import MIX, cascade, line_abcd, modal_network, scattering, series, shunt
+from .si_line_rlgc import (
+    MIX,
+    cascade,
+    distributed,
+    line_abcd,
+    modal_network,
+    scattering,
+    series,
+    series_shunt,
+    shunt,
+)
 from .si_via_ladder import plate_impedance
 
 
-def chain_abcd(f, elements):
+def chain_abcd(f, elements, sections=None):
     """Tree Schur reduction. Each tap stamps its driving-point admittance at its junction."""
     s = 2j * np.pi * f
+
+    def line_matrix(line):
+        # Same frequency samples and cross-section, independent of length.
+        # Preserve every segment and the order of matrix multiplication.
+        if sections is None:
+            return line_abcd(f, line)
+        key = replace(line, length_mm=0)
+        if key not in sections:
+            if len(sections) >= 64:
+                sections.clear()
+            sections[key] = series_shunt(f, line)
+        return distributed(*sections[key], line.length_mm * 0.001)
+
     result = np.broadcast_to(np.eye(2), (len(f), 2, 2))
     for kind, p in elements:
         if kind == "line":
-            m = line_abcd(f, p)
+            m = line_matrix(p)
         elif kind in ("tap", "stub"):
-            branch = chain_abcd(f, p) if kind == "tap" else line_abcd(f, p)
+            branch = chain_abcd(f, p, sections) if kind == "tap" else line_matrix(p)
             m = shunt(branch[:, 1, 0] / branch[:, 0, 0])
         elif kind == "cap":
             m = shunt(s * p)
@@ -59,18 +82,19 @@ def external_network(f, item, n, ref):
 
 
 def lane_scattering(f, lane, ref=50.0, connector_ends=()):
+    sections = {}
     if lane.sections is not None:
         with frequency_stage("si_mixed_mode", len(f)):
             result = None
             for section in lane.sections:
-                modes = [scattering(chain_abcd(f, m), ref) for m in section.chains]
+                modes = [scattering(chain_abcd(f, m, sections), ref) for m in section.chains]
                 stage = modal_network(*modes, basis=section.basis)
                 result = stage if result is None else cascade(result, stage)
             if result is None:
                 raise ValueError("Empty coupled path")
     else:
         # Legacy hand-built odd/even networks may still supply a matched skew tail.
-        modes = [scattering(chain_abcd(f, m), ref) for m in lane.modes]
+        modes = [scattering(chain_abcd(f, m, sections), ref) for m in lane.modes]
         result = modes[0]
         if len(modes) == 2:
             result = modal_network(*modes)
@@ -260,8 +284,47 @@ def _trace_impedance(lane, pair):
     return values
 
 
+@dataclass(slots=True)
+class ChannelResponse:
+    """Committed, lane-specific state on one exact frequency grid."""
+
+    profile: object
+    matrix: np.ndarray
+    transfer: np.ndarray
+    result: dict
+
+
+def _receiver_params(p):
+    # The eye masks also drive optimizer ranking and contour crossings.
+    return (
+        p.rate_gbps,
+        p.rise_ps,
+        p.swing_mv,
+        p.min_eye_mv,
+        p.min_eye_ui,
+        p.eye_ber,
+        p.rj_ps,
+        p.dj_ps,
+        p.equalization,
+        p.ctle_max_db,
+        p.dfe_taps,
+        p.dfe_limit,
+    )
+
+
 def analyze_channel(
-    lane, profile=GENERIC, *, points=1025, f_max_hz=None, ref=50.0, connector_ends=(), spectrum=True
+    lane,
+    profile=GENERIC,
+    *,
+    points=1025,
+    f_max_hz=None,
+    ref=50.0,
+    connector_ends=(),
+    spectrum=True,
+    _previous=None,
+    _keep=False,
+    _receiver=None,
+    _array_spectrum=False,
 ):
     if profile.rate_gbps <= 0 or profile.rise_ps <= 0:
         raise ValueError("Rate and rise time must be positive")
@@ -275,33 +338,60 @@ def analyze_channel(
     ):
         raise ValueError("Check spectrum bounds and reference impedance")
     f = np.linspace(0, limit, points)
-    s = lane_scattering(f, lane, ref, connector_ends)
-    pair = s.shape[-1] == 4
-    m = MIX @ s @ MIX.T if pair else s
+    # The caller checks route, reference, connectors and grid options. A profile
+    # may independently change the grid, even when points did not change.
+    old = _previous
+    if old is not None and (
+        old.profile.rate_gbps != profile.rate_gbps or old.profile.rise_ps != profile.rise_ps
+    ):
+        old = None
+    if old is None:
+        s = lane_scattering(f, lane, ref, connector_ends)
+        m = MIX @ s @ MIX.T if s.shape[-1] == 4 else s
+        singular = float(np.linalg.svd(s, compute_uv=False).max())
+    else:
+        m = old.matrix
+        singular = old.result["max_singular_value"]
+    pair = m.shape[-1] == 4
     two = m[:, ::2, ::2] if pair else m
     a, c = two[:, 0, 0], two[:, 1, 0]
-    h = terminated_transfer(f, m, ref, profile)
     flight = min(sum(p.delay_s for k, p in chain if k == "line") for chain in lane.modes)
-    inverse_cap = sum(1 / p for k, p in lane.modes[0] if k == "block")
-    time = _time(
-        f,
-        a,
-        h,
-        profile,
-        ref * (2 if pair else 1),
-        flight,
-        1 / inverse_cap if inverse_cap else None,
-        pair,
+    same_load = old is not None and all(
+        getattr(old.profile, k) == getattr(profile, k) for k in ("tx_ohm", "rx_ohm", "rx_pf")
     )
-    eye = _eye(f, h, profile)
-    sbr = receiver_eye(f, h, profile)
-    equalization = sbr.pop("equalization")
+    if same_load:
+        h, time = old.transfer, old.result["tdr"]
+    else:
+        h = terminated_transfer(f, m, ref, profile)
+        inverse_cap = sum(1 / p for k, p in lane.modes[0] if k == "block")
+        time = _time(
+            f,
+            a,
+            h,
+            profile,
+            ref * (2 if pair else 1),
+            flight,
+            1 / inverse_cap if inverse_cap else None,
+            pair,
+        )
+    if _receiver is not None and _receiver[0] is not None:
+        eye = _receiver[0]
+    elif same_load and (old.profile.min_eye_mv, old.profile.swing_mv) == (
+        profile.min_eye_mv,
+        profile.swing_mv,
+    ):
+        eye = old.result["eye"]
+    else:
+        eye = _eye(f, h, profile)
+    if same_load and _receiver_params(profile) == _receiver_params(old.profile):
+        sbr, equalization = old.result["sbr"], old.result["equalization"]
+    else:
+        sbr = _receiver[1] if _receiver is not None else receiver_eye(f, h, profile)
+        equalization = sbr.pop("equalization")
     decision = equalization["after"]
-    # Retain the original PRBS7 screen for receivers with no equalizer configured.
     screened = decision if profile.equalization == "auto" else eye
-    singular = float(np.linalg.svd(s, compute_uv=False).max())
-    il = -float(np.interp(nyquist, f, db(c)))
-    rl = -_band_peak(f, a, nyquist)[0]
+    il = old.result["insertion_loss_db"] if old else -float(np.interp(nyquist, f, db(c)))
+    rl = old.result["return_loss_db"] if old else -_band_peak(f, a, nyquist)[0]
     tests = dict(
         insertion_loss=il <= profile.max_loss_db,
         return_loss=rl >= profile.min_return_db,
@@ -365,9 +455,10 @@ def analyze_channel(
     if spectrum:
 
         def ri(x):
-            return np.column_stack([x.real, x.imag]).tolist()
+            values = np.column_stack([x.real, x.imag])
+            return values if _array_spectrum else values.tolist()
 
-        data = dict(frequency_hz=f.tolist(), h=ri(h))
+        data = dict(frequency_hz=f if _array_spectrum else f.tolist(), h=ri(h))
         if pair:
             for i, out in enumerate("dcdc"):
                 for j, stim in enumerate("dcdc"):
@@ -376,4 +467,6 @@ def analyze_channel(
         else:
             data.update(s11=ri(a), s21=ri(c))
         result["spectrum"] = data
+    if _keep:
+        return ChannelResponse(profile, m, np.ascontiguousarray(h), result)
     return result

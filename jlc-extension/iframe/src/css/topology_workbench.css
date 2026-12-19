@@ -1,7 +1,7 @@
 .eds-body.topo-standalone-active > .eds-main-col,
 .eds-body.topo-standalone-active > .eds-inspector,
 .topo-panel, .topo-panel [hidden] { display: none; }
-.eds-body.topo-standalone-active > .topo-panel,
+.eds-body.topo-standalone-active > .topo-panel { display:flex; }
 .topo-graph, .topo-inspector {
   display: flex;
   flex-direction: column;
@@ -9,13 +9,7 @@
   min-height: 0;
   overflow: hidden;
 }
-.topo-panel {
-  flex: 1;
-  position: relative;
-  background: var(--bg-dialog);
-  color: var(--text-primary);
-  font-size: var(--fs-body);
-}
+
 .topo-bar, .topo-group, .topo-bar label {
   display: flex;
   align-items: center;

@@ -225,6 +225,28 @@ def compare_metrics(before, after):
     return dict(metrics_comparison=comparison, improved_metrics=improved, degraded_metrics=degraded)
 
 
+def _grid_shifted(reference, other):
+    """Crops may start on different vertices of one lattice. Only sub-cell shifts matter."""
+    if not reference or not other or not all("grid_lower_mm" in d for d in (reference, other)):
+        return False
+    lower, candidate = reference["grid_lower_mm"], other["grid_lower_mm"]
+    for coords in (lower, candidate):
+        if (
+            not isinstance(coords, (list, tuple))
+            or len(coords) != 2
+            or any(type(x) not in (float, int) or not math.isfinite(x) for x in coords)
+        ):
+            raise ValueError("Use two finite grid_lower_mm coordinates.")
+    for i, key in enumerate(("dx_mm", "dy_mm")):
+        pitch = reference.get(key, reference.get("dx_mm"))
+        if not pitch or other.get(key, pitch) != pitch:
+            continue  # Pitch differences are reported separately.
+        steps = (candidate[i] - lower[i]) / pitch
+        if not math.isfinite(steps) or abs(steps - round(steps)) > 1e-8:
+            return True
+    return False
+
+
 def prediction_vs_actual(
     prediction,
     revision,
@@ -273,6 +295,7 @@ def prediction_vs_actual(
         raise ValueError("Invalid expected trial conditions.")
     for key in (
         "dx_mm",
+        "dy_mm",
         "current_a",
         "voltage_v",
         "source_refs",
@@ -296,6 +319,10 @@ def prediction_vs_actual(
             and after_conditions[key] != conditions[key]
         ):
             warnings.append(f"changed_between_revisions_{key}")
+    if _grid_shifted(conditions, given):
+        warnings.append("different_grid_origin")
+    if _grid_shifted(conditions, after_conditions):
+        warnings.append("changed_between_revisions_grid_origin")
     if actual_mv is None:
         warnings.append("no_matching_rail")
     ratio = actual_mv / predicted if predicted < 0 and not warnings else None

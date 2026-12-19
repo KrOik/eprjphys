@@ -23,7 +23,7 @@
         <span class="eds-rail-label">签核</span>
         <span class="eds-rail-badge" id="railBadgeSignoff"></span>
       </button>
-      <button class="eds-rail-item" type="button" role="tab" aria-selected="false" data-ws="versions" title="版本与锁（Alt+4）" aria-label="版本与锁">
+      <button class="eds-rail-item" type="button" role="tab" aria-selected="false" data-ws="versions" title="版本管理 (Git)（Alt+4）" aria-label="版本管理 (Git)">
         <span class="eds-rail-icon" aria-hidden="true">
           <svg viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.8"/><circle cx="4.5" cy="12.5" r="1.8"/><circle cx="11.5" cy="6.5" r="1.8"/><path d="M4.5 5.3v5.4M6.3 3.5h2.2a3 3 0 0 1 3 3"/></svg>
         </span>
@@ -98,9 +98,19 @@
     </div>
   </header>
 
+  <!-- Inline Status / Structured Error Strip -->
+  <div id="banner" class="banner" role="status" aria-live="polite">
+    <div id="bannerBody" class="banner-body">
+      <div class="banner-line"><span id="bannerText"></span></div>
+    </div>
+    <div id="bannerActions" class="banner-actions">
+      <button id="btnCloseBanner" class="btn btn-xs btn-ghost" type="button">关闭</button>
+    </div>
+  </div>
+
   <!-- Zone 3 & 4: Central Workspace + Collapsible Right Inspector -->
   <div class="eds-body">
-    <main class="eds-main-col" id="edsMainCol">
+    <main class="eds-main-col eds-page" id="edsMainCol">
       <!-- Workspace Toolbar (32px, single right-aligned PrimaryAction) -->
       <div class="eds-ws-toolbar" id="edsWsToolbar">
         <h1 class="eds-ws-title" id="edsWsTitle">物理预检</h1>
@@ -108,16 +118,6 @@
         <span class="spacer"></span>
         <div class="eds-ws-actions" id="edsWsSecondary"></div>
         <div class="eds-ws-primary-slot" id="edsWsPrimarySlot"></div>
-      </div>
-
-      <!-- Inline Status / Structured Error Strip -->
-      <div id="banner" class="banner" role="status" aria-live="polite">
-        <div id="bannerBody" class="banner-body">
-          <div class="banner-line"><span id="bannerText"></span></div>
-        </div>
-        <div id="bannerActions" class="banner-actions">
-          <button id="btnCloseBanner" class="btn btn-xs btn-ghost" type="button">关闭</button>
-        </div>
       </div>
 
       <!-- Dismissible Parse Warnings Strip -->
@@ -173,7 +173,7 @@
   <!-- Zone 5: Bottom StatusBar (22px, Meta 11px only) -->
   <footer class="eds-statusbar" id="edsStatusBar" aria-label="系统运行状态">
     <span id="connPill" class="pill">引擎未检测</span>
-    <span id="buildChannelPill" class="pill warn" style="display:none" title="当前为未通过官方发布签名校验的开发构建（-dev）">DEV</span>
+    <span id="buildChannelPill" class="pill warn" style="display:none"></span>
     <span class="v-sep v-sep-sm" aria-hidden="true"></span>
     <span id="serverCacheInfo">缓存: --</span>
     <span id="edsComputeHudSep" class="v-sep v-sep-sm" aria-hidden="true" style="display:none"></span>
@@ -201,13 +201,21 @@
       <button type="button" class="btn btn-xs btn-ghost" id="btnCloseConnectDrawer" aria-label="关闭">✕</button>
     </div>
     <div class="eds-drawer-body">
-      <div class="eds-form-row" id="cfgBuildTrustRow" style="padding:var(--sp-2);border:1px solid var(--border-control);border-radius:var(--radius);">
+      <div class="eds-form-row">
+        <label for="cfgPhysicsPanel">工作台布局</label>
+        <select id="cfgPhysicsPanel">
+          <option value="standard">标准版（默认）</option>
+          <option value="advanced">高级版（原有布局）</option>
+        </select>
+        <span class="eds-form-hint">适用于所有工作区。标准版按任务分组，按需展开详情。高级版保留原有布局和工具栏。</span>
+      </div>
+      <div class="eds-form-row" id="cfgBuildTrustRow" style="display:none;padding:var(--sp-2);border:1px solid var(--border-control);border-radius:var(--radius);">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:var(--sp-1);">
-          <strong>版本与发布签名</strong>
-          <span id="cfgBuildChannelBadge" class="pill warn">开发构建 (DEV)</span>
+          <strong>引擎运行状态</strong>
+          <span id="cfgBuildChannelBadge" class="pill ok">本地运行</span>
         </div>
-        <div id="cfgBuildVersionText" class="mono" style="font-size:var(--fs-meta);">v0.4.0-dev</div>
-        <span class="eds-form-hint" id="cfgBuildTrustDetail">未通过官方发布密钥签名校验，当前强制标记为开发构建（-dev）。</span>
+        <div id="cfgBuildVersionText" class="mono" style="font-size:var(--fs-meta);">本地引擎已就绪</div>
+        <span class="eds-form-hint" id="cfgBuildTrustDetail"></span>
       </div>
       <p id="cfgWorkspaceModeHint">读取 PCB 后自动绑定工程。</p>
       <details class="eds-tech-details" data-eds-tech>
@@ -257,7 +265,8 @@
           <input id="bridgeUrl" type="text" value="http://127.0.0.1:49620" placeholder="http://127.0.0.1:49620 或 http(s)://host:port" spellcheck="false" style="flex:1;" title="支持本机 127.0.0.1:49620 或远程 http(s)://host:port 求解器引擎地址" />
           <button id="btnCheck" class="btn" type="button">检测服务</button>
         </div>
-        <span class="eds-form-hint">默认本机回环（数据不离机）；填写外部/第三方地址需二次确认，仅本次会话有效且暂停自动上传。</span>
+        <span id="cfgBridgeCheckStatus" class="eds-form-hint" role="status" aria-live="polite" style="display:none;"></span>
+        <span class="eds-form-hint">默认本机回环（数据不离机）；外部地址需二次确认，可在弹窗中勾选保存并记住。</span>
       </div>
       <div class="eds-form-row">
         <label for="cfgThemeMode">界面主题</label>
@@ -288,9 +297,9 @@
         <label for="cfgPerfModeEnabled">性能模式</label>
         <label style="display:flex;gap:var(--sp-1);align-items:center;">
           <input id="cfgPerfModeEnabled" type="checkbox" />
-          <span>开启性能模式（默认关闭）</span>
+          <span>开启性能模式</span>
         </label>
-        <span class="eds-form-hint">作用：解除大型工程的网格自动粗化、全电源轨与跨分割扫描截断，以原生精度执行全量求解。架构：采用固定稀疏槽位组装、多层预条件子复用、多核向量化并行光栅化及常驻进程池共享内存零拷贝调度，充分调动主机算力与内存配额。加速效果：同等精度下核心计算实测提速约 2–4 倍，同板卡跨请求网格复用近乎零耗时。</span>
+        <span class="eds-form-hint">默认关闭。开启后解除大型工程的网格粗化与扫描截断，以原生精度全量求解，占用更高 CPU 与内存。</span>
       </div>
       <div class="eds-form-row" id="cfgWatermarkSection">
         <strong>隐式水印</strong>
@@ -365,6 +374,10 @@
     </div>
     <div class="eds-drawer-body" style="padding:var(--sp-3);">
       <p id="edsConfirmBody" style="margin:0;font-size:var(--fs-body);line-height:var(--lh-body);color:var(--text-primary);white-space:pre-line;"></p>
+      <label id="edsConfirmCheckboxRow" style="display:none;margin-top:var(--sp-2);padding-top:var(--sp-2);border-top:1px solid var(--border-subtle);gap:var(--sp-1);align-items:flex-start;font-size:var(--fs-body);line-height:var(--lh-body);color:var(--text-primary);cursor:pointer;">
+        <input type="checkbox" id="edsConfirmCheckbox" style="margin-top:3px;flex:0 0 auto;" />
+        <span id="edsConfirmCheckboxLabel"></span>
+      </label>
     </div>
     <div class="eds-drawer-foot">
       <span class="spacer"></span>
@@ -390,12 +403,12 @@
       <ul class="eds-perf-reasons" id="edsPerfReasonsList"></ul>
     </div>
     <div class="eds-perf-card eds-perf-card-mode">
-      <div class="eds-perf-card-title">性能模式说明</div>
+      <div class="eds-perf-card-title">性能模式</div>
       <p class="eds-perf-mode-text" id="edsPerfHostProfileText">
-        开启后将充分调动本机多核线程与内存配额，通过固定稀疏槽位、预条件子复用、并行光栅化与常驻进程池解除网格自动粗化与扫描截断，执行全量求解（同等精度实测提速约 2–4 倍）。
+        开启后将充分调动多核与内存执行全量求解。
       </p>
       <p class="eds-perf-mode-hint">
-        求解期间系统 CPU 占用与风扇转速将显著升高；若当前正在编辑原理图或 PCB，建议先选择「暂缓求解」，准备好后再随时发起。
+        求解期间 CPU 与内存占用较高，也可先选择「暂缓求解」。
       </p>
     </div>
   </div>

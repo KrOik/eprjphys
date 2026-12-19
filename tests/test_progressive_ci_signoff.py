@@ -147,6 +147,29 @@ def test_progress_is_observational_even_if_callback_mutates_and_raises(monkeypat
     assert actual == expected
 
 
+def test_signoff_reuses_only_matching_inspection_and_bom(monkeypatch):
+    from eprjphys.vcs import archive
+
+    original = ci_runner.load_board
+    board = original(BOARD)
+    digest = ci_runner._compute_path_sha256(BOARD)
+    manifest = default_manifest(board_path=BOARD.name)
+    expected_bom = archive.extract_board_snapshot(BOARD)["bom"]
+    calls = []
+
+    def counted(path):
+        calls.append(path)
+        return original(path)
+
+    monkeypatch.setattr(ci_runner, "load_board", counted)
+    monkeypatch.setattr(archive, "load_board", counted)
+    assert ci_runner._extract_bom(BOARD, board) == expected_bom
+    ci_runner.run_ci_pipeline(BOARD, manifest=manifest, _inspected_board=(digest, board))
+    assert not calls
+    ci_runner.run_ci_pipeline(BOARD, manifest=manifest, _inspected_board=("changed", board))
+    assert len(calls) == 1
+
+
 def test_failed_integrity_still_finishes_skipped_stages_without_physics(monkeypatch):
     def fail_parse(*args, **kwargs):
         raise ValueError("fixture: malformed board")

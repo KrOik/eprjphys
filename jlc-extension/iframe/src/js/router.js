@@ -160,7 +160,10 @@
           }
         }
         if (typeof mod.render === 'function') {
-          try { mod.render(panel, ctx, opts || {}); } catch (err) { console.error('[EprjPhys render]', activeWs, err); }
+          try {
+            mod.render(panel, ctx, opts || {});
+            if (typeof WorkspaceLayout !== 'undefined') WorkspaceLayout.mount(activeWs, panel);
+          } catch (err) { console.error('[EprjPhys render]', activeWs, err); }
         }
       }
       updateToolbar();

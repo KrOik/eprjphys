@@ -74,6 +74,33 @@ def detected(board):
     return cap
 
 
+def test_port_preview_defers_mounting_and_reuses_full_extraction(monkeypatch):
+    from eprjphys.solvers import gnd_return as gnd
+
+    board = coupon()
+    intent = draft_power_intent_from_board(board)
+    cache = gnd.GndPortCache()
+    original = gnd.extract_mountings
+    calls = []
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(gnd, "extract_mountings", counted)
+    quick = cache.identify(board, gnd_net=None, intent=intent, preview=True)
+    assert not calls and len(quick.decaps) == 1
+    assert quick.decaps[0].mounting is None
+    full = cache.identify(board, gnd_net="GND", intent=intent)
+    expected = full.to_dict()
+    full.decaps.clear()
+    assert cache.identify(board, gnd_net=None, intent=intent).to_dict() == expected
+    assert len(calls) == 1
+    assert gnd.auto_identify_gnd_noise_setup(board, intent=intent).to_dict() == expected
+    cache.identify(board, gnd_net="GND", intent=intent, default_board_thickness_mm=2.0)
+    assert len(calls) == 3
+
+
 def test_mirrored_vias_meet_power_constraints_and_recover_the_loop_energy():
     single = detected(coupon(False))
     board = coupon()
@@ -193,13 +220,25 @@ def test_one_rank_one_cap_not_four_independent_caps_and_edit_matches_remesh():
     np.testing.assert_allclose(edit.updated_transfer_ohm, fresh.baseline_transfer_ohm, rtol=1e-7)
 
 
-def test_pdn_and_return_share_the_mounting_and_one_capacitance():
+def test_pdn_and_return_share_the_mounting_and_one_capacitance(monkeypatch):
+    from eprjphys.solvers import decap_mounting
+
+    original = decap_mounting.extract_mounting
+    calls = []
+
+    def counted(*args):
+        calls.append(1)
+        return original(*args)
+
+    monkeypatch.setattr(decap_mounting, "extract_mounting", counted)
     b = coupon()
-    cap = detected(b)
     intent = PowerIntent(
         rails=[PowerRailIntent("VCC", 3.3, 1, load_refs=["U1"])], c_at_bias={"C1": 1e-7}
     )
-    (load,) = evaluate_pdn_targets(b, intent, points=37)["ics"]
+    with decap_mounting.MountingCache().scope(b):
+        cap = detected(b)
+        (load,) = evaluate_pdn_targets(b, intent, points=37)["ics"]
+        assert len(calls) == 1
     (item,) = load["capacitors"]
     assert item["mounting"] == cap.mounting
     assert item["mounting_esl_nh"] == pytest.approx(cap.mounting_esl_h * 1e9, abs=1e-6)
@@ -289,15 +328,17 @@ def test_cache_respects_bias_and_assembly_and_seals_for_each_surface(tmp_path):
     intent = PowerIntent(rails=[PowerRailIntent("VCC", 3.3, 1)], c_at_bias={"C1": 1e-7})
     path = tmp_path / "return.json"
     first = run_gnd_noise_scan(
-        board, config=config, intent=intent, force_refresh=True, out_json=path
+        board, config=config, intent=intent, force_refresh=True, out_json=path, cache_dir=tmp_path
     )
     assert first["decaps"][0]["capacitance_nf"] == 100
     assert extract_watermark(path).mac_valid
-    cached = run_gnd_noise_scan(board, config=config, intent=intent, surface="ext_ui")
+    cached = run_gnd_noise_scan(
+        board, config=config, intent=intent, surface="ext_ui", cache_dir=tmp_path
+    )
     assert cached["cache_hit"] and verify_structured_dict(cached).surface == "ext_ui"
     intent.c_at_bias["C1"] = 5e-8
-    biased = run_gnd_noise_scan(board, config=config, intent=intent)
+    biased = run_gnd_noise_scan(board, config=config, intent=intent, cache_dir=tmp_path)
     assert not biased["cache_hit"] and biased["decaps"][0]["capacitance_nf"] == 50
     board.components[0] = replace(board.components[0], dnp=True)
-    unmounted = run_gnd_noise_scan(board, config=config, intent=intent)
+    unmounted = run_gnd_noise_scan(board, config=config, intent=intent, cache_dir=tmp_path)
     assert not unmounted["cache_hit"] and not unmounted["decaps"]

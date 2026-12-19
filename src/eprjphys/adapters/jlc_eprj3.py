@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import zipfile
 from collections.abc import Iterable, Iterator
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -804,6 +805,23 @@ def _decode_payload(decoder: json.JSONDecoder, p_str: str) -> tuple[bool, Any]:
         return False, json.loads(cleaned)
 
 
+def _contains_pcb(stream: Iterable[bytes]) -> bool:
+    """Skip schematic-only project streams before ingesting any of their record IDs."""
+    decoder = json.JSONDecoder()
+    for header, raw in _iter_record_lines(stream):
+        if '"DOCHEAD"' not in header:
+            continue
+        try:
+            if json.loads(header).get("type") != "DOCHEAD":
+                continue
+        except json.JSONDecodeError:
+            continue
+        tomb, doc = _decode_payload(decoder, raw)
+        if not tomb and isinstance(doc, dict) and doc.get("docType") == "PCB":
+            return True
+    return False
+
+
 class _ParsedBoardState:
     """Mutable accumulator for streaming JLC EDA `.epcb2` / `.epru` ingestion."""
 
@@ -886,9 +904,11 @@ class _ParsedBoardState:
         *,
         default_doc_type: str | None,
         default_fp_uuid: str | None = None,
+        pcb_ordinal: int | None = None,
     ) -> None:
-        current_doc_type = default_doc_type
+        current_doc_type = None if pcb_ordinal and pcb_ordinal > 1 else default_doc_type
         current_doc_uuid = default_fp_uuid
+        pcb_number = 0
         dec = self.decoder
 
         for h_str, p_str in _iter_record_lines(stream):
@@ -904,6 +924,10 @@ class _ParsedBoardState:
                         current_doc_type = str(payload.get("docType") or "")
                         current_doc_uuid = str(payload.get("uuid") or "")
                         if current_doc_type == "PCB":
+                            pcb_number += 1
+                            if pcb_ordinal is not None and pcb_number != pcb_ordinal:
+                                current_doc_type = None
+                                continue
                             self.seen_pcb_dochead = True
                     continue
 
@@ -1956,7 +1980,12 @@ def _assemble_board(
         inline_attrs = pl.get("attrs") if isinstance(pl.get("attrs"), dict) else {}
         refdes = attrs.get("Designator") or str(inline_attrs.get("Designator") or "") or comp_id
         lid = int(pl.get("layerId", 1))
-        fp_uid = attrs.get("Footprint") or str(inline_attrs.get("Footprint") or "")
+        dev_uid = str(attrs.get("Device") or inline_attrs.get("Device") or "")
+        fp_uid = (
+            attrs.get("Footprint")
+            or str(inline_attrs.get("Footprint") or "")
+            or (state._device_attrs.get(dev_uid, {}).get("Footprint", "") if dev_uid else "")
+        )
         ox, oy = state.fp_origins_mil.get(fp_uid, (0.0, 0.0))
         placement = _FootprintPlacement(
             anchor_mm=(epcb2_units_to_mm(pl.get("x", 0)), epcb2_units_to_mm(pl.get("y", 0))),
@@ -2042,9 +2071,13 @@ def _assemble_board(
             is_tht = pad.plated and (eff_lid == 12 or pad.drill_mm > 0.0)
         else:
             size = epcb2_units_to_mm(20.0)
-            pad = Pad(comp.refdes, pin_num, net, comp.layer, comp.x_mm, comp.y_mm, size, size)
+            pad = Pad(
+                comp.refdes, pin_num, net, comp.layer, comp.x_mm, comp.y_mm,
+                size, size, is_placeholder=True,
+            )
             is_tht = False
-            fallback_pad_count += 1
+            if net:
+                fallback_pad_count += 1
 
         pads.append(pad)
         if is_tht and net and len(copper_layers) >= 2:
@@ -2147,6 +2180,8 @@ def load_jlc_board(
     path: Path | str,
     *,
     arc_max_chord_error_mm: float = 0.05,
+    pcb_member: str | None = None,
+    pcb_ordinal: int | None = None,
 ) -> BoardGeometry:
     """Load a JLC EDA Pro `.eprj3` directory, `.epcb2` file, or `.epro2` archive.
 
@@ -2162,6 +2197,29 @@ def load_jlc_board(
         target = target.parent
     state = _ParsedBoardState()
     default_name = target.stem
+
+    def select_file(files):
+        if pcb_member is None:
+            candidates = sorted(files, key=lambda p: p.stat().st_size, reverse=True)
+            if len(candidates) > 1 and candidates[0].suffix.lower() == ".epru":
+                for candidate in candidates:
+                    with candidate.open("rb") as stream:
+                        if _contains_pcb(stream):
+                            return candidate
+                raise ValueError(f"No PCB document section found in {target.name}")
+            return candidates[0]
+        for f in files:
+            if f.relative_to(target).as_posix() == pcb_member:
+                return f
+        raise ValueError("PCB file changed. Refresh the PCB directory.")
+
+    def select_archive_member(files):
+        if pcb_member is None:
+            return max(files, key=lambda i: i.file_size)
+        choices = [i for i in files if i.filename == pcb_member]
+        if len(choices) != 1:
+            raise ValueError("Missing or ambiguous PCB member. Refresh the PCB directory.")
+        return choices[0]
 
     if target.is_dir():
         proj_json = target / "project.json"
@@ -2179,9 +2237,9 @@ def load_jlc_board(
                 raise FileNotFoundError(
                     f"No .epcb2 or .epru board file found inside directory: {target}"
                 )
-            board_file = max(epru_files, key=lambda p: p.stat().st_size)
+            board_file = select_file(epru_files)
             with board_file.open("rb") as fh:
-                state.ingest_stream(fh, default_doc_type=None)
+                state.ingest_stream(fh, default_doc_type=None, pcb_ordinal=pcb_ordinal)
             if not state.seen_pcb_dochead:
                 raise ValueError(f"No PCB document section found in {board_file.name}")
         else:
@@ -2191,11 +2249,13 @@ def load_jlc_board(
                     state.ingest_stream(
                         fh, default_doc_type="FOOTPRINT", default_fp_uuid=efoo.stem
                     )
-            board_file = max(epcb_files, key=lambda p: p.stat().st_size)
+            board_file = select_file(epcb_files)
             with board_file.open("rb") as fh:
-                state.ingest_stream(fh, default_doc_type="PCB")
+                state.ingest_stream(fh, default_doc_type="PCB", pcb_ordinal=pcb_ordinal)
     elif target.suffix.lower() in (".epro2", ".zip"):
-        with zipfile.ZipFile(target, "r") as zf:
+        from eprjphys.core.vault_crypto import board_zip_source
+
+        with zipfile.ZipFile(board_zip_source(target), "r") as zf:
             infos = zf.infolist()
             for info in infos:
                 _validate_zip_member(info.filename)
@@ -2220,19 +2280,23 @@ def load_jlc_board(
                         default_doc_type="DEVICE",
                         default_fp_uuid=PurePosixPath(info.filename).stem,
                     )
+            if pcb_member is not None and pcb_member.lower().endswith(".epcb2"):
+                epru_members = []
+            elif pcb_member is None and epru_members and (len(epru_members) > 1 or epcb_members):
+                # An archive can have a larger sheet-only member or an independent
+                # .epcb2. Keep discovery and loading consistent without mixing libraries.
+                _check_zip_archive_metadata(epru_members)
+                for info in sorted(epru_members, key=lambda i: i.file_size, reverse=True):
+                    with closing(_iter_guarded_zip_lines(zf, info, budget)) as stream:
+                        if _contains_pcb(stream):
+                            epru_members = [info]
+                            break
+                else:
+                    if not epcb_members:
+                        raise ValueError(f"No PCB document section found in archive {target.name}")
+                    epru_members = []
             if epru_members:
-                primary = max(epru_members, key=lambda i: i.file_size)
-                _check_zip_archive_metadata([primary])
-                state.ingest_stream(
-                    _iter_guarded_zip_lines(zf, primary, budget), default_doc_type=None
-                )
-                if not state.seen_pcb_dochead:
-                    raise ValueError(
-                        f"No PCB document section found in archive {target.name} "
-                        "(schematic-only export?)."
-                    )
-            elif epcb_members:
-                primary = max(epcb_members, key=lambda i: i.file_size)
+                primary = select_archive_member(epru_members)
                 _check_zip_archive_metadata([*efoo_members, primary])
                 for info in efoo_members:
                     state.ingest_stream(
@@ -2241,7 +2305,26 @@ def load_jlc_board(
                         default_fp_uuid=PurePosixPath(info.filename).stem,
                     )
                 state.ingest_stream(
-                    _iter_guarded_zip_lines(zf, primary, budget), default_doc_type="PCB"
+                    _iter_guarded_zip_lines(zf, primary, budget), default_doc_type=None,
+                    pcb_ordinal=pcb_ordinal,
+                )
+                if not state.seen_pcb_dochead:
+                    raise ValueError(
+                        f"No PCB document section found in archive {target.name} "
+                        "(schematic-only export?)."
+                    )
+            elif epcb_members:
+                primary = select_archive_member(epcb_members)
+                _check_zip_archive_metadata([*efoo_members, primary])
+                for info in efoo_members:
+                    state.ingest_stream(
+                        _iter_guarded_zip_lines(zf, info, budget),
+                        default_doc_type="FOOTPRINT",
+                        default_fp_uuid=PurePosixPath(info.filename).stem,
+                    )
+                state.ingest_stream(
+                    _iter_guarded_zip_lines(zf, primary, budget), default_doc_type="PCB",
+                    pcb_ordinal=pcb_ordinal,
                 )
             else:
                 raise ValueError(
@@ -2251,7 +2334,7 @@ def load_jlc_board(
         suffix = target.suffix.lower()
         default_doc = None if suffix == ".epru" else "PCB"
         with target.open("rb") as fh:
-            state.ingest_stream(fh, default_doc_type=default_doc)
+            state.ingest_stream(fh, default_doc_type=default_doc, pcb_ordinal=pcb_ordinal)
         if suffix == ".epru" and not state.seen_pcb_dochead:
             raise ValueError(f"No PCB document section found in {target.name}")
 

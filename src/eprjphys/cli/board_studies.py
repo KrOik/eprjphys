@@ -31,13 +31,13 @@ def register_studies(dom):
             p.add_argument("--fields", action="store_true", default=None)
             p.add_argument("--stackup-preset")
             p.add_argument("--tolerance-pct", type=float)
-        if cmd.action in ("waveform", "xtalk", "netlist"):
+        if cmd.action in ("waveform", "xtalk", "exposure", "netlist"):
             p.add_argument("--rise-ps", type=float)
+            p.add_argument("--profile")
         if cmd.action in ("waveform", "netlist", "pdntarget"):
             p.add_argument("--points", type=int)
             p.add_argument("--f-max-hz", type=float)
         if cmd.action in ("waveform", "netlist"):
-            p.add_argument("--profile")
             p.add_argument("--roughness", choices=["smooth", "hvlp", "standard_ed"])
             p.add_argument("--backdrill-to-layer")
             p.add_argument("--connector", type=Path, help="External output cable .s2p or .s4p")

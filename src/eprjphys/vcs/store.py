@@ -219,7 +219,23 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
 def _validate_ref_name(name: str, *, kind: str = "ref") -> str:
     cleaned = name.strip()
     if not cleaned:
+        if kind == "tag":
+            raise VcsError("发布版本号不能为空（例如 v1.0.0）。", error_code="VCS_INVALID_REF")
+        if kind == "branch":
+            raise VcsError("分支名称不能为空（例如 feat/usb-routing）。", error_code="VCS_INVALID_REF")
         raise VcsError(f"{kind} name must be non-empty.", error_code="VCS_INVALID_REF")
+    if any(ch.isspace() for ch in cleaned):
+        if kind == "tag":
+            raise VcsError(
+                "发布版本号不能包含空格（例如可填 v1.0.0 或 human-edit）；"
+                "如果您想填写修改说明并保存当前板卡，请使用上方的「提交版本 (Commit)」",
+                error_code="VCS_INVALID_REF",
+            )
+        if kind == "branch":
+            raise VcsError(
+                "分支名称不能包含空格（例如可填 feat/usb-routing）。",
+                error_code="VCS_INVALID_REF",
+            )
     if (
         cleaned.startswith("/")
         or cleaned.endswith("/")
@@ -229,9 +245,29 @@ def _validate_ref_name(name: str, *, kind: str = "ref") -> str:
         or "@{" in cleaned
         or _INVALID_REF_CHARS_RE.search(cleaned)
     ):
+        if kind == "tag":
+            raise VcsError(
+                f"发布版本号格式无效（{name!r}）：不能包含空格或 ~ ^ : ? * [ \\ 等特殊字符，例如可填 v1.0.0。",
+                error_code="VCS_INVALID_REF",
+            )
+        if kind == "branch":
+            raise VcsError(
+                f"分支名称格式无效（{name!r}）：不能包含空格或 ~ ^ : ? * [ \\ 等特殊字符。",
+                error_code="VCS_INVALID_REF",
+            )
         raise VcsError(f"Invalid {kind} name: {name!r}", error_code="VCS_INVALID_REF")
     parts = cleaned.split("/")
     if any(not part or part in (".", "..") for part in parts):
+        if kind == "tag":
+            raise VcsError(
+                f"发布版本号格式无效（{name!r}）：路径分段不能含 . 或 ..，例如可填 v1.0.0。",
+                error_code="VCS_INVALID_REF",
+            )
+        if kind == "branch":
+            raise VcsError(
+                f"分支名称格式无效（{name!r}）：路径分段不能含 . 或 ..。",
+                error_code="VCS_INVALID_REF",
+            )
         raise VcsError(f"Invalid {kind} name: {name!r}", error_code="VCS_INVALID_REF")
     return cleaned
 
@@ -886,6 +922,8 @@ class HardwareRepo:
         lock_token: str | None = None,
         require_lock: bool = False,
         metadata: dict[str, Any] | None = None,
+        settings_blob: str | None = None,
+        expected_source: str | None = None,
     ) -> dict[str, Any]:
         """Snapshot and commit a board revision into the content-addressed store."""
         self._require_initialized()
@@ -922,6 +960,10 @@ class HardwareRepo:
                 raw_bytes = source.read_bytes()
                 raw_kind = "file"
 
+        if expected_source is not None and snapshot["source_sha256"] != expected_source:
+            raise VcsError("Board changed during snapshot.", error_code="STALE_BOARD")
+        if settings_blob is not None:
+            self.get_blob(settings_blob)
         raw_blob = self.put_blob(raw_bytes)
         snapshot_bytes = canonical_json(snapshot).encode("utf-8")
         snapshot_blob = self.put_blob(snapshot_bytes)
@@ -987,6 +1029,8 @@ class HardwareRepo:
             ),
         }
 
+        if settings_blob is not None:
+            commit_record["settings_blob"] = settings_blob
         _atomic_write_json(self.commits_dir / f"{commit_id}.json", commit_record)
         if branch is not None:
             _atomic_write_bytes(self.refs_heads_dir / branch, f"{commit_id}\n".encode())
@@ -1130,7 +1174,38 @@ class HardwareRepo:
         current = self.current_branch()
         if not ref_path.is_file() and branch != current:
             raise RefNotFoundError(branch, "branch does not exist")
+
+        # Snapshot outgoing HEAD source SHA per active lock target so active locks
+        # pinned to the outgoing branch's HEAD follow the branch switch cleanly.
+        now = _utc_now()
+        locks = self._read_locks_raw()
+        prev_heads: dict[str, str | None] = {}
+        for item in locks:
+            if not self._is_lock_expired(item, now):
+                tgt = str(item.get("target") or "")
+                if tgt and tgt not in prev_heads:
+                    prev_heads[tgt] = self._head_source_sha256_for_target(tgt)
+
         _atomic_write_bytes(self.head_file, f"ref: refs/heads/{branch}\n".encode())
+
+        if prev_heads:
+            updated = False
+            for item in locks:
+                if self._is_lock_expired(item, now):
+                    continue
+                tgt = str(item.get("target") or "")
+                lock_base = item.get("base_sha256")
+                if not tgt or not lock_base:
+                    continue
+                prev_sha = prev_heads.get(tgt)
+                if prev_sha is None or lock_base == prev_sha:
+                    new_sha = self._head_source_sha256_for_target(tgt)
+                    if new_sha != lock_base:
+                        item["base_sha256"] = new_sha
+                        updated = True
+            if updated:
+                self._write_locks_raw(locks)
+
         return {"branch": branch, "commit_id": self._read_ref_file(ref_path)}
 
     def list_branches(self) -> list[dict[str, Any]]:

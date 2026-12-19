@@ -479,7 +479,7 @@ def test_dfm_d006_d007_d008_d009_d010() -> None:
         TraceSegment("GND", "Top Layer", (10.0, 15.0), (20.0, 15.0), 0.30),
     ]
     board.vias = [
-        # drill 0.15 < 0.20/0.30 (D008/D009); pad 0.30 < 0.40 (D008); ring 0.075 < 0.1016 (D010)
+        # The drill blocks production (D009). Diameter and ring warn (D008, D010).
         Via(
             "GND",
             15.0,
@@ -493,9 +493,9 @@ def test_dfm_d006_d007_d008_d009_d010() -> None:
     rep = run_copper_dfm(board)
     assert "D006" in _codes(rep, "warning")
     assert _codes(rep, "warning").count("D007") == 1
-    assert "D008" in _codes(rep, "error")
+    assert "D008" in _codes(rep, "warning")
     assert "D009" in _codes(rep, "error")
-    assert "D010" in _codes(rep, "error")
+    assert "D010" in _codes(rep, "warning")
     assert exit_code(rep, min_score=80) == EXIT_BLOCKING
 
 

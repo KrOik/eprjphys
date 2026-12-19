@@ -272,6 +272,20 @@ def validate_extension_dir(ext_dir: Path) -> dict[str, object]:
         or "home" not in header_menus
     ):
         errors.append("extension.json 'headerMenus' must include both 'pcb' and 'home'")
+    else:
+        for ctx_name in ("pcb", "home"):
+            ctx_menus = header_menus.get(ctx_name)
+            if not isinstance(ctx_menus, list) or not ctx_menus:
+                errors.append(
+                    f"extension.json 'headerMenus.{ctx_name}' must be a non-empty list"
+                )
+                continue
+            for idx, top_menu in enumerate(ctx_menus):
+                items = top_menu.get("menuItems") if isinstance(top_menu, dict) else None
+                if not isinstance(items, list) or not items:
+                    errors.append(
+                        f"extension.json 'headerMenus.{ctx_name}[{idx}]' must define non-empty 'menuItems' (EasyEDA Pro top-level header menus do not trigger registerFn directly)"
+                    )
 
     if not entry_js_path.is_file():
         errors.append(f"Missing entry script: {entry_js_path}")

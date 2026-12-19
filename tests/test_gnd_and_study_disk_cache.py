@@ -112,6 +112,31 @@ def test_real_gnd_disk_to_lru_and_reseal(tmp_path, monkeypatch):
             result["curves"].clear()
 
 
+def test_audit_cache_tracks_footprint_and_route_changes_only_for_affected_studies(monkeypatch):
+    from eprjphys.core.ir import FootprintGraphic
+
+    board = load_board(DEMO)
+    intent = draft_power_intent_from_board(board)
+    mark = FootprintGraphic("Top Silkscreen Layer", (((1, 2), (1, 3)),), 0.15)
+    part = board.components[0]
+    revised = replace(part, footprint_graphics=(*part.footprint_graphics, mark))
+    updated = replace(board, components=[revised, *board.components[1:]])
+    cache = studies.BoardStudyCache()
+
+    def keys(source):
+        return [
+            cache.key("same-copper", source, intent, "readiness", {"category": cat}, "cli")
+            for cat in ("all", "power", "channel")
+        ]
+
+    current = keys(board)
+    different = keys(updated)
+    assert [a != b for a, b in zip(current, different, strict=True)] == [True, True, False]
+    # Reconstruct the pre-endpoint key. Only results that include an audit expire.
+    monkeypatch.setattr(studies, "_includes_layout", lambda *args: False)
+    assert [a != b for a, b in zip(current, keys(board), strict=True)] == [True, True, False]
+
+
 @pytest.mark.parametrize("action", ["pdntarget", "channel", "readiness", "xtalk"])
 def test_real_study_disk_and_memory_keep_complete_report(tmp_path, action, monkeypatch):
     board = load_board(DEMO)
@@ -124,7 +149,10 @@ def test_real_study_disk_and_memory_keep_complete_report(tmp_path, action, monke
     first = fetch()
     assert first.pop("cache") == {"hit": False, "source": "computed"}
     if action == "readiness":
-        assert "layout_audit" in first
+        loops = first["layout_audit"]["decoupling_loops"]
+        assert loops and all(
+            row["capacitor_power_pin"] != row["capacitor_ground_pin"] for row in loops
+        )
     if action == "xtalk":
         assert "suggested_patches" in first
     first.pop("integrity_seal")

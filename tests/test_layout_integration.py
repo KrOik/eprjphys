@@ -28,7 +28,12 @@ from eprjphys.vcs import ci_runner
 from eprjphys.vcs.manifest import WaiverEntry, default_manifest
 
 DEMO = Path(__file__).resolve().parents[1] / "src/eprjphys/demo/eprjphys_demo.epro2"
-EXPECTED = {"LAY_DECOUPLING_LENGTH": 4, "LAY_POUR_NECK": 5}
+EXPECTED = {
+    "LAY_DECOUPLING_LENGTH": 4,
+    "LAY_POUR_NECK": 5,
+    "EXTERNAL_HEADER_UNPROTECTED_POWER": 5,
+    "EXTERNAL_PORT_MISSING_ESD_PROTECTION": 3,
+}
 
 
 @pytest.fixture(autouse=True)
@@ -77,6 +82,8 @@ def test_demo_readiness_cli_and_mcp_power_share_the_same_answer(tmp_path):
     # C18 looks only 3.27 mm away from this ground pin in XY. The actual
     # fill forces a detour around a void. Do not turn this into a ratline.
     assert u1["36"]["capacitor"] == "C18" and u1["36"]["ground_pin"] == "35"
+    assert u1["36"]["capacitor_power_pin"] == "2"
+    assert u1["36"]["capacitor_ground_pin"] == "1"
     assert u1["36"]["return_mm"] > 34 and u1["36"]["layer_changes"] >= 2
     for tool in ("eprjphys_board_readiness", "eprjphys_power_solve"):
         result = dispatch_tool(tool, {"board_path": str(DEMO), "response_detail": "full"})
@@ -89,7 +96,86 @@ def test_demo_readiness_cli_and_mcp_power_share_the_same_answer(tmp_path):
     )
     assert preview["truncated"] and preview["layout_audit"]["counts"] == EXPECTED
     assert preview["ready"] == cli["ready"]
+    loops = dispatch_tool(
+        "eprjphys_xref_slice",
+        dict(result_ref=preview["result_ref"], path="layout_audit.decoupling_loops"),
+    )
+    assert loops["value"] == audit["decoupling_loops"]
     assert hashlib.sha256(DEMO.read_bytes()).digest() == before
+
+
+def test_audit_and_probes_share_exact_physical_endpoints_in_both_directions():
+    import shapely as sh
+
+    from eprjphys.solvers.layout_copper import CopperAtlas, layout_pads
+
+    board = load_board(DEMO)
+    atlas = CopperAtlas(board, layout_pads(board))
+    nets = {f"{p.refdes}.{p.pin}": p.net for p in board.pads}
+    audit = run_layout_audit(
+        load_board(DEMO), load_power_intent(DEMO.with_name("power-intent.yaml"))
+    )
+    for code, refs in {
+        "EXTERNAL_HEADER_UNPROTECTED_POWER": {"H1", "H2", "H3", "H4", "H5"},
+        "EXTERNAL_PORT_MISSING_ESD_PROTECTION": {"H1", "H5", "USB1"},
+    }.items():
+        assert {r["refdes"] for r in audit["findings"] if r["rule_code"] == code} == refs
+
+    # Device-level footprints resolve these two headers in the current demo.
+    assert {
+        (p.refdes, p.net)
+        for p in board.pads
+        if p.refdes in {"H3", "H4"} and p.pin == "1" and not p.is_placeholder
+    } == {("H3", "3V3"), ("H4", "3V3")}
+    assert {
+        (r["refdes"], r["pin"], r["net"])
+        for r in audit["findings"]
+        if r["rule_code"] == "EXTERNAL_HEADER_UNPROTECTED_POWER" and r["refdes"] in {"H3", "H4"}
+    } == {("H3", "1", "3V3"), ("H4", "1", "3V3")}
+    pairs, lengths = [], []
+    for loop in audit["decoupling_loops"]:
+        for cap, pin, length in (
+            ("capacitor_power_pin", "pin", "power_mm"),
+            ("capacitor_ground_pin", "ground_pin", "return_mm"),
+        ):
+            pairs.append(
+                dict(
+                    from_pad=f"{loop['capacitor']}.{loop[cap]}",
+                    to_pad=f"{loop['refdes']}.{loop[pin]}",
+                )
+            )
+            lengths.append(loop[length])
+    assert len(pairs) == 10
+
+    def routes(ports):
+        reading = dispatch_tool(
+            "eprjphys_board_neighborhood",
+            dict(board_path=str(DEMO), pairs=ports, include_routes=True, response_detail="full"),
+        )
+        rows = reading["baseline"]["pairs"]
+        assert all(r["same_assigned_net"] for r in rows)
+        return [r["copper_path"] for r in rows]
+
+    # Reverse the batch as well as the terminals. A reversed cache entry in
+    # the same graph would not exercise two independent searches.
+    forward = routes(pairs)
+    reverse = routes([dict(from_pad=r["to_pad"], to_pad=r["from_pad"]) for r in reversed(pairs)])
+    for pair, a, b, mm in zip(pairs, forward, reversed(reverse), lengths, strict=True):
+        assert a["status"] == b["status"] == "found"
+        assert a["length_mm"] == b["length_mm"] == mm
+        assert a["layer_changes"] == b["layer_changes"]
+        assert a["points_mm"] == b["points_mm"][::-1]
+        assert a["layers"] == b["layers"][::-1]
+        net = nets[pair["from_pad"]]
+        for i, p in enumerate(a["points_mm"][:-1]):
+            q = a["points_mm"][i + 1]
+            layer = a["layers"][i]
+            if layer != a["layers"][i + 1]:
+                assert p[:2] == pytest.approx(q[:2])
+            elif p[:2] != q[:2]:
+                segment = sh.LineString([p[:2], q[:2]])
+                solid = atlas.solid(net, layer)
+                assert solid.covers(segment) or solid.buffer(1e-7).covers(segment)
 
 
 def test_http_cached_slices_worker_and_assembly_cache_key(tmp_path):
@@ -100,6 +186,12 @@ def test_http_cached_slices_worker_and_assembly_cache_key(tmp_path):
         components=[replace(c, dnp=True) if c.refdes == "C19" else c for c in board.components],
     )
     assert _layout_input_hash(changed, intent) != _layout_input_hash(board, intent)
+    turned = replace(
+        board, components=[replace(c, angle_deg=c.angle_deg + 90) for c in board.components]
+    )
+    assert _layout_input_hash(turned, intent) != _layout_input_hash(board, intent)
+    unresolved = replace(board, pads=[replace(board.pads[0], is_placeholder=True), *board.pads[1:]])
+    assert _layout_input_hash(unresolved, intent) != _layout_input_hash(board, intent)
     server = create_bridge_server("127.0.0.1", 0, cache_dir=tmp_path / "cache", quiet=True)
     server.board_cache.put(CachedBoardEntry("demo", DEMO.name, board, intent))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -119,18 +211,26 @@ def test_http_cached_slices_worker_and_assembly_cache_key(tmp_path):
 
     try:
         ready = post("board/readiness", config={"top_n": 1})
-        assert ready["layout_audit"]["omitted"] == 8
+        assert ready["layout_audit"]["omitted"] == sum(EXPECTED.values()) - 1
         small = post("analyze", top_n=1, skip_return_path=True)
-        assert small["layout_audit"]["omitted"] == 8
+        assert small["layout_audit"]["omitted"] == sum(EXPECTED.values()) - 1
         full = post("analyze", top_n=30, skip_return_path=True)
         assert full["summary"]["cache_hit"]
-        assert full["summary"]["layout_findings_count"] == 9
+        assert full["summary"]["layout_findings_count"] == sum(EXPECTED.values())
         assert not full["layout_audit"]["omitted"]
         worker = post("analyze", use_worker=True, top_n=30, skip_return_path=True)
         assert worker["summary"]["worker_isolated"]
         for response in (full, worker):
             manual = [r for r in response["findings"] if r["category"] == "layout"]
-            assert len(manual) == 9
+            assert len(manual) == sum(EXPECTED.values())
+            assert (
+                response["layout_audit"]["decoupling_loops"]
+                == full["layout_audit"]["decoupling_loops"]
+            )
+            assert all(
+                r["capacitor_power_pin"] == "2" and r["capacitor_ground_pin"] == "1"
+                for r in response["layout_audit"]["decoupling_loops"]
+            )
             assert all("zoom_box_mil" in r and not r["fix_patch_ids"] for r in manual)
     finally:
         server.shutdown()

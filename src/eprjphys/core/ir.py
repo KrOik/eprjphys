@@ -109,6 +109,18 @@ class Pad:
     # (BoardDesignRules.solder_mask_expansion_mm, JLC default 2 mil = 0.0508 mm).
     solder_mask_expansion_mm: float | None = None
     paste_mask_expansion_mm: float | None = None
+    # Connectivity known, physical footprint missing (e.g. JLC PAD_NET at part origin).
+    # Keep the pin for the netlist, never use its placeholder coordinates as a probe.
+    is_placeholder: bool = False
+
+    @property
+    def is_conductive(self) -> bool:
+        """Electrical pad eligibility, independent of whether a net has been assigned."""
+        return (
+            not self.is_placeholder
+            and (not self.drill_mm or self.plated)
+            and (bool(self.copper_polygons) or (self.width_mm > 0 and self.height_mm > 0))
+        )
 
 
 @dataclass(frozen=True, slots=True)

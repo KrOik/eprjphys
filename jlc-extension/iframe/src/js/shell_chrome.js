@@ -54,12 +54,18 @@
     const aside = $('edsInspector');
     if (!aside) return;
     const narrow = window.innerWidth < INSPECTOR_COLLAPSE_BREAKPOINT;
-    const shouldCollapse = inspectorUserCollapsed != null ? inspectorUserCollapsed : narrow;
+    const shouldCollapse = typeof WorkspaceLayout !== 'undefined' && WorkspaceLayout.standard()
+      ? WorkspaceLayout.collapsed()
+      : inspectorUserCollapsed != null ? inspectorUserCollapsed : narrow;
     aside.classList.toggle('collapsed', shouldCollapse);
     scheduleHeatmapRender();
   }
 
   function setInspectorCollapsed(collapsed) {
+    if (typeof WorkspaceLayout !== 'undefined' && WorkspaceLayout.standard()) {
+      WorkspaceLayout.setCollapsed(collapsed);
+      return;
+    }
     inspectorUserCollapsed = Boolean(collapsed);
     syncInspectorCollapseState();
   }
@@ -166,23 +172,43 @@
   const maskedPathControllers = new Map();
   let pathEditUnlocked = false;
   let confirmModalResolver = null;
+  let confirmModalHasCheckbox = false;
 
   function openSettingsConfirmModal(opts) {
     const o = opts || {};
+    const hasCheckbox = Boolean(o.checkboxLabel);
     const bd = $('edsConfirmBackdrop');
     if (!bd) {
-      return Promise.resolve(window.confirm(o.message || '确认继续？'));
+      const ok = Boolean(window.confirm(o.message || '确认继续？'));
+      return Promise.resolve(hasCheckbox ? { accepted: ok, checked: false } : ok);
     }
     if (confirmModalResolver) {
       const prev = confirmModalResolver;
+      const prevHasCheckbox = confirmModalHasCheckbox;
       confirmModalResolver = null;
-      prev(false);
+      confirmModalHasCheckbox = false;
+      prev(prevHasCheckbox ? { accepted: false, checked: false } : false);
     }
     if ($('edsConfirmTitle')) $('edsConfirmTitle').textContent = o.title || '确认操作';
     if ($('edsConfirmBody')) $('edsConfirmBody').textContent = o.message || '';
     if ($('btnConfirmCancel')) $('btnConfirmCancel').textContent = o.cancelLabel || '取消';
     if ($('btnConfirmOk')) $('btnConfirmOk').textContent = o.confirmLabel || '确认';
+    const cbRow = $('edsConfirmCheckboxRow');
+    const cb = $('edsConfirmCheckbox');
+    const cbLabel = $('edsConfirmCheckboxLabel');
+    if (cbRow && cb && cbLabel) {
+      if (hasCheckbox) {
+        cbLabel.textContent = String(o.checkboxLabel);
+        cb.checked = Boolean(o.checkboxChecked);
+        cbRow.style.display = 'flex';
+      } else {
+        cbLabel.textContent = '';
+        cb.checked = false;
+        cbRow.style.display = 'none';
+      }
+    }
     bd.classList.add('open');
+    confirmModalHasCheckbox = hasCheckbox;
     return new Promise((resolve) => {
       confirmModalResolver = resolve;
     });
@@ -191,10 +217,16 @@
   function closeSettingsConfirmModal(accepted) {
     const bd = $('edsConfirmBackdrop');
     if (bd) bd.classList.remove('open');
+    const cb = $('edsConfirmCheckbox');
+    const checked = Boolean(accepted && cb && cb.checked);
+    const hasCheckbox = confirmModalHasCheckbox;
+    confirmModalHasCheckbox = false;
+    if (cb) cb.checked = false;
+    if ($('edsConfirmCheckboxRow')) $('edsConfirmCheckboxRow').style.display = 'none';
     if (confirmModalResolver) {
       const fn = confirmModalResolver;
       confirmModalResolver = null;
-      fn(Boolean(accepted));
+      fn(hasCheckbox ? { accepted: Boolean(accepted), checked } : Boolean(accepted));
     }
   }
 
@@ -337,6 +369,7 @@
       }).catch(() => {});
     }
     if ($('cfgThemeMode')) $('cfgThemeMode').value = currentThemeMode || 'auto';
+    if ($('cfgPhysicsPanel')) $('cfgPhysicsPanel').value = PhysicsPanel.mode();
     if ($('cfgAutoAnalyze')) $('cfgAutoAnalyze').checked = Boolean(state.autoAnalyzeOnLoad);
     if ($('cfgAutoHotReload')) $('cfgAutoHotReload').checked = state.autoHotReloadOnConfigChange !== false;
     if ($('cfgBridgeTimeoutSec')) $('cfgBridgeTimeoutSec').value = String(Number(state.bridgeTimeoutSec) || 120);
@@ -360,9 +393,77 @@
     if (typeof renderBuildTrustUi === 'function') {
       renderBuildTrustUi();
     }
+    setSettingsBridgeCheckStatus('', '');
     resetMaskedPathInputs();
     bd.classList.add('open');
     if ($('cfgOwner')) $('cfgOwner').focus();
+  }
+
+  function setSettingsBridgeCheckStatus(msg, tone) {
+    const el = $('cfgBridgeCheckStatus');
+    if (!el) return;
+    if (!msg) {
+      el.textContent = '';
+      el.style.display = 'none';
+      el.style.color = '';
+      el.removeAttribute('data-tone');
+      return;
+    }
+    el.textContent = msg;
+    el.style.display = 'block';
+    el.setAttribute('data-tone', tone || 'info');
+    if (tone === 'ok') el.style.color = 'var(--verdict-pass-fg)';
+    else if (tone === 'err') el.style.color = 'var(--verdict-fail-fg)';
+    else el.style.color = 'var(--text-secondary)';
+  }
+
+  async function handleSettingsCheckBridge() {
+    const btn = $('btnCheck');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '检测中…';
+    }
+    setSettingsBridgeCheckStatus('正在检测求解器引擎服务…', 'info');
+    try {
+      if ($('bridgeUrl') && typeof confirmAndApplyBridgeUrl === 'function') {
+        let res;
+        try {
+          res = await confirmAndApplyBridgeUrl($('bridgeUrl').value);
+        } catch (err) {
+          const errMsg = (err && err.message) ? err.message : String(err || '引擎地址校验失败');
+          setSettingsBridgeCheckStatus('引擎地址校验失败：' + errMsg, 'err');
+          showErrorBanner(err, '引擎地址校验失败');
+          return;
+        }
+        if (!res || !res.accepted) {
+          setSettingsBridgeCheckStatus('已取消更改引擎地址。', 'info');
+          return;
+        }
+      }
+      if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.retryNow === 'function') {
+        await EngineController.retryNow();
+      }
+      if (typeof renderBuildTrustUi === 'function') {
+        renderBuildTrustUi();
+      }
+      const base = (typeof getValidatedBridgeBase === 'function') ? getValidatedBridgeBase() : ($('bridgeUrl') ? $('bridgeUrl').value.trim() : '');
+      const isReady = Boolean(state.connected) || (
+        typeof EngineController !== 'undefined' &&
+        EngineController &&
+        typeof EngineController.status === 'function' &&
+        EngineController.status() === 'READY'
+      );
+      if (isReady) {
+        setSettingsBridgeCheckStatus('✓ 服务连接正常（' + base + '）', 'ok');
+      } else {
+        setSettingsBridgeCheckStatus('✗ 未检测到求解器服务（' + base + '），请确认本地引擎已启动。', 'err');
+      }
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '检测服务';
+      }
+    }
   }
 
   function closeConnectDrawer() {
@@ -389,7 +490,7 @@
     if (!prevPerfMode && nextPerfMode) {
       const okPerf = await openSettingsConfirmModal({
         title: '开启性能模式警告',
-        message: '开启性能模式后，引擎运行时可能会造成高 CPU 与高内存占用（风扇转速升高、其他应用响应可能变慢），确认开启吗？',
+        message: '开启性能模式会造成高 CPU 与高内存占用，确认开启吗？',
         confirmLabel: '确认开启',
         cancelLabel: '取消',
       });
@@ -474,6 +575,7 @@
       (!state.vcs.managedBoardPath || state.vcs.boardPath === state.vcs.managedBoardPath)
     );
     persistVcsInputs({ explicitOverride: pathChanged && !matchesManaged });
+    if ($('cfgPhysicsPanel')) PhysicsPanel.setMode($('cfgPhysicsPanel').value);
     closeConnectDrawer();
     AppStore.refresh();
     if (bridgeChanged) {

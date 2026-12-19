@@ -257,6 +257,9 @@
     state.analysisProgress = null;
     state.analysis = data;
     state.lastCacheOrigin = origin;
+    if (typeof savePanelSessionPointer === 'function') {
+      savePanelSessionPointer({ selectedRail: net || (data && data.summary && data.summary.net) || '' });
+    }
     setParseWarnings('analyze', data && data.parse_warnings);
     if (!o.keepDrc) state.lastDrcReport = null;
     state.activeTarget = preserveInspect ? prevActiveTarget : null;
@@ -374,6 +377,11 @@
     const perfNote = Boolean(s.performance_mode || data.performance_mode) ? '（性能模式 · 全量求解）' : '';
     const level = s.health_level === 'error' ? 'warn' : 'ok';
     const sce = s.safe_current_envelope;
+    if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel.active() && level === 'ok' &&
+        s.health_basis !== 'unit_current_trial' && !skipNote && !coarsenNote && !loopNote && !roiNote && !perfNote) {
+      if ($('banner').matches('.info,.ok')) hideBanner();
+      return;
+    }
     if (s.health_basis === 'unit_current_trial' && sce && sce.summary_zh) {
       showBanner(completion + sce.summary_zh + perfNote + skipNote + coarsenNote, level);
     } else {

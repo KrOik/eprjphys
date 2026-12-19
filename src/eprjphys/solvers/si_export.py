@@ -13,6 +13,7 @@ from eprjphys.core.touchstone import MIXED_ORDER
 from eprjphys.core.watermark import build_payload, embed_zip_watermark, encode_payload_seal
 
 from .frequency_stage import frequency_stage
+from .progressive_hooks import check_solver_cancelled, study_progress
 from .si_channel import chain_abcd, conversion_budget, db, lane_scattering, prbs7
 from .si_line_rlgc import MIX, abcd, cascade, modal_network, scattering, series, series_shunt, shunt
 from .si_via_ladder import radial_cells
@@ -55,6 +56,7 @@ def touchstone(f, s, names, ref=50.0, version="2.0", metadata="", *, mixed=False
             lines.append("[Mixed-Mode Order] " + MIXED_ORDER)
         lines.append("[Network Data]")
     for freq, m in zip(f, s, strict=True):
+        check_solver_cancelled()
         rows = [m.T.flatten()] if n == 2 else m
         prefix = f"{freq:.14g} "
         for row in rows:
@@ -347,6 +349,7 @@ def export_bus(
     libraries, instances = [], []
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as output:
         for i, (lane, prof) in enumerate(zip(lanes, profiles, strict=True)):
+            study_progress("study_solve", f"导出 {' / '.join(lane.nets)}", i, len(lanes))
             prefix = f"lane{i + 1}/"
             ports = [name + " " + end for end in ("in", "out") for name in lane.nets]
             m = len(ports)

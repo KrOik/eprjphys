@@ -8,6 +8,26 @@
     };
     let dialog, token, serial=0, last, active;
     let draftIntent = { regulators: [], loads: [], series_links: [], models: {} };
+    function normalizeSeriesLink(sl) {
+      if (!sl || typeof sl !== 'object') return { refdes: '', input_net: '', output_net: '', resistance_ohm: 0.05 };
+      const out = Object.assign({}, sl);
+      const inputNet = out.input_net != null ? String(out.input_net) : (out.net_a != null ? String(out.net_a) : '');
+      const outputNet = out.output_net != null ? String(out.output_net) : (out.net_b != null ? String(out.net_b) : '');
+      out.input_net = inputNet;
+      out.output_net = outputNet;
+      if (out.resistance_ohm == null) {
+        if (out.dcr_ohm != null && out.dcr_ohm !== '') out.resistance_ohm = Number(out.dcr_ohm);
+        else if (out.r_mohm != null && out.r_mohm !== '') out.resistance_ohm = Number(out.r_mohm) * 1e-3;
+      }
+      delete out.net_a;
+      delete out.net_b;
+      delete out.dcr_ohm;
+      delete out.r_mohm;
+      return out;
+    }
+    function normalizeSeriesLinks(list) {
+      return Array.isArray(list) ? list.map((sl) => normalizeSeriesLink(sl)) : [];
+    }
     let draftSwitchers = [];
     let draftVictims = [];
 
@@ -103,23 +123,27 @@
         '</tr>'
       )).join('');
 
-      const slRows = seriesLinks.map((sl, i) => (
-        '<tr>' +
+      const slRows = seriesLinks.map((sl, i) => {
+        const resVal = sl.resistance_ohm != null ? sl.resistance_ohm : (sl.dcr_ohm != null ? sl.dcr_ohm : '');
+        return '<tr>' +
           '<td><input type="text" class="pi-tbl-in" data-sl-i="' + i + '" data-sl-k="refdes" value="' + escapeHtml(sl.refdes || '') + '" placeholder="FB1"></td>' +
-          '<td><input type="text" class="pi-tbl-in" data-sl-i="' + i + '" data-sl-k="net_a" value="' + escapeHtml(sl.net_a || sl.input_net || '') + '" placeholder="+3V3"></td>' +
-          '<td><input type="text" class="pi-tbl-in" data-sl-i="' + i + '" data-sl-k="net_b" value="' + escapeHtml(sl.net_b || sl.output_net || '') + '" placeholder="AVDD"></td>' +
-          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-sl-i="' + i + '" data-sl-k="dcr_ohm" value="' + escapeHtml(sl.dcr_ohm != null ? sl.dcr_ohm : '') + '" placeholder="0.05"></td>' +
+          '<td><input type="text" class="pi-tbl-in" data-sl-i="' + i + '" data-sl-k="input_net" value="' + escapeHtml(sl.input_net || sl.net_a || '') + '" placeholder="+3V3"></td>' +
+          '<td><input type="text" class="pi-tbl-in" data-sl-i="' + i + '" data-sl-k="output_net" value="' + escapeHtml(sl.output_net || sl.net_b || '') + '" placeholder="AVDD"></td>' +
+          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-sl-i="' + i + '" data-sl-k="resistance_ohm" value="' + escapeHtml(resVal) + '" placeholder="0.05"></td>' +
           '<td><button type="button" class="pi-tbl-del" data-sl-del="' + i + '" title="删除串联器件">×</button></td>' +
-        '</tr>'
-      )).join('');
+        '</tr>';
+      }).join('');
 
       const capRows = capModels.map(([ref, m], i) => {
         const obj = m && typeof m === 'object' ? m : {};
+        const cNfVal = obj.nominal_f != null ? Number((Number(obj.nominal_f) * 1e9).toPrecision(6)) : (obj.c_nf != null ? obj.c_nf : '');
+        const esrMohmVal = obj.esr_ohm != null ? Number((Number(obj.esr_ohm) * 1e3).toPrecision(6)) : (obj.esr_mohm != null ? obj.esr_mohm : '');
+        const eslNhVal = obj.esl_h != null ? Number((Number(obj.esl_h) * 1e9).toPrecision(6)) : (obj.esl_nh != null ? obj.esl_nh : '');
         return '<tr>' +
           '<td><input type="text" class="pi-tbl-in" data-cap-i="' + i + '" data-cap-k="ref" value="' + escapeHtml(ref) + '" placeholder="C1"></td>' +
-          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-cap-i="' + i + '" data-cap-k="c_nf" value="' + escapeHtml(obj.c_nf != null ? obj.c_nf : '') + '" placeholder="100"></td>' +
-          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-cap-i="' + i + '" data-cap-k="esr_mohm" value="' + escapeHtml(obj.esr_mohm != null ? obj.esr_mohm : '') + '" placeholder="15"></td>' +
-          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-cap-i="' + i + '" data-cap-k="esl_nh" value="' + escapeHtml(obj.esl_nh != null ? obj.esl_nh : '') + '" placeholder="0.4"></td>' +
+          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-cap-i="' + i + '" data-cap-k="c_nf" value="' + escapeHtml(cNfVal) + '" placeholder="100"></td>' +
+          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-cap-i="' + i + '" data-cap-k="esr_mohm" value="' + escapeHtml(esrMohmVal) + '" placeholder="15"></td>' +
+          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-cap-i="' + i + '" data-cap-k="esl_nh" value="' + escapeHtml(eslNhVal) + '" placeholder="0.4"></td>' +
           '<td><button type="button" class="pi-tbl-del" data-cap-del="' + escapeHtml(ref) + '" title="删除电容模型">×</button></td>' +
         '</tr>';
       }).join('');
@@ -190,7 +214,7 @@
             ...(cur.intent && typeof cur.intent === 'object' ? cur.intent : {}),
             regulators: draftIntent.regulators,
             loads: draftIntent.loads,
-            series_links: draftIntent.series_links,
+            series_links: normalizeSeriesLinks(draftIntent.series_links),
             models: draftIntent.models,
           };
           if (draftSwitchers.length) cur.switchers = draftSwitchers;
@@ -292,7 +316,7 @@
       const addSl = host.querySelector('[data-add-sl]');
       if (addSl) addSl.onclick = () => {
         if (!Array.isArray(draftIntent.series_links)) draftIntent.series_links = [];
-        draftIntent.series_links.push({ refdes: '', net_a: '', net_b: '', dcr_ohm: 0.05 });
+        draftIntent.series_links.push({ refdes: '', input_net: '', output_net: '', resistance_ohm: 0.05 });
         syncJson();
         renderStructuredIntentTables(form, onDirty);
       };
@@ -315,8 +339,18 @@
             }
           } else {
             const v = el.value.trim();
-            if (v === '') delete draftIntent.models.capacitors[oldRef][key];
-            else draftIntent.models.capacitors[oldRef][key] = Number(v);
+            const entry = draftIntent.models.capacitors[oldRef];
+            const map = { c_nf: ['nominal_f', 1e-9], esr_mohm: ['esr_ohm', 1e-3], esl_nh: ['esl_h', 1e-9] };
+            const mapped = map[key];
+            if (mapped) {
+              const [canonKey, scale] = mapped;
+              delete entry[key];
+              if (v === '') delete entry[canonKey];
+              else entry[canonKey] = Number(v) * scale;
+            } else {
+              if (v === '') delete entry[key];
+              else entry[key] = Number(v);
+            }
             syncJson();
           }
         };
@@ -336,7 +370,7 @@
         let k = 'C_NEW';
         let n = 1;
         while (draftIntent.models.capacitors[k]) { n += 1; k = 'C_NEW_' + n; }
-        draftIntent.models.capacitors[k] = { c_nf: 100, esr_mohm: 15, esl_nh: 0.4 };
+        draftIntent.models.capacitors[k] = { nominal_f: 100e-9, esr_ohm: 0.015, esl_h: 0.4e-9 };
         syncJson();
         renderStructuredIntentTables(form, onDirty);
       };
@@ -467,7 +501,7 @@
             ...(cfg.intent && typeof cfg.intent === 'object' ? cfg.intent : {}),
             regulators: draftIntent.regulators,
             loads: draftIntent.loads,
-            series_links: draftIntent.series_links,
+            series_links: normalizeSeriesLinks(draftIntent.series_links),
             models: draftIntent.models,
           };
           return cfg;
@@ -500,7 +534,7 @@
             draftIntent = {
               regulators: Array.isArray(intent.regulators) ? JSON.parse(JSON.stringify(intent.regulators)) : [],
               loads: Array.isArray(intent.loads) ? JSON.parse(JSON.stringify(intent.loads)) : [],
-              series_links: Array.isArray(intent.series_links) ? JSON.parse(JSON.stringify(intent.series_links)) : [],
+              series_links: normalizeSeriesLinks(Array.isArray(intent.series_links) ? JSON.parse(JSON.stringify(intent.series_links)) : []),
               models: intent.models && typeof intent.models === 'object' ? JSON.parse(JSON.stringify(intent.models)) : {},
             };
             form.elements.advanced.value=JSON.stringify({...analysis,...cfg,intent},null,2);
@@ -702,7 +736,7 @@
         draftIntent = {
           regulators: Array.isArray(regulators) ? JSON.parse(JSON.stringify(regulators)) : [],
           loads: Array.isArray(loads) ? JSON.parse(JSON.stringify(loads)) : [],
-          series_links: Array.isArray(series_links) ? JSON.parse(JSON.stringify(series_links)) : [],
+          series_links: normalizeSeriesLinks(Array.isArray(series_links) ? JSON.parse(JSON.stringify(series_links)) : []),
           models: models && typeof models === 'object' ? JSON.parse(JSON.stringify(models)) : {},
         };
         form.elements.advanced.value=JSON.stringify({...analysis,intent:draftIntent},null,2);
@@ -750,7 +784,7 @@
           draftIntent = {
             regulators: Array.isArray(regulators) ? JSON.parse(JSON.stringify(regulators)) : [],
             loads: Array.isArray(loads) ? JSON.parse(JSON.stringify(loads)) : [],
-            series_links: Array.isArray(series_links) ? JSON.parse(JSON.stringify(series_links)) : [],
+            series_links: normalizeSeriesLinks(Array.isArray(series_links) ? JSON.parse(JSON.stringify(series_links)) : []),
             models: models && typeof models === 'object' ? JSON.parse(JSON.stringify(models)) : {},
           };
           if (form) {

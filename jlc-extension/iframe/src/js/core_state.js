@@ -3,6 +3,7 @@
   const ZOOM_HALF_MIL = 120;
   const THEME_STORAGE_KEY = 'eprjphys_ui_theme';
   const BRIDGE_URL_STORAGE_KEY = 'eprjphys_bridge_url';
+  const BRIDGE_URL_REMEMBER_REMOTE_KEY = 'eprjphys_bridge_url_remember_remote';
   const VCS_REPO_STORAGE_KEY = 'eprjphys_vcs_repo_root';
   const VCS_BOARD_STORAGE_KEY = 'eprjphys_vcs_board_path';
   const VCS_OWNER_STORAGE_KEY = 'eprjphys_vcs_owner';
@@ -355,6 +356,10 @@
     const m = /^(?:inner|in|signal|plane|mid|l)[\s_-]?(\d+)$/i.exec(raw);
     if (m) return '内层 ' + m[1] + ' (' + raw + ')';
     return raw;
+  }
+
+  function splitTargetId(item) {
+    return String(item.id || ['sp', item.net, item.layer, item.kind, item.x_mm, item.y_mm].join('_'));
   }
 
   function translateSplitKind(kind) {

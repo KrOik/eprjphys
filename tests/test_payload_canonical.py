@@ -68,6 +68,11 @@ def test_quantize_float_and_grid_suppress_neg_zero_and_non_finite() -> None:
 
 def test_normalize_path_and_sanitize_error_text(tmp_path: Path) -> None:
     cwd = Path.cwd()
+    missing = cwd / "nested" / "missing.epro2"
+    # repr() doubles backslashes for the Windows paths in file errors.
+    message = sanitize_error_text(str(FileNotFoundError(2, "not found", str(missing))), base=cwd)
+    assert "<cwd>/nested/missing.epro2" in message
+    assert str(cwd) not in message and repr(str(cwd))[1:-1] not in message
     rel = normalize_path_str(cwd / "tests" / "fixtures" / "public", base=cwd)
     assert rel == "tests/fixtures/public"
     assert "\\" not in rel

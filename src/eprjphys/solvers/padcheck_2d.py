@@ -35,6 +35,9 @@ from eprjphys.core.net_classification import are_same_assigned_net
 from eprjphys.core.ota_registry import get_ota_domain
 from eprjphys.core.units import MIL_TO_MM
 
+from .gate_progress import checked, gate_step
+from .progressive_hooks import study_progress
+
 DEFAULT_SOLDER_MASK_EXPANSION_MM: float = 2.0 * MIL_TO_MM  # 0.0508 mm (JLC 2 mil)
 DEFAULT_VIA_MASK_EXPANSION_MM: float = -25.4 * MIL_TO_MM  # tented by default
 
@@ -150,6 +153,8 @@ def _valid_polygon(
 
 def pad_copper_polygon(pad: Pad) -> BaseGeometry | None:
     """Build the true-polygon copper geometry for a pad (or None for NPTH without copper)."""
+    if pad.is_placeholder:
+        return None
     if pad.copper_polygons:
         parts = [
             g
@@ -179,6 +184,8 @@ def pad_copper_polygon(pad: Pad) -> BaseGeometry | None:
 
 def pad_drill_polygon(pad: Pad) -> BaseGeometry | None:
     """Build the drill hole geometry for a pad, if any."""
+    if pad.is_placeholder:
+        return None
     if len(pad.drill_outline_mm) >= 3:
         return _valid_polygon(pad.drill_outline_mm)
     if pad.drill_mm > 0:
@@ -254,6 +261,12 @@ def _query_box(geom: BaseGeometry, margin: float) -> BaseGeometry:
     """Cheap STRtree query window: the envelope of ``geom`` grown by ``margin``."""
     x0, y0, x1, y1 = geom.bounds
     return box(x0 - margin, y0 - margin, x1 + margin, y1 + margin)
+
+
+def clearance_windows(geometries, margin: float):
+    """Conservative STRtree envelopes. Actual clearances use the original copper."""
+    x0, y0, x1, y1 = shp.bounds(geometries).T
+    return shp.box(x0 - margin, y0 - margin, x1 + margin, y1 + margin)
 
 
 def _midpoint(geom_a: BaseGeometry, geom_b: BaseGeometry) -> tuple[float, float]:
@@ -396,6 +409,22 @@ def _resolve_thresholds(rules: Mapping[str, Any] | None) -> dict[str, float]:
     return out
 
 
+def report_missing_pad_geometry(report: GateReport, board: BoardGeometry) -> None:
+    """Keep logical pin records inspectable without claiming a geometric check."""
+    unresolved = [
+        {"pad": f"{p.refdes}.{p.pin}", "net": p.net} for p in board.pads if p.is_placeholder
+    ]
+    if not unresolved:
+        return
+    report.skip(
+        "pad_geometry",
+        f"{len(unresolved)} pad records lack footprint geometry. "
+        "Re-export with the footprint library and repeat the check.",
+    )
+    report.summary(unresolved_pad_records=len(unresolved))
+    report.set_extra(unresolved_pads=unresolved)
+
+
 def run_padcheck(
     board: BoardGeometry,
     *,
@@ -422,6 +451,7 @@ def run_padcheck(
         strict=strict,
     )
 
+    report_missing_pad_geometry(report, board)
     all_layers = ordered_copper_layers(board)
 
     # 1. Build pad, via, hole, trace items
@@ -429,7 +459,7 @@ def run_padcheck(
     hole_items: list[_HoleItem] = []
     tht_pad_coords: set[tuple[str, int, int]] = set()
 
-    for idx, pad in enumerate(board.pads):
+    for idx, pad in enumerate(checked(board.pads)):
         layers = _pad_layers(pad, all_layers)
         outer_sides = _outer_sides_for_layers(layers)
         copper_geom = pad_copper_polygon(pad)
@@ -467,7 +497,7 @@ def run_padcheck(
             )
 
     via_items: list[_ViaItem] = []
-    for idx, via in enumerate(board.vias):
+    for idx, via in enumerate(checked(board.vias)):
         layers = _via_layers(via, all_layers)
         outer_sides = _outer_sides_for_layers(layers)
         copper_geom = via_copper_polygon(via)
@@ -508,13 +538,14 @@ def run_padcheck(
                 )
 
     trace_items: list[_TraceItem] = []
-    for idx, trace in enumerate(board.traces):
+    for idx, trace in enumerate(checked(board.traces)):
         geom = trace_polygon(trace)
         if geom is not None:
             trace_items.append(
                 _TraceItem(idx=idx, trace=trace, geom=geom, layer=canonical_layer(trace.layer))
             )
 
+    gate_step("model", "clearance")
     # 2. Pad-to-Pad checks (SAME_NET_OVERLAP, SAME_NET_GAP, SHORT, INTRA)
     if len(pad_items) >= 2:
         pad_geoms = [p.geom for p in pad_items]
@@ -528,8 +559,8 @@ def run_padcheck(
             + 1e-4
         )
 
-        for i, a in enumerate(pad_items):
-            for j in pad_tree.query(a.geom.buffer(query_margin)):
+        for i, a in enumerate(checked(pad_items)):
+            for j in pad_tree.query(_query_box(a.geom, query_margin)):
                 j = int(j)
                 if j <= i:
                     continue
@@ -678,8 +709,8 @@ def run_padcheck(
     if pad_items and via_items:
         pad_tree = STRtree([p.geom for p in pad_items])
         margin = cfg["pad_via_error_mm"] + 1e-4
-        for v in via_items:
-            for pi in pad_tree.query(v.geom.buffer(margin)):
+        for v in checked(via_items):
+            for pi in pad_tree.query(_query_box(v.geom, margin)):
                 p = pad_items[int(pi)]
                 shared = v.layers & p.layers
                 if not shared:
@@ -713,8 +744,8 @@ def run_padcheck(
     if hole_items and pad_items:
         pad_tree = STRtree([p.geom for p in pad_items])
         margin = cfg["hole_pad_error_mm"] + 1e-4
-        for h in hole_items:
-            for pi in pad_tree.query(h.geom.buffer(margin)):
+        for h in checked(hole_items):
+            for pi in pad_tree.query(_query_box(h.geom, margin)):
                 p = pad_items[int(pi)]
                 if h.pad_idx is not None and h.pad_idx == p.idx:
                     continue
@@ -749,8 +780,8 @@ def run_padcheck(
     if len(hole_items) >= 2:
         hole_tree = STRtree([h.geom for h in hole_items])
         margin = cfg["hole_hole_error_mm"] + 1e-4
-        for i, a in enumerate(hole_items):
-            for j in hole_tree.query(a.geom.buffer(margin)):
+        for i, a in enumerate(checked(hole_items)):
+            for j in hole_tree.query(_query_box(a.geom, margin)):
                 j = int(j)
                 if j <= i:
                     continue
@@ -782,18 +813,18 @@ def run_padcheck(
         side_layer = "Top Layer" if side == "top" else "Bottom Layer"
         openings: list[tuple[BaseGeometry, str, str, str, str]] = []
         # (mask_geom, net, refdes, pin, kind)
-        for p in pad_items:
+        for p in checked(pad_items):
             if side in p.outer_sides and p.mask_geom is not None:
                 openings.append((p.mask_geom, p.pad.net, p.pad.refdes, p.pad.pin, "pad"))
-        for v in via_items:
+        for v in checked(via_items):
             if side in v.outer_sides and v.untented and v.mask_geom is not None:
                 openings.append((v.mask_geom, v.via.net, "", "", "via"))
         if len(openings) < 2:
             continue
         tree = STRtree([o[0] for o in openings])
         margin = cfg["mask_dam_warn_mm"] + 1e-4
-        for i, (ga, net_a, ref_a, _pin_a, kind_a) in enumerate(openings):
-            for j in tree.query(ga.buffer(margin)):
+        for i, (ga, net_a, ref_a, _pin_a, kind_a) in enumerate(checked(openings)):
+            for j in tree.query(_query_box(ga, margin)):
                 j = int(j)
                 if j <= i:
                     continue
@@ -856,14 +887,14 @@ def run_padcheck(
         "top": [],
         "bottom": [],
     }
-    for p in pad_items:
+    for p in checked(pad_items):
         if p.mask_geom is not None:
             for side in p.outer_sides:
                 if side in exposed_by_side:
                     exposed_by_side[side].append(
                         (p.geom, p.pad.refdes, p.pad.pin, p.pad.net, "pad")
                     )
-    for v in via_items:
+    for v in checked(via_items):
         if v.untented:
             for side in v.outer_sides:
                 if side in exposed_by_side:
@@ -912,6 +943,7 @@ def run_padcheck(
                 metrics={"overlap_area_mm2": inter_area, "target_kind": kind},
             )
 
+    gate_step("clearance", "outline")
     # 7. Board outline exterior and internal cutout checks (EDGE, HOLE_EDGE, CUTOUT)
     cutouts_checked = 0
     if board.outline and len(board.outline.exterior_mm) >= 3:
@@ -923,6 +955,7 @@ def run_padcheck(
 
         if ext_poly is not None:
             ext_boundary = ext_poly.boundary
+            shp.prepare(ext_poly)
 
             def _check_outline(
                 geom: BaseGeometry,
@@ -936,8 +969,8 @@ def run_padcheck(
                 code_edge = "HOLE_EDGE" if is_hole else "EDGE"
                 pt = geom.centroid
                 loc = (float(pt.x), float(pt.y))
-                outside_area = float(geom.difference(ext_poly).area)
-                if outside_area > _EPS or not ext_poly.covers(geom):
+                if not ext_poly.covers(geom):
+                    outside_area = float(geom.difference(ext_poly).area)
                     report.error(
                         code_edge,
                         (
@@ -982,8 +1015,7 @@ def run_padcheck(
                                 f"(< {cfg['edge_warn_mm']:.2f} mm)."
                             ),
                             fix=(
-                                "Increase board-edge margin to >= 0.20 mm for "
-                                "routing/V-cut safety."
+                                "Increase board-edge margin to >= 0.20 mm for routing/V-cut safety."
                             ),
                             refdes=refs,
                             nets=nets,
@@ -1052,7 +1084,7 @@ def run_padcheck(
                                 },
                             )
 
-            for p in pad_items:
+            for p in checked(pad_items):
                 _check_outline(
                     p.geom,
                     is_hole=False,
@@ -1061,7 +1093,7 @@ def run_padcheck(
                     nets=(p.pad.net,) if p.pad.net else (),
                     layer=canonical_layer(p.pad.layer),
                 )
-            for v in via_items:
+            for v in checked(via_items):
                 _check_outline(
                     v.geom,
                     is_hole=False,
@@ -1070,7 +1102,7 @@ def run_padcheck(
                     nets=(v.via.net,) if v.via.net else (),
                     layer=sorted(v.layers)[0] if v.layers else "Multi-Layer",
                 )
-            for t in trace_items:
+            for t in checked(trace_items):
                 _check_outline(
                     t.geom,
                     is_hole=False,
@@ -1079,7 +1111,7 @@ def run_padcheck(
                     nets=(t.trace.net,) if t.trace.net else (),
                     layer=t.layer,
                 )
-            for h in hole_items:
+            for h in checked(hole_items):
                 _check_outline(
                     h.geom,
                     is_hole=True,
@@ -1093,29 +1125,33 @@ def run_padcheck(
                     layer="Multi-Layer",
                 )
 
+    gate_step("outline", "routing")
     # 8. Track clearance checks (TRACK_CLEAR: track-track, track-pad, track-via)
     if trace_items:
         traces_by_layer: dict[str, list[_TraceItem]] = defaultdict(list)
-        for t in trace_items:
+        for t in checked(trace_items):
             traces_by_layer[t.layer].append(t)
 
         pads_by_layer: dict[str, list[_PadItem]] = defaultdict(list)
-        for p in pad_items:
+        for p in checked(pad_items):
             for lname in p.layers:
                 pads_by_layer[lname].append(p)
 
         vias_by_layer: dict[str, list[_ViaItem]] = defaultdict(list)
-        for v in via_items:
+        for v in checked(via_items):
             for lname in v.layers:
                 vias_by_layer[lname].append(v)
 
         margin = cfg["track_clear_warn_mm"] + 1e-4
 
-        for layer, layer_traces in sorted(traces_by_layer.items()):
+        for k, (layer, layer_traces) in enumerate(sorted(traces_by_layer.items())):
+            study_progress("gate_routing", f"走线净距 · {layer}", k, len(traces_by_layer))
+            traces = [t.geom for t in layer_traces]
+            windows = clearance_windows(traces, margin)
             if len(layer_traces) >= 2:
-                t_tree = STRtree([t.geom for t in layer_traces])
-                for i, ta in enumerate(layer_traces):
-                    for j in t_tree.query(ta.geom.buffer(margin)):
+                t_tree = STRtree(traces)
+                for i, ta in enumerate(checked(layer_traces)):
+                    for j in t_tree.query(windows[i]):
                         j = int(j)
                         if j <= i:
                             continue
@@ -1163,8 +1199,8 @@ def run_padcheck(
             layer_pads = pads_by_layer.get(layer, [])
             if layer_pads:
                 p_tree = STRtree([p.geom for p in layer_pads])
-                for ta in layer_traces:
-                    for pi in p_tree.query(ta.geom.buffer(margin)):
+                for ta, window in checked(zip(layer_traces, windows, strict=True)):
+                    for pi in p_tree.query(window):
                         p = layer_pads[int(pi)]
                         if are_same_assigned_net(ta.trace.net, p.pad.net):
                             continue
@@ -1212,8 +1248,8 @@ def run_padcheck(
             layer_vias = vias_by_layer.get(layer, [])
             if layer_vias:
                 v_tree = STRtree([v.geom for v in layer_vias])
-                for ta in layer_traces:
-                    for vi in v_tree.query(ta.geom.buffer(margin)):
+                for ta, window in checked(zip(layer_traces, windows, strict=True)):
+                    for vi in v_tree.query(window):
                         v = layer_vias[int(vi)]
                         if are_same_assigned_net(ta.trace.net, v.via.net):
                             continue
@@ -1256,6 +1292,7 @@ def run_padcheck(
                                 },
                             )
 
+    gate_step("routing", "results")
     report.summary(
         pads_checked=len(pad_items),
         vias_checked=len(via_items),
@@ -1276,6 +1313,7 @@ __all__ = [
     "ordered_copper_layers",
     "pad_copper_polygon",
     "pad_drill_polygon",
+    "report_missing_pad_geometry",
     "run_padcheck",
     "trace_polygon",
     "via_copper_polygon",

@@ -224,7 +224,8 @@ assert.equal($('railQuickCount').textContent,'共 3 路电源');
 assert.equal($('railQuickLayer').textContent,'主层:底层');
 assert.equal($('railQuickPath').textContent,'源→载 U1 → U2');
 const pills = $('railQuickList').children;
-assert.equal(pills[1].attrs['aria-pressed'],'true');
+assert.deepEqual(pills.map(p=>p.dataset.railNet),['B','A','X<&>']);
+assert.equal(pills[0].attrs['aria-pressed'],'true');
 assert.equal(pills[2].textContent,'X<&>');
 assert.ok(pills.every(p=>p.dataset.epTrack==='physics_rail_switch'));
 requests[0].resolve(result('A','T'));
@@ -337,7 +338,12 @@ assert.equal(state.analysis,null);
 assert.equal(state.lastCacheOrigin,null);
 assert.equal(state.activeTarget.net,'VDD');
 assert.equal(state.activeLayer,'B');
-assert.equal($('railSelect').children.length,1);
+assert.deepEqual($('railSelect').children.map(opt=>opt.value),['VDD','B','A','X<&>']);
+assert.equal($('railSelect').children[0].textContent,'VDD 1.2V');
+assert.deepEqual(railsByVoltage([
+  {net:'V12',nominal_voltage_v:12},{net:'NC'}, {net:'NEG',nominal_voltage_v:-1.2},
+  {net:'V3_10',nominal_voltage_v:3.3},{net:'V3_2',nominal_voltage_v:3.3}
+]).map(r=>r.net),['NEG','V3_2','V3_10','V12','NC']);
 assert.equal(requests.length,0);
 """
     )

@@ -8,7 +8,7 @@
   "engines": {
     "eda": "^4.1.0"
   },
-  "license": "AGPL-3.0-only",
+  "license": "Apache-2.0",
   "categories": "PCB",
   "keywords": [
     "PI",
@@ -37,16 +37,6 @@
             "id": "eprjphysWorkbenchReveal",
             "title": "打开电热与回流预检面板",
             "registerFn": "eprjphysWorkbenchReveal"
-          },
-          {
-            "id": "eprjphysEngineVitals",
-            "title": "检测求解器引擎服务",
-            "registerFn": "eprjphysEngineVitals"
-          },
-          {
-            "id": "eprjphysKitAbout",
-            "title": "关于 EprjPhys",
-            "registerFn": "eprjphysKitAbout"
           }
         ]
       }
@@ -60,16 +50,6 @@
             "id": "eprjphysWorkbenchReveal",
             "title": "打开电热与回流预检面板",
             "registerFn": "eprjphysWorkbenchReveal"
-          },
-          {
-            "id": "eprjphysEngineVitals",
-            "title": "检测求解器引擎服务",
-            "registerFn": "eprjphysEngineVitals"
-          },
-          {
-            "id": "eprjphysKitAbout",
-            "title": "关于 EprjPhys",
-            "registerFn": "eprjphysKitAbout"
           }
         ]
       }

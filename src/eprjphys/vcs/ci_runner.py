@@ -185,6 +185,19 @@ _RULE_DESCRIPTIONS: dict[str, str] = {
     "GATE_IR_DROP_REGRESSION_PCT": "Power rail IR-drop regressed beyond percentage tolerance.",
     "GATE_RETURN_SPLIT_INCREASE": "High-speed return-path split crossings increased vs base.",
     "GATE_MAX_IMPEDANCE_VIOLATIONS": "Impedance scan violations exceeded configured budget.",
+    "SI_DIFF_WIDTH_UNIFORMITY": "Differential pair trace width deviates from same-layer trunk nominal width.",
+    "SI_DIFF_GAP_UNIFORMITY": "Differential pair coupling gap widens excessively over a sustained span.",
+    "SI_DIFF_ASYMMETRIC_FANOUT": "Differential pair pad exit/entry is off-center or uses asymmetric one-sided diagonal gathering.",
+    "SI_MEANDER_GEOMETRY": "Meander or high-speed routing violates width, self-coupling spacing, or corner geometry.",
+    "SI_XTAL_PROXIMITY": "Sensitive, high-speed, or analog copper/pin violates crystal 1.5 mm keepout zone.",
+    "SI_XTAL_BODY_KEEPOUT": "Crystal body projection contains internal vias, copper intrusion, or lacks top/underneath pour keepouts.",
+    "SI_ESD_BYPASS_TRACE": "Flow-through ESD/TVS same-net input/output pins are illegally bridged by PCB copper.",
+    "SI_PWR_THIN_FEED": "Power/supply trace is narrower than 0.30 mm over >1.2 mm instead of using a wide strap or via transition.",
+    "SI_TRACE_RIGHT_OR_ACUTE_ANGLE": "Same-layer trace corner forms a 90-degree right angle or acute angle.",
+    "SI_SAME_NET_REDUNDANT_LOOP": "Net has redundant overlapping/parallel trace paths, local closed self-loops, or dangling T-stubs.",
+    "SI_PAD_BLOAT_WITHOUT_TAPER": "Widened trace overhangs or lands off-center on a smaller SMD pad without teardrop/pour taper.",
+    "SI_RETURN_GROUND_CROWDING": "High-speed or meander trace hugs neighboring foreign pads so closely that coplanar return ground is pinched.",
+    "SI_HS_PATH_XTALK": "High-speed data paths or distinct differential pairs violate 3W/3S separation or crosstalk threshold.",
     "GATE_MAX_TEMP_RISE_C": "Power rail peak temperature rise exceeded thermal budget.",
     "CONSTRAINT_BOARD_SIZE_WIDTH": "Board width exceeds maximum allowed outline envelope.",
     "CONSTRAINT_BOARD_SIZE_HEIGHT": "Board height exceeds maximum allowed outline envelope.",
@@ -236,6 +249,24 @@ def _compute_path_sha256(target: Path) -> str:
             tree_hasher.update(f"{rel}\0{size}\0{file_hash}\n".encode())
         return tree_hasher.hexdigest()
     raise FileNotFoundError(f"Board path not found: {target}")
+
+
+def _gate_location_fields(finding: dict[str, Any]) -> dict[str, Any]:
+    """Keep gate coordinates and identifiers in CI, including older single-net records."""
+    def labels(values):
+        if isinstance(values, (list, tuple)):
+            return ",".join(str(v) for v in values) or None
+        return str(values) if values else None
+
+    at = finding.get("at_mm") or finding.get("location_mm")
+    has_xy = isinstance(at, (list, tuple)) and len(at) >= 2
+    return dict(
+        x_mm=float(at[0]) if has_xy else None,
+        y_mm=float(at[1]) if has_xy else None,
+        net=labels(finding.get("nets") or finding.get("net")),
+        refdes=labels(finding.get("refdes") or finding.get("refs")),
+        layer=finding.get("layer") or None,
+    )
 
 
 def _make_finding(
@@ -671,18 +702,13 @@ def _bom_rows_from_board(board: BoardGeometry) -> list[dict[str, Any]]:
     ]
 
 
-def _extract_bom_and_snapshot(board_path: Path, board: BoardGeometry) -> list[dict[str, Any]]:
-    """Try lazy `eprjphys.vcs.archive.extract_board_snapshot` for rich BOM, else fallback."""
+def _extract_bom(board_path: Path, board: BoardGeometry) -> list[dict[str, Any]]:
     try:
-        from eprjphys.vcs.archive import extract_board_snapshot
+        from eprjphys.vcs.archive import extract_board_bom
 
-        snapshot = extract_board_snapshot(board_path)
-        bom = snapshot.get("bom")
-        if isinstance(bom, list):
-            return [dict(row) for row in bom if isinstance(row, Mapping)]
+        return extract_board_bom(board_path, board)
     except Exception:
-        pass
-    return _bom_rows_from_board(board)
+        return _bom_rows_from_board(board)
 
 
 # ---------------------------------------------------------------------------
@@ -1332,6 +1358,9 @@ def _apply_waivers(
     remaining: list[dict[str, Any]] = []
     waived: list[dict[str, Any]] = []
     for finding in findings:
+        if finding.get("waived_by") is not None:
+            waived.append(dict(finding))
+            continue
         matched: WaiverEntry | None = None
         for waiver in active_waivers:
             if _waiver_matches_finding(waiver, finding):
@@ -1923,6 +1952,9 @@ def run_ci_pipeline(
     intent_override: Any | None = None,
     rule_overrides: Mapping[str, Any] | None = None,
     layout_limit_overrides: Mapping[str, Any] | None = None,
+    review: dict | None = None,
+    settings_blob: str | None = None,
+    _inspected_board: tuple[str, BoardGeometry] | None = None,
 ) -> dict[str, Any]:
     """Execute the multi-stage read-only hardware CI/CD signoff pipeline.
 
@@ -1936,6 +1968,10 @@ def run_ci_pipeline(
     """
     from eprjphys.vcs.archive import materialized_board_path
 
+    if repo_root is not None and manifest_path is None and manifest is None:
+        root = Path(repo_root)
+        manifest_path = next((root / name for name in ("eprjphys.yaml", "eprjphys.yml")
+                              if (root / name).is_file()), None)
     with contextlib.ExitStack() as stack:
         board = stack.enter_context(materialized_board_path(board_path))
         base = stack.enter_context(materialized_board_path(base_board)) if base_board else None
@@ -1957,6 +1993,7 @@ def run_ci_pipeline(
             intent_override=intent_override,
             rule_overrides=rule_overrides,
             layout_limit_overrides=layout_limit_overrides,
+            review=review, settings_blob=settings_blob, _inspected_board=_inspected_board,
         )
 
 
@@ -1979,6 +2016,9 @@ def _run_ci_pipeline(
     intent_override: Any | None = None,
     rule_overrides: Mapping[str, Any] | None = None,
     layout_limit_overrides: Mapping[str, Any] | None = None,
+    review: dict | None = None,
+    settings_blob: str | None = None,
+    _inspected_board: tuple[str, BoardGeometry] | None = None,
 ) -> dict[str, Any]:
     started_at = time.perf_counter()
     board_p = Path(board_path)
@@ -2000,6 +2040,12 @@ def _run_ci_pipeline(
             )
     else:
         active_manifest = default_manifest(board_path=board_p.name)
+
+    if repo_root is not None and not active_manifest.project.intent:
+        sidecar = Path(repo_root) / "power-intent.yaml"
+        if sidecar.is_file():
+            active_manifest = copy.deepcopy(active_manifest)
+            active_manifest.project.intent = str(sidecar.resolve())
 
     val_errors = validate_manifest(active_manifest)
     if val_errors:
@@ -2096,6 +2142,13 @@ def _run_ci_pipeline(
             vcs_repo = HardwareRepo(repo_root)
 
     try:
+        if settings_blob is not None:
+            if vcs_repo is None or not commit_id:
+                raise ValueError("A savepoint requires a hardware revision")
+            bound = vcs_repo.get_commit(commit_id)
+            if (bound.get("source_sha256") != source_sha256_before
+                    or bound.get("settings_blob") != settings_blob):
+                raise ValueError("PCB or settings changed between snapshot and CI")
         if resolved_base_path is None and base_ref is not None and vcs_repo is not None:
             tmp_ctx = tempfile.TemporaryDirectory(prefix="eprjphys_ci_base_")
             checkout_dest = Path(tmp_ctx.name) / board_p.name
@@ -2126,8 +2179,14 @@ def _run_ci_pipeline(
         def _ensure_board_loaded() -> BoardGeometry:
             nonlocal board, bom_rows
             if board is None:
-                board = load_board(board_p)
-                bom_rows = _extract_bom_and_snapshot(board_p, board)
+                # A managed worktree can change independently of the open tab.
+                # Reuse only the exact archive verified by the source integrity check.
+                board = (
+                    _inspected_board[1]
+                    if _inspected_board and _inspected_board[0] == source_sha256_before
+                    else load_board(board_p)
+                )
+                bom_rows = _extract_bom(board_p, board)
             return board
 
         def _review_stages(
@@ -2674,6 +2733,40 @@ def _run_ci_pipeline(
                     )
                     stage_findings.extend(imp_findings)
                     stage_metrics.update(imp_metrics)
+                    if target_cfg.include_impedance:
+                        from eprjphys.solvers.diff_geometry_rules import (
+                            evaluate_diff_geometry_rules,
+                        )
+
+                        dg_report = evaluate_diff_geometry_rules(
+                            loaded,
+                            xtal_clearance_mm=float(
+                                eff_rules.get("xtal_clearance_mm") or 1.5
+                            ),
+                        )
+                        stage_metrics["diff_geometry_errors"] = dg_report.error_count
+                        stage_metrics["diff_geometry_warnings"] = dg_report.warning_count
+                        stage_metrics["diff_geometry_blocking"] = dg_report.blocking_count
+                        metrics["diff_geometry_errors"] = dg_report.error_count
+                        metrics["diff_geometry_warnings"] = dg_report.warning_count
+                        for dgf in dg_report.findings:
+                            dg_at = dgf.at_mm
+                            stage_findings.append(
+                                _make_finding(
+                                    rule_id=dgf.rule_id,
+                                    severity="error" if dgf.blocking or dgf.severity == "error" else "warning",
+                                    stage=stage_id,
+                                    net=dgf.net,
+                                    refdes=dgf.refdes,
+                                    layer=dgf.layer,
+                                    x_mm=dg_at[0] if dg_at else None,
+                                    y_mm=dg_at[1] if dg_at else None,
+                                    measured=dgf.measured,
+                                    limit=dgf.limit,
+                                    unit_override=dgf.unit or None,
+                                    message=dgf.message,
+                                )
+                            )
                     if resolved_base_path is not None:
                         _emit_progress(
                             0.56,
@@ -2829,18 +2922,24 @@ def _run_ci_pipeline(
                     metrics["constraint_violations"] = len(stage_findings)
 
                     # True-polygon padcheck_2d (SAME_NET_OVERLAP/SHORT/CUTOUT/BODY/MASK_MERGE).
-                    # Skip when pads fell back to component centers (missing footprint library)
-                    # to avoid false-positive overlaps on stacked placeholder pads.
-                    has_fallback_pads = any(
+                    # Legacy readers only emitted a board-wide warning. Current
+                    # imports identify the affected pads, so check the rest.
+                    unmarked_fallback = any(
                         "Footprint library missing" in str(w) for w in loaded.parse_warnings
-                    )
-                    if getattr(gates, "enable_padcheck", False) and has_fallback_pads:
+                    ) and not any(p.is_placeholder for p in loaded.pads)
+                    if getattr(gates, "enable_padcheck", False) and unmarked_fallback:
                         stage_metrics["padcheck_skipped"] = "footprint_library_missing"
                     elif getattr(gates, "enable_padcheck", False):
                         with contextlib.suppress(Exception):
                             from eprjphys.solvers.padcheck_2d import run_padcheck
 
                             pc_report = run_padcheck(loaded)
+                            pc_summary = pc_report.get("summary") or {}
+                            if "pads_checked" in pc_summary:
+                                stage_metrics["pads_checked"] = pc_summary["pads_checked"]
+                            if missing := pc_summary.get("unresolved_pad_records"):
+                                stage_metrics["padcheck_unresolved_pad_records"] = missing
+                                metrics["padcheck_unresolved_pad_records"] = missing
                             pc_findings = pc_report.get("findings") or []
                             blocking_codes = frozenset(
                                 {"SAME_NET_OVERLAP", "SHORT", "CUTOUT", "BODY", "MASK_MERGE"}
@@ -2884,39 +2983,20 @@ def _run_ci_pipeline(
                                     if p_code.startswith("PADCHECK_")
                                     else f"PADCHECK_{p_code}"
                                 )
-                                loc = pf.get("location_mm")
-                                px = (
-                                    float(loc[0])
-                                    if isinstance(loc, (list, tuple)) and len(loc) >= 2
-                                    else None
-                                )
-                                py = (
-                                    float(loc[1])
-                                    if isinstance(loc, (list, tuple)) and len(loc) >= 2
-                                    else None
-                                )
-                                refs = pf.get("refs") or pf.get("refdes")
-                                ref_str = (
-                                    ",".join(str(r) for r in refs)
-                                    if isinstance(refs, (list, tuple))
-                                    else (str(refs) if refs else None)
-                                )
+                                location = _gate_location_fields(pf)
+                                ref_str = location["refdes"]
                                 stage_findings.append(
                                     _make_finding(
                                         rule_id=p_rule,
                                         severity=eff_sev,
                                         stage=stage_id,
-                                        net=str(pf.get("net") or "") or None,
-                                        refdes=ref_str or None,
-                                        layer=str(pf.get("layer") or "") or None,
-                                        x_mm=px,
-                                        y_mm=py,
+                                        **location,
                                         message=str(pf.get("message") or p_code),
                                         subject_zh=(
                                             f"焊盘 {ref_str}"
                                             + (
-                                                f"（{pf.get('net')}）"
-                                                if pf.get("net")
+                                                f"（{location['net']}）"
+                                                if location["net"]
                                                 else ""
                                             )
                                             if ref_str
@@ -2981,6 +3061,9 @@ def _run_ci_pipeline(
                                 design=design_obj,
                             )
                             dfm_sum = dfm_report.get("summary") or {}
+                            if missing := dfm_sum.get("unresolved_pad_records"):
+                                stage_metrics["dfm_unresolved_pad_records"] = missing
+                                metrics["dfm_unresolved_pad_records"] = missing
                             dfm_score = int(dfm_sum.get("score", 100))
                             dfm_findings = dfm_report.get("findings") or []
                             stage_metrics["dfm_score"] = dfm_score
@@ -2991,26 +3074,12 @@ def _run_ci_pipeline(
                                 d_sev = str(df.get("severity") or "warning").lower()
                                 if d_sev not in ("error", "warn", "warning"):
                                     continue
-                                loc = df.get("location_mm")
-                                dx = (
-                                    float(loc[0])
-                                    if isinstance(loc, (list, tuple)) and len(loc) >= 2
-                                    else None
-                                )
-                                dy = (
-                                    float(loc[1])
-                                    if isinstance(loc, (list, tuple)) and len(loc) >= 2
-                                    else None
-                                )
                                 stage_findings.append(
                                     _make_finding(
                                         rule_id=str(df.get("code") or "DFM"),
                                         severity="error" if d_sev == "error" else "warning",
                                         stage=stage_id,
-                                        net=str(df.get("net") or "") or None,
-                                        layer=str(df.get("layer") or "") or None,
-                                        x_mm=dx,
-                                        y_mm=dy,
+                                        **_gate_location_fields(df),
                                         message=str(df.get("message") or ""),
                                     )
                                 )
@@ -3059,11 +3128,20 @@ def _run_ci_pipeline(
                     stage_status = "skipped"
                     stage_note = "Skipped because board integrity parse failed."
                 elif isinstance(host_drc, Mapping) and host_drc:
-                    incomplete = bool(host_drc.get("incomplete", False))
-                    host_ok = bool(host_drc.get("ok", not incomplete))
-                    raw_violations = host_drc.get("violations")
+                    from eprjphys.solvers.diff_geometry_rules import (
+                        filter_waived_esd_drc_violations,
+                    )
+
+                    loaded_drc = _ensure_board_loaded()
+                    filtered_drc = filter_waived_esd_drc_violations(loaded_drc, host_drc)
+                    incomplete = bool(filtered_drc.get("incomplete", False))
+                    host_ok = bool(filtered_drc.get("ok", not incomplete))
+                    raw_violations = filtered_drc.get("violations")
                     if not isinstance(raw_violations, list):
                         raw_violations = []
+                    waived_esd_items = filtered_drc.get("waived_violations")
+                    if not isinstance(waived_esd_items, list):
+                        waived_esd_items = []
                     err_cnt = 0
                     warn_cnt = 0
                     for item in raw_violations:
@@ -3101,8 +3179,45 @@ def _run_ci_pipeline(
                             )
                         )
 
-                    raw_err = host_drc.get("errors")
-                    raw_count = host_drc.get("count")
+                    for w_item in waived_esd_items:
+                        if not isinstance(w_item, Mapping):
+                            continue
+                        rule_txt = str(w_item.get("rule") or w_item.get("type") or "Connection")
+                        msg_txt = str(
+                            w_item.get("message")
+                            or w_item.get("desc")
+                            or w_item.get("description")
+                            or "直通式 ESD 预期物理断路"
+                        )
+                        x_val = w_item.get("x_mm")
+                        y_val = w_item.get("y_mm")
+                        esd_ref = str(w_item.get("waived_esd_refdes") or "") or None
+                        esd_net = str(w_item.get("waived_esd_net") or w_item.get("net") or "") or None
+                        w_finding = _make_finding(
+                            rule_id="NATIVE_DRC_VIOLATION",
+                            severity="error",
+                            stage=stage_id,
+                            net=esd_net,
+                            refdes=esd_ref,
+                            layer=str(w_item.get("layer") or "") or None,
+                            x_mm=float(x_val) if isinstance(x_val, (int, float)) else None,
+                            y_mm=float(y_val) if isinstance(y_val, (int, float)) else None,
+                            message=f"[{rule_txt}] {msg_txt}",
+                        )
+                        w_finding["waived_by"] = {
+                            "rule_id": "NATIVE_DRC_VIOLATION",
+                            "kind": "flow_through_esd_open_link",
+                            "scope": f"{esd_ref or '*'}:{esd_net or '*'}",
+                            "reason": str(
+                                w_item.get("waiver_reason")
+                                or "直通式 ESD 同网进出脚预期物理穿通断路豁免"
+                            ),
+                            "approved_by": "eprjphys-auto-esd-topology",
+                        }
+                        stage_findings.append(w_finding)
+
+                    raw_err = filtered_drc.get("errors")
+                    raw_count = filtered_drc.get("count")
                     if isinstance(raw_err, int) and raw_err >= 0:
                         err_cnt = max(err_cnt, raw_err)
                     elif (
@@ -3113,12 +3228,13 @@ def _run_ci_pipeline(
                     ):
                         err_cnt = raw_count
 
-                    raw_warn = host_drc.get("warnings")
+                    raw_warn = filtered_drc.get("warnings")
                     if isinstance(raw_warn, int) and raw_warn >= 0:
                         warn_cnt = max(warn_cnt, raw_warn)
 
                     if err_cnt > 0 and not any(
-                        f.get("severity") == "error" for f in stage_findings
+                        f.get("severity") == "error" and f.get("waived_by") is None
+                        for f in stage_findings
                     ):
                         stage_findings.append(
                             _make_finding(
@@ -3130,7 +3246,10 @@ def _run_ci_pipeline(
                                 message=f"EasyEDA Pro 实时原生 DRC 检测到 {err_cnt} 项违例。",
                             )
                         )
-                    elif (incomplete or not host_ok) and not stage_findings:
+                    elif (
+                        (incomplete or not host_ok)
+                        and not any(f.get("waived_by") is None for f in stage_findings)
+                    ):
                         stage_findings.append(
                             _make_finding(
                                 rule_id="NATIVE_DRC_VIOLATION",
@@ -3146,14 +3265,22 @@ def _run_ci_pipeline(
                     stage_metrics = {
                         "drc_errors": int(err_cnt),
                         "drc_warnings": int(warn_cnt),
+                        "drc_waived_esd_open_links": len(waived_esd_items),
                     }
                     metrics["native_drc_errors"] = int(err_cnt)
+                    if waived_esd_items:
+                        metrics["native_drc_waived_esd_open_links"] = len(waived_esd_items)
+                    waived_note = (
+                        f"，已自动豁免 {len(waived_esd_items)} 项直通式 ESD 预期未连接飞线"
+                        if waived_esd_items
+                        else ""
+                    )
                     stage_note = (
-                        "已使用 EasyEDA Pro 实时原生 DRC 结果（0 项违例）。"
+                        f"已使用 EasyEDA Pro 实时原生 DRC 结果（0 项违例{waived_note}）。"
                         if err_cnt == 0 and warn_cnt == 0 and host_ok and not incomplete
                         else (
                             f"已使用 EasyEDA Pro 实时原生 DRC 结果"
-                            f"（{err_cnt} 项错误，{warn_cnt} 项警告）。"
+                            f"（{err_cnt} 项错误，{warn_cnt} 项警告{waived_note}）。"
                         )
                     )
                 else:
@@ -3304,6 +3431,23 @@ def _run_ci_pipeline(
 
         active_findings, waived_findings = _review_stages(stage_records, metrics, all_findings)
 
+        design_review = {}
+        if review is not None:
+            from eprjphys.core.layout_limits import resolve_layout_limits, use_layout_limits
+            from eprjphys.pipeline import load_or_draft_intent
+            from eprjphys.solvers.design_review import incremental_review
+
+            loaded = _ensure_board_loaded()
+            review_intent = override_intent_obj or load_or_draft_intent(
+                loaded, intent_path=_resolve_intent_path(
+                    active_manifest, manifest_path=m_path, board_path=board_p
+                )
+            )[0]
+            with use_layout_limits(resolve_layout_limits(eff_layout_limits or None)):
+                design_review = incremental_review(loaded, review_intent, review, vcs_repo,
+                                                   base_ref, target, settings_blob)
+            metrics["review"] = design_review["metrics"]
+
         # Strictly read-only post-run SHA-256 verification
         source_sha256_after = _compute_path_sha256(board_p)
         source_integrity_verified = source_sha256_before == source_sha256_after
@@ -3354,6 +3498,28 @@ def _run_ci_pipeline(
             exit_code = 1
             signoff["exit_promoted"] = True
         ci_conditions = _ci_conditions(target_cfg)
+        if review is not None:
+            ci_conditions["review_hash"] = _conditions_hash(review)
+            ci_conditions["review_schema"] = 1
+            ci_conditions["settings_blob"] = settings_blob
+            ci_conditions["host_drc_supplied"] = host_drc is not None
+        # The same solver settings do not imply the same operating conditions.
+        # Only include digests in ledger metadata, never the private intent itself.
+        ci_conditions["limits_hash"] = _conditions_hash({
+            "rules": eff_rules, "layout_limits": eff_layout_limits,
+            "gates": active_manifest.to_dict()["gates"],
+        })
+        applied_intent = override_intent_path or _resolve_intent_path(
+            active_manifest, manifest_path=m_path, board_path=board_p,
+        )
+        if applied_intent is not None:
+            from eprjphys.vcs.archive import read_board_bytes
+
+            ci_conditions["intent_hash"] = hashlib.sha256(
+                read_board_bytes(applied_intent)
+            ).hexdigest()
+        else:
+            ci_conditions["intent_source"] = "auto_draft"
 
         artifacts: dict[str, str] = {}
         result: dict[str, Any] = {
@@ -3375,6 +3541,8 @@ def _run_ci_pipeline(
             "signoff": signoff,
             "conditions": ci_conditions,
             "conditions_hash": _conditions_hash(ci_conditions),
+            **({"design_review": design_review, "settings_blob": settings_blob}
+               if review is not None else {}),
             "artifacts": artifacts,
             "duration_ms": _q((time.perf_counter() - started_at) * 1000.0, 2) or 0.0,
         }
@@ -3424,7 +3592,15 @@ def _run_ci_pipeline(
 
         # Record check status & QoR metrics in HardwareRepo when repo_root + commit_id given
         if vcs_repo is not None and commit_id is not None:
-            with contextlib.suppress(Exception):
+            # Reuse the repository's authenticated object store. The public ledger
+            # only needs a content address, never plaintext coordinates or net names.
+            report_id = None
+            try:
+                report_id = vcs_repo.put_blob(emit_ci_json(result).encode("utf-8"))
+                result["report_id"] = report_id
+            except Exception as exc:
+                result["recording_error"] = {"report": type(exc).__name__}
+            try:
                 vcs_repo.record_check_status(
                     commit_id,
                     f"ci/{target}",
@@ -3436,21 +3612,36 @@ def _run_ci_pipeline(
                         "source_sha256": source_sha256_before,
                     },
                 )
-            with contextlib.suppress(Exception):
+            except Exception as exc:
+                result.setdefault("recording_error", {})["check"] = type(exc).__name__
+            try:
                 vcs_repo.append_ledger(
                     {
                         "timestamp_utc": datetime.now(UTC).isoformat(),
                         "commit_id": commit_id,
+                        "report_id": report_id,
+                        "finding_count": len(active_findings),
+                        "waived_count": len(waived_findings),
                         "target": target,
                         "status": overall_status,
                         "exit_code": exit_code,
                         "source_sha256": source_sha256_before,
                         "metrics": metrics,
                         "scope": "board",
+                        **(
+                            {
+                                "settings_blob": settings_blob,
+                                "host_drc_supplied": host_drc is not None,
+                            }
+                            if settings_blob else {}
+                        ),
                         "conditions_hash": _conditions_hash(ci_conditions),
                         "signoff_level": signoff["level"],
                     }
                 )
+
+            except Exception as exc:
+                result.setdefault("recording_error", {})["ledger"] = type(exc).__name__
 
         _emit_progress(detail="签核流程已结束", report=result)
         return result

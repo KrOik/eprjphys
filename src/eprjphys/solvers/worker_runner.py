@@ -276,6 +276,7 @@ def _parse_worker_envelope(stdout_bytes: bytes, max_output_bytes: int) -> Any:
 
 
 current_cancel = ContextVar("current_cancel", default=None)
+current_deadline: ContextVar[float | None] = ContextVar("current_deadline", default=None)
 
 
 class TerminableSolverRunner:
@@ -449,7 +450,7 @@ class TerminableSolverRunner:
                 if self.memory_limit_mb is not None
                 else None
             )
-            eff_max_workers = max(self.max_workers, min(4, max(2, budget.cpu_threads // 2)))
+            eff_max_workers = max(self.max_workers, budget.solve_slots)
         else:
             eff_max_timeout_ms = self.max_timeout_ms
             eff_default_timeout_ms = self.default_timeout_ms

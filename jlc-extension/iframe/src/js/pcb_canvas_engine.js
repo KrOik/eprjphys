@@ -302,12 +302,13 @@
 
     // Upsample the scalar before applying the nonlinear colour ramp. GPU filtering
     // handles the remaining fractional scale without allocating a board-sized bitmap.
-    function fieldTexture(hm, values, min, max, ramp, vectorMask, reuse) {
+    function fieldTexture(hm, values, min, max, ramp, vectorMask, reuse, maxCap) {
       const { nx, ny } = hm;
-      // While dragging use a smaller intermediate texture with exactly the
-      // same cell centres and bilinear weights. Rebuild at rest for deep zoom.
-      const cap = hm.scrubbing ? 320 : 1536;
-      const factor = Math.max(1, Math.min(hm.scrubbing ? 4 : 12, Math.floor(cap / Math.max(nx, ny))));
+      // While dragging or zoomed out use a smaller intermediate texture with exactly
+      // the same cell centres and bilinear weights. Rebuild at high zoom for sharp edges.
+      const defaultCap = hm.scrubbing ? 320 : 1536;
+      const cap = (Number.isFinite(maxCap) && maxCap > 0) ? Math.min(defaultCap, maxCap) : defaultCap;
+      const factor = Math.max(1, Math.min(cap <= 384 ? 4 : (cap <= 768 ? 8 : 12), Math.floor(cap / Math.max(nx, ny))));
       const off = reuse || document.createElement('canvas');
       if (off.width !== nx * factor) off.width = nx * factor;
       if (off.height !== ny * factor) off.height = ny * factor;
@@ -492,6 +493,30 @@
         this._bucketStamp = null;
         this._compByRef = new Map();
         this.viewOptions = normalizeViewOptions(null);
+        this._interacting = false;
+        this._boardBaseMeta = null;
+        this._fieldSurfaceMeta = null;
+        this._overlayTexCap = 0;
+        this._activeLod = {
+          tier: 'overview',
+          zoomRatio: 1,
+          nativeDpr: 1,
+          dpr: 1,
+          baseDpr: 1,
+          primitiveCount: 0,
+          isDense: false,
+          isHeavy: false,
+          polyMinStepPx: 0.4,
+          minHolePx: 0,
+          minTraceLenPx: 0,
+          padRectThresholdPx: 1.8,
+          minPadPx: 0,
+          minViaOuterR: 0,
+          minViaDrillR: 0.3,
+          viaRectThresholdR: 0,
+          compGraphicMinPx: 0,
+          heatmapCap: 1536,
+        };
       }
 
       setLayerColors(colorMap) {
@@ -565,12 +590,15 @@
       setScene(scene, opts) {
         this._maskKey = null;
         this.overlay.offscreen = null;
+        this._overlayTexCap = 0;
         this.scene = scene && typeof scene === 'object' ? scene : null;
         this._copperLayerOrder = (this.scene && Array.isArray(this.scene.layers))
           ? this.scene.layers.map((layer) => layer && layer.name).filter(Boolean)
           : [];
         this._layerPaletteCache.clear();
         this._boardBaseKey = null;
+        this._boardBaseMeta = null;
+        this._fieldSurfaceMeta = null;
         this._buildLayerBuckets();
         const o = opts || {};
         if (this.scene && !this.activeLayer && this._copperLayerOrder.length > 0) {
@@ -1244,13 +1272,206 @@
         return null;
       }
 
-      _tracePolygonRing(ctx, ring, closed = true) {
+      _getFitScale(cw, ch) {
+        const [minX, minY, maxX, maxY] = this.getBoardBbox();
+        const bw = Math.max(1e-3, maxX - minX);
+        const bh = Math.max(1e-3, maxY - minY);
+        const pad = 22;
+        return Math.max(
+          this.cam.minScale,
+          Math.min(this.cam.maxScale, Math.min((Math.max(80, cw) - pad * 2) / bw, (Math.max(80, ch) - pad * 2) / bh)),
+        );
+      }
+
+      _getActiveLayerPrimitiveCount() {
+        const bucket = this._getLayerBucket(this._effectiveLayer());
+        if (bucket) {
+          return bucket.pours.length + bucket.traces.length + bucket.pads.length + bucket.vias.length + bucket.components.length;
+        }
+        const sc = this.scene;
+        if (!sc || sc.gridOnly) return 0;
+        return (Array.isArray(sc.pours) ? sc.pours.length : 0)
+          + (Array.isArray(sc.traces) ? sc.traces.length : 0)
+          + (Array.isArray(sc.pads) ? sc.pads.length : 0)
+          + (Array.isArray(sc.vias) ? sc.vias.length : 0)
+          + (Array.isArray(sc.components) ? sc.components.length : 0);
+      }
+
+      _computeLod(cw, ch, nativeDpr) {
+        const rawDpr = Math.max(0.5, finiteOr(nativeDpr, 1));
+        const fitScale = this._getFitScale(cw, ch);
+        const zoomRatio = Math.max(0.1, this.cam.scale / Math.max(1e-6, fitScale));
+        const primitiveCount = this._getActiveLayerPrimitiveCount();
+        const isDense = primitiveCount >= 1200;
+        const isHeavy = primitiveCount >= 5000;
+        const scrubbing = Boolean(this.overlay && this.overlay.hm && this.overlay.hm.scrubbing);
+        const interacting = Boolean(this._interacting || scrubbing);
+
+        let tier = 'detail';
+        if (interacting) {
+          tier = 'interactive';
+        } else if (this.cam.isFitted || zoomRatio <= 1.35) {
+          tier = 'overview';
+        } else if (zoomRatio <= 3.0) {
+          tier = 'medium';
+        }
+
+        let dpr = rawDpr;
+        let baseDpr = rawDpr;
+        let polyMinStepPx = 0.4;
+        let minHolePx = 0;
+        let minTraceLenPx = 0;
+        let padRectThresholdPx = 1.8;
+        let minPadPx = 0;
+        let minViaOuterR = 0;
+        let minViaDrillR = 0.3;
+        let viaRectThresholdR = 0;
+        let compGraphicMinPx = 0;
+        let heatmapCap = 1536;
+
+        if (tier === 'interactive') {
+          dpr = Math.min(rawDpr, isHeavy ? 0.65 : (isDense ? 0.75 : 1.0));
+          baseDpr = Math.min(dpr, isHeavy ? 0.55 : (isDense ? 0.65 : 0.85));
+          polyMinStepPx = 2.0;
+          minHolePx = 2.2;
+          minTraceLenPx = isDense ? 1.8 : 0.8;
+          padRectThresholdPx = 6.0;
+          minPadPx = isDense ? 1.0 : 0;
+          minViaOuterR = isDense ? 1.0 : 0.45;
+          minViaDrillR = 1.2;
+          viaRectThresholdR = 2.0;
+          compGraphicMinPx = isDense ? 16 : 8;
+          heatmapCap = 320;
+        } else if (tier === 'overview') {
+          dpr = Math.min(rawDpr, isHeavy ? 0.8 : (isDense ? 0.9 : 1.0));
+          baseDpr = Math.min(dpr, isHeavy ? 0.7 : (isDense ? 0.8 : 1.0));
+          polyMinStepPx = 1.4;
+          minHolePx = isDense ? 1.6 : 0;
+          minTraceLenPx = isDense ? 1.2 : 0;
+          padRectThresholdPx = 4.5;
+          minPadPx = isDense ? 0.75 : 0;
+          minViaOuterR = isDense ? 0.75 : 0;
+          minViaDrillR = 0.9;
+          viaRectThresholdR = isDense ? 1.6 : 0;
+          compGraphicMinPx = isDense ? 12 : 0;
+          heatmapCap = 512;
+        } else if (tier === 'medium') {
+          dpr = Math.min(rawDpr, isHeavy ? 1.25 : 1.5);
+          baseDpr = Math.min(dpr, isHeavy ? 1.0 : 1.25);
+          polyMinStepPx = 0.9;
+          minHolePx = isDense ? 0.9 : 0;
+          minTraceLenPx = isDense ? 0.6 : 0;
+          padRectThresholdPx = 3.0;
+          minPadPx = 0;
+          minViaOuterR = isDense ? 0.4 : 0;
+          minViaDrillR = 0.55;
+          viaRectThresholdR = isDense ? 1.1 : 0;
+          compGraphicMinPx = isDense ? 6 : 0;
+          heatmapCap = 768;
+        }
+
+        return {
+          tier,
+          zoomRatio,
+          nativeDpr: rawDpr,
+          dpr,
+          baseDpr,
+          primitiveCount,
+          isDense,
+          isHeavy,
+          polyMinStepPx,
+          minHolePx,
+          minTraceLenPx,
+          padRectThresholdPx,
+          minPadPx,
+          minViaOuterR,
+          minViaDrillR,
+          viaRectThresholdR,
+          compGraphicMinPx,
+          heatmapCap,
+        };
+      }
+
+      getRenderQuality() {
+        return Object.assign({}, this._activeLod);
+      }
+
+      _computeReprojectRect(meta) {
+        if (!meta || !(meta.scale > 0)) return null;
+        const r = this.cam.scale / meta.scale;
+        if (!(r >= 0.4 && r <= 2.5)) return null;
+        const dx = this.cam.offsetX - meta.offsetX * r;
+        const dy = this.cam.offsetY - meta.offsetY * r;
+        const dw = meta.width * r;
+        const dh = meta.height * r;
+        const [minX, minY, maxX, maxY] = this.getBoardBbox();
+        const bwPx = Math.max(1, (maxX - minX) * this.cam.scale);
+        const bhPx = Math.max(1, (maxY - minY) * this.cam.scale);
+        const cw = this.viewport.width || 640;
+        const ch = this.viewport.height || 420;
+        const visLeft = Math.max(0, this.cam.offsetX);
+        const visRight = Math.min(cw, this.cam.offsetX + bwPx);
+        const visTop = Math.max(0, this.cam.offsetY);
+        const visBottom = Math.min(ch, this.cam.offsetY + bhPx);
+        // Only reuse the cached bitmap when no previously-clipped board region is now exposed.
+        const tol = 2;
+        if (dx > visLeft + tol || dx + dw < visRight - tol || dy > visTop + tol || dy + dh < visBottom - tol) {
+          return null;
+        }
+        return [dx, dy, dw, dh];
+      }
+
+      _ringBbox(ring) {
+        if (!Array.isArray(ring) || ring.length === 0) return null;
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (let i = 0; i < ring.length; i += 1) {
+          const pt = ring[i];
+          if (!pt) continue;
+          if (pt[0] < minX) minX = pt[0];
+          if (pt[0] > maxX) maxX = pt[0];
+          if (pt[1] < minY) minY = pt[1];
+          if (pt[1] > maxY) maxY = pt[1];
+        }
+        return Number.isFinite(minX) ? [minX, minY, maxX, maxY] : null;
+      }
+
+      _pourInFrustum(pour, frustum) {
+        if (!frustum || !pour) return true;
+        if (pour._bbox === undefined) {
+          pour._bbox = this._ringBbox(pour.ext);
+        }
+        const b = pour._bbox;
+        if (!b) return true;
+        return b[2] >= frustum.minX && b[0] <= frustum.maxX && b[3] >= frustum.minY && b[1] <= frustum.maxY;
+      }
+
+      _tracePolygonRing(ctx, ring, closed = true, minStepPx = 0) {
         if (!Array.isArray(ring) || ring.length < (closed ? 3 : 2)) return;
-        const [x0, y0] = this.worldToScreen(ring[0][0], ring[0][1]);
+        const bbox = this.getBoardBbox();
+        const minX = bbox[0];
+        const maxY = bbox[3];
+        const ox = this.cam.offsetX;
+        const oy = this.cam.offsetY;
+        const scale = this.cam.scale;
+        const x0 = ox + (ring[0][0] - minX) * scale;
+        const y0 = oy + (maxY - ring[0][1]) * scale;
         ctx.moveTo(x0, y0);
+        const step = minStepPx > 0 ? minStepPx : (this._activeLod ? this._activeLod.polyMinStepPx : 0);
+        let lastX = x0;
+        let lastY = y0;
+        const lastIdx = ring.length - 1;
         for (let i = 1; i < ring.length; i += 1) {
-          const [xi, yi] = this.worldToScreen(ring[i][0], ring[i][1]);
+          const xi = ox + (ring[i][0] - minX) * scale;
+          const yi = oy + (maxY - ring[i][1]) * scale;
+          if (step > 0 && i < lastIdx && Math.abs(xi - lastX) + Math.abs(yi - lastY) < step) {
+            continue;
+          }
           ctx.lineTo(xi, yi);
+          lastX = xi;
+          lastY = yi;
         }
         if (closed) ctx.closePath();
       }
@@ -1327,14 +1548,16 @@
       _buildOverlayOffscreen() {
         const ov = this.overlay;
         if (!ov.hm || !ov.hm.nx || !ov.hm.ny || !ov.fieldArr || typeof document === 'undefined') return null;
-        if (!ov.offscreen) {
+        const targetCap = ov.hm.scrubbing ? 320 : (this._activeLod ? this._activeLod.heatmapCap : 1536);
+        if (!ov.offscreen || this._overlayTexCap !== targetCap) {
           const usePhysicsRamp = !ov.hm.cells && PHYSICS_SCALAR_MODES.has(ov.mode);
           const ramp = usePhysicsRamp
             ? samplePhysicsHeatRamp
             : (ov.colorRamp || samplePhysicsHeatRamp);
           ov.offscreen = fieldTexture(ov.hm, ov.fieldArr, ov.vmin, ov.vmax, ramp,
-            !this.scene.gridOnly, this._texture);
+            !this.scene.gridOnly, this._texture, targetCap);
           this._texture = ov.offscreen;
+          this._overlayTexCap = targetCap;
         }
         return ov.offscreen;
       }
@@ -1347,12 +1570,14 @@
         const { net, hm } = this.overlay;
         const effLayer = this._effectiveLayer();
         const clearance = !hm || hm.antipad_mm === undefined ? 0.1 : hm.antipad_mm;
+        const lod = this._activeLod;
+        const lodTier = lod ? lod.tier : 'detail';
         const key = JSON.stringify([width, height, dpr, this.cam.scale, this.cam.offsetX,
-          this.cam.offsetY, effLayer, net, clearance]);
+          this.cam.offsetY, effLayer, net, clearance, lodTier]);
         if (key === this._maskKey) return this._hmMaskCanvas;
         const mask = this._hmMaskCanvas || document.createElement('canvas');
-        mask.width = Math.floor(width * dpr);
-        mask.height = Math.floor(height * dpr);
+        mask.width = Math.max(1, Math.floor(width * dpr));
+        mask.height = Math.max(1, Math.floor(height * dpr));
         const ctx = mask.getContext('2d');
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         const outline = this.scene.outline;
@@ -1372,62 +1597,131 @@
           if (itemNet === net) return true;
           return Boolean(itemNet && String(itemNet).trim().toUpperCase() === netUpper);
         };
-        const disk = (item, radius) => {
-          if (!(radius > 0)) return;
-          const [x, y] = this.worldToScreen(item.x, item.y);
-          const rPx = radius * this.cam.scale;
-          if (x + rPx < -2 || x - rPx > width + 2 || y + rPx < -2 || y - rPx > height + 2) return;
-          ctx.beginPath();
-          ctx.arc(x, y, rPx, 0, Math.PI * 2);
-          ctx.fill();
-        };
+        const bbox = this.getBoardBbox();
+        const minX = bbox[0];
+        const maxY = bbox[3];
+        const ox = this.cam.offsetX;
+        const oy = this.cam.offsetY;
+        const scale = this.cam.scale;
+        const minViaOuterR = lod ? lod.minViaOuterR : 0;
+        const minViaDrillR = lod ? lod.minViaDrillR : 0.3;
+        const minPadPx = lod ? lod.minPadPx : 0;
+        const padRectThresh = lod ? lod.padRectThresholdPx : 1.8;
+
         const pours = bucket ? bucket.pours : (this.scene.pours || []);
         for (let i = 0; i < pours.length; i += 1) {
           const p = pours[i];
           if ((!bucket && !this._matchLayer(p.layer, effLayer)) || !matchNet(p.net)) continue;
-          this._tracePour(ctx, p);
+          if (!this._pourInFrustum(p, frustum)) continue;
+          this._tracePour(ctx, p, frustum);
           ctx.fill('evenodd');
         }
+
+        // Batch same-net traces by width into minimal stroke calls
         const traces = bucket ? bucket.traces : (this.scene.traces || []);
+        const maskTraces = [];
         for (let i = 0; i < traces.length; i += 1) {
           const tr = traces[i];
           if ((!bucket && !this._matchLayer(tr.layer, effLayer)) || !matchNet(tr.net)) continue;
-          this._strokeTrace(ctx, tr);
+          maskTraces.push(tr);
         }
+        this._strokeTracesBatched(ctx, maskTraces, null);
+
         const pads = bucket ? bucket.pads : (this.scene.pads || []);
+        ctx.beginPath();
+        let simplePadCount = 0;
         for (let i = 0; i < pads.length; i += 1) {
           const pad = pads[i];
           if ((!bucket && !this._matchLayer(pad.layer, effLayer)) || !matchNet(pad.net)) continue;
           if (!this._padInFrustum(pad, frustum)) continue;
-          this._tracePad(ctx, pad);
-          ctx.fill('evenodd');
+          const sw = pad._bbox ? (pad._bbox[2] - pad._bbox[0]) * scale : finiteOr(pad.w, 0) * scale;
+          const sh = pad._bbox ? (pad._bbox[3] - pad._bbox[1]) * scale : finiteOr(pad.h, 0) * scale;
+          const maxDim = Math.max(sw, sh);
+          if (maxDim < minPadPx) continue;
+          if (maxDim <= padRectThresh) {
+            const cx = pad._bbox ? ox + ((pad._bbox[0] + pad._bbox[2]) * 0.5 - minX) * scale : ox + (pad.x - minX) * scale;
+            const cy = pad._bbox ? oy + (maxY - (pad._bbox[1] + pad._bbox[3]) * 0.5) * scale : oy + (maxY - pad.y) * scale;
+            ctx.rect(cx - sw * 0.5, cy - sh * 0.5, sw, sh);
+            simplePadCount += 1;
+          } else {
+            if (simplePadCount > 0) {
+              ctx.fill();
+              ctx.beginPath();
+              simplePadCount = 0;
+            }
+            this._tracePad(ctx, pad);
+            ctx.fill('evenodd');
+            ctx.beginPath();
+          }
         }
+        if (simplePadCount > 0) ctx.fill();
+
         const vias = bucket ? bucket.vias : (this.scene.vias || []);
+        ctx.beginPath();
+        let viaPadCount = 0;
         for (let i = 0; i < vias.length; i += 1) {
           const via = vias[i];
           if ((!bucket && !this._viaOnLayer(via, effLayer)) || !matchNet(via.net)) continue;
-          disk(via, via.pad / 2);
+          const rPx = (via.pad || 0) * 0.5 * scale;
+          if (!(rPx > 0) || rPx < minViaOuterR) continue;
+          const x = ox + (via.x - minX) * scale;
+          const y = oy + (maxY - via.y) * scale;
+          if (x + rPx < -2 || x - rPx > width + 2 || y + rPx < -2 || y - rPx > height + 2) continue;
+          ctx.moveTo(x + rPx, y);
+          ctx.arc(x, y, rPx, 0, Math.PI * 2);
+          viaPadCount += 1;
         }
+        if (viaPadCount > 0) ctx.fill();
+
         ctx.globalCompositeOperation = 'destination-out';
+        ctx.beginPath();
+        let cutoutCount = 0;
         for (let i = 0; i < vias.length; i += 1) {
           const via = vias[i];
           if (!bucket && !this._viaOnLayer(via, effLayer)) continue;
           const foreign = net && !matchNet(via.net) && clearance != null;
-          disk(via, foreign ? Math.max(via.pad, via.drill) / 2 + clearance : via.drill / 2);
+          const radius = foreign ? Math.max(via.pad, via.drill) / 2 + clearance : via.drill / 2;
+          const rPx = radius * scale;
+          if (!(rPx > 0) || rPx < minViaDrillR) continue;
+          const x = ox + (via.x - minX) * scale;
+          const y = oy + (maxY - via.y) * scale;
+          if (x + rPx < -2 || x - rPx > width + 2 || y + rPx < -2 || y - rPx > height + 2) continue;
+          ctx.moveTo(x + rPx, y);
+          ctx.arc(x, y, rPx, 0, Math.PI * 2);
+          cutoutCount += 1;
         }
+        if (cutoutCount > 0) ctx.fill();
+
         const drillPads = bucket ? bucket.drillPads : (this.scene.pads || []);
+        ctx.beginPath();
+        let drillCount = 0;
         for (let i = 0; i < drillPads.length; i += 1) {
           const pad = drillPads[i];
           if (!bucket && !this._matchLayer(pad.layer, effLayer)) continue;
           if (!this._padInFrustum(pad, frustum)) continue;
           if (pad.drill_outline && pad.drill_outline.length >= 3) {
+            if (drillCount > 0) {
+              ctx.fill();
+              ctx.beginPath();
+              drillCount = 0;
+            }
             ctx.beginPath();
             this._tracePolygonRing(ctx, pad.drill_outline);
             ctx.fill();
+            ctx.beginPath();
           } else if (pad.drill > 0) {
-            disk(pad, pad.drill / 2);
+            const rPx = pad.drill * 0.5 * scale;
+            if (rPx < minViaDrillR) continue;
+            const x = ox + (pad.x - minX) * scale;
+            const y = oy + (maxY - pad.y) * scale;
+            if (x + rPx < -2 || x - rPx > width + 2 || y + rPx < -2 || y - rPx > height + 2) continue;
+            ctx.moveTo(x + rPx, y);
+            ctx.arc(x, y, rPx, 0, Math.PI * 2);
+            drillCount += 1;
           }
         }
+        if (drillCount > 0) ctx.fill();
+
         this._hmMaskCanvas = mask;
         this._maskPixels = null;
         this._maskKey = key;
@@ -1445,6 +1739,8 @@
 
       // Cache the parsed vector stack independently of the scalar field. The
       // exact same geometry, highlight sets and camera feed every result mode.
+      // During active pan/zoom, reproject the cached bitmap in O(1) when covered,
+      // then rebuild at the settled zoom tier once the gesture stops.
       _drawBoardBase(ctx, theme, copper, components) {
         const effLayer = this._effectiveLayer();
         const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
@@ -1472,24 +1768,58 @@
         };
         if (typeof document === 'undefined') return draw(ctx);
         const { width, height, dpr } = this.viewport;
+        const lod = this._activeLod;
+        const baseDpr = lod ? lod.baseDpr : dpr;
+        const lodTier = lod ? lod.tier : 'detail';
         const voKey = this.viewOptions ? this.viewOptions._key : 'standard';
-        const key = JSON.stringify([width, height, dpr, this.cam.scale, this.cam.offsetX, this.cam.offsetY,
-          effLayer, anyOverlayActive, Boolean(theme.paper), theme.bg, theme.edge, voKey, [...copper], [...components]]);
+        const staticKey = JSON.stringify([effLayer, anyOverlayActive, Boolean(theme.paper),
+          theme.bg, theme.edge, voKey, [...copper], [...components]]);
+
+        // Fast-path during active wheel-zoom / pan: GPU-reproject cached board bitmap in <1ms
+        if (this._interacting && this._boardBase && this._boardBaseMeta && this._boardBaseMeta.staticKey === staticKey) {
+          const rect = this._computeReprojectRect(this._boardBaseMeta);
+          if (rect) {
+            ctx.save();
+            ctx.imageSmoothingEnabled = true;
+            ctx.drawImage(this._boardBase, rect[0], rect[1], rect[2], rect[3]);
+            ctx.restore();
+            return;
+          }
+        }
+
+        const key = JSON.stringify([width, height, baseDpr, lodTier, this.cam.scale, this.cam.offsetX, this.cam.offsetY, staticKey]);
         const base = this._boardBase || (this._boardBase = document.createElement('canvas'));
         if (this._boardBaseKey !== key) {
-          base.width = Math.floor(width * dpr);
-          base.height = Math.floor(height * dpr);
+          base.width = Math.max(1, Math.floor(width * baseDpr));
+          base.height = Math.max(1, Math.floor(height * baseDpr));
           const bg = base.getContext('2d');
-          bg.scale(dpr, dpr);
+          bg.setTransform(baseDpr, 0, 0, baseDpr, 0, 0);
           draw(bg);
           this._boardBaseKey = key;
+          this._boardBaseMeta = {
+            staticKey,
+            scale: this.cam.scale,
+            offsetX: this.cam.offsetX,
+            offsetY: this.cam.offsetY,
+            width,
+            height,
+            baseDpr,
+            tier: lodTier,
+          };
         }
+        ctx.save();
+        ctx.imageSmoothingEnabled = baseDpr < dpr;
         ctx.drawImage(base, 0, 0, width, height);
+        ctx.restore();
       }
 
       // The browser composites transient marks against the stationary board.
       // This layer has no camera, interaction handlers or geometry of its own.
       paintMotion(paint, canvas) {
+        if (!paint) {
+          if (this._motion && this._motion.previousElementSibling === canvas) this._motion.remove();
+          return;
+        }
         if (canvas) {
           if (!this._motion) {
             this._motion = document.createElement('canvas');
@@ -1511,6 +1841,18 @@
         const ov = this.overlay, hm = ov.hm;
         const effLayer = this._effectiveLayer();
         if (!ov.visible || !hm || !ov.fieldArr || !this.scene || !this._matchLayer(hm.layer, effLayer)) return;
+        const overlayStaticKey = JSON.stringify([ov.cacheKey, ov.net, Boolean(ov.contours), effLayer]);
+        if (this._interacting && this._fieldSurface && this._fieldSurfaceMeta && this._fieldSurfaceMeta.staticKey === overlayStaticKey) {
+          const rect = this._computeReprojectRect(this._fieldSurfaceMeta);
+          if (rect) {
+            ctx.save();
+            ctx.globalAlpha = Math.max(0.92, finiteOr(ov.opacity, 0.92));
+            ctx.imageSmoothingEnabled = true;
+            ctx.drawImage(this._fieldSurface, rect[0], rect[1], rect[2], rect[3]);
+            ctx.restore();
+            return;
+          }
+        }
         const off = this._buildOverlayOffscreen();
         if (!off) return;
         const [ox, oy] = hm.origin_mm || [0, 0];
@@ -1521,8 +1863,10 @@
         const [extW, extH] = hm.extent_mm || [rw, rh];
         const { width, height, dpr } = this.viewport;
         const surface = this._fieldSurface || (this._fieldSurface = document.createElement('canvas'));
-        if (surface.width !== Math.floor(width * dpr)) surface.width = Math.floor(width * dpr);
-        if (surface.height !== Math.floor(height * dpr)) surface.height = Math.floor(height * dpr);
+        const sw = Math.max(1, Math.floor(width * dpr));
+        const sh = Math.max(1, Math.floor(height * dpr));
+        if (surface.width !== sw) surface.width = sw;
+        if (surface.height !== sh) surface.height = sh;
         const field = surface.getContext('2d');
         field.clearRect(0, 0, surface.width, surface.height);
         field.save();
@@ -1540,16 +1884,46 @@
           field.drawImage(mask, 0, 0);
         }
         field.restore();
+        this._fieldSurfaceMeta = {
+          staticKey: overlayStaticKey,
+          scale: this.cam.scale,
+          offsetX: this.cam.offsetX,
+          offsetY: this.cam.offsetY,
+          width,
+          height,
+        };
         ctx.save();
         ctx.globalAlpha = Math.max(0.92, finiteOr(ov.opacity, 0.92));
         ctx.drawImage(surface, 0, 0, width, height);
         ctx.restore();
       }
 
-      _tracePour(ctx, pour) {
+      _tracePour(ctx, pour, frustum) {
         ctx.beginPath();
         this._tracePolygonRing(ctx, pour.ext);
-        for (const hole of pour.holes || []) this._tracePolygonRing(ctx, hole);
+        const holes = pour.holes;
+        if (!Array.isArray(holes) || holes.length === 0) return;
+        const lod = this._activeLod;
+        const minHolePx = lod ? lod.minHolePx : 0;
+        const scale = this.cam.scale;
+        if ((frustum || minHolePx > 0) && !pour._holeBboxes && holes.length > 8) {
+          pour._holeBboxes = holes.map((h) => this._ringBbox(h));
+        }
+        const hBoxes = pour._holeBboxes;
+        for (let i = 0; i < holes.length; i += 1) {
+          if (hBoxes) {
+            const hb = hBoxes[i];
+            if (hb) {
+              if (frustum && (hb[2] < frustum.minX || hb[0] > frustum.maxX || hb[3] < frustum.minY || hb[1] > frustum.maxY)) {
+                continue;
+              }
+              if (minHolePx > 0 && Math.max((hb[2] - hb[0]) * scale, (hb[3] - hb[1]) * scale) < minHolePx) {
+                continue;
+              }
+            }
+          }
+          this._tracePolygonRing(ctx, holes[i]);
+        }
       }
 
       _drawPours(ctx, activeCopperSet, hasCopperDim) {
@@ -1558,6 +1932,7 @@
         const pours = bucket ? bucket.pours : (this.scene && Array.isArray(this.scene.pours) ? this.scene.pours : []);
         if (pours.length === 0) return;
 
+        const frustum = this._getWorldFrustum(24);
         const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
         if (isGndProfile) {
           const fieldActive = this._isHeatmapOverlayActive();
@@ -1573,7 +1948,8 @@
             const p = pours[i];
             if (!bucket && !this._matchLayer(p.layer, effLayer)) continue;
             if (!this._matchesFocusNet(p.net)) continue;
-            this._tracePour(ctx, p);
+            if (!this._pourInFrustum(p, frustum)) continue;
+            this._tracePour(ctx, p, frustum);
             ctx.fillStyle = fillCol;
             ctx.fill('evenodd');
             ctx.strokeStyle = strokeCol;
@@ -1588,8 +1964,9 @@
         for (let i = 0; i < pours.length; i += 1) {
           const p = pours[i];
           if (!bucket && !this._matchLayer(p.layer, effLayer)) continue;
+          if (!this._pourInFrustum(p, frustum)) continue;
           const isHiNet = activeCopperSet.has(p.net);
-          this._tracePour(ctx, p);
+          this._tracePour(ctx, p, frustum);
           ctx.fillStyle = isHiNet
             ? pal.pourHi
             : (hasCopperDim ? pal.pourDim : pal.pour);
@@ -1627,11 +2004,74 @@
         return true;
       }
 
+      _strokeTracesBatched(ctx, list, strokeOpts) {
+        if (!list || list.length === 0) return 0;
+        const bbox = this.getBoardBbox();
+        const minX = bbox[0];
+        const maxY = bbox[3];
+        const ox = this.cam.offsetX;
+        const oy = this.cam.offsetY;
+        const scale = this.cam.scale;
+        const cw = this.viewport.width || 640;
+        const ch = this.viewport.height || 420;
+        const lod = this._activeLod;
+        const optMinLen = strokeOpts && strokeOpts.minLenPx > 0 ? strokeOpts.minLenPx : 0;
+        const minLenPx = Math.max(optMinLen, lod ? lod.minTraceLenPx : 0);
+        const minLenSq = minLenPx * minLenPx;
+        const minW = strokeOpts && strokeOpts.minWidthPx > 0 ? strokeOpts.minWidthPx : 0;
+        const maxW = strokeOpts && strokeOpts.maxWidthPx > 0 ? strokeOpts.maxWidthPx : Infinity;
+        const quantize = list.length > 64 && lod && (lod.tier === 'overview' || lod.tier === 'interactive');
+
+        const buckets = new Map();
+        let drawn = 0;
+        for (let i = 0; i < list.length; i += 1) {
+          const trace = list[i];
+          if (!trace || !(trace.w > 0)) continue;
+          const x1 = ox + (trace.x1 - minX) * scale;
+          const y1 = oy + (maxY - trace.y1) * scale;
+          const x2 = ox + (trace.x2 - minX) * scale;
+          const y2 = oy + (maxY - trace.y2) * scale;
+          const rawW = trace.w * scale;
+          const pad = Math.max(rawW * 0.5, 2) + 4;
+          if ((x1 < -pad && x2 < -pad) || (x1 > cw + pad && x2 > cw + pad)
+              || (y1 < -pad && y2 < -pad) || (y1 > ch + pad && y2 > ch + pad)) {
+            continue;
+          }
+          if (minLenSq > 0) {
+            const dx = x2 - x1;
+            const dy = y2 - y1;
+            if (dx * dx + dy * dy < minLenSq) continue;
+          }
+          let lw = minW > 0 ? Math.max(minW, Math.min(maxW, rawW)) : rawW;
+          if (quantize) {
+            lw = Math.max(0.25, Math.round(lw * 4) * 0.25);
+          }
+          let coords = buckets.get(lw);
+          if (!coords) {
+            coords = [];
+            buckets.set(lw, coords);
+          }
+          coords.push(x1, y1, x2, y2);
+          drawn += 1;
+        }
+        if (drawn === 0) return 0;
+        for (const [lw, coords] of buckets) {
+          ctx.lineWidth = lw;
+          ctx.beginPath();
+          for (let j = 0; j < coords.length; j += 4) {
+            ctx.moveTo(coords[j], coords[j + 1]);
+            ctx.lineTo(coords[j + 2], coords[j + 3]);
+          }
+          ctx.stroke();
+        }
+        return drawn;
+      }
+
       _renderFlatTracePass(ctx, list, solidColor, alpha, strokeOpts) {
         if (!list || list.length === 0) return;
         const cw = Math.max(1, Math.round(this.viewport.width || 800));
         const ch = Math.max(1, Math.round(this.viewport.height || 400));
-        const dpr = Math.max(1, this.viewport.dpr || 1);
+        const dpr = Math.max(0.5, (this._activeLod && this._activeLod.baseDpr) || this.viewport.dpr || 1);
         const canOffscreen = typeof document !== 'undefined' && typeof document.createElement === 'function';
 
         if (canOffscreen) {
@@ -1639,8 +2079,8 @@
             this._traceLayerCanvas = document.createElement('canvas');
           }
           const off = this._traceLayerCanvas;
-          const pw = Math.round(cw * dpr);
-          const ph = Math.round(ch * dpr);
+          const pw = Math.max(1, Math.floor(cw * dpr));
+          const ph = Math.max(1, Math.floor(ch * dpr));
           if (off.width !== pw || off.height !== ph) {
             off.width = pw;
             off.height = ph;
@@ -1652,10 +2092,7 @@
             octx.lineCap = 'round';
             octx.lineJoin = 'round';
             octx.strokeStyle = solidColor;
-            let drawn = 0;
-            for (let i = 0; i < list.length; i += 1) {
-              if (this._strokeTrace(octx, list[i], strokeOpts)) drawn += 1;
-            }
+            const drawn = this._strokeTracesBatched(octx, list, strokeOpts);
             if (drawn > 0) {
               // Composite the entire layer once at uniform alpha -> zero joint overlap shadows/dots
               ctx.save();
@@ -1673,9 +2110,7 @@
         ctx.lineJoin = 'round';
         ctx.globalAlpha = alpha;
         ctx.strokeStyle = solidColor;
-        for (let i = 0; i < list.length; i += 1) {
-          this._strokeTrace(ctx, list[i], strokeOpts);
-        }
+        this._strokeTracesBatched(ctx, list, strokeOpts);
         ctx.restore();
       }
 
@@ -1762,6 +2197,16 @@
         if (pads.length === 0) return;
 
         const frustum = this._getWorldFrustum(16);
+        const lod = this._activeLod;
+        const minPadPx = lod ? lod.minPadPx : 0;
+        const padRectThresh = lod ? lod.padRectThresholdPx : 1.8;
+        const bbox = this.getBoardBbox();
+        const minX = bbox[0];
+        const maxY = bbox[3];
+        const ox = this.cam.offsetX;
+        const oy = this.cam.offsetY;
+        const scale = this.cam.scale;
+
         const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
         if (isGndProfile) {
           const fieldActive = this._isHeatmapOverlayActive();
@@ -1790,8 +2235,15 @@
         }
 
         const pal = this._getLayerPalette(effLayer);
+        // Group simple/hole-free pads by fillStyle to cut thousands of fill() calls down to ~2-4.
+        const styleBuckets = new Map();
+        const pushBucket = (style, pad) => {
+          let arr = styleBuckets.get(style);
+          if (!arr) { arr = []; styleBuckets.set(style, arr); }
+          arr.push(pad);
+        };
+        const complexPads = [];
 
-        ctx.save();
         for (let i = 0; i < pads.length; i += 1) {
           const p = pads[i];
           if (!bucket && !this._matchLayer(p.layer, effLayer)) continue;
@@ -1799,25 +2251,85 @@
           const isTht = p.drill > 0;
           const isCompHi = hiCompSet.has(p.ref);
           const isNetHi = activeCopperSet.has(p.net);
+          const sw = p._bbox ? (p._bbox[2] - p._bbox[0]) * scale : finiteOr(p.w, 0) * scale;
+          const sh = p._bbox ? (p._bbox[3] - p._bbox[1]) * scale : finiteOr(p.h, 0) * scale;
+          const maxDim = Math.max(sw, sh);
+          if (!isCompHi && !isNetHi && maxDim < minPadPx) continue;
 
+          let fillStyle;
           if (isCompHi) {
-            ctx.fillStyle = SUBSTRATE_STYLE.compPadHi;
+            fillStyle = SUBSTRATE_STYLE.compPadHi;
           } else if (isTht) {
-            ctx.fillStyle = isNetHi ? SUBSTRATE_STYLE.multiPad : (hasCopperDim ? SUBSTRATE_STYLE.multiPadDim : SUBSTRATE_STYLE.multiPad);
+            fillStyle = isNetHi ? SUBSTRATE_STYLE.multiPad : (hasCopperDim ? SUBSTRATE_STYLE.multiPadDim : SUBSTRATE_STYLE.multiPad);
           } else if (isNetHi) {
-            ctx.fillStyle = pal.padHi;
+            fillStyle = pal.padHi;
           } else {
-            ctx.fillStyle = hasCopperDim ? pal.padDim : pal.pad;
+            fillStyle = hasCopperDim ? pal.padDim : pal.pad;
           }
 
-          this._tracePad(ctx, p);
-          ctx.fill('evenodd');
+          const hasCopperHoles = Boolean(
+            p.copper && p.copper.length && maxDim > padRectThresh
+            && p.copper.some((poly) => poly && Array.isArray(poly.holes) && poly.holes.length > 0),
+          );
+          if (isNetHi || hasCopperHoles) {
+            complexPads.push([p, fillStyle, isNetHi, maxDim <= padRectThresh]);
+          } else {
+            pushBucket(fillStyle, p);
+          }
+        }
+
+        ctx.save();
+        for (const [fillStyle, group] of styleBuckets) {
+          ctx.fillStyle = fillStyle;
+          ctx.beginPath();
+          for (let i = 0; i < group.length; i += 1) {
+            const p = group[i];
+            const sw = p._bbox ? (p._bbox[2] - p._bbox[0]) * scale : finiteOr(p.w, 0) * scale;
+            const sh = p._bbox ? (p._bbox[3] - p._bbox[1]) * scale : finiteOr(p.h, 0) * scale;
+            if (Math.max(sw, sh) <= padRectThresh) {
+              const cx = p._bbox ? ox + ((p._bbox[0] + p._bbox[2]) * 0.5 - minX) * scale : ox + (p.x - minX) * scale;
+              const cy = p._bbox ? oy + (maxY - (p._bbox[1] + p._bbox[3]) * 0.5) * scale : oy + (maxY - p.y) * scale;
+              ctx.rect(cx - sw * 0.5, cy - sh * 0.5, sw, sh);
+            } else if (p.copper && p.copper.length) {
+              for (let j = 0; j < p.copper.length; j += 1) {
+                this._tracePolygonRing(ctx, p.copper[j].ext);
+              }
+            } else {
+              const cx = ox + (p.x - minX) * scale;
+              const cy = oy + (maxY - p.y) * scale;
+              if (p.drill > 0 && Math.abs(p.w - p.h) < 0.001) {
+                ctx.moveTo(cx + sw * 0.5, cy);
+                ctx.arc(cx, cy, sw * 0.5, 0, Math.PI * 2);
+              } else if (typeof ctx.roundRect === 'function') {
+                ctx.roundRect(cx - sw * 0.5, cy - sh * 0.5, sw, sh, Math.min(sw, sh) * 0.18);
+              } else {
+                ctx.rect(cx - sw * 0.5, cy - sh * 0.5, sw, sh);
+              }
+            }
+          }
+          ctx.fill();
+        }
+
+        for (let i = 0; i < complexPads.length; i += 1) {
+          const [p, fillStyle, isNetHi, useRect] = complexPads[i];
+          ctx.fillStyle = fillStyle;
+          if (useRect) {
+            const sw = p._bbox ? (p._bbox[2] - p._bbox[0]) * scale : finiteOr(p.w, 0) * scale;
+            const sh = p._bbox ? (p._bbox[3] - p._bbox[1]) * scale : finiteOr(p.h, 0) * scale;
+            const cx = p._bbox ? ox + ((p._bbox[0] + p._bbox[2]) * 0.5 - minX) * scale : ox + (p.x - minX) * scale;
+            const cy = p._bbox ? oy + (maxY - (p._bbox[1] + p._bbox[3]) * 0.5) * scale : oy + (maxY - p.y) * scale;
+            ctx.beginPath();
+            ctx.rect(cx - sw * 0.5, cy - sh * 0.5, sw, sh);
+            ctx.fill();
+          } else {
+            this._tracePad(ctx, p);
+            ctx.fill('evenodd');
+          }
           if (isNetHi) {
             ctx.strokeStyle = SUBSTRATE_STYLE.netHiRim;
             ctx.lineWidth = 1.1;
             ctx.stroke();
           }
-
         }
         ctx.restore();
       }
@@ -1829,26 +2341,48 @@
         if (drillPads.length === 0) return;
 
         const frustum = this._getWorldFrustum(16);
+        const lod = this._activeLod;
+        const minDrillR = lod ? lod.minViaDrillR : 0.3;
+        const bbox = this.getBoardBbox();
+        const minX = bbox[0];
+        const maxY = bbox[3];
+        const ox = this.cam.offsetX;
+        const oy = this.cam.offsetY;
+        const scale = this.cam.scale;
         const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
         ctx.save();
         ctx.fillStyle = isGndProfile && this._isLightTheme
           ? 'rgba(54, 66, 76, 0.72)'
           : SUBSTRATE_STYLE.padDrill;
+        ctx.beginPath();
+        let batched = 0;
         for (let i = 0; i < drillPads.length; i += 1) {
           const pad = drillPads[i];
           if (!(pad.drill > 0) && !(pad.drill_outline && pad.drill_outline.length >= 3)) continue;
           if (!bucket && !this._matchLayer(pad.layer, effLayer)) continue;
           if (isGndProfile && !this._matchesFocusNet(pad.net)) continue;
           if (!this._padInFrustum(pad, frustum)) continue;
-          ctx.beginPath();
           if (pad.drill_outline && pad.drill_outline.length) {
+            if (batched > 0) {
+              ctx.fill();
+              ctx.beginPath();
+              batched = 0;
+            }
+            ctx.beginPath();
             this._tracePolygonRing(ctx, pad.drill_outline);
+            ctx.fill();
+            ctx.beginPath();
           } else {
-            const [x, y] = this.worldToScreen(pad.x, pad.y);
-            ctx.arc(x, y, pad.drill * this.cam.scale * 0.5, 0, Math.PI * 2);
+            const r = pad.drill * scale * 0.5;
+            if (r < minDrillR) continue;
+            const x = ox + (pad.x - minX) * scale;
+            const y = oy + (maxY - pad.y) * scale;
+            ctx.moveTo(x + r, y);
+            ctx.arc(x, y, r, 0, Math.PI * 2);
+            batched += 1;
           }
-          ctx.fill();
         }
+        if (batched > 0) ctx.fill();
         ctx.restore();
       }
 
@@ -1860,68 +2394,116 @@
         const bucket = this._getLayerBucket(effLayer);
         const vias = bucket ? bucket.vias : (this.scene && Array.isArray(this.scene.vias) ? this.scene.vias : []);
         if (vias.length === 0) return;
+        const bbox = this.getBoardBbox();
+        const minX = bbox[0];
+        const maxY = bbox[3];
+        const ox = this.cam.offsetX;
+        const oy = this.cam.offsetY;
         const scale = this.cam.scale;
         const cw = this.viewport.width || 640;
         const ch = this.viewport.height || 420;
+        const lod = this._activeLod;
+        const minOuterR = lod ? lod.minViaOuterR : 0;
+        const minDrillR = lod ? lod.minViaDrillR : 0.3;
+        const rectThreshR = lod ? lod.viaRectThresholdR : 0;
 
         if (isGndProfile) {
           const light = Boolean(this._isLightTheme);
           const focusRing = light ? 'rgba(34, 96, 126, 0.54)' : 'rgba(76, 172, 198, 0.48)';
           const focusDrill = light ? 'rgba(54, 66, 76, 0.78)' : SUBSTRATE_STYLE.viaDrill;
           const foreignHole = light ? 'rgba(64, 76, 86, 0.30)' : 'rgba(18, 24, 32, 0.62)';
-          ctx.save();
+          const focusRings = [];
+          const focusDrills = [];
+          const foreignHoles = [];
+          const gndMinR = Math.max(0.55, minOuterR);
           for (let i = 0; i < vias.length; i += 1) {
             const v = vias[i];
             if (!bucket && !this._viaOnLayer(v, effLayer)) continue;
-            const [cx, cy] = this.worldToScreen(v.x, v.y);
             const outerR = Math.max(v.pad || 0, v.drill || 0) * scale * 0.5;
-            if (outerR < 0.55) continue;
+            if (outerR < gndMinR) continue;
+            const cx = ox + (v.x - minX) * scale;
+            const cy = oy + (maxY - v.y) * scale;
             if (cx + outerR < -2 || cx - outerR > cw + 2 || cy + outerR < -2 || cy - outerR > ch + 2) continue;
-            const innerR = (v.drill || 0) * scale * 0.5;
             if (this._matchesFocusNet(v.net)) {
-              ctx.beginPath();
-              ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
-              ctx.fillStyle = focusRing;
-              ctx.fill();
-              if (innerR > 0.35) {
-                ctx.beginPath();
-                ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
-                ctx.fillStyle = focusDrill;
-                ctx.fill();
+              focusRings.push(cx, cy, outerR);
+              const innerR = (v.drill || 0) * scale * 0.5;
+              if (innerR >= Math.max(0.35, minDrillR)) {
+                focusDrills.push(cx, cy, innerR);
               }
             } else {
-              ctx.beginPath();
-              ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
-              ctx.fillStyle = foreignHole;
-              ctx.fill();
+              foreignHoles.push(cx, cy, outerR);
             }
           }
+          const paintDisks = (coords, style) => {
+            if (coords.length === 0) return;
+            ctx.fillStyle = style;
+            ctx.beginPath();
+            for (let j = 0; j < coords.length; j += 3) {
+              const cx = coords[j];
+              const cy = coords[j + 1];
+              const r = coords[j + 2];
+              if (r <= rectThreshR) {
+                ctx.rect(cx - r, cy - r, r * 2, r * 2);
+              } else {
+                ctx.moveTo(cx + r, cy);
+                ctx.arc(cx, cy, r, 0, Math.PI * 2);
+              }
+            }
+            ctx.fill();
+          };
+          ctx.save();
+          paintDisks(foreignHoles, foreignHole);
+          paintDisks(focusRings, focusRing);
+          paintDisks(focusDrills, focusDrill);
           ctx.restore();
           return;
         }
 
-        ctx.save();
+        const normalRings = [];
+        const hiRings = [];
+        const drills = [];
         for (let i = 0; i < vias.length; i += 1) {
           const v = vias[i];
           if (!bucket && !this._viaOnLayer(v, effLayer)) continue;
-          const [cx, cy] = this.worldToScreen(v.x, v.y);
           const outerR = v.pad * scale * 0.5;
-          if (cx + outerR < -2 || cx - outerR > cw + 2 || cy + outerR < -2 || cy - outerR > ch + 2) continue;
-          const innerR = v.drill * scale * 0.5;
           const isNetHi = activeCopperSet.has(v.net);
-
-          ctx.beginPath();
-          ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
-          ctx.fillStyle = isNetHi
-            ? SUBSTRATE_STYLE.copperHi
-            : (hasCopperDim ? SUBSTRATE_STYLE.viaRingDim : SUBSTRATE_STYLE.viaRing);
-          ctx.fill();
-
-          ctx.beginPath();
-          ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
-          ctx.fillStyle = SUBSTRATE_STYLE.viaDrill;
-          ctx.fill();
+          if (!isNetHi && outerR < minOuterR) continue;
+          const cx = ox + (v.x - minX) * scale;
+          const cy = oy + (maxY - v.y) * scale;
+          if (cx + outerR < -2 || cx - outerR > cw + 2 || cy + outerR < -2 || cy - outerR > ch + 2) continue;
+          if (isNetHi) {
+            hiRings.push(cx, cy, outerR);
+          } else {
+            normalRings.push(cx, cy, outerR);
+          }
+          const innerR = v.drill * scale * 0.5;
+          if (innerR >= minDrillR) {
+            drills.push(cx, cy, innerR);
+          }
         }
+
+        const paintDisks = (coords, style) => {
+          if (coords.length === 0) return;
+          ctx.fillStyle = style;
+          ctx.beginPath();
+          for (let j = 0; j < coords.length; j += 3) {
+            const cx = coords[j];
+            const cy = coords[j + 1];
+            const r = coords[j + 2];
+            if (r <= rectThreshR) {
+              ctx.rect(cx - r, cy - r, r * 2, r * 2);
+            } else {
+              ctx.moveTo(cx + r, cy);
+              ctx.arc(cx, cy, r, 0, Math.PI * 2);
+            }
+          }
+          ctx.fill();
+        };
+
+        ctx.save();
+        paintDisks(normalRings, hasCopperDim ? SUBSTRATE_STYLE.viaRingDim : SUBSTRATE_STYLE.viaRing);
+        paintDisks(hiRings, SUBSTRATE_STYLE.copperHi);
+        paintDisks(drills, SUBSTRATE_STYLE.viaDrill);
         ctx.restore();
       }
 
@@ -2028,6 +2610,9 @@
         }
         if (comps.length === 0) return;
         const pal = this._getLayerPalette(effLayer);
+        const lod = this._activeLod;
+        const compGraphicMinPx = lod ? lod.compGraphicMinPx : 0;
+        const batchedGraphics = new Map();
 
         ctx.save();
         for (let i = 0; i < comps.length; i += 1) {
@@ -2035,47 +2620,66 @@
           if (!this._compInFrustum(c, frustum)) continue;
           const hi = hiCompMap.get(c.ref);
           const isActive = this._matchLayer(c.layer, effLayer);
-          const graphics = (c.graphics || []).filter((graphic) => this._matchLayer(graphic.layer, effLayer));
-          for (const graphic of graphics) {
-            ctx.beginPath();
-            for (const path of graphic.paths) this._tracePolygonRing(ctx, path, graphic.fill);
-            const color = hi ? (hi.color || SUBSTRATE_STYLE.compHi) : pal.courtyard;
-            if (graphic.fill) {
-              ctx.fillStyle = color;
-              ctx.fill('evenodd');
-            } else {
-              ctx.strokeStyle = color;
-              ctx.lineCap = 'round';
-              ctx.lineJoin = 'round';
-              ctx.lineWidth = Math.max(0.5, graphic.w * scale);
-              ctx.stroke();
+          const rawBw = finiteOr(c.w, 0) * scale;
+          const rawBh = finiteOr(c.h, 0) * scale;
+          const maxDim = Math.max(rawBw, rawBh);
+          const skipTinyGraphics = !hi && compGraphicMinPx > 0 && maxDim < compGraphicMinPx;
+          let hasGraphics = false;
+          if (!skipTinyGraphics && Array.isArray(c.graphics) && c.graphics.length > 0) {
+            for (let gIdx = 0; gIdx < c.graphics.length; gIdx += 1) {
+              const graphic = c.graphics[gIdx];
+              if (!graphic || !this._matchLayer(graphic.layer, effLayer)) continue;
+              hasGraphics = true;
+              if (graphic.fill || hi) {
+                ctx.beginPath();
+                for (const path of graphic.paths) this._tracePolygonRing(ctx, path, graphic.fill);
+                const color = hi ? (hi.color || SUBSTRATE_STYLE.compHi) : pal.courtyard;
+                if (graphic.fill) {
+                  ctx.fillStyle = color;
+                  ctx.fill('evenodd');
+                } else {
+                  ctx.strokeStyle = color;
+                  ctx.lineCap = 'round';
+                  ctx.lineJoin = 'round';
+                  ctx.lineWidth = Math.max(0.5, graphic.w * scale);
+                  ctx.stroke();
+                }
+              } else {
+                const lw = Math.round(Math.max(0.5, graphic.w * scale) * 4) * 0.25;
+                let list = batchedGraphics.get(lw);
+                if (!list) { list = []; batchedGraphics.set(lw, list); }
+                for (let pIdx = 0; pIdx < graphic.paths.length; pIdx += 1) {
+                  list.push(graphic.paths[pIdx]);
+                }
+              }
             }
           }
           if (!isActive && !hi) continue;
 
           const [cx, cy] = this.worldToScreen(c.x, c.y);
-          const bw = Math.max(4, c.w * scale);
-          const bh = Math.max(4, c.h * scale);
+          const bw = Math.max(4, rawBw);
+          const bh = Math.max(4, rawBh);
 
-          ctx.save();
-          ctx.translate(cx, cy);
-          if (c.angle && Math.abs(c.angle) > 0.1) {
-            ctx.rotate((-c.angle * Math.PI) / 180);
+          if (hi || (!skipTinyGraphics && !hasGraphics && !c.footprint_name)) {
+            ctx.save();
+            ctx.translate(cx, cy);
+            if (c.angle && Math.abs(c.angle) > 0.1) {
+              ctx.rotate((-c.angle * Math.PI) / 180);
+            }
+            if (hi) {
+              // Glowing highlighted component courtyard
+              ctx.fillStyle = SUBSTRATE_STYLE.compHiFill;
+              ctx.fillRect(-bw * 0.5 - 2, -bh * 0.5 - 2, bw + 4, bh + 4);
+              ctx.strokeStyle = hi.color || SUBSTRATE_STYLE.compHi;
+              ctx.lineWidth = 2.0;
+              ctx.strokeRect(-bw * 0.5 - 1, -bh * 0.5 - 1, bw + 2, bh + 2);
+            } else {
+              ctx.strokeStyle = pal.courtyard;
+              ctx.lineWidth = 0.9;
+              ctx.strokeRect(-bw * 0.5, -bh * 0.5, bw, bh);
+            }
+            ctx.restore();
           }
-
-          if (hi) {
-            // Glowing highlighted component courtyard
-            ctx.fillStyle = SUBSTRATE_STYLE.compHiFill;
-            ctx.fillRect(-bw * 0.5 - 2, -bh * 0.5 - 2, bw + 4, bh + 4);
-            ctx.strokeStyle = hi.color || SUBSTRATE_STYLE.compHi;
-            ctx.lineWidth = 2.0;
-            ctx.strokeRect(-bw * 0.5 - 1, -bh * 0.5 - 1, bw + 2, bh + 2);
-          } else if (!graphics.length && !c.footprint_name) {
-            ctx.strokeStyle = pal.courtyard;
-            ctx.lineWidth = 0.9;
-            ctx.strokeRect(-bw * 0.5, -bh * 0.5, bw, bh);
-          }
-          ctx.restore();
 
           // Refdes label (always >= 11px font; draw if component is large enough or highlighted)
           if (hi) {
@@ -2099,6 +2703,19 @@
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.fillText(c.ref, cx, cy);
+          }
+        }
+        if (batchedGraphics.size > 0) {
+          ctx.strokeStyle = pal.courtyard;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          for (const [lw, paths] of batchedGraphics) {
+            ctx.lineWidth = lw;
+            ctx.beginPath();
+            for (let i = 0; i < paths.length; i += 1) {
+              this._tracePolygonRing(ctx, paths[i], false);
+            }
+            ctx.stroke();
           }
         }
         ctx.restore();
@@ -2598,11 +3215,13 @@
         }
         const theme = o.theme || {};
         let ctx = null;
+        let nativeDpr = 1;
         let dpr = 1;
         let cw = this.viewport.width;
         let ch = this.viewport.height;
+        const isDomCanvas = Boolean(canvasOrTarget && typeof canvasOrTarget.getContext === 'function');
 
-        if (canvasOrTarget && typeof canvasOrTarget.getContext === 'function') {
+        if (isDomCanvas) {
           const canvas = canvasOrTarget;
           const parent = canvas.parentElement;
           const rect = parent && typeof parent.getBoundingClientRect === 'function'
@@ -2610,23 +3229,12 @@
             : { width: o.width || canvas.width || cw, height: o.height || canvas.height || ch };
           cw = Math.max(200, Math.floor(rect.width || cw));
           ch = Math.max(60, Math.floor(rect.height || ch));
-          dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
-          // Avoid copying multiple large HiDPI surfaces on each slider input.
-          // The camera stays in CSS pixels. A settled solver sample uses full DPR.
-          if (this.overlay.hm && this.overlay.hm.scrubbing) dpr = 1;
-          if (canvas.width !== Math.floor(cw * dpr) || canvas.height !== Math.floor(ch * dpr)) {
-            canvas.width = Math.floor(cw * dpr);
-            canvas.height = Math.floor(ch * dpr);
-          }
-          ctx = canvas.getContext('2d');
-          if (!ctx) return null;
-          if (typeof ctx.setTransform === 'function') {
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          }
+          nativeDpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
         } else if (canvasOrTarget && canvasOrTarget.ctx) {
           ctx = canvasOrTarget.ctx;
           cw = Math.max(80, Math.floor(finiteOr(canvasOrTarget.width, cw)));
           ch = Math.max(80, Math.floor(finiteOr(canvasOrTarget.height, ch)));
+          nativeDpr = finiteOr(canvasOrTarget.dpr, 1);
         } else {
           return null;
         }
@@ -2639,9 +3247,30 @@
         }
         this.viewport.width = cw;
         this.viewport.height = ch;
-        this.viewport.dpr = dpr;
         if (this.cam.isFitted) {
           this.fitToBoard(cw, ch, theme.paper && ch >= 260 && cw >= 400 ? 48 : undefined);
+        }
+
+        // Compute zoom- and density-adaptive PPI / LOD tier for this frame.
+        // Global overview uses reduced backing PPI & simplified geometry; zooming in
+        // smoothly upgrades to full native HiDPI and full vector precision.
+        this._activeLod = this._computeLod(cw, ch, nativeDpr);
+        dpr = this._activeLod.dpr;
+        this.viewport.dpr = dpr;
+
+        if (isDomCanvas) {
+          const canvas = canvasOrTarget;
+          const pw = Math.max(1, Math.floor(cw * dpr));
+          const ph = Math.max(1, Math.floor(ch * dpr));
+          if (canvas.width !== pw || canvas.height !== ph) {
+            canvas.width = pw;
+            canvas.height = ph;
+          }
+          ctx = canvas.getContext('2d');
+          if (!ctx) return null;
+          if (typeof ctx.setTransform === 'function') {
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          }
         }
 
         if (theme.paper) {
@@ -2697,6 +3326,27 @@
         let moved = false;
         let lastX = 0;
         let lastY = 0;
+        let settleTimer = null;
+        const SETTLE_MS = 140;
+
+        const clearSettleTimer = () => {
+          if (settleTimer !== null) {
+            clearTimeout(settleTimer);
+            settleTimer = null;
+          }
+        };
+
+        const markInteracting = () => {
+          this._interacting = true;
+          clearSettleTimer();
+          settleTimer = setTimeout(() => {
+            settleTimer = null;
+            if (!dragging && this._interacting) {
+              this._interacting = false;
+              if (typeof cb.onCameraChange === 'function') cb.onCameraChange(this.cam);
+            }
+          }, SETTLE_MS);
+        };
 
         const onWheel = (ev) => {
           if (!this.scene) return;
@@ -2705,6 +3355,7 @@
           const sx = ev.clientX - rect.left;
           const sy = ev.clientY - rect.top;
           const factor = ev.deltaY < 0 ? 1.18 : 1 / 1.18;
+          markInteracting();
           this.zoomAt(sx, sy, factor);
           if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
             EpTelemetry.recordCanvasInteraction('pcb_2d', 'zoom');
@@ -2728,6 +3379,7 @@
           moved = true;
           lastX = ev.clientX;
           lastY = ev.clientY;
+          markInteracting();
           this.panBy(dx, dy);
           canvas.style.cursor = 'grabbing';
           if (typeof cb.onCameraChange === 'function') cb.onCameraChange(this.cam);
@@ -2741,6 +3393,12 @@
             canvas.style.cursor = 'crosshair';
             if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
               EpTelemetry.recordCanvasInteraction('pcb_2d', 'pan');
+            }
+            // Snap to settled crisp resolution immediately when user releases drag.
+            clearSettleTimer();
+            if (this._interacting) {
+              this._interacting = false;
+              if (typeof cb.onCameraChange === 'function') cb.onCameraChange(this.cam);
             }
           }
           moved = false;
@@ -2763,6 +3421,8 @@
         canvas.addEventListener('dblclick', onDblClick);
 
         return () => {
+          clearSettleTimer();
+          this._interacting = false;
           canvas.removeEventListener('wheel', onWheel);
           canvas.removeEventListener('mousedown', onMouseDown);
           window.removeEventListener('mousemove', onMouseMove);

@@ -12,9 +12,10 @@ from http.server import ThreadingHTTPServer
 import pytest
 
 from eprjphys.core.telemetry import reset_default_tracker
-from eprjphys.core.vault_crypto import vault_key_fingerprint
+from eprjphys.core.vault_crypto import vault_key_fingerprint, vault_key_scope
 from eprjphys.core.watermark import verify_structured_dict
 from eprjphys.demo import demo_board_bytes
+from eprjphys.server import board_studies
 from eprjphys.server import http_bridge as bridge
 from eprjphys.server.jobs import JobRejectedError
 from eprjphys.server.progressive_jobs import (
@@ -93,6 +94,115 @@ def rail(server):
 
 def _progress(server, job_id, seq=0, **kwargs):
     return _request(server, f"{POLL}?job_id={job_id}&since_seq={seq}", **kwargs)
+
+
+def test_performance_studies_enter_solver_concurrently(server, rail, monkeypatch):
+    entered = threading.Barrier(3)
+    release = threading.Event()
+
+    def study(board, intent, action, config, **kwargs):
+        assert bridge.current_performance_budget()
+        entered.wait(timeout=8)
+        assert release.wait(8)
+        return {"lanes": []} if action == "channel" else {"ics": []}
+
+    monkeypatch.setattr(board_studies, "run_study", study)
+    req = dict(board_token=rail["board_token"], performance_mode=True, force_refresh=True)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [
+            pool.submit(_request, server, path, req)
+            for path in ("power/pdntarget", "signal/channel")
+        ]
+        try:
+            entered.wait(timeout=8)
+            snapshot = server.scheduler.snapshot("test-client")
+            assert snapshot["running"] == 2 and not snapshot["queued"]
+            assert {j["label"] for j in snapshot["items"]} == {"pdntarget", "channel"}
+        finally:
+            release.set()
+        assert all(job.result(timeout=5)["ok"] for job in jobs)
+
+
+def test_channel_cache_bypasses_running_pdn_study(server, rail, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def study(board, intent, action, config, **kwargs):
+        calls.append(action)
+        if action == "pdntarget":
+            started.set()
+            assert release.wait(15)
+            return {"ics": []}
+        return {"lanes": [{"nets": config["nets"]}]}
+
+    monkeypatch.setattr(board_studies, "run_study", study)
+    server.solve_semaphore = threading.Semaphore(1)
+    req = dict(board_token=rail["board_token"], performance_mode=True, config={"nets": ["D+"]})
+    first = _request(server, "signal/channel", req)
+    assert not first["cache"]["hit"]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        pending = pool.submit(_request, server, "power/pdntarget", req)
+        try:
+            assert started.wait(5)
+            cached = pool.submit(_request, server, "signal/channel", req).result(timeout=4)
+            assert cached["cache"]["hit"] and cached["lanes"] == first["lanes"]
+            assert cached["performance_mode"] and not pending.done()
+            assert calls == ["channel", "pdntarget"]
+            assert server.scheduler.snapshot()["queued"] == 0
+        finally:
+            release.set()
+        assert pending.result(timeout=5)["ok"]
+    refreshed = _request(server, "signal/channel", dict(req, force_refresh=True))
+    assert not refreshed["cache"]["hit"] and calls[-1] == "channel"
+    changed = _request(server, "signal/channel", dict(req, config={"nets": ["D-"]}))
+    assert not changed["cache"]["hit"] and changed["lanes"] != first["lanes"]
+
+
+def test_return_filters_use_full_cached_audit_before_paging(server):
+    from eprjphys.solvers.return_path import (
+        BoardReturnPathCrossing,
+        BoardReturnPathReport,
+        ReturnPathIssueKind,
+    )
+
+    token = _request(
+        server, "inspect?filename=connected.epcb2", _make_connected_epcb2_bytes(), key=None
+    )["board_token"]
+    crossings = [
+        BoardReturnPathCrossing(
+            "DP_A" if i < 200 else "DP+",
+            "Top",
+            "GND02",
+            ReturnPathIssueKind.SPLIT_CROSSING if i == 200 else ReturnPathIssueKind.ANTIPAD_VOID,
+            (i, 1),
+            (i, 2),
+            1.0,
+            0.1,
+            4.0,
+            (i, 1),
+        )
+        for i in range(203)
+    ]
+    with vault_key_scope(server.ephemeral_vault_key):
+        entry = server.board_cache.get(token)
+        server.return_path_cache.put(
+            entry.geometry_hash, BoardReturnPathReport("demo", ["DP_A", "DP+"], crossings=crossings)
+        )
+        entry.last_analysis_payload = {
+            "summary": {"split_crossings_count": len(crossings)},
+            "return_path_violations": bridge._return_violations(
+                crossings[:3], bridge.PatchGenerationResult()
+            ),
+        }
+    path = f"return-violations?board_token={token}&facets=1&net=DP%2B&kind=antipad_void"
+    page = _request(server, path + "&hide_passed=1&limit=1", key=None)
+    assert page["available"] == 203 and page["total"] == 2 and page["has_more"]
+    assert page["nets"] == ["DP+", "DP_A"]
+    assert set(page["kinds"]) == {"split_crossing", "antipad_void"}
+    assert page["items"][0]["id"] == crossings[201].finding_id
+    last = _request(server, path + "&offset=1&limit=1&q=gnd02", key=None)
+    assert not last["has_more"] and last["items"][0]["id"] == crossings[202].finding_id
+    assert _request(server, path.replace("DP%2B", "DP"), key=None)["total"] == 0
 
 
 def _drain(server, started):
@@ -245,6 +355,8 @@ def test_scan_rails_stream_and_cancel(server, rail, monkeypatch):
     assert {row["net"] for row in rows} == {row["net"] for row in sync["rails"]}
     assert [row["rank"] for row in result["rails"]] == list(range(1, len(rows) + 1))
 
+    # Force a single slot to exercise queue cancellation even on a multi-core host.
+    monkeypatch.setattr(server.scheduler, "capacity", 1)
     started_scan, release = threading.Event(), threading.Event()
     original = bridge.CachedBoardEntry.power_grid
     seen = []
@@ -285,8 +397,48 @@ def test_scan_rails_stream_and_cancel(server, rail, monkeypatch):
     assert len(seen) == 1  # the cancelled queued job never entered the solver
 
 
-def test_gnd_scan_complete_and_cache(server):
+def test_shared_scene_and_pinout_across_workspaces(server, monkeypatch):
+    counts = {"scene": 0, "pins": 0}
+    original_scene = bridge.build_pcb_scene
+    original_pins = bridge.extract_project_pinout
+
+    def scene(*args, **kwargs):
+        counts["scene"] += 1
+        return original_scene(*args, **kwargs)
+
+    def pins(*args, **kwargs):
+        counts["pins"] += 1
+        return original_pins(*args, **kwargs)
+
+    monkeypatch.setattr(bridge, "build_pcb_scene", scene)
+    monkeypatch.setattr(bridge, "extract_project_pinout", pins)
     token = _request(server, "inspect?filename=demo.epro2", demo_board_bytes())["board_token"]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        tasks = [
+            pool.submit(_request, server, path, data)
+            for path, data in [
+                ("board/scene?board_token=" + token, None),
+                ("board/scene?board_token=" + token, None),
+                ("pinout/extract", {"board_token": token, "include_pcb_parity": True}),
+                ("topology/extract", {"board_token": token}),
+            ]
+        ]
+        assert all(t.result()["ok"] for t in tasks)
+    assert counts == {"scene": 1, "pins": 1}
+    assert tasks[0].result()["scene"] == tasks[1].result()["scene"]
+
+
+def test_gnd_scan_complete_and_cache(server, monkeypatch):
+    from eprjphys.solvers import gnd_return
+
+    token = _request(server, "inspect?filename=demo.epro2", demo_board_bytes())["board_token"]
+    preview = _request(server, "gnd-return/identify", dict(board_token=token, preview=True))
+    assert preview["aggressors"] and preview["primary_gnd_net"] == "GND"
+
+    def duplicate(*args, **kwargs):
+        raise AssertionError("Port detection repeated during scan")
+
+    monkeypatch.setattr(gnd_return, "auto_identify_gnd_noise_setup", duplicate)
     data = dict(board_token=token, n_points=7, dx_mm=2.0, progressive=True)
     started = _request(server, "gnd-return/scan", dict(data, force_refresh=True))
     frames, _ = _drain(server, started)

@@ -355,6 +355,7 @@ class ProgressiveJob:
     final_meta: dict | None = None
     error: dict | None = None
     ended: float | None = None
+    last_polled: float = field(default=0.0, repr=False)
     cancelled_snapshot: tuple[int, dict] | None = field(default=None, repr=False)
     lock: Any = field(default_factory=threading.RLock, repr=False)
 
@@ -416,7 +417,14 @@ class ProgressiveJobRegistry:
     def create_job(self, kind, vault, stages, cancel_event=None):
         event = cancel_event or threading.Event()
         tracker = ProgressiveTracker(stages, cancel_event=event)
-        job = ProgressiveJob(secrets.token_hex(16), kind, _fingerprint(vault), tracker, event)
+        job = ProgressiveJob(
+            secrets.token_hex(16),
+            kind,
+            _fingerprint(vault),
+            tracker,
+            event,
+            last_polled=self._clock(),
+        )
         with self._lock:
             self.prune()
             if len(self._jobs) >= self.capacity:
@@ -489,6 +497,28 @@ class ProgressiveJobRegistry:
                 job.ended = self._clock()
         return job
 
+    def cancel_by_scheduler_id(self, scheduler_id, vault):
+        fp = _fingerprint(vault)
+        with self._lock:
+            for job in list(self._jobs.values()):
+                if (
+                    job.scheduler_id == scheduler_id
+                    and job.ended is None
+                    and secrets.compare_digest(job.vault, fp)
+                ):
+                    return self.cancel(job.job_id, fp)
+        return None
+
+    def cancel_abandoned(self, stale_s=60.0):
+        """Cancel live progressive jobs whose clients stopped polling."""
+        cutoff = self._clock() - stale_s
+        cancelled = []
+        with self._lock:
+            for job in list(self._jobs.values()):
+                if job.ended is None and job.last_polled <= cutoff:
+                    cancelled.append(self.cancel(job.job_id, job.vault))
+        return cancelled
+
     def cancel_all(self):
         """Signal all unfinished work on server shutdown."""
         with self._lock:
@@ -503,6 +533,7 @@ class ProgressiveJobRegistry:
             raise ValueError("since_seq must be a non-negative integer")
         job = self._owned(job_id, vault)
         with job.lock:
+            job.last_polled = self._clock()
             status, meta, error = job.status, job.final_meta, job.error
             cancelled = job.cancelled_snapshot
         # Terminal state is published last. Capture it before reading the stream

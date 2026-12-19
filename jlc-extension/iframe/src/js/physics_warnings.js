@@ -23,10 +23,20 @@
     renderParseWarningsBar();
   }
 
+  function isActionableUserWarning(text) {
+    const s = String(text || '').trim();
+    if (!s) return false;
+    // Suppress internal/unactionable English fallback diagnostics that users cannot resolve in EDA
+    if (/^Footprint library missing for \d+ pads/i.test(s)) return false;
+    if (/poured-copper unit inference ambiguous/i.test(s)) return false;
+    return true;
+  }
+
   function collectParseWarnings() {
     const seen = new Set();
     const merged = [];
     for (const w of state.inspectParseWarnings.concat(state.analyzeParseWarnings)) {
+      if (!isActionableUserWarning(w)) continue;
       if (seen.has(w)) continue;
       seen.add(w);
       merged.push(w);

@@ -43,6 +43,25 @@ Point2D = tuple[float, float]
 CutCellPieces = Mapping[tuple[int, int, int], tuple[tuple[int, Polygon, float], ...]]
 
 
+class GridLimitError(ValueError):
+    """Grid rejected before allocation. Keep the cell count available to callers."""
+
+    required_grid_cells: int
+
+    @classmethod
+    def for_shape(cls, layers: int, ny: int, nx: int, limit: int, pitch: float | None = None):
+        count = layers * ny * nx
+        msg = f"Grid size {layers}x{ny}x{nx}={count} exceeds max_grid_cells={limit}."
+        if pitch is not None:
+            suggested = pitch * math.sqrt(count / float(limit))
+            msg += (
+                f" Increase dx_mm/dy_mm (suggested >= {suggested:.3f} mm) or set auto_coarsen=True."
+            )
+        exc = cls(msg)
+        exc.required_grid_cells = count
+        return exc
+
+
 @dataclass(frozen=True, slots=True)
 class NodeSet:
     """Terminal region given directly as copper node ids of one layer."""
@@ -105,6 +124,27 @@ def _extract_polygonal(geom: BaseGeometry | None) -> BaseGeometry:
             return Polygon()
         return unary_union(polys)
     return Polygon()
+
+
+class ViaClearances:
+    """Foreign via antipads for one layer, reusable across all rails."""
+
+    def __init__(self, vias, clearance_mm):
+        self.points = shapely.points([(v.x_mm, v.y_mm) for v in vias]) if vias else None
+        self.radii = np.array([max(v.drill_mm, v.pad_mm) * 0.5 + clearance_mm for v in vias])
+        self.nets = np.array([v.net for v in vias], dtype=object)
+
+    def subtract(self, plane, net, *, quad_segs):
+        # Distance to the disk center is a conservative rejection test.
+        # Preserve the original polygon resolution for every candidate.
+        if self.points is None or plane.is_empty:
+            return plane
+        shapely.prepare(plane)
+        near = (self.nets != net) & shapely.dwithin(plane, self.points, self.radii)
+        if not near.any():
+            return plane
+        holes = shapely.buffer(self.points[near], self.radii[near], quad_segs=quad_segs)
+        return plane.difference(unary_union(holes))
 
 
 def _to_polygon_geom(item: Any) -> BaseGeometry:
@@ -764,6 +804,11 @@ class _BoardGeometryIndex:
         for t in board.traces:
             self.traces.setdefault((t.net, t.layer), []).append(t)
         for pad in board.pads:
+            # A component-origin fallback and a non-plated drill are not conductors.
+            # Even with a net label their bounding boxes must never bridge two islands
+            # or create a synthetic plated barrel. Separate copper polygons stay intact.
+            if not pad.is_conductive:
+                continue
             self.pads.setdefault(pad.net, []).append(pad)
         order = {layer.name: i for i, layer in enumerate(board.copper_layers())}
         candidates = []
@@ -1215,6 +1260,32 @@ def via_stencils(
     return u_via, v_via, tuple(via_meta)
 
 
+def _fit_grid(bounds, dx, dy, layers, limit, auto_coarsen, origin):
+    """Snap from the original envelope at each pitch. Never grow a previous crop."""
+    left, bottom, right, top = bounds
+    minimum = layers
+    if origin is not None:
+        x0, y0 = origin
+        # Crossing a fixed vertex requires at least two cells along that axis.
+        minimum *= (1 + (left < x0 < right)) * (1 + (bottom < y0 < top))
+    while True:
+        x, y = left, bottom
+        if origin is not None:
+            x = x0 + math.floor((left - x0) / dx + 1e-9) * dx
+            y = y0 + math.floor((bottom - y0) / dy + 1e-9) * dy
+        nx = max(1, math.ceil((right - x) / dx - 1e-9))
+        ny = max(1, math.ceil((top - y) / dy - 1e-9))
+        size = layers * ny * nx
+        if size <= limit:
+            return x, y, nx, ny, dx, dy
+        if not auto_coarsen:
+            raise GridLimitError.for_shape(layers, ny, nx, limit, dx)
+        if minimum > limit:
+            raise ValueError(f"At least {minimum} cells are required across this grid origin.")
+        scale = math.sqrt(size / float(limit)) * 1.02
+        dx, dy = float(dx * scale), float(dy * scale)
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class CopperMesh:
     """One net on a cell-centred lattice. Terminals and physics do not own connectivity.
@@ -1304,12 +1375,16 @@ class CopperMesh:
         auto_coarsen: bool = False,
         trace_cap_style: str = "round",
         use_cut_cells: bool = False,
+        grid_origin_mm: tuple[float, float] | None = None,
     ) -> CopperMesh:
         """Build the copper graph.
 
         ``use_cut_cells`` clips polygon/trace copper against every cell and gives each
         disconnected sub-cell piece its own node with a mimetic face operator. Direct
         ``copper_mask`` inputs carry no sub-cell geometry and always use the lattice.
+        For comparisons, ``grid_origin_mm`` defines a common grid vertex.
+        The mesh covers just the net, snapped outwards to this lattice. Moving an
+        unrelated copper island cannot change the phase at the same effective pitch.
         """
         if not layers:
             raise ValueError("At least one copper layer is required.")
@@ -1334,6 +1409,18 @@ class CopperMesh:
         via_specs = [_coerce_via_spec(v, i) for i, v in enumerate(vias)]
 
         has_direct_masks = all(spec.copper_mask is not None for spec in layer_specs)
+        if grid_origin_mm is not None:
+            if has_direct_masks or bounds_mm is not None:
+                raise ValueError("grid_origin_mm requires geometry and automatic bounds.")
+            if (
+                not isinstance(grid_origin_mm, (tuple, list))
+                or len(grid_origin_mm) != 2
+                or any(
+                    isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                    for v in grid_origin_mm
+                )
+            ):
+                raise ValueError("grid_origin_mm must have two finite coordinates.")
         if not has_direct_masks and any(sp.copper_mask is not None for sp in layer_specs):
             raise ValueError("Provide copper_mask on every layer or use geometry throughout.")
         if not has_direct_masks:
@@ -1355,10 +1442,7 @@ class CopperMesh:
             ny, nx = first_mask.shape
             total_cells = n_layers * ny * nx
             if total_cells > max_grid_cells:
-                raise ValueError(
-                    f"Grid size {n_layers}x{ny}x{nx}={total_cells} exceeds max_grid_cells="
-                    f"{max_grid_cells}."
-                )
+                raise GridLimitError.for_shape(n_layers, ny, nx, max_grid_cells)
             xmin, ymin = (bounds_mm[0], bounds_mm[1]) if bounds_mm is not None else (0.0, 0.0)
             x_coords_mm = xmin + (np.arange(nx, dtype=np.float64) + 0.5) * dx_mm
             y_coords_mm = ymin + (np.arange(ny, dtype=np.float64) + 0.5) * dy_mm
@@ -1381,26 +1465,15 @@ class CopperMesh:
                 if xmax <= xmin or ymax <= ymin:
                     raise ValueError("bounds_mm must satisfy xmax > xmin and ymax > ymin.")
 
-            span_x = max(xmax - xmin, dx_mm)
-            span_y = max(ymax - ymin, dy_mm)
-            nx = max(1, int(math.ceil(span_x / dx_mm - 1.0e-9)))
-            ny = max(1, int(math.ceil(span_y / dy_mm - 1.0e-9)))
-            total_cells = n_layers * ny * nx
-
-            while total_cells > max_grid_cells:
-                if not auto_coarsen:
-                    scale = math.sqrt(total_cells / float(max_grid_cells))
-                    raise ValueError(
-                        f"Grid size {n_layers}x{ny}x{nx}={total_cells} exceeds max_grid_cells="
-                        f"{max_grid_cells}. Increase dx_mm/dy_mm (suggested >= "
-                        f"{dx_mm * scale:.3f} mm) or set auto_coarsen=True."
-                    )
-                scale = math.sqrt(total_cells / float(max_grid_cells)) * 1.02
-                dx_mm = float(dx_mm * scale)
-                dy_mm = float(dy_mm * scale)
-                nx = max(1, int(math.ceil(span_x / dx_mm - 1.0e-9)))
-                ny = max(1, int(math.ceil(span_y / dy_mm - 1.0e-9)))
-                total_cells = n_layers * ny * nx
+            xmin, ymin, nx, ny, dx_mm, dy_mm = _fit_grid(
+                (xmin, ymin, xmax, ymax),
+                dx_mm,
+                dy_mm,
+                n_layers,
+                max_grid_cells,
+                auto_coarsen,
+                grid_origin_mm,
+            )
 
             x_coords_mm = xmin + (np.arange(nx, dtype=np.float64) + 0.5) * dx_mm
             y_coords_mm = ymin + (np.arange(ny, dtype=np.float64) + 0.5) * dy_mm
@@ -1422,7 +1495,7 @@ class CopperMesh:
                     x_coords_mm, y_coords_mm, dx_mm, dy_mm,
                 )
 
-            with geometry_stage("solver.copper_raster", total_cells):
+            with geometry_stage("solver.copper_raster", n_layers * ny * nx):
                 copper_mask = rasterize_layers_parallel(
                     layer_geoms, x_coords_mm, y_coords_mm, dx_mm, dy_mm
                 )

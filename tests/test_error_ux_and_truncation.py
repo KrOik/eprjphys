@@ -88,6 +88,7 @@ function $(id) {
 }
 
 const sandbox = {
+  DEFAULT_BRIDGE_URL: "http://127.0.0.1:49620",
   console,
   setTimeout,
   clearTimeout,
@@ -109,6 +110,9 @@ const sandbox = {
   Promise,
   $,
   document: {
+    addEventListener: () => {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
     createElement: (tag) => makeEl(tag),
   },
   window: {},
@@ -279,7 +283,7 @@ async function main() {
   sandbox.state.connected = false;
   bannerCalls.length = 0;
   await handleReadCurrentPcb();
-  if (bannerCalls.length !== 1 || bannerCalls[0].opts.actionLabel !== '打开后端状态') {
+  if (bannerCalls.length !== 1 || bannerCalls[0].opts.actionLabel !== '打开引擎状态') {
     throw new Error('Expected offline guidance before accessing the host');
   }
   sandbox.state.connected = true;

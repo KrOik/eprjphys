@@ -1,7 +1,7 @@
   // Both page controllers supply their own canvas, layer and field data. This
   // module alone owns the board scene, camera, copper mask and hit coordinates.
   const pcbEngineInstance = PcbCanvasEngine.create();
-  let pcbSceneInFlightToken = null;
+  const sceneRequests = new Map();
   let gridScene = null;
 
   // A late vector scene can replace a grid fallback, or a token can be
@@ -75,8 +75,14 @@
     if (!o.force && state.pcbScene && state.pcbSceneToken === key) {
       return state.pcbScene;
     }
-    if (pcbSceneInFlightToken === key) return null;
-    pcbSceneInFlightToken = key;
+    if (!sceneRequests.has(key)) {
+      const request = loadBoardScene(token, key).finally(() => sceneRequests.delete(key));
+      sceneRequests.set(key, request);
+    }
+    return sceneRequests.get(key);
+  }
+
+  async function loadBoardScene(token, key) {
     try {
       const res = await bridgeRequest(
         '/api/v1/board/scene?board_token=' + encodeURIComponent(token),
@@ -98,10 +104,6 @@
       }
     } catch (_err) {
       // Graceful fallback to heatmap-only rendering when scene endpoint is unavailable
-    } finally {
-      if (pcbSceneInFlightToken === key) {
-        pcbSceneInFlightToken = null;
-      }
     }
     return null;
   }
