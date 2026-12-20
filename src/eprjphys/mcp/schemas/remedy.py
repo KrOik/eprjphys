@@ -480,8 +480,15 @@ class SpanConstraintModel(McpRequestModel):
     """Impedance, geometry, and tuning constraints for an anchor-to-anchor span."""
 
     target_impedance_ohm: float | None = Field(default=None, gt=0.0)
-    width_mm: float | None = Field(default=None, gt=0.0)
-    gap_mm: float | None = Field(default=None, gt=0.0)
+    width_mm: float | None = Field(
+        default=None, gt=0.0, description="Fixed width. Omit for automatic search."
+    )
+    gap_mm: float | None = Field(
+        default=None, gt=0.0, description="Fixed P/N edge spacing. Omit for automatic search."
+    )
+    coplanar_gap_mm: float | None = Field(
+        default=None, gt=0.0, description="Assumed lateral ground spacing for CPWG estimation only."
+    )
     clearance_mm: float | None = Field(default=None, gt=0.0)
     corner_style: CornerStyle | None = None
     tune_allowed: bool | None = None
@@ -494,8 +501,13 @@ class SpanSpecModel(McpRequestModel):
 
     span_id: str = Field(..., min_length=1)
     role: SpanRole | None = None
-    start_endpoint: str = Field(..., min_length=1)
-    end_endpoint: str = Field(..., min_length=1)
+    start_endpoint: str = Field(
+        min_length=1,
+        description="Anchor ID, REF, or pair REF.P,REF.N (e.g. USBC1.B6,USBC1.B7).",
+    )
+    end_endpoint: str = Field(
+        min_length=1, description="Anchor ID, component REF, or explicit pair REF.P,REF.N."
+    )
     via_anchors: list[str] | None = None
     pair: str | None = Field(default=None, min_length=1)
     nets: list[str] | None = None
@@ -505,10 +517,30 @@ class SpanSpecModel(McpRequestModel):
 class RemedyAnchorsRequest(BoardSourceMixin):
     """Input schema for `eprjphys_remedy_anchors`."""
 
+    writer: Literal["panel", "gateway"] = Field(
+        default="panel",
+        description=(
+            "Select one authorized writer for the preview. For Gateway-only edits choose "
+            "gateway. It accepts additive outer-layer lines and through vias, defaults to "
+            "45-degree unlocked tracks and never changes rules. Planning never writes the PCB."
+        ),
+    )
     project_uuid: str | None = Field(
         default=None,
         min_length=1,
         description="Optional JLC EDA project UUID when bound to a live panel.",
+    )
+    search_budget: int = Field(
+        default=8,
+        ge=1,
+        le=24,
+        description="Maximum internal candidate previews per plan. Do not loop externally.",
+    )
+    impedance_tolerance_pct: float = Field(
+        default=10.0,
+        gt=0,
+        lt=100,
+        description="Maximum differential impedance deviation from target, percent.",
     )
     anchors: list[AnchorNodeModel] | None = Field(
         default=None,
@@ -556,6 +588,11 @@ class RemedyAnchorsResponse(McpOutputModel):
 
     ok: bool = True
     board_ref: str | None = None
+    execution: dict[str, Any] = Field(default_factory=dict)
+    search: dict[str, Any] | None = None
+    status: str | None = None
+    rule_check_passed: bool | None = None
+    blocked_reason: str | None = None
     patch_refs: list[str] = Field(default_factory=list)
 
 

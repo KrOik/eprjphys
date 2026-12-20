@@ -240,6 +240,7 @@ def run_ci_signoff(
         "metrics": dict(raw_report.get("metrics") or {}),
         "semantic_diff_summary": raw_report.get("semantic_diff_summary"),
         "signoff": raw_report.get("signoff"),
+        "release_review": raw_report.get("release_review"),
         "artifacts": artifacts_out,
         "duration_ms": raw_report.get("duration_ms"),
     }
@@ -493,6 +494,7 @@ def run_gate_electrical(
         include_audit_bundle=bool(include_audit_bundle),
     )
     out = res.to_dict()
+    out["passed"] = bool(out.get("runnable") and res.passed)
     if strict and res.warning_count > 0:
         out["passed"] = False
     out["strict"] = bool(strict)

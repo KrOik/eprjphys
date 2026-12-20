@@ -95,6 +95,8 @@ def read_gate(action: str, args: dict[str, Any]) -> dict:
             info.update(
                 {k: report.get(k) for k in ("stages", "signoff", "source_integrity_verified")}
             )
+            if "release_review" in report:
+                info["release_review"] = report["release_review"]
             if "design_review" in report:
                 info["design_review"] = report["design_review"]
         return info

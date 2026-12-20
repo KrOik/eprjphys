@@ -357,7 +357,8 @@ def _transform_local_point(
     """Transform a symbol-local point ``(lx, ly)`` into schematic page coordinates."""
     if comp.is_mirror:
         lx = -lx
-    rad = math.radians(comp.rotation_deg)
+    # Positive JLC component angles rotate clockwise in schematic coordinates.
+    rad = math.radians(-comp.rotation_deg)
     cos_a = math.cos(rad)
     sin_a = math.sin(rad)
     rx = lx * cos_a - ly * sin_a
@@ -796,33 +797,8 @@ def _parse_jlc_schematic_documents(
                         ftitle = str(body.get("title") or body.get("name") or "").strip()
                         cur_page["frames"].append((fkind, ftitle, (min_x, min_y, max_x, max_y)))
                 elif rtype == "ATTR":
-                    parent_id = str(body.get("parentId") or "")
-                    key = str(body.get("key") or "")
-                    val = str(body.get("value") or "")
-                    if not key:
-                        continue
-                    if parent_id in cur_page["components"]:
-                        cur_page["components"][parent_id].attrs[key] = val
-                    elif key.upper() == "NET" and parent_id:
-                        cur_page["wire_nets"][parent_id] = val.strip()
-                        if "x" in body and "y" in body:
-                            cur_page["net_labels"].append(
-                                (
-                                    _safe_float(body.get("x")),
-                                    _safe_float(body.get("y")),
-                                    val.strip(),
-                                )
-                            )
-                    else:
-                        # Check composite pin override: parentId == <compId>[.]<pinId>
-                        for cid, comp in cur_page["components"].items():
-                            if parent_id.startswith(cid) and len(parent_id) > len(cid):
-                                suffix = parent_id[len(cid) :].lstrip(".")
-                                if key.upper() in {"NUMBER", "PIN NUMBER", "PIN_NUMBER"}:
-                                    comp.pin_num_overrides[suffix] = val
-                                elif key.upper() in {"NAME", "PIN NAME", "PIN_NAME"}:
-                                    comp.pin_name_overrides[suffix] = val
-                                break
+                    # Some exports place every ATTR before its parent COMPONENT.
+                    cur_page.setdefault("pending_attrs", []).append(body)
 
     # Resolve connectivity per page using spatial snapping + Union-Find
     all_pins: list[PinRecord] = []
@@ -830,6 +806,44 @@ def _parse_jlc_schematic_documents(
 
     titles = _page_labels(pages_data) if unique_labels else (str(p["title"]) for p in pages_data)
     for page, title in zip(pages_data, titles, strict=True):
+        component_ids = sorted(page["components"], key=len, reverse=True)
+        for body in page.pop("pending_attrs", ()):
+            parent_id = str(body.get("parentId") or "")
+            key = str(body.get("key") or "")
+            val = str(body.get("value") or "")
+            if not key:
+                continue
+            if parent_id in page["components"]:
+                page["components"][parent_id].attrs[key] = val
+            elif key.upper() == "NET" and parent_id:
+                page["wire_nets"][parent_id] = val.strip()
+                if "x" in body and "y" in body:
+                    page["net_labels"].append(
+                        (
+                            _safe_float(body.get("x")),
+                            _safe_float(body.get("y")),
+                            val.strip(),
+                        )
+                    )
+            else:
+                # Composite parent IDs can use a dot, a hyphen or no delimiter.
+                for cid in component_ids:
+                    if not parent_id.startswith(cid):
+                        continue
+                    suffix = parent_id[len(cid) :].lstrip(".-")
+                    if not suffix:
+                        continue
+                    comp = page["components"][cid]
+                    if key.upper() in {"NUMBER", "PIN NUMBER", "PIN_NUMBER"}:
+                        comp.pin_num_overrides[suffix] = val
+                    elif key.upper() in {"NAME", "PIN NAME", "PIN_NAME"}:
+                        comp.pin_name_overrides[suffix] = val
+                    elif key.upper() == "NO_CONNECT":
+                        if val.strip().lower() in {"1", "true", "yes"}:
+                            comp.no_connect_pins.add(suffix)
+                        else:
+                            comp.no_connect_pins.discard(suffix)
+                    break
         page_titles.append(title)
         uf = _UnionFind()
         # Spatial hash bucket -> representative node id
@@ -1004,7 +1018,10 @@ def _parse_jlc_schematic_documents(
                             footprint=footprint,
                             value=value,
                             part_id=part_id,
-                            no_connect=(pdef.electrical_type == "not_connected"),
+                            no_connect=(
+                                pdef.electrical_type == "not_connected"
+                                or pid in comp.no_connect_pins
+                            ),
                         ),
                     )
                 )

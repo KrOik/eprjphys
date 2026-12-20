@@ -614,3 +614,24 @@ def test_non_regex_shared_usb_ic_and_coupled_traces_detect_90_ohm() -> None:
     assert dp.target_z_diff_ohm == 90.0
 
 
+
+
+def test_crossing_and_endpoints_do_not_inflate_parallel_coverage():
+    from eprjphys.core.ir import Pad
+
+    board = _synthetic_board()
+    board.traces = [
+        _seg("USB_DP", (0, 0), (10, 0), 0.2),
+        _seg("USB_DM", (5, -5), (5, 5), 0.2),
+    ]
+    board.pads = [Pad("J1", str(i), "USB_DP", "TopLayer", i, 0, 0.4, 0.4) for i in range(3)]
+    check = _scan(board).diff_pair_checks[0]
+    assert check.coupled_ratio == 0
+    assert check.section_stats["endpoint_review_required"]
+    assert check.section_stats["skew_scope"] == "total_net_copper"
+    assert check.section_stats["uncoupled_mm"] == 10
+    assert check.length_skew_mm == 0
+    board.traces.append(_seg("USB_DM", (10, 0.35), (5, 0.35), 0.2))
+    check = _scan(board).diff_pair_checks[0]
+    assert check.coupled_ratio == pytest.approx(0.5)
+    assert check.gap_mm == pytest.approx(0.15)

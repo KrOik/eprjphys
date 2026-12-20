@@ -24,6 +24,24 @@
 
 ### 2. 锚点区间编排与单段错位圆弧等长闭环域
 
+每组通过 `eprjphys_remedy_anchors` 一次规划，`execution.committed=false` 表示尚未写入。按授权选定一条执行路径。
+
+| 写入授权 | 规划参数 | 唯一可执行结果 |
+| --- | --- | --- |
+| 面板 | `writer="panel"`，默认 | `ready_for_panel` 后将原板引用与整组有序补丁引用交给 `eprjphys_workbench_orchestrate`。适用于规则同步、锁线、弧线及规划器支持的替换操作。 |
+| 仅 Gateway 或面板不可用且已授权 Gateway | `writer="gateway"` | `ready_for_gateway` 后逐项原样提交 `execution.actions` 给 `eda_pcb`。仅支持新增外层直线和通孔，默认 45° 且不锁线。 |
+
+Gateway 写入前检查激活文档、原始快照、规则和前置备份。已有 `target_document_uuid` 时随规划传入。Gateway 不同步规则，多步操作无整批回滚保证。显式锁线、弧线、移动或替换旧铜等不支持的操作整组受阻。任一步失败、超时或部分成功都要停止并回读已写图元，不自动重发、删线或改用面板。面板补丁首次派发后失效，包括超时未收到回执的情况。预览后若发生其他改板，先重新镜像。两条通道均须回读同一工程并核验实际端点、原生 DRC、覆铜和阻抗。
+
+提交各区间的端点、目标阻抗、必要锚点和工程约束，省略允许搜索的 `width_mm`、`gap_mm`。这两个字段一旦指定就是固定尺寸。`clearance_mm` 约束异网净距。`coplanar_gap_mm` 是共面地间距估算输入，不能证明真实铜面满足该间距。指定工程的 `impedance_tolerance_pct`，未指定时按 ±10% 初筛，写板后仍需复核实际截面。内部 `search_budget` 默认 8 个完整候选，范围 1–24，连续 4 次未改善会提前停止。
+
+例如从主控到 Type-C 明确选择 B 面端点，网络按实际工程填写。
+```json
+{"pair":"USB0","nets":["USB0_P","USB0_N"],"spans":[{"span_id":"upstream","start_endpoint":"U1","end_endpoint":"USBC1.B6,USBC1.B7","constraints":{"target_impedance_ohm":90}}]}
+```
+
+读取 `search.attempts`、`stop_reason`、`rejections` 和 `recommendations`。仅 `status=planned` 且 `rule_check_passed=true` 时按上表执行。受阻时区间数据只用于诊断。按实际焊盘纠正端点或极性，按 `bottleneck_gradients` 核对阻挡物、建议位移和通道缺口。没有实质变化时停止，不在客户端遍历参数，禁止把局部通过的区间拼成未复核的整板方案。
+
 - **主干-支路锚点区间规划与原子编排**（规划：`eprjphys_remedy_anchors`；宿主单事务执行：`eprjphys_workbench_orchestrate`）：
   - **稀疏锚点与区间拓扑域**：`anchors`（声明 `node_id`、`x_mm`、`y_mm`、`layer`、节点类型 `kind` 取 `portal`/`junction`/`via_pair`、出线朝向 `heading_deg` 与换层目标 `via_to_layer`）、`spans`（声明 `span_id`、区间角色 `role` 取 `trunk`/`branch`/`fanout`、`start_endpoint`、`end_endpoint`、`via_anchors`、目标 `pair` 或 `nets`，以及子域 `constraints` 内的 `target_impedance_ohm`、`width_mm`、`gap_mm`、`clearance_mm`、`corner_style`、`tune_allowed`、`lock`）、等长作用域 `match_scope`（`path_cumulative` 端到端累计等长但蛇形仅限允许调谐区间，或 `per_span` 按主干与支路区间分别独立等长）；当走廊过窄受阻时返回结构化瓶颈梯度 `bottleneck_gradients`。
   - **外部自动布线隔离协同域（可选）**：`dsn_input_path`、`dsn_output_path`、`ses_input_path`、`run_freerouting`；将已锁定高速铜线标记固定保护、屏蔽已完成网络与直通式 ESD 预期飞线、在中间锚点实例化虚拟焊盘拆分主干与支路子网，并将外部会话结果增量解析为 `route_anchor_span` 补丁，绝不破坏既有锁定铜面。
@@ -32,6 +50,8 @@
   - **柔性避让、附属修复与事务门禁域**（`equalize` 与 `orchestrate` 共用）：`relocate_gnd_vias`（开启柔性地孔移让，阻挡绕线空间时自动生成 `move_stitching_via` 移位或删除普通独立缝合地孔）、`allow_via_between_pads`、`include_esd_crystal_fixes`（同步生成晶振双面禁区 `add_keepout_region` 与断开 ESD 内部旁路短接线 `split_esd_bypass`）、`patch_refs`、`sync_rules`（自动在宿主创建并同步差分对与等长组规则）、`waive_esd_unrouted`、`max_retries`（遇新增 DRC 冲突时提取违例坐标加入禁布区自动重规划重试）。宿主事务提交成功后，必须立即调用 `eprjphys_workbench_mirror` 回读新版快照并执行 `eprjphys_workbench_savepoint` 归档签核。
 
 ### 3. 版本锁、一键保存点与多阶段门禁签核域
+
+先读 `release_review`。`ready` 仅覆盖自动检查。`gaps` 列出原理图电气核对、宿主 DRC、阻抗扫描和物理复核等缺项。`passed` 可能与缺项同时出现。阻抗无阻断预算时仍须说明超差数量。旧报告缺少该字段时重新检查，不能推定已通过。
 
 - **一键保存点提交与门禁闭环**（`eprjphys_workbench_savepoint`）：
   - **版本与乐观锁域**：`repo_root`、`board_path`、`board_ref`、`expected_head`（空仓首次提交显式传 `unborn`，后续传刚同步确认的 `head_commit_id`）、`message`（记录改动范围、目标与代价）、`author`、`refresh`（相同输入默认幂等复用已有提交与报告，需强制重算时置为真）。

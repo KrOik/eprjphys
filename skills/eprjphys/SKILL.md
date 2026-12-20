@@ -1,23 +1,25 @@
 ---
 name: eprjphys
-description: 用于嘉立创 PCB Layout、USB D+/D− 等高速差分布线、蛇形等长和偏斜复核。用 EprjPhys 的 MCP 或 CLI 连接嘉立创 EDA Pro 的工作区、同步加密工程、提交私有硬件版本、运行 CI 签核、定位与比较问题，或查询 KiCad PCB。用于元器件 3D 立体碰撞与电气一致性排查、分区检索、焊盘定位、移动和旋转预览、净距与铜路径、固定端点直流电阻、压降、回流、PDN、信号完整性、热与 DFM 制造风险分析，以及换料比较和改板复核。器件摆放与实际绘图由工程师和 EDA 工具完成。
+description: 用于嘉立创 PCB Layout、USB D+/D− 等高速差分布线、蛇形等长和偏斜复核，包括与 easyeda-gateway 协同或限定仅 Gateway 写板的工程。用 EprjPhys 的 MCP 或 CLI 连接嘉立创 EDA Pro 的工作区、同步加密工程、提交私有硬件版本、运行 CI 签核、定位与比较问题，或查询 KiCad PCB。用于元器件 3D 立体碰撞与电气一致性排查、分区检索、焊盘定位、移动和旋转预览、净距与铜路径、固定端点直流电阻、压降、回流、PDN、信号完整性、热与 DFM 制造风险分析，以及换料比较和改板复核。器件摆放与实际绘图由工程师和 EDA 工具完成。
 ---
 
 # EprjPhys 板级物理分析与硬件签核总纲
 
-## 差分布线前先执行
+## 差分布线共用一个规划入口
 
-在嘉立创 EDA 新布、重布或修复差分线时，先读[工作区](workflows/workbench.md)和[物理复核](workflows/physical-review.md)。只读审查不写板，普通电源和低速走线仍可使用已授权的 Gateway。
+新布、重布或修复差分线时先读[工作区](workflows/workbench.md)和[物理复核](workflows/physical-review.md)。只读任务到预览为止。普通低速和电源线可由已授权的 Gateway 处理，排除受控网络 `execution.reserved_nets`，不要清线或运行可能覆盖这些网络的整板自动布线。
 
-1. 用 `eprjphys_workbench_peers` 确认在线面板，核对工程和 PCB，布局完成后重新 `eprjphys_workbench_mirror`。从当前板读取焊盘、极性、层叠和工程规则。按端点和约束声明走廊，必须实际调用 `eprjphys_remedy_anchors` 覆盖每个待布差分对。查工具定义、建差分规则或算阻抗均不能代替规划。
-2. 核验方案覆盖的网络、区间、线宽和间距。仅在获准使用面板写板时，用 `eprjphys_workbench_orchestrate` 同步规则并执行有效方案。每次写入后回读宿主 DRC、重新镜像并按授权归档。禁止通过脚本计算中心线偏移、拼接梯形凸起或用 `route_tracks` 绕过差分事务。
-3. 按真实端点复测对内长度差或时延差，Type-C 正反插路径分别核对。已达标就跳过补偿，缺少目标时说明依据和假设。仅剩余超差时才调用 `eprjphys_remedy_meander`（`style="arc"`、`max_edits_per_net=1`），验证可行后用已授权的 `eprjphys_workbench_equalize` 写板并复测。已有主干仅需调长时直接从测量开始。
-4. 仅允许 Gateway 写板时，保留 EprjPhys 只读规划，说明需要的面板权限。无解时根据返回的障碍调整锚点或布局后重试。工具缺失、权限受限或仍无解时报告受影响的网络和原因，继续独立工作，禁止自行画线兜底。执行状态不明先回读，禁止盲重试。
-5. 逐对报告实际调用、规划或写入结果、目标与前后偏差、DRC 和未完成项。规划成功不代表已写板。
+1. 核对 PCB、焊盘极性、层叠和规则。在线镜像或读取最新单板导出。每组完整区间调用一次 `eprjphys_remedy_anchors`。未固定的 W/S 留空，多焊盘端点按 `USBC1.B6,USBC1.B7` 指定。禁止在客户端枚举线宽、间距、方向或端点拼法。
+2. 规划时按已有授权选择唯一 `writer`。仅允许 Gateway 写板时直接选 `gateway`，无需为可兼容的走线追加面板权限。面板获授权且可用时优先 `panel`。仅当 `status=planned`、`rule_check_passed=true` 且执行状态匹配时才可写入。
+   - `ready_for_panel` 用原 `board_ref` 和完整有序 `patch_refs` 交给 `eprjphys_workbench_orchestrate` 执行并同步规则。
+   - `ready_for_gateway` 先确认当前 PCB、源版本和规则，再将 `execution.actions` 按顺序原样交给 Gateway 的 `eda_pcb`，每项一次。参数已用 mil。禁止再转换、手绘偏移、拼凸起或同时交给面板。
+3. `blocked` 时检查 `blocked_reason`、`search.recommendations` 与阻挡位置。只有布局、端点、通道或工程约束发生实质变化后再规划。不能放宽目标、拆批或换通道兜底。执行异常或超时立即停止本组并回读，保留已写图元 ID，继续独立工作。
+4. 写后重读同一 PCB，核查 DRC、实际阻抗和各端点偏斜。Type-C A/B 分开测量。仅剩余超差时用 `eprjphys_remedy_meander` 预演，已获面板写权限才用 `eprjphys_workbench_equalize` 执行。报告每对网络的预览、实际写入、回读和未解决项。
+5. `passed` 仅说明当前 CI 策略结果。核对 `release_review.gaps`、未覆盖信号与警告。`runnable=false` 时需要含原理图的同版工程补做电气检查。`comparison.comparable=false` 时只能描述差异，不能宣称改善。
 
 ## 1. 能力定位、证据等级与安全边界
 
-EprjPhys 是确定性的板级局部几何、直流压降、电热耦合、电源分配网络（PDN）、参考地回流、信号完整性（SI）及私有硬件版本签核引擎。系统实行“内存虚拟预演 + 宿主原生落地”分工：器件位姿调整、走线加宽、过孔增补与同封装换料默认仅在内存中非破坏性预演；实际器件摆放、差分布线事务、铺铜重灌与设计规则检查由工程师或经授权的宿主 EDA 原生面板执行。
+EprjPhys 是确定性的板级局部几何、直流压降、电热耦合、电源分配网络（PDN）、参考地回流、信号完整性（SI）及私有硬件版本签核引擎。系统实行“内存虚拟预演 + 宿主原生落地”分工：器件位姿调整、走线加宽、过孔增补与同封装换料默认仅在内存中非破坏性预演；实际写入由工程师或按上述分工获授权的 EDA 通道执行。
 
 **四级证据体系（输出结论时必须严格区分）**：
 - **几何预览**：冻结既有保存铜面，在内存评估平移/旋转后的焊盘中心距、投影净距、飞线交叉与二维封装包络干涉，不等价于重布线后的电气连通。
@@ -54,7 +56,7 @@ EprjPhys 是确定性的板级局部几何、直流压降、电热耦合、电�
    - **原生规则与定向差分布线**：严禁分别手工绘制正负两线独立不平行的折线节点；先写入宿主原生差分规则 `pcb_Drc.createDifferentialPair` 与线宽间距约束，按开头的差分流程规划并执行。
    - **对称扇出与成对换层**：进出芯片及多引脚直通式 ESD 焊盘时必须沿同方向中心等长直出，焊盘距大于耦合距时以双侧对称 45° 或圆弧同步靠拢/散开（`SI_DIFF_ASYMMETRIC_FANOUT`），严禁单线直走而另一线单侧斜拉；换层过孔须成对对称并紧邻伴随地孔。
    - **恒定耦合、零直角与零同网环路**：全程保持统一线宽与恒定耦合间距（`SI_DIFF_WIDTH_UNIFORMITY`、`SI_DIFF_GAP_UNIFORMITY`、`SI_MEANDER_GEOMETRY`，禁止局部加粗或无故分离），维持单一路径、严禁同网并联冗余环路（`SI_SAME_NET_REDUNDANT_LOOP`），全板严禁 90° 直角或锐角（`SI_TRACE_RIGHT_OR_ACUTE_ANGLE`，拐角用同心圆弧或 45° 双折角）。
-   - **单段错位圆弧蛇形与面板事务落地**：主干复测仍超差时用 `eprjphys_remedy_meander` 规划单段集中圆弧蛇形，交 `eprjphys_workbench_equalize` 原子落地（多网区间编排可用 `eprjphys_remedy_anchors` 配合 `eprjphys_workbench_orchestrate`，严禁绕过面板手工拼接坐标）；不同差分对蛇形区须错开节点（`avoid_nodes_mm`），并与邻近器件及铺铜留足共面回流地净距（`SI_RETURN_GROUND_CROWDING`）。
+   - **单段错位圆弧蛇形与面板事务落地**：主干复测仍超差时用 `eprjphys_remedy_meander` 规划单段集中圆弧蛇形，面板获授权后交 `eprjphys_workbench_equalize` 原子落地（多网区间编排可用 `eprjphys_remedy_anchors` 配合 `eprjphys_workbench_orchestrate`，遵守首节单通道约定）；不同差分对蛇形区须错开节点（`avoid_nodes_mm`），并与邻近器件及铺铜留足共面回流地净距（`SI_RETURN_GROUND_CROWDING`）。
    - **柔性地孔、焊盘间打孔与渐变泪滴过渡**：普通参考地缝合过孔属于非固定约束（`relocate_gnd_vias=true`），阻挡布线通道时自动移让或删重；DRC 合规前提下允许焊盘间或器件中心打孔（`allow_via_between_pads=true`）。严禁在信号通孔间穿极细电源支路线（`SI_PWR_THIN_FEED`），应就近打孔换层走宽铜；电源轨或过孔接小尺寸 SMD 焊盘时须用铺铜或渐变泪滴线扇（`add_teardrop_pour`）过渡，严禁粗线直连小焊盘悬出（`SI_PAD_BLOAT_WITHOUT_TAPER`）。
 5. **供电电热、回流、PDN 与可制造性核查**：SI 与几何清障后，再开展整轨压降、电热温升、地回流转移阻抗、PDN 去耦频域分析及焊盘/DFM 制造性核查。
 6. **保存后镜像同步与签核闭环**：每次 EDA 实际保存布局、布线、重铺铜或规则变更后，执行 `eprjphys_workbench_mirror` 同步最新快照，交付前结合宿主原生 DRC 与 `eprjphys_gate_verdict` / `eprjphys_workbench_savepoint` 完成综合签核复验，确认无阻断退步。试算候选不归档，只读审查不触发提交。

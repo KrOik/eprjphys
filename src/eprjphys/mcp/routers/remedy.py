@@ -235,7 +235,10 @@ def handle_remedy_outcome(
 @router.tool(
     "meander",
     title="Plan Length-Matching Meander Trombones",
-    description="Plan residual length matching on existing tracks before workbench_equalize. Use arc style for differential pairs.",
+    description=(
+        "Plan residual length matching on existing tracks before workbench_equalize. "
+        "Use arc style for differential pairs."
+    ),
     request_model=RemedyMeanderRequest,
     response_model=RemedyMeanderResponse,
     lane="normal",
@@ -250,10 +253,14 @@ def handle_remedy_meander(
 
 @router.tool(
     "anchors",
-    title="Plan Constrained Anchor-Span Routes",
+    title="Plan Controlled Routes for Panel or Gateway",
     description=(
-        "Required before differential routing. Plan constrained anchor-to-anchor trunk/branch routes, interval meanders, and optional "
-        "Specctra DSN isolation."
+        "Plan differential routes and interval meanders in one bounded search. Specify endpoints "
+        "and target impedance, omit unfixed width/gap. Do not sweep parameters externally. "
+        "Use REF.P,REF.N for explicit pins. On blocked inspect search.stop_reason and "
+        "search.recommendations. Choose one authorized writer. For Gateway-only use "
+        "writer=gateway and forward ready_for_gateway execution.actions exactly once to eda_pcb. "
+        "Otherwise use ready_for_panel patch_refs with orchestrate. Never mix or auto-fallback."
     ),
     request_model=RemedyAnchorsRequest,
     response_model=RemedyAnchorsResponse,
@@ -264,7 +271,9 @@ def handle_remedy_anchors(
     req: RemedyAnchorsRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
-    return run_remedy_anchors(req.model_dump(exclude_none=True), runtime=runtime)
+    return run_remedy_anchors(
+        req.model_dump(exclude_none=True, exclude_unset=True), runtime=runtime
+    )
 
 
 __all__ = ["router"]

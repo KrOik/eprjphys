@@ -606,6 +606,14 @@ def _resolve_patch_handles(
         try:
             rec = handles.resolve(ref, expected_prefix="p")
         except HandleStoreError as exc:
+            if exc.details.get("reason") == "route_dispatched":
+                raise McpToolError(
+                    "This routing batch was already dispatched. Do not replay it.",
+                    error_code=exc.code,
+                    recovery_hints=["Read back the target PCB and verify the actual copper first."],
+                    retry_safe=False,
+                    details={"handle": exc.handle, **exc.details},
+                ) from exc
             raise McpToolError(
                 exc.message,
                 error_code=exc.code,
@@ -709,7 +717,7 @@ def _layer_name_to_id(layer: Any) -> int | None:
         return None
     if isinstance(layer, (int, float)) and not isinstance(layer, bool):
         return int(layer)
-    low = str(layer).strip().lower()
+    low = re.sub(r"\s+", "", str(layer).lower())
     if not low:
         return None
     if low.isdigit():
@@ -729,7 +737,7 @@ def _layer_name_to_id(layer: Any) -> int | None:
         "b.silkscreen",
     }:
         return 4
-    match = re.search(r"inner\s*_?(\d+)", low)
+    match = re.search(r"inner(?:_?layer)?_?(\d+)", low)
     if match:
         return 14 + int(match.group(1))
     return None
@@ -1246,6 +1254,8 @@ def run_workbench_equalize(
     if has_patch_refs:
         assert isinstance(raw_patch_refs, Sequence)
         patch_dicts, inferred_bp = _resolve_patch_handles(runtime, raw_patch_refs)
+        if any(p.get("_route_batch") or p.get("kind") == "route_anchor_span" for p in patch_dicts):
+            return {"ok": False, "status": "blocked", "error": "Use orchestrate for route batches."}
         if not board_path and inferred_bp:
             board_path = inferred_bp
         if board_path and Path(board_path).is_file():
@@ -1372,242 +1382,6 @@ def run_workbench_equalize(
     return result
 
 
-def _build_anchor_route_config(
-    args: Mapping[str, Any],
-    *,
-    extra_keepouts_mm: Sequence[Any] = (),
-) -> Any:
-    from eprjphys.patching import anchor_router as ar
-
-    payload = {k: v for k, v in args.items() if v is not None}
-    if extra_keepouts_mm:
-        existing = list(payload.get("extra_keepouts_mm") or ())
-        payload["extra_keepouts_mm"] = existing + [list(k) for k in extra_keepouts_mm]
-    if hasattr(ar, "anchor_route_config_from_dict"):
-        return ar.anchor_route_config_from_dict(payload)
-
-    anchor_fields = set(inspect.signature(ar.AnchorNode).parameters)
-    constraint_fields = set(inspect.signature(ar.SpanConstraint).parameters)
-    span_fields = set(inspect.signature(ar.SpanSpec).parameters)
-    cfg_fields = set(inspect.signature(ar.AnchorRouteConfig).parameters)
-
-    anchors = tuple(
-        ar.AnchorNode(**{k: v for k, v in a.items() if k in anchor_fields and v is not None})
-        for a in (payload.get("anchors") or ())
-        if isinstance(a, dict)
-    )
-    spans = []
-    for sp in payload.get("spans") or ():
-        if not isinstance(sp, dict):
-            continue
-        sp_copy = {k: v for k, v in sp.items() if v is not None}
-        raw_c = sp_copy.get("constraints")
-        if isinstance(raw_c, dict):
-            sp_copy["constraints"] = ar.SpanConstraint(
-                **{k: v for k, v in raw_c.items() if k in constraint_fields and v is not None}
-            )
-        if "via_anchors" in sp_copy and isinstance(sp_copy["via_anchors"], list):
-            sp_copy["via_anchors"] = tuple(str(v) for v in sp_copy["via_anchors"])
-        if "nets" in sp_copy and isinstance(sp_copy["nets"], list):
-            sp_copy["nets"] = tuple(str(v) for v in sp_copy["nets"])
-        spans.append(ar.SpanSpec(**{k: v for k, v in sp_copy.items() if k in span_fields}))
-
-    cfg_kwargs: dict[str, Any] = {
-        "anchors": anchors,
-        "spans": tuple(spans),
-        "pair": payload.get("pair"),
-        "nets": tuple(str(n) for n in (payload.get("nets") or ())),
-        "match_scope": payload.get("match_scope") or "path_cumulative",
-        "style": payload.get("style") or "arc",
-        "spacing_ratio": (
-            float(payload["spacing_ratio"]) if payload.get("spacing_ratio") is not None else 3.5
-        ),
-        "min_amplitude_mm": (
-            float(payload["min_amplitude_mm"])
-            if payload.get("min_amplitude_mm") is not None
-            else 0.127
-        ),
-        "acceptable_tolerance_mm": (
-            float(payload["acceptable_tolerance_mm"])
-            if payload.get("acceptable_tolerance_mm") is not None
-            else 0.254
-        ),
-        "relocate_gnd_vias": (
-            bool(payload["relocate_gnd_vias"])
-            if payload.get("relocate_gnd_vias") is not None
-            else True
-        ),
-        "allow_via_between_pads": (
-            bool(payload["allow_via_between_pads"])
-            if payload.get("allow_via_between_pads") is not None
-            else True
-        ),
-        "avoid_nodes_mm": tuple(
-            (float(n[0]), float(n[1]), float(n[2])) for n in (payload.get("avoid_nodes_mm") or ())
-        ),
-        "include_esd_crystal_fixes": bool(payload.get("include_esd_crystal_fixes", False)),
-        "extra_keepouts_mm": tuple(
-            (float(k[0]), float(k[1]), float(k[2]))
-            for k in (payload.get("extra_keepouts_mm") or ())
-        ),
-    }
-    return ar.AnchorRouteConfig(**{k: v for k, v in cfg_kwargs.items() if k in cfg_fields})
-
-
-def _collect_locked_copper_from_patches(
-    patch_dicts: Sequence[Mapping[str, Any]],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
-    locked_tracks: list[dict[str, Any]] = []
-    locked_vias: list[dict[str, Any]] = []
-    routed_nets: set[str] = set()
-    for p in patch_dicts or ():
-        if not isinstance(p, Mapping):
-            continue
-        if str(p.get("kind") or "").strip().lower() != "route_anchor_span":
-            continue
-        params = p.get("params") if isinstance(p.get("params"), dict) else {}
-        raw_lock = p.get("lock") if "lock" in p else params.get("lock")
-        if raw_lock is False:
-            continue
-        for tr in p.get("tracks_mm") or params.get("tracks_mm") or ():
-            if isinstance(tr, dict):
-                locked_tracks.append(dict(tr))
-                if tr.get("net"):
-                    routed_nets.add(str(tr["net"]))
-        for via in p.get("vias_mm") or params.get("vias_mm") or ():
-            if isinstance(via, dict):
-                locked_vias.append(dict(via))
-                if via.get("net"):
-                    routed_nets.add(str(via["net"]))
-    return locked_tracks, locked_vias, sorted(routed_nets)
-
-
-def _plan_anchor_routes_with_optional_dsn(
-    board: Any,
-    args: Mapping[str, Any],
-    *,
-    extra_keepouts_mm: Sequence[Any] = (),
-) -> tuple[Any, dict[str, Any]]:
-    from eprjphys.patching import anchor_router as ar
-
-    cfg = _build_anchor_route_config(args, extra_keepouts_mm=extra_keepouts_mm)
-    plan = ar.plan_anchor_routes(board, cfg)
-    out = dict(plan.to_compact_dict()) if hasattr(plan, "to_compact_dict") else dict(plan)
-    out.pop("gateway_ops", None)
-
-    patches = list(out.get("patches", []))
-    dsn_in = args.get("dsn_input_path")
-    dsn_out = args.get("dsn_output_path")
-    ses_in = args.get("ses_input_path")
-    run_fr = bool(args.get("run_freerouting", False))
-
-    if dsn_in or ses_in or run_fr:
-        from eprjphys.patching import dsn_orchestrator as dsn_mod
-
-        dsn_summary: dict[str, Any] = {}
-        split_net_map = None
-        virtual_pad_ids: tuple[Any, ...] = ()
-        compiled_dsn_path: Path | None = None
-
-        if dsn_in:
-            dsn_path = Path(dsn_in)
-            if not dsn_path.is_file():
-                raise McpToolError(
-                    f"DSN input file not found: {dsn_path}",
-                    error_code="FILE_NOT_FOUND",
-                )
-            dsn_text = dsn_path.read_text(encoding="utf-8", errors="replace")
-            locked_tracks, locked_vias, routed_nets = _collect_locked_copper_from_patches(patches)
-            esd_mm, _ = _extract_esd_pin_pairs_payload(board)
-            exclude_nets = sorted(
-                set(routed_nets) | {item["net"] for item in esd_mm if item.get("net")}
-            )
-            virtual_anchors = [
-                a
-                for a in (args.get("anchors") or ())
-                if isinstance(a, dict) and a.get("kind") in {"junction", "portal"}
-            ]
-            split_spans = [
-                s
-                for s in (args.get("spans") or ())
-                if isinstance(s, dict) and not s.get("pair")
-            ]
-            compile_sig = set(inspect.signature(dsn_mod.compile_controlled_dsn).parameters)
-            compile_kwargs = {
-                "locked_tracks": locked_tracks,
-                "locked_vias": locked_vias,
-                "exclude_nets": exclude_nets,
-                "virtual_anchors": virtual_anchors,
-                "split_spans": split_spans,
-                "exclude_gnd": True,
-            }
-            compiled = dsn_mod.compile_controlled_dsn(
-                dsn_text,
-                **{k: v for k, v in compile_kwargs.items() if k in compile_sig},
-            )
-            split_net_map = getattr(compiled, "split_net_map", None)
-            virtual_pad_ids = tuple(getattr(compiled, "virtual_pad_ids", ()) or ())
-            compiled_text = getattr(compiled, "dsn_text", None) or getattr(compiled, "text", "")
-            if dsn_out:
-                out_path = Path(dsn_out)
-                out_path.parent.mkdir(parents=True, exist_ok=True)
-                out_path.write_text(compiled_text, encoding="utf-8")
-                compiled_dsn_path = out_path
-            dsn_summary["compiled"] = True
-            dsn_summary["excluded_nets"] = exclude_nets
-            dsn_summary["locked_track_count"] = len(locked_tracks)
-            dsn_summary["locked_via_count"] = len(locked_vias)
-            if compiled_dsn_path is not None:
-                dsn_summary["dsn_output_path"] = str(compiled_dsn_path)
-
-        effective_ses_path = Path(ses_in) if ses_in else None
-        if run_fr:
-            target_dsn = compiled_dsn_path or (Path(dsn_in) if dsn_in else None)
-            if target_dsn is None or not target_dsn.is_file():
-                raise McpToolError(
-                    "`run_freerouting` requires `dsn_input_path` (or `dsn_output_path`).",
-                    error_code="INVALID_ARGUMENT",
-                )
-            target_ses = effective_ses_path or target_dsn.with_suffix(".ses")
-            fr_res = dsn_mod.run_freerouting_cli(target_dsn, target_ses)
-            dsn_summary["freerouting"] = (
-                fr_res.to_compact_dict()
-                if hasattr(fr_res, "to_compact_dict")
-                else {
-                    "ok": bool(getattr(fr_res, "ok", False)),
-                    "ses_path": str(getattr(fr_res, "ses_path", target_ses)),
-                    "error": getattr(fr_res, "error", None),
-                }
-            )
-            if getattr(fr_res, "ok", False) and Path(target_ses).is_file():
-                effective_ses_path = Path(target_ses)
-
-        if effective_ses_path is not None and effective_ses_path.is_file():
-            ses_text = effective_ses_path.read_text(encoding="utf-8", errors="replace")
-            parse_sig = set(inspect.signature(dsn_mod.parse_ses_to_patches).parameters)
-            parse_kwargs = {
-                "split_net_map": split_net_map,
-                "virtual_pad_ids": virtual_pad_ids,
-                "lock": False,
-            }
-            ses_res = dsn_mod.parse_ses_to_patches(
-                ses_text,
-                **{k: v for k, v in parse_kwargs.items() if k in parse_sig},
-            )
-            ses_patches = [
-                p.to_compact_dict() if hasattr(p, "to_compact_dict") else dict(p)
-                for p in (getattr(ses_res, "patches", ()) or ())
-            ]
-            patches.extend(ses_patches)
-            dsn_summary["ses_imported"] = True
-            dsn_summary["ses_patch_count"] = len(ses_patches)
-
-        out["patches"] = patches
-        out["dsn_orchestration"] = dsn_summary
-
-    return plan, out
-
-
 def _infer_nets_from_patches(patch_dicts: Sequence[Mapping[str, Any]]) -> list[str]:
     nets: set[str] = set()
     for p in patch_dicts or ():
@@ -1629,8 +1403,13 @@ def run_workbench_orchestrate(
     args: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Atomically apply locked anchor-span routes and interval meanders in live JLC EDA."""
-    from eprjphys.pipeline import load_board_cached
+    from eprjphys.services.remedy_service import _plan_anchor_routes_with_optional_dsn
+    from eprjphys.services.route_dispatch import panel_batch_error, route_source, snapshot_digest
 
+    if args.get("writer", "panel") != "panel" or args.get("patch_refs") == []:
+        return {"ok": False, "status": "blocked", "error": "Missing a panel routing plan."}
+    preview_request = None
+    preview_digest = None
     bridge = _require_bridge(runtime, action="orchestrate")
     peer, _, _ = bridge.lease_manager.resolve_target(
         target_client_id=args.get("target_client_id"),
@@ -1667,18 +1446,44 @@ def run_workbench_orchestrate(
         patch_dicts, inferred_bp = _resolve_patch_handles(runtime, raw_patch_refs)
         if not board_path and inferred_bp:
             board_path = inferred_bp
-        if board_path and Path(board_path).is_file():
-            board = load_board_cached(Path(board_path))
+        selected = dict(args)
+        selected.setdefault("target_document_uuid", getattr(peer, "document_uuid", None))
+        selected.setdefault("target_client_id", getattr(peer, "client_id", None))
+        error = panel_batch_error(patch_dicts, selected, board_path)
+        if error:
+            return {"ok": False, "status": "blocked", "error": error}
+        if patch_dicts:
+            tag = patch_dicts[0].get("_route_batch") or {}
+            preview_request = tag.get("request")
+            preview_digest = tag.get("digest")
+        for patch in patch_dicts:
+            patch.pop("_route_batch", None)
+        if board_path and Path(board_path).exists():
+            board, _ = route_source(Path(board_path), (preview_request or {}).get("pcb_index"))
         nets_in_patches = _infer_nets_from_patches(patch_dicts)
-        if args.get("pair") and len(nets_in_patches) == 2:
-            diff_pairs = [
-                {
-                    "name": str(args["pair"]),
-                    "positive_net": nets_in_patches[0],
-                    "negative_net": nets_in_patches[1],
-                }
+        # Sorted net names put USB_N before USB_P. Preserve the planner's polarity.
+        by_pair = {}
+        for patch in patch_dicts:
+            meta = (patch.get("params") or {}).get("diff_pair")
+            if isinstance(meta, dict) and meta.get("pair"):
+                by_pair[meta["pair"]] = meta
+        if by_pair:
+            diff_pairs = list(by_pair.values())
+        elif args.get("pair") and len(nets_in_patches) == 2:
+            from eprjphys.solvers.impedance import detect_differential_pairs
+
+            detected = detect_differential_pairs(nets_in_patches)
+            if detected:
+                _, positive, negative = detected[0]
+                diff_pairs = [
+                    {"name": str(args["pair"]), "positive_net": positive, "negative_net": negative}
+                ]
+        if len(by_pair) > 1:
+            equal_groups = [
+                {"name": pair["pair"], "nets": [pair["pos_net"], pair["neg_net"]]}
+                for pair in diff_pairs
             ]
-        if len(nets_in_patches) >= 2:
+        elif len(nets_in_patches) >= 2:
             equal_groups = [
                 {
                     "name": str(args.get("pair") or "EPRJPHYS_ORCH"),
@@ -1692,12 +1497,15 @@ def run_workbench_orchestrate(
                 target_client_id=args.get("target_client_id"),
                 target_document_uuid=args.get("target_document_uuid"),
             )
-        board = load_board_cached(Path(board_path))
+        board, document = route_source(Path(board_path))
+        target_doc = args.get("target_document_uuid") or getattr(peer, "document_uuid", None)
+        if document and target_doc and document != target_doc:
+            return {"ok": False, "status": "blocked", "error": "Wrong target PCB."}
         plan, plan_dict = _plan_anchor_routes_with_optional_dsn(board, args)
         diff_pairs = list(getattr(plan, "diff_pairs", ()) or ())
         equal_groups = list(getattr(plan, "equal_groups", ()) or ())
         patch_dicts = list(plan_dict.get("patches", []))
-        if getattr(plan, "status", None) == "blocked" and not patch_dicts:
+        if not patch_dicts or plan_dict.get("status") != "planned":
             return {
                 "ok": False,
                 "status": "blocked",
@@ -1727,11 +1535,24 @@ def run_workbench_orchestrate(
             "esd_pin_pairs_mm": esd_pin_pairs_mm,
             "esd_pin_pairs_mil": esd_pin_pairs_mil,
         }
+        if preview_digest and (
+            not board_path or snapshot_digest(Path(board_path)) != preview_digest
+        ):
+            return {"ok": False, "status": "blocked", "error": "Source changed. Refresh the PCB."}
+        if attempt == 0 and preview_request is not None:
+            # Consume the first handle under the store lock before contacting the host.
+            # A timeout may follow a successful write. Never replay that batch.
+            handles = resolve_runtime_handles(runtime)
+            if not handles.invalidate(str(raw_patch_refs[0]).strip(), reason="route_dispatched"):
+                return {"ok": False, "status": "blocked", "error": "Route already dispatched."}
+            for ref in raw_patch_refs[1:]:
+                handles.invalidate(str(ref).strip(), reason="route_dispatched")
         reply = dict(bridge.panel_mailbox.ask(peer, "orchestrate", ask_args))
         if not reply.get("ok"):
             break
         if (
             reply.get("rolledBack")
+            and not reply.get("committed")
             and reply.get("newErrorSamples")
             and attempt < max_retries
             and board_path
@@ -1739,8 +1560,8 @@ def run_workbench_orchestrate(
             new_keepouts = _extract_conflict_keepouts_mm(reply.get("newErrorSamples"))
             if new_keepouts:
                 extra_keepouts.extend(new_keepouts)
-                board = load_board_cached(Path(board_path))
-                retry_args = dict(clean_args)
+                retry_args = dict(preview_request or clean_args)
+                board, _ = route_source(Path(board_path), retry_args.get("pcb_index"))
                 retry_args.pop("patch_refs", None)
                 if not retry_args.get("pair") and not retry_args.get("nets") and patch_dicts:
                     retry_nets = _infer_nets_from_patches(patch_dicts)
@@ -1751,7 +1572,13 @@ def run_workbench_orchestrate(
                     retry_args,
                     extra_keepouts_mm=extra_keepouts,
                 )
-                if plan_dict.get("patches"):
+                if (
+                    plan_dict.get("patches")
+                    and plan_dict.get("status") == "planned"
+                    and plan_dict.get("rule_check_passed", True)
+                ):
+                    diff_pairs = list(getattr(plan, "diff_pairs", ()) or ())
+                    equal_groups = list(getattr(plan, "equal_groups", ()) or ())
                     patch_dicts = list(plan_dict.get("patches", []))
                     continue
         break

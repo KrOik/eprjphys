@@ -2353,15 +2353,15 @@ def _build_diff_check(
 
     # Sample the shorter net against its partner (fraction of shorter net that is coupled).
     short, other = (pos, neg) if pos.total_length_mm <= neg.total_length_mm else (neg, pos)
-    partner_by_layer: dict[str, tuple[STRtree, list[float]]] = {}
+    partner_by_layer: dict[str, tuple[STRtree, list[TraceSegment]]] = {}
     for ly in sorted(set(other.layer_lengths)):
         lines: list[LineString] = []
-        widths: list[float] = []
+        partners = []
         for seg in other.segments:
             if seg.layer == ly:
                 lines.append(LineString([seg.start_mm, seg.end_mm]))
-                widths.append(seg.width_mm)
-        partner_by_layer[ly] = (STRtree(lines), widths)
+                partners.append(seg)
+        partner_by_layer[ly] = (STRtree(lines), partners)
 
     total_w = 0.0
     coupled_w = 0.0
@@ -2388,16 +2388,28 @@ def _build_diff_check(
         if partner is not None:
             tree = partner[0]
             pts = [Point(x, y) for x, y, _ in samples]
-            idx_arr, dist_arr = tree.query_nearest(
-                pts, max_distance=window, return_distance=True, all_matches=False
-            )
-            for (s_i, t_i), dist in zip(idx_arr.T.tolist(), dist_arr.tolist(), strict=True):
-                if s_i not in nearest_idx or dist < nearest_idx[s_i][1]:
-                    nearest_idx[s_i] = (int(t_i), float(dist))
+            # A crossing or a close endpoint is not a coupled transmission line.
+            # Use the same parallelism threshold as diff_geometry_rules and require
+            # the sample to project onto the partner's actual segment.
+            dx = seg.end_mm[0] - seg.start_mm[0]
+            dy = seg.end_mm[1] - seg.start_mm[1]
+            for s_i, t_i in tree.query(pts, predicate="dwithin", distance=window).T.tolist():
+                candidate = partner[1][t_i]
+                x0, y0 = candidate.start_mm
+                vx, vy = candidate.end_mm[0] - x0, candidate.end_mm[1] - y0
+                run = math.hypot(vx, vy)
+                if not run or abs(dx * vx + dy * vy) < 0.96 * length * run:
+                    continue
+                x, y, _ = samples[s_i]
+                if not 0 <= (x - x0) * vx + (y - y0) * vy <= run * run:
+                    continue
+                dist = abs((x - x0) * vy - (y - y0) * vx) / run
+                if s_i not in nearest_idx or (dist, t_i) < nearest_idx[s_i][::-1]:
+                    nearest_idx[s_i] = (t_i, dist)
             if ctx.solver != "formula":
                 for s_i in nearest_idx:
                     t_i, center_dist = nearest_idx[s_i]
-                    w_partner = partner[1][t_i]
+                    w_partner = partner[1][t_i].width_mm
                     w_avg = 0.5 * (seg.width_mm + w_partner)
                     gap = max(center_dist - w_avg, 0.0)
                     if gap > 0:
@@ -2419,7 +2431,7 @@ def _build_diff_check(
             hit = nearest_idx.get(s_i)
             if hit is not None and partner is not None:
                 t_i, center_dist = hit
-                w_partner = partner[1][t_i]
+                w_partner = partner[1][t_i].width_mm
                 w_avg = 0.5 * (seg.width_mm + w_partner)
                 gap = max(center_dist - w_avg, 0.0)
                 z_even, z_odd, z_diff, _ = seg_geom.coupled(w_avg, gap)
@@ -2467,6 +2479,10 @@ def _build_diff_check(
     skew_bad = delay_skew > max_skew_ps
     coupling_bad = coupled_ratio < min_coupled_ratio
     notes: list[str] = []
+    pad_counts = {net: sum(p.net == net for p in ctx.board.pads) for net in (pos.net, neg.net)}
+    multi_endpoint = any(n > 2 for n in pad_counts.values())
+    if multi_endpoint:
+        notes.append("多焊盘网络。总铜长差无法判断各端点的偏斜，请按源端到每个负载分别测量。")
     if dev_bad:
         notes.append(
             f"差分阻抗 {z_diff_m:.1f} Ω，比目标 {target:.0f} Ω 偏{'高' if deviation > 0 else '低'} "
@@ -2531,6 +2547,9 @@ def _build_diff_check(
             width_range_mm=[min(s.width_mm for s in (*pos.segments, *neg.segments)),
                             max(s.width_mm for s in (*pos.segments, *neg.segments))],
             scope="shorter_leg_samples", solver=ctx.solver,
+            skew_scope="total_net_copper", pad_counts=pad_counts,
+            endpoint_review_required=multi_endpoint,
+            uncoupled_mm=round(max(0.0, total_w - coupled_w), 4),
         ),
         fix_suggestion="；".join(dfixes),
     )

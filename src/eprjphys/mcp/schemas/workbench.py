@@ -284,6 +284,9 @@ class WorkbenchSavepointRequest(McpRequestModel):
 class WorkbenchSavepointResponse(McpOutputModel):
     """Structured output for `eprjphys_workbench_savepoint`."""
 
+    release_review: dict[str, Any] | None = Field(
+        default=None, description="Check automated release evidence gaps separately from CI passed."
+    )
     ok: bool = True
     passed: bool | None = None
     created: bool | None = None
@@ -313,8 +316,15 @@ class SpanConstraintSpec(McpRequestModel):
     """Per-span impedance and geometry constraints."""
 
     target_impedance_ohm: float | None = Field(default=None, gt=0.0)
-    width_mm: float | None = Field(default=None, gt=0.0)
-    gap_mm: float | None = Field(default=None, gt=0.0)
+    width_mm: float | None = Field(
+        default=None, gt=0.0, description="Fixed width. Omit for automatic search."
+    )
+    gap_mm: float | None = Field(
+        default=None, gt=0.0, description="Fixed P/N edge spacing. Omit for automatic search."
+    )
+    coplanar_gap_mm: float | None = Field(
+        default=None, gt=0.0, description="Assumed lateral ground spacing for CPWG estimation only."
+    )
     clearance_mm: float | None = Field(default=None, gt=0.0)
     corner_style: CornerStyle | None = None
     tune_allowed: bool | None = None
@@ -327,8 +337,13 @@ class SpanSpecModel(McpRequestModel):
 
     span_id: str = Field(min_length=1)
     role: SpanRole | None = None
-    start_endpoint: str = Field(min_length=1)
-    end_endpoint: str = Field(min_length=1)
+    start_endpoint: str = Field(
+        min_length=1,
+        description="Anchor ID, REF, or pair REF.P,REF.N (e.g. USBC1.B6,USBC1.B7).",
+    )
+    end_endpoint: str = Field(
+        min_length=1, description="Anchor ID, component REF, or explicit pair REF.P,REF.N."
+    )
     via_anchors: list[str] | None = None
     pair: str | None = Field(default=None, min_length=1)
     nets: list[str] | None = None
@@ -373,6 +388,18 @@ class WorkbenchOrchestrateRequest(TargetRoutingMixin):
     board_path: str | None = Field(default=None, min_length=1)
     board_ref: str | None = Field(default=None, min_length=1)
     project_uuid: str | None = Field(default=None, min_length=1)
+    search_budget: int = Field(
+        default=8,
+        ge=1,
+        le=24,
+        description="Maximum internal candidate previews per plan. Do not loop externally.",
+    )
+    impedance_tolerance_pct: float = Field(
+        default=10.0,
+        gt=0,
+        lt=100,
+        description="Maximum differential impedance deviation from target, percent.",
+    )
     anchors: list[AnchorNodeSpec] | None = None
     spans: list[SpanSpecModel] | None = None
     pair: str | None = Field(default=None, min_length=1)

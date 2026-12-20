@@ -18,6 +18,7 @@ import copy
 import dataclasses
 import heapq
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -33,7 +34,7 @@ from eprjphys.patching.corridor import Feature, Scene, _on_layer, _region
 from eprjphys.patching.meander_planner import (
     MeanderConfig,
     plan_esd_and_crystal_fixes,
-    plan_meander,
+    plan_multi_pair_meanders,
 )
 from eprjphys.patching.models import AdditivePatch, PatchKind
 from eprjphys.patching.virtual_apply import (
@@ -49,13 +50,14 @@ from eprjphys.solvers.diff_geometry_rules import (
 from eprjphys.solvers.impedance import (
     _resolve_layer_transmission_geometry,
     detect_differential_pairs,
-    edge_coupled_diff_impedance,
     infer_target_diff_impedance_ohm,
     microstrip_z0_ohm,
+    solve_width_for_impedance,
     stripline_z0_ohm,
     suggest_diff_width_mm,
     suggest_se_width_mm,
 )
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 
 AnchorKind = Literal["portal", "junction", "via_pair"]
 SpanRole = Literal["trunk", "branch", "fanout"]
@@ -125,6 +127,7 @@ class SpanConstraint:
     tune_allowed: bool = True
     lock: bool = True
     profile: str | None = None
+    coplanar_gap_mm: float | None = None
 
     def to_compact_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -140,6 +143,8 @@ class SpanConstraint:
             out["gap_mm"] = _r4(self.gap_mm)
         if self.clearance_mm is not None:
             out["clearance_mm"] = _r4(self.clearance_mm)
+        if self.coplanar_gap_mm is not None:
+            out["coplanar_gap_mm"] = self.coplanar_gap_mm
         if self.profile:
             out["profile"] = self.profile
         return out
@@ -177,6 +182,18 @@ class AnchorRouteConfig:
     avoid_nodes_mm: tuple[tuple[float, float, float], ...] = ()
     include_esd_crystal_fixes: bool = False
     extra_keepouts_mm: tuple[tuple[float, float, float], ...] = ()
+    search_budget: int = 8
+    impedance_tolerance_pct: float = 10.0
+
+    def __post_init__(self) -> None:
+        if type(self.search_budget) is not int or not 1 <= self.search_budget <= 24:
+            raise ValueError("search_budget must be an integer in [1, 24]")
+        if not 0 < self.impedance_tolerance_pct < 100:
+            raise ValueError("impedance_tolerance_pct must be between 0 and 100")
+        if len({s.span_id for s in self.spans}) != len(self.spans):
+            raise ValueError("Duplicate span_id")
+        if len({a.node_id for a in self.anchors}) != len(self.anchors):
+            raise ValueError("Duplicate node_id")
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,6 +239,7 @@ class SpanReport:
     tune_allowed: bool = True
     lock: bool = True
     polarity_crossover: bool = False
+    differential: bool = False
     esd_split_refdes: tuple[str, ...] = ()
     vias_added: int = 0
     warnings: tuple[str, ...] = ()
@@ -279,6 +297,8 @@ class AnchorRoutePlan:
     warnings: tuple[str, ...] = ()
     blocked_reason: str | None = None
 
+    search: dict[str, Any] | None = None
+
     def to_compact_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
             "status": self.status,
@@ -286,6 +306,8 @@ class AnchorRoutePlan:
             "spans": [s.to_compact_dict() for s in self.spans],
             "rule_check_passed": self.rule_check_passed,
         }
+        if self.search is not None:
+            out["search"] = self.search
         if self.patches:
             out["patches"] = [p.to_compact_dict() for p in self.patches]
         if self.bottleneck_gradients:
@@ -384,6 +406,9 @@ def anchor_route_config_from_dict(data: Mapping[str, Any]) -> AnchorRouteConfig:
                         if raw_c.get("target_impedance_ohm") is not None
                         else None
                     ),
+                    coplanar_gap_mm=float(raw_c["coplanar_gap_mm"])
+                    if raw_c.get("coplanar_gap_mm") is not None
+                    else None,
                     width_mm=(
                         float(raw_c["width_mm"]) if raw_c.get("width_mm") is not None else None
                     ),
@@ -419,6 +444,8 @@ def anchor_route_config_from_dict(data: Mapping[str, Any]) -> AnchorRouteConfig:
     match_scope: MatchScope = "per_span" if scope_raw == "per_span" else "path_cumulative"
 
     return AnchorRouteConfig(
+        search_budget=data.get("search_budget", 8),
+        impedance_tolerance_pct=float(data.get("impedance_tolerance_pct", 10)),
         anchors=tuple(anchors),
         spans=tuple(spans),
         pair=str(data["pair"]).strip() if data.get("pair") else None,
@@ -467,27 +494,23 @@ def _compute_se_impedance(geom: Any, width_mm: float) -> float | None:
         return None
 
 
-def _compute_diff_impedance(geom: Any, width_mm: float, gap_mm: float) -> float | None:
+def _compute_diff_impedance(
+    geom: Any, width_mm: float, gap_mm: float, coplanar_gap_mm: float | None = None
+) -> float | None:
     try:
-        zdiff, _, _, _ = edge_coupled_diff_impedance(
-            width_mm,
-            gap_mm,
-            geom.h_mm,
-            geom.t_mm,
-            geom.er,
-            topology=geom.topology,
-            b_mm=geom.b_mm,
-            h1_mm=geom.h1_mm,
-            include_soldermask=geom.include_soldermask,
-            soldermask_er=geom.soldermask_er,
-            c1_mm=geom.soldermask_c1_mm,
-            c2_mm=geom.soldermask_c2_mm,
-            c3_mm=geom.soldermask_c3_mm,
-            etch_factor=geom.etch_factor,
-        )
+        # coupled() returns even, odd, differential, effective permittivity.
+        zdiff = geom.coupled(width_mm, gap_mm, coplanar_gap_mm=coplanar_gap_mm)[2]
         return float(zdiff) if math.isfinite(zdiff) else None
     except ValueError:
         return None
+
+
+def _solve_diff_width(geom: Any, target: float, gap: float, coplanar: float | None) -> float | None:
+    if coplanar is None:
+        return suggest_diff_width_mm(geom, target, gap)
+    return solve_width_for_impedance(
+        lambda w: geom.coupled(w, gap, coplanar_gap_mm=coplanar)[2], target
+    )
 
 
 def resolve_span_geometry(
@@ -517,6 +540,10 @@ def resolve_span_geometry(
         pos_net = nets[0] if len(nets) >= 1 else ""
         neg_net = nets[1] if len(nets) >= 2 else ""
         target_z = constraints.target_impedance_ohm
+        if target_z is None:
+            cls = board.net_class(pos_net) or board.net_class(neg_net)
+            if cls is not None:
+                target_z = cls.target_zdiff_ohm
         if target_z is None and profile is not None and profile.target_zdiff_ohm is not None:
             target_z = float(profile.target_zdiff_ohm)
         if target_z is None:
@@ -531,12 +558,14 @@ def resolve_span_geometry(
         if constraints.width_mm is not None and constraints.width_mm > 0.0:
             width_mm = float(constraints.width_mm)
         else:
-            solved = suggest_diff_width_mm(geom, target_z, gap_mm)
+            solved = _solve_diff_width(geom, target_z, gap_mm, constraints.coplanar_gap_mm)
             if solved is None and constraints.gap_mm is None:
                 for trial_gap in (0.127, 0.15, 0.20, 0.25, 0.30):
                     if trial_gap < min_clr - 1e-6:
                         continue
-                    trial_w = suggest_diff_width_mm(geom, target_z, trial_gap)
+                    trial_w = _solve_diff_width(
+                        geom, target_z, trial_gap, constraints.coplanar_gap_mm
+                    )
                     if trial_w is not None and trial_w >= min_w:
                         solved = trial_w
                         gap_mm = trial_gap
@@ -544,7 +573,8 @@ def resolve_span_geometry(
             width_mm = (
                 max(min_w, min(1.5, float(solved))) if solved is not None else max(min_w, 0.20)
             )
-        computed_z = _compute_diff_impedance(geom, width_mm, gap_mm)
+        width_mm, gap_mm = round(width_mm, 4), round(gap_mm, 4)
+        computed_z = _compute_diff_impedance(geom, width_mm, gap_mm, constraints.coplanar_gap_mm)
         return round(width_mm, 4), round(gap_mm, 4), target_z, computed_z
 
     # Single-ended / multi-bit bus
@@ -630,6 +660,37 @@ def _select_esd_pad(
     return pad_a if da <= db else pad_b
 
 
+def _explicit_pair_pads(board: BoardGeometry, endpoint: str) -> tuple[Pad, Pad] | None:
+    """Canonical endpoint U1.A6,U1.A7. Resolve polarity from the two actual nets."""
+    match = re.fullmatch(r"([^\s.,/|:]+)[.:]([^\s.,/|]+)\s*[,/|]\s*(?:\1\.)?([^\s.,/|]+)", endpoint)
+    if not match:
+        return None
+    ref, first, second = match.groups()
+    a = _find_pad_for_pin(board, ref, first)
+    b = _find_pad_for_pin(board, ref, second)
+    if a is None or b is None or a is b or a.net == b.net:
+        return None
+    if a.layer != b.layer and all(
+        p.layer and p.layer.lower() not in ("*", "all", "multilayer") for p in (a, b)
+    ):
+        return None
+    return a, b
+
+
+def _endpoint_problem(board: BoardGeometry, endpoint: Any, pos: str, neg: str) -> str:
+    ref = re.split(r"[.:\[]", str(endpoint))[0]
+    options = {
+        net: sorted(
+            {f"{p.refdes}.{p.pin}" for p in board.pads if p.refdes == ref and p.net == net}
+        )[:8]
+        for net in (pos, neg)
+    }
+    return (
+        f"Unresolved endpoint {endpoint!r}. Use REF or REF.P,REF.N on the same component. "
+        f"Available pins: {options}"
+    )
+
+
 def _approx_endpoint_xy(
     board: BoardGeometry,
     endpoint: str | tuple[float, float],
@@ -642,6 +703,10 @@ def _approx_endpoint_xy(
     if ep_str in anchor_map:
         a = anchor_map[ep_str]
         return (a.x_mm, a.y_mm)
+    pins = _explicit_pair_pads(board, ep_str)
+    if pins:
+        a, b = pins
+        return ((a.x_mm + b.x_mm) / 2, (a.y_mm + b.y_mm) / 2)
     if "." in ep_str:
         refdes, pin = ep_str.split(".", 1)
         pad = _find_pad_for_pin(board, refdes.strip(), pin.strip())
@@ -672,6 +737,26 @@ def _resolve_diff_endpoint(
     if ep_str in anchor_map:
         a = anchor_map[ep_str]
         return _ResolvedDiffEndpoint(center_mm=(a.x_mm, a.y_mm), layer=a.layer, anchor=a)
+
+    pins = _explicit_pair_pads(board, ep_str)
+    if pins:
+        pp, pn = pins if pins[0].net == pos_net else pins[::-1]
+        if pp.net != pos_net or pn.net != neg_net:
+            return None
+        return _ResolvedDiffEndpoint(
+            center_mm=((pp.x_mm + pn.x_mm) / 2, (pp.y_mm + pn.y_mm) / 2),
+            layer=next(
+                (
+                    p.layer
+                    for p in (pp, pn)
+                    if p.layer and p.layer.lower() not in ("*", "all", "multilayer")
+                ),
+                None,
+            ),
+            pad_p=pp,
+            pad_n=pn,
+            esd_refdes=pp.refdes if (pp.refdes, pos_net) in esd_by_ref_net else None,
+        )
 
     # Component refdes lookup (with flow-through ESD upstream/downstream split!)
     esd_p = esd_by_ref_net.get((ep_str, pos_net))
@@ -1270,6 +1355,8 @@ def _route_octilinear_leg(
     env_half_mm: float,
     *,
     entry_dir: int | None = None,
+    alternate: bool = False,
+    validate_connectors: bool = False,
 ) -> tuple[list[Point2D] | None, Point2D]:
     """Route an 8-direction octilinear centerline from ``start_pt`` to ``end_pt``.
 
@@ -1278,8 +1365,23 @@ def _route_octilinear_leg(
     if math.hypot(end_pt[0] - start_pt[0], end_pt[1] - start_pt[1]) <= 1e-4:
         return [start_pt, end_pt], end_pt
 
+    if validate_connectors:
+        for point in (start_pt, end_pt):
+            if not _path_is_clear(obs, Point(point), env_half_mm):
+                return None, point
+
+    if alternate and entry_dir is None:
+        # Search from the far end, keeping pad polarity and layer transitions unchanged.
+        rev, closest = _route_octilinear_leg(
+            obs, end_pt, start_pt, env_half_mm, validate_connectors=validate_connectors
+        )
+        return (rev[::-1], end_pt) if rev else (None, closest)
+
     # 1. Fast path: direct 1- or 2-segment octilinear candidates
-    for cand in _direct_octilinear_candidates(start_pt, end_pt):
+    candidates = _direct_octilinear_candidates(start_pt, end_pt)
+    if alternate:
+        candidates.reverse()
+    for cand in candidates:
         if entry_dir is not None and len(cand) >= 2:
             d0 = _dir_index_between(cand[0], cand[1])
             if d0 is not None and _angle_diff_steps(entry_dir, d0) > 1:
@@ -1378,6 +1480,8 @@ def _route_octilinear_leg(
         _, g_curr, state = heapq.heappop(open_heap)
         if g_curr > g_score.get(state, math.inf) + 1e-9:
             continue
+        if expansions % 256 == 0:
+            check_solver_cancelled()
         expansions += 1
         ix, iy, prev_d = state
         curr_xy = to_xy(ix, iy)
@@ -1427,7 +1531,12 @@ def _route_octilinear_leg(
     if math.hypot(end_pt[0] - raw_pts[-1][0], end_pt[1] - raw_pts[-1][1]) > 1e-4:
         full_pts.extend(_direct_octilinear_candidates(raw_pts[-1], end_pt)[0][1:])
 
-    return _simplify_octilinear(full_pts, obs, env_half_mm), end_pt
+    result = _simplify_octilinear(full_pts, obs, env_half_mm)
+    if validate_connectors and (
+        len(result) < 2 or not _path_is_clear(obs, LineString(result), env_half_mm)
+    ):
+        return None, closest_pt
+    return result, end_pt
 
 
 def _compute_bottleneck_gradient(
@@ -1879,6 +1988,50 @@ def _concentric_diff_primitives(
     return p_lines, p_arcs, p_len, n_lines, n_arcs, n_len
 
 
+def _land_at_via(lines: list[list[float]], via: Mapping[str, Any], *, at_start: bool) -> float:
+    """Replace part of the terminal straight by a 45-degree fanout to the exact via center.
+
+    Return the length delta. Leave short/arc-only approaches for the final landing check
+    to reject instead of splicing an acute corner or extending beyond the available run.
+    """
+    if not lines:
+        return 0.0
+    index = 0 if at_start else -1
+    segment = lines[index]
+    origin, far = segment[:2], segment[2:4]
+    if not at_start:
+        origin, far = far, origin
+    center = [via["x_mm"], via["y_mm"]]
+    length = math.dist(origin, far)
+    if origin == center or length < 1e-5:
+        return 0.0
+    ux, uy = (far[0] - origin[0]) / length, (far[1] - origin[1]) / length
+    dx, dy = center[0] - origin[0], center[1] - origin[1]
+    along = dx * ux + dy * uy
+    spread = abs(dx * uy - dy * ux)
+    stub = via["pad_mm"] / 2
+    cut = along + stub + spread
+    if cut < 0 or length - cut < 0.05:
+        return 0.0
+    points = [center]
+    if spread > 0.00015:
+        points.extend(
+            [
+                [round(x + ux * t, 4), round(y + uy * t, 4)]
+                for (x, y), t in ((center, stub), (origin, cut))
+            ]
+        )
+    points.append(far)
+    if not at_start:
+        points.reverse()
+    replacements = [a + b for a, b in zip(points[:-1], points[1:], strict=True)]
+    if at_start:
+        lines[:1] = replacements
+    else:
+        lines[-1:] = replacements
+    return sum(math.dist(line[:2], line[2:]) for line in replacements) - length
+
+
 def _compute_tracks_bbox(
     tracks_mm: Sequence[Mapping[str, Any]],
 ) -> tuple[float, float, float, float] | None:
@@ -1903,7 +2056,33 @@ def plan_anchor_routes(
     board: BoardGeometry,
     config: AnchorRouteConfig,
 ) -> AnchorRoutePlan:
-    """Deterministically route anchor-to-anchor trunk/branch spans and plan interval meanders."""
+    """Search a bounded set of complete, independently validated board previews."""
+    from .anchor_search import search_routes
+
+    if not config.spans and len(config.anchors) >= 2:
+        config = dataclasses.replace(
+            config,
+            spans=(
+                SpanSpec(
+                    span_id="span_1",
+                    start_endpoint=config.anchors[0].node_id,
+                    end_endpoint=config.anchors[-1].node_id,
+                    via_anchors=tuple(a.node_id for a in config.anchors[1:-1]),
+                    pair=config.pair,
+                    nets=config.nets,
+                    constraints=SpanConstraint(corner_style=config.style),
+                ),
+            ),
+        )
+    return search_routes(board, config)
+
+
+def _plan_once(
+    board: BoardGeometry,
+    config: AnchorRouteConfig,
+    alternate_spans: frozenset[str],
+    local_keepouts: Mapping[str, tuple[tuple[float, float, float], ...]],
+) -> AnchorRoutePlan:
     working_board = copy.deepcopy(board)
     copper_layers = [ly.name for ly in working_board.copper_layers()]
     default_layer = copper_layers[0] if copper_layers else "TopLayer"
@@ -1950,22 +2129,7 @@ def plan_anchor_routes(
             working_board, _ = apply_patches_to_geometry(working_board, fix_patches)
             all_patches.extend(fix_patches)
 
-    # Synthesize a single default span if caller passed anchors without explicit spans
-    spans_to_route = list(config.spans)
-    if not spans_to_route and len(config.anchors) >= 2:
-        spans_to_route.append(
-            SpanSpec(
-                span_id="span_1",
-                role="trunk",
-                start_endpoint=config.anchors[0].node_id,
-                end_endpoint=config.anchors[-1].node_id,
-                via_anchors=tuple(a.node_id for a in config.anchors[1:-1]),
-                pair=config.pair,
-                nets=config.nets,
-                constraints=SpanConstraint(corner_style=config.style),
-            )
-        )
-
+    spans_to_route = config.spans
     if not spans_to_route:
         return AnchorRoutePlan(
             status="blocked",
@@ -1979,9 +2143,9 @@ def plan_anchor_routes(
     routed_nets_all: set[str] = set()
     diff_pairs_meta: dict[str, dict[str, Any]] = {}
     span_ledgers: list[dict[str, Any]] = []
-    allowed_bboxes: list[tuple[float, float, float, float]] = []
 
     for span in spans_to_route:
+        check_solver_cancelled()
         # Resolve target nets & differential pair classification
         eff_pair = span.pair or config.pair
         eff_nets = span.nets or config.nets
@@ -1999,18 +2163,20 @@ def plan_anchor_routes(
             is_diff = True
             pair_name = p_name
             resolved_nets = (pos_n, neg_n)
-        elif eff_pair and len(eff_nets) == 2:
+        elif eff_pair and len(set(eff_nets)) == len(eff_nets) == 2:
             is_diff = True
             pair_name = eff_pair
             resolved_nets = (eff_nets[0], eff_nets[1])
         elif eff_nets:
             resolved_nets = tuple(eff_nets)
-        elif detected_pairs:
+        elif not eff_pair and len(detected_pairs) == 1:
             p_name, pos_n, neg_n = detected_pairs[0]
             is_diff = True
             pair_name = p_name
             resolved_nets = (pos_n, neg_n)
 
+        if eff_pair and (not is_diff or (eff_nets and set(resolved_nets) != set(eff_nets))):
+            resolved_nets = ()
         if not resolved_nets:
             span_reports.append(
                 SpanReport(
@@ -2101,8 +2267,14 @@ def plan_anchor_routes(
                         width_mm=0.2,
                         tune_allowed=span.constraints.tune_allowed,
                         lock=span.constraints.lock,
-                        blocked_reason=(
-                            "Could not resolve start or end endpoint for differential span."
+                        differential=True,
+                        blocked_reason="; ".join(
+                            _endpoint_problem(working_board, ep, pos_net, neg_net)
+                            for ep, resolved in (
+                                (span.start_endpoint, ep_start),
+                                (span.end_endpoint, ep_end),
+                            )
+                            if resolved is None
                         ),
                     )
                 )
@@ -2114,6 +2286,34 @@ def plan_anchor_routes(
                 or ep_end.layer
                 or default_layer
             )
+            current_layer = ep_start.layer or span_layer
+            layer_error = None
+            for node in via_nodes:
+                if node.layer != current_layer:
+                    layer_error = (
+                        f"Anchor {node.node_id} is on {node.layer}, expected {current_layer}."
+                    )
+                    break
+                if node.kind == "via_pair" and node.via_to_layer:
+                    current_layer = node.via_to_layer
+            if ep_end.layer and ep_end.layer != current_layer:
+                layer_error = f"Need via_pair from {current_layer} to {ep_end.layer}."
+            if ep_start.center_mm == ep_end.center_mm and not via_nodes:
+                layer_error = "Start and end coincide. Select distinct endpoints."
+            if layer_error:
+                span_reports.append(
+                    SpanReport(
+                        span_id=span.span_id,
+                        role=span.role,
+                        nets=resolved_nets,
+                        layer=span_layer,
+                        status="blocked",
+                        width_mm=0.0,
+                        differential=True,
+                        blocked_reason=layer_error,
+                    )
+                )
+                continue
             width_mm, gap_mm_opt, target_z, computed_z = resolve_span_geometry(
                 working_board,
                 span_layer,
@@ -2125,7 +2325,9 @@ def plan_anchor_routes(
             gap_mm = gap_mm_opt if gap_mm_opt is not None else max(eff_clr, 0.15)
             coupled_pitch = width_mm + gap_mm
             half_pitch = 0.5 * coupled_pitch
-            env_half = width_mm + 0.5 * gap_mm + eff_clr
+            # Obstacle shapes already carry their own copper/hole/edge clearance.
+            env_half = width_mm + 0.5 * gap_mm
+            span_keepouts = config.extra_keepouts_mm + local_keepouts.get(span.span_id, ())
 
             # Symmetric pad fanouts at start / end when endpoints are component pads
             start_p_fan: list[Point2D] = []
@@ -2234,7 +2436,7 @@ def plan_anchor_routes(
                         own_nets_fs,
                         env_half,
                         eff_clr,
-                        config.extra_keepouts_mm,
+                        span_keepouts,
                         config.avoid_nodes_mm,
                         exempt_pts,
                     )
@@ -2261,7 +2463,7 @@ def plan_anchor_routes(
                                 own_nets_fs,
                                 env_half,
                                 eff_clr,
-                                config.extra_keepouts_mm,
+                                span_keepouts,
                                 config.avoid_nodes_mm,
                                 exempt_pts,
                             )
@@ -2272,7 +2474,13 @@ def plan_anchor_routes(
                         else None
                     )
                     leg_pts, closest_pt = _route_octilinear_leg(
-                        obs, pt_a, pt_b, env_half, entry_dir=entry_d
+                        obs,
+                        pt_a,
+                        pt_b,
+                        env_half,
+                        entry_dir=entry_d,
+                        alternate=span.span_id in alternate_spans,
+                        validate_connectors=True,
                     )
                     if leg_pts is None:
                         grad = _compute_bottleneck_gradient(
@@ -2434,8 +2642,9 @@ def plan_anchor_routes(
                         "arcs_mm": n_a,
                     }
                 )
-                len_p += pl_c
-                len_n += nl_c
+                if chain_idx:
+                    pl_c += _land_at_via(p_l, vias_payload[-2], at_start=True)
+                    nl_c += _land_at_via(n_l, vias_payload[-1], at_start=True)
 
                 # Emit symmetric via pair at via_pair anchor transition
                 if via_anchor is not None and via_anchor.via_to_layer:
@@ -2443,7 +2652,12 @@ def plan_anchor_routes(
                     uly = full_centerline[-1][1] - full_centerline[-2][1]
                     ll = max(math.hypot(ulx, uly), _EPS)
                     nlx, nly = -uly / ll, ulx / ll
-                    via_half_pitch = max(half_pitch, 0.5 * (DEFAULT_VIA_PAD_MM + eff_clr + 0.05))
+                    if via_anchor.heading_deg is not None:
+                        angle = math.radians(via_anchor.heading_deg)
+                        nlx, nly = -math.sin(angle), math.cos(angle)
+                    via_half_pitch = max(
+                        half_pitch, 0.5 * (DEFAULT_VIA_PAD_MM + max(eff_clr, min_clr_board) + 0.05)
+                    )
                     vp_xy = (
                         via_anchor.x_mm + p_side_start * via_half_pitch * nlx,
                         via_anchor.y_mm + p_side_start * via_half_pitch * nly,
@@ -2475,6 +2689,11 @@ def plan_anchor_routes(
                         }
                     )
 
+                    pl_c += _land_at_via(p_l, vias_payload[-2], at_start=False)
+                    nl_c += _land_at_via(n_l, vias_payload[-1], at_start=False)
+                len_p += pl_c
+                len_n += nl_c
+
             if span_blocked is not None:
                 span_reports.append(
                     SpanReport(
@@ -2489,6 +2708,7 @@ def plan_anchor_routes(
                         computed_impedance_ohm=computed_z,
                         tune_allowed=span.constraints.tune_allowed,
                         lock=span.constraints.lock,
+                        differential=True,
                         polarity_crossover=polarity_crossover,
                         esd_split_refdes=tuple(esd_refs),
                         warnings=tuple(span_warnings),
@@ -2509,6 +2729,14 @@ def plan_anchor_routes(
                     "lock": bool(span.constraints.lock),
                     "replace_existing_span": False,
                     "tracks_mm": tracks_payload,
+                    "diff_pair": {
+                        "pair": pair_name,
+                        "pos_net": pos_net,
+                        "neg_net": neg_net,
+                        "width_mm": width_mm,
+                        "gap_mm": gap_mm,
+                        "target_zdiff_ohm": target_z,
+                    },
                     "vias_mm": vias_payload,
                 },
                 rationale=(
@@ -2537,6 +2765,7 @@ def plan_anchor_routes(
                     bbox_mm=bbox,
                     tune_allowed=span.constraints.tune_allowed,
                     lock=span.constraints.lock,
+                    differential=True,
                     polarity_crossover=polarity_crossover,
                     esd_split_refdes=tuple(esd_refs),
                     vias_added=len(vias_payload),
@@ -2553,8 +2782,6 @@ def plan_anchor_routes(
                     "target_zdiff_ohm": target_z,
                 }
             if bbox is not None:
-                if span.constraints.tune_allowed:
-                    allowed_bboxes.append(bbox)
                 span_ledgers.append(
                     {
                         "span_id": span.span_id,
@@ -2861,8 +3088,6 @@ def plan_anchor_routes(
                 )
             )
             if bbox_se is not None:
-                if span.constraints.tune_allowed:
-                    allowed_bboxes.append(bbox_se)
                 span_ledgers.append(
                     {
                         "span_id": span.span_id,
@@ -2875,53 +3100,60 @@ def plan_anchor_routes(
                     }
                 )
 
-    # Invoke meander_planner with span-scoped parameters (filtering kwargs via dataclasses.fields)
+    # Tune only explicitly eligible portions of fully routed paths.
     meander_plan_dict: dict[str, Any] | None = None
     equal_groups_meta: list[dict[str, Any]] = []
     routed_spans = [s for s in span_reports if s.status == "routed"]
 
-    if routed_spans and any(s.tune_allowed for s in routed_spans):
-        meander_field_names = {f.name for f in dataclasses.fields(MeanderConfig)}
-        target_meander_nets = tuple(sorted(routed_nets_all))
-        first_diff_pair = next(iter(diff_pairs_meta.values()), None)
-        base_kwargs: dict[str, Any] = {
-            "nets": (
-                (first_diff_pair["pos_net"], first_diff_pair["neg_net"])
-                if first_diff_pair and len(diff_pairs_meta) == 1
-                else target_meander_nets
-            ),
-            "pair": first_diff_pair["pair"]
-            if first_diff_pair and len(diff_pairs_meta) == 1
-            else config.pair,
-            "mode": (
-                "intra_pair_bump"
-                if first_diff_pair and len(diff_pairs_meta) == 1
-                else ("bus_group" if len(target_meander_nets) >= 2 else "single_net")
-            ),
-            "style": config.style,
-            "spacing_ratio": config.spacing_ratio,
-            "min_amplitude_mm": config.min_amplitude_mm,
-            "acceptable_tolerance_mm": config.acceptable_tolerance_mm,
-            "relocate_gnd_vias": config.relocate_gnd_vias,
-            "allow_via_between_pads": config.allow_via_between_pads,
-            "avoid_nodes_mm": config.avoid_nodes_mm,
-            "extra_keepouts_mm": config.extra_keepouts_mm,
-            "match_scope": config.match_scope,
-            "allowed_span_bboxes_mm": tuple(allowed_bboxes),
-            "span_ledgers": tuple(span_ledgers),
-        }
-        filtered_kwargs = {k: v for k, v in base_kwargs.items() if k in meander_field_names}
-        try:
-            m_cfg = MeanderConfig(**filtered_kwargs)
-            m_plan = plan_meander(working_board, m_cfg)
-            meander_plan_dict = m_plan.to_compact_dict()
-            if m_plan.equal_groups:
-                equal_groups_meta.extend(m_plan.equal_groups)
-            if m_plan.patches:
+    if (
+        routed_spans
+        and len(routed_spans) == len(span_reports)
+        and any(s.tune_allowed for s in routed_spans)
+    ):
+        # Never equalize independent USB ports as if they were lanes of one bus.
+        groups = [
+            (pair["pair"], (pair["pos_net"], pair["neg_net"])) for pair in diff_pairs_meta.values()
+        ]
+        if not groups:
+            groups = [(config.pair, tuple(sorted(routed_nets_all)))]
+        configs = []
+        for pair, nets in groups:
+            ledgers = tuple(
+                row for row in span_ledgers if not diff_pairs_meta or row["group_id"] == pair
+            )
+            boxes = tuple(tuple(row["bbox_mm"]) for row in ledgers if row["tune_allowed"])
+            if not boxes:
+                continue
+            configs.append(
+                MeanderConfig(
+                    nets=nets,
+                    pair=pair,
+                    mode="intra_pair_bump"
+                    if diff_pairs_meta
+                    else ("bus_group" if len(nets) >= 2 else "single_net"),
+                    style=config.style,
+                    spacing_ratio=config.spacing_ratio,
+                    min_amplitude_mm=config.min_amplitude_mm,
+                    acceptable_tolerance_mm=config.acceptable_tolerance_mm,
+                    relocate_gnd_vias=config.relocate_gnd_vias,
+                    allow_via_between_pads=config.allow_via_between_pads,
+                    avoid_nodes_mm=config.avoid_nodes_mm,
+                    extra_keepouts_mm=config.extra_keepouts_mm,
+                    match_scope=config.match_scope,
+                    allowed_span_bboxes_mm=boxes,
+                    span_ledgers=ledgers,
+                )
+            )
+        plans = plan_multi_pair_meanders(working_board, configs)
+        if len(plans) == 1:
+            meander_plan_dict = plans[0].to_compact_dict()
+        elif plans:
+            meander_plan_dict = {"pairs": [m.to_compact_dict() for m in plans]}
+        for m_plan in plans:
+            equal_groups_meta.extend(m_plan.equal_groups)
+            if m_plan.status == "planned" and m_plan.patches:
                 working_board, _ = apply_patches_to_geometry(working_board, m_plan.patches)
                 all_patches.extend(m_plan.patches)
-        except Exception as exc:  # pragma: no cover - defensive fallback
-            warnings.append(f"Meander planning skipped: {exc}")
 
     # Run diff_geometry_rules self-check on the final in-memory patched board
     rule_check_passed = True
