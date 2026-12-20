@@ -4,9 +4,9 @@
 
 ## 功能简介
 
-从脚本处理板文件时，运行 `eprjphys <域> <动作>`。需要在 AI 客户端中查询板卡或连接嘉立创 EDA 面板时，先生成 MCP 配置。多步流程可用 `plan run` 记录执行日志。
+**EprjPhys `0.4.0`** 提供覆盖 **15 大命令域** 的统一命令行工具（`eprjphys <域> <动作>`）、官方 **MCP v2** 协议服务（支持 `stdio`、`standalone` 与 Streamable HTTP）、声明式 **DAG 宏计划编排**（`plan run / resume`）以及本地 HTTP Bridge（默认回环地址 `http://127.0.0.1:49620`），适用于离线脚本批处理、CI/CD 质量门禁与 AI Agent 闭环协作。
 
-完整命令清单见 Skill 目录下的 `tool-contract.md`。运行 `eprjphys kit info --skill-dir` 可找到该目录。本文使用本机回环地址 `http://127.0.0.1:49620`。
+完整参数契约见 Skill 目录下的 `tool-contract.md`（运行 `eprjphys kit info --skill-dir` 查看路径），任意子命令均可追加 `--help` 查询最新选项。
 
 ![本地引擎状态、HTTP Bridge 端口检测与自动化接口概览](../assets/automation/cli-mcp-and-faq.png)
 
@@ -101,6 +101,67 @@ Invoke-RestMethod http://127.0.0.1:49620/api/v1/diagnostics
 
 4. 保存原板、提案和带单位的预测差值。收到工程师保存的新板后用 `eprjphys_patch_compare` 比较单轨预测与文件重算值，再用 `eprjphys_board_diff` 查其他轨。调用 `eprjphys_board_diff` 时按版本分别传 `before_board_path` 与 `after_board_path`，使用句柄则对应 `before_board_ref` 与 `after_board_ref`。若基准板来自已同步的工作区，也可用 `before_board_token` 指定基准板。两个文件的快照一致时会提示 `unchanged_board_snapshot`。同模型重建通过仅支持该离散模型内的一致性判断，硬件测量需要另行提供。
 
+### 1. 差分 / 受控布线与等长调整（CLI 与 MCP）
+
+当需要在两个锚点之间规划差分对或受控走线、或在已有走线上做蛇形等长匹配时，可使用以下命令（具体参数可用 `--help` 查看）：
+
+```powershell
+# 规划差分或受控走线（仅规划，输出可选 DSN/SES 与有序 patch_refs）
+eprjphys patch plan-route daplink.epro2 --dsn-output-path route.dsn --pretty
+# 若已在外部 Freerouting 完成布线，可回读 SES 生成计划
+eprjphys patch plan-route daplink.epro2 --ses-input-path route.ses --pretty
+
+# 在确认 ready_for_panel 且选定单一写入端后，写入实时编辑器面板
+eprjphys workbench apply-route --help
+
+# 在现有走线上规划并复核蛇形等长匹配补丁
+eprjphys patch plan-length-match --help
+# 审核通过后写入实时编辑器并同步差分对规则
+eprjphys workbench apply-length-match --help
+```
+
+> [!TIP]
+> 规划与执行严格分离：`--dsn-input-path` / `--dsn-output-path` 不允许包含 `..` 且输入/输出须为不同路径。写入实时编辑器时只能选择单一写入端（面板侧使用有序 `patch_refs`，EasyEDA Gateway 侧使用 `execution.actions`）。
+
+### 2. PCB 探针与固定端点阻抗/压降测量
+
+用于脚本化快速查询器件/焊盘/网络/区域计数，或对固定端点进行网格化直流电阻与压降测算：
+
+```powershell
+# 按条件检查板卡结构（支持 --net / --layer / --search / --kind / --bbox-mm / --pair 等）
+eprjphys board inspect daplink.epro2 --net GND --layer TopLayer --pretty
+eprjphys board inspect daplink.epro2 --bbox-mm 0 0 20 20 --include-feature-counts --pretty
+
+# 固定端点直流电阻与压降测量（支持 --source / --sink / --dx-mm / --temp-c 等）
+eprjphys power resistance daplink.epro2 --pair U1.1 U2.1 --current-a 1.5 --temp-c 25 --pretty
+```
+
+常用补充参数：
+- `board inspect`：`--pcb-index`、`--config`、`--full` / `--changes-only`、`--view`、`--column`、`--tile-mm`、`--offset`、`--ref`、`--pad`、`--move REF DX DY DEG`、`--pose-mm` / `--pose-mil`、`--radius-mm`、`--clearance-mm`、`--limit`、`--include-routes`、`--after-board`、`--after-pcb-index`。
+- `power resistance`：`--grid-origin-mm X Y`、`--check-dx-mm`、`--max-grid-cells`、`--after-board`、`--after-pcb-index`、`--full` / `--changes-only`。
+
+### 3. 全量 15 大 CLI 命令域速查（`0.4.0`）
+
+下表列出当前版本全部 **15 个 CLI 命令域** 与子命令，适用于离线批处理、实时 EDA 工作台联动、CI/CD 签核与运维诊断：
+
+| 命令域 | 全部子命令（`0.4.0`） | 核心工程用途 |
+| --- | --- | --- |
+| **`eprjphys workbench`** | `peers` · `current` · `sync` · `workspace` · `zoom` · `focus` · `rules` · `history` · `drc` · `transaction` · `apply-route` · `apply-length-match` | 列出在线 EDA 会话、识别当前板卡、同步工作区、画布缩放/聚焦、读写规则与历史、触发原生 DRC、带 CI 回滚的事务提交、应用已审批布线与等长蛇形补丁 |
+| **`eprjphys board`** | `validate` · `topology` · `pinout` · `readiness` · `hazards` · `inspect` · `diff` | 校验 `.eprj3/.epro2/.epcb2` 结构与叠层预设、提取板级拓扑与原理图引脚表、审计输入完备度、检测铜皮颈缩/孤铜/同网桥接、局部几何探针与两版物理对比 |
+| **`eprjphys power`** | `solve` · `scan` · `via-study` · `pdn-impedance` · `margins` · `crosstalk` · `pdn-target` · `resistance` · `heatmap` | 2.5D 直流压降/电热/过孔求解、全板电源轨扫描排序、过孔/铜皮试算、PDN 阻抗扫频与瞬态跌落、容差预算、开关串扰、目标阻抗包络、固定端点电阻测量与离线 HTML 热图导出 |
+| **`eprjphys signal`** | `coverage` · `impedance` · `return-study` · `impedance-tolerance` · `waveform` · `crosstalk` · `exposure` · `tradeoff` · `netlist` · `ground-noise` | 回流与铺铜缝合覆盖率、单端/差分阻抗预检、地平面修改试算、工艺公差带与二维截面场、TDR/PRBS7 眼图（支持均衡/抖动/粗糙度/背钻）、NEXT/FEXT 串扰、EMI 暴露排序、线宽线距权衡、S 参数/SPICE 网表 ZIP 导出与 2.5D 地回流噪声扫描（DC~300 MHz） |
+| **`eprjphys patch`** | `plan-route` · `plan-length-match` · `stitch` · `propose` | 规划差分/受控布线（支持 DSN/Freerouting SES）、规划蛇形等长补丁、预览扇出与缝合过孔、生成 DRC 门控的布局修改提案 |
+| **`eprjphys ci`** | `init` · `run` · `status` · `findings` · `diff` · `pads` · `dfm` · `collision` · `assertions` · `electrical` | 生成 `eprjphys.yaml` 与 CI 工作流模板、执行 S0–S5 多阶段签核、查询状态/违例明细、对比两份签核报告，以及独立运行焊盘检查、DFM（`D001–D014`）、3D 实体干涉、设计断言与原理图 ERC/网表一致性核验 |
+| **`eprjphys vcs`** | `init` · `status` · `commit` · `log` · `branch` · `tag` · `checkout` · `revert` · `lock` · `unlock` · `locks` · `diff` · `ledger` | 本地 `.eprjphys/` 硬件版本库初始化、状态/提交/时间线、分支与受控发布标签、逐字节检出与逆向回退、二进制协作锁租约管理、语义 2D Diff 与追加式 QoR 质量台账查询 |
+| **`eprjphys intent`** | `draft` · `import` | 从网表/立创工程/KiCad 板自动起草 `power-intent.yaml`，或导入电源树、无源器件模型与 `.eprjphys-result.zip` 结果快照 |
+| **`eprjphys plan`** | `run` · `resume` | 执行声明式 JSON/YAML DAG 设计计划并记录预写 JSONL 日志，中断后安全续跑未完成步骤 |
+| **`eprjphys kit`** | `info` · `doctor` · `benchmark` · `timing` | 输出版本/示例/Skill 路径/MCP 配置、诊断求解器栈与 CLI 可用性、运行内置解析/FVM/阻抗/热阻基准校准、汇总对比耗时 JSONL |
+| **`eprjphys engine`** | `metrics` | 检查本地引擎运行时 RED 遥测指标、产物存储与构建/ABI 元数据 |
+| **`eprjphys daemon`** | `run` · `start` · `status` · `stop` · `drain` | 前台或后台启动单实例本地 HTTP Bridge 与 MCP v2 守护进程、探测状态与 ABI 指纹、平滑排空或停止服务 |
+| **`eprjphys mcp`** | `stdio` · `standalone` · `serve-http` | 启动连接本机守护进程的轻量 MCP v2 `stdio` 隧道、无守护进程的独立 `stdio` 服务，或前台 Streamable HTTP 服务（`/mcp`、`/mcp/dynamic`、`/mcp/static`、`/mcp/pcb-probes`） |
+| **`eprjphys telemetry`** | `summary` · `privacy` · `flush` · `export` | 查看本地零 PII 使用统计与缓存队列、管理遥测同意与远程导出配置、刷新队列或导出离线分析报告 |
+| **`eprjphys watermark`** | `embed` · `extract` | 向图片、报告、文本或归档中织入或盲提取校验 `EPWM v1` 隐式水印 |
+
 ### 在 0.4 中执行已授权的改板
 
 `eprjphys_patch_propose` 与 `eprjphys_patch_stitch` 固定只读。旧的写入参数会被拒绝。获准写本地单板后，启用 `patch_write`，用 `eprjphys_patch_apply_proposal` 配合 `dry_run=false` 或 `eprjphys_patch_apply_stitch` 配合 `apply=true`。执行会重算候选，先核对工况、`limit` 和步骤，完成后重新读板。多板工程须先确定目标单板。导出图页、报告和布线文件时请使用新的文件名。
@@ -120,7 +181,11 @@ Invoke-RestMethod http://127.0.0.1:49620/api/v1/diagnostics
 
 ## 结果解读与导出联动
 
-在脚本中用退出码区分执行结果。`0` 表示成功，`1` 表示执行或检查失败，`2` 表示参数、配置或检查所需的输入有误。`daemon status` 在服务离线时返回 `1`。`board diff` 只在指定 `--fail-on-regression` 时才因物理回归返回 `1`。
+- **退出码规范**：在脚本与 CI 中用退出码区分执行结果——`0` 表示成功（或仅含非阻断警告），`1` 表示执行或门禁检查失败，`2` 表示参数、配置或所需输入有误。`daemon status` 在服务离线时返回 `1`；`board diff` 只在指定 `--fail-on-regression` 时才因物理回归返回 `1`。
+- **工程解读与设计指导**：
+  - **日常脚本化回归护栏**：将 `eprjphys board diff --fail-on-regression` 与 `eprjphys ci run --target tapeout-signoff` 接入仓库提交前钩子或 CI 流水线，确保任何自动脚本或多人改板都不会静默引入压降升高、阻焊桥缺失或 3D 干涉。
+  - **用 `plan run / resume` 固化复杂复核流程**：对于“读板校验 → 全板电源初筛 → 阻抗与地回流检查 → 补孔规划 → 投板签核”等多步流程，统一写进 `plan.yaml` 并保留 `run.jsonl` 预写日志，既能并行加速，又能在中途失败后安全断点续跑且不重复执行写板动作。
+  - **AI 协作遵循“先只读试算、再人工复核写入”**：默认通过只读工具链（`board_validate` → `power_solve` → `patch_propose`）给出带物理量预测的候选方案，经工程师确认后再启用 `patch_write` 或在嘉立创 EDA 中落地并跑原生 DRC，兼顾自动化效率与投板安全。
 
 ```powershell
 eprjphys board diff old.epro2 new.epro2 --fail-on-regression --limit 10 --out-md diff.md
@@ -133,7 +198,7 @@ if ($code -ne 0) { exit $code }
 ## 注意事项与常见问题
 
 > [!WARNING]
-> 受控原始通道 `eprjphys_unsafe_run_solver` 与 `eprjphys_unsafe_check_eda_api` 默认隐藏，仅在显式传 `--enable-unsafe` 且通过 `ApiInvokePolicy` 策略校验时才开放。
+> 受控原始通道 `eprjphys_unsafe_run_solver` 与 `eprjphys_unsafe_check_eda_api` 默认隐藏，仅在显式传 `--enable-unsafe` 且通过受控调用策略校验时才开放。
 
 > [!TIP]
 > 扩展默认使用本机回环地址。主动切换到远程引擎会改变 PCB 数据发送目标，须先确认地址。远程模式暂停本机工作台联动。
@@ -169,21 +234,21 @@ if ($code -ne 0) { exit $code }
 </details>
 
 <details>
-<summary><strong>Q：四步缝合在写入时提示部分过孔被剔除（`STUB_READBACK_FAILED` 或新增 DRC）？</strong></summary>
+<summary><strong>Q：四步缝合在写入时提示部分过孔被剔除或新增 DRC 怎么办？</strong></summary>
 
-这是 `PatchGate` 事务门控的正常保护行为：系统会自动剔除冲突过孔并最多重试三轮；若仍有新增 DRC，整批写入会全量回滚，不会破坏原板。
+这是写入事务门控的正常保护行为：系统会自动剔除冲突过孔并最多重试三轮；若仍有新增 DRC，整批写入会全量回滚，不会破坏原板。
 </details>
 
 <details>
-<summary><strong>Q：版本与锁提示「锁定冲突」无法提交快照怎么办？</strong></summary>
+<summary><strong>Q：版本管理提示「板卡已被他人锁定」无法提交版本怎么办？</strong></summary>
 
-说明另一位协作者或自动化流程持有该板卡的独占锁。请先联系锁定卡片上显示的持有者释放锁；仅在确认对方已离线或租约异常残留时，再点击 **「强制解锁」→「确认强制解锁」**。
+说明另一位协作者或自动化流程持有该板卡的协作锁。请先联系锁定卡片上显示的持有者解除锁定；仅在确认对方已离线或租约异常残留时，再点击 **「强制解除锁定」→「确认强制解锁」**。
 </details>
 
 <details>
 <summary><strong>Q：质量趋势折线图（`Alt+5`）中途断开了是什么原因？</strong></summary>
 
-说明相邻两次提交/签核的求解工况指纹（`conditions_hash`）发生变化。系统自动断开折线并提示「工况变更」，防止把工况调整误判为布线质量回归。
+说明相邻两次提交/签核的求解工况（例如环境温度、负载电流或电源意图配置）发生变化。系统自动断开折线并提示「工况变更」，防止把工况调整误判为布线质量回归。
 </details>
 
 ### MCP 与自动化 FAQ
@@ -192,6 +257,12 @@ if ($code -ne 0) { exit $code }
 <summary><strong>Q：使用 MCP 时遇到 `HANDLE_CONFLICT` 报错怎么解决？</strong></summary>
 
 板文件变化、服务重启或缓存过期后，需要用原路径重新调用 `eprjphys_board_validate`，或用 `eprjphys_workbench_sync` 重新同步。`p_*` 补丁也要按新快照重新规划。
+</details>
+
+<details>
+<summary><strong>Q：Windows 下启动 MCP 或后台检查时没有弹出黑框，去哪里看启动日志？</strong></summary>
+
+Windows 下 MCP 与本地检查默认采用无控制台窗口的静默方式启动，保留 `stdio` 通信并在空闲时自动回收服务。若启动异常，请查看启动器日志 **`%TEMP%\eprjphys-launcher.log`**；守护进程本身日志位于 **`%TEMP%\eprjphys-daemon-49620.log`**（端口随实际配置变化）。
 </details>
 
 <details>

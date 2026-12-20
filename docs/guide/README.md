@@ -14,9 +14,9 @@ EprjPhys 是面向 **嘉立创 EDA 专业版**（`.eprj3` / `.epro2` / `.epcb2`�
 
 | 板块 | 篇数 | 适合场景 | 推荐起点 |
 | --- | --- | --- | --- |
-| **一、开始使用** | 4 篇 | 首次安装、顶栏菜单授权、5 分钟跑通首板与快捷键速查 | [安装与菜单](getting-started/install-and-menu.md) · [快速上手](getting-started/quickstart.md) |
-| **二、主界面与基础配置** | 5 篇 | 五区布局与右侧检查器、工程连接、引擎弹窗、供电意图与引脚表 | [布局与检查器](interface/layout-and-inspector.md) · [工程连接](interface/connect-and-sync.md) |
-| **三、设计规则与合规设置** | 6 篇 | 5 类规则标签页、7 张规则表、拓扑样式、零 PII 遥测与隐式水印 | [规则管理](rules/rule-management.md) · [隐私与水印](rules/telemetry-and-watermark.md) |
+| **一、开始使用** | 5 篇 | 首次安装、顶栏菜单授权、5 分钟跑通首板、快捷键与 Ansys 精度对标 | [安装与菜单](getting-started/install-and-menu.md) · [快速上手](getting-started/quickstart.md) |
+| **二、主界面与基础配置** | 5 篇 | 五区布局与标准版/高级版切换、右侧检查器、工程连接、引擎弹窗、供电意图与引脚表 | [布局与检查器](interface/layout-and-inspector.md) · [工程连接](interface/connect-and-sync.md) |
+| **三、设计规则与合规设置** | 6 篇 | 8 大规则标签页、3 套物理预设、版图审查/项目签核/电源意图、拓扑样式、零 PII 遥测与隐式水印 | [规则管理](rules/rule-management.md) · [隐私与水印](rules/telemetry-and-watermark.md) |
 | **四、物理预检与电热（`Alt+1`）** | 10 篇 | 高级参数、2.5D 热图、6 大底部标签页、四步缝合、联合寻优与 DRC 补孔 | [2.5D 热图](physics/heatmap-and-layers.md) · [问题总览](physics/tab-overview.md) · [四步缝合](physics/four-step-stitching.md) |
 | **五、电源完整性（PI）** | 5 篇 | PI 独立弹窗、Hydrate 模型导入、阻抗与阶跃、开关串扰与电压容差 | [PI 弹窗与导入](power-integrity/modal-and-hydrate.md) · [电压容差](power-integrity/tab-voltage-margin.md) |
 | **六、信号完整性（SI）** | 7 篇 | 单端/差分阻抗双表、准备度、公差带截面场、TDR 眼图、串扰与 SPICE | [阻抗与差分表](signal-integrity/impedance-tables.md) · [TDR 与眼图](signal-integrity/study-tdr-eye.md) |
@@ -37,8 +37,8 @@ EprjPhys 是面向 **嘉立创 EDA 专业版**（`.eprj3` / `.epro2` / `.epcb2`�
 | 运行模式 | 适用对象 | 支持板卡格式 | 写入能力 |
 | --- | --- | --- | --- |
 | **嘉立创 EDA 专业版扩展** | 硬件工程师日常交互式预检与修复 | 当前打开的 PCB / 本地 `.eprj3` `.epro2` `.epcb2` | 支持 DRC 门控补孔、四步缝合与单步 `Ctrl+Z` 撤销 |
-| **本地 CLI（`eprjphys`）** | 批处理、脚本化分析与 CI/CD 流水线 | `.eprj3` `.epro2` `.epcb2` | 仅在 `lceda-pro` 可用且显式传 `--apply` 时写入 `.eprj3` |
-| **MCP / AI Agent** | 接入 Claude / Codex / Antigravity 等智能体闭环分析 | 同 CLI | 默认只读试算；写操作受 `PatchGate` 事务与 DRC 指纹回滚保护 |
+| **本地 CLI（`eprjphys`）** | 批处理、脚本化分析与 CI/CD 流水线 | `.eprj3` `.epro2` `.epcb2` | 按域组织（`power`/`signal`/`board`/`ci`/`vcs`/`patch`/`workbench`/`daemon`/`kit` 等），仅显式授权时写入 |
+| **MCP / AI Agent** | 接入 Claude / Codex / Antigravity 等智能体闭环分析 | 同 CLI | 默认只读试算；通过 `eprjphys_kit_tools` 按需启用工具，写操作受事务门控与原生 DRC 回滚保护 |
 | **本地 HTTP Bridge** | 扩展前端与自研工具调用 | 同 CLI | 仅绑定 `127.0.0.1` 回环地址，不向公网暴露 |
 
 ---

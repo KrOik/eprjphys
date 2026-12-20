@@ -59,7 +59,7 @@ features:
     linkText: 进入 10 篇专页
   - icon: ⚙️
     title: 设计规则、自动化与排障 FAQ
-    details: 5 大规则页签与 7 张规则表、零 PII 遥测与隐式盲水印、CLI / MCP / DAG 宏编排接口与高频排障手册。
+    details: 8 大规则页签与 3 套预设方案、标准版/高级版双布局、零 PII 遥测与隐式盲水印、CLI / MCP / DAG 宏编排接口与高频排障手册。
     link: /rules/rule-management
     linkText: 查看规则与自动化
 ---
