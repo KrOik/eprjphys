@@ -389,7 +389,7 @@ def test_cli_zero_input_demo_includes_all_branches_one_question_and_verified_sea
     tmp_path,
 ):
     board = str(demo_board_path())
-    assert cli_main(["power", "triage", board]) == 0
+    assert cli_main(["power", "scan", board]) == 0
     report = json.loads(capsys.readouterr().out)
     assert verify_structured_dict(report).surface == "cli"
     summary = report["safe_current_envelope"]
@@ -416,7 +416,7 @@ def test_cli_zero_input_demo_includes_all_branches_one_question_and_verified_sea
     assert verify_structured_dict(file).surface == "cli"
     assert file["safe_current_envelope"]["question"] == summary["question"]
     assert file["safe_current_envelope"]["branches"] == rails["+5V"]["branches"]
-    assert cli_main(["hallmark", "extract", str(out), "--strict"]) == 0
+    assert cli_main(["watermark", "extract", str(out), "--strict"]) == 0
     extracted = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert extracted["detail"]["mac_valid"] and extracted["payload"]["version"] == 1
 
@@ -430,7 +430,7 @@ def test_mcp_envelope_survives_compaction_and_receives_overrides():
     assert limits["budget_mv"] == pytest.approx(150)
     assert limits["max_trace_rise_c"] == 30
     small_client = McpSyncTestClient(runtime=McpRuntimeContext(max_inline_chars=512))
-    spilled = small_client.call_dict("eprjphys_power_triage", args, resolve_spill=False)
+    spilled = small_client.call_dict("eprjphys_power_scan", args, resolve_spill=False)
     assert spilled["truncated"] is True
     compact = small_client.read_resource_json(spilled["artifact_uri"])
     assert compact["safe_current_envelope"]["rated_count"] >= 6

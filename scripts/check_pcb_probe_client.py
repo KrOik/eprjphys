@@ -31,17 +31,20 @@ def _prepare(exe, directory):
         "EPRJPHYS_TELEMETRY": "0",
     }
 
-    def about(flag):
+    def about(flag, *args):
         return subprocess.check_output(
-            [exe, "kit", "about", flag],
+            [exe, "kit", "info", flag, *args],
             cwd=directory,
             env={**os.environ, **env},
             encoding="utf-8",
             timeout=60,
         ).strip()
 
-    entry = tomllib.loads(about("--codex-config"))["mcp_servers"]["eprjphys"]
-    other = json.loads(about("--mcp-config"))["mcpServers"]["eprjphys"]
+    # Standard sessions now use discovery. This client deliberately tests the
+    # fixed, three-tool, read-only profile in both generated configurations.
+    options = ("standalone", "--profile", "pcb-probes")
+    entry = tomllib.loads(about("--codex-config", *options))["mcp_servers"]["eprjphys"]
+    other = json.loads(about("--mcp-config", *options))["mcpServers"]["eprjphys"]
     _check(entry == other, "Codex TOML and mcpServers JSON differ")
     demo = Path(about("--demo-board"))
     skill = Path(about("--skill-dir"))
@@ -57,33 +60,51 @@ async def _exercise(client, board):
 
     server = await client.initialize()
     listing = await client.list_tools()
-    _check(len(listing.tools) == 4 and not listing.nextCursor, "Unexpected tool manifest")
+    expected = {"eprjphys_board_inspect", "eprjphys_board_pinout", "eprjphys_power_resistance"}
+    _check(
+        len(listing.tools) == len(expected)
+        and {tool.name for tool in listing.tools} == expected
+        and not listing.next_cursor,
+        "Unexpected tool manifest",
+    )
     validators = {}
     for tool in listing.tools:
-        Draft202012Validator.check_schema(tool.inputSchema)
-        validators[tool.name] = Draft202012Validator(tool.inputSchema)
+        Draft202012Validator.check_schema(tool.input_schema)
+        validators[tool.name] = Draft202012Validator(tool.input_schema)
     sizes = []
+    compact_sizes = []
 
     async def call(tool, *, error=False, **args):
         name = "eprjphys_" + tool
         validators[name].validate(args)
         reply = await client.call_tool(name, args)
-        body = reply.structuredContent
-        _check(reply.isError == error and body is not None, f"Unexpected status from {name}")
+        body = reply.structured_content
+        _check(reply.is_error == error and body is not None, f"Unexpected status from {name}")
         _check(len(reply.content) == 1, f"Missing or duplicate text from {name}")
         text = reply.content[0].text
         _check(json.loads(text) == body, f"Text and structured data disagree for {name}")
         sizes.append(len(text.encode("utf-8")))
-        _check(sizes[-1] <= 4096, f"Compact response exceeds 4 KiB for {name}")
+        if args.get("response_detail") != "full":
+            compact_sizes.append(sizes[-1])
+            _check(sizes[-1] <= 4096, f"Compact response exceeds 4 KiB for {name}")
         return body
 
-    neighborhood = "board_neighborhood"
-    boards = await call(neighborhood, board_path=board.name, view="boards")
+    async def evidence(body, path):
+        if uri := body.get("resource_uri"):
+            result = await client.read_resource(f"{uri}/slice/{path}")
+            return json.loads(result.contents[0].text)
+        value = body
+        for key in path.split("/"):
+            value = value[int(key)] if isinstance(value, list) else value[key]
+        return value
+
+    neighborhood = "board_inspect"
+    boards = await call(neighborhood, board_path=str(board), view="boards")
     _check(boards["page"]["total"] == 1, "Expected one PCB")
     window = [20, 6, 26, 10]
     region = await call(
         neighborhood,
-        board_path=board.name,
+        board_path=str(board),
         pcb_index=1,
         view="space",
         include_feature_counts=True,
@@ -91,20 +112,19 @@ async def _exercise(client, board):
         columns=["layer", "coverage_pct"],
     )
     ref = region["board_ref"]
-    first = await call(
-        neighborhood,
-        board_ref=ref,
-        view="features",
-        kinds=["via"],
-        bbox_mm=window,
-        page_size=1,
-        columns=["index", "net"],
-    )
+    query = {
+        "board_ref": ref,
+        "view": "features",
+        "kinds": ["via"],
+        "bbox_mm": window,
+        "limit": 1,
+        "columns": ["index", "net"],
+    }
+    first = await call(neighborhood, **query)
     _check(region["feature_counts"]["via"] == first["page"]["total"] == 3, "Via count")
-    cursor = first["page_ref"]
     last, middle = await asyncio.gather(
-        call(neighborhood, page_ref=cursor, offset=2),
-        call(neighborhood, page_ref=cursor, offset=1),
+        call(neighborhood, offset=2, **query),
+        call(neighborhood, cursor=first["nextCursor"], **query),
     )
     pages = (first, middle, last)
     _check([p["page"]["next_offset"] for p in pages] == [1, 2, None], "Page offsets")
@@ -117,15 +137,10 @@ async def _exercise(client, board):
     trial = {"board_ref": ref, "moves": moves, "pairs": pair}
     compact = await call(neighborhood, **trial)
     changes = await call(neighborhood, response_detail="changes", **trial)
-    for key in ("delta", "result_ref"):
-        _check(changes[key] == compact[key], f"Trial views disagree on {key}")
-    evidence = await call(
-        "xref_slice",
-        result_ref=changes["result_ref"],
-        path="preview.components[0].pads",
-        columns=["pad", "net", "xy_mm"],
-    )
-    _check(len(evidence["rows"]) == 2, "C18 pad count")
+    _check(changes["delta"] == compact["delta"], "Trial views disagree on delta")
+    full = await call(neighborhood, response_detail="full", **trial)
+    pads = await evidence(full, "preview/components/0/pads")
+    _check({p["pad"] for p in pads} == {"C18.1", "C18.2"}, "C18 pad evidence")
     current = 0.01
     dc = await call(
         "power_resistance",
@@ -136,37 +151,40 @@ async def _exercise(client, board):
         check_dx_mm=0.1,
     )
     _check(dc["summary"]["mesh_check"]["compared"] == 1, "Two-grid check failed")
-    resistance = "baseline.results[0].resistance_mohm"
-    loss = "baseline.results[0].dissipation_w"
-    fields = await call(
-        "xref_slice",
-        result_ref=dc["result_ref"],
-        paths=[resistance, loss],
+    full_dc = await call(
+        "power_resistance",
+        board_ref=ref,
+        pairs=pair,
+        current_a=current,
+        dx_mm=0.2,
+        check_dx_mm=0.1,
+        response_detail="full",
     )
-    _check(fields["complete"], "DC evidence incomplete")
-    values = fields["values"]
+    values = await evidence(full_dc, "baseline/results/0")
+    resistance = values["resistance_mohm"]
     _check(
-        values[resistance] > 0
-        and math.isclose(values[resistance], 1e3 * values[loss] / current**2, rel_tol=1e-6),
+        resistance > 0
+        and math.isclose(resistance, 1e3 * values["dissipation_w"] / current**2, rel_tol=1e-6),
         "Power loss and resistance disagree",
     )
-    expired = await call("xref_slice", result_ref="r-invalid", path="x", error=True)
-    _check(expired["error_code"] == "RESULT_EXPIRED", "Missing recovery status")
+    expired = await call(neighborhood, board_ref="c_invalid", error=True)
+    _check(expired["error_code"] == "HANDLE_NOT_FOUND", "Missing recovery status")
     await client.send_ping()
     _check((await client.list_tools()).tools == listing.tools, "Manifest changed after error")
     return {
         "client": version("mcp"),
-        "protocol": server.protocolVersion,
+        "protocol": server.protocol_version,
         "tools": len(validators),
         "tool_calls": len(sizes),
         "expected_errors": 1,
         "max_body_bytes": max(sizes),
+        "max_compact_body_bytes": max(compact_sizes),
     }
 
 
 async def check(exe):
-    from mcp import ClientSession, StdioServerParameters
-    from mcp.client.stdio import stdio_client
+    from mcp import ClientSession
+    from mcp.client.stdio import StdioServerParameters, stdio_client
 
     with tempfile.TemporaryDirectory() as tmp:
         entry, board = _prepare(exe, Path(tmp))

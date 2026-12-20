@@ -234,18 +234,18 @@ def test_declared_pad_distances_and_body_limits_require_physical_geometry():
     assert service["metrics"]["distance_mm"] == pytest.approx(2)
 
 
-@pytest.mark.parametrize("action", ["padcheck", "dfm"])
+@pytest.mark.parametrize("action", ["pads", "dfm"])
 def test_selected_board_is_identical_in_cli_and_mcp_and_cannot_be_rebound(tmp_path, capsys, action):
     client = McpSyncTestClient()
     board = str(_multiboard(tmp_path, "directory"))
-    name = "gate_" + action
+    name = "ci_" + action
     unselected, _ = _rpc(client, name, board_path=board)
     assert not unselected["ok"] and "pcb_index" in unselected["message"]
-    assert main(["gate", action, board, "--summary"]) == 2
+    assert main(["ci", action, board, "--summary"]) == 2
     assert not json.loads(capsys.readouterr().out)["runnable"]
-    selected, _ = _rpc(client, "board_neighborhood", board_path=board, pcb_index=2)
+    selected, _ = _rpc(client, "board_inspect", board_path=board, pcb_index=2)
     ref = selected["board_ref"]
-    args = ["gate", action, board, "--pcb-index", "2"]
+    args = ["ci", action, board, "--pcb-index", "2"]
     code = main(args)
     full_cli = json.loads(capsys.readouterr().out)
     assert main([*args, "--summary"]) == code
@@ -267,18 +267,18 @@ def test_selected_board_is_identical_in_cli_and_mcp_and_cannot_be_rebound(tmp_pa
     )
     source = tmp_path / "set.eprj3" / "PCB" / "next.epcb2"
     source.write_bytes(source.read_bytes().replace(b"Second", b"Sended"))
-    assert _rpc(client, "board_neighborhood", board_ref=ref)[0]["error_code"] == "HANDLE_CONFLICT"
+    assert _rpc(client, "board_inspect", board_ref=ref)[0]["error_code"] == "HANDLE_CONFLICT"
 
 
-@pytest.mark.parametrize("action", ["padcheck", "dfm"])
+@pytest.mark.parametrize("action", ["pads", "dfm"])
 def test_demo_device_footprints_are_included_in_gate_counts(action):
     client = McpSyncTestClient()
-    result, _ = _rpc(client, "gate_" + action, board_path=str(demo_board_path()))
+    result, _ = _rpc(client, "ci_" + action, board_path=str(demo_board_path()))
     assert result["summary"]["pads_checked"] == 175
     assert result.get("unresolved_pad_count", 0) == 0
 
 
-@pytest.mark.parametrize("action", ["padcheck", "dfm"])
+@pytest.mark.parametrize("action", ["pads", "dfm"])
 def test_failed_gate_keeps_verdict_counts_and_indexed_evidence(capsys, monkeypatch, action):
     assemble = jlc_eprj3._assemble_board
 
@@ -289,7 +289,7 @@ def test_failed_gate_keeps_verdict_counts_and_indexed_evidence(capsys, monkeypat
 
     monkeypatch.setattr(jlc_eprj3, "_assemble_board", without_device_footprints)
     board = str(demo_board_path())
-    name = "gate_" + action
+    name = "ci_" + action
     client = McpSyncTestClient(runtime=McpRuntimeContext(max_inline_chars=2048))
     full, _ = _rpc(client, name, board_path=board, response_detail="full")
     assert not full["ok"] and full["verdict"] == "fail" and verify_structured_dict(full).mac_valid
@@ -309,7 +309,7 @@ def test_failed_gate_keeps_verdict_counts_and_indexed_evidence(capsys, monkeypat
     missing = client.read_resource_json(f"{uri}/slice/unresolved_pads")
     assert missing["value"] == full["unresolved_pads"]
 
-    assert main(["gate", action, board, "--summary"]) == 1
+    assert main(["ci", action, board, "--summary"]) == 1
     cli = json.loads(capsys.readouterr().out)
     assert cli["summary"]["errors"] == full["summary"]["errors"]
     assert cli["summary"]["pads_checked"] == 167

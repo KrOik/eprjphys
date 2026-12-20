@@ -25,7 +25,6 @@ Layering: imports stdlib + ``eprjphys.report.design_tokens`` +
 from __future__ import annotations
 
 import html
-import importlib.metadata
 import json
 import math
 from collections.abc import Mapping, Sequence
@@ -45,18 +44,7 @@ from eprjphys.vcs.metric_catalog import (
     quality_direction,
 )
 from eprjphys.vcs.semantic_diff import render_ecn_csv
-
-_DEFAULT_BUILD_STAMP: str = "0.4.0"
-
-
-def _resolve_build_stamp() -> str:
-    try:
-        ver = importlib.metadata.version("eprjphys").strip()
-        if ver:
-            return ver
-    except Exception:
-        pass
-    return _DEFAULT_BUILD_STAMP
+from eprjphys.version import __version__
 
 
 def _build_visual_diff_watermark_payload() -> WatermarkPayload:
@@ -68,7 +56,7 @@ def _build_visual_diff_watermark_payload() -> WatermarkPayload:
         surface="visual_diff",
         carrier="screen_tile",
         install_fp=install_fp,
-        build_stamp=_resolve_build_stamp(),
+        build_stamp=__version__,
     )
 
 __all__ = [
@@ -245,6 +233,7 @@ def _extract_ledger_series(
         kind = spec.kind if spec is not None else "absolute"
         scope = spec.scope if spec is not None else pts[-1].get("scope", "board")
         digits = spec.digits if spec is not None else 3
+        condition_sensitive = spec.condition_sensitive if spec is not None else False
 
         vals = [float(p["value"]) for p in pts]
         latest = vals[-1]
@@ -262,6 +251,7 @@ def _extract_ledger_series(
                 "kind": kind,
                 "scope": scope,
                 "digits": digits,
+                "condition_sensitive": condition_sensitive,
                 "direction": direction,
                 "threshold": threshold,
                 "points": pts,
@@ -353,7 +343,29 @@ def render_qor_sparklines_svg(
             y_samples.append(float(threshold))
         lo = min(y_samples)
         hi = max(y_samples)
-        if abs(hi - lo) <= 1e-9:
+        if digits <= 0:
+            if abs(hi - lo) <= 1e-9:
+                if abs(lo) <= 1e-9:
+                    y_min = 0.0
+                    y_max = 2.0
+                else:
+                    step = max(1, int(math.ceil(abs(lo) * 0.2)))
+                    y_min = float(
+                        max(0, math.floor(lo) - step) if lo >= 0 else math.floor(lo) - step
+                    )
+                    y_max = float(math.ceil(hi) + step)
+            else:
+                margin = (hi - lo) * 0.12
+                y_min = float(
+                    max(0, math.floor(lo - margin)) if lo >= 0 else math.floor(lo - margin)
+                )
+                y_max = float(math.ceil(hi + margin))
+            int_span = int(round(y_max - y_min))
+            if int_span < 2:
+                y_max = y_min + 2.0
+            elif int_span % 2 == 1:
+                y_max += 1.0
+        elif abs(hi - lo) <= 1e-9:
             pad_span = max(abs(lo) * 0.2, 1.0)
             y_min = max(0.0, lo - pad_span) if lo >= 0 else lo - pad_span
             y_max = hi + pad_span
@@ -375,21 +387,31 @@ def render_qor_sparklines_svg(
 
         # Y-axis gridlines & labels (3 ticks: min, mid, max)
         y_mid = 0.5 * (y_min + y_max)
-        tick_digits = max(1, min(digits, 2)) if (y_max - y_min) < 4.0 else min(digits, 2)
+        if digits <= 0:
+            tick_digits = 0
+        else:
+            tick_digits = max(1, min(digits, 2)) if (y_max - y_min) < 4.0 else min(digits, 2)
         y_ticks = (
             (y_max, pad_t),
             (y_mid, pad_t + plot_h * 0.5),
             (y_min, pad_t + plot_h),
         )
         grid_parts: list[str] = []
+        seen_tick_labels: set[str] = set()
         for tick_val, ty in y_ticks:
             ty_r = round(ty, 2)
+            tick_lbl = _fmt_num(tick_val, tick_digits)
+            label_svg = ""
+            if tick_lbl not in seen_tick_labels:
+                seen_tick_labels.add(tick_lbl)
+                label_svg = (
+                    f'<text x="{pad_l - 6:.1f}" y="{ty_r + 4:.1f}" text-anchor="end" '
+                    'font-size="11" fill="var(--text-muted)">'
+                    f"{html.escape(tick_lbl)}</text>"
+                )
             grid_parts.append(
                 f'<line x1="{pad_l:.1f}" y1="{ty_r}" x2="{width - pad_r:.1f}" y2="{ty_r}" '
-                'stroke="var(--border-subtle)" stroke-width="1" />'
-                f'<text x="{pad_l - 6:.1f}" y="{ty_r + 4:.1f}" text-anchor="end" '
-                'font-size="11" fill="var(--text-muted)">'
-                f"{html.escape(_fmt_num(tick_val, tick_digits))}</text>"
+                'stroke="var(--border-subtle)" stroke-width="1" />' + label_svg
             )
 
         # Threshold line from manifest gates
@@ -408,17 +430,30 @@ def render_qor_sparklines_svg(
                 f"{html.escape(t_lbl)}</text>"
             )
 
-        # Condition-change breaks & polylines
-        segments, breaks = _split_condition_segments(pts)
+        # Condition-change breaks & polylines (only for condition-sensitive metrics)
+        condition_sensitive = bool(item.get("condition_sensitive", False))
+        if condition_sensitive:
+            segments, breaks = _split_condition_segments(pts)
+        else:
+            segments, breaks = ([list(range(n))] if n > 0 else []), []
         break_svg_parts: list[str] = []
+        last_break_label_x: float | None = None
+        min_break_label_gap = 52.0
         for b_idx in breaks:
             bx = round(0.5 * (coords[b_idx - 1][0] + coords[b_idx][0]), 2)
-            break_svg_parts.append(
+            line_svg = (
                 f'<line x1="{bx}" y1="{pad_t:.1f}" x2="{bx}" y2="{pad_t + plot_h:.1f}" '
                 'stroke="var(--verdict-warn-border)" stroke-width="1.2" stroke-dasharray="3 3" />'
-                f'<text x="{bx}" y="{pad_t - 4:.1f}" text-anchor="middle" '
-                'font-size="11" fill="var(--verdict-warn-fg)">工况变更</text>'
             )
+            if last_break_label_x is None or (bx - last_break_label_x) >= min_break_label_gap:
+                label_svg = (
+                    f'<text x="{bx}" y="{pad_t - 4:.1f}" text-anchor="middle" '
+                    'font-size="11" fill="var(--verdict-warn-fg)">工况变更</text>'
+                )
+                last_break_label_x = bx
+            else:
+                label_svg = ""
+            break_svg_parts.append(line_svg + label_svg)
 
         poly_parts: list[str] = []
         for seg in segments:
@@ -521,6 +556,7 @@ def _catalog_payload() -> dict[str, dict[str, Any]]:
             "kind": spec.kind,
             "scope": spec.scope,
             "digits": spec.digits,
+            "condition_sensitive": spec.condition_sensitive,
         }
     for alias, target in _ATTRIBUTION_KEY_MAP.items():
         if target in out and alias not in out:

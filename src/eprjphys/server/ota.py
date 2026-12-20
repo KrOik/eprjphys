@@ -23,6 +23,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from eprjphys import __version__
+
 OTA_ABI_VERSION: int = 1
 MAX_BUNDLE_BYTES: int = 8_000_000
 SHA256_HEX_RE: re.Pattern[str] = re.compile(r"^[a-f0-9]{64}$")
@@ -320,7 +322,7 @@ class OtaBundleStore:
         code: str | bytes,
         *,
         abi: int = OTA_ABI_VERSION,
-        version: str = "0.4.0",
+        version: str = __version__,
         build_stamp: str | None = None,
         precheck: Callable[[bytes], Any] | None = None,
     ) -> dict[str, Any]:
@@ -345,7 +347,7 @@ class OtaBundleStore:
             "abi": abi,
             "sha256": sha256,
             "bytes": len(raw),
-            "version": str(version).strip() or "0.4.0",
+            "version": str(version).strip() or __version__,
             "url": f"/ota/bundles/{sha256}.js",
             "published_at": _utc_iso_now(),
         }
@@ -411,7 +413,7 @@ class OtaBundleStore:
                 "abi": self._allowed_abi,
                 "sha256": target_sha256,
                 "bytes": len(raw),
-                "version": str(resolved_version or "0.4.0"),
+                "version": str(resolved_version or __version__),
                 "url": f"/ota/bundles/{target_sha256}.js",
                 "published_at": _utc_iso_now(),
                 "rolled_back": True,

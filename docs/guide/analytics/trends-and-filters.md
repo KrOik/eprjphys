@@ -21,8 +21,8 @@
 | **扩展界面** | `左侧导航栏 → 趋势` | 快捷键：`Alt+5`（纯只读分析工作空间，无写操作主按钮） |
 | **跨空间跳转** | `版本（Alt+4）→ 提交详情 → 在趋势中查看` | 从版本时间线一键跳至质量趋势 |
 | **顶部菜单** | `顶部菜单 → EprjPhys → 打开电热与回流预检面板` | 打开主面板后切至 **「趋势」** |
-| **CLI 命令** | `eprjphys chronicle journal` | 查询追加式质量台账 JSON 记录 |
-| **MCP 工具** | — | 可结合 `eprjphys_gate_verdict` 累积签核指标 |
+| **CLI 命令** | `eprjphys vcs ledger --repo-root . --json` | 查询追加式质量台账 JSON 记录 |
+| **MCP 工具** | — | 可结合 `eprjphys_ci_run` 累积签核指标 |
 
 ## 操作步骤
 

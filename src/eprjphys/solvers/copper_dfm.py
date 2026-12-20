@@ -1,4 +1,4 @@
-"""Local copper DRC and DFM precheck solver (``eprjphys gate dfm``, codes D001-D014).
+"""Local copper DRC and DFM precheck solver (``eprjphys ci dfm``, codes D001-D014).
 
 Ported from the reference ``scripts/lib/drc.js`` of ``easyeda/easyeda-eprj3-skill``
 (MIT): same codes, levels, weights, ``100 - sum(weight)`` score and ``pcb.rules``

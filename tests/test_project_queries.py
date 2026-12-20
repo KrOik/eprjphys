@@ -173,7 +173,7 @@ def test_stable_minimal_tool_manifest_and_profile_exclusion():
     slim = [t.model_dump(by_alias=True, exclude_none=True) for t in _client(PROFILE).list_tools()]
     tools = {t["name"]: t for t in slim}
     assert set(tools) == {
-        "eprjphys_board_neighborhood",
+        "eprjphys_board_inspect",
         "eprjphys_board_pinout",
         "eprjphys_power_resistance",
     }
@@ -193,9 +193,9 @@ def test_stable_minimal_tool_manifest_and_profile_exclusion():
 
     for tool, args, expected_code in [
         ("board_pinout", dict(board_path=DEMO, out_path="no.json"), "PROFILE_RESTRICTED"),
-        ("board_sanity", dict(board_path=DEMO), "TOOL_DISABLED_IN_PROFILE"),
+        ("board_validate", dict(board_path=DEMO), "TOOL_DISABLED_IN_PROFILE"),
         (
-            "board_neighborhood",
+            "board_inspect",
             dict(board_path=DEMO, target_client_id="unexpected"),
             "PROFILE_RESTRICTED",
         ),
@@ -223,14 +223,14 @@ def test_long_mcp_session_retires_finished_requests_cleanly():
 def test_oversized_invalid_arguments_and_failed_lookups_keep_recovery_and_structured_errors():
     huge = '错"误\\🧭' * 400
     for bad in (dict(view=huge), {huge: True}):
-        err = call_error("board_neighborhood", board_path=DEMO, **bad)
+        err = call_error("board_inspect", board_path=DEMO, **bad)
         assert err["error_code"] == "INVALID_ARGUMENT"
         assert err["recovery_hints"]
 
     for tool, args, code in (
-        ("board_neighborhood", dict(board_ref=huge), "HANDLE_NOT_FOUND"),
-        ("board_neighborhood", dict(board_path=DEMO, cursor="bad_cursor"), "INVALID_VALUE"),
-        ("board_neighborhood", dict(board_path=DEMO, refs=[huge]), "INVALID_VALUE"),
+        ("board_inspect", dict(board_ref=huge), "HANDLE_NOT_FOUND"),
+        ("board_inspect", dict(board_path=DEMO, cursor="bad_cursor"), "INVALID_VALUE"),
+        ("board_inspect", dict(board_path=DEMO, refs=[huge]), "INVALID_VALUE"),
     ):
         err = call_error(tool, **args)
         assert err["error_code"] == code and err["ok"] is False
@@ -250,7 +250,7 @@ def test_oversized_invalid_arguments_and_failed_lookups_keep_recovery_and_struct
 
 
 def test_invalid_path_is_an_input_failure_without_a_local_prefix(tmp_path):
-    err = call_error("board_neighborhood", board_path=str(tmp_path / "missing.epro2"))
+    err = call_error("board_inspect", board_path=str(tmp_path / "missing.epro2"))
     assert err["error_code"] == "FILE_NOT_FOUND"
     assert str(tmp_path) not in err["message"] and repr(str(tmp_path))[1:-1] not in err["message"]
 
@@ -261,13 +261,13 @@ def test_feature_window_cli_and_mcp_match_and_resume_with_cursor(capsys):
         kinds=["track", "via"],
         bbox_mm=[20, 6, 26, 10],
         columns=["kind", "index", "net", "bounds_mm"],
-        page_size=3,
+        limit=3,
     )
-    first, _ = call("board_neighborhood", **args)
+    first, _ = call("board_inspect", **args)
     assert first["view"] == "features"
     assert set(first["feature_counts"]) == {"track", "via"}
     assert sum(first["feature_counts"].values()) == first["page"]["total"] > 3
-    argv = ["board", "neighborhood", DEMO, "--page-size", "3", "--bbox-mm", "20", "6", "26", "10"]
+    argv = ["board", "inspect", DEMO, "--limit", "3", "--bbox-mm", "20", "6", "26", "10"]
     for name in args["kinds"]:
         argv.extend(["--kind", name])
     for name in args["columns"]:
@@ -281,7 +281,7 @@ def test_feature_window_cli_and_mcp_match_and_resume_with_cursor(capsys):
     cursor = first.get("nextCursor")
     while cursor is not None:
         page, raw = call(
-            "board_neighborhood",
+            "board_inspect",
             board_ref=first["board_ref"],
             cursor=cursor,
             **filter_opts,
@@ -291,15 +291,31 @@ def test_feature_window_cli_and_mcp_match_and_resume_with_cursor(capsys):
         assert len(raw.encode()) <= 4096 and page["columns"] == args["columns"]
         rows.extend(page["rows"])
         cursor = page.get("nextCursor")
-    full, _ = call("board_neighborhood", **{**args, "page_size": 200, "response_detail": "full"})
+    full, _ = call("board_inspect", **{**args, "limit": 200, "response_detail": "full"})
     assert [r[:3] for r in rows] == [r[:3] for r in full["rows"]]
     assert len(rows) == first["page"]["total"]
+
+
+def test_board_inspect_rejects_legacy_page_size_flag_and_config(tmp_path, capsys):
+    args = ["board", "inspect", DEMO]
+    with pytest.raises(SystemExit) as exc:
+        main([*args, "--page-size", "2"])
+    assert exc.value.code == 2
+    capsys.readouterr()
+    config = tmp_path / "inspect.json"
+    config.write_text('{"page_size": 2}', encoding="utf-8")
+    assert main([*args, "--config", str(config)]) != 0
+    captured = capsys.readouterr()
+    assert "page_size" in captured.out + captured.err
+    config.write_text('{"limit": 2}', encoding="utf-8")
+    assert main([*args, "--config", str(config)]) == 0
+    assert len(json.loads(capsys.readouterr().out)["rows"]) == 2
 
 
 def test_space_can_summarize_six_kinds_in_one_small_read(capsys):
     bounds = [20, 6, 26, 10]
     result, body = call(
-        "board_neighborhood",
+        "board_inspect",
         board_path=DEMO,
         bbox_mm=bounds,
         include_feature_counts=True,
@@ -311,7 +327,7 @@ def test_space_can_summarize_six_kinds_in_one_small_read(capsys):
     assert result["feature_counts"] == dict(hull=4, keepout=0, pad=18, via=3, track=51, fill=27)
     argv = [
         "board",
-        "neighborhood",
+        "inspect",
         DEMO,
         "--view",
         "space",
@@ -331,15 +347,15 @@ def test_space_can_summarize_six_kinds_in_one_small_read(capsys):
 
 def test_exact_pad_selection_can_combine_parts_and_specific_pins_in_one_page(capsys):
     args = dict(board_path=DEMO, refs=["C18"], pad_names=["U1.36", "U1.35", "C18.2", "U1.999"])
-    first, _ = call("board_neighborhood", **args, limit=3)
+    first, _ = call("board_inspect", **args, limit=3)
     assert first["missing_pad_indices"] == [3]
     assert [r[0] for r in first["rows"]] == ["C18.1", "C18.2", "U1.35"]
     assert first["page"]["next_offset"] == 3 and first["page"]["total"] == 4
-    more, _ = call("board_neighborhood", **args, offset=3)
+    more, _ = call("board_inspect", **args, offset=3)
     assert [r[0] for r in more["rows"]] == ["U1.36"]
-    group, _ = call("board_neighborhood", **args, view="pads", nets=["GND"])
+    group, _ = call("board_inspect", **args, view="pads", nets=["GND"])
     assert [r[0] for r in group["rows"]] == ["C18.1", "U1.35"]
-    argv = ["board", "neighborhood", DEMO, "--ref", "C18", "--limit", "3"]
+    argv = ["board", "inspect", DEMO, "--ref", "C18", "--limit", "3"]
     for pad in args["pad_names"]:
         argv.extend(["--pad", pad])
     assert main(argv) == 0
@@ -347,7 +363,7 @@ def test_exact_pad_selection_can_combine_parts_and_specific_pins_in_one_page(cap
         k: v for k, v in first.items() if k not in {"board_ref", "nextCursor"}
     }
     for invalid in (dict(limit=2, page_size=2), dict(view="catalog"), dict(moves=[])):
-        err = call_error("board_neighborhood", **args, **invalid)
+        err = call_error("board_inspect", **args, **invalid)
         assert err["ok"] is False
 
 
@@ -371,13 +387,13 @@ def test_board_reference_accepts_same_relative_path_but_rejects_other_paths(tmp_
     _write_mini_eprj3(tmp_path / "a.eprj3")
     _write_mini_eprj3(tmp_path / "b.eprj3")
     monkeypatch.chdir(tmp_path)
-    first, _ = call("board_neighborhood", board_path="a.eprj3", view="pads")
+    first, _ = call("board_inspect", board_path="a.eprj3", view="pads")
     again, _ = call(
-        "board_neighborhood", board_path="./a.eprj3", board_ref=first["board_ref"], view="pads"
+        "board_inspect", board_path="./a.eprj3", board_ref=first["board_ref"], view="pads"
     )
     assert first == again
     err = call_error(
-        "board_neighborhood",
+        "board_inspect",
         board_path="b.eprj3",
         board_ref=first["board_ref"],
         view="pads",
@@ -519,8 +535,8 @@ def test_long_title_keeps_directory_and_measurements_available(tmp_path, capsys)
     pcb.write_bytes(pcb.read_bytes().replace(b"First", title.encode()))
     options = dict(board_path=str(d), pcb_index=1)
     for tool, view, field in [
-        ("board_neighborhood", "catalog", "board_name"),
-        ("board_neighborhood", "pads", "board_name"),
+        ("board_inspect", "catalog", "board_name"),
+        ("board_inspect", "pads", "board_name"),
         ("board_pinout", "pins", "project_digest.project_name"),
     ]:
         data, text = call(tool, **options, view=view, limit=1)
@@ -546,11 +562,11 @@ def test_long_title_keeps_directory_and_measurements_available(tmp_path, capsys)
         )
         assert full["rows"] == data["rows"] and "clipped_fields" not in full
         assert full.get("board_name", full.get("project_digest", {}).get("project_name")) == title
-    result, text = call("board_neighborhood", **options, refs=["U1"])
+    result, text = call("board_inspect", **options, refs=["U1"])
     assert len(text.encode()) <= 4096 and result["clipped_fields"] == ["board_name"]
     assert result["baseline"]["components"][0]["refdes"] == "U1"
     saved, _ = call(
-        "board_neighborhood", board_ref=result["board_ref"], refs=["U1"], response_detail="full"
+        "board_inspect", board_ref=result["board_ref"], refs=["U1"], response_detail="full"
     )
     assert saved["board_name"] == title
     assert (
@@ -640,23 +656,35 @@ def test_pinout_without_export_and_readable_names_use_one_parse(monkeypatch, cap
     }
 
 
-def test_sheet_pin_rows_expose_physical_nets_for_measurements(capsys):
-    opts = dict(board_path=DEMO, view="pins", designators=["C18"])
+@pytest.mark.parametrize(
+    ("ref", "sheet_net", "pcb_net", "second_net"),
+    [
+        ("C18", "GND", "GND", "3V3"),
+        ("R9", "NET_AUTO_R9_1", "$1N2054", "GND"),
+    ],
+)
+def test_sheet_pin_rows_expose_physical_nets_for_measurements(
+    ref, sheet_net, pcb_net, second_net, capsys
+):
+    opts = dict(board_path=DEMO, view="pins", designators=[ref])
     result, _ = call("board_pinout", **opts)
     assert result["columns"][3] == "sheet_net" and result["columns"][-1] == "pcb_net"
-    assert "view=pads" in result["pcb_note"]
+    if sheet_net != pcb_net:
+        assert "eprjphys_board_inspect view=pads" in result["pcb_note"]
+    else:
+        assert "pcb_note" not in result
     assert [(r[1], r[3], r[-1]) for r in result["rows"]] == [
-        ("1", "3V3", "GND"),
-        ("2", "GND", "3V3"),
+        ("1", sheet_net, pcb_net),
+        ("2", second_net, second_net),
     ]
-    pcb, _ = call("board_neighborhood", board_path=DEMO, view="pads", refs=["C18"])
+    pcb, _ = call("board_inspect", board_path=DEMO, view="pads", refs=[ref])
     assert [r[-1] for r in result["rows"]] == [r[1] for r in pcb["rows"]]
-    ground, _ = call("board_pinout", **opts, nets=["GND"], include_unconnected=False)
-    assert ground["net_filter_scope"] == "sheet_net"
-    assert ground["rows"][0][1] == "2" and ground["rows"][0][-1] == "3V3"
+    filtered, _ = call("board_pinout", **opts, nets=[sheet_net], include_unconnected=False)
+    assert filtered["net_filter_scope"] == "sheet_net"
+    assert [(r[1], r[3], r[-1]) for r in filtered["rows"]] == [("1", sheet_net, pcb_net)]
     sheet, _ = call("board_pinout", **opts, include_pcb_parity=False)
     assert "pcb_note" not in sheet and "pcb_net" not in sheet["columns"]
-    assert main(["board", "pinout", DEMO, "--view", "pins", "--designators", "C18"]) == 0
+    assert main(["board", "pinout", DEMO, "--view", "pins", "--designators", ref]) == 0
     assert {"ok": True, **json.loads(capsys.readouterr().out)} == {
         k: v for k, v in result.items() if k != "board_ref"
     }
@@ -812,15 +840,15 @@ def test_compact_wire_stability_overlay_and_safe_drill_down(capsys):
     params = dict(
         moves=[dict(refdes="C18", dx_mm=0.5)], pairs=[dict(from_pad="C18.2", to_pad="U1.36")]
     )
-    first, t1 = call("board_neighborhood", board_path=DEMO, **params)
+    first, t1 = call("board_inspect", board_path=DEMO, **params)
     board_ref = first["board_ref"]
-    _, t2 = call("board_neighborhood", board_ref=board_ref, **params)
+    _, t2 = call("board_inspect", board_ref=board_ref, **params)
     assert t1 == t2 and len(t1.encode()) < 4300
     assert all(
         k not in t1 for k in ("fingerprint", "content_hash", "component_id", "parse_warnings")
     )
     another, t3 = call(
-        "board_neighborhood",
+        "board_inspect",
         board_ref=board_ref,
         moves=[dict(refdes="C18", dx_mm=1)],
         pairs=params["pairs"],
@@ -831,14 +859,14 @@ def test_compact_wire_stability_overlay_and_safe_drill_down(capsys):
     assert t1.index("board_ref") > t1.index("delta")
 
     full_trial, _ = call(
-        "board_neighborhood",
+        "board_inspect",
         board_ref=board_ref,
         response_detail="full",
         **params,
     )
     rec = _client(PROFILE).runtime.artifacts.put(
         full_trial,
-        tool_name="eprjphys_board_neighborhood",
+        tool_name="eprjphys_board_inspect",
         board_ref=board_ref,
     )
     uri = rec.resource_uri
@@ -855,7 +883,7 @@ def test_compact_wire_stability_overlay_and_safe_drill_down(capsys):
         main(
             [
                 "board",
-                "neighborhood",
+                "inspect",
                 DEMO,
                 "--move",
                 "C18",
@@ -884,11 +912,11 @@ def test_reused_snapshots_return_isolated_values_and_not_just_path_mtime(tmp_pat
 
     monkeypatch.setattr(project_cache, "load_board", count)
     args = dict(refs=["J1"], response_detail="full")
-    initial, _ = call("board_neighborhood", board_path=str(directory), **args)
+    initial, _ = call("board_inspect", board_path=str(directory), **args)
     ref = initial["board_ref"]
     initial["baseline"]["components"][0]["pads"][0]["xy_mm"][0] = 99999.0
-    again, _ = call("board_neighborhood", board_ref=ref, **args)
-    other, _ = call("board_neighborhood", board_ref=ref, radius_mm=5, **args)
+    again, _ = call("board_inspect", board_ref=ref, **args)
+    other, _ = call("board_inspect", board_ref=ref, radius_mm=5, **args)
     for data in [again, other]:
         assert data["baseline"]["components"][0]["pads"][0]["xy_mm"][0] != 99999.0
     assert len(loads) == 1
@@ -897,26 +925,26 @@ def test_reused_snapshots_return_isolated_values_and_not_just_path_mtime(tmp_pat
     pcb.write_bytes(pcb.read_bytes().replace(b'"width":60', b'"width":80'))
     os.utime(pcb, ns=(old.st_atime_ns, old.st_mtime_ns))
     assert pcb.stat().st_size == old.st_size
-    failed = call_error("board_neighborhood", board_ref=ref)
+    failed = call_error("board_inspect", board_ref=ref)
     assert failed["error_code"] == "HANDLE_CONFLICT"
-    changed, _ = call("board_neighborhood", board_path=str(directory))
+    changed, _ = call("board_inspect", board_path=str(directory))
     assert changed["board_ref"] != ref and len(loads) == 2
 
 
 def test_footprint_file_change_invalidates_cached_pads_and_handle(tmp_path):
     directory = _write_mini_eprj3(tmp_path / "mini.eprj3")
     opts = dict(view="pads", refs=["J1"], board_path=str(directory))
-    initial, _ = call("board_neighborhood", **opts)
+    initial, _ = call("board_inspect", **opts)
     footprint = directory / "FOOTPRINT" / "fp_pad.efoo2"
     stat = footprint.stat()
     footprint.write_bytes(footprint.read_bytes().replace(b'"width":40', b'"width":60'))
     os.utime(footprint, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-    conflict = call_error("board_neighborhood", board_ref=initial["board_ref"], view="pads")
+    conflict = call_error("board_inspect", board_ref=initial["board_ref"], view="pads")
     assert conflict["error_code"] == "HANDLE_CONFLICT"
-    changed, _ = call("board_neighborhood", **opts)
+    changed, _ = call("board_inspect", **opts)
     assert changed["rows"][0][5] == pytest.approx(initial["rows"][0][5] * 1.5)
     assert changed["board_ref"] != initial["board_ref"]
-    expired = call_error("board_neighborhood", board_ref=initial["board_ref"], view="pads")
+    expired = call_error("board_inspect", board_ref=initial["board_ref"], view="pads")
     assert expired["error_code"] == "HANDLE_EXPIRED"
 
 
@@ -1106,10 +1134,10 @@ def test_artifact_store_capacity_and_pointer_validation():
 
 def test_array_endpoint_evidence_orders_xy_vs_saved_copper_routing():
     pair_args = [dict(from_pad="C18.1", to_pad=f"U1.{i}") for i in (8, 23, 35, 47)]
-    compact, _ = call("board_neighborhood", board_path=DEMO, pairs=pair_args, include_routes=True)
+    compact, _ = call("board_inspect", board_path=DEMO, pairs=pair_args, include_routes=True)
     rec = _client(PROFILE).runtime.artifacts.put(
         compact,
-        tool_name="eprjphys_board_neighborhood",
+        tool_name="eprjphys_board_inspect",
     )
     pairs_slice = _client(PROFILE).read_resource_json(f"{rec.resource_uri}/slice/baseline/pairs")[
         "value"
@@ -1154,9 +1182,9 @@ def test_repeated_trials_can_request_only_aligned_changes(capsys, tmp_path):
         ],
         moves=[dict(refdes="C18", dx_mm=0.5, rotate_deg=90)],
     )
-    initial, initial_text = call("board_neighborhood", board_path=DEMO, **options)
+    initial, initial_text = call("board_inspect", board_path=DEMO, **options)
     params = dict(options, response_detail="changes")
-    smaller, text = call("board_neighborhood", board_ref=initial["board_ref"], **params)
+    smaller, text = call("board_inspect", board_ref=initial["board_ref"], **params)
     assert smaller["relative_to"] == "saved_board"
     assert "baseline" not in smaller and "preview" not in smaller
     assert len(text) < len(initial_text) * 0.6
@@ -1172,11 +1200,11 @@ def test_repeated_trials_can_request_only_aligned_changes(capsys, tmp_path):
     assert smaller["delta"] == initial["delta"] and smaller["summary"] == initial["summary"]
     config = tmp_path / "options.json"
     config.write_text(json.dumps(options))
-    assert main(["board", "neighborhood", DEMO, "--config", str(config), "--changes-only"]) == 0
+    assert main(["board", "inspect", DEMO, "--config", str(config), "--changes-only"]) == 0
     assert json.loads(capsys.readouterr().out) == {
         k: v for k, v in smaller.items() if k != "board_ref"
     }
-    for name, required in (("board_neighborhood", "moves"), ("power_resistance", "after_board")):
+    for name, required in (("board_inspect", "moves"), ("power_resistance", "after_board")):
         err = call_error(name, board_path=DEMO, response_detail="changes")
         assert required in err["message"] or any(required in h for h in err["recovery_hints"])
 
@@ -1217,7 +1245,7 @@ def test_compare_saved_geometry_without_conflating_route_ids(tmp_path, capsys):
         pairs=[dict(from_pad="J1.1", to_pad="U1.1")],
         include_routes=True,
     )
-    result, msg = call("board_neighborhood", response_detail="changes", **args)
+    result, msg = call("board_inspect", response_detail="changes", **args)
     assert result["board_changed"] and "fingerprint" not in msg
     assert result["conditions"]["copper_basis"] == "each_saved_board"
     assert result["delta"]["distance_mm"] == [3.81]
@@ -1228,7 +1256,7 @@ def test_compare_saved_geometry_without_conflating_route_ids(tmp_path, capsys):
     assert route["length_mm"] is None
     command = [
         "board",
-        "neighborhood",
+        "inspect",
         str(one),
         "--after-board",
         str(two),
@@ -1243,14 +1271,14 @@ def test_compare_saved_geometry_without_conflating_route_ids(tmp_path, capsys):
     assert main(command) == 0
     assert json.loads(capsys.readouterr().out)["delta"] == result["delta"]
     planned = dict(refdes="U1", dx_mm=1)
-    verified, _ = call("board_neighborhood", moves=[planned], **args)
+    verified, _ = call("board_inspect", moves=[planned], **args)
     assert verified["delta"] == result["delta"]
     assert verified["summary"]["pose_check"]["max_abs_pair_error_mm"] == 2.81
     assert verified["pose_check"]["rows"][0] == ["U1", [2.81, 0], 0, 2.81]
-    invalid = call_error("board_neighborhood", **dict(args, moves=[planned, planned]))
+    invalid = call_error("board_inspect", **dict(args, moves=[planned, planned]))
     assert "Repeated U1" in invalid["message"]
     f.write_bytes(f.read_bytes().replace(b"+3V3", b"+3V2"))
-    mismatch = call_error("board_neighborhood", **args)
+    mismatch = call_error("board_inspect", **args)
     assert "nets have changed" in mismatch["message"]
 
 
@@ -1306,10 +1334,10 @@ def test_kicad_project_selection_motion_and_fixed_ports_share_read_only_scope(tm
     }
     for path, text in sources.items():
         path.write_text(text, encoding="utf8")
-    directory, _ = call("board_neighborhood", board_path=str(tmp_path))
+    directory, _ = call("board_inspect", board_path=str(tmp_path))
     assert [r[:2] for r in directory["rows"]] == [[1, "a"], [2, "b"]]
     motion, _ = call(
-        "board_neighborhood",
+        "board_inspect",
         board_path=str(tmp_path),
         pcb_index=1,
         moves=[dict(refdes="R1", rotate_deg=90, dx_mm=1)],
@@ -1317,12 +1345,12 @@ def test_kicad_project_selection_motion_and_fixed_ports_share_read_only_scope(tm
     assert motion["baseline"]["components"][0]["pads"][0][2:] == [10, -6]
     assert motion["preview"]["components"][0]["pads"][0][2:] == [12, -5]
     part, _ = call(
-        "board_neighborhood", board_path=str(tmp_path), pcb_index=2, view="pads", refs=["J2"]
+        "board_inspect", board_path=str(tmp_path), pcb_index=2, view="pads", refs=["J2"]
     )
     assert {r[-1] for r in part["rows"]} == {"ok", "nonconductive"}
     ports = [dict(from_pad="J1.1", to_pad="U1.1")]
     args = dict(board_ref=part["board_ref"], pairs=ports)
-    saved, _ = call("board_neighborhood", include_routes=True, **args)
+    saved, _ = call("board_inspect", include_routes=True, **args)
     route = saved["baseline"]["pairs"][0]["copper_path"]
     assert route["status"] == "found" and route["layer_changes"] == 2
     assert route["length_mm"] > 26
@@ -1369,10 +1397,10 @@ def test_larger_sheet_member_never_masks_the_physical_board(tmp_path, kind):
                 z.writestr("a.epcb2", board)
                 if kind == "two_epcb":
                     z.writestr("b.epcb2", board.replace(b"mcp_cli_int_board", b"Other"))
-    directory, _ = call("board_neighborhood", board_path=str(path), view="boards")
+    directory, _ = call("board_inspect", board_path=str(path), view="boards")
     assert directory["page"]["total"] == (2 if kind == "two_epcb" else 1)
     assert directory["rows"][0] == [1, "mcp_cli_int_board", 2, 2]
-    pads, _ = call("board_neighborhood", board_path=str(path), view="pads", pcb_index=1)
+    pads, _ = call("board_inspect", board_path=str(path), view="pads", pcb_index=1)
     assert [r[0] for r in pads["rows"]] == ["J1.1", "U1.1"]
     assert all(r[5] == pytest.approx(1.016) and r[-1] == "ok" for r in pads["rows"])
     dc, _ = call(
@@ -1413,14 +1441,14 @@ def _multiboard(tmp_path, kind):
 @pytest.mark.parametrize("kind", ["directory", "archive", "stream", "members"])
 def test_shared_ids_never_mix_geometry_across_pcbs(tmp_path, capsys, kind):
     source = str(_multiboard(tmp_path, kind))
-    initial, text = call("board_neighborhood", board_path=source)
+    initial, text = call("board_inspect", board_path=source)
     assert initial["selection_required"] and "board_ref" not in initial
     assert initial["rows"] == [[1, "First", 2, 2], [2, "Second", 2, 2]]
     assert "pcb_int" not in text and "pcb_two" not in text
-    single, _ = call("board_neighborhood", board_path=source, view="boards", search="second")
+    single, _ = call("board_inspect", board_path=source, view="boards", search="second")
     assert single["rows"] == [[2, "Second", 2, 2]]
-    first, _ = call("board_neighborhood", board_path=source, pcb_index=1)
-    second, _ = call("board_neighborhood", board_path=source, pcb_index=2)
+    first, _ = call("board_inspect", board_path=source, pcb_index=1)
+    second, _ = call("board_inspect", board_path=source, pcb_index=2)
     ref = first["board_ref"]
     assert ref != second["board_ref"]
     assert first["board_name"] == "First" and second["board_name"] == "Second"
@@ -1459,17 +1487,17 @@ def test_shared_ids_never_mix_geometry_across_pcbs(tmp_path, capsys, kind):
         > both["after"]["results"][0]["resistance_mohm"]
     )
     for tool, args in [
-        ("board_neighborhood", dict(board_path=source, view="space")),
-        ("board_neighborhood", dict(board_path=source, pcb_index=3)),
+        ("board_inspect", dict(board_path=source, view="space")),
+        ("board_inspect", dict(board_path=source, pcb_index=3)),
         ("power_resistance", dict(board_ref=ref, after_board_path=source, **opts)),
         ("power_resistance", dict(board_path=source, **opts)),
     ]:
         err = call_error(tool, **args)
         assert "pcb_index" in err["message"]
-    for tool, extra in (("board_sanity", {}), ("board_neighborhood", {"pcb_index": 2})):
+    for tool, extra in (("board_validate", {}), ("board_inspect", {"pcb_index": 2})):
         err = call_error(tool, profile="standard", board_ref=ref, **extra)
         assert err["error_code"] == "HANDLE_CONFLICT"
-    assert main(["board", "neighborhood", source, "--pcb-index", "2"]) == 0
+    assert main(["board", "inspect", source, "--pcb-index", "2"]) == 0
     cli = json.loads(capsys.readouterr().out)
     assert cli == {k: v for k, v in second.items() if k != "board_ref"}
 
@@ -1515,8 +1543,8 @@ def test_multi_pcb_topology_uses_only_project_pages_until_selected(tmp_path, mon
 @pytest.mark.parametrize(
     "tool,profile,options",
     [
-        ("board_neighborhood", PROFILE, dict(view="pads", refs=["U1"], page_size=2)),
-        ("board_neighborhood", PROFILE, dict(view="catalog", limit=2)),
+        ("board_inspect", PROFILE, dict(view="pads", refs=["U1"], limit=2)),
+        ("board_inspect", PROFILE, dict(view="catalog", limit=2)),
         ("board_pinout", PROFILE, dict(view="pins", designators=["U1"], limit=2)),
         (
             "board_pinout",
@@ -1528,17 +1556,14 @@ def test_multi_pcb_topology_uses_only_project_pages_until_selected(tmp_path, mon
 )
 def test_cursors_and_board_handles_allow_parallel_random_access(tool, profile, options):
     first, raw = call(tool, profile=profile, board_path=DEMO, **options)
-    board, _ = call("board_neighborhood", board_path=DEMO, pcb_index=1)
+    board, _ = call("board_inspect", board_path=DEMO, pcb_index=1)
     selected = call(tool, profile=profile, board_path=DEMO, pcb_index=1, **options)
     reused = call(tool, profile=profile, board_ref=board["board_ref"], **options)
     assert selected[1] == reused[1] == raw
-    if tool == "board_neighborhood":
-        alias = dict(options)
-        if "page_size" in alias:
-            alias["limit"] = alias.pop("page_size")
-        else:
-            alias["page_size"] = alias.pop("limit")
-        assert call(tool, board_path=DEMO, **alias)[1] == raw
+    if tool == "board_inspect":
+        old = dict(options)
+        old["page_size"] = old.pop("limit")
+        assert call_error(tool, board_path=DEMO, **old)["error_code"] == "INVALID_ARGUMENT"
     cursor_2 = first["nextCursor"]
     assert cursor_2 and "sha256" not in raw and "content_hash" not in raw
     assert first["page"]["next_offset"] == 2
@@ -1599,7 +1624,7 @@ def test_cursor_rejects_conflicting_offset_or_mismatched_scope_and_stale_sheet_r
     )
     assert (
         call_error(
-            "board_neighborhood",
+            "board_inspect",
             board_ref=demo_pinout["board_ref"],
             cursor=demo_pinout["nextCursor"],
         )["error_code"]
@@ -1666,22 +1691,22 @@ def test_cursor_rejects_conflicting_offset_or_mismatched_scope_and_stale_sheet_r
 
 def test_multiboard_cursors_and_scoped_handles_detect_swapped_pcbs(tmp_path):
     source = _multiboard(tmp_path, "directory")
-    boards, _ = call("board_neighborhood", board_path=str(source), view="boards", page_size=1)
+    boards, _ = call("board_inspect", board_path=str(source), view="boards", limit=1)
     second, _ = call(
-        "board_neighborhood",
+        "board_inspect",
         board_path=str(source),
         view="boards",
-        page_size=1,
+        limit=1,
         cursor=boards["nextCursor"],
     )
     assert second["rows"][0][:2] == [2, "Second"]
-    first, _ = call("board_neighborhood", board_path=str(source), pcb_index=2, view="pads", limit=1)
-    other, _ = call("board_neighborhood", board_path=str(source), pcb_index=1, view="pads", limit=1)
+    first, _ = call("board_inspect", board_path=str(source), pcb_index=2, view="pads", limit=1)
+    other, _ = call("board_inspect", board_path=str(source), pcb_index=1, view="pads", limit=1)
     assert other["board_ref"] != first["board_ref"]
-    repeated, _ = call("board_neighborhood", board_ref=first["board_ref"], view="pads", limit=1)
+    repeated, _ = call("board_inspect", board_ref=first["board_ref"], view="pads", limit=1)
     assert repeated == first
     more, _ = call(
-        "board_neighborhood",
+        "board_inspect",
         board_ref=first["board_ref"],
         view="pads",
         limit=1,
@@ -1691,7 +1716,7 @@ def test_multiboard_cursors_and_scoped_handles_detect_swapped_pcbs(tmp_path):
     assert more["rows"][0][0] == "U1.1"
     assert (
         call_error(
-            "board_neighborhood",
+            "board_inspect",
             board_ref=first["board_ref"],
             pcb_index=1,
             view="pads",
@@ -1704,23 +1729,23 @@ def test_multiboard_cursors_and_scoped_handles_detect_swapped_pcbs(tmp_path):
     left.write_bytes(b)
     right.write_bytes(a)
     assert (
-        call_error("board_neighborhood", board_ref=first["board_ref"], view="pads")["error_code"]
+        call_error("board_inspect", board_ref=first["board_ref"], view="pads")["error_code"]
         == "HANDLE_CONFLICT"
     )
 
 
-@pytest.mark.parametrize("tool", ["board_neighborhood", "power_resistance"])
+@pytest.mark.parametrize("tool", ["board_inspect", "power_resistance"])
 @pytest.mark.parametrize("side", [0, 1])
 def test_two_saved_board_references_match_paths_and_verify_both_versions(tmp_path, tool, side):
     boards = [_write_mini_eprj3(tmp_path / f"board{i}.eprj3") for i in range(2)]
     paths = [folder / "PCB/board.epcb2" for folder in boards]
     paths[1].write_bytes(paths[1].read_bytes().replace(b'"width":60', b'"width":80'))
     refs = [
-        call("board_neighborhood", board_path=str(path), view="pads")[0]["board_ref"]
+        call("board_inspect", board_path=str(path), view="pads")[0]["board_ref"]
         for path in boards
     ]
     args: dict[str, Any] = dict(pairs=[dict(from_pad="J1.1", to_pad="U1.1")])
-    if tool == "board_neighborhood":
+    if tool == "board_inspect":
         args["include_routes"] = True
     else:
         args.update(dx_mm=0.2, check_dx_mm=0.1)
@@ -1764,12 +1789,12 @@ def test_column_projection_happens_before_clipping_and_guards_the_order():
 @pytest.mark.parametrize(
     "command,view,selected",
     [
-        ("neighborhood", "catalog", ["x_mm", "refdes"]),
-        ("neighborhood", "nets", ["net", "unresolved"]),
-        ("neighborhood", "pads", ["pad", "status", "net"]),
-        ("neighborhood", "tiles", ["parts", "xmin_mm"]),
-        ("neighborhood", "outline", ["ring", "edge"]),
-        ("neighborhood", "boards", ["name", "pcb_index"]),
+        ("inspect", "catalog", ["x_mm", "refdes"]),
+        ("inspect", "nets", ["net", "unresolved"]),
+        ("inspect", "pads", ["pad", "status", "net"]),
+        ("inspect", "tiles", ["parts", "xmin_mm"]),
+        ("inspect", "outline", ["ring", "edge"]),
+        ("inspect", "boards", ["name", "pcb_index"]),
         ("pinout", "pins", ["pin", "designator", "pcb_net"]),
         ("pinout", "parts", ["designator", "pins"]),
         ("pinout", "pages", ["pins", "page"]),
@@ -1803,11 +1828,11 @@ def test_cli_and_mcp_project_matching_columns_before_pagination(command, view, s
 
 
 def test_columns_preserve_mismatch_notice_and_csv_header_and_block_full_export(tmp_path, capsys):
-    args = dict(board_path=DEMO, view="pins", designators=["C18"])
+    args = dict(board_path=DEMO, view="pins", designators=["R9"])
     narrow, _ = call("board_pinout", columns=["pin"], **args)
     assert narrow["rows"] == [["1"], ["2"]] and "view=pads" in narrow["pcb_note"]
     csv_res, _ = call("board_pinout", columns=["pin", "designator"], format="csv", **args)
-    assert csv_res["csv"] == "pin,designator\n1,C18\n2,C18\n"
+    assert csv_res["csv"] == "pin,designator\n1,R9\n2,R9\n"
     assert (
         main(
             [
@@ -1817,7 +1842,7 @@ def test_columns_preserve_mismatch_notice_and_csv_header_and_block_full_export(t
                 "--view",
                 "pins",
                 "--designators",
-                "C18",
+                "R9",
                 "--format",
                 "csv",
                 "--column",
@@ -1845,11 +1870,11 @@ def test_document_order_change_invalidates_scoped_handle_even_for_identical_pcbs
     pcb = source / "PCB/board.epcb2"
     other = source / "PCB/next.epcb2"
     other.write_bytes(pcb.read_bytes().replace(b"pcb_int", b"pcb_two"))
-    first, _ = call("board_neighborhood", board_path=str(source), pcb_index=1)
-    second, _ = call("board_neighborhood", board_path=str(source), pcb_index=2)
+    first, _ = call("board_inspect", board_path=str(source), pcb_index=1)
+    second, _ = call("board_inspect", board_path=str(source), pcb_index=2)
     assert first["board_ref"] != second["board_ref"]
     one, two = pcb.read_bytes(), other.read_bytes()
     pcb.write_bytes(two)
     other.write_bytes(one)
-    err = call_error("board_neighborhood", board_ref=first["board_ref"])
+    err = call_error("board_inspect", board_ref=first["board_ref"])
     assert err["error_code"] == "HANDLE_CONFLICT"

@@ -3,8 +3,6 @@
 import hashlib
 import inspect
 import math
-import os
-import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -30,6 +28,7 @@ from eprjphys.mcp.compact_views import compact_probe
 from eprjphys.mcp.project_cache import Project, read_project
 from eprjphys.report.board_diff import compute_board_diff, render_board_diff_markdown
 from eprjphys.server.board_studies import file_study
+from eprjphys.services.output_paths import check_output_root, require_new_output, staged_output
 from eprjphys.solvers.board_index import FEATURE_KINDS, VIEWS
 from eprjphys.solvers.impedance import scan_board_impedance
 from eprjphys.solvers.pad_probes import DEFAULT_GRID_CELLS, MAX_GRID_CELLS, MAX_PAIRS, MAX_PARTS
@@ -48,7 +47,6 @@ PROBE_INDEX_KEYS: frozenset[str] = frozenset(
         "tile_mm",
         "include_feature_counts",
         "offset",
-        "page_size",
     }
 )
 
@@ -122,21 +120,10 @@ def validate_output_path(
         raise ValueError(
             f"Output path {safe_raw!r} must have one of extensions {allowed_suffixes}."
         )
-    if ".git" in resolved.parts:
+    if any(part.casefold() == ".git" for part in resolved.parts):
         raise ValueError(f"Writing inside .git directory is forbidden: {safe_raw!r}")
 
-    if allowed_roots is None:
-        env_root = os.environ.get("EPRJPHYS_MCP_OUTPUT_ROOT")
-        if env_root:
-            roots = (Path(env_root).resolve(),)
-        else:
-            roots = (Path.cwd().resolve(), Path(tempfile.gettempdir()).resolve())
-    else:
-        roots = tuple(r.resolve() for r in allowed_roots)
-
-    if not any(resolved.is_relative_to(root) for root in roots):
-        raise ValueError("Output path is outside allowed output roots.")
-    return resolved
+    return check_output_root(resolved, allowed_roots)
 
 
 def compute_board_snapshot_fingerprint(
@@ -453,7 +440,20 @@ def run_board_diff(
     return result
 
 
-run_board_contrast = run_board_diff
+def run_board_contrast(
+    before_board_path: Path,
+    after_board_path: Path,
+    *,
+    out_markdown: Path | None = None,
+    **options: Any,
+) -> dict[str, Any]:
+    """Keep the CLI diff writer's overwrite behavior out of MCP exports."""
+    if out_markdown is None:
+        return run_board_diff(before_board_path, after_board_path, **options)
+    with staged_output(out_markdown) as staged:
+        result = run_board_diff(before_board_path, after_board_path, out_markdown=staged, **options)
+    result["out_markdown"] = normalize_path_str(out_markdown)
+    return result
 
 
 def run_board_topology(
@@ -545,6 +545,7 @@ def run_board_pinout(
         else None
     )
 
+    require_new_output(validated_out)
     resolved_proj = project.select(pcb_index) if project else read_project(board_path, pcb_index)
     index = resolved_proj.pinout(bool(include_pcb_parity))
     netlist = index.netlist
@@ -576,13 +577,13 @@ def run_board_pinout(
     )
     if validated_out is not None:
         validated_out.parent.mkdir(parents=True, exist_ok=True)
-        if validated_out.suffix.lower() == ".csv":
-            validated_out.write_text(netlist.to_csv(), encoding="utf-8")
-        else:
-            validated_out.write_text(
-                dumps_canonical(netlist.to_canonical_dict(), pretty=True) + "\n",
-                encoding="utf-8",
-            )
+        content = (
+            netlist.to_csv()
+            if validated_out.suffix.lower() == ".csv"
+            else dumps_canonical(netlist.to_canonical_dict(), pretty=True) + "\n"
+        )
+        with validated_out.open("x", encoding="utf-8") as target:
+            target.write(content)
         sliced["exported_path"] = str(validated_out)
         if isinstance(sliced.get("project_digest"), dict):
             sliced["project_digest"]["content_hash"] = netlist.content_hash
@@ -591,7 +592,7 @@ def run_board_pinout(
 
 
 def _board_list_view(project: Project, options: Mapping[str, Any], full: bool) -> dict[str, Any]:
-    extra = set(options) - {"view", "offset", "page_size", "search", "columns"}
+    extra = set(options) - {"view", "offset", "limit", "search", "columns"}
     if extra:
         raise ValueError(f"Cannot use {sorted(extra)} with view=boards.")
     needle = search_text(options.get("search"))
@@ -600,9 +601,9 @@ def _board_list_view(project: Project, options: Mapping[str, Any], full: bool) -
         for i, doc in enumerate(project.documents, 1)
         if needle in (doc.title or f"PCB {i}").casefold()
     ]
-    size = options.get("page_size", 16)
+    size = options.get("limit", 16)
     if type(size) is not int or not 1 <= size <= 200:
-        raise ValueError("page_size must be an integer from 1 to 200.")
+        raise ValueError("limit must be an integer from 1 to 200.")
     return {
         "ok": True,
         "evaluation_kind": "pcb_documents",
@@ -686,7 +687,8 @@ def run_probe(
     allowed_fields = PROBE_FIELDS_BY_ACTION[action]
     extra = set(options) - allowed_fields - {"pcb_index"}
     if extra:
-        raise ValueError(f"Unknown {action} options: {sorted(extra)}.")
+        command = "inspect" if action == "neighborhood" else action
+        raise ValueError(f"Unknown {command} options: {sorted(extra)}.")
 
     if (
         normalized_detail == "changes"
@@ -710,16 +712,12 @@ def run_probe(
             config.setdefault("view", "features")
         if config.get("include_feature_counts"):
             config.setdefault("view", "space")
-        if "limit" in config:
-            if "page_size" in config:
-                raise ValueError("Use either limit or page_size in directory views.")
-            config["page_size"] = config.pop("limit")
 
     resolved_project = project.select(selector) if project else read_project(path, selector)
     if action == "neighborhood" and (
         config.get("view") == "boards"
         or (
-            config.keys() <= {"page_size", "offset", "columns"}
+            config.keys() <= {"limit", "offset", "columns"}
             and not resolved_project.pcb_index
             and len(resolved_project.documents) > 1
         )
@@ -739,12 +737,14 @@ def run_probe(
     }
 
     if directory:
-        local_only = config.keys() - PROBE_INDEX_KEYS - {"refs"}
+        local_only = config.keys() - PROBE_INDEX_KEYS - {"refs", "limit"}
         if local_only:
             raise ValueError(
                 f"Local options {sorted(local_only)} cannot be used with a directory. "
-                "Use page_size for index rows, or refs, pairs or moves for local measurements."
+                "Use limit for index rows, or refs, pairs or moves for local measurements."
             )
+        if "limit" in config:
+            config["page_size"] = config.pop("limit")
         result.update(
             resolved_project.directory.query(**config, full=(normalized_detail == "full"))
         )

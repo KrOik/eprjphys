@@ -281,7 +281,7 @@ class PinoutIndex:
                 )
                 if any(self.pcb_nets.get((p.designator, p.pin_number)) != p.net for p in page_pins):
                     table["pcb_note"] = (
-                        "Use pcb_net for PCB measurements. Confirm with board_neighborhood "
+                        "Use pcb_net for PCB measurements. Confirm with eprjphys_board_inspect "
                         "view=pads. Null means no unique conductive land."
                     )
         else:

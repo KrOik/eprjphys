@@ -8,8 +8,8 @@
 
 本工作流分三级提供物理证据：
 1. **几何测地线覆盖级**（`eprjphys_signal_coverage`）：快速扫描全板或高速网络的参考面覆盖盲区、换层回流绕行距离与铺铜缝合孔间距缺口。
-2. **2.5D 频域参考地场求解级**（`eprjphys_signal_gndnoise`）：计入趋肤效应、面电感、平面间分布电容与已贴装去耦支路，精确提取真实铜皮上各端口间的自阻抗与互转移阻抗频响曲线。
-3. **虚拟加孔微扰与重建试算级**（`eprjphys_signal_loopstudy`）：在锁定相同端口组与采样频点的前提下，对比新增候选缝合地孔前后的全频段阻抗变化，或与供电走线、去耦电容纳入同一预算协同寻优（详见[多目标有限预算联合组合寻优](joint-budget.md)）。
+2. **2.5D 频域参考地场求解级**（`eprjphys_signal_ground_noise`）：计入趋肤效应、面电感、平面间分布电容与已贴装去耦支路，精确提取真实铜皮上各端口间的自阻抗与互转移阻抗频响曲线。
+3. **虚拟加孔微扰与重建试算级**（`eprjphys_signal_return_study`）：在锁定相同端口组与采样频点的前提下，对比新增候选缝合地孔前后的全频段阻抗变化，或与供电走线、去耦电容纳入同一预算协同寻优（详见[多目标有限预算联合组合寻优](joint-budget.md)）。
 
 ## 调用方式与结构化字段
 
@@ -18,22 +18,22 @@
 | 步骤 | MCP 工具名 | CLI 命令路径 | 执行要点与前置门禁 |
 | :--- | :--- | :--- | :--- |
 | 1. 覆盖与绕行筛查 | `eprjphys_signal_coverage` | `eprjphys signal coverage` | 定位跨分割走线、远距回流换层点与大间距未缝合铺铜区 |
-| 2. 连通端口探测 | `eprjphys_signal_gndnoise`（`identify_only=true`） | `eprjphys signal gndnoise` | 枚举当前地网上的有效导电焊盘/端口；**端口缺失或识别出悬空端口时必须立即中止排名，严禁报告转移阻抗通过** |
-| 3. 频域地弹扫频 | `eprjphys_signal_gndnoise` | `eprjphys signal gndnoise` | 固定参考零点、攻击端与受扰端执行宽带扫频，锁定回路阻抗与转移阻抗谐振峰频点 |
-| 4. 缝合孔虚拟试算 | `eprjphys_signal_loopstudy` | `eprjphys signal loopstudy` | 先省略候选修改提取同网格基线，再注入 `candidate_vias` 或 `joint_synthesis` 对比同频点响应 |
+| 2. 连通端口探测 | `eprjphys_signal_ground_noise`（`identify_only=true`） | `eprjphys signal ground-noise` | 枚举当前地网上的有效导电焊盘/端口；**端口缺失或识别出悬空端口时必须立即中止排名，严禁报告转移阻抗通过** |
+| 3. 频域地弹扫频 | `eprjphys_signal_ground_noise` | `eprjphys signal ground-noise` | 固定参考零点、攻击端与受扰端执行宽带扫频，锁定回路阻抗与转移阻抗谐振峰频点 |
+| 4. 缝合孔虚拟试算 | `eprjphys_signal_return_study` | `eprjphys signal return-study` | 先省略候选修改提取同网格基线，再注入 `candidate_vias` 或 `joint_synthesis` 对比同频点响应 |
 
 各阶段输入参数划分为以下四个结构化字段域：
 
 - **回流覆盖筛查域**（`eprjphys_signal_coverage`）：
   - 板卡与范围项：`board_ref`（或 `board_path`）、扫描范围 `scope`（`all_non_ground` 覆盖全部非地网络，或 `high_speed_only` 仅聚焦高速网络）、显式目标网表 `nets` 与参考地网表 `ground_nets`。
   - 分辨率与物理门限项：栅格尺寸 `pixel_mm`、目标回流距离与缝合间距门限 `target_distance_mm` / `ground_mm` / `power_mm`、最高关注频率 `f_max_mhz` 或信号上升时间 `rise_time_ns`，以及场分布输出开关 `include_fields`。
-- **地噪声端口拓扑域**（`eprjphys_signal_gndnoise` 顶层，或 `eprjphys_signal_loopstudy` 的 `config` / `config.joint_synthesis.ac`）：
+- **地噪声端口拓扑域**（`eprjphys_signal_ground_noise` 顶层，或 `eprjphys_signal_return_study` 的 `config` / `config.joint_synthesis.ac`）：
   - 地网与探测模式：`gnd_net` 指定待评估参考地网络名；`identify_only` 设为 `true` 时仅核验并返回可连通候选端口而不启动频域求解。换板或改版重铺铜后必须重新核实端口落在有效连通铜皮上。
   - 三类角色端口：`reference_point` 指定电位参考基准点对象（包含所在层 `layer` 与坐标 `x_mm`、`y_mm`）；`aggressors` 为干扰电流注入端口数组（每项包含端口标识 `port_id`、所在层 `layer` 及坐标 `x_mm`、`y_mm`）；`victims` 为敏感接收观测端口数组（字段结构与 `aggressors` 相同）。
 - **频域采样与电磁效应控制域**：
   - 频率指定方式：单频评估传 `frequency_hz`；多频点定点对比传频率数组 `frequencies_hz`；连续宽带扫频传起止频率 `f_min_hz`、`f_max_hz`、采样点数 `n_points`（以及 `loopstudy` 中的 `full_sweep` 与自适应加密上限 `max_refinement_points`）。
   - 网格与物理开关：空间离散步长 `dx_mm`、最大交流网格单元数 `max_ac_cells`、扫频求解器 `sweep_solver`、环境温度 `ambient_temp_c`，以及物理效应开关 `include_skin_effect`（高频趋肤效应）、`include_inductance`（平面分布电感）、`include_plane_capacitance`（相邻平面间电容）、`include_decaps`（计入板上已贴装去耦电容支路）与 `include_trace_mutual`。
-- **缝合地孔候选域**（`eprjphys_signal_loopstudy` 的 `config.candidate_vias`，或联合预算下的 `config.joint_synthesis.candidates.vias`）：
+- **缝合地孔候选域**（`eprjphys_signal_return_study` 的 `config.candidate_vias`，或联合预算下的 `config.joint_synthesis.candidates.vias`）：
   - 每项候选过孔包含网络名 `net`（须与目标地网一致）、中心坐标 `x_mm` 与 `y_mm`、钻孔直径 `drill_mm`、过孔焊盘直径 `pad_mm`，以及可选贯通/盲埋起止层 `start_layer` 与 `end_layer`。
   - **工程落点前置核查**：构造候选坐标前，必须配合[分区与局部空间查询](pcb-queries.md)核实过孔首尾层均落在真实有效同网地铜上，并避开板边净距禁区、器件禁布区及内层密集反焊盘掏空区。
 

@@ -1,4 +1,4 @@
-"""Tests for V0.3 CLI (`signal impedance`, `board contrast`) & matching MCP tools."""
+"""Tests for V0.3 CLI (`signal impedance`, `board diff`) & matching MCP tools."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from conftest import McpSyncTestClient, parse_call_tool_dict
+from conftest import STANDARD_TOOL_NAMES, McpSyncTestClient, parse_call_tool_dict
 from eprjphys import pipeline
 from eprjphys.cli.main import main as cli_main
 from eprjphys.services import board_service, signal_service
@@ -184,7 +184,7 @@ def test_cli_impedance_jlc_and_kicad(tmp_path: Path, capsys: Any) -> None:
             "10.0",
             "--max-skew-ps",
             "15.0",
-            "--top-n",
+            "--limit",
             "10",
             "--out-json",
             str(out_json),
@@ -242,7 +242,7 @@ def test_cli_diff_improved_vs_regressed_and_exit_codes(tmp_path: Path, capsys: A
     out_json = tmp_path / "diff_improved.json"
     rc_imp = cli_main(
         [
-            "board", "contrast",
+            "board", "diff",
             str(base_board),
             str(improved_board),
             "--dx-mm",
@@ -267,11 +267,11 @@ def test_cli_diff_improved_vs_regressed_and_exit_codes(tmp_path: Path, capsys: A
     assert "CI gate: PASS" in md_text
     assert out_json.is_file()
 
-    # Regressed revision with --fail-on-regression -> exit 2.
+    # Regressed revision with --fail-on-regression -> exit 1.
     out_md_reg = tmp_path / "diff_regressed.md"
     rc_reg = cli_main(
         [
-            "board", "contrast",
+            "board", "diff",
             str(base_board),
             str(regressed_board),
             "--dx-mm",
@@ -283,7 +283,7 @@ def test_cli_diff_improved_vs_regressed_and_exit_codes(tmp_path: Path, capsys: A
             "--fail-on-regression",
         ]
     )
-    assert rc_reg == 2
+    assert rc_reg == 1
     reg_data = json.loads(capsys.readouterr().out)
     assert reg_data["regressed"] is True
     assert reg_data["verdict"] == "regressed"
@@ -292,7 +292,7 @@ def test_cli_diff_improved_vs_regressed_and_exit_codes(tmp_path: Path, capsys: A
     # Same regressed revision WITHOUT --fail-on-regression -> exit 0.
     rc_no_fail = cli_main(
         [
-            "board", "contrast",
+            "board", "diff",
             str(base_board),
             str(regressed_board),
             "--dx-mm",
@@ -314,7 +314,7 @@ def test_cli_diff_on_kicad_revisions(tmp_path: Path, capsys: Any) -> None:
 
     rc = cli_main(
         [
-            "board", "contrast",
+            "board", "diff",
             str(before_k),
             str(after_k),
             "--dx-mm",
@@ -324,7 +324,7 @@ def test_cli_diff_on_kicad_revisions(tmp_path: Path, capsys: Any) -> None:
             "--fail-on-regression",
         ]
     )
-    assert rc == 2
+    assert rc == 1
     data = json.loads(capsys.readouterr().out)
     assert data["regressed"] is True
     assert data["before_board"] == "rev_a"
@@ -332,33 +332,33 @@ def test_cli_diff_on_kicad_revisions(tmp_path: Path, capsys: Any) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. MCP `eprjphys_signal_impedance` & `eprjphys_board_contrast`
+# 3. MCP `eprjphys_signal_impedance` & `eprjphys_board_diff`
 # ---------------------------------------------------------------------------
 
 
 def test_mcp_manifest_preserved_and_new_semantic_tools_exposed() -> None:
     client = McpSyncTestClient()
     tools = client.list_tools()
-    assert len(tools) == 74
+    assert {t.name for t in tools} == STANDARD_TOOL_NAMES
     names = {t.name for t in tools}
     assert "eprjphys_signal_impedance" in names
-    assert "eprjphys_board_contrast" in names
-    assert "eprjphys_unsafe_edaapi" not in names
+    assert "eprjphys_board_diff" in names
+    assert "eprjphys_unsafe_check_eda_api" not in names
 
 
 def test_mcp_impedance_with_board_ref_reuse_and_compaction(tmp_path: Path) -> None:
     client = McpSyncTestClient()
     jlc_board = _write_jlc_board(tmp_path / "mcp_imp.eprj3")
 
-    # Mint board_ref via eprjphys_board_sanity and reuse it in eprjphys_signal_impedance.
-    val = client.call_dict("eprjphys_board_sanity", {"board_path": str(jlc_board)})
+    # Mint board_ref via eprjphys_board_validate and reuse it in eprjphys_signal_impedance.
+    val = client.call_dict("eprjphys_board_validate", {"board_path": str(jlc_board)})
     assert val["ok"] is True
     board_ref = val["board_ref"]
     assert board_ref.startswith("c_")
 
     imp = client.call_dict(
         "eprjphys_signal_impedance",
-        {"board_ref": board_ref, "se_target_ohm": 50.0, "tolerance_pct": 10.0, "top_n": 10},
+        {"board_ref": board_ref, "se_target_ohm": 50.0, "tolerance_pct": 10.0, "limit": 10},
     )
     assert imp["ok"] is True
     assert imp["board_ref"] == board_ref
@@ -401,13 +401,13 @@ def test_mcp_board_diff_success_board_ref_and_path_traversal_rejection(
     out_md = allowed_root / "diff_report.md"
 
     # Reuse board_ref as baseline board selector.
-    val = client.call_dict("eprjphys_board_sanity", {"board_path": str(before_b)})
+    val = client.call_dict("eprjphys_board_validate", {"board_path": str(before_b)})
     assert val["ok"] is True
 
     res = client.call_dict(
-        "eprjphys_board_contrast",
+        "eprjphys_board_diff",
         {
-            "board_ref": val["board_ref"],
+            "before_board_ref": val["board_ref"],
             "after_board_path": str(after_b),
             "dx_mm": 0.5,
             "drop_regression_tol_mv": 0.5,
@@ -422,7 +422,7 @@ def test_mcp_board_diff_success_board_ref_and_path_traversal_rejection(
 
     # 1. Reject path traversal ('..') on out_markdown.
     trav_raw = client.call_tool(
-        "eprjphys_board_contrast",
+        "eprjphys_board_diff",
         {
             "before_board_path": str(before_b),
             "after_board_path": str(after_b),
@@ -437,7 +437,7 @@ def test_mcp_board_diff_success_board_ref_and_path_traversal_rejection(
 
     # 2. Reject writing into .git directory.
     git_raw = client.call_tool(
-        "eprjphys_board_contrast",
+        "eprjphys_board_diff",
         {
             "before_board_path": str(before_b),
             "after_board_path": str(after_b),
@@ -451,7 +451,7 @@ def test_mcp_board_diff_success_board_ref_and_path_traversal_rejection(
 
     # 3. Reject disallowed file extension (.txt).
     ext_raw = client.call_tool(
-        "eprjphys_board_contrast",
+        "eprjphys_board_diff",
         {
             "before_board_path": str(before_b),
             "after_board_path": str(after_b),
@@ -465,7 +465,7 @@ def test_mcp_board_diff_success_board_ref_and_path_traversal_rejection(
     # 4. Reject output path outside allowed roots without leaking host paths.
     outside_md = tmp_path / "outside.md"
     outside_raw = client.call_tool(
-        "eprjphys_board_contrast",
+        "eprjphys_board_diff",
         {
             "before_board_path": str(before_b),
             "after_board_path": str(after_b),
@@ -543,7 +543,7 @@ def test_mcp_jsonrpc_tools_call_impedance_kicad_and_schema_error(tmp_path: Path)
 
     ok_resp = client.call_tool(
         "eprjphys_signal_impedance",
-        {"board_path": str(kicad_board), "top_n": 5},
+        {"board_path": str(kicad_board), "limit": 5},
     )
     assert ok_resp.is_error is False
     sc = parse_call_tool_dict(ok_resp)
@@ -553,7 +553,7 @@ def test_mcp_jsonrpc_tools_call_impedance_kicad_and_schema_error(tmp_path: Path)
 
     # Invalid unknown argument is rejected by strict Pydantic schema validation (extra='forbid').
     bad_resp = client.call_tool(
-        "eprjphys_board_contrast",
+        "eprjphys_board_diff",
         {
             "before_board_path": str(kicad_board),
             "after_board_path": str(kicad_board),

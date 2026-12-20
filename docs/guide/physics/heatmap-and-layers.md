@@ -15,7 +15,7 @@
 | --- | --- | --- |
 | **扩展界面** | `左侧导航栏 → 物理 → 中央热图视口` | 快捷键：`Alt+1`；完成「同步并检查」后自动渲染 |
 | **顶部菜单** | `顶部菜单 → EprjPhys → 打开电热与回流预检面板` | 默认进入物理预检工作空间 |
-| **CLI 命令** | `eprjphys power heatmap <板文件> [--net N] [--out report.html]` | 可离线导出零外链交互式 HTML 热图 |
+| **CLI 命令** | `eprjphys power heatmap <板文件> [--net N] --output report.html` | 可离线导出零外链交互式 HTML 热图 |
 | **MCP 工具** | `eprjphys_power_solve` | 返回逐层热图数据与热点坐标 |
 
 ## 操作步骤

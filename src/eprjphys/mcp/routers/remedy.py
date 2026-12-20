@@ -1,4 +1,4 @@
-"""Declarative MCP v2 `DomainRouter` for `remedy` (6 canonical `eprjphys_remedy_*` tools).
+"""Declarative MCP v2 `DomainRouter` for `remedy`.
 
 IMPORTANT CYTHON RULE: Do NOT use postponed annotations (__future__.annotations) to this module
 so runtime type annotations stay concrete classes after Cython `.pyd` compilation.
@@ -9,9 +9,14 @@ from typing import Any
 from eprjphys.mcp.context import McpRuntimeContext
 from eprjphys.mcp.middleware import ToolCallContext
 from eprjphys.mcp.router_base import DomainRouter
+from eprjphys.mcp.routers.board import resolve_request_board_source
 from eprjphys.mcp.schemas.remedy import (
     RemedyAnchorsRequest,
     RemedyAnchorsResponse,
+    RemedyApplyProposalRequest,
+    RemedyApplyProposalResponse,
+    RemedyApplyStitchRequest,
+    RemedyApplyStitchResponse,
     RemedyMeanderRequest,
     RemedyMeanderResponse,
     RemedyOutcomeRequest,
@@ -32,34 +37,80 @@ from eprjphys.services.remedy_service import (
     run_remedy_whatif,
 )
 
-router = DomainRouter(domain="remedy", default_toolset="remedy")
+router = DomainRouter(domain="patch", default_toolset="patch")
+
+
+def _write_source(
+    req: RemedyApplyProposalRequest | RemedyApplyStitchRequest, runtime: McpRuntimeContext
+) -> dict[str, Any]:
+    """Validate the snapshot and pin the path for native writers that take no PCB ordinal."""
+    source = resolve_request_board_source(
+        runtime,
+        board_path=req.board_path,
+        board_ref=req.board_ref,
+        board_token=req.board_token,
+        pcb_index=req.pcb_index,
+        indexed=True,
+    )
+    if source.project is None or len(source.project.documents) > 1:
+        raise ValueError(
+            "Native writers cannot select a PCB by index. Export the selected PCB as a "
+            "standalone .epcb2 or supply a single-PCB project."
+        )
+    return dict(board_path=str(source.board_path), board_ref=None, board_token=None, pcb_index=None)
 
 
 @router.tool(
     "propose",
     title="Propose DRC-Gated Copper & Via Patches",
-    description=(
-        "Propose copper/via edits with rationale and snapshot-bound `patch_refs`. Keep "
-        "`dry_run=true` for recommendations and preview refs with `eprjphys_remedy_whatif`."
-    ),
     request_model=RemedyProposeRequest,
     response_model=RemedyProposeResponse,
-    lane="write",
-    read_only=False,
-    destructive=False,
+    read_only=True,
 )
 def handle_remedy_propose(
     req: RemedyProposeRequest,
     runtime: McpRuntimeContext,
     call_ctx: ToolCallContext,
 ) -> dict[str, Any]:
+    return _proposal(req, runtime, call_ctx, dry_run=True, patch_ref=req.patch_ref)
+
+
+@router.tool(
+    "apply_proposal",
+    title="Apply DRC-Gated Copper & Via Patches",
+    request_model=RemedyApplyProposalRequest,
+    response_model=RemedyApplyProposalResponse,
+    toolset="patch_write",
+    lane="write",
+    read_only=False,
+    destructive=True,
+)
+def handle_apply_proposal(
+    req: RemedyApplyProposalRequest,
+    runtime: McpRuntimeContext,
+    call_ctx: ToolCallContext,
+) -> dict[str, Any]:
+    if req.dry_run is not False:
+        raise ValueError("Explicit dry_run=false required to apply a proposal.")
+    pinned = req.model_copy(update=_write_source(req, runtime))
+    return _proposal(pinned, runtime, call_ctx, dry_run=False, patch_ref=None)
+
+
+def _proposal(
+    req: RemedyProposeRequest | RemedyApplyProposalRequest,
+    runtime: McpRuntimeContext,
+    call_ctx: ToolCallContext,
+    *,
+    dry_run: bool,
+    patch_ref: str | None,
+) -> dict[str, Any]:
     return run_remedy_propose(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
         pcb_index=req.pcb_index,
-        patch_ref=req.patch_ref,
-        dry_run=req.dry_run,
+        patch_ref=patch_ref,
+        dry_run=dry_run,
         stackup_preset=req.stackup_preset,
         net=req.net,
         intent_path=req.intent_path,
@@ -81,7 +132,7 @@ def handle_remedy_propose(
         calibrate_vias=req.calibrate_vias,
         port_radius_mm=req.port_radius_mm,
         roi_dx_mm=req.roi_dx_mm,
-        top_n=req.top_n,
+        top_n=req.limit,
         runtime=runtime,
         call_ctx=call_ctx,
     )
@@ -90,16 +141,42 @@ def handle_remedy_propose(
 @router.tool(
     "stitch",
     title="Plan Four-Step Return & Pour Stitching",
-    description="Plan four-step pad fanout and DRC-gated power/return/ground stitching vias.",
     request_model=RemedyStitchRequest,
     response_model=RemedyStitchResponse,
-    lane="write",
-    read_only=False,
-    destructive=False,
+    read_only=True,
 )
 def handle_remedy_stitch(
     req: RemedyStitchRequest,
     runtime: McpRuntimeContext,
+) -> dict[str, Any]:
+    return _stitch(req, runtime, apply=False)
+
+
+@router.tool(
+    "apply_stitch",
+    title="Apply Fanout & Stitching Vias",
+    request_model=RemedyApplyStitchRequest,
+    response_model=RemedyApplyStitchResponse,
+    toolset="patch_write",
+    lane="write",
+    read_only=False,
+    destructive=True,
+)
+def handle_apply_stitch(
+    req: RemedyApplyStitchRequest,
+    runtime: McpRuntimeContext,
+) -> dict[str, Any]:
+    if req.apply is not True:
+        raise ValueError("Explicit apply=true required to apply stitching.")
+    pinned = req.model_copy(update=_write_source(req, runtime))
+    return _stitch(pinned, runtime, apply=True)
+
+
+def _stitch(
+    req: RemedyStitchRequest | RemedyApplyStitchRequest,
+    runtime: McpRuntimeContext,
+    *,
+    apply: bool,
 ) -> dict[str, Any]:
     return run_remedy_stitch(
         board_path=req.board_path,
@@ -117,20 +194,15 @@ def handle_remedy_stitch(
         rise_time_ns=req.rise_time_ns,
         steps=list(req.steps) if req.steps is not None else None,
         with_physics=req.with_physics,
-        apply=req.apply,
+        apply=apply,
         intent_path=req.intent_path,
         runtime=runtime,
     )
 
 
 @router.tool(
-    "whatif",
+    "preview",
     title="Virtual Patch What-If Preview",
-    description=(
-        "Re-solve a virtual in-memory board with `patch_refs`, inline `patches`, "
-        "`candidate_patches`, or `candidate_vias`, and persist `whatif_artifact_id` / "
-        "`resource_uri` for `eprjphys_remedy_outcome`."
-    ),
     request_model=RemedyWhatifRequest,
     response_model=RemedyWhatifResponse,
     lane="normal",
@@ -141,18 +213,18 @@ def handle_remedy_whatif(
     runtime: McpRuntimeContext,
     call_ctx: ToolCallContext,
 ) -> dict[str, Any]:
+    payload = req.model_dump(mode="json", exclude_none=True, by_alias=True)
     return run_remedy_whatif(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
         pcb_index=req.pcb_index,
         patch_refs=req.patch_refs,
-        patches=req.patches,
-        candidate_patches=req.candidate_patches,
-        candidate_vias=req.candidate_vias,
-        catalog=req.catalog,
+        candidate_patches=payload.get("candidate_patches"),
+        candidate_vias=payload.get("candidate_vias"),
+        catalog=payload.get("catalog"),
         include_pdn_preview=req.include_pdn_preview,
-        pdn=req.pdn,
+        pdn=payload.get("pdn"),
         stackup_preset=req.stackup_preset,
         net=req.net,
         intent_path=req.intent_path,
@@ -174,38 +246,35 @@ def handle_remedy_whatif(
         calibrate_vias=req.calibrate_vias,
         port_radius_mm=req.port_radius_mm,
         roi_dx_mm=req.roi_dx_mm,
-        top_n=req.top_n,
+        top_n=req.limit,
         runtime=runtime,
         call_ctx=call_ctx,
     )
 
 
 @router.tool(
-    "outcome",
+    "compare",
     title="Before/After Remedy Outcome Comparison",
-    description=(
-        "Re-solve before/after saved PCB revisions and verify actual improvement against a prior "
-        "`expected_whatif_ref` artifact or `expected_delta`."
-    ),
     request_model=RemedyOutcomeRequest,
     response_model=RemedyOutcomeResponse,
-    lane="normal",
-    read_only=True,
+    lane="write",
+    read_only=False,
+    destructive=False,
 )
 def handle_remedy_outcome(
     req: RemedyOutcomeRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
+    payload = req.model_dump(mode="json", exclude_none=True, by_alias=True)
     return run_remedy_outcome(
         before_board_path=req.before_board_path,
         before_board_ref=req.before_board_ref,
-        board_ref=req.board_ref,
         after_board_path=req.after_board_path,
         after_board_ref=req.after_board_ref,
         expected_whatif_ref=req.expected_whatif_ref,
-        expected_delta=req.expected_delta,
+        expected_delta=payload.get("expected_delta"),
         output_html=req.output_html,
-        applied_patches=req.applied_patches,
+        applied_patches=payload.get("applied_patches"),
         stackup_preset=req.stackup_preset,
         net=req.net,
         intent_path=req.intent_path,
@@ -227,20 +296,18 @@ def handle_remedy_outcome(
         calibrate_vias=req.calibrate_vias,
         port_radius_mm=req.port_radius_mm,
         roi_dx_mm=req.roi_dx_mm,
-        top_n=req.top_n,
+        top_n=req.limit,
         runtime=runtime,
     )
 
 
 @router.tool(
-    "meander",
+    "plan_length_match",
     title="Plan Length-Matching Meander Trombones",
-    description=(
-        "Plan residual length matching on existing tracks before workbench_equalize. "
-        "Use arc style for differential pairs."
-    ),
     request_model=RemedyMeanderRequest,
     response_model=RemedyMeanderResponse,
+    requires_live_eda=True,
+    offline_if_present=("board_path", "board_ref", "board_token"),
     lane="normal",
     read_only=True,
 )
@@ -248,31 +315,26 @@ def handle_remedy_meander(
     req: RemedyMeanderRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
-    return run_remedy_meander(req.model_dump(exclude_none=True), runtime=runtime)
+    return run_remedy_meander(req.model_dump(mode="json", exclude_none=True), runtime=runtime)
 
 
 @router.tool(
-    "anchors",
+    "plan_route",
     title="Plan Controlled Routes for Panel or Gateway",
-    description=(
-        "Plan differential routes and interval meanders in one bounded search. Specify endpoints "
-        "and target impedance, omit unfixed width/gap. Do not sweep parameters externally. "
-        "Use REF.P,REF.N for explicit pins. On blocked inspect search.stop_reason and "
-        "search.recommendations. Choose one authorized writer. For Gateway-only use "
-        "writer=gateway and forward ready_for_gateway execution.actions exactly once to eda_pcb. "
-        "Otherwise use ready_for_panel patch_refs with orchestrate. Never mix or auto-fallback."
-    ),
     request_model=RemedyAnchorsRequest,
     response_model=RemedyAnchorsResponse,
-    lane="normal",
-    read_only=True,
+    requires_live_eda=True,
+    offline_if_present=("board_path", "board_ref", "board_token"),
+    lane="write",
+    read_only=False,
+    destructive=False,
 )
 def handle_remedy_anchors(
     req: RemedyAnchorsRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
     return run_remedy_anchors(
-        req.model_dump(exclude_none=True, exclude_unset=True), runtime=runtime
+        req.model_dump(mode="json", exclude_none=True, exclude_unset=True), runtime=runtime
     )
 
 

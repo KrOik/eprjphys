@@ -182,7 +182,7 @@ def evidence(board=None, pcb_index=None, *, ref=None, limit=200, max_pages=500, 
         async with _open_session(profile="pcb-probes", max_inline_chars=1024) as (session, app):
             spilled_full, _ = await _session_tool_call(
                 session,
-                "board_neighborhood",
+                "board_inspect",
                 {**selection, "response_detail": "full"},
             )
             full_uri = spilled_full.get("artifact_uri")
@@ -217,7 +217,7 @@ def evidence(board=None, pcb_index=None, *, ref=None, limit=200, max_pages=500, 
             ]
             proj_rec = app.runtime.artifacts.put(
                 {"columns": ["pad", "net", "xy_mm"], "pages": pages_payload},
-                tool_name="eprjphys_board_neighborhood",
+                tool_name="eprjphys_board_inspect",
             )
             sel_stats = dict(requests=0, argument_bytes=0, body_bytes=0, max_body_bytes=0)
             metrics["selected"] = sel_stats
@@ -275,7 +275,7 @@ def pages(
         raise ValueError("max-pages must be positive.")
     project_cache.clear_projects()
     encode = _encoder(o200k)
-    tool = "board_pinout" if view == "pins" else "board_neighborhood"
+    tool = "board_pinout" if view == "pins" else "board_inspect"
     defaults = {
         "pads": ["pad", "net", "status"],
         "pins": ["designator", "pin", "page"],
@@ -386,7 +386,7 @@ async def _largest_groups(
     base_args: dict[str, Any] = dict(
         view="catalog",
         columns=["refdes", "lands", "status"],
-        page_size=200,
+        limit=200,
     )
     args: dict[str, Any] = dict(base_args, board_path=str(board or demo_board_path()))
     if pcb_index is not None:
@@ -395,7 +395,7 @@ async def _largest_groups(
     rows = 0
     handle = ""
     for i in range(max_pages):
-        page, text = await _session_tool_call(session, "board_neighborhood", args)
+        page, text = await _session_tool_call(session, "board_inspect", args)
         if i == 0:
             handle = page["board_ref"]
         if len(text.encode()) > 4096 or page["page"].get("clipped_text"):
@@ -475,7 +475,7 @@ def batch(board=None, pcb_index=None, *, parts=32, limit=200, max_pages=500, ver
             async def run_trial(label: str, detail: str) -> tuple[dict[str, Any], str | None]:
                 args = dict(board_ref=handle, moves=moves, limit=limit, response_detail=detail)
                 start = perf_counter()
-                data, text = await _session_tool_call(session, "board_neighborhood", args)
+                data, text = await _session_tool_call(session, "board_inspect", args)
                 artifact_uri: str | None = None
                 if data.get("truncated") is True and isinstance(data.get("artifact_uri"), str):
                     artifact_uri = data["artifact_uri"]
@@ -495,7 +495,7 @@ def batch(board=None, pcb_index=None, *, parts=32, limit=200, max_pages=500, ver
             if not (changes["summary"] == compact["summary"] == full["summary"]):
                 raise AssertionError("Switching detail changed the trial.")
             if not full_uri:
-                full_rec = app.runtime.artifacts.put(full, tool_name="eprjphys_board_neighborhood")
+                full_rec = app.runtime.artifacts.put(full, tool_name="eprjphys_board_inspect")
                 full_uri = full_rec.resource_uri
             components = full["preview"]["components"]
             pads = sum(count for count, _ in groups)
@@ -513,8 +513,8 @@ def batch(board=None, pcb_index=None, *, parts=32, limit=200, max_pages=500, ver
             other, _ = await run_trial("changed_move", "changes")
             if other["summary"]["baseline"] != changes["summary"]["baseline"]:
                 raise AssertionError("Trial baseline changed unexpectedly.")
-            other_rec = app.runtime.artifacts.put(other, tool_name="eprjphys_board_neighborhood")
-            first_rec = app.runtime.artifacts.put(changes, tool_name="eprjphys_board_neighborhood")
+            other_rec = app.runtime.artifacts.put(other, tool_name="eprjphys_board_inspect")
+            first_rec = app.runtime.artifacts.put(changes, tool_name="eprjphys_board_inspect")
             if other_rec.artifact_id == first_rec.artifact_id:
                 raise AssertionError("Independent trial artifacts collided.")
             orig_dx = (
@@ -600,7 +600,7 @@ def probe(board, pcb_index, ref, pair, *, o200k=False):
 
         part = ref or "C18"
         start, end = pair or ("C18.2", "U1.36")
-        tool = "board_neighborhood"
+        tool = "board_inspect"
         selection = {"pcb_index": pcb_index} if pcb_index is not None else {}
 
         async with _open_session(profile="pcb-probes") as (session, _):

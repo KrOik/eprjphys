@@ -10,11 +10,11 @@
 
 ## 调用方式与结构化字段
 
-核心几何预演与测量由 `eprjphys_board_neighborhood`（CLI `eprjphys board neighborhood`）承载，保存后直流铜阻对照衔接 `eprjphys_power_resistance`（详见[固定端点直流](fixed-port-dc.md)），超预算明细抽取使用标准 MCP `resources/read`（`eprjphys://artifacts/{artifact_id}/slice/{json_pointer}`）。多板工程首次须按[分区检索](pcb-queries.md)通过 `view="boards"` 与 `pcb_index` 选板并复用 `board_ref`。
+核心几何预演与测量由 `eprjphys_board_inspect`（CLI `eprjphys board inspect`）承载，保存后直流铜阻对照衔接 `eprjphys_power_resistance`（详见[固定端点直流](fixed-port-dc.md)），超预算明细抽取使用标准 MCP `resources/read`（`eprjphys://artifacts/{artifact_id}/slice/{json_pointer}`）。多板工程首次须按[分区检索](pcb-queries.md)通过 `view="boards"` 与 `pcb_index` 选板并复用 `board_ref`。
 
 ### 1. 实体焊盘核实与测量对绑定域
 
-- **前置焊盘导电核实**：正式测量前先调用 `eprjphys_board_neighborhood` 的 `view="pads"`，传入相关器件位号列表 `refs` 与芯片目标引脚列表 `pad_names`，选读 `pad`、`net`、`status` 列，严格按实体板导电网络配对（例如去耦电容供电端与回流端须分别核实并配对主控芯片对应的电源脚与地脚，切勿轻信原理图引脚顺序）。
+- **前置焊盘导电核实**：正式测量前先调用 `eprjphys_board_inspect` 的 `view="pads"`，传入相关器件位号列表 `refs` 与芯片目标引脚列表 `pad_names`，选读 `pad`、`net`、`status` 列，严格按实体板导电网络配对（例如去耦电容供电端与回流端须分别核实并配对主控芯片对应的电源脚与地脚，切勿轻信原理图引脚顺序）。
 - **端点对测量域（调用时省略 `view` 字段）**：
   - `refs`：仅查看指定器件当前保存位置周边的邻域要素与间隙；
   - `pairs`：由 `from_pad` 与 `to_pad` 构成的精确引脚对数组（拒绝重名或存在歧义的焊盘标识）；

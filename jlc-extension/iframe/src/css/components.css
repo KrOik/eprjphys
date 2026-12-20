@@ -443,8 +443,11 @@
 
 .eds-trend-svg {
   width: 100%;
+  max-width: 480px;
+  max-height: 168px;
   height: auto;
   display: block;
+  margin-inline: auto;
   overflow: visible;
 }
 

@@ -68,8 +68,18 @@
 #enginePhase {
   font-size: 14px;
 }
-#engineHint {
+#engineHint,
+#engineAgentHint {
   color: var(--text-secondary);
+  user-select: text;
+}
+.engineConfigRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  margin-top: var(--sp-2);
 }
 .engineCmdList {
   margin: var(--sp-2) 0 var(--sp-3);
@@ -88,7 +98,8 @@
   background: var(--bg-subtle, rgb(127 127 127 / 12%));
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
-  word-break: break-all;
+  word-break: normal;
+  overflow-wrap: anywhere;
   user-select: all;
 }
 #connPill {

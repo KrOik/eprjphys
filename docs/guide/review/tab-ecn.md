@@ -20,8 +20,8 @@
 | --- | --- | --- |
 | **扩展界面** | `左侧导航栏 → 审查（Alt+2）→ 底部抽屉「ECN 变更」` | 运行对比后默认激活，页签括号内显示 ECN 总数 |
 | **跨空间定位** | `签核（Alt+3）→ 非物理类违例 → 在审查空间定位` | 自动打开审查工作空间并选中匹配 ECN |
-| **CLI 命令** | `eprjphys chronicle divergence <refA> <refB>` | 返回完整 `ecn_items` JSON 数组 |
-| **MCP 工具** | `eprjphys_chronicle_divergence` | 供 AI Agent 按风险级别汇总 ECN 变更 |
+| **CLI 命令** | `eprjphys vcs diff <refA> <refB>` | 返回完整 `ecn_items` JSON 数组 |
+| **MCP 工具** | `eprjphys_vcs_diff` | 供 AI Agent 按风险级别汇总 ECN 变更 |
 
 ## 操作步骤
 

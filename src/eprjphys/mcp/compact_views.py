@@ -537,6 +537,27 @@ def compact_probe(data, budget=4096, *, changes_only=False):
     return {**base, **overview, "details_omitted": True, "detail": detail}
 
 
+def patch_write_receipt(tool, data):
+    """Keep the write outcome visible even when candidate geometry spills to an artifact."""
+    if tool == "eprjphys_patch_apply_proposal":
+        return _pick(
+            data,
+            "dry_run applied retry_safe apply_status proposed_count applied_count "
+            "rolled_back_count failed_count",
+        )
+    if tool == "eprjphys_patch_apply_stitch":
+        receipt = _pick(data, "dry_run applied retry_safe patch_count")
+        tx = data.get("transaction")
+        if isinstance(tx, dict):
+            receipt["transaction"] = {
+                **_pick(tx, "status new_errors rollback_verified editor_rollback"),
+                "applied_count": len(tx.get("applied_ids", [])),
+                "pruned_count": len(tx.get("pruned_ids", [])),
+            }
+        return receipt
+    return {}
+
+
 def _preview(tool, data, limit):
     if data.get("mode") == "joint_synthesis":
         return _joint(data, limit)
@@ -551,11 +572,11 @@ def _preview(tool, data, limit):
     for key in ("trial_conditions", "comparison"):
         if isinstance(base.get(key), dict):
             base[key] = _bounded_fields(base[key], limit)
-    if tool == "eprjphys_remedy_propose":
+    if tool in ("eprjphys_patch_propose", "eprjphys_patch_apply_proposal"):
         base["patches"] = [_patch(p) for p in data.get("patches", [])[:limit]]
         base["patch_refs"] = data.get("patch_refs", [])[:limit]
         base["patches_omitted"] = data.get("proposed_count", 0) - len(base["patches"])
-    elif tool == "eprjphys_remedy_whatif":
+    elif tool == "eprjphys_patch_preview":
         base.update(
             _pick(
                 data,
@@ -611,11 +632,11 @@ def _preview(tool, data, limit):
         base["frequency_count"] = len(data["frequencies_hz"])
         for name in ("baseline_transfer_mohm", "updated_transfer_mohm"):
             base[f"peak_{name}"] = max(data[name], default=None)
-    elif tool == "eprjphys_board_contrast":
+    elif tool == "eprjphys_board_diff":
         base.update(_pick(data, "before_board after_board counts summary_deltas"))
         rows = data.get("rail_diffs", [])
         base["rail_diffs"] = sorted(rows, key=lambda r: r.get("status") != "regressed")[:limit]
-    elif tool != "eprjphys_remedy_outcome":
+    elif tool not in ("eprjphys_patch_compare", "eprjphys_patch_apply_stitch"):
         return {}
     return base
 
@@ -624,8 +645,13 @@ def build_compact_tool_summary(
     tool_name, payload, *, result_ref, serialized_len, threshold_bytes, summary=None
 ):
     summary = dict(
-        summary or {}, ok=True, result_ref=result_ref, truncated=True, stored_chars=serialized_len
+        summary or {},
+        ok=payload.get("ok", True),
+        result_ref=result_ref,
+        truncated=True,
+        stored_chars=serialized_len,
     )
+    summary.update(patch_write_receipt(tool_name, payload))
     data = payload
     for limit in (12, 6, 3, 1):
         extra = _preview(tool_name, data, limit)
@@ -677,7 +703,8 @@ def build_compact_tool_summary(
         "ok result_ref truncated stored_chars mode evaluation_kind board_modified_on_disk "
         "complete whatif_status status targets_met rebuild_required review_required board_changed "
         "geometry_changed bom_changed regressed requested_count "
-        "applied_patches_count skipped_patches_count",
+        "applied_patches_count skipped_patches_count dry_run applied apply_status proposed_count "
+        "applied_count rolled_back_count failed_count patch_count transaction",
     )
     reduced["details_omitted"] = True
     for key in (

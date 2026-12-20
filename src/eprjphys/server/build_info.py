@@ -23,7 +23,7 @@ DIST_SEAL_ENV: str = "EPRJPHYS_DIST_SEAL"
 GIT_COMMIT_ENV: str = "EPRJPHYS_GIT_COMMIT"
 BUILD_STAMP_FALLBACK: str = "source"
 NOGIT_LABEL: str = "nogit"
-DEFAULT_VERSION: str = "0.1.0"
+DEFAULT_VERSION: str = "0+unknown"
 
 # Optional module-level constant overrides (e.g. injected by frozen/release builds).
 DEFAULT_BUILD_STAMP: str | None = None
@@ -40,6 +40,10 @@ def _default_repo_root() -> Path:
 
 def _resolve_package_version(repo_root: Path | None = None) -> str:
     """Resolve package version without importing heavy top-level modules."""
+    # A running package has already resolved its own source, wheel or frozen version.
+    runtime_version = getattr(sys.modules.get("eprjphys"), "__version__", None)
+    if runtime_version:
+        return str(runtime_version)
     try:
         dist_ver = importlib.metadata.version("eprjphys").strip()
         if dist_ver:
@@ -169,6 +173,8 @@ def compute_build_stamp(
     version: str | None,
     repo_root: Path | str | None = None,
     now_utc: datetime | None = None,
+    *,
+    git_short: str | None = None,
 ) -> str:
     """Compute `<version>+<gitShortHash|nogit>+<YYYYMMDDHHmm>` UTC build stamp.
 
@@ -189,7 +195,8 @@ def compute_build_stamp(
     if not clean_version:
         return BUILD_STAMP_FALLBACK
 
-    git_short = get_git_short_hash(repo_root=repo_root)
+    if git_short is None:
+        git_short = get_git_short_hash(repo_root=repo_root)
 
     if now_utc is None:
         dt = datetime.now(UTC)
@@ -231,7 +238,9 @@ def get_build_info(
     resolved_root = Path(repo_root).resolve() if repo_root is not None else _default_repo_root()
     version = _resolve_package_version(resolved_root)
     git_commit = get_git_short_hash(resolved_root)
-    build_stamp = compute_build_stamp(version, repo_root=resolved_root, now_utc=now_utc)
+    build_stamp = compute_build_stamp(
+        version, repo_root=resolved_root, now_utc=now_utc, git_short=git_commit
+    )
     info: dict[str, str] = {
         "version": version,
         "build_stamp": build_stamp,
@@ -244,7 +253,7 @@ def get_build_info(
 
 
 def _compute_source_tree_digest(repo_root: Path) -> str:
-    """Compute a fast deterministic mtime+size digest over `src/eprjphys` sources."""
+    """Identify the actual Python/native implementation, independent of installation time."""
     pkg_dir = repo_root / "src" / "eprjphys"
     if not pkg_dir.is_dir():
         candidate = Path(__file__).resolve().parent.parent
@@ -255,21 +264,21 @@ def _compute_source_tree_digest(repo_root: Path) -> str:
         hasher.update(b"missing-pkg-dir")
         return hasher.hexdigest()
 
-    entries: list[tuple[str, int, int]] = []
-    for ext in ("*.py", "*.pyd", "*.so"):
-        for file_path in pkg_dir.rglob(ext):
-            if "__pycache__" in file_path.parts:
-                continue
-            try:
-                st = file_path.stat()
-                rel = file_path.relative_to(pkg_dir).as_posix()
-                entries.append((rel, st.st_size, st.st_mtime_ns))
-            except OSError:
-                continue
-
-    entries.sort(key=lambda item: item[0])
-    for rel, size, mtime_ns in entries:
-        hasher.update(f"{rel}:{size}:{mtime_ns}\n".encode())
+    # Two clients may have installed the same wheel at different times. A Git
+    # subprocess can also time out independently on either side of the handshake.
+    # Keep Git metadata in the displayed build stamp, outside this identity.
+    entries = sorted(
+        path.relative_to(pkg_dir).as_posix()
+        for path in pkg_dir.rglob("*")
+        if path.suffix in {".py", ".pyd", ".so"} and "__pycache__" not in path.parts
+    )
+    for rel in entries:
+        try:
+            with (pkg_dir / rel).open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").digest()
+        except FileNotFoundError:  # Package updated while enumerating files.
+            continue
+        hasher.update(rel.encode("utf-8") + b"\0" + digest)
     return hasher.hexdigest()
 
 
@@ -303,7 +312,7 @@ def get_abi_fingerprint(
     1. Environment override `EPRJPHYS_ABI_FINGERPRINT` (when non-empty), mixed with
        `tool_catalog_hash` if supplied.
     2. Baked `eprjphys.server._compiled_build_info` constants in protected `.pyd` wheels.
-    3. Fast deterministic SHA-256 of `version + git_commit + python_abi + source_mtime_digest`
+    3. Deterministic SHA-256 of `version + python_abi + source_content_digest`
        (plus `tool_catalog_hash`) in editable/source mode.
     """
     env_fp = os.environ.get(ABI_FINGERPRINT_ENV, "").strip()
@@ -330,11 +339,9 @@ def get_abi_fingerprint(
         hasher.update(f"git_commit:{compiled['git_commit']}\n".encode())
         hasher.update(f"build_ts:{compiled['build_timestamp_utc']}\n".encode())
     else:
-        git_commit = get_git_short_hash(resolved_root)
         tree_digest = _compute_source_tree_digest(resolved_root)
         hasher.update(b"mode:source\n")
         hasher.update(f"version:{version}\n".encode())
-        hasher.update(f"git_commit:{git_commit}\n".encode())
         hasher.update(f"python_abi:{python_abi}\n".encode())
         hasher.update(f"tree_digest:{tree_digest}\n".encode())
 

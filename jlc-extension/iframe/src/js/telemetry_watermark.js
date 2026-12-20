@@ -837,6 +837,10 @@
             }
           } else if (typeof window !== 'undefined' && typeof window.getSelection === 'function') {
             const selObj = window.getSelection();
+            // A pasted setup command must have exactly the same bytes as the visible text.
+            const node = selObj?.anchorNode;
+            const el = node?.nodeType === 1 ? node : node?.parentElement;
+            if (el?.closest?.('#engineDrawer .engineCmdCode, #engineAgentHint, #engineHint, #cfgDaemonLog')) return;
             selected = selObj ? String(selObj) : '';
           }
           if (!selected) return;

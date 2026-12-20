@@ -10,7 +10,6 @@
       if (!res || !res.accepted) return;
     }
     await EngineController.retryNow();
-    EngineController.open();
   }
 
   // Legacy bridges expose only the vector scene. Index it once, not once per
@@ -313,9 +312,195 @@
     renderRightPane();
   }
 
+  function sameCanvas(a, b) {
+    return Boolean(a?.documentUuid && a.documentUuid === b?.documentUuid &&
+      (a.projectUuid || '') === (b.projectUuid || ''));
+  }
+
+  // Compare a ZIP's sorted member names, CRCs and sizes locally. Timestamps,
+  // order and compression can change between exports of an identical PCB.
+  // This is a change hint only. The engine owns the authoritative board token.
+  function zipMemberIndex(bytes) {
+    if (bytes.length < 22 || bytes[0] !== 80 || bytes[1] !== 75) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+    const u32 = at => view.getUint32(at, true);
+    const u16 = at => view.getUint16(at, true);
+    let end = bytes.length - 22;
+    const min = Math.max(0, end - 65535);
+    while (end >= min && (u32(end) !== 0x06054b50 || end + 22 + u16(end + 20) !== bytes.length)) --end;
+    if (end < min) return null;
+    const count = u16(end + 10);
+    let at = u32(end + 16);
+    if (count === 65535 || at + u32(end + 12) !== end) return null;
+    const entries = [];
+    for (let i = 0; i < count; ++i) {
+      if (at + 46 > end || u32(at) !== 0x02014b50) return null;
+      const stop = at + 46 + u16(at + 28);
+      if (stop > end || u32(at + 24) === 0xffffffff) return null;
+      if (bytes[stop - 1] !== 47) {
+        entries.push([Array.from(bytes.subarray(at + 46, stop)).join('.'), u32(at + 16), u32(at + 24)]);
+      }
+      at = stop + u16(at + 30) + u16(at + 32);
+    }
+    return at === end ? new TextEncoder().encode(JSON.stringify(entries.sort())) : null;
+  }
+
+  async function canvasSignature(file) {
+    let bytes;
+    if (file instanceof ArrayBuffer) bytes = new Uint8Array(file);
+    else if (ArrayBuffer.isView(file)) bytes = new Uint8Array(file.buffer, file.byteOffset, file.byteLength);
+    else if (typeof file?.arrayBuffer === 'function') bytes = new Uint8Array(await file.arrayBuffer());
+    else if (typeof file === 'string') bytes = new TextEncoder().encode(file);
+    if (!bytes?.length) throw new Error('未读取到当前 PCB 内容。');
+    const data = zipMemberIndex(bytes) || bytes;
+    if (globalThis.crypto?.subtle) {
+      const digest = await crypto.subtle.digest('SHA-256', data);
+      return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+    }
+    // Some older iframe hosts do not expose Web Crypto.
+    let hash = 2166136261;
+    for (let i = 0; i < data.length; ++i) hash = Math.imul(hash ^ data[i], 16777619);
+    return data.length + '-' + (hash >>> 0);
+  }
+
+  function markCanvasDirty() {
+    if (!state.boardToken || state.boardDirty) return;
+    state.boardDirty = true;
+    if (typeof invalidateSignoff === 'function') invalidateSignoff();
+    ++state.requestGen;
+    ++state.railSelectionVersion;
+    abortRailAnalysis();
+    state.railScanRun?.controller.abort();
+    state.railScanReport = null;
+    VaultSecurity.clearUpload();
+    clearRailAnalysisState();
+    TopologyWorkbench.invalidate();
+    if (state.txRunning && typeof invalidateStitchPreview === 'function') invalidateStitchPreview('请重新同步 PCB。');
+    updateDirtyUi();
+    renderHeatmap();
+    renderRightPane();
+  }
+
+  async function readCanvasSignature(ctx) {
+    const file = await eda.sys_FileManager.getDocumentFile(
+      sanitizeExportBaseName(ctx.boardName || ctx.projectName), undefined, 'epro2');
+    const signature = await canvasSignature(file);
+    if (!sameCanvas(ctx, await readEdaProjectContext())) throw new Error('PCB 已切换。');
+    return signature;
+  }
+
+  async function verifyCanvasBeforeWrite() {
+    const identity = state.loadedBoardIdentity;
+    const revision = state.canvasRevision;
+    const token = state.boardToken;
+    let verified = false;
+    try {
+      verified = !state.boardDirty && state.canvasSignature && sameCanvas(identity, await readEdaProjectContext()) &&
+        await readCanvasSignature(identity) === state.canvasSignature;
+    } catch (_err) { /* Do not authorize a write if the host could not export. */ }
+    if (!verified || revision !== state.canvasRevision || token !== state.boardToken || state.boardDirty) {
+      if (token === state.boardToken) markCanvasDirty();
+      throw new Error('PCB 已变化，请同步后重新预览。');
+    }
+  }
+
+  // One transaction owns both guards until the handler has settled. Own writes
+  // may emit primitive events, so after preflight check identity, not file bytes.
+  async function beginCanvasWrite(ownsPlan = () => true) {
+    const task = eprjphysTaskModule;
+    const identity = state.loadedBoardIdentity;
+    const token = state.boardToken;
+    const read = state.boardReadVersion;
+    const owns = () => state.txRunning && !state.boardDirty && token && state.boardToken === token &&
+      state.loadedBoardIdentity === identity && state.boardReadVersion === read && ownsPlan();
+    async function live() {
+      return Boolean(owns() && sameCanvas(identity, await readEdaProjectContext()) && owns());
+    }
+    async function assertCurrent() {
+      if (!await live()) throw new Error('PCB 已切换或重新同步，已中止写入。');
+    }
+    function readResult(raw) {
+      const result = task.unpackEnvelope ? task.unpackEnvelope(raw, 'eprjphysPatchJson') : raw;
+      if (raw !== result && raw?.ok !== undefined &&
+          (isConfirmedPatchResult(raw) !== isConfirmedPatchResult(result) ||
+           raw.committed !== result?.committed || raw.rolledBack !== result?.rolledBack ||
+           raw.appliedCount !== result?.appliedCount)) {
+        throw new Error('宿主返回的改板状态不一致，请重新同步 PCB。');
+      }
+      return result;
+    }
+    if (!owns() || !identity?.documentUuid || typeof task?.setExecutionGuard !== 'function' ||
+        typeof task.setOwnershipGuard !== 'function') throw new Error('无法确认写入目标，请重新同步 PCB 并检查扩展版本。');
+    await verifyCanvasBeforeWrite();
+    await assertCurrent();
+    const release = () => {
+      try { task.setExecutionGuard(null); } finally { task.setOwnershipGuard(null); }
+    };
+    task.setExecutionGuard(live);
+    try {
+      task.setOwnershipGuard(owns);
+      return { task, assertCurrent, readResult, release };
+    } catch (err) {
+      release();
+      throw err;
+    }
+  }
+
+  let canvasTimer;
+  function scheduleCanvasCheck() {
+    clearTimeout(canvasTimer);
+    canvasTimer = setTimeout(() => {
+      canvasTimer = null;
+      if (state.txRunning || state.autoLoadInFlight) return scheduleCanvasCheck();
+      autoLoadOpenPcbIfReady({
+        onlyOnChange: true, silent: true, autoAnalyze: Boolean(state.autoAnalyzeOnLoad),
+      }).catch(() => {});
+    }, 250);
+  }
+
+  function listenForCanvasChanges() {
+    if (!hasEda()) return;
+    const events = eda.pcb_Event;
+    const ids = [];
+    function changed(type) {
+      if (!['add', 'delete', 'modify', 'remove'].includes(type)) return;
+      ++state.canvasRevision;
+      if (state.txRunning) {
+        // Own edits must not invalidate the transaction's ownership guard.
+        scheduleCanvasCheck();
+      } else if (state.loadedDocumentUuid) {
+        markCanvasDirty();
+      }
+    }
+    for (const kind of ['Primitive', 'Net']) {
+      const id = 'eprjphys-' + CLIENT_ID + '-' + kind;
+      try {
+        const add = events?.['add' + kind + 'EventListener'];
+        if (typeof add !== 'function') continue;
+        ids.push(id);
+        Promise.resolve(add.call(events, id, 'all', changed, false)).catch(() => {});
+      } catch (_e) { /* Older hosts rely on focus/visibility probes. */ }
+    }
+    const onVisible = () => { if (!document.hidden) scheduleCanvasCheck(); };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('pagehide', () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      clearTimeout(canvasTimer);
+      for (const id of ids) {
+        try { Promise.resolve(events.removeEventListener(id)).catch(() => {}); } catch (_e) {}
+      }
+    }, { once: true });
+  }
+
   async function inspectBoardBase64(filename, contentBase64, opts) {
     const o = opts || {};
+    if (o.replayingUpload && (state.boardDirty || state.requireManualBoardRead ||
+        o.origin !== getValidatedBridgeBase())) return null;
+    const read = o.readVersion ?? ++state.boardReadVersion;
+    const revision = state.canvasRevision;
     const reqGen = o.keepGen ? state.requestGen : ++state.requestGen;
+    const current = () => read === state.boardReadVersion && reqGen === state.requestGen &&
+      !o.signal?.aborted && (!o.identity || revision === state.canvasRevision);
     state.activeBusyTasks += 1;
     try {
       if (!o.silent) {
@@ -334,13 +519,25 @@
         project_uuid: identity && identity.projectUuid,
         project_name: identity && identity.projectName,
       }, { signal: o.signal });
-      if ((o.signal && o.signal.aborted) || reqGen !== state.requestGen) {
-        return data;
+      if (!current() || !data?.board_token) return null;
+      if (o.readVersion != null && o.identity?.documentUuid &&
+          !sameCanvas(o.identity, await readEdaProjectContext())) return null;
+      if (!current()) return null;
+      const keepAnalysis = o.keepAnalysis && !state.boardDirty &&
+        (o.replayingUpload || (state.boardToken === data.board_token && o.signature === state.canvasSignature &&
+          sameCanvas(identity, state.loadedBoardIdentity)));
+      if (!keepAnalysis) {
+        await clearEdaHighlights();
+        if (!current()) return null;
       }
-
       if (!o.replayingUpload && !await VaultSecurity.sealUpload({
         filename: data.filename || filename, base64: contentBase64, sample: o.sample, identity,
-      }, () => reqGen === state.requestGen && !o.signal?.aborted)) return data;
+      }, current)) return null;
+      if (!current()) return null;
+      if ((state.boardToken !== data.board_token || (!o.replayingUpload && state.canvasSignature !== o.signature)) &&
+          typeof invalidateSignoff === 'function') invalidateSignoff();
+      if (!o.replayingUpload) state.canvasSignature = o.signature || null;
+      state.requireManualBoardRead = false;
       const prevGeom = state.geometryHash;
       if (typeof invalidateStitchPreview === 'function') invalidateStitchPreview('已同步 PCB，请重新规划。');
       state.boardToken = data.board_token;
@@ -372,16 +569,14 @@
       if (typeof updateServerCacheInfo === 'function') {
         updateServerCacheInfo(data);
       }
-      if (o.keepAnalysis) {
+      if (keepAnalysis) {
         // Silent token recovery: keep user's current rail, voltage, current, and requestGen intact
         state.boardDirty = false;
         updateDirtyUi();
         setConnStatus(true, '已连接', data);
-        otaController.confirmTask();
         return data;
       }
 
-      await clearEdaHighlights();
       AppStore.clearSelection('physics');
       resetBoardAnalysisState();
 
@@ -414,7 +609,6 @@
         if (!o.silent && !state.workspaceError) {
           showBanner('工程解析完成，但未自动识别到电源网络（请确认网络名包含 VCC/VDD/3V3/5V 等电源标识）。', 'warn');
         }
-        otaController.confirmTask();
         return data;
       }
 
@@ -441,7 +635,7 @@
       } catch (_eIntent) {
         // Optional intent file; proceed with drafted rail inputs
       }
-      if (state.boardToken !== data.board_token) return data;
+      if (!current() || state.boardToken !== data.board_token) return null;
       renderRailQuickBar();
       if (reqGen !== state.requestGen || selection !== state.railSelectionVersion) return data;
       setConnStatus(true, '已连接', data);
@@ -471,14 +665,13 @@
           'ok'
         );
       }
-      otaController.confirmTask();
       AppStore.refresh();
 
       if (o.autoAnalyze && sel.value) {
         const defaultRailObj = state.rails.find((r) => r.net === sel.value);
         if (!defaultRailObj || defaultRailObj.analyzable !== false) {
           setTimeout(() => {
-            if (state.boardToken === data.board_token && reqGen === state.requestGen &&
+            if (current() && !state.boardDirty && state.boardToken === data.board_token &&
                 selection === state.railSelectionVersion && !state.txRunning && !state.analysisRun) {
               handleAnalyze({ forceRefresh: false, triggerSource: 'auto' });
             }
@@ -499,6 +692,8 @@
       const sel = $('railSelect');
       const payload = Object.assign({
         boardToken: state.boardToken,
+        canvasSignature: state.canvasSignature,
+        origin: getValidatedBridgeBase(),
         documentUuid: state.loadedDocumentUuid || (state.loadedBoardIdentity && state.loadedBoardIdentity.documentUuid) || '',
         projectUuid: (state.loadedBoardIdentity && state.loadedBoardIdentity.projectUuid) || '',
         selectedRail: (sel && sel.value) || (state.analysis && state.analysis.summary && state.analysis.summary.net) || '',
@@ -513,14 +708,17 @@
       const raw = window.sessionStorage.getItem(SESSION_POINTER_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' ? parsed : null;
+      return parsed && parsed.origin === getValidatedBridgeBase() ? parsed : null;
     } catch (_e) {
       return null;
     }
   }
 
   async function restoreCachedSession() {
+    if (state.requireManualBoardRead) return false;
     if (state.boardToken) return true;
+    const read = ++state.boardReadVersion;
+    const revision = state.canvasRevision;
     let saved = loadPanelSessionPointer();
     let edaId = null;
     if (hasEda()) {
@@ -561,6 +759,18 @@
     if (edaId?.documentUuid && resp.document_uuid !== edaId.documentUuid) return false;
     if (edaId?.projectUuid && resp.project_uuid !== edaId.projectUuid) return false;
 
+    // A matching UID alone does not prove that cached results still apply.
+    const canVerify = Boolean(edaId?.documentUuid) &&
+      typeof eda.sys_FileManager?.getDocumentFile === 'function';
+    if (canVerify) {
+      if (!saved?.canvasSignature || saved.boardToken !== boardToken) return false;
+      try {
+        if (await readCanvasSignature(edaId) !== saved.canvasSignature) return false;
+      } catch (_e) { return false; }
+    }
+    if (read !== state.boardReadVersion || revision !== state.canvasRevision) return false;
+    if (typeof invalidateSignoff === 'function') invalidateSignoff();
+    state.canvasSignature = saved?.canvasSignature || null;
     const restoredIdentity = edaId || {
       documentUuid: resp.document_uuid || (saved && saved.documentUuid) || '',
       projectUuid: resp.project_uuid || (saved && saved.projectUuid) || '',
@@ -599,7 +809,9 @@
     }
 
     const sel = $('railSelect');
-    const cachedAnalysis = resp.analysis && typeof resp.analysis === 'object' ? resp.analysis : null;
+    const cachedAnalysis = (!edaId || canVerify) && resp.analysis &&
+      typeof resp.analysis === 'object' ? resp.analysis : null;
+    if (edaId && !canVerify) markCanvasDirty();
     const preferredNet = (cachedAnalysis && cachedAnalysis.summary && cachedAnalysis.summary.net)
       || (saved && saved.selectedRail)
       || data.default_rail
@@ -731,7 +943,7 @@
 
   async function handleReadCurrentPcb(opts) {
     const o = opts && typeof opts === 'object' ? opts : {};
-    if (state.txRunning) return null;
+    if (state.txRunning || (state.requireManualBoardRead && o.auto)) return null;
     if (!state.connected && !o.silent) {
       showBanner('求解器引擎未连接，请先启动服务或检查求解器引擎端口后再同步 PCB。', 'warn', {
         actionLabel: '打开引擎状态',
@@ -739,6 +951,8 @@
       });
       return null;
     }
+    const readVersion = ++state.boardReadVersion;
+    const revision = state.canvasRevision;
     let edaCtx = {};
     try {
       if (!hasEda() || !eda.sys_FileManager || typeof eda.sys_FileManager.getDocumentFile !== 'function') {
@@ -789,9 +1003,16 @@
       const fname = (docFile && docFile.name && docFile.name !== 'eprjphys_current.epro2')
         ? docFile.name
         : (exportBase + '.epro2');
-      const b64 = await fileOrBlobToBase64(docFile);
-      if (o.binding) WorkbenchBridge.assertBinding(o.binding, await readEdaProjectContext());
+      const buffer = typeof docFile.arrayBuffer === 'function' ? await docFile.arrayBuffer() : docFile;
+      const signature = await canvasSignature(buffer);
+      const b64 = await fileOrBlobToBase64(buffer);
+      if (readVersion !== state.boardReadVersion || revision !== state.canvasRevision || state.txRunning) return null;
+      if (edaCtx.documentUuid && !sameCanvas(edaCtx, await readEdaProjectContext())) return null;
+      if (readVersion !== state.boardReadVersion || revision !== state.canvasRevision || state.txRunning) return null;
+      if (state.loadedDocumentUuid && (signature !== state.canvasSignature ||
+          !sameCanvas(edaCtx, state.loadedBoardIdentity))) markCanvasDirty();
       return await inspectBoardBase64(fname, b64, {
+        readVersion, signature,
         deferBaseline: Boolean(o.binding),
         identity: edaCtx,
         silent: Boolean(o.silent),
@@ -815,22 +1036,34 @@
   }
 
   async function autoLoadOpenPcbIfReady(opts) {
+    if (state.requireManualBoardRead) return false;
     const o = opts && typeof opts === 'object' ? opts : {};
-    if (!hasEda() || !state.connected || state.txRunning || state.autoLoadInFlight || state.activeBusyTasks > 0) {
-      return null;
-    }
-    if (!eda.sys_FileManager || typeof eda.sys_FileManager.getDocumentFile !== 'function') {
-      return null;
-    }
+    if (!hasEda() || state.txRunning || state.autoLoadInFlight ||
+        typeof eda.sys_FileManager?.getDocumentFile !== 'function') return null;
+    const read = state.boardReadVersion;
+    const token = state.boardToken;
+    const current = () => read === state.boardReadVersion && token === state.boardToken && !state.txRunning;
     state.autoLoadInFlight = true;
     try {
-      const edaCtx = typeof readEdaProjectContext === 'function' ? await readEdaProjectContext() : {};
-      if (o.onlyOnChange && state.boardToken) {
-        if (!edaCtx.hasOpenPcb || (edaCtx.documentUuid && edaCtx.documentUuid === state.loadedDocumentUuid)) {
+      const edaCtx = await readEdaProjectContext();
+      if (!current()) return null;
+      if (o.onlyOnChange && token) {
+        if (!edaCtx.hasOpenPcb || !state.loadedDocumentUuid) return null;
+        if (sameCanvas(edaCtx, state.loadedBoardIdentity)) {
+          if (state.boardDirty) return null;
+          try {
+            const signature = await readCanvasSignature(edaCtx);
+            if (current() && signature !== state.canvasSignature) markCanvasDirty();
+          } catch (_err) {
+            if (current()) markCanvasDirty();
+          }
           return null;
         }
+        markCanvasDirty();
       }
-      if (state.sample && !o.onlyOnChange) return null;
+      // Signature checks are local even when disconnected or using a remote engine.
+      if (!state.connected || state.activeBusyTasks > 0 || state.sample ||
+          !isLoopbackEndpointUrl(getValidatedBridgeBase())) return null;
       return await handleReadCurrentPcb({
         auto: true,
         silent: Boolean(o.silent),
@@ -856,8 +1089,10 @@
     ev.target.value = '';
     if (!file || state.txRunning) return;
     try {
+      const readVersion = ++state.boardReadVersion;
       const b64 = await fileOrBlobToBase64(file);
-      await inspectBoardBase64(file.name, b64, { autoAnalyze: state.autoAnalyzeOnLoad !== false });
+      if (readVersion !== state.boardReadVersion || state.txRunning) return;
+      await inspectBoardBase64(file.name, b64, { readVersion, autoAnalyze: state.autoAnalyzeOnLoad !== false });
     } catch (err) {
       showErrorBanner(err, '打开本地工程失败');
     }

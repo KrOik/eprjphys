@@ -20,8 +20,8 @@
 | --- | --- | --- |
 | **扩展界面** | `物理预检（Alt+1）→ 顶部参数栏 → 阻抗与阶跃` | 直接打开 PI 弹窗并激活 **「阻抗与阶跃」** 页签 |
 | **弹窗内切换** | `电源完整性弹窗顶栏 → 阻抗与阶跃` | 可从「开关串扰」或「电压容差」页签一键切回 |
-| **CLI 命令** | `eprjphys power zprofile <板文件>` | 扫频求解 PDN 阻抗并计算负载阶跃响应 |
-| **MCP 工具** | `eprjphys_power_zprofile` | 供 AI Agent 调用执行 PDN 阻抗与阶跃分析 |
+| **CLI 命令** | `eprjphys power pdn-impedance <板文件>` | 扫频求解 PDN 阻抗并计算负载阶跃响应 |
+| **MCP 工具** | `eprjphys_power_pdn_impedance` | 供 AI Agent 调用执行 PDN 阻抗与阶跃分析 |
 
 ## 操作步骤
 

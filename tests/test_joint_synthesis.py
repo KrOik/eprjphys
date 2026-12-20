@@ -413,7 +413,15 @@ def test_stm32_joint_cli_mcp_http_and_blind_file_seal(tmp_path: Path, capsys):
     output = tmp_path / "winner.json"
     assert (
         cli_main(
-            ["power", "viastudy", str(DEMO_BOARD), "--config", str(path), "--out-json", str(output)]
+            [
+                "power",
+                "via-study",
+                str(DEMO_BOARD),
+                "--config",
+                str(path),
+                "--out-json",
+                str(output),
+            ]
         )
         == 0
     )
@@ -436,7 +444,7 @@ def test_stm32_joint_cli_mcp_http_and_blind_file_seal(tmp_path: Path, capsys):
         for p in cli["patches"]
     )
     mcp = McpSyncTestClient().call_dict(
-        "eprjphys_signal_loopstudy",
+        "eprjphys_signal_return_study",
         {"board_path": str(DEMO_BOARD), "config": config, "response_detail": "full"},
     )
     assert verify_structured_dict(mcp).surface == "mcp"

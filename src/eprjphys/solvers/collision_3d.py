@@ -1503,7 +1503,7 @@ def audit_collision_3d(
 
 
 # ---------------------------------------------------------------------------
-# Gate contract entry point (``eprjphys gate collision``)
+# Gate contract entry point (``eprjphys ci collision``)
 # ---------------------------------------------------------------------------
 
 GATE_NAME = "collision"

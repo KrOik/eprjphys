@@ -20,8 +20,8 @@
 | --- | --- | --- |
 | **扩展界面** | `左侧导航栏 → 审查（Alt+2）→ 底部抽屉「物理归因」` | 页签括号内显示归因指标数量 |
 | **右侧检查器** | `审查（Alt+2）→ 右侧对象检查器「关联物理归因 / 整板物理影响」` | 选中任意 ECN 后自动关联对应归因卡片 |
-| **CLI 命令** | `eprjphys board contrast <旧板> <新板> [--out-md diff.md] [--fail-on-regression]` | 输出物理回归明细，发生回归返回退出码 `2` |
-| **MCP 工具** | `eprjphys_board_contrast` | 供 AI Agent 读取物理归因结论 |
+| **CLI 命令** | `eprjphys board diff <旧板> <新板> [--out-md diff.md] [--fail-on-regression]` | 输出物理回归明细，启用 `--fail-on-regression` 后，发生回归返回退出码 `1` |
+| **MCP 工具** | `eprjphys_board_diff` | 供 AI Agent 读取物理归因结论 |
 
 ## 操作步骤
 
@@ -82,8 +82,8 @@
 - **命令行回归门禁**：
 
 ```powershell
-# 跨版本物理回归对比并输出 Markdown 报告（回归时返回退出码 2）
-eprjphys board contrast daplink_revA.epro2 daplink_revB.epro2 --out-md physics_diff.md --fail-on-regression
+# 跨版本物理回归对比并输出 Markdown 报告（回归时返回退出码 1）
+eprjphys board diff daplink_revA.epro2 daplink_revB.epro2 --out-md physics_diff.md --fail-on-regression
 ```
 
 ## 注意事项与常见问题

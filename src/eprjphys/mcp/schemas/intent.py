@@ -6,21 +6,22 @@ so runtime type annotations remain concrete classes after Cython `.pyd` compilat
 
 from typing import Any
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
-from eprjphys.mcp.schemas.common import BoardSourceMixin, McpOutputModel, TargetRoutingMixin
+from eprjphys.mcp.schemas.common import BoardSourceMixin, McpOutputModel, ResultDetailMixin
+
+from .gate_inputs import FullIntent
 
 
 class IntentDraftRequest(BoardSourceMixin):
     """Input schema for `eprjphys_intent_draft`."""
 
-    input_path: str | None = Field(
-        default=None,
-        min_length=1,
-        description=(
-            "Filesystem path to a PCB project (`.epro2`/`.eprj3`/`.kicad_pcb`) or netlist JSON. "
-            "May be omitted when `board_path` or `board_ref` is supplied."
-        ),
+    board_source_alternatives = ("netlist_path",)
+
+    netlist_path: str | None = Field(
+        None,
+        pattern=r"\.[jJ][sS][oO][nN]$",
+        description="Netlist JSON file instead of a PCB source.",
     )
     output_yaml: str | None = Field(
         default=None,
@@ -30,6 +31,12 @@ class IntentDraftRequest(BoardSourceMixin):
             "returns the drafted intent inline without writing to disk."
         ),
     )
+
+    @model_validator(mode="after")
+    def validate_netlist_source(self):
+        if self.netlist_path and any((self.board_path, self.board_token, self.board_ref)):
+            raise ValueError("Choose netlist_path or a PCB source.")
+        return self
 
 
 class IntentDraftResponse(McpOutputModel):
@@ -42,8 +49,8 @@ class IntentDraftResponse(McpOutputModel):
     unconfirmed_count: int = 0
 
 
-class IntentHydrateRequest(TargetRoutingMixin):
-    """Input schema for `eprjphys_intent_hydrate`."""
+class IntentHydrateRequest(ResultDetailMixin):
+    """Input schema for `eprjphys_intent_import`."""
 
     inputs: list[str] = Field(
         ...,
@@ -70,14 +77,16 @@ class IntentHydrateRequest(TargetRoutingMixin):
 
 
 class IntentHydrateResponse(McpOutputModel):
-    """Structured output for `eprjphys_intent_hydrate`."""
+    """Structured output for `eprjphys_intent_import`."""
 
     ok: bool = True
     intent: dict[str, Any] = Field(default_factory=dict)
 
 
 class IntentGlanceRequest(BoardSourceMixin):
-    """Input schema for `eprjphys_intent_glance`."""
+    """Input schema for `eprjphys_intent_read`."""
+
+    board_source_alternatives = ("intent_path",)
 
     intent_path: str | None = Field(
         default=None,
@@ -92,7 +101,7 @@ class IntentGlanceRequest(BoardSourceMixin):
 
 
 class IntentGlanceResponse(McpOutputModel):
-    """Structured output for `eprjphys_intent_glance`."""
+    """Structured output for `eprjphys_intent_read`."""
 
     ok: bool = True
     source: str | None = None
@@ -104,14 +113,16 @@ class IntentGlanceResponse(McpOutputModel):
 
 
 class IntentAmendRequest(BoardSourceMixin):
-    """Input schema for `eprjphys_intent_amend`."""
+    """Input schema for `eprjphys_intent_update`."""
+
+    board_source_alternatives = None
 
     output_yaml: str = Field(
         ...,
         min_length=1,
         description="Destination `.yaml`/`.yml` file path to validate and write.",
     )
-    intent: dict[str, Any] = Field(
+    intent: FullIntent = Field(
         ...,
         description=(
             "Power intent specification object (`rails`, `ground_nets`, `ambient_temp_c`, "
@@ -125,7 +136,7 @@ class IntentAmendRequest(BoardSourceMixin):
 
 
 class IntentAmendResponse(McpOutputModel):
-    """Structured output for `eprjphys_intent_amend`."""
+    """Structured output for `eprjphys_intent_update`."""
 
     ok: bool = True
     saved_path: str | None = None

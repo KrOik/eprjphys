@@ -4,11 +4,21 @@ IMPORTANT CYTHON RULE: Do NOT use postponed annotations (__future__.annotations)
 so runtime type annotations stay concrete classes after Cython `.pyd` compilation.
 """
 
-from typing import Any, Literal
+from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from eprjphys.mcp.schemas.common import BoardSourceMixin, McpOutputModel
+
+from .field_inputs import Aggressor, LoopOptions, Victim
+from .study_inputs import (
+    CouplingOptions,
+    ExposureOptions,
+    FabBandOptions,
+    NetlistOptions,
+    TradeoffOptions,
+    WaveformOptions,
+)
 
 CoverageScopeLiteral = Literal["all_non_ground", "high_speed_only"]
 ImpedanceSolverLiteral = Literal["auto", "formula", "field_2d"]
@@ -85,12 +95,51 @@ class SignalStudyRequest(BoardSourceMixin):
         default=None,
         description="Optional list of target signal nets.",
     )
-    config: dict[str, Any] | None = Field(
-        default=None,
-        description=(
-            "Study-specific options (e.g. profile, fields, rise_ps, threshold_pct, pair, "
-            "candidates, top_n)."
-        ),
+
+
+class SignalFabbandRequest(SignalStudyRequest):
+    config: FabBandOptions | None = Field(
+        None, description="Process tolerances, stackup comparison and field output."
+    )
+
+
+class SignalWaveformRequest(SignalStudyRequest):
+    config: WaveformOptions | None = Field(
+        None, description="Channel model, equalization, jitter and eye budgets."
+    )
+
+
+class SignalXtalkRequest(SignalStudyRequest):
+    config: CouplingOptions | None = Field(
+        None, description="Aggressor excitation and coupling thresholds."
+    )
+
+
+class SignalExposureRequest(SignalStudyRequest):
+    config: ExposureOptions | None = Field(
+        None, description="Exposure sources, search radius and coupling thresholds."
+    )
+
+
+class SignalTradeoffRequest(SignalStudyRequest):
+    config: TradeoffOptions | None = Field(
+        None, description="Differential-pair candidates and manufacturing limits."
+    )
+
+    @model_validator(mode="after")
+    def check_pair(self):
+        pair = self.config.pair if self.config else None
+        if pair is not None and self.nets is not None:
+            raise ValueError("Select the pair once, with nets or config.pair.")
+        selected = pair if pair is not None else self.nets
+        if not selected or len(selected) != 2 or len(set(selected)) != 2:
+            raise ValueError("Specify two distinct routed nets.")
+        return self
+
+
+class SignalNetlistRequest(SignalStudyRequest):
+    config: NetlistOptions | None = Field(
+        None, description="Lane model, connector networks and Touchstone export settings."
     )
 
 
@@ -105,6 +154,8 @@ class SignalStudyResponse(McpOutputModel):
 
 class SignalImpedanceRequest(BoardSourceMixin):
     """Input schema for `eprjphys_signal_impedance`."""
+
+    board_source_alternatives = ("calc_width_mm", "solve_width")
 
     nets: list[str] | None = Field(
         default=None,
@@ -130,7 +181,7 @@ class SignalImpedanceRequest(BoardSourceMixin):
         ge=0.0,
         description="Maximum allowed intra-pair differential propagation skew in picoseconds.",
     )
-    top_n: int = Field(
+    limit: int = Field(
         default=20,
         ge=1,
         le=200,
@@ -207,30 +258,27 @@ class SignalImpedanceResponse(McpOutputModel):
 
 
 class SignalLoopstudyRequest(BoardSourceMixin):
-    """Input schema for `eprjphys_signal_loopstudy`."""
+    """Input schema for `eprjphys_signal_return_study`."""
 
     intent_path: str | None = Field(
         default=None,
-        description="Optional path to power-intent.yaml (overrides config.intent_path).",
+        description="Optional path to power-intent.yaml.",
     )
-    config: dict[str, Any] | None = Field(
-        default=None,
-        description=(
-            "Return-loop or joint DC/AC/PDN trial configuration (frequency_hz, frequencies_hz, "
-            "candidate_vias, copper_cells, candidate_patches, joint_synthesis, max_ac_cells)."
-        ),
+    config: LoopOptions | None = Field(
+        None,
+        description="Return ports, frequency sampling and reversible copper or capacitor edits.",
     )
 
 
 class SignalFieldStudyResponse(McpOutputModel):
-    """Structured output for `eprjphys_signal_loopstudy`."""
+    """Structured output for `eprjphys_signal_return_study`."""
 
     ok: bool = True
     board_ref: str | None = None
 
 
 class SignalGndnoiseRequest(BoardSourceMixin):
-    """Input schema for `eprjphys_signal_gndnoise`."""
+    """Input schema for `eprjphys_signal_ground_noise`."""
 
     intent_path: str | None = Field(
         default=None,
@@ -308,18 +356,18 @@ class SignalGndnoiseRequest(BoardSourceMixin):
         le=32,
         description="Adaptive resonance peak refinement budget (0..32).",
     )
-    aggressors: list[dict[str, Any]] | None = Field(
+    aggressors: list[Aggressor] | None = Field(
         default=None,
         description="Optional explicit aggressor port overrides.",
     )
-    victims: list[dict[str, Any]] | None = Field(
+    victims: list[Victim] | None = Field(
         default=None,
         description="Optional explicit victim receiver port overrides.",
     )
 
 
 class SignalGndnoiseResponse(McpOutputModel):
-    """Structured output for `eprjphys_signal_gndnoise`."""
+    """Structured output for `eprjphys_signal_ground_noise`."""
 
     ok: bool = True
     board_ref: str | None = None
@@ -336,7 +384,12 @@ __all__ = [
     "SignalImpedanceRequest",
     "SignalImpedanceResponse",
     "SignalLoopstudyRequest",
-    "SignalStudyRequest",
+    "SignalFabbandRequest",
+    "SignalWaveformRequest",
+    "SignalXtalkRequest",
+    "SignalExposureRequest",
+    "SignalTradeoffRequest",
+    "SignalNetlistRequest",
     "SignalStudyResponse",
     "SweepSolverLiteral",
 ]

@@ -1194,6 +1194,17 @@ table.eds-table tr.row-active,
   color: var(--text-muted);
 }
 
+#cfgTaskRollback[hidden] { display: none; }
+.eds-form-row input.eds-path-masked {
+  -webkit-text-security: disc;
+  user-select: none;
+}
+@supports not (-webkit-text-security: disc) {
+  .eds-form-row input.eds-path-masked { filter: blur(5px); }
+}
+.eds-form-row button[data-eds-mask-bound][aria-pressed="true"] {
+  background: var(--bg-recessed);
+}
 .eds-drawer-foot {
   display: flex;
   align-items: center;

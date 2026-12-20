@@ -20,7 +20,7 @@ var eprjphysHotUpdate = (() => {
     if (typeof rawUrl !== 'string') {
       throw createOtaError(
         'OTA_ORIGIN_NOT_LOOPBACK',
-        'OTA origin must be a loopback HTTP URL (http://127.0.0.1:<port> or http://localhost:<port>).',
+        'OTA origin must be a loopback HTTP URL (http://127.0.0.1 or http://localhost with an optional port).',
       );
     }
     const trimmed = rawUrl.trim();
@@ -133,7 +133,8 @@ var eprjphysHotUpdate = (() => {
         'Candidate ABI mismatch: expected ' + EXPECTED_ABI + ', got ' + String(candidate.abi),
       );
     }
-    const requiredFns = ['isIdle', 'setOwnershipGuard', 'setExecutionDeadline'];
+    const requiredFns = ['isIdle', 'setOwnershipGuard', 'setExecutionDeadline',
+      ...Object.keys(currentModule).filter((key) => typeof currentModule[key] === 'function')];
     for (let i = 0; i < requiredFns.length; i += 1) {
       if (typeof candidate[requiredFns[i]] !== 'function') {
         throw createOtaError(
@@ -180,6 +181,15 @@ var eprjphysHotUpdate = (() => {
     }
   }
 
+  function isConfirmedPatchResult(result) {
+    return result?.ok === true && result.committed === true &&
+      Number.isInteger(result.appliedCount) && result.appliedCount > 0 &&
+      !result.rolledBack && !result.error && !result.cancelled &&
+      !result.drcIncomplete && result.drcComplete !== false && result.newErrors === 0 &&
+      (result.results === undefined || (Array.isArray(result.results) &&
+        result.results.filter(item => item?.status === 'applied').length === result.appliedCount));
+  }
+
   function createOtaManager(options) {
     const opts = options && typeof options === 'object' ? options : {};
     if (!opts.bundledModule || typeof opts.bundledModule !== 'object') {
@@ -224,13 +234,25 @@ var eprjphysHotUpdate = (() => {
     let lastCheckedAt = null;
     let confirmedTasks = 0;
     let checking = false;
+    let inFlight = 0;
+    let ownershipGuard = null;
+    let executionGuard = null;
+    let executionDeadline = null;
+    function isPinned() {
+      return inFlight > 0 || ownershipGuard != null || executionGuard != null ||
+        executionDeadline != null || !current.isIdle();
+    }
+    function busy() {
+      return isPinned() || isBusyFn();
+    }
     let generation = 0;
     let pollTimer = null;
-    const rejected = new Set();
+    const rejected = opts.rejectedRevisions || new Set();
 
     function getStatus() {
       return {
         state,
+        activeState: stableState,
         supported: support.supported,
         origin,
         revision,
@@ -249,23 +271,80 @@ var eprjphysHotUpdate = (() => {
       return current;
     }
 
-    function getHandlers() {
-      return (current && current.handlers) || {};
-    }
-
     function isRejected(sha256) {
       return rejected.has(sha256);
     }
 
-    function confirmTask() {
-      if (state === 'probation') {
-        confirmedTasks += 1;
-        state = 'confirmed';
-        stableState = 'confirmed';
-      } else if (state === 'confirmed') {
-        confirmedTasks += 1;
+    // Resolve the implementation at invocation and pin it through completion.
+    // Do not replay a failed EDA write against a fallback module.
+    async function dispatch(path, ...args) {
+      const owner = current;
+      inFlight += 1;
+      try {
+        const raw = await owner.handlers[path](...args);
+        if (owner === current && (stableState === 'probation' || stableState === 'confirmed')) {
+          const op = path.slice(HANDLER_PREFIX.length);
+          const envelope = {
+            'read-project-pinout': 'eprjphysPinoutJson',
+            'apply-patches': 'eprjphysPatchJson',
+            'silkscreen/place': 'eprjphysSilkscreenJson',
+            'silkscreen/delete': 'eprjphysSilkscreenJson',
+          }[op];
+          const result = envelope && typeof owner.unpackEnvelope === 'function'
+            ? owner.unpackEnvelope(raw, envelope) : raw;
+          const success = result && result.ok === true && raw.ok !== false &&
+            !result.rolledBack && !result.cancelled && !result.error &&
+            (op !== 'apply-patches' || (isConfirmedPatchResult(result) &&
+              (raw.ok === undefined || (isConfirmedPatchResult(raw) &&
+                raw.appliedCount === result.appliedCount && raw.rolledBack === result.rolledBack)))) &&
+            (op !== 'read-project-pinout' || Boolean(result.eda_netlist));
+          if (success && !['ping', 'context', 'envelope/roundtrip'].includes(op)) {
+            confirmedTasks += 1;
+            stableState = 'confirmed';
+            if (state === 'probation') state = 'confirmed';
+            if (confirmedTasks === 1 && typeof opts.onConfirmed === 'function') {
+              // UI errors must not turn a completed EDA write into a failed task.
+              Promise.resolve().then(opts.onConfirmed);
+            }
+          }
+        }
+        return raw;
+      } finally {
+        inFlight -= 1;
       }
-      return getStatus();
+    }
+
+    function getHandlers() {
+      return Object.fromEntries(Object.keys(current.handlers).map((path) =>
+        [path, (...args) => dispatch(path, ...args)]));
+    }
+
+    const taskModule = {
+      get abi() { return current.abi; },
+      get handlers() { return getHandlers(); },
+      setOwnershipGuard(fn) {
+        current.setOwnershipGuard(fn);
+        ownershipGuard = fn;
+      },
+      setExecutionDeadline(ts) {
+        current.setExecutionDeadline(ts);
+        executionDeadline = ts;
+      },
+    };
+    if (typeof current.setExecutionGuard === 'function') {
+      taskModule.setExecutionGuard = (fn) => {
+        current.setExecutionGuard(fn);
+        executionGuard = fn;
+      };
+    }
+    for (const key of Object.keys(current)) {
+      if (typeof current[key] !== 'function' || key in taskModule) continue;
+      taskModule[key] = (...args) => {
+        const value = current[key](...args);
+        if (!value || typeof value.then !== 'function') return value;
+        inFlight += 1;
+        return Promise.resolve(value).finally(() => { inFlight -= 1; });
+      };
     }
 
     async function fetchTextWithBudget(url, deadlineMs) {
@@ -276,6 +355,7 @@ var eprjphysHotUpdate = (() => {
       const reqOpts = {
         method: 'GET',
         cache: 'no-store',
+        redirect: 'error',
         headers: { Accept: '*/*' },
       };
       if (controller) {
@@ -293,7 +373,10 @@ var eprjphysHotUpdate = (() => {
       if (!resp) {
         throw createOtaError('OTA_EMPTY_RESPONSE', 'Empty response from ' + url);
       }
-      if (typeof resp.ok === 'boolean' && !resp.ok) {
+      if (resp.redirected || (resp.url && resp.url !== url)) {
+        throw createOtaError('OTA_REDIRECT', 'OTA redirect refused.');
+      }
+      if (resp.ok === false || resp.status >= 300) {
         throw createOtaError('OTA_HTTP_' + (resp.status || 'ERROR'), 'HTTP ' + (resp.status || 'ERR') + ' fetching ' + url);
       }
       if (typeof resp.text === 'function') {
@@ -305,6 +388,7 @@ var eprjphysHotUpdate = (() => {
       if (typeof resp.data === 'string') {
         return resp.data;
       }
+      if (resp.sha256 && resp.abi) return JSON.stringify(resp);
       if (resp.data && typeof resp.data === 'object') {
         return JSON.stringify(resp.data);
       }
@@ -364,7 +448,7 @@ var eprjphysHotUpdate = (() => {
       );
       const actualSha = bytesToHex(digestBuf);
       if (actualSha !== manifest.sha256) {
-        throw createOtaError('OTA_HASH_MISMATCH', 'Bundle SHA-256 verification failed.');
+        throw createOtaError('OTA_HASH_MISMATCH', 'Bundle digest verification failed.');
       }
 
       return { action: 'swap', manifest, code };
@@ -421,7 +505,7 @@ var eprjphysHotUpdate = (() => {
         }
 
         // Strict idle-only swap barrier immediately before evaluation.
-        if (startGeneration !== generation || Boolean(isBusyFn()) || !current.isIdle()) {
+        if (startGeneration !== generation || busy()) {
           return {
             ok: false,
             deferred: true,
@@ -439,7 +523,7 @@ var eprjphysHotUpdate = (() => {
         const candidate = evalFactory(edaRef);
         validateCandidateModule(candidate, current);
 
-        previous = {
+        if (stableState !== 'probation') previous = {
           module: current,
           revision,
           version,
@@ -480,7 +564,7 @@ var eprjphysHotUpdate = (() => {
       if (checking) {
         throw createOtaError('OTA_CHECK_IN_PROGRESS', 'Cannot rollback while OTA check is in progress.');
       }
-      if (Boolean(isBusyFn()) || !current.isIdle()) {
+      if (busy()) {
         throw createOtaError('TASK_MODULE_BUSY', 'Cannot rollback while task module is busy.');
       }
       if (!previous) {
@@ -531,8 +615,9 @@ var eprjphysHotUpdate = (() => {
       getHandlers,
       getOrigin: () => origin,
       isRejected,
+      isPinned,
       check,
-      confirmTask,
+      taskModule,
       rollback,
       startPolling,
       stopPolling,
@@ -547,6 +632,7 @@ var eprjphysHotUpdate = (() => {
     DEFAULT_OTA_ORIGIN,
     validateLoopbackOtaOrigin,
     createOtaManager,
+    isConfirmedPatchResult,
   };
 })();
 

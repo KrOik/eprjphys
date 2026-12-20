@@ -1,3 +1,13 @@
+  // Tag our host iframe element (when same-origin) so the extension host entry
+  // can locate the exact dialog even when EasyEDA Pro uses blob: URLs or random IDs.
+  try {
+    if (window.frameElement && typeof window.frameElement.setAttribute === 'function') {
+      window.frameElement.setAttribute('data-eprjphys-panel-id', 'eprjphys_main_panel');
+    }
+  } catch (_eTagFrame) {
+    // Ignore cross-origin frameElement errors
+  }
+
   // ===== EDS Shell Chrome: ContextBar, Inspector Collapse/Auto-Collapse, Connect Project Drawer =====
   const INSPECTOR_COLLAPSE_BREAKPOINT = 960;
   const PANEL_COLLAPSE_MIN_PX = 80;
@@ -414,7 +424,6 @@
     }
   }
 
-  const maskedPathControllers = new Map();
   let pathEditUnlocked = false;
   let confirmModalResolver = null;
   let confirmModalHasCheckbox = false;
@@ -476,40 +485,23 @@
   }
 
   function setupMaskedPathControl(inputEl, toggleBtn) {
-    if (!inputEl) return;
-    let revealed = false;
+    if (!inputEl || !toggleBtn || toggleBtn.dataset.edsMaskBound === '1') return;
+    toggleBtn.dataset.edsMaskBound = '1';
+    const key = 'eprjphys.hide.' + inputEl.id;
+    const label = inputEl.id === 'cfgRepoRoot' ? '工程目录' : '板文件';
+    let masked = false;
+    try { masked = sessionStorage.getItem(key) === '1'; } catch (_) {}
     function applyMask() {
-      if (revealed) {
-        inputEl.style.filter = '';
-        inputEl.style.userSelect = '';
-        inputEl.dataset.masked = '0';
-      } else {
-        inputEl.style.filter = 'blur(5px)';
-        inputEl.style.userSelect = 'none';
-        inputEl.dataset.masked = '1';
-      }
-      if (toggleBtn) {
-        toggleBtn.setAttribute('aria-pressed', revealed ? 'true' : 'false');
-        toggleBtn.style.opacity = revealed ? '1' : '0.72';
-      }
+      inputEl.classList.toggle('eds-path-masked', masked);
+      inputEl.dataset.masked = masked ? '1' : '0';
+      toggleBtn.setAttribute('aria-pressed', String(masked));
+      toggleBtn.title = (masked ? '显示' : '隐藏') + label;
     }
-    if (toggleBtn && toggleBtn.dataset.edsMaskBound !== '1') {
-      toggleBtn.dataset.edsMaskBound = '1';
-      toggleBtn.addEventListener('click', () => {
-        revealed = !revealed;
-        applyMask();
-      });
-    }
-    const ctrl = {
-      setRevealed(next) {
-        revealed = Boolean(next);
-        applyMask();
-      },
-      isRevealed() {
-        return revealed;
-      },
-    };
-    maskedPathControllers.set(inputEl.id, ctrl);
+    toggleBtn.addEventListener('click', () => {
+      masked = !masked;
+      applyMask();
+      try { sessionStorage.setItem(key, masked ? '1' : '0'); } catch (_) {}
+    });
     applyMask();
   }
 
@@ -521,22 +513,11 @@
     for (const el of [repoEl, boardEl]) {
       if (!el) continue;
       el.readOnly = !pathEditUnlocked;
-      el.style.opacity = pathEditUnlocked ? '1' : '0.78';
-      el.style.cursor = pathEditUnlocked ? 'text' : 'default';
-    }
-    if (pathEditUnlocked) {
-      for (const ctrl of maskedPathControllers.values()) ctrl.setRevealed(true);
+      el.title = pathEditUnlocked ? '可编辑' : '只读，解锁后可修改';
     }
     if (lockBtn) {
       lockBtn.setAttribute('aria-pressed', pathEditUnlocked ? 'true' : 'false');
       lockBtn.textContent = pathEditUnlocked ? '已解锁（可编辑）' : '解锁手动修改';
-    }
-  }
-
-  function resetMaskedPathInputs() {
-    setPathEditUnlocked(false);
-    for (const ctrl of maskedPathControllers.values()) {
-      ctrl.setRevealed(false);
     }
   }
 
@@ -620,11 +601,14 @@
     if ($('cfgBridgeTimeoutSec')) $('cfgBridgeTimeoutSec').value = String(Number(state.bridgeTimeoutSec) || 120);
     if ($('cfgPerfModeEnabled')) $('cfgPerfModeEnabled').checked = Boolean(state.perfModeEnabled);
     if ($('cfgWorkspaceModeHint')) {
-      $('cfgWorkspaceModeHint').textContent = state.vcs.workspaceManaged
+      const source = !state.boardToken ? '' : state.sample ? '内置示例' :
+        state.loadedBoardIdentity?.documentUuid || state.loadedBoardIdentity?.projectUuid ? 'EDA 在线画布' : '本地文件';
+      const binding = state.vcs.workspaceManaged
         ? ('已自动绑定到 ' + (state.vcs.projectName || '当前 PCB'))
         : (state.vcs.managedRepoRoot
             ? '当前正在使用手动自定义目录（仅对当前工程生效）。'
             : (state.workspaceError || '读取 PCB 后自动绑定工程。'));
+      $('cfgWorkspaceModeHint').textContent = (source ? source + ' · ' : '') + binding;
     }
     if ($('btnRestoreAutoWorkspace')) {
       $('btnRestoreAutoWorkspace').style.display =
@@ -639,7 +623,7 @@
       renderBuildTrustUi();
     }
     setSettingsBridgeCheckStatus('', '');
-    resetMaskedPathInputs();
+    setPathEditUnlocked(false);
     bd.classList.add('open');
     if ($('cfgOwner')) $('cfgOwner').focus();
   }
@@ -692,16 +676,20 @@
         renderBuildTrustUi();
       }
       const base = (typeof getValidatedBridgeBase === 'function') ? getValidatedBridgeBase() : ($('bridgeUrl') ? $('bridgeUrl').value.trim() : '');
-      const isReady = Boolean(state.connected) || (
-        typeof EngineController !== 'undefined' &&
-        EngineController &&
-        typeof EngineController.status === 'function' &&
-        EngineController.status() === 'READY'
-      );
-      if (isReady) {
+      const phase = typeof EngineController !== 'undefined' && EngineController?.phase;
+      const isReady = phase ? phase === 'READY' || phase === 'BUSY' : Boolean(state.connected);
+      if (isReady && typeof engineVersionMismatch === 'function' && engineVersionMismatch(state.engineVersion)) {
+        setSettingsBridgeCheckStatus('扩展 ' + EXT_EFFECTIVE_VERSION + ' 与引擎 ' + state.engineVersion + ' 版本不匹配。', 'warn');
+      } else if (isReady) {
         setSettingsBridgeCheckStatus('✓ 服务连接正常（' + base + '）', 'ok');
       } else {
-        setSettingsBridgeCheckStatus('✗ 未检测到求解器服务（' + base + '），请确认本地引擎已启动。', 'err');
+        const startCmd = (typeof engineSetupCommands === 'function' && engineSetupCommands(base)?.start) || 'eprjphys daemon start --host 127.0.0.1 --port 49620';
+        const hint = phase === 'PERMISSION_REQUIRED' ? EDA_PERMISSION_HINT :
+          phase === 'INCOMPATIBLE' ? '引擎协议不兼容，请检查引擎版本。' :
+          isLoopbackEndpointUrl(base)
+            ? ('请确认本机引擎已启动（可运行 ' + startCmd + '，或点击左下角引擎状态复制命令）。')
+            : '请检查远程服务地址和网络连接。';
+        setSettingsBridgeCheckStatus('✗ 引擎不可用（' + base + '）。' + hint, 'err');
       }
     } finally {
       if (btn) {
@@ -712,7 +700,7 @@
   }
 
   function closeConnectDrawer() {
-    resetMaskedPathInputs();
+    setPathEditUnlocked(false);
     const bd = $('edsConnectBackdrop');
     if (bd) bd.classList.remove('open');
   }
@@ -1171,34 +1159,7 @@
           clear_workspaces: clearWorkspaces,
         });
         if (typeof updateServerCacheInfo === 'function') updateServerCacheInfo(clearResp);
-        ++state.requestGen;
-        VaultSecurity.clearUpload();
-        state.analysisCache.clear();
-        state.pcbScene = state.pcbSceneToken = state.boardToken = state.geometryHash = null;
-        state.boardSummary = state.loadedBoardIdentity = state.loadedDocumentUuid = null;
-        state.rails = [];
-        state.inspectParseWarnings = [];
-        state.highlightedNets.clear();
-        state.intentData = state.sample = null;
-        state.intentPath = '';
-        state.railRolesByNet = {};
-        state.filename = '';
-        $('boardInfo').textContent = '未加载板卡';
-        $('boardInfo').title = '';
-        $('railSelect').replaceChildren();
-        $('railSelect').disabled = true;
-        $('railHint').textContent = '';
-        AppStore.clearSelection('physics');
-        TopologyWorkbench.invalidate();
-        clearAutoWorkspaceBinding();
-        Object.assign(state.vcs, {
-          branch: null, boardStatus: null, locks: [], branches: [], tags: [],
-          activeLockToken: '', diffBaseRef: 'HEAD', diffHeadRef: '__WORKDIR__', gitRevision: null,
-          diffData: null, ciReport: null, ciProgress: null, ciJobId: null, ciEmitters: null,
-          workspaceManaged: false, conflictAlert: null,
-        });
-        state.gitRevision = null;
-        resetBoardAnalysisState();
+        clearEngineBoardState();
         closeConnectDrawer();
         showBanner('已清理本地缓存与托管副本。', 'info');
       } catch (err) {
@@ -1208,6 +1169,7 @@
         this.disabled = false;
       }
     });
+    if ($('bridgeUrl')) $('bridgeUrl').addEventListener('input', (event) => syncDaemonLogHint(event.target.value));
     setupMaskedPathControl($('cfgRepoRoot'), $('btnToggleRepoMask'));
     setupMaskedPathControl($('cfgBoardPath'), $('btnToggleBoardMask'));
     setPathEditUnlocked(false);

@@ -291,7 +291,7 @@ def test_bridge_health_options_inspect_analyze_and_errors() -> None:
         _assert_cors_and_pna(hdrs)
         health = json.loads(body.decode("utf-8"))
         assert health["ok"] is True
-        assert health["service"] == "eprjphys"
+        assert health["service"] == "eprjphys-daemon"
         assert health["cached_boards"] == 0
         assert health["solver_stack"]["numpy"] is True
         assert health["solver_stack"]["shapely"] is True

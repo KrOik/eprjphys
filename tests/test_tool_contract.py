@@ -1,0 +1,277 @@
+"""Exercise the published MCP surface and the shared CLI/MCP review guard."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+from typing import Literal
+
+import pytest
+from jsonschema import Draft202012Validator
+from mcp import types
+from mcp.shared.exceptions import MCPError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from conftest import open_mcp_session
+from eprjphys.mcp.context import McpRuntimeContext
+from eprjphys.mcp.middleware import apply_payload_budget_guardrail
+from eprjphys.mcp.router_base import DomainRouter
+from eprjphys.mcp.schemas.common import (
+    McpRequestModel,
+    build_tool_input_schema,
+    build_tool_output_schema,
+)
+from eprjphys.mcp.server import create_mcp_server
+from eprjphys.mcp.toolsets import DYNAMIC_DISCOVERY_TOOL_NAMES
+from eprjphys.naming import MCP_COMMANDS
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _checker():
+    file = ROOT / "scripts" / "check_tool_contract.py"
+    spec = importlib.util.spec_from_file_location("check_tool_contract", file)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_command_table_and_review_budget():
+    report, errors = _checker().review()
+    assert errors == []
+    assert report["all_tools"] == len(MCP_COMMANDS)
+    assert report["initial_tools"] == len(DYNAMIC_DISCOVERY_TOOL_NAMES)
+    assert report["anyOf"] < 200
+    assert report["live_or_conditional"] >= 10
+
+
+def test_doc_update_preserves_handwritten_rules(tmp_path, monkeypatch):
+    review = _checker()
+    doc = tmp_path / "rules.md"
+    generated = review.BEGIN + "\nnew table\n" + review.END
+    doc.write_text(f"before\n{review.BEGIN}\nold\n{review.END}\nafter\n", "utf-8")
+    monkeypatch.setattr(review, "CONTRACT", doc)
+    assert not review.update_document(generated)
+    assert review.update_document(generated, write=True)
+    assert doc.read_text("utf-8") == f"before\n{generated}\nafter\n"
+    assert review.update_document(generated)
+
+
+def test_schema_projection_keeps_validation_and_every_public_description():
+    app = create_mcp_server(enable_unsafe=True)
+    for tool in app.catalog.all_tools:
+        public = tool.to_mcp_tool().input_schema
+        documented = tool.input_schema
+        assert public == documented, tool.name
+        for obj in (public, *public.get("$defs", {}).values()):
+            assert all(p.get("description") for p in obj.get("properties", {}).values())
+        Draft202012Validator.check_schema(public)
+        if tool.output_schema is not None:
+            Draft202012Validator.check_schema(tool.output_schema)
+            assert "ArtifactSpillEnvelope" not in json.dumps(tool.output_schema)
+
+
+def test_board_source_choices_match_handler_modes():
+    catalog = create_mcp_server(enable_unsafe=True).catalog
+
+    def validator(name):
+        return Draft202012Validator(catalog.get("eprjphys_" + name).input_schema)
+
+    for name in ("board_inspect", "board_readiness", "power_solve", "signal_impedance"):
+        check = validator(name)
+        for invalid in ({}, {"board_ref": None}, {"board_path": "  ", "board_token": ""}):
+            assert not check.is_valid(invalid)
+        for key in ("board_path", "board_ref", "board_token"):
+            check.validate({key: "saved"})
+        check.validate({"board_path": "project", "board_ref": "c_example"})
+
+    for name, args in (
+        ("board_validate", {"list_stackup_presets": True}),
+        ("board_validate", {"target_client_id": "panel"}),
+        ("board_validate", {"target_document_uuid": "document"}),
+        ("signal_impedance", {"calc_width_mm": 0.2}),
+        ("signal_impedance", {"solve_width": True}),
+        ("intent_draft", {"netlist_path": "project.json"}),
+        ("intent_read", {"intent_path": "intent.yaml"}),
+        ("patch_propose", {"patch_ref": "p_example"}),
+        ("patch_preview", {"patch_refs": ["p_example"]}),
+        ("ci_run", {"manifest_path": "project.yaml"}),
+        ("ci_collision", {"obj_path": "board.obj"}),
+    ):
+        validator(name).validate(args)
+    assert not validator("board_validate").is_valid({"list_stackup_presets": False})
+    assert not validator("signal_impedance").is_valid({"solve_width": False})
+
+
+def test_inspect_directory_layout_and_local_groups():
+    tool = create_mcp_server().catalog.get("eprjphys_board_inspect")
+    schema = tool.input_schema
+    check = Draft202012Validator(schema)
+    assert (
+        "ccw_deg" in schema["$defs"]["NeighborhoodMoveSpec"]["properties"]["pose_mm"]["description"]
+    )
+    source = {"board_ref": "c_example"}
+    local = {
+        "pairs": [{"from_pad": "C1.1", "to_pad": "U1.1"}],
+        "moves": [{"refdes": "C1", "dx_mm": 1}],
+    }
+    box = {"bbox_mm": [0, 0, 10, 10]}
+    for view in schema["properties"]["view"]["enum"]:
+        payload = {**source, "view": view}
+        if view == "features":
+            assert not check.is_valid(payload)
+            payload.update(box)
+        check.validate(payload)
+        tool.request_model.model_validate(payload)
+        for key, value in local.items():
+            mixed = {**payload, key: value}
+            if view is None:
+                check.validate(mixed)
+            else:
+                assert not check.is_valid(mixed)
+                with pytest.raises(ValidationError, match="omitting view"):
+                    tool.request_model.model_validate(mixed)
+    for bad in (
+        {**local, "nets": ["VCC"]},
+        {"view": "pads", "tile_mm": 2},
+        {"view": "layout", "offset": 0},
+        {"include_feature_counts": True},
+        {"kinds": ["pad"]},
+    ):
+        assert not check.is_valid({**source, **bad})
+        with pytest.raises(ValidationError):
+            tool.request_model.model_validate({**source, **bad})
+    for args in (
+        local,
+        {"view": "pads", "include_feature_counts": False},
+        {"refs": ["U1"]},
+        {"pad_names": ["U1.1"]},
+        {"kinds": ["pad"], **box},
+        {"include_feature_counts": True, **box},
+        {"view": "layout", "refs": ["U1"]},
+    ):
+        check.validate({**source, **args})
+        tool.request_model.model_validate({**source, **args})
+
+
+@pytest.mark.anyio
+async def test_board_input_errors_precede_io_and_offer_recovery():
+    async with open_mcp_session() as (session, _):
+        name = "eprjphys_board_inspect"
+        result = await session.call_tool(name, {"board_path": "  ", "board_ref": None})
+        assert result.is_error
+        data = result.structured_content
+        assert data["error_code"] == "INVALID_ARGUMENT"
+        assert data["details"]["source_fields"] == ["board_path", "board_ref", "board_token"]
+        assert "board_path" in data["recovery_hints"][0]
+        result = await session.call_tool(
+            name,
+            {"view": "pads", "board_ref": "c_missing", "moves": [{"refdes": "U1", "dx_mm": 2}]},
+        )
+        assert result.is_error and "omitting view" in result.structured_content["message"]
+
+
+def test_spills_and_strict_schemas_keep_refs_and_original_constraints():
+    class Detail(BaseModel):
+        count: int = Field(gt=0)
+
+    class Closed(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        child: Detail
+
+    schema = build_tool_output_schema(Closed)
+    assert schema is not None and "$defs" in schema
+    check = Draft202012Validator(schema)
+    assert check.is_valid({"child": {"count": 1}})
+    assert not check.is_valid({"child": {"count": 0}})
+    assert not check.is_valid({"truncated": True})
+    assert not check.is_valid({"child": {"count": 1}, "extra": True})
+    runtime = McpRuntimeContext(max_inline_chars=512)
+    original = {"ok": True, "board_ref": "c_example", "values": list(range(300))}
+    result, _ = apply_payload_budget_guardrail(runtime, "test", original)
+    envelope = result.structured_content
+    assert envelope is not None and envelope["truncated"] is True
+    assert envelope["board_ref"] == original["board_ref"]
+    assert json.loads(result.content[0].text) == envelope
+    check.validate(envelope)
+    for tool in create_mcp_server(enable_unsafe=True).catalog.all_tools:
+        if tool.output_schema:
+            Draft202012Validator(tool.output_schema).validate(envelope)
+    strict = build_tool_output_schema(Closed, allow_artifact_spill=False)
+    assert strict is not None and not Draft202012Validator(strict).is_valid(envelope)
+
+
+def test_nullable_union_keeps_literals_bounds_and_data_named_title():
+    class Input(McpRequestModel):
+        title: Literal["a", "b"] | None = None
+        value: float | None = Field(None, gt=0)
+        values: list[int] | None = None
+        choice: int | str | None = None
+        config: dict[str, str] = {"title": "unchanged"}
+
+    schema = build_tool_input_schema(Input)
+    assert schema["properties"]["config"]["default"] == {"title": "unchanged"}
+    assert schema["properties"]["title"]["enum"] == ["a", "b", None]
+    assert "anyOf" not in schema["properties"]["value"]
+    validator = Draft202012Validator(schema)
+    for good in ({}, {"title": None}, {"value": None}, {"values": [1]}, {"choice": "text"}):
+        validator.validate(good)
+    for bad in ({"title": "c"}, {"value": 0}, {"values": ["str"]}, {"choice": []}):
+        assert not validator.is_valid(bad)
+    with pytest.raises(ValidationError):
+        Input(value=float("inf"))
+
+
+@pytest.mark.anyio
+async def test_initial_and_static_wire_budgets_and_documented_resource():
+    budgets = _checker().BUDGET_BYTES
+    for dynamic in (False, True):
+        async with open_mcp_session(dynamic_toolsets=dynamic, enable_unsafe=True) as (session, app):
+            listing = await session.list_tools()
+            assert isinstance(listing, types.ListToolsResult)
+            by_name = {t.name: t for t in listing.tools}
+            expected = DYNAMIC_DISCOVERY_TOOL_NAMES if dynamic else set(MCP_COMMANDS)
+            assert set(by_name) == expected
+            wire = listing.model_dump_json(by_alias=True, exclude_none=True)
+            assert len(wire.encode("utf-8")) <= budgets["initial" if dynamic else "all"]
+            name = "eprjphys_signal_return_study"
+            schema = await session.read_resource(f"eprjphys://schemas/{name}/input")
+            full = json.loads(schema.contents[0].text)
+            assert full == app.catalog.get(name).input_schema
+            assert full["$defs"]["LoopOptions"]["properties"]["joint_synthesis"]["description"]
+            if dynamic:
+                reply = await session.call_tool(
+                    "eprjphys_kit_tools", {"action": "enable", "toolsets": ["signal"]}
+                )
+                assert not reply.is_error
+                tools = {t.name: t for t in (await session.list_tools()).tools}
+                assert tools[name].input_schema == full
+            else:
+                assert by_name[name].input_schema == app.catalog.get(name).catalog_schema
+
+
+@pytest.mark.anyio
+async def test_profile_metadata_matches_actual_restrictions():
+    async with open_mcp_session(profile="pcb-probes") as (session, _):
+        for tool in (await session.list_tools()).tools:
+            assert tool.annotations.read_only_hint and not tool.annotations.destructive_hint
+            assert not {"out_path", "target_client_id", "target_document_uuid"}.intersection(
+                tool.input_schema["properties"]
+            )
+            doc = await session.read_resource(f"eprjphys://schemas/{tool.name}/input")
+            assert json.loads(doc.contents[0].text) == tool.input_schema
+        for name in ("eprjphys_unsafe_run_solver", "eprjphys_power_solve", "missing"):
+            with pytest.raises(MCPError, match="not available"):
+                await session.read_resource(f"eprjphys://schemas/{name}/input")
+
+
+def test_router_rejects_cross_domain_names_and_misleading_aliases():
+    router = DomainRouter("board")
+    for name in ("eprjphys_vcs_log", "bad name", "__", "way_too_long_" + "x" * 64):
+        with pytest.raises(ValueError):
+            router.add_tool(name, lambda: {})
+    router.add_tool("test-action", lambda: {})
+    with pytest.raises(ValueError, match="Duplicate"):
+        router.add_tool("test_action", lambda: {})

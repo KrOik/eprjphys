@@ -330,7 +330,7 @@ def test_cli_mcp_and_watermarks(real, tmp_path, capsys, monkeypatch):
         resolve_spill=False,
     )
     assert small["truncated"] is True and small["artifact_id"].startswith("a_")
-    sanity = client.call_dict("eprjphys_board_sanity", {"board_ref": compact["board_ref"]})
+    sanity = client.call_dict("eprjphys_board_validate", {"board_ref": compact["board_ref"]})
     assert sanity["ok"] and sanity["board_ref"] == compact["board_ref"]
     if real:
         assert compact["device_index"]["U2"] == ["USB 转串口", "CH340N"]

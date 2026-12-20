@@ -20,8 +20,8 @@
 | --- | --- | --- |
 | **扩展界面** | `物理预检（Alt+1）→ 阻抗与差分 → 信道与制板检查 → 去耦与目标阻抗` | 位于高速研究面板内，用于与 SI 联查芯片供电去耦质量 |
 | **顶部菜单** | `顶部菜单 → EprjPhys → 打开电热与回流预检面板` | 进入后切换至 **「阻抗与差分」** 并展开 **「信道与制板检查」** |
-| **CLI 命令** | `eprjphys power pdntarget <板文件>` | 逐芯片对比负载端 PDN 阻抗与目标阻抗掩模 |
-| **MCP 工具** | `eprjphys_power_pdntarget` | 供 AI Agent 调用检查去耦电容有效容值与回路电感 |
+| **CLI 命令** | `eprjphys power pdn-target <板文件>` | 逐芯片对比负载端 PDN 阻抗与目标阻抗掩模 |
+| **MCP 工具** | `eprjphys_power_pdn_target` | 供 AI Agent 调用检查去耦电容有效容值与回路电感 |
 
 ## 操作步骤
 

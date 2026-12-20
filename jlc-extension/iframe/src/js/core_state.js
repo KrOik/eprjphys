@@ -13,15 +13,7 @@
   const BRIDGE_TIMEOUT_STORAGE_KEY = 'eprjphys_bridge_timeout_s';
   const PERF_MODE_STORAGE_KEY = 'eprjphys_perf_mode_enabled'; // default off ('1' = opt-in)
   const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:49620';
-  const SERVE_START_CMD = 'eprjphys engine ignite --host 127.0.0.1 --port 49620';
-  const ENGINE_WHEEL_URL =
-    'https://github.com/KrOik/eprjphys/releases/download/v0.4.0/eprjphys-0.4.0-cp312-cp312-win_amd64.whl';
-  const ENGINE_UV_WINGET_CMD = 'winget install --id=astral-sh.uv -e';
-  const ENGINE_UV_INSTALL_CMD =
-    'uv tool install --python 3.12 --default-index https://pypi.tuna.tsinghua.edu.cn/simple ' +
-    ENGINE_WHEEL_URL;
-  const ENGINE_PIP_INSTALL_CMD =
-    'pip install -i https://pypi.tuna.tsinghua.edu.cn/simple ' + ENGINE_WHEEL_URL;
+  const EXTENSION_BASE_VERSION = '__EPRJPHYS_VERSION__';
   const GLOSSARY = {
     roi: '用更细的网格重新计算热点附近的压降。',
     loop: '同时计算电源送电和地线回流造成的压降。',
@@ -43,9 +35,28 @@
   function parseEngineEndpointUrl(rawUrl) {
     const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
     if (!trimmed) return DEFAULT_BRIDGE_URL;
+    if (/\s/.test(trimmed)) return null;
+    let candidate = trimmed;
+    if (/^:?\d{1,5}$/.test(trimmed)) {
+      const portNum = Number(trimmed.replace(/^:/, ''));
+      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return null;
+      candidate = 'http://' + '127.0.0.1:' + portNum;
+    } else if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+      if (trimmed.includes('://')) return null;
+      if (
+        /^\[[^\]]+\](?::\d{1,5})?$/.test(trimmed) ||
+        /^[a-zA-Z0-9.-]+:\d{1,5}$/.test(trimmed) ||
+        /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0)$/i.test(trimmed) ||
+        /^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/.test(trimmed)
+      ) {
+        candidate = 'http://' + trimmed;
+      } else {
+        return null;
+      }
+    }
     let parsed;
     try {
-      parsed = new URL(trimmed);
+      parsed = new URL(candidate);
     } catch (_e) {
       return null;
     }
@@ -57,6 +68,9 @@
     if (parsed.port) {
       const portNum = Number(parsed.port);
       if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return null;
+    }
+    if (parsed.hostname === '0.0.0.0') {
+      parsed.hostname = '127.0.0.1';
     }
     return parsed.origin;
   }
@@ -84,9 +98,45 @@
       isRemotePlainHttp,
     };
   }
+  function buildLoopbackFallbackOrigins(rawUrl) {
+    const info = classifyEngineEndpoint(rawUrl);
+    if (!info || !info.isLoopback) return [];
+    let parsed;
+    try {
+      parsed = new URL(info.origin);
+    } catch (_e) {
+      return [];
+    }
+    const host = String(parsed.hostname || '').toLowerCase();
+    const defaultPort = new URL(DEFAULT_BRIDGE_URL).port || '49620';
+    const port = parsed.port || defaultPort;
+    const candidates = [];
+    const pushUnique = (u) => {
+      if (u && u !== info.origin && !candidates.includes(u)) candidates.push(u);
+    };
+    if (info.isHttps) {
+      pushUnique('http://' + '127.0.0.1:' + port);
+      if (host !== '127.0.0.1') {
+        const bracketed = host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host;
+        pushUnique('http://' + bracketed + ':' + port);
+      }
+    } else if (host === 'localhost' || host === '[::1]' || host === '::1') {
+      pushUnique('http://' + '127.0.0.1:' + port);
+    } else if (host === '127.0.0.1') {
+      pushUnique('http://' + '[::1]:' + port);
+    }
+    return candidates;
+  }
+  const EDA_PERMISSION_HINT = '请在嘉立创 EDA 中选择「高级 → 扩展管理器 → EprjPhys → 允许外部交互」。';
+  function daemonLogHint(rawUrl) {
+    const endpoint = classifyEngineEndpoint(rawUrl);
+    if (!endpoint) return '请先填写有效的引擎地址。';
+    if (!endpoint.isLoopback) return '远程引擎的日志保存在服务端，请联系服务器管理员查看。';
+    const port = new URL(endpoint.origin).port || (endpoint.isHttps ? '443' : '80');
+    return 'Windows 本机后台服务默认日志：%TEMP%\\eprjphys-daemon-' + port + '.log';
+  }
   const ANALYSIS_CACHE_MAX = 24;
   const DEFAULT_TOP_N = 10;
-  const EXTENSION_BASE_VERSION = '0.4.0';
   const OFFICIAL_RELEASE_KEY_ID = '0de81f3d7120800d';
   const BUILD_STAMP_TOKEN = '__EPRJPHYS_BUILD_STAMP__';
   const BUILD_STAMP =
@@ -105,10 +155,37 @@
         ? EXTENSION_BASE_VERSION
         : EXTENSION_BASE_VERSION + '-dev')
     : EXTENSION_BASE_VERSION;
-  const OTA_LOOPBACK_RE = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::([0-9]{1,5}))?\/?$/i;
-  const OTA_SHA256_RE = /^[a-f0-9]{64}$/;
-  const OTA_MAX_BYTES = 8_000_000;
-  const OTA_BUDGET_MS = 10_000;
+
+  // Build commands only from validated local addresses. Never put free-form URL input
+  // or the user's PCB paths into shell commands or the text sent to an AI client.
+  function engineSetupCommands(rawUrl) {
+    const endpoint = classifyEngineEndpoint(rawUrl);
+    if (!endpoint || !endpoint.isLoopback || endpoint.isHttps) return null;
+    const url = new URL(endpoint.origin);
+    const host = url.hostname === '[::1]' ? '::1' : url.hostname;
+    const port = url.port || '80';
+    const args = ' --host ' + host + ' --port ' + port;
+    const configArgs = endpoint.origin === DEFAULT_BRIDGE_URL ? '' : args;
+    const file = 'eprjphys-' + EXTENSION_BASE_VERSION + '-cp312-cp312-win_amd64.whl';
+    const wheel = EXT_IS_DEV_BUILD
+      ? '.\\' + file
+      : 'https://github.com/KrOik/eprjphys/releases/download/v' + EXTENSION_BASE_VERSION + '/' + file;
+    const start = 'eprjphys daemon start' + args;
+    const config = 'eprjphys kit info --mcp-config stdio' + configArgs;
+    const codex = 'eprjphys kit info --codex-config stdio' + configArgs;
+    return {
+      uv: 'winget install --id=astral-sh.uv -e',
+      install: 'uv tool install --python 3.12 "' + wheel + '"',
+      pip: 'py -3.12 -m pip install "' + wheel + '"',
+      start, config, codex,
+      prompt: '请帮我安装并验证 EprjPhys ' + EXTENSION_BASE_VERSION + '。优先用同版本本地 Wheel 和 eprjphys.eext，' +
+        '按 AGENT-SETUP.md 操作（安装后可运行 eprjphys kit info --agent-setup）。' +
+        '启动 ' + endpoint.origin + ' 的本机服务，按 eprjphys kit info --skill-dir 安装完整 Skill。' +
+        '运行 ' + config + '（Codex 改用 ' + codex + '），仅合并 eprjphys 项，保留其他配置。' +
+        '在嘉立创 EDA 专业版导入扩展并开启允许外部交互。重载后用 eprjphys_kit_doctor、' +
+        'eprjphys_kit_tools、eprjphys_workbench_peers 和示例板只读验收，报告各项结果。不要改板或启用 unsafe。',
+    };
+  }
 
   function makeClientId() {
     let hex = '';
@@ -133,6 +210,8 @@
 
   const state = {
     connected: false,
+    bridgeGeneration: 0,
+    requireManualBoardRead: false,
     engineVersion: '',
     engineBuildStamp: '',
     engineBuildTrust: null,
@@ -142,6 +221,9 @@
     lastUpload: null, // Sealed upload metadata for transparent recovery on BOARD_TOKEN_NOT_FOUND
     documentUuid: null,
     loadedDocumentUuid: null,
+    canvasSignature: null,
+    canvasRevision: 0,
+    boardReadVersion: 0,
     projectUuid: null,
     projectName: '',
     autoLoadInFlight: false,
@@ -205,7 +287,6 @@
       }
     })(),
     gitRevision: null,
-    lastHealthOtaRevision: null,
     showHeatmapOverlay: true,
     highlightFilters: { modifiedPoints: true, components: true, copper: true, vias: true },
     advOpen: false,
@@ -309,6 +390,8 @@
       ciJobId: null,
       ciProgress: null,
       ciReport: null,
+      ciGeneration: 0,
+      ciBinding: null,
       gitRevision: null,
       ciEmitters: null,
       ciTemplates: null,

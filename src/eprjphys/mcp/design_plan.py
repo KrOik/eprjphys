@@ -33,10 +33,10 @@ DEFAULT_RUN_DIR: Path = Path(".local") / "plan_runs"
 
 DENIED_TOOLS: frozenset[str] = frozenset(
     {
-        "eprjphys_macro_launch",
-        "eprjphys_macro_recover",
-        "eprjphys_unsafe_kernel",
-        "eprjphys_unsafe_edaapi",
+        "eprjphys_plan_run",
+        "eprjphys_plan_resume",
+        "eprjphys_unsafe_run_solver",
+        "eprjphys_unsafe_check_eda_api",
     }
 )
 
@@ -370,8 +370,9 @@ def compute_plan_hash(
 def _coerce_step_spec(
     raw: PlanStepSpec | Mapping[str, Any],
     *,
-    read_only_tools: AbstractSet[str],
+    read_only_tools: AbstractSet[str] | None,
     target_document_uuid: str | None,
+    target_document_tools: AbstractSet[str] | None,
 ) -> PlanStepSpec:
     if isinstance(raw, PlanStepSpec):
         step_id = raw.id
@@ -379,7 +380,7 @@ def _coerce_step_spec(
         arguments = copy.deepcopy(dict(raw.arguments))
         depends_on = tuple(raw.depends_on)
         on_failure = raw.on_failure
-        read_only = raw.read_only or (tool in read_only_tools)
+        read_only = raw.read_only
         retry_safe = raw.retry_safe
     elif isinstance(raw, Mapping):
         step_id = str(raw.get("id", ""))
@@ -410,7 +411,7 @@ def _coerce_step_spec(
             )
         on_failure = raw_on_failure  # type: ignore[assignment]
         raw_ro = raw.get("read_only", raw.get("readOnly", False))
-        read_only = bool(raw_ro) or (tool in read_only_tools)
+        read_only = bool(raw_ro)
         raw_rs = raw.get("retry_safe", raw.get("retrySafe"))
         retry_safe = None if raw_rs is None else bool(raw_rs)
     else:
@@ -429,11 +430,21 @@ def _coerce_step_spec(
             f"Step {step_id!r} requires a non-empty tool name.",
             error_code="STEP_INVALID_TOOL",
         )
+    tool = tool.strip()
     if tool in DENIED_TOOLS:
         raise DesignPlanError(
             f"Tool {tool!r} is forbidden inside declarative design plans.",
             error_code="STEP_TOOL_DENIED",
         )
+    # None denotes the independent DAG engine. Even an empty registry is authoritative.
+    if read_only_tools is not None:
+        if tool not in read_only_tools and (read_only or retry_safe):
+            raise DesignPlanError(
+                f"Step {step_id!r} cannot mark {tool!r} read_only or retry_safe. "
+                "Only tools registered as read-only can claim these flags.",
+                error_code="STEP_UNSAFE_POLICY",
+            )
+        read_only = tool in read_only_tools
     if on_failure == "continue" and not read_only:
         raise DesignPlanError(
             f"Step {step_id!r} cannot use on_failure='continue' on a non-read-only tool.",
@@ -441,16 +452,17 @@ def _coerce_step_spec(
         )
 
     if target_document_uuid is not None:
-        existing_doc = arguments.get("target_document_uuid") or arguments.get("targetDocumentUuid")
-        if existing_doc is not None and str(existing_doc) != target_document_uuid:
-            raise DesignPlanError(
-                (
+        for key in ("target_document_uuid", "targetDocumentUuid"):
+            existing_doc = arguments.get(key)
+            if existing_doc is not None and str(existing_doc) != target_document_uuid:
+                raise DesignPlanError(
                     f"Step {step_id!r} target_document_uuid {existing_doc!r} conflicts with "
-                    f"plan target_document_uuid {target_document_uuid!r}."
-                ),
-                error_code="PLAN_DOCUMENT_CONFLICT",
-            )
-        arguments.setdefault("target_document_uuid", target_document_uuid)
+                    f"plan target_document_uuid {target_document_uuid!r}.",
+                    error_code="PLAN_DOCUMENT_CONFLICT",
+                )
+        if target_document_tools is None or tool in target_document_tools:
+            arguments.pop("targetDocumentUuid", None)
+            arguments["target_document_uuid"] = target_document_uuid
 
     return PlanStepSpec(
         id=step_id,
@@ -469,19 +481,23 @@ def compile_plan(
     plan_id: str | None = None,
     target_document_uuid: str | None = None,
     read_only_tools: AbstractSet[str] | None = None,
+    target_document_tools: AbstractSet[str] | None = None,
 ) -> CompiledPlan:
     """Compile and validate a declarative multi-step DAG plan into topological waves."""
-    ro_tools: AbstractSet[str] = read_only_tools if read_only_tools is not None else frozenset()
-
     if isinstance(plan, Mapping):
         raw_steps = plan.get("steps")
         if plan_id is None:
             raw_pid = plan.get("plan_id", plan.get("planId"))
             if raw_pid is not None:
                 plan_id = str(raw_pid)
-        if target_document_uuid is None:
-            raw_doc = plan.get("target_document_uuid", plan.get("targetDocumentUuid"))
+        for key in ("target_document_uuid", "targetDocumentUuid"):
+            raw_doc = plan.get(key)
             if raw_doc is not None:
+                if target_document_uuid is not None and str(raw_doc) != target_document_uuid:
+                    raise DesignPlanError(
+                        "Plan target_document_uuid conflicts with the requested target.",
+                        error_code="PLAN_DOCUMENT_CONFLICT",
+                    )
                 target_document_uuid = str(raw_doc)
     else:
         raw_steps = plan
@@ -508,8 +524,9 @@ def compile_plan(
     for idx, raw_step in enumerate(raw_steps):
         spec = _coerce_step_spec(
             raw_step,
-            read_only_tools=ro_tools,
+            read_only_tools=read_only_tools,
             target_document_uuid=target_document_uuid,
+            target_document_tools=target_document_tools,
         )
         if spec.id in seen_ids:
             raise DesignPlanError(
@@ -739,8 +756,8 @@ class DesignPlanRunner:
         read_only_tools: AbstractSet[str] | None = None,
     ) -> None:
         self.run_dir = Path(run_dir)
-        self.read_only_tools: frozenset[str] = (
-            frozenset(read_only_tools) if read_only_tools is not None else frozenset()
+        self.read_only_tools: frozenset[str] | None = (
+            frozenset(read_only_tools) if read_only_tools is not None else None
         )
 
     def default_log_path(self, plan_id: str) -> Path:
@@ -753,15 +770,21 @@ class DesignPlanRunner:
         *,
         log_path: str | Path | None = None,
         read_only_tools: AbstractSet[str] | None = None,
+        target_document_tools: AbstractSet[str] | None = None,
+        target_document_uuid: str | None = None,
         run_id: str | None = None,
     ) -> PlanRunState:
         """Execute a plan from scratch, persisting every transition to a JSONL run log."""
         eff_ro = self.read_only_tools if read_only_tools is None else frozenset(read_only_tools)
-        compiled = (
-            plan
-            if isinstance(plan, CompiledPlan)
-            else compile_plan(plan, read_only_tools=eff_ro)
-        )
+        if isinstance(plan, CompiledPlan) and eff_ro is None and target_document_uuid is None:
+            compiled = plan
+        else:
+            compiled = compile_plan(
+                plan.to_dict() if isinstance(plan, CompiledPlan) else plan,
+                read_only_tools=eff_ro,
+                target_document_tools=target_document_tools,
+                target_document_uuid=target_document_uuid,
+            )
 
         target_log = (
             Path(log_path) if log_path is not None else self.default_log_path(compiled.plan_id)
@@ -808,13 +831,17 @@ class DesignPlanRunner:
             fh.flush()
             os.fsync(fh.fileno())
 
-        return self._execute_waves(compiled, state, executor, target_log)
+        return self._execute_waves(
+            compiled, state, executor, target_log, catalog=eff_ro is not None
+        )
 
     def load_run(
         self,
         log_path: str | Path,
         *,
         read_only_tools: AbstractSet[str] | None = None,
+        target_document_tools: AbstractSet[str] | None = None,
+        target_document_uuid: str | None = None,
     ) -> tuple[CompiledPlan, PlanRunState]:
         """Reconstruct a CompiledPlan and PlanRunState from a persistent JSONL run log."""
         path = Path(log_path)
@@ -862,7 +889,17 @@ class DesignPlanRunner:
             )
 
         eff_ro = self.read_only_tools if read_only_tools is None else frozenset(read_only_tools)
-        compiled = compile_plan(plan_dict, read_only_tools=eff_ro)
+        compiled = compile_plan(
+            plan_dict, read_only_tools=eff_ro, target_document_tools=target_document_tools
+        )
+        if (
+            target_document_uuid is not None
+            and target_document_uuid != compiled.target_document_uuid
+        ):
+            raise DesignPlanError(
+                "Resume target_document_uuid does not match the original plan.",
+                error_code="PLAN_DOCUMENT_CONFLICT",
+            )
         stored_hash = str(first.get("plan_hash", ""))
         if stored_hash != compiled.plan_hash:
             raise DesignPlanError(
@@ -898,6 +935,9 @@ class DesignPlanRunner:
         )
 
         step_map = compiled.step_map()
+        # The header hash does not authenticate subsequent journal events. A started write
+        # must never be reset by an edited retry flag, status or plan_resumed event.
+        started_writes: set[str] = set()
         for ev in events[1:]:
             ev_type = ev.get("event")
             ts = str(ev.get("timestamp") or state.updated_at)
@@ -906,6 +946,11 @@ class DesignPlanRunner:
             if ev_type == "plan_resumed":
                 state.status = "running"
                 for sid in ev.get("reset_steps", ()):
+                    if str(sid) in started_writes:
+                        raise DesignPlanError(
+                            f"Journal resets already invoked write {sid!r}.",
+                            error_code="PLAN_RECONCILE_REQUIRED",
+                        )
                     rec = state.steps.get(str(sid))
                     if rec is not None:
                         rec.status = "pending"
@@ -917,6 +962,13 @@ class DesignPlanRunner:
                 sid = str(ev.get("step_id", ""))
                 rec = state.steps.get(sid)
                 if rec is not None:
+                    if eff_ro is not None and not rec.read_only:
+                        if rec.status != "pending":
+                            raise DesignPlanError(
+                                f"Journal repeats write {sid!r}.",
+                                error_code="PLAN_RECONCILE_REQUIRED",
+                            )
+                        started_writes.add(sid)
                     rec.status = "running"
                     rec.started_at = ts
                     rec.finished_at = None
@@ -924,14 +976,36 @@ class DesignPlanRunner:
                 sid = str(ev.get("step_id", ""))
                 rec = state.steps.get(sid)
                 if rec is not None:
+                    if eff_ro is not None and not rec.read_only:
+                        # Resolution fails before step_started, so no write was attempted.
+                        reference_failed = (
+                            rec.status == "pending"
+                            and ev.get("status") == "failed"
+                            and ev.get("error_code") == "STEP_REFERENCE_FAILED"
+                        )
+                        if not reference_failed and (
+                            rec.status != "running"
+                            or ev.get("status") not in ("succeeded", "failed", "uncertain")
+                        ):
+                            raise DesignPlanError(
+                                f"Invalid journal outcome for write {sid!r}.",
+                                error_code="PLAN_RECONCILE_REQUIRED",
+                            )
+                        rec.retry_safe = reference_failed
+                    else:
+                        rec.retry_safe = bool(ev.get("retry_safe", rec.retry_safe))
                     rec.status = ev["status"]
-                    rec.retry_safe = bool(ev.get("retry_safe", rec.retry_safe))
                     rec.error = ev.get("error")
                     rec.error_code = ev.get("error_code")
                     rec.result = ev.get("result")
                     rec.finished_at = ts
             elif ev_type == "step_blocked":
                 sid = str(ev.get("step_id", ""))
+                if sid in started_writes:
+                    raise DesignPlanError(
+                        f"Journal marks already invoked write {sid!r} as blocked.",
+                        error_code="PLAN_RECONCILE_REQUIRED",
+                    )
                 rec = state.steps.get(sid)
                 if rec is not None:
                     rec.status = "blocked"
@@ -973,6 +1047,8 @@ class DesignPlanRunner:
         executor: Callable[[str, dict[str, Any]], Any],
         *,
         read_only_tools: AbstractSet[str] | None = None,
+        target_document_tools: AbstractSet[str] | None = None,
+        target_document_uuid: str | None = None,
     ) -> PlanRunState:
         """Safely resume an incomplete plan run from its JSONL journal.
 
@@ -980,7 +1056,12 @@ class DesignPlanRunner:
         downstream steps). Refuses to auto-replay uncertain runs or non-retryable writes.
         """
         path = Path(log_path)
-        compiled, state = self.load_run(path, read_only_tools=read_only_tools)
+        compiled, state = self.load_run(
+            path,
+            read_only_tools=read_only_tools,
+            target_document_tools=target_document_tools,
+            target_document_uuid=target_document_uuid,
+        )
 
         if state.status == "completed":
             raise DesignPlanError(
@@ -1001,11 +1082,7 @@ class DesignPlanRunner:
                     f"Step {sid!r} is in uncertain state; manual reconciliation required.",
                     error_code="PLAN_RECONCILE_REQUIRED",
                 )
-            if (
-                rec.status == "failed"
-                and not rec.retry_safe
-                and rec.error_code != "STEP_REFERENCE_FAILED"
-            ):
+            if rec.status == "failed" and not rec.retry_safe:
                 raise DesignPlanError(
                     (
                         f"Failed step {sid!r} is not retry_safe "
@@ -1038,7 +1115,13 @@ class DesignPlanRunner:
                 "timestamp": now,
             },
         )
-        return self._execute_waves(compiled, state, executor, path)
+        return self._execute_waves(
+            compiled,
+            state,
+            executor,
+            path,
+            catalog=read_only_tools is not None or self.read_only_tools is not None,
+        )
 
     def _execute_waves(
         self,
@@ -1046,6 +1129,8 @@ class DesignPlanRunner:
         state: PlanRunState,
         executor: Callable[[str, dict[str, Any]], Any],
         log_path: Path,
+        *,
+        catalog: bool,
     ) -> PlanRunState:
         step_map = compiled.step_map()
         completed_results: dict[str, Any] = {
@@ -1171,7 +1256,7 @@ class DesignPlanRunner:
 
                 finish_ts = _utc_now_iso()
                 rec.status = status
-                rec.retry_safe = retry_safe
+                rec.retry_safe = retry_safe and (spec.read_only or not catalog)
                 rec.error = err_msg
                 rec.error_code = err_code
                 rec.result = copy.deepcopy(raw_result) if status == "succeeded" else None

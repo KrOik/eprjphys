@@ -2,8 +2,8 @@
 
 Covers:
 - `workbench` (12 tools)
-- `chronicle` (7 tools)
-- `hallmark` (2 tools)
+- `vcs` (12 tools)
+- `watermark` (2 tools)
 - `kit` (3 tools)
 - `engine` (1 tool)
 - `telemetry` (2 tools)
@@ -30,13 +30,7 @@ from eprjphys.core.telemetry import TelemetryTracker
 from eprjphys.mcp.context import STANDARD_PROFILE, McpRuntimeContext
 from eprjphys.mcp.router_base import DomainRouter
 from eprjphys.mcp.routers import (
-    chronicle as chronicle_router_mod,
-)
-from eprjphys.mcp.routers import (
     engine as engine_router_mod,
-)
-from eprjphys.mcp.routers import (
-    hallmark as hallmark_router_mod,
 )
 from eprjphys.mcp.routers import (
     kit as kit_router_mod,
@@ -46,6 +40,12 @@ from eprjphys.mcp.routers import (
 )
 from eprjphys.mcp.routers import (
     unsafe as unsafe_router_mod,
+)
+from eprjphys.mcp.routers import (
+    vcs as vcs_router_mod,
+)
+from eprjphys.mcp.routers import (
+    watermark as watermark_router_mod,
 )
 from eprjphys.mcp.routers import (
     workbench as workbench_router_mod,
@@ -58,35 +58,41 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 MINI_2LAYER_EPRO2 = REPO_ROOT / "tests" / "fixtures" / "public" / "mini_2layer.epro2"
 MINI_IDENTITY = {"project_uuid": "project1", "document_uuid": "pcb_mini2"}
 
-EXPECTED_29_TOOLS: frozenset[str] = frozenset(
+EXPECTED_TOOLS: frozenset[str] = frozenset(
     {
         # workbench (12)
-        "eprjphys_workbench_savepoint",
-        "eprjphys_workbench_native",
+        "eprjphys_workbench_transaction",
+        "eprjphys_workbench_drc",
         "eprjphys_workbench_peers",
         "eprjphys_workbench_current",
-        "eprjphys_workbench_mirror",
-        "eprjphys_workbench_directory",
+        "eprjphys_workbench_sync",
+        "eprjphys_workbench_workspace",
         "eprjphys_workbench_zoom",
         "eprjphys_workbench_focus",
-        "eprjphys_workbench_thresholds",
-        "eprjphys_workbench_activity",
-        "eprjphys_workbench_equalize",
-        "eprjphys_workbench_orchestrate",
-        # chronicle (7)
-        "eprjphys_chronicle_overview",
-        "eprjphys_chronicle_snapshot",
-        "eprjphys_chronicle_timeline",
-        "eprjphys_chronicle_divergence",
-        "eprjphys_chronicle_claim",
-        "eprjphys_chronicle_vacate",
-        "eprjphys_chronicle_holders",
-        # hallmark (2)
-        "eprjphys_hallmark_weave",
-        "eprjphys_hallmark_extract",
-        # kit (3)
-        "eprjphys_kit_preflight",
-        "eprjphys_kit_calibrate",
+        "eprjphys_workbench_rules",
+        "eprjphys_workbench_history",
+        "eprjphys_workbench_apply_length_match",
+        "eprjphys_workbench_apply_route",
+        # vcs (12)
+        "eprjphys_vcs_init",
+        "eprjphys_vcs_branch",
+        "eprjphys_vcs_tag",
+        "eprjphys_vcs_checkout",
+        "eprjphys_vcs_revert",
+        "eprjphys_vcs_status",
+        "eprjphys_vcs_commit",
+        "eprjphys_vcs_log",
+        "eprjphys_vcs_diff",
+        "eprjphys_vcs_lock",
+        "eprjphys_vcs_unlock",
+        "eprjphys_vcs_locks",
+        # watermark (2)
+        "eprjphys_watermark_embed",
+        "eprjphys_watermark_extract",
+        # kit (4)
+        "eprjphys_kit_doctor",
+        "eprjphys_kit_artifact",
+        "eprjphys_kit_benchmark",
         "eprjphys_kit_tools",
         # engine (1)
         "eprjphys_engine_metrics",
@@ -94,8 +100,8 @@ EXPECTED_29_TOOLS: frozenset[str] = frozenset(
         "eprjphys_telemetry_summary",
         "eprjphys_telemetry_privacy",
         # unsafe (2)
-        "eprjphys_unsafe_kernel",
-        "eprjphys_unsafe_edaapi",
+        "eprjphys_unsafe_run_solver",
+        "eprjphys_unsafe_check_eda_api",
     }
 )
 
@@ -136,8 +142,8 @@ KICAD_REV2 = KICAD_REV1.replace('(property "Value" "10k")', '(property "Value" "
 def _all_seven_routers() -> list[DomainRouter]:
     return [
         workbench_router_mod.router,
-        chronicle_router_mod.router,
-        hallmark_router_mod.router,
+        vcs_router_mod.router,
+        watermark_router_mod.router,
         kit_router_mod.router,
         engine_router_mod.router,
         telemetry_router_mod.router,
@@ -186,8 +192,8 @@ def test_cython_annotations_and_zero_singleton_rules() -> None:
         REPO_ROOT / "src/eprjphys/mcp/schemas/kit.py",
         REPO_ROOT / "src/eprjphys/mcp/schemas/unsafe.py",
         REPO_ROOT / "src/eprjphys/mcp/routers/workbench.py",
-        REPO_ROOT / "src/eprjphys/mcp/routers/chronicle.py",
-        REPO_ROOT / "src/eprjphys/mcp/routers/hallmark.py",
+        REPO_ROOT / "src/eprjphys/mcp/routers/vcs.py",
+        REPO_ROOT / "src/eprjphys/mcp/routers/watermark.py",
         REPO_ROOT / "src/eprjphys/mcp/routers/kit.py",
         REPO_ROOT / "src/eprjphys/mcp/routers/engine.py",
         REPO_ROOT / "src/eprjphys/mcp/routers/telemetry.py",
@@ -219,19 +225,19 @@ def test_cython_annotations_and_zero_singleton_rules() -> None:
             assert banned not in src, f"Forbidden legacy singleton {banned} referenced in {path}"
 
 
-def test_all_29_tools_catalog_metadata_and_no_gate_leak() -> None:
-    """Verify exact 29 tool registrations, toolset assignments, lanes, and annotations."""
+def test_tools_catalog_metadata_and_no_gate_leak() -> None:
+    """Verify exact tool registrations, toolset assignments, lanes, and annotations."""
     routers = _all_seven_routers()
     assert len(workbench_router_mod.router.tools) == 12
-    assert len(chronicle_router_mod.router.tools) == 7
-    assert len(hallmark_router_mod.router.tools) == 2
-    assert len(kit_router_mod.router.tools) == 3
+    assert len(vcs_router_mod.router.tools) == 12
+    assert len(watermark_router_mod.router.tools) == 2
+    assert len(kit_router_mod.router.tools) == 4
     assert len(engine_router_mod.router.tools) == 1
     assert len(telemetry_router_mod.router.tools) == 2
     assert len(unsafe_router_mod.router.tools) == 2
 
     wb_names = {t.name for t in workbench_router_mod.router.tools}
-    assert not any(n.startswith("eprjphys_gate_") for n in wb_names)
+    assert not any(n.startswith("eprjphys_ci_") for n in wb_names)
 
     runtime = McpRuntimeContext(
         profile=STANDARD_PROFILE,
@@ -240,8 +246,8 @@ def test_all_29_tools_catalog_metadata_and_no_gate_leak() -> None:
     )
     server = McpAppBuilder().include_routers(routers).build(runtime)
     registered_names = {t.name for t in server.catalog.all_tools}
-    assert registered_names == EXPECTED_29_TOOLS
-    assert len(registered_names) == 29
+    assert registered_names == EXPECTED_TOOLS
+    assert len(registered_names) == len(EXPECTED_TOOLS)
 
     kit_tools_reg = server.catalog.get("eprjphys_kit_tools")
     assert kit_tools_reg is not None
@@ -249,13 +255,14 @@ def test_all_29_tools_catalog_metadata_and_no_gate_leak() -> None:
     assert kit_tools_reg.meta.lane == "normal"
     assert kit_tools_reg.meta.annotations.read_only_hint is False
 
-    for unsafe_name in ("eprjphys_unsafe_kernel", "eprjphys_unsafe_edaapi"):
+    for unsafe_name in ("eprjphys_unsafe_run_solver", "eprjphys_unsafe_check_eda_api"):
         reg = server.catalog.get(unsafe_name)
         assert reg is not None
         assert reg.meta.unsafe is True
-        assert reg.meta.lane == "write"
-        assert reg.meta.annotations.read_only_hint is False
-        assert reg.meta.annotations.destructive_hint is True
+        check_only = unsafe_name == "eprjphys_unsafe_check_eda_api"
+        assert reg.meta.lane == ("normal" if check_only else "write")
+        assert reg.meta.annotations.read_only_hint is check_only
+        assert reg.meta.annotations.destructive_hint is (not check_only)
 
 
 @pytest.mark.anyio
@@ -266,12 +273,12 @@ async def test_unsafe_tools_hidden_by_default_and_policy_enforced() -> None:
 
     async with open_test_session(safe_app) as session:
         visible = {t.name for t in (await session.list_tools()).tools}
-        assert len(visible) == 27
-        assert "eprjphys_unsafe_kernel" not in visible
-        assert "eprjphys_unsafe_edaapi" not in visible
+        assert visible == {name for name in EXPECTED_TOOLS if "_unsafe_" not in name}
+        assert "eprjphys_unsafe_run_solver" not in visible
+        assert "eprjphys_unsafe_check_eda_api" not in visible
 
         blocked = await session.call_tool(
-            "eprjphys_unsafe_edaapi",
+            "eprjphys_unsafe_check_eda_api",
             {"api_path": "eda.sys_log.add"},
         )
         assert blocked.is_error is True
@@ -282,11 +289,11 @@ async def test_unsafe_tools_hidden_by_default_and_policy_enforced() -> None:
 
     async with open_test_session(unsafe_app) as session:
         visible_unsafe = {t.name for t in (await session.list_tools()).tools}
-        assert visible_unsafe == EXPECTED_29_TOOLS
+        assert visible_unsafe == EXPECTED_TOOLS
 
         # Allowed metadata-only modify call passes ApiInvokePolicy.
         allowed_res = await session.call_tool(
-            "eprjphys_unsafe_edaapi",
+            "eprjphys_unsafe_check_eda_api",
             {
                 "api_path": "eda.pcb_primitivecomponent.modify",
                 "kwargs": {"designator": "R1", "comment": "10k_1%"},
@@ -297,19 +304,19 @@ async def test_unsafe_tools_hidden_by_default_and_policy_enforced() -> None:
 
         # Protected copper primitive creation is blocked by ApiInvokePolicy.
         denied_copper = await session.call_tool(
-            "eprjphys_unsafe_edaapi",
+            "eprjphys_unsafe_check_eda_api",
             {"api_path": "eda.pcb_primitivevia.create", "kwargs": {"net": "GND"}},
         )
         assert denied_copper.is_error is True
         assert denied_copper.structured_content["error_code"] == "PROTECTED_COPPER_API"  # type: ignore[index]
         assert (
             denied_copper.structured_content["details"]["recommended_tool"]  # type: ignore[index]
-            == "eprjphys_remedy_propose"
+            == "eprjphys_patch_propose"
         )
 
         # Geometry coordinate mutation inside a modify call is blocked by ApiInvokePolicy.
         denied_geom = await session.call_tool(
-            "eprjphys_unsafe_edaapi",
+            "eprjphys_unsafe_check_eda_api",
             {
                 "api_path": "eda.pcb_primitivecomponent.modify",
                 "kwargs": {"designator": "U1", "x": 15.0, "y": 20.0},
@@ -320,7 +327,7 @@ async def test_unsafe_tools_hidden_by_default_and_policy_enforced() -> None:
 
         # Valid unsafe_kernel solver invocation succeeds.
         kernel_res = await session.call_tool(
-            "eprjphys_unsafe_kernel",
+            "eprjphys_unsafe_run_solver",
             {
                 "plugin_id": "thermal_25d",
                 "action": "solve_thermal_25d",
@@ -343,8 +350,8 @@ async def test_unsafe_tools_hidden_by_default_and_policy_enforced() -> None:
 
 
 @pytest.mark.anyio
-async def test_chronicle_vcs_and_hallmark_end_to_end(tmp_path: pathlib.Path) -> None:
-    """Verify `chronicle` VCS snapshot/claim/holders/vacate/timeline/divergence and `hallmark`."""
+async def test_vcs_and_watermark_end_to_end(tmp_path: pathlib.Path) -> None:
+    """Verify VCS commit, lock, locks, unlock, log and diff plus watermark roundtrip."""
     repo_dir = tmp_path / "hw_repo"
     repo_dir.mkdir()
     board_file = repo_dir / "board.kicad_pcb"
@@ -356,7 +363,7 @@ async def test_chronicle_vcs_and_hallmark_end_to_end(tmp_path: pathlib.Path) -> 
     async with open_test_session(app) as session:
         # 1. Overview before repo init.
         ov0 = await session.call_tool(
-            "eprjphys_chronicle_overview",
+            "eprjphys_vcs_status",
             {"repo_root": str(repo_dir)},
         )
         assert ov0.is_error is False
@@ -364,7 +371,7 @@ async def test_chronicle_vcs_and_hallmark_end_to_end(tmp_path: pathlib.Path) -> 
 
         # 2. First snapshot with auto_init=True.
         snap1 = await session.call_tool(
-            "eprjphys_chronicle_snapshot",
+            "eprjphys_vcs_commit",
             {
                 "repo_root": str(repo_dir),
                 "board_path": str(board_file),
@@ -382,7 +389,7 @@ async def test_chronicle_vcs_and_hallmark_end_to_end(tmp_path: pathlib.Path) -> 
 
         # 3. Claim exclusive SVN-style lock as agent-a.
         claim_res = await session.call_tool(
-            "eprjphys_chronicle_claim",
+            "eprjphys_vcs_lock",
             {
                 "repo_root": str(repo_dir),
                 "target": "board.kicad_pcb",
@@ -396,7 +403,7 @@ async def test_chronicle_vcs_and_hallmark_end_to_end(tmp_path: pathlib.Path) -> 
 
         # Competing claim from agent-b fails with VCS_LOCK_CONFLICT.
         conflict_res = await session.call_tool(
-            "eprjphys_chronicle_claim",
+            "eprjphys_vcs_lock",
             {
                 "repo_root": str(repo_dir),
                 "target": "board.kicad_pcb",
@@ -408,7 +415,7 @@ async def test_chronicle_vcs_and_hallmark_end_to_end(tmp_path: pathlib.Path) -> 
 
         # 4. List active lock holders.
         holders_res = await session.call_tool(
-            "eprjphys_chronicle_holders",
+            "eprjphys_vcs_locks",
             {"repo_root": str(repo_dir)},
         )
         assert holders_res.is_error is False
@@ -418,7 +425,7 @@ async def test_chronicle_vcs_and_hallmark_end_to_end(tmp_path: pathlib.Path) -> 
         # 5. Edit board and commit rev2 with lock_token.
         board_file.write_text(KICAD_REV2, encoding="utf-8", newline="\n")
         snap2 = await session.call_tool(
-            "eprjphys_chronicle_snapshot",
+            "eprjphys_vcs_commit",
             {
                 "repo_root": str(repo_dir),
                 "board_path": str(board_file),
@@ -435,7 +442,7 @@ async def test_chronicle_vcs_and_hallmark_end_to_end(tmp_path: pathlib.Path) -> 
 
         # 6. Vacate lock by lock_id alone.
         vacate_res = await session.call_tool(
-            "eprjphys_chronicle_vacate",
+            "eprjphys_vcs_unlock",
             {
                 "repo_root": str(repo_dir),
                 "owner": "agent-a",
@@ -446,14 +453,14 @@ async def test_chronicle_vcs_and_hallmark_end_to_end(tmp_path: pathlib.Path) -> 
         assert vacate_res.structured_content["released"] is True  # type: ignore[index]
 
         holders_after = await session.call_tool(
-            "eprjphys_chronicle_holders",
+            "eprjphys_vcs_locks",
             {"repo_root": str(repo_dir)},
         )
         assert holders_after.structured_content["count"] == 0  # type: ignore[index]
 
         # 7. Timeline & semantic divergence between rev1 and rev2.
         tl_res = await session.call_tool(
-            "eprjphys_chronicle_timeline",
+            "eprjphys_vcs_log",
             {"repo_root": str(repo_dir), "limit": 1},
         )
         assert tl_res.is_error is False
@@ -462,14 +469,14 @@ async def test_chronicle_vcs_and_hallmark_end_to_end(tmp_path: pathlib.Path) -> 
         assert isinstance(next_cur, str) and next_cur
 
         tl_page2 = await session.call_tool(
-            "eprjphys_chronicle_timeline",
+            "eprjphys_vcs_log",
             {"repo_root": str(repo_dir), "limit": 1, "cursor": next_cur},
         )
         assert tl_page2.is_error is False
         assert tl_page2.structured_content["commits"][0]["commit_id"] == commit1_id  # type: ignore[index]
 
         div_res = await session.call_tool(
-            "eprjphys_chronicle_divergence",
+            "eprjphys_vcs_diff",
             {
                 "repo_root": str(repo_dir),
                 "base": commit1_id,
@@ -479,9 +486,9 @@ async def test_chronicle_vcs_and_hallmark_end_to_end(tmp_path: pathlib.Path) -> 
         assert div_res.is_error is False
         assert div_res.structured_content["ok"] is True  # type: ignore[index]
 
-        # 8. Hallmark weave + blind extract roundtrip.
-        weave_res = await session.call_tool(
-            "eprjphys_hallmark_weave",
+        # 8. Watermark embed + blind extract roundtrip.
+        embed_res = await session.call_tool(
+            "eprjphys_watermark_embed",
             {
                 "text": "EprjPhys Signoff Summary: PASS (0 blocking findings)",
                 "surface": "mcp",
@@ -489,11 +496,11 @@ async def test_chronicle_vcs_and_hallmark_end_to_end(tmp_path: pathlib.Path) -> 
                 "channel": "qa-test",
             },
         )
-        assert weave_res.is_error is False
-        wm_text = str(weave_res.structured_content["watermarked_text"])  # type: ignore[index]
+        assert embed_res.is_error is False
+        wm_text = str(embed_res.structured_content["watermarked_text"])  # type: ignore[index]
 
         extract_res = await session.call_tool(
-            "eprjphys_hallmark_extract",
+            "eprjphys_watermark_extract",
             {"text": wm_text},
         )
         assert extract_res.is_error is False
@@ -521,28 +528,32 @@ async def test_kit_preflight_kit_tools_engine_metrics_and_telemetry(
     async with open_test_session(app, notifications=notifications) as session:
         # Initially only core + discovery tools are visible.
         init_tools = {t.name for t in (await session.list_tools()).tools}
-        assert "eprjphys_kit_preflight" in init_tools
+        assert "eprjphys_kit_doctor" in init_tools
+        assert "eprjphys_kit_artifact" in init_tools
         assert "eprjphys_kit_tools" in init_tools
         assert "eprjphys_workbench_peers" in init_tools
-        assert "eprjphys_chronicle_snapshot" not in init_tools
+        assert "eprjphys_vcs_commit" not in init_tools
         assert "eprjphys_engine_metrics" not in init_tools
 
-        preflight = await session.call_tool("eprjphys_kit_preflight", {})
+        preflight = await session.call_tool("eprjphys_kit_doctor", {})
         assert preflight.is_error is False
         assert preflight.structured_content["packages"]["numpy"] is True  # type: ignore[index]
 
         # Inspect domains via kit_tools.
-        listed = await session.call_tool("eprjphys_kit_tools", {"action": "list_domains"})
+        listed = await session.call_tool("eprjphys_kit_tools", {"action": "list"})
         assert listed.is_error is False
-        assert "chronicle" in listed.structured_content["available_domains"]  # type: ignore[index]
-        assert "unsafe" not in listed.structured_content["available_domains"]  # type: ignore[index]
+        assert listed.structured_content is not None
+        available = {entry["toolset"] for entry in listed.structured_content["toolsets"]}
+        assert "vcs" in available
+        assert "unsafe" not in available
+        assert "power" not in available  # This server only registered a subset of routers.
 
-        # Enable chronicle, kit, engine, telemetry toolsets via kit_tools.
+        # Enable vcs, kit, engine, telemetry toolsets via kit_tools.
         enabled = await session.call_tool(
             "eprjphys_kit_tools",
             {
                 "action": "enable",
-                "domains": ["chronicle", "kit", "engine", "telemetry"],
+                "toolsets": ["vcs", "kit", "engine", "telemetry"],
             },
         )
         assert enabled.is_error is False
@@ -551,12 +562,12 @@ async def test_kit_preflight_kit_tools_engine_metrics_and_telemetry(
         assert any(n.method == "notifications/tools/list_changed" for n in notifications)
 
         unlocked_tools = {t.name for t in (await session.list_tools()).tools}
-        assert "eprjphys_chronicle_snapshot" in unlocked_tools
-        assert "eprjphys_kit_calibrate" in unlocked_tools
+        assert "eprjphys_vcs_commit" in unlocked_tools
+        assert "eprjphys_kit_benchmark" in unlocked_tools
         assert "eprjphys_engine_metrics" in unlocked_tools
         assert "eprjphys_telemetry_summary" in unlocked_tools
 
-        cal_res = await session.call_tool("eprjphys_kit_calibrate", {})
+        cal_res = await session.call_tool("eprjphys_kit_benchmark", {})
         assert cal_res.is_error is False
         assert cal_res.structured_content["ok"] is True  # type: ignore[index]
 
@@ -579,17 +590,17 @@ async def test_kit_preflight_kit_tools_engine_metrics_and_telemetry(
         assert telem_priv.is_error is False
         assert telem_priv.structured_content["updated"] is True  # type: ignore[index]
 
-        # Disable chronicle and then reset toolsets via kit_tools.
+        # Disable vcs and then reset toolsets via kit_tools.
         notifications.clear()
         dis_res = await session.call_tool(
             "eprjphys_kit_tools",
-            {"action": "disable", "domains": ["chronicle"]},
+            {"action": "disable", "toolsets": ["vcs"]},
         )
         assert dis_res.is_error is False
-        assert "chronicle" in dis_res.structured_content["newly_disabled"]  # type: ignore[index]
+        assert "vcs" in dis_res.structured_content["newly_disabled"]  # type: ignore[index]
         await anyio.sleep(0.02)
         assert any(n.method == "notifications/tools/list_changed" for n in notifications)
-        assert "eprjphys_chronicle_snapshot" not in {
+        assert "eprjphys_vcs_commit" not in {
             t.name for t in (await session.list_tools()).tools
         }
 
@@ -625,7 +636,7 @@ async def test_workbench_peers_mirror_handle_minting_and_live_panel(
 
             # 2. Mirror local `.epro2` export -> mints `board_ref` (`c_*`) into runtime.handles!
             mirror_res = await session.call_tool(
-                "eprjphys_workbench_mirror",
+                "eprjphys_workbench_sync",
                 {
                     "gateway_export": str(MINI_2LAYER_EPRO2),
                     "response_detail": "standard",
@@ -649,30 +660,30 @@ async def test_workbench_peers_mirror_handle_minting_and_live_panel(
             board_summary = json.loads(board_res.contents[0].text)  # type: ignore[union-attr]
             assert board_summary["board_ref"] == board_ref
 
-            # 3. Directory, activity, thresholds, and chronicle_snapshot consuming `board_ref`!
+            # 3. Directory, activity, thresholds, and vcs_commit consuming `board_ref`!
             dir_res = await session.call_tool(
-                "eprjphys_workbench_directory",
+                "eprjphys_workbench_workspace",
                 {"board_token": board_token},
             )
             assert dir_res.is_error is False
             assert dir_res.structured_content["board_ref"] == board_ref  # type: ignore[index]
 
             act_res = await session.call_tool(
-                "eprjphys_workbench_activity",
+                "eprjphys_workbench_history",
                 {"board_token": board_token, "limit": 5},
             )
             assert act_res.is_error is False
             assert act_res.structured_content["scope"] == "cached_board"  # type: ignore[index]
 
             thresh_res = await session.call_tool(
-                "eprjphys_workbench_thresholds",
+                "eprjphys_workbench_rules",
                 {"repo_root": repo_root},
             )
             assert thresh_res.is_error is False
             assert "manifest" in thresh_res.structured_content  # type: ignore[operator]
 
             save_res = await session.call_tool(
-                "eprjphys_workbench_savepoint",
+                "eprjphys_workbench_transaction",
                 {
                     "board_ref": board_ref,
                     "repo_root": repo_root,

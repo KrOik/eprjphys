@@ -255,8 +255,8 @@ def test_http_bridge_dc_via_study_and_return_study_preview(
 
     client = McpSyncTestClient(telemetry_tracker=get_telemetry_tracker())
     for domain, action, request, metric in (
-        ("power", "viastudy", dc_req, "updated_drop_mv"),
-        ("signal", "loopstudy", ret_req, "updated_loop_mohm"),
+        ("power", "via-study", dc_req, "updated_drop_mv"),
+        ("signal", "return-study", ret_req, "updated_loop_mohm"),
     ):
         config = {k: v for k, v in request.items() if k != "board_token"}
         cfg = tmp_path / "edits.json"
@@ -272,13 +272,14 @@ def test_http_bridge_dc_via_study_and_return_study_preview(
         assert cli == json.loads(output.read_text(encoding="utf-8"))
         assert verify_structured_dict(cli).surface == "cli"
         mcp = client.call_dict(
-            f"eprjphys_{domain}_{action}", {"board_path": str(DEMO_BOARD), "config": config}
+            f"eprjphys_{domain}_{action.replace('-', '_')}",
+            {"board_path": str(DEMO_BOARD), "config": config},
         )
         assert mcp["ok"] and mcp[metric] == cli[metric]
         assert verify_structured_dict(mcp).surface == "mcp"
         assert "board_token" not in mcp
         assert any(e.get("action") == action for e in events)
-        assert any(e.get("tool") == f"eprjphys_{domain}_{action}" for e in events)
+        assert any(e.get("tool") == f"eprjphys_{domain}_{action.replace('-', '_')}" for e in events)
 
     assert any(e.get("study_cache_hit") for e in events)
     serialized = json.dumps(events)
@@ -291,7 +292,7 @@ def test_cli_and_mcp_signal_gndnoise(tmp_path: Path, capsys: Any) -> None:
     rc = cli_main(
         [
             "signal",
-            "gndnoise",
+            "ground-noise",
             str(DEMO_BOARD),
             "--points",
             "15",
@@ -312,7 +313,7 @@ def test_cli_and_mcp_signal_gndnoise(tmp_path: Path, capsys: Any) -> None:
 
     client = McpSyncTestClient()
     mcp_res = client.call_dict(
-        "eprjphys_signal_gndnoise",
+        "eprjphys_signal_ground_noise",
         {"board_path": str(DEMO_BOARD), "identify_only": True},
     )
     assert mcp_res["ok"] is True
@@ -327,7 +328,7 @@ def test_cli_and_mcp_signal_gndnoise(tmp_path: Path, capsys: Any) -> None:
         encoding="utf-8",
     )
     biased = client.call_dict(
-        "eprjphys_signal_gndnoise",
+        "eprjphys_signal_ground_noise",
         {
             "board_path": str(DEMO_BOARD),
             "intent_path": str(custom_intent),
@@ -389,14 +390,18 @@ def test_board_study_endpoints_and_mcp(tmp_path, monkeypatch):
             headers={"Content-Type": "application/octet-stream"},
         )
         for cmd in BOARD_STUDIES:
-            if cmd.action == "tradeoff":
+            if cmd.study == "tradeoff":
                 config: dict[str, Any] = {
                     "pair": ["USB_D+_PA12", "USB_D-_PA11"],
                     "candidates": [{"width_mm": 0.25, "gap_mm": 0.20}],
                 }
+            elif cmd.study == "fabband":
+                config = {"compare": False}
+            elif cmd.study in {"waveform", "netlist", "pdntarget"}:
+                config = {"points": 65}
             else:
-                config = {"points": 65, "compare": False}
-            if cmd.action == "waveform":
+                config = {}
+            if cmd.study == "waveform":
                 config.update(
                     nets=["USB_D+_PA12", "USB_D-_PA11"],
                     profile="usb2hs",
@@ -407,24 +412,29 @@ def test_board_study_endpoints_and_mcp(tmp_path, monkeypatch):
                 )
             body = {"board_token": inspect["board_token"], "config": config}
             _, res = _http_json(
-                f"{base}/api/v1/{cmd.domain}/{cmd.action}",
+                f"{base}/api/v1/{cmd.domain}/{cmd.study}",
                 method="POST",
                 body=json.dumps(body).encode(),
                 headers={"Content-Type": "application/json"},
             )
-            assert res["ok"] and res["study"] == cmd.action
+            assert res["ok"] and res["study"] == cmd.study
             assert verify_structured_dict(res).surface == "ext_ui"
             mcp = client.call_dict(
                 cmd.mcp,
-                {"board_path": str(DEMO_BOARD), "config": config, "response_detail": "full"},
+                {
+                    "board_path": str(DEMO_BOARD),
+                    "config": {k: v for k, v in config.items() if k != "nets"},
+                    **({"nets": config["nets"]} if "nets" in config else {}),
+                    "response_detail": "full",
+                },
             )
-            assert mcp["ok"] and mcp["study"] == cmd.action, mcp.get("error")
-            if cmd.action == "waveform":
+            assert mcp["ok"] and mcp["study"] == cmd.study, mcp.get("error")
+            if cmd.study == "waveform":
                 assert res["lanes"][0]["sbr"]["jitter_radius_ui"] > 0
                 assert res["lanes"][0]["equalization"]["mode"] == "auto"
                 assert res["lanes"][0]["mixed_mode"]["order"] == ["d1", "c1", "d2", "c2"]
                 assert res["max_lane_scd21_db"] == mcp["max_lane_scd21_db"]
-        wave_cfg = {"points": 65, "compare": False}
+        wave_cfg = {"points": 65}
         direct = client.call_dict(
             "eprjphys_signal_waveform",
             {"board_path": str(DEMO_BOARD), "config": wave_cfg, "response_detail": "full"},
@@ -448,18 +458,22 @@ def test_stitch_endpoints_use_cached_board(tmp_path, monkeypatch):
     reset_default_tracker()
     with _running_bridge() as base:
         _, inspect = _http_json(
-            base + "/api/v1/inspect?filename=demo.epro2", method="POST",
-            body=demo_board_bytes(), headers={"Content-Type": "application/octet-stream"},
+            base + "/api/v1/inspect?filename=demo.epro2",
+            method="POST",
+            body=demo_board_bytes(),
+            headers={"Content-Type": "application/octet-stream"},
         )
         for route in ("coverage", "plan"):
-            body = {"board_token": inspect["board_token"], "steps":["return"], "pixel_mm":.2}
+            body = {"board_token": inspect["board_token"], "steps": ["return"], "pixel_mm": 0.2}
             _, res = _http_json(
-                f"{base}/api/v1/stitch/{route}", method="POST",
-                body=json.dumps(body).encode(), headers={"Content-Type": "application/json"},
+                f"{base}/api/v1/stitch/{route}",
+                method="POST",
+                body=json.dumps(body).encode(),
+                headers={"Content-Type": "application/json"},
             )
-            assert res["ok"] and verify_structured_dict(res).surface=="ext_ui"
-            if route=="plan":
-                assert res["dry_run"] and res["steps_mask"]==4
+            assert res["ok"] and verify_structured_dict(res).surface == "ext_ui"
+            if route == "plan":
+                assert res["dry_run"] and res["steps_mask"] == 4
             else:
-                assert res["unserved_count"]>0 and res["layers"]
+                assert res["unserved_count"] > 0 and res["layers"]
     reset_default_tracker()

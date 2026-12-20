@@ -21,14 +21,23 @@ from eprjphys.mcp.handle_store import HandleRecord, HandleStore, HandleStoreErro
 from eprjphys.mcp.middleware import McpToolError, ToolCallContext, execute_tool_pipeline
 from eprjphys.mcp.router_base import DomainRouter, RegisteredTool
 from eprjphys.mcp.routers import ALL_DOMAIN_ROUTERS
-from eprjphys.mcp.server import (
-    create_bridge_mcp_host,
-    create_mcp_server,
-    run_standalone_stdio,
-    run_standalone_stdio_async,
-)
 from eprjphys.mcp.stdio_tunnel import run_stdio_tunnel, run_stdio_tunnel_async
 from eprjphys.mcp.toolsets import EprjPhysMcpServer, McpAppBuilder, ToolsetCatalog
+
+
+def __getattr__(name: str):
+    """Avoid preloading the executable module when invoked with python -m."""
+    if name in {
+        "create_bridge_mcp_host",
+        "create_mcp_server",
+        "run_standalone_stdio",
+        "run_standalone_stdio_async",
+    }:
+        from eprjphys.mcp import server
+
+        return getattr(server, name)
+    raise AttributeError(name)
+
 
 __all__ = [
     "ALL_DOMAIN_ROUTERS",

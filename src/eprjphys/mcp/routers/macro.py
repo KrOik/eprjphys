@@ -1,4 +1,4 @@
-"""Declarative MCP v2 `DomainRouter` for `macro` (2 canonical `eprjphys_macro_*` tools).
+"""Declarative MCP v2 `DomainRouter` for `macro` (2 canonical `eprjphys_plan_*` tools).
 
 IMPORTANT CYTHON RULE: Do NOT use postponed annotations (__future__.annotations) to this module
 so runtime type annotations stay concrete classes after Cython `.pyd` compilation.
@@ -12,22 +12,18 @@ from eprjphys.mcp.router_base import DomainRouter
 from eprjphys.mcp.schemas.macro import MacroLaunchRequest, MacroRecoverRequest, MacroRunResponse
 from eprjphys.services.macro_service import run_macro_launch, run_macro_recover
 
-router = DomainRouter(domain="macro", default_toolset="macro")
+router = DomainRouter(domain="plan", default_toolset="plan")
 
 
 @router.tool(
-    "launch",
+    "run",
     title="Launch Declarative DAG Design Plan",
-    description=(
-        "Compile and execute a declarative multi-step DAG design plan with write-ahead JSONL "
-        "journaling."
-    ),
     request_model=MacroLaunchRequest,
     response_model=MacroRunResponse,
     lane="write",
     timeout_s=600.0,
     read_only=False,
-    destructive=False,
+    destructive=True,
 )
 def handle_macro_launch(
     req: MacroLaunchRequest,
@@ -35,7 +31,7 @@ def handle_macro_launch(
     call_ctx: ToolCallContext,
 ) -> dict[str, Any]:
     return run_macro_launch(
-        req.plan,
+        req.model_dump(mode="json", exclude_none=True, exclude_unset=True)["plan"],
         log_path=req.log_path,
         run_id=req.run_id,
         target_document_uuid=req.target_document_uuid,
@@ -45,18 +41,14 @@ def handle_macro_launch(
 
 
 @router.tool(
-    "recover",
+    "resume",
     title="Recover & Resume DAG Design Plan",
-    description=(
-        "Safely resume an incomplete DAG plan run from its JSONL journal (replays only "
-        "retry_safe failed/blocked steps; never auto-replays uncertain writes)."
-    ),
     request_model=MacroRecoverRequest,
     response_model=MacroRunResponse,
     lane="write",
     timeout_s=600.0,
     read_only=False,
-    destructive=False,
+    destructive=True,
 )
 def handle_macro_recover(
     req: MacroRecoverRequest,
@@ -65,6 +57,7 @@ def handle_macro_recover(
 ) -> dict[str, Any]:
     return run_macro_recover(
         req.log_path,
+        target_document_uuid=req.target_document_uuid,
         runtime=runtime,
         call_ctx=call_ctx,
     )

@@ -281,43 +281,77 @@
       const w = edsNum(o.width) || 460;
       const h = edsNum(o.height) || 156;
       const padL = 52;
-      const padR = 16;
-      const padT = 18;
-      const padB = 30;
+      const padR = 28;
+      const padT = 22;
+      const padB = 28;
       const plotW = Math.max(80, w - padL - padR);
       const plotH = Math.max(48, h - padT - padB);
+      const showConditionBreaks = o.showConditionBreaks !== false;
+      const isStepDelta = Boolean(o.isStepDelta);
 
       const vals = points.map((p) => Number(p.value));
       if (threshold != null) vals.push(threshold);
-      let yMin = Math.min.apply(null, vals);
-      let yMax = Math.max.apply(null, vals);
-      if (yMax - yMin < 1e-6) {
-        const span = Math.abs(yMax) > 1 ? Math.abs(yMax) * 0.2 : 1;
-        yMin = Math.max(0, yMin - span);
-        yMax = yMax + span;
+      const rawMin = Math.min.apply(null, vals);
+      const rawMax = Math.max.apply(null, vals);
+      let yMin = rawMin;
+      let yMax = rawMax;
+      let rawTicks;
+      if (digits === 0) {
+        if (rawMax - rawMin < 1e-6) {
+          const base = Math.round(rawMin);
+          const span = Math.max(1, Math.round(Math.abs(base) * 0.2));
+          yMin = base >= 0 ? Math.max(0, base - span) : (base - span);
+          yMax = (yMin === 0 && base === 0) ? 2 : (base + span);
+          rawTicks = [yMin, (yMin + yMax) / 2, yMax];
+        } else {
+          yMin = Math.floor(rawMin);
+          yMax = Math.ceil(rawMax);
+          if (yMax - yMin === 1) {
+            rawTicks = [yMin, yMax];
+          } else {
+            if ((yMax - yMin) % 2 !== 0) {
+              if (yMax === 0) yMin -= 1;
+              else yMax += 1;
+            }
+            rawTicks = [yMin, (yMin + yMax) / 2, yMax];
+          }
+        }
       } else {
-        const margin = (yMax - yMin) * 0.12;
-        yMin = yMin >= 0 ? Math.max(0, yMin - margin) : (yMin - margin);
-        yMax = yMax + margin;
+        if (rawMax - rawMin < 1e-6) {
+          const span = Math.abs(rawMax) > 1 ? Math.abs(rawMax) * 0.2 : 1;
+          yMin = rawMin >= 0 ? Math.max(0, rawMin - span) : (rawMin - span);
+          yMax = rawMax + span;
+        } else {
+          const margin = (rawMax - rawMin) * 0.12;
+          yMin = rawMin >= 0 ? Math.max(0, rawMin - margin) : (rawMin - margin);
+          yMax = rawMax + margin;
+        }
+        rawTicks = [yMin, (yMin + yMax) / 2, yMax];
       }
 
       const xAt = (i) => padL + (points.length === 1 ? plotW / 2 : (i / (points.length - 1)) * plotW);
-      const yAt = (v) => padT + plotH - ((v - yMin) / (yMax - yMin)) * plotH;
+      const yAt = (v) => padT + plotH - ((v - yMin) / Math.max(1e-9, yMax - yMin)) * plotH;
 
       const latest = points[points.length - 1];
       const prev = points[points.length - 2];
-      const overallDelta = Number(latest.value) - Number(prev.value);
-      const latestSameCond = !latest.conditions_hash || !prev.conditions_hash || latest.conditions_hash === prev.conditions_hash;
-      const dir = latestSameCond ? AppStore.qualityDirection(o.metricKey, overallDelta) : 'neutral';
+      const latestValNum = Number(latest.value);
+      const overallDelta = latestValNum - Number(prev.value);
+      const latestSameCond = !showConditionBreaks
+        || !latest.conditions_hash
+        || !prev.conditions_hash
+        || latest.conditions_hash === prev.conditions_hash;
+      const dir = latestSameCond
+        ? AppStore.qualityDirection(o.metricKey, isStepDelta ? latestValNum : overallDelta)
+        : 'neutral';
 
-      // Build line segments, breaking whenever conditions_hash changes between adjacent points.
+      // Build line segments, breaking whenever conditions_hash changes between adjacent points (if enabled).
       const segments = [];
       const breaks = [];
       let curSeg = [];
       for (let i = 0; i < points.length; i += 1) {
         const p = points[i];
         const prevP = i > 0 ? points[i - 1] : null;
-        if (prevP && prevP.conditions_hash && p.conditions_hash && prevP.conditions_hash !== p.conditions_hash) {
+        if (showConditionBreaks && prevP && prevP.conditions_hash && p.conditions_hash && prevP.conditions_hash !== p.conditions_hash) {
           if (curSeg.length > 0) segments.push(curSeg);
           curSeg = [i];
           breaks.push((xAt(i - 1) + xAt(i)) / 2);
@@ -327,28 +361,46 @@
       }
       if (curSeg.length > 0) segments.push(curSeg);
 
-      const gridTicks = [yMin, (yMin + yMax) / 2, yMax];
-      const gridSvg = gridTicks.map((tv) => {
-        const y = yAt(tv).toFixed(1);
+      const seenTickLabels = new Set();
+      const gridTicks = [];
+      rawTicks.forEach((tv) => {
+        const lbl = tv.toFixed(digits);
+        if (!seenTickLabels.has(lbl)) {
+          seenTickLabels.add(lbl);
+          gridTicks.push({ value: tv, label: lbl });
+        }
+      });
+      const gridSvg = gridTicks.map((t) => {
+        const y = yAt(t.value).toFixed(1);
         return '<line class="eds-trend-grid" x1="' + padL + '" y1="' + y + '" x2="' + (w - padR) + '" y2="' + y + '"/>' +
           '<text class="eds-trend-tick" x="' + (padL - 6) + '" y="' + (Number(y) + 4).toFixed(1) + '" text-anchor="end">' +
-          escapeHtml(tv.toFixed(digits)) + '</text>';
+          escapeHtml(t.label) + '</text>';
       }).join('');
 
       let thresholdSvg = '';
       if (threshold != null) {
-        const ty = yAt(threshold).toFixed(1);
+        const tyNum = yAt(threshold);
+        const ty = tyNum.toFixed(1);
+        const thLblY = (tyNum < padT + 16 ? (tyNum + 12) : (tyNum - 4)).toFixed(1);
         const thLbl = (o.thresholdLabel || '阈值') + ' ' + threshold.toFixed(digits) + (unit ? (' ' + unit) : '');
         thresholdSvg =
           '<line class="eds-trend-threshold" x1="' + padL + '" y1="' + ty + '" x2="' + (w - padR) + '" y2="' + ty + '"/>' +
-          '<text class="eds-trend-threshold-lbl" x="' + (w - padR - 2) + '" y="' + (Number(ty) - 4).toFixed(1) + '" text-anchor="end">' +
+          '<text class="eds-trend-threshold-lbl" x="' + (w - padR - 2) + '" y="' + thLblY + '" text-anchor="end">' +
           escapeHtml(thLbl) + '</text>';
       }
 
-      const breakSvg = breaks.map((bx) =>
-        '<line class="eds-trend-break" x1="' + bx.toFixed(1) + '" y1="' + padT + '" x2="' + bx.toFixed(1) + '" y2="' + (padT + plotH) + '"/>' +
-        '<text class="eds-trend-break-lbl" x="' + bx.toFixed(1) + '" y="' + (padT - 4) + '" text-anchor="middle">工况变更</text>'
-      ).join('');
+      const breakMinX = padL + 24;
+      const breakMaxX = w - padR - 24;
+      let lastBreakLabelX = -Infinity;
+      const breakSvg = breaks.map((bx) => {
+        const lineSvg = '<line class="eds-trend-break" x1="' + bx.toFixed(1) + '" y1="' + padT + '" x2="' + bx.toFixed(1) + '" y2="' + (padT + plotH) + '"><title>工况变更</title></line>';
+        if (breakMinX > breakMaxX) return lineSvg;
+        const lx = Math.max(breakMinX, Math.min(breakMaxX, bx));
+        if (lx - lastBreakLabelX < 52) return lineSvg;
+        lastBreakLabelX = lx;
+        return lineSvg +
+          '<text class="eds-trend-break-lbl" x="' + lx.toFixed(1) + '" y="' + (padT - 7) + '" text-anchor="middle">工况变更</text>';
+      }).join('');
 
       const linesSvg = segments.map((seg) => {
         if (seg.length < 2) return '';
@@ -356,29 +408,68 @@
         return '<path class="eds-trend-line dir-' + dir + '" d="' + d + '"/>';
       }).join('');
 
+      // Thin X-axis tick labels based on plotW so 7-char mono hashes never overlap.
+      const minXLabelGap = 56;
+      const shownXIndices = new Set([0, points.length - 1]);
+      if (points.length > 2) {
+        const lastX = xAt(points.length - 1);
+        let prevLabelX = xAt(0);
+        const stepX = plotW / (points.length - 1);
+        const stride = Math.max(1, Math.ceil(minXLabelGap / Math.max(1, stepX)));
+        for (let i = stride; i < points.length - 1; i += stride) {
+          const xi = xAt(i);
+          if (xi - prevLabelX >= minXLabelGap && lastX - xi >= minXLabelGap) {
+            shownXIndices.add(i);
+            prevLabelX = xi;
+          }
+        }
+      }
+
       const dotsAndXSvg = points.map((p, i) => {
-        const cx = xAt(i).toFixed(1);
-        const cy = yAt(Number(p.value)).toFixed(1);
+        const xNum = xAt(i);
+        const cx = xNum.toFixed(1);
+        const cyNum = yAt(Number(p.value));
+        const cy = cyNum.toFixed(1);
         const isHead = Boolean(p.isHead) || (headSha && p.sha && String(p.sha).startsWith(headSha.slice(0, 7)));
         const lbl = p.label || p.tag || (p.sha ? String(p.sha).slice(0, 7) : ('#' + (i + 1)));
+        const headLblY = (cyNum < padT + 14 ? (cyNum + 14) : Math.max(11, cyNum - 8)).toFixed(1);
         const headLbl = isHead
-          ? '<text class="eds-trend-head-lbl" x="' + cx + '" y="' + Math.max(11, Number(cy) - 8).toFixed(1) + '" text-anchor="middle">HEAD</text>'
+          ? '<text class="eds-trend-head-lbl" x="' + cx + '" y="' + headLblY + '" text-anchor="middle">HEAD</text>'
           : '';
+        let xTickSvg = '';
+        if (shownXIndices.has(i)) {
+          const halfW = Math.min(40, String(lbl).length * 3.5);
+          let tickX = cx;
+          let tickAnchor = 'middle';
+          if (xNum + halfW > w - 4) {
+            tickX = (w - 4).toFixed(1);
+            tickAnchor = 'end';
+          } else if (xNum - halfW < 4) {
+            tickX = '4.0';
+            tickAnchor = 'start';
+          }
+          xTickSvg = '<text class="eds-trend-tick" x="' + tickX + '" y="' + (h - 7) + '" text-anchor="' + tickAnchor + '">' + escapeHtml(lbl) + '</text>';
+        }
         return '<circle class="eds-trend-dot dir-' + dir + (isHead ? ' is-head' : '') + '" cx="' + cx + '" cy="' + cy + '" r="' + (isHead ? '4.5' : '3.5') + '">' +
           '<title>' + escapeHtml(lbl + ': ' + Number(p.value).toFixed(digits) + (unit ? (' ' + unit) : '')) + '</title></circle>' +
           headLbl +
-          '<text class="eds-trend-tick" x="' + cx + '" y="' + (h - 8) + '" text-anchor="middle">' + escapeHtml(lbl) + '</text>';
+          xTickSvg;
       }).join('');
 
       const unitSvg = unit
-        ? '<text class="eds-trend-tick" x="' + padL + '" y="' + (padT - 5) + '" text-anchor="start">' + escapeHtml(unit) + '</text>'
+        ? '<text class="eds-trend-tick eds-trend-unit" x="' + (padL - 6) + '" y="' + (padT - 11) + '" text-anchor="end">' + escapeHtml(unit) + '</text>'
         : '';
 
+      const latestValStr = (isStepDelta && latestValNum > 0 ? '+' : '') + latestValNum.toFixed(digits) + (unit ? (' ' + unit) : '');
+      let latestBadgeHtml = '';
+      if (!latestSameCond) {
+        latestBadgeHtml = '<span class="eds-ma-chip chip-incomparable">工况变更</span>';
+      } else if (!isStepDelta) {
+        latestBadgeHtml = QualityDelta(o.metricKey, overallDelta, unit, digits);
+      }
       const latestHtml = '<span class="eds-trend-latest">' +
-        '<span>' + escapeHtml(Number(latest.value).toFixed(digits) + (unit ? (' ' + unit) : '')) + '</span>' +
-        (latestSameCond
-          ? QualityDelta(o.metricKey, overallDelta, unit, digits)
-          : '<span class="eds-ma-chip chip-incomparable">工况变更</span>') +
+        '<span>' + escapeHtml(latestValStr) + '</span>' +
+        latestBadgeHtml +
       '</span>';
 
       return '<div class="eds-trend-card">' +

@@ -180,7 +180,7 @@ def test_governance_docs_define_both_mandatory_rules() -> None:
             "DO_NOT_TRACK",
             "EPRJPHYS_TELEMETRY=0",
             "EPWM v1",
-            "eprjphys hallmark extract",
+            "eprjphys watermark extract",
             "eprjphys.core.telemetry",
             "EpTelemetry",
             "eprjphys.core.watermark",
@@ -189,7 +189,7 @@ def test_governance_docs_define_both_mandatory_rules() -> None:
             assert token in doc_text, f"{label} must specify mandatory policy token {token!r}"
 
     for token in (
-        "hallmark",
+        "watermark",
         "telemetry",
         "DO_NOT_TRACK=1",
         "EPRJPHYS_TELEMETRY=0",
@@ -210,18 +210,18 @@ def test_check_layout_allowlists_third_party_notices_and_contributing() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_naming_registers_hallmark_and_telemetry_domains_and_commands() -> None:
-    assert "hallmark" in naming.DOMAINS
+def test_naming_registers_watermark_and_telemetry_domains_and_commands() -> None:
+    assert "watermark" in naming.DOMAINS
     assert "telemetry" in naming.DOMAINS
 
     cmd_map = {(cmd.domain, cmd.action): cmd for cmd in naming.COMMANDS}
     expected_surfaces = {
-        ("hallmark", "weave"): frozenset({"cli", "mcp"}),
-        ("hallmark", "extract"): frozenset({"cli", "mcp"}),
+        ("watermark", "embed"): frozenset({"cli", "mcp"}),
+        ("watermark", "extract"): frozenset({"cli", "mcp"}),
         ("telemetry", "summary"): frozenset({"cli", "mcp"}),
         ("telemetry", "privacy"): frozenset({"cli", "mcp"}),
         ("telemetry", "flush"): frozenset({"cli"}),
-        ("telemetry", "dossier"): frozenset({"cli"}),
+        ("telemetry", "export"): frozenset({"cli"}),
     }
     for key, surfaces in expected_surfaces.items():
         assert key in cmd_map, f"Missing canonical command {key} in naming.COMMANDS"
@@ -243,15 +243,15 @@ def test_cli_and_mcp_telemetry_hooks_emit_events_and_honor_opt_out(
     client = McpSyncTestClient(telemetry_tracker=get_telemetry_tracker())
     visible_tools = {t.name for t in client.list_tools()}
     for tool_name in (
-        "eprjphys_hallmark_weave",
-        "eprjphys_hallmark_extract",
+        "eprjphys_watermark_embed",
+        "eprjphys_watermark_extract",
         "eprjphys_telemetry_summary",
         "eprjphys_telemetry_privacy",
     ):
         assert tool_name in visible_tools, f"Missing MCP tool registration: {tool_name}"
 
     # Enabled smoke run: CLI and MCP emit cli.command / mcp.tool_call into isolated home.
-    rc = cli_main(["kit", "about"])
+    rc = cli_main(["kit", "info"])
     capsys.readouterr()
     assert rc == 0
 
@@ -267,7 +267,7 @@ def test_cli_and_mcp_telemetry_hooks_emit_events_and_honor_opt_out(
     before_count = len(dossier.get("recent_events", []))
     monkeypatch.setenv("DO_NOT_TRACK", "1")
     reset_default_tracker()
-    assert cli_main(["kit", "about"]) == 0
+    assert cli_main(["kit", "info"]) == 0
     capsys.readouterr()
     dnt_client = McpSyncTestClient(telemetry_tracker=get_telemetry_tracker())
     assert dnt_client.call_dict("eprjphys_telemetry_summary", {}).get("ok") is True
@@ -277,7 +277,7 @@ def test_cli_and_mcp_telemetry_hooks_emit_events_and_honor_opt_out(
     monkeypatch.delenv("DO_NOT_TRACK", raising=False)
     monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
     reset_default_tracker()
-    assert cli_main(["kit", "about"]) == 0
+    assert cli_main(["kit", "info"]) == 0
     capsys.readouterr()
     off_client = McpSyncTestClient(telemetry_tracker=get_telemetry_tracker())
     assert off_client.call_dict("eprjphys_telemetry_summary", {}).get("ok") is True

@@ -27,38 +27,38 @@ DEMO_BOARD = REPO_ROOT / "src" / "eprjphys" / "demo" / "eprjphys_demo.epro2"
 DEMO_INTENT = REPO_ROOT / "src" / "eprjphys" / "demo" / "power-intent.yaml"
 
 EXPECTED_BOARD_TOOLS = {
-    "eprjphys_board_sanity",
+    "eprjphys_board_validate",
     "eprjphys_board_readiness",
     "eprjphys_board_hazards",
-    "eprjphys_board_contrast",
+    "eprjphys_board_diff",
     "eprjphys_board_topology",
     "eprjphys_board_pinout",
-    "eprjphys_board_neighborhood",
+    "eprjphys_board_inspect",
 }
 
 EXPECTED_POWER_TOOLS = {
     "eprjphys_power_solve",
     "eprjphys_power_heatmap",
-    "eprjphys_power_pdntarget",
-    "eprjphys_power_zprofile",
+    "eprjphys_power_pdn_target",
+    "eprjphys_power_pdn_impedance",
     "eprjphys_power_margins",
     "eprjphys_power_crosstalk",
-    "eprjphys_power_triage",
-    "eprjphys_power_viastudy",
+    "eprjphys_power_scan",
+    "eprjphys_power_via_study",
     "eprjphys_power_resistance",
 }
 
 EXPECTED_SIGNAL_TOOLS = {
     "eprjphys_signal_coverage",
-    "eprjphys_signal_fabband",
+    "eprjphys_signal_impedance_tolerance",
     "eprjphys_signal_waveform",
-    "eprjphys_signal_xtalk",
+    "eprjphys_signal_crosstalk",
     "eprjphys_signal_exposure",
     "eprjphys_signal_tradeoff",
     "eprjphys_signal_netlist",
     "eprjphys_signal_impedance",
-    "eprjphys_signal_loopstudy",
-    "eprjphys_signal_gndnoise",
+    "eprjphys_signal_return_study",
+    "eprjphys_signal_ground_noise",
 }
 
 ALL_26_TOOLS = EXPECTED_BOARD_TOOLS | EXPECTED_POWER_TOOLS | EXPECTED_SIGNAL_TOOLS
@@ -98,9 +98,7 @@ def _build_server(
         log_stream=io.StringIO(),
     )
     return (
-        McpAppBuilder()
-        .include_routers([board_router, power_router, signal_router])
-        .build(runtime)
+        McpAppBuilder().include_routers([board_router, power_router, signal_router]).build(runtime)
     )
 
 
@@ -163,12 +161,17 @@ async def test_all_26_tools_register_schemas_annotations_and_pcb_probes_profile(
         for name, tool in by_name.items():
             assert tool.input_schema["type"] == "object"
             props = tool.input_schema.get("properties", {})
+            if name == "eprjphys_board_inspect":
+                assert "limit" in props and "page_size" not in props
+            if name == "eprjphys_board_diff":
+                assert {"before_board_ref", "before_board_token", "after_board_ref"} <= props.keys()
+                assert not {"board_ref", "board_token"} & props.keys()
             assert "page_ref" not in props, f"Legacy page_ref leaked into {name}"
             assert tool.output_schema is not None
             assert tool.annotations is not None
-            if name == "eprjphys_power_heatmap":
+            if name in {"eprjphys_power_heatmap", "eprjphys_board_pinout", "eprjphys_board_diff"}:
                 assert tool.annotations.read_only_hint is False
-                assert tool.annotations.destructive_hint is False
+                assert tool.annotations.destructive_hint is (name == "eprjphys_power_heatmap")
             else:
                 assert tool.annotations.read_only_hint is True
                 assert tool.annotations.destructive_hint is False
@@ -176,7 +179,7 @@ async def test_all_26_tools_register_schemas_annotations_and_pcb_probes_profile(
         for paged_tool in (
             "eprjphys_board_topology",
             "eprjphys_board_pinout",
-            "eprjphys_board_neighborhood",
+            "eprjphys_board_inspect",
         ):
             props = by_name[paged_tool].input_schema["properties"]
             assert "cursor" in props and "offset" in props and "limit" in props
@@ -185,7 +188,7 @@ async def test_all_26_tools_register_schemas_annotations_and_pcb_probes_profile(
     async with open_client_session(probes_server) as session:
         probes_res = await session.list_tools()
         assert {t.name for t in probes_res.tools} == {
-            "eprjphys_board_neighborhood",
+            "eprjphys_board_inspect",
             "eprjphys_board_pinout",
             "eprjphys_power_resistance",
         }
@@ -215,7 +218,7 @@ async def test_end_to_end_board_ref_flow_pagination_resources_and_probes(
     async with open_client_session(server) as session:
         # 1. Stackup presets listing mode on board_sanity.
         presets_res = await session.call_tool(
-            "eprjphys_board_sanity",
+            "eprjphys_board_validate",
             {"list_stackup_presets": True, "layer_count": 4},
         )
         assert presets_res.is_error is False
@@ -223,7 +226,7 @@ async def test_end_to_end_board_ref_flow_pagination_resources_and_probes(
 
         # 2. Parse demo board -> mint board_ref -> populate eprjphys://boards/{board_ref}/...
         sanity_res = await session.call_tool(
-            "eprjphys_board_sanity",
+            "eprjphys_board_validate",
             {"board_path": str(DEMO_BOARD)},
         )
         assert sanity_res.is_error is False
@@ -247,7 +250,7 @@ async def test_end_to_end_board_ref_flow_pagination_resources_and_probes(
 
         # 4. board_neighborhood via board_ref: cursor pagination + local probe.
         pads_p1 = await session.call_tool(
-            "eprjphys_board_neighborhood",
+            "eprjphys_board_inspect",
             {"board_ref": board_ref, "view": "pads", "nets": ["3V3"], "limit": 2},
         )
         assert pads_p1.is_error is False
@@ -259,7 +262,7 @@ async def test_end_to_end_board_ref_flow_pagination_resources_and_probes(
         assert isinstance(next_cursor, str) and next_cursor
 
         pads_p2 = await session.call_tool(
-            "eprjphys_board_neighborhood",
+            "eprjphys_board_inspect",
             {
                 "board_ref": board_ref,
                 "view": "pads",
@@ -282,7 +285,7 @@ async def test_end_to_end_board_ref_flow_pagination_resources_and_probes(
 
         # Local neighborhood measurement around U1 using board_ref.
         local_nb = await session.call_tool(
-            "eprjphys_board_neighborhood",
+            "eprjphys_board_inspect",
             {"board_ref": board_ref, "refs": ["U1"], "radius_mm": 3.0},
         )
         assert local_nb.is_error is False
@@ -361,7 +364,7 @@ async def test_end_to_end_board_ref_flow_pagination_resources_and_probes(
 
         scan_imp = await session.call_tool(
             "eprjphys_signal_impedance",
-            {"board_ref": board_ref, "top_n": 10},
+            {"board_ref": board_ref, "limit": 10},
             progress_callback=_make_progress_cb("signal_impedance_scan"),
         )
         assert scan_imp.is_error is False
@@ -392,7 +395,7 @@ async def test_end_to_end_board_ref_flow_pagination_resources_and_probes(
             assert solve_sc["board_ref"] == board_ref
 
         triage_res = await session.call_tool(
-            "eprjphys_power_triage",
+            "eprjphys_power_scan",
             {
                 "board_ref": board_ref,
                 "intent_path": str(DEMO_INTENT),
@@ -420,9 +423,9 @@ async def test_end_to_end_board_ref_flow_pagination_resources_and_probes(
 
         md_file = tmp_path / "contrast.md"
         contrast_res = await session.call_tool(
-            "eprjphys_board_contrast",
+            "eprjphys_board_diff",
             {
-                "board_ref": board_ref,
+                "before_board_ref": board_ref,
                 "after_board_ref": board_ref,
                 "intent_path": str(DEMO_INTENT),
                 "dx_mm": 1.0,
@@ -477,18 +480,44 @@ async def test_remaining_board_power_signal_studies_and_error_handling() -> None
             {"board_token": "tok_demo_sync", "intent_path": str(DEMO_INTENT)},
         )
         assert readiness.is_error is False
+        assert "board_ref" in readiness.structured_content, list(readiness.structured_content)
         board_ref = readiness.structured_content["board_ref"]  # type: ignore[index]
         assert isinstance(board_ref, str) and board_ref.startswith("c_")
 
+        diff = await session.call_tool(
+            "eprjphys_board_diff",
+            {
+                "before_board_token": "tok_demo_sync",
+                "after_board_ref": board_ref,
+                "max_rails": 1,
+                "dx_mm": 1.0,
+            },
+        )
+        assert not diff.is_error, diff.structured_content
+        for args, required, absent in (
+            ({"after_board_ref": board_ref}, "before_board_token", "after_board_token"),
+            ({"before_board_ref": board_ref}, "after_board_ref", "after_board_token"),
+        ):
+            missing = await session.call_tool("eprjphys_board_diff", args)
+            assert missing.is_error and missing.structured_content
+            message = missing.structured_content["message"]
+            assert required in message and absent not in message
+        for old in ({"board_ref": board_ref}, {"board_token": "tok_demo_sync"}):
+            invalid = await session.call_tool(
+                "eprjphys_board_diff", {**old, "after_board_ref": board_ref}
+            )
+            assert invalid.is_error and invalid.structured_content
+            assert invalid.structured_content["error_code"] == "INVALID_ARGUMENT"
+
         # Smoke-test remaining board / power / signal study tools with board_ref.
         study_calls: list[tuple[str, dict[str, Any]]] = [
-            ("eprjphys_board_hazards", {"board_ref": board_ref, "nets": ["3V3"]}),
+            ("eprjphys_board_hazards", {"board_ref": board_ref}),
             (
-                "eprjphys_power_pdntarget",
+                "eprjphys_power_pdn_target",
                 {"board_ref": board_ref, "intent_path": str(DEMO_INTENT)},
             ),
             (
-                "eprjphys_power_zprofile",
+                "eprjphys_power_pdn_impedance",
                 {"board_ref": board_ref, "intent_path": str(DEMO_INTENT)},
             ),
             (
@@ -500,7 +529,7 @@ async def test_remaining_board_power_signal_studies_and_error_handling() -> None
                 {"board_ref": board_ref, "intent_path": str(DEMO_INTENT)},
             ),
             (
-                "eprjphys_power_viastudy",
+                "eprjphys_power_via_study",
                 {
                     "board_ref": board_ref,
                     "intent_path": str(DEMO_INTENT),
@@ -508,9 +537,12 @@ async def test_remaining_board_power_signal_studies_and_error_handling() -> None
                 },
             ),
             ("eprjphys_signal_coverage", {"board_ref": board_ref, "pixel_mm": 1.0}),
-            ("eprjphys_signal_fabband", {"board_ref": board_ref, "nets": ["PA0", "PA1"]}),
+            (
+                "eprjphys_signal_impedance_tolerance",
+                {"board_ref": board_ref, "nets": ["PA0", "PA1"]},
+            ),
             ("eprjphys_signal_waveform", {"board_ref": board_ref, "nets": ["PA0"]}),
-            ("eprjphys_signal_xtalk", {"board_ref": board_ref}),
+            ("eprjphys_signal_crosstalk", {"board_ref": board_ref}),
             ("eprjphys_signal_exposure", {"board_ref": board_ref}),
             (
                 "eprjphys_signal_tradeoff",
@@ -518,7 +550,7 @@ async def test_remaining_board_power_signal_studies_and_error_handling() -> None
             ),
             ("eprjphys_signal_netlist", {"board_ref": board_ref, "nets": ["PA0"]}),
             (
-                "eprjphys_signal_loopstudy",
+                "eprjphys_signal_return_study",
                 {
                     "board_ref": board_ref,
                     "intent_path": str(DEMO_INTENT),
@@ -526,7 +558,7 @@ async def test_remaining_board_power_signal_studies_and_error_handling() -> None
                 },
             ),
             (
-                "eprjphys_signal_gndnoise",
+                "eprjphys_signal_ground_noise",
                 {"board_ref": board_ref, "intent_path": str(DEMO_INTENT), "identify_only": True},
             ),
         ]
@@ -547,7 +579,7 @@ async def test_remaining_board_power_signal_studies_and_error_handling() -> None
 
         # Error cases: unknown board_ref -> HANDLE_NOT_FOUND; legacy page_ref -> INVALID_ARGUMENT.
         bad_ref = await session.call_tool(
-            "eprjphys_board_sanity",
+            "eprjphys_board_validate",
             {"board_ref": "c_0000000000"},
         )
         assert bad_ref.is_error is True
@@ -567,7 +599,7 @@ async def test_plugin_layout_native_image_and_numeric_positions():
     import struct
 
     async with open_client_session(_build_server()) as session:
-        sanity = await session.call_tool("eprjphys_board_sanity", {"board_path": str(DEMO_BOARD)})
+        sanity = await session.call_tool("eprjphys_board_validate", {"board_path": str(DEMO_BOARD)})
         assert not sanity.is_error
         data = sanity.structured_content
         assert data and data["valid_parse"]
@@ -575,12 +607,12 @@ async def test_plugin_layout_native_image_and_numeric_positions():
         assert [block.type for block in sanity.content] == ["text", "image"]
         assert len(data["layout"]["rows"]) <= 40
         numeric = await session.call_tool(
-            "eprjphys_board_sanity", {"board_ref": ref, "include_image": False}
+            "eprjphys_board_validate", {"board_ref": ref, "include_image": False}
         )
         assert not numeric.is_error and len(numeric.content) == 1
         assert "layout" not in numeric.structured_content
 
-        name = "eprjphys_board_neighborhood"
+        name = "eprjphys_board_inspect"
         focus = await session.call_tool(
             name, {"board_ref": ref, "view": "layout", "refs": ["USB1"]}
         )
@@ -618,7 +650,7 @@ async def test_sanity_retains_numeric_result_if_preview_unavailable(monkeypatch)
 
     monkeypatch.setattr(board_image, "_snapshot", no_browser)
     async with open_client_session(_build_server()) as session:
-        result = await session.call_tool("eprjphys_board_sanity", {"board_path": str(DEMO_BOARD)})
+        result = await session.call_tool("eprjphys_board_validate", {"board_path": str(DEMO_BOARD)})
         assert not result.is_error and result.structured_content["valid_parse"]
         assert result.structured_content["layout_unavailable"]
         assert [block.type for block in result.content] == ["text"]

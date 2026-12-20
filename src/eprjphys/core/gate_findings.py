@@ -1,6 +1,6 @@
 """Shared finding/report contract for the local structural gates.
 
-Every ``eprjphys gate <padcheck|dfm|collision|assertions|electrical>`` solver
+Every ``eprjphys ci <padcheck|dfm|collision|assertions|electrical>`` solver
 returns the dict produced by :meth:`GateReport.build`::
 
     {

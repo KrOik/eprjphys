@@ -653,30 +653,295 @@ vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync({ws_analytics_path}, 'utf8'), sandbox);
 
 const ctx = {{ project: {{ connected: true }} }};
-const panel = {{ innerHTML: '', querySelector: () => null, querySelectorAll: () => [] }};
+const chkListeners = [];
+const chkMock = {{
+  checked: true,
+  addEventListener(ev, fn) {{ if (ev === 'change') chkListeners.push(fn); }},
+}};
+const panel = {{
+  innerHTML: '',
+  querySelector: (sel) => (sel === '#chkWsaMergeRev' ? chkMock : null),
+  querySelectorAll: () => [],
+}};
+sandbox.Router.refreshActive = () => registered.analytics.render(panel, ctx);
 registered.analytics.render(panel, ctx);
-console.log(JSON.stringify({{ html: panel.innerHTML }}));
+const mergedHtml = panel.innerHTML;
+
+// Uncheck "按版本合并" and re-render to verify unmerged dropdown disambiguation
+chkMock.checked = false;
+chkListeners.forEach((fn) => fn());
+const unmergedHtml = panel.innerHTML;
+console.log(JSON.stringify({{ mergedHtml, unmergedHtml }}));
 """
     res = _run_node(script)
-    html = res["html"]
+    merged_html = res["mergedHtml"]
+    unmerged_html = res["unmergedHtml"]
 
     # 1. Chinese localization (no raw English fallback)
-    assert "格式审计错误" in html
-    assert "焊盘检查错误" in html
-    assert "format audit errors" not in html
-    assert "padcheck errors" not in html
+    assert "格式审计错误" in merged_html
+    assert "焊盘检查错误" in merged_html
+    assert "format audit errors" not in merged_html
+    assert "padcheck errors" not in merged_html
 
     # 2. Leftmost HEAD label shifted to text-anchor="start" and x >= 56
-    assert 'class="eds-trend-head-lbl" x="56.0" y="20.0" text-anchor="start">HEAD</text>' in html
-    assert 'class="eds-trend-head-lbl" x="52.0"' not in html
+    assert (
+        'class="eds-trend-head-lbl" x="56.0" y="20.0" text-anchor="start">HEAD</text>'
+        in merged_html
+    )
+    assert 'class="eds-trend-head-lbl" x="52.0"' not in merged_html
     # Rightmost HEAD label anchored at end so it doesn't clip right edge
-    assert 'class="eds-trend-head-lbl" x="362.0" y="80.0" text-anchor="end">HEAD</text>' in html
+    assert (
+        'class="eds-trend-head-lbl" x="362.0" y="80.0" text-anchor="end">HEAD</text>' in merged_html
+    )
 
-    # 3. Dropdown options are disambiguated when commit/label repeats
-    sel_a = re.search(r'<select id="wsaRevA"[^>]*>(.*?)</select>', html, re.S)
-    assert sel_a is not None
-    opts = re.findall(r"<option[^>]*>(.*?)</option>", sel_a.group(1))
-    assert len(opts) == 2
-    assert opts[0] != opts[1]
-    assert "#1" in opts[0] and "12-16 09:10" in opts[0]
-    assert "#2" in opts[1] and "12-16 10:25" in opts[1]
+    # 3a. Merged state (default): same commit with different conditions_hash collapses to 1 point
+    assert "1 点 / 2 条记录" in merged_html
+    sel_a_merged = re.search(r'<select id="wsaRevA"[^>]*>(.*?)</select>', merged_html, re.S)
+    assert sel_a_merged is not None
+    merged_opts = re.findall(r"<option[^>]*>(.*?)</option>", sel_a_merged.group(1))
+    assert len(merged_opts) == 1
+    assert "4a1b38d" in merged_opts[0]
+
+    # 3b. Unmerged state: dropdown options are disambiguated when commit/label repeats
+    assert "2 点 / 2 条记录" in unmerged_html
+    sel_a_unmerged = re.search(r'<select id="wsaRevA"[^>]*>(.*?)</select>', unmerged_html, re.S)
+    assert sel_a_unmerged is not None
+    unmerged_opts = re.findall(r"<option[^>]*>(.*?)</option>", sel_a_unmerged.group(1))
+    assert len(unmerged_opts) == 2
+    assert unmerged_opts[0] != unmerged_opts[1]
+    assert "#1" in unmerged_opts[0] and "12-16 09:10" in unmerged_opts[0]
+    assert "#2" in unmerged_opts[1] and "12-16 10:25" in unmerged_opts[1]
+
+
+def test_qor_trend_chart_five_fixes() -> None:
+    """Check five QoR trend chart fixes across the store, components, analytics and CSS."""
+    store_path = json.dumps(str(SRC_JS / "store.js"))
+    components_path = json.dumps(str(SRC_JS / "components.js"))
+    ws_analytics_path = json.dumps(str(SRC_JS / "ws_analytics.js"))
+
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+
+const registered = {{}};
+const listeners = new Map();
+const sandbox = {{
+  console,
+  window: {{}},
+  document: {{}},
+  state: {{
+    vcs: {{
+      repoRoot: '/repo',
+      initialized: true,
+      headCommit: {{ commit_id: 'b81258a9999' }},
+      commits: [
+        {{ commit_id: '1000001aaaa', message: 'r1' }},
+        {{ commit_id: '1000002aaaa', message: 'r2' }},
+        {{ commit_id: '1000003aaaa', message: 'r3' }},
+        {{ commit_id: '1000004aaaa', message: 'r4' }},
+        {{ commit_id: '1000005aaaa', message: 'r5' }},
+        {{ commit_id: '1000006aaaa', message: 'r6' }},
+        {{ commit_id: '1000007aaaa', message: 'r7' }},
+        {{ commit_id: '1000008aaaa', message: 'r8' }},
+        {{ commit_id: '1000009aaaa', message: 'r9' }},
+        {{ commit_id: 'b81258a9999', message: 'r10' }},
+      ],
+      tags: [],
+      ledger: [
+        {{ commit_id: '1000001aaaa', timestamp_utc: '2026-12-10T01:00:00Z',
+          conditions_hash: 'c1', metrics: {{ worst_ir_drop_mv: 14.2,
+          constraint_violations: 0, copper_layers: 2, return_path_delta: -31,
+          diff_geometry_blocking: 1, diff_geometry_errors: 2,
+          diff_geometry_warnings: 3 }} }},
+        {{ commit_id: '1000002aaaa', timestamp_utc: '2026-12-10T02:00:00Z',
+          conditions_hash: 'c2', metrics: {{ worst_ir_drop_mv: 13.8,
+          constraint_violations: 0, copper_layers: 2, return_path_delta: 0,
+          diff_geometry_blocking: 0, diff_geometry_errors: 2,
+          diff_geometry_warnings: 3 }} }},
+        {{ commit_id: '1000003aaaa', timestamp_utc: '2026-12-10T03:00:00Z',
+          conditions_hash: 'c3', metrics: {{ worst_ir_drop_mv: 13.1,
+          constraint_violations: 0, copper_layers: 2, return_path_delta: 0,
+          diff_geometry_blocking: 0, diff_geometry_errors: 1,
+          diff_geometry_warnings: 2 }} }},
+        {{ commit_id: '1000004aaaa', timestamp_utc: '2026-12-10T04:00:00Z',
+          conditions_hash: 'c4', metrics: {{ worst_ir_drop_mv: 12.6,
+          constraint_violations: 0, copper_layers: 2, return_path_delta: 0,
+          diff_geometry_blocking: 0, diff_geometry_errors: 1,
+          diff_geometry_warnings: 2 }} }},
+        {{ commit_id: '1000005aaaa', timestamp_utc: '2026-12-10T05:00:00Z',
+          conditions_hash: 'c5', metrics: {{ worst_ir_drop_mv: 12.0,
+          constraint_violations: 0, copper_layers: 2, return_path_delta: 0,
+          diff_geometry_blocking: 0, diff_geometry_errors: 1,
+          diff_geometry_warnings: 1 }} }},
+        {{ commit_id: '1000006aaaa', timestamp_utc: '2026-12-10T06:00:00Z',
+          conditions_hash: 'c6', metrics: {{ worst_ir_drop_mv: 11.7,
+          constraint_violations: 0, copper_layers: 2, return_path_delta: 0,
+          diff_geometry_blocking: 0, diff_geometry_errors: 0,
+          diff_geometry_warnings: 1 }} }},
+        {{ commit_id: '1000007aaaa', timestamp_utc: '2026-12-10T07:00:00Z',
+          conditions_hash: 'c6', metrics: {{ worst_ir_drop_mv: 11.4,
+          constraint_violations: 0, copper_layers: 2, return_path_delta: 0,
+          diff_geometry_blocking: 0, diff_geometry_errors: 0,
+          diff_geometry_warnings: 1 }} }},
+        {{ commit_id: '1000008aaaa', timestamp_utc: '2026-12-10T08:00:00Z',
+          conditions_hash: 'c6', metrics: {{ worst_ir_drop_mv: 11.1,
+          constraint_violations: 0, copper_layers: 2, return_path_delta: 0,
+          diff_geometry_blocking: 0, diff_geometry_errors: 0,
+          diff_geometry_warnings: 0 }} }},
+        {{ commit_id: '1000009aaaa', timestamp_utc: '2026-12-10T09:00:00Z',
+          conditions_hash: 'c6', metrics: {{ worst_ir_drop_mv: 10.9,
+          constraint_violations: 0, copper_layers: 2, return_path_delta: -5,
+          diff_geometry_blocking: 0, diff_geometry_errors: 0,
+          diff_geometry_warnings: 0 }} }},
+        {{ commit_id: 'b81258a9999', timestamp_utc: '2026-12-10T10:00:00Z',
+          conditions_hash: 'c6', metrics: {{ worst_ir_drop_mv: 10.6,
+          constraint_violations: 0, copper_layers: 2, return_path_delta: 0,
+          diff_geometry_blocking: 0, diff_geometry_errors: 0,
+          diff_geometry_warnings: 0 }} }},
+        {{ commit_id: 'b81258a9999', timestamp_utc: '2026-12-10T10:30:00Z',
+          conditions_hash: 'c7', metrics: {{ worst_ir_drop_mv: 10.2,
+          constraint_violations: 0, copper_layers: 2, return_path_delta: 0,
+          diff_geometry_blocking: 0, diff_geometry_errors: 0,
+          diff_geometry_warnings: 0 }} }},
+      ],
+    }},
+  }},
+  escapeHtml: (s) => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;'),
+  edsNum: (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null),
+  vcsFormatShortTime: (ts) => String(ts || '').slice(5, 16).replace('T', ' '),
+  Bus: {{
+    on(ev, fn) {{
+      if (!listeners.has(ev)) listeners.set(ev, []);
+      listeners.get(ev).push(fn);
+    }},
+    emit(ev, payload) {{
+      (listeners.get(ev) || []).forEach((fn) => fn(payload));
+    }},
+  }},
+  Router: {{
+    register(id, mod) {{ registered[id] = mod; }},
+    current: () => 'analytics',
+    refreshActive() {{}},
+  }},
+}};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync({store_path}, 'utf8'), sandbox);
+vm.runInContext(fs.readFileSync({components_path}, 'utf8'), sandbox);
+vm.runInContext(fs.readFileSync({ws_analytics_path}, 'utf8'), sandbox);
+
+const ctx = {{ project: {{ connected: true }} }};
+const filterBtns = [];
+const panel = {{
+  innerHTML: '',
+  querySelector: () => null,
+  querySelectorAll: (sel) => {{
+    if (sel === '.wsa-filter-btn[data-cat]') return filterBtns;
+    return [];
+  }},
+}};
+sandbox.Router.refreshActive = () => registered.analytics.render(panel, ctx);
+
+// Switch to "all" category so every metric card renders
+const allBtn = {{
+  getAttribute: () => 'all',
+  addEventListener: (_ev, fn) => {{ allBtn._click = fn; }},
+}};
+filterBtns.push(allBtn);
+registered.analytics.render(panel, ctx);
+allBtn._click();
+const allHtml = panel.innerHTML;
+
+// Render inspector for return_path_delta
+const insHtml = registered.analytics.renderInspector({{
+  ws: 'analytics', kind: 'metric', id: 'return_path_delta', label: '回流跨分割变化'
+}});
+
+console.log(JSON.stringify({{ allHtml, insHtml }}));
+"""
+    res = _run_node(script)
+    all_html = res["allHtml"]
+    ins_html = res["insHtml"]
+
+    # 1. Commit deduplication: 11 records with two b81258a runs merge to 10 points
+    assert "10 点 / 11 条记录" in all_html
+
+    # Helper to extract a single chart card by data-metric-key
+    def _card(metric_key: str) -> str:
+        m = re.search(
+            rf'<div class="wsa-chart-wrap[^"]*"[^>]*data-metric-key="{re.escape(metric_key)}"'
+            r'[^>]*>(.*?)</div>\s*(?=<div class="wsa-chart-wrap|</div>)',
+            all_html,
+            re.S,
+        )
+        assert m is not None, f"Card for {metric_key} not found"
+        return m.group(1)
+
+    # 2. worst_ir_drop_mv: unit outside plot, thinned X ticks, break lines kept & labels thinned
+    ir_card = _card("worst_ir_drop_mv")
+    assert (
+        'class="eds-trend-tick eds-trend-unit" x="46" y="11" text-anchor="end">mV</text>' in ir_card
+    )
+    ir_break_lines = re.findall(r'<line class="eds-trend-break"', ir_card)
+    ir_break_labels = re.findall(r'<text class="eds-trend-break-lbl"[^>]*>工况变更</text>', ir_card)
+    assert len(ir_break_lines) == 6  # c1->c2->c3->c4->c5->c6 and c6->c7 on merged b81258a
+    assert 1 <= len(ir_break_labels) < len(ir_break_lines)
+    # X-axis tick thinning: fewer than 10 hash ticks rendered, first and last kept
+    ir_x_ticks = re.findall(
+        r'<text class="eds-trend-tick" x="([^"]+)" y="115" text-anchor="([^"]+)">([^<]+)</text>',
+        ir_card,
+    )
+    assert 2 <= len(ir_x_ticks) < 10
+    assert ir_x_ticks[0][2] == "1000001"
+    assert ir_x_ticks[-1][2] == "b81258a"
+
+    # 3. Duplicate Y-axis ticks eliminated for all-zero and constant-2 integer metrics
+    cv_card = _card("constraint_violations")
+    cv_y_ticks = re.findall(
+        r'<text class="eds-trend-tick" x="46" y="[^"]+" text-anchor="end">([^<]+)</text>', cv_card
+    )
+    assert cv_y_ticks == ["0", "1", "2"]
+    assert '<line class="eds-trend-break"' not in cv_card  # non-condition-sensitive
+
+    cl_card = _card("copper_layers")
+    cl_y_ticks = re.findall(
+        r'<text class="eds-trend-tick" x="46" y="[^"]+" text-anchor="end">([^<]+)</text>', cl_card
+    )
+    assert cl_y_ticks == ["1", "2", "3"]
+    assert '<line class="eds-trend-break"' not in cl_card  # non-condition-sensitive
+
+    # 4. return_path_delta: step-delta semantics, no red ▲+5, correct inspector wording
+    rp_card = _card("return_path_delta")
+    assert "▲" not in rp_card
+    assert "dir-degraded" not in rp_card
+    assert "相对基线变化量" in ins_html
+    assert "相对温升差值" not in ins_html
+
+    # 5. Copy & i18n: diff_geometry_* Chinese labels + lower_better polarity + unified 检查阈值
+    for key, zh in [
+        ("diff_geometry_blocking", "差分几何阻断"),
+        ("diff_geometry_errors", "差分几何错误"),
+        ("diff_geometry_warnings", "差分几何警告"),
+    ]:
+        card = _card(key)
+        assert zh in card
+        assert "越低越好" in card
+        assert '<line class="eds-trend-break"' not in card
+    assert "diff geometry" not in all_html
+    assert "检查上限" not in all_html
+    assert "检查阈值" in all_html
+
+    # 6. CSS scaling caps present
+    src_css = SRC_JS.parent / "css"
+    css_components = (src_css / "components.css").read_text(encoding="utf-8")
+    css_analytics = (src_css / "ws_analytics.css").read_text(encoding="utf-8")
+    css_standard = (src_css / "workspace_standard.css").read_text(encoding="utf-8")
+    assert "max-width: 480px;" in css_components
+    assert "max-height: 168px;" in css_components
+    assert "max-width: 520px;" in css_analytics
+    assert "auto-fill" in css_analytics
+    assert "auto-fill" in css_standard

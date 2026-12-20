@@ -16,8 +16,8 @@
 | --- | --- | --- |
 | **扩展界面（页签）** | `地回流（Alt+6）→ 右侧视图栏 → 1. 铜层分流 & 交越` | 独占全宽大图展示组 1 |
 | **扩展界面（卡片放大）** | `四组联动 (2×2) → 组 1 卡片右上角 → 放大` | 与顶部页签等价，点击 `还原` 返回 2×2 |
-| **CLI 命令** | `eprjphys signal gndnoise <板文件>` | 输出 `layer_share` 与 `impedance_components` 曲线 |
-| **MCP 工具** | `eprjphys_signal_gndnoise` | 返回各层分流占比与阻抗分量数组 |
+| **CLI 命令** | `eprjphys signal ground-noise <板文件>` | 输出 `layer_share` 与 `impedance_components` 曲线 |
+| **MCP 工具** | `eprjphys_signal_ground_noise` | 返回各层分流占比与阻抗分量数组 |
 
 ## 操作步骤
 

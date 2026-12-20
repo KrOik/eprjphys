@@ -16,8 +16,8 @@
 | --- | --- | --- |
 | **扩展界面** | `左侧导航栏 → 地回流（Alt+6）→ 左侧控制台 → 敏感端探针` | 左侧第二个端口配置标签页 |
 | **重置识别** | `地回流顶栏 → 重新自动识别` | 重新从 PCB 提取默认敏感观测端 |
-| **CLI 命令** | `eprjphys signal gndnoise <板文件>` | 命令行下自动识别或传入自定义敏感端 |
-| **MCP 工具** | `eprjphys_signal_gndnoise` | 支持通过参数列表传入自定义敏感端 |
+| **CLI 命令** | `eprjphys signal ground-noise <板文件>` | 命令行下自动识别或传入自定义敏感端 |
+| **MCP 工具** | `eprjphys_signal_ground_noise` | 支持通过参数列表传入自定义敏感端 |
 
 ## 操作步骤
 

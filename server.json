@@ -47,14 +47,14 @@
         {
           "type": "named",
           "name": "--dynamic-toolsets",
-          "description": "Start with core discovery tools and unlock domain toolsets per session.",
+          "description": "Start with discovery tools for the standard profile. Set false for a static list or pcb-probes.",
           "format": "boolean",
-          "default": "false"
+          "default": "true"
         },
         {
           "type": "named",
           "name": "--enable-unsafe",
-          "description": "Unlock policy-guarded raw solver and live-EDA invocation tools.",
+          "description": "Set true to unlock policy-guarded raw solver and EDA policy validation tools.",
           "format": "boolean",
           "default": "false"
         }
@@ -87,20 +87,20 @@
         {
           "type": "named",
           "name": "--port",
-          "description": "Loopback TCP port serving /mcp and /mcp/pcb-probes.",
+          "description": "Loopback port serving /mcp, /mcp/dynamic, /mcp/static and /mcp/pcb-probes.",
           "default": "49620"
         },
         {
           "type": "named",
           "name": "--dynamic-toolsets",
-          "description": "Start with core discovery tools and unlock domain toolsets per session.",
+          "description": "Load standard toolsets on demand at /mcp. Set false for clients with a fixed tool list.",
           "format": "boolean",
-          "default": "false"
+          "default": "true"
         },
         {
           "type": "named",
           "name": "--enable-unsafe",
-          "description": "Unlock policy-guarded raw solver and live-EDA invocation tools.",
+          "description": "Set true to unlock policy-guarded raw solver and EDA policy validation tools.",
           "format": "boolean",
           "default": "false"
         }

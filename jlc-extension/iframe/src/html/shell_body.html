@@ -211,20 +211,22 @@
         </select>
         <span class="eds-form-hint">适用于所有工作区。标准版按任务分组，按需展开详情。高级版保留原有布局和工具栏。</span>
       </div>
-      <div class="eds-form-row" id="cfgBuildTrustRow" style="display:none;padding:var(--sp-2);border:1px solid var(--border-control);border-radius:var(--radius);">
+      <div class="eds-form-row" id="cfgBuildTrustRow" style="padding:var(--sp-2);border:1px solid var(--border-control);border-radius:var(--radius);">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:var(--sp-1);">
           <strong>引擎运行状态</strong>
           <span id="cfgBuildChannelBadge" class="pill ok">本地运行</span>
         </div>
-        <div id="cfgBuildVersionText" class="mono" style="font-size:var(--fs-meta);">本地引擎已就绪</div>
+        <div id="cfgBuildVersionText" class="mono" style="font-size:var(--fs-meta);">等待连接引擎</div>
         <span class="eds-form-hint" id="cfgBuildTrustDetail"></span>
+        <span class="eds-form-hint" id="cfgTaskOtaStatus"></span>
+        <button type="button" class="btn btn-xs" id="cfgTaskRollback" hidden>回退任务模块</button>
       </div>
       <p id="cfgWorkspaceModeHint">读取 PCB 后自动绑定工程。</p>
-      <details class="eds-tech-details" data-eds-tech>
-        <summary>手动指定工程目录与板文件</summary>
+      <details class="eds-tech-details" open>
+        <summary>工程目录与板文件</summary>
         <div class="eds-tech-details-body">
           <div style="display:flex;gap:var(--sp-1);align-items:center;margin-bottom:var(--sp-2);">
-            <button type="button" class="btn btn-xs" id="btnTogglePathLock" aria-pressed="false" title="解锁后才可手动修改工程目录与板文件">解锁手动修改</button>
+            <button type="button" class="btn btn-xs" id="btnTogglePathLock" aria-pressed="false" title="锁定仅限制编辑，点击眼睛图标可单独隐藏路径">解锁手动修改</button>
             <button type="button" class="btn btn-xs btn-ghost" id="btnResetPathDefault" title="恢复默认自动绑定" aria-label="恢复默认自动绑定" style="display:inline-flex;align-items:center;gap:4px;">
               <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a5 5 0 1 0 1.4-3.5L3 6"/><path d="M3 2.5V6h3.5"/></svg>
               <span>恢复默认</span>
@@ -233,8 +235,8 @@
       <div class="eds-form-row">
         <label for="cfgRepoRoot">工程目录</label>
         <div style="display:flex;gap:var(--sp-1);align-items:center;">
-          <input id="cfgRepoRoot" class="eds-path-masked" type="text" readonly placeholder="例如 . 或本地工程文件夹路径" title="默认遮罩保护，点击右侧眼睛图标查看明文" spellcheck="false" style="flex:1;" />
-          <button type="button" class="btn btn-xs btn-ghost" id="btnToggleRepoMask" aria-pressed="false" title="显示或隐藏工程目录明文" aria-label="显示或隐藏工程目录明文">
+          <input id="cfgRepoRoot" type="text" readonly placeholder="例如 . 或本地工程文件夹路径" autocomplete="off" spellcheck="false" style="flex:1;min-width:0;" />
+          <button type="button" class="btn btn-xs btn-ghost" id="btnToggleRepoMask" aria-pressed="false" title="隐藏工程目录" aria-label="隐藏工程目录">
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.4-4 6.5-4 6.5 4 6.5 4-2.4 4-6.5 4-6.5-4-6.5-4z"/><circle cx="8" cy="8" r="1.8"/></svg>
           </button>
           <button type="button" class="btn btn-xs btn-ghost" id="btnResetRepoPath" title="恢复默认工程目录" aria-label="恢复默认工程目录">
@@ -245,8 +247,8 @@
       <div class="eds-form-row">
         <label for="cfgBoardPath">板文件</label>
         <div style="display:flex;gap:var(--sp-1);align-items:center;">
-          <input id="cfgBoardPath" class="eds-path-masked" type="text" readonly placeholder="例如 board.eprj3 或相对工程目录的路径" title="默认遮罩保护，点击右侧眼睛图标查看明文" spellcheck="false" style="flex:1;" />
-          <button type="button" class="btn btn-xs btn-ghost" id="btnToggleBoardMask" aria-pressed="false" title="显示或隐藏板文件明文" aria-label="显示或隐藏板文件明文">
+          <input id="cfgBoardPath" type="text" readonly placeholder="例如 board.eprj3 或相对工程目录的路径" autocomplete="off" spellcheck="false" style="flex:1;min-width:0;" />
+          <button type="button" class="btn btn-xs btn-ghost" id="btnToggleBoardMask" aria-pressed="false" title="隐藏板文件" aria-label="隐藏板文件">
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.4-4 6.5-4 6.5 4 6.5 4-2.4 4-6.5 4-6.5-4-6.5-4z"/><circle cx="8" cy="8" r="1.8"/></svg>
           </button>
           <button type="button" class="btn btn-xs btn-ghost" id="btnResetBoardPath" title="恢复默认板文件" aria-label="恢复默认板文件">
@@ -264,19 +266,18 @@
       <div class="eds-form-row">
         <label for="bridgeUrl">求解器引擎端口</label>
         <div style="display:flex;gap:var(--sp-1);align-items:center;">
-          <input id="bridgeUrl" type="text" value="http://127.0.0.1:49620" placeholder="http://127.0.0.1:49620 或 http(s)://host:port" spellcheck="false" style="flex:1;" title="支持本机 127.0.0.1:49620 或远程 http(s)://host:port 求解器引擎地址" />
+          <input id="bridgeUrl" type="text" value="http://127.0.0.1:49620" placeholder="http://127.0.0.1:49620 或 http(s)://host:port" spellcheck="false" style="flex:1;" title="推荐使用 http://127.0.0.1:49620 （本机地址省略 http:// 或仅填端口时会自动补全）；远程支持 http(s)://host:port" />
           <button id="btnCheck" class="btn" type="button">检测服务</button>
         </div>
         <details class="eds-tech-details">
-          <summary>查看本机后台日志位置</summary>
+          <summary>查看后台日志位置</summary>
           <div class="eds-tech-details-body">
-            Windows 通过 wheel 启动后台服务时，将下方路径粘贴到资源管理器地址栏。自定义端口请替换 49620。
-            <code style="user-select:text;overflow-wrap:anywhere">%TEMP%\eprjphys-daemon-49620.log</code>
-            静默启动器未连接错误输出时，诊断日志位于 <code style="user-select:text;overflow-wrap:anywhere">%TEMP%\eprjphys-launcher.log</code>。
+            <span id="cfgDaemonLog" style="user-select:text;overflow-wrap:anywhere"></span>
+            <span id="cfgLauncherLog" hidden>Windows 静默启动器未连接错误输出时，诊断日志位于 <code style="user-select:text;overflow-wrap:anywhere">%TEMP%\eprjphys-launcher.log</code>。</span>
           </div>
         </details>
         <span id="cfgBridgeCheckStatus" class="eds-form-hint" role="status" aria-live="polite" style="display:none;"></span>
-        <span class="eds-form-hint">默认本机回环（数据不离机）；外部地址需二次确认，可在弹窗中勾选保存并记住。</span>
+        <span class="eds-form-hint">默认本机回环 <code>http://127.0.0.1:49620</code>（数据不离机，省略 <code>http://</code> 或仅填端口会自动补全）；本机启动命令：<code>eprjphys daemon start --host 127.0.0.1 --port 49620</code>。外部地址需二次确认，可在弹窗中勾选保存并记住。</span>
       </div>
       <div class="eds-form-row">
         <label for="cfgThemeMode">界面主题</label>

@@ -37,6 +37,7 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from eprjphys import __version__  # noqa: E402
 from eprjphys.core.ota_registry import OTA_SCHEMA_VERSION, validate_ota_pack  # noqa: E402
 from eprjphys.server.ota_catalogs import (  # noqa: E402
     OtaRemoteSyncClient,
@@ -88,7 +89,7 @@ def _build_baseline_pack(pack_id: str, revision: str, notes: str) -> dict[str, A
         "pack_id": pack_id,
         "revision": revision,
         "published_at": _utc_iso(),
-        "min_engine_version": "0.4.0",
+        "min_engine_version": __version__,
         "notes": notes,
         "domains": {},
     }

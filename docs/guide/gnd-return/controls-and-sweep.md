@@ -16,8 +16,8 @@
 | --- | --- | --- |
 | **扩展界面** | `左侧导航栏 → 地回流` | 快捷键：`Alt+6`（独立全宽工作台） |
 | **跨分割联动入口** | `物理（Alt+1）→ 地平面跨分割 → 查看回流` | 自动跳转至本工作台并定位对应铜层 |
-| **CLI 命令** | `eprjphys signal gndnoise <板文件>` | 命令行批处理执行 2.5D 地回流频域扫描 |
-| **MCP 工具** | `eprjphys_signal_gndnoise` | 适合 AI Agent 调用并支持 `board_ref` 复用 |
+| **CLI 命令** | `eprjphys signal ground-noise <板文件>` | 命令行批处理执行 2.5D 地回流频域扫描 |
+| **MCP 工具** | `eprjphys_signal_ground_noise` | 适合 AI Agent 调用并支持 `board_ref` 复用 |
 
 ## 操作步骤
 

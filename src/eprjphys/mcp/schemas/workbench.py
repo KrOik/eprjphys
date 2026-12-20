@@ -4,9 +4,9 @@ IMPORTANT CYTHON RULE: Do NOT use postponed annotations (__future__.annotations)
 so runtime type annotations remain concrete classes after Cython `.pyd` compilation.
 """
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from eprjphys.mcp.schemas.common import (
     McpOutputModel,
@@ -14,13 +14,27 @@ from eprjphys.mcp.schemas.common import (
     ResponseDetail,
     TargetRoutingMixin,
 )
+from eprjphys.mcp.schemas.gate_inputs import (
+    GateIntent,
+    HostDrc,
+    LayoutLimits,
+    Review,
+    RuleOverrides,
+)
+from eprjphys.mcp.schemas.routing_inputs import AnchorKind as AnchorNodeKind
+from eprjphys.mcp.schemas.routing_inputs import (
+    AnchorMatchScope,
+    AnchorOptions,
+    CornerStyle,
+    MeanderMode,
+    MeanderOptions,
+    SpanRole,
+    SpanSpecModel,
+)
+from eprjphys.mcp.schemas.routing_inputs import AnchorNodeModel as AnchorNodeSpec
+from eprjphys.mcp.schemas.routing_inputs import SpanConstraintModel as SpanConstraintSpec
 
 WorkbenchWorkspaceName = Literal["physics", "review", "signoff", "versions", "analytics"]
-MeanderMode = Literal["intra_pair_bump", "coupled_meander", "single_net"]
-CornerStyle = Literal["arc", "45deg"]
-AnchorNodeKind = Literal["portal", "junction", "via_pair"]
-SpanRole = Literal["trunk", "branch", "fanout"]
-AnchorMatchScope = Literal["path_cumulative", "per_span"]
 
 
 class WorkbenchPeersRequest(McpRequestModel):
@@ -28,7 +42,7 @@ class WorkbenchPeersRequest(McpRequestModel):
 
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Detail tier for structured tool output ('compact', 'standard', or 'full').",
+        description="Result detail.",
     )
 
 
@@ -60,7 +74,7 @@ class WorkbenchPanelActionResponse(McpOutputModel):
 
 
 class WorkbenchMirrorRequest(TargetRoutingMixin):
-    """Input schema for `eprjphys_workbench_mirror`."""
+    """Input schema for `eprjphys_workbench_sync`."""
 
     project_uuid: str | None = Field(
         default=None,
@@ -75,12 +89,12 @@ class WorkbenchMirrorRequest(TargetRoutingMixin):
     gateway_export: str | None = Field(
         default=None,
         min_length=1,
-        description="Absolute path to a local single-PCB `.epro2` export when offline.",
+        description="Absolute single-PCB .epro2 path for local bridge import.",
     )
 
 
 class WorkbenchDirectoryResponse(McpOutputModel):
-    """Structured output for `eprjphys_workbench_mirror` and `eprjphys_workbench_directory`."""
+    """Structured output for `eprjphys_workbench_sync` and `eprjphys_workbench_workspace`."""
 
     ok: bool = True
     board_token: str | None = None
@@ -98,7 +112,7 @@ class WorkbenchSavedBoardRequest(McpRequestModel):
     """Resolve the synchronized board by short handle, vault token, or project/document."""
 
     board_ref: str | None = Field(
-        default=None, min_length=1, description="Short board handle returned by workbench_mirror."
+        default=None, min_length=1, description="Snapshot handle from eprjphys_workbench_sync."
     )
 
     board_token: str | None = Field(
@@ -118,12 +132,12 @@ class WorkbenchSavedBoardRequest(McpRequestModel):
     )
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Detail tier for structured tool output ('compact', 'standard', or 'full').",
+        description="Result detail.",
     )
 
 
 class WorkbenchActivityRequest(WorkbenchSavedBoardRequest):
-    """Input schema for `eprjphys_workbench_activity`."""
+    """Input schema for `eprjphys_workbench_history`."""
 
     cursor: str | None = Field(
         default=None,
@@ -143,7 +157,7 @@ class WorkbenchActivityRequest(WorkbenchSavedBoardRequest):
 
 
 class WorkbenchActivityResponse(McpOutputModel):
-    """Structured output for `eprjphys_workbench_activity`."""
+    """Structured output for `eprjphys_workbench_history`."""
 
     ok: bool = True
     board_token: str | None = None
@@ -189,7 +203,7 @@ class WorkbenchFocusRequest(TargetRoutingMixin):
 
 
 class WorkbenchThresholdsRequest(TargetRoutingMixin):
-    """Input schema for `eprjphys_workbench_thresholds`."""
+    """Input schema for `eprjphys_workbench_rules`."""
 
     repo_root: str | None = Field(
         default=None,
@@ -204,7 +218,7 @@ class WorkbenchThresholdsRequest(TargetRoutingMixin):
 
 
 class WorkbenchThresholdsResponse(McpOutputModel):
-    """Structured output for `eprjphys_workbench_thresholds`."""
+    """Structured output for `eprjphys_workbench_rules`."""
 
     ok: bool = True
     source: str | None = None
@@ -213,7 +227,33 @@ class WorkbenchThresholdsResponse(McpOutputModel):
 
 
 class WorkbenchSavepointRequest(McpRequestModel):
-    """Input schema for `eprjphys_workbench_savepoint`."""
+    """Input schema for `eprjphys_workbench_transaction`."""
+
+    action: Literal["commit", "revert", "verify", "sync"] = Field(
+        "commit",
+        description="Commit and gate, revert to ref, rerun HEAD gates or resume editor sync.",
+    )
+    ref: str | None = Field(None, min_length=1, description="Target revision for revert only.")
+
+    @model_validator(mode="after")
+    def check_transaction(self):
+        if (self.action == "revert") != bool(self.ref):
+            raise ValueError("Specify ref only for revert")
+        if self.action == "commit" and not (self.message or "").strip():
+            raise ValueError("Commit requires a message")
+        if self.action != "commit" and any(
+            (
+                self.refresh,
+                self.intent,
+                self.intent_path,
+                self.rule_overrides,
+                self.layout_limits,
+                self.host_drc,
+                self.review,
+            )
+        ):
+            raise ValueError("Only commit accepts new CI inputs")
+        return self
 
     board_path: str | None = Field(
         default=None,
@@ -223,7 +263,7 @@ class WorkbenchSavepointRequest(McpRequestModel):
     board_ref: str | None = Field(
         default=None,
         min_length=1,
-        description="Cached board handle (`c_*`) minted by `eprjphys_workbench_mirror`.",
+        description="Cached board handle (`c_*`) minted by `eprjphys_workbench_sync`.",
     )
     board_token: str | None = Field(
         default=None,
@@ -241,9 +281,10 @@ class WorkbenchSavepointRequest(McpRequestModel):
         min_length=1,
         description="Expected current HEAD commit ID, or 'unborn' before the first commit.",
     )
-    message: str = Field(
+    message: str | None = Field(
+        None,
         min_length=1,
-        description="Commit message summarizing the saved PCB layout change.",
+        description="Required for commit. Message summarizing the saved PCB layout change.",
     )
     target: str = Field(
         default="pr-fast",
@@ -259,34 +300,39 @@ class WorkbenchSavepointRequest(McpRequestModel):
         default=False,
         description="Force re-running CI gates even if identical commit+settings evidence exists.",
     )
-    intent: dict[str, Any] | None = Field(
+    intent: GateIntent | None = Field(
         default=None,
-        description="Optional inline power-intent mapping override.",
+        description="Inline rail and device settings. Omit when using intent_path.",
     )
-    rule_overrides: dict[str, Any] | None = Field(
+    intent_path: str | None = Field(
+        None,
+        min_length=1,
+        description="Full power intent YAML file, including advanced models.",
+    )
+    rule_overrides: RuleOverrides | None = Field(
         default=None,
         description="Optional CI rule threshold overrides.",
     )
-    layout_limits: dict[str, Any] | None = Field(
+    layout_limits: LayoutLimits | None = Field(
         default=None,
         description="Optional PCB layout limit overrides.",
     )
-    host_drc: dict[str, Any] | None = Field(
+    host_drc: HostDrc | None = Field(
         default=None,
-        description="Optional native JLC EDA DRC payload from `eprjphys_workbench_native`.",
+        description="Optional native JLC EDA DRC payload from `eprjphys_workbench_drc`.",
     )
-    review: dict[str, Any] | None = Field(
+    review: Review | None = Field(
         default=None,
         description="Optional design review assertions payload.",
     )
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Detail tier for structured tool output ('compact', 'standard', or 'full').",
+        description="Result detail.",
     )
 
 
 class WorkbenchSavepointResponse(McpOutputModel):
-    """Structured output for `eprjphys_workbench_savepoint`."""
+    """Structured output for `eprjphys_workbench_transaction`."""
 
     release_review: dict[str, Any] | None = Field(
         default=None, description="Check automated release evidence gaps separately from CI passed."
@@ -304,131 +350,37 @@ class WorkbenchSavepointResponse(McpOutputModel):
     board_ref: str | None = None
 
 
-class AnchorNodeSpec(McpRequestModel):
-    """Anchor waypoint node for constrained anchor-span routing."""
-
-    node_id: str = Field(min_length=1)
-    x_mm: float
-    y_mm: float
-    layer: str = Field(min_length=1)
-    kind: AnchorNodeKind | None = None
-    heading_deg: float | None = None
-    via_to_layer: str | None = Field(default=None, min_length=1)
-
-
-class SpanConstraintSpec(McpRequestModel):
-    """Per-span impedance and geometry constraints."""
-
-    target_impedance_ohm: float | None = Field(default=None, gt=0.0)
-    width_mm: float | None = Field(
-        default=None, gt=0.0, description="Fixed width. Omit for automatic search."
+class LiveRouteRequest(TargetRoutingMixin):
+    board_token: str | None = Field(
+        None, min_length=1, description="Expected live PCB token. Reject edits after a new sync."
     )
-    gap_mm: float | None = Field(
-        default=None, gt=0.0, description="Fixed P/N edge spacing. Omit for automatic search."
+    board_path: str | None = Field(
+        None, min_length=1, description="Saved PCB used for planning the live edit."
     )
-    coplanar_gap_mm: float | None = Field(
-        default=None, gt=0.0, description="Assumed lateral ground spacing for CPWG estimation only."
+    board_ref: str | None = Field(
+        None, min_length=1, description="Cached planning snapshot from eprjphys_workbench_sync."
     )
-    clearance_mm: float | None = Field(default=None, gt=0.0)
-    corner_style: CornerStyle | None = None
-    tune_allowed: bool | None = None
-    lock: bool | None = None
-    profile: str | None = Field(default=None, min_length=1)
-
-
-class SpanSpecModel(McpRequestModel):
-    """Constrained trunk/branch/fanout span specification between endpoints/anchors."""
-
-    span_id: str = Field(min_length=1)
-    role: SpanRole | None = None
-    start_endpoint: str = Field(
-        min_length=1,
-        description="Anchor ID, REF, or pair REF.P,REF.N (e.g. USBC1.B6,USBC1.B7).",
+    patch_refs: list[Annotated[str, Field(min_length=1)]] | None = Field(
+        None, min_length=1, description="Ordered patch handles from the matching preview."
     )
-    end_endpoint: str = Field(
-        min_length=1, description="Anchor ID, component REF, or explicit pair REF.P,REF.N."
+    sync_rules: bool | None = Field(
+        None, strict=True, description="Sync routing rules on the first attempt (default true)."
     )
-    via_anchors: list[str] | None = None
-    pair: str | None = Field(default=None, min_length=1)
-    nets: list[str] | None = None
-    constraints: SpanConstraintSpec | None = None
-
-
-class WorkbenchEqualizeRequest(TargetRoutingMixin):
-    """Input schema for `eprjphys_workbench_equalize`."""
-
-    board_path: str | None = Field(default=None, min_length=1)
-    board_ref: str | None = Field(default=None, min_length=1)
-    project_uuid: str | None = Field(default=None, min_length=1)
-    pair: str | None = Field(default=None, min_length=1)
-    nets: list[str] | None = None
-    mode: MeanderMode | None = None
-    style: CornerStyle | None = None
-    spacing_ratio: float = Field(default=3.5, gt=0.0)
-    spacing_mm: float | None = Field(default=None, gt=0.0)
-    min_amplitude_mm: float = Field(default=0.127, gt=0.0)
-    max_amplitude_mm: float | None = Field(default=None, gt=0.0)
-    preferred_amplitude_mm: float | None = Field(default=None, gt=0.0)
-    arc_angle_deg: float | None = Field(default=None, gt=0.0, lt=360.0)
-    arc_segments: int | None = Field(default=None, ge=2, le=64)
-    target_skew_ps: float | None = Field(default=None, ge=0.0)
-    target_delta_mm: float | None = Field(default=None, ge=0.0)
-    acceptable_tolerance_mm: float = Field(default=0.254, ge=0.0)
-    preferred_region_mm: list[float] | None = Field(default=None, min_length=4, max_length=4)
-    max_edits_per_net: int = Field(default=1, ge=1)
-    relocate_gnd_vias: bool = Field(default=True)
-    allow_via_between_pads: bool = Field(default=True)
-    avoid_nodes_mm: list[list[float]] | None = None
-    waive_esd_unrouted: bool = Field(default=True)
-    include_esd_crystal_fixes: bool = Field(default=False)
-    patch_refs: list[str] | None = None
-    sync_rules: bool | None = None
-    max_retries: int | None = Field(default=None, ge=0, le=3)
-
-
-class WorkbenchOrchestrateRequest(TargetRoutingMixin):
-    """Input schema for `eprjphys_workbench_orchestrate`."""
-
-    board_path: str | None = Field(default=None, min_length=1)
-    board_ref: str | None = Field(default=None, min_length=1)
-    project_uuid: str | None = Field(default=None, min_length=1)
-    search_budget: int = Field(
-        default=8,
-        ge=1,
-        le=24,
-        description="Maximum internal candidate previews per plan. Do not loop externally.",
+    max_retries: int | None = Field(
+        None, ge=0, le=3, description="Retries after routing conflicts (default one)."
     )
-    impedance_tolerance_pct: float = Field(
-        default=10.0,
-        gt=0,
-        lt=100,
-        description="Maximum differential impedance deviation from target, percent.",
-    )
-    anchors: list[AnchorNodeSpec] | None = None
-    spans: list[SpanSpecModel] | None = None
-    pair: str | None = Field(default=None, min_length=1)
-    nets: list[str] | None = None
-    match_scope: AnchorMatchScope | None = None
-    style: CornerStyle | None = None
-    spacing_ratio: float = Field(default=3.5, gt=0.0)
-    min_amplitude_mm: float = Field(default=0.127, gt=0.0)
-    acceptable_tolerance_mm: float = Field(default=0.254, ge=0.0)
-    relocate_gnd_vias: bool = Field(default=True)
-    allow_via_between_pads: bool = Field(default=True)
-    avoid_nodes_mm: list[list[float]] | None = None
-    waive_esd_unrouted: bool = Field(default=True)
-    include_esd_crystal_fixes: bool = Field(default=False)
-    dsn_input_path: str | None = Field(default=None, min_length=1)
-    dsn_output_path: str | None = Field(default=None, min_length=1)
-    ses_input_path: str | None = Field(default=None, min_length=1)
-    run_freerouting: bool = Field(default=False)
-    patch_refs: list[str] | None = None
-    sync_rules: bool | None = None
-    max_retries: int | None = Field(default=None, ge=0, le=3)
+
+
+class WorkbenchEqualizeRequest(LiveRouteRequest, MeanderOptions):
+    """Apply meanders to the selected live PCB."""
+
+
+class WorkbenchOrchestrateRequest(LiveRouteRequest, AnchorOptions):
+    """Apply constrained routes to the selected live PCB."""
 
 
 class WorkbenchApplyPatchesResponse(McpOutputModel):
-    """Structured output for `eprjphys_workbench_equalize` and `eprjphys_workbench_orchestrate`."""
+    """Result of a live routing or length-matching transaction."""
 
     ok: bool = True
     attempts: int | None = None

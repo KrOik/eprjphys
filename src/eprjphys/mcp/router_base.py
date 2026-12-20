@@ -5,8 +5,8 @@ or any `routers/*.py` module so runtime type annotations stay concrete classes a
 Cython `.pyd` compilation.
 """
 
-import copy
 import inspect
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -22,14 +22,20 @@ from eprjphys.mcp.context import (
     SchedulerLane,
     ToolExecutionMeta,
 )
-from eprjphys.mcp.middleware import ToolCallContext, execute_tool_pipeline
-from eprjphys.mcp.schemas.common import build_tool_input_schema, build_tool_output_schema
+from eprjphys.mcp.middleware import McpToolError, ToolCallContext, execute_tool_pipeline
+from eprjphys.mcp.schemas.common import (
+    BoardSourceMixin,
+    build_tool_input_schema,
+    build_tool_output_schema,
+    catalog_input_schema,
+)
+from eprjphys.naming import MCP_COMMANDS, PREFIX, mcp_name
 
-TOOL_NAME_PREFIX: str = "eprjphys"
+TOOL_NAME_PREFIX: str = PREFIX
 
 PCB_PROBES_TOOL_NAMES: frozenset[str] = frozenset(
     {
-        "eprjphys_board_neighborhood",
+        "eprjphys_board_inspect",
         "eprjphys_board_pinout",
         "eprjphys_power_resistance",
     }
@@ -66,22 +72,49 @@ class RegisteredTool:
     response_model: type[BaseModel] | None
     input_schema: dict[str, Any]
     output_schema: dict[str, Any] | None
+    catalog_schema: dict[str, Any]
     title: str | None = None
     is_async: bool = False
     handler_arity: int = 1
     handler_has_varargs: bool = False
 
-    def to_mcp_tool(self) -> types.Tool:
-        """Build a fresh `mcp.types.Tool` wire descriptor."""
+    def public_input_schema(
+        self, profile: str = STANDARD_PROFILE, *, documented: bool = True
+    ) -> dict[str, Any]:
+        schema = self.input_schema if documented else self.catalog_schema
+        if profile == PCB_PROBES_PROFILE:
+            fields = schema.get("properties", {})
+            blocked = {"out_path", "target_client_id", "target_document_uuid"}
+            if blocked.intersection(fields):
+                return {
+                    **schema,
+                    "properties": {k: v for k, v in fields.items() if k not in blocked},
+                }
+        return schema
+
+    def to_mcp_tool(
+        self, profile: str = STANDARD_PROFILE, *, documented: bool = False
+    ) -> types.Tool:
+        """Publish precomputed schemas. Session filters never edit the registration."""
+        annotations = self.meta.annotations
+        if profile == PCB_PROBES_PROFILE and self.name == "eprjphys_board_pinout":
+            # File export is disabled in this profile, including for a forged call.
+            annotations = ToolAnnotations(
+                readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+            )
+        routing: dict[str, Any] | None = None
+        if self.meta.requires_live_eda:
+            routing = {"eprjphys/requiresLiveEda": True}
+            if self.meta.offline_if_present:
+                routing["eprjphys/offlineIfPresent"] = list(self.meta.offline_if_present)
         return types.Tool(
             name=self.name,
             title=self.title,
             description=self.description,
-            inputSchema=copy.deepcopy(self.input_schema),
-            outputSchema=copy.deepcopy(self.output_schema)
-            if self.output_schema is not None
-            else None,
-            annotations=self.meta.annotations,
+            inputSchema=self.public_input_schema(profile, documented=documented),
+            outputSchema=self.output_schema,
+            annotations=annotations,
+            _meta=routing,
         )
 
     def prepare_invocation(
@@ -94,6 +127,17 @@ class RegisteredTool:
         first_arg: Any
         if self.request_model is not None:
             first_arg = self.request_model.model_validate(dict(raw_arguments))
+            if isinstance(first_arg, BoardSourceMixin) and first_arg.missing_source:
+                fields = first_arg.source_fields()
+                raise McpToolError(
+                    "Missing board input. Supply one of " + ", ".join(fields) + ".",
+                    error_code="INVALID_ARGUMENT",
+                    recovery_hints=[
+                        'Pass a saved PCB, e.g. {"board_path": "demo.epro2"}.',
+                        "Reuse a c_* board_ref from a prior PCB query or board_token from sync.",
+                    ],
+                    details={"source_fields": list(fields)},
+                )
         else:
             first_arg = dict(raw_arguments)
 
@@ -135,7 +179,7 @@ class DomainRouter:
     router = DomainRouter(domain="board", default_toolset="board")
 
     @router.tool(
-        "sanity",
+        "validate",
         description="Parse and validate board structure and stackup.",
         request_model=BoardSanityRequest,
         response_model=BoardSanityResponse,
@@ -149,7 +193,7 @@ class DomainRouter:
 
     def __init__(self, domain: str, default_toolset: str | None = None) -> None:
         clean_domain = (domain or "").strip().lower()
-        if not clean_domain or not clean_domain.replace("_", "").isalnum():
+        if not re.fullmatch(r"[a-z][a-z0-9]*", clean_domain):
             raise ValueError(f"Invalid router domain {domain!r}.")
         self.domain: str = clean_domain
         self.default_toolset: str = (default_toolset or clean_domain).strip().lower()
@@ -163,18 +207,16 @@ class DomainRouter:
         token = (action_or_name or "").strip()
         if not token:
             raise ValueError("Tool action or canonical name must not be empty.")
-        prefix = f"{TOOL_NAME_PREFIX}_"
-        if token.startswith(prefix):
-            full_name = token
-            domain_prefix = f"{TOOL_NAME_PREFIX}_{self.domain}_"
-            action = (
-                full_name[len(domain_prefix) :]
-                if full_name.startswith(domain_prefix)
-                else full_name[len(prefix) :]
-            )
-            return full_name, action
-        clean_action = token.lower()
-        return f"{TOOL_NAME_PREFIX}_{self.domain}_{clean_action}", clean_action
+        prefix = f"{TOOL_NAME_PREFIX}_{self.domain}_"
+        if token.startswith(f"{TOOL_NAME_PREFIX}_") and not token.startswith(prefix):
+            raise ValueError(f"Tool {token!r} belongs to a different domain than {self.domain!r}.")
+        action = token.removeprefix(prefix).replace("-", "_")
+        if not re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", action):
+            raise ValueError(f"Invalid tool action {action!r}.")
+        full_name = mcp_name(self.domain, action)
+        if len(full_name) > 64:
+            raise ValueError(f"Tool name exceeds 64 characters: {full_name}.")
+        return full_name, action
 
     def add_tool(
         self,
@@ -191,6 +233,7 @@ class DomainRouter:
         lane: SchedulerLane = "normal",
         timeout_s: float = 180.0,
         requires_live_eda: bool = False,
+        offline_if_present: str | tuple[str, ...] = (),
         unsafe: bool | None = None,
         annotations: ToolAnnotations | None = None,
         read_only: bool | None = None,
@@ -221,7 +264,6 @@ class DomainRouter:
             eff_destructive = destructive if destructive is not None else bool(resolved_unsafe)
             eff_idempotent = idempotent if idempotent is not None else bool(eff_read_only)
             resolved_annotations = ToolAnnotations(
-                title=title,
                 readOnlyHint=eff_read_only,
                 destructiveHint=eff_destructive,
                 idempotentHint=eff_idempotent,
@@ -240,30 +282,48 @@ class DomainRouter:
         if timeout_s <= 0:
             raise ValueError(f"timeout_s must be > 0 for tool {full_name}")
 
+        offline_fields = (
+            (offline_if_present,) if isinstance(offline_if_present, str) else offline_if_present
+        )
+        if offline_fields and not requires_live_eda:
+            raise ValueError(f"{full_name}: offline sources require a live-data policy")
+        if resolved_annotations.read_only_hint and resolved_annotations.destructive_hint:
+            raise ValueError(f"{full_name}: destructive tools cannot be read-only")
         meta = ToolExecutionMeta(
             toolset=resolved_toolset,
             lane=lane,
             timeout_s=float(timeout_s),
             requires_live_eda=bool(requires_live_eda),
+            offline_if_present=offline_fields,
             unsafe=resolved_unsafe,
             annotations=resolved_annotations,
             profiles=resolved_profiles,
         )
 
-        resolved_desc = (description or inspect.getdoc(handler) or full_name).strip()
+        command = MCP_COMMANDS.get(full_name)
+        resolved_desc = (
+            description
+            or (command.summary if command else None)
+            or inspect.getdoc(handler)
+            or full_name
+        ).strip()
         resolved_input_schema = (
-            copy.deepcopy(dict(input_schema))
+            dict(input_schema)
             if input_schema is not None
             else build_tool_input_schema(request_model)
         )
         resolved_output_schema = (
-            copy.deepcopy(dict(output_schema))
+            dict(output_schema)
             if output_schema is not None
             else build_tool_output_schema(
                 response_model,
                 allow_artifact_spill=allow_artifact_spill_in_schema,
             )
         )
+
+        for key in offline_fields:
+            if key not in resolved_input_schema.get("properties", {}):
+                raise ValueError(f"{full_name}: unknown offline selector {key!r}")
 
         arity, has_varargs = _count_positional_params(handler)
         is_async = inspect.iscoroutinefunction(handler)
@@ -279,6 +339,7 @@ class DomainRouter:
             request_model=request_model,
             response_model=response_model,
             input_schema=resolved_input_schema,
+            catalog_schema=catalog_input_schema(resolved_input_schema),
             output_schema=resolved_output_schema,
             is_async=is_async,
             handler_arity=arity,
@@ -301,6 +362,7 @@ class DomainRouter:
         lane: SchedulerLane = "normal",
         timeout_s: float = 180.0,
         requires_live_eda: bool = False,
+        offline_if_present: str | tuple[str, ...] = (),
         unsafe: bool | None = None,
         annotations: ToolAnnotations | None = None,
         read_only: bool | None = None,
@@ -326,6 +388,7 @@ class DomainRouter:
                 lane=lane,
                 timeout_s=timeout_s,
                 requires_live_eda=requires_live_eda,
+                offline_if_present=offline_if_present,
                 unsafe=unsafe,
                 annotations=annotations,
                 read_only=read_only,

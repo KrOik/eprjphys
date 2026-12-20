@@ -7,10 +7,9 @@ after Cython `.pyd` compilation.
 
 import base64
 import binascii
-import copy
 import json
 from collections.abc import Sequence
-from typing import Any, Literal, TypeVar
+from typing import Any, ClassVar, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -24,6 +23,7 @@ class McpRequestModel(BaseModel):
 
     model_config = ConfigDict(
         extra="forbid",
+        allow_inf_nan=False,
         populate_by_name=True,
         str_strip_whitespace=False,
     )
@@ -42,48 +42,97 @@ class EmptyToolRequest(McpRequestModel):
     """Input model for parameterless MCP tools."""
 
 
-class TargetRoutingMixin(McpRequestModel):
+class ResultDetailMixin(McpRequestModel):
+    """Selectable projection of a structured result."""
+
+    response_detail: ResponseDetail = Field(default="compact", description="Result detail.")
+
+
+class TargetRoutingMixin(ResultDetailMixin):
     """Standard session routing and detail-level fields shared by domain request models."""
 
     target_client_id: str | None = Field(
         default=None,
-        description=(
-            "Explicit JLC EDA client_id to route live commands to when multiple editor tabs "
-            "are connected."
-        ),
+        description="Target EDA tab client ID.",
     )
     target_document_uuid: str | None = Field(
         default=None,
-        description=(
-            "Explicit PCB document_uuid expected on the selected JLC EDA panel to prevent "
-            "cross-tab routing mistakes."
-        ),
-    )
-    response_detail: ResponseDetail = Field(
-        default="compact",
-        description="Detail tier for structured tool output ('compact', 'standard', or 'full').",
+        description="Expected PCB document UUID on that tab.",
     )
 
 
-class BoardSourceMixin(TargetRoutingMixin):
+class BoardSourceMixin(ResultDetailMixin):
     """Common board input selector fields (`board_path`, `board_ref`, `board_token`)."""
+
+    # None means a board is optional. Other tools can name additional valid sources.
+    board_source_alternatives: ClassVar[tuple[str, ...] | None] = ()
+
+    @classmethod
+    def source_fields(cls) -> tuple[str, ...]:
+        if cls.board_source_alternatives is None:
+            return ()
+        return ("board_path", "board_ref", "board_token", *cls.board_source_alternatives)
+
+    # A property stays a descriptor after Cython compilation. A plain cyfunction
+    # would be interpreted by Pydantic as an unannotated model field.
+    @property
+    def missing_source(self) -> bool:
+        """Check at the MCP boundary, after client argument normalization."""
+        fields = self.source_fields()
+        for key in fields:
+            value = getattr(self, key)
+            if isinstance(value, str):
+                value = value.strip()
+            if value:
+                return False
+        return bool(fields)
+
+    @classmethod
+    def describe_sources(cls, schema: dict[str, Any]) -> None:
+        fields = cls.source_fields()
+        if not fields:
+            return
+        # Keep a plain object root for clients that reject top-level unions. A
+        # matching path plus a handle is legal and checked by the board resolver.
+        props = schema["properties"]
+        empty = {}
+        labels = []
+        for key in fields:
+            kind = props[key]["type"]
+            if isinstance(kind, list):
+                kind = next(t for t in kind if t != "null")
+            labels.append(key + "=true" if kind == "boolean" else key)
+            empty[key] = {
+                "string": {"pattern": r"^\s*$"},
+                "boolean": {"const": False},
+                "number": {"type": "null"},
+                "array": {"maxItems": 0},
+            }[kind]
+        schema["if"] = {"properties": empty}
+        schema["then"] = False
+        props["board_path"]["description"] += " Supply one of " + ", ".join(labels) + "."
 
     board_path: str | None = Field(
         default=None,
-        description="Filesystem path to a saved .eprj3, .epro2, directory, or .kicad_pcb project.",
+        description="Saved PCB file or project directory.",
     )
     board_ref: str | None = Field(
         default=None,
-        description="Cached read-only board snapshot handle (c_*) from a prior query.",
+        description="Unchanged PCB snapshot handle (c_*).",
     )
     board_token: str | None = Field(
         default=None,
-        description="Vault board token synchronized from a connected JLC EDA workspace.",
+        description="Board token from workspace sync.",
     )
+
+
+class IndexedBoardSourceMixin(BoardSourceMixin):
+    """Offer a project index only when the handler selects and honors a document."""
+
     pcb_index: int | None = Field(
         default=None,
         ge=1,
-        description="1-based PCB document index when a project contains multiple PCBs.",
+        description="PCB index in a multi-board project (1-based).",
     )
 
 
@@ -111,6 +160,8 @@ class ArtifactSpillEnvelope(McpOutputModel):
     artifact_id: str
     resource_uri: str
     artifact_uri: str
+    first_chunk_uri: str | None = None
+    board_ref: str | None = None
     full_char_count: int
     budget_char_limit: int
     top_level_keys: list[str] = Field(default_factory=list)
@@ -187,13 +238,72 @@ def paginate_sequence(
     return page_items, next_cursor
 
 
-def build_tool_input_schema(model_cls: type[BaseModel] | None) -> dict[str, Any]:
-    """Generate an MCP-compliant JSON Schema (`type: 'object'`) for a request `BaseModel`."""
-    if model_cls is None:
-        return {"type": "object", "properties": {}, "additionalProperties": True}
-    schema = copy.deepcopy(model_cls.model_json_schema(by_alias=True))
+def _compact_schema(node: dict[str, Any], *, output: bool = False) -> None:
+    """Compact a freshly generated schema without touching data or property names.
+
+    Traverse schema keywords only. A field named "title", a default JSON value, and a
+    recursive $ref are data, not children to rewrite or inline.
+    """
+    node.pop("title", None)
+    if output or node.get("default") is None:
+        node.pop("default", None)
+    if node.get("additionalProperties") is True:
+        # Open objects are the JSON Schema default.
+        del node["additionalProperties"]
+    for keyword in ("properties", "$defs", "patternProperties", "dependentSchemas"):
+        for child in node.get(keyword, {}).values():
+            if isinstance(child, dict):
+                _compact_schema(child, output=output)
+    for keyword in ("additionalProperties", "items", "contains", "not", "if", "then", "else"):
+        child = node.get(keyword)
+        if isinstance(child, dict):
+            _compact_schema(child, output=output)
+    for keyword in ("prefixItems", "allOf", "anyOf", "oneOf"):
+        for child in node.get(keyword, ()):
+            if isinstance(child, dict):
+                _compact_schema(child, output=output)
+
+    # Type-specific constraints (minimum, items, pattern, ...) do not apply to null.
+    # Leave references, composites and non-nullable unions intact.
+    variants = node.get("anyOf")
+    if not isinstance(variants, list) or len(variants) != 2 or {"type": "null"} not in variants:
+        return
+    value = variants[0] if variants[1] == {"type": "null"} else variants[1]
+    if not isinstance(value, dict) or not isinstance(value.get("type"), str):
+        return
+    if value.keys() & {"$ref", "anyOf", "oneOf", "allOf", "not", "if", "const"}:
+        return
+    if value.keys() & node.keys():
+        return
+    del node["anyOf"]
+    node.update(value)
+    node["type"] = [value["type"], "null"]
+    if "enum" in value:
+        node["enum"] = [*value["enum"], None]
+
+
+def _wire_schema(model_cls: type[BaseModel], *, output: bool) -> dict[str, Any]:
+    # Pydantic generates a fresh graph. Do this once at registration, never per list call.
+    schema = model_cls.model_json_schema(by_alias=True)
+    schema.pop("description", None)  # The tool already describes its operation.
     schema.setdefault("type", "object")
     schema.setdefault("properties", {})
+    _compact_schema(schema, output=output)
+    return schema
+
+
+def build_tool_input_schema(model_cls: type[BaseModel] | None) -> dict[str, Any]:
+    """Expose the validation constraints, defaults and per-argument help."""
+    if model_cls is None:
+        return {"type": "object", "properties": {}}
+    schema = _wire_schema(model_cls, output=False)
+    if issubclass(model_cls, BoardSourceMixin):
+        model_cls.describe_sources(schema)
+    return schema
+
+
+def catalog_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Share the compact graph, including units and nested field documentation."""
     return schema
 
 
@@ -202,42 +312,47 @@ def build_tool_output_schema(
     *,
     allow_artifact_spill: bool = True,
 ) -> dict[str, Any] | None:
-    """Generate an MCP-compliant `outputSchema` (`type: 'object'`) for a response `BaseModel`.
+    """Keep typed inline results and avoid repeating a full spill model on every tool.
 
-    When `allow_artifact_spill` is True, wraps the concrete response schema in an
-    `anyOf` union with `ArtifactSpillEnvelope` (hoisting `$defs` to root) so
-    `mcp.ClientSession(validate_tool_results=True)` validates both inline results
-    and `>24 KB` artifact-spilled summaries seamlessly.
+    Open response models with optional fields already accept artifact summaries. For
+    strict models, switch only on the reserved spill marker. The middleware validates
+    the complete envelope before sending it, including fields private to the store.
     """
     if model_cls is None:
         return None
-
-    primary = copy.deepcopy(model_cls.model_json_schema(by_alias=True))
-    primary.setdefault("type", "object")
+    schema = _wire_schema(model_cls, output=True)
     if not allow_artifact_spill:
-        return primary
+        return schema
 
-    spill = copy.deepcopy(ArtifactSpillEnvelope.model_json_schema(by_alias=True))
-    spill.setdefault("type", "object")
+    overlap = schema["properties"].keys() & ArtifactSpillEnvelope.model_fields.keys()
+    if (
+        not schema.get("required")
+        and "additionalProperties" not in schema
+        and overlap <= {"ok", "resource_uri", "board_ref"}
+        and schema.keys() <= {"properties", "type", "$defs"}
+    ):
+        return schema
 
-    merged_defs: dict[str, Any] = {}
-    for branch in (primary, spill):
-        defs = branch.pop("$defs", None)
-        if isinstance(defs, dict):
-            merged_defs.update(defs)
-
-    union_schema: dict[str, Any] = {
+    defs = schema.pop("$defs", None)
+    result: dict[str, Any] = {
         "type": "object",
-        "anyOf": [primary, spill],
+        "if": {"required": ["truncated"], "properties": {"truncated": {"const": True}}},
+        "then": {
+            "required": ["artifact_id", "resource_uri"],
+            "properties": {"artifact_id": {"type": "string"}, "resource_uri": {"type": "string"}},
+        },
+        "else": schema,
     }
-    if merged_defs:
-        union_schema["$defs"] = merged_defs
-    return union_schema
+    if defs:
+        result["$defs"] = defs
+    return result
 
 
 __all__ = [
     "ArtifactSpillEnvelope",
     "BoardSourceMixin",
+    "IndexedBoardSourceMixin",
+    "ResultDetailMixin",
     "CursorPageRequest",
     "EmptyToolRequest",
     "McpOutputModel",
@@ -247,6 +362,7 @@ __all__ = [
     "ToolErrorEnvelope",
     "build_tool_input_schema",
     "build_tool_output_schema",
+    "catalog_input_schema",
     "decode_offset_cursor",
     "encode_offset_cursor",
     "paginate_sequence",

@@ -431,6 +431,11 @@
     handleUnexpectedRuntimeError(ev && ev.reason);
   });
 
+  function engineVersionMismatch(version) {
+    const base = (value) => String(value || '').trim().replace(/^v/, '').replace(/-dev$/, '');
+    return Boolean(version && base(version) !== base(EXT_EFFECTIVE_VERSION));
+  }
+
   function renderBuildTrustUi() {
     const extVerified = Boolean(EXT_IS_VERIFIED_RELEASE);
     const engTrust = state.engineBuildTrust && typeof state.engineBuildTrust === 'object'
@@ -440,38 +445,44 @@
     const engVerified = Boolean(
       engTrust && engTrust.verified === true && engTrust.is_dev === false
     );
-    const overallVerified = engConnected ? (extVerified && engVerified) : extVerified;
-    const isDev = !overallVerified;
-
-    const extVer = EXT_EFFECTIVE_VERSION;
-    const engVerRaw = state.engineVersion || '';
-    const engVer = engConnected
-      ? (engVerified
-          ? engVerRaw
-          : (engVerRaw.indexOf('-dev') >= 0 ? engVerRaw : engVerRaw + '-dev'))
-      : '';
-
+    const verified = engConnected && extVerified && engVerified;
+    const mismatch = engConnected && engineVersionMismatch(state.engineVersion);
     const statusPill = $('buildChannelPill');
     if (statusPill) {
-      // Never display internal dev/version badges in the user-facing status bar
       statusPill.style.display = 'none';
       statusPill.textContent = '';
     }
-
     const badge = $('cfgBuildChannelBadge');
     if (badge) {
-      badge.className = 'pill ok';
-      badge.textContent = isDev ? '本地运行' : '已验证';
+      badge.className = 'pill ' + (!engConnected || mismatch ? 'warn' : 'ok');
+      badge.textContent = !state.connected ? '未连接' : !engConnected ? '版本未知' :
+        mismatch ? '版本不匹配' : verified ? '已验证' : '已连接';
     }
-
     const verEl = $('cfgBuildVersionText');
     if (verEl) {
-      verEl.textContent = engConnected ? '本地引擎已连接' : '本地引擎未连接';
+      verEl.textContent = '扩展 ' + EXT_EFFECTIVE_VERSION + ' · 引擎 ' +
+        (engConnected ? state.engineVersion : state.connected ? '版本未知' : '未连接');
     }
-
     const detailEl = $('cfgBuildTrustDetail');
     if (detailEl) {
-      detailEl.textContent = engConnected ? '本地求解引擎运行正常。' : '等待连接本地求解引擎。';
+      detailEl.textContent = !state.connected ? '等待连接求解引擎。' :
+        !engConnected ? '引擎未报告版本，无法检查兼容性。' :
+        mismatch ? '扩展与引擎版本不匹配，建议安装配套版本。' :
+        verified ? '扩展与引擎版本一致，构建已验证。' : '扩展与引擎版本一致，构建未验证。';
+    }
+    const ota = otaController?.getStatus();
+    const otaEl = $('cfgTaskOtaStatus');
+    if (otaEl) {
+      const moduleLabel = ota?.revision ? '任务模块 ' + ota.revision.slice(0, 12) : '内置任务模块';
+      const stage = { probation: '待业务验证', confirmed: '业务已验证', 'rolled-back': '已回退',
+        unsupported: '当前环境不支持热更新' }[ota?.activeState];
+      otaEl.textContent = moduleLabel + (stage ? ' · ' + stage : '') +
+        (ota?.lastError ? ' · ' + truncateErrorText(ota.lastError, MAX_ERROR_MESSAGE_CHARS) : '');
+    }
+    const rollback = $('cfgTaskRollback');
+    if (rollback) {
+      rollback.hidden = !ota?.canRollback;
+      rollback.onclick = rollbackTaskOta;
     }
 
     const stampEl = $('buildStampBadge');
@@ -625,13 +636,6 @@
       }
     }).catch(() => {});
 
-    if (data && typeof data.ota_revision === 'string' && data.ota_revision.trim()) {
-      const nextOtaRev = data.ota_revision.trim();
-      if (nextOtaRev !== state.lastHealthOtaRevision) {
-        state.lastHealthOtaRevision = nextOtaRev;
-        otaController.check().catch(() => {});
-      }
-    }
     if (typeof EpOtaCatalogs !== 'undefined' && EpOtaCatalogs) {
       const healthCatRev =
         data && typeof data.ota_catalog_revision === 'string' ? data.ota_catalog_revision.trim() : '';
@@ -646,21 +650,13 @@
       .catch(() => { /* keep built-in fallback catalog */ });
     const activeOrigin = getValidatedBridgeBase();
     const isLoopback = isLoopbackEndpointUrl(activeOrigin);
+    if (state.requireManualBoardRead) {
+      showBanner('已切换引擎。请手动读取当前 PCB 或打开工程文件，旧板不会自动上传。', 'info');
+      return;
+    }
     if (isLoopback && !state.boardToken && typeof restoreCachedSession === 'function') {
       restoreCachedSession().then((restored) => {
-        if (restored) {
-          // Cached board + results hydrated immediately; only check if user switched to a different PCB.
-          if (hasEda()) {
-            autoLoadOpenPcbIfReady({
-              auto: true,
-              onlyOnChange: true,
-              silent: true,
-              guideIfEmpty: false,
-              autoAnalyze: Boolean(state.autoAnalyzeOnLoad),
-            });
-          }
-          return;
-        }
+        if (restored) return;
         if (hasEda()) {
           autoLoadOpenPcbIfReady({
             auto: true,
@@ -704,6 +700,7 @@
       vcsRefreshAll({ silent: true });
     }
   }
+  listenForCanvasChanges();
   window.addEventListener('focus', () => {
     if (
       window.EprjPhysShell &&
@@ -716,10 +713,7 @@
       return;
     }
     if (!state.connected) EngineController.retryNow();
-    else if (hasEda() && isLoopbackEndpointUrl(getValidatedBridgeBase())) autoLoadOpenPcbIfReady({
-      auto:true,onlyOnChange:Boolean(state.boardToken),silent:true,
-      autoAnalyze:Boolean(state.autoAnalyzeOnLoad)
-    });
+    if (hasEda()) scheduleCanvasCheck();
   });
   if (typeof EpOtaCatalogs !== 'undefined' && EpOtaCatalogs && typeof EpOtaCatalogs.startScheduler === 'function') {
     EpOtaCatalogs.startScheduler();

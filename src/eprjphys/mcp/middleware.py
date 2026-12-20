@@ -43,9 +43,16 @@ from pydantic import ValidationError as PydanticValidationError
 
 from eprjphys.core.observability import redact_pii
 from eprjphys.mcp.artifacts import ArtifactNotFoundError, ArtifactSliceError, ArtifactStoreError
-from eprjphys.mcp.context import DEFAULT_MAX_INLINE_CHARS, McpRuntimeContext, ToolExecutionMeta
+from eprjphys.mcp.context import (
+    DEFAULT_MAX_INLINE_CHARS,
+    PCB_PROBES_PROFILE,
+    McpRuntimeContext,
+    ToolExecutionMeta,
+)
 from eprjphys.mcp.design_plan import DesignPlanError
+from eprjphys.mcp.handle_store import HandleStoreError, handle_recovery_hint
 from eprjphys.mcp.result_detail import result_view
+from eprjphys.mcp.schemas.common import ArtifactSpillEnvelope
 from eprjphys.server.broker_lease import LeaseRoutingError, routing_context
 from eprjphys.server.coordinator import CoordinatorError
 from eprjphys.server.jobs import JobRejectedError
@@ -201,21 +208,35 @@ def emit_structured_jsonl_log(
                     fh.write(line + "\n")
 
 
+_PANEL_ACTIONS = {
+    "eprjphys_workbench_current": "current",
+    "eprjphys_workbench_sync": "mirror",
+    "eprjphys_workbench_drc": "native",
+    "eprjphys_workbench_focus": "focus",
+    "eprjphys_workbench_zoom": "zoom",
+    "eprjphys_workbench_rules": "thresholds",
+    "eprjphys_workbench_apply_length_match": "equalize",
+    "eprjphys_workbench_apply_route": "orchestrate",
+}
+
+
 @contextmanager
 def _bind_routing_and_bridge_scope(
     runtime: McpRuntimeContext,
     meta: ToolExecutionMeta,
     raw_arguments: Mapping[str, Any],
+    tool_name: str = "",
 ) -> Iterator[None]:
     """Layer 3: bind `bridge_scope` and resolve `target_client_id` + `target_document_uuid`."""
     target_cid = _normalize_optional_str(raw_arguments.get("target_client_id"))
     target_doc = _normalize_optional_str(raw_arguments.get("target_document_uuid"))
     has_explicit_target = target_cid is not None or target_doc is not None
+    needs_eda = meta.needs_live_eda(raw_arguments)
     bridge = runtime.bridge_server
 
     with ExitStack() as stack:
         if bridge is None:
-            if meta.requires_live_eda:
+            if needs_eda:
                 raise McpToolError(
                     "This tool requires a live connected JLC EDA Pro bridge, which is not "
                     "attached in standalone mode.",
@@ -244,10 +265,14 @@ def _bind_routing_and_bridge_scope(
             evict_fn = getattr(lease_mgr, "evict_expired", None)
             if callable(evict_fn):
                 evict_fn()
-            if has_explicit_target or meta.requires_live_eda:
+            if has_explicit_target or needs_eda:
+                action = _PANEL_ACTIONS.get(tool_name)
+                mailbox = getattr(bridge, "panel_mailbox", None)
                 peer, _lease_term, _promoted = lease_mgr.resolve_target(
                     target_client_id=target_cid,
                     target_document_uuid=target_doc,
+                    panel_rows=mailbox.peers(lease_mgr) if action and mailbox else None,
+                    panel_action=action or "current",
                 )
                 stack.enter_context(
                     routing_context(
@@ -293,14 +318,18 @@ def _extract_compact_preview(payload: Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(nested_summary, Mapping):
         compact_nested: dict[str, Any] = {}
         for k, v in list(nested_summary.items())[:16]:
-            if isinstance(v, (int, float, bool)) or (isinstance(v, str) and len(v) <= 160):
+            if len(str(k)) <= 80 and (
+                isinstance(v, (int, float, bool)) or (isinstance(v, str) and len(v) <= 160)
+            ):
                 compact_nested[str(k)] = v
         if compact_nested:
             preview["summary"] = compact_nested
 
     collection_counts: dict[str, int] = {}
     for k, v in list(payload.items())[:32]:
-        if isinstance(v, (list, tuple)) or isinstance(v, Mapping) and k not in ("summary",):
+        if len(str(k)) <= 80 and (
+            isinstance(v, (list, tuple)) or isinstance(v, Mapping) and k != "summary"
+        ):
             collection_counts[str(k)] = len(v)
     if collection_counts:
         preview["collection_sizes"] = collection_counts
@@ -388,7 +417,15 @@ def apply_payload_budget_guardrail(
     if original is not payload_dict:
         serialized = json.dumps(original, ensure_ascii=False, separators=(",", ":"), default=str)
     preview = _extract_compact_preview(payload_dict)
+    receipt = {}
+    if tool_name.startswith("eprjphys_patch_apply_"):
+        from eprjphys.mcp.compact_views import patch_write_receipt
+
+        receipt = patch_write_receipt(tool_name, payload_dict)
+        preview.update(receipt)
     board_ref = _normalize_optional_str(payload_dict.get("board_ref"))
+    if board_ref and len(board_ref) > 200:
+        board_ref = None
     record = runtime.artifacts.put(
         original,
         tool_name=tool_name,
@@ -397,6 +434,13 @@ def apply_payload_budget_guardrail(
         serialized_text=serialized,
     )
     resource_uri = record.resource_uri
+    tool_available = runtime.profile != PCB_PROBES_PROFILE
+    tool_hint = (
+        f"Call eprjphys_kit_artifact(artifact_id='{record.artifact_id}', pointer='/field') "
+        "using the desired JSON Pointer, or "
+        if tool_available
+        else ""
+    )
     compact_envelope: dict[str, Any] = {
         "ok": bool(payload_dict.get("ok", True)),
         "truncated": True,
@@ -404,23 +448,50 @@ def apply_payload_budget_guardrail(
         "artifact_id": record.artifact_id,
         "resource_uri": resource_uri,
         "artifact_uri": resource_uri,
+        "first_chunk_uri": f"{resource_uri}/chunk/0/4096",
         "full_char_count": len(serialized),
         "budget_char_limit": runtime.max_inline_chars,
-        "top_level_keys": [str(k) for k in list(payload_dict.keys())[:32]],
+        "top_level_keys": [str(k) for k in list(payload_dict.keys())[:32] if len(str(k)) <= 80],
         "summary": preview,
         "read_instructions": (
-            f"Full payload ({len(serialized)} chars) exceeds inline budget "
-            f"({runtime.max_inline_chars} chars) and was stored at '{resource_uri}'. "
-            f"Use resources/read on '{resource_uri}' or slice a subtree via "
-            f"'{resource_uri}/slice/<json_pointer>'."
+            f"Check summary first. {tool_hint}read {resource_uri}/slice/<json_pointer>. "
+            f"For sequential access start at {resource_uri}/chunk/0/4096. "
+            "Follow next_offset or next_uri only as needed. Join text chunks before parsing JSON."
         ),
     }
-    compact_json = json.dumps(
-        compact_envelope,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        default=str,
-    )
+    if board_ref:
+        compact_envelope["board_ref"] = board_ref
+    envelope = ArtifactSpillEnvelope.model_validate(compact_envelope)
+    compact_json = envelope.model_dump_json(exclude_unset=True)
+    if len(compact_json) > runtime.max_inline_chars:
+        # Keep a usable hand-off even for the minimum 512-character runtime budget.
+        compact_envelope.pop("first_chunk_uri", None)
+        compact_envelope.update(
+            top_level_keys=[],
+            summary={"board_ref": board_ref}
+            if board_ref and len(json.dumps(board_ref)) <= 22
+            else {},
+            read_instructions=(
+                "eprjphys_kit_artifact(artifact_id), next_offset or resource_uri + /chunk/0/4096"
+                if tool_available
+                else "Read resource_uri + /chunk/0/4096 and follow next_uri."
+            ),
+        )
+        if not compact_envelope["summary"]:
+            compact_envelope.pop("board_ref", None)
+        if receipt:
+            # Keep the native outcome ahead of pagination hints on small clients.
+            compact_envelope["read_instructions"] = "Read resource_uri before any retry."
+            compact_envelope["summary"] = receipt
+        compact_json = ArtifactSpillEnvelope.model_validate(compact_envelope).model_dump_json(
+            exclude_unset=True
+        )
+        if receipt and len(compact_json) > runtime.max_inline_chars:
+            status = receipt.get("apply_status") or receipt.get("transaction", {}).get("status")
+            compact_envelope["summary"] = {"status": status}
+            compact_json = ArtifactSpillEnvelope.model_validate(compact_envelope).model_dump_json(
+                exclude_unset=True
+            )
     return (
         types.CallToolResult(
             content=[types.TextContent(type="text", text=compact_json), *images],
@@ -451,11 +522,15 @@ def map_exception_to_error_result(
         hints = list(exc.recovery_hints)
         retry_safe = exc.retry_safe
         details = exc.details
+    elif isinstance(exc, HandleStoreError):
+        error_code = exc.code
+        details = {"handle": exc.handle, **exc.details}
+        retry_safe = False
     elif isinstance(exc, PydanticValidationError):
         error_code = "INVALID_ARGUMENT"
         issues: list[dict[str, Any]] = []
         field_names: list[str] = []
-        for err in exc.errors():
+        for err in exc.errors(include_input=False, include_context=False, include_url=False):
             loc = ".".join(str(p) for p in err.get("loc", ()))
             if loc:
                 field_names.append(loc)
@@ -468,10 +543,10 @@ def map_exception_to_error_result(
             )
         joined_fields = ", ".join(field_names[:6]) or "arguments"
         message = f"Validation failed for {tool_name} ({joined_fields})."
-        hints = [
-            f"Fix invalid parameter(s): {joined_fields}.",
-            "Inspect the tool's inputSchema via tools/list for exact field names and types.",
-        ]
+        if issues:
+            message += f" {issues[0]['message']}"
+        hints = [item["message"] for item in issues[:3] if item["type"] == "renamed_argument"]
+        hints.append(f"Check fields and types at eprjphys://schemas/{tool_name}/input.")
         details = {"validation_errors": issues[:16]}
     elif isinstance(exc, LeaseRoutingError):
         error_code = exc.code
@@ -526,7 +601,9 @@ def map_exception_to_error_result(
     elif isinstance(exc, (ArtifactNotFoundError, ArtifactSliceError, ArtifactStoreError)):
         error_code = exc.error_code
         if isinstance(exc, ArtifactNotFoundError):
-            hints = ["Re-run the producing tool to obtain a fresh `eprjphys://artifacts/<id>` URI."]
+            hints = ["Obtain a fresh artifact_id from the source tool. Do not replay writes."]
+        elif error_code == "INVALID_ARTIFACT_CHUNK":
+            hints = ["Use offset=0 or the prior next_offset and limit=1..8192."]
         else:
             hints = ["Use a valid RFC 6901 JSON Pointer path such as `/summary` or `/rows/0`."]
     elif type(exc).__name__ == "BridgeValidationError" or (
@@ -545,7 +622,7 @@ def map_exception_to_error_result(
         error_code = "FILE_NOT_FOUND"
         hints = [
             "Verify `board_path` points to an existing `.eprj3`, `.epro2`, dir, or `.kicad_pcb`.",
-            "If working against live JLC EDA Pro, call `eprjphys_workbench_mirror` first.",
+            "If working against live JLC EDA Pro, call `eprjphys_workbench_sync` first.",
         ]
     elif isinstance(exc, PermissionError):
         error_code = (
@@ -567,6 +644,16 @@ def map_exception_to_error_result(
             "Check daemon logs or `eprjphys://system/status` for diagnostic details.",
         ]
 
+    if error_code in {"HANDLE_NOT_FOUND", "HANDLE_EXPIRED"} and details:
+        retry_safe = False
+        hint = handle_recovery_hint(details.get("handle"), details.get("reason"))
+        if hint:
+            if details.get("reason") != "route_dispatched" or not hints:
+                hints = [hint]
+            message = message.removesuffix(hint).strip()
+    if tool_name.startswith("eprjphys_patch_apply_"):
+        retry_safe = False
+        hints.append("Read back the saved PCB before attempting another write.")
     safe_message = redact_pii(message) if message else type(exc).__name__
     error_payload: dict[str, Any] = {
         "ok": False,
@@ -666,14 +753,9 @@ async def execute_tool_pipeline(
         # becomes an actionable `CallToolResult(isError=True)` instead of a JSON-RPC -32603 crash.
         bound_fn, is_async = validate_and_prepare(args_dict, call_ctx)
 
-        if tool_name in {
-            "eprjphys_workbench_peers",
-            "eprjphys_workbench_current",
-            "eprjphys_workbench_mirror",
-            "eprjphys_workbench_native",
-        } and not args_dict.get("gateway_export"):
+        if tool_name == "eprjphys_workbench_peers" or meta.needs_live_eda(args_dict):
             await _await_review_peer(bridge, args_dict)
-        with _bind_routing_and_bridge_scope(runtime, meta, args_dict):
+        with _bind_routing_and_bridge_scope(runtime, meta, args_dict, tool_name):
             # Layer 4: timeout scope + scheduler lane dispatch + worker thread offload.
             try:
                 with anyio.fail_after(meta.timeout_s):
@@ -721,7 +803,7 @@ async def execute_tool_pipeline(
                         scheduler.cancel(owner, job_id=job_id, force=True, check_vault=False)
                 raise
 
-        # Layer 5: payload budget guardrail (>24 KB -> ArtifactResourceStore spill).
+        # Layer 5: payload budget guardrail (>24,000 characters -> ArtifactResourceStore spill).
         tool_result, spilled_artifact_id = apply_payload_budget_guardrail(
             runtime,
             tool_name,

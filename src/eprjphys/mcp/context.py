@@ -11,18 +11,24 @@ from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
+from mcp.server.subscriptions import InMemorySubscriptionBus, ListenHandler
 from mcp.types import ToolAnnotations
+from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from eprjphys.mcp.artifacts import ArtifactResourceStore
 from eprjphys.mcp.handle_store import HandleRecord, HandleStore
+from eprjphys.mcp.session_binding import current_session_binding
+from eprjphys.naming import PCB_PROFILE as PCB_PROBES_PROFILE
+from eprjphys.naming import STANDARD_PROFILE
+
+if TYPE_CHECKING:
+    from eprjphys.mcp.toolsets import ToolsetCatalog
 
 SchedulerLane = Literal["normal", "write"]
 ProfileName = Literal["standard", "pcb-probes"]
 
-STANDARD_PROFILE: str = "standard"
-PCB_PROBES_PROFILE: str = "pcb-probes"
 VALID_PROFILES: frozenset[str] = frozenset({STANDARD_PROFILE, PCB_PROBES_PROFILE})
 
 DEFAULT_MAX_INLINE_CHARS: int = 24_000
@@ -60,9 +66,18 @@ class ToolExecutionMeta:
     lane: SchedulerLane = "normal"
     timeout_s: float = 180.0
     requires_live_eda: bool = False
+    offline_if_present: tuple[str, ...] = ()
     unsafe: bool = False
     annotations: ToolAnnotations = field(default_factory=default_tool_annotations)
     profiles: tuple[str, ...] = (STANDARD_PROFILE,)
+
+    def needs_live_eda(self, arguments: Mapping[str, Any]) -> bool:
+        """A nonblank offline source can satisfy a conditional live-data requirement."""
+        for key in self.offline_if_present:
+            value = arguments.get(key)
+            if isinstance(value, str) and value.strip():
+                return False
+        return self.requires_live_eda
 
 
 class McpSessionState:
@@ -76,29 +91,33 @@ class McpSessionState:
     ) -> None:
         self.session_id: str = (session_id or "").strip() or f"sess_{secrets.token_hex(6)}"
         self._lock = threading.RLock()
-        self._enabled_toolsets: set[str] = {
-            str(t).strip() for t in initial_toolsets if str(t).strip()
+        self._initial = frozenset(t.strip().lower() for t in initial_toolsets if t.strip()) | {
+            "core"
         }
+        self._enabled = self._initial
+        self.subscription_bus = InMemorySubscriptionBus()
+        self.listen = ListenHandler(self.subscription_bus)
 
     @property
     def enabled_toolsets(self) -> frozenset[str]:
         with self._lock:
-            return frozenset(self._enabled_toolsets)
+            return self._enabled
 
-    def is_toolset_enabled(self, toolset: str) -> bool:
+    def update_toolsets(
+        self, action: str, targets: Iterable[str]
+    ) -> tuple[frozenset[str], frozenset[str]]:
+        """Atomically change this session and return immutable before/after snapshots."""
         with self._lock:
-            return toolset in self._enabled_toolsets
-
-    def enable_toolsets(self, toolsets: Iterable[str]) -> list[str]:
-        """Enable one or more toolsets for this session and return newly unlocked names."""
-        newly_added: list[str] = []
-        with self._lock:
-            for raw in toolsets:
-                clean = str(raw).strip()
-                if clean and clean not in self._enabled_toolsets:
-                    self._enabled_toolsets.add(clean)
-                    newly_added.append(clean)
-        return newly_added
+            before = self._enabled
+            if action == "enable":
+                self._enabled = before.union(targets)
+            elif action == "disable":
+                self._enabled = before.difference(targets) | {"core"}
+            elif action == "reset":
+                self._enabled = self._initial
+            elif action != "list":
+                raise ValueError(f"Unknown toolset action: {action}")
+            return before, self._enabled
 
 
 @dataclass(slots=True)
@@ -225,6 +244,7 @@ class McpRuntimeContext:
     log_stream: Any = None
     log_file_path: Path | None = None
     max_inline_chars: int = DEFAULT_MAX_INLINE_CHARS
+    catalog: "ToolsetCatalog | None" = field(default=None, init=False, repr=False)
     initial_dynamic_toolsets: tuple[str, ...] = ("core",)
     _sessions_lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
     _sessions_by_id: OrderedDict[str, McpSessionState] = field(
@@ -241,6 +261,9 @@ class McpRuntimeContext:
                 f"expected one of {sorted(VALID_PROFILES)}."
             )
         self.profile = clean_profile
+        if self.profile == PCB_PROBES_PROFILE:
+            # The fixed probe profile has no toolset manager.
+            self.dynamic_toolsets = False
         if self.max_inline_chars < 512:
             raise ValueError("max_inline_chars must be >= 512")
 
@@ -256,6 +279,15 @@ class McpRuntimeContext:
 
         if isinstance(request_ctx, str) and request_ctx.strip():
             return self._get_or_create_named_session(request_ctx.strip())
+
+        # Envelope protocols create a fresh SDK Connection on every request.
+        if getattr(request_ctx, "protocol_version", None) in MODERN_PROTOCOL_VERSIONS:
+            stream = getattr(request_ctx, "lifespan_context", None)
+            if isinstance(stream, McpSessionState):
+                return stream
+            binding = current_session_binding.get()
+            if binding:
+                return self._get_or_create_named_session(f"http:{binding}", private=True)
 
         session = getattr(request_ctx, "session", request_ctx)
         connection = getattr(session, "_connection", None) or getattr(
@@ -276,9 +308,17 @@ class McpRuntimeContext:
                     conn_state[_CONNECTION_STATE_KEY] = created
                     return created
 
-        return self._get_or_create_named_session("default")
+        if request_ctx is None:
+            return self._get_or_create_named_session("default")
+        session_id = getattr(session, "session_id", None)
+        if isinstance(session_id, str) and session_id.strip():
+            return self._get_or_create_named_session(session_id.strip())
+        # A transport without a stable identity cannot share a default client's unlocks.
+        return McpSessionState(initial_toolsets=self.initial_dynamic_toolsets)
 
-    def _get_or_create_named_session(self, session_id: str) -> McpSessionState:
+    def _get_or_create_named_session(
+        self, session_id: str, *, private: bool = False
+    ) -> McpSessionState:
         with self._sessions_lock:
             existing = self._sessions_by_id.get(session_id)
             if existing is not None:
@@ -287,7 +327,7 @@ class McpRuntimeContext:
             while len(self._sessions_by_id) >= DEFAULT_SESSION_CACHE_LIMIT:
                 self._sessions_by_id.popitem(last=False)
             created = McpSessionState(
-                session_id=session_id,
+                session_id=None if private else session_id,
                 initial_toolsets=self.initial_dynamic_toolsets,
             )
             self._sessions_by_id[session_id] = created
@@ -346,7 +386,12 @@ class McpRuntimeContext:
                 **base_meta,
             }
             handle = self.handles.register(
-                {"board_ref": board_ref, "index": idx, "patch": patch_dict},
+                {
+                    "board_ref": board_ref,
+                    "index": idx,
+                    "patch": patch_dict,
+                    "workspace_token": base_meta.get("workspace_token"),
+                },
                 prefix="p",
                 payload=payload,
                 metadata=item_meta,

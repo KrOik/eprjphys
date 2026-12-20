@@ -39,7 +39,7 @@ def _cases():
                 )
 
 
-def _read(tool="board_neighborhood", **args):
+def _read(tool="board_inspect", **args):
     call_res = _CLIENT.call_tool("eprjphys_" + tool, args)
     result = parse_call_tool_dict(call_res)
     assert not call_res.is_error, result.get("error_code")
@@ -53,22 +53,18 @@ def _read(tool="board_neighborhood", **args):
     return result
 
 
-def _pages(tool="board_neighborhood", **args):
-    sizes = {"limit": 2000} if tool == "board_pinout" else {"page_size": 200}
+def _pages(tool="board_inspect", **args):
+    limit = 2000 if tool == "board_pinout" else 200
     rows = []
-    selection = {**args, **sizes}
     while True:
-        value = _read(tool, **selection, offset=len(rows))
+        value = _read(tool, **args, limit=limit, offset=len(rows))
         page = value["page"]
         assert page["offset"] == len(rows)
         if "columns" in args:
             assert value["columns"] == args["columns"]
-        if page["next_offset"] is not None:
-            selection = {"page_ref": value["page_ref"]}
         if page.get("clipped_text"):
             assert page["returned"] == 1
-            key = next(iter(sizes))
-            value = _read(tool, **args, offset=len(rows), response_detail="full", **{key: 1})
+            value = _read(tool, **args, offset=len(rows), response_detail="full", limit=1)
         rows.extend(value["rows"])
         if page["next_offset"] is None:
             assert len(rows) == page["total"]
@@ -214,13 +210,11 @@ def _check_motion(ref, index):
     assert "baseline" not in delta and delta["board_modified_on_disk"] is False
     # The native EDA handoff uses absolute anchor coordinates. Feed the
     # projected values back without letting a model transcribe the numbers.
-    page = _read(
-        "xref_slice",
-        result_ref=delta["result_ref"],
-        path="preview.components",
-        columns=["refdes", "pose_mil"],
+    artifact = _CLIENT.runtime.artifacts.put(
+        full, tool_name="eprjphys_board_inspect", board_ref=ref
     )
-    [[name, pose]] = page["rows"]
+    component = _CLIENT.read_resource_json(f"{artifact.resource_uri}/slice/preview/components/0")
+    name, pose = component["refdes"], component["pose_mil"]
     assert name == part.refdes
     assert pose[:2] == pytest.approx(
         [(part.x_mm + 0.6) / 0.0254, (part.y_mm - 0.35) / 0.0254], abs=1e-8

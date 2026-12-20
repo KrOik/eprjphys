@@ -9,8 +9,16 @@ from typing import Any, Literal
 from pydantic import Field
 
 from eprjphys.mcp.schemas.board import PadPairSpec, ProbeResponseDetail
-from eprjphys.mcp.schemas.common import BoardSourceMixin, McpOutputModel, McpRequestModel
+from eprjphys.mcp.schemas.common import (
+    BoardSourceMixin,
+    IndexedBoardSourceMixin,
+    McpOutputModel,
+    McpRequestModel,
+)
 from eprjphys.solvers.pad_probes import DEFAULT_GRID_CELLS, MAX_GRID_CELLS, MAX_PAIRS, MAX_PARTS
+
+from .field_inputs import TrialOptions
+from .power_inputs import MarginOptions, NoiseOptions, ProfileOptions, TargetOptions
 
 RoiBcModeLiteral = Literal["flux_matched", "dirichlet", "schur"]
 
@@ -146,7 +154,7 @@ class PowerAnalysisBaseRequest(BoardSourceMixin):
         default=None,
         description="Optional JLCPCB stackup preset ID (e.g. 'JLC04161H-7628').",
     )
-    top_n: int = Field(
+    limit: int = Field(
         default=10,
         ge=1,
         le=200,
@@ -189,19 +197,15 @@ class PowerHeatmapResponse(McpOutputModel):
 
 
 class PowerPdntargetRequest(BoardSourceMixin):
-    """Input schema for `eprjphys_power_pdntarget`."""
+    """Input schema for `eprjphys_power_pdn_target`."""
 
     intent_path: str | None = Field(
         default=None,
         description="Optional path to power-intent.yaml.",
     )
-    nets: list[str] | None = Field(
+    config: TargetOptions | None = Field(
         default=None,
-        description="Optional subset of power rail nets to evaluate against target impedance.",
-    )
-    config: dict[str, Any] | None = Field(
-        default=None,
-        description="PDN target study options (e.g. ripple_pct, f_min_hz, f_max_hz, top_n).",
+        description="Frequency sweep and per-load impedance limits.",
     )
 
 
@@ -212,9 +216,23 @@ class PowerIntegrityRequest(BoardSourceMixin):
         default=None,
         description="Optional path to power-intent.yaml.",
     )
-    config: dict[str, Any] | None = Field(
-        default=None,
-        description="Optional study configuration overrides.",
+
+
+class PowerZprofileRequest(PowerIntegrityRequest):
+    config: ProfileOptions | None = Field(
+        None, description="Load probe, material properties and impedance sweep."
+    )
+
+
+class PowerMarginsRequest(PowerIntegrityRequest):
+    config: MarginOptions | None = Field(
+        None, description="Voltage tolerance, transient loads and switching ripple."
+    )
+
+
+class PowerCrosstalkRequest(PowerIntegrityRequest):
+    config: NoiseOptions | None = Field(
+        None, description="Switching sources, victim nets and receiver models."
     )
 
 
@@ -226,7 +244,7 @@ class PowerIntegrityResponse(McpOutputModel):
 
 
 class PowerTriageRequest(PowerScreeningMixin):
-    """Input schema for `eprjphys_power_triage`."""
+    """Input schema for `eprjphys_power_scan`."""
 
     intent_path: str | None = Field(
         default=None,
@@ -258,7 +276,7 @@ class PowerTriageRequest(PowerScreeningMixin):
 
 
 class PowerTriageResponse(McpOutputModel):
-    """Structured output for `eprjphys_power_triage`."""
+    """Structured output for `eprjphys_power_scan`."""
 
     ok: bool = True
     board_name: str | None = None
@@ -268,29 +286,25 @@ class PowerTriageResponse(McpOutputModel):
 
 
 class PowerViastudyRequest(BoardSourceMixin):
-    """Input schema for `eprjphys_power_viastudy`."""
+    """Input schema for `eprjphys_power_via_study`."""
 
     intent_path: str | None = Field(
         default=None,
         description="Optional path to power-intent.yaml (overrides config.intent_path).",
     )
-    config: dict[str, Any] | None = Field(
-        default=None,
-        description=(
-            "Via/copper trial configuration (net, candidate_vias, copper_cells, "
-            "candidate_patches, joint_synthesis, dx_mm, current_a, voltage_v)."
-        ),
+    config: TrialOptions | None = Field(
+        None, description="DC rail, explicit via or copper edits, or a joint edit search."
     )
 
 
 class PowerFieldStudyResponse(McpOutputModel):
-    """Structured output for `eprjphys_power_viastudy`."""
+    """Structured output for `eprjphys_power_via_study`."""
 
     ok: bool = True
     board_ref: str | None = None
 
 
-class PowerResistanceRequest(BoardSourceMixin):
+class PowerResistanceRequest(IndexedBoardSourceMixin):
     """Input schema for `eprjphys_power_resistance`."""
 
     response_detail: ProbeResponseDetail = Field(
@@ -382,7 +396,9 @@ __all__ = [
     "PowerFieldStudyResponse",
     "PowerHeatmapRequest",
     "PowerHeatmapResponse",
-    "PowerIntegrityRequest",
+    "PowerZprofileRequest",
+    "PowerMarginsRequest",
+    "PowerCrosstalkRequest",
     "PowerIntegrityResponse",
     "PowerPdntargetRequest",
     "PowerResistanceRequest",

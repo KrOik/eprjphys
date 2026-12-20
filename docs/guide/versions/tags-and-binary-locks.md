@@ -19,9 +19,9 @@
 | --- | --- | --- |
 | **扩展界面（加锁/释放/强解）** | `版本（Alt+4）→ 顶部主按钮「签出（加锁）」/ 锁卡片「释放锁」「强制解锁」` | 也可单击锁卡片在右侧检查器操作 |
 | **扩展界面（发布标签）** | `版本（Alt+4）→ 工具条「打发布标签」/ 侧边栏「+ 标签」/ 提交检查器「打发布标签」` | 支持指向 `HEAD` 或任意指定提交 |
-| **CLI（二进制独占锁）** | `eprjphys chronicle claim` · `vacate` · `holders` | 申请、释放与查看板文件独占锁租约 |
-| **CLI（受保护发布标签）** | `eprjphys chronicle milestone <标签名> [--require-checks]` | 创建不可变发布里程碑标签 |
-| **MCP 工具** | `eprjphys_chronicle_claim` · `vacate` · `holders` | 供 AI Agent 在改板前自动持锁、改完释放 |
+| **CLI（二进制独占锁）** | `eprjphys vcs lock <板文件> --owner engineer` · `vacate` · `holders` | 申请、释放与查看板文件独占锁租约 |
+| **CLI（受保护发布标签）** | `eprjphys vcs tag <标签名> [--require-checks]` | 创建不可变发布里程碑标签 |
+| **MCP 工具** | `eprjphys_vcs_lock` · `vacate` · `holders` | 供 AI Agent 在改板前自动持锁、改完释放 |
 
 ## 操作步骤
 
@@ -88,14 +88,14 @@
 
 ```powershell
 # 申请带 1 小时租期的独占锁
-eprjphys chronicle claim daplink.epro2 --owner engineer --reason "优化电源过孔阵列" --ttl 3600
+eprjphys vcs lock daplink.epro2 --owner engineer --reason "优化电源过孔阵列" --ttl 3600
 
 # 查看当前锁持有者列表与释放锁
-eprjphys chronicle holders
-eprjphys chronicle vacate daplink.epro2 --owner engineer
+eprjphys vcs locks
+eprjphys vcs unlock daplink.epro2 --owner engineer
 
 # 创建强制校验签核通过的发布标签
-eprjphys chronicle milestone v1.0.0-fab --require-checks
+eprjphys vcs tag v1.0.0-fab --require-checks
 ```
 
 ## 注意事项与常见问题

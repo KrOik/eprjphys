@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import json
 import re
 import sys
 from pathlib import Path
@@ -83,6 +84,8 @@ def _expand(path: Path, src_dir: Path, depth: int, seen: tuple[Path, ...]) -> li
             if child_text.endswith("\n"):
                 child_text = child_text[:-1]
             out.append(child_text)
+        elif line == "@@hot-update":
+            out.append(_read_text_lf(EXT_DIR / "hot_update.js").rstrip())
         elif line == "@@task-module":
             out.append(_read_text_lf(EXT_DIR / "task_module.js").rstrip())
         elif line == "@@stitch-canvas":
@@ -101,7 +104,14 @@ def assemble(src_dir: Path = SRC_DIR) -> str:
     """Return the assembled ``index.html`` text with LF line endings."""
     src_dir = src_dir.resolve()
     template = src_dir / TEMPLATE_NAME
-    return "\n".join(_expand(template, src_dir, 0, ()))
+    page = "\n".join(_expand(template, src_dir, 0, ()))
+    if "__EPRJPHYS_VERSION__" in page:
+        manifest = json.loads((src_dir.parent.parent / "extension.json").read_text("utf-8"))
+        version = str(manifest.get("version") or "").strip()
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}(?:[-+][0-9A-Za-z.-]+)?", version):
+            raise ValueError("extension.json must declare a valid version")
+        page = page.replace("__EPRJPHYS_VERSION__", version)
+    return page
 
 
 def list_partials(src_dir: Path = SRC_DIR) -> list[str]:

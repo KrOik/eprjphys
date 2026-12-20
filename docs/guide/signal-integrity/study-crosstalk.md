@@ -16,8 +16,8 @@
 | --- | --- | --- |
 | **扩展界面** | `物理预检（Alt+1）→ 阻抗与差分 → 信道与制板检查 → 邻线串扰` | 支持针对单组网络或 `全部受控线` 扫描 |
 | **顶部菜单** | `顶部菜单 → EprjPhys → 打开电热与回流预检面板` | 进入后切换至 **「阻抗与差分」** 并展开 **「信道与制板检查」** |
-| **CLI 命令** | `eprjphys signal xtalk <板文件>` | 扫描同层边沿耦合与相邻层宽边耦合的 NEXT/FEXT |
-| **MCP 工具** | `eprjphys_signal_xtalk` | 供 AI Agent 调用获取高串扰耦合段清单 |
+| **CLI 命令** | `eprjphys signal crosstalk <板文件>` | 扫描同层边沿耦合与相邻层宽边耦合的 NEXT/FEXT |
+| **MCP 工具** | `eprjphys_signal_crosstalk` | 供 AI Agent 调用获取高串扰耦合段清单 |
 
 ## 操作步骤
 

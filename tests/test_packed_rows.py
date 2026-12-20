@@ -42,7 +42,7 @@ def test_large_gate_rows_are_deep_copied_immutable_and_pointer_sliceable():
         small_store.put(payload)
 
     store = ArtifactResourceStore(max_total_bytes=4 * 1024 * 1024)
-    record = store.put(payload, tool_name="eprjphys_gate_dfm", summary={"errors": 1100})
+    record = store.put(payload, tool_name="eprjphys_ci_dfm", summary={"errors": 1100})
     aid = record.artifact_id
     assert aid.startswith("a_")
     assert record.resource_uri == f"eprjphys://artifacts/{aid}"
@@ -71,7 +71,7 @@ def test_large_gate_rows_are_deep_copied_immutable_and_pointer_sliceable():
 def test_all_rows_and_slices_agree_across_concurrent_readers():
     store = ArtifactResourceStore()
     report = _report(count=256)
-    rec = store.put(report, tool_name="eprjphys_gate_dfm")
+    rec = store.put(report, tool_name="eprjphys_ci_dfm")
     aid = rec.artifact_id
     expected = [[r["nets"][0], r["metrics"]["i"]] for r in report["findings"]]
 
@@ -112,7 +112,7 @@ def test_artifact_expiry_lru_refresh_and_byte_budget_eviction():
         ttl_seconds=5.0,
         clock=lambda: now[0],
     )
-    first = store.put(report, tool_name="eprjphys_gate_dfm").artifact_id
+    first = store.put(report, tool_name="eprjphys_ci_dfm").artifact_id
     now[0] += 3.0
     # Reading refreshes TTL so advancing another 3s keeps `first` alive.
     assert store.get_slice(first, "/summary/errors") == 200
@@ -122,7 +122,7 @@ def test_artifact_expiry_lru_refresh_and_byte_budget_eviction():
     # Inserting a second report exceeding 1.6x capacity evicts `first`.
     modified = _report(count=200)
     modified["findings"][-1]["metrics"]["i"] = -1
-    second = store.put(modified, tool_name="eprjphys_gate_dfm").artifact_id
+    second = store.put(modified, tool_name="eprjphys_ci_dfm").artifact_id
     assert second != first
     with pytest.raises(ArtifactNotFoundError) as evicted_err:
         store.get_payload(first)
@@ -140,7 +140,7 @@ def test_large_coverage_and_findings_share_one_artifact_and_board_snapshot_cache
     store = ArtifactResourceStore(max_total_bytes=8 * 1024 * 1024)
     report = _report()
     report["unresolved_pads"] = [{"pad": f"U{i}.1", "net": "VCC"} for i in range(4100)]
-    rec = store.put(report, tool_name="eprjphys_gate_padcheck", board_ref="c_1234567890")
+    rec = store.put(report, tool_name="eprjphys_ci_pads", board_ref="c_1234567890")
     aid = rec.artifact_id
     assert store.get_slice(aid, "/findings/1000/metrics/i") == 1000
     assert store.get_slice(aid, "/unresolved_pads/3100/pad") == "U3100.1"

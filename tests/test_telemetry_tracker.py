@@ -515,7 +515,7 @@ def test_zero_pii_redaction_and_recursive_property_scrubbing(tmp_path: Path) -> 
     assert "api_key" not in tool_summary
     assert "alice" not in sanitize_event_name(f"run:{posix_path}")
     assert "<redacted_token>" in sanitize_telemetry_string("key sk-abcdefghijklmno123")
-    assert dossier["kind"] == "eprjphys_telemetry_dossier"
+    assert dossier["kind"] == "eprjphys_telemetry_export"
     assert len(dossier["recent_events"]) == 1
 
 

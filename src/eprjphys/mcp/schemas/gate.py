@@ -8,11 +8,27 @@ from typing import Any
 
 from pydantic import Field
 
-from eprjphys.mcp.schemas.common import BoardSourceMixin, McpOutputModel, TargetRoutingMixin
+from eprjphys.mcp.schemas.common import (
+    BoardSourceMixin,
+    IndexedBoardSourceMixin,
+    McpOutputModel,
+    ResultDetailMixin,
+)
+
+from .design_inputs import (
+    DesignIntent,
+    DfmRules,
+    ElectricalDesign,
+    PadRules,
+    PlacementReview,
+)
+from .gate_inputs import GateIntent, HostDrc, LayoutLimits, RuleOverrides
 
 
 class GateVerdictRequest(BoardSourceMixin):
-    """Input schema for `eprjphys_gate_verdict`."""
+    """Input schema for `eprjphys_ci_run`."""
+
+    board_source_alternatives = ("manifest_path",)
 
     manifest_path: str | None = Field(
         default=None,
@@ -59,19 +75,22 @@ class GateVerdictRequest(BoardSourceMixin):
         default=False,
         description="Include Markdown PR signoff summary output.",
     )
-    host_drc: dict[str, Any] | None = Field(
+    host_drc: HostDrc | None = Field(
         default=None,
-        description="Optional native EDA DRC evidence payload from `eprjphys_workbench_native`.",
+        description="Optional native EDA DRC evidence payload from `eprjphys_workbench_drc`.",
     )
-    intent: dict[str, Any] | None = Field(
+    intent_path: str | None = Field(
+        None, description="Complete power intent YAML instead of inline intent."
+    )
+    intent: GateIntent | None = Field(
         default=None,
-        description="Optional inline power-intent override object.",
+        description="Inline rail and device settings instead of intent_path.",
     )
-    rule_overrides: dict[str, Any] | None = Field(
+    rule_overrides: RuleOverrides | None = Field(
         default=None,
         description="Optional rule threshold overrides.",
     )
-    layout_limits: dict[str, Any] | None = Field(
+    layout_limits: LayoutLimits | None = Field(
         default=None,
         description="Optional layout limit overrides.",
     )
@@ -79,7 +98,7 @@ class GateVerdictRequest(BoardSourceMixin):
         default=False,
         description="Fail signoff when native host DRC or full physics evidence is incomplete.",
     )
-    top_n: int = Field(
+    limit: int = Field(
         default=20,
         ge=1,
         le=200,
@@ -88,7 +107,7 @@ class GateVerdictRequest(BoardSourceMixin):
 
 
 class GateVerdictResponse(McpOutputModel):
-    """Structured output for `eprjphys_gate_verdict`."""
+    """Structured output for `eprjphys_ci_run`."""
 
     release_review: dict[str, Any] | None = Field(
         default=None, description="Check automated release evidence gaps separately from CI passed."
@@ -104,21 +123,21 @@ class GateVerdictResponse(McpOutputModel):
     waived_count: int = 0
 
 
-class GatePadcheckRequest(BoardSourceMixin):
-    """Input schema for `eprjphys_gate_padcheck`."""
+class GatePadcheckRequest(IndexedBoardSourceMixin):
+    """Input schema for `eprjphys_ci_pads`."""
 
     strict: bool = Field(
         default=False,
         description="Treat warning-level pad/mask/cutout findings as signoff failures.",
     )
-    rules: dict[str, Any] | None = Field(
+    rules: PadRules | None = Field(
         default=None,
         description="Optional pad clearance and solder-mask dam rule overrides.",
     )
 
 
 class GatePadcheckResponse(McpOutputModel):
-    """Structured output for `eprjphys_gate_padcheck`."""
+    """Structured output for `eprjphys_ci_pads`."""
 
     ok: bool = True
     board_name: str | None = None
@@ -126,18 +145,14 @@ class GatePadcheckResponse(McpOutputModel):
     verdict: str | None = None
 
 
-class GateDfmRequest(BoardSourceMixin):
-    """Input schema for `eprjphys_gate_dfm`."""
+class GateDfmRequest(IndexedBoardSourceMixin):
+    """Input schema for `eprjphys_ci_dfm`."""
 
     design_path: str | None = Field(
         default=None,
         description="Optional path to a JSON or YAML design specification file.",
     )
-    design: dict[str, Any] | None = Field(
-        default=None,
-        description="Optional inline design specification object.",
-    )
-    rules: dict[str, Any] | None = Field(
+    rules: DfmRules | None = Field(
         default=None,
         description="Optional JLCPCB copper DRC / DFM threshold overrides.",
     )
@@ -154,7 +169,7 @@ class GateDfmRequest(BoardSourceMixin):
 
 
 class GateDfmResponse(McpOutputModel):
-    """Structured output for `eprjphys_gate_dfm`."""
+    """Structured output for `eprjphys_ci_dfm`."""
 
     ok: bool = True
     board_name: str | None = None
@@ -163,7 +178,9 @@ class GateDfmResponse(McpOutputModel):
 
 
 class GateCollisionRequest(BoardSourceMixin):
-    """Input schema for `eprjphys_gate_collision`."""
+    """Input schema for `eprjphys_ci_collision`."""
+
+    board_source_alternatives = ("obj_path", "obj_zip_base64")
 
     obj_path: str | None = Field(
         default=None,
@@ -184,28 +201,26 @@ class GateCollisionRequest(BoardSourceMixin):
 
 
 class GateCollisionResponse(McpOutputModel):
-    """Structured output for `eprjphys_gate_collision`."""
+    """Structured output for `eprjphys_ci_collision`."""
 
     ok: bool = True
     board_ref: str | None = None
 
 
 class GateAssertionsRequest(BoardSourceMixin):
-    """Input schema for `eprjphys_gate_assertions`."""
+    """Input schema for `eprjphys_ci_assertions`."""
+
+    board_source_alternatives = None
 
     design_path: str | None = Field(
         default=None,
         description="Optional path to a JSON or YAML design specification file.",
     )
-    design: dict[str, Any] | None = Field(
-        default=None,
-        description="Optional inline design specification object.",
-    )
-    placement_review: dict[str, Any] | None = Field(
+    placement_review: PlacementReview | None = Field(
         default=None,
         description="Declarative placement/routing review assertions (`pcb.review` R001-R104).",
     )
-    design_intent: dict[str, Any] | None = Field(
+    design_intent: DesignIntent | None = Field(
         default=None,
         description="Declarative electrical design intent assertions (`I001`-`I008`).",
     )
@@ -216,7 +231,7 @@ class GateAssertionsRequest(BoardSourceMixin):
 
 
 class GateAssertionsResponse(McpOutputModel):
-    """Structured output for `eprjphys_gate_assertions`."""
+    """Structured output for `eprjphys_ci_assertions`."""
 
     ok: bool = True
     passed: bool | None = None
@@ -225,15 +240,15 @@ class GateAssertionsResponse(McpOutputModel):
 
 
 class GateElectricalRequest(BoardSourceMixin):
-    """Input schema for `eprjphys_gate_electrical`."""
+    """Input schema for `eprjphys_ci_electrical`."""
 
     design_path: str | None = Field(
         default=None,
         description="Optional path to a JSON or YAML design specification file.",
     )
-    design: dict[str, Any] | None = Field(
+    design: ElectricalDesign | None = Field(
         default=None,
-        description="Optional inline design specification object.",
+        description="Inline schematic parts, nets and supplies. Use design_path for a full spec.",
     )
     strict: bool = Field(
         default=False,
@@ -252,7 +267,7 @@ class GateElectricalRequest(BoardSourceMixin):
 
 
 class GateElectricalResponse(McpOutputModel):
-    """Structured output for `eprjphys_gate_electrical`."""
+    """Structured output for `eprjphys_ci_electrical`."""
 
     ok: bool = True
     passed: bool | None = None
@@ -260,8 +275,8 @@ class GateElectricalResponse(McpOutputModel):
     board_ref: str | None = None
 
 
-class GateScorecardRequest(TargetRoutingMixin):
-    """Input schema for `eprjphys_gate_scorecard`."""
+class GateScorecardRequest(ResultDetailMixin):
+    """Input schema for `eprjphys_ci_status`."""
 
     repo_root: str | None = Field(
         default=None,
@@ -291,7 +306,7 @@ class GateScorecardRequest(TargetRoutingMixin):
 
 
 class GateScorecardResponse(McpOutputModel):
-    """Structured output for `eprjphys_gate_scorecard`."""
+    """Structured output for `eprjphys_ci_status`."""
 
     release_review: dict[str, Any] | None = Field(
         default=None, description="Check automated release evidence gaps separately from CI passed."
@@ -302,8 +317,8 @@ class GateScorecardResponse(McpOutputModel):
     target: str | None = None
 
 
-class GateFindingsRequest(TargetRoutingMixin):
-    """Input schema for `eprjphys_gate_findings`."""
+class GateFindingsRequest(ResultDetailMixin):
+    """Input schema for `eprjphys_ci_findings`."""
 
     repo_root: str | None = Field(
         default=None,
@@ -366,7 +381,7 @@ class GateFindingsRequest(TargetRoutingMixin):
 
 
 class GateFindingsResponse(McpOutputModel):
-    """Structured output for `eprjphys_gate_findings`."""
+    """Structured output for `eprjphys_ci_findings`."""
 
     ok: bool = True
     report_id: str | None = None
@@ -377,8 +392,8 @@ class GateFindingsResponse(McpOutputModel):
     items: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class GateRegressionRequest(TargetRoutingMixin):
-    """Input schema for `eprjphys_gate_regression`."""
+class GateRegressionRequest(ResultDetailMixin):
+    """Input schema for `eprjphys_ci_diff`."""
 
     repo_root: str = Field(
         ...,
@@ -433,7 +448,7 @@ class GateRegressionRequest(TargetRoutingMixin):
 
 
 class GateRegressionResponse(McpOutputModel):
-    """Structured output for `eprjphys_gate_regression`."""
+    """Structured output for `eprjphys_ci_diff`."""
 
     ok: bool = True
     comparable: bool | None = None

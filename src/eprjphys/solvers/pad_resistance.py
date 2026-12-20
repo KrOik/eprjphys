@@ -70,7 +70,7 @@ class _Circuit:
             if p.net != self.net:
                 raise ValueError(
                     f"{label(p)} is on {p.net!r}, expected {self.net!r}. "
-                    "Recheck PCB terminals with board_neighborhood view=pads."
+                    "Recheck PCB terminals with eprjphys_board_inspect view=pads."
                 )
             if not p.is_conductive or pad_copper_polygon(p) is None:
                 raise ValueError(f"No conductive terminal at {label(p)}.")

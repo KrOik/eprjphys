@@ -84,9 +84,7 @@ def bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     reset_default_tracker()
     project_cache.clear_projects()
     srv = create_bridge_server(host="127.0.0.1", port=0, quiet=True)
-    thread = threading.Thread(
-        target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
-    )
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
     try:
         yield srv
@@ -127,6 +125,7 @@ def _cli_tunnel_call(
     arguments: dict[str, Any],
     *,
     profile: str = PCB_PROFILE,
+    extra_args: tuple[str, ...] = (),
 ) -> tuple[bool, dict[str, Any]]:
     env = {
         **os.environ,
@@ -149,6 +148,7 @@ def _cli_tunnel_call(
             "--no-auto-start",
             "--profile",
             profile,
+            *extra_args,
         ],
         env=env,
         cwd=str(cwd),
@@ -178,29 +178,29 @@ def test_generated_config_is_bound_to_current_environment_without_client_edits(
     monkeypatch.chdir(client_dir)
     configs: dict[str, dict[str, Any]] = {}
     for transport in ("standalone", "stdio"):
-        assert main(["kit", "about", "--mcp-config", transport]) == 0
+        assert main(["kit", "info", "--mcp-config", transport]) == 0
         exported = json.loads(capsys.readouterr().out)
         assert list(exported) == ["mcpServers"]
         assert list(exported["mcpServers"]) == ["eprjphys"]
         item = exported["mcpServers"]["eprjphys"]
-        assert main(["kit", "about", "--codex-config", transport]) == 0
+        assert main(["kit", "info", "--codex-config", transport]) == 0
         assert tomllib.loads(capsys.readouterr().out) == {"mcp_servers": {"eprjphys": item}}
         configs[transport] = item
-        assert item["args"][-4:] == ["mcp", transport, "--profile", "pcb-probes"]
+        assert item["args"][-3:] == ["mcp", transport, "--dynamic-toolsets"]
         assert Path(item["command"]) == Path(sys.executable).absolute()
         assert set(item.get("env", {})) <= {"PYTHONPATH"}
 
     # Streamable HTTP config entry
-    assert main(["kit", "about", "--mcp-config", "http"]) == 0
+    assert main(["kit", "info", "--mcp-config", "http", "--profile", "pcb-probes"]) == 0
     http_item = json.loads(capsys.readouterr().out)["mcpServers"]["eprjphys"]
     assert http_item["type"] == "streamable-http"
     assert http_item["url"].endswith(PCB_MCP_PATH)
 
     # Default --mcp-config (no argument) emits stdio
-    assert main(["kit", "about", "--mcp-config"]) == 0
+    assert main(["kit", "info", "--mcp-config"]) == 0
     target = json.loads(capsys.readouterr().out)["mcpServers"]["eprjphys"]
     assert target == configs["stdio"]
-    assert main(["kit", "about", "--codex-config"]) == 0
+    assert main(["kit", "info", "--codex-config"]) == 0
     assert tomllib.loads(capsys.readouterr().out)["mcp_servers"]["eprjphys"] == target
 
     # A GUI client's current directory must not shadow the installed package (-P flag).
@@ -223,8 +223,12 @@ def test_generated_config_is_bound_to_current_environment_without_client_edits(
             ClientSession(read_s, write_s) as session,
         ):
             await session.initialize()
+            enabled = await session.call_tool(
+                "eprjphys_kit_tools", {"action": "enable", "toolsets": ["board"]}
+            )
+            assert not enabled.is_error
             res = await session.call_tool(
-                "eprjphys_board_neighborhood",
+                "eprjphys_board_inspect",
                 {
                     "board_path": str(demo_board_path()),
                     "view": "pads",
@@ -245,11 +249,11 @@ def test_generated_config_for_standalone_bundle(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setattr("eprjphys.server.launcher.is_frozen_build", lambda: True)
-    assert main(["kit", "about", "--mcp-config", "stdio", "--dynamic-toolsets"]) == 0
+    assert main(["kit", "info", "--mcp-config", "stdio", "--dynamic-toolsets"]) == 0
     config = json.loads(capsys.readouterr().out)["mcpServers"]["eprjphys"]
-    assert config["args"] == ["mcp", "stdio", "--profile", "pcb-probes", "--dynamic-toolsets"]
+    assert config["args"] == ["mcp", "stdio", "--dynamic-toolsets"]
     assert "env" not in config
-    assert main(["kit", "about", "--codex-config", "stdio", "--dynamic-toolsets"]) == 0
+    assert main(["kit", "info", "--codex-config", "stdio", "--dynamic-toolsets"]) == 0
     assert tomllib.loads(capsys.readouterr().out)["mcp_servers"]["eprjphys"] == config
 
 
@@ -281,7 +285,7 @@ def test_pcb_probes_profile_enforced_over_http_and_in_memory(bridge: Any) -> Non
             await s1.initialize()
             probe_names = {t.name for t in (await s1.list_tools()).tools}
         async with (
-            streamable_http_client(f"http://127.0.0.1:{port}/mcp") as (r2, w2),
+            streamable_http_client(f"http://127.0.0.1:{port}/mcp/static") as (r2, w2),
             ClientSession(r2, w2) as s2,
         ):
             await s2.initialize()
@@ -293,7 +297,11 @@ def test_pcb_probes_profile_enforced_over_http_and_in_memory(bridge: Any) -> Non
     assert std_names > probe_names
 
     # Non-probe tools are rejected on /mcp/pcb-probes
-    for blocked_tool in ("eprjphys_unsafe_kernel", "eprjphys_power_solve", "eprjphys_not_a_tool"):
+    for blocked_tool in (
+        "eprjphys_unsafe_run_solver",
+        "eprjphys_power_solve",
+        "eprjphys_not_a_tool",
+    ):
         is_err, err_doc = _http_call(bridge, blocked_tool, {})
         assert is_err is True
         assert err_doc["error_code"] in {
@@ -303,6 +311,19 @@ def test_pcb_probes_profile_enforced_over_http_and_in_memory(bridge: Any) -> Non
             "UNSAFE_TOOLSET_DISABLED",
             "UNKNOWN_TOOL",
         }
+
+
+def test_static_stdio_uses_fixed_endpoint_on_dynamic_daemon(bridge: Any, tmp_path: Path) -> None:
+    error, data = _cli_tunnel_call(
+        tmp_path,
+        bridge.server_address[1],
+        "eprjphys_kit_tools",
+        {"action": "list"},
+        profile="standard",
+        extra_args=("--dynamic-toolsets", "false"),
+    )
+    assert not error and data["dynamic_toolsets"] is False
+    assert bridge.mcp_host.server.runtime.dynamic_toolsets is True
 
 
 def test_shared_window_counts_and_cursor_continuations_use_one_selected_board(
@@ -317,7 +338,7 @@ def test_shared_window_counts_and_cursor_continuations_use_one_selected_board(
     is_err, data = _cli_tunnel_call(
         tmp_path,
         port,
-        "eprjphys_board_neighborhood",
+        "eprjphys_board_inspect",
         {
             "board_path": board.name,
             "view": "space",
@@ -331,13 +352,13 @@ def test_shared_window_counts_and_cursor_continuations_use_one_selected_board(
 
     is_err1, first = _http_call(
         bridge,
-        "eprjphys_board_neighborhood",
+        "eprjphys_board_inspect",
         {
             "board_ref": data["board_ref"],
             "bbox_mm": bounds,
             "kinds": ["via"],
             "columns": ["index", "net", "drill_mm"],
-            "page_size": 1,
+            "limit": 1,
         },
     )
     assert not is_err1
@@ -348,14 +369,14 @@ def test_shared_window_counts_and_cursor_continuations_use_one_selected_board(
     is_err2, rows = _cli_tunnel_call(
         tmp_path,
         port,
-        "eprjphys_board_neighborhood",
+        "eprjphys_board_inspect",
         {
             "board_ref": data["board_ref"],
             "bbox_mm": bounds,
             "kinds": ["via"],
             "columns": ["index", "net", "drill_mm"],
             "cursor": first["nextCursor"],
-            "page_size": 2,
+            "limit": 2,
         },
     )
     assert not is_err2
@@ -426,3 +447,44 @@ def test_relative_saved_paths_belong_to_the_client_and_match_direct_results(
         assert data[phase]["results"][0]["resistance_mohm"] == pytest.approx(full_board[-1])
     assert full_board[1] < full_board[0]
     assert data["delta"][0]["resistance_mohm"] == pytest.approx(full_board[1] - full_board[0])
+
+
+def test_installed_probe_check_with_standalone_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise the independent client's full measurement sequence without a shared daemon."""
+    import io
+    import runpy
+    import subprocess
+    from contextlib import redirect_stdout
+
+    pytest.importorskip("jsonschema")
+    root = Path(__file__).resolve().parents[1]
+    check = runpy.run_path(str(root / "scripts" / "check_pcb_probe_client.py"))
+    # Exercise the independent checker's profile selection and real CLI parser.
+    # Only replace the console-script launcher, which may not be installed in CI.
+    def run_cli(argv, **kwargs):
+        assert argv[:3] == ["eprjphys", "kit", "info"]
+        with redirect_stdout(io.StringIO()) as stdout:
+            assert main(argv[1:]) == 0
+        return stdout.getvalue()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "check_output", run_cli)
+        entry, board = check["_prepare"]("eprjphys", tmp_path)
+    original = demo_board_path().read_bytes()
+    assert board.read_bytes() == original
+
+    async def run():
+        params = StdioServerParameters(**entry, cwd=str(tmp_path))
+        async with (
+            stdio_client(params) as (read_s, write_s),
+            ClientSession(read_s, write_s) as session,
+        ):
+            return await check["_exercise"](session, board)
+
+    summary = anyio.run(run)
+    assert summary["tools"] == 3 and summary["tool_calls"] == 12
+    assert summary["expected_errors"] == 1
+    assert 0 < summary["max_compact_body_bytes"] <= 4096
+    assert board.read_bytes() == original

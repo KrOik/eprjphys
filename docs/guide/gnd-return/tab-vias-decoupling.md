@@ -16,8 +16,8 @@
 | --- | --- | --- |
 | **扩展界面** | `左侧导航栏 → 地回流（Alt+6）→ 左侧控制台 → 地孔与去耦` | 左侧第三个配置标签页 |
 | **画布加孔联动** | `回流场结果工具栏 → 虚拟加孔试算` | 在 2D 铜面上直接点击放孔，与本页候选孔列表双向同步 |
-| **CLI 命令** | `eprjphys signal loopstudy <板文件>` | 命令行执行候选地孔与去耦电容换值试算 |
-| **MCP 工具** | `eprjphys_signal_loopstudy` | 支持增量回路阻抗试算与 `board_ref` 复用 |
+| **CLI 命令** | `eprjphys signal return-study <板文件>` | 命令行执行候选地孔与去耦电容换值试算 |
+| **MCP 工具** | `eprjphys_signal_return_study` | 支持增量回路阻抗试算与 `board_ref` 复用 |
 
 ## 操作步骤
 

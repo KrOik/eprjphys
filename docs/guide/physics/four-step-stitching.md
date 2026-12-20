@@ -12,8 +12,8 @@
 | --- | --- | --- |
 | **扩展界面（主入口）** | `左侧导航栏 → 物理 → 顶部参数条 → 四步缝合与扇出 ▾` | 快捷键：`Alt+1` 后点击按钮展开/收起抽屉 |
 | **扩展界面（次入口）** | `左侧导航栏 → 物理 → 改板建议 → 四步缝合与扇出` | 在「改板建议」工具栏点击可直接展开同一抽屉 |
-| **CLI 命令** | `eprjphys stitch coverage / plan <板文件>` | 支持命令行计算测地覆盖与生成四步缝合方案 |
-| **MCP 工具** | — | 建议通过扩展 UI 交互预览并执行 DRC 剪枝应用 |
+| **CLI 命令** | `eprjphys signal coverage <板文件>` / `eprjphys patch stitch <板文件>` | 支持命令行计算测地覆盖与生成四步缝合方案 |
+| **MCP 工具** | `eprjphys_signal_coverage` / `eprjphys_patch_stitch` | 建议通过扩展 UI 交互预览并执行 DRC 剪枝应用 |
 
 ## 操作步骤
 

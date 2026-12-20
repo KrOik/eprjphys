@@ -19,9 +19,9 @@
 | --- | --- | --- |
 | **扩展界面（主报告导出）** | `签核（Alt+3）→ 工具条「导出签核报告」` | 签核通过/警告时主按钮自动切换为该项 |
 | **扩展界面（专业产物与模板）** | `签核（Alt+3）→ 工具条「更多 ▾」` | 含 PR Markdown、SARIF、JUnit 与 CI 模板生成 |
-| **CLI（生成配置与 CI 模板）** | `eprjphys gate bootstrap [--board <板文件>]` | 在工程根目录生成 `eprjphys.yaml` 与 CI 工作流文件 |
-| **CLI（导出多格式签核报告）** | `eprjphys gate verdict <板文件> --manifest eprjphys.yaml --out-md ... --out-sarif ... --out-junit ...` | 供 CI 流水线归档与托管平台集成 |
-| **MCP 工具** | `eprjphys_gate_verdict` | 返回结构化签核报告 JSON |
+| **CLI（生成配置与 CI 模板）** | `eprjphys ci init [--board-path <板文件>]` | 在工程根目录生成 `eprjphys.yaml` 与 CI 工作流文件 |
+| **CLI（导出多格式签核报告）** | `eprjphys ci run <板文件> --manifest eprjphys.yaml --out-dir ci-artifacts` | 供 CI 流水线归档与托管平台集成 |
+| **MCP 工具** | `eprjphys_ci_run` | 返回结构化签核报告 JSON |
 
 ## 操作步骤
 
@@ -84,14 +84,16 @@
 
 ```powershell
 # 1. 在仓库根目录初始化 eprjphys.yaml 与 CI 工作流文件
-eprjphys gate bootstrap --board daplink.epro2
+eprjphys ci init --board-path daplink.epro2
 
 # 2. 在 CI Runner 中执行投板终审并同时产出 Markdown / SARIF / JUnit
-eprjphys gate verdict daplink.epro2 --manifest eprjphys.yaml --target tapeout-signoff `
-  --out-md signoff.md --out-sarif eprjphys-ci.sarif.json --out-junit eprjphys-ci.junit.xml
+eprjphys ci run daplink.epro2 --manifest eprjphys.yaml --target tapeout-signoff `
+  --out-dir ci-artifacts --pr-comment signoff.md --sarif eprjphys-ci.sarif.json --junit eprjphys-ci.junit.xml
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 ```
 
-- **与受保护发布标签联动**：在 CI 中通过 `gate verdict` 后，签核结果会自动写入硬件版本库台账，随后可在 **「版本（`Alt+4`）」** 为该提交打上开启 **「硬件签核校验」** 的发布标签。
+- **关联硬件版本库**。需要把检查结果记录到指定硬件提交时，给 `ci run` 添加 `--repo-root . --commit-id <硬件提交ID>`。用 `eprjphys vcs log --repo-root . --limit 10` 查找提交。使用 `--base-ref` 对比基线时也要指定 `--repo-root`。
+- 在 CI 中保留原命令的退出码。即使检查失败，也先归档报告，再让任务以该退出码结束。运行 `eprjphys kit info --skill-dir`，打开输出目录中的 `tool-contract.md`，即可查阅当前安装版本的参数与退出码约定。
 
 ![右侧对象检查器本次签核概要、全板物理摘要与技术详情特写](../assets/signoff/reports-and-ci-templates-step-result.png)
 

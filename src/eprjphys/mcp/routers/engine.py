@@ -17,10 +17,6 @@ router = DomainRouter(domain="engine", default_toolset="engine")
 
 @router.tool(
     "metrics",
-    description=(
-        "Return zero-PII per-tool RED metrics, latency histograms, ArtifactStore/HandleStore "
-        "statistics, build/ABI fingerprint, and attached BridgeServer snapshot."
-    ),
     request_model=EngineMetricsRequest,
     response_model=EngineMetricsResponse,
     lane="normal",

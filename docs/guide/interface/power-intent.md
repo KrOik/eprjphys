@@ -16,8 +16,8 @@
 | --- | --- | --- |
 | **扩展界面** | `物理工作空间（Alt+1）→ 顶部参数栏 → 供电与负载 ▾` | 展开/折叠可视化边界条件与电源意图抽屉 |
 | **CLI 生成草稿** | `eprjphys intent draft <板文件> -o power-intent.yaml` | 自动推断电源树角色并输出 YAML 草稿 |
-| **CLI 导入模型** | `eprjphys intent hydrate <板文件>` | 自动识别功率树并补全 MLCC/无源寄生参数 |
-| **MCP 工具** | `eprjphys_intent_draft` · `eprjphys_intent_glance` · `eprjphys_intent_amend` · `eprjphys_intent_hydrate` | 供 AI Agent 读取、修订与补全电源意图 |
+| **CLI 导入模型** | `eprjphys intent import tree.pdn.json models --out imported.yaml` | 自动识别功率树并补全 MLCC/无源寄生参数 |
+| **MCP 工具** | `eprjphys_intent_draft` · `eprjphys_intent_read` · `eprjphys_intent_update` · `eprjphys_intent_import` | 供 AI Agent 读取、修订与补全电源意图 |
 
 ## 操作步骤
 

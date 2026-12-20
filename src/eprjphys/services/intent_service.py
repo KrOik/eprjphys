@@ -10,8 +10,6 @@ import contextlib
 import copy
 import dataclasses
 import json
-import os
-import tempfile
 import threading
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
@@ -37,6 +35,7 @@ from eprjphys.mcp.handle_store import HandleRecord, HandleStore, HandleStoreErro
 from eprjphys.mcp.middleware import McpToolError
 from eprjphys.mcp.resources import cache_board_geometry_resources
 from eprjphys.server.panel import current_bridge
+from eprjphys.services.output_paths import check_output_root
 
 _FALLBACK_HANDLES_LOCK = threading.RLock()
 _FALLBACK_HANDLES_BY_RUNTIME: OrderedDict[int, tuple[McpRuntimeContext, HandleStore]] = (
@@ -153,6 +152,11 @@ def mint_runtime_patch_refs(
         return []
     clean_copies = [copy.deepcopy(dict(p)) for p in patches]
     extra_meta: dict[str, Any] = {}
+    # Board handles can be refreshed in place. Preserve the preview's original identity.
+    if runtime is not None:
+        token = resolve_runtime_board_ref(runtime, board_ref).metadata.get("workspace_token")
+        if token:
+            extra_meta["workspace_token"] = token
     if isinstance(analysis_net, str) and analysis_net.strip():
         extra_meta["analysis_net"] = analysis_net.strip()
     try:
@@ -181,6 +185,7 @@ def mint_runtime_patch_refs(
                     {
                         "board_ref": board_ref,
                         "idx": idx,
+                        "workspace_token": extra_meta.get("workspace_token"),
                         "patch_id": str(item.get("patch_id") or idx),
                         "digest": fp,
                     },
@@ -231,7 +236,7 @@ def _resolve_live_panel_board_path(
         "Selected JLC EDA panel has not been synchronized yet.",
         error_code="BOARD_NOT_FOUND",
         recovery_hints=[
-            "Run `eprjphys_workbench_mirror` first to synchronize the live PCB.",
+            "Run `eprjphys_workbench_sync` first to synchronize the live PCB.",
         ],
     )
 
@@ -302,7 +307,7 @@ def resolve_board_selector(
                 f"No synchronized board workspace found for board_token {board_token!r}.",
                 error_code="BOARD_NOT_FOUND",
                 recovery_hints=[
-                    "Synchronize the PCB via `eprjphys_workbench_mirror` or supply `board_path`.",
+                    "Synchronize the PCB via `eprjphys_workbench_sync` or supply `board_path`.",
                 ],
             )
         resolved_path = Path(managed).resolve()
@@ -344,21 +349,10 @@ def validate_output_file_path(
         raise ValueError(
             f"MCP output path {safe_raw!r} must have one of extensions {allowed_suffixes}."
         )
-    if ".git" in resolved.parts:
+    if any(part.casefold() == ".git" for part in resolved.parts):
         raise ValueError(f"Writing inside .git directory is forbidden: {safe_raw!r}")
 
-    if allowed_roots is None:
-        env_root = os.environ.get("EPRJPHYS_MCP_OUTPUT_ROOT")
-        if env_root:
-            roots = (Path(env_root).resolve(),)
-        else:
-            roots = (Path.cwd().resolve(), Path(tempfile.gettempdir()).resolve())
-    else:
-        roots = tuple(r.resolve() for r in allowed_roots)
-
-    if not any(resolved.is_relative_to(root) for root in roots):
-        raise ValueError("MCP output path is outside allowed output roots.")
-    return resolved
+    return check_output_root(resolved, allowed_roots)
 
 
 def validate_output_dir_path(
@@ -375,21 +369,10 @@ def validate_output_dir_path(
         raise ValueError(f"Path traversal ('..') is forbidden in MCP output dir: {safe_raw!r}")
 
     resolved = candidate.resolve()
-    if ".git" in resolved.parts:
+    if any(part.casefold() == ".git" for part in resolved.parts):
         raise ValueError(f"Writing inside .git directory is forbidden: {safe_raw!r}")
 
-    if allowed_roots is None:
-        env_root = os.environ.get("EPRJPHYS_MCP_OUTPUT_ROOT")
-        if env_root:
-            roots = (Path(env_root).resolve(),)
-        else:
-            roots = (Path.cwd().resolve(), Path(tempfile.gettempdir()).resolve())
-    else:
-        roots = tuple(r.resolve() for r in allowed_roots)
-
-    if not any(resolved.is_relative_to(root) for root in roots):
-        raise ValueError("MCP output directory is outside allowed output roots.")
-    return resolved
+    return check_output_root(resolved, allowed_roots)
 
 
 def _construct_power_intent_from_mapping(raw: Mapping[str, Any]) -> PowerIntent:

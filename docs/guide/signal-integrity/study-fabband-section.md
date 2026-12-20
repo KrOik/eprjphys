@@ -20,8 +20,8 @@ PCB 制造过程中不可避免存在线宽蚀刻偏差、铜厚波动与半固�
 | --- | --- | --- |
 | **扩展界面** | `物理预检（Alt+1）→ 阻抗与差分 → 信道与制板检查 → 公差带与截面场` | 先在 **「网络」** 下拉框选定目标线或 `全部受控线` |
 | **顶部菜单** | `顶部菜单 → EprjPhys → 打开电热与回流预检面板` | 进入后切换至 **「阻抗与差分」** 并展开 **「信道与制板检查」** |
-| **CLI 命令** | `eprjphys signal fabband <板文件>` | 对比制程阻抗公差带并输出横截面场数据 |
-| **MCP 工具** | `eprjphys_signal_fabband` | 供 AI Agent 调用获取公差带判定与叠层对比结果 |
+| **CLI 命令** | `eprjphys signal impedance-tolerance <板文件>` | 对比制程阻抗公差带并输出横截面场数据 |
+| **MCP 工具** | `eprjphys_signal_impedance_tolerance` | 供 AI Agent 调用获取公差带判定与叠层对比结果 |
 
 ## 操作步骤
 

@@ -54,7 +54,7 @@ def _spawn_inproc_bridge_daemon(
     router = DomainRouter(domain="board", default_toolset="board")
 
     @router.tool(
-        "sanity",
+        "validate",
         description="Test tool that can pause to simulate an in-flight solver run.",
         request_model=SlowWorkRequest,
         lane="normal",
@@ -172,7 +172,7 @@ def test_ensure_daemon_graceful_drain_and_hot_rollover_with_inflight_request(
             ):
                 await session.initialize()
                 await session.list_tools()
-                res = await session.call_tool("eprjphys_board_sanity", {"tag": "inflight-job"})
+                res = await session.call_tool("eprjphys_board_validate", {"tag": "inflight-job"})
                 assert res.is_error is False
                 assert isinstance(res.structured_content, dict)
                 inflight_results.append(res.structured_content)
@@ -274,7 +274,7 @@ def test_ensure_daemon_graceful_drain_and_hot_rollover_with_inflight_request(
             ):
                 await session.initialize()
                 await session.list_tools()
-                res = await session.call_tool("eprjphys_board_sanity", {"tag": "post-rollover"})
+                res = await session.call_tool("eprjphys_board_validate", {"tag": "post-rollover"})
                 assert res.is_error is False
                 assert isinstance(res.structured_content, dict)
                 return res.structured_content

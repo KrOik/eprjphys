@@ -6,11 +6,13 @@ Registered resources & templates:
 - `eprjphys://boards/{board_ref}/summary`
 - `eprjphys://boards/{board_ref}/nets/{net_name}`
 - `eprjphys://artifacts/{artifact_id}`
+- `eprjphys://artifacts/{artifact_id}/chunk/{offset}/{limit}`
 - `eprjphys://artifacts/{artifact_id}/slice/{json_pointer}`
 """
 
 import contextlib
 import json
+import re
 import urllib.parse
 from collections.abc import Callable
 from typing import Any
@@ -34,9 +36,11 @@ JSON_MIME_TYPE: str = "application/json"
 SYSTEM_STATUS_URI: str = "eprjphys://system/status"
 PEERS_ONLINE_URI: str = "eprjphys://peers/online"
 
+TOOL_INPUT_TEMPLATE: str = "eprjphys://schemas/{tool}/input"
 BOARD_SUMMARY_TEMPLATE: str = "eprjphys://boards/{board_ref}/summary"
 BOARD_NET_TEMPLATE: str = "eprjphys://boards/{board_ref}/nets/{net_name}"
 ARTIFACT_TEMPLATE: str = "eprjphys://artifacts/{artifact_id}"
+ARTIFACT_CHUNK_TEMPLATE = "eprjphys://artifacts/{artifact_id}/chunk/{offset}/{limit}"
 ARTIFACT_SLICE_TEMPLATE: str = "eprjphys://artifacts/{artifact_id}/slice/{json_pointer}"
 
 
@@ -210,6 +214,13 @@ def list_resource_templates() -> list[types.ResourceTemplate]:
     """Build `resources/templates/list` RFC 6570 URI templates."""
     return [
         types.ResourceTemplate(
+            name="tool_input",
+            title="Documented Tool Input Schema",
+            uriTemplate=TOOL_INPUT_TEMPLATE,
+            description="Input fields, constraints and nested configuration help for one tool.",
+            mimeType=JSON_MIME_TYPE,
+        ),
+        types.ResourceTemplate(
             name="board_summary",
             title="Cached Board Summary",
             uriTemplate=BOARD_SUMMARY_TEMPLATE,
@@ -229,8 +240,16 @@ def list_resource_templates() -> list[types.ResourceTemplate]:
             name="tool_artifact",
             title="Stored Full Tool Output Artifact",
             uriTemplate=ARTIFACT_TEMPLATE,
+            description=("Full JSON result for a response exceeding its inline character budget."),
+            mimeType=JSON_MIME_TYPE,
+        ),
+        types.ResourceTemplate(
+            name="tool_artifact_chunk",
+            title="Stored Tool Result by Character Offset",
+            uriTemplate=ARTIFACT_CHUNK_TEMPLATE,
             description=(
-                "Full structured JSON result persisted when a tool response exceeded 24 KB."
+                "Start at offset 0 with limit 1..8192 Unicode characters. "
+                "Follow next_uri only as needed. Join text chunks before parsing JSON."
             ),
             mimeType=JSON_MIME_TYPE,
         ),
@@ -257,11 +276,7 @@ def _build_system_status_payload(
     build_info = get_build_info()
     bridge = runtime.bridge_server
     bridge_abi = getattr(bridge, "abi_fingerprint", None) if bridge is not None else None
-    abi_fp = (
-        bridge_abi
-        if isinstance(bridge_abi, str) and bridge_abi
-        else get_abi_fingerprint()
-    )
+    abi_fp = bridge_abi if isinstance(bridge_abi, str) and bridge_abi else get_abi_fingerprint()
 
     online_peer_count = 0
     scheduler_snapshot: dict[str, Any] | None = None
@@ -404,6 +419,17 @@ def read_eprjphys_resource(
         )
     elif authority == "peers" and raw_path.rstrip("/") == "online":
         payload = _build_peers_online_payload(runtime)
+    elif authority == "schemas":
+        name, _, kind = raw_path.partition("/")
+        catalog = runtime.catalog
+        tool = catalog.get(name) if catalog is not None and kind == "input" else None
+        if tool is None or not catalog.is_permitted_by_runtime(tool, runtime):
+            raise MCPError(
+                code=types.INVALID_PARAMS,
+                message="Input schema not available in this profile.",
+                data={"uri": uri_str, "error_code": "SCHEMA_NOT_FOUND"},
+            )
+        payload = tool.public_input_schema(runtime.profile)
     elif authority == "boards":
         segments = raw_path.split("/", 2)
         if len(segments) == 2 and segments[1] == "summary" and segments[0]:
@@ -467,6 +493,25 @@ def read_eprjphys_resource(
                         "artifact_id": artifact_id,
                     },
                 ) from exc
+        elif len(segments) == 3 and segments[1] == "chunk":
+            artifact_id = segments[0]
+            match = re.fullmatch(r"([0-9]{1,18})/([0-9]{1,4})", segments[2])
+            if not match or parsed.query or parsed.fragment or parsed.path != "/" + raw_path:
+                raise MCPError(
+                    code=types.INVALID_PARAMS,
+                    message=f"Expected {ARTIFACT_CHUNK_TEMPLATE}.",
+                    data={"error_code": "INVALID_ARTIFACT_CHUNK"},
+                )
+            try:
+                payload = runtime.artifacts.get_chunk(
+                    artifact_id, int(match[1]), int(match[2]), budget=runtime.max_inline_chars
+                )
+            except ArtifactStoreError as exc:
+                raise MCPError(
+                    code=types.INVALID_PARAMS,
+                    message=str(exc),
+                    data={"error_code": exc.error_code, "artifact_id": artifact_id},
+                ) from exc
         elif len(segments) >= 2 and segments[1] == "slice" and segments[0]:
             artifact_id = urllib.parse.unquote(segments[0]).strip()
             raw_pointer = segments[2] if len(segments) == 3 else ""
@@ -497,7 +542,8 @@ def read_eprjphys_resource(
                 code=types.INVALID_PARAMS,
                 message=(
                     f"Unrecognized artifact resource path in {uri_str!r}. Expected "
-                    f"'{ARTIFACT_TEMPLATE}' or '{ARTIFACT_SLICE_TEMPLATE}'."
+                    f"'{ARTIFACT_TEMPLATE}', '{ARTIFACT_CHUNK_TEMPLATE}' "
+                    f"or '{ARTIFACT_SLICE_TEMPLATE}'."
                 ),
                 data={"uri": uri_str, "error_code": "INVALID_RESOURCE_URI"},
             )
@@ -521,6 +567,7 @@ def read_eprjphys_resource(
 
 
 __all__ = [
+    "ARTIFACT_CHUNK_TEMPLATE",
     "ARTIFACT_SLICE_TEMPLATE",
     "ARTIFACT_TEMPLATE",
     "BOARD_NET_TEMPLATE",
@@ -529,6 +576,7 @@ __all__ = [
     "PEERS_ONLINE_URI",
     "RESOURCE_SCHEME",
     "SYSTEM_STATUS_URI",
+    "TOOL_INPUT_TEMPLATE",
     "cache_board_geometry_resources",
     "list_resource_templates",
     "list_static_and_cached_resources",

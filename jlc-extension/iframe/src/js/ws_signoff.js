@@ -771,7 +771,8 @@
       return Math.round(n) + ' ms';
     }
 
-    function exportSignoffReport() {
+    async function exportSignoffReport() {
+      if (!await confirmSignoffExport()) return;
       const rep = state.vcs.ciReport;
       if (!rep) {
         showBanner('尚无可导出的签核报告，请先运行签核。', 'warn');
@@ -1848,6 +1849,7 @@
         const sel = slotEl.querySelector('#soTargetSelect');
         if (sel) {
           sel.addEventListener('change', () => {
+            invalidateSignoff();
             state.vcs.ciTarget = sel.value;
             Router.updateToolbar();
           });
@@ -1893,6 +1895,7 @@
         if (btnCopyPr) {
           btnCopyPr.addEventListener('click', async () => {
             closeMenu();
+            if (!await confirmSignoffExport()) return;
             const md = state.vcs.ciEmitters && state.vcs.ciEmitters.pr_comment_md;
             if (!md) return;
             const ok = await copyTextToClipboard(md);
@@ -1901,8 +1904,9 @@
         }
         const btnSarif = slotEl.querySelector('#btnSoDlSarif');
         if (btnSarif) {
-          btnSarif.addEventListener('click', () => {
+          btnSarif.addEventListener('click', async () => {
             closeMenu();
+            if (!await confirmSignoffExport()) return;
             const s = state.vcs.ciEmitters && state.vcs.ciEmitters.sarif_json;
             if (s) {
               downloadTextBlob(s, 'eprjphys-ci.sarif.json', 'application/json;charset=utf-8');
@@ -1912,8 +1916,9 @@
         }
         const btnJunit = slotEl.querySelector('#btnSoDlJunit');
         if (btnJunit) {
-          btnJunit.addEventListener('click', () => {
+          btnJunit.addEventListener('click', async () => {
             closeMenu();
+            if (!await confirmSignoffExport()) return;
             const x = state.vcs.ciEmitters && state.vcs.ciEmitters.junit_xml;
             if (x) {
               downloadTextBlob(x, 'eprjphys-ci.junit.xml', 'application/xml;charset=utf-8');

@@ -26,6 +26,8 @@ jobs:
         run: uv run python scripts/check_runtime_dependencies.py
       - name: Check repository layout and naming
         run: uv run python scripts/check_layout.py
+      - name: Verify published tool contract and MCP catalog size
+        run: uv run python scripts/check_tool_contract.py
       - name: Validate JLC EDA extension and OTA sandbox precheck
         run: uv run python jlc-extension/build_eext.py --check-only --precheck
       - name: Run unit tests

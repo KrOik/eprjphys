@@ -11,9 +11,9 @@
 
 ### 标准调用链与工具对照
 
-1. **端点核验**：通过 `eprjphys_board_neighborhood`（CLI `eprjphys board neighborhood`，设 `view="pads"`）确认目标器件引脚的物理焊盘标识、所在图层与网络连通性。
+1. **端点核验**：通过 `eprjphys_board_inspect`（CLI `eprjphys board inspect`，设 `view="pads"`）确认目标器件引脚的物理焊盘标识、所在图层与网络连通性。
 2. **固定端口直流求解与双版对比**：调用 `eprjphys_power_resistance`（CLI `eprjphys power resistance`），按实际电气工况选择独立焊盘对或等势源多负载并发模式，并指定 `check_dx_mm` 执行网格收敛自检；对比两份保存版图时在同一请求内同时传入基线板与对比板定位参数。
-3. **超大结果按需资源切片**：当端口数较多触发 >24 KB 内联响应预算转存并返回 `resource_uri`（`eprjphys://artifacts/{artifact_id}`）时，调用标准 MCP `resources/read` 访问 `eprjphys://artifacts/{artifact_id}/slice/baseline/results`、`.../slice/after/results` 或 `.../slice/delta` 按 JSON Pointer 精确提取指定结果项与逐脚压降映射。
+3. **按需读取长结果。** 如果结果超过 24,000 个字符的默认内联上限并返回 `resource_uri`（`eprjphys://artifacts/{artifact_id}`）时，调用标准 MCP `resources/read` 访问 `eprjphys://artifacts/{artifact_id}/slice/baseline/results`、`.../slice/after/results` 或 `.../slice/delta` 按 JSON Pointer 精确提取指定结果项与逐脚压降映射。
 
 ### 输入结构化字段域
 
@@ -51,7 +51,7 @@
 
 ## Layout 与仿真优化方向
 
-- **缩短供电绕行路径与消除焊盘引出细颈**：当某对固定端口 `resistance_mohm` 偏高时，结合 `eprjphys_board_neighborhood`（开启 `include_routes=true`）对比焊盘直线欧氏距离与实际 `copper_path` 长度。若存在细窄出焊盘引线、长距离折线绕行或窄铜桥，优先拉直主干导流路径，将细引线升级为宽走线或渐变泪滴多边形铺铜（同层安全净距下的加宽与搭桥试算见 [局部走线加宽、偏心推挤与铜颈搭桥补强](copper-neck-strap.md)）。
+- **缩短供电绕行路径与消除焊盘引出细颈**：当某对固定端口 `resistance_mohm` 偏高时，结合 `eprjphys_board_inspect`（开启 `include_routes=true`）对比焊盘直线欧氏距离与实际 `copper_path` 长度。若存在细窄出焊盘引线、长距离折线绕行或窄铜桥，优先拉直主干导流路径，将细引线升级为宽走线或渐变泪滴多边形铺铜（同层安全净距下的加宽与搭桥试算见 [局部走线加宽、偏心推挤与铜颈搭桥补强](copper-neck-strap.md)）。
 - **解除单过孔换层限流**：当端点间铜路跨越表层与内层/底层且仅靠单颗小孔径过孔导通时，过孔镀铜孔壁电阻与进出孔电流收缩效应往往占据主导。应在层间转换交界处紧贴电流主方向增设并联过孔阵，确保过孔焊盘完整锚定在上下层宽铜区内。
 - **解耦多负载共享前级窄铜路**：若并发求解暴露“主干总阻降低、个别敏感引脚 `sink_drops_mv` 反升”，说明大电流功率支路与敏感负载支路共用了高阻前级咽喉。应在靠近稳压源输出端处采用星形分流或宽阔主平面直接扇出，隔离大电流动态回路与敏感分支的共路压降耦合。
 - **同步闭合“正向供电端 + 返回地端”双路径优化**：芯片实际承受的直流电压裕量损耗是电源端压降与返回地端压降的代数和。优化完电源焊盘对铜阻后，必须对同一负载与供电端的对应接地焊盘对执行相同规格的固定端点测量，同步拓宽返回地铜咽喉并补齐就近接地过孔，形成完整低阻直流闭合环路（全轨含地回路联合评估见 [整轨直流压降、过孔载流与电热耦合分析](dc-ir-drop.md)）。

@@ -30,14 +30,10 @@ from eprjphys.core.payload import (
 )
 from eprjphys.core.telemetry import get_telemetry_tracker
 from eprjphys.core.units import mm_to_m, oz_to_m
-from eprjphys.mcp.context import (
-    PCB_PROBES_PROFILE,
-    McpRuntimeContext,
-    McpSessionState,
-)
+from eprjphys.mcp.context import McpRuntimeContext
 from eprjphys.mcp.handle_store import HandleStore
 from eprjphys.mcp.middleware import McpToolError
-from eprjphys.mcp.toolsets import CANONICAL_TOOLSETS
+from eprjphys.naming import CANONICAL_TOOLSETS, match_commands
 from eprjphys.server.build_info import get_abi_fingerprint, get_build_info
 from eprjphys.solvers.analytical import trace_ir_drop_and_power
 from eprjphys.solvers.dc_ir import solve_dc_ir_grid
@@ -115,7 +111,7 @@ def run_doctor() -> dict[str, Any]:
 
 
 def run_kit_preflight() -> dict[str, Any]:
-    """Execute `eprjphys_kit_preflight` solver and CLI availability check."""
+    """Execute `eprjphys_kit_doctor` solver and CLI availability check."""
     return {"ok": True, **run_doctor()}
 
 
@@ -163,156 +159,115 @@ def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
 
 
 def run_kit_calibrate(*, reference_json: Path | str | None = None) -> dict[str, Any]:
-    """Execute `eprjphys_kit_calibrate` analytical-vs-FVM self-calibration."""
+    """Execute `eprjphys_kit_benchmark` analytical-vs-FVM self-calibration."""
     return {"ok": True, **run_bench(reference_json=reference_json)}
-
-
-def permitted_toolset_descriptions(runtime: McpRuntimeContext) -> dict[str, str]:
-    """Return canonical toolset names and descriptions permitted by `runtime` flags."""
-    if runtime.profile == PCB_PROBES_PROFILE:
-        allowed_keys = {"core", "board", "power"}
-        return {k: v for k, v in CANONICAL_TOOLSETS.items() if k in allowed_keys}
-    return {
-        k: v
-        for k, v in CANONICAL_TOOLSETS.items()
-        if k != "unsafe" or runtime.enable_unsafe
-    }
-
-
-def _disable_session_toolsets(session_state: McpSessionState, targets: Sequence[str]) -> list[str]:
-    disable_fn = getattr(session_state, "disable_toolsets", None)
-    filtered = [str(t).strip().lower() for t in targets if str(t).strip().lower() != "core"]
-    if callable(disable_fn):
-        return list(disable_fn(filtered))
-    removed: list[str] = []
-    lock = getattr(session_state, "_lock", None)
-    backing = getattr(session_state, "_enabled_toolsets", None)
-    if lock is not None and isinstance(backing, set):
-        with lock:
-            for item in filtered:
-                if item in backing:
-                    backing.remove(item)
-                    removed.append(item)
-            backing.add("core")
-    return removed
-
-
-def _reset_session_toolsets(
-    session_state: McpSessionState,
-    initial_toolsets: Sequence[str],
-) -> bool:
-    reset_fn = getattr(session_state, "reset_toolsets", None)
-    baseline = {str(t).strip().lower() for t in initial_toolsets if str(t).strip()} | {"core"}
-    if callable(reset_fn):
-        before = set(session_state.enabled_toolsets)
-        reset_fn(baseline)
-        return set(session_state.enabled_toolsets) != before
-    lock = getattr(session_state, "_lock", None)
-    backing = getattr(session_state, "_enabled_toolsets", None)
-    if lock is not None and isinstance(backing, set):
-        with lock:
-            if backing == baseline:
-                return False
-            backing.clear()
-            backing.update(baseline)
-            return True
-    return False
 
 
 def apply_session_toolset_action(
     runtime: McpRuntimeContext,
     request_ctx: Any,
     *,
-    action: str = "list_domains",
-    domains: Sequence[str] | None = None,
-    toolsets: Sequence[str] | None = None,
+    action: str = "list",
+    query: str | None = None,
+    toolsets: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Inspect, enable, disable, or reset per-session toolsets on `runtime`."""
-    norm_action = (action or "list_domains").strip().lower()
-    if norm_action == "list":
-        norm_action = "list_domains"
-    if norm_action not in {"list_domains", "enable", "disable", "reset"}:
+    """Validate the whole request against this server before changing its session."""
+    catalog = runtime.catalog
+    if catalog is None:
+        raise RuntimeError("The MCP server has no registered catalog.")
+    grouped = catalog.permitted_toolsets(runtime)
+    if query is not None and action != "list":
+        raise McpToolError("query is only valid for list.", error_code="INVALID_ARGUMENT")
+    requested = {name.strip().lower() for name in toolsets if name.strip()}
+    if action not in {"list", "enable", "disable", "reset"}:
+        raise McpToolError(f"Unsupported action {action!r}.", error_code="INVALID_ARGUMENT")
+    if action in {"enable", "disable"} and not requested:
+        raise McpToolError("Provide at least one toolset name.", error_code="INVALID_ARGUMENT")
+    if action in {"list", "reset"} and toolsets:
+        raise McpToolError(f"{action} takes no toolset names.", error_code="INVALID_ARGUMENT")
+    if action != "list" and not runtime.dynamic_toolsets:
         raise McpToolError(
-            f"Unsupported action {action!r}; expected 'list_domains', 'enable', 'disable', "
-            "or 'reset'.",
-            error_code="INVALID_ARGUMENT",
+            "This static profile already exposes all permitted tools.",
+            error_code="DYNAMIC_TOOLSETS_DISABLED",
+            recovery_hints=["Connect to /mcp/dynamic or use --dynamic-toolsets."],
         )
-
-    permitted = permitted_toolset_descriptions(runtime)
-    combined_raw = [*(domains or ()), *(toolsets or ())]
-    requested = list(
-        dict.fromkeys(str(d).strip().lower() for d in combined_raw if str(d).strip())
-    )
-
     if "unsafe" in requested and not runtime.enable_unsafe:
         raise McpToolError(
-            "Toolset 'unsafe' cannot be enabled unless the server was started with "
-            "`--enable-unsafe`.",
+            "Toolset 'unsafe' requires explicit server authorization with --enable-unsafe.",
             error_code="UNSAFE_TOOLSET_DISABLED",
-            recovery_hints=[
-                "Restart the MCP server with `--enable-unsafe` only when raw live-EDA access is "
-                "explicitly authorized.",
-            ],
         )
-
-    unknown = [name for name in requested if name not in permitted]
+    unknown = sorted(requested.difference(grouped))
     if unknown:
         raise McpToolError(
-            f"Unknown or unavailable toolset domain(s): {', '.join(unknown)}.",
+            f"Unknown or unavailable toolsets: {', '.join(unknown)}.",
             error_code="UNKNOWN_TOOLSET",
-            recovery_hints=[
-                f"Available toolsets for profile '{runtime.profile}': "
-                f"{', '.join(sorted(permitted.keys()))}.",
-            ],
-            details={
-                "unknown_toolsets": unknown,
-                "available_domains": sorted(permitted.keys()),
-            },
+            details={"unknown_toolsets": unknown, "available_toolsets": sorted(grouped)},
         )
+    if action == "disable" and "core" in requested:
+        raise McpToolError("Core discovery is always enabled.", error_code="INVALID_ARGUMENT")
 
-    if norm_action in {"enable", "disable"} and not requested:
-        raise McpToolError(
-            f"Provide at least one domain/toolset name when action={norm_action!r}.",
-            error_code="INVALID_ARGUMENT",
-            recovery_hints=[
-                "Call `eprjphys_kit_tools` with `action='list_domains'` to view valid names.",
-            ],
-        )
+    if runtime.dynamic_toolsets:
+        session = runtime.get_session_state(request_ctx)
+        before, after = session.update_toolsets(action, requested)
+        before = before.intersection(grouped)
+        after = after.intersection(grouped)
+    else:
+        before = after = frozenset(grouped)
 
-    session_state = runtime.get_session_state(request_ctx)
-    before = set(session_state.enabled_toolsets) | {"core"}
-    newly_enabled: list[str] = []
-    newly_disabled: list[str] = []
+    def visible_names(enabled: frozenset[str]) -> set[str]:
+        return {
+            tool.name
+            for tools in grouped.values()
+            for tool in tools
+            if catalog.is_active(tool, enabled)
+        }
 
-    if norm_action == "enable":
-        newly_enabled = session_state.enable_toolsets(requested)
-    elif norm_action == "disable":
-        newly_disabled = _disable_session_toolsets(session_state, requested)
-    elif norm_action == "reset":
-        _reset_session_toolsets(session_state, runtime.initial_dynamic_toolsets)
-
-    after = set(session_state.enabled_toolsets) | {"core"}
-    changed = after != before
-    effective_enabled = (
-        sorted(ts for ts in after if ts in permitted)
-        if runtime.dynamic_toolsets
-        else sorted(permitted.keys())
-    )
-
-    return {
+    visible = visible_names(after)
+    result: dict[str, Any] = {
         "ok": True,
-        "action": norm_action,
-        "session_id": session_state.session_id,
+        "action": action,
         "profile": runtime.profile,
         "dynamic_toolsets": runtime.dynamic_toolsets,
         "enable_unsafe": runtime.enable_unsafe,
-        "available_domains": dict(sorted(permitted.items())),
-        "enabled_domains": effective_enabled,
-        "enabled_toolsets": effective_enabled,
-        "newly_enabled": newly_enabled,
-        "newly_disabled": newly_disabled,
-        "list_changed": changed,
+        "newly_enabled": sorted(after - before),
+        "newly_disabled": sorted(before - after),
+        "visible_tool_count": len(visible),
+        "list_changed": before != after and visible_names(before) != visible,
     }
+    if query and query.strip():
+        allowed = {tool.name: tool for tools in grouped.values() for tool in tools}
+        matches = match_commands(query.strip(), allowed.keys())
+        selected = (allowed[name] for name in matches if name in allowed)
+        result["matches"] = [
+            {
+                "name": tool.name,
+                "toolset": tool.meta.toolset,
+                "enabled": tool.meta.toolset in after,
+                "visible": tool.name in visible,
+                "description": tool.description,
+                "input_schema_uri": f"eprjphys://schemas/{tool.name}/input",
+                "read_only": bool(tool.meta.annotations.read_only_hint),
+                "destructive": bool(tool.meta.annotations.destructive_hint),
+            }
+            for tool in selected
+        ]
+        return result
+
+    result["enabled_toolsets"] = sorted(after)
+    if action == "list":
+        result["toolsets"] = [
+            {
+                "toolset": name,
+                "description": CANONICAL_TOOLSETS.get(name, name),
+                "enabled": name in after,
+                "tools": sorted(tool.name for tool in tools),
+                "always_visible": sorted(
+                    tool.name for tool in tools if catalog.is_active(tool, frozenset({"core"}))
+                ),
+            }
+            for name, tools in sorted(grouped.items())
+        ]
+    return result
 
 
 def _snapshot_bridge(bridge: Any) -> dict[str, Any] | None:
@@ -463,7 +418,6 @@ def run_telemetry_privacy(
 
 __all__ = [
     "apply_session_toolset_action",
-    "permitted_toolset_descriptions",
     "resolve_runtime_handles",
     "run_bench",
     "run_doctor",

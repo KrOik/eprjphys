@@ -5,10 +5,8 @@ IMPORTANT CYTHON RULE: Do NOT use postponed annotations (__future__.annotations)
 
 from eprjphys.mcp.router_base import DomainRouter
 from eprjphys.mcp.routers.board import router as board_router
-from eprjphys.mcp.routers.chronicle import router as chronicle_router
 from eprjphys.mcp.routers.engine import router as engine_router
 from eprjphys.mcp.routers.gate import router as gate_router
-from eprjphys.mcp.routers.hallmark import router as hallmark_router
 from eprjphys.mcp.routers.intent import router as intent_router
 from eprjphys.mcp.routers.kit import router as kit_router
 from eprjphys.mcp.routers.macro import router as macro_router
@@ -17,6 +15,8 @@ from eprjphys.mcp.routers.remedy import router as remedy_router
 from eprjphys.mcp.routers.signal import router as signal_router
 from eprjphys.mcp.routers.telemetry import router as telemetry_router
 from eprjphys.mcp.routers.unsafe import router as unsafe_router
+from eprjphys.mcp.routers.vcs import router as vcs_router
+from eprjphys.mcp.routers.watermark import router as watermark_router
 from eprjphys.mcp.routers.workbench import router as workbench_router
 
 ALL_DOMAIN_ROUTERS: tuple[DomainRouter, ...] = (
@@ -27,8 +27,8 @@ ALL_DOMAIN_ROUTERS: tuple[DomainRouter, ...] = (
     gate_router,
     remedy_router,
     intent_router,
-    chronicle_router,
-    hallmark_router,
+    vcs_router,
+    watermark_router,
     kit_router,
     macro_router,
     engine_router,
@@ -39,10 +39,8 @@ ALL_DOMAIN_ROUTERS: tuple[DomainRouter, ...] = (
 __all__ = [
     "ALL_DOMAIN_ROUTERS",
     "board_router",
-    "chronicle_router",
     "engine_router",
     "gate_router",
-    "hallmark_router",
     "intent_router",
     "kit_router",
     "macro_router",
@@ -51,5 +49,7 @@ __all__ = [
     "signal_router",
     "telemetry_router",
     "unsafe_router",
+    "vcs_router",
+    "watermark_router",
     "workbench_router",
 ]

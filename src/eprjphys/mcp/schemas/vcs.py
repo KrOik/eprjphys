@@ -1,4 +1,4 @@
-"""Pydantic v2 request and response schemas for `chronicle` (7 tools) and `hallmark` (2 tools).
+"""Pydantic v2 request and response schemas for `vcs` (7 tools) and `watermark` (2 tools).
 
 IMPORTANT CYTHON RULE: Do NOT use postponed annotations (__future__.annotations) to this module
 so runtime type annotations remain concrete classes after Cython `.pyd` compilation.
@@ -6,11 +6,11 @@ so runtime type annotations remain concrete classes after Cython `.pyd` compilat
 
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, JsonValue
 
 from eprjphys.mcp.schemas.common import McpOutputModel, McpRequestModel, ResponseDetail
 
-HallmarkSurface = Literal[
+WatermarkSurface = Literal[
     "ci",
     "cli",
     "ext_ui",
@@ -21,7 +21,7 @@ HallmarkSurface = Literal[
     "visual_diff",
 ]
 
-HallmarkMode = Literal[
+WatermarkMode = Literal[
     "auto",
     "screen_tile",
     "dwt_dct_svd",
@@ -35,8 +35,8 @@ HallmarkMode = Literal[
 ]
 
 
-class ChronicleOverviewRequest(McpRequestModel):
-    """Input schema for `eprjphys_chronicle_overview`."""
+class VcsStatusRequest(McpRequestModel):
+    """Input schema for `eprjphys_vcs_status`."""
 
     repo_root: str | None = Field(
         default=None,
@@ -58,12 +58,12 @@ class ChronicleOverviewRequest(McpRequestModel):
     )
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Detail tier for structured tool output ('compact', 'standard', or 'full').",
+        description="Result detail.",
     )
 
 
-class ChronicleOverviewResponse(McpOutputModel):
-    """Structured output for `eprjphys_chronicle_overview`."""
+class VcsStatusResponse(McpOutputModel):
+    """Structured output for `eprjphys_vcs_status`."""
 
     ok: bool = True
     initialized: bool | None = None
@@ -74,8 +74,8 @@ class ChronicleOverviewResponse(McpOutputModel):
     board_ref: str | None = None
 
 
-class ChronicleSnapshotRequest(McpRequestModel):
-    """Input schema for `eprjphys_chronicle_snapshot`."""
+class VcsCommitRequest(McpRequestModel):
+    """Input schema for `eprjphys_vcs_commit`."""
 
     board_path: str | None = Field(
         default=None,
@@ -115,18 +115,18 @@ class ChronicleSnapshotRequest(McpRequestModel):
         default=False,
         description="Initialize `.eprjphys` automatically if the repository does not exist yet.",
     )
-    metadata: dict[str, Any] | None = Field(
+    metadata: dict[str, JsonValue] | None = Field(
         default=None,
         description="Optional structured metadata dictionary attached to the commit.",
     )
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Detail tier for structured tool output ('compact', 'standard', or 'full').",
+        description="Result detail.",
     )
 
 
-class ChronicleSnapshotResponse(McpOutputModel):
-    """Structured output for `eprjphys_chronicle_snapshot`."""
+class VcsCommitResponse(McpOutputModel):
+    """Structured output for `eprjphys_vcs_commit`."""
 
     ok: bool = True
     commit_id: str | None = None
@@ -141,8 +141,8 @@ class ChronicleSnapshotResponse(McpOutputModel):
     board_ref: str | None = None
 
 
-class ChronicleTimelineRequest(McpRequestModel):
-    """Input schema for `eprjphys_chronicle_timeline`."""
+class VcsLogRequest(McpRequestModel):
+    """Input schema for `eprjphys_vcs_log`."""
 
     repo_root: str = Field(
         default=".",
@@ -174,12 +174,12 @@ class ChronicleTimelineRequest(McpRequestModel):
     )
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Detail tier for structured tool output ('compact', 'standard', or 'full').",
+        description="Result detail.",
     )
 
 
-class ChronicleTimelineResponse(McpOutputModel):
-    """Structured output for `eprjphys_chronicle_timeline`."""
+class VcsLogResponse(McpOutputModel):
+    """Structured output for `eprjphys_vcs_log`."""
 
     ok: bool = True
     repo_root: str | None = None
@@ -191,8 +191,8 @@ class ChronicleTimelineResponse(McpOutputModel):
     next_cursor: str | None = Field(default=None, alias="nextCursor")
 
 
-class ChronicleDivergenceRequest(McpRequestModel):
-    """Input schema for `eprjphys_chronicle_divergence`."""
+class VcsDiffRequest(McpRequestModel):
+    """Input schema for `eprjphys_vcs_diff`."""
 
     base: str = Field(
         min_length=1,
@@ -206,7 +206,7 @@ class ChronicleDivergenceRequest(McpRequestModel):
         default=None,
         description="Hardware VCS repository root directory when resolving VCS refs.",
     )
-    top_k: int = Field(
+    limit: int = Field(
         default=20,
         ge=1,
         le=200,
@@ -252,12 +252,12 @@ class ChronicleDivergenceRequest(McpRequestModel):
     )
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Detail tier for structured tool output ('compact', 'standard', or 'full').",
+        description="Result detail.",
     )
 
 
-class ChronicleDivergenceResponse(McpOutputModel):
-    """Structured output for `eprjphys_chronicle_divergence`."""
+class VcsDiffResponse(McpOutputModel):
+    """Structured output for `eprjphys_vcs_diff`."""
 
     ok: bool = True
     base: str | None = None
@@ -265,8 +265,8 @@ class ChronicleDivergenceResponse(McpOutputModel):
     include_physics: bool = False
 
 
-class ChronicleClaimRequest(McpRequestModel):
-    """Input schema for `eprjphys_chronicle_claim`."""
+class VcsLockRequest(McpRequestModel):
+    """Input schema for `eprjphys_vcs_lock`."""
 
     repo_root: str = Field(
         default=".",
@@ -304,20 +304,20 @@ class ChronicleClaimRequest(McpRequestModel):
     )
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Detail tier for structured tool output ('compact', 'standard', or 'full').",
+        description="Result detail.",
     )
 
 
-class ChronicleClaimResponse(McpOutputModel):
-    """Structured output for `eprjphys_chronicle_claim`."""
+class VcsLockResponse(McpOutputModel):
+    """Structured output for `eprjphys_vcs_lock`."""
 
     ok: bool = True
     action: str = "acquire"
     lock: dict[str, Any] = Field(default_factory=dict)
 
 
-class ChronicleVacateRequest(McpRequestModel):
-    """Input schema for `eprjphys_chronicle_vacate`."""
+class VcsUnlockRequest(McpRequestModel):
+    """Input schema for `eprjphys_vcs_unlock`."""
 
     repo_root: str = Field(
         default=".",
@@ -341,12 +341,12 @@ class ChronicleVacateRequest(McpRequestModel):
     )
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Detail tier for structured tool output ('compact', 'standard', or 'full').",
+        description="Result detail.",
     )
 
 
-class ChronicleVacateResponse(McpOutputModel):
-    """Structured output for `eprjphys_chronicle_vacate`."""
+class VcsUnlockResponse(McpOutputModel):
+    """Structured output for `eprjphys_vcs_unlock`."""
 
     ok: bool = True
     action: str = "release"
@@ -354,8 +354,8 @@ class ChronicleVacateResponse(McpOutputModel):
     lock: dict[str, Any] | None = None
 
 
-class ChronicleHoldersRequest(McpRequestModel):
-    """Input schema for `eprjphys_chronicle_holders`."""
+class VcsLocksRequest(McpRequestModel):
+    """Input schema for `eprjphys_vcs_locks`."""
 
     repo_root: str = Field(
         default=".",
@@ -367,12 +367,12 @@ class ChronicleHoldersRequest(McpRequestModel):
     )
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Detail tier for structured tool output ('compact', 'standard', or 'full').",
+        description="Result detail.",
     )
 
 
-class ChronicleHoldersResponse(McpOutputModel):
-    """Structured output for `eprjphys_chronicle_holders`."""
+class VcsLocksResponse(McpOutputModel):
+    """Structured output for `eprjphys_vcs_locks`."""
 
     ok: bool = True
     action: str = "list"
@@ -381,8 +381,8 @@ class ChronicleHoldersResponse(McpOutputModel):
     locks: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class HallmarkWeaveRequest(McpRequestModel):
-    """Input schema for `eprjphys_hallmark_weave`."""
+class WatermarkEmbedRequest(McpRequestModel):
+    """Input schema for `eprjphys_watermark_embed`."""
 
     src_path: str | None = Field(
         default=None,
@@ -396,11 +396,11 @@ class HallmarkWeaveRequest(McpRequestModel):
         default=None,
         description="Inline text, HTML, XML, CSV, or JSON string to watermark.",
     )
-    surface: HallmarkSurface = Field(
+    surface: WatermarkSurface = Field(
         default="mcp",
         description="Provenance surface code recorded in the EPWM v1 seal.",
     )
-    mode: HallmarkMode = Field(
+    mode: WatermarkMode = Field(
         default="auto",
         description="Watermark carrier mode ('auto', 'unicode_zw', 'struct_seal', 'html', etc.).",
     )
@@ -418,12 +418,12 @@ class HallmarkWeaveRequest(McpRequestModel):
     )
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Detail tier for structured tool output ('compact', 'standard', or 'full').",
+        description="Result detail.",
     )
 
 
-class HallmarkWeaveResponse(McpOutputModel):
-    """Structured output for `eprjphys_hallmark_weave`."""
+class WatermarkEmbedResponse(McpOutputModel):
+    """Structured output for `eprjphys_watermark_embed`."""
 
     ok: bool = True
     mode: str | None = None
@@ -433,16 +433,16 @@ class HallmarkWeaveResponse(McpOutputModel):
     watermarked_text: str | None = None
 
 
-class HallmarkExtractRequest(McpRequestModel):
-    """Input schema for `eprjphys_hallmark_extract`."""
+class WatermarkExtractRequest(McpRequestModel):
+    """Input schema for `eprjphys_watermark_extract`."""
 
-    path: str | None = Field(
+    src_path: str | None = Field(
         default=None,
         description="Filesystem path of the file/archive to inspect (exclusive with `text`).",
     )
     text: str | None = Field(
         default=None,
-        description="Inline watermarked string to decode and verify (exclusive with `path`).",
+        description="Inline watermarked string to decode and verify (exclusive with `src_path`).",
     )
     require_valid_mac: bool = Field(
         default=True,
@@ -454,12 +454,12 @@ class HallmarkExtractRequest(McpRequestModel):
     )
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Detail tier for structured tool output ('compact', 'standard', or 'full').",
+        description="Result detail.",
     )
 
 
-class HallmarkExtractResponse(McpOutputModel):
-    """Structured output for `eprjphys_hallmark_extract`."""
+class WatermarkExtractResponse(McpOutputModel):
+    """Structured output for `eprjphys_watermark_extract`."""
 
     ok: bool = True
     found: bool = False
@@ -469,24 +469,24 @@ class HallmarkExtractResponse(McpOutputModel):
 
 
 __all__ = [
-    "ChronicleClaimRequest",
-    "ChronicleClaimResponse",
-    "ChronicleDivergenceRequest",
-    "ChronicleDivergenceResponse",
-    "ChronicleHoldersRequest",
-    "ChronicleHoldersResponse",
-    "ChronicleOverviewRequest",
-    "ChronicleOverviewResponse",
-    "ChronicleSnapshotRequest",
-    "ChronicleSnapshotResponse",
-    "ChronicleTimelineRequest",
-    "ChronicleTimelineResponse",
-    "ChronicleVacateRequest",
-    "ChronicleVacateResponse",
-    "HallmarkExtractRequest",
-    "HallmarkExtractResponse",
-    "HallmarkMode",
-    "HallmarkSurface",
-    "HallmarkWeaveRequest",
-    "HallmarkWeaveResponse",
+    "VcsCommitRequest",
+    "VcsCommitResponse",
+    "VcsDiffRequest",
+    "VcsDiffResponse",
+    "VcsLockRequest",
+    "VcsLockResponse",
+    "VcsLocksRequest",
+    "VcsLocksResponse",
+    "VcsLogRequest",
+    "VcsLogResponse",
+    "VcsStatusRequest",
+    "VcsStatusResponse",
+    "VcsUnlockRequest",
+    "VcsUnlockResponse",
+    "WatermarkEmbedRequest",
+    "WatermarkEmbedResponse",
+    "WatermarkExtractRequest",
+    "WatermarkExtractResponse",
+    "WatermarkMode",
+    "WatermarkSurface",
 ]

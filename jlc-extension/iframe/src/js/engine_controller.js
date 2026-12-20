@@ -23,13 +23,41 @@
       retry = 0,
       wakeTried = false;
     let lastAddress = '';
+    let lastGeneration;
     let lastInstance = '',
-      dismissed = false,
       closed = false,
       bundle = null;
     const later = [400, 900, 1800, 3500, 7000];
     function text(id, value) {
       $(id).textContent = value;
+    }
+    let setupOrigin = '';
+    function syncSetup() {
+      const origin = getValidatedBridgeBase();
+      if (origin === setupOrigin) return;
+      setupOrigin = origin;
+      const commands = engineSetupCommands(origin);
+      $('engineSetupNotice').hidden = Boolean(commands);
+      $('engineUpdates').hidden = !commands || !hasBootstrapper;
+      $('engineSetup').hidden = $('engineAgentSetup').hidden = !commands;
+      text('engineAgentHint', '');
+      text('engineHint', '');
+      if (!commands) return;
+      text('engineUvText', commands.uv);
+      text('engineWheelText', commands.install);
+      text('engineWheelStep', EXT_IS_DEV_BUILD
+        ? '请先在配套 Wheel 所在文件夹打开 PowerShell，再执行安装命令。'
+        : '安装与扩展版本一致的后端引擎。');
+      text('engineCommandText', commands.start);
+      text('engineConfigText', commands.config);
+      text('engineCodexText', commands.codex);
+    }
+    async function copySetup(key, message, target = 'engineHint') {
+      const origin = getValidatedBridgeBase();
+      const value = engineSetupCommands(origin)?.[key];
+      if (!value) return;
+      const ok = await copyTextToClipboard(value, { skipWatermark: true, source: 'setup' });
+      if (origin === getValidatedBridgeBase()) text(target, ok ? message : '请手动复制 ' + value);
     }
     const requests = new Set();
     let activityTimer = null;
@@ -401,7 +429,8 @@
           if (hasBootstrapper) {
             launch('start').catch(failure);
           } else {
-            text('engineHint', '引擎已停止。如为手动启动，请在终端重新运行：' + (typeof SERVE_START_CMD === 'string' ? SERVE_START_CMD : 'eprjphys engine ignite'));
+            const start = engineSetupCommands(getValidatedBridgeBase())?.start;
+            text('engineHint', start ? '引擎已停止，请在终端运行 ' + start : '请在服务端检查引擎状态。');
             retryNow();
           }
         }, 800);
@@ -431,7 +460,6 @@
     }
 
     function closeDrawer() {
-      dismissed = true;
       if (!drawer) return;
       try {
         if (typeof drawer.close === 'function' && drawer.open) {
@@ -447,6 +475,7 @@
 
     function open() {
       closeOverlayBackdrops();
+      if (setupOrigin) syncSetup();
       if (current && !probe) schedule(150);
       if (drawer) {
         if (!drawer.open) {
@@ -456,7 +485,7 @@
       }
       if (current) {
         fetchAndRenderJobs();
-        bridgeRequest('/status', 'GET', null, { timeoutMs: 2000 })
+        bridgeRequest('/status', 'GET', null, { timeoutMs: 4000 })
           .then((d) => {
             text(
               'engineTechnical',
@@ -467,7 +496,7 @@
                 d.instance_id +
                 ' · ' +
                 d.ownership +
-                ' · 日志位于 %LOCALAPPDATA%\\eprjphys\\logs',
+                ' · ' + daemonLogHint(getValidatedBridgeBase()),
             );
           })
           .catch(() => {});
@@ -485,6 +514,7 @@
         ? classifyEngineEndpoint(getValidatedBridgeBase())
         : null;
       const isRemote = Boolean(epInfo && !epInfo.isLoopback);
+      if (setupOrigin) syncSetup();
       const isPlainHttpRemote = Boolean(epInfo && epInfo.isRemotePlainHttp);
       const remotePrefix = isRemote
         ? (isPlainHttpRemote ? '远程(明文) · ' : '远程 · ')
@@ -499,7 +529,8 @@
         (ready ? ' · v' + d.version + ' · ' + (j.running || 0) + ' 运行 / ' + (j.queued || 0) + ' 等待' : '') +
         (update ? ' · 可更新' : d.update_state === 'DOWNLOADING' ? ' · 正在下载' : '') +
         ' · 点击查看引擎详情';
-      const conciseLabel = phase === 'READY'
+      const mismatch = ready && typeof engineVersionMismatch === 'function' && engineVersionMismatch(d.version);
+      const conciseLabel = mismatch ? '版本不匹配' : phase === 'READY'
         ? (isRemote
             ? (isPlainHttpRemote ? '远程(明文)' : '远程就绪')
             : (update ? '就绪 · 可更新' : '就绪'))
@@ -517,7 +548,8 @@
         if (pillEl.dataset) delete pillEl.dataset.restLabel;
         const showPillBars = phase === 'PROBING' || phase === 'STARTING';
         pillEl.classList.toggle('is-busy', isBusy);
-        pillEl.classList.toggle('warn', ready && isRemote);
+        pillEl.classList.toggle('warn', ready && (isRemote || mismatch));
+        pillEl.classList.toggle('ok', ready && !isRemote && !mismatch);
         pillEl.title = fullTooltip;
         if (showPillBars) {
           pillEl.innerHTML =
@@ -531,13 +563,14 @@
       syncComputeHud(phase, j);
       text(
         'engineMessage',
-        msg ||
+        (mismatch ? '扩展 ' + EXT_EFFECTIVE_VERSION + ' 与引擎 ' + d.version + ' 版本不匹配，建议使用配套版本。' : '') +
+          (msg ||
           (ready
             ? (isRemote && epInfo
                 ? '注意：当前已连接远程求解器（' + epInfo.origin + '），PCB 工程数据将发送至该外部地址处理。' +
                     (isPlainHttpRemote ? '当前为未加密明文 HTTP 连接，存在窃听与篡改风险。' : '')
                 : '计算由本机求解器引擎完成，PCB 数据在本机处理。关闭面板不会打断其他客户端。')
-            : '需要计算的操作暂不可用，已有结果可能过期。'),
+            : '需要计算的操作暂不可用，已有结果可能过期。')),
       );
       text(
         'engineStats',
@@ -556,10 +589,11 @@
               (d.ownership === 'manual' ? '手动启动' : '按需托管')
           : '',
       );
+      const canBootstrap = !isRemote && !epInfo?.isHttps && hasBootstrapper;
       $('engineWake').hidden =
-        !hasBootstrapper || !hasEda() || !eda.sys_Window?.open || ready || phase === 'DRAINING';
+        !canBootstrap || !hasEda() || !eda.sys_Window?.open || ready || phase === 'DRAINING';
       $('engineRepair').hidden = !hasBootstrapper || !hasEda() || !eda.sys_Window?.open;
-      $('engineApply').hidden = !update || phase === 'DRAINING';
+      $('engineApply').hidden = isRemote || epInfo?.isHttps || !update || phase === 'DRAINING';
       if ($('engineRestart')) $('engineRestart').hidden = !ready || isRemote;
       if ($('engineStop')) $('engineStop').hidden = !ready || isRemote;
       renderJobsList(j.items || [], j.recent || []);
@@ -608,7 +642,7 @@
         throw Error('部署清单与当前插件不兼容。');
     }
     async function install(offline) {
-      if (!hasBootstrapper || $('engineInstall').disabled) return;
+      if (!engineSetupCommands(getValidatedBridgeBase()) || !hasBootstrapper || $('engineInstall').disabled) return;
       $('engineInstall').disabled = $('engineOffline').disabled = true;
       text('engineHint', '正在核验发布清单与引导程序…');
       try { await exportBootstrap(offline); }
@@ -637,30 +671,15 @@
           '完成后返回此面板即可连接。',
       );
       if (!current) {
-        dismissed = false;
         render('INSTALLING');
         retry = 0;
         schedule(1500);
       }
     }
     async function launch(action) {
+      if (!engineSetupCommands(getValidatedBridgeBase())) return;
       if (!hasBootstrapper) {
-        const cmd =
-          typeof SERVE_START_CMD === 'string' && SERVE_START_CMD
-            ? SERVE_START_CMD
-            : 'uv run eprjphys engine ignite --host 127.0.0.1 --port 49620';
-        let copied = false;
-        if (typeof copyTextToClipboard === 'function') {
-          try {
-            copied = await copyTextToClipboard(cmd);
-          } catch (_) {
-            copied = false;
-          }
-        }
-        text(
-          'engineHint',
-          (copied ? '已复制启动命令，请在终端运行：' : '请在终端运行启动命令：') + cmd,
-        );
+        await copySetup('start', '已复制启动命令，请在终端运行。');
         retry = 0;
         schedule(500);
         return;
@@ -683,25 +702,69 @@
     async function refresh() {
       if (probe || closed) return probe;
       clearTimeout(timer);
+      const generation = state.bridgeGeneration;
       probe = (async () => {
         const addr = getValidatedBridgeBase();
-        if (lastAddress && lastAddress !== addr) current = null;
+        if (lastAddress !== addr || lastGeneration !== generation) {
+          current = null;
+          lastInstance = '';
+          lastGeneration = generation;
+        }
         lastAddress = addr;
         const first = !current;
-        const d = first ? await bridgeRequest('/health', 'GET', null, { timeoutMs: 2000 }) : current;
-        if (!d.ok || d.service !== 'eprjphys') throw Error('端口已被其他服务占用，未连接。');
+        let d;
+        if (first) {
+          try {
+            d = await bridgeRequest('/health', 'GET', null, { timeoutMs: 5000 });
+          } catch (primaryErr) {
+            if (generation !== state.bridgeGeneration) return;
+            const pInfo = typeof normalizeError === 'function' ? normalizeError(primaryErr, '引擎连接异常') : null;
+            const pRaw = String((primaryErr && primaryErr.message) || primaryErr || '');
+            const nonFallbackable =
+              pInfo?.code === 'PERMISSION_DENIED' ||
+              pInfo?.code === 'ORIGIN_FORBIDDEN' ||
+              (!primaryErr?.httpStatus && /permission|权限/i.test(pRaw)) ||
+              /端口已被/.test(pRaw);
+            const fallbacks = !nonFallbackable && typeof buildLoopbackFallbackOrigins === 'function'
+              ? buildLoopbackFallbackOrigins(addr)
+              : [];
+            let recovered = null;
+            let recoveredOrigin = null;
+            for (const candidate of fallbacks) {
+              if (generation !== state.bridgeGeneration) return;
+              try {
+                const candResp = await bridgeRequest('/health', 'GET', null, { timeoutMs: 3000, baseUrl: candidate });
+                if (candResp && candResp.ok && candResp.service === 'eprjphys-daemon') {
+                  recovered = candResp;
+                  recoveredOrigin = candidate;
+                  break;
+                }
+              } catch (_candErr) {
+                // Try next loopback candidate
+              }
+            }
+            if (!recovered) throw primaryErr;
+            if (typeof adoptLoopbackOrigin === 'function') adoptLoopbackOrigin(recoveredOrigin);
+            lastAddress = recoveredOrigin;
+            d = recovered;
+          }
+        } else {
+          d = current;
+        }
+        if (generation !== state.bridgeGeneration) return;
+        if (!d.ok || d.service !== 'eprjphys-daemon') throw Error('端口已被其他服务占用，未连接。');
         if (d.protocol_version !== 1 || !d.instance_id) {
           current = null;
           render('INCOMPATIBLE', '当前引擎与插件协议不匹配，请结束旧版引擎后修复。');
-          if (!dismissed && !isBackdropOpen('edsConnectBackdrop') && !isBackdropOpen('rulesModalBackdrop')) open();
           return;
         }
         const snap = await bridgeRequest(
           '/api/v1/lifecycle/' + (first ? 'register' : 'heartbeat'),
           'POST',
           { kind: 'eda' },
-          { timeoutMs: 3000 },
+          { timeoutMs: 5000 },
         );
+        if (generation !== state.bridgeGeneration) return;
         if (snap.instance_id !== d.instance_id) {
           current = null;
           schedule(100);
@@ -711,10 +774,10 @@
         if (switched) {
           // Keep the last token for offline recovery. A fresh engine will
           // report BOARD_TOKEN_NOT_FOUND and analysis can replay the sealed upload.
-          if (!state.lastUpload?.sealed) state.boardToken = null;
+          if (!state.lastUpload?.sealed || state.lastUpload.origin !== addr) state.boardToken = null;
+          if (typeof invalidateSignoff === 'function') invalidateSignoff();
           state.analysisCache.clear();
           state.analysis = null;
-          state.lastHealthOtaRevision = '';
         }
         current = Object.assign({}, d, snap);
         lastInstance = snap.instance_id;
@@ -736,9 +799,11 @@
         if (snap.lifecycle_state === 'DRAINING') render('DRAINING', '暂停新任务，等待计算与其他客户端释放。');
         else {
           render(snap.jobs.running ? 'BUSY' : 'READY');
+          if (typeof syncTaskOta === 'function') {
+            syncTaskOta(current).catch((err) => showErrorBanner(err, '任务模块更新失败'));
+          }
           if (first || drained) {
             $('engineSetup').open = false;
-            if (drawer.open && !dismissed) drawer.close();
             text('engineHint', '');
             onEngineReady(current);
           }
@@ -746,17 +811,18 @@
         schedule(drawer.open || snap.jobs.running || phase === 'DRAINING' ? 2000 : 15000);
       })()
         .catch((err) => {
+          if (generation !== state.bridgeGeneration) return;
           const wasOnline = !!current;
           current = null;
           const info = typeof normalizeError === 'function' ? normalizeError(err, '引擎连接异常') : null;
           const rawReason = typeof truncateErrorText === 'function'
             ? truncateErrorText((err && err.message) || err, 400)
             : String((err && err.message) || err).slice(0, 400);
-          const permission = (info && info.code === 'PERMISSION_DENIED') || /permission|权限|forbidden/i.test(rawReason);
-          if (permission || /端口已被/.test(rawReason)) {
+          const permission = info?.code === 'PERMISSION_DENIED' || (!err?.httpStatus && info?.code !== 'ORIGIN_FORBIDDEN' && /permission|权限/i.test(rawReason));
+          if (permission || info?.code === 'ORIGIN_FORBIDDEN' || /端口已被/.test(rawReason)) {
             render(
               permission ? 'PERMISSION_REQUIRED' : 'FAILED',
-              (info && info.message) || rawReason,
+              permission ? EDA_PERMISSION_HINT : (info && info.message) || rawReason,
             );
           } else {
             let managed = false;
@@ -783,40 +849,30 @@
                 ? '连接中断，正在尝试恢复。请勿重复提交写操作。'
                 : '求解器引擎未连接，请启动服务或在设置中配置求解器引擎端口。',
             );
-            text('engineTechnical', (info && info.detail) || rawReason);
             if (retry < later.length) schedule(later[retry++]);
           }
-          $('engineSetup').open = true;
-          if (
-            !dismissed &&
-            !drawer.open &&
-            hasEda() &&
-            !isBackdropOpen('edsConnectBackdrop') &&
-            !isBackdropOpen('rulesModalBackdrop') &&
-            (retry >= 2 || permission)
-          ) {
-            open();
-          }
+          text('engineTechnical', (info && info.detail) || rawReason);
+          if (!drawer.open) $('engineSetup').open = true;
         })
         .finally(() => {
           probe = null;
+          if (generation !== state.bridgeGeneration) schedule(0);
         });
       return probe;
     }
     function retryNow() {
       retry = 0;
+      if (probe && lastGeneration !== state.bridgeGeneration) return probe.then(refresh);
       return refresh();
     }
     function init() {
+      syncSetup();
       const pill = $('connPill');
       pill.tabIndex = 0;
       pill.setAttribute('role', 'button');
       pill.onclick = open;
       pill.onkeydown = (e) => {
         if (e.key === 'Enter' || e.key === ' ') open();
-      };
-      drawer.onclose = () => {
-        dismissed = true;
       };
       drawer.addEventListener('cancel', (ev) => {
         ev.preventDefault();
@@ -857,22 +913,13 @@
         }
       }
       for (const [id, fn] of Object.entries({
-        CopyUv: async () => {
-          const ok = await copyTextToClipboard(ENGINE_UV_WINGET_CMD);
-          text('engineHint', ok ? '已复制 uv 安装命令（安装后请重开终端）' : ENGINE_UV_WINGET_CMD);
-        },
-        CopyWheel: async () => {
-          const ok = await copyTextToClipboard(ENGINE_UV_INSTALL_CMD);
-          text('engineHint', ok ? '已复制引擎安装命令（uv tool install）' : ENGINE_UV_INSTALL_CMD);
-        },
-        CopyPip: async () => {
-          const ok = await copyTextToClipboard(ENGINE_PIP_INSTALL_CMD);
-          text('engineHint', ok ? '已复制 pip 安装命令（需本机 Python 3.12）' : ENGINE_PIP_INSTALL_CMD);
-        },
-        CopyCommand: async () => {
-          const ok = await copyTextToClipboard(SERVE_START_CMD);
-          text('engineHint', ok ? '已复制启动命令' : SERVE_START_CMD);
-        },
+        CopyUv: () => copySetup('uv', '已复制 uv 安装命令，安装后请重开终端。'),
+        CopyWheel: () => copySetup('install', '已复制引擎安装命令。'),
+        CopyPip: () => copySetup('pip', '已复制 pip 安装命令，需要本机 Python 3.12。'),
+        CopyCommand: () => copySetup('start', '已复制启动命令。'),
+        CopyAgent: () => copySetup('prompt', '已复制安装说明，可粘贴到 AI 对话中。', 'engineAgentHint'),
+        CopyConfig: () => copySetup('config', '已复制 JSON 配置生成命令，请在终端运行。', 'engineAgentHint'),
+        CopyCodex: () => copySetup('codex', '已复制 Codex 配置生成命令，请在终端运行。', 'engineAgentHint'),
         Wake: () => launch('start'),
         Retry: retryNow,
         Restart: () => stopEngine(true),
@@ -892,18 +939,20 @@
           text('enginePackage', 'Windows x64 · ' + info.version + ' · 测试版，请选择配套的 .epengine 离线包。');
         }
       }).catch(failure).finally(() => {
-        for (const id of ['engineInstallGuide', 'engineInstall', 'engineOffline', 'engineUpdates']) {
+        for (const id of ['engineInstallGuide', 'engineInstall', 'engineOffline']) {
           $(id).hidden = !hasBootstrapper;
         }
+        $('engineUpdates').hidden = !hasBootstrapper || !engineSetupCommands(getValidatedBridgeBase());
         for (const id of ['engineWheelGuide', 'engineCopyWheel', 'engineCopyCommand', 'engineCopyUv', 'engineCopyPip']) {
           $(id).hidden = hasBootstrapper;
         }
         $('engineRepair').hidden = !hasBootstrapper || !hasEda() || !eda.sys_Window?.open;
         const ready = phase === 'READY' || phase === 'BUSY';
         $('engineWake').hidden =
-          !hasBootstrapper || !hasEda() || !eda.sys_Window?.open || ready || phase === 'DRAINING';
+          !engineSetupCommands(getValidatedBridgeBase()) || !hasBootstrapper || !hasEda() ||
+          !eda.sys_Window?.open || ready || phase === 'DRAINING';
         if (!hasBootstrapper) {
-          text('enginePackage', 'Windows x64 · Python 3.12 编译保护 Wheel · 推荐通过 uv 隔离安装（无需管理员权限）');
+          text('enginePackage', 'Windows x64 · Python 3.12 · EprjPhys ' + EXT_EFFECTIVE_VERSION);
         }
       });
       window.addEventListener('pagehide', () => {

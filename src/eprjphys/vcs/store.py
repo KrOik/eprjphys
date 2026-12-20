@@ -42,7 +42,25 @@ from eprjphys.vcs.archive import (
     compute_file_sha256,
     extract_board_snapshot,
     materialized_board_path,
+    read_board_bytes,
 )
+
+TRACKED = ("eprjphys.yaml", "eprjphys.yml", "power-intent.yaml")
+
+
+def snapshot_yaml(repo):
+    files = {}
+    for name in TRACKED:
+        path = repo.root_dir / name
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError(f"Invalid YAML path {name}")
+        files[name] = (
+            repo.put_blob(read_board_bytes(path, vault_key=repo._encryption_key()))
+            if path.exists()
+            else None
+        )
+    return files
+
 
 REPO_SCHEMA_VERSION: str = "eprjphys/vcs-repo/v1"
 LOCKS_SCHEMA_VERSION: str = "eprjphys/vcs-locks/v1"
@@ -930,6 +948,14 @@ class HardwareRepo:
     ) -> dict[str, Any]:
         """Snapshot and commit a board revision into the content-addressed store."""
         self._require_initialized()
+        pending = self.config_file.parent / "editor-restore.json"
+        if pending.exists():
+            fence = json.loads(pending.read_bytes())
+            if owner != "transaction-" + fence["transaction_id"] or not require_lock:
+                raise VcsError(
+                    "Reconcile the pending editor restore before committing.",
+                    error_code="EDITOR_SYNC_PENDING",
+                )
         clean_msg = message.strip()
         if not clean_msg:
             raise VcsError("Commit message must be non-empty.", error_code="VCS_EMPTY_MESSAGE")
@@ -975,7 +1001,14 @@ class HardwareRepo:
         parent_ids = [head_id] if head_id is not None else []
         timestamp_utc = _utc_iso()
 
+        yaml_files = snapshot_yaml(self)
+        if settings_blob is not None:
+            saved = json.loads(self.get_blob(settings_blob))
+            if "yaml_files" in saved and saved["yaml_files"] != yaml_files:
+                raise VcsError("YAML changed during commit.", error_code="STALE_YAML")
         id_seed = {
+            "yaml_files": yaml_files,
+            "settings_blob": settings_blob,
             "parent_ids": parent_ids,
             "branch": branch,
             "timestamp_utc": timestamp_utc,
@@ -997,6 +1030,7 @@ class HardwareRepo:
 
         board_meta = snapshot["board_meta"]
         commit_record: dict[str, Any] = {
+            "yaml_files": yaml_files,
             "commit_id": commit_id,
             "parent_ids": parent_ids,
             "branch": branch,
@@ -1176,6 +1210,11 @@ class HardwareRepo:
         if not ref_path.is_file() and branch != current:
             raise RefNotFoundError(branch, "branch does not exist")
 
+        if (self.config_file.parent / "editor-restore.json").exists() or any(
+            str(item.get("owner", "")).startswith("transaction-") for item in self.list_locks()
+        ):
+            raise VcsError("Finish the active hardware transaction before switching.",
+                           error_code="VCS_TRANSACTION_BUSY")
         # Snapshot outgoing HEAD source SHA per active lock target so active locks
         # pinned to the outgoing branch's HEAD follow the branch switch cleanly.
         now = _utc_now()

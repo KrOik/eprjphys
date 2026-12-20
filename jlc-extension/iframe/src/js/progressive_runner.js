@@ -99,6 +99,7 @@
     async function run({ endpoint, payload, guard, signal, requestFn = bridgeRequest,
       onProgress, onDelta, onDone, timeoutMs }) {
       const key = {};
+      const engineGeneration = typeof state !== 'undefined' && state.bridgeGeneration;
       let jobId, stopped = false, cancelSent = false, wake, delay, timer, rejectStop;
       let snapshot = {}, stamp = 0, eta = null, seq = 0;
       const abortError = () => Object.assign(new Error('已停止计算'), { name: 'AbortError', cancelled: true });
@@ -107,7 +108,8 @@
         if (!jobId || cancelSent) return;
         cancelSent = true;
         // Never forward the already-aborted signal to the cancellation request.
-        Promise.resolve().then(() => requestFn(progressPath + '/cancel', 'POST',
+        Promise.resolve().then(() => engineGeneration === (typeof state !== 'undefined' && state.bridgeGeneration) &&
+          requestFn(progressPath + '/cancel', 'POST',
           { job_id: jobId }, { timeoutMs: 5000 })).catch(() => {});
       }
       function abort() {

@@ -201,15 +201,19 @@ def test_single_job_board_recovery_non_destructive_merge_and_final_cache() -> No
     $('chkCoupled').checked=true;
     const target={id:'via-1'};
     Object.assign(state,{activeLayer:'B', activeMode:'temp_c', activeRightTab:'overview',
-      activeTarget:target, selectedPatchIds:new Set(['P']),lastUpload:{sealed:true},
+      activeTarget:target, selectedPatchIds:new Set(['P']),lastUpload:{sealed:true,origin:'http://127.0.0.1:49620'},
       analysisCache:new Map(),analysis:{summary:{obsolete:true}}});
     $('rightBody').scrollTop=180;
     const calls=[], modes=[];
     Object.assign(globalThis,{
       DEFAULT_TOP_N:20,ANALYSIS_CACHE_MAX:4,getActiveBoundaryOverrides:()=>({}),
-      VaultSecurity:{openUpload:async()=>({filename:'board',base64:'data'})},
+      getValidatedBridgeBase:()=> 'http://127.0.0.1:49620',
+      VaultSecurity:{openUpload:async()=>({filename:'board',base64:'data',
+        origin:'http://127.0.0.1:49620'})},
       inspectBoardBase64:async (_file,_content,opts)=>{
         assert.ok(opts.keepGen);state.boardToken='fresh';
+        assert.equal(opts.origin,'http://127.0.0.1:49620');
+        return {board_token:'fresh'};
       },
       renderKpis(){},renderLayerTabs(){},syncModeTabs(){},setParseWarnings(){}, updateCachePill(){},
       renderRightPane(){$('rightBody').scrollTop=0;},computeDropPct:()=>null,
@@ -257,6 +261,18 @@ def test_single_job_board_recovery_non_destructive_merge_and_final_cache() -> No
     assert.equal($('phyProgressiveBar').style.display,'none');
     await handleAnalyze();
     assert.equal(calls.length,4);  // no second analysis on client cache hit
+    let opens=0, replays=0;
+    globalThis.handleReadCurrentPcb = () => {};
+    globalThis.inspectBoardBase64 = async () => {replays++;};
+    globalThis.VaultSecurity.openUpload = async () => {opens++;};
+    for (const failure of [{httpStatus:404},{error_code:'BOARD_TOKEN_NOT_FOUND'}]) {
+      globalThis.bridgeRequest = async () => {throw failure;};
+      globalThis.getValidatedBridgeBase = () => failure.httpStatus
+        ? 'http://127.0.0.1:49620' : 'https://other.example';
+      await assert.rejects(handleAnalyze({forceRefresh:true}), err => err===failure);
+    }
+    assert.equal(opens,0);
+    assert.equal(replays,0);
     """,
         "physics_analysis",
     )

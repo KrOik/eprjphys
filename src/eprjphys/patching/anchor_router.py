@@ -29,7 +29,12 @@ from shapely.geometry.base import BaseGeometry
 
 from eprjphys.core.interface_profiles import PROFILES, match_interface_profile
 from eprjphys.core.ir import BoardGeometry, Pad, Point2D, Via
-from eprjphys.core.net_classification import are_same_assigned_net, is_ground_like_net
+from eprjphys.core.net_classification import are_same_assigned_net
+from eprjphys.patching.anchor_geometry import (
+    _compute_diff_impedance,
+    _is_repourable_gnd_polygon,
+    _solve_diff_width,
+)
 from eprjphys.patching.corridor import Feature, Scene, _on_layer, _region
 from eprjphys.patching.meander_planner import (
     MeanderConfig,
@@ -52,9 +57,7 @@ from eprjphys.solvers.impedance import (
     detect_differential_pairs,
     infer_target_diff_impedance_ohm,
     microstrip_z0_ohm,
-    solve_width_for_impedance,
     stripline_z0_ohm,
-    suggest_diff_width_mm,
     suggest_se_width_mm,
 )
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
@@ -494,25 +497,6 @@ def _compute_se_impedance(geom: Any, width_mm: float) -> float | None:
         return None
 
 
-def _compute_diff_impedance(
-    geom: Any, width_mm: float, gap_mm: float, coplanar_gap_mm: float | None = None
-) -> float | None:
-    try:
-        # coupled() returns even, odd, differential, effective permittivity.
-        zdiff = geom.coupled(width_mm, gap_mm, coplanar_gap_mm=coplanar_gap_mm)[2]
-        return float(zdiff) if math.isfinite(zdiff) else None
-    except ValueError:
-        return None
-
-
-def _solve_diff_width(geom: Any, target: float, gap: float, coplanar: float | None) -> float | None:
-    if coplanar is None:
-        return suggest_diff_width_mm(geom, target, gap)
-    return solve_width_for_impedance(
-        lambda w: geom.coupled(w, gap, coplanar_gap_mm=coplanar)[2], target
-    )
-
-
 def resolve_span_geometry(
     board: BoardGeometry,
     layer: str,
@@ -946,13 +930,6 @@ class _LayerObstacleIndex:
     features: list[tuple[Feature, float, str]]  # (feature, extra_clearance_mm, label)
     expanded_geoms: list[BaseGeometry]
     tree: shp.STRtree | None
-
-
-def _is_repourable_gnd_polygon(board: BoardGeometry, net: str) -> bool:
-    if not net:
-        return False
-    ni = board.nets.get(net)
-    return bool((ni is not None and ni.is_ground) or is_ground_like_net(net))
 
 
 def _build_layer_obstacle_index(
@@ -2074,7 +2051,7 @@ def plan_anchor_routes(
                 ),
             ),
         )
-    return search_routes(board, config)
+    return search_routes(board, config, _plan_once)
 
 
 def _plan_once(

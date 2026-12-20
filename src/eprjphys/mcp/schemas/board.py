@@ -6,15 +6,20 @@ so runtime type annotations stay concrete classes after Cython `.pyd` compilatio
 
 from typing import Any, Literal
 
-from pydantic import Field, field_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from eprjphys.mcp.schemas.common import (
     BoardSourceMixin,
+    IndexedBoardSourceMixin,
     McpOutputModel,
     McpRequestModel,
+    ResultDetailMixin,
     TargetRoutingMixin,
 )
 from eprjphys.solvers.pad_probes import MAX_PAIRS, MAX_PARTS
+
+from .remedy_inputs import ExpectedDelta as ExpectedDeltaSpec
+from .study_inputs import HazardOptions, ReadinessOptions
 
 TopologyDomainLiteral = Literal["all", "data", "power", "clock"]
 TopologyViewLiteral = Literal["devices", "rails", "clocks", "edges", "paths"]
@@ -92,21 +97,10 @@ class NeighborhoodMoveSpec(McpRequestModel):
     )
 
 
-class ExpectedDeltaSpec(McpRequestModel):
-    """Expected after-minus-before metric delta for `eprjphys_board_contrast`."""
+class BoardSanityRequest(BoardSourceMixin, TargetRoutingMixin):
+    """Input schema for `eprjphys_board_validate`."""
 
-    max_drop_mv: float | None = Field(
-        default=None,
-        description="Expected change in maximum IR drop (after minus before) in mV.",
-    )
-    net: str | None = Field(
-        default=None,
-        description="Power rail net name associated with the expected drop delta.",
-    )
-
-
-class BoardSanityRequest(BoardSourceMixin):
-    """Input schema for `eprjphys_board_sanity`."""
+    board_source_alternatives = ("target_client_id", "target_document_uuid", "list_stackup_presets")
 
     include_image: bool = Field(
         default=True,
@@ -132,7 +126,7 @@ class BoardSanityRequest(BoardSourceMixin):
 
 
 class BoardSanityResponse(McpOutputModel):
-    """Structured output for `eprjphys_board_sanity`."""
+    """Structured output for `eprjphys_board_validate`."""
 
     ok: bool = True
     board_name: str | None = None
@@ -152,13 +146,9 @@ class BoardReadinessRequest(BoardSourceMixin):
         default=None,
         description="Optional path to power-intent.yaml.",
     )
-    nets: list[str] | None = Field(
+    config: ReadinessOptions | None = Field(
         default=None,
-        description="Optional subset of net names to audit.",
-    )
-    config: dict[str, Any] | None = Field(
-        default=None,
-        description="Readiness study options (e.g. category, include_layout, top_n).",
+        description="Readiness filters and layout checks.",
     )
 
 
@@ -169,13 +159,9 @@ class BoardHazardsRequest(BoardSourceMixin):
         default=None,
         description="Optional path to power-intent.yaml.",
     )
-    nets: list[str] | None = Field(
+    config: HazardOptions | None = Field(
         default=None,
-        description="Optional subset of net names to inspect for copper hazards.",
-    )
-    config: dict[str, Any] | None = Field(
-        default=None,
-        description="Hazard options (width_mm, internal_links [{ref,pins,evidence}], top_n).",
+        description="Width threshold and confirmed internal links.",
     )
 
 
@@ -188,18 +174,18 @@ class BoardStudyResponse(McpOutputModel):
     board_ref: str | None = None
 
 
-class BoardContrastRequest(TargetRoutingMixin):
-    """Input schema for `eprjphys_board_contrast`."""
+class BoardContrastRequest(ResultDetailMixin):
+    """Input schema for `eprjphys_board_diff`."""
 
     before_board_path: str | None = Field(
         default=None,
         description="Filesystem path to the baseline saved PCB revision.",
     )
-    board_ref: str | None = Field(
+    before_board_ref: str | None = Field(
         default=None,
-        description="Cached board_ref (c_*) for the baseline PCB revision.",
+        description="Cached c_* handle for the baseline PCB revision.",
     )
-    board_token: str | None = Field(
+    before_board_token: str | None = Field(
         default=None,
         description="Synchronized vault board token for the baseline PCB revision.",
     )
@@ -209,7 +195,7 @@ class BoardContrastRequest(TargetRoutingMixin):
     )
     after_board_ref: str | None = Field(
         default=None,
-        description="Cached board_ref (c_*) for the revised PCB revision.",
+        description="Cached c_* handle for the revised PCB revision.",
     )
     expected_whatif_ref: str | None = Field(
         default=None,
@@ -220,7 +206,7 @@ class BoardContrastRequest(TargetRoutingMixin):
     )
     expected_delta: ExpectedDeltaSpec | None = Field(
         default=None,
-        description="Alternative explicit expected after-minus-before drop delta.",
+        description="Alternative explicit expected after-minus-before drop delta in mV.",
     )
     intent_path: str | None = Field(
         default=None,
@@ -267,7 +253,7 @@ class BoardContrastRequest(TargetRoutingMixin):
         ge=0.0,
         description="Peak temperature rise threshold in Celsius for regression flagging.",
     )
-    top_n: int = Field(
+    limit: int = Field(
         default=20,
         ge=1,
         le=200,
@@ -280,7 +266,7 @@ class BoardContrastRequest(TargetRoutingMixin):
 
 
 class BoardContrastResponse(McpOutputModel):
-    """Structured output for `eprjphys_board_contrast`."""
+    """Structured output for `eprjphys_board_diff`."""
 
     ok: bool = True
     mode: str = "board_comparison"
@@ -288,7 +274,7 @@ class BoardContrastResponse(McpOutputModel):
     regressed: bool | None = None
 
 
-class BoardTopologyRequest(BoardSourceMixin):
+class BoardTopologyRequest(IndexedBoardSourceMixin):
     """Input schema for `eprjphys_board_topology`."""
 
     columns: list[str] | None = Field(
@@ -351,7 +337,7 @@ class BoardTopologyResponse(McpOutputModel):
     next_cursor: str | None = Field(default=None, alias="nextCursor")
 
 
-class BoardPinoutRequest(BoardSourceMixin):
+class BoardPinoutRequest(IndexedBoardSourceMixin):
     """Input schema for `eprjphys_board_pinout`."""
 
     columns: list[str] | None = Field(
@@ -425,8 +411,77 @@ class BoardPinoutResponse(McpOutputModel):
     next_cursor: str | None = Field(default=None, alias="nextCursor")
 
 
-class BoardNeighborhoodRequest(BoardSourceMixin):
-    """Input schema for `eprjphys_board_neighborhood`."""
+# The flat wire format also supports inferred views. Explicit views restrict
+# optional fields without requiring a discriminator on older local probes.
+_PAGE = {"columns", "cursor", "offset", "limit"}
+_FILTERS = {"refs", "nets", "layer", "bbox_mm"}
+_DIRECTORY = _PAGE | _FILTERS | {"search"}
+_LOCAL = {
+    "moves",
+    "pairs",
+    "radius_mm",
+    "clearance_mm",
+    "include_routes",
+    "after_board_path",
+    "after_board_ref",
+    "after_pcb_index",
+}
+_VIEW_FIELDS = {
+    "layout": _FILTERS,
+    "boards": _PAGE | {"search"},
+    "catalog": _DIRECTORY,
+    "pads": _DIRECTORY | {"pad_names"},
+    "nets": _DIRECTORY,
+    "tiles": _DIRECTORY | {"tile_mm"},
+    "outline": _PAGE,
+    "space": _PAGE | {"bbox_mm", "layer", "include_feature_counts"},
+    "features": _DIRECTORY | {"kinds"},
+}
+_INDEX_FIELDS = set().union(*_VIEW_FIELDS.values()) - {"refs", "limit"}
+
+
+def _inspect_schema(schema: dict[str, Any]) -> None:
+    """Publish view restrictions without duplicating the nested probe definitions."""
+    fields = _INDEX_FIELDS | {"refs", "limit"}
+    variants: list[dict[str, Any]] = []
+    window = {"required": ["bbox_mm"], "properties": {"bbox_mm": {"type": "array"}}}
+    for view, allowed in _VIEW_FIELDS.items():
+        props: dict[str, Any] = {name: {"type": "null"} for name in sorted(fields - allowed)}
+        props["view"] = {"const": view}
+        variant: dict[str, Any] = {"properties": props}
+        if view == "features":
+            variant["required"] = ["bbox_mm"]
+            props["bbox_mm"] = {"type": "array"}
+        if view not in ("boards", "layout", "space"):
+            # Legacy directory queries may explicitly disable this option.
+            props["include_feature_counts"] = {"enum": [False, None]}
+        variants.append(variant)
+    no_filters = {"properties": {name: {"type": "null"} for name in sorted(_INDEX_FIELDS)}}
+    schema["dependentSchemas"] = {
+        "pairs": {"if": {"properties": {"pairs": {"type": "array"}}}, "then": no_filters},
+        "moves": {"if": {"properties": {"moves": {"type": "array"}}}, "then": no_filters},
+        "view": {
+            "if": {"properties": {"view": {"type": "string"}}},
+            "then": {
+                "properties": {name: {"type": "null"} for name in sorted(_LOCAL)},
+                "anyOf": variants,
+            },
+        },
+        "include_feature_counts": {
+            "if": {"properties": {"include_feature_counts": {"const": True}}},
+            "then": window,
+        },
+        "kinds": {
+            "if": {"properties": {"kinds": {"type": "array"}}},
+            "then": window,
+        },
+    }
+
+
+class BoardNeighborhoodRequest(IndexedBoardSourceMixin):
+    """Input schema for `eprjphys_board_inspect`."""
+
+    model_config = ConfigDict(json_schema_extra=_inspect_schema)
 
     response_detail: ProbeResponseDetail = Field(
         default="compact",
@@ -453,10 +508,10 @@ class BoardNeighborhoodRequest(BoardSourceMixin):
     view: NeighborhoodViewLiteral | None = Field(
         default=None,
         description=(
-            "Use 'layout' for a PNG and coordinate key. Filter by layer, highlight nets, "
-            "zoom to refs or bbox_mm. Directory view ('boards', 'catalog', 'pads', "
-            "'nets', 'tiles', 'outline', 'space', "
-            "'features'). Omit view for local refs, moves, or pairs measurements."
+            "Omit view and directory filters for local refs, pairs or moves. Use layout "
+            "for a PNG crop. Browse boards (documents), catalog (parts), pads (REF.PIN), "
+            "nets, tiles (density), outline or space (free area). features needs bbox_mm. "
+            "Default listing is catalog or boards for an unselected multi-board project."
         ),
     )
     columns: list[str] | None = Field(
@@ -472,7 +527,7 @@ class BoardNeighborhoodRequest(BoardSourceMixin):
     nets: list[str] | None = Field(
         default=None,
         max_length=MAX_PARTS,
-        description="Exact net names to filter directory rows.",
+        description="Exact net names for directory filters or layout highlights.",
     )
     kinds: list[FeatureKindLiteral] | None = Field(
         default=None,
@@ -518,51 +573,77 @@ class BoardNeighborhoodRequest(BoardSourceMixin):
         ge=0,
         description="0-based directory row offset.",
     )
-    page_size: int | None = Field(
-        default=None,
-        ge=1,
-        le=200,
-        description="Directory rows per page (1..200).",
-    )
     refs: list[str] | None = Field(
         default=None,
         max_length=MAX_PARTS,
-        description="Component designators to inspect local part neighborhoods around.",
+        description='Local parts, layout crop or directory filter, e.g. ["U1"].',
     )
     moves: list[NeighborhoodMoveSpec] | None = Field(
         default=None,
         max_length=MAX_PARTS,
-        description=(
-            "Virtual placement moves or target poses to preview or verify on frozen copper."
-        ),
+        description=("Local only. Omit view to preview moves or verify poses on frozen copper."),
     )
     pairs: list[PadPairSpec] | None = Field(
         default=None,
         max_length=MAX_PAIRS,
-        description="Fixed REF.PIN pad pairs to measure distance, obstacles, and routes between.",
+        description="Local only. Omit view to measure REF.PIN distances, obstacles and routes.",
     )
     radius_mm: float | None = Field(
         default=None,
         ge=0.0,
         le=1000.0,
-        description="Local obstacle search radius in mm around inspected parts.",
+        description="Local only. Obstacle search radius in mm.",
     )
     clearance_mm: float | None = Field(
         default=None,
         ge=0.0,
         le=100.0,
-        description="Screening clearance threshold in mm.",
+        description="Local only. Screening clearance threshold in mm.",
     )
     limit: int | None = Field(
         default=None,
         ge=1,
         le=200,
-        description="Maximum rows per part/category, or alias for page_size in directory views.",
+        description="Rows per directory page (default 16) or per local part/category (default 8).",
     )
     include_routes: bool | None = Field(
         default=None,
-        description="Trace the saved copper connectivity graph for requested pad pairs.",
+        description="Local only. Trace saved copper connectivity for pairs.",
     )
+
+    @model_validator(mode="after")
+    def validate_view(self):
+        given = {key for key in self.model_fields_set if getattr(self, key) is not None}
+        filters = given & _INDEX_FIELDS
+        local = given & _LOCAL
+        if local and (self.view or filters):
+            conflict = ", ".join(sorted(filters | ({"view"} if self.view else set())))
+            raise ValueError(
+                f"Local options {sorted(local)} require omitting view and directory filters. "
+                f"Remove {conflict} for local measurements."
+            )
+        if local and not (self.refs or self.moves or self.pairs):
+            raise ValueError("Local measurements need refs, pairs or moves.")
+        if self.view is None and not filters:
+            return self
+        view = self.view
+        if view is None:
+            if self.pad_names is not None:
+                view = "pads"
+            elif self.kinds is not None:
+                view = "features"
+            elif self.include_feature_counts:
+                view = "space"
+            else:
+                view = "catalog"
+        unsupported = (given & (_INDEX_FIELDS | {"refs", "limit"})) - _VIEW_FIELDS[view]
+        if self.include_feature_counts is False and view not in ("boards", "layout"):
+            unsupported.discard("include_feature_counts")
+        if unsupported:
+            raise ValueError(f"Remove {sorted(unsupported)} for view={view}.")
+        if (view == "features" or self.include_feature_counts) and self.bbox_mm is None:
+            raise ValueError(f"view={view} needs bbox_mm [xmin, ymin, xmax, ymax] in mm.")
+        return self
 
     @field_validator("kinds")
     @classmethod
@@ -576,7 +657,7 @@ class BoardNeighborhoodRequest(BoardSourceMixin):
 
 
 class BoardNeighborhoodResponse(McpOutputModel):
-    """Structured output for `eprjphys_board_neighborhood`."""
+    """Structured output for `eprjphys_board_inspect`."""
 
     ok: bool = True
     board_name: str | None = None

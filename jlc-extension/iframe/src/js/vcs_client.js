@@ -95,19 +95,20 @@
     showBanner('已恢复自动绑定到当前 EDA 工程工作区。', 'ok');
   }
 
-  // Always re-export the open document before a snapshot / sign-off: `boardDirty` only
-  // tracks the plugin's own patching, so manual canvas edits would otherwise be missed.
+  // Re-export even with canvas listeners: older hosts can miss edits.
   async function ensureFreshBoardSyncedForVcs() {
-    if (!hasEda()) return;
-    if (typeof handleReadCurrentPcb === 'function') {
-      await handleReadCurrentPcb({
-        auto: true,
-        silent: true,
-        keepAnalysis: Boolean(state.boardToken),
-        keepGen: Boolean(state.boardToken),
-        autoAnalyze: false,
-      });
+    if (state.requireManualBoardRead) {
+      showBanner('引擎已切换，请手动重新读取 PCB。', 'warn');
+      return false;
     }
+    if (!hasEda()) return true;
+    const data = await handleReadCurrentPcb({
+      auto: true, silent: true, keepAnalysis: Boolean(state.boardToken),
+      keepGen: Boolean(state.boardToken), autoAnalyze: false,
+    });
+    if (data?.board_token && data.board_token === state.boardToken && !state.boardDirty) return true;
+    showBanner('无法确认当前 PCB 内容，请重新同步后再试。', 'warn');
+    return false;
   }
 
   function initVcsStateFromStorage() {
@@ -402,6 +403,7 @@
       if (stale()) return;
       state.vcs.initialized = Boolean(st.initialized);
       state.vcs.branch = st.branch || null;
+      if (state.vcs.headCommit?.commit_id !== st.head_commit?.commit_id) invalidateSignoff();
       state.vcs.headCommit = st.head_commit || null;
       state.vcs.boardStatus = st.board_status || null;
       state.vcs.locks = Array.isArray(st.locks) ? st.locks : [];
@@ -502,7 +504,7 @@
       showBanner(
         hasUncommitted
           ? ('已切换至分支：' + branchName + '。注意：当前 PCB 有未提交改动，切换不会替换当前打开的 PCB；下次提交版本将记到分支「' + branchName + '」。')
-          : ('已切换至分支：' + branchName + '。当前打开的 PCB 未改变；如需该分支的板文件，可在终端运行 eprjphys chronicle retrieve ' + branchName + ' --out <路径> 导出后在嘉立创 EDA 中打开。'),
+          : ('已切换至分支：' + branchName + '。当前打开的 PCB 未改变；如需该分支的板文件，可在终端运行 eprjphys vcs checkout ' + branchName + ' --out <路径> 导出后在嘉立创 EDA 中打开。'),
         hasUncommitted ? 'warn' : 'ok'
       );
       await vcsRefreshAll({ silent: true });
@@ -628,7 +630,8 @@
       showBanner('请输入提交说明 (Commit Message) 后再提交版本。', 'warn');
       return false;
     }
-    await ensureFreshBoardSyncedForVcs();
+    if (!await ensureFreshBoardSyncedForVcs()) return false;
+    const syncedToken = state.boardToken;
     const repoRoot = vcsRequireRepoRoot();
     const boardPath = String(state.vcs.boardPath || state.filename || '').trim();
     const owner = String(state.vcs.owner || '').trim() || state.defaultOwner || 'human:engineer';
@@ -648,6 +651,7 @@
         await bridgeRequest('/api/v1/vcs/init', 'POST', initPayload);
         state.vcs.initialized = true;
       }
+      if (state.boardDirty || syncedToken !== state.boardToken) throw new Error('PCB 内容已变化，请重新同步并提交。');
       const lockInfo = vcsGetActiveLockState();
       const payload = {
         repo_root: repoRoot,
@@ -666,6 +670,7 @@
       const cid = resp && resp.commit && resp.commit.commit_id ? resp.commit.commit_id.slice(0, 8) : '';
       state.vcs.commitMsg = '';
       committed = true;
+      invalidateSignoff();
       showBanner('版本已提交 (Git Commit)：' + (cid || 'HEAD') + ' · ' + msg, 'ok');
       await vcsRefreshAll({ silent: true });
     } catch (err) {
@@ -798,9 +803,10 @@
   }
 
   async function vcsRunDiff(opts) {
-    if (state.vcs.diffBaseRef === '__WORKDIR__' || state.vcs.diffHeadRef === '__WORKDIR__' || (opts && (opts.baseRef === '__WORKDIR__' || opts.headRef === '__WORKDIR__'))) {
-      await ensureFreshBoardSyncedForVcs();
-    }
+    const live = (opts?.baseRef || state.vcs.diffBaseRef) === '__WORKDIR__' ||
+      (opts?.headRef || state.vcs.diffHeadRef || '__WORKDIR__') === '__WORKDIR__';
+    if (live && !await ensureFreshBoardSyncedForVcs()) return null;
+    const syncedToken = state.boardToken;
     const repoRoot = vcsRequireRepoRoot();
     if (!repoRoot) return null;
     if (opts && opts.baseRef) state.vcs.diffBaseRef = opts.baseRef;
@@ -826,6 +832,7 @@
       }
       const body = vcsBuildDiffRequestBody(diffExtra);
       const data = await bridgeRequest('/api/v1/vcs/diff', 'POST', body);
+      if (live && (state.boardDirty || syncedToken !== state.boardToken)) throw new Error('PCB 内容已变化，请重新对比。');
       state.vcs.diffData = data;
       state.vcs.ecnSevFilter = 'all';
       state.vcs.diffBoardBbox = vcsComputeDiffBoardBbox(data);
@@ -894,19 +901,8 @@
     } catch (_eDrc) {
       return null;
     }
-    const info = typeof extractDrcInfo === 'function'
-      ? extractDrcInfo(raw)
-      : { count: Array.isArray(raw) ? raw.length : 0, incomplete: raw == null };
-    const rawList = Array.isArray(raw)
-      ? raw
-      : (raw && typeof raw === 'object'
-        ? (Array.isArray(raw.violations) ? raw.violations
-          : Array.isArray(raw.errors) ? raw.errors
-          : Array.isArray(raw.items) ? raw.items
-          : Array.isArray(raw.list) ? raw.list
-          : (raw.result && Array.isArray(raw.result.violations) ? raw.result.violations
-            : (raw.result && Array.isArray(raw.result.errors) ? raw.result.errors : [])))
-        : []);
+    const info = extractDrcInfo(raw);
+    const rawList = Array.isArray(info.items) ? info.items : [];
     const violations = rawList.slice(0, 50).map((item) => {
       if (!item || typeof item !== 'object') return { message: String(item || '') };
       const pos = item.position || item;
@@ -928,9 +924,58 @@
     };
   }
 
+  function invalidateSignoff() {
+    const vcs = state.vcs;
+    if (!vcs) return;
+    const hadReport = Boolean(vcs.ciReport || vcs.ciProgress);
+    vcs.ciGeneration = (vcs.ciGeneration || 0) + 1;
+    vcs.ciBinding = null;
+    vcs.ciReport = null;
+    vcs.ciEmitters = null;
+    vcs.ciProgress = null;
+    vcs.ciJobId = null;
+    if (hadReport && typeof Bus !== 'undefined') {
+      Bus.emit('vcs:updated', { reason: 'ci-invalidated', vcs });
+    }
+  }
+
+  function captureSignoffBinding() {
+    return {
+      generation: state.vcs.ciGeneration || 0,
+      commit: state.vcs.headCommit?.commit_id,
+      token: state.boardToken,
+      signature: state.canvasSignature,
+      documentUuid: state.loadedDocumentUuid,
+      projectUuid: state.loadedBoardIdentity?.projectUuid,
+      boardPath: state.vcs.boardPath,
+      repoRoot: state.vcs.repoRoot,
+      target: state.vcs.ciTarget,
+    };
+  }
+
+  function signoffBindingCurrent(binding) {
+    if (!binding || state.boardDirty || state.txRunning) return false;
+    const current = captureSignoffBinding();
+    return Object.keys(current).every(key => binding[key] === current[key]);
+  }
+
+  async function confirmSignoffExport() {
+    const binding = state.vcs.ciBinding;
+    const current = () => !state.vcs.ciBusy && state.vcs.ciReport && binding === state.vcs.ciBinding &&
+      signoffBindingCurrent(binding);
+    if (current()) {
+      try {
+        if (hasEda()) await verifyCanvasBeforeWrite();
+        if (current()) return true;
+      } catch (_err) { /* A failed host export cannot confirm freshness. */ }
+    }
+    showBanner('签核报告已失效或尚未完成，请重新同步并签核。', 'warn');
+    return false;
+  }
+
   async function vcsRunCiPipeline(opts) {
     if (state.vcs.ciBusy) return null;
-    await ensureFreshBoardSyncedForVcs();
+    if (!await ensureFreshBoardSyncedForVcs()) return null;
     const boardPath = String(state.vcs.boardPath || '').trim();
     if (!boardPath && !state.boardToken) {
       showBanner('运行签核前请先读取当前 PCB 或在「连接工程」中指定板文件。', 'warn');
@@ -939,14 +984,23 @@
     }
     persistVcsInputs();
     const o = opts && typeof opts === 'object' ? opts : {};
-    if (o.target) state.vcs.ciTarget = o.target;
+    if (o.target && state.vcs.ciTarget !== o.target) {
+      invalidateSignoff();
+      state.vcs.ciTarget = o.target;
+    }
     const targetName = state.vcs.ciTarget || 'pr-fast';
+    const binding = captureSignoffBinding();
+    const requireCurrent = () => {
+      if (!signoffBindingCurrent(binding)) throw new Error('PCB 内容已变化，请重新同步并签核。');
+    };
     const guard = await PerformanceGuard.confirmBeforeSolve({
       taskLabel: '硬件签核（' + checkTargetLabel(targetName) + '）',
       triggerSource: o.triggerSource || 'manual',
       onResume: () => vcsRunCiPipeline(Object.assign({}, o, { triggerSource: 'manual' })),
     });
-    if (!guard.allowed || state.vcs.ciBusy) return null;
+    if (!guard.allowed || state.vcs.ciBusy || !signoffBindingCurrent(binding)) return null;
+    invalidateSignoff();
+    binding.generation = state.vcs.ciGeneration;
     const endPerfTask = PerformanceGuard.beginPerfTask(guard);
     state.vcs.ciBusy = true;
     state.vcs.ciJobId = null;
@@ -1032,16 +1086,20 @@
       if (state.vcs.headCommit && state.vcs.headCommit.commit_id) {
         body.commit_id = state.vcs.headCommit.commit_id;
       }
+      requireCurrent();
       const hostDrc = await collectHostDrcForSignoff();
+      if (hasEda()) await verifyCanvasBeforeWrite();
       if (hostDrc) {
         body.host_drc = hostDrc;
       }
+      requireCurrent();
       const initResp = await bridgeRequest(
         '/api/v1/ci/run',
         'POST',
         body,
         PerformanceGuard.mergeRequestOptions({ timeoutMs: 180000 }, guard)
       );
+      requireCurrent();
       let finalResp = initResp;
       if (initResp && initResp.job_id && initResp.status === 'running' && !initResp.report) {
         state.vcs.ciJobId = initResp.job_id;
@@ -1049,12 +1107,14 @@
         const pollDeadline = Date.now() + (guard.performanceMode ? Math.max(360000, guard.timeoutMs || 300000) : 240000);
         while (Date.now() < pollDeadline) {
           await new Promise((resolve) => setTimeout(resolve, 350));
+          requireCurrent();
           const pollResp = await bridgeRequest(
             '/api/v1/ci/progress?job_id=' + encodeURIComponent(initResp.job_id),
             'GET',
             null,
             { timeoutMs: 15000 }
           );
+          requireCurrent();
           if (pollResp) applyProgress(pollResp.progress);
           if (!pollResp || pollResp.status === 'running') {
             continue;
@@ -1069,6 +1129,10 @@
           throw new Error('签核进度轮询超时，请稍后重试。');
         }
       }
+      requireCurrent();
+      if (hasEda()) await verifyCanvasBeforeWrite();
+      requireCurrent();
+      state.vcs.ciBinding = binding;
       state.vcs.ciReport = (finalResp && finalResp.report) || null;
       state.vcs.ciEmitters = (finalResp && finalResp.emitters) || null;
       if (finalResp && finalResp.provenance && state.vcs.ciReport && !state.vcs.ciReport.provenance) {

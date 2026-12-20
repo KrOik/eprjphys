@@ -1,4 +1,4 @@
-"""Pydantic v2 request and response schemas for `kit` (3), `engine` (1), and `telemetry` (2).
+"""Pydantic v2 request and response schemas for `kit` (4), `engine` (1), and `telemetry` (2).
 
 IMPORTANT CYTHON RULE: Do NOT use postponed annotations (__future__.annotations) to this module
 so runtime type annotations remain concrete classes after Cython `.pyd` compilation.
@@ -8,23 +8,29 @@ from typing import Any, Literal
 
 from pydantic import Field
 
+from eprjphys.mcp.artifacts import (
+    ARTIFACT_ID_PATTERN,
+    DEFAULT_CHUNK_CHARS,
+    MAX_CHUNK_CHARS,
+    MAX_POINTER_LENGTH,
+)
 from eprjphys.mcp.schemas.common import McpOutputModel, McpRequestModel, ResponseDetail
 
-KitToolsAction = Literal["list_domains", "list", "enable", "disable", "reset"]
+KitToolsAction = Literal["list", "enable", "disable", "reset"]
 TelemetryProviderName = Literal["none", "otlp", "posthog", "umami", "webhook"]
 
 
 class KitPreflightRequest(McpRequestModel):
-    """Input schema for `eprjphys_kit_preflight`."""
+    """Input schema for `eprjphys_kit_doctor`."""
 
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Detail tier for structured tool output ('compact', 'standard', or 'full').",
+        description="Result detail.",
     )
 
 
 class KitPreflightResponse(McpOutputModel):
-    """Structured output for `eprjphys_kit_preflight`."""
+    """Structured output for `eprjphys_kit_doctor`."""
 
     ok: bool = True
     version: str | None = None
@@ -33,7 +39,7 @@ class KitPreflightResponse(McpOutputModel):
 
 
 class KitCalibrateRequest(McpRequestModel):
-    """Input schema for `eprjphys_kit_calibrate`."""
+    """Input schema for `eprjphys_kit_benchmark`."""
 
     reference_json: str | None = Field(
         default=None,
@@ -41,49 +47,99 @@ class KitCalibrateRequest(McpRequestModel):
     )
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Detail tier for structured tool output ('compact', 'standard', or 'full').",
+        description="Result detail.",
     )
 
 
 class KitCalibrateResponse(McpOutputModel):
-    """Structured output for `eprjphys_kit_calibrate`."""
+    """Structured output for `eprjphys_kit_benchmark`."""
 
     ok: bool = True
+
+
+class KitArtifactRequest(McpRequestModel):
+    """Read a bounded part of the original serialized JSON."""
+
+    artifact_id: str = Field(pattern=ARTIFACT_ID_PATTERN, description="Stored result ID (a_*).")
+    pointer: str = Field(
+        default="",
+        max_length=MAX_POINTER_LENGTH,
+        description="JSON Pointer, e.g. /findings/0. Reuse with next_offset for this subtree.",
+    )
+    offset: int = Field(default=0, ge=0, strict=True, description="Unicode character offset.")
+    limit: int = Field(
+        default=DEFAULT_CHUNK_CHARS,
+        ge=1,
+        le=MAX_CHUNK_CHARS,
+        strict=True,
+        description="Maximum characters. Continue at next_offset.",
+    )
+
+
+class KitArtifactResponse(McpOutputModel):
+    ok: bool
+    artifact_id: str
+    offset: int
+    limit: int
+    full_char_count: int
+    text: str
+    next_offset: int | None
+    next_uri: str | None
 
 
 class KitToolsRequest(McpRequestModel):
     """Input schema for `eprjphys_kit_tools`."""
 
     action: KitToolsAction = Field(
-        default="list_domains",
-        description="Session toolset operation ('list_domains', 'enable', 'disable', or 'reset').",
+        default="list",
+        description="List permitted toolsets or change this dynamic session's selection.",
     )
-    domains: list[str] = Field(
-        default_factory=list,
-        description="Domain toolset names to enable or disable for this MCP session.",
+    query: str | None = Field(
+        default=None,
+        max_length=512,
+        description="Optional task or keyword for list, e.g. 'IR drop'. Returns up to 8 matches.",
     )
     toolsets: list[str] = Field(
         default_factory=list,
-        description="Alias for `domains`: toolset names to enable or disable.",
+        description="Toolset names for enable or disable, e.g. ['power', 'signal'].",
     )
+
+
+class ToolsetSummary(McpOutputModel):
+    toolset: str
+    description: str
+    enabled: bool
+    tools: list[str]
+    always_visible: list[str]
+
+
+class ToolMatch(McpOutputModel):
+    name: str
+    toolset: str
+    enabled: bool
+    visible: bool
+    description: str
+    read_only: bool
+    destructive: bool
+    input_schema_uri: str
 
 
 class KitToolsResponse(McpOutputModel):
     """Structured output for `eprjphys_kit_tools`."""
 
     ok: bool = True
-    action: str = "list_domains"
-    session_id: str | None = None
-    profile: str | None = None
-    dynamic_toolsets: bool = False
-    enable_unsafe: bool = False
-    available_domains: dict[str, Any] = Field(default_factory=dict)
-    enabled_domains: list[str] = Field(default_factory=list)
-    enabled_toolsets: list[str] = Field(default_factory=list)
-    newly_enabled: list[str] = Field(default_factory=list)
-    newly_disabled: list[str] = Field(default_factory=list)
-    list_changed: bool = False
-    list_changed_notified: bool = False
+    action: KitToolsAction
+    profile: str
+    dynamic_toolsets: bool
+    enable_unsafe: bool
+    toolsets: list[ToolsetSummary] | None = None
+    matches: list[ToolMatch] | None = None
+    enabled_toolsets: list[str] | None = None
+    newly_enabled: list[str]
+    newly_disabled: list[str]
+    visible_tool_count: int
+    list_changed: bool
+    list_changed_notified: bool
 
 
 class EngineMetricsRequest(McpRequestModel):
@@ -105,7 +161,7 @@ class EngineMetricsRequest(McpRequestModel):
     )
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Detail tier for structured tool output ('compact', 'standard', or 'full').",
+        description="Result detail.",
     )
 
 
@@ -132,7 +188,7 @@ class TelemetrySummaryRequest(McpRequestModel):
 
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Detail tier for structured tool output ('compact', 'standard', or 'full').",
+        description="Result detail.",
     )
 
 
@@ -177,7 +233,7 @@ class TelemetryPrivacyRequest(McpRequestModel):
     )
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Detail tier for structured tool output ('compact', 'standard', or 'full').",
+        description="Result detail.",
     )
 
 
@@ -192,6 +248,8 @@ class TelemetryPrivacyResponse(McpOutputModel):
 __all__ = [
     "EngineMetricsRequest",
     "EngineMetricsResponse",
+    "KitArtifactRequest",
+    "KitArtifactResponse",
     "KitCalibrateRequest",
     "KitCalibrateResponse",
     "KitPreflightRequest",

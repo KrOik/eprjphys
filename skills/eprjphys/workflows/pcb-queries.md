@@ -4,22 +4,24 @@
 
 ## 视觉定位与精确测量
 
-首次查看已同步板卡用 eprjphys_board_sanity，默认返回原生 PNG、当前层和布局坐标表。重复数值检查用 include_image=false。使用 eprjphys_board_neighborhood(board_ref, view="layout", refs=["U1"]) 放大指定位号，也可传 layer、nets 和 bbox_mm=[xmin,ymin,xmax,ymax]。一次只看一层，跨层检查要切层。图片坐标以左上为原点，center_x_px 与 center_y_px 对应封装包围框中心。origin_x_mm 与 origin_y_mm 是器件放置原点，Y 向上。总览最多列出 40 个器件，局部最多列出 32 个焊盘。用 view=pads、features 或 pad pairs 验证精确距离、间隙和连接，禁止从截图估算签核值。
+首次查看已同步板卡用 eprjphys_board_validate，默认返回原生 PNG、当前层和布局坐标表。重复数值检查用 include_image=false。使用 eprjphys_board_inspect(board_ref, view="layout", refs=["U1"]) 放大指定位号，也可传 layer、nets 和 bbox_mm=[xmin,ymin,xmax,ymax]。一次只看一层，跨层检查要切层。图片坐标以左上为原点，center_x_px 与 center_y_px 对应封装包围框中心。origin_x_mm 与 origin_y_mm 是器件放置原点，Y 向上。总览最多列出 40 个器件，局部最多列出 32 个焊盘。用 view=pads、features 或 pad pairs 验证精确距离、间隙和连接，禁止从截图估算签核值。
 
 ## 能力定位与工程意义
 
 - **多板精确选板与低开销空间索引**：仅读取已保存工程文件，支持在多 PCB 文档工程中按一基序号绑定唯一目标板快照句柄（`board_ref`），通过分块网格、器件目录、网络规模、有效板框与空间覆盖率视图，快速建立全板物理布局地图。
 - **原理图线索与实体板网表交叉核验**：以实体保存 PCB 几何作为一切物理测量的唯一准绳（原理图图页仅作检索线索，绝不凭图页改动或臆断 PCB 端点连接），自动对齐并揭示原理图网络与实体焊盘网络之间的失配、重名或未连接缺口。
-- **摘要定位与 MCP 原生资源切片分离**：默认返回高信息密度摘要，超出内联预算（>24 KB）的完整结果自动存入制品库并返回 `resource_uri`（`eprjphys://artifacts/{artifact_id}`），配合标准分页游标（`cursor` / `nextCursor` 及 `offset` / `limit`）与 `resources/read` JSON Pointer 切片，避免上下文被冗长坐标表撑爆，同时杜绝模型心算几何距离或误用截断文本。
+- **摘要定位与 MCP 原生资源切片分离**：默认返回高信息密度摘要，超出内联预算的完整结果自动存入制品库并返回 `resource_uri`（`eprjphys://artifacts/{artifact_id}`），配合标准分页游标（`cursor` / `nextCursor` 及 `offset` / `limit`）与 `resources/read` JSON Pointer 切片，避免上下文被冗长坐标表撑爆，同时杜绝模型心算几何距离或误用截断文本。
 
 ## 调用方式与结构化字段
 
-`eprjphys_board_neighborhood` 与 `eprjphys_board_pinout`（连同 `eprjphys_power_resistance` 及原生 `eprjphys://` 资源读取）同时包含在轻量 `pcb-probes` 档位与完整 `standard` 档位中，对应 CLI 命令 `eprjphys board neighborhood` 与 `eprjphys board pinout`。
+`eprjphys_board_inspect` 与 `eprjphys_board_pinout`（连同 `eprjphys_power_resistance` 及原生 `eprjphys://` 资源读取）同时包含在轻量 `pcb-probes` 档位与完整 `standard` 档位中，对应 CLI 命令 `eprjphys board inspect` 与 `eprjphys board pinout`。
 
-### 1. 多板选板与 PCB 多视图空间检索域（`eprjphys_board_neighborhood`）
+### 1. 多板选板与 PCB 多视图空间检索域（`eprjphys_board_inspect`）
 
 - **板卡与快照定位域**：首次读取传入 `board_path`；多板工程必须先查 `view="boards"` 核实各板名称与从 1 开始的 `pcb_index`，再传入 `board_path` 与 `pcb_index` 选定目标板，后续调用统一复用返回的 `board_ref`（相同板名、位号或内部编号均不能证明是同一块板）。
+- **选择一种调用方式**。查目录或图像时指定 `view`。局部测量与虚拟移动时省略 `view`，用 `pairs`、`moves` 和必要的 `refs`，不要混入目录过滤器。前后对照字段用于局部测量。
 - **多视图目录与框选结构域（`view` 枚举）**：
+  - `layout` 用于绘图，按需指定 `refs`、`nets`、`layer` 和 `bbox_mm`，无需传分页字段。
   - `boards`：列出工程归档内全部 PCB 文档名称与对应 `pcb_index`。
   - `tiles`：配合分块边长 `tile_mm` 按网格统计全板各分区的器件与要素分布；未定位目标区域时优先扫描该视图，可直接取目标行前四项边界值作为后续局部查询的 `bbox_mm`。
   - `catalog`：检索器件位号、封装名称、贴装面、锚点坐标与旋转角度（窗口过滤按器件锚点判定，跨窗大器件须按位号补查完整封装）。
@@ -36,12 +38,13 @@
 
 ### 3. 小页短列投影与标准游标续页域
 
-- **按列投影控制域**：通过 `columns`（CLI 重复 `--column`）仅请求当前任务必需的短列集合，按返回 `columns` 顺序解析 `rows`；列投影只裁剪输出字段，不改变底层匹配范围与排序；PCB 目录分页大小用 `page_size`（或 `limit`），图页分页大小用 `limit`，默认小页返回并在触及字节上限时提前分页。
+- **按列投影控制域**：通过 `columns`（CLI 重复 `--column`）仅请求当前任务必需的短列集合，按返回 `columns` 顺序解析 `rows`；列投影只裁剪输出字段，不改变底层匹配范围与排序；PCB 目录和图页的分页大小统一用 `limit`，默认小页返回并在触及字节上限时提前分页。
 - **标准游标续页协议（`cursor` / `nextCursor` 与 `offset` / `limit`）**：当响应返回非空 `nextCursor`（或 `page.next_offset`）时，保持同一 `board_ref` 与筛选条件并将 `nextCursor` 传给 `cursor`（或将下一页偏移量传给 `offset`）续读，直至 `nextCursor` 为空时结束；若底层工程文件发生变更或句柄过期，必须丢弃前序部分结果，用原始路径与筛选条件重新从头读取。
 
 ### 4. 测量与仿真大结果 MCP 资源切片域（`resources/read`）
 
-- **制品 URI 与 RFC 6901 JSON Pointer 切片域**：默认测量调用保持 `response_detail="compact"` 以获取紧凑摘要，非必要时勿直接传 `response_detail="full"`；当响应超出 24 KB 内联预算自动转存并返回 `resource_uri`（`eprjphys://artifacts/{artifact_id}`）时，调用标准 MCP `resources/read` 读取全文，或通过 `eprjphys://artifacts/{artifact_id}/slice/{json_pointer}` 精确提取指定子树（如 `eprjphys://artifacts/a_xxx/slice/preview/components/0/pads` 或 `.../slice/hotspots/0`）。
+- 默认 `response_detail="compact"`。超过 24,000 个字符后，先读摘要和 `resource_uri`。只需一个字段时，在 `eprjphys://artifacts/{artifact_id}` 后追加 `/slice/preview/components/0/pads` 等 JSON Pointer 路径。
+- 需要顺序续读时追加 `/chunk/0/4096`，按 `next_uri` 前进。没有原生资源功能的标准客户端可用 `eprjphys_kit_artifact`，传 `artifact_id` 和返回的 `next_offset` 作为下一次 `offset`。不要自己推算偏移。拿到所需信息就停止。须做完整解析时在客户端拼接所有 `text` 后再解码。`pcb-probes` 仅提供资源续读。
 - **板卡与系统内置资源域**：对任意已缓存的 `board_ref`，可直接通过 `resources/read` 访问 `eprjphys://boards/{board_ref}/summary`（叠层、器件/焊盘/过孔/走线计数与网络摘要）与 `eprjphys://boards/{board_ref}/nets/{net_name}`（单网焊盘/过孔/走线几何切片），以及 `eprjphys://peers/online`（在线嘉立创 EDA 面板状态）与 `eprjphys://system/status`（守护进程 ABI 指纹、活跃工具集与 RED 监控指标）。CLI 管道下可配合 `--full` 输出 UTF-8 JSON 供本机脚本或 `ConvertFrom-Json` / Python `json` 精确取数（Windows PowerShell 旧版管道传输中文前须先将控制台输入输出编码统一设为无 BOM 的 UTF-8，避免字节损坏）。
 
 ## 指标参数与可信边界解读

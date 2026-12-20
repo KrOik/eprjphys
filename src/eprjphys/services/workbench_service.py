@@ -8,7 +8,6 @@ route through `runtime.bridge_server` (or active `current_bridge()` scope).
 
 import contextlib
 import inspect
-import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -21,6 +20,7 @@ from eprjphys.mcp.resources import cache_board_geometry_resources
 from eprjphys.mcp.schemas.common import decode_offset_cursor, encode_offset_cursor
 from eprjphys.server.panel import current_bridge
 from eprjphys.services.kit_service import resolve_runtime_handles
+from eprjphys.services.route_dispatch import layer_name_to_id as _layer_name_to_id
 from eprjphys.services.vcs_service import (
     mint_runtime_board_ref,
     resolve_board_path_from_selectors,
@@ -29,8 +29,10 @@ from eprjphys.services.vcs_service import (
     run_vcs_status,
 )
 from eprjphys.vcs.archive import read_board_bytes
+from eprjphys.vcs.lifecycle import capture_source, editor_source, workspace_lock
 from eprjphys.vcs.manifest import default_manifest, load_manifest, validate_manifest
 from eprjphys.vcs.savepoint import savepoint
+from eprjphys.vcs.store import HardwareRepo
 
 WORKBENCH_WORKSPACES: tuple[str, ...] = (
     "physics",
@@ -44,7 +46,7 @@ NO_ONLINE_PANEL_NEXT_STEP: str = (
     "The EprjPhys background connection is not ready. Retry eprjphys_workbench_peers "
     "after 2 seconds and refresh target IDs. Check the active PCB, extension and local "
     "engine port if still offline. For an approved single-board .epro2 fallback run "
-    "eprjphys_workbench_mirror(gateway_export=...) + physics gates after every edit "
+    "eprjphys_workbench_sync(gateway_export=...) + physics gates after every edit "
     "instead of relying on native EDA DRC alone."
 )
 
@@ -113,7 +115,7 @@ def _cached_board_entry(
             "No synchronized PCB matches this selection.",
             error_code="BOARD_NOT_FOUND",
             recovery_hints=[
-                "Synchronize the PCB first with `eprjphys_workbench_mirror`.",
+                "Synchronize the PCB first with `eprjphys_workbench_sync`.",
             ],
         )
     return entry
@@ -139,7 +141,7 @@ def _resolve_directory_payload(
             "The workspace has a newer PCB. Synchronize again.",
             error_code="STALE_BOARD",
             recovery_hints=[
-                "Run `eprjphys_workbench_mirror` again to refresh the workspace snapshot.",
+                "Run `eprjphys_workbench_sync` again to refresh the workspace snapshot.",
             ],
         )
     status = run_vcs_status(repo_root=entry.managed_workspace_root, board_path=path)
@@ -170,6 +172,7 @@ def resolve_bound_live_board(
     """Resolve the synchronized `board_path` bound to a live JLC EDA panel tab."""
     bridge = _require_bridge(runtime, action="bound_board")
     peer, _, _ = bridge.lease_manager.resolve_target(
+        panel_rows=bridge.panel_mailbox.peers(bridge.lease_manager),
         target_client_id=target_client_id,
         target_document_uuid=target_document_uuid,
     )
@@ -183,10 +186,10 @@ def resolve_bound_live_board(
             )
             return str(_resolve_directory_payload(runtime, entry)["board_path"])
     raise McpToolError(
-        "Synchronize the selected PCB with `eprjphys_workbench_mirror` first.",
+        "Synchronize the selected PCB with `eprjphys_workbench_sync` first.",
         error_code="BOARD_NOT_SYNCHRONIZED",
         recovery_hints=[
-            "Run `eprjphys_workbench_mirror` on the active JLC EDA tab before planning or "
+            "Run `eprjphys_workbench_sync` on the active JLC EDA tab before planning or "
             "applying live routing patches.",
         ],
     )
@@ -197,6 +200,8 @@ def run_workbench_savepoint(
     *,
     message: str,
     expected_head: str,
+    action: str = "commit",
+    ref: str | None = None,
     board_path: str | None = None,
     board_ref: str | None = None,
     board_token: str | None = None,
@@ -220,9 +225,9 @@ def run_workbench_savepoint(
     )
     assert resolved_board is not None
     eff_repo_root = resolve_effective_repo_root(resolved_board, repo_root)
-    if (
-        not eff_repo_root or (eff_repo_root == "." and repo_root is None)
-    ) and not (Path(".").resolve() / ".eprjphys" / "config.json").is_file():
+    if (not eff_repo_root or (eff_repo_root == "." and repo_root is None)) and not (
+        Path(".").resolve() / ".eprjphys" / "config.json"
+    ).is_file():
         raise McpToolError(
             "Specify `repo_root` (or pass a managed `board_ref` from `workbench_mirror`).",
             error_code="INVALID_ARGUMENT",
@@ -233,6 +238,8 @@ def run_workbench_savepoint(
         "repo_root": eff_repo_root,
         "message": message,
         "expected_head": expected_head,
+        "action": action,
+        "ref": ref,
         "target": target,
         "author": author,
         "refresh": bool(refresh),
@@ -247,6 +254,52 @@ def run_workbench_savepoint(
         savepoint_args["host_drc"] = dict(host_drc)
     if review is not None:
         savepoint_args["review"] = dict(review)
+
+    bridge = _resolve_active_bridge(runtime)
+    cache = getattr(bridge, "board_cache", None)
+    if cache and hasattr(cache, "workbench_entries"):
+        entries = [
+            entry
+            for entry in cache.workbench_entries()
+            if getattr(entry, "managed_board_path", None)
+            and Path(entry.managed_board_path).resolve() == resolved_board
+            and entry.project_uuid
+            and entry.document_uuid
+        ]
+        if board_token:
+            entries = [entry for entry in entries if entry.board_token == board_token]
+        bindings = {(entry.project_uuid, entry.document_uuid) for entry in entries}
+        if len(bindings) == 1:
+            project, document = next(iter(bindings))
+
+            def restore_editor(repo, board, fence):
+                peers = [
+                    p
+                    for p in bridge.panel_mailbox.peers(bridge.lease_manager)
+                    if p.get("project_uuid") == project
+                    and p.get("document_uuid") == document
+                    and not p.get("background")
+                    and p.get("board_token")
+                    and any(e.board_token == p["board_token"] for e in entries)
+                ]
+                if len(peers) != 1:
+                    raise ValueError("Reconnect exactly one synchronized foreground PCB panel")
+                reply = _ask_live_panel(
+                    runtime,
+                    "restore",
+                    project_uuid=project,
+                    target_document_uuid=document,
+                    target_client_id=peers[0]["client_id"],
+                    extra_args={
+                        "board_token": peers[0]["board_token"],
+                        "expected_source": editor_source(repo, fence["from_sha"]),
+                        "restore_source": editor_source(repo, fence["to_sha"]),
+                    },
+                )
+                if not reply.get("ok") or not reply.get("source_verified"):
+                    raise ValueError(reply.get("error") or "Panel did not verify restored source")
+
+            savepoint_args["editor_restore"] = restore_editor
 
     result = dict(savepoint(savepoint_args))
     if result.get("ok") and resolved_board.is_file():
@@ -312,6 +365,8 @@ def _ask_live_panel(
 ) -> dict[str, Any]:
     bridge = _require_bridge(runtime, action=action)
     peer, _, _ = bridge.lease_manager.resolve_target(
+        panel_rows=bridge.panel_mailbox.peers(bridge.lease_manager),
+        panel_action=action,
         target_client_id=target_client_id,
         target_document_uuid=target_document_uuid,
     )
@@ -444,7 +499,15 @@ def run_workbench_mirror(
             project_uuid=reply.get("project_uuid"),
             document_uuid=reply.get("document_uuid"),
         )
-        return {"ok": True, **_resolve_directory_payload(runtime, entry)}
+        with workspace_lock:
+            result = {"ok": True, **_resolve_directory_payload(runtime, entry)}
+            if reply.get("document_source"):
+                capture_source(
+                    HardwareRepo(result["repo_root"]),
+                    Path(result["board_path"]),
+                    reply["document_source"],
+                )
+        return result
     return reply
 
 
@@ -616,9 +679,29 @@ def run_workbench_activity(
     return out
 
 
+def _routing_flag(args: Mapping[str, Any], key: str) -> bool:
+    value = args.get(key)
+    if value is None:
+        return True
+    if not isinstance(value, bool):
+        raise ValueError(f"{key} must be a boolean.")
+    return value
+
+
+def _check_snapshot(metadata: Mapping[str, Any], token: str) -> None:
+    expected = metadata.get("workspace_token")
+    if expected and expected != token:
+        raise McpToolError(
+            "The preview belongs to another PCB snapshot. Synchronize and replan.",
+            error_code="STALE_BOARD",
+            retry_safe=False,
+        )
+
+
 def _resolve_patch_handles(
     runtime: McpRuntimeContext | None,
     patch_refs: Sequence[str],
+    token: str,
 ) -> tuple[list[dict[str, Any]], str | None]:
     handles = resolve_runtime_handles(runtime)
     patch_dicts: list[dict[str, Any]] = []
@@ -641,13 +724,14 @@ def _resolve_patch_handles(
                 exc.message,
                 error_code=exc.code,
                 recovery_hints=[
-                    "Re-run `eprjphys_remedy_meander` or `eprjphys_remedy_anchors` to mint fresh "
-                    "`patch_refs`.",
+                    "Re-run `eprjphys_patch_plan_length_match` or `eprjphys_patch_plan_route` "
+                    "to mint fresh `patch_refs`.",
                 ],
                 retry_safe=False,
                 details={"handle": exc.handle, **exc.details},
             ) from exc
 
+        _check_snapshot(rec.metadata, token)
         patch_obj = rec.payload.get("patch")
         if not isinstance(patch_obj, Mapping):
             raise McpToolError(
@@ -733,37 +817,6 @@ def _build_meander_config(args: Mapping[str, Any], *, extra_keepouts_mm: Sequenc
     }
     accepted = set(inspect.signature(MeanderConfig).parameters)
     return MeanderConfig(**{k: v for k, v in cfg_kwargs.items() if k in accepted})
-
-
-def _layer_name_to_id(layer: Any) -> int | None:
-    if layer is None:
-        return None
-    if isinstance(layer, (int, float)) and not isinstance(layer, bool):
-        return int(layer)
-    low = re.sub(r"\s+", "", str(layer).lower())
-    if not low:
-        return None
-    if low.isdigit():
-        return int(low)
-    if low in {"top", "toplayer", "top_layer", "f.cu"}:
-        return 1
-    if low in {"bottom", "bottomlayer", "bottom_layer", "b.cu"}:
-        return 2
-    if low in {"top_silk", "top_silkscreen", "topsilk", "topsilkscreen", "f.silks", "f.silkscreen"}:
-        return 3
-    if low in {
-        "bottom_silk",
-        "bottom_silkscreen",
-        "bottomsilk",
-        "bottomsilkscreen",
-        "b.silks",
-        "b.silkscreen",
-    }:
-        return 4
-    match = re.search(r"inner(?:_?layer)?_?(\d+)", low)
-    if match:
-        return 14 + int(match.group(1))
-    return None
 
 
 def _meander_patch_to_native_mil(patch_dict: Mapping[str, Any]) -> dict[str, Any]:
@@ -1245,14 +1298,15 @@ def run_workbench_equalize(
 
     bridge = _require_bridge(runtime, action="equalize")
     peer, _, _ = bridge.lease_manager.resolve_target(
+        panel_rows=bridge.panel_mailbox.peers(bridge.lease_manager),
+        panel_action="equalize",
         target_client_id=args.get("target_client_id"),
         target_document_uuid=args.get("target_document_uuid"),
     )
-    sync_rules = args.get("sync_rules") if args.get("sync_rules") is not None else True
+    token = bridge.panel_mailbox.write_token(peer, args.get("board_token"))
+    sync_rules = _routing_flag(args, "sync_rules")
     max_retries = int(args["max_retries"]) if args.get("max_retries") is not None else 1
-    waive_esd_unrouted = (
-        bool(args["waive_esd_unrouted"]) if args.get("waive_esd_unrouted") is not None else True
-    )
+    waive_esd_unrouted = _routing_flag(args, "waive_esd_unrouted")
 
     resolved_board_obj = resolve_board_path_from_selectors(
         runtime,
@@ -1276,7 +1330,7 @@ def run_workbench_equalize(
     )
     if has_patch_refs:
         assert isinstance(raw_patch_refs, Sequence)
-        patch_dicts, inferred_bp = _resolve_patch_handles(runtime, raw_patch_refs)
+        patch_dicts, inferred_bp = _resolve_patch_handles(runtime, raw_patch_refs, token)
         if any(p.get("_route_batch") or p.get("kind") == "route_anchor_span" for p in patch_dicts):
             return {"ok": False, "status": "blocked", "error": "Use orchestrate for route batches."}
         if not board_path and inferred_bp:
@@ -1342,6 +1396,8 @@ def run_workbench_equalize(
         else ([], [])
     )
 
+    if args.get("board_ref"):
+        _check_snapshot(resolve_runtime_board_record(runtime, args["board_ref"]).metadata, token)
     clean_args = {k: v for k, v in args.items() if v is not None}
     reply: dict[str, Any] | None = None
     attempts = 0
@@ -1349,9 +1405,9 @@ def run_workbench_equalize(
         attempts = attempt + 1
         native_patches = [_meander_patch_to_native_mil(p) for p in patch_dicts]
         ask_args = {
-            **clean_args,
+            "board_token": token,
             "patches": native_patches,
-            "sync_rules": bool(sync_rules) if attempt == 0 else False,
+            "sync_rules": sync_rules and attempt == 0,
             "diff_pairs": diff_pairs,
             "equal_groups": equal_groups,
             "waive_esd_unrouted": waive_esd_unrouted,
@@ -1435,14 +1491,15 @@ def run_workbench_orchestrate(
     preview_digest = None
     bridge = _require_bridge(runtime, action="orchestrate")
     peer, _, _ = bridge.lease_manager.resolve_target(
+        panel_rows=bridge.panel_mailbox.peers(bridge.lease_manager),
+        panel_action="orchestrate",
         target_client_id=args.get("target_client_id"),
         target_document_uuid=args.get("target_document_uuid"),
     )
-    sync_rules = args.get("sync_rules") if args.get("sync_rules") is not None else True
+    token = bridge.panel_mailbox.write_token(peer, args.get("board_token"))
+    sync_rules = _routing_flag(args, "sync_rules")
     max_retries = int(args["max_retries"]) if args.get("max_retries") is not None else 1
-    waive_esd_unrouted = (
-        bool(args["waive_esd_unrouted"]) if args.get("waive_esd_unrouted") is not None else True
-    )
+    waive_esd_unrouted = _routing_flag(args, "waive_esd_unrouted")
 
     resolved_board_obj = resolve_board_path_from_selectors(
         runtime,
@@ -1466,7 +1523,7 @@ def run_workbench_orchestrate(
     )
     if has_patch_refs:
         assert isinstance(raw_patch_refs, Sequence)
-        patch_dicts, inferred_bp = _resolve_patch_handles(runtime, raw_patch_refs)
+        patch_dicts, inferred_bp = _resolve_patch_handles(runtime, raw_patch_refs, token)
         if not board_path and inferred_bp:
             board_path = inferred_bp
         selected = dict(args)
@@ -1542,6 +1599,8 @@ def run_workbench_orchestrate(
         else ([], [])
     )
 
+    if args.get("board_ref"):
+        _check_snapshot(resolve_runtime_board_record(runtime, args["board_ref"]).metadata, token)
     clean_args = {k: v for k, v in args.items() if v is not None and k != "gateway_ops"}
     reply: dict[str, Any] | None = None
     attempts = 0
@@ -1549,9 +1608,9 @@ def run_workbench_orchestrate(
         attempts = attempt + 1
         native_patches = [_anchor_span_patch_to_native_mil(p) for p in patch_dicts]
         ask_args = {
-            **clean_args,
+            "board_token": token,
             "patches": native_patches,
-            "sync_rules": bool(sync_rules) if attempt == 0 else False,
+            "sync_rules": sync_rules and attempt == 0,
             "diff_pairs": diff_pairs,
             "equal_groups": equal_groups,
             "waive_esd_unrouted": waive_esd_unrouted,
