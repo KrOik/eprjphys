@@ -960,6 +960,7 @@ def run_freerouting_cli(
     try:
         proc = subprocess.run(
             cmd,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             capture_output=True,
             text=True,
             timeout=max(1, int(timeout_s)),

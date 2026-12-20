@@ -160,6 +160,7 @@ def run_node_precheck(
                 str(int(timeout_ms)),
                 "--json",
             ],
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             capture_output=True,
             text=True,
             timeout=max(5.0, (timeout_ms / 1000.0) + 5.0),

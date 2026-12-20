@@ -110,7 +110,7 @@ def service(server):
                     job.owner, job.scheduler_id, force=True, check_vault=False
                 )
         server.scheduler.enforce_deadlines()
-        if not life.managed:
+        if not life.idle_exit:
             return
         busy = (
             server.pending_requests_count()
@@ -119,6 +119,7 @@ def service(server):
             or server.coordinator.pending_count
             or server.has_uncertain_state()
         )
-        server.runtime.tick(busy)
+        if life.managed:
+            server.runtime.tick(busy)
         if life.stopping or life.retire(busy):
             server.schedule_shutdown()

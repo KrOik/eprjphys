@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import mcp.types as types
+
 from eprjphys import pipeline
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.mcp.artifacts import ArtifactNotFoundError
@@ -562,7 +564,8 @@ router = DomainRouter(domain="board", default_toolset="board")
     "sanity",
     description=(
         "Validate JLC .eprj3/.epro2/.epcb2 or KiCad PCB geometry and stackup, or list built-in "
-        "JLCPCB stackup presets."
+        "JLCPCB stackup presets. Returns a labeled PCB image and mm positions by default. "
+        "Set include_image=false for numeric checks only."
     ),
     request_model=BoardSanityRequest,
     response_model=BoardSanityResponse,
@@ -572,7 +575,7 @@ router = DomainRouter(domain="board", default_toolset="board")
 def handle_board_sanity(
     req: BoardSanityRequest,
     runtime: McpRuntimeContext,
-) -> dict[str, Any]:
+) -> dict[str, Any] | types.CallToolResult:
     if req.list_stackup_presets:
         out = run_board_sanity(
             None,
@@ -606,7 +609,16 @@ def handle_board_sanity(
         board=board_obj,
         force_cache=True,
     )
-    return {"ok": True, **out, "board_ref": board_ref}
+    payload = {"ok": True, **out, "board_ref": board_ref}
+    if req.include_image and board_obj is not None and out.get("valid_parse"):
+        try:
+            from eprjphys.mcp.board_image import illustrated_result
+
+            return illustrated_result(payload, board_obj)
+        except Exception:
+            # A missing drawing backend or unsupported geometry cannot invalidate numeric checks.
+            payload["layout_unavailable"] = "Request view=layout for rendering diagnostics."
+    return payload
 
 
 @router.tool(
@@ -866,7 +878,8 @@ def handle_board_pinout(
     "neighborhood",
     description=(
         "Inspect saved PCB part catalogs, physical pads, spatial features, pad-pair distances, "
-        "and virtual move/pose trials on frozen copper."
+        "and virtual move/pose trials on frozen copper. Use view=layout for a labeled PCB PNG "
+        "and mm coordinates, optionally with refs, bbox_mm, layer or nets."
     ),
     request_model=BoardNeighborhoodRequest,
     response_model=BoardNeighborhoodResponse,
@@ -877,7 +890,7 @@ def handle_board_pinout(
 def handle_board_neighborhood(
     req: BoardNeighborhoodRequest,
     runtime: McpRuntimeContext,
-) -> dict[str, Any]:
+) -> dict[str, Any] | types.CallToolResult:
     enforce_pcb_probes_profile_guards(
         runtime,
         target_client_id=req.target_client_id,
@@ -905,6 +918,32 @@ def handle_board_neighborhood(
         indexed=True,
         supports_pcb_index=True,
     )
+    if req.view == "layout":
+        from eprjphys.mcp.board_image import illustrated_result
+
+        allowed = {
+            "view", "board_path", "board_ref", "board_token", "pcb_index", "refs",
+            "layer", "nets", "bbox_mm", "response_detail", "target_client_id",
+            "target_document_uuid",
+        }
+        extra = set(req.model_dump(exclude_none=True)) - allowed
+        if extra:
+            raise McpToolError(
+                "Layout shows saved geometry only. Unsupported fields: " + ", ".join(sorted(extra)),
+                error_code="INVALID_ARGUMENT",
+            )
+        project = source.project or read_project(source.board_path, source.pcb_index)
+        project.require_single()
+        board = project.board
+        ref = mint_and_cache_board_ref(
+            runtime, source.board_path, pcb_index=project.pcb_index,
+            board_name=board.name, board=board, fingerprint=project.handle_revision,
+        )
+        return illustrated_result(
+            {"ok": True, "board_ref": ref, "board_name": board.name}, board,
+            refs=req.refs, bbox_mm=req.bbox_mm, layer=req.layer, nets=req.nets,
+        )
+
     after_project = resolve_after_board_project(
         runtime,
         after_board_path=req.after_board_path,

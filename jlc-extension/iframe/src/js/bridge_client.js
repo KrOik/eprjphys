@@ -827,6 +827,7 @@
         if (pcb && typeof pcb === 'object') {
           if (typeof pcb.uuid === 'string' && pcb.uuid.trim()) {
             ctx.documentUuid = pcb.uuid.trim();
+            if (pcb.parentProjectUuid) ctx.projectUuid = String(pcb.parentProjectUuid).trim();
             ctx.hasOpenPcb = true;
             ctx.hasOpenProject = true;
           }
@@ -841,12 +842,12 @@
     } catch (_ePcb) {
       // Host API optional or throws when no PCB is open
     }
-    if (!ctx.documentUuid) {
+    if (!ctx.documentUuid || !ctx.projectUuid) {
       try {
         if (eda.dmt_SelectControl && typeof eda.dmt_SelectControl.getCurrentDocumentInfo === 'function') {
           ctx.probedPcb = true;
           const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
-          if (doc && typeof doc === 'object') {
+          if (doc && typeof doc === 'object' && (!ctx.documentUuid || ctx.documentUuid === doc.uuid)) {
             if (typeof doc.parentProjectUuid === 'string' && doc.parentProjectUuid) {
               ctx.projectUuid = doc.parentProjectUuid;
               ctx.hasOpenProject = true;

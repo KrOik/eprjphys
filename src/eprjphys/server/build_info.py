@@ -70,19 +70,27 @@ def get_git_short_hash(repo_root: Path | str | None = None) -> str:
     if not cwd.exists():
         return NOGIT_LABEL
 
-    try:
-        proc = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=str(cwd),
-            # A live MCP reader owns stdin. Git for Windows may block on that pipe.
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return NOGIT_LABEL
+    # A transient Git timeout during a cold start must not split client/daemon ABI.
+    for attempt in range(2):
+        try:
+            proc = subprocess.run(
+                ["git", "rev-parse", "--short", "HEAD"],
+                cwd=str(cwd),
+                # A live MCP reader owns stdin. Git for Windows may block on that pipe.
+                stdin=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            if attempt == 0:
+                continue
+            return NOGIT_LABEL
+        except (OSError, subprocess.SubprocessError):
+            return NOGIT_LABEL
+        break
 
     if proc.returncode != 0:
         return NOGIT_LABEL
@@ -108,6 +116,7 @@ def detect_git_revision(path: Path | str | None = None) -> dict[str, object] | N
             ["git", "rev-parse", "--short", "HEAD"],
             cwd=str(cwd),
             stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             capture_output=True,
             text=True,
             timeout=2.0,
@@ -123,6 +132,7 @@ def detect_git_revision(path: Path | str | None = None) -> dict[str, object] | N
             ["git", "rev-parse", "--abbrev-ref", "HEAD"],
             cwd=str(cwd),
             stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             capture_output=True,
             text=True,
             timeout=2.0,
@@ -135,6 +145,7 @@ def detect_git_revision(path: Path | str | None = None) -> dict[str, object] | N
             ["git", "status", "--porcelain"],
             cwd=str(cwd),
             stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             capture_output=True,
             text=True,
             timeout=2.0,

@@ -16,11 +16,11 @@
 
 | 工具名称 | 核心结构化输入字段 | 核心产出字段与协议语义 |
 | :--- | :--- | :--- |
-| `eprjphys_workbench_peers` | `response_detail` | 列出当前引擎已连接的在线面板（`peers`）与私有保险库缓存板（`cached_boards`）；当 `peers` 为空时返回 `connection_status="no_online_panel"` 与 `next_step`，提示先在嘉立创 EDA 打开 EprjPhys 面板或走每轮离线 `.epro2` 镜像门禁，禁止绕过物理签核直接以默认 DRC 结案。 |
+| `eprjphys_workbench_peers` | `response_detail` | 列出当前引擎已连接的在线面板（`peers`）与私有保险库缓存板（`cached_boards`）；当 `peers` 为空时返回 `connection_status="no_online_panel"` 与 `next_step`，先等待后台连接并重新查询（间隔 2 秒，最多 3 次），TARGET_NOT_READY 时刷新目标 ID 并核实工程与 PCB。无需显示面板。持续离线时检查扩展和端口，经授权后可走每轮离线 `.epro2` 镜像门禁，禁止绕过物理签核直接以默认 DRC 结案。 |
 | `eprjphys_workbench_current` | `target_client_id`, `target_document_uuid`, `project_uuid` | 只读核实当前激活工程与 PCB 文档身份，不触发隐式导出或版本提交；多窗口并存时必须显式绑定目标客户端与文档标识。 |
-| `eprjphys_workbench_mirror` | 在线模式：`target_client_id`, `target_document_uuid`, `project_uuid`；离线单板模式：`gateway_export`, `project_uuid`, `document_uuid` | 将选定实时板或本地受控导出的单 PCB `.epro2` 归档（严禁混传在线参数或多板整工程包）同步至托管工作区，产出 `repo_root`、`board_path`、`board_token`、`board_ref` 与 `status.head_commit_id`；同步本身不产生版本提交，随后应调用 `eprjphys_board_sanity` 复核板名、层数与器件规模。 |
-| `eprjphys_workbench_directory` | `board_token` 或 `project_uuid` + `document_uuid` | 解析已同步板卡对应的托管工作区路径、最新句柄与锁状态；仅反映已同步快照，切板、改板保存或出现 `STALE_BOARD` 时必须重新 `mirror`。 |
-| `eprjphys_workbench_zoom` / `eprjphys_workbench_focus` / `eprjphys_workbench_activity` | `x_mm`, `y_mm`（画布定位）；`workspace`（切换 `physics`、`review`、`signoff`、`versions`、`analytics` 页面）；`board_token`, `cursor`（或 `offset`）, `limit`（近期分析摘要分页） | 在不修改任何版图几何的前提下，将宿主画布聚焦至指定毫米坐标（严禁跨版本混用未经核实的旧坐标）、切换面板工作台视图或翻阅缓存板最近分析记录。 |
+| `eprjphys_workbench_mirror` | 在线模式：`target_client_id`, `target_document_uuid`, `project_uuid`；离线单板模式：`gateway_export`, `project_uuid`, `document_uuid` | 将选定实时板或本地受控导出的单 PCB `.epro2` 归档（严禁混传在线参数或多板整工程包）同步至托管工作区，默认返回板名、board_ref、版本状态与当前提交号。后续优先复用 board_ref。需要路径或令牌时用 workbench_directory(board_ref, response_detail="standard")，审计摘要值用 full；同步本身不产生版本提交，随后应调用 `eprjphys_board_sanity` 复核板名、层数与器件规模。 |
+| `eprjphys_workbench_directory` | board_ref、`board_token` 或 `project_uuid` + `document_uuid` | 解析已同步板卡对应的托管工作区路径、最新句柄与锁状态；仅反映已同步快照，切板、改板保存或出现 `STALE_BOARD` 时必须重新 `mirror`。 |
+| `eprjphys_workbench_zoom` / `eprjphys_workbench_focus` / `eprjphys_workbench_activity` | `x_mm`, `y_mm`（画布定位）；`workspace`（切换 `physics`、`review`、`signoff`、`versions`、`analytics` 页面）；`board_token`, `cursor`（或 `offset`）, `limit`（近期分析摘要分页，可用 board_ref 替代 board_token） | 在不修改任何版图几何的前提下，将宿主画布聚焦至指定毫米坐标（严禁跨版本混用未经核实的旧坐标）、切换面板工作台视图或翻阅缓存板最近分析记录。 |
 
 ### 2. 锚点区间编排与单段错位圆弧等长闭环域
 

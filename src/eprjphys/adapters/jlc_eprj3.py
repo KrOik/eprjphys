@@ -151,6 +151,7 @@ def inspect_lceda_cli(executable: str = "lceda-pro") -> LcedaCliStatus:
         try:
             proc = subprocess.run(
                 [resolved, flag],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 capture_output=True,
                 text=True,
                 encoding="utf-8",

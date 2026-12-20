@@ -2807,6 +2807,7 @@ class _LargeBoardWorker:
                 "from eprjphys.server.http_bridge import _large_board_worker_loop; "
                 "_large_board_worker_loop()",
             ],
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

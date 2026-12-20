@@ -30,6 +30,7 @@ PinoutNetClassLiteral = Literal[
 ]
 PinoutFormatLiteral = Literal["compact_json", "csv"]
 NeighborhoodViewLiteral = Literal[
+    "layout",
     "boards",
     "catalog",
     "pads",
@@ -107,6 +108,10 @@ class ExpectedDeltaSpec(McpRequestModel):
 class BoardSanityRequest(BoardSourceMixin):
     """Input schema for `eprjphys_board_sanity`."""
 
+    include_image: bool = Field(
+        default=True,
+        description="Attach the plugin PCB image and mm positions. False for text only.",
+    )
     layer_count: int | None = Field(
         default=None,
         ge=1,
@@ -448,7 +453,9 @@ class BoardNeighborhoodRequest(BoardSourceMixin):
     view: NeighborhoodViewLiteral | None = Field(
         default=None,
         description=(
-            "Directory view ('boards', 'catalog', 'pads', 'nets', 'tiles', 'outline', 'space', "
+            "Use 'layout' for a PNG and coordinate key. Filter by layer, highlight nets, "
+            "zoom to refs or bbox_mm. Directory view ('boards', 'catalog', 'pads', "
+            "'nets', 'tiles', 'outline', 'space', "
             "'features'). Omit view for local refs, moves, or pairs measurements."
         ),
     )

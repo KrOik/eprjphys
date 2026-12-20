@@ -157,6 +157,10 @@
       return result;
     }
 
+    function presence(message) {
+      try { eda.sys_MessageBus?.publish('eprjphys.panel.presence', message); } catch (_) {}
+    }
+
     async function poll() {
       if (stopped) return;
       let delay = 1800;
@@ -175,6 +179,16 @@
           is_ready: !!(ctx.hasOpenPcb && ctx.documentUuid && ctx.projectUuid),
           build_stamp: BUILD_STAMP,
         };
+        // Do not advertise a partially initialized UI as a second, unready PCB.
+        if (!payload.is_ready && !reply) {
+          presence('offline');
+          if (registeredAt === url) {
+            await bridgeRequest('/api/v1/sessions/disconnect', 'POST', { client_id: CLIENT_ID });
+          }
+          registeredAt = '';
+          delay = 800;
+          return;
+        }
         if (registeredAt !== url) {
           reply = null;
           await bridgeRequest('/api/v1/sessions/register', 'POST', payload);
@@ -185,6 +199,7 @@
           ...payload, board_token: currentToken(ctx), workbench_protocol: 1,
           workbench_result: reply,
         });
+        presence(payload.is_ready ? 'online' : 'offline');
         reply = null;
         if (response.workbench_command && url === getValidatedBridgeBase() && !stopped) {
           reply = await execute(response.workbench_command);
@@ -192,7 +207,8 @@
         }
       } catch (_err) {
         registeredAt = '';
-        delay = 5000;
+        presence('offline');
+        delay = 2000;
       } finally {
         if (!stopped) setTimeout(poll, delay);
       }
@@ -203,6 +219,7 @@
       running = true;
       window.addEventListener('pagehide', () => {
         stopped = true;
+        presence('offline');
         if (registeredAt && registeredAt === getValidatedBridgeBase()) {
           bridgeRequest('/api/v1/sessions/disconnect', 'POST', {client_id: CLIENT_ID}).catch(() => {});
         }

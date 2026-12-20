@@ -267,6 +267,14 @@
           <input id="bridgeUrl" type="text" value="http://127.0.0.1:49620" placeholder="http://127.0.0.1:49620 或 http(s)://host:port" spellcheck="false" style="flex:1;" title="支持本机 127.0.0.1:49620 或远程 http(s)://host:port 求解器引擎地址" />
           <button id="btnCheck" class="btn" type="button">检测服务</button>
         </div>
+        <details class="eds-tech-details">
+          <summary>查看本机后台日志位置</summary>
+          <div class="eds-tech-details-body">
+            Windows 通过 wheel 启动后台服务时，将下方路径粘贴到资源管理器地址栏。自定义端口请替换 49620。
+            <code style="user-select:text;overflow-wrap:anywhere">%TEMP%\eprjphys-daemon-49620.log</code>
+            静默启动器未连接错误输出时，诊断日志位于 <code style="user-select:text;overflow-wrap:anywhere">%TEMP%\eprjphys-launcher.log</code>。
+          </div>
+        </details>
         <span id="cfgBridgeCheckStatus" class="eds-form-hint" role="status" aria-live="polite" style="display:none;"></span>
         <span class="eds-form-hint">默认本机回环（数据不离机）；外部地址需二次确认，可在弹窗中勾选保存并记住。</span>
       </div>

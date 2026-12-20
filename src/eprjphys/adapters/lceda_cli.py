@@ -885,9 +885,13 @@ class LcedaCliClient:
         effective_timeout = self._timeout_s if timeout_s is None else float(timeout_s)
         work_dir = self._get_work_dir()
         cmd = [exe, *args]
+        options = {}
+        if os.name == "nt" and self._runner is subprocess.run:
+            options["creationflags"] = subprocess.CREATE_NO_WINDOW
         try:
             proc = self._runner(
                 cmd,
+                **options,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -957,8 +961,7 @@ class LcedaCliClient:
         }
         if os.name == "nt":
             create_no_window = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
-            detached = int(getattr(subprocess, "DETACHED_PROCESS", 0x00000008))
-            spawn_kwargs["creationflags"] = create_no_window | detached
+            spawn_kwargs["creationflags"] = create_no_window
         else:
             spawn_kwargs["start_new_session"] = True
 

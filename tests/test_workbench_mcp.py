@@ -90,7 +90,9 @@ def rpc(server, tool, **args):
 
 
 def saved(server):
-    data = rpc(server, "workbench_mirror", gateway_export=str(BOARD), **IDENTITY)
+    data = rpc(
+        server, "workbench_mirror", gateway_export=str(BOARD), response_detail="full", **IDENTITY
+    )
     assert data["ok"], data
     return data
 
@@ -182,7 +184,7 @@ def test_routed_panel(bridge):
     assert rpc(bridge, "board_sanity", **target)["valid_parse"]
     with ThreadPoolExecutor(1) as pool:
         for name, action in [("workbench_current", "current"), ("workbench_mirror", "mirror")]:
-            future = pool.submit(rpc, bridge, name, **target)
+            future = pool.submit(rpc, bridge, name, response_detail="full", **target)
             for _ in range(40):
                 command = post(bridge, beat, session)["workbench_command"]
                 if command or future.done():
@@ -769,3 +771,198 @@ def test_patch_refs_keep_polarity_and_grouping_across_ports(monkeypatch):
     sent = bridge.panel_mailbox.ask.call_args.args[2]
     assert [p["pos_net"] for p in sent["diff_pairs"]] == ["USB1_P", "USB2_P"]
     assert [g["nets"] for g in sent["equal_groups"]] == [["USB1_P", "USB1_N"], ["USB2_P", "USB2_N"]]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node required for EDA host mock")
+def test_background_pcb_review_without_panel(bridge, tmp_path):
+    """Run the real extension entry against an isolated daemon and fixture PCB."""
+    js = tmp_path / "host.cjs"
+    js.write_text("""
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const [entry, board, endpoint] = process.argv.slice(2);
+let exportsRead = 0, failOnce = true;
+const eda = {
+  dmt_SelectControl: {getCurrentDocumentInfo: async () =>
+    ({documentType:3, uuid:'pcb_mini2', parentProjectUuid:'project1'})},
+  dmt_Pcb: {getCurrentPcbInfo: async () => ({uuid:'pcb_mini2', name:'PCB1'})},
+  sys_FileManager: {getDocumentFile: async () => {
+    exportsRead++;
+    return new Blob([fs.readFileSync(board)]);
+  }},
+  sys_ClientUrl: {request: async (url, method, body, {headers}) => {
+    assert(url.startsWith(endpoint + '/'));
+    if (failOnce) {failOnce = false; throw Error('cold start');}
+    return fetch(url, {method, headers, body});
+  }},
+};
+const source = fs.readFileSync(entry, 'utf8').replace('http://127.0.0.1:49620', endpoint);
+const host = new Function('eda',source+';return edaEsbuildExportName;')(eda);
+host.activate();
+host.activate();
+process.stdin.once('data',async () => {
+  await host.deactivate();
+  console.log(exportsRead);
+  process.exit(0);
+});
+""", encoding="utf8")
+    ext = ROOT / "jlc-extension"
+    manifest = json.loads((ext / "extension.json").read_text("utf8"))
+    assert manifest["activationEvents"]["onStartupFinished"]
+    with subprocess.Popen(
+        ["node", str(js), str(ext / "dist/index.js"), str(BOARD),
+         f"http://127.0.0.1:{bridge.server_port}"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ) as child:
+        try:
+            peers = rpc(bridge, "workbench_peers")["peers"]
+            if not peers:
+                peers = rpc(bridge, "workbench_peers")["peers"]
+            assert len(peers) == 1 and peers[0]["is_ready"], peers
+            peer = peers[0]
+            assert peer["background"] and "mirror" in peer["actions"]
+            target = dict(target_client_id=peer["client_id"], target_document_uuid="pcb_mini2",
+                          project_uuid="project1")
+            identity = rpc(bridge, "workbench_current", **target)
+            assert identity["ok"] and identity["document_uuid"] == "pcb_mini2", identity
+            data = rpc(bridge, "workbench_mirror", **target)
+            assert data["ok"] and data["board_ref"] and "board_token" not in data, data
+            assert rpc(bridge, "board_sanity", board_ref=data["board_ref"])["valid_parse"]
+        finally:
+            out, err = child.communicate(input=b"stop\n", timeout=15)
+            assert child.returncode == 0, err
+        assert out.strip() == b"1", (out, err)
+        assert not bridge.lease_manager.status()["peers"]
+
+
+def test_review_waits_for_heartbeat_without_replaying_commands(bridge):
+    session = dict(IDENTITY, client_id="warming", document_type="pcb", is_ready=False,
+                   workbench_protocol=1)
+    post(bridge, "/api/v1/sessions/register", session)
+    beat = "/api/v1/sessions/heartbeat"
+    post(bridge, beat, session)
+    with ThreadPoolExecutor(1) as pool:
+        task = pool.submit(rpc, bridge, "workbench_current", target_client_id="warming",
+                           target_document_uuid=IDENTITY["document_uuid"])
+        time.sleep(0.4)
+        session["is_ready"] = True
+        for _ in range(50):
+            command = post(bridge, beat, session)["workbench_command"]
+            if command or task.done():
+                break
+            time.sleep(0.05)
+        assert command and command["action"] == "current"
+        assert not post(bridge, beat, session)["workbench_command"]
+        reply = dict(IDENTITY, id=command["id"], ok=True)
+        post(bridge, beat, dict(session, workbench_result=reply))
+        assert task.result(timeout=5)["ok"]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node required for EDA host mock")
+def test_host_handoff_switch_and_reconnect(tmp_path):
+    js = tmp_path / "handoff.cjs"
+    js.write_text("""
+const assert = require('node:assert/strict');
+const source = require('node:fs').readFileSync(process.argv[2], 'utf8');
+let tick, presence, close, command, exported=0, uploaded=0, reply;
+let doc = {documentType: 3, uuid:'A', parentProjectUuid:'P'};
+const live = new Set();
+const eda = {
+  dmt_SelectControl: { getCurrentDocumentInfo: async () => doc },
+  sys_FileManager: {getDocumentFile: async () => {
+    exported++;
+    doc = {...doc, uuid:'B'};
+    return new Blob(['old']);
+  }},
+  sys_IFrame: {openIFrame: async (...args) => {close=args.at(-1).buttonCallbackFn; return true;}},
+  sys_MessageBus: {subscribe: (_, callback) => {presence=callback;}},
+  sys_ClientUrl: {request: async (url, method, body) => {
+    const req = JSON.parse(body || '{}');
+    if (url.endsWith('/status')) return {service:'eprjphys-daemon'};
+    if (url.endsWith('/register')) live.add(req.document_uuid);
+    if (url.endsWith('/disconnect')) live.clear();
+    if (url.endsWith('/inspect')) uploaded++;
+    if (url.endsWith('/heartbeat')) {
+      if (req.workbench_result) reply=req.workbench_result;
+      const next = command; command=null;
+      return {ok:true,workbench_command:next};
+    }
+    return {ok:true};
+  }}
+};
+const timer = (fn, ms) => {if (fn.name==='pollHost') tick=fn; return 1;};
+const host = new Function('eda','setTimeout','clearTimeout',source+
+  ';return edaEsbuildExportName;')(eda,timer,()=>{});
+(async()=>{
+  host.activate();
+  await tick();
+  assert.deepEqual([...live],['A']);
+  assert.equal(close,undefined);
+  command={action:'mirror',id:'m',project_uuid:'P',document_uuid:'A'};
+  await tick();
+  assert.equal(exported,1);
+  assert.equal(uploaded,0);
+  assert.equal(reply.ok,false);
+  await tick();
+  assert.deepEqual([...live],['B']);
+  await host.eprjphysWorkbenchReveal();
+  presence('online');
+  await tick();
+  assert.equal(live.size,0);
+  close('close');
+  await tick();
+  assert.deepEqual([...live],['B']);
+  doc={...doc,documentType:1};
+  await tick();
+  assert.equal(live.size,0);
+  await host.deactivate();
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""", encoding="utf8")
+    subprocess.run(
+        ["node", str(js), str(ROOT / "jlc-extension/dist/index.js")],
+        check=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def test_compact_mirror_preserves_followup_and_audit_access(bridge):
+    data = rpc(bridge, "workbench_mirror", gateway_export=str(BOARD), **IDENTITY)
+    assert set(data) == {"ok", "filename", "status", "board_ref"}, data
+    assert data["status"]["head_commit_id"] is None
+    assert data["status"]["state"] == "untracked"
+    ref = data["board_ref"]
+    assert rpc(bridge, "board_sanity", board_ref=ref)["valid_parse"]
+    assert rpc(bridge, "workbench_activity", board_ref=ref)["ok"]
+    compact = rpc(bridge, "workbench_directory", board_ref=ref)
+    assert compact["board_path"] and compact["repo_root"] and "board_token" not in compact
+    full = rpc(bridge, "workbench_directory", board_ref=ref, response_detail="full")
+    assert full["board_ref"] == ref and full["board_token"] and full["geometry_hash"]
+    assert full["status"]["source_sha256"] and full["status"]["canonical_sha256"]
+    assert not rpc(bridge, "workbench_directory", board_ref=ref, board_token="wrong")["ok"]
+    assert not rpc(bridge, "workbench_directory", board_ref=ref, project_uuid="wrong")["ok"]
+    saved_result = rpc(
+        bridge, "workbench_savepoint", board_ref=ref, expected_head="unborn", message="first"
+    )
+    assert saved_result["ok"] and saved_result["created"], saved_result
+    again = rpc(bridge, "workbench_directory", board_ref=ref)
+    assert again["status"]["head_commit_id"] == saved_result["commit_id"]
+
+
+def test_revision_detail_does_not_hide_risks_or_change_domain_record():
+    from eprjphys.mcp.result_detail import result_view
+
+    tool = "eprjphys_workbench_mirror"
+    locks = [{"owner": "another editor", "target": "PCB1.epro2"}]
+    status = dict(state="metadata_only_change", head_commit_id="abc", branch="main",
+                  active_locks=locks, all_locks=locks, initialized=True, canonical_changed=False,
+                  raw_changed=True, source_sha256="x"*64, warning="review required")
+    raw = dict(ok=True, board_ref="c_123", filename="PCB1.epro2", status=status,
+               repo_root="private", board_token="t"*64, geometry_hash="g"*64)
+    brief = result_view(tool, raw, "compact")
+    assert brief["status"] == dict(state="metadata_only_change", head_commit_id="abc",
+                                   branch="main", active_locks=locks, warning="review required")
+    assert "source_sha256" in status and "all_locks" in status
+    assert result_view(tool, raw, "full") is raw
+    error = dict(raw, ok=False, error_code="STALE_BOARD")
+    assert result_view(tool, error, "compact") is error
+    assert result_view("unrelated", raw, "compact") is raw

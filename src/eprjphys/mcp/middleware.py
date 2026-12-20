@@ -45,6 +45,7 @@ from eprjphys.core.observability import redact_pii
 from eprjphys.mcp.artifacts import ArtifactNotFoundError, ArtifactSliceError, ArtifactStoreError
 from eprjphys.mcp.context import DEFAULT_MAX_INLINE_CHARS, McpRuntimeContext, ToolExecutionMeta
 from eprjphys.mcp.design_plan import DesignPlanError
+from eprjphys.mcp.result_detail import result_view
 from eprjphys.server.broker_lease import LeaseRoutingError, routing_context
 from eprjphys.server.coordinator import CoordinatorError
 from eprjphys.server.jobs import JobRejectedError
@@ -220,8 +221,8 @@ def _bind_routing_and_bridge_scope(
                     "attached in standalone mode.",
                     error_code="BRIDGE_OFFLINE",
                     recovery_hints=[
-                        "Run via the local daemon (`eprjphys mcp stdio`) and open the EprjPhys "
-                        "panel in JLC EDA Pro.",
+                        "Run via the local daemon (`eprjphys mcp stdio`) with the target PCB "
+                        "active and the EprjPhys extension enabled.",
                         "For offline analysis of saved projects, pass `board_path` to a non-live "
                         "board/power/signal tool.",
                     ],
@@ -336,9 +337,13 @@ def apply_payload_budget_guardrail(
     runtime: McpRuntimeContext,
     tool_name: str,
     raw_result: Any,
+    *,
+    response_detail: str = "compact",
 ) -> tuple[types.CallToolResult, str | None]:
     """Layer 5: enforce `runtime.max_inline_chars` (default 24,000 chars) and spill to artifacts."""
+    images = []
     if isinstance(raw_result, types.CallToolResult):
+        images = [item for item in raw_result.content if isinstance(item, types.ImageContent)]
         if raw_result.is_error:
             return raw_result, None
         if raw_result.structured_content is not None and isinstance(
@@ -365,22 +370,27 @@ def apply_payload_budget_guardrail(
         payload_dict = {"ok": True, "result": raw_result}
 
     _maybe_cache_board_metadata(runtime, payload_dict)
+    original = payload_dict
+    payload_dict = result_view(tool_name, original, response_detail)
 
     serialized = json.dumps(payload_dict, ensure_ascii=False, separators=(",", ":"), default=str)
     if len(serialized) <= runtime.max_inline_chars:
         return (
             types.CallToolResult(
-                content=[types.TextContent(type="text", text=serialized)],
+                content=[types.TextContent(type="text", text=serialized), *images],
                 structuredContent=payload_dict,
                 isError=False,
             ),
             None,
         )
 
+    # A spilled artifact must retain the original audit fields for exact retrieval.
+    if original is not payload_dict:
+        serialized = json.dumps(original, ensure_ascii=False, separators=(",", ":"), default=str)
     preview = _extract_compact_preview(payload_dict)
     board_ref = _normalize_optional_str(payload_dict.get("board_ref"))
     record = runtime.artifacts.put(
-        payload_dict,
+        original,
         tool_name=tool_name,
         board_ref=board_ref,
         summary=preview,
@@ -413,7 +423,7 @@ def apply_payload_budget_guardrail(
     )
     return (
         types.CallToolResult(
-            content=[types.TextContent(type="text", text=compact_json)],
+            content=[types.TextContent(type="text", text=compact_json), *images],
             structuredContent=compact_envelope,
             isError=False,
         ),
@@ -578,6 +588,29 @@ def map_exception_to_error_result(
     return result, error_code, metric_status
 
 
+async def _await_review_peer(bridge: Any, arguments: Mapping[str, Any]) -> None:
+    """Wait before dispatch only. Never replay a command or substitute a requested ID."""
+    manager = getattr(bridge, "lease_manager", None)
+    mailbox = getattr(bridge, "panel_mailbox", None)
+    if manager is None or not hasattr(mailbox, "peers"):
+        return
+    client = _normalize_optional_str(arguments.get("target_client_id"))
+    document = _normalize_optional_str(arguments.get("target_document_uuid"))
+    with anyio.move_on_after(2.6):
+        while True:
+            peers = mailbox.peers(manager)
+            if not client and len(peers) > 1:
+                return  # Preserve the broker's explicit multi-client selection requirement.
+            for row in peers:
+                if client and row.get("client_id") != client:
+                    continue
+                if row.get("is_ready") and row.get("project_uuid") and row.get("document_uuid"):
+                    return  # The broker checks the requested document and project below.
+                if document and row.get("document_uuid") not in (None, "", document):
+                    return
+            await anyio.sleep(0.1)
+
+
 async def execute_tool_pipeline(
     *,
     tool_name: str,
@@ -633,6 +666,13 @@ async def execute_tool_pipeline(
         # becomes an actionable `CallToolResult(isError=True)` instead of a JSON-RPC -32603 crash.
         bound_fn, is_async = validate_and_prepare(args_dict, call_ctx)
 
+        if tool_name in {
+            "eprjphys_workbench_peers",
+            "eprjphys_workbench_current",
+            "eprjphys_workbench_mirror",
+            "eprjphys_workbench_native",
+        } and not args_dict.get("gateway_export"):
+            await _await_review_peer(bridge, args_dict)
         with _bind_routing_and_bridge_scope(runtime, meta, args_dict):
             # Layer 4: timeout scope + scheduler lane dispatch + worker thread offload.
             try:
@@ -686,6 +726,7 @@ async def execute_tool_pipeline(
             runtime,
             tool_name,
             raw_output,
+            response_detail=args_dict.get("response_detail", "compact"),
         )
         if tool_result.is_error:
             status = "error"

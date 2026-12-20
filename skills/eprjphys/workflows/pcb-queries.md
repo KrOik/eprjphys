@@ -2,6 +2,10 @@
 
 面向单板与多板复杂硬件工程，在不加载整板原始几何与超大报告全文的前提下，以紧凑列投影、标准分页游标（`cursor` / `nextCursor`）与原生 MCP 资源切片（`eprjphys://...`）完成多板身份定位、网格密度巡检、局部障碍统计、原理图与实体 PCB 网表一致性核查及高精度数值提取。
 
+## 视觉定位与精确测量
+
+首次查看已同步板卡用 eprjphys_board_sanity，默认返回原生 PNG、当前层和布局坐标表。重复数值检查用 include_image=false。使用 eprjphys_board_neighborhood(board_ref, view="layout", refs=["U1"]) 放大指定位号，也可传 layer、nets 和 bbox_mm=[xmin,ymin,xmax,ymax]。一次只看一层，跨层检查要切层。图片坐标以左上为原点，center_x_px 与 center_y_px 对应封装包围框中心。origin_x_mm 与 origin_y_mm 是器件放置原点，Y 向上。总览最多列出 40 个器件，局部最多列出 32 个焊盘。用 view=pads、features 或 pad pairs 验证精确距离、间隙和连接，禁止从截图估算签核值。
+
 ## 能力定位与工程意义
 
 - **多板精确选板与低开销空间索引**：仅读取已保存工程文件，支持在多 PCB 文档工程中按一基序号绑定唯一目标板快照句柄（`board_ref`），通过分块网格、器件目录、网络规模、有效板框与空间覆盖率视图，快速建立全板物理布局地图。

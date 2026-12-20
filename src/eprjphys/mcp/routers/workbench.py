@@ -102,7 +102,10 @@ def handle_workbench_native(
 
 @router.tool(
     "peers",
-    description="List connected PCB panels and separately identify cached boards in this vault.",
+    description=(
+        "List auto-connected PCB review sessions, visible panels and cached boards. "
+        "Check is_ready and background actions."
+    ),
     request_model=WorkbenchPeersRequest,
     response_model=WorkbenchPeersResponse,
     lane="normal",
@@ -139,7 +142,9 @@ def handle_workbench_current(
     "mirror",
     description=(
         "Synchronize the selected live PCB (or local `.epro2` gateway export) to its private "
-        "workspace without committing, minting a `board_ref` (`c_*`) handle."
+        "workspace without committing, minting a `board_ref` (`c_*`) handle. "
+        "Use board_ref for follow-up calls. For paths and tokens use response_detail=standard, "
+        "or full for audit hashes."
     ),
     request_model=WorkbenchMirrorRequest,
     response_model=WorkbenchDirectoryResponse,
@@ -174,6 +179,7 @@ def handle_workbench_directory(
 ) -> dict[str, Any]:
     return run_workbench_directory(
         runtime,
+        board_ref=req.board_ref,
         board_token=req.board_token,
         project_uuid=req.project_uuid,
         document_uuid=req.document_uuid,
@@ -258,6 +264,7 @@ def handle_workbench_activity(
 ) -> dict[str, Any]:
     return run_workbench_activity(
         runtime,
+        board_ref=req.board_ref,
         board_token=req.board_token,
         project_uuid=req.project_uuid,
         document_uuid=req.document_uuid,

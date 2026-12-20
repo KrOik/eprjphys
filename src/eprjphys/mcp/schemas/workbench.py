@@ -95,7 +95,11 @@ class WorkbenchDirectoryResponse(McpOutputModel):
 
 
 class WorkbenchSavedBoardRequest(McpRequestModel):
-    """Input schema for `eprjphys_workbench_directory`."""
+    """Resolve the synchronized board by short handle, vault token, or project/document."""
+
+    board_ref: str | None = Field(
+        default=None, min_length=1, description="Short board handle returned by workbench_mirror."
+    )
 
     board_token: str | None = Field(
         default=None,

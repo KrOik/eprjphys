@@ -105,6 +105,7 @@ class Lifecycle:
         self.started = clock()
         self.instance = uuid.uuid4().hex
         self.managed = managed
+        self.idle_exit = managed or os.environ.get("EPRJPHYS_IDLE_EXIT") == "1"
         self.clients = {}
         self.hosts = {}
         self.idle = None
@@ -158,7 +159,7 @@ class Lifecycle:
     def retire(self, busy):
         with self.lock:
             self._expire()
-            if not self.managed or self.stopping or self.draining:
+            if not self.idle_exit or self.stopping or self.draining:
                 return False
             if self.clients or self.hosts or self.active or busy:
                 self.idle = None

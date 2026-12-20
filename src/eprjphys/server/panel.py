@@ -62,6 +62,10 @@ class PanelMailbox:
                 "project_uuid": data.get("project_uuid"),
                 "document_uuid": peer.document_uuid,
                 "board_token": data.get("board_token"),
+                **(
+                    {"background": True, "actions": ["current", "mirror", "native"]}
+                    if peer.metadata.get("background") else {}
+                ),
             }
             request = self._pending.get(key)
             if not request:
