@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import subprocess
 import threading
 import urllib.error
 import urllib.request
@@ -275,6 +276,8 @@ def test_worker_runner_expands_env_memory_and_timeout_in_performance_mode(
 
     class _FakeProc:
         def __init__(self, cmd: list[str], **kwargs: Any) -> None:
+            if os.name == "nt":
+                assert kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW
             captured.append({"cmd": list(cmd), "env": dict(kwargs.get("env") or {})})
             self.pid = 99999
             self.returncode = 0

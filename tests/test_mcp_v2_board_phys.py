@@ -559,3 +559,66 @@ async def test_remaining_board_power_signal_studies_and_error_handling() -> None
         )
         assert legacy_page_ref.is_error is True
         assert legacy_page_ref.structured_content["error_code"] == "INVALID_ARGUMENT"  # type: ignore[index]
+
+
+@pytest.mark.anyio
+async def test_plugin_layout_native_image_and_numeric_positions():
+    import base64
+    import struct
+
+    async with open_client_session(_build_server()) as session:
+        sanity = await session.call_tool("eprjphys_board_sanity", {"board_path": str(DEMO_BOARD)})
+        assert not sanity.is_error
+        data = sanity.structured_content
+        assert data and data["valid_parse"]
+        ref = data["board_ref"]
+        assert [block.type for block in sanity.content] == ["text", "image"]
+        assert len(data["layout"]["rows"]) <= 40
+        numeric = await session.call_tool(
+            "eprjphys_board_sanity", {"board_ref": ref, "include_image": False}
+        )
+        assert not numeric.is_error and len(numeric.content) == 1
+        assert "layout" not in numeric.structured_content
+
+        name = "eprjphys_board_neighborhood"
+        focus = await session.call_tool(
+            name, {"board_ref": ref, "view": "layout", "refs": ["USB1"]}
+        )
+        assert not focus.is_error, focus.content[0]
+        assert [block.type for block in focus.content] == ["text", "image"]
+        assert focus.content[1].mime_type == "image/png"
+        png = base64.b64decode(focus.content[1].data, validate=True)
+        assert png.startswith(b"\x89PNG\r\n\x1a\n")
+        layout = focus.structured_content["layout"]
+        assert json.loads(focus.content[0].text)["layout"] == layout
+        assert struct.unpack(">II", png[16:24]) == tuple(layout["size_px"])
+        assert layout["rows"][0][:4] == ["USB1", 4.5999, 11.43, -90.0]
+        assert all(p[0] == "USB1" for p in layout["pins"])
+        assert len(layout["pins"]) > 0
+        assert layout["layer"] == "Top Layer"
+        assert "data:image" not in focus.content[0].text
+
+        bottom = await session.call_tool(
+            name, {"board_ref": ref, "view": "layout", "refs": ["LDO1"], "nets": ["3V3"]}
+        )
+        assert not bottom.is_error, bottom.content[0]
+        assert bottom.structured_content["layout"]["layer"] == "Bottom Layer"
+        assert bottom.structured_content["layout"]["rows"][0][0] == "LDO1"
+        for bad in ({"refs": ["unknown_ref"]}, {"bbox_mm": [3, 2, 1, 0]}):
+            result = await session.call_tool(name, {"board_ref": ref, "view": "layout", **bad})
+            assert result.is_error and len(result.content) == 1
+
+
+@pytest.mark.anyio
+async def test_sanity_retains_numeric_result_if_preview_unavailable(monkeypatch):
+    from eprjphys.mcp import board_image
+
+    def no_browser(_options):
+        raise ValueError("No browser installed")
+
+    monkeypatch.setattr(board_image, "_snapshot", no_browser)
+    async with open_client_session(_build_server()) as session:
+        result = await session.call_tool("eprjphys_board_sanity", {"board_path": str(DEMO_BOARD)})
+        assert not result.is_error and result.structured_content["valid_parse"]
+        assert result.structured_content["layout_unavailable"]
+        assert [block.type for block in result.content] == ["text"]

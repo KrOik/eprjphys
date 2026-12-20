@@ -337,8 +337,180 @@ var edaEsbuildExportName = (() => {
     throw new Error('缺少 eda.sys_ClientUrl.request API');
   }
 
+  // The host stays alive without an iframe. Only expose read-only review commands
+  // on the local endpoint; the visible workbench owns interactive transactions.
+  let active = false;
+  let timer;
+  let registered = '';
+  let token = null;
+  let binding = '';
+  let panelSeen = 0;
+  let subscription;
+
+  async function activeBoard() {
+    let doc;
+    try { doc = await eda.dmt_SelectControl?.getCurrentDocumentInfo?.(); } catch (_) {}
+    if (doc && !['3', 'pcb'].includes(String(doc.documentType).toLowerCase())) return null;
+    let pcb, project;
+    try { pcb = await eda.dmt_Pcb?.getCurrentPcbInfo?.(); } catch (_) {}
+    if (doc?.uuid && pcb?.uuid && doc.uuid !== pcb.uuid) return null;
+    const document_uuid = doc?.uuid || pcb?.uuid;
+    if (!document_uuid) return null;
+    try { project = await eda.dmt_Project?.getCurrentProjectInfo?.(); } catch (_) {}
+    const project_uuid = doc?.parentProjectUuid || pcb?.parentProjectUuid || project?.uuid;
+    if (!project_uuid || [pcb?.parentProjectUuid, project?.uuid].some(id => id && id !== project_uuid)) return null;
+    return { document_uuid, project_uuid, board_name: pcb?.name || doc?.name || '',
+      project_name: project?.friendlyName || project?.name || '' };
+  }
+
+  async function localRequest(origin, path, data) {
+    const headers = { 'X-EprjPhys-Client-Id': CLIENT_ID, 'X-EprjPhys-Build-Stamp': BUILD_STAMP };
+    if (data) headers['Content-Type'] = 'application/json';
+    if (data?.document_uuid) headers['X-EprjPhys-Document-Uuid'] = data.document_uuid;
+    let timeout;
+    try {
+      const resp = await Promise.race([
+        eda.sys_ClientUrl.request(origin + path, data ? 'POST' : 'GET',
+          data ? JSON.stringify(data) : undefined, { headers }),
+        new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error('Local engine timeout')),
+            path.endsWith('/inspect') ? 70000 : 6000);
+        }),
+      ]);
+      const body = unpackJsonEnvelope(await parseResponseJson(resp),
+        'eprjphysResultJson', 'eprjphysInspectJson', 'eprjphysHealthJson');
+      if (!body || body.ok === false || resp.status >= 400) throw new Error('Local engine unavailable');
+      return body;
+    } finally { clearTimeout(timeout); }
+  }
+
+  async function disconnectHost() {
+    const origin = registered;
+    registered = '';
+    binding = '';
+    token = null;
+    if (origin) {
+      try { await localRequest(origin, '/api/v1/sessions/disconnect', { client_id: CLIENT_ID }); }
+      catch (_) { /* The previous engine may already be gone. */ }
+    }
+  }
+
+  async function checkTarget(command) {
+    const board = await activeBoard();
+    if (!active || !board || command.document_uuid !== board.document_uuid ||
+        command.project_uuid !== board.project_uuid || registered !== getSavedBridgeUrl()) {
+      throw new Error('PCB 已切换，请重新查询工作区。');
+    }
+    return board;
+  }
+
+  async function encodeBoard(file) {
+    const bytes = new Uint8Array(file instanceof ArrayBuffer ? file : await file.arrayBuffer());
+    const parts = [];
+    // A multiple of three keeps padding confined to the last chunk.
+    for (let i = 0; i < bytes.length; i += 24576) {
+      parts.push(btoa(String.fromCharCode(...bytes.subarray(i, i + 24576))));
+    }
+    return parts.join('');
+  }
+
+  async function review(command) {
+    const result = { id: command.id, ok: false };
+    try {
+      const board = await checkTarget(command);
+      Object.assign(result, board);
+      if (command.action === 'mirror') {
+        token = null;
+        const file = await eda.sys_FileManager.getDocumentFile('eprjphys_current', undefined, 'epro2');
+        const content_base64 = await encodeBoard(file);
+        await checkTarget(command);
+        const data = await localRequest(registered, '/api/v1/inspect', {
+          ...board, client_id: CLIENT_ID, build_stamp: BUILD_STAMP,
+          filename: 'eprjphys_current.epro2', content_base64, defer_baseline: true,
+        });
+        if (!data.board_token || data.workspace_error) throw new Error('PCB 同步失败。');
+        await checkTarget(command);
+        token = data.board_token;
+      } else if (command.action === 'native') {
+        const drc = eda.pcb_Drc;
+        const raw = drc.checkDetailed ? await drc.checkDetailed(true, true) : await drc.check();
+        const rows = Array.isArray(raw) ? raw : raw?.violations || raw?.errors || raw?.items || raw?.list;
+        const count = typeof raw === 'number' ? raw : rows?.length ?? raw?.totalCount;
+        const incomplete = !Number.isFinite(count) || raw?.state === 'incomplete' || raw?.failedItems > 0;
+        result.host_drc = { ok: !incomplete, count: count ?? 0, incomplete, source: 'eda_host_drc',
+          violations: Array.isArray(rows) ? rows.slice(0, 50).map(item => ({
+            rule: String(item?.rule || item?.ruleName || item?.type || ''),
+            net: String(item?.net || item?.netName || ''), layer: String(item?.layer || ''),
+            message: String(item?.message || item?.description || item || '').slice(0, 500),
+          })) : [] };
+      } else if (command.action !== 'current') {
+        throw new Error('该交互操作需要可见工作台。后台连接仅执行只读复核。');
+      }
+      await checkTarget(command);
+      result.board_token = token;
+      result.ok = true;
+    } catch (err) { result.error = String(err.message || err).slice(0, 300); }
+    return result;
+  }
+
+  async function pollHost() {
+    if (!active) return;
+    let delay = 1500;
+    try {
+      const board = await activeBoard();
+      if (!active || !board || (panelOpenedOnce && Date.now() - panelSeen < 8000)) {
+        await disconnectHost();
+        return;
+      }
+      const origin = validateLoopbackOtaOrigin(getSavedBridgeUrl());
+      const key = JSON.stringify([origin, board.project_uuid, board.document_uuid]);
+      if (binding !== key) await disconnectHost();
+      const identity = { document_uuid: board.document_uuid, project_uuid: board.project_uuid,
+        client_id: CLIENT_ID, document_type: 'pcb',
+        is_ready: true, build_stamp: BUILD_STAMP };
+      if (!registered) {
+        const status = await localRequest(origin, '/status');
+        if (!active || status.service !== 'eprjphys-daemon' || status.draining) return;
+        await localRequest(origin, '/api/v1/sessions/register', {
+          ...identity, metadata: { background: true, actions: ['current', 'mirror', 'native'] },
+        });
+        registered = origin;
+        binding = key;
+      }
+      if (!active) return;
+      const beat = reply => localRequest(origin, '/api/v1/sessions/heartbeat', {
+        ...identity, board_token: token, workbench_protocol: 1, workbench_result: reply,
+      });
+      const response = await beat(null);
+      if (response.workbench_command && active) {
+        const reply = await review(response.workbench_command);
+        if (registered === origin) await beat(reply);
+      }
+    } catch (_) {
+      await disconnectHost();
+      delay = 2000;
+    } finally {
+      if (active) timer = setTimeout(pollHost, delay);
+      else await disconnectHost();
+    }
+  }
+
   function activate() {
-    // No background polling on activation; user opens panel or runs checks on demand.
+    if (active || typeof eda === 'undefined') return;
+    active = true;
+    try {
+      subscription = eda.sys_MessageBus?.subscribe('eprjphys.panel.presence', state => {
+        if (panelOpenedOnce) panelSeen = state === 'online' ? Date.now() : 0;
+      });
+    } catch (_) {}
+    timer = setTimeout(pollHost, 0);
+  }
+
+  function deactivate() {
+    active = false;
+    clearTimeout(timer);
+    try { subscription?.cancel?.(); } catch (_) {}
+    return disconnectHost();
   }
 
   const PANEL_FOLDED_STORAGE_KEY = 'eprjphys_panel_folded';
@@ -578,10 +750,12 @@ var edaEsbuildExportName = (() => {
       },
     });
     panelOpenedOnce = true;
+    panelSeen = Date.now();
   }
 
   return {
     activate,
+    deactivate,
     eprjphysWorkbenchReveal,
     getBuildInfo,
     getClientIdentity,

@@ -628,6 +628,7 @@ async def test_workbench_peers_mirror_handle_minting_and_live_panel(
                 "eprjphys_workbench_mirror",
                 {
                     "gateway_export": str(MINI_2LAYER_EPRO2),
+                    "response_detail": "standard",
                     **MINI_IDENTITY,
                 },
             )

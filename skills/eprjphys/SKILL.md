@@ -61,7 +61,7 @@ EprjPhys 是确定性的板级局部几何、直流压降、电热耦合、电�
 5. **供电电热、回流、PDN 与可制造性核查**：SI 与几何清障后，再开展整轨压降、电热温升、地回流转移阻抗、PDN 去耦频域分析及焊盘/DFM 制造性核查。
 6. **保存后镜像同步与签核闭环**：每次 EDA 实际保存布局、布线、重铺铜或规则变更后，执行 `eprjphys_workbench_mirror` 同步最新快照，交付前结合宿主原生 DRC 与 `eprjphys_gate_verdict` / `eprjphys_workbench_savepoint` 完成综合签核复验，确认无阻断退步。试算候选不归档，只读审查不触发提交。
 7. **双 MCP 协同红线（`easyeda-gateway` + `eprjphys` 并存时）**：
-   - **布线前连接核验**：进入 PCB 布线前先调用 `eprjphys_workbench_peers`；若返回 `peers: []`（`connection_status="no_online_panel"`），**须先提示用户在嘉立创 EDA 中打开 EprjPhys 扩展面板**建立在线连接，或显式切换为“每轮保存后导出单板 `.epro2` → `eprjphys_workbench_mirror(gateway_export=...)` + 物理核查”的离线受控闭环，**严禁将 EprjPhys 核查推迟至整板布线完成后一次性执行**。
+   - **布线前连接核验**：进入 PCB 布线前先调用 `eprjphys_workbench_peers`；若返回 `peers: []`（`connection_status="no_online_panel"`），或收到 TARGET_NOT_READY 时，先等待 2 秒重新查询，最多重试 3 次。扩展在后台自动连接当前 PCB，无需打开面板。仅选择工程与文档匹配的就绪连接，刷新过期目标 ID，多目标不得猜测。持续离线时检查 PCB 激活状态、扩展和本机端口，经授权后可切换为“每轮保存后导出单板 `.epro2` → `eprjphys_workbench_mirror(gateway_export=...)` + 物理核查”的离线受控闭环，**严禁将 EprjPhys 核查推迟至整板布线完成后一次性执行**。
    - **禁止以 EDA 默认 DRC 替代物理签核**：嘉立创原生 DRC 不会拦截晶振双面禁铺铜缺失（`SI_XTAL_BODY_KEEPOUT`）、电源/普通线 90° 直角（`SI_TRACE_RIGHT_OR_ACUTE_ANGLE`）、差分中途变宽/单线换层（`SI_DIFF_WIDTH_UNIFORMITY`）或粗线直连小焊盘悬出（`SI_PAD_BLOAT_WITHOUT_TAPER`）。即使使用 `easyeda-gateway` 辅助布设普通低速或电源线，也必须遵守上述几何规范，严禁在修复 DRC 过程中引入 90° 直角、遗漏晶振双面 Keepout 或破坏差分对称。
 
 ## 3. 专项工作流按需路由表

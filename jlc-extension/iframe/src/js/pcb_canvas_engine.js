@@ -3432,6 +3432,59 @@
       }
     }
 
+    // Shared export entry point. Always use the interactive renderer, its camera,
+    // active-layer rules, reference labels and net highlighting.
+    Engine.snapshot = function snapshot({ scene, layer, refs = [], nets = [], bbox }) {
+      const engine = Engine.create();
+      engine.setScene(scene);
+      const focus = scene.components.filter(c => refs.includes(c.ref));
+      const layers = scene.layers.map(l => l.name);
+      const requested = layer || focus[0]?.layer || engine.activeLayer;
+      const active = layers.find(l => l === requested)
+        || layers.find(l => layerMatches(l, requested, null)) || (!layers.length && requested);
+      if (!active) throw new Error('Unknown layer. Available: ' + layers.join(', '));
+      engine.setActiveLayer(active);
+      if (focus.some(c => !engine._matchLayer(c.layer, active))) {
+        throw new Error('Select components on one layer per image.');
+      }
+      engine.setHighlights({ components: refs, copperNets: nets });
+      if (!bbox && focus.length) {
+        bbox = [
+          Math.min(...focus.map(c => c.x - c.w / 2)) - 2.5,
+          Math.min(...focus.map(c => c.y - c.h / 2)) - 2.5,
+          Math.max(...focus.map(c => c.x + c.w / 2)) + 2.5,
+          Math.max(...focus.map(c => c.y + c.h / 2)) + 2.5,
+        ];
+      }
+      const [x0, y0, x1, y1] = bbox || engine.getBoardBbox();
+      if (focus.some(c => c.x < x0 || c.x > x1 || c.y < y0 || c.y > y1)) {
+        throw new Error('Selected reference outside bbox_mm.');
+      }
+      const fit = Math.min(1136 / (x1 - x0), 800 / (y1 - y0));
+      const width = Math.max(480, Math.round((x1 - x0) * fit) + 64);
+      const height = Math.max(360, Math.round((y1 - y0) * fit) + 64);
+      engine.fitToBoard(width, height);
+      if (bbox) engine.focusPoint((x0 + x1) / 2, (y0 + y1) / 2, Math.min(width, height) / fit);
+      const canvas = document.createElement('canvas');
+      engine.render(canvas, {width, height});
+      const [left, upper] = engine.screenToWorld(0, 0);
+      const [right, lower] = engine.screenToWorld(width, height);
+      const visible = scene.components.filter(c => engine._matchLayer(c.layer, active)
+        && c.x >= left && c.x <= right && c.y >= lower && c.y <= upper);
+      visible.sort((a,b) => Number(refs.includes(b.ref)) - Number(refs.includes(a.ref))
+        || b.w * b.h - a.w * a.h);
+      return {
+        png: canvas.toDataURL('image/png').split(',')[1],
+        layer: active, size_px: [canvas.width, canvas.height],
+        bbox_mm: [left, lower, right, upper].map(n => Number(n.toFixed(5))),
+        visible_parts: visible.length,
+        components: visible.slice(0, 40).map(c => {
+          const [x, y] = engine.worldToScreen(c.x, c.y);
+          return [c.ref, Math.round(x * canvas.width / width), Math.round(y * canvas.height / height)];
+        }),
+      };
+    };
+
     Engine.sampleScalar = sampleScalar;
     Engine.levelAt = levelAt;
     Engine.fieldTexture = fieldTexture;

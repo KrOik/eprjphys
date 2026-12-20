@@ -517,6 +517,7 @@ class TerminableSolverRunner:
                             max_output_bytes=eff_max_output_bytes,
                             memory_limit_mb=eff_memory_limit_mb,
                         ) + flags,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                         stdin=subprocess.PIPE,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE,

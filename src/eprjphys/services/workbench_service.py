@@ -41,10 +41,9 @@ WORKBENCH_WORKSPACES: tuple[str, ...] = (
 )
 
 NO_ONLINE_PANEL_NEXT_STEP: str = (
-    "No live EprjPhys EDA extension panel is connected. Before PCB routing, "
-    "ask the user to open the EprjPhys panel in JLC EDA Pro so online mirror, "
-    "eprjphys_workbench_orchestrate, and eprjphys_workbench_equalize are available; "
-    "otherwise export a single-board .epro2 archive and run "
+    "The EprjPhys background connection is not ready. Retry eprjphys_workbench_peers "
+    "after 2 seconds and refresh target IDs. Check the active PCB, extension and local "
+    "engine port if still offline. For an approved single-board .epro2 fallback run "
     "eprjphys_workbench_mirror(gateway_export=...) + physics gates after every edit "
     "instead of relying on native EDA DRC alone."
 )
@@ -64,7 +63,8 @@ def _require_bridge(runtime: McpRuntimeContext | None, *, action: str) -> Any:
             error_code="BRIDGE_OFFLINE",
             recovery_hints=[
                 "Connect through the shared local daemon (`eprjphys mcp stdio` or Streamable HTTP "
-                "on `http://127.0.0.1:49620/mcp`) and open the EprjPhys panel in JLC EDA Pro.",
+                "on `http://127.0.0.1:49620/mcp`) with the EprjPhys extension enabled "
+                "and the target PCB active.",
             ],
             retry_safe=True,
         )
@@ -147,6 +147,7 @@ def _resolve_directory_payload(
         runtime,
         path,
         board_name=str(entry.filename or path.name),
+        metadata={"workspace_token": entry.board_token},
     )
     if runtime is not None and isinstance(getattr(entry, "board", None), BoardGeometry):
         with contextlib.suppress(Exception):
@@ -291,6 +292,9 @@ def run_workbench_peers(runtime: McpRuntimeContext | None) -> dict[str, Any]:
         "peers": peers,
         "cached_boards": cached_boards,
     }
+    if peers and not any(row.get("is_ready", True) for row in peers):
+        out["connection_status"] = "connecting"
+        out["next_step"] = NO_ONLINE_PANEL_NEXT_STEP
     if not peers:
         out["connection_status"] = "no_online_panel"
         out["next_step"] = NO_ONLINE_PANEL_NEXT_STEP
@@ -444,9 +448,27 @@ def run_workbench_mirror(
     return reply
 
 
+def _workspace_token(
+    runtime: McpRuntimeContext | None, board_ref: str | None, board_token: str | None
+) -> str | None:
+    if not board_ref:
+        return board_token
+    record = resolve_runtime_board_record(runtime, board_ref)
+    token = record.metadata.get("workspace_token")
+    if not token:
+        raise McpToolError(
+            "This board_ref has no synchronized workspace. Run workbench_mirror first.",
+            error_code="BOARD_NOT_FOUND",
+        )
+    if board_token and board_token != token:
+        raise McpToolError("board_ref and board_token disagree.", error_code="INVALID_ARGUMENT")
+    return str(token)
+
+
 def run_workbench_directory(
     runtime: McpRuntimeContext | None,
     *,
+    board_ref: str | None = None,
     board_token: str | None = None,
     project_uuid: str | None = None,
     document_uuid: str | None = None,
@@ -455,7 +477,7 @@ def run_workbench_directory(
     bridge = _require_bridge(runtime, action="directory")
     entry = _cached_board_entry(
         bridge,
-        board_token=board_token,
+        board_token=_workspace_token(runtime, board_ref, board_token),
         project_uuid=project_uuid,
         document_uuid=document_uuid,
     )
@@ -546,6 +568,7 @@ def run_workbench_thresholds(
 def run_workbench_activity(
     runtime: McpRuntimeContext | None,
     *,
+    board_ref: str | None = None,
     board_token: str | None = None,
     project_uuid: str | None = None,
     document_uuid: str | None = None,
@@ -557,7 +580,7 @@ def run_workbench_activity(
     bridge = _require_bridge(runtime, action="activity")
     entry = _cached_board_entry(
         bridge,
-        board_token=board_token,
+        board_token=_workspace_token(runtime, board_ref, board_token),
         project_uuid=project_uuid,
         document_uuid=document_uuid,
     )

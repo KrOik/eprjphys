@@ -24,7 +24,9 @@
   "images": {
     "logo": "./images/logo.png"
   },
-  "activationEvents": {},
+  "activationEvents": {
+    "onStartupFinished": true
+  },
   "entry": "./dist/index",
   "dependentExtensions": {},
   "headerMenus": {

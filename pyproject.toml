@@ -21,6 +21,7 @@ classifiers = [
 ]
 dependencies = [
     "numpy>=1.26.0",
+    "playwright>=1.49",
     "scipy>=1.13.0",
     "threadpoolctl>=3.5",
     "shapely>=2.0.0",
@@ -47,10 +48,14 @@ dev = [
 [project.scripts]
 eprjphys = "eprjphys.cli.main:main"
 
+[project.gui-scripts]
+eprjphys-silent = "eprjphys.silent:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/eprjphys"]
 
 [tool.hatch.build.targets.wheel.force-include]
+"jlc-extension/iframe/src/js/pcb_canvas_engine.js" = "eprjphys/mcp/pcb_canvas_engine.js"
 "skills/eprjphys/workflows/workbench.md" = "eprjphys/skills/eprjphys/workflows/workbench.md"
 "skills/eprjphys/workflows/physical-review.md" = "eprjphys/skills/eprjphys/workflows/physical-review.md"
 "skills/eprjphys/SKILL.md" = "eprjphys/skills/eprjphys/SKILL.md"
