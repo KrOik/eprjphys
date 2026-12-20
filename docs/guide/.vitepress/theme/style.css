@@ -16,6 +16,17 @@
   --vp-c-brand-soft: rgba(96, 165, 250, 0.16);
 }
 
+/* 顶栏统一插件 Logo 尺寸与深色背景对比度增强 */
+.VPNavBarTitle .logo {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}
+
+.dark .VPNavBarTitle .logo {
+  filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.22));
+}
+
 /* 教程实拍标注截图样式优化 */
 .vp-doc img {
   border-radius: 8px;

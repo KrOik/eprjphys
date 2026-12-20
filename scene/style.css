@@ -103,18 +103,17 @@ svg { display: block; flex: none; width: 1.32em; height: 1.32em; stroke: current
 .masthead h1, .brand, .links { display: flex; align-items: center; }
 .masthead h1 { font: inherit; }
 .brand {
-  gap: .385em;
+  gap: .32em;
   color: #1d1d1a;
   font: 600 2.22em/.96 Georgia, "Times New Roman", serif;
   letter-spacing: -.055em;
 }
-.brand i {
+.brand img {
   display: block;
-  width: .86em;
-  height: .74em;
-  margin: .03em .075em 0 .14em;
-  background: linear-gradient(to right, currentColor 24%, transparent 24% 38%, currentColor 38% 62%, transparent 62% 76%, currentColor 76%);
-  transform: skew(-24deg);
+  flex: none;
+  width: 1.06em;
+  height: 1.06em;
+  object-fit: contain;
 }
 .category {
   margin: .28em 0 0 1.5em;
