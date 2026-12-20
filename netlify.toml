@@ -2,9 +2,11 @@
   base = "docs/guide"
   command = "npm run docs:build"
   publish = ".vitepress/dist"
+  ignore = '[ "$CACHED_COMMIT_REF" != "$COMMIT_REF" ] && git diff --quiet "$CACHED_COMMIT_REF" "$COMMIT_REF" -- . ../../scene ../../netlify.toml'
 
 [build.environment]
-  NODE_VERSION = "20"
+  NODE_VERSION = "22"
+  EPRJPHYS_REQUIRE_LANDING = "1"
 
 [[headers]]
   for = "/assets/*"
