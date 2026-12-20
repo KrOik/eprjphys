@@ -14,7 +14,10 @@ export default defineConfig({
   vite: { plugins: hasLanding ? [landingDev()] : [] },
 
   head: [
-    ['link', { rel: 'icon', type: 'image/png', href: '/logo.png' }],
+    ['link', { rel: 'icon', type: 'image/png', sizes: '32x32', href: '/icon-32.png' }],
+    ['link', { rel: 'icon', type: 'image/png', sizes: '64x64', href: '/icon-64.png' }],
+    ['link', { rel: 'shortcut icon', href: '/favicon.ico' }],
+    ['link', { rel: 'apple-touch-icon', sizes: '180x180', href: '/apple-touch-icon.png' }],
   ],
 
   markdown: {
@@ -27,7 +30,7 @@ export default defineConfig({
   ],
 
   themeConfig: {
-    logo: '/logo.png',
+    logo: '/logo-nav.png',
     logoLink: { link: '/', target: '_self' },
     siteTitle: 'EprjPhys 用户指南',
 

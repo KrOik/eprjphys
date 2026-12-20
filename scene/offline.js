@@ -21,11 +21,11 @@ const { output } = await build({
 const html = output.find(item => item.fileName === 'index.html').source
 const js = output.find(item => item.isEntry).code.replaceAll('</script', '<\\/script')
 const css = output.find(item => item.fileName.endsWith('.css')).source
-const icon = Buffer.from(output.find(item => item.fileName.endsWith('.svg')).source)
+const icon = Buffer.from(output.find(item => /icon-64.*\.png$/.test(item.fileName)).source)
 const licenses = ['node_modules/three/LICENSE', 'media/OFL.txt']
   .map(path => readFileSync(path, 'utf8')).join('\n')
 const offline = html
-  .replace(/href="\.\/assets\/[^"]+\.svg"/, () => 'href="data:image/svg+xml;base64,' + icon.toString('base64') + '"')
+  .replace(/href="\.\/assets\/[^"]+\.png"/, () => 'href="data:image/png;base64,' + icon.toString('base64') + '"')
   .replace(/<link [^>]*rel="preload"[^>]*>/g, '')
   .replace(/<link [^>]*href="[^"]+\.css"[^>]*>/, () => '<style>' + css + '</style>')
   .replace(/<script [^>]*src="[^"]+\.js"[^>]*><\/script>/, () => '<script type="module">' + js + '</script>')

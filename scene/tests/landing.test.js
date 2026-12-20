@@ -68,7 +68,7 @@ test('trackpad noise, gradual gestures, momentum and reversals', () => {
 })
 
 test('one landing page, first paint includes a thumbnail without guide code, screenshots, video or WebGL', async t => {
-  for (const file of ['index.html', 'guide/index.html', 'getting-started/quickstart.html', 'licenses.txt']) {
+  for (const file of ['index.html', 'guide/index.html', 'getting-started/quickstart.html', 'licenses.txt', 'favicon.ico', 'icon-32.png', 'icon-64.png', 'apple-touch-icon.png', 'logo-nav.png', 'logo.png']) {
     assert.ok(existsSync(resolve(site, file)), file)
   }
   const page = await openPage(t)
@@ -84,9 +84,13 @@ test('one landing page, first paint includes a thumbnail without guide code, scr
       unwanted: resources.filter(r => screenshots.includes(r.name) || /stage-|\.mp4|\/assets\/(?!home\/)/.test(r.name)).map(r => r.name),
       previewFiles: first.filter(r => thumbnails.includes(r.name)).map(r => thumbnails.indexOf(r.name)),
       firstArt: document.querySelector('#thermal img').naturalWidth,
+      brandLogo: document.querySelector('.brand img')?.naturalWidth,
+      iconHref: document.querySelector('link[rel="icon"]')?.getAttribute('href'),
     }
   })
   assert.ok(metrics.firstArt > 1000)
+  assert.equal(metrics.brandLogo, 96)
+  assert.match(metrics.iconHref, /\.png$/)
   assert.deepEqual(metrics.previewFiles, [0])
   assert.deepEqual(metrics.unwanted, [])
   assert.ok(metrics.bytes < 230 * 1024, 'First load bytes: ' + metrics.bytes)
@@ -95,7 +99,7 @@ test('one landing page, first paint includes a thumbnail without guide code, scr
 async function followGuide(page) {
   await page.getByRole('link', { name: '快速上手' }).click()
   await page.waitForURL(/\/getting-started\/quickstart\.html$/)
-  assert.match(await page.locator('.vp-doc h1').innerText(), /5 分钟完成首次物理预检/)
+  assert.match(await page.locator('.vp-doc h1').innerText(), /快速上手/)
   const images = await page.locator('.vp-doc img').evaluateAll(async images => {
     await Promise.all(images.map(image => { image.loading = 'eager'; return image.decode() }))
     return images.length
@@ -111,6 +115,13 @@ test('quickstart is one click away and both guide navigation and logo return to 
   assert.equal(page.url(), url)
   await page.goto(url + 'guide/')
   await page.locator('.VPHero').waitFor()
+  const guideLogos = await page.evaluate(async () => {
+    const navLogo = document.querySelector('.VPNavBarTitle .logo')
+    const heroLogo = document.querySelector('.VPHero .VPImage')
+    await Promise.all([navLogo.decode(), heroLogo.decode()])
+    return { nav: navLogo.naturalWidth, hero: heroLogo.naturalWidth }
+  })
+  assert.deepEqual(guideLogos, { nav: 96, hero: 256 })
   await page.locator('.VPNavBarTitle a').click()
   await expectFeature(page, 'thermal')
   assert.equal(page.url(), url)
