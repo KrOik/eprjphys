@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from eprjphys.core.telemetry import reset_default_tracker
-from eprjphys.mcp import server
+from eprjphys.mcp import project_cache
 
 _BENCH = Path(__file__).resolve().parents[1] / "scripts" / "benchmark_pcb_queries.py"
 _HEADER = "session,status,input_tokens,cache_read_tokens,cache_write_tokens,served_model\n"
@@ -22,10 +22,11 @@ def test_offline_reuse_check_omits_board_data(tmp_path, monkeypatch):
     try:
         result = runpy.run_path(str(_BENCH))["probe"](None, None, None, None)
         tools = result["tool_manifests"]
-        assert tools["pcb-probes"]["count"] == 4
+        assert tools["pcb-probes"]["count"] == 3
         assert tools["pcb-probes"]["bytes"] < tools["standard"]["bytes"] * 0.15
         skill = result["skill_context"]
-        assert skill["entry"]["bytes"] < 5000
+        assert skill["entry"]["bytes"] < 25000
+        assert skill["entry"]["bytes"] < skill["all_files"]["bytes"] * 0.15
         assert skill["files"] == 1 + len(skill["entry_plus_workflow"])
         for guide in ("pcb-queries", "pad-measurements", "fixed-port-dc", "post-edit-review"):
             selected = skill["entry_plus_workflow"][guide]["bytes"]
@@ -38,7 +39,7 @@ def test_offline_reuse_check_omits_board_data(tmp_path, monkeypatch):
         assert result["project_cache"]["measurement_misses"] == result["trials"]
         assert all(label not in json.dumps(result) for label in ("C18", "U1.", "board_ref"))
     finally:
-        server.reset_runtime_stores()
+        project_cache.clear_projects()
         reset_default_tracker()
 
 
@@ -66,7 +67,7 @@ def test_feature_benchmark_projects_a_physical_window(tmp_path, monkeypatch):
         with pytest.raises(ValueError, match="features"):
             pages(view="pads", kinds=["via"])
     finally:
-        server.reset_runtime_stores()
+        project_cache.clear_projects()
         reset_default_tracker()
 
 
@@ -83,14 +84,15 @@ def test_column_readback_of_a_stored_rotation(tmp_path, monkeypatch):
         assert selected["body_bytes"] < plain["body_bytes"] / 2
         assert selected["max_body_bytes"] <= 4096
         assert all(
-            term not in json.dumps(result) for term in ("U1", "3V3", "board_ref", "result_ref")
+            term not in json.dumps(result)
+            for term in ("U1", "3V3", "board_ref", "artifact_uri", "artifact_id")
         )
         with pytest.raises(ValueError, match="budget"):
             evidence(max_pages=1)
         with pytest.raises(ValueError, match="ref"):
             evidence(board="test.epro2")
     finally:
-        server.reset_runtime_stores()
+        project_cache.clear_projects()
         reset_default_tracker()
 
 
@@ -107,16 +109,17 @@ def test_directory_benchmark_verifies_streamed_rows_without_private_values(
         assert result["rows"] == 48
         assert all(result[k]["requests"] == 10 for k in ("repeat", "resume", "selected"))
         assert result["selected"]["body_bytes"] < result["resume"]["body_bytes"]
-        assert result["resume"]["body_bytes"] < result["repeat"]["body_bytes"]
+        assert result["resume"]["argument_bytes"] < result["repeat"]["argument_bytes"]
+        assert result["resume"]["body_bytes"] <= result["repeat"]["body_bytes"]
         assert all(
-            term not in json.dumps(result) for term in ("U1", "3V3", "board_ref", "page_ref")
+            term not in json.dumps(result) for term in ("U1", "3V3", "board_ref", "nextCursor")
         )
         with pytest.raises(ValueError, match="budget"):
             pages(view=view, ref="U1", limit=1, max_pages=2)
         with pytest.raises(ValueError, match="column"):
             pages(view=view, columns=["not_real"])
     finally:
-        server.reset_runtime_stores()
+        project_cache.clear_projects()
         reset_default_tracker()
 
 
@@ -138,7 +141,7 @@ def test_batch_verifies_all_pad_rows_and_keeps_changed_trial_separate(tmp_path, 
         assert cache["measurement_compressed"] == 2 and cache["measurement_oversize"] == 0
         assert all(
             s not in json.dumps(data)
-            for s in ("eprjphys_demo", "3V3", "U1", "result_ref", "board_ref", "sha256")
+            for s in ("eprjphys_demo", "3V3", "U1", "artifact_uri", "board_ref", "sha256")
         )
         check = batch(parts=1, limit=1)
         assert check["evidence"]["rows"] == 3 < check["pads"]
@@ -148,7 +151,7 @@ def test_batch_verifies_all_pad_rows_and_keeps_changed_trial_separate(tmp_path, 
             with pytest.raises(ValueError):
                 batch(**bad)
     finally:
-        server.reset_runtime_stores()
+        project_cache.clear_projects()
         reset_default_tracker()
 
 

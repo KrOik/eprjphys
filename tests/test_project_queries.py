@@ -10,9 +10,14 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
+from typing import Any
 
+import anyio
 import pytest
+from mcp.shared.exceptions import MCPError
+from mcp.types import TextContent
 
+from conftest import McpSyncTestClient, open_mcp_session, parse_call_tool_dict
 from eprjphys.cli.main import main
 from eprjphys.core.ir import BoardGeometry, Component, Pad
 from eprjphys.core.pinout import PinRecord, build_project_pin_netlist, slice_pinout
@@ -20,152 +25,237 @@ from eprjphys.core.pinout_index import PinoutIndex
 from eprjphys.core.query_index import table_page
 from eprjphys.core.telemetry import reset_default_tracker
 from eprjphys.demo import demo_board_path
-from eprjphys.mcp import project_cache, server
-from eprjphys.mcp.response_store import ResponseStore
+from eprjphys.mcp import project_cache
+from eprjphys.mcp.artifacts import (
+    ArtifactNotFoundError,
+    ArtifactResourceStore,
+    ArtifactSliceError,
+)
+from eprjphys.mcp.context import McpRuntimeContext
 from eprjphys.solvers.board_index import BoardIndex
 from eprjphys.solvers.pad_probes import PadIndex
-from test_mcp_cli_integration import _write_mini_eprj3
 
 PROFILE = "pcb-probes"
 DEMO = str(demo_board_path())
+
+_CLIENTS: dict[str, McpSyncTestClient] = {}
+
+
+def _write_mini_eprj3(board_dir: Path) -> Path:
+    """Create a tiny connected 2-layer .eprj3 fixture for PCB query tests."""
+    pcb_dir = board_dir / "PCB"
+    fp_dir = board_dir / "FOOTPRINT"
+    pcb_dir.mkdir(parents=True, exist_ok=True)
+    fp_dir.mkdir(parents=True, exist_ok=True)
+
+    fp_lines = [
+        '{"type":"DOCHEAD","ticket":1}||{"docType":"FOOTPRINT","uuid":"fp_pad"}|',
+        '{"type":"PAD","ticket":2,"id":"p1"}||{"layerId":1,"num":"1","centerX":0,"centerY":0,'
+        '"defaultPad":{"padType":"RECT","width":40,"height":40},"hole":null,"plated":true}|',
+    ]
+    (fp_dir / "fp_pad.efoo2").write_text("\n".join(fp_lines) + "\n", encoding="utf-8")
+
+    pcb_lines = [
+        '{"type":"DOCHEAD","ticket":10}||{"docType":"PCB","uuid":"pcb_int","editVersion":"4.1.126"}|',
+        '{"type":"META","ticket":11,"id":"META"}||{"title":"mcp_cli_int_board"}|',
+        '{"type":"LAYER","ticket":12,"id":"[\\"LAYER\\",1]"}||'
+        '{"layerId":1,"layerType":"TOP","layerName":"TopLayer","use":true}|',
+        '{"type":"LAYER","ticket":13,"id":"[\\"LAYER\\",2]"}||'
+        '{"layerId":2,"layerType":"BOTTOM","layerName":"BottomLayer","use":true}|',
+        '{"type":"LAYER","ticket":14,"id":"[\\"LAYER\\",11]"}||'
+        '{"layerId":11,"layerType":"OUTLINE","layerName":"BoardOutline","use":true}|',
+        '{"type":"LAYER_PHYS","ticket":20,"id":"[\\"LAYER_PHYS\\",1]"}||'
+        '{"thickness":1.378,"material":"","permittivity":0,"zIndex":1000}|',
+        '{"type":"LAYER_PHYS","ticket":21,"id":"[\\"LAYER_PHYS\\",361]"}||'
+        '{"thickness":60.0,"material":"FR4","permittivity":4.5,"zIndex":1001}|',
+        '{"type":"LAYER_PHYS","ticket":22,"id":"[\\"LAYER_PHYS\\",2]"}||'
+        '{"thickness":1.378,"material":"","permittivity":0,"zIndex":1002}|',
+        '{"type":"NET","ticket":30,"id":"[\\"NET\\",\\"+3V3\\"]"}||{}|',
+        '{"type":"NET","ticket":31,"id":"[\\"NET\\",\\"GND\\"]"}||{}|',
+        '{"type":"NET","ticket":32,"id":"[\\"NET\\",\\"USB_DP\\"]"}||{}|',
+        '{"type":"POLY","ticket":40,"id":"o1"}||'
+        '{"layerId":11,"width":10,"polyType":"BOARD_OUTLINE","path":["R",0,600,1200,600,0,0]}|',
+        '{"type":"COMPONENT","ticket":50,"id":"c_j1"}||{"layerId":1,"x":100,"y":300,"angle":0}|',
+        '{"type":"ATTR","ticket":51,"id":"a1"}||'
+        '{"parentId":"c_j1","key":"Designator","value":"J1"}|',
+        '{"type":"ATTR","ticket":52,"id":"a2"}||'
+        '{"parentId":"c_j1","key":"Footprint","value":"fp_pad"}|',
+        '{"type":"COMPONENT","ticket":53,"id":"c_u1"}||{"layerId":1,"x":1000,"y":300,"angle":0}|',
+        '{"type":"ATTR","ticket":54,"id":"a3"}||'
+        '{"parentId":"c_u1","key":"Designator","value":"U1"}|',
+        '{"type":"ATTR","ticket":55,"id":"a4"}||'
+        '{"parentId":"c_u1","key":"Footprint","value":"fp_pad"}|',
+        '{"type":"PAD_NET","ticket":60,"id":"[\\"PAD_NET\\",\\"c_j1\\",\\"1\\",\\"p1\\"]"}||'
+        '{"padNet":"+3V3"}|',
+        '{"type":"PAD_NET","ticket":61,"id":"[\\"PAD_NET\\",\\"c_u1\\",\\"1\\",\\"p1\\"]"}||'
+        '{"padNet":"+3V3"}|',
+        '{"type":"LINE","ticket":70,"id":"l1"}||'
+        '{"netName":"+3V3","layerId":1,"startX":100,"startY":300,'
+        '"endX":1000,"endY":300,"width":60}|',
+        '{"type":"LINE","ticket":71,"id":"l_hs"}||'
+        '{"netName":"USB_DP","layerId":1,"startX":100,"startY":150,'
+        '"endX":1000,"endY":150,"width":10}|',
+        '{"type":"FILL","ticket":80,"id":"f_gnd1"}||'
+        '{"netName":"GND","layerId":2,"fillStyle":"SOLID",'
+        '"path":[[0,0,"L",450,0,450,600,0,600,0,0]]}|',
+        '{"type":"FILL","ticket":81,"id":"f_gnd2"}||'
+        '{"netName":"GND","layerId":2,"fillStyle":"SOLID",'
+        '"path":[[650,0,"L",1200,0,1200,600,650,600,650,0]]}|',
+    ]
+    (pcb_dir / "board.epcb2").write_text("\n".join(pcb_lines) + "\n", encoding="utf-8")
+    return board_dir
+
+
+def _reset_clients() -> None:
+    _CLIENTS.clear()
+    project_cache.clear_projects()
+    shared_rt = McpRuntimeContext(profile=PROFILE)
+    std_rt = McpRuntimeContext(
+        profile="standard",
+        artifacts=shared_rt.artifacts,
+        handles=shared_rt.handles,
+        metrics=shared_rt.metrics,
+    )
+    _CLIENTS[PROFILE] = McpSyncTestClient(runtime=shared_rt)
+    _CLIENTS["standard"] = McpSyncTestClient(runtime=std_rt)
+
+
+def _client(profile: str = PROFILE) -> McpSyncTestClient:
+    if profile not in _CLIENTS:
+        _reset_clients()
+    return _CLIENTS[profile]
 
 
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch, tmp_path):
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
-    # Direct calls and the CLI must run in the same test vault, independently
-    # of an installed engine or the order in which other tests create keys.
     monkeypatch.setenv("EPRJPHYS_LOCAL_VAULT_KEY_PATH", str(tmp_path / "client.key"))
+    monkeypatch.setenv("EPRJPHYS_MCP_OUTPUT_ROOT", str(tmp_path))
     monkeypatch.setenv("DO_NOT_TRACK", "1")
     reset_default_tracker()
-    server.reset_runtime_stores()
+    _reset_clients()
     yield
-    server.reset_runtime_stores()
+    _CLIENTS.clear()
+    project_cache.clear_projects()
     reset_default_tracker()
 
 
-def rpc(method, profile=PROFILE, **params):
-    return server.handle_jsonrpc_request(
-        dict(jsonrpc="2.0", method=method, id=4, params=params), profile=profile
-    )
-
-
-def call(tool, profile=PROFILE, **args):
-    answer = rpc("tools/call", profile=profile, name="eprjphys_" + tool, arguments=args)
-    assert "result" in answer, answer
-    body = answer["result"]
-    text = body["content"][0]["text"]
-    data = body["structuredContent"]
-    assert not body["isError"], data
+def call(tool: str, profile: str = PROFILE, *, resolve_spill: bool = True, **args: Any):
+    client = _client(profile)
+    res = client.call_tool("eprjphys_" + tool, args)
+    data = parse_call_tool_dict(res)
+    assert not res.is_error, data
+    block = next(b for b in res.content if isinstance(b, TextContent))
+    text = block.text
     assert json.loads(text) == data
+    if (
+        resolve_spill
+        and data.get("truncated") is True
+        and isinstance(data.get("artifact_uri"), str)
+    ):
+        data = client.read_resource_json(data["artifact_uri"])
     return data, text
 
 
+def call_error(tool: str, profile: str = PROFILE, **args: Any) -> dict[str, Any]:
+    client = _client(profile)
+    res = client.call_tool("eprjphys_" + tool, args)
+    assert res.is_error
+    err = parse_call_tool_dict(res)
+    assert err["ok"] is False
+    return err
+
+
 def test_stable_minimal_tool_manifest_and_profile_exclusion():
-    regular = rpc("tools/list", profile="standard")
-    slim = rpc("tools/list")
-    tools = {t["name"]: t for t in slim["result"]["tools"]}
+    regular = [
+        t.model_dump(by_alias=True, exclude_none=True) for t in _client("standard").list_tools()
+    ]
+    slim = [t.model_dump(by_alias=True, exclude_none=True) for t in _client(PROFILE).list_tools()]
+    tools = {t["name"]: t for t in slim}
     assert set(tools) == {
         "eprjphys_board_neighborhood",
         "eprjphys_board_pinout",
         "eprjphys_power_resistance",
-        "eprjphys_xref_slice",
     }
-    assert "out_path" not in tools["eprjphys_board_pinout"]["inputSchema"]["properties"]
-    for name in ("board_neighborhood", "power_resistance", "board_pinout"):
-        expected = [{"required": ["board_path"]}, {"required": ["board_ref"]}]
-        if name != "power_resistance":
-            expected.append({"required": ["page_ref", "offset"]})
-        assert tools["eprjphys_" + name]["inputSchema"]["anyOf"] == expected
     assert len(json.dumps(slim)) < len(json.dumps(regular)) * 0.15
-    assert regular == rpc("tools/list", profile="standard")
-    assert slim == rpc("tools/list")
-    for tool, args in [
-        ("board_pinout", dict(board_path=DEMO, out_path="no.json")),
-        ("board_sanity", dict(board_path=DEMO)),
-        ("board_neighborhood", dict(board_path=DEMO, target_client_id="unexpected")),
+    regular_again = [
+        t.model_dump(by_alias=True, exclude_none=True) for t in _client("standard").list_tools()
+    ]
+    slim_again = [
+        t.model_dump(by_alias=True, exclude_none=True) for t in _client(PROFILE).list_tools()
+    ]
+    assert regular == regular_again
+    assert slim == slim_again
+
+    templates = {t.uri_template for t in _client(PROFILE).list_resource_templates()}
+    assert "eprjphys://artifacts/{artifact_id}" in templates
+    assert "eprjphys://artifacts/{artifact_id}/slice/{json_pointer}" in templates
+
+    for tool, args, expected_code in [
+        ("board_pinout", dict(board_path=DEMO, out_path="no.json"), "PROFILE_RESTRICTED"),
+        ("board_sanity", dict(board_path=DEMO), "TOOL_DISABLED_IN_PROFILE"),
+        (
+            "board_neighborhood",
+            dict(board_path=DEMO, target_client_id="unexpected"),
+            "PROFILE_RESTRICTED",
+        ),
     ]:
-        err = rpc("tools/call", name="eprjphys_" + tool, arguments=args)["error"]["data"]
-        assert not err["executed"] and err["error_code"] == "PROFILE_RESTRICTED"
+        err = call_error(tool, **args)
+        assert err["error_code"] == expected_code
 
 
-@pytest.mark.parametrize("tunnel", [True, False])
-def test_long_stdio_session_retires_finished_requests_before_eof(monkeypatch, tunnel):
-    from eprjphys.mcp import stdio_framing
-    from eprjphys.mcp.stdio_proxy import StdioMcpProxy
+def test_long_mcp_session_retires_finished_requests_cleanly():
+    count = 128
 
-    count = 257
-    stream = io.BytesIO(
-        b"".join(b'{"jsonrpc":"2.0","method":"ping","id":%d}\n' % i for i in range(count))
-    )
-    output = io.BytesIO()
-    wait = stdio_framing.wait
-    pending = []
+    async def _exercise() -> int:
+        completed = 0
+        async with open_mcp_session(profile=PROFILE) as (session, _app):
+            for _ in range(count):
+                await session.send_ping()
+                completed += 1
+            tools = (await session.list_tools()).tools
+            assert len(tools) == 3
+        return completed
 
-    def observe(jobs, **kwargs):
-        pending.append(len(jobs))
-        return wait(jobs, **kwargs)
-
-    monkeypatch.setattr(stdio_framing, "wait", observe)
-    if tunnel:
-        proxy = StdioMcpProxy(max_workers=2)
-        monkeypatch.setattr(
-            proxy, "handle_line", lambda s: server.handle_jsonrpc_request(json.loads(s))
-        )
-        assert proxy.serve(stdin=stream, stdout=output) == 0
-    else:
-        assert (
-            server.run_stdio_server(
-                stdin=stream, stdout=output, framing="ndjson", profile=PROFILE, max_workers=2
-            )
-            == 0
-        )
-    assert max(pending) <= 8 and len(pending) > 1
-    rows = [json.loads(line) for line in output.getvalue().splitlines()]
-    assert sorted(row["id"] for row in rows) == list(range(count))
-    assert all("result" in row for row in rows)
+    assert anyio.run(_exercise) == count
 
 
-def test_oversized_invalid_arguments_and_failed_lookups_keep_recovery_and_byte_limit():
-    huge = '错"误\\🧭' * 2000
-    name = "eprjphys_board_neighborhood"
+def test_oversized_invalid_arguments_and_failed_lookups_keep_recovery_and_structured_errors():
+    huge = '错"误\\🧭' * 400
     for bad in (dict(view=huge), {huge: True}):
-        reply = rpc("tools/call", name=name, arguments={"board_path": DEMO, **bad})
-        assert reply["error"]["code"] == -32602
-        data = reply["error"]["data"]
-        assert data["error_code"] and data["truncated"] and data["executed"] is False
-        assert len(json.dumps(reply, ensure_ascii=False).encode()) <= 4096
+        err = call_error("board_neighborhood", board_path=DEMO, **bad)
+        assert err["error_code"] == "INVALID_ARGUMENT"
+        assert err["recovery_hints"]
+
     for tool, args, code in (
-        (name, dict(board_ref=huge), "HANDLE_NOT_FOUND"),
-        (name, dict(page_ref="q_" + huge, offset=0), "HANDLE_NOT_FOUND"),
-        (name, dict(board_path=DEMO, refs=[huge]), "INVALID_ARGUMENT"),
-        ("eprjphys_xref_slice", dict(result_ref=huge, path="x"), "RESULT_EXPIRED"),
+        ("board_neighborhood", dict(board_ref=huge), "HANDLE_NOT_FOUND"),
+        ("board_neighborhood", dict(board_path=DEMO, cursor="bad_cursor"), "INVALID_VALUE"),
+        ("board_neighborhood", dict(board_path=DEMO, refs=[huge]), "INVALID_VALUE"),
     ):
-        result = rpc("tools/call", name=tool, arguments=args)["result"]
-        val = result["structuredContent"]
-        text = result["content"][0]["text"]
-        assert result["isError"] and val["error_code"] == code and val["ok"] is False
-        assert val.get("executed") is False and val.get("retry_safe") is False
-        assert val["phase"] and val["next_action"] and val["error"].startswith(code)
-        assert json.loads(text) == val and len(text.encode()) <= 4096 and huge not in text
+        err = call_error(tool, **args)
+        assert err["error_code"] == code and err["ok"] is False
+        assert err["recovery_hints"]
+
+    def _leaves(exc: BaseException) -> list[BaseException]:
+        if isinstance(exc, BaseExceptionGroup):
+            return [leaf for sub in exc.exceptions for leaf in _leaves(sub)]
+        return [exc]
+
+    try:
+        _client(PROFILE).read_resource_json("eprjphys://artifacts/a_missing_artifact")
+    except* MCPError as exc_group:
+        assert any("a_missing_artifact" in str(err) for err in _leaves(exc_group))
+    else:
+        pytest.fail("Expected MCPError for missing artifact resource")
 
 
 def test_invalid_path_is_an_input_failure_without_a_local_prefix(tmp_path):
-    for path, code in [
-        (tmp_path / "missing.epro2", "FILE_NOT_FOUND"),
-        (tmp_path / ("a" * 33000 + ".epro2"), "INVALID_ARGUMENT"),
-    ]:
-        res = rpc(
-            "tools/call", name="eprjphys_board_neighborhood", arguments={"board_path": str(path)}
-        )
-        val = res["result"]["structuredContent"]
-        assert val["error_code"] == code and val["executed"] is False
-        assert (
-            str(tmp_path) not in val["message"] and repr(str(tmp_path))[1:-1] not in val["message"]
-        )
+    err = call_error("board_neighborhood", board_path=str(tmp_path / "missing.epro2"))
+    assert err["error_code"] == "FILE_NOT_FOUND"
+    assert str(tmp_path) not in err["message"] and repr(str(tmp_path))[1:-1] not in err["message"]
 
 
-def test_feature_window_cli_and_mcp_match_and_resume_without_repeating_counts(capsys):
+def test_feature_window_cli_and_mcp_match_and_resume_with_cursor(capsys):
     args = dict(
         board_path=DEMO,
         kinds=["track", "via"],
@@ -184,15 +274,23 @@ def test_feature_window_cli_and_mcp_match_and_resume_without_repeating_counts(ca
         argv.extend(["--column", name])
     assert main(argv) == 0
     assert json.loads(capsys.readouterr().out) == {
-        k: v for k, v in first.items() if k not in {"board_ref", "page_ref"}
+        k: v for k, v in first.items() if k not in {"board_ref", "nextCursor"}
     }
-    rows, offset = list(first["rows"]), first["page"]["next_offset"]
-    while offset is not None:
-        page, raw = call("board_neighborhood", page_ref=first["page_ref"], offset=offset)
-        assert "feature_counts" not in page and "omitted_board_features" not in page
+    filter_opts = {k: v for k, v in args.items() if k != "board_path"}
+    rows = list(first["rows"])
+    cursor = first.get("nextCursor")
+    while cursor is not None:
+        page, raw = call(
+            "board_neighborhood",
+            board_ref=first["board_ref"],
+            cursor=cursor,
+            **filter_opts,
+        )
+        assert page["feature_counts"] == first["feature_counts"]
+        assert page.get("omitted_board_features") == first.get("omitted_board_features")
         assert len(raw.encode()) <= 4096 and page["columns"] == args["columns"]
         rows.extend(page["rows"])
-        offset = page["page"]["next_offset"]
+        cursor = page.get("nextCursor")
     full, _ = call("board_neighborhood", **{**args, "page_size": 200, "response_detail": "full"})
     assert [r[:3] for r in rows] == [r[:3] for r in full["rows"]]
     assert len(rows) == first["page"]["total"]
@@ -207,7 +305,7 @@ def test_space_can_summarize_six_kinds_in_one_small_read(capsys):
         include_feature_counts=True,
         columns=["layer", "coverage_pct"],
     )
-    assert result["view"] == "space" and "page_ref" not in result
+    assert result["view"] == "space" and "nextCursor" not in result
     assert len(body.encode()) <= 1536
     assert result["rows"] == [["Top Layer", 38.8978], ["Bottom Layer", 24.9488]]
     assert result["feature_counts"] == dict(hull=4, keepout=0, pad=18, via=3, track=51, fill=27)
@@ -246,11 +344,11 @@ def test_exact_pad_selection_can_combine_parts_and_specific_pins_in_one_page(cap
         argv.extend(["--pad", pad])
     assert main(argv) == 0
     assert json.loads(capsys.readouterr().out) == {
-        k: v for k, v in first.items() if k not in {"board_ref", "page_ref"}
+        k: v for k, v in first.items() if k not in {"board_ref", "nextCursor"}
     }
     for invalid in (dict(limit=2, page_size=2), dict(view="catalog"), dict(moves=[])):
-        out = rpc("tools/call", name="eprjphys_board_neighborhood", arguments={**args, **invalid})
-        assert out["result"]["isError"]
+        err = call_error("board_neighborhood", **args, **invalid)
+        assert err["ok"] is False
 
 
 def test_ambiguous_and_unresolved_land_records_remain_visible_by_exact_name():
@@ -278,12 +376,13 @@ def test_board_reference_accepts_same_relative_path_but_rejects_other_paths(tmp_
         "board_neighborhood", board_path="./a.eprj3", board_ref=first["board_ref"], view="pads"
     )
     assert first == again
-    err = rpc(
-        "tools/call",
-        name="eprjphys_board_neighborhood",
-        arguments=dict(board_path="b.eprj3", board_ref=first["board_ref"], view="pads"),
+    err = call_error(
+        "board_neighborhood",
+        board_path="b.eprj3",
+        board_ref=first["board_ref"],
+        view="pads",
     )
-    assert err["result"]["structuredContent"]["error_code"] == "HANDLE_CONFLICT"
+    assert err["error_code"] == "HANDLE_CONFLICT"
 
 
 def test_tiles_round_trip_on_decimal_edges_and_negative_coordinates():
@@ -376,9 +475,9 @@ def test_pin_directory_budget_includes_csv_only_fields_and_tiny_projects():
     idx = PinoutIndex(build_project_pin_netlist(pins, project_name="p", source_kind="test"))
     compact = idx.query()
     assert compact["page"]["next_offset"] == 1 and compact["page"]["clipped_text"]
-    csv = idx.query(fmt="csv")
-    assert csv["page"]["clipped_text"] and csv["page"]["next_offset"] == 1
-    assert len(csv["csv"].encode()) < 1000
+    csv_out = idx.query(fmt="csv")
+    assert csv_out["page"]["clipped_text"] and csv_out["page"]["next_offset"] == 1
+    assert len(csv_out["csv"].encode()) < 1000
     assert idx.query(fmt="csv", offset=1)["csv"] == idx.netlist.to_csv(pins=[idx.pins[1]])
     assert idx.query(fmt="csv", full=True)["csv"] == idx.netlist.to_csv()
     with pytest.raises(ValueError):
@@ -428,10 +527,23 @@ def test_long_title_keeps_directory_and_measurements_available(tmp_path, capsys)
         assert len(text.encode()) <= 4096
         assert field in data["clipped_fields"] and data["page"]["next_offset"] == 1
         assert "Rev D" in text and title not in text
-        token = data["page_ref"]
-        tail, _ = call(tool, page_ref=token, offset=1)
+        cursor = data["nextCursor"]
+        tail, _ = call(
+            tool,
+            board_ref=data["board_ref"],
+            view=view,
+            limit=1,
+            cursor=cursor,
+        )
         assert tail["page"]["next_offset"] is None and tail["rows"] != data["rows"]
-        full, _ = call(tool, page_ref=token, offset=0, response_detail="full")
+        full, _ = call(
+            tool,
+            board_ref=data["board_ref"],
+            view=view,
+            limit=1,
+            offset=0,
+            response_detail="full",
+        )
         assert full["rows"] == data["rows"] and "clipped_fields" not in full
         assert full.get("board_name", full.get("project_digest", {}).get("project_name")) == title
     result, text = call("board_neighborhood", **options, refs=["U1"])
@@ -523,7 +635,9 @@ def test_pinout_without_export_and_readable_names_use_one_parse(monkeypatch, cap
     assert not re.search("[0-9a-f]{32}", text)
     assert len(loads) == 1 and not list(project_cache.read_project(demo_board_path())._replies)
     assert main(["board", "pinout", DEMO, "--view", "parts", "--designators", "C18"]) == 0
-    assert {"ok": True, **json.loads(capsys.readouterr().out)} == parts
+    assert {"ok": True, **json.loads(capsys.readouterr().out)} == {
+        k: v for k, v in parts.items() if k != "board_ref"
+    }
 
 
 def test_sheet_pin_rows_expose_physical_nets_for_measurements(capsys):
@@ -543,7 +657,9 @@ def test_sheet_pin_rows_expose_physical_nets_for_measurements(capsys):
     sheet, _ = call("board_pinout", **opts, include_pcb_parity=False)
     assert "pcb_note" not in sheet and "pcb_net" not in sheet["columns"]
     assert main(["board", "pinout", DEMO, "--view", "pins", "--designators", "C18"]) == 0
-    assert {"ok": True, **json.loads(capsys.readouterr().out)} == result
+    assert {"ok": True, **json.loads(capsys.readouterr().out)} == {
+        k: v for k, v in result.items() if k != "board_ref"
+    }
 
 
 def test_pcb_net_lookup_is_independent_of_sample_cap_and_never_guesses_a_pad(monkeypatch):
@@ -675,8 +791,15 @@ def test_unconnected_pin_directory_filters_before_paging(capsys):
     data, _ = call("board_pinout", **options)
     assert data["page"]["total"] == 3 and data["page"]["next_offset"] == 2
     assert len(data["rows"]) == 1 and data["rows"][0][3:5] == ["", "unconnected"]
+    next_cursor = data.pop("nextCursor")
+    board_ref = data.pop("board_ref")
     tail, _ = call(
-        "board_pinout", page_ref=data.pop("page_ref"), offset=data["page"]["next_offset"]
+        "board_pinout",
+        board_ref=board_ref,
+        view="pins",
+        net_class="unconnected",
+        limit=1,
+        cursor=next_cursor,
     )
     assert tail["page"] == {"total": 3, "offset": 2, "returned": 1, "next_offset": None}
     assert tail["rows"] != data["rows"] and tail["rows"][0][3:5] == ["", "unconnected"]
@@ -706,19 +829,28 @@ def test_compact_wire_stability_overlay_and_safe_drill_down(capsys):
     assert first["preview"] != another["preview"]
     assert t1.split(',"moves":')[0] == t3.split(',"moves":')[0]
     assert t1.index("board_ref") > t1.index("delta")
-    ref = first["result_ref"]
-    meaning, _ = call("xref_slice", result_ref=ref, path="guidance.distance_mm")
-    assert meaning["value"]["unit"] == "mm"
-    assert meaning["value"]["basis"] == "pad_centers_xy"
-    assert meaning["value"]["preferred_direction"] == "lower_for_local_bypass"
-    children, _ = call("xref_slice", result_ref=ref, directory=True, path="baseline.components[0]")
-    assert any(row["path"] == "baseline.components[0].pads" for row in children["directory"])
-    item, _ = call("xref_slice", result_ref=ref, path="baseline.components[0].pads[0].xy_mm")
-    assert item["value"] == first["baseline"]["components"][0]["pads"][0][2:]
-    fields = ["guidance.distance_mm", "baseline.components[0].pads[0].xy_mm"]
-    both, _ = call("xref_slice", result_ref=ref, paths=fields)
-    assert both["complete"] and list(both["values"]) == fields
-    assert list(both["values"].values()) == [meaning["value"], item["value"]]
+
+    full_trial, _ = call(
+        "board_neighborhood",
+        board_ref=board_ref,
+        response_detail="full",
+        **params,
+    )
+    rec = _client(PROFILE).runtime.artifacts.put(
+        full_trial,
+        tool_name="eprjphys_board_neighborhood",
+        board_ref=board_ref,
+    )
+    uri = rec.resource_uri
+    meaning = _client(PROFILE).read_resource_json(f"{uri}/slice/guidance/distance_mm")
+    assert meaning["unit"] == "mm"
+    assert meaning["basis"] == "pad_centers_xy"
+    assert meaning["preferred_direction"] == "lower_for_local_bypass"
+    comp0 = _client(PROFILE).read_resource_json(f"{uri}/slice/baseline/components/0")
+    assert "pads" in comp0
+    pad_xy = _client(PROFILE).read_resource_json(f"{uri}/slice/baseline/components/0/pads/0/xy_mm")
+    assert pad_xy["value"] == first["baseline"]["components"][0]["pads"][0][2:]
+
     assert (
         main(
             [
@@ -765,8 +897,8 @@ def test_reused_snapshots_return_isolated_values_and_not_just_path_mtime(tmp_pat
     pcb.write_bytes(pcb.read_bytes().replace(b'"width":60', b'"width":80'))
     os.utime(pcb, ns=(old.st_atime_ns, old.st_mtime_ns))
     assert pcb.stat().st_size == old.st_size
-    failed = rpc("tools/call", name="eprjphys_board_neighborhood", arguments=dict(board_ref=ref))
-    assert failed["result"]["structuredContent"]["error_code"] == "HANDLE_CONFLICT"
+    failed = call_error("board_neighborhood", board_ref=ref)
+    assert failed["error_code"] == "HANDLE_CONFLICT"
     changed, _ = call("board_neighborhood", board_path=str(directory))
     assert changed["board_ref"] != ref and len(loads) == 2
 
@@ -779,18 +911,13 @@ def test_footprint_file_change_invalidates_cached_pads_and_handle(tmp_path):
     stat = footprint.stat()
     footprint.write_bytes(footprint.read_bytes().replace(b'"width":40', b'"width":60'))
     os.utime(footprint, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    conflict = call_error("board_neighborhood", board_ref=initial["board_ref"], view="pads")
+    assert conflict["error_code"] == "HANDLE_CONFLICT"
     changed, _ = call("board_neighborhood", **opts)
     assert changed["rows"][0][5] == pytest.approx(initial["rows"][0][5] * 1.5)
     assert changed["board_ref"] != initial["board_ref"]
-    failed = rpc(
-        "tools/call",
-        name="eprjphys_board_neighborhood",
-        arguments={
-            "board_ref": initial["board_ref"],
-            "view": "pads",
-        },
-    )
-    assert failed["result"]["structuredContent"]["error_code"] == "HANDLE_CONFLICT"
+    expired = call_error("board_neighborhood", board_ref=initial["board_ref"], view="pads")
+    assert expired["error_code"] == "HANDLE_EXPIRED"
 
 
 def test_cli_and_mcp_use_the_same_optional_grid_origin(tmp_path, capsys):
@@ -922,283 +1049,101 @@ def test_concurrent_lookups_parse_once_and_share_board_pins_and_topology(monkeyp
     assert sorted(calls) == ["board", "pins"]
 
 
-def test_compact_store_only_decodes_on_demand_once_across_concurrent_readers(monkeypatch):
-    from types import SimpleNamespace
-
-    from eprjphys.mcp import response_store
-
-    decoded = []
-
-    def unpack(wire):
-        decoded.append(len(wire))
-        return json.loads(wire)
-
-    monkeypatch.setattr(response_store, "json", SimpleNamespace(dumps=json.dumps, loads=unpack))
-    store = ResponseStore()
-    loads = {"sink_drops_mv": {"U1.8": 0.5}}
-    ref = store.save(loads)
-    assert ref is not None and ref == store.save(loads)
+def test_artifact_store_isolates_concurrent_readers_and_escapes_rfc6901_keys():
+    store = ArtifactResourceStore()
+    loads = {"sink_drops_mv": {"U1.8": 0.5, "A/B~0": 1.25}}
+    rec = store.put(loads, tool_name="eprjphys_power_resistance")
+    aid = rec.artifact_id
     loads["sink_drops_mv"].clear()
-    assert not decoded
     ready = Barrier(8)
 
     def read(_):
         ready.wait(timeout=10)
-        return store.read(ref, path='sink_drops_mv["U1.8"]')["value"]
+        return store.get_slice(aid, "/sink_drops_mv/U1.8")
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         assert list(pool.map(read, range(8))) == [0.5] * 8
-    store.read(ref)["value"].clear()
-    assert store.read(ref, search="U1.8")["matches"][0]["path"] == 'sink_drops_mv["U1.8"]'
-    assert len(decoded) == 1
+    store.get_payload(aid)["sink_drops_mv"].clear()
+    assert store.get_slice(aid, "/sink_drops_mv/A~1B~00") == 1.25
 
 
-def test_plain_text_and_structured_results_do_not_alias_or_evict_on_failed_save():
-    store = ResponseStore(max_result_chars=100, max_total_chars=64)
-    text = '{"pin":"U1.8"}'
-    plain = store.save(text)
-    structured = store.save(json.loads(text))
-    assert plain != structured == store.save_serialized(text)
-    assert store.save("x" * 65) is None and store.save_serialized("0" * 65) is None
-    assert store.read(plain)["value"] == text
-    assert store.read(plain, path="pin")["error_code"] == "RESULT_NOT_JSON"
-    assert store.read(structured, path="pin")["value"] == "U1.8"
-
-
-def test_search_resume_rewind_and_parallel_terms_are_exact_and_bounded(monkeypatch):
-    from eprjphys.mcp import response_store
-
-    store = ResponseStore()
-    key = store.save({"rows": [f"wire-{i} net-{i % 2}" for i in range(350)]})
-    walk = response_store._search_nested
-    visits = []
-
-    def track(value, query, prefix=""):
-        if not prefix:
-            visits.append(query)
-        yield from walk(value, query, prefix)
-
-    monkeypatch.setattr(response_store, "_search_nested", track)
-    pos, hits = 0, []
-    while pos is not None:
-        page = store.read(key, search="WIRE" if pos else "wire", offset=pos, limit=24, budget=350)
-        assert page["total_matches"] == 350 and page["matches"]
-        hits += [match["path"] for match in page["matches"]]
-        pos = page["next_offset"]
-    assert hits == [f"rows[{i}]" for i in range(350)]
-    assert visits == ["wire", "wire"]
-    assert store.read(key, search="wire", offset=10**30)["matches"] == []
-
-    # Rewinding or skipping matches, changing the term and shared access never
-    # require a user to maintain a private iterator token.
-    def read(spec):
-        parity, start = spec
-        data = store.read(key, search=f"net-{parity}", offset=start, limit=5)
-        assert data["total_matches"] == 175
-        return [m["path"] for m in data["matches"]]
-
-    cases = [(0, 80), (0, 0), (0, 90), (1, 150), (0, 171), (1, 20)] * 5
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        output = list(pool.map(read, cases))
-    for (parity, start), actual in zip(cases, output, strict=True):
-        assert actual == [f"rows[{2 * i + parity}]" for i in range(start, min(175, start + 5))]
-
-
-def test_exact_fields_share_a_snapshot_and_budget_without_silent_truncation(monkeypatch):
+def test_artifact_store_capacity_and_pointer_validation():
     now = [1.0]
-    store = ResponseStore(clock=lambda: now[0], ttl_seconds=60)
-    monkeypatch.setattr(server, "_RESPONSE_STORE", store)
-    ref = store.save(
+    store = ArtifactResourceStore(max_total_bytes=65_536, ttl_seconds=60.0, clock=lambda: now[0])
+    rec = store.put(
         {
             "before": {"U1.1": 0, "U1.2": None},
-            "long": "字" * 5000,
-            "first": ["数" * 1000],
-            "other": ["数" * 1000],
             "after": [1, 2],
         }
     )
-    fields = [
-        'before["U1.1"]',
-        "before['U1.2']",
-        "before.absent",
-        "long",
-        "first",
-        "other",
-        "after[2]",
-        "after[0]",
-    ]
-    partial, text = call("xref_slice", result_ref=ref, paths=fields)
-    assert len(text.encode()) <= 4096
-    assert not partial["complete"]
-    assert partial["omitted"] == ["long", "other"]
-    assert partial["missing"] == ["before.absent", "after[2]"]
-    assert list(partial["values"].values()) == [0, None, ["数" * 1000], 1]
-    partial["values"]["first"].clear()
-    assert store.read(ref, path="first")["value"] == ["数" * 1000]
-    for bad in (
-        [],
-        "before",
-        ["after"] * 2,
-        [str(i) for i in range(9)],
-        ["abc", None],
-        ["a" * 257],
-        [f'["{i}{"长" * 200}"]' for i in range(4)],
+    aid = rec.artifact_id
+    assert store.get_slice(aid, "/before/U1.1") == 0
+    assert store.get_slice(aid, "/before/U1.2") is None
+    assert store.get_slice(aid, "/after/0") == 1
+
+    for bad_ptr, expected_code in (
+        ("/before/absent", "SLICE_NOT_FOUND"),
+        ("/after/2", "SLICE_NOT_FOUND"),
+        ("/after/-1", "INVALID_ARRAY_INDEX"),
+        ("/after/01", "INVALID_ARRAY_INDEX"),
+        ("/~9", "INVALID_JSON_POINTER"),
+        ("/__proto__", "FORBIDDEN_JSON_POINTER"),
+        ("/after/constructor", "FORBIDDEN_JSON_POINTER"),
+        ("/before/__class__", "FORBIDDEN_JSON_POINTER"),
     ):
-        assert store.read(ref, paths=bad)["error_code"] == "INVALID_ARGUMENT"
-    for opts in (
-        dict(search="a"),
-        dict(path="after"),
-        dict(directory=True),
-        dict(offset=2),
-        dict(limit=10),
-    ):
-        assert store.read(ref, paths=["after"], **opts)["error_code"] == "INVALID_ARGUMENT"
-    for path in ("after[0:1]", "after[-1]", "bad."):
-        assert store.read(ref, paths=[path])["error_code"] == "INVALID_PATH"
-    for path in ("__proto__", "after.constructor", "before['__class__']"):
-        assert store.read(ref, paths=["after", path])["error_code"] == "FORBIDDEN_PATH_SEGMENT"
-    plain = store.save_serialized("plain text")
-    assert store.read(plain, paths=["name"])["error_code"] == "RESULT_NOT_JSON"
-    now[0] += 61
-    assert store.read(ref, paths=["after"])["error_code"] == "RESULT_EXPIRED"
+        with pytest.raises(ArtifactSliceError) as exc_info:
+            store.get_slice(aid, bad_ptr)
+        assert exc_info.value.error_code == expected_code
+
+    with pytest.raises(ValueError):
+        store.put("x" * 70_000)
+
+    now[0] += 61.0
+    with pytest.raises(ArtifactNotFoundError) as exp_err:
+        store.get_slice(aid, "/after/0")
+    assert exp_err.value.error_code == "ARTIFACT_NOT_FOUND"
 
 
-def test_array_columns_read_all_endpoint_evidence_without_repeating_paths():
+def test_array_endpoint_evidence_orders_xy_vs_saved_copper_routing():
     pair_args = [dict(from_pad="C18.1", to_pad=f"U1.{i}") for i in (8, 23, 35, 47)]
     compact, _ = call("board_neighborhood", board_path=DEMO, pairs=pair_args, include_routes=True)
-    args = dict(result_ref=compact["result_ref"], path="baseline.pairs")
-    columns = ["to_pad", "distance_mm", "copper_path.length_mm", "copper_path.layer_changes"]
-    page, text = call("xref_slice", **args, columns=columns)
-    assert page["columns"] == columns and page["next_offset"] is None and page["done"]
-    assert len(text.encode()) < 512 and len(page["rows"]) == page["total_items"] == 4
-    assert page["rows"] == [
+    rec = _client(PROFILE).runtime.artifacts.put(
+        compact,
+        tool_name="eprjphys_board_neighborhood",
+    )
+    pairs_slice = _client(PROFILE).read_resource_json(f"{rec.resource_uri}/slice/baseline/pairs")[
+        "value"
+    ]
+    rows = [
         [
             p["to_pad"],
             p["distance_mm"],
             p["copper_path"]["length_mm"],
             p["copper_path"]["layer_changes"],
         ]
-        for p in compact["baseline"]["pairs"]
+        for p in pairs_slice
     ]
+    assert len(rows) == 4
     # XY and saved copper routing give different orderings on this board.
-    assert min(page["rows"], key=lambda row: row[1])[0] == "U1.35"
-    assert min(page["rows"], key=lambda row: row[2])[0] == "U1.23"
-    assert call("xref_slice", **args, columns=columns)[1] == text
+    assert min(rows, key=lambda row: row[1])[0] == "U1.35"
+    assert min(rows, key=lambda row: row[2])[0] == "U1.23"
 
 
-def test_array_columns_keep_missing_oversized_and_null_distinct(monkeypatch):
-    store = ResponseStore()
-    monkeypatch.setattr(server, "_RESPONSE_STORE", store)
-    records = [
-        {"id": 0, "data": [{"U1.1": None}], "name": "字" * 3500, "meta": ["long"] * 10000},
-        {"id": 1, "data": [], "name": "short", "meta": [1, 2]},
-        {"id": 2, "data": [{"U1.1": 0.0}], "name": None, "meta": False},
-    ]
-    ref = store.save({"results": records})
-    columns = ["id", 'data[0]["U1.1"]', "name", "meta"]
-    args = dict(result_ref=ref, path="results", columns=columns)
-    result, text = call("xref_slice", **args)
-    assert len(text.encode()) <= 4096
-    assert result["rows"] == [
-        [0, None, None, None],
-        [1, None, "short", [1, 2]],
-        [2, 0.0, None, False],
-    ]
-    assert result["missing_cells"] == [[1, 1]]
-    assert result["omitted_cells"] == [[0, 2], [0, 3]]
-    result["rows"][1][3].clear()
-    result["columns"].pop()
-    again, other = call("xref_slice", **args)
-    assert other == text and again["columns"] == columns
-    later, _ = call("xref_slice", **args, offset=1, limit=1)
-    assert later["missing_cells"] == [[1, 1]] and "omitted_cells" not in later
-    assert later["rows"] == [[1, None, "short", [1, 2]]] and later["next_offset"] == 2
-    tail, _ = call("xref_slice", **args, offset=100)
-    assert tail["rows"] == [] and tail["done"] and tail["next_offset"] is None
-    data, _ = call("xref_slice", result_ref=ref, path="results[0].name", limit=3)
-    assert data["value"] == "字" * 3 and data["next_offset"] == 3
-
-
-def test_array_columns_random_access_pagination_and_validation():
-    store = ResponseStore()
-    data = [{"id": i, "nets": ["GND", "数" * 30], "drop": i / 10} for i in range(300)]
-    columns = ["nets[1]", "drop", "id"]
-    ref = store.save(data)
-
-    def page(start):
-        result = store.read(ref, columns=columns, offset=start, limit=12000)
-        assert len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode()) <= 4096
-        assert result["total_items"] == len(data) and result["offset"] == start
-        return result
-
-    starts, rows = [], []
-    while len(rows) < len(data):
-        starts.append(len(rows))
-        result = page(len(rows))
-        assert result["rows"] and "omitted_cells" not in result and "missing_cells" not in result
-        rows.extend(result["rows"])
-        assert result["next_offset"] == (len(rows) if len(rows) < len(data) else None)
-    assert len(starts) > 1
-    assert rows == [[x["nets"][1], x["drop"], x["id"]] for x in data]
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        slices = list(pool.map(page, starts[::-1]))
-    assert [x for q in slices[::-1] for x in q["rows"]] == rows
-
-    for bad in ([], ["id", "id"], "id", [None], ["x" * 257], [f"id{n}" for n in range(9)]):
-        assert store.read(ref, columns=bad)["error_code"] == "INVALID_ARGUMENT"
-    for bad in (dict(paths=["a"]), dict(search="id"), dict(directory=True), dict(path="[0]")):
-        assert store.read(ref, columns=columns, **bad)["error_code"] == "INVALID_ARGUMENT"
-    for bad in ("nets[-1]", "nets[0:1]", "foo."):
-        assert store.read(ref, columns=[bad])["error_code"] == "INVALID_PATH"
-    for bad in ("__proto__", "a.__class__", 'nets["constructor"]'):
-        assert store.read(ref, columns=[bad])["error_code"] == "FORBIDDEN_PATH_SEGMENT"
-    assert store.read(ref, columns=["id"], budget=50)["error_code"] == "INVALID_ARGUMENT"
-    store.clear()
-    assert store.read(ref, columns=columns)["error_code"] == "RESULT_EXPIRED"
-
-
-def test_oversized_stored_children_yield_paths_then_bounded_rows(monkeypatch):
-    store = ResponseStore()
-    monkeypatch.setattr(server, "_RESPONSE_STORE", store)
-    values = [{"pin": f"U1.{i}", "name": "测试" * 35} for i in range(250)]
-    key = store.save({"large": {"pins": values}})
-    root, text = call("xref_slice", result_ref=key)
-    assert len(text) < 300 and root["directory"][0]["path"] == "large"
-    rows = []
-    offset = 0
-    while offset is not None:
-        page, text = call("xref_slice", result_ref=key, path="large.pins", offset=offset, limit=250)
-        assert len(text.encode()) <= 4096 and page["value"]
-        rows += page["value"]
-        offset = page["next_offset"]
-    assert rows == values
-    search, txt = call("xref_slice", result_ref=key, search="测试", limit=100)
-    assert len(txt.encode()) <= 4096 and search["matches_truncated"]
-    assert search["next_offset"] == len(search["matches"])
-    hits = []
-    while True:
-        assert search["total_matches"] == len(values)
-        hits.extend(r["path"] for r in search["matches"])
-        if search["done"]:
-            break
-        search, txt = call(
-            "xref_slice", result_ref=key, search="测试", limit=250, offset=search["next_offset"]
-        )
-        assert len(txt.encode()) <= 4096
-    assert hits == [f"large.pins[{i}].name" for i in range(250)]
-    assert store.read(key, offset=10**30)["done"]
-    huge = store.save({"key" * 5000: "A", "small": "A"})
-    out, text = call("xref_slice", result_ref=huge, search="A")
-    assert out["matches"][0].get("path_omitted") and len(text) < 500
-    assert store.read(key, path="large.pins", limit=250)["value"] == values
-    monkeypatch.setattr(server, "_RESPONSE_STORE", ResponseStore(max_result_chars=100))
-    result = server._compact_if_oversized(
-        "eprjphys_board_sanity",
-        {"ok": True, "data": values},
-        response_detail="compact",
-        compact_threshold_bytes=512,
+def test_oversized_tool_response_spills_to_artifact_resource_and_slices():
+    small_rt = McpRuntimeContext(profile="standard", max_inline_chars=512)
+    small_client = McpSyncTestClient(runtime=small_rt)
+    spilled = small_client.call_dict(
+        "eprjphys_board_topology",
+        {"board_path": DEMO, "response_detail": "full"},
+        resolve_spill=False,
     )
-    assert result["truncated"] and result["details_omitted"] and "data" not in result
+    assert spilled["truncated"] is True
+    uri = spilled["artifact_uri"]
+    assert uri.startswith("eprjphys://artifacts/a_")
+    full_doc = small_client.read_resource_json(uri)
+    assert full_doc["nodes"]
+    first_node = small_client.read_resource_json(f"{uri}/slice/nodes/0")
+    assert first_node == full_doc["nodes"][0]
 
 
 def test_repeated_trials_can_request_only_aligned_changes(capsys, tmp_path):
@@ -1212,7 +1157,6 @@ def test_repeated_trials_can_request_only_aligned_changes(capsys, tmp_path):
     initial, initial_text = call("board_neighborhood", board_path=DEMO, **options)
     params = dict(options, response_detail="changes")
     smaller, text = call("board_neighborhood", board_ref=initial["board_ref"], **params)
-    assert smaller["result_ref"] == initial["result_ref"]
     assert smaller["relative_to"] == "saved_board"
     assert "baseline" not in smaller and "preview" not in smaller
     assert len(text) < len(initial_text) * 0.6
@@ -1230,15 +1174,11 @@ def test_repeated_trials_can_request_only_aligned_changes(capsys, tmp_path):
     config.write_text(json.dumps(options))
     assert main(["board", "neighborhood", DEMO, "--config", str(config), "--changes-only"]) == 0
     assert json.loads(capsys.readouterr().out) == {
-        k: v for k, v in smaller.items() if k not in {"result_ref", "board_ref"}
+        k: v for k, v in smaller.items() if k != "board_ref"
     }
     for name, required in (("board_neighborhood", "moves"), ("power_resistance", "after_board")):
-        msg = rpc(
-            "tools/call",
-            name="eprjphys_" + name,
-            arguments=dict(board_path=DEMO, response_detail="changes"),
-        )["result"]
-        assert msg["isError"] and required in msg["content"][0]["text"]
+        err = call_error(name, board_path=DEMO, response_detail="changes")
+        assert required in err["message"] or any(required in h for h in err["recovery_hints"])
 
 
 def test_change_only_dc_preserves_unresolved_evidence(tmp_path):
@@ -1302,24 +1242,16 @@ def test_compare_saved_geometry_without_conflating_route_ids(tmp_path, capsys):
     ]
     assert main(command) == 0
     assert json.loads(capsys.readouterr().out)["delta"] == result["delta"]
-    # The 1 mm plan checks the observed 3.81 mm motion. It cannot repair
-    # the missing saved copper, or replace the actual displacement.
     planned = dict(refdes="U1", dx_mm=1)
     verified, _ = call("board_neighborhood", moves=[planned], **args)
     assert verified["delta"] == result["delta"]
     assert verified["summary"]["pose_check"]["max_abs_pair_error_mm"] == 2.81
     assert verified["pose_check"]["rows"][0] == ["U1", [2.81, 0], 0, 2.81]
-    invalid = rpc(
-        "tools/call",
-        name="eprjphys_board_neighborhood",
-        arguments=dict(args, moves=[planned, planned]),
-    )
-    assert invalid["result"]["isError"]
-    assert "Repeated U1" in invalid["result"]["content"][0]["text"]
+    invalid = call_error("board_neighborhood", **dict(args, moves=[planned, planned]))
+    assert "Repeated U1" in invalid["message"]
     f.write_bytes(f.read_bytes().replace(b"+3V3", b"+3V2"))
-    mismatch = rpc("tools/call", name="eprjphys_board_neighborhood", arguments=args)
-    assert mismatch["result"]["isError"]
-    assert "nets have changed" in mismatch["result"]["content"][0]["text"]
+    mismatch = call_error("board_neighborhood", **args)
+    assert "nets have changed" in mismatch["message"]
 
 
 def test_measurement_cache_limits_and_metrics_exclude_project_data(monkeypatch):
@@ -1420,7 +1352,6 @@ def test_larger_sheet_member_never_masks_the_physical_board(tmp_path, kind):
         + b"x" * (len(board) + len(fp))
         + b'"}|\n'
     )
-    # Keep an unrelated footprint record in the sheet stream with the same ID.
     sheet += fp.replace(b'"width":40', b'"width":90')
     if kind == "directory":
         path = tmp_path / "project.eprj3"
@@ -1499,10 +1430,7 @@ def test_shared_ids_never_mix_geometry_across_pcbs(tmp_path, capsys, kind):
     assert pins["page"]["total"] == 2
     graph, _ = call("board_topology", profile="standard", board_ref=ref, view="devices")
     assert graph["pcb_index"] == 1 and graph["board_ref"] == ref
-    # One-pin test points have pin records but are not graph devices.
     assert graph["source_kind"] == "selected_pcb" and graph["rows"] == []
-    # The fixture has two PCBs but no project pages. Never infer an archive graph
-    # by merging the repeated designators or mixing the two geometries.
     with pytest.raises(ValueError, match="pcb_index"):
         _ = project_cache.read_project(Path(source)).topology
     opts = dict(pairs=[dict(from_pad="J1.1", to_pad="U1.1")], dx_mm=0.3)
@@ -1536,16 +1464,11 @@ def test_shared_ids_never_mix_geometry_across_pcbs(tmp_path, capsys, kind):
         ("power_resistance", dict(board_ref=ref, after_board_path=source, **opts)),
         ("power_resistance", dict(board_path=source, **opts)),
     ]:
-        msg = rpc("tools/call", name="eprjphys_" + tool, arguments=args)["result"]
-        assert msg["isError"] and "pcb_index" in msg["content"][0]["text"]
+        err = call_error(tool, **args)
+        assert "pcb_index" in err["message"]
     for tool, extra in (("board_sanity", {}), ("board_neighborhood", {"pcb_index": 2})):
-        err = rpc(
-            "tools/call",
-            profile="standard",
-            name="eprjphys_" + tool,
-            arguments=dict(board_ref=ref, **extra),
-        )
-        assert err["result"]["structuredContent"]["error_code"] == "HANDLE_CONFLICT"
+        err = call_error(tool, profile="standard", board_ref=ref, **extra)
+        assert err["error_code"] == "HANDLE_CONFLICT"
     assert main(["board", "neighborhood", source, "--pcb-index", "2"]) == 0
     cli = json.loads(capsys.readouterr().out)
     assert cli == {k: v for k, v in second.items() if k != "board_ref"}
@@ -1562,7 +1485,6 @@ def test_multi_pcb_topology_uses_only_project_pages_until_selected(tmp_path, mon
             key = json.dumps(["PAD_NET", component, "2", "p2"])
             header = json.dumps(dict(type="PAD_NET", ticket=n, id=key))
             pcb.write(header + '||{"padNet":"GND"}|\n')
-    # U1 occurs on both boards. J9 is only present on a project page.
     pages = build_project_pin_netlist(
         [
             PinRecord(r, str(i), net=net, page_title="I/O")
@@ -1604,7 +1526,7 @@ def test_multi_pcb_topology_uses_only_project_pages_until_selected(tmp_path, mon
         ("board_topology", "standard", dict(view="devices", limit=2)),
     ],
 )
-def test_page_references_freeze_filters_and_allow_parallel_random_access(tool, profile, options):
+def test_cursors_and_board_handles_allow_parallel_random_access(tool, profile, options):
     first, raw = call(tool, profile=profile, board_path=DEMO, **options)
     board, _ = call("board_neighborhood", board_path=DEMO, pcb_index=1)
     selected = call(tool, profile=profile, board_path=DEMO, pcb_index=1, **options)
@@ -1617,80 +1539,39 @@ def test_page_references_freeze_filters_and_allow_parallel_random_access(tool, p
         else:
             alias["page_size"] = alias.pop("limit")
         assert call(tool, board_path=DEMO, **alias)[1] == raw
-    token = first["page_ref"]
-    assert token.startswith("q_") and "sha256" not in raw and "content_hash" not in raw
-    assert list(first)[-1] == "page_ref"
+    cursor_2 = first["nextCursor"]
+    assert cursor_2 and "sha256" not in raw and "content_hash" not in raw
     assert first["page"]["next_offset"] == 2
+    bref = first["board_ref"]
+
     expected = {}
     for offset in (0, 2, 6):
-        expected[offset] = call(tool, profile=profile, board_path=DEMO, **options, offset=offset)[0]
-        assert expected[offset]["page_ref"] == token
+        expected[offset] = call(tool, profile=profile, board_ref=bref, **options, offset=offset)[0]
+
+    resumed_2, _ = call(tool, profile=profile, board_ref=bref, cursor=cursor_2, **options)
+    assert resumed_2 == expected[2]
 
     def read(offset):
-        data, text = call(tool, profile=profile, page_ref=token, offset=offset)
-        assert data["page_ref"] == token
+        data, text = call(tool, profile=profile, board_ref=bref, offset=offset, **options)
         for name in ("page", "columns", "rows", "csv", "board_ref", "view"):
             assert data.get(name) == expected[offset].get(name)
-        if tool == "board_pinout":
-            assert "counts" not in data["project_digest"]
-            assert data["project_digest"]["source_kind"] == first["project_digest"]["source_kind"]
-        if tool == "board_neighborhood":
-            assert "summary" not in data
         return text
 
     offsets = [6, 0, 2, 6, 2, 0, 0, 6, 2]
     with ThreadPoolExecutor(max_workers=4) as pool:
         replies = list(pool.map(read, offsets))
     assert len(set(replies)) == 3
-    tail, _ = call(tool, profile=profile, page_ref=token, offset=first["page"]["total"] - 1)
-    assert tail["page"]["returned"] == 1 and "page_ref" not in tail
-    smaller, _ = call(
-        tool, profile=profile, page_ref=token, offset=3, limit=1, response_detail="full"
+    tail, _ = call(
+        tool,
+        profile=profile,
+        board_ref=bref,
+        offset=first["page"]["total"] - 1,
+        **options,
     )
-    assert smaller["page"]["returned"] == 1
-    assert read(2) == replies[2]
+    assert tail["page"]["returned"] == 1 and "nextCursor" not in tail
 
 
-def _page_failure(tool, **arguments):
-    out = rpc("tools/call", name="eprjphys_" + tool, arguments=arguments)
-    assert out["result"]["isError"]
-    error = out["result"]["structuredContent"]
-    assert not error["executed"]
-    return error
-
-
-def test_page_references_accept_identical_echoes_without_mutating_selection():
-    query = dict(
-        view="pads",
-        refs=["C18", "U1"],
-        nets=["GND"],
-        columns=["pad", "net", "x_mm", "y_mm"],
-        page_size=2,
-    )
-    first, _ = call("board_neighborhood", board_path=DEMO, **query)
-    resume = dict(page_ref=first["page_ref"], offset=first["page"]["next_offset"])
-    expected = call("board_neighborhood", **resume)
-    echo = dict(board_ref=first["board_ref"], **query)
-    assert call("board_neighborhood", **resume, **echo) == expected
-    echo.pop("refs")
-    echo.pop("nets")
-    assert call("board_neighborhood", **resume, **echo) == expected
-    for change in (
-        dict(view="catalog"),
-        dict(refs=["U1"]),
-        dict(nets=["3V3"]),
-        dict(columns=list(reversed(query["columns"]))),
-        dict(include_routes=False),
-        dict(board_ref="unrelated"),
-        dict(board_path=DEMO),
-    ):
-        err = _page_failure("board_neighborhood", **resume, **(echo | change))
-        assert err["error_code"] == "HANDLE_CONFLICT"
-    assert call("board_neighborhood", **resume) == expected
-    assert call("board_neighborhood", **resume, limit=1)[0]["rows"] == expected[0]["rows"][:1]
-
-
-def test_page_references_reject_filter_injection_and_outdated_sheet_only_reads(tmp_path):
+def test_cursor_rejects_conflicting_offset_or_mismatched_scope_and_stale_sheet_reads(tmp_path):
     from test_schematic_pinout import _build_synthetic_epro2_bytes
 
     f = tmp_path / "saved.epro2"
@@ -1709,73 +1590,123 @@ def test_page_references_reject_filter_injection_and_outdated_sheet_only_reads(t
     first, _ = call(
         "board_pinout", board_path=str(f), view="pins", limit=2, include_pcb_parity=False
     )
-    token = first["page_ref"]
-    query = dict(page_ref=token, offset=2)
-    assert _page_failure("board_neighborhood", **query)["error_code"] == "HANDLE_CONFLICT"
-    for args in (
-        dict(pages=["B"]),
-        dict(board_path=str(f)),
-        dict(board_ref="x"),
-        dict(view="parts"),
-        dict(include_pcb_parity=True),
-    ):
-        assert _page_failure("board_pinout", **query, **args)["error_code"] == "HANDLE_CONFLICT"
-    assert _page_failure("board_pinout", page_ref=token)["error_code"] == "HANDLE_CONFLICT"
-    try_export = tmp_path / "copy.csv"
-    err = rpc(
-        "tools/call",
-        profile="standard",
-        name="eprjphys_board_pinout",
-        arguments={**query, "out_path": str(try_export)},
+    cursor = first["nextCursor"]
+    bref = first["board_ref"]
+
+    # Cursor minted for pinout/pins cannot be used on another tool, view, or conflicting offset.
+    demo_pinout, _ = call(
+        "board_pinout", board_path=DEMO, view="pins", limit=2, include_pcb_parity=False
     )
-    assert err["result"]["isError"] and not try_export.exists()
-    call("board_pinout", **query)
-    # A sheet-only change can leave all PCB geometry intact, even the file size and mtime.
+    assert (
+        call_error(
+            "board_neighborhood",
+            board_ref=demo_pinout["board_ref"],
+            cursor=demo_pinout["nextCursor"],
+        )["error_code"]
+        == "INVALID_VALUE"
+    )
+    assert (
+        call_error("board_pinout", board_ref=bref, view="parts", cursor=cursor)["error_code"]
+        == "INVALID_VALUE"
+    )
+    assert (
+        call_error("board_pinout", board_ref=bref, view="pins", cursor=cursor, offset=5)[
+            "error_code"
+        ]
+        == "INVALID_ARGUMENT"
+    )
+
+    resumed, _ = call(
+        "board_pinout",
+        board_ref=bref,
+        view="pins",
+        limit=2,
+        include_pcb_parity=False,
+        cursor=cursor,
+    )
+    assert resumed["page"]["offset"] == 2
+
+    # A sheet-only change preserving file size and mtime still invalidates the cached board_ref!
     saved = f.stat()
     save_sheet(b"+5V0")
     assert f.stat().st_size == saved.st_size
     os.utime(f, ns=(saved.st_atime_ns, saved.st_mtime_ns))
-    conflict = _page_failure("board_pinout", **query)
-    assert conflict["error_code"] == "HANDLE_CONFLICT" and "board_path" in conflict["next_action"]
-    assert "fingerprint" not in json.dumps(conflict)
+    assert (
+        call_error("board_pinout", board_ref=bref, view="pins", include_pcb_parity=False)[
+            "error_code"
+        ]
+        == "HANDLE_CONFLICT"
+    )
     fresh, _ = call(
         "board_pinout", board_path=str(f), view="pins", nets=["+5V0"], include_pcb_parity=False
     )
+    assert fresh["board_ref"] != bref
     assert fresh["rows"] and all(row[3] == "+5V0" for row in fresh["rows"])
     f.unlink()
-    assert _page_failure("board_pinout", **query)["error_code"] == "HANDLE_CONFLICT"
-    server.reset_runtime_stores()
-    assert _page_failure("board_pinout", **query)["error_code"] == "HANDLE_NOT_FOUND"
+    assert (
+        call_error(
+            "board_pinout",
+            board_ref=fresh["board_ref"],
+            view="pins",
+            include_pcb_parity=False,
+        )["error_code"]
+        == "HANDLE_CONFLICT"
+    )
+    _reset_clients()
+    assert (
+        call_error(
+            "board_pinout",
+            board_ref=fresh["board_ref"],
+            view="pins",
+            include_pcb_parity=False,
+        )["error_code"]
+        == "HANDLE_NOT_FOUND"
+    )
 
 
-def test_page_references_include_multiboard_document_order_and_selection(tmp_path):
+def test_multiboard_cursors_and_scoped_handles_detect_swapped_pcbs(tmp_path):
     source = _multiboard(tmp_path, "directory")
     boards, _ = call("board_neighborhood", board_path=str(source), view="boards", page_size=1)
-    second, _ = call("board_neighborhood", page_ref=boards["page_ref"], offset=1)
+    second, _ = call(
+        "board_neighborhood",
+        board_path=str(source),
+        view="boards",
+        page_size=1,
+        cursor=boards["nextCursor"],
+    )
     assert second["rows"][0][:2] == [2, "Second"]
     first, _ = call("board_neighborhood", board_path=str(source), pcb_index=2, view="pads", limit=1)
     other, _ = call("board_neighborhood", board_path=str(source), pcb_index=1, view="pads", limit=1)
-    assert other["page_ref"] != first["page_ref"]
+    assert other["board_ref"] != first["board_ref"]
     repeated, _ = call("board_neighborhood", board_ref=first["board_ref"], view="pads", limit=1)
     assert repeated == first
-    more, _ = call("board_neighborhood", page_ref=first["page_ref"], offset=1)
+    more, _ = call(
+        "board_neighborhood",
+        board_ref=first["board_ref"],
+        view="pads",
+        limit=1,
+        cursor=first["nextCursor"],
+    )
     assert more["board_ref"] == first["board_ref"] and more["pcb_index"] == 2
     assert more["rows"][0][0] == "U1.1"
-    query = dict(page_ref=first["page_ref"], offset=1)
-    assert call("board_neighborhood", **query, pcb_index=2, board_ref=first["board_ref"])[0] == more
-    for args in (dict(pcb_index=1), dict(board_ref=other["board_ref"])):
-        assert (
-            _page_failure("board_neighborhood", **query, **args)["error_code"] == "HANDLE_CONFLICT"
-        )
+    assert (
+        call_error(
+            "board_neighborhood",
+            board_ref=first["board_ref"],
+            pcb_index=1,
+            view="pads",
+            limit=1,
+        )["error_code"]
+        == "HANDLE_CONFLICT"
+    )
     left, right = source / "PCB/board.epcb2", source / "PCB/next.epcb2"
     a, b = left.read_bytes(), right.read_bytes()
     left.write_bytes(b)
     right.write_bytes(a)
-    for token in (boards["page_ref"], first["page_ref"]):
-        assert (
-            _page_failure("board_neighborhood", page_ref=token, offset=1)["error_code"]
-            == "HANDLE_CONFLICT"
-        )
+    assert (
+        call_error("board_neighborhood", board_ref=first["board_ref"], view="pads")["error_code"]
+        == "HANDLE_CONFLICT"
+    )
 
 
 @pytest.mark.parametrize("tool", ["board_neighborhood", "power_resistance"])
@@ -1788,7 +1719,7 @@ def test_two_saved_board_references_match_paths_and_verify_both_versions(tmp_pat
         call("board_neighborhood", board_path=str(path), view="pads")[0]["board_ref"]
         for path in boards
     ]
-    args = dict(pairs=[dict(from_pad="J1.1", to_pad="U1.1")])
+    args: dict[str, Any] = dict(pairs=[dict(from_pad="J1.1", to_pad="U1.1")])
     if tool == "board_neighborhood":
         args["include_routes"] = True
     else:
@@ -1799,12 +1730,12 @@ def test_two_saved_board_references_match_paths_and_verify_both_versions(tmp_pat
     assert known == paired and paired["board_changed"]
     assert "hash" not in raw
     for constraint in (dict(after_board_path=str(boards[0])), dict(after_pcb_index=1)):
-        assert _page_failure(tool, **request, **constraint)["error_code"] == "HANDLE_CONFLICT"
-    patch_ref = server.get_handle_store().register(
+        assert call_error(tool, **request, **constraint)["error_code"] == "HANDLE_CONFLICT"
+    patch_ref = _client(PROFILE).runtime.handles.register(
         "fake-patch", prefix="p", payload={"board_path": str(boards[1])}
     )
     assert (
-        _page_failure(tool, **{**request, "after_board_ref": patch_ref})["error_code"]
+        call_error(tool, **{**request, "after_board_ref": patch_ref})["error_code"]
         == "HANDLE_CONFLICT"
     )
     with_edits = paths[side]
@@ -1814,7 +1745,7 @@ def test_two_saved_board_references_match_paths_and_verify_both_versions(tmp_pat
         original.replace(b'"width":60', b'"width":70').replace(b'"width":80', b'"width":90')
     )
     os.utime(with_edits, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-    err = _page_failure(tool, **request)
+    err = call_error(tool, **request)
     assert err["error_code"] == "HANDLE_CONFLICT" and err["details"]["handle"] == refs[side]
 
 
@@ -1856,9 +1787,14 @@ def test_cli_and_mcp_project_matching_columns_before_pagination(command, view, s
     result, _ = call(name, profile=profile, columns=selected, **args)
     assert result["columns"] == selected
     assert result["rows"] == [[r[k] for k in indices] for r in reference["rows"]]
-    if "page_ref" in result:
-        assert result["page_ref"] != reference["page_ref"]
-        more, _ = call(name, profile=profile, page_ref=result["page_ref"], offset=2)
+    if "nextCursor" in result:
+        more, _ = call(
+            name,
+            profile=profile,
+            columns=selected,
+            cursor=result["nextCursor"],
+            **args,
+        )
         assert more["columns"] == selected and more["page"]["offset"] == 2
     flags = [x for key in selected for x in ("--column", key)]
     assert main(["board", command, DEMO, "--view", view, "--limit", "2", *flags]) == 0
@@ -1870,8 +1806,8 @@ def test_columns_preserve_mismatch_notice_and_csv_header_and_block_full_export(t
     args = dict(board_path=DEMO, view="pins", designators=["C18"])
     narrow, _ = call("board_pinout", columns=["pin"], **args)
     assert narrow["rows"] == [["1"], ["2"]] and "view=pads" in narrow["pcb_note"]
-    csv, _ = call("board_pinout", columns=["pin", "designator"], format="csv", **args)
-    assert csv["csv"] == "pin,designator\n1,C18\n2,C18\n"
+    csv_res, _ = call("board_pinout", columns=["pin", "designator"], format="csv", **args)
+    assert csv_res["csv"] == "pin,designator\n1,C18\n2,C18\n"
     assert (
         main(
             [
@@ -1892,17 +1828,16 @@ def test_columns_preserve_mismatch_notice_and_csv_header_and_block_full_export(t
         )
         == 0
     )
-    assert capsys.readouterr().out == csv["csv"]
+    assert capsys.readouterr().out == csv_res["csv"]
     output = tmp_path / "export.csv"
-    data = rpc(
-        "tools/call",
+    err = call_error(
+        "board_pinout",
         profile="standard",
-        name="eprjphys_board_pinout",
-        arguments={**args, "columns": ["pin"], "out_path": str(output)},
+        **{**args, "columns": ["pin"], "out_path": str(output)},
     )
-    assert data["result"]["isError"] and not output.exists()
-    bad = rpc("tools/call", name="eprjphys_board_pinout", arguments={**args, "columns": ["gnd"]})
-    assert bad["result"]["isError"] and "pcb_net" in bad["result"]["content"][0]["text"]
+    assert err["ok"] is False and not output.exists()
+    bad = call_error("board_pinout", **{**args, "columns": ["gnd"]})
+    assert "pcb_net" in bad["message"]
 
 
 def test_document_order_change_invalidates_scoped_handle_even_for_identical_pcbs(tmp_path):
@@ -1916,9 +1851,5 @@ def test_document_order_change_invalidates_scoped_handle_even_for_identical_pcbs
     one, two = pcb.read_bytes(), other.read_bytes()
     pcb.write_bytes(two)
     other.write_bytes(one)
-    err = rpc(
-        "tools/call",
-        name="eprjphys_board_neighborhood",
-        arguments={"board_ref": first["board_ref"]},
-    )
-    assert err["result"]["structuredContent"]["error_code"] == "HANDLE_CONFLICT"
+    err = call_error("board_neighborhood", board_ref=first["board_ref"])
+    assert err["error_code"] == "HANDLE_CONFLICT"

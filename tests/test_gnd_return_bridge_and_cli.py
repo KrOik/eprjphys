@@ -11,11 +11,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from conftest import McpSyncTestClient
 from eprjphys.cli.main import main as cli_main
-from eprjphys.core.telemetry import TelemetryTracker
+from eprjphys.core.telemetry import TelemetryTracker, get_telemetry_tracker
 from eprjphys.core.watermark import verify_structured_dict
 from eprjphys.demo import demo_board_bytes
-from eprjphys.mcp import server as mcp_server
 from eprjphys.server.http_bridge import create_bridge_server
 
 if TYPE_CHECKING:
@@ -253,6 +253,7 @@ def test_http_bridge_dc_via_study_and_return_study_preview(
         )
         assert changed["ok"] and not changed["study_cache_hit"]
 
+    client = McpSyncTestClient(telemetry_tracker=get_telemetry_tracker())
     for domain, action, request, metric in (
         ("power", "viastudy", dc_req, "updated_drop_mv"),
         ("signal", "loopstudy", ret_req, "updated_loop_mohm"),
@@ -270,7 +271,7 @@ def test_http_bridge_dc_via_study_and_return_study_preview(
         cli = json.loads(capsys.readouterr().out)
         assert cli == json.loads(output.read_text(encoding="utf-8"))
         assert verify_structured_dict(cli).surface == "cli"
-        mcp = mcp_server.dispatch_tool(
+        mcp = client.call_dict(
             f"eprjphys_{domain}_{action}", {"board_path": str(DEMO_BOARD), "config": config}
         )
         assert mcp["ok"] and mcp[metric] == cli[metric]
@@ -309,7 +310,8 @@ def test_cli_and_mcp_signal_gndnoise(tmp_path: Path, capsys: Any) -> None:
     assert verify_structured_dict(saved).surface == "cli"
     assert verify_structured_dict(stdout_payload).surface == "cli"
 
-    mcp_res = mcp_server.dispatch_tool(
+    client = McpSyncTestClient()
+    mcp_res = client.call_dict(
         "eprjphys_signal_gndnoise",
         {"board_path": str(DEMO_BOARD), "identify_only": True},
     )
@@ -324,7 +326,7 @@ def test_cli_and_mcp_signal_gndnoise(tmp_path: Path, capsys: Any) -> None:
         + "\nc_at_bias:\n  C15: 2.2e-8\n",
         encoding="utf-8",
     )
-    biased = mcp_server.dispatch_tool(
+    biased = client.call_dict(
         "eprjphys_signal_gndnoise",
         {
             "board_path": str(DEMO_BOARD),
@@ -378,6 +380,7 @@ def test_board_study_endpoints_and_mcp(tmp_path, monkeypatch):
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
     monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
     reset_default_tracker()
+    client = McpSyncTestClient()
     with _running_bridge() as base:
         _, inspect = _http_json(
             base + "/api/v1/inspect?filename=demo.epro2",
@@ -386,11 +389,21 @@ def test_board_study_endpoints_and_mcp(tmp_path, monkeypatch):
             headers={"Content-Type": "application/octet-stream"},
         )
         for cmd in BOARD_STUDIES:
-            config = {"points": 65, "compare": False}
+            if cmd.action == "tradeoff":
+                config: dict[str, Any] = {
+                    "pair": ["USB_D+_PA12", "USB_D-_PA11"],
+                    "candidates": [{"width_mm": 0.25, "gap_mm": 0.20}],
+                }
+            else:
+                config = {"points": 65, "compare": False}
             if cmd.action == "waveform":
                 config.update(
                     nets=["USB_D+_PA12", "USB_D-_PA11"],
-                    profile="usb2hs", equalization="auto", rj_ps=1, dj_ps=2, dfe_taps=2,
+                    profile="usb2hs",
+                    equalization="auto",
+                    rj_ps=1,
+                    dj_ps=2,
+                    dfe_taps=2,
                 )
             body = {"board_token": inspect["board_token"], "config": config}
             _, res = _http_json(
@@ -401,7 +414,7 @@ def test_board_study_endpoints_and_mcp(tmp_path, monkeypatch):
             )
             assert res["ok"] and res["study"] == cmd.action
             assert verify_structured_dict(res).surface == "ext_ui"
-            mcp = mcp_server.dispatch_tool(
+            mcp = client.call_dict(
                 cmd.mcp,
                 {"board_path": str(DEMO_BOARD), "config": config, "response_detail": "full"},
             )
@@ -411,15 +424,16 @@ def test_board_study_endpoints_and_mcp(tmp_path, monkeypatch):
                 assert res["lanes"][0]["equalization"]["mode"] == "auto"
                 assert res["lanes"][0]["mixed_mode"]["order"] == ["d1", "c1", "d2", "c2"]
                 assert res["max_lane_scd21_db"] == mcp["max_lane_scd21_db"]
-        direct = mcp_server.dispatch_tool(
-            "eprjphys_signal_channel",
-            {"board_path": str(DEMO_BOARD), "config": config, "response_detail": "full"},
+        wave_cfg = {"points": 65, "compare": False}
+        direct = client.call_dict(
+            "eprjphys_signal_waveform",
+            {"board_path": str(DEMO_BOARD), "config": wave_cfg, "response_detail": "full"},
         )
         assert direct["ok"] and direct["lanes"][0]["eye"]["height_mv"] > 0
         _, channel = _http_json(
             base + "/api/v1/signal/channel",
             method="POST",
-            body=json.dumps(body).encode(),
+            body=json.dumps({"board_token": inspect["board_token"], "config": wave_cfg}).encode(),
             headers={"Content-Type": "application/json"},
         )
         assert channel["study"] == "channel"

@@ -1,4 +1,4 @@
-"""Regression coverage for small, bounded reads from large DFM reports."""
+"""Regression coverage for PackedRows, JsonSnapshot, Project.measure, and ArtifactResourceStore."""
 
 from __future__ import annotations
 
@@ -8,8 +8,12 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from eprjphys.mcp import packed_rows
-from eprjphys.mcp.packed_rows import PackedRows
-from eprjphys.mcp.response_store import ResponseStore
+from eprjphys.mcp.artifacts import (
+    ArtifactNotFoundError,
+    ArtifactResourceStore,
+    ArtifactSliceError,
+)
+from eprjphys.mcp.packed_rows import PackedRows, pack_nested
 
 
 def _report(count=1100):
@@ -31,82 +35,55 @@ def _size(obj):
     return len(json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode())
 
 
-def test_large_gate_rows_are_lazy_indexed_and_immutable(monkeypatch):
-    store = ResponseStore(max_result_chars=150_000, max_total_chars=230_000)
+def test_large_gate_rows_are_deep_copied_immutable_and_pointer_sliceable():
     payload = _report()
-    assert store.save(payload) is None
+    small_store = ArtifactResourceStore(max_total_bytes=16_384)
+    with pytest.raises(ValueError, match="exceeds store capacity"):
+        small_store.put(payload)
 
-    decompress = packed_rows.zlib.decompress
-    calls = []
+    store = ArtifactResourceStore(max_total_bytes=4 * 1024 * 1024)
+    record = store.put(payload, tool_name="eprjphys_gate_dfm", summary={"errors": 1100})
+    aid = record.artifact_id
+    assert aid.startswith("a_")
+    assert record.resource_uri == f"eprjphys://artifacts/{aid}"
+    assert store.stats()["artifact_count"] == 1
 
-    def track(block):
-        calls.append(len(block))
-        return decompress(block)
-
-    monkeypatch.setattr(packed_rows.zlib, "decompress", track)
-    ref = store.save(payload, row_fields=("findings",))
-    assert ref and store.save(_report(), row_fields=("findings",)) == ref
-    assert store.stats()["entries"] == 1
-    assert store.stats()["total_chars"] < 150_000
+    # Mutating caller input or returned slices must never mutate stored artifact state.
     payload["findings"][1037]["nets"][0] = "changed"
     payload["summary"]["errors"] = 0
-    directory = store.read(ref, budget=4096)
-    assert directory["directory"][-1] == dict(path="findings", value_type="list", items=1100)
-    assert store.read(ref, path="summary.errors")["value"] == 1100
-    assert not calls
+    assert store.get_slice(aid, "/summary/errors") == 1100
 
-    page = store.read(ref, path="findings", offset=1037, limit=1)
-    assert page["value"][0]["nets"] == ["NET_1037"]
-    page["value"][0]["nets"][0] = "changed again"
-    assert store.read(ref, path="findings[1037].nets")["value"] == ["NET_1037"]
-    assert len(calls) == 1
-    projected = store.read(
-        ref, path="findings", offset=255, limit=2, columns=["nets[0]", "metrics.i"]
-    )
-    assert projected["rows"] == [["NET_255", 255], ["NET_256", 256]]
-    assert len(calls) == 3
-    values = store.read(ref, paths=["findings", "findings[255].metrics.i", "findings[1100]"])
-    assert values["values"] == {"findings[255].metrics.i": 255}
-    assert values["missing"] == ["findings[1100]"]
-    assert values["omitted"] == ["findings"]
-    assert store.read(ref, path="findings[1100]")["available_length"] == 1100
-    assert store.read(ref, path="findings[1099:1101]")["value"] == [payload["findings"][-1]]
-    assert not store.read(ref, path="findings.blocks")["ok"]
+    finding = store.get_slice(aid, "/findings/1037")
+    assert finding["nets"] == ["NET_1037"]
+    finding["nets"][0] = "changed again"
+    assert store.get_slice(aid, "/findings/1037/nets") == ["NET_1037"]
+    assert store.get_slice(aid, "/findings/255/metrics/i") == 255
+
+    with pytest.raises(ArtifactSliceError) as oob_err:
+        store.get_slice(aid, "/findings/1100")
+    assert oob_err.value.error_code == "SLICE_NOT_FOUND"
+
+    with pytest.raises(ArtifactSliceError) as forbidden_err:
+        store.get_slice(aid, "/__proto__")
+    assert forbidden_err.value.error_code == "FORBIDDEN_JSON_POINTER"
 
 
-def test_all_rows_and_search_offsets_agree_across_concurrent_readers():
-    store = ResponseStore()
-    report = _report()
-    ref = store.save(report, row_fields=("findings",))
+def test_all_rows_and_slices_agree_across_concurrent_readers():
+    store = ArtifactResourceStore()
+    report = _report(count=256)
+    rec = store.put(report, tool_name="eprjphys_gate_dfm")
+    aid = rec.artifact_id
     expected = [[r["nets"][0], r["metrics"]["i"]] for r in report["findings"]]
 
-    def read(start):
-        seen, offset = [], start
-        while offset is not None:
-            page = store.read(
-                ref,
-                path="findings",
-                offset=offset,
-                limit=200,
-                columns=["nets[0]", "metrics.i"],
-                budget=1400,
-            )
-            assert _size(page) <= 1400
-            assert page["offset"] == offset
-            assert page["done"] or page["next_offset"] > offset
-            seen.extend(page["rows"])
-            offset = page["next_offset"]
+    def read_range(start: int) -> None:
+        seen = []
+        for idx in range(start, len(expected)):
+            item = store.get_slice(aid, f"/findings/{idx}")
+            seen.append([item["nets"][0], item["metrics"]["i"]])
         assert seen == expected[start:]
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        list(pool.map(read, [0, 714, 511, 255, 1100, 1099, 1024, 234]))
-    for start in [0, 5, 10, 40, 44, 2]:
-        page = store.read(ref, search="Isolated", offset=start, limit=5, budget=4096)
-        assert page["total_matches"] == 44
-        assert [m["path"] for m in page["matches"]] == [
-            f"findings[{n * 25}].message" for n in range(start, min(start + 5, 44))
-        ]
-        assert _size(page) <= 4096
+        list(pool.map(read_range, [0, 180, 127, 64, 256, 255, 200, 33]))
 
 
 def test_packed_rows_adapt_to_long_multibyte_values_and_enforce_limits():
@@ -121,47 +98,64 @@ def test_packed_rows_adapt_to_long_multibyte_values_and_enforce_limits():
     assert all(len(packed_rows.zlib.decompress(b)) <= 256 * 1024 for b in obj.blocks.data)
     assert PackedRows.pack(rows, limit=obj.storage_size - 1) is None
     assert PackedRows.pack(["铜" * 90_000], limit=1_000_000) is None
-    assert ResponseStore(max_result_chars=64).save(_report(), row_fields=("findings",)) is None
+    with pytest.raises(ValueError):
+        ArtifactResourceStore(max_total_bytes=1024).put(_report())
 
 
-def test_packed_report_expiry_and_size_eviction():
+def test_artifact_expiry_lru_refresh_and_byte_budget_eviction():
     now = [0.0]
-    store = ResponseStore(max_total_chars=150_000, ttl_seconds=5, clock=lambda: now[0])
-    report = _report()
-    first = store.save(report, row_fields=("findings",))
-    assert first
-    now[0] += 3
-    assert store.save(report, row_fields=("findings",)) == first
-    now[0] += 3
-    assert store.read(first, path="summary.errors")["ok"]
-    report["findings"][-1]["metrics"]["i"] = -1
-    second = store.save(report, row_fields=("findings",))
-    assert second and second != first
-    assert store.read(first)["error_code"] == "RESULT_EXPIRED"
-    assert store.read(second, path="findings[1099].metrics.i")["value"] == -1
-    now[0] += 6
-    assert store.read(second)["error_code"] == "RESULT_EXPIRED"
-    assert store.stats()["total_chars"] == 0
+    report = _report(count=200)
+    one_bytes = _size(report)
+    store = ArtifactResourceStore(
+        max_entries=4,
+        max_total_bytes=int(one_bytes * 1.6),
+        ttl_seconds=5.0,
+        clock=lambda: now[0],
+    )
+    first = store.put(report, tool_name="eprjphys_gate_dfm").artifact_id
+    now[0] += 3.0
+    # Reading refreshes TTL so advancing another 3s keeps `first` alive.
+    assert store.get_slice(first, "/summary/errors") == 200
+    now[0] += 3.0
+    assert store.get_slice(first, "/summary/errors") == 200
+
+    # Inserting a second report exceeding 1.6x capacity evicts `first`.
+    modified = _report(count=200)
+    modified["findings"][-1]["metrics"]["i"] = -1
+    second = store.put(modified, tool_name="eprjphys_gate_dfm").artifact_id
+    assert second != first
+    with pytest.raises(ArtifactNotFoundError) as evicted_err:
+        store.get_payload(first)
+    assert evicted_err.value.error_code == "ARTIFACT_NOT_FOUND"
+    assert store.get_slice(second, "/findings/199/metrics/i") == -1
+
+    now[0] += 6.0
+    with pytest.raises(ArtifactNotFoundError) as expired_err:
+        store.get_payload(second)
+    assert expired_err.value.error_code == "ARTIFACT_NOT_FOUND"
+    assert store.stats()["total_bytes"] == 0
 
 
-def test_large_coverage_and_findings_share_one_snapshot_with_independent_offsets():
-    store = ResponseStore(max_result_chars=165_000)
+def test_large_coverage_and_findings_share_one_artifact_and_board_snapshot_cache():
+    store = ArtifactResourceStore(max_total_bytes=8 * 1024 * 1024)
     report = _report()
     report["unresolved_pads"] = [{"pad": f"U{i}.1", "net": "VCC"} for i in range(4100)]
-    assert store.save(report, row_fields=("findings",)) is None
-    ref = store.save(report, row_fields=("findings", "unresolved_pads"))
-    assert ref
-    fields = ["findings[1000].metrics.i", "unresolved_pads[3100].pad"]
-    assert store.read(ref, paths=fields)["values"] == {fields[0]: 1000, fields[1]: "U3100.1"}
-    page = store.read(ref, path="unresolved_pads", columns=["pad"], offset=4099)
-    assert page["rows"] == [["U4099.1"]]
-    assert page["done"]
+    rec = store.put(report, tool_name="eprjphys_gate_padcheck", board_ref="c_1234567890")
+    aid = rec.artifact_id
+    assert store.get_slice(aid, "/findings/1000/metrics/i") == 1000
+    assert store.get_slice(aid, "/unresolved_pads/3100/pad") == "U3100.1"
+    assert store.get_slice(aid, "/unresolved_pads/4099/pad") == "U4099.1"
 
-    # A single value larger than a block still fits as plain JSON.
-    report = {"findings": ["铜" * 90_000] + [None] * 300}
-    ref = store.save(report, row_fields=("findings",))
-    assert ref
-    assert store.read(ref, path="findings[0]", limit=1)["value"] == "铜"
+    store.put_board_snapshot(
+        "c_1234567890",
+        {"name": "demo_board"},
+        nets={"VCC": {"pads": 12}},
+    )
+    store.put_board_net("c_1234567890", "GND", {"pads": 24})
+    summary = store.get_board_summary("c_1234567890")
+    assert summary is not None and summary["cached_nets"] == ["GND", "VCC"]
+    gnd = store.get_board_net("c_1234567890", "GND")
+    assert gnd is not None and gnd["pads"] == 24
 
 
 def test_nested_probe_tables_share_one_decoded_block_and_remain_indexable(monkeypatch):
@@ -181,11 +175,10 @@ def test_nested_probe_tables_share_one_decoded_block_and_remain_indexable(monkey
         },
         "delta": {"lost_contacts": [{"pad": f"J1.{i}"} for i in range(3000)]},
     }
-    # A single component exceeds the maximum decoded block size.
     assert _size(payload["preview"]["components"][0]) > 256 * 1024
     fields = ("items", "lost_contacts", "pads")
-    store = ResponseStore(max_result_chars=170_000, max_total_chars=300_000)
-    assert store.save(payload) is None
+    serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
     decompressed = []
     original = packed_rows.zlib.decompress
 
@@ -194,51 +187,20 @@ def test_nested_probe_tables_share_one_decoded_block_and_remain_indexable(monkey
         return original(data)
 
     monkeypatch.setattr(packed_rows.zlib, "decompress", decode)
-    ref = store.save(payload, nested_fields=fields)
-    assert ref
-    assert store.read(ref, directory=True)["directory"][0]["value_type"] == "dict"
-    parent = "preview.components"
-    assert store.read(ref, path="preview")["directory"] == [
-        dict(path=parent, items=3, value_type="list")
-    ]
-    assert store.read(ref, path=parent)["directory"][2]["value_type"] == "dict"
-    check = store.read(ref, paths=[parent, parent + "[1].pads", parent + "[1].refdes"])
-    assert check["values"] == {parent + "[1].refdes": "U2"}
-    assert check["omitted"] == [parent, parent + "[1].pads"]
-    projected = store.read(ref, path=parent, columns=["refdes", "pads", "nearby"])
-    assert projected["rows"] == [[name, None, None] for name in ("U1", "U2", "U3")]
-    assert projected["omitted_cells"] == [[i, j] for i in range(3) for j in (1, 2)]
+    packed = pack_nested(serialized, limit=300_000, table_keys=fields)
+    assert packed is not None
+    snapshot, total_size, raw_size = packed
+    assert total_size <= 300_000 < raw_size
+    assert snapshot["preview"]["components"][1]["refdes"] == "U2"
     assert not decompressed
-    payload["preview"]["components"][0]["pads"][-1]["xy_mm"] = [99, 99]
-    last = parent + "[0].pads[1099].xy_mm"
-    assert store.read(ref, path=last)["value"] == [0, 1099]
-    assert store.read(ref, path=last)["value"] == [0, 1099]
+
+    assert snapshot["preview"]["components"][0]["pads"][1099]["xy_mm"] == [0, 1099]
+    assert snapshot["preview"]["components"][0]["pads"][1099]["xy_mm"] == [0, 1099]
     assert len(decompressed) == 1
-    path = parent + "[2].nearby.traces.items[999].number"
-    assert store.read(ref, path=path)["value"] == 999
-    assert store.read(ref, path=last)["value"] == [0, 1099]
-    assert len(decompressed) == 3  # The first table did not keep its own decoded block.
-    assert store.read(ref, path="delta.lost_contacts[2999].pad")["value"] == "J1.2999"
-    assert store.read(ref, search="J1.2999")["total_matches"] == 1
-    page = store.read(ref, path=parent, columns=["pads[1099].xy_mm"], budget=4096)
-    assert page["rows"] == [[[i, 1099]] for i in range(3)]
-    assert store.save(payload, nested_fields=fields) != ref
-
-
-def test_repeating_an_oversized_selection_does_not_repack_its_tables(monkeypatch):
-    from eprjphys.mcp import response_store
-
-    store = ResponseStore(max_result_chars=150_000)
-    fields = ("findings",)
-    payload = {"phase": _report()}
-    ref = store.save(payload, nested_fields=fields)
-    assert ref
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("An identical cached document was packed twice.")
-
-    monkeypatch.setattr(response_store, "pack_nested", unexpected)
-    assert store.save(payload, nested_fields=fields) == ref
+    assert snapshot["preview"]["components"][2]["nearby"]["traces"]["items"][999]["number"] == 999
+    assert snapshot["preview"]["components"][0]["pads"][1099]["xy_mm"] == [0, 1099]
+    assert len(decompressed) == 3  # Shared hot block across nested tables.
+    assert snapshot["delta"]["lost_contacts"][2999]["pad"] == "J1.2999"
 
 
 def test_cached_measurements_and_baselines_respect_limits_and_own_their_values(tmp_path):

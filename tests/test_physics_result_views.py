@@ -72,7 +72,10 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
         assert.equal(await button.getAttribute('aria-expanded'), String(open));
         await page.waitForFunction(([id,open]) => {
           const icon = getComputedStyle(document.getElementById(id), '::after');
-          return icon.content !== 'none' && new DOMMatrixReadOnly(icon.transform).a === (open ? -1 : 1);
+          return (
+            icon.content !== 'none'
+            && new DOMMatrixReadOnly(icon.transform).a === (open ? -1 : 1)
+          );
         }, [id,open]);
       }
     }
@@ -82,8 +85,10 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
       const fits = await page.evaluate(() => {
         const drawer = document.getElementById('intentDrawer');
         const tree = document.getElementById('autoPowerTreeSummary');
-        return drawer.scrollHeight > drawer.clientHeight && tree.scrollHeight <= tree.clientHeight + 1
-          && [...drawer.querySelectorAll('.apt-block,.intent-sec')].every(e=>e.scrollWidth<=e.clientWidth+1);
+        const blocks = [...drawer.querySelectorAll('.apt-block,.intent-sec')];
+        return drawer.scrollHeight > drawer.clientHeight
+          && tree.scrollHeight <= tree.clientHeight + 1
+          && blocks.every(e => e.scrollWidth <= e.clientWidth + 1);
       });
       assert(fits, 'Power tree clipped at width '+width);
     }

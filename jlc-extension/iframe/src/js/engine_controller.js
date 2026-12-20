@@ -33,6 +33,228 @@
     }
     const requests = new Set();
     let activityTimer = null;
+    const StatusDotField = (() => {
+      const GAP = 6;
+      let active = false,
+        known = false,
+        doneFade = false,
+        frac = 0,
+        shown = 0,
+        rafId = 0,
+        doneTimer = 0,
+        frame = 0;
+      let W = 0,
+        H = 0,
+        dpr = 1,
+        dots = [];
+      let ink = 'rgb(38, 38, 38)',
+        accent = 'rgb(24, 144, 255)';
+
+      function isReducedMotion() {
+        return typeof window !== 'undefined' &&
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      }
+
+      function colorWithAlpha(colorStr, alpha) {
+        const s = String(colorStr || '').trim();
+        const hex = /^#?([0-9a-f]{6})$/i.exec(s);
+        if (hex) {
+          const n = parseInt(hex[1], 16);
+          return 'rgba(' + (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + alpha + ')';
+        }
+        const shortHex = /^#?([0-9a-f]{3})$/i.exec(s);
+        if (shortHex) {
+          const h = shortHex[1];
+          return 'rgba(' + parseInt(h[0] + h[0], 16) + ',' + parseInt(h[1] + h[1], 16) + ',' +
+            parseInt(h[2] + h[2], 16) + ',' + alpha + ')';
+        }
+        const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(s);
+        if (rgb) return 'rgba(' + rgb[1] + ',' + rgb[2] + ',' + rgb[3] + ',' + alpha + ')';
+        return 'rgba(24,144,255,' + alpha + ')';
+      }
+
+      function readColors(fieldEl) {
+        if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
+        const cs = window.getComputedStyle(fieldEl);
+        ink = cs.getPropertyValue('--text-primary').trim() || ink;
+        accent = cs.getPropertyValue('--accent').trim() || accent;
+      }
+
+      function ensureSize(cv) {
+        dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+        const r = typeof cv.getBoundingClientRect === 'function' ? cv.getBoundingClientRect() : null;
+        if (!r || r.width < 36 || r.height < 12) return false;
+        if (r.width !== W || r.height !== H) {
+          W = r.width;
+          H = r.height;
+          cv.width = Math.round(W * dpr);
+          cv.height = Math.round(H * dpr);
+          const cols = Math.max(1, Math.floor((W - 4) / GAP));
+          const rows = Math.max(1, Math.min(3, Math.floor((H - 4) / GAP)));
+          const ox = (W - (cols - 1) * GAP) / 2;
+          const oy = (H - (rows - 1) * GAP) / 2;
+          dots = [];
+          for (let j = 0; j < rows; j++) {
+            for (let i = 0; i < cols; i++) {
+              const seed = Math.random();
+              const nx = cols > 1 ? i / (cols - 1) : 0;
+              const ny = rows > 1 ? j / (rows - 1) : 0.5;
+              dots.push({
+                x: ox + i * GAP,
+                y: oy + j * GAP,
+                nx,
+                ny,
+                seed,
+                turn: nx * 0.88 + seed * 0.12,
+              });
+            }
+          }
+        }
+        return true;
+      }
+
+      function paint(now) {
+        const field = $('edsStatusDotField');
+        const cv = $('edsStatusDotCanvas');
+        if (!field || !cv || typeof cv.getContext !== 'function') return false;
+        if (!ensureSize(cv)) return true;
+        const ctx = cv.getContext('2d');
+        if (!ctx) return false;
+        if (frame++ % 30 === 0) readColors(field);
+        const reduced = isReducedMotion();
+        const T = now / 1000;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, W, H);
+        shown += (frac - shown) * (reduced ? 1 : 0.08);
+        const scan = ((T * 0.34) % 1.4) - 0.2;
+        const gx = (known ? shown * 0.88 + 0.06 : scan) * W;
+        const glowRadius = Math.max(28, H * 1.6);
+        const glow = ctx.createRadialGradient(gx, H / 2, 0, gx, H / 2, glowRadius);
+        glow.addColorStop(0, colorWithAlpha(accent, reduced ? 0.08 : 0.14));
+        glow.addColorStop(1, colorWithAlpha(accent, 0));
+        ctx.fillStyle = glow;
+        ctx.fillRect(0, 0, W, H);
+        for (const d of dots) {
+          const wave = reduced ? 0.5 : 0.5 + 0.5 * Math.sin(d.nx * 7 + d.ny * 2.4 - T * 1.5 + d.seed * 0.8);
+          let a = 0.10 + 0.06 * wave;
+          let r = 0.75 + 0.15 * wave;
+          let c = ink;
+          if (known) {
+            const since = shown - d.turn;
+            if (since >= 0) {
+              const fresh = Math.max(0, 1 - since / 0.07);
+              c = accent;
+              a = 0.42 + 0.32 * wave * (0.3 + d.seed) + 0.48 * fresh;
+              r = 0.90 + 0.18 * wave + 0.75 * fresh * fresh;
+            } else if (since > -0.035 && !reduced) {
+              const near = 1 + since / 0.035;
+              if (Math.sin(T * 9 + d.seed * 40) > 0.3) {
+                c = accent;
+                a = 0.12 + 0.35 * near;
+              }
+            }
+          } else if (!reduced) {
+            const g = Math.exp(-(((d.nx - scan) / 0.075) ** 2));
+            if (g > 0.02) {
+              c = accent;
+              a = Math.max(a, 0.90 * g * (0.55 + 0.45 * d.seed));
+              r += 0.65 * g;
+            }
+          }
+          ctx.globalAlpha = Math.min(1, a);
+          ctx.fillStyle = c;
+          ctx.beginPath();
+          ctx.arc(d.x, d.y, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+        return true;
+      }
+
+      function tick(now) {
+        rafId = 0;
+        if (!active && !doneFade) return;
+        const ok = paint(now);
+        if (ok && (active || doneFade) && !isReducedMotion() && typeof requestAnimationFrame === 'function') {
+          rafId = requestAnimationFrame(tick);
+        }
+      }
+
+      function stop() {
+        clearTimeout(doneTimer);
+        doneTimer = 0;
+        if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+        rafId = 0;
+        active = false;
+        known = false;
+        doneFade = false;
+        frac = 0;
+        shown = 0;
+        const field = $('edsStatusDotField');
+        if (field && field.classList) {
+          field.classList.remove('is-active');
+          field.classList.remove('is-done');
+        }
+        const cv = $('edsStatusDotCanvas');
+        if (cv && typeof cv.getContext === 'function' && W > 0 && H > 0) {
+          const ctx = cv.getContext('2d');
+          if (ctx) {
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.clearRect(0, 0, W, H);
+          }
+        }
+      }
+
+      function sync(isActive, isKnown, nextFrac) {
+        const field = $('edsStatusDotField');
+        const cv = $('edsStatusDotCanvas');
+        if (!field || !cv || typeof cv.getContext !== 'function') return;
+        if (isActive) {
+          clearTimeout(doneTimer);
+          doneTimer = 0;
+          if (!active) {
+            shown = 0;
+            frac = 0;
+            frame = 0;
+          }
+          active = true;
+          doneFade = false;
+          known = Boolean(isKnown);
+          frac = known ? Math.max(0, Math.min(1, Number(nextFrac) || 0)) : 0;
+          if (field.classList) {
+            field.classList.add('is-active');
+            field.classList.remove('is-done');
+          }
+          if (isReducedMotion()) {
+            paint(0);
+          } else if (!rafId && typeof requestAnimationFrame === 'function') {
+            rafId = requestAnimationFrame(tick);
+          }
+          return;
+        }
+        if (active && known) {
+          active = false;
+          doneFade = true;
+          frac = 1;
+          if (field.classList) {
+            field.classList.remove('is-active');
+            field.classList.add('is-done');
+          }
+          if (isReducedMotion()) {
+            paint(0);
+          } else if (!rafId && typeof requestAnimationFrame === 'function') {
+            rafId = requestAnimationFrame(tick);
+          }
+          clearTimeout(doneTimer);
+          doneTimer = setTimeout(stop, 380);
+        } else if (active || doneFade) {
+          stop();
+        }
+      }
+
+      return { sync, stop };
+    })();
     function trackRequest(label, performanceMode) {
       const task = { label, performanceMode, started: Date.now() };
       requests.add(task);
@@ -76,8 +298,12 @@
       if (!isComputing) {
         hud.style.display = 'none';
         if (sep) sep.style.display = 'none';
+        StatusDotField.sync(false, false, 0);
         return;
       }
+      const dotKnown = Boolean(progressive && progressive.known);
+      const dotFrac = dotKnown ? Math.max(0, Math.min(1, Number(progressive.percent) / 100)) : 0;
+      StatusDotField.sync(true, dotKnown, dotFrac);
       const local = [...(progressive?.details || []),
         ...pending.map(t => t.label + ' · 已用 ' + Math.floor((Date.now() - t.started) / 1000) + 's')];
       const items = Array.isArray(j.items) ? j.items : [];
@@ -683,6 +909,7 @@
       window.addEventListener('pagehide', () => {
         closed = true;
         clearTimeout(timer);
+        StatusDotField.stop();
         if (current) bridgeRequest('/api/v1/lifecycle/release', 'POST', { kind: 'eda' }).catch(() => {});
       });
       render('PROBING');

@@ -9,6 +9,18 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 
+from eprjphys.core.component_models import (
+    LoadGroupIntent as LoadGroupIntent,
+)
+from eprjphys.core.component_models import (
+    LoadStep as LoadStep,
+)
+from eprjphys.core.component_models import (
+    PinGroup as PinGroup,
+)
+from eprjphys.core.component_models import (
+    normalize_capacitor_model_dict,
+)
 from eprjphys.core.net_classification import (
     guess_voltage_from_net_name as _guess_voltage_from_net_name,
 )
@@ -306,46 +318,6 @@ class RegulatorIntent:
         if not 0 <= mv < float("inf"):
             raise ValueError("DC accuracy must be a nonnegative finite magnitude")
         return mv
-
-
-@dataclass(slots=True)
-class PinGroup:
-    pins: list[str]
-    current_a: float
-    ground_pins: list[str] = field(default_factory=list)
-
-
-@dataclass(slots=True)
-class LoadStep:
-    step_a: float
-    slew_a_per_us: float
-
-    def __post_init__(self):
-        if not self.step_a or self.slew_a_per_us <= 0:
-            raise ValueError("Specify a nonzero load step and positive slew rate")
-
-
-@dataclass(slots=True)
-class LoadGroupIntent:
-    refdes: str
-    net: str
-    current_a: float = 0
-    ground_net: str = "GND"
-    pin_groups: list[PinGroup] = field(default_factory=list)
-    total_tolerance: float | list[float] | str | None = None
-    dc_tolerance: float | list[float] | str | None = None
-    ac_tolerance: float | list[float] | str | None = None
-    load_step: LoadStep | None = None
-    confirmed: bool = False
-
-    def __post_init__(self):
-        self.pin_groups = [PinGroup(**p) if isinstance(p, dict) else p for p in self.pin_groups]
-        if isinstance(self.load_step, dict):
-            self.load_step = LoadStep(**self.load_step)
-        if self.pin_groups:
-            self.current_a = sum(p.current_a for p in self.pin_groups)
-        if self.current_a < 0 or any(p.current_a < 0 for p in self.pin_groups):
-            raise ValueError("Specify positive load magnitudes, including on negative rails")
 
 
 def split_load_across_nets(load: LoadGroupIntent, weights: dict[str, float]):
@@ -979,8 +951,6 @@ def power_intent_from_dict(raw: dict[str, Any]) -> PowerIntent:
     raw_c_at_bias = raw.get("c_at_bias") or {}
     raw_models = dict(raw.get("models") or {})
     if isinstance(raw_models.get("capacitors"), Mapping):
-        from .component_models import normalize_capacitor_model_dict
-
         norm_caps: dict[str, Any] = {}
         for cap_key, cap_val in raw_models["capacitors"].items():
             if isinstance(cap_val, Mapping):

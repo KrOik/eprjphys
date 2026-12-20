@@ -60,7 +60,11 @@ const sandbox = {{
   }},
   CHECK_TARGET_LABELS: {{ 'tapeout-signoff': '投板终审' }},
   checkTargetLabel: (t) => t === 'tapeout-signoff' ? '投板终审' : String(t || ''),
-  escapeHtml: (s) => String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'),
+  escapeHtml: (s) => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;'),
   edsNum: (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null),
   formatLayerDisplay: (l) => String(l || ''),
   AppStore: {{
@@ -70,8 +74,11 @@ const sandbox = {{
   }},
   Bus: {{ on() {{}} }},
   EDS: {{
-    VerdictBadge: (lvl, opts) => '<span class="verdict-' + lvl + '">' + ((opts && opts.label) || lvl) + '</span>',
-    StageCard: (d) => '<div class="eds-stage-card" data-stage-id="' + d.stage_id + '"><span class="eds-stage-id">' + d.stage_id + '</span></div>',
+    VerdictBadge: (lvl, opts) =>
+      '<span class="verdict-' + lvl + '">' + ((opts && opts.label) || lvl) + '</span>',
+    StageCard: (d) =>
+      '<div class="eds-stage-card" data-stage-id="' + d.stage_id + '">'
+      + '<span class="eds-stage-id">' + d.stage_id + '</span></div>',
     MetricAtom: (o) => '<div class="eds-ma">' + (o.label || o.metricKey) + '=' + o.value + '</div>',
     InspectorSection: (t, b) => '<section><h4>' + t + '</h4>' + b + '</section>',
     TechDetails: (t, e) => '<details>' + t + '</details>',
@@ -108,7 +115,14 @@ sandbox.state.vcs.ciReport = {{
   target: 'tapeout-signoff',
   source_integrity_verified: true,
   stages: [
-    {{ id: 'S0:integrity', name: 'integrity', status: 'fail', executed: true, required: true, finding_count: 2 }},
+    {{
+      id: 'S0:integrity',
+      name: 'integrity',
+      status: 'fail',
+      executed: true,
+      required: true,
+      finding_count: 2,
+    }},
   ],
   findings: [
     {{
@@ -142,7 +156,14 @@ sandbox.state.vcs.ciReport = {{
   target: 'tapeout-signoff',
   source_integrity_verified: true,
   stages: [
-    {{ id: 'S0:integrity', name: 'integrity', status: 'pass', executed: true, required: true, finding_count: 0 }},
+    {{
+      id: 'S0:integrity',
+      name: 'integrity',
+      status: 'pass',
+      executed: true,
+      required: true,
+      finding_count: 0,
+    }},
   ],
   findings: [],
   waived_findings: [],
@@ -184,14 +205,22 @@ const sandbox = {{
   clearTimeout,
   document: {{}},
   state: {{
-    gitRevision: {{ branch: 'main', short_commit: '4a1b38d', dirty: true, display: 'main @4a1b38d*' }},
+    gitRevision: {{
+      branch: 'main', short_commit: '4a1b38d', dirty: true, display: 'main @4a1b38d*',
+    }},
     vcs: {{
       initialized: true,
       branch: 'feat/pdn-via-opt',
       boardStatus: {{ state: 'metadata_only_change' }},
       headCommit: {{ commit_id: 'deadbeef1234', branch: 'feat/pdn-via-opt', message: 'opt vias' }},
       commits: [
-        {{ commit_id: 'deadbeef1234', branch: 'feat/pdn-via-opt', message: 'opt vias', parent_ids: [], timestamp_utc: '2026-12-16T10:00:00Z' }},
+        {{
+          commit_id: 'deadbeef1234',
+          branch: 'feat/pdn-via-opt',
+          message: 'opt vias',
+          parent_ids: [],
+          timestamp_utc: '2026-12-16T10:00:00Z',
+        }},
       ],
       branches: [
         {{ name: 'main', commit_id: '11111111', is_current: false }},
@@ -203,7 +232,11 @@ const sandbox = {{
   }},
   CHECK_TARGET_LABELS: {{}},
   checkTargetLabel: (t) => String(t || ''),
-  escapeHtml: (s) => String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'),
+  escapeHtml: (s) => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;'),
   edsNum: (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null),
   vcsFormatShortTime: (t) => String(t || ''),
   vcsGetActiveLockState: () => ({{ status: 'unlocked', lock: null, remainingSec: 0 }}),
@@ -266,12 +299,12 @@ console.log(JSON.stringify({{ clean: renderBoth(false), dirty: renderBoth(true) 
 
 
 def test_versions_git_commit_ux_plain_terms_and_tag_space_validation(tmp_path: Path) -> None:
-    """Versions workspace renders prominent Git Commit box, plain Git terms, and friendly tag validation."""
+    """Versions workspace renders Git Commit box, plain Git terms, and friendly tag validation."""
     from eprjphys.vcs.store import HardwareRepo, VcsError
 
-    shell_html = (REPO_ROOT / "jlc-extension" / "iframe" / "src" / "html" / "shell_body.html").read_text(
-        encoding="utf-8"
-    )
+    shell_html = (
+        REPO_ROOT / "jlc-extension" / "iframe" / "src" / "html" / "shell_body.html"
+    ).read_text(encoding="utf-8")
     assert "版本管理 (Git)" in shell_html
     assert "版本与锁" not in shell_html
 
@@ -308,7 +341,10 @@ const sandbox = {{
   URL: {{ createObjectURL: () => '', revokeObjectURL() {{}} }},
   Blob: function() {{}},
   DOMException: Error,
-  AbortController: function() {{ this.signal = {{ aborted: false, addEventListener() {{}}, removeEventListener() {{}} }}; this.abort = () => {{}}; }},
+  AbortController: function() {{
+    this.signal = {{ aborted: false, addEventListener() {{}}, removeEventListener() {{}} }};
+    this.abort = () => {{}};
+  }},
   $: (id) => elMap[id] || null,
   document: {{
     addEventListener() {{}},
@@ -354,7 +390,13 @@ const sandbox = {{
       tagUseWaiver: true,
       headCommit: {{ commit_id: 'abcdef123456', branch: 'main', message: 'init' }},
       commits: [
-        {{ commit_id: 'abcdef123456', branch: 'main', message: 'init', parent_ids: [], timestamp_utc: '2026-12-19T10:00:00Z' }},
+        {{
+          commit_id: 'abcdef123456',
+          branch: 'main',
+          message: 'init',
+          parent_ids: [],
+          timestamp_utc: '2026-12-19T10:00:00Z',
+        }},
       ],
       branches: [{{ name: 'main', commit_id: 'abcdef123456', is_current: true }}],
       tags: [],
@@ -364,7 +406,11 @@ const sandbox = {{
   }},
   CHECK_TARGET_LABELS: {{ 'pr-fast': '快速物理与 DRC 检查' }},
   checkTargetLabel: (t) => t === 'pr-fast' ? '快速物理与 DRC 检查' : String(t || ''),
-  escapeHtml: (s) => String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'),
+  escapeHtml: (s) => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;'),
   edsNum: (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null),
   truncateErrorText: (s, n) => String(s || '').slice(0, n || 260),
   extractRawErrorInfo: (e) => ({{
@@ -449,7 +495,7 @@ sandbox.bridgeRequest = async (path, method, body) => {{
   const tagOk = await sandbox.vcsCreateReleaseTag({{ name: 'human edit' }});
   const spaceBannerHtml = elMap.bannerBody.innerHTML;
 
-  // 2) Simulated backend 400 error with empty details {{}} -> must NEVER render ({{}}) or <details><pre>{{}}</pre>
+  // 2) Simulated backend 400 error with empty details {{}} -> never render ({{}}) or <pre>{{}}
   const err400 = new Error("Invalid tag name: 'human edit'");
   err400.httpStatus = 400;
   err400.error_code = 'vcs_invalid_ref';
@@ -487,7 +533,16 @@ sandbox.bridgeRequest = async (path, method, body) => {{
     assert "锁定当前板卡" in default_html
 
     # Old obscure jargon eliminated
-    for old_jargon in ("版本与锁", "提交泳道图", "打发布标签", "创建发布标签", "硬件签核校验", "豁免签批", "签出（加锁）", "默认签核目标"):
+    for old_jargon in (
+        "版本与锁",
+        "提交泳道图",
+        "打发布标签",
+        "创建发布标签",
+        "硬件签核校验",
+        "豁免签批",
+        "签出（加锁）",
+        "默认签核目标",
+    ):
         assert old_jargon not in default_html
         assert old_jargon not in res["withTagHtml"]
 
@@ -497,7 +552,9 @@ sandbox.bridgeRequest = async (path, method, body) => {{
     assert "输入发布版本号（如 v1.0.0）" in with_tag_html
     assert "发布前运行物理与 DRC 检查" in with_tag_html
     assert "跳过检查直接发布" in with_tag_html
-    assert with_tag_html.index("提交当前改动 (Git Commit)") < with_tag_html.index("输入发布版本号（如 v1.0.0）")
+    assert with_tag_html.index("提交当前改动 (Git Commit)") < with_tag_html.index(
+        "输入发布版本号（如 v1.0.0）"
+    )
 
     # Space in tag name rejected pre-flight with plain Chinese guidance & 0 HTTP calls
     assert res["tagOk"] is False
@@ -524,7 +581,7 @@ def test_review_toolbar_css_allows_clean_wrapping() -> None:
 
 
 def test_analytics_localization_head_label_and_dropdown_disambiguation() -> None:
-    """Analytics localizes format_audit_errors/padcheck_errors, avoids HEAD overlap, disambiguates dropdowns."""
+    """Analytics localizes audit/padcheck errors, avoids HEAD overlap, disambiguates dropdowns."""
     ws_analytics_path = json.dumps(str(SRC_JS / "ws_analytics.js"))
     script = f"""
 const fs = require('fs');
@@ -557,7 +614,11 @@ const sandbox = {{
       ],
     }},
   }},
-  escapeHtml: (s) => String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'),
+  escapeHtml: (s) => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;'),
   edsNum: (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null),
   vcsFormatShortTime: (ts) => String(ts || '').slice(5, 16).replace('T', ' '),
   AppStore: {{
@@ -574,10 +635,12 @@ const sandbox = {{
     TechDetails: () => '',
     EmptyState: (o) => '<div>' + o.title + '</div>',
     TrendChart: (o) => {{
-      return '<div class="eds-trend-card"><div class="eds-trend-head"><span class="eds-trend-title">' + o.title + '</span></div>' +
-        '<svg><text class="eds-trend-tick" x="46" y="22" text-anchor="end">56</text>' +
-        '<text class="eds-trend-head-lbl" x="52.0" y="20.0" text-anchor="middle">HEAD</text>' +
-        '<text class="eds-trend-head-lbl" x="364.0" y="80.0" text-anchor="middle">HEAD</text></svg></div>';
+      return '<div class="eds-trend-card"><div class="eds-trend-head">'
+        + '<span class="eds-trend-title">' + o.title + '</span></div>'
+        + '<svg><text class="eds-trend-tick" x="46" y="22" text-anchor="end">56</text>'
+        + '<text class="eds-trend-head-lbl" x="52.0" y="20.0" text-anchor="middle">HEAD</text>'
+        + '<text class="eds-trend-head-lbl" x="364.0" y="80.0" text-anchor="middle">'
+        + 'HEAD</text></svg></div>';
     }},
   }},
   Router: {{

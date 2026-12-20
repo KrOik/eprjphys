@@ -1,0 +1,293 @@
+"""Shared pytest fixtures and clean-slate MCP v2 test helpers."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+import anyio
+import pytest
+import pytest_asyncio
+from mcp import ClientSession
+from mcp.shared.memory import create_client_server_memory_streams
+from mcp.types import CallToolResult, Resource, ResourceTemplate, TextContent, Tool
+
+from eprjphys.mcp import project_cache
+from eprjphys.mcp.context import STANDARD_PROFILE, McpRuntimeContext
+from eprjphys.mcp.server import create_mcp_server
+from eprjphys.mcp.toolsets import EprjPhysMcpServer
+from eprjphys.services.unsafe_service import ApiInvokePolicy
+
+
+def parse_call_tool_dict(result: CallToolResult) -> dict[str, Any]:
+    """Extract the dictionary payload from an MCP ``CallToolResult``."""
+    if not result.is_error and isinstance(result.structured_content, dict):
+        return dict(result.structured_content)
+    for block in result.content:
+        if isinstance(block, TextContent) and block.text:
+            parsed = json.loads(block.text)
+            if isinstance(parsed, dict):
+                return parsed
+            return {"value": parsed}
+    return {"ok": not result.is_error, "isError": bool(result.is_error)}
+
+
+def _build_server_for_tests(
+    *,
+    profile: str = STANDARD_PROFILE,
+    enable_unsafe: bool = False,
+    dynamic_toolsets: bool = False,
+    bridge_server: Any | None = None,
+    runtime: McpRuntimeContext | None = None,
+    runtime_context: McpRuntimeContext | None = None,
+    api_policy: Any | None = None,
+    telemetry_tracker: Any | None = None,
+) -> EprjPhysMcpServer:
+    ctx = runtime if runtime is not None else runtime_context
+    app = create_mcp_server(
+        runtime=ctx,
+        profile=profile,
+        enable_unsafe=enable_unsafe,
+        dynamic_toolsets=dynamic_toolsets,
+        bridge_server=bridge_server,
+        telemetry_tracker=telemetry_tracker,
+    )
+    if api_policy is not None:
+        if isinstance(api_policy, str):
+            app.runtime.api_policy = ApiInvokePolicy(mode=api_policy)
+        else:
+            app.runtime.api_policy = api_policy
+    return app
+
+
+@asynccontextmanager
+async def open_mcp_session(
+    *,
+    profile: str = STANDARD_PROFILE,
+    enable_unsafe: bool = False,
+    dynamic_toolsets: bool = False,
+    bridge_server: Any | None = None,
+    runtime: McpRuntimeContext | None = None,
+    runtime_context: McpRuntimeContext | None = None,
+    api_policy: Any | None = None,
+    telemetry_tracker: Any | None = None,
+    validate_tool_results: bool = True,
+) -> AsyncIterator[tuple[ClientSession, EprjPhysMcpServer]]:
+    """Open an initialized in-memory ``ClientSession`` paired with ``EprjPhysMcpServer``."""
+    app = _build_server_for_tests(
+        profile=profile,
+        enable_unsafe=enable_unsafe,
+        dynamic_toolsets=dynamic_toolsets,
+        bridge_server=bridge_server,
+        runtime=runtime,
+        runtime_context=runtime_context,
+        api_policy=api_policy,
+        telemetry_tracker=telemetry_tracker,
+    )
+    async with create_client_server_memory_streams() as (client_streams, server_streams):
+        c_read, c_write = client_streams
+        s_read, s_write = server_streams
+        init_opts = app.create_initialization_options()
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(app.run, s_read, s_write, init_opts, True)
+            try:
+                async with ClientSession(
+                    c_read,
+                    c_write,
+                    validate_tool_results=validate_tool_results,
+                ) as session:
+                    await session.initialize()
+                    yield session, app
+            finally:
+                await c_write.aclose()
+                await s_write.aclose()
+
+
+class McpSyncTestClient:
+    """Synchronous test driver over a real in-memory MCP v2 ``ClientSession``.
+
+    Reuses one ``EprjPhysMcpServer`` (and its ``McpRuntimeContext``) across sequential
+    calls within a test so minted ``board_ref``, ``patch_ref``, ``eprjphys://artifacts/...``
+    spills, and RED metrics persist naturally across calls without global singletons.
+    """
+
+    def __init__(
+        self,
+        *,
+        profile: str = STANDARD_PROFILE,
+        enable_unsafe: bool = False,
+        dynamic_toolsets: bool = False,
+        bridge_server: Any | None = None,
+        runtime: McpRuntimeContext | None = None,
+        runtime_context: McpRuntimeContext | None = None,
+        api_policy: Any | None = None,
+        telemetry_tracker: Any | None = None,
+        validate_tool_results: bool = True,
+    ) -> None:
+        self._profile = profile
+        self._enable_unsafe = enable_unsafe
+        self._dynamic_toolsets = dynamic_toolsets
+        self._bridge_server = bridge_server
+        self._api_policy = api_policy
+        self._telemetry_tracker = telemetry_tracker
+        self._validate_tool_results = validate_tool_results
+        self.app: EprjPhysMcpServer = _build_server_for_tests(
+            profile=profile,
+            enable_unsafe=enable_unsafe,
+            dynamic_toolsets=dynamic_toolsets,
+            bridge_server=bridge_server,
+            runtime=runtime,
+            runtime_context=runtime_context,
+            api_policy=api_policy,
+            telemetry_tracker=telemetry_tracker,
+        )
+
+    @property
+    def runtime(self) -> McpRuntimeContext:
+        return self.app.runtime
+
+    @property
+    def runtime_context(self) -> McpRuntimeContext:
+        return self.app.runtime
+
+    def reset(self) -> None:
+        """Clear ``project_cache`` and rebuild a fresh isolated ``EprjPhysMcpServer``."""
+        project_cache.clear_projects()
+        self.app = _build_server_for_tests(
+            profile=self._profile,
+            enable_unsafe=self._enable_unsafe,
+            dynamic_toolsets=self._dynamic_toolsets,
+            bridge_server=self._bridge_server,
+            api_policy=self._api_policy,
+            telemetry_tracker=self._telemetry_tracker,
+        )
+
+    def _run_with_session(self, coro_fn: Any) -> Any:
+        app = self.app
+        validate = self._validate_tool_results
+
+        async def _runner() -> Any:
+            async with create_client_server_memory_streams() as (c_streams, s_streams):
+                c_read, c_write = c_streams
+                s_read, s_write = s_streams
+                init_opts = app.create_initialization_options()
+                async with anyio.create_task_group() as tg:
+                    tg.start_soon(app.run, s_read, s_write, init_opts, True)
+                    try:
+                        async with ClientSession(
+                            c_read,
+                            c_write,
+                            validate_tool_results=validate,
+                        ) as session:
+                            await session.initialize()
+                            return await coro_fn(session)
+                    finally:
+                        await c_write.aclose()
+                        await s_write.aclose()
+
+        return anyio.run(_runner)
+
+    def list_tools(self) -> list[Tool]:
+        return self._run_with_session(lambda s: _await_tools(s))
+
+    def list_resources(self) -> list[Resource]:
+        return self._run_with_session(lambda s: _await_resources(s))
+
+    def list_resource_templates(self) -> list[ResourceTemplate]:
+        return self._run_with_session(lambda s: _await_templates(s))
+
+    def call_tool(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+    ) -> CallToolResult:
+        args = dict(arguments) if arguments is not None else {}
+        return self._run_with_session(lambda s: s.call_tool(name, args))
+
+    def read_resource_text(self, uri: str) -> str:
+        async def _read(session: ClientSession) -> str:
+            res = await session.read_resource(uri)
+            if not res.contents:
+                return ""
+            first = res.contents[0]
+            return str(getattr(first, "text", ""))
+
+        return self._run_with_session(_read)
+
+    def read_resource_json(self, uri: str) -> dict[str, Any]:
+        raw = self.read_resource_text(uri)
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            return parsed
+        return {"value": parsed}
+
+    def call_dict(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        resolve_spill: bool = True,
+    ) -> dict[str, Any]:
+        """Call a tool over MCP and return its JSON dictionary.
+
+        When ``resolve_spill=True`` and the response exceeds ``MAX_INLINE_CHARS`` (spilling
+        to ``eprjphys://artifacts/<id>`` with ``truncated=True``), automatically reads back
+        the full dictionary via ``resources/read`` in the same MCP session.
+        """
+        args = dict(arguments) if arguments is not None else {}
+
+        async def _call_and_resolve(session: ClientSession) -> dict[str, Any]:
+            res = await session.call_tool(name, args)
+            payload = parse_call_tool_dict(res)
+            spill_uri = payload.get("artifact_uri") or payload.get("resource_uri")
+            if (
+                resolve_spill
+                and not res.is_error
+                and (payload.get("truncated") is True or payload.get("spilled") is True)
+                and isinstance(spill_uri, str)
+            ):
+                art_res = await session.read_resource(spill_uri)
+                if art_res.contents:
+                    art_text = getattr(art_res.contents[0], "text", "")
+                    if art_text:
+                        full_doc = json.loads(art_text)
+                        if isinstance(full_doc, dict):
+                            return full_doc
+            return payload
+
+        return self._run_with_session(_call_and_resolve)
+
+
+async def _await_tools(session: ClientSession) -> list[Tool]:
+    return list((await session.list_tools()).tools)
+
+
+async def _await_resources(session: ClientSession) -> list[Resource]:
+    return list((await session.list_resources()).resources)
+
+
+async def _await_templates(session: ClientSession) -> list[ResourceTemplate]:
+    return list((await session.list_resource_templates()).resource_templates)
+
+
+@pytest_asyncio.fixture
+async def mcp_client_session() -> AsyncIterator[tuple[ClientSession, EprjPhysMcpServer]]:
+    """Initialized in-memory MCP v2 ``(ClientSession, EprjPhysMcpServer)`` fixture."""
+    async with open_mcp_session() as pair:
+        yield pair
+
+
+@pytest.fixture
+def mcp_test_client() -> McpSyncTestClient:
+    """Synchronous in-memory MCP v2 client fixture (standard profile)."""
+    project_cache.clear_projects()
+    return McpSyncTestClient()
+
+
+@pytest.fixture
+def mcp_unsafe_test_client() -> McpSyncTestClient:
+    """Synchronous in-memory MCP v2 client fixture with ``enable_unsafe=True``."""
+    project_cache.clear_projects()
+    return McpSyncTestClient(enable_unsafe=True)

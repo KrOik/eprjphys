@@ -320,7 +320,7 @@ def test_manifest_bridge_read_save_validation_and_traversal_guard(
         assert st == 200
         assert data["ok"] is True
         assert data["exists"] is False
-        assert len(data["layout_limits_catalog"]) == 17
+        assert len(data["layout_limits_catalog"]) == 20
         assert data["validation_errors"] == []
 
         # 2. Save structured manifest with all sections

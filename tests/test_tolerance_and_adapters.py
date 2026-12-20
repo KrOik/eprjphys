@@ -113,22 +113,23 @@ def test_connected_sweep_and_thermal(tmp_path):
 
 
 def test_cli_and_mcp(tmp_path, capsys):
+    from conftest import McpSyncTestClient
     from eprjphys.cli.main import main
-    from eprjphys.mcp.server import dispatch_tool
 
     board = Path("src/eprjphys/demo/eprjphys_demo.epro2")
     config = tmp_path / "settings.yaml"
     config.write_text(yaml.safe_dump(dict(harmonics=12, top_k=1)))
     html = tmp_path / "noise.html"
     assert (
-        main(["signal", "crosstalk", str(board), "--config", str(config), "--out-html", str(html)])
+        main(["power", "crosstalk", str(board), "--config", str(config), "--out-html", str(html)])
         == 0
     )
     assert json.loads(capsys.readouterr().out)["noise"]["preview"]
     assert extract_watermark(html, require_valid_mac=True)
     assert "data-cursor" in html.read_text(encoding="utf8")
-    result = dispatch_tool(
-        "eprjphys_signal_crosstalk", {"board_path": str(board), "config": {"harmonics": 12}}
+    client = McpSyncTestClient()
+    result = client.call_dict(
+        "eprjphys_power_crosstalk", {"board_path": str(board), "config": {"harmonics": 12}}
     )
     assert result["ok"]
     ref = result["board_ref"]
@@ -151,7 +152,7 @@ def test_cli_and_mcp(tmp_path, capsys):
         ),
         encoding="utf-8",
     )
-    assert dispatch_tool(
+    assert client.call_dict(
         "eprjphys_power_margins", {"board_ref": ref, "intent_path": str(margin_intent)}
     )["ok"]
     assert not (tmp_path / "private").exists()

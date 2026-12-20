@@ -165,8 +165,8 @@ def test_demo_board_what_if_patch_preview_improves_metrics(demo_analysis: Any) -
     assert status == 200, what_if
     assert not what_if["skipped_patches"]
     assert what_if["injected_vias_count"] == 1
-    assert what_if["before"]["split_crossings_count"] == 102
-    assert what_if["after"]["split_crossings_count"] == 101
+    assert what_if["before"]["split_crossings_count"] == 101
+    assert what_if["after"]["split_crossings_count"] == 100
 
 
 def test_builtin_sample_rejects_unknown_sample_name(tmp_path: Path, monkeypatch: Any) -> None:

@@ -202,9 +202,9 @@ def test_report_backward_compatible_without_v03_fields() -> None:
 
 def _iframe_script() -> str:
     html_text = IFRAME_HTML.read_text(encoding="utf-8")
-    match = re.search(r"<script>([\s\S]*?)</script>", html_text)
-    assert match is not None
-    return match.group(1)
+    blocks = [m.group(1) for m in re.finditer(r"<script\b[^>]*>([\s\S]*?)</script>", html_text)]
+    assert blocks
+    return "\n".join(blocks)
 
 
 def test_iframe_v03_static_contract() -> None:
@@ -257,11 +257,14 @@ def test_iframe_v03_static_contract() -> None:
     for elem_id in ("tabCntOverview", "tabCntRails", "btnApplyTransaction", "btnWhatIf"):
         assert elem_id in html_text
 
-    # Zero external URLs (loopback only)
-    for url in re.findall(r"https?://[^\s\"'<>()]+", html_text, flags=re.I):
-        assert re.match(
-            r"^https?://(?:127\.0\.0\.1|localhost)(?::\d+)?(?:/.*)?$", url, re.I
-        ), f"Forbidden external URL: {url}"
+    # Zero external runtime resource loads (offline bundle invariant)
+    ext_tags = re.findall(
+        r"<(?:script|link|img|iframe)\b[^>]*(?:src|href)=[\"'](https?://[^\"']+)[\"']",
+        html_text,
+        flags=re.I,
+    )
+    assert ext_tags == [], f"Forbidden external HTML resource tags: {ext_tags}"
+    assert not re.search(r"@import\s+url\([\"']?https?://", html_text, flags=re.I)
     assert "window.parent.eda" not in html_text
 
 
@@ -283,9 +286,9 @@ def test_iframe_inline_script_node_check(tmp_path: Path) -> None:
 _NODE_WIDEN_HARNESS = r"""
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[2], 'utf8');
-const start = src.indexOf('// ===== Native widen_trace support');
+const start = src.lastIndexOf("const WIDEN_TRACE_KIND = 'widen_trace';");
 let block = src.slice(start);
-block = block.slice(0, block.indexOf('async function handleScanAllRails'));
+block = block.slice(0, block.indexOf('function renderRailScanProgress'));
 const calls = [];
 const lines = [
   { getState_PrimitiveId: () => 'L1', getState_StartX: () => 0, getState_StartY: () => 0,

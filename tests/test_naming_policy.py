@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import McpSyncTestClient
 from eprjphys import naming
 from eprjphys.cli.main import build_parser, main
 from eprjphys.mcp import server
@@ -123,27 +124,47 @@ def _subparser_choices(parser: argparse.ArgumentParser) -> dict[str, argparse.Ar
 
 def test_cli_tree_matches_naming_table() -> None:
     parser = build_parser()
-    found: set[tuple[str, str]] = set()
+    found_domains: set[tuple[str, str]] = set()
+    found_transports: dict[str, tuple[str, ...]] = {}
     top = _subparser_choices(parser)
-    assert set(top) == set(naming.DOMAINS) - {
+    expected_cli_domains = set(naming.DOMAINS) - {
         d for d in naming.DOMAINS if not any(c.domain == d and c.on_cli for c in naming.COMMANDS)
     }
-    for domain, sub in top.items():
-        for action in _subparser_choices(sub):
-            found.add((domain, action))
+    assert set(top) == expected_cli_domains | set(naming.CLI_TRANSPORT_COMMANDS)
+    for group, sub in top.items():
+        choices = tuple(_subparser_choices(sub))
+        if group in naming.CLI_TRANSPORT_COMMANDS:
+            found_transports[group] = choices
+        else:
+            for action in choices:
+                found_domains.add((group, action))
     expected = {c.cli_path for c in naming.iter_cli_commands()}
-    assert found == expected
+    assert found_domains == expected
+    assert {k: set(v) for k, v in found_transports.items()} == {
+        k: set(v) for k, v in naming.CLI_TRANSPORT_COMMANDS.items()
+    }
 
 
 def test_mcp_registry_matches_naming_table() -> None:
-    names = set(server.get_tool_registry().exposed_tool_names(expose_raw=True))
+    app = server.create_mcp_server(enable_unsafe=True)
+    names = {t.name for t in app.catalog.all_tools}
     expected = {c.mcp for c in naming.iter_mcp_commands()}
     assert names == expected
 
 
-def test_mcp_tools_list_has_no_legacy_names() -> None:
-    names = set(server.get_tool_registry().exposed_tool_names(expose_raw=True))
-    assert not names & naming.ALL_LEGACY_MCP_NAMES
+def test_mcp_clean_slate_has_no_legacy_alias_tables() -> None:
+    for removed in (
+        "LEGACY_MCP_ALIASES",
+        "LEGACY_CLI_ALIASES",
+        "LEGACY_LOCK_TOOL",
+        "LEGACY_LOCK_ACTIONS",
+        "ALL_LEGACY_MCP_NAMES",
+        "resolve_mcp_alias",
+        "canonical_mcp_name",
+        "rewrite_legacy_argv",
+    ):
+        assert not hasattr(naming, removed), f"Legacy shim {removed} must not exist"
+    assert "xref" not in naming.DOMAINS
 
 
 def test_extension_menu_ids_match_register_fns() -> None:
@@ -165,38 +186,24 @@ def test_extension_menu_ids_match_register_fns() -> None:
         assert re.search(rf"function {fn}\b", index_js), fn
 
 
-# --------------------------------------------------------------------------- legacy aliases
+# --------------------------------------------------------------------------- clean-slate rejection
 
 
-def test_legacy_cli_alias_rewrites_with_warning(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["version"]) == 0
-    captured = capsys.readouterr()
-    assert captured.out.strip()
-    assert "deprecated" in captured.err
-    assert "eprjphys kit about" in captured.err
-
-
-def test_legacy_cli_alias_preserves_global_flags() -> None:
-    argv, old = naming.rewrite_legacy_argv(["--pretty", "vcs", "status", "--repo", "x"])
-    assert old == ("vcs", "status")
-    assert argv == ["--pretty", "chronicle", "overview", "--repo", "x"]
-
-
-def test_canonical_cli_has_no_warning(capsys: pytest.CaptureFixture[str]) -> None:
+def test_canonical_cli_runs_without_warning(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["kit", "about"]) == 0
     assert "deprecated" not in capsys.readouterr().err
 
 
-def test_legacy_mcp_alias_dispatches_with_marker() -> None:
-    result = server.dispatch_tool("eprjphys_doctor", {})
-    assert result.get("deprecated_alias") == {
-        "used": "eprjphys_doctor",
-        "canonical": "eprjphys_kit_preflight",
-    }
+def test_removed_legacy_cli_commands_rejected() -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["version"])
+    assert exc.value.code == 2
 
 
-def test_legacy_vcs_lock_routes_by_action() -> None:
-    name, args, old = naming.resolve_mcp_alias(
-        "eprjphys_vcs_lock", {"action": "release", "lock_id": "x"}
-    )
-    assert (name, args, old) == ("eprjphys_chronicle_vacate", {"lock_id": "x"}, "eprjphys_vcs_lock")
+def test_removed_legacy_mcp_tool_names_rejected() -> None:
+    client = McpSyncTestClient(enable_unsafe=True)
+    for legacy_tool in ("eprjphys_doctor", "eprjphys_vcs_lock", "eprjphys_xref_slice"):
+        res = client.call_tool(legacy_tool, {})
+        assert res.is_error is True
+        payload = client.call_dict(legacy_tool, {})
+        assert payload["error_code"] == "UNKNOWN_TOOL"

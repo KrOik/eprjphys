@@ -409,3 +409,50 @@ def copper_layer_z_mm(
             z_map[layer.name] = z_cursor_mm + 0.5 * t_mm
         z_cursor_mm += t_mm
     return z_map
+
+
+def layout_cache_inputs(board: BoardGeometry) -> dict[str, Any]:
+    """Scope route and report changes to studies that actually include an audit."""
+    return {
+        "route_version": 2,
+        "footprints": [
+            (c.refdes, c.angle_deg, c.footprint_graphics)
+            for c in sorted(board.components, key=lambda c: c.refdes)
+        ],
+        "special_lands": [
+            (p.refdes, p.pin, p.plated, p.is_placeholder, p.drill_outline_mm)
+            for p in board.pads
+            if p.drill_outline_mm or p.is_placeholder or not p.plated
+        ],
+    }
+
+
+def solver_cache_inputs(board: BoardGeometry) -> dict[str, Any]:
+    """Solver inputs omitted or rounded by the shared copper geometry hash."""
+    return {
+        "components": [
+            (
+                c.refdes,
+                c.layer,
+                c.x_mm,
+                c.y_mm,
+                c.angle_deg,
+                c.value,
+                c.part_class,
+                c.footprint,
+                c.footprint_name,
+                c.dnp,
+                c.attributes,
+                c.pin_functions,
+                c.pin_types,
+            )
+            for c in board.components
+        ],
+        "drills": [
+            (p.refdes, p.pin, p.layer, p.net, p.drill_outline_mm)
+            for p in board.pads
+            if p.drill_outline_mm
+        ],
+        "design_rules": board.design_rules,
+        "stackup": board.stackup,
+    }

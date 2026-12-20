@@ -1,38 +1,92 @@
-"""The four-tool PCB profile must survive the CLI, stdio proxy and HTTP bridge."""
+"""The three-tool PCB probes profile must survive the CLI, stdio tunnel, and HTTP bridge."""
 
 from __future__ import annotations
 
-import http.client
-import io
 import json
 import os
-import subprocess
 import sys
 import threading
 import tomllib
+from importlib import import_module
 from pathlib import Path
+from typing import Any
 
+import anyio
 import pytest
+from mcp import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
+from mcp.client.streamable_http import streamable_http_client
 
-from eprjphys.cli.main import _create_bridge_server
+from conftest import McpSyncTestClient, parse_call_tool_dict
+from eprjphys.cli.main import main
 from eprjphys.core.telemetry import reset_default_tracker
 from eprjphys.demo import demo_board_path
-from eprjphys.mcp import server
-from eprjphys.mcp.pad_probes import PROFILE_TOOLS
-from eprjphys.mcp.stdio_framing import encode_content_length_frame, read_stdio_frame
-from eprjphys.mcp.stdio_proxy import StdioMcpProxy
+from eprjphys.mcp import project_cache, server
+from eprjphys.mcp.router_base import PCB_PROBES_TOOL_NAMES
 from eprjphys.naming import PCB_MCP_PATH, PCB_PROFILE
-from test_mcp_cli_integration import _write_mini_eprj3
+from eprjphys.server.http_bridge import create_bridge_server
+
+
+def _write_mini_eprj3(board_dir: Path) -> Path:
+    """Create a minimal connected 2-layer .eprj3 fixture with a +3V3 trace between J1 and U1."""
+    pcb_dir = board_dir / "PCB"
+    fp_dir = board_dir / "FOOTPRINT"
+    pcb_dir.mkdir(parents=True, exist_ok=True)
+    fp_dir.mkdir(parents=True, exist_ok=True)
+
+    fp_lines = [
+        '{"type":"DOCHEAD","ticket":1}||{"docType":"FOOTPRINT","uuid":"fp_pad"}|',
+        '{"type":"PAD","ticket":2,"id":"p1"}||{"layerId":1,"num":"1","centerX":0,"centerY":0,'
+        '"defaultPad":{"padType":"RECT","width":40,"height":40},"hole":null,"plated":true}|',
+    ]
+    (fp_dir / "fp_pad.efoo2").write_text("\n".join(fp_lines) + "\n", encoding="utf-8")
+
+    pcb_lines = [
+        '{"type":"DOCHEAD","ticket":10}||{"docType":"PCB","uuid":"pcb_mini","editVersion":"4.1.126"}|',
+        '{"type":"META","ticket":11,"id":"META"}||{"title":"mini_probe_board"}|',
+        '{"type":"LAYER","ticket":12,"id":"[\\"LAYER\\",1]"}||'
+        '{"layerId":1,"layerType":"TOP","layerName":"TopLayer","use":true}|',
+        '{"type":"LAYER","ticket":13,"id":"[\\"LAYER\\",2]"}||'
+        '{"layerId":2,"layerType":"BOTTOM","layerName":"BottomLayer","use":true}|',
+        '{"type":"LAYER","ticket":14,"id":"[\\"LAYER\\",11]"}||'
+        '{"layerId":11,"layerType":"OUTLINE","layerName":"BoardOutline","use":true}|',
+        '{"type":"LAYER_PHYS","ticket":20,"id":"[\\"LAYER_PHYS\\",1]"}||'
+        '{"thickness":1.378,"material":"","permittivity":0,"zIndex":1000}|',
+        '{"type":"LAYER_PHYS","ticket":21,"id":"[\\"LAYER_PHYS\\",361]"}||'
+        '{"thickness":60.0,"material":"FR4","permittivity":4.5,"zIndex":1001}|',
+        '{"type":"LAYER_PHYS","ticket":22,"id":"[\\"LAYER_PHYS\\",2]"}||'
+        '{"thickness":1.378,"material":"","permittivity":0,"zIndex":1002}|',
+        '{"type":"NET","ticket":30,"id":"[\\"NET\\",\\"+3V3\\"]"}||{}|',
+        '{"type":"NET","ticket":31,"id":"[\\"NET\\",\\"GND\\"]"}||{}|',
+        '{"type":"POLY","ticket":40,"id":"o1"}||'
+        '{"layerId":11,"width":10,"polyType":"BOARD_OUTLINE","path":["R",0,600,1000,600,0,0]}|',
+        '{"type":"COMPONENT","ticket":50,"id":"c_j1"}||{"layerId":1,"x":100,"y":300,"angle":0}|',
+        '{"type":"ATTR","ticket":51,"id":"a1"}||{"parentId":"c_j1","key":"Designator","value":"J1"}|',
+        '{"type":"ATTR","ticket":52,"id":"a2"}||{"parentId":"c_j1","key":"Footprint","value":"fp_pad"}|',
+        '{"type":"COMPONENT","ticket":53,"id":"c_u1"}||{"layerId":1,"x":900,"y":300,"angle":0}|',
+        '{"type":"ATTR","ticket":54,"id":"a3"}||{"parentId":"c_u1","key":"Designator","value":"U1"}|',
+        '{"type":"ATTR","ticket":55,"id":"a4"}||{"parentId":"c_u1","key":"Footprint","value":"fp_pad"}|',
+        '{"type":"PAD_NET","ticket":60,"id":"[\\"PAD_NET\\",\\"c_j1\\",\\"1\\",\\"p1\\"]"}||'
+        '{"padNet":"+3V3"}|',
+        '{"type":"PAD_NET","ticket":61,"id":"[\\"PAD_NET\\",\\"c_u1\\",\\"1\\",\\"p1\\"]"}||'
+        '{"padNet":"+3V3"}|',
+        '{"type":"LINE","ticket":70,"id":"l_3v3"}||'
+        '{"netName":"+3V3","layerId":1,"startX":100,"startY":300,"endX":900,"endY":300,"width":60}|',
+    ]
+    (pcb_dir / "board.epcb2").write_text("\n".join(pcb_lines) + "\n", encoding="utf-8")
+    return board_dir
 
 
 @pytest.fixture()
-def bridge(tmp_path, monkeypatch):
+def bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path / "isolated"))
     monkeypatch.setenv("DO_NOT_TRACK", "1")
     reset_default_tracker()
-    server.reset_runtime_stores()
-    srv = _create_bridge_server(host="127.0.0.1", port=0, quiet=True)
-    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    project_cache.clear_projects()
+    srv = create_bridge_server(host="127.0.0.1", port=0, quiet=True)
+    thread = threading.Thread(
+        target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
     thread.start()
     try:
         yield srv
@@ -40,63 +94,90 @@ def bridge(tmp_path, monkeypatch):
         srv.shutdown()
         srv.server_close()
         thread.join(timeout=5)
-        server.reset_runtime_stores()
+        project_cache.clear_projects()
         reset_default_tracker()
 
 
-def message(tool=None, **args):
-    base = dict(jsonrpc="2.0", id=33)
-    if tool is None:
-        return dict(base, method="tools/list")
-    return dict(base, method="tools/call", params={"name": "eprjphys_" + tool, "arguments": args})
+def _http_call(
+    bridge: Any,
+    tool_name: str,
+    arguments: dict[str, Any],
+    *,
+    path: str = PCB_MCP_PATH,
+) -> tuple[bool, dict[str, Any]]:
+    port = bridge.server_address[1]
+    url = f"http://127.0.0.1:{port}{path}"
+
+    async def _run() -> tuple[bool, dict[str, Any]]:
+        async with (
+            streamable_http_client(url) as (read_s, write_s),
+            ClientSession(read_s, write_s) as session,
+        ):
+            await session.initialize()
+            res = await session.call_tool(tool_name, arguments)
+            return bool(res.is_error), parse_call_tool_dict(res)
+
+    return anyio.run(_run)
 
 
-def proxy(srv):
-    return StdioMcpProxy(
-        host="127.0.0.1",
-        port=srv.server_address[1],
-        profile=PCB_PROFILE,
-        expose_raw=True,
-        auto_start=False,
-        ensure_daemon_fn=lambda _cfg: None,
+def _cli_tunnel_call(
+    cwd: Path,
+    port: int,
+    tool_name: str,
+    arguments: dict[str, Any],
+    *,
+    profile: str = PCB_PROFILE,
+) -> tuple[bool, dict[str, Any]]:
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(Path(server.__file__).resolve().parents[2]),
+        "PYTHONUTF8": "1",
+        "DO_NOT_TRACK": "1",
+    }
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-B",
+            "-m",
+            "eprjphys",
+            "mcp",
+            "stdio",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--no-auto-start",
+            "--profile",
+            profile,
+        ],
+        env=env,
+        cwd=str(cwd),
     )
 
+    async def _run() -> tuple[bool, dict[str, Any]]:
+        async with (
+            stdio_client(params) as (read_s, write_s),
+            ClientSession(read_s, write_s) as session,
+        ):
+            await session.initialize()
+            res = await session.call_tool(tool_name, arguments)
+            return bool(res.is_error), parse_call_tool_dict(res)
 
-def post(bridge, query):
-    conn = http.client.HTTPConnection(*bridge.server_address[:2], timeout=10)
-    try:
-        conn.request(
-            "POST",
-            PCB_MCP_PATH + "?expose_raw=1",
-            json.dumps(query),
-            {"Content-Type": "application/json", "X-EprjPhys-Expose-Raw": "1"},
-        )
-        response = conn.getresponse()
-        assert response.status == 200
-        return json.loads(response.read())
-    finally:
-        conn.close()
-
-
-def check_wire(a, b):
-    assert a == b
-    assert json.dumps(a, ensure_ascii=False) == json.dumps(b, ensure_ascii=False)
+    return anyio.run(_run)
 
 
 def test_generated_config_is_bound_to_current_environment_without_client_edits(
-    tmp_path,
-    monkeypatch,
-    capsys,
-):
-    from eprjphys.cli.main import main
-
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     client_dir = tmp_path / "无环境配置 目录"
     client_dir.mkdir()
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path / "isolated"))
     monkeypatch.setenv("DO_NOT_TRACK", "1")
     monkeypatch.chdir(client_dir)
-    configs = {}
-    for transport in ("standalone", "tunnel"):
+    configs: dict[str, dict[str, Any]] = {}
+    for transport in ("standalone", "stdio"):
         assert main(["kit", "about", "--mcp-config", transport]) == 0
         exported = json.loads(capsys.readouterr().out)
         assert list(exported) == ["mcpServers"]
@@ -105,197 +186,189 @@ def test_generated_config_is_bound_to_current_environment_without_client_edits(
         assert main(["kit", "about", "--codex-config", transport]) == 0
         assert tomllib.loads(capsys.readouterr().out) == {"mcp_servers": {"eprjphys": item}}
         configs[transport] = item
-        assert item["args"][-4:] == ["engine", transport, "--profile", "pcb-probes"]
+        assert item["args"][-4:] == ["mcp", transport, "--profile", "pcb-probes"]
         assert Path(item["command"]) == Path(sys.executable).absolute()
         assert set(item.get("env", {})) <= {"PYTHONPATH"}
+
+    # Streamable HTTP config entry
+    assert main(["kit", "about", "--mcp-config", "http"]) == 0
+    http_item = json.loads(capsys.readouterr().out)["mcpServers"]["eprjphys"]
+    assert http_item["type"] == "streamable-http"
+    assert http_item["url"].endswith(PCB_MCP_PATH)
+
+    # Default --mcp-config (no argument) emits stdio
     assert main(["kit", "about", "--mcp-config"]) == 0
     target = json.loads(capsys.readouterr().out)["mcpServers"]["eprjphys"]
-    assert target == configs["standalone"]
+    assert target == configs["stdio"]
     assert main(["kit", "about", "--codex-config"]) == 0
     assert tomllib.loads(capsys.readouterr().out)["mcp_servers"]["eprjphys"] == target
-    # A GUI client's current directory must not override the installed package.
+
+    # A GUI client's current directory must not shadow the installed package (-P flag).
     (client_dir / "eprjphys.py").write_text(
         "raise AssertionError('client dir shadowed package')", encoding="utf8"
     )
+    standalone_cfg = configs["standalone"]
     child_env = {k: v for k, v in os.environ.items() if k not in {"PYTHONPATH", "VIRTUAL_ENV"}}
-    child_env.update(target.get("env", {}))
-    req = message(
-        "board_neighborhood",
-        board_path=str(demo_board_path()),
-        view="pads",
-        refs=["C18"],
-        columns=["pad", "net"],
-    )
-    run = subprocess.run(
-        [target["command"], *target["args"]],
-        cwd=client_dir,
-        env=child_env,
-        input=(json.dumps(req) + "\n").encode(),
-        capture_output=True,
-        timeout=60,
-    )
-    assert run.returncode == 0, run.stderr.decode(errors="replace")
-    assert json.loads(run.stdout)["result"]["structuredContent"]["rows"] == [
-        ["C18.1", "GND"],
-        ["C18.2", "3V3"],
-    ]
+    child_env.update(standalone_cfg.get("env", {}))
+
+    async def _call_standalone() -> dict[str, Any]:
+        params = StdioServerParameters(
+            command=standalone_cfg["command"],
+            args=standalone_cfg["args"],
+            env=child_env,
+            cwd=str(client_dir),
+        )
+        async with (
+            stdio_client(params) as (read_s, write_s),
+            ClientSession(read_s, write_s) as session,
+        ):
+            await session.initialize()
+            res = await session.call_tool(
+                "eprjphys_board_neighborhood",
+                {
+                    "board_path": str(demo_board_path()),
+                    "view": "pads",
+                    "refs": ["C18"],
+                    "columns": ["pad", "net"],
+                },
+            )
+            assert not res.is_error
+            return parse_call_tool_dict(res)
+
+    payload = anyio.run(_call_standalone)
+    assert payload["rows"] == [["C18.1", "GND"], ["C18.2", "3V3"]]
     assert [p.name for p in client_dir.iterdir()] == ["eprjphys.py"]
 
 
-def test_generated_config_for_standalone_bundle(monkeypatch, capsys):
-    from eprjphys.cli.main import main
-
+def test_generated_config_for_standalone_bundle(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     monkeypatch.setattr("eprjphys.server.launcher.is_frozen_build", lambda: True)
-    assert main(["kit", "about", "--mcp-config", "tunnel"]) == 0
+    assert main(["kit", "about", "--mcp-config", "stdio", "--dynamic-toolsets"]) == 0
     config = json.loads(capsys.readouterr().out)["mcpServers"]["eprjphys"]
-    assert config["args"] == ["engine", "tunnel", "--profile", "pcb-probes"]
+    assert config["args"] == ["mcp", "stdio", "--profile", "pcb-probes", "--dynamic-toolsets"]
     assert "env" not in config
-    assert main(["kit", "about", "--codex-config", "tunnel"]) == 0
+    assert main(["kit", "about", "--codex-config", "stdio", "--dynamic-toolsets"]) == 0
     assert tomllib.loads(capsys.readouterr().out)["mcp_servers"]["eprjphys"] == config
 
 
-def test_codex_toml_roundtrips_non_ascii_and_escaped_install_paths(monkeypatch):
-    from importlib import import_module
-
+def test_codex_toml_roundtrips_non_ascii_and_escaped_install_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     cli = import_module("eprjphys.cli.main")
-
     value = {
         "command": "C:\\含空格 路径\\🧭\\python.exe",
-        "args": ["-m", "eprjphys", "engine", "standalone"],
+        "args": ["-m", "eprjphys", "mcp", "standalone"],
         "env": {"PYTHONPATH": "D:\\板子\\源文件", "a.b": 'x"y\n\x7fz'},
     }
-    monkeypatch.setattr(cli, "_probe_client_config", lambda _t: {"mcpServers": {"eprjphys": value}})
+    monkeypatch.setattr(
+        cli, "_probe_client_config", lambda *_a, **_kw: {"mcpServers": {"eprjphys": value}}
+    )
     assert tomllib.loads(cli._probe_codex_config("standalone"))["mcp_servers"] == {
         "eprjphys": value
     }
 
 
-def test_tunnel_preserves_profile_even_with_raw_flag(bridge):
-    client = proxy(bridge)
-    direct = server.handle_jsonrpc_request(message(), profile=PCB_PROFILE)
-    check_wire(client.handle_message(message()), direct)
-    check_wire(post(bridge, message()), direct)
-    assert {t["name"] for t in direct["result"]["tools"]} == PROFILE_TOOLS
-    regular = StdioMcpProxy(
-        host="127.0.0.1",
-        port=bridge.server_address[1],
-        auto_start=False,
-        ensure_daemon_fn=lambda _cfg: None,
-    ).handle_message(message())
-    assert {t["name"] for t in regular["result"]["tools"]} > PROFILE_TOOLS
+def test_pcb_probes_profile_enforced_over_http_and_in_memory(bridge: Any) -> None:
+    port = bridge.server_address[1]
 
-    for query in (
-        message("unsafe_kernel"),
-        message("board_pinout", out_path="copy.csv"),
-        message("board_neighborhood", target_document_uuid="live"),
-        message("power_resistance", target_client_id="live"),
-        message("not_a_tool"),
-    ):
-        local = client.handle_message(query)["error"]["data"]
-        assert local["forwarded"] is False
-        assert local["executed"] is False
-        remote = post(bridge, query)["error"]["data"]
-        assert remote["executed"] is False
-        assert local["error_code"] == remote["error_code"] == "PROFILE_RESTRICTED"
+    async def _list_both() -> tuple[set[str], set[str]]:
+        async with (
+            streamable_http_client(f"http://127.0.0.1:{port}{PCB_MCP_PATH}") as (r1, w1),
+            ClientSession(r1, w1) as s1,
+        ):
+            await s1.initialize()
+            probe_names = {t.name for t in (await s1.list_tools()).tools}
+        async with (
+            streamable_http_client(f"http://127.0.0.1:{port}/mcp") as (r2, w2),
+            ClientSession(r2, w2) as s2,
+        ):
+            await s2.initialize()
+            std_names = {t.name for t in (await s2.list_tools()).tools}
+        return probe_names, std_names
 
+    probe_names, std_names = anyio.run(_list_both)
+    assert probe_names == set(PCB_PROBES_TOOL_NAMES)
+    assert std_names > probe_names
 
-def test_tunnel_does_not_fall_back_to_larger_profile(bridge):
-    client = proxy(bridge)
-    bridge.mcp_profile_supported = False
-    answer = client.handle_message(message())
-    assert answer["error"]["data"]["error_code"] == "PROFILE_UNAVAILABLE"
-    assert "standalone" in answer["error"]["message"]
-    invalid = server.handle_jsonrpc_request(message(), profile=PCB_PROFILE)
-    invalid["result"]["tools"][0]["name"] = []
-    assert (
-        client._post_process_response("tools/list", invalid)["error"]["data"]["error_code"]
-        == "PROFILE_UNAVAILABLE"
-    )
+    # Non-probe tools are rejected on /mcp/pcb-probes
+    for blocked_tool in ("eprjphys_unsafe_kernel", "eprjphys_power_solve", "eprjphys_not_a_tool"):
+        is_err, err_doc = _http_call(bridge, blocked_tool, {})
+        assert is_err is True
+        assert err_doc["error_code"] in {
+            "TOOL_DISABLED",
+            "TOOL_DISABLED_IN_PROFILE",
+            "TOOL_NOT_IN_PROFILE",
+            "UNSAFE_TOOLSET_DISABLED",
+            "UNKNOWN_TOOL",
+        }
 
 
-def cli_tunnel(cwd, port, query, framing):
-    env = {
-        **os.environ,
-        "PYTHONPATH": str(Path(server.__file__).resolve().parents[2]),
-        "PYTHONUTF8": "1",
-    }
-    wire = (
-        encode_content_length_frame(query)
-        if framing == "content-length"
-        else (json.dumps(query, ensure_ascii=False) + "\n").encode()
-    )
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-B",
-            "-m",
-            "eprjphys",
-            "engine",
-            "tunnel",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-            "--no-auto-start",
-            "--profile",
-            PCB_PROFILE,
-            "--framing",
-            framing,
-        ],
-        capture_output=True,
-        input=wire,
-        env=env,
-        cwd=cwd,
-        timeout=45,
-    )
-    assert proc.returncode == 0, proc.stderr.decode(errors="replace")
-    out = io.BytesIO(proc.stdout)
-    frame = read_stdio_frame(out)
-    assert frame is not None and frame.framing == framing and frame.error_message is None
-    assert out.read() == b""
-    return json.loads(frame.raw_text)
-
-
-def test_shared_window_counts_and_continuations_use_one_selected_board(bridge, tmp_path):
+def test_shared_window_counts_and_cursor_continuations_use_one_selected_board(
+    bridge: Any,
+    tmp_path: Path,
+) -> None:
     port = bridge.server_address[1]
     board = tmp_path / "示例 板.epro2"
     board.write_bytes(demo_board_path().read_bytes())
     bounds = [20, 6, 26, 10]
-    summary = message(
-        "board_neighborhood",
-        board_path=board.name,
-        view="space",
-        bbox_mm=bounds,
-        include_feature_counts=True,
-        columns=["layer", "coverage_pct"],
+
+    is_err, data = _cli_tunnel_call(
+        tmp_path,
+        port,
+        "eprjphys_board_neighborhood",
+        {
+            "board_path": board.name,
+            "view": "space",
+            "bbox_mm": bounds,
+            "include_feature_counts": True,
+            "columns": ["layer", "coverage_pct"],
+        },
     )
-    paired = cli_tunnel(tmp_path, port, summary, "ndjson")["result"]
-    assert not paired["isError"] and len(paired["content"][0]["text"].encode()) <= 4096
-    data = paired["structuredContent"]
+    assert not is_err
     assert data["rows"] == [["Top Layer", 38.8978], ["Bottom Layer", 24.9488]]
-    lookup = message(
-        "board_neighborhood",
-        board_ref=data["board_ref"],
-        bbox_mm=bounds,
-        kinds=["via"],
-        columns=["index", "net", "drill_mm"],
-        page_size=1,
+
+    is_err1, first = _http_call(
+        bridge,
+        "eprjphys_board_neighborhood",
+        {
+            "board_ref": data["board_ref"],
+            "bbox_mm": bounds,
+            "kinds": ["via"],
+            "columns": ["index", "net", "drill_mm"],
+            "page_size": 1,
+        },
     )
-    first = post(bridge, lookup)["result"]["structuredContent"]
+    assert not is_err1
     assert first["page"]["total"] == data["feature_counts"]["via"] == 3
     assert first["rows"] == [[14, "USB_D-_PA11", 0.304998]]
-    follow = message("board_neighborhood", page_ref=first["page_ref"], offset=1, page_size=2)
-    rows = cli_tunnel(tmp_path, port, follow, "content-length")["result"]["structuredContent"]
+    assert isinstance(first.get("nextCursor"), str)
+
+    is_err2, rows = _cli_tunnel_call(
+        tmp_path,
+        port,
+        "eprjphys_board_neighborhood",
+        {
+            "board_ref": data["board_ref"],
+            "bbox_mm": bounds,
+            "kinds": ["via"],
+            "columns": ["index", "net", "drill_mm"],
+            "cursor": first["nextCursor"],
+            "page_size": 2,
+        },
+    )
+    assert not is_err2
     assert rows["rows"] == [[26, "NRST", 0.304998], [31, "GND", 0.3048]]
-    assert rows["page"]["next_offset"] is None and "feature_counts" not in rows
+    assert rows["page"]["next_offset"] is None and rows.get("nextCursor") is None
     assert board.read_bytes() == demo_board_path().read_bytes()
 
 
-def test_relative_saved_paths_belong_to_the_client_and_share_cached_results(
-    bridge,
-    tmp_path,
-    monkeypatch,
-):
+def test_relative_saved_paths_belong_to_the_client_and_match_direct_results(
+    bridge: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     client_dir = tmp_path / "客户端 目录"
     daemon_dir = tmp_path / "daemon"
     names = ("初始.eprj3", "候选.eprj3")
@@ -306,28 +379,31 @@ def test_relative_saved_paths_belong_to_the_client_and_share_cached_results(
     original = edited.read_bytes()
     edited.write_bytes(original.replace(b'"width":60', b'"width":80'))
     monkeypatch.chdir(daemon_dir)
-    pair_args = dict(pairs=[dict(from_pad="J1.1", to_pad="U1.1")], dx_mm=0.2)
-    query = message("power_resistance", board_path=names[0], after_board_path=names[1], **pair_args)
-    first = cli_tunnel(client_dir, bridge.server_address[1], query, "ndjson")
-    second = cli_tunnel(client_dir, bridge.server_address[1], query, "content-length")
-    check_wire(first, second)
-    direct = server.handle_jsonrpc_request(
-        message(
-            "power_resistance",
-            board_path=str(client_dir / names[0]),
-            after_board_path=str(client_dir / names[1]),
-            **pair_args,
-        ),
-        profile=PCB_PROFILE,
+
+    pair_args: dict[str, Any] = {
+        "pairs": [{"from_pad": "J1.1", "to_pad": "U1.1"}],
+        "dx_mm": 0.2,
+    }
+    is_err, data = _cli_tunnel_call(
+        client_dir,
+        bridge.server_address[1],
+        "eprjphys_power_resistance",
+        {"board_path": names[0], "after_board_path": names[1], **pair_args},
     )
-    check_wire(first, direct)
-    result = first["result"]
-    data = result["structuredContent"]
-    assert not result["isError"], data
-    check_wire(json.loads(result["content"][0]["text"]), data)
+    assert not is_err, data
     assert data["board_changed"] is True
-    # Solve the full rectangular board independently using component terminals.
-    # The daemon's homonymous files would produce zero change.
+
+    direct_client = McpSyncTestClient(profile=PCB_PROFILE)
+    direct = direct_client.call_dict(
+        "eprjphys_power_resistance",
+        {
+            "board_path": str(client_dir / names[0]),
+            "after_board_path": str(client_dir / names[1]),
+            **pair_args,
+        },
+    )
+    assert data["delta"] == direct["delta"]
+
     from eprjphys.adapters import load_board
     from eprjphys.solvers.dc_ir_25d import solve_dc_ir_from_board
 
@@ -350,15 +426,3 @@ def test_relative_saved_paths_belong_to_the_client_and_share_cached_results(
         assert data[phase]["results"][0]["resistance_mohm"] == pytest.approx(full_board[-1])
     assert full_board[1] < full_board[0]
     assert data["delta"][0]["resistance_mohm"] == pytest.approx(full_board[1] - full_board[0])
-    assert list(data)[-2:] == ["board_ref", "result_ref"]
-    read = proxy(bridge).handle_message(
-        message("xref_slice", result_ref=data["result_ref"], path="delta[0].resistance_mohm")
-    )
-    assert not read["result"]["isError"], read
-    table = proxy(bridge).handle_message(
-        message(
-            "xref_slice", result_ref=data["result_ref"], path="delta", columns=["resistance_mohm"]
-        )
-    )["result"]
-    assert not table["isError"], table
-    assert table["structuredContent"]["rows"] == [[read["result"]["structuredContent"]["value"]]]

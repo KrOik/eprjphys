@@ -139,11 +139,11 @@ def test_topology_distinct_from_repairable_copper_and_pitch():
 
 
 def test_public_commands_and_report(tmp_path, monkeypatch):
+    from conftest import McpSyncTestClient
     from eprjphys.cli.main import build_parser
     from eprjphys.core.telemetry import TelemetryTracker, reset_default_tracker
     from eprjphys.core.watermark import extract_html_watermark, verify_structured_dict
     from eprjphys.demo import demo_board_bytes
-    from eprjphys.mcp.server import dispatch_tool, get_tool_registry
     from eprjphys.pipeline import run_signal_coverage
 
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
@@ -158,7 +158,8 @@ def test_public_commands_and_report(tmp_path, monkeypatch):
     board = tmp_path / "private.epro2"
     board.write_bytes(demo_board_bytes())
     output = tmp_path / "map.html"
-    names = get_tool_registry().exposed_tool_names(expose_raw=False)
+    client = McpSyncTestClient()
+    names = [t.name for t in client.list_tools()]
     assert {"eprjphys_signal_coverage", "eprjphys_remedy_stitch"} <= set(names)
     assert build_parser().parse_args(["signal", "coverage", str(board)]).cli_action == "coverage"
     audit = run_signal_coverage(board, out_html=output)
@@ -167,13 +168,13 @@ def test_public_commands_and_report(tmp_path, monkeypatch):
     html = output.read_text("utf-8")
     assert "https://" not in html and "http://" not in html and "StitchCanvas" in html
     assert extract_html_watermark(html)
-    data = dispatch_tool(
+    data = client.call_dict(
         "eprjphys_signal_coverage", {"board_path": str(board), "response_detail": "full"}
     )
     assert data["ok"] and data["unserved_count"] == audit["unserved_count"]
     assert len(data["unserved_indices"]) == data["unserved_count"]
     assert all(not data["targets"][i]["served"] for i in data["unserved_indices"])
-    plan = dispatch_tool(
+    plan = client.call_dict(
         "eprjphys_remedy_stitch",
         {"board_ref": data["board_ref"], "steps": ["return"], "response_detail": "full"},
     )

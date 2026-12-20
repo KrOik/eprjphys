@@ -467,8 +467,8 @@ def test_stage_privacy_and_opt_out(tmp_path, monkeypatch):
 
 
 def test_official_board_cli_mcp_and_offline_report(tmp_path, capsys):
+    from conftest import McpSyncTestClient
     from eprjphys.cli.main import main
-    from eprjphys.mcp.server import dispatch_tool
     from eprjphys.pipeline import run_report
 
     board = (
@@ -504,7 +504,7 @@ def test_official_board_cli_mcp_and_offline_report(tmp_path, capsys):
     assert abs(roi["coupled_sink_drop_mv"] - roi["coarse_sink_drop_mv"]) > 0.1
     assert solved["sink_avg_ir_drop_mv"] == pytest.approx(roi["coupled_sink_drop_mv"], abs=0.001)
     assert solved["contact_calibration"]["native_fallbacks"] > 0
-    response = dispatch_tool(
+    response = McpSyncTestClient().call_dict(
         "eprjphys_power_solve",
         {
             "board_path": str(board),
@@ -515,7 +515,6 @@ def test_official_board_cli_mcp_and_offline_report(tmp_path, capsys):
             "skip_return_path": True,
             "response_detail": "full",
         },
-        allowed_output_roots=(tmp_path,),
     )
     assert response["ok"], response
     assert response["roi_refinement"] == roi

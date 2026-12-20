@@ -12,11 +12,14 @@ from pathlib import Path
 import pytest
 import shapely as sh
 
+from conftest import McpSyncTestClient, parse_call_tool_dict
 from eprjphys.core.pinout import natural_sort_key
 from eprjphys.core.telemetry import reset_default_tracker
-from eprjphys.mcp import project_cache, server
+from eprjphys.mcp import project_cache
 from eprjphys.solvers.pad_probes import label
 from eprjphys.solvers.padcheck_2d import trace_polygon, via_copper_polygon
+
+_CLIENT = McpSyncTestClient(profile="pcb-probes")
 
 
 def _cases():
@@ -37,22 +40,16 @@ def _cases():
 
 
 def _read(tool="board_neighborhood", **args):
-    reply = server.handle_jsonrpc_request(
-        dict(
-            id=1,
-            method="tools/call",
-            jsonrpc="2.0",
-            params=dict(name="eprjphys_" + tool, arguments=args),
-        ),
-        profile="pcb-probes",
-    )["result"]
-    result = reply["structuredContent"]
-    assert not reply["isError"], result.get("error_code")
-    text = reply["content"][0]["text"]
-    if args.get("response_detail") != "full":
-        assert len(text.encode()) <= 4096
+    call_res = _CLIENT.call_tool("eprjphys_" + tool, args)
+    result = parse_call_tool_dict(call_res)
+    assert not call_res.is_error, result.get("error_code")
+    text = call_res.content[0].text
+    if args.get("response_detail") != "full" and not result.get("truncated"):
+        assert len(text.encode()) <= 24_000
         assert all(word not in text for word in ("fingerprint", "content_hash"))
     assert json.loads(text) == result
+    if result.get("truncated") and isinstance(result.get("resource_uri"), str):
+        return _CLIENT.read_resource_json(result["resource_uri"])
     return result
 
 
@@ -372,7 +369,7 @@ def test_saved_pcb_corpus(path, dc_probes, route_probes, tmp_path, monkeypatch):
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
     monkeypatch.setenv("DO_NOT_TRACK", "1")
     reset_default_tracker()
-    server.reset_runtime_stores()
+    _CLIENT.reset()
     try:
         before = hashlib.sha256(path.read_bytes()).digest() if path.is_file() else None
         _check_sheet_queries(path)
@@ -384,5 +381,6 @@ def test_saved_pcb_corpus(path, dc_probes, route_probes, tmp_path, monkeypatch):
         if before is not None:
             assert hashlib.sha256(path.read_bytes()).digest() == before
     finally:
-        server.reset_runtime_stores()
+        project_cache.clear_projects()
+        _CLIENT.reset()
         reset_default_tracker()

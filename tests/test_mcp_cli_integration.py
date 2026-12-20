@@ -1,30 +1,31 @@
-"""Integration tests for Wave 2 MCP protocol stack, CLI commands, and architecture boundaries."""
+"""Integration tests for Clean-Slate MCP v2 protocol stack, CLI commands, and architecture."""
 
 from __future__ import annotations
 
 import ast
-import http.server
+import importlib
 import io
 import json
 import socket
 import threading
+import urllib.request
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 
-from eprjphys.cli.main import _create_bridge_server, _pick_default_rail
+from conftest import McpSyncTestClient, parse_call_tool_dict
+from eprjphys.cli.main import _pick_default_rail
 from eprjphys.cli.main import main as cli_main
 from eprjphys.core.intent import pick_default_rail
 from eprjphys.core.observability import TimingCollector
-from eprjphys.mcp.server import (
-    TOOL_MANIFEST,
-    dispatch_tool,
-    get_tool_registry,
-    handle_jsonrpc_request,
-    reset_runtime_stores,
-)
-from eprjphys.mcp.stdio_proxy import StdioMcpProxy, StdioProxyConfig
+from eprjphys.mcp.design_plan import compile_plan
+from eprjphys.mcp.stdio_tunnel import run_stdio_tunnel_async
+from eprjphys.server.http_bridge import create_bridge_server
+from test_mcp_hot_reload_and_progressive import _drive_interactive_ndjson
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -101,8 +102,13 @@ def _free_loopback_port() -> int:
 
 
 def test_mcp_has_no_cli_imports_and_pick_default_rail_reused() -> None:
-    for rel in ("src/eprjphys/mcp/server.py", "src/eprjphys/mcp/__init__.py"):
-        tree = ast.parse((REPO_ROOT / rel).read_text(encoding="utf-8"))
+    mcp_files = [
+        REPO_ROOT / "src" / "eprjphys" / "mcp" / "server.py",
+        REPO_ROOT / "src" / "eprjphys" / "mcp" / "__init__.py",
+        *(REPO_ROOT / "src" / "eprjphys" / "mcp" / "routers").glob("*.py"),
+    ]
+    for path in mcp_files:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -111,111 +117,67 @@ def test_mcp_has_no_cli_imports_and_pick_default_rail_reused() -> None:
                 mod = node.module or ""
                 assert not mod.startswith("eprjphys.cli")
     assert _pick_default_rail is pick_default_rail
-    assert len(TOOL_MANIFEST) == 7
+    assert len(McpSyncTestClient().list_tools()) == 74
 
 
-def test_jsonrpc_lifecycle_progressive_exposure_and_policy_guard() -> None:
-    reset_runtime_stores()
-
-    init = handle_jsonrpc_request(
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {"protocolVersion": "2024-11-05"},
-        }
-    )
-    assert init is not None
-    assert init["result"]["serverInfo"]["name"] == "eprjphys"
-    assert "eprjphys_xref_slice" in init["result"]["instructions"]
-
-    assert (
-        handle_jsonrpc_request({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
-    )
-
-    pong = handle_jsonrpc_request({"jsonrpc": "2.0", "id": 2, "method": "ping"})
-    assert pong == {"jsonrpc": "2.0", "id": 2, "result": {}}
-
-    # Progressive exposure: default hides raw tools.
-    listed_default = handle_jsonrpc_request({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
-    assert listed_default is not None
-    names_default = {t["name"] for t in listed_default["result"]["tools"]}
-    assert "eprjphys_xref_slice" in names_default
-    assert "eprjphys_xref_decode" in names_default
+def test_mcp_v2_unsafe_gate_and_api_invoke_policy_guard() -> None:
+    safe_client = McpSyncTestClient(enable_unsafe=False)
+    names_default = {t.name for t in safe_client.list_tools()}
+    assert len(names_default) == 74
     assert "eprjphys_macro_launch" in names_default
     assert "eprjphys_macro_recover" in names_default
     assert "eprjphys_engine_metrics" in names_default
     assert "eprjphys_unsafe_edaapi" not in names_default
     assert "eprjphys_unsafe_kernel" not in names_default
 
-    # Hidden raw tool rejected before execution with JSON-RPC -32602.
-    blocked_raw = handle_jsonrpc_request(
-        {
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "tools/call",
-            "params": {
-                "name": "eprjphys_unsafe_edaapi",
-                "arguments": {"api_path": "eda.pcb_document.getInfo"},
-            },
-        },
-        expose_raw=False,
+    # Hidden unsafe tool is rejected before execution with UNSAFE_TOOLSET_DISABLED.
+    blocked_raw = safe_client.call_tool(
+        "eprjphys_unsafe_edaapi",
+        {"api_path": "eda.pcb_document.getInfo"},
     )
-    assert blocked_raw is not None
-    assert blocked_raw["error"]["code"] == -32602
-    assert blocked_raw["error"]["data"]["executed"] is False
-    assert blocked_raw["error"]["data"]["error_code"] == "RAW_TOOL_DISABLED"
+    assert blocked_raw.is_error is True
+    blocked_payload = parse_call_tool_dict(blocked_raw)
+    assert blocked_payload["ok"] is False
+    assert blocked_payload["error_code"] == "UNSAFE_TOOLSET_DISABLED"
 
-    # With expose_raw=True, raw tools appear and ApiInvokePolicy enforces invariants.
-    listed_raw = handle_jsonrpc_request(
-        {"jsonrpc": "2.0", "id": 5, "method": "tools/list"}, expose_raw=True
-    )
-    assert listed_raw is not None
-    names_raw = {t["name"] for t in listed_raw["result"]["tools"]}
+    # With enable_unsafe=True, unsafe tools appear and ApiInvokePolicy enforces invariants.
+    unsafe_client = McpSyncTestClient(enable_unsafe=True)
+    names_raw = {t.name for t in unsafe_client.list_tools()}
+    assert len(names_raw) == 76
     assert "eprjphys_unsafe_edaapi" in names_raw
     assert "eprjphys_unsafe_kernel" in names_raw
 
     # Policy blocks direct copper creation.
-    denied_call = handle_jsonrpc_request(
-        {
-            "jsonrpc": "2.0",
-            "id": 6,
-            "method": "tools/call",
-            "params": {
-                "name": "eprjphys_unsafe_edaapi",
-                "arguments": {"api_path": "eda.pcb_primitivevia.create", "kwargs": {"x": 10}},
-            },
-        },
-        expose_raw=True,
+    denied_call = unsafe_client.call_tool(
+        "eprjphys_unsafe_edaapi",
+        {"api_path": "eda.pcb_primitivevia.create", "kwargs": {"x": 10}},
     )
-    assert denied_call is not None
-    assert denied_call["result"]["isError"] is True
-    sc = denied_call["result"]["structuredContent"]
+    assert denied_call.is_error is True
+    sc = parse_call_tool_dict(denied_call)
     assert sc["ok"] is False
     assert sc["error_code"] == "PROTECTED_COPPER_API"
     assert sc["retry_safe"] is False
-    assert sc["executed"] is False
-    assert sc["recommended_tool"] == "eprjphys_remedy_propose"
+    assert sc["details"]["recommended_tool"] == "eprjphys_remedy_propose"
 
     # Policy blocks geometry key mutation on raw modify, allows metadata-only modify.
-    denied_geom = dispatch_tool(
+    denied_geom_res = unsafe_client.call_tool(
         "eprjphys_unsafe_edaapi",
         {"api_path": "eda.pcb_primitivecomponent.modify", "kwargs": {"x": 20.0}},
-        expose_raw=True,
     )
+    assert denied_geom_res.is_error is True
+    denied_geom = parse_call_tool_dict(denied_geom_res)
     assert denied_geom["ok"] is False
     assert denied_geom["error_code"] == "PROTECTED_GEOMETRY_MUTATION"
 
-    allowed_meta = dispatch_tool(
+    allowed_meta = unsafe_client.call_dict(
         "eprjphys_unsafe_edaapi",
         {"api_path": "eda.pcb_primitivecomponent.modify", "kwargs": {"designator": "R1"}},
-        expose_raw=True,
     )
     assert allowed_meta["ok"] is True
     assert allowed_meta["policy_allowed"] is True
 
-    # Raw solver plugin invoke works when expose_raw=True.
-    solver_raw = dispatch_tool(
+    # Raw solver plugin invoke works when enable_unsafe=True.
+    solver_raw = unsafe_client.call_dict(
         "eprjphys_unsafe_kernel",
         {
             "plugin_id": "return_path",
@@ -233,18 +195,18 @@ def test_jsonrpc_lifecycle_progressive_exposure_and_policy_guard() -> None:
                 }
             },
         },
-        expose_raw=True,
     )
     assert solver_raw["ok"] is True
     assert solver_raw["plugin_id"] == "return_path"
 
 
-def test_response_store_compaction_short_handles_and_diagnostics(tmp_path: Path) -> None:
-    reset_runtime_stores()
+def test_artifact_spill_short_handles_and_engine_metrics(tmp_path: Path) -> None:
+    client = McpSyncTestClient()
     fixture = _write_mini_eprj3(tmp_path / "int_board.eprj3")
 
-    # 1. Analyze mints a short c_<10hex> board_ref handle; low threshold triggers ResponseStore.
-    compact = dispatch_tool(
+    # 1. Low inline char budget spills oversized response to ArtifactResourceStore (a_*).
+    client.runtime.max_inline_chars = 512
+    compact = client.call_dict(
         "eprjphys_power_solve",
         {
             "board_path": str(fixture),
@@ -254,51 +216,44 @@ def test_response_store_compaction_short_handles_and_diagnostics(tmp_path: Path)
             "current_a": 2.0,
             "dx_mm": 0.5,
         },
-        compact_threshold_bytes=120,
+        resolve_spill=False,
     )
     assert compact["ok"] is True
     assert compact["truncated"] is True
-    assert compact["result_ref"].startswith("res_")
-    assert compact["board_ref"].startswith("c_")
-    assert "eprjphys_xref_slice" in compact["next_action"]
+    assert compact["artifact_id"].startswith("a_")
+    assert compact["resource_uri"].startswith("eprjphys://artifacts/a_")
+    board_ref = compact["summary"]["board_ref"]
+    assert board_ref.startswith("c_")
 
-    # 2. Read stored payload via eprjphys_xref_slice (path + search).
-    read_net = dispatch_tool(
-        "eprjphys_xref_slice",
-        {"result_ref": compact["result_ref"], "path": "target_net"},
-    )
-    assert read_net["ok"] is True
-    assert read_net["value"] == "+3V3"
+    # 2. Read stored payload and RFC 6901 JSON Pointer slice via MCP resources/read.
+    full_doc = client.read_resource_json(compact["resource_uri"])
+    assert full_doc["target_net"] == "+3V3"
 
-    search_res = dispatch_tool(
-        "eprjphys_xref_slice",
-        {"result_ref": compact["result_ref"], "search": "USB_DP"},
-    )
-    assert search_res["ok"] is True
-    assert search_res["total_matches"] >= 1
+    slice_net = client.read_resource_json(f"{compact['resource_uri']}/slice/target_net")
+    assert slice_net["value"] == "+3V3"
 
-    # 3. Full detail bypasses compaction.
-    full = dispatch_tool(
+    # 3. Standard inline budget (24,000 chars) returns inline result without spilling.
+    client.runtime.max_inline_chars = 24_000
+    inline = client.call_dict(
         "eprjphys_power_solve",
         {
-            "board_ref": compact["board_ref"],
+            "board_ref": board_ref,
             "source_refs": ["J1"],
             "sink_refs": ["U1"],
             "current_a": 2.0,
             "dx_mm": 0.5,
-            "response_detail": "full",
         },
-        compact_threshold_bytes=120,
+        resolve_spill=False,
     )
-    assert full["ok"] is True
-    assert "truncated" not in full
-    assert full["target_net"] == "+3V3"
+    assert inline["ok"] is True
+    assert "truncated" not in inline
+    assert inline["target_net"] == "+3V3"
 
-    # 4. Propose patch via board_ref mints short p_<10hex> patch_ref handles.
-    patched = dispatch_tool(
+    # 4. Propose patch via board_ref mints short p_<10hex> patch_ref handles in runtime.handles.
+    patched = client.call_dict(
         "eprjphys_remedy_propose",
         {
-            "board_ref": compact["board_ref"],
+            "board_ref": board_ref,
             "source_refs": ["J1"],
             "sink_refs": ["U1"],
             "current_a": 2.0,
@@ -309,34 +264,37 @@ def test_response_store_compaction_short_handles_and_diagnostics(tmp_path: Path)
     assert patched["proposed_count"] >= 1
     assert patched["patch_ref"].startswith("p_")
 
-    resolved_patch = dispatch_tool("eprjphys_xref_decode", {"handle": patched["patch_ref"]})
-    assert resolved_patch["ok"] is True
-    assert resolved_patch["prefix"] == "p"
-    assert resolved_patch["metadata"]["patch_id"]
+    rec = client.runtime.handles.resolve(patched["patch_ref"], expected_prefix="p")
+    assert rec.prefix == "p"
+    assert rec.payload["patch"]["patch_id"]
 
-    # 5. Conflicting explicit net with board_ref raises structured HANDLE_CONFLICT envelope.
-    conflict = dispatch_tool(
-        "eprjphys_power_solve",
-        {"board_ref": compact["board_ref"], "net": "GND"},
+    # 5. Conflicting net on patch_ref or conflicting board_path with board_ref -> HANDLE_CONFLICT.
+    conflict_raw = client.call_tool(
+        "eprjphys_remedy_whatif",
+        {"patch_refs": [patched["patch_ref"]], "net": "GND"},
     )
+    assert conflict_raw.is_error is True
+    conflict = parse_call_tool_dict(conflict_raw)
     assert conflict["ok"] is False
     assert conflict["error_code"] == "HANDLE_CONFLICT"
     assert conflict["retry_safe"] is False
-    assert conflict["phase"] == "handle_resolution"
-    assert conflict["next_action"]
 
-    # 6. Zero-PII diagnostics exposes redacted ExecutionHistory + TimingCollector aggregate.
-    diag = dispatch_tool("eprjphys_engine_metrics", {"limit": 10})
+    # 6. Zero-PII RED diagnostics exposes per-tool metrics, artifact store, and handle store stats.
+    diag = client.call_dict("eprjphys_engine_metrics", {"limit": 10})
     assert diag["ok"] is True
-    assert len(diag["history"]) >= 4
-    assert diag["timing_summary"]["schema_version"] == 1
-    assert diag["timing_summary"]["total_requests"] >= 4
-    history_blob = json.dumps(diag["history"])
-    assert str(fixture) not in history_blob
+    assert diag["metrics"]["total_calls"] >= 4
+    assert diag["artifact_store"]["artifact_count"] >= 1
+    assert diag["handle_store"]["entries"] >= 2
+    assert str(fixture) not in json.dumps(diag)
 
 
-def test_mcp_and_cli_dag_plan_run_and_resume(tmp_path: Path, capsys: Any) -> None:
-    reset_runtime_stores()
+def test_mcp_and_cli_dag_plan_run_and_resume(
+    tmp_path: Path,
+    capsys: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("EPRJPHYS_MCP_OUTPUT_ROOT", str(tmp_path))
+    client = McpSyncTestClient()
     fixture = _write_mini_eprj3(tmp_path / "plan_board.eprj3")
 
     plan_spec = {
@@ -363,27 +321,26 @@ def test_mcp_and_cli_dag_plan_run_and_resume(tmp_path: Path, capsys: Any) -> Non
     }
 
     log_mcp = tmp_path / "mcp_plan.jsonl"
-    mcp_res = dispatch_tool(
+    mcp_res = client.call_dict(
         "eprjphys_macro_launch",
         {"plan": plan_spec, "log_path": str(log_mcp)},
-        allowed_output_roots=(tmp_path,),
     )
     assert mcp_res["ok"] is True
     assert mcp_res["status"] == "completed"
     assert mcp_res["order"] == ["val", "ana"]
     assert log_mcp.is_file()
 
-    # CLI `eprjphys plan run` and `eprjphys plan resume`
+    # CLI `eprjphys macro launch` and `eprjphys macro recover`
     plan_file = tmp_path / "plan.json"
     plan_file.write_text(json.dumps(plan_spec), encoding="utf-8")
     log_cli = tmp_path / "cli_plan.jsonl"
+    capsys.readouterr()
     assert cli_main(["macro", "launch", str(plan_file), "--log", str(log_cli)]) == 0
     cli_out = json.loads(capsys.readouterr().out)
     assert cli_out["status"] == "completed"
     assert log_cli.is_file()
 
-    # Non-retryable failure (e.g. FILE_NOT_FOUND) refuses auto-replay on resume.
-    missing_board = tmp_path / "missing_first.eprj3"
+    # Non-retryable failure (e.g. schema/handle error with retry_safe=False) refuses auto-replay.
     non_retryable_plan = {
         "plan_id": "non_retryable_demo",
         "steps": [
@@ -391,7 +348,7 @@ def test_mcp_and_cli_dag_plan_run_and_resume(tmp_path: Path, capsys: Any) -> Non
             {
                 "id": "val",
                 "tool": "eprjphys_board_sanity",
-                "arguments": {"board_path": str(missing_board)},
+                "arguments": {"board_path": str(fixture), "invalid_extra_arg": True},
                 "depends_on": ["doc"],
             },
         ],
@@ -406,37 +363,41 @@ def test_mcp_and_cli_dag_plan_run_and_resume(tmp_path: Path, capsys: Any) -> Non
     assert first_run["steps"]["val"]["status"] == "failed"
     assert first_run["steps"]["val"]["retry_safe"] is False
 
-    refused = dispatch_tool("eprjphys_macro_recover", {"log_path": str(nr_log)})
+    refused_raw = client.call_tool("eprjphys_macro_recover", {"log_path": str(nr_log)})
+    assert refused_raw.is_error is True
+    refused = parse_call_tool_dict(refused_raw)
     assert refused["ok"] is False
     assert refused["error_code"] == "PLAN_RECONCILE_REQUIRED"
 
     # Transient retry_safe=True failure resumes cleanly via CLI without re-running succeeded steps.
     retry_log = tmp_path / "retryable.jsonl"
+    retry_plan_obj = {
+        "plan_id": "retry_demo",
+        "steps": [
+            {
+                "id": "doc",
+                "tool": "eprjphys_kit_preflight",
+                "arguments": {},
+                "read_only": True,
+            },
+            {
+                "id": "val",
+                "tool": "eprjphys_board_sanity",
+                "arguments": {"board_path": str(fixture)},
+                "depends_on": ["doc"],
+                "read_only": True,
+            },
+        ],
+    }
+    compiled_retry = compile_plan(retry_plan_obj)
     retry_events = [
         {
             "event": "plan_started",
             "version": 1,
             "run_id": "run-retry-1",
             "plan_id": "retry_demo",
-            "plan_hash": first_run["plan_hash"],
-            "plan": {
-                "plan_id": "retry_demo",
-                "steps": [
-                    {
-                        "id": "doc",
-                        "tool": "eprjphys_kit_preflight",
-                        "arguments": {},
-                        "read_only": True,
-                    },
-                    {
-                        "id": "val",
-                        "tool": "eprjphys_board_sanity",
-                        "arguments": {"board_path": str(fixture)},
-                        "depends_on": ["doc"],
-                        "read_only": True,
-                    },
-                ],
-            },
+            "plan_hash": compiled_retry.plan_hash,
+            "plan": retry_plan_obj,
             "timestamp": "2026-01-01T00:00:00Z",
         },
         {
@@ -467,14 +428,11 @@ def test_mcp_and_cli_dag_plan_run_and_resume(tmp_path: Path, capsys: Any) -> Non
             "timestamp": "2026-01-01T00:00:02Z",
         },
     ]
-    from eprjphys.mcp.design_plan import compile_plan
-
-    compiled_retry = compile_plan(retry_events[0]["plan"])
-    retry_events[0]["plan_hash"] = compiled_retry.plan_hash
     retry_log.write_text(
         "\n".join(json.dumps(ev, separators=(",", ":")) for ev in retry_events) + "\n",
         encoding="utf-8",
     )
+    capsys.readouterr()
     assert cli_main(["macro", "recover", str(retry_log)]) == 0
     resumed = json.loads(capsys.readouterr().out)
     assert resumed["status"] == "completed"
@@ -482,19 +440,21 @@ def test_mcp_and_cli_dag_plan_run_and_resume(tmp_path: Path, capsys: Any) -> Non
     assert resumed["steps"]["val"]["status"] == "succeeded"
 
 
-def test_cli_daemon_stdio_proxy_timing_diff_and_bridge_hook(
+def test_cli_daemon_stdio_tunnel_timing_diff_and_serve_http(
     tmp_path: Path,
     capsys: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    cli_mod = importlib.import_module("eprjphys.cli.main")
+
     # 1. `eprjphys daemon status` against an unbound loopback port reports offline.
     free_port = _free_loopback_port()
-    assert cli_main(["engine", "vitals", "--host", "127.0.0.1", "--port", str(free_port)]) == 0
+    assert cli_main(["daemon", "status", "--host", "127.0.0.1", "--port", str(free_port)]) == 0
     st = json.loads(capsys.readouterr().out)
     assert st["state"] == "offline"
     assert st["port"] == free_port
 
-    # 2. `eprjphys timing-diff` aggregate + `--compare --table`.
+    # 2. `eprjphys kit durations` aggregate + `--compare --table`.
     base_file = tmp_path / "base.jsonl"
     curr_file = tmp_path / "curr.jsonl"
     c1 = TimingCollector(request_id="req-1", path="mcp/eprjphys_power_solve")
@@ -516,223 +476,230 @@ def test_cli_daemon_stdio_proxy_timing_diff_and_bridge_hook(
     table_out = capsys.readouterr().out
     assert "| Bucket |" in table_out
 
-    # 3. End-to-end stdio proxy forwarding to a live loopback /mcp handler.
-    class _McpHandler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            return
-
-        def do_POST(self) -> None:  # noqa: N802
-            length = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(length) if length > 0 else b"{}"
-            req = json.loads(raw.decode("utf-8"))
-            resp = handle_jsonrpc_request(req, expose_raw=False)
-            if resp is None:
-                self.send_response(204)
-                self.end_headers()
-                return
-            body = json.dumps(resp).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _McpHandler)
-    port = httpd.server_address[1]
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    # 3. End-to-end stdio tunnel (`run_stdio_tunnel_async`) to live loopback BridgeServer `/mcp`.
+    srv = create_bridge_server(host="127.0.0.1", port=0, quiet=True)
+    port = int(srv.server_address[1])
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
     try:
-        proxy = StdioMcpProxy(
-            config=StdioProxyConfig(
-                host="127.0.0.1",
-                port=port,
-                auto_start=False,
-                expose_raw=False,
-                raw_tool_names=get_tool_registry().raw_tool_names(),
+        requests: list[dict[str, Any]] = [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "tunnel-e2e", "version": "1.0"},
+                },
+            },
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 10, "method": "ping"},
+            {
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {"name": "eprjphys_kit_preflight", "arguments": {}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": {"name": "eprjphys_unsafe_edaapi", "arguments": {"api_path": "x"}},
+            },
+        ]
+        frames = anyio.run(
+            lambda: _drive_interactive_ndjson(
+                lambda sin, sout: run_stdio_tunnel_async(
+                    host="127.0.0.1",
+                    port=port,
+                    ensure_running=False,
+                    heartbeat_interval_s=0.0,
+                    stdin=sin,  # type: ignore[arg-type]
+                    stdout=sout,  # type: ignore[arg-type]
+                ),
+                requests,
             )
         )
-        in_buf = io.StringIO(
-            json.dumps({"jsonrpc": "2.0", "id": 10, "method": "ping"})
-            + "\n"
-            + json.dumps(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 11,
-                    "method": "tools/call",
-                    "params": {"name": "eprjphys_kit_preflight", "arguments": {}},
-                }
-            )
-            + "\n"
-            + json.dumps(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 12,
-                    "method": "tools/call",
-                    "params": {"name": "eprjphys_unsafe_edaapi", "arguments": {"api_path": "x"}},
-                }
-            )
-            + "\n"
-        )
-        out_buf = io.StringIO()
-        assert proxy.serve(stdin=in_buf, stdout=out_buf) == 0
-        responses = {
-            item["id"]: item
-            for item in (json.loads(line) for line in out_buf.getvalue().splitlines() if line)
-        }
+        responses = {item["id"]: item for item in frames if "id" in item}
         assert responses[10]["result"] == {}
         assert responses[11]["result"]["structuredContent"]["ok"] is True
-        assert responses[12]["error"]["code"] == -32602
-        assert responses[12]["error"]["data"]["forwarded"] is False
+        assert responses[12]["result"]["isError"] is True
+        assert (
+            responses[12]["result"]["structuredContent"]["error_code"]
+            == "UNSAFE_TOOLSET_DISABLED"
+        )
     finally:
-        httpd.shutdown()
-        httpd.server_close()
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=5)
 
-    # 4. Verify CLI `mcp stdio` delegates to StdioMcpProxy.serve.
+    # 4. Verify CLI `eprjphys mcp stdio` delegates to `run_stdio_tunnel`.
     called: dict[str, Any] = {}
 
-    def _fake_serve(self: StdioMcpProxy, stdin: Any = None, stdout: Any = None) -> int:
-        called["host"] = self.config.host
-        called["port"] = self.config.port
-        called["auto_start"] = self.config.auto_start
-        called["expose_raw"] = self.config.expose_raw
+    def _fake_tunnel(
+        *,
+        host: str,
+        port: int,
+        profile: str,
+        daemon_config: Any,
+        ensure_running: bool,
+    ) -> int:
+        called["host"] = host
+        called["port"] = port
+        called["profile"] = profile
+        called["ensure_running"] = ensure_running
+        called["extra_args"] = daemon_config.extra_args
         return 0
 
-    monkeypatch.setattr(StdioMcpProxy, "serve", _fake_serve)
+    monkeypatch.setattr(cli_mod, "run_stdio_tunnel", _fake_tunnel)
     assert (
         cli_main(
             [
-                "engine", "tunnel",
+                "mcp",
+                "stdio",
                 "--host",
                 "127.0.0.1",
                 "--port",
                 str(port),
-                "--expose-raw",
+                "--enable-unsafe",
+                "--dynamic-toolsets",
                 "--no-auto-start",
             ]
         )
         == 0
     )
-    assert called == {"host": "127.0.0.1", "port": port, "auto_start": False, "expose_raw": True}
+    assert called == {
+        "host": "127.0.0.1",
+        "port": port,
+        "profile": "standard",
+        "ensure_running": False,
+        "extra_args": ("--enable-unsafe", "--dynamic-toolsets"),
+    }
 
-    # 5. Verify _create_bridge_server cleanly constructs BridgeServer (forwarding mcp_handler).
-    srv = _create_bridge_server(host="127.0.0.1", port=0, quiet=True)
-    try:
-        assert srv.server_address[1] > 0
-    finally:
-        srv.server_close()
-
-    # Also verify _create_bridge_server forwards mcp_handler when create_bridge_server accepts it.
+    # 5. Verify CLI `eprjphys mcp serve-http` forwards flags to `run_bridge_server`.
     import eprjphys.server.http_bridge as hb
 
     captured_bridge_kwargs: dict[str, Any] = {}
 
-    def _fake_factory(
-        host: str = "127.0.0.1",
-        port: int = 0,
+    def _fake_run_bridge(
         *,
+        host: str = "127.0.0.1",
+        port: int = 49620,
         quiet: bool = False,
-        mcp_handler: Any = None,
         ota_root: Path | None = None,
-    ) -> str:
+        enable_unsafe: bool = False,
+        dynamic_toolsets: bool = False,
+    ) -> int:
         captured_bridge_kwargs.update(
             host=host,
             port=port,
             quiet=quiet,
-            mcp_handler=mcp_handler,
             ota_root=ota_root,
+            enable_unsafe=enable_unsafe,
+            dynamic_toolsets=dynamic_toolsets,
         )
-        return "fake-server"
+        return 0
 
-    monkeypatch.setattr(hb, "create_bridge_server", _fake_factory)
+    monkeypatch.setattr(hb, "run_bridge_server", _fake_run_bridge)
     assert (
-        _create_bridge_server(host="127.0.0.1", port=49620, quiet=True, ota_root=tmp_path)
-        == "fake-server"
+        cli_main(
+            [
+                "mcp",
+                "serve-http",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "49620",
+                "--quiet",
+                "--ota-root",
+                str(tmp_path),
+                "--enable-unsafe",
+                "--dynamic-toolsets",
+            ]
+        )
+        == 0
     )
-    assert captured_bridge_kwargs["mcp_handler"] is handle_jsonrpc_request
-    assert captured_bridge_kwargs["ota_root"] == tmp_path
+    assert captured_bridge_kwargs == {
+        "host": "127.0.0.1",
+        "port": 49620,
+        "quiet": True,
+        "ota_root": tmp_path,
+        "enable_unsafe": True,
+        "dynamic_toolsets": True,
+    }
 
 
-def test_stdio_proxy_expose_raw_forwards_header_to_bridge_and_enforces_policy() -> None:
-    reset_runtime_stores()
-    srv = _create_bridge_server(host="127.0.0.1", port=0, quiet=True)
-    port = int(srv.server_address[1])
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
-    thread.start()
+def test_bridge_streamable_http_enable_unsafe_and_policy_enforcement() -> None:
+    srv_safe = create_bridge_server(host="127.0.0.1", port=0, quiet=True, enable_unsafe=False)
+    srv_unsafe = create_bridge_server(host="127.0.0.1", port=0, quiet=True, enable_unsafe=True)
+    t_safe = threading.Thread(target=srv_safe.serve_forever, daemon=True)
+    t_unsafe = threading.Thread(target=srv_unsafe.serve_forever, daemon=True)
+    t_safe.start()
+    t_unsafe.start()
     try:
-        # 1. Default StdioMcpProxy (expose_raw=False) hides & locally blocks both raw tools.
-        proxy_safe = StdioMcpProxy(host="127.0.0.1", port=port, auto_start=False, expose_raw=False)
-        safe_list = proxy_safe.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-        assert safe_list is not None
-        safe_names = {t["name"] for t in safe_list["result"]["tools"]}
-        assert "eprjphys_unsafe_edaapi" not in safe_names
-        assert "eprjphys_unsafe_kernel" not in safe_names
+        async def _check() -> None:
+            # 1. Default BridgeServer (enable_unsafe=False) hides & blocks unsafe tools.
+            safe_url = f"http://127.0.0.1:{srv_safe.server_port}/mcp"
+            async with (
+                streamable_http_client(safe_url) as (rs, ws),
+                ClientSession(rs, ws, validate_tool_results=True) as sess_safe,
+            ):
+                await sess_safe.initialize()
+                safe_names = {t.name for t in (await sess_safe.list_tools()).tools}
+                assert "eprjphys_unsafe_edaapi" not in safe_names
+                assert "eprjphys_unsafe_kernel" not in safe_names
 
-        for raw_name in ("eprjphys_unsafe_edaapi", "eprjphys_unsafe_kernel"):
-            blocked = proxy_safe.handle_message(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "tools/call",
-                    "params": {"name": raw_name, "arguments": {}},
-                }
-            )
-            assert blocked is not None
-            assert blocked["error"]["code"] == -32602
-            assert blocked["error"]["data"]["error_code"] == "RAW_TOOL_DISABLED"
-            assert blocked["error"]["data"]["forwarded"] is False
+                for raw_name in ("eprjphys_unsafe_edaapi", "eprjphys_unsafe_kernel"):
+                    blocked = await sess_safe.call_tool(raw_name, {})
+                    assert blocked.is_error is True
+                    err_sc = parse_call_tool_dict(blocked)
+                    assert err_sc["error_code"] == "UNSAFE_TOOLSET_DISABLED"
 
-        # 2. StdioMcpProxy(expose_raw=True) forwards X-EprjPhys-Expose-Raw: 1 to live BridgeServer.
-        proxy_raw = StdioMcpProxy(host="127.0.0.1", port=port, auto_start=False, expose_raw=True)
-        raw_list = proxy_raw.handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
-        assert raw_list is not None
-        raw_names = {t["name"] for t in raw_list["result"]["tools"]}
-        assert "eprjphys_unsafe_edaapi" in raw_names
-        assert "eprjphys_unsafe_kernel" in raw_names
+            # 2. BridgeServer(enable_unsafe=True) exposes unsafe tools & enforces ApiInvokePolicy.
+            unsafe_url = f"http://127.0.0.1:{srv_unsafe.server_port}/mcp"
+            async with (
+                streamable_http_client(unsafe_url) as (ru, wu),
+                ClientSession(ru, wu, validate_tool_results=True) as sess_unsafe,
+            ):
+                await sess_unsafe.initialize()
+                raw_names = {t.name for t in (await sess_unsafe.list_tools()).tools}
+                assert "eprjphys_unsafe_edaapi" in raw_names
+                assert "eprjphys_unsafe_kernel" in raw_names
 
-        # ApiInvokePolicy blocks protected geometry mutation via live proxy -> daemon /mcp.
-        geom_denied = proxy_raw.handle_message(
-            {
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "tools/call",
-                "params": {
-                    "name": "eprjphys_unsafe_edaapi",
-                    "arguments": {
+                geom_denied = await sess_unsafe.call_tool(
+                    "eprjphys_unsafe_edaapi",
+                    {
                         "api_path": "eda.pcb_primitivecomponent.modify",
                         "kwargs": {"x": 12.5, "rotation": 90},
                     },
-                },
-            }
-        )
-        assert geom_denied is not None
-        assert geom_denied["result"]["isError"] is True
-        sc_denied = geom_denied["result"]["structuredContent"]
-        assert sc_denied["ok"] is False
-        assert sc_denied["error_code"] == "PROTECTED_GEOMETRY_MUTATION"
-        assert sc_denied["recommended_tool"] == "eprjphys_remedy_propose"
+                )
+                assert geom_denied.is_error is True
+                sc_denied = parse_call_tool_dict(geom_denied)
+                assert sc_denied["ok"] is False
+                assert sc_denied["error_code"] == "PROTECTED_GEOMETRY_MUTATION"
+                assert sc_denied["details"]["recommended_tool"] == "eprjphys_remedy_propose"
 
-        # ApiInvokePolicy allows metadata-only modify through the same live seam.
-        meta_ok = proxy_raw.handle_message(
-            {
-                "jsonrpc": "2.0",
-                "id": 5,
-                "method": "tools/call",
-                "params": {
-                    "name": "eprjphys_unsafe_edaapi",
-                    "arguments": {
+                meta_ok = await sess_unsafe.call_tool(
+                    "eprjphys_unsafe_edaapi",
+                    {
                         "api_path": "eda.pcb_primitivecomponent.modify",
                         "kwargs": {"designator": "U1", "comment": "LDO"},
                     },
-                },
-            }
-        )
-        assert meta_ok is not None
-        assert meta_ok["result"]["isError"] is False
-        assert meta_ok["result"]["structuredContent"]["ok"] is True
-        assert meta_ok["result"]["structuredContent"]["policy_allowed"] is True
+                )
+                assert meta_ok.is_error is False
+                sc_ok = parse_call_tool_dict(meta_ok)
+                assert sc_ok["ok"] is True
+                assert sc_ok["policy_allowed"] is True
+
+        anyio.run(_check)
     finally:
-        srv.shutdown()
-        srv.server_close()
+        srv_safe.shutdown()
+        srv_safe.server_close()
+        srv_unsafe.shutdown()
+        srv_unsafe.server_close()
+        t_safe.join(timeout=5)
+        t_unsafe.join(timeout=5)
 
 
 def _write_two_ic_eprj3(board_dir: Path) -> Path:
@@ -791,13 +758,14 @@ def _write_two_ic_eprj3(board_dir: Path) -> Path:
 
 
 def test_two_ic_rail_board_ref_reuse_in_mcp_and_http_bridge(tmp_path: Path) -> None:
-    import urllib.request
+    import base64
+    import zipfile
 
-    reset_runtime_stores()
+    client = McpSyncTestClient()
     board_dir = _write_two_ic_eprj3(tmp_path / "two_ic.eprj3")
 
-    # 1. MCP eprjphys_power_solve without explicit net mints board_ref binding net="VCC_3V3".
-    first = dispatch_tool(
+    # 1. MCP eprjphys_power_solve without explicit net mints board_ref for VCC_3V3.
+    first = client.call_dict(
         "eprjphys_power_solve",
         {"board_path": str(board_dir), "dx_mm": 0.5, "skip_return_path": True},
     )
@@ -809,7 +777,7 @@ def test_two_ic_rail_board_ref_reuse_in_mcp_and_http_bridge(tmp_path: Path) -> N
     assert board_ref.startswith("c_")
 
     # 2. Reusing that board_ref in eprjphys_power_solve must succeed (no empty sinks error).
-    reused_analyze = dispatch_tool(
+    reused_analyze = client.call_dict(
         "eprjphys_power_solve",
         {"board_ref": board_ref, "dx_mm": 0.5, "skip_return_path": True},
     )
@@ -819,7 +787,7 @@ def test_two_ic_rail_board_ref_reuse_in_mcp_and_http_bridge(tmp_path: Path) -> N
     assert reused_analyze["sink_refs"] == ["U2"]
 
     # 3. Reusing that board_ref in eprjphys_remedy_propose must also succeed.
-    reused_patch = dispatch_tool(
+    reused_patch = client.call_dict(
         "eprjphys_remedy_propose",
         {"board_ref": board_ref, "dx_mm": 0.5},
     )
@@ -827,9 +795,6 @@ def test_two_ic_rail_board_ref_reuse_in_mcp_and_http_bridge(tmp_path: Path) -> N
     assert reused_patch["target_net"] == "VCC_3V3"
 
     # 4. HTTP bridge /api/v1/analyze with explicit net="VCC_3V3" on the same 2-IC board.
-    import base64
-    import zipfile
-
     zip_buf = io.BytesIO()
     with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for fpath in sorted(board_dir.rglob("*")):
@@ -837,7 +802,7 @@ def test_two_ic_rail_board_ref_reuse_in_mcp_and_http_bridge(tmp_path: Path) -> N
                 zf.write(fpath, fpath.relative_to(board_dir).as_posix())
     epro2_b64 = base64.b64encode(zip_buf.getvalue()).decode("ascii")
 
-    srv = _create_bridge_server(host="127.0.0.1", port=0, quiet=True)
+    srv = create_bridge_server(host="127.0.0.1", port=0, quiet=True)
     port = int(srv.server_address[1])
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
@@ -877,3 +842,4 @@ def test_two_ic_rail_board_ref_reuse_in_mcp_and_http_bridge(tmp_path: Path) -> N
     finally:
         srv.shutdown()
         srv.server_close()
+        thread.join(timeout=5)

@@ -16,9 +16,9 @@ Use this skill when asked to build, install, and interactively accept/test the `
    Output: `.local\runs\eprjphys.eext`.
 2. Start the local backend daemon:
    ```powershell
-   .venv\Scripts\python.exe -m eprjphys engine ignite
+   .venv\Scripts\python.exe -m eprjphys daemon start
    ```
-   Verify it reports `state: running` / `lifecycle_state: READY` on `127.0.0.1:49620`.
+   Verify it reports `state: running` / `lifecycle_state: READY` on `127.0.0.1:49620` (`eprjphys daemon status`).
 
 ## 2. Stage & Install in JLC EDA Pro (`https://pro.lceda.cn/editor`)
 1. Copy `.local\runs\eprjphys.eext` to `<Artifact Directory Path>/browser_sandbox/uploads/eprjphys.eext`.

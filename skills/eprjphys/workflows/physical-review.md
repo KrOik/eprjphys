@@ -9,16 +9,16 @@
 **强制布线与布局审查顺序（SI 与几何底线优先于直流压降）**：审查布局或布线时，严禁跳过高速几何底线直接先跑直流压降（`eprjphys_power_triage` 或 `eprjphys_power_solve`，详见[整轨直流压降与电热分析](dc-ir-drop.md)），必须严格按以下顺序先行完成信号完整性与局部铜皮几何审查：
 
 1. **晶振双面禁区（`SI_XTAL_BODY_KEEPOUT` 与 `SI_XTAL_PROXIMITY`）及高速通路隔离**：晶振本体投影内部严禁保留任何过孔或铜皮，表层晶振本体下方与正对底层及相邻内层均禁止铺铜，必须双面放置禁止铺铜与禁过孔区域（Keepout）；晶振本体及振荡网络外围 1.5 mm 隔离带内严禁穿行高速或敏感信号线，同时结合全板暴露与串扰扫描核查高速数据通路跨网串扰（`SI_HS_PATH_XTALK`）。
-2. **多引脚直通式 ESD 严禁内部铜线直连（`SI_ESD_BYPASS_TRACE`）与未连接飞线豁免原则**：多引脚直通式静电保护器件必须遵循外部连接器进一侧引脚、主控负载出另一侧引脚的穿通拓扑，**绝不允许在 PCB 上将同网进出焊盘直接用铜线短接**（内部铜线直连会使静电浪涌电流旁路钳位节点直击后级芯片，使保护完全失效）。由此产生的宿主 EDA 原生网表“未连接飞线”属于物理正确的预期断路，严禁为消除原生未连接 DRC 而将直通式 ESD 同网进出脚连死；端到端等长按进出两段真实铜线长度之和核算，签核时配合可靠器件手册佐证的 `internal_links` 与直通式 ESD 未连接豁免（`waive_esd_unrouted=true`，仅豁免同网进出脚之间的预期未连接飞线，绝不豁免安全间距、异网短路或差分规则违例）。
+2. **多引脚直通式 ESD 严禁内部铜线直连（`SI_ESD_BYPASS_TRACE`）与未连接飞线豁免原则**：多引脚直通式静电保护器件必须遵循外部连接器进一侧引脚、主控负载出另一侧引脚的穿通拓扑，**绝不允许在 PCB 上将同网进出焊盘直接用铜线短接**（内部铜线直连会使静电浪涌电流旁路钳位节点直击后级芯片，使保护完全失效）。由此产生的宿主 EDA 原生网表“未连接飞线”属于物理正确的预期断路，严禁为消除原生未连接 DRC 而将直通式 ESD 同网进出脚直接短接；端到端等长按进出两段真实铜线长度之和核算，签核时配合可靠器件手册佐证的 `internal_links` 与直通式 ESD 未连接豁免（`waive_esd_unrouted=true`，仅豁免同网进出脚之间的预期未连接飞线，绝不豁免安全间距、异网短路或差分规则违例）。
 3. **嘉立创 EDA 专业版原生差分布线、柔性地孔与小焊盘渐变泪滴铺铜过渡**：
-   - **原生差分规则同步与定向布线**：严禁分别手工点选正负两线独立折线节点；必须先调用原生规则接口（`pcb_Drc.createDifferentialPair`）建立差分对与线宽间距规则，再执行原生定向差分布线（`RoutingNets: [P, N]`、`keepExisting: true`、`pairClasses`）或由单一差分中心线平行偏置生成。
+   - **原生差分规则同步与定向布线**：严禁分别手工点选正负两线独立折线节点；必须用 `eprjphys_remedy_anchors` 规划。获准写板后用 `eprjphys_workbench_orchestrate` 同步规则并执行，禁止脚本偏移生成双线。
    - **对称扇出（`SI_DIFF_ASYMMETRIC_FANOUT`）与全程恒定线宽间距（`SI_DIFF_WIDTH_UNIFORMITY` / `SI_DIFF_GAP_UNIFORMITY`）**：正负线必须从两焊盘中心沿同轴等长直出，当焊盘中心距大于差分耦合中心距时，以双侧对称 45° 折角或同心圆弧按单侧半差值同时向中心线汇合（进入终端焊盘及穿行直通式 ESD 引脚时同理对称散开），严禁一根直走而另一根单侧斜拉；换层过孔必须成对对称布置。汇合后全程维持恒定线宽与恒定间距紧密贴合（严禁局部加粗，除不大于 1.5 mm 的对称扇出段与单段圆弧等长段外不得无故分离），拐角采用同心圆弧或标准 45° 双折角。
    - **零直角、零同网环路、单段错位圆弧蛇形等长、柔性地孔与泪滴过渡**：全板信号与电源走线严禁 90° 直角或锐角拐角（`SI_TRACE_RIGHT_OR_ACUTE_ANGLE`），严禁同网并联冗余环路或 T 型残桩（`SI_SAME_NET_REDUNDANT_LOOP`）。每对差分线优先仅取较短一线的单一连续区段集中完成圆弧蛇形等长（`SI_MEANDER_GEOMETRY`，`style="arc"`、`max_edits_per_net=1`、`spacing_ratio=3.5`、`min_amplitude_mm=0.127`、`acceptable_tolerance_mm=0.254`），多组差分对的蛇形绕线区必须错开节点位置（`avoid_nodes_mm`），并与邻近异网器件焊盘留足共面回流地通道（`SI_RETURN_GROUND_CROWDING`）。普通独立地缝合过孔属于柔性可移让对象（`relocate_gnd_vias=true`），阻挡通道时直接移位或删重；净距合规时允许在焊盘间或器件中心落孔（`allow_via_between_pads=true`）。严禁在密集信号通孔间穿行极细供电线（`SI_PWR_THIN_FEED`），应就近打孔换层走宽铜；电源过孔或宽线接入小尺寸贴片焊盘时须采用几何铺铜或渐变泪滴线扇（`add_teardrop_pour`）平滑过渡，严禁超焊盘宽度的粗圆头线直接悬出焊盘（`SI_PAD_BLOAT_WITHOUT_TAPER`）。
-4. **等宽主干布通 → 规划单段错位圆弧蛇形 → 原生原子应用 → 镜像签核复验**：完成等宽主干布线后，先用 `eprjphys_remedy_meander` 规划蛇形几何，再通过 `eprjphys_workbench_equalize` 同步规则并原子写入宿主 EDA，最后执行 `eprjphys_workbench_mirror` 与 `eprjphys_workbench_savepoint` 完成闭环核验。
+4. **等宽主干布通 → 规划单段错位圆弧蛇形 → 原生原子应用 → 镜像签核复验**：回读主干并确认剩余偏差超出工程容差后，先用 `eprjphys_remedy_meander` 规划蛇形几何，再通过 `eprjphys_workbench_equalize` 同步规则并原子写入宿主 EDA，最后执行 `eprjphys_workbench_mirror` 与 `eprjphys_workbench_savepoint` 完成闭环核验。
 
 ## 调用方式与结构化字段
 
-标准物理审查按“拓扑摸底 → 干扰暴露与串扰快筛 → 铺铜隐患与内部通路审计 → 截面阻抗与多候选权衡 → 单段圆弧等长规划 → 端到端通道波形复核”串联执行；大响应体统一配合 `eprjphys_xref_slice` 按路径切片读取，涉及跨分割回流或供电阻抗耦合时联动[地回流与缝合地孔分析](ground-return.md)及[同封装去耦电容换料](decoupling-mlcc.md)。
+标准物理审查按“拓扑摸底 → 干扰暴露与串扰快筛 → 铺铜隐患与内部通路审计 → 截面阻抗与多候选权衡 → 单段圆弧等长规划 → 端到端通道波形复核”串联执行；超出内联预算（>24 KB）的大响应体统一通过标准 MCP `resources/read` 读取返回的 `eprjphys://artifacts/{artifact_id}` 或 `eprjphys://artifacts/{artifact_id}/slice/{json_pointer}` 按路径切片读取，涉及跨分割回流或供电阻抗耦合时联动[地回流与缝合地孔分析](ground-return.md)及[同封装去耦电容换料](decoupling-mlcc.md)。
 
 | 审查阶段 | MCP 工具名 | CLI 命令路径 | 核心产出与衔接作用 |
 | :--- | :--- | :--- | :--- |

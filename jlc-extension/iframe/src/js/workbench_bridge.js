@@ -54,6 +54,9 @@
             break;
           case 'focus':
             if (!Router.order.includes(command.workspace)) throw new Error('未知工作区。');
+            if (window.EprjPhysShell && typeof window.EprjPhysShell.markPanelExpanded === 'function') {
+              window.EprjPhysShell.markPanelExpanded();
+            }
             if (eda.sys_IFrame?.showIFrame) await eda.sys_IFrame.showIFrame('eprjphys_main_panel');
             Router.navigate(command.workspace);
             result.workspace = Router.current();

@@ -608,9 +608,7 @@ def test_silkscreen_catalog_completeness_and_svg_rendering(tmp_path: Path) -> No
         assert svg_file.is_file(), f"missing processed SVG file: {svg_file}"
         assert svg_file.read_text(encoding="utf-8").strip() == entry["processed_svg"].strip()
 
-    result = _run_node(
-        tmp_path, "catalog_harness.cjs", _CATALOG_HARNESS, CATALOG_JS, MANIFEST_JSON
-    )
+    result = _run_node(tmp_path, "catalog_harness.cjs", _CATALOG_HARNESS, CATALOG_JS, MANIFEST_JSON)
     assert result["ok"] is True
     assert result["markCount"] == len(marks_map) + 11
     assert result["officialCount"] == len(marks_map)
@@ -620,9 +618,7 @@ def test_silkscreen_catalog_completeness_and_svg_rendering(tmp_path: Path) -> No
 
 
 def test_silkscreen_renderer_compose_and_dfm(tmp_path: Path) -> None:
-    result = _run_node(
-        tmp_path, "renderer_harness.cjs", _RENDERER_HARNESS, CATALOG_JS, RENDERER_JS
-    )
+    result = _run_node(tmp_path, "renderer_harness.cjs", _RENDERER_HARNESS, CATALOG_JS, RENDERER_JS)
     assert result["ok"] is True
     assert result["dfmPassLevel"] == "pass"
 
@@ -902,16 +898,30 @@ const catCases = [
   {
     params: {
       qrCategory: 'asset',
-      assetName: 'PSU-CTRL', assetModel: 'EP-500', assetSn: 'SN9988', assetDate: '2026-12', assetFw: 'V2.3',
+      assetName: 'PSU-CTRL',
+      assetModel: 'EP-500',
+      assetSn: 'SN9988',
+      assetDate: '2026-12',
+      assetFw: 'V2.3',
     },
-    check: (p) => p.includes('设备: PSU-CTRL') && p.includes('SN: SN9988') && p.includes('固件: V2.3'),
+    check: (p) =>
+      p.includes('设备: PSU-CTRL') && p.includes('SN: SN9988') && p.includes('固件: V2.3'),
   },
   {
     params: {
       qrCategory: 'vcard',
-      vcName: 'Li Ming', vcOrg: 'EprjLab', vcTitle: 'EE', vcTel: '+86-13900001111', vcEmail: 'ee@test.cn', vcUrl: 'https://test.cn',
+      vcName: 'Li Ming',
+      vcOrg: 'EprjLab',
+      vcTitle: 'EE',
+      vcTel: '+86-13900001111',
+      vcEmail: 'ee@test.cn',
+      vcUrl: 'https://test.cn',
     },
-    check: (p) => p.startsWith('BEGIN:VCARD') && p.includes('FN:Li Ming') && p.includes('TEL:+86-13900001111') && p.endsWith('END:VCARD'),
+    check: (p) =>
+      p.startsWith('BEGIN:VCARD')
+      && p.includes('FN:Li Ming')
+      && p.includes('TEL:+86-13900001111')
+      && p.endsWith('END:VCARD'),
   },
   {
     params: { qrCategory: 'wifi', wifiSsid: 'Lab;WiFi', wifiAuth: 'WPA', wifiPass: 'p@ss:123' },
@@ -922,18 +932,32 @@ const catCases = [
     check: (p) => p === 'tel:+864008001234',
   },
   {
-    params: { qrCategory: 'contact', contactType: 'mailto', contactValue: 'hw@example.com', contactSubject: 'Support' },
+    params: {
+      qrCategory: 'contact',
+      contactType: 'mailto',
+      contactValue: 'hw@example.com',
+      contactSubject: 'Support',
+    },
     check: (p) => p === 'mailto:hw@example.com?subject=Support',
   },
   {
-    params: { qrCategory: 'trace', traceBatch: 'LOT-99', traceOrder: 'WO-10', traceInspector: 'QA-1', traceDate: '2026-12-14' },
+    params: {
+      qrCategory: 'trace',
+      traceBatch: 'LOT-99',
+      traceOrder: 'WO-10',
+      traceInspector: 'QA-1',
+      traceDate: '2026-12-14',
+    },
     check: (p) => p.includes('LOT: LOT-99') && p.includes('WO: WO-10') && p.includes('QA: QA-1'),
   },
 ];
 
 for (const tc of catCases) {
   const built = cat.buildQrPayload(tc.params);
-  assert.ok(tc.check(built.payload), 'payload mismatch for ' + tc.params.qrCategory + ': ' + built.payload);
+  assert.ok(
+    tc.check(built.payload),
+    'payload mismatch for ' + tc.params.qrCategory + ': ' + built.payload,
+  );
   const qr = cat.encodeQrMatrix(built.payload, 'M');
   assertValidQrMatrix(qr);
   const svg = qrMark.renderSvg(tc.params);
@@ -959,7 +983,7 @@ assert.equal(bcEan1.totalModules, 95, 'EAN-13 must be exactly 95 modules');
 const bcEan2 = cat.encodeBarcode('690123456789', 'ean13');
 assert.equal(bcEan2.encodedText, '6901234567892', 'EAN-13 check digit mismatch');
 
-// 4) Verify all 5 layout placements, border frames, polarity, XSS escaping & dynamic aspect in renderer
+// 4) Verify all 5 layout placements, borders, polarity, XSS escaping & dynamic aspect in renderer
 const bcMark = cat.getMarkById('barcode');
 assert.ok(bcMark, 'barcode mark missing');
 
@@ -978,27 +1002,53 @@ for (const layout of ['code_only', 'code_top', 'code_bottom', 'code_left', 'code
   qrAspects[layout] = composed.widthMm / composed.heightMm;
   assert.ok(Math.abs(qrAspects[layout] - (composed.viewBoxW / composed.viewBoxH)) < 1e-3);
 }
-assert.ok(qrAspects.code_left > qrAspects.code_only * 1.4, 'code_left should be wider than code_only');
-assert.ok(qrAspects.code_right > qrAspects.code_only * 1.4, 'code_right should be wider than code_only');
+assert.ok(
+  qrAspects.code_left > qrAspects.code_only * 1.4,
+  'code_left should be wider than code_only',
+);
+assert.ok(
+  qrAspects.code_right > qrAspects.code_only * 1.4,
+  'code_right should be wider than code_only',
+);
 assert.ok(qrAspects.code_top < qrAspects.code_only, 'code_top should be taller than code_only');
-assert.ok(qrAspects.code_bottom < qrAspects.code_only, 'code_bottom should be taller than code_only');
+assert.ok(
+  qrAspects.code_bottom < qrAspects.code_only,
+  'code_bottom should be taller than code_only',
+);
 
 // Inverted polarity uses <mask> cutout
-const invQrSvg = qrMark.renderSvg({ qrCategory: 'text', qrText: 'INV', polarity: 'inverted', layout: 'code_only' });
+const invQrSvg = qrMark.renderSvg({
+  qrCategory: 'text', qrText: 'INV', polarity: 'inverted', layout: 'code_only',
+});
 assert.ok(invQrSvg.includes('<mask id="silk-qr-inv-'), 'inverted QR should use SVG mask cutout');
 
-const invBcSvg = bcMark.renderSvg({ symbology: 'code128', barcodeValue: 'TEST-01', polarity: 'inverted', layout: 'code_left' });
-assert.ok(invBcSvg.includes('<mask id="silk-bc-inv-'), 'inverted Barcode should use SVG mask cutout');
+const invBcSvg = bcMark.renderSvg({
+  symbology: 'code128', barcodeValue: 'TEST-01', polarity: 'inverted', layout: 'code_left',
+});
+assert.ok(
+  invBcSvg.includes('<mask id="silk-bc-inv-'),
+  'inverted Barcode should use SVG mask cutout',
+);
 
 // XSS escaping on QR and Barcode titles
 const xss = '<script>alert(1)</script>&';
-const xssQr = qrMark.renderSvg({ qrCategory: 'text', qrText: 'SAFE', layout: 'code_top', labelTitle: xss });
+const xssQr = qrMark.renderSvg({
+  qrCategory: 'text', qrText: 'SAFE', layout: 'code_top', labelTitle: xss,
+});
 assert.ok(!xssQr.includes('<script>') && xssQr.includes('&lt;script&gt;'));
-const xssBc = bcMark.renderSvg({ symbology: 'code128', barcodeValue: 'ABC-123', layout: 'code_bottom', labelTitle: xss });
+const xssBc = bcMark.renderSvg({
+  symbology: 'code128', barcodeValue: 'ABC-123', layout: 'code_bottom', labelTitle: xss,
+});
 assert.ok(!xssBc.includes('<script>') && xssBc.includes('&lt;script&gt;'));
 
 // Dynamic DFM check: very small QR triggers JLC_MIN_STROKE_015MM
-const dfmSmallQr = ren.evaluateDfm([{ mark: qrMark, params: { qrCategory: 'url', qrUrl: 'https://example.com', layout: 'code_only' } }], 4.0);
+const dfmSmallQr = ren.evaluateDfm(
+  [{
+    mark: qrMark,
+    params: { qrCategory: 'url', qrUrl: 'https://example.com', layout: 'code_only' },
+  }],
+  4.0,
+);
 assert.equal(dfmSmallQr.level, 'warn');
 assert.ok(dfmSmallQr.checks.some((c) => c.code === 'STATUTORY_MIN_HEIGHT'));
 
@@ -1029,5 +1079,3 @@ def test_qr_code_and_barcode_generators_and_layouts(tmp_path: Path) -> None:
     assert "qr_code" in wb_js
     assert ".silk-param-summary" in wb_css
     assert ".silk-param-field.full-width" in wb_css
-
-

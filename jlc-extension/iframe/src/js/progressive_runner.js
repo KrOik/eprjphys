@@ -29,7 +29,9 @@
           '已用 ' + Math.floor((p.elapsed_ms || 0) / 1000) + 's'].filter(Boolean).join(' · '));
       }
       return latest && {
-        percent: percent(latest), eta_ms: latest.eta_ms,
+        percent: percent(latest),
+        known: latest.percent != null && Number.isFinite(Number(latest.percent)),
+        eta_ms: latest.eta_ms,
         text: details[details.length - 1], details,
       };
     }

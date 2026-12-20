@@ -1,0 +1,561 @@
+"""End-to-end in-memory MCP v2 tests for `board`, `power`, and `signal` (26 canonical tools)."""
+
+import ast
+import io
+import json
+import pathlib
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Any
+
+import anyio
+import pytest
+from mcp import ClientSession
+from mcp.shared.memory import create_client_server_memory_streams
+
+from eprjphys.mcp.context import PCB_PROBES_PROFILE, STANDARD_PROFILE, McpRuntimeContext
+from eprjphys.mcp.routers.board import router as board_router
+from eprjphys.mcp.routers.power import router as power_router
+from eprjphys.mcp.routers.signal import router as signal_router
+from eprjphys.mcp.toolsets import EprjPhysMcpServer, McpAppBuilder
+from eprjphys.services.board_service import run_board_diff
+from eprjphys.services.signal_service import run_impedance
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+DEMO_BOARD = REPO_ROOT / "src" / "eprjphys" / "demo" / "eprjphys_demo.epro2"
+DEMO_INTENT = REPO_ROOT / "src" / "eprjphys" / "demo" / "power-intent.yaml"
+
+EXPECTED_BOARD_TOOLS = {
+    "eprjphys_board_sanity",
+    "eprjphys_board_readiness",
+    "eprjphys_board_hazards",
+    "eprjphys_board_contrast",
+    "eprjphys_board_topology",
+    "eprjphys_board_pinout",
+    "eprjphys_board_neighborhood",
+}
+
+EXPECTED_POWER_TOOLS = {
+    "eprjphys_power_solve",
+    "eprjphys_power_heatmap",
+    "eprjphys_power_pdntarget",
+    "eprjphys_power_zprofile",
+    "eprjphys_power_margins",
+    "eprjphys_power_crosstalk",
+    "eprjphys_power_triage",
+    "eprjphys_power_viastudy",
+    "eprjphys_power_resistance",
+}
+
+EXPECTED_SIGNAL_TOOLS = {
+    "eprjphys_signal_coverage",
+    "eprjphys_signal_fabband",
+    "eprjphys_signal_waveform",
+    "eprjphys_signal_xtalk",
+    "eprjphys_signal_exposure",
+    "eprjphys_signal_tradeoff",
+    "eprjphys_signal_netlist",
+    "eprjphys_signal_impedance",
+    "eprjphys_signal_loopstudy",
+    "eprjphys_signal_gndnoise",
+}
+
+ALL_26_TOOLS = EXPECTED_BOARD_TOOLS | EXPECTED_POWER_TOOLS | EXPECTED_SIGNAL_TOOLS
+
+
+@asynccontextmanager
+async def open_client_session(server: EprjPhysMcpServer) -> AsyncIterator[ClientSession]:
+    """Connect an official `mcp.ClientSession` with strict result schema validation."""
+    async with create_client_server_memory_streams() as (client_streams, server_streams):
+        client_read, client_write = client_streams
+        server_read, server_write = server_streams
+        init_opts = server.create_initialization_options()
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(server.run, server_read, server_write, init_opts, True)
+            try:
+                async with ClientSession(
+                    client_read,
+                    client_write,
+                    validate_tool_results=True,
+                ) as session:
+                    await session.initialize()
+                    yield session
+            finally:
+                await client_write.aclose()
+                await server_write.aclose()
+
+
+def _build_server(
+    *,
+    profile: str = STANDARD_PROFILE,
+    bridge_server: Any = None,
+) -> EprjPhysMcpServer:
+    runtime = McpRuntimeContext(
+        profile=profile,
+        bridge_server=bridge_server,
+        log_stream=io.StringIO(),
+    )
+    return (
+        McpAppBuilder()
+        .include_routers([board_router, power_router, signal_router])
+        .build(runtime)
+    )
+
+
+def test_cython_annotations_and_no_legacy_imports() -> None:
+    """Verify zero `from __future__ import annotations` and zero legacy store/page imports."""
+    owned_files = [
+        REPO_ROOT / "src/eprjphys/services/__init__.py",
+        REPO_ROOT / "src/eprjphys/services/board_service.py",
+        REPO_ROOT / "src/eprjphys/services/power_service.py",
+        REPO_ROOT / "src/eprjphys/services/signal_service.py",
+        REPO_ROOT / "src/eprjphys/mcp/schemas/board.py",
+        REPO_ROOT / "src/eprjphys/mcp/schemas/power.py",
+        REPO_ROOT / "src/eprjphys/mcp/schemas/signal.py",
+        REPO_ROOT / "src/eprjphys/mcp/routers/__init__.py",
+        REPO_ROOT / "src/eprjphys/mcp/routers/board.py",
+        REPO_ROOT / "src/eprjphys/mcp/routers/power.py",
+        REPO_ROOT / "src/eprjphys/mcp/routers/signal.py",
+    ]
+    forbidden_modules = {
+        "eprjphys.mcp.query_pages",
+        "eprjphys.mcp.response_store",
+        "eprjphys.mcp.pad_probes",
+        "eprjphys.mcp.server",
+    }
+
+    for path in owned_files:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                assert not (
+                    node.module == "__future__"
+                    and any(alias.name == "annotations" for alias in node.names)
+                ), f"Cython rule violated in {path}: must not import annotations from __future__"
+                assert (node.module or "") not in forbidden_modules, (
+                    f"Forbidden legacy import {node.module!r} in {path}"
+                )
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert alias.name not in forbidden_modules, (
+                        f"Forbidden legacy import {alias.name!r} in {path}"
+                    )
+
+    # Confirm CLI-compatible entry points exist directly on services.
+    assert callable(run_impedance)
+    assert callable(run_board_diff)
+
+
+@pytest.mark.anyio
+async def test_all_26_tools_register_schemas_annotations_and_pcb_probes_profile() -> None:
+    assert {t.name for t in board_router.tools} == EXPECTED_BOARD_TOOLS
+    assert {t.name for t in power_router.tools} == EXPECTED_POWER_TOOLS
+    assert {t.name for t in signal_router.tools} == EXPECTED_SIGNAL_TOOLS
+
+    standard_server = _build_server(profile=STANDARD_PROFILE)
+    async with open_client_session(standard_server) as session:
+        tools_res = await session.list_tools()
+        by_name = {t.name: t for t in tools_res.tools}
+        assert set(by_name.keys()) == ALL_26_TOOLS
+
+        for name, tool in by_name.items():
+            assert tool.input_schema["type"] == "object"
+            props = tool.input_schema.get("properties", {})
+            assert "page_ref" not in props, f"Legacy page_ref leaked into {name}"
+            assert tool.output_schema is not None
+            assert tool.annotations is not None
+            if name == "eprjphys_power_heatmap":
+                assert tool.annotations.read_only_hint is False
+                assert tool.annotations.destructive_hint is False
+            else:
+                assert tool.annotations.read_only_hint is True
+                assert tool.annotations.destructive_hint is False
+
+        for paged_tool in (
+            "eprjphys_board_topology",
+            "eprjphys_board_pinout",
+            "eprjphys_board_neighborhood",
+        ):
+            props = by_name[paged_tool].input_schema["properties"]
+            assert "cursor" in props and "offset" in props and "limit" in props
+
+    probes_server = _build_server(profile=PCB_PROBES_PROFILE)
+    async with open_client_session(probes_server) as session:
+        probes_res = await session.list_tools()
+        assert {t.name for t in probes_res.tools} == {
+            "eprjphys_board_neighborhood",
+            "eprjphys_board_pinout",
+            "eprjphys_power_resistance",
+        }
+
+        # Verify out_path is blocked in read-only pcb-probes profile.
+        blocked = await session.call_tool(
+            "eprjphys_board_pinout",
+            {"board_path": str(DEMO_BOARD), "out_path": "blocked.json"},
+        )
+        assert blocked.is_error is True
+        assert blocked.structured_content["error_code"] == "PROFILE_RESTRICTED"  # type: ignore[index]
+
+
+@pytest.mark.anyio
+async def test_end_to_end_board_ref_flow_pagination_resources_and_probes(
+    tmp_path: pathlib.Path,
+) -> None:
+    server = _build_server()
+    progress_events: list[tuple[str, float, float | None, str | None]] = []
+
+    def _make_progress_cb(label: str):
+        async def _cb(progress: float, total: float | None, message: str | None) -> None:
+            progress_events.append((label, progress, total, message))
+
+        return _cb
+
+    async with open_client_session(server) as session:
+        # 1. Stackup presets listing mode on board_sanity.
+        presets_res = await session.call_tool(
+            "eprjphys_board_sanity",
+            {"list_stackup_presets": True, "layer_count": 4},
+        )
+        assert presets_res.is_error is False
+        assert presets_res.structured_content["count"] >= 1  # type: ignore[index]
+
+        # 2. Parse demo board -> mint board_ref -> populate eprjphys://boards/{board_ref}/...
+        sanity_res = await session.call_tool(
+            "eprjphys_board_sanity",
+            {"board_path": str(DEMO_BOARD)},
+        )
+        assert sanity_res.is_error is False
+        sanity_sc = sanity_res.structured_content
+        assert isinstance(sanity_sc, dict)
+        assert sanity_sc["valid_parse"] is True
+        board_ref = sanity_sc["board_ref"]
+        assert isinstance(board_ref, str) and board_ref.startswith("c_")
+
+        # 3. Read cached board summary and net slice via MCP Resources!
+        summary_read = await session.read_resource(f"eprjphys://boards/{board_ref}/summary")
+        summary_doc = json.loads(summary_read.contents[0].text)  # type: ignore[union-attr]
+        assert summary_doc["board_ref"] == board_ref
+        assert summary_doc["counts"]["pads"] > 0
+        assert "3V3" in summary_doc["net_names_sample"]
+
+        net_read = await session.read_resource(f"eprjphys://boards/{board_ref}/nets/3V3")
+        net_doc = json.loads(net_read.contents[0].text)  # type: ignore[union-attr]
+        assert net_doc["net_name"] == "3V3"
+        assert net_doc["counts"]["pads"] >= 2
+
+        # 4. board_neighborhood via board_ref: cursor pagination + local probe.
+        pads_p1 = await session.call_tool(
+            "eprjphys_board_neighborhood",
+            {"board_ref": board_ref, "view": "pads", "nets": ["3V3"], "limit": 2},
+        )
+        assert pads_p1.is_error is False
+        p1_sc = pads_p1.structured_content
+        assert isinstance(p1_sc, dict)
+        assert p1_sc["board_ref"] == board_ref
+        assert len(p1_sc["rows"]) == 2
+        next_cursor = p1_sc.get("nextCursor")
+        assert isinstance(next_cursor, str) and next_cursor
+
+        pads_p2 = await session.call_tool(
+            "eprjphys_board_neighborhood",
+            {
+                "board_ref": board_ref,
+                "view": "pads",
+                "nets": ["3V3"],
+                "limit": 2,
+                "cursor": next_cursor,
+            },
+        )
+        assert pads_p2.is_error is False
+        p2_sc = pads_p2.structured_content
+        assert isinstance(p2_sc, dict)
+        assert p2_sc["page"]["offset"] == 2
+        assert p2_sc["rows"] != p1_sc["rows"]
+
+        # Extract two concrete REF.PIN labels on 3V3 for fixed-pad power_resistance!
+        cols = p1_sc["columns"]
+        pad_col_idx = cols.index("pad")
+        pad_a = p1_sc["rows"][0][pad_col_idx]
+        pad_b = p1_sc["rows"][1][pad_col_idx]
+
+        # Local neighborhood measurement around U1 using board_ref.
+        local_nb = await session.call_tool(
+            "eprjphys_board_neighborhood",
+            {"board_ref": board_ref, "refs": ["U1"], "radius_mm": 3.0},
+        )
+        assert local_nb.is_error is False
+        assert local_nb.structured_content["board_ref"] == board_ref  # type: ignore[index]
+
+        # 5. board_pinout via board_ref + cursor pagination.
+        pin_p1 = await session.call_tool(
+            "eprjphys_board_pinout",
+            {"board_ref": board_ref, "view": "parts", "limit": 3},
+        )
+        assert pin_p1.is_error is False
+        pin_p1_sc = pin_p1.structured_content
+        assert isinstance(pin_p1_sc, dict)
+        assert pin_p1_sc["board_ref"] == board_ref
+        assert isinstance(pin_p1_sc.get("nextCursor"), str)
+
+        pin_p2 = await session.call_tool(
+            "eprjphys_board_pinout",
+            {
+                "board_ref": board_ref,
+                "view": "parts",
+                "limit": 3,
+                "cursor": pin_p1_sc["nextCursor"],
+            },
+        )
+        assert pin_p2.is_error is False
+        assert pin_p2.structured_content["page"]["offset"] == 3  # type: ignore[index]
+
+        # 6. board_topology via board_ref + cursor pagination.
+        topo_p1 = await session.call_tool(
+            "eprjphys_board_topology",
+            {"board_ref": board_ref, "view": "devices", "limit": 3},
+        )
+        assert topo_p1.is_error is False
+        topo_sc = topo_p1.structured_content
+        assert isinstance(topo_sc, dict)
+        assert topo_sc["board_ref"] == board_ref
+        if topo_sc.get("nextCursor"):
+            topo_p2 = await session.call_tool(
+                "eprjphys_board_topology",
+                {
+                    "board_ref": board_ref,
+                    "view": "devices",
+                    "limit": 3,
+                    "cursor": topo_sc["nextCursor"],
+                },
+            )
+            assert topo_p2.is_error is False
+            assert topo_p2.structured_content["page"]["offset"] == 3  # type: ignore[index]
+
+        # 7. power_resistance via board_ref on discovered physical 3V3 pads.
+        res_probe = await session.call_tool(
+            "eprjphys_power_resistance",
+            {
+                "board_ref": board_ref,
+                "pairs": [{"from_pad": pad_a, "to_pad": pad_b}],
+                "dx_mm": 0.25,
+            },
+        )
+        assert res_probe.is_error is False
+        res_sc = res_probe.structured_content
+        assert isinstance(res_sc, dict)
+        assert res_sc["board_ref"] == board_ref
+        res_rows = res_sc["baseline"]["results"]
+        assert res_rows[0]["status"] == "solved"
+        assert res_rows[0]["resistance_mohm"] > 0.0
+
+        # 8. signal_impedance: standalone calculator + board scan via board_ref with progress!
+        calc_imp = await session.call_tool(
+            "eprjphys_signal_impedance",
+            {"calc_width_mm": 0.2, "stackup_preset": "JLC04161H-7628"},
+            progress_callback=_make_progress_cb("signal_impedance_calc"),
+        )
+        assert calc_imp.is_error is False
+        assert calc_imp.structured_content["calculator_mode"] == "calculate"  # type: ignore[index]
+
+        scan_imp = await session.call_tool(
+            "eprjphys_signal_impedance",
+            {"board_ref": board_ref, "top_n": 10},
+            progress_callback=_make_progress_cb("signal_impedance_scan"),
+        )
+        assert scan_imp.is_error is False
+        assert scan_imp.structured_content["board_ref"] == board_ref  # type: ignore[index]
+
+        # 9. power_solve, power_triage, power_heatmap, and board_contrast with progress!
+        solve_res = await session.call_tool(
+            "eprjphys_power_solve",
+            {
+                "board_ref": board_ref,
+                "intent_path": str(DEMO_INTENT),
+                "net": "3V3",
+                "dx_mm": 0.8,
+            },
+            progress_callback=_make_progress_cb("power_solve"),
+        )
+        assert solve_res.is_error is False
+        solve_sc = solve_res.structured_content
+        assert isinstance(solve_sc, dict)
+        if solve_sc.get("truncated") is True:
+            assert solve_sc["summary"]["board_ref"] == board_ref
+            solve_art = await session.read_resource(solve_sc["resource_uri"])
+            solve_doc = json.loads(solve_art.contents[0].text)  # type: ignore[union-attr]
+            assert solve_doc["target_net"] == "3V3"
+            assert solve_doc["board_ref"] == board_ref
+        else:
+            assert solve_sc["target_net"] == "3V3"
+            assert solve_sc["board_ref"] == board_ref
+
+        triage_res = await session.call_tool(
+            "eprjphys_power_triage",
+            {
+                "board_ref": board_ref,
+                "intent_path": str(DEMO_INTENT),
+                "dx_mm": 0.8,
+                "max_rails": 4,
+            },
+            progress_callback=_make_progress_cb("power_triage"),
+        )
+        assert triage_res.is_error is False
+        assert triage_res.structured_content["scanned_count"] >= 1  # type: ignore[index]
+
+        heatmap_file = tmp_path / "demo_heatmap.html"
+        heatmap_res = await session.call_tool(
+            "eprjphys_power_heatmap",
+            {
+                "board_ref": board_ref,
+                "intent_path": str(DEMO_INTENT),
+                "net": "3V3",
+                "dx_mm": 1.0,
+                "output_html": str(heatmap_file),
+            },
+        )
+        assert heatmap_res.is_error is False
+        assert heatmap_file.is_file()
+
+        md_file = tmp_path / "contrast.md"
+        contrast_res = await session.call_tool(
+            "eprjphys_board_contrast",
+            {
+                "board_ref": board_ref,
+                "after_board_ref": board_ref,
+                "intent_path": str(DEMO_INTENT),
+                "dx_mm": 1.0,
+                "max_rails": 2,
+                "out_markdown": str(md_file),
+            },
+            progress_callback=_make_progress_cb("board_contrast"),
+        )
+        assert contrast_res.is_error is False
+        assert contrast_res.structured_content["mode"] == "board_comparison"  # type: ignore[index]
+        assert contrast_res.structured_content["regressed"] is False  # type: ignore[index]
+        assert md_file.is_file()
+
+    reported_tools = {entry[0] for entry in progress_events}
+    assert {
+        "signal_impedance_scan",
+        "power_solve",
+        "power_triage",
+        "board_contrast",
+    }.issubset(reported_tools)
+
+
+@pytest.mark.anyio
+async def test_remaining_board_power_signal_studies_and_error_handling() -> None:
+    @dataclass
+    class FakeBoardEntry:
+        board_token: str
+        managed_board_path: str
+
+    @dataclass
+    class FakeBoardCache:
+        entries: dict[str, FakeBoardEntry] = field(default_factory=dict)
+
+        def latest(self, *, board_token: str | None = None, **_kw: Any) -> FakeBoardEntry | None:
+            return self.entries.get(board_token or "")
+
+    @dataclass
+    class FakeBridge:
+        board_cache: FakeBoardCache = field(default_factory=FakeBoardCache)
+
+    bridge = FakeBridge()
+    bridge.board_cache.entries["tok_demo_sync"] = FakeBoardEntry(
+        board_token="tok_demo_sync",
+        managed_board_path=str(DEMO_BOARD),
+    )
+
+    server = _build_server(bridge_server=bridge)
+    async with open_client_session(server) as session:
+        # Resolve via board_token on board_readiness!
+        readiness = await session.call_tool(
+            "eprjphys_board_readiness",
+            {"board_token": "tok_demo_sync", "intent_path": str(DEMO_INTENT)},
+        )
+        assert readiness.is_error is False
+        board_ref = readiness.structured_content["board_ref"]  # type: ignore[index]
+        assert isinstance(board_ref, str) and board_ref.startswith("c_")
+
+        # Smoke-test remaining board / power / signal study tools with board_ref.
+        study_calls: list[tuple[str, dict[str, Any]]] = [
+            ("eprjphys_board_hazards", {"board_ref": board_ref, "nets": ["3V3"]}),
+            (
+                "eprjphys_power_pdntarget",
+                {"board_ref": board_ref, "intent_path": str(DEMO_INTENT)},
+            ),
+            (
+                "eprjphys_power_zprofile",
+                {"board_ref": board_ref, "intent_path": str(DEMO_INTENT)},
+            ),
+            (
+                "eprjphys_power_margins",
+                {"board_ref": board_ref, "intent_path": str(DEMO_INTENT)},
+            ),
+            (
+                "eprjphys_power_crosstalk",
+                {"board_ref": board_ref, "intent_path": str(DEMO_INTENT)},
+            ),
+            (
+                "eprjphys_power_viastudy",
+                {
+                    "board_ref": board_ref,
+                    "intent_path": str(DEMO_INTENT),
+                    "config": {"net": "3V3", "dx_mm": 1.0},
+                },
+            ),
+            ("eprjphys_signal_coverage", {"board_ref": board_ref, "pixel_mm": 1.0}),
+            ("eprjphys_signal_fabband", {"board_ref": board_ref, "nets": ["PA0", "PA1"]}),
+            ("eprjphys_signal_waveform", {"board_ref": board_ref, "nets": ["PA0"]}),
+            ("eprjphys_signal_xtalk", {"board_ref": board_ref}),
+            ("eprjphys_signal_exposure", {"board_ref": board_ref}),
+            (
+                "eprjphys_signal_tradeoff",
+                {"board_ref": board_ref, "config": {"pair": ["PA0", "PA1"]}},
+            ),
+            ("eprjphys_signal_netlist", {"board_ref": board_ref, "nets": ["PA0"]}),
+            (
+                "eprjphys_signal_loopstudy",
+                {
+                    "board_ref": board_ref,
+                    "intent_path": str(DEMO_INTENT),
+                    "config": {"dx_mm": 1.5, "frequency_hz": 10_000_000.0},
+                },
+            ),
+            (
+                "eprjphys_signal_gndnoise",
+                {"board_ref": board_ref, "intent_path": str(DEMO_INTENT), "identify_only": True},
+            ),
+        ]
+        for tool_name, args in study_calls:
+            res = await session.call_tool(tool_name, args)
+            assert res.is_error is False, (
+                f"{tool_name} failed unexpectedly: {res.structured_content}"
+            )
+            sc = res.structured_content
+            assert isinstance(sc, dict)
+            if sc.get("truncated") is True:
+                assert sc["summary"]["board_ref"] == board_ref
+                art_read = await session.read_resource(sc["resource_uri"])
+                art_doc = json.loads(art_read.contents[0].text)  # type: ignore[union-attr]
+                assert art_doc["board_ref"] == board_ref
+            else:
+                assert sc["board_ref"] == board_ref
+
+        # Error cases: unknown board_ref -> HANDLE_NOT_FOUND; legacy page_ref -> INVALID_ARGUMENT.
+        bad_ref = await session.call_tool(
+            "eprjphys_board_sanity",
+            {"board_ref": "c_0000000000"},
+        )
+        assert bad_ref.is_error is True
+        assert bad_ref.structured_content["error_code"] == "HANDLE_NOT_FOUND"  # type: ignore[index]
+
+        legacy_page_ref = await session.call_tool(
+            "eprjphys_board_pinout",
+            {"board_ref": board_ref, "page_ref": "q_1234567890"},
+        )
+        assert legacy_page_ref.is_error is True
+        assert legacy_page_ref.structured_content["error_code"] == "INVALID_ARGUMENT"  # type: ignore[index]

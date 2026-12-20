@@ -10,13 +10,83 @@ from pathlib import Path
 
 import pytest
 
+from conftest import McpSyncTestClient
 from eprjphys.core.ir import Pad
 from eprjphys.core.telemetry import reset_default_tracker
-from eprjphys.mcp import project_cache, server
+from eprjphys.mcp import project_cache
 from eprjphys.solvers.pad_resistance import pad_resistance
-from test_mcp_cli_integration import _write_mini_eprj3
 from test_pad_probes import PAIRS, TOP, pair, strip
-from test_project_queries import call
+
+
+def _write_mini_eprj3(board_dir: Path) -> Path:
+    """Create a tiny connected 2-layer .eprj3 fixture for DC port cache tests."""
+    pcb_dir = board_dir / "PCB"
+    fp_dir = board_dir / "FOOTPRINT"
+    pcb_dir.mkdir(parents=True, exist_ok=True)
+    fp_dir.mkdir(parents=True, exist_ok=True)
+
+    fp_lines = [
+        '{"type":"DOCHEAD","ticket":1}||{"docType":"FOOTPRINT","uuid":"fp_pad"}|',
+        '{"type":"PAD","ticket":2,"id":"p1"}||{"layerId":1,"num":"1","centerX":0,"centerY":0,'
+        '"defaultPad":{"padType":"RECT","width":40,"height":40},"hole":null,"plated":true}|',
+    ]
+    (fp_dir / "fp_pad.efoo2").write_text("\n".join(fp_lines) + "\n", encoding="utf-8")
+
+    pcb_lines = [
+        '{"type":"DOCHEAD","ticket":10}||{"docType":"PCB","uuid":"pcb_int","editVersion":"4.1.126"}|',
+        '{"type":"META","ticket":11,"id":"META"}||{"title":"mcp_cli_int_board"}|',
+        '{"type":"LAYER","ticket":12,"id":"[\\"LAYER\\",1]"}||'
+        '{"layerId":1,"layerType":"TOP","layerName":"TopLayer","use":true}|',
+        '{"type":"LAYER","ticket":13,"id":"[\\"LAYER\\",2]"}||'
+        '{"layerId":2,"layerType":"BOTTOM","layerName":"BottomLayer","use":true}|',
+        '{"type":"LAYER","ticket":14,"id":"[\\"LAYER\\",11]"}||'
+        '{"layerId":11,"layerType":"OUTLINE","layerName":"BoardOutline","use":true}|',
+        '{"type":"LAYER_PHYS","ticket":20,"id":"[\\"LAYER_PHYS\\",1]"}||'
+        '{"thickness":1.378,"material":"","permittivity":0,"zIndex":1000}|',
+        '{"type":"LAYER_PHYS","ticket":21,"id":"[\\"LAYER_PHYS\\",361]"}||'
+        '{"thickness":60.0,"material":"FR4","permittivity":4.5,"zIndex":1001}|',
+        '{"type":"LAYER_PHYS","ticket":22,"id":"[\\"LAYER_PHYS\\",2]"}||'
+        '{"thickness":1.378,"material":"","permittivity":0,"zIndex":1002}|',
+        '{"type":"NET","ticket":30,"id":"[\\"NET\\",\\"+3V3\\"]"}||{}|',
+        '{"type":"NET","ticket":31,"id":"[\\"NET\\",\\"GND\\"]"}||{}|',
+        '{"type":"NET","ticket":32,"id":"[\\"NET\\",\\"USB_DP\\"]"}||{}|',
+        '{"type":"POLY","ticket":40,"id":"o1"}||'
+        '{"layerId":11,"width":10,"polyType":"BOARD_OUTLINE","path":["R",0,600,1200,600,0,0]}|',
+        '{"type":"COMPONENT","ticket":50,"id":"c_j1"}||{"layerId":1,"x":100,"y":300,"angle":0}|',
+        '{"type":"ATTR","ticket":51,"id":"a1"}||'
+        '{"parentId":"c_j1","key":"Designator","value":"J1"}|',
+        '{"type":"ATTR","ticket":52,"id":"a2"}||'
+        '{"parentId":"c_j1","key":"Footprint","value":"fp_pad"}|',
+        '{"type":"COMPONENT","ticket":53,"id":"c_u1"}||{"layerId":1,"x":1000,"y":300,"angle":0}|',
+        '{"type":"ATTR","ticket":54,"id":"a3"}||'
+        '{"parentId":"c_u1","key":"Designator","value":"U1"}|',
+        '{"type":"ATTR","ticket":55,"id":"a4"}||'
+        '{"parentId":"c_u1","key":"Footprint","value":"fp_pad"}|',
+        '{"type":"PAD_NET","ticket":60,"id":"[\\"PAD_NET\\",\\"c_j1\\",\\"1\\",\\"p1\\"]"}||'
+        '{"padNet":"+3V3"}|',
+        '{"type":"PAD_NET","ticket":61,"id":"[\\"PAD_NET\\",\\"c_u1\\",\\"1\\",\\"p1\\"]"}||'
+        '{"padNet":"+3V3"}|',
+        '{"type":"LINE","ticket":70,"id":"l1"}||'
+        '{"netName":"+3V3","layerId":1,"startX":100,"startY":300,'
+        '"endX":1000,"endY":300,"width":60}|',
+        '{"type":"LINE","ticket":71,"id":"l_hs"}||'
+        '{"netName":"USB_DP","layerId":1,"startX":100,"startY":150,'
+        '"endX":1000,"endY":150,"width":10}|',
+        '{"type":"FILL","ticket":80,"id":"f_gnd1"}||'
+        '{"netName":"GND","layerId":2,"fillStyle":"SOLID",'
+        '"path":[[0,0,"L",450,0,450,600,0,600,0,0]]}|',
+        '{"type":"FILL","ticket":81,"id":"f_gnd2"}||'
+        '{"netName":"GND","layerId":2,"fillStyle":"SOLID",'
+        '"path":[[650,0,"L",1200,0,1200,600,650,600,650,0]]}|',
+    ]
+    (pcb_dir / "board.epcb2").write_text("\n".join(pcb_lines) + "\n", encoding="utf-8")
+    return board_dir
+
+
+def _call_probe(client: McpSyncTestClient, tool: str, **kwargs):
+    data = client.call_dict("eprjphys_" + tool, kwargs)
+    assert data.get("ok") is True, data
+    return data
 
 
 @pytest.fixture(autouse=True)
@@ -24,9 +94,9 @@ def isolate(tmp_path, monkeypatch):
     monkeypatch.setenv("DO_NOT_TRACK", "1")
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
     reset_default_tracker()
-    server.reset_runtime_stores()
+    project_cache.clear_projects()
     yield
-    server.reset_runtime_stores()
+    project_cache.clear_projects()
     reset_default_tracker()
 
 
@@ -52,12 +122,13 @@ def _port(data):
 
 
 def test_new_pitch_reuses_coarse_port_and_fine_readings_are_independent(tmp_path, counts):
+    client = McpSyncTestClient(profile="pcb-probes")
     path = _write_mini_eprj3(tmp_path / "test.eprj3")
     loader = dict(board_path=str(path), response_detail="full")
     p = dict(from_pad="J1.1", to_pad="U1.1")
 
     def run(pairs, **opts):
-        return call("power_resistance", **loader, pairs=pairs, **opts)[0]
+        return _call_probe(client, "power_resistance", **loader, pairs=pairs, **opts)
 
     row = _port(run([p], dx_mm=0.3))
     assert row["status"] == "solved"
@@ -84,20 +155,22 @@ def test_new_pitch_reuses_coarse_port_and_fine_readings_are_independent(tmp_path
 
 
 def test_currents_temp_origin_grid_limit_and_different_file_never_alias(tmp_path, counts):
+    client = McpSyncTestClient(profile="pcb-probes")
     source = _write_mini_eprj3(tmp_path / "a.eprj3")
     total = project_cache.cache_info()
     assert total["dc_port_hits"] == total["dc_port_misses"] == 0
 
     def read(**opts):
         return _port(
-            call(
+            _call_probe(
+                client,
                 "power_resistance",
                 board_path=str(source),
                 pairs=[pair("J1.1", "U1.1")],
                 response_detail="full",
                 dx_mm=0.3,
                 **opts,
-            )[0]
+            )
         )
 
     before = read()
@@ -170,26 +243,28 @@ def test_port_lru_is_bounded_and_only_caches_solved_values(monkeypatch):
 
 
 def test_concurrent_reader_reorders_two_excitations_without_solving_again(tmp_path, counts):
+    client = McpSyncTestClient(profile="pcb-probes")
     path = _write_mini_eprj3(tmp_path / "c.eprj3")
     first = pair("J1.1", "U1.1")
     other = pair("U1.1", "J1.1")
 
     def run(i):
         order = [first, other] if i % 2 else [other, first]
-        response = call(
+        response = _call_probe(
+            client,
             "power_resistance",
             board_path=str(path),
             pairs=order,
             dx_mm=0.3,
             temp_c=25.0,
             response_detail="full",
-        )[0]
+        )
         assert [v["sources"][0] for v in response["baseline"]["results"]] == [
             v["from_pad"] for v in order
         ]
 
     # Warm only the directory. No port readings should exist at this point.
-    call("board_neighborhood", board_path=str(path), view="pads")
+    _call_probe(client, "board_neighborhood", board_path=str(path), view="pads")
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(run, range(16)))
     assert list(counts.values()) == [1, 1, 2]

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import McpSyncTestClient
 from eprjphys.adapters.jlc_schematic import extract_pinout_from_eda_netlist, extract_project_pinout
 from eprjphys.adapters.topology import load_project_topology, topology_sources
 from eprjphys.cli.main import main
@@ -22,7 +23,7 @@ from eprjphys.core.telemetry import get_telemetry_tracker, reset_default_tracker
 from eprjphys.core.topology import extract_board_topology, query_topology_paths, topology_view
 from eprjphys.core.topology_parts import bus_group, signal_bus, signal_groups
 from eprjphys.core.watermark import extract_watermark, verify_structured_dict
-from eprjphys.mcp.server import dispatch_tool
+from eprjphys.mcp.context import McpRuntimeContext
 from test_schematic_pinout import _http_json, _running_bridge, _sample_eda_netlist
 from test_whatif_and_kicad import KICAD_2LAYER
 
@@ -307,29 +308,49 @@ def test_cli_mcp_and_watermarks(real, tmp_path, capsys, monkeypatch):
     with outputs[1].open(encoding="utf-8", newline="") as f:
         rows = list(csv.DictReader(f))
     assert rows and all(row["total_components"].isdigit() for row in rows)
-    compact = dispatch_tool(TOOL, {"board_path": str(board), **opts})
+    tracker = get_telemetry_tracker()
+    client = McpSyncTestClient(telemetry_tracker=tracker)
+    compact = client.call_dict(TOOL, {"board_path": str(board), **opts})
     assert compact["ok"] and re.fullmatch("c_[0-9a-f]{10}", compact["board_ref"])
     assert "nodes" not in compact and compact["summary"] == result["summary"]
-    full = dispatch_tool(
+    full = client.call_dict(
         TOOL, {"board_ref": compact["board_ref"], "response_detail": "full", **opts}
     )
     assert full["nodes"] == result["nodes"] and full["board_ref"] == compact["board_ref"]
-    small = dispatch_tool(TOOL, {"board_ref": compact["board_ref"]}, compact_threshold_bytes=50)
-    assert small["result_ref"].startswith("res_")
-    sanity = dispatch_tool("eprjphys_board_sanity", {"board_ref": compact["board_ref"]})
+    small_client = McpSyncTestClient(
+        runtime=McpRuntimeContext(
+            max_inline_chars=512,
+            handles=client.runtime.handles,
+            telemetry_tracker=tracker,
+        )
+    )
+    small = small_client.call_dict(
+        TOOL,
+        {"board_ref": compact["board_ref"], "response_detail": "full"},
+        resolve_spill=False,
+    )
+    assert small["truncated"] is True and small["artifact_id"].startswith("a_")
+    sanity = client.call_dict("eprjphys_board_sanity", {"board_ref": compact["board_ref"]})
     assert sanity["ok"] and sanity["board_ref"] == compact["board_ref"]
     if real:
         assert compact["device_index"]["U2"] == ["USB 转串口", "CH340N"]
         assert "CH340N" in outputs[0].read_text(encoding="utf-8")
         assert "CH340N" in rows[0]["devices"]
         assert compact["query_paths"][0]["node_chain"] == ["USB1", "U2", "U1", "H2"]
-    spool = get_telemetry_tracker().spool
+    spool = tracker.spool
     log = json.dumps(spool.read_recent_events())
     assert "cli.command" in log and TOOL in log
     for text in (str(board), board.name, "USB1", "USB_D+", "H2", compact["board_ref"]):
         assert text not in log
     monkeypatch.setenv("DO_NOT_TRACK", "1")
-    assert dispatch_tool(TOOL, {"board_ref": compact["board_ref"]})["ok"]
+    reset_default_tracker()
+    dnt_client = McpSyncTestClient(
+        runtime=McpRuntimeContext(
+            handles=client.runtime.handles,
+            telemetry_tracker=get_telemetry_tracker(),
+        )
+    )
+    assert dnt_client.call_dict(TOOL, {"board_ref": compact["board_ref"]})["ok"]
     assert log == json.dumps(spool.read_recent_events())
 
 

@@ -14,7 +14,6 @@ from eprjphys.demo import demo_board_bytes, demo_board_path
 from eprjphys.pipeline import (
     load_board_cached,
     load_or_draft_intent,
-    run_analyze,
     run_board_analysis,
     run_draft_intent,
     save_intent,
@@ -252,14 +251,22 @@ def test_fixed_load_shares_and_worker(bridge):
 
 
 def test_incomplete_loads_withhold_limit():
-    result = run_analyze(
-        demo_board_path(),
+    import copy
+
+    from eprjphys.core.ir import Pad
+    from eprjphys.pipeline import bundle_to_compact_dict
+
+    board = copy.deepcopy(load_board_cached(demo_board_path()))
+    board.pads.append(Pad("TP_OPEN", "1", "3V3", "Top Layer", 0.5, 0.5, 0.6, 0.6))
+    bundle = run_board_analysis(
+        board,
         net="3V3",
         source_refs=["LDO1"],
-        sink_refs=["U1", "H2"],
+        sink_refs=["U1", "TP_OPEN"],
         skip_return_path=True,
     )
-    assert result["skipped_sinks"]
+    result = bundle_to_compact_dict(bundle)
+    assert result["skipped_sinks"] == ["TP_OPEN.1"]
     assert result["precheck"]["status"] == "incomplete_loads"
     assert "ir_limit_a" not in result["precheck"]
 
@@ -341,7 +348,7 @@ def test_envelope_scan_analyze_worker_and_cache(bridge):
     token = raw_demo(bridge)["board_token"]
     scan = bridge("scan-rails", {"board_token":token})
     assert verify_structured_dict(scan).surface == "ext_ui"
-    assert scan["safe_current_envelope"]["rated_count"] == 6
+    assert scan["safe_current_envelope"]["rated_count"] == 9
     assert scan["safe_current_envelope"]["question"]["ref"] == "H5"
     params = dict(board_token=token, net="+5V", skip_return_path=True)
     base = bridge("analyze", params)

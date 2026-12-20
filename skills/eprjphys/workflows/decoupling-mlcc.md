@@ -37,7 +37,7 @@
 
 ## 指标参数与可信边界解读
 
-- **`pdn.peak_ohm`、掩模裕量与未设掩模时的结论红线**：从 `metrics_comparison` 与 `singleton_summaries`（紧凑响应下为 `singleton_highlights`，可借 `eprjphys_xref_slice` 展开完整列表）读取优化频带内的峰值阻抗 `pdn.peak_ohm`、最差频点及其改前改后增量。若调用时仅通过 `pdn.band_hz` 与 `weights.pdn` 做频带峰值最小化排序而未传入 `targets.pdn_mask`，返回结果中的 `targets_met` 为 `null`——**此时仅代表候选位号之间的相对优劣次序，严禁在报告中声称该电源轨已达到芯片 PDN 目标阻抗规范**。同时必须核验所选 `mpn` 的额定电压 `rated_v` 相对于电源轨最高工作电压留有充足安全降额裕度。
+- **`pdn.peak_ohm`、掩模裕量与未设掩模时的结论红线**：从 `metrics_comparison` 与 `singleton_summaries`（紧凑响应下为 `singleton_highlights`，超预算转存时可通过 `resources/read` 访问 `eprjphys://artifacts/{artifact_id}/slice/singleton_summaries` 展开完整列表）读取优化频带内的峰值阻抗 `pdn.peak_ohm`、最差频点及其改前改后增量。若调用时仅通过 `pdn.band_hz` 与 `weights.pdn` 做频带峰值最小化排序而未传入 `targets.pdn_mask`，返回结果中的 `targets_met` 为 `null`——**此时仅代表候选位号之间的相对优劣次序，严禁在报告中声称该电源轨已达到芯片 PDN 目标阻抗规范**。同时必须核验所选 `mpn` 的额定电压 `rated_v` 相对于电源轨最高工作电压留有充足安全降额裕度。
 - **并联反谐振峰形成与迁移判读**：板上不同容值、不同安装电感的去耦支路并联后，低频大容量支路的感抗段会与高频小容量支路的容抗段在两者自谐振频率之间发生并联谐振，形成高阻抗反谐振尖峰。审阅候选方案时，绝不能只看原主峰是否下降，必须同步核对局部反谐振峰的幅值与频点迁移：若换入超低 ESR 电容虽然压低了某频点，却在相邻敏感时钟/数据频点激起更高的反谐振峰，则必须在 `weights` 中引入 `antiresonance` 惩罚权重重新寻优，或组合适当 ESR 与容值梯队加以阻尼（详见[多目标有限预算联合组合寻优](joint-budget.md)）。
 - **安装电感 `mounting_esl_nh` 的两类证据等级（`coupled_copper` 对比 `mounting_package_only` 下界警示）**：高频去耦效率的核心判据是提取出的位号安装电感 `mounting_esl_nh` 及其提取方法标志：
   - **`coupled_copper`（真实铜皮耦合提取）**：表明求解器在局部高频场窗口内成功追踪并闭合了该电容供电焊盘与接地焊盘经扇出走线、过孔至参考平面的完整耦合回路，算得的纳亨级 `mounting_esl_nh` 真实反映了该位号的版图扇出质量，可直接用于跨位号横向比选。

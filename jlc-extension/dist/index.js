@@ -342,7 +342,181 @@ var edaEsbuildExportName = (() => {
   }
 
   const PANEL_FOLDED_STORAGE_KEY = 'eprjphys_panel_folded';
+  const PANEL_COLLAPSE_MIN_PX = 80;
   let panelOpenedOnce = false;
+
+  function findHostPanelIframe(hostDoc, panelId) {
+    if (!hostDoc) return { iframe: null, container: null };
+    let iframe = null;
+    let container = null;
+    try {
+      if (panelId && typeof hostDoc.getElementById === 'function') {
+        const byId = hostDoc.getElementById(panelId);
+        if (byId) {
+          container = byId;
+          iframe = byId.tagName === 'IFRAME'
+            ? byId
+            : (typeof byId.querySelector === 'function' ? byId.querySelector('iframe') : null);
+        }
+      }
+      if (!iframe && typeof hostDoc.querySelectorAll === 'function') {
+        const iframes = hostDoc.querySelectorAll('iframe');
+        for (let i = 0; i < iframes.length; i += 1) {
+          const f = iframes[i];
+          const fid = String((f && f.id) || '');
+          const src = String((f && ((typeof f.getAttribute === 'function' && f.getAttribute('src')) || f.src)) || '');
+          if (fid === panelId || src.indexOf('/iframe/index.html') >= 0) {
+            iframe = f;
+            break;
+          }
+        }
+      }
+      if (iframe && !container && typeof iframe.closest === 'function') {
+        container =
+          iframe.closest('[role="dialog"], .dialog, .modal, .window, .iframe-window, .eda-dialog') ||
+          iframe.parentElement;
+      }
+    } catch (_eFind) {
+      // Ignore host DOM lookup errors
+    }
+    return { iframe, container };
+  }
+
+  function isElementVisuallyCollapsed(hostWin, el) {
+    if (!el) return true;
+    let cur = el;
+    for (let depth = 0; cur && depth < 5; depth += 1) {
+      if (cur.tagName === 'BODY' || cur.tagName === 'HTML') break;
+      try {
+        if (hostWin && typeof hostWin.getComputedStyle === 'function') {
+          const cs = hostWin.getComputedStyle(cur);
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) {
+            return true;
+          }
+        }
+        if (typeof cur.getBoundingClientRect === 'function') {
+          const rect = cur.getBoundingClientRect();
+          if (rect && (rect.width < PANEL_COLLAPSE_MIN_PX || rect.height < PANEL_COLLAPSE_MIN_PX)) {
+            return true;
+          }
+        }
+      } catch (_eStyle) {
+        // Ignore style/rect errors
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function findHostCanvasFocusTarget(hostDoc, excludeRoot) {
+    if (!hostDoc || typeof hostDoc.querySelectorAll !== 'function') return null;
+    let canvases;
+    try {
+      canvases = hostDoc.querySelectorAll('canvas');
+    } catch (_e) {
+      return null;
+    }
+    let bestCanvas = null;
+    let bestArea = 0;
+    for (let i = 0; i < canvases.length; i += 1) {
+      const c = canvases[i];
+      if (!c || (excludeRoot && typeof excludeRoot.contains === 'function' && excludeRoot.contains(c))) {
+        continue;
+      }
+      let rect;
+      try {
+        rect = c.getBoundingClientRect();
+      } catch (_eRect) {
+        continue;
+      }
+      if (!rect || rect.width < 120 || rect.height < 120) continue;
+      const area = rect.width * rect.height;
+      if (area > bestArea) {
+        bestArea = area;
+        bestCanvas = c;
+      }
+    }
+    if (!bestCanvas) return null;
+    if (
+      (typeof bestCanvas.hasAttribute === 'function' && bestCanvas.hasAttribute('tabindex')) ||
+      bestCanvas.tabIndex >= 0
+    ) {
+      return bestCanvas;
+    }
+    if (typeof bestCanvas.closest === 'function') {
+      const focusableAncestor = bestCanvas.closest('[tabindex]');
+      if (
+        focusableAncestor &&
+        focusableAncestor !== hostDoc.body &&
+        focusableAncestor !== hostDoc.documentElement &&
+        (!excludeRoot || typeof excludeRoot.contains !== 'function' || !excludeRoot.contains(focusableAncestor))
+      ) {
+        return focusableAncestor;
+      }
+    }
+    return bestCanvas;
+  }
+
+  function releaseHostFocusToCanvas(panelId, requireCollapsed) {
+    if (typeof window === 'undefined') return false;
+    const hostWin = window;
+    const hostDoc = hostWin.document;
+    const { iframe: panelIframe, container: excludeRoot } = findHostPanelIframe(hostDoc, panelId);
+    if (requireCollapsed && panelIframe && !isElementVisuallyCollapsed(hostWin, panelIframe)) {
+      return false;
+    }
+    try {
+      if (panelIframe && panelIframe.contentWindow) {
+        const innerDoc = panelIframe.contentWindow.document;
+        if (innerDoc && innerDoc.activeElement && typeof innerDoc.activeElement.blur === 'function') {
+          innerDoc.activeElement.blur();
+        }
+        if (typeof panelIframe.contentWindow.blur === 'function') {
+          panelIframe.contentWindow.blur();
+        }
+      }
+    } catch (_eInner) {
+      // Ignore cross-origin or detached iframe errors
+    }
+    if (hostDoc) {
+      try {
+        const ae = hostDoc.activeElement;
+        if (ae && ae !== hostDoc.body && ae !== hostDoc.documentElement && typeof ae.blur === 'function') {
+          ae.blur();
+        }
+      } catch (_eBlur) {
+        // Ignore
+      }
+      try {
+        const target = findHostCanvasFocusTarget(hostDoc, excludeRoot);
+        if (target && typeof target.focus === 'function') {
+          target.focus({ preventScroll: true });
+        }
+      } catch (_eFocusTarget) {
+        // Ignore
+      }
+    }
+    try {
+      if (typeof hostWin.focus === 'function') {
+        hostWin.focus();
+      }
+    } catch (_eWinFocus) {
+      // Ignore
+    }
+    return true;
+  }
+
+  function scheduleHostFocusRelease(panelId, requireCollapsed) {
+    releaseHostFocusToCanvas(panelId, requireCollapsed);
+    if (typeof setTimeout === 'function') {
+      setTimeout(() => {
+        releaseHostFocusToCanvas(panelId, requireCollapsed);
+      }, 0);
+      setTimeout(() => {
+        releaseHostFocusToCanvas(panelId, true);
+      }, 60);
+    }
+  }
 
   async function eprjphysWorkbenchReveal() {
     if (
@@ -383,10 +557,25 @@ var edaEsbuildExportName = (() => {
     await eda.sys_IFrame.openIFrame('/iframe/index.html', 1080, 720, PANEL_ID, {
       title: 'EprjPhys',
       minimizeButton: true,
-      minimizeStyle: 'constricted',
+      minimizeStyle: 'collapsed',
       maximizeButton: true,
       resizable: true,
       grayscaleMask: false,
+      buttonCallbackFn: (button) => {
+        if (button === 'minimize') {
+          scheduleHostFocusRelease(PANEL_ID, true);
+        } else if (button === 'close') {
+          panelOpenedOnce = false;
+          try {
+            if (typeof window !== 'undefined' && window.localStorage) {
+              window.localStorage.removeItem(PANEL_FOLDED_STORAGE_KEY);
+            }
+          } catch (_eClearFold) {
+            // Ignore storage errors
+          }
+          scheduleHostFocusRelease(PANEL_ID, false);
+        }
+      },
     });
     panelOpenedOnce = true;
   }

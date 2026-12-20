@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import McpSyncTestClient
 from eprjphys.core.intent import PowerIntent
 from eprjphys.core.ir import (
     BoardGeometry,
@@ -16,7 +17,6 @@ from eprjphys.core.ir import (
     StackupLayer,
     TraceSegment,
 )
-from eprjphys.mcp.server import dispatch_tool
 from eprjphys.solvers.board_studies import run_study
 from eprjphys.solvers.impedance import scan_board_impedance
 from eprjphys.vcs.store import HardwareRepo
@@ -181,8 +181,10 @@ def test_savepoint_with_real_board(tmp_path, monkeypatch):
     repo = HardwareRepo(tmp_path)
     repo.init()
 
+    client = McpSyncTestClient()
+
     def commit(head, **kwargs):
-        return dispatch_tool(
+        return client.call_dict(
             "eprjphys_workbench_savepoint",
             dict(
                 board_path=str(board),
@@ -194,7 +196,7 @@ def test_savepoint_with_real_board(tmp_path, monkeypatch):
         )
 
     invalid = commit("unborn", review={"source_tones": {"DRIVER": {"frequency_hz": -1}}})
-    assert invalid["error_code"] == "INVALID_ARGUMENT" and "frequency_hz" in invalid["message"]
+    assert invalid["error_code"] == "INVALID_VALUE" and "frequency_hz" in invalid["message"]
     assert not repo.list_locks() and not repo.log()
     first = commit("unborn")
     assert first["ok"] and first["report_id"] and first["created"], first

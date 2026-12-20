@@ -1,16 +1,16 @@
 # 大工程多板选板、网格分区检索与结果切片
 
-面向单板与多板复杂硬件工程，在不加载整板原始几何与超大报告全文的前提下，以紧凑列投影、不可变分页游标与结构化路径切片完成多板身份定位、网格密度巡检、局部障碍统计、原理图与实体 PCB 网表一致性核查及高精度数值提取。
+面向单板与多板复杂硬件工程，在不加载整板原始几何与超大报告全文的前提下，以紧凑列投影、标准分页游标（`cursor` / `nextCursor`）与原生 MCP 资源切片（`eprjphys://...`）完成多板身份定位、网格密度巡检、局部障碍统计、原理图与实体 PCB 网表一致性核查及高精度数值提取。
 
 ## 能力定位与工程意义
 
 - **多板精确选板与低开销空间索引**：仅读取已保存工程文件，支持在多 PCB 文档工程中按一基序号绑定唯一目标板快照句柄（`board_ref`），通过分块网格、器件目录、网络规模、有效板框与空间覆盖率视图，快速建立全板物理布局地图。
 - **原理图线索与实体板网表交叉核验**：以实体保存 PCB 几何作为一切物理测量的唯一准绳（原理图图页仅作检索线索，绝不凭图页改动或臆断 PCB 端点连接），自动对齐并揭示原理图网络与实体焊盘网络之间的失配、重名或未连接缺口。
-- **摘要定位与句柄切片分离**：默认返回高信息密度摘要与完整结果引用（`result_ref`），配合不可变分页游标（`page_ref`）与行列精确切片工具，避免上下文被冗长坐标表撑爆，同时杜绝模型心算几何距离或误用截断文本。
+- **摘要定位与 MCP 原生资源切片分离**：默认返回高信息密度摘要，超出内联预算（>24 KB）的完整结果自动存入制品库并返回 `resource_uri`（`eprjphys://artifacts/{artifact_id}`），配合标准分页游标（`cursor` / `nextCursor` 及 `offset` / `limit`）与 `resources/read` JSON Pointer 切片，避免上下文被冗长坐标表撑爆，同时杜绝模型心算几何距离或误用截断文本。
 
 ## 调用方式与结构化字段
 
-`eprjphys_board_neighborhood`、`eprjphys_board_pinout` 与 `eprjphys_xref_slice` 同时包含在轻量 `pcb-probes` 档位与完整 `standard` 档位中，对应 CLI 命令 `eprjphys board neighborhood`、`eprjphys board pinout` 与 `eprjphys xref slice`。
+`eprjphys_board_neighborhood` 与 `eprjphys_board_pinout`（连同 `eprjphys_power_resistance` 及原生 `eprjphys://` 资源读取）同时包含在轻量 `pcb-probes` 档位与完整 `standard` 档位中，对应 CLI 命令 `eprjphys board neighborhood` 与 `eprjphys board pinout`。
 
 ### 1. 多板选板与 PCB 多视图空间检索域（`eprjphys_board_neighborhood`）
 
@@ -30,22 +30,22 @@
 - **视图与检索过滤域**：传入 `board_path`（或已选定单板的 `board_ref`，此时 `source_kind` 为 `selected_pcb`，仅返回该实体板对应引脚）；先查 `view="pages"` 获取图页目录，将首列图页名称原样传入 `pages`（同名页带编号区分，CLI `--page`），再按 `view` 切换 `parts`、`nets` 或 `pins`，配合 `designators`、`nets`、`net_class`、`search`、`include_unconnected` 精确过滤。
 - **原理图与实体板核对开关**：`include_pcb_parity` 默认开启以并列对照原理图网络 `sheet_net` 与实体板导电网络 `pcb_net`；仅需浏览纯图页信息时可设为假（CLI `--no-pcb-parity`）。
 
-### 3. 小页短列投影与不可变游标续页域
+### 3. 小页短列投影与标准游标续页域
 
 - **按列投影控制域**：通过 `columns`（CLI 重复 `--column`）仅请求当前任务必需的短列集合，按返回 `columns` 顺序解析 `rows`；列投影只裁剪输出字段，不改变底层匹配范围与排序；PCB 目录分页大小用 `page_size`（或 `limit`），图页分页大小用 `limit`，默认小页返回并在触及字节上限时提前分页。
-- **不可变游标续页协议（`page_ref` + `offset`）**：当响应中 `page.next_offset` 非空时，翻阅下一页只向原工具传入 `page_ref` 与 `offset`（赋值为 `page.next_offset`），**严禁在续页请求中重新拼入路径或修改筛选条件**（否则触发 `page_selection_conflict` 冲突），直至 `next_offset` 为空时结束；若底层工程文件发生变更或句柄过期，必须丢弃前序部分结果，用原始路径与筛选条件重新从头读取。
+- **标准游标续页协议（`cursor` / `nextCursor` 与 `offset` / `limit`）**：当响应返回非空 `nextCursor`（或 `page.next_offset`）时，保持同一 `board_ref` 与筛选条件并将 `nextCursor` 传给 `cursor`（或将下一页偏移量传给 `offset`）续读，直至 `nextCursor` 为空时结束；若底层工程文件发生变更或句柄过期，必须丢弃前序部分结果，用原始路径与筛选条件重新从头读取。
 
-### 4. 测量与仿真大结果精确切片域（`eprjphys_xref_slice`）
+### 4. 测量与仿真大结果 MCP 资源切片域（`resources/read`）
 
-- **句柄与结构路径定位域**：默认测量调用省略 `response_detail` 以获取紧凑摘要与 `result_ref`，严禁非必要时直接传 `response_detail="full"`；追问局部数组、保留原始浮点精度或提取多行同类对象时，向 `eprjphys_xref_slice` 传入 `result_ref` 与目标数组 `path`（或传入 `paths` 一次并行读取至多 8 个独立路径值；未知结构可传 `directory=true` 或 `search` 探查路径树）。
-- **行列切片与无游标偏移续读域**：对数组 `path` 指定至多 8 个相对字段名 `columns`，配合零基 `offset`（第 N 行对应 N-1；读取末尾 k 行取 `total_items - k`）与行数 `limit`；若顶层返回非空 `next_offset`，直接保持原 `result_ref`、`path`、`columns` 并将 `next_offset` 赋给 `offset` 续读（此处无需 `page_ref`）。CLI 支持从文件或标准输入管道 `eprjphys xref slice -` 配合 `--path`、`--column`、`--field` 提取结构化原值（Windows PowerShell 旧版管道传输中文前须先将控制台输入输出编码统一设为无 BOM 的 UTF-8，避免字节损坏）。
+- **制品 URI 与 RFC 6901 JSON Pointer 切片域**：默认测量调用保持 `response_detail="compact"` 以获取紧凑摘要，非必要时勿直接传 `response_detail="full"`；当响应超出 24 KB 内联预算自动转存并返回 `resource_uri`（`eprjphys://artifacts/{artifact_id}`）时，调用标准 MCP `resources/read` 读取全文，或通过 `eprjphys://artifacts/{artifact_id}/slice/{json_pointer}` 精确提取指定子树（如 `eprjphys://artifacts/a_xxx/slice/preview/components/0/pads` 或 `.../slice/hotspots/0`）。
+- **板卡与系统内置资源域**：对任意已缓存的 `board_ref`，可直接通过 `resources/read` 访问 `eprjphys://boards/{board_ref}/summary`（叠层、器件/焊盘/过孔/走线计数与网络摘要）与 `eprjphys://boards/{board_ref}/nets/{net_name}`（单网焊盘/过孔/走线几何切片），以及 `eprjphys://peers/online`（在线嘉立创 EDA 面板状态）与 `eprjphys://system/status`（守护进程 ABI 指纹、活跃工具集与 RED 监控指标）。CLI 管道下可配合 `--full` 输出 UTF-8 JSON 供本机脚本或 `ConvertFrom-Json` / Python `json` 精确取数（Windows PowerShell 旧版管道传输中文前须先将控制台输入输出编码统一设为无 BOM 的 UTF-8，避免字节损坏）。
 
 ## 指标参数与可信边界解读
 
 - **`coverage_pct` 与 `overlap_excess_mm2` 的物理空间边界**：`space` 视图将统计窗口裁剪至有效板框内部（若工程缺失闭合板框则标记 `unclipped_window`），逐贴装面裁剪所有相交器件凸包（包含跨窗器件与未贴装 DNP 占位封装）。`coverage_pct` 为窗口内器件凸包**并集面积**占有效板内窗口面积的百分比；`overlap_excess_mm2` 为各相交凸包面积总和减去并集面积，量化同面封装包络相互交叠的余量。由于 `keepout` 禁布区、过孔、走线与铺铜独立存在于导电/规则层，**绝不能用窗口面积直接减去凸包面积来估算剩余可用布线面积**；即便某面 `coverage_pct` 为零，窗口内仍可能被密集过孔阵、大铜皮或禁布区占满。
 - **`feature_counts`、跨窗去重与改版编号漂移**：在闭合矩形作用域（`feature_scope` 为 `closed_bbox_xy`）下，`feature_counts` 精确汇总与窗口相交（含边界接触及板框外延伸部分）的 `hull`、`pad`、`via`、`track`、`fill`、`keepout` 数量；阅读时须同步留意全板 `omitted_board_features` 与 `summary.excluded_pad_records` 提示的未建模或排除焊盘记录。同一快照内跨多个查询窗口的同一几何对象可按 `kind` 与 `index` 去重，但**每次改板保存后几何要素的 `index` 编号可能重新洗牌**，跨版本核验严禁凭旧 `index` 断言同一走线。
 - **`sheet_net` 与 `pcb_net` 失配及焊盘导电状态码**：当 `pin_scope` 显示 `per_page` 时，代表同一位号与引脚号跨多张原理图页出现，须逐页核实；单板含核对数据时图页筛选基于 `sheet_net`，但一切物理连接与阻抗/压降求解均以 `pcb_net` 为准。若 `pcb_net` 为空或与 `sheet_net` 不符，须结合 `pads` 视图的 `status` 甄别：`ambiguous` 代表重名引脚无法唯一绑定，`unresolved` 代表缺封装几何或网表悬空，`nonconductive` 代表无铜机械定位孔（仅参与机械净距检查，不可作为电气激励端口）。
-- **`clipped_text` 与 `missing_cells` / `omitted_cells` 数据完整性红线**：当分页摘要标记 `page.clipped_text` 为真或列出 `clipped_fields` 时，表明单元格长文本或列标题已被截短，**严禁复制截短字符串作为后续网络名或引脚参数**，必须用同一 `page_ref` 与对应行 `offset` 加 `response_detail="full"` 单行取回完整原文。在 `eprjphys_xref_slice` 返回中，`missing_cells`（源数据无此属性）与 `omitted_cells`（单格超预算省略）均以零基行列二元组标出，须针对具体子路径单读补齐，绝不能将空缺项当作数值零。
+- **`clipped_text` 与空缺字段数据完整性红线**：当分页摘要标记 `page.clipped_text` 为真或列出 `clipped_fields` 时，表明单元格长文本或列标题已被截短，**严禁复制截短字符串作为后续网络名或引脚参数**，必须保持同一 `board_ref` 与筛选条件、指定对应行 `offset` 加 `limit=1` 与 `response_detail="full"` 单行取回完整原文；读取制品资源切片（`eprjphys://artifacts/{artifact_id}/slice/{json_pointer}`）遇到缺失键时，须核对顶层 `top_level_keys` 或父对象结构，绝不能将空缺项当作数值零。
 
 ## Layout 与仿真优化方向
 

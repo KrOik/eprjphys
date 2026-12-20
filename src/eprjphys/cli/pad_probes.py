@@ -154,7 +154,7 @@ def register_probes(dom):
 
 
 def run(args: argparse.Namespace) -> dict:
-    from eprjphys.mcp.pad_probes import run_probe
+    from eprjphys.services.board_service import run_probe
 
     cfg = json.loads(args.config.read_text(encoding="utf-8-sig")) if args.config else {}
     if not isinstance(cfg, dict):
@@ -204,7 +204,7 @@ def run(args: argparse.Namespace) -> dict:
                 raise ValueError(f"Specify {key} in either --config or CLI flags, not both.")
             cfg[key] = value
     detail = cfg.pop("response_detail", "compact")
-    result = run_probe(args.command, args.board, cfg, detail=detail)
+    result, _ = run_probe(args.command, args.board, cfg, detail=detail)
     if detail != "full" and "baseline" in result:
         from eprjphys.mcp.compact_views import compact_probe
 

@@ -8,8 +8,47 @@ from typing import Any
 import numpy as np
 import yaml
 
-from .intent import LoadGroupIntent
 from .ota_registry import get_ota_domain
+
+
+@dataclass(slots=True)
+class PinGroup:
+    pins: list[str]
+    current_a: float
+    ground_pins: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class LoadStep:
+    step_a: float
+    slew_a_per_us: float
+
+    def __post_init__(self):
+        if not self.step_a or self.slew_a_per_us <= 0:
+            raise ValueError("Specify a nonzero load step and positive slew rate")
+
+
+@dataclass(slots=True)
+class LoadGroupIntent:
+    refdes: str
+    net: str
+    current_a: float = 0
+    ground_net: str = "GND"
+    pin_groups: list[PinGroup] = field(default_factory=list)
+    total_tolerance: float | list[float] | str | None = None
+    dc_tolerance: float | list[float] | str | None = None
+    ac_tolerance: float | list[float] | str | None = None
+    load_step: LoadStep | None = None
+    confirmed: bool = False
+
+    def __post_init__(self):
+        self.pin_groups = [PinGroup(**p) if isinstance(p, dict) else p for p in self.pin_groups]
+        if isinstance(self.load_step, dict):
+            self.load_step = LoadStep(**self.load_step)
+        if self.pin_groups:
+            self.current_a = sum(p.current_a for p in self.pin_groups)
+        if self.current_a < 0 or any(p.current_a < 0 for p in self.pin_groups):
+            raise ValueError("Specify positive load magnitudes, including on negative rails")
 
 # Lower temperature, upper temperature, cold/hot C ratio, aging % per decade
 _DIELECTRICS = {

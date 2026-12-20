@@ -459,7 +459,7 @@ console.log(JSON.stringify({ ok: true, calls }));
 def test_pcb_phase_interpolation_via_sign_and_contours() -> None:
     if not (node := shutil.which("node")):
         pytest.skip("node executable not available on PATH")
-    script = r'''
+    script = r"""
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 require(process.argv[1]);
@@ -524,7 +524,7 @@ assert.equal(mid.re,-0.25);
 assert.equal(mid.im,-0.25);
 assert.equal(read('Top','after').vias[0].re,0.5);
 assert.equal(read('Bot','after').vias[0].re,-0.25);
-'''
+"""
     subprocess.run(
         [node, "-e", script, str(PCB_ENGINE_JS), str(PCB_ENGINE_JS.with_name("gnd_field.js"))],
         check=True,
@@ -534,7 +534,7 @@ assert.equal(read('Bot','after').vias[0].re,-0.25);
 def test_gnd_field_probes_one_via_without_animating_the_board() -> None:
     if not (node := shutil.which("node")):
         pytest.skip("node executable not available on PATH")
-    script = r'''
+    script = r"""
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {Flow} = new Function(fs.readFileSync(process.argv[1], 'utf8') + ';return GndField;')();
@@ -586,7 +586,7 @@ assert.equal(flow.viaDirection(), '入孔', 'DC ignores the AC phase');
 flow.draw({clearRect(){}}, 1/60); // No per-via drawing on the motion canvas.
 flow.setField(engine, {...field, vias: []}, true, 'none', 0);
 assert.equal(flow.selectedVia, null, 'changing layers clears an unavailable probe');
-'''
+"""
     subprocess.run(
         [node, "-e", script, str(PCB_ENGINE_JS.with_name("gnd_field.js"))],
         check=True,
@@ -642,7 +642,15 @@ for (let i = 0; i < 2000; i += 1) {
   const y = 5 + Math.floor(i / 100) * 4.0;
   // Mix of longer traces and tiny sub-pixel stubs (0.1mm)
   const len = i % 2 === 0 ? 1.2 : 0.08;
-  traces.push({ layer: 'TopLayer', net: 'SIG', w: widths[i % widths.length], x1: x, y1: y, x2: x + len, y2: y });
+  traces.push({
+    layer: 'TopLayer',
+    net: 'SIG',
+    w: widths[i % widths.length],
+    x1: x,
+    y1: y,
+    x2: x + len,
+    y2: y,
+  });
 }
 const pads = [];
 for (let i = 0; i < 2000; i += 1) {
@@ -654,7 +662,15 @@ const vias = [];
 for (let i = 0; i < 1500; i += 1) {
   const x = 6 + (i % 75) * 1.9;
   const y = 6 + Math.floor(i / 75) * 4.2;
-  vias.push({ net: 'GND', x, y, pad: 0.45, drill: 0.2, start_layer: 'TopLayer', end_layer: 'BottomLayer' });
+  vias.push({
+    net: 'GND',
+    x,
+    y,
+    pad: 0.45,
+    drill: 0.2,
+    start_layer: 'TopLayer',
+    end_layer: 'BottomLayer',
+  });
 }
 const components = [];
 for (let i = 0; i < 600; i += 1) {
@@ -667,7 +683,12 @@ for (let i = 0; i < 600; i += 1) {
     y,
     w: 1.0,
     h: 0.5,
-    graphics: [{ layer: 'TopLayer', fill: false, w: 0.12, paths: [[[x - 0.5, y - 0.25], [x + 0.5, y - 0.25], [x + 0.5, y + 0.25]]] }],
+    graphics: [{
+      layer: 'TopLayer',
+      fill: false,
+      w: 0.12,
+      paths: [[[x - 0.5, y - 0.25], [x + 0.5, y - 0.25], [x + 0.5, y + 0.25]]],
+    }],
   });
 }
 
@@ -691,7 +712,9 @@ const denseScene = {
 };
 
 function makeMockCtx() {
-  const counts = { fill: 0, stroke: 0, rect: 0, roundRect: 0, arc: 0, fillRect: 0, strokeRect: 0, lineTo: 0 };
+  const counts = {
+    fill: 0, stroke: 0, rect: 0, roundRect: 0, arc: 0, fillRect: 0, strokeRect: 0, lineTo: 0,
+  };
   const ctx = {
     fillStyle: '', strokeStyle: '', lineWidth: 1, lineCap: 'butt', lineJoin: 'miter',
     font: '', textAlign: 'left', textBaseline: 'alphabetic', globalAlpha: 1,
@@ -722,11 +745,14 @@ const qOverview = engine.getRenderQuality();
 assert.equal(qOverview.tier, 'overview');
 assert.equal(qOverview.isHeavy, true);
 assert(qOverview.dpr < 1.0, `Expected overview dpr < 1.0 on heavy board, got ${qOverview.dpr}`);
-assert(qOverview.baseDpr < qOverview.dpr, `Expected baseDpr < dpr in overview, got ${qOverview.baseDpr} vs ${qOverview.dpr}`);
+assert(
+  qOverview.baseDpr < qOverview.dpr,
+  `Expected baseDpr < dpr in overview, got ${qOverview.baseDpr} vs ${qOverview.dpr}`,
+);
 assert.equal(qOverview.heatmapCap, 512);
 assert(qOverview.compGraphicMinPx >= 12);
 assert(qOverview.minTraceLenPx > 0);
-// Batching check: 2000 traces + 2000 pads + 1500 vias + 600 components should take < 30 total fill+stroke calls!
+// Batching check: 2000 traces + 2000 pads + 1500 vias + 600 components < 30 fill+stroke calls!
 assert(
   mOverview.counts.stroke < 25,
   `Expected batched stroke calls < 25 in overview, got ${mOverview.counts.stroke}`,
@@ -755,7 +781,10 @@ const mMed = makeMockCtx();
 engine.render({ ctx: mMed.ctx, width: 800, height: 500, dpr: 2 });
 const qMed = engine.getRenderQuality();
 assert.equal(qMed.tier, 'medium');
-assert(qMed.dpr > qOverview.dpr, `Expected medium dpr (${qMed.dpr}) > overview dpr (${qOverview.dpr})`);
+assert(
+  qMed.dpr > qOverview.dpr,
+  `Expected medium dpr (${qMed.dpr}) > overview dpr (${qOverview.dpr})`,
+);
 assert.equal(qMed.heatmapCap, 768);
 
 // 4. Deep zoom (focusPoint span 10mm) upgrades to 'detail' tier at full native HiDPI (dpr=2)
@@ -783,7 +812,10 @@ const meta = {
 const [sx0, sy0] = engine.worldToScreen(80, 50);
 engine.zoomAt(400, 250, 1.5);
 const rect = engine._computeReprojectRect(meta);
-assert(Array.isArray(rect) && rect.length === 4, 'Expected valid reprojection rect on 1.5x zoom from overview');
+assert(
+  Array.isArray(rect) && rect.length === 4,
+  'Expected valid reprojection rect on 1.5x zoom from overview',
+);
 const [dx, dy, dw, dh] = rect;
 const mappedX = dx + (sx0 / meta.width) * dw;
 const mappedY = dy + (sy0 / meta.height) * dh;

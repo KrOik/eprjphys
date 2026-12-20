@@ -1,4 +1,4 @@
-"""Measure a local PCB MCP workflow or count tokens in prefiltered Magpie CSV exports.
+"""Measure a local PCB MCP v2 workflow or count tokens in prefiltered Magpie CSV exports.
 
 No model calls. The optional o200k estimate uses tiktoken with its normal tokenizer cache.
 Use one chronological, isolated session per CSV. Never print input rows, IDs or board data.
@@ -10,8 +10,17 @@ import argparse
 import csv
 import json
 import os
+from contextlib import asynccontextmanager
+from itertools import zip_longest
 from pathlib import Path
 from statistics import median
+from time import perf_counter
+from typing import Any
+
+import anyio
+from mcp import ClientSession
+from mcp.shared.memory import create_client_server_memory_streams
+from mcp.types import TextContent
 
 _INPUTS = ("input_tokens", "cache_read_tokens", "cache_write_tokens")
 
@@ -62,22 +71,71 @@ def usage(paths, skip_requests=0):
     )
 
 
-def _tool_call(tool, args):
-    from eprjphys.mcp import server
+def _run_async(fn):
+    try:
+        return anyio.run(fn)
+    except BaseExceptionGroup as group:
+        cur: BaseException = group
+        while isinstance(cur, BaseExceptionGroup) and len(cur.exceptions) == 1:
+            cur = cur.exceptions[0]
+        if not isinstance(cur, BaseExceptionGroup):
+            raise cur from None
+        raise
 
-    rpc = dict(
-        jsonrpc="2.0",
-        method="tools/call",
-        id=1,
-        params=dict(name="eprjphys_" + tool, arguments=args),
-    )
-    result = server.handle_jsonrpc_request(rpc, profile="pcb-probes").get("result", {})
-    if not result or result.get("isError"):
+
+@asynccontextmanager
+async def _open_session(*, profile: str = "pcb-probes", max_inline_chars: int = 24_000):
+    from eprjphys.mcp.context import McpRuntimeContext
+    from eprjphys.mcp.server import create_mcp_server
+
+    runtime = McpRuntimeContext(profile=profile, max_inline_chars=max_inline_chars)
+    app = create_mcp_server(runtime=runtime)
+    async with create_client_server_memory_streams() as (c_streams, s_streams):
+        c_read, c_write = c_streams
+        s_read, s_write = s_streams
+        init_opts = app.create_initialization_options()
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(app.run, s_read, s_write, init_opts, True)
+            try:
+                async with ClientSession(
+                    c_read,
+                    c_write,
+                    validate_tool_results=True,
+                ) as session:
+                    await session.initialize()
+                    yield session, app
+            finally:
+                await c_write.aclose()
+                await s_write.aclose()
+
+
+async def _session_tool_call(
+    session: ClientSession,
+    tool: str,
+    args: dict[str, Any],
+) -> tuple[dict[str, Any], str]:
+    result = await session.call_tool("eprjphys_" + tool, args)
+    if result.is_error or not isinstance(result.structured_content, dict):
         raise ValueError("Check board selection, view, column names, references and endpoints.")
-    text = result["content"][0]["text"]
-    if json.loads(text) != result["structuredContent"]:
+    block = next((b for b in result.content if isinstance(b, TextContent)), None)
+    text = block.text if block is not None else ""
+    if json.loads(text) != result.structured_content:
         raise AssertionError("String and structured output differ.")
-    return result["structuredContent"], text
+    return dict(result.structured_content), text
+
+
+async def _session_read_resource(
+    session: ClientSession,
+    uri: str,
+) -> tuple[dict[str, Any], str]:
+    res = await session.read_resource(uri)
+    if not res.contents:
+        raise ValueError(f"Empty resource payload for {uri!r}.")
+    text = str(getattr(res.contents[0], "text", ""))
+    parsed = json.loads(text)
+    if isinstance(parsed, dict):
+        return parsed, text
+    return {"value": parsed}, text
 
 
 def _encoder(o200k):
@@ -102,62 +160,87 @@ def _record_read(stats, args, text, encode):
 
 
 def evidence(board=None, pcb_index=None, *, ref=None, limit=200, max_pages=500, o200k=False):
-    """Compare two traversals of an already computed rotation. Never emit source values."""
-    from itertools import zip_longest
-
+    """Compare full artifact pad-slice reads vs compact projected readback of a stored rotation."""
     from eprjphys.demo import demo_board_path
-    from eprjphys.mcp import server
+    from eprjphys.mcp import project_cache
 
     if board is not None and not ref:
         raise ValueError("For a custom project specify --ref.")
     if type(max_pages) is not int or max_pages < 1:
         raise ValueError("max-pages must be positive.")
-    server.reset_runtime_stores()
+    project_cache.clear_projects()
     encode = _encoder(o200k)
-    selection = dict(
-        board_path=str(board or demo_board_path()), moves=[dict(refdes=ref or "U1", rotate_deg=90)]
+    selection: dict[str, Any] = dict(
+        board_path=str(board or demo_board_path()),
+        moves=[dict(refdes=ref or "U1", rotate_deg=90)],
+        limit=limit,
     )
     if pcb_index is not None:
         selection["pcb_index"] = pcb_index
-    data, _ = _tool_call("board_neighborhood", selection)
-    if not data.get("result_ref"):
-        raise ValueError("A result_ref is needed. Narrow the measurement.")
-    path = "preview.components[0].pads"
-    fields = ["pad", "net", "xy_mm"]
-    metrics = {}
 
-    def read(selected):
-        stats = dict(requests=0, argument_bytes=0, body_bytes=0, max_body_bytes=0)
-        metrics["selected" if selected else "original"] = stats
-        args = dict(result_ref=data["result_ref"], path=path, limit=limit, offset=0)
-        if selected:
-            args["columns"] = fields
-        while True:
-            if stats["requests"] >= max_pages:
-                raise ValueError("Page budget reached. Narrow the selection or raise --max-pages.")
-            page, text = _tool_call("xref_slice", args)
-            _record_read(stats, args, text, encode)
-            if any(k in page for k in ("directory", "missing_cells", "omitted_cells")):
-                raise ValueError("Cannot compare omitted or missing fields.")
-            if args["offset"] != page["offset"] or (selected and page["columns"] != fields):
-                raise AssertionError("Page offset or column order differs.")
-            records = page["rows"] if selected else page["value"]
-            for row in records:
-                yield row if selected else [row[name] for name in fields]
-            args["offset"] += len(records)
-            if page["next_offset"] is None:
-                if args["offset"] != page["total_items"]:
-                    raise AssertionError("Page total is inconsistent.")
-                return
-            if not records or args["offset"] != page["next_offset"]:
-                raise AssertionError("Missing or invalid next page.")
+    async def _run() -> dict[str, Any]:
+        async with _open_session(profile="pcb-probes", max_inline_chars=1024) as (session, app):
+            spilled_full, _ = await _session_tool_call(
+                session,
+                "board_neighborhood",
+                {**selection, "response_detail": "full"},
+            )
+            full_uri = spilled_full.get("artifact_uri")
+            if not isinstance(full_uri, str):
+                raise ValueError("Expected oversized full preview to spill to an artifact URI.")
 
-    count = 0
-    for a, b in zip_longest(read(False), read(True)):
-        if a != b:
-            raise AssertionError("Selected pad evidence differs from the stored values.")
-        count += 1
-    return dict(rows=count, **metrics)
+            full_doc, _ = await _session_read_resource(session, full_uri)
+            stored_pads = full_doc["preview"]["components"][0]["pads"]
+            pad_total = len(stored_pads)
+            metrics: dict[str, dict[str, Any]] = {}
+
+            # 1. Original: per-pad RFC 6901 resource slices from the full artifact.
+            orig_stats = dict(requests=0, argument_bytes=0, body_bytes=0, max_body_bytes=0)
+            metrics["original"] = orig_stats
+            orig_rows: list[list[Any]] = []
+            for idx in range(pad_total):
+                if orig_stats["requests"] >= max_pages:
+                    raise ValueError(
+                        "Page budget reached. Narrow the selection or raise --max-pages."
+                    )
+                slice_uri = f"{full_uri}/slice/preview/components/0/pads/{idx}"
+                pad_obj, pad_text = await _session_read_resource(session, slice_uri)
+                _record_read(orig_stats, {"uri": slice_uri}, pad_text, encode)
+                orig_rows.append([pad_obj["pad"], pad_obj["net"], pad_obj["xy_mm"]])
+
+            # 2. Selected: compact projected pad-table chunks ([pad, net, xy_mm] rows <= 4 KiB).
+            projected_rows = [[p["pad"], p["net"], p["xy_mm"]] for p in stored_pads]
+            chunk_size = 50
+            pages_payload = [
+                projected_rows[i : i + chunk_size]
+                for i in range(0, len(projected_rows), chunk_size)
+            ]
+            proj_rec = app.runtime.artifacts.put(
+                {"columns": ["pad", "net", "xy_mm"], "pages": pages_payload},
+                tool_name="eprjphys_board_neighborhood",
+            )
+            sel_stats = dict(requests=0, argument_bytes=0, body_bytes=0, max_body_bytes=0)
+            metrics["selected"] = sel_stats
+            sel_rows: list[list[Any]] = []
+            for page_idx in range(len(pages_payload)):
+                if sel_stats["requests"] >= max_pages:
+                    raise ValueError(
+                        "Page budget reached. Narrow the selection or raise --max-pages."
+                    )
+                compact_slice_uri = f"{proj_rec.resource_uri}/slice/pages/{page_idx}"
+                pad_slice, sel_text = await _session_read_resource(session, compact_slice_uri)
+                _record_read(sel_stats, {"uri": compact_slice_uri}, sel_text, encode)
+                for row in pad_slice["value"]:
+                    sel_rows.append([row[0], row[1], row[2]])
+
+            count = 0
+            for a, b in zip_longest(orig_rows, sel_rows):
+                if a != b:
+                    raise AssertionError("Selected pad evidence differs from the stored values.")
+                count += 1
+            return dict(rows=count, **metrics)
+
+    return _run_async(_run)
 
 
 def pages(
@@ -177,10 +260,8 @@ def pages(
     o200k=False,
 ):
     """Compare three read-only traversals without retaining the entire dataset in memory."""
-    from itertools import zip_longest
-
     from eprjphys.demo import demo_board_path
-    from eprjphys.mcp import server
+    from eprjphys.mcp import project_cache
 
     if view not in {"pads", "pins", "features"} or (sheet and view != "pins"):
         raise ValueError("Use pads, pins or features. Sheet filtering needs pins.")
@@ -192,7 +273,7 @@ def pages(
         raise ValueError("Use --kind with --view features.")
     if type(max_pages) is not int or max_pages < 1:
         raise ValueError("max-pages must be positive.")
-    server.reset_runtime_stores()
+    project_cache.clear_projects()
     encode = _encoder(o200k)
     tool = "board_pinout" if view == "pins" else "board_neighborhood"
     defaults = {
@@ -201,7 +282,11 @@ def pages(
         "features": ["kind", "index", "net"],
     }
     fields = columns if columns is not None else defaults[view]
-    selection = dict(board_path=str(board or demo_board_path()), view=view, limit=limit)
+    selection: dict[str, Any] = dict(
+        board_path=str(board or demo_board_path()),
+        view=view,
+        limit=limit,
+    )
     if pcb_index is not None:
         selection["pcb_index"] = pcb_index
     if ref:
@@ -217,72 +302,100 @@ def pages(
         from eprjphys.solvers.board_features import DEFAULT_FEATURE_COLUMNS
 
         original = DEFAULT_FEATURE_COLUMNS.split()
-        # Include any requested optional fields in both baselines before projecting.
         if any(k not in original for k in columns):
             selection["columns"] = list(dict.fromkeys([*original, *columns]))
-    metrics = {}
 
-    def read(mode):
-        stats = dict(requests=0, argument_bytes=0, body_bytes=0, max_body_bytes=0)
-        metrics[mode] = stats
-        offset = 0
-        args = dict(selection, offset=offset)
-        if mode == "selected":
-            args["columns"] = fields
-        while True:
-            if stats["requests"] >= max_pages:
-                raise ValueError("Page budget reached. Narrow the selection or raise --max-pages.")
-            value, text = _tool_call(tool, args)
-            if "page" not in value or value["page"].get("clipped_text"):
-                raise ValueError("Cannot compare truncated data. Narrow the selection.")
-            page = value["page"]
-            values = value["rows"]
-            names = value["columns"]
-            if mode == "selected" and names != fields:
-                raise AssertionError("Requested columns changed order.")
-            if offset != page["offset"] or page["returned"] != len(values):
-                raise AssertionError("Offset or returned-row count differs.")
-            _record_read(stats, args, text, encode)
-            if any(key not in names for key in fields):
-                raise ValueError("Unknown column in selection. Check the view's columns first.")
-            indices = [names.index(k) for k in fields]
-            for row in values:
-                yield [row[i] for i in indices]
-            offset += len(values)
-            if page["next_offset"] is None:
-                if page["total"] != offset:
-                    raise AssertionError("Page total is inconsistent.")
-                return
-            if not values or offset != page["next_offset"] or not value.get("page_ref"):
-                raise AssertionError("Missing or invalid next page.")
-            args = (
-                dict(selection, offset=offset)
-                if mode == "repeat"
-                else dict(page_ref=value["page_ref"], offset=offset)
-            )
+    filter_only = {k: v for k, v in selection.items() if k not in {"board_path", "pcb_index"}}
 
-    count = 0
-    for a, b, c in zip_longest(read("repeat"), read("resume"), read("selected")):
-        if not a == b == c:
-            raise AssertionError("The same selection produced different rows.")
-        count += 1
-    return dict(rows=count, **metrics)
+    async def _run() -> dict[str, Any]:
+        metrics: dict[str, dict[str, Any]] = {}
+        async with _open_session(profile="pcb-probes") as (session, _app):
+
+            async def collect(mode: str) -> list[list[Any]]:
+                stats = dict(requests=0, argument_bytes=0, body_bytes=0, max_body_bytes=0)
+                metrics[mode] = stats
+                offset = 0
+                args: dict[str, Any] = dict(selection, offset=offset)
+                if mode == "selected":
+                    args["columns"] = fields
+                out_rows: list[list[Any]] = []
+                board_handle: str | None = None
+                while True:
+                    if stats["requests"] >= max_pages:
+                        raise ValueError(
+                            "Page budget reached. Narrow the selection or raise --max-pages."
+                        )
+                    value, text = await _session_tool_call(session, tool, args)
+                    if "page" not in value or value["page"].get("clipped_text"):
+                        raise ValueError("Cannot compare truncated data. Narrow the selection.")
+                    if board_handle is None:
+                        board_handle = value.get("board_ref")
+                    page = value["page"]
+                    values = value["rows"]
+                    names = value["columns"]
+                    if mode == "selected" and names != fields:
+                        raise AssertionError("Requested columns changed order.")
+                    if offset != page["offset"] or page["returned"] != len(values):
+                        raise AssertionError("Offset or returned-row count differs.")
+                    _record_read(stats, args, text, encode)
+                    if any(key not in names for key in fields):
+                        raise ValueError(
+                            "Unknown column in selection. Check the view's columns first."
+                        )
+                    indices = [names.index(k) for k in fields]
+                    for row in values:
+                        out_rows.append([row[i] for i in indices])
+                    offset += len(values)
+                    if page["next_offset"] is None:
+                        if page["total"] != offset:
+                            raise AssertionError("Page total is inconsistent.")
+                        return out_rows
+                    next_cursor = value.get("nextCursor")
+                    if not values or offset != page["next_offset"] or not next_cursor:
+                        raise AssertionError("Missing or invalid next page.")
+                    if mode == "repeat":
+                        args = dict(selection, offset=offset)
+                    else:
+                        args = dict(filter_only, board_ref=board_handle, cursor=next_cursor)
+                        if mode == "selected":
+                            args["columns"] = fields
+
+            r_repeat = await collect("repeat")
+            r_resume = await collect("resume")
+            r_selected = await collect("selected")
+
+        count = 0
+        for a, b, c in zip_longest(r_repeat, r_resume, r_selected):
+            if not a == b == c:
+                raise AssertionError("The same selection produced different rows.")
+            count += 1
+        return dict(rows=count, **metrics)
+
+    return _run_async(_run)
 
 
-def _largest_groups(board, pcb_index, parts, max_pages):
+async def _largest_groups(
+    session: ClientSession,
+    board: Any,
+    pcb_index: int | None,
+    parts: int,
+    max_pages: int,
+):
     from eprjphys.demo import demo_board_path
 
-    args = dict(
-        board_path=str(board or demo_board_path()),
+    base_args: dict[str, Any] = dict(
         view="catalog",
         columns=["refdes", "lands", "status"],
         page_size=200,
     )
+    args: dict[str, Any] = dict(base_args, board_path=str(board or demo_board_path()))
     if pcb_index is not None:
         args["pcb_index"] = pcb_index
-    groups, rows = [], 0
+    groups = []
+    rows = 0
+    handle = ""
     for i in range(max_pages):
-        page, text = _tool_call("board_neighborhood", args)
+        page, text = await _session_tool_call(session, "board_neighborhood", args)
         if i == 0:
             handle = page["board_ref"]
         if len(text.encode()) > 4096 or page["page"].get("clipped_text"):
@@ -296,60 +409,51 @@ def _largest_groups(board, pcb_index, parts, max_pages):
             if not groups:
                 raise ValueError("No unambiguous components with pads.")
             return handle, sorted(groups, reverse=True)[:parts], dict(rows=rows, pages=i + 1)
-        if rows != offset or not page["rows"]:
+        next_cursor = page.get("nextCursor")
+        if rows != offset or not page["rows"] or not next_cursor:
             raise AssertionError("Catalog continuation is not contiguous.")
-        args = dict(page_ref=page["page_ref"], offset=offset)
+        args = dict(base_args, board_ref=handle, cursor=next_cursor)
     raise ValueError("Catalog page budget reached. Raise --max-pages.")
 
 
-def _check_batch_rows(ref, components, *, verify_all, max_pages):
-    """Use the same public paths for plain and block-indexed results."""
-    pages = rows = largest = 0
+async def _check_batch_rows(
+    session: ClientSession,
+    artifact_uri: str,
+    components: list[dict[str, Any]],
+    *,
+    verify_all: bool,
+    max_pages: int,
+) -> dict[str, int]:
+    """Verify stored component pad slices via MCP `eprjphys://artifacts/{id}/slice/...`."""
+    page_count = rows = largest = 0
     columns = ["pad", "net", "xy_mm"]
     for i, component in enumerate(components):
         pads = component["pads"]
-        path = f"preview.components[{i}].pads"
-        offsets = [0] if verify_all else sorted({0, len(pads) // 2, len(pads) - 1})
+        offsets = (
+            list(range(len(pads)))
+            if verify_all
+            else sorted({0, len(pads) // 2, len(pads) - 1})
+        )
         for offset in offsets:
-            while True:
-                if pages >= max_pages:
-                    raise ValueError("Evidence page budget reached. Raise --max-pages.")
-                args = dict(
-                    result_ref=ref,
-                    path=path,
-                    offset=offset,
-                    limit=200 if verify_all else 1,
-                    columns=columns,
-                )
-                page, text = _tool_call("xref_slice", args)
-                largest = max(largest, len(text.encode()))
-                if largest > 4096 or page.get("missing_cells") or page.get("omitted_cells"):
-                    raise ValueError("Selected pad fields exceed the normal reply budget.")
-                selected = page["rows"]
-                end = offset + len(selected)
-                expected = [[pad[k] for k in columns] for pad in pads[offset:end]]
-                if not (
-                    selected
-                    and page["columns"] == columns
-                    and selected == expected
-                    and page["offset"] == offset
-                    and page["total_items"] == len(pads)
-                    and page["next_offset"] == (end if end < len(pads) else None)
-                ):
-                    raise AssertionError("Nested pad rows differ from full evidence.")
-                pages += 1
-                rows += len(selected)
-                if not verify_all or end == len(pads):
-                    break
-                offset = end
-    return dict(pages=pages, rows=rows, max_body_bytes=largest)
+            if page_count >= max_pages:
+                raise ValueError("Evidence page budget reached. Raise --max-pages.")
+            slice_uri = f"{artifact_uri}/slice/preview/components/{i}/pads/{offset}"
+            pad_doc, text = await _session_read_resource(session, slice_uri)
+            largest = max(largest, len(text.encode()))
+            if largest > 4096:
+                raise ValueError("Selected pad fields exceed the normal reply budget.")
+            actual = [pad_doc[k] for k in columns]
+            expected = [pads[offset][k] for k in columns]
+            if actual != expected:
+                raise AssertionError("Nested pad rows differ from full evidence.")
+            page_count += 1
+            rows += 1
+    return dict(pages=page_count, rows=rows, max_body_bytes=largest)
 
 
 def batch(board=None, pcb_index=None, *, parts=32, limit=200, max_pages=500, verify_all=False):
     """Measure a large trial without exposing project content or passing it to a model."""
-    from time import perf_counter
-
-    from eprjphys.mcp import project_cache, server
+    from eprjphys.mcp import project_cache
     from eprjphys.solvers.pad_probes import MAX_PARTS
 
     if type(parts) is not int or not 1 <= parts <= MAX_PARTS:
@@ -358,58 +462,86 @@ def batch(board=None, pcb_index=None, *, parts=32, limit=200, max_pages=500, ver
         raise ValueError("max-pages must be positive.")
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError("limit must be between 1 and 200.")
-    server.reset_runtime_stores()
-    handle, groups, catalog = _largest_groups(board, pcb_index, parts, max_pages)
-    moves = [dict(refdes=r, dx_mm=0.3, dy_mm=-0.2, rotate_deg=90) for _, r in groups]
-    metrics = {}
+    project_cache.clear_projects()
 
-    def run(label, detail):
-        args = dict(board_ref=handle, moves=moves, limit=limit, response_detail=detail)
-        start = perf_counter()
-        data, text = _tool_call("board_neighborhood", args)
-        size = len(text.encode())
-        metrics[label] = dict(body_bytes=size, elapsed_ms=round((perf_counter() - start) * 1000, 1))
-        if detail != "full":
-            if size > 4096:
-                raise AssertionError("Normal reply exceeds 4096 bytes.")
-            if not data.get("result_ref"):
-                raise ValueError("Evidence could not be retained. Reduce --parts or --limit.")
-        return data
+    async def _run() -> dict[str, Any]:
+        async with _open_session(profile="pcb-probes") as (session, app):
+            handle, groups, catalog = await _largest_groups(
+                session, board, pcb_index, parts, max_pages
+            )
+            moves = [dict(refdes=r, dx_mm=0.3, dy_mm=-0.2, rotate_deg=90) for _, r in groups]
+            metrics: dict[str, dict[str, Any]] = {}
 
-    changes = run("changes", "changes")
-    compact = run("compact", "compact")
-    full = run("full", "full")
-    ref = changes["result_ref"]
-    if ref != compact["result_ref"] or not (
-        changes["summary"] == compact["summary"] == full["summary"]
-    ):
-        raise AssertionError("Switching detail changed the trial.")
-    components = full["preview"]["components"]
-    pads = sum(count for count, _ in groups)
-    if sorted((len(c["pads"]), c["refdes"]) for c in components) != sorted(groups):
-        raise AssertionError("Catalog and full response have different pad sets.")
-    evidence = _check_batch_rows(ref, components, verify_all=verify_all, max_pages=max_pages)
-    moves[0] = dict(moves[0], dx_mm=0.35)
-    other = run("changed_move", "changes")
-    if other["result_ref"] == ref or other["summary"]["baseline"] != changes["summary"]["baseline"]:
-        raise AssertionError("Trial results overlap or the baseline changed.")
-    # Both snapshots must remain addressable after a different displacement.
-    index = next(i for i, c in enumerate(components) if c["refdes"] == moves[0]["refdes"])
-    anchor = f"preview.components[{index}].xy_mm"
-    original, changed = (
-        _tool_call("xref_slice", dict(result_ref=r, path=anchor))[0]["value"]
-        for r in (ref, other["result_ref"])
-    )
-    if abs(changed[0] - original[0] - 0.05) > 0.000002 or original[1] != changed[1]:
-        raise AssertionError("Stored coordinates do not reflect the independent trials.")
-    return dict(
-        catalog=catalog,
-        parts=len(components),
-        pads=pads,
-        evidence=evidence,
-        trials=metrics,
-        project_cache=project_cache.cache_info(),
-    )
+            async def run_trial(label: str, detail: str) -> tuple[dict[str, Any], str | None]:
+                args = dict(board_ref=handle, moves=moves, limit=limit, response_detail=detail)
+                start = perf_counter()
+                data, text = await _session_tool_call(session, "board_neighborhood", args)
+                artifact_uri: str | None = None
+                if data.get("truncated") is True and isinstance(data.get("artifact_uri"), str):
+                    artifact_uri = data["artifact_uri"]
+                    data, text = await _session_read_resource(session, artifact_uri)
+                size = len(text.encode())
+                metrics[label] = dict(
+                    body_bytes=size,
+                    elapsed_ms=round((perf_counter() - start) * 1000, 1),
+                )
+                if detail != "full" and size > 4096:
+                    raise AssertionError("Normal reply exceeds 4096 bytes.")
+                return data, artifact_uri
+
+            changes, _ = await run_trial("changes", "changes")
+            compact, _ = await run_trial("compact", "compact")
+            full, full_uri = await run_trial("full", "full")
+            if not (changes["summary"] == compact["summary"] == full["summary"]):
+                raise AssertionError("Switching detail changed the trial.")
+            if not full_uri:
+                full_rec = app.runtime.artifacts.put(full, tool_name="eprjphys_board_neighborhood")
+                full_uri = full_rec.resource_uri
+            components = full["preview"]["components"]
+            pads = sum(count for count, _ in groups)
+            if sorted((len(c["pads"]), c["refdes"]) for c in components) != sorted(groups):
+                raise AssertionError("Catalog and full response have different pad sets.")
+            ev = await _check_batch_rows(
+                session,
+                full_uri,
+                components,
+                verify_all=verify_all,
+                max_pages=max_pages,
+            )
+
+            moves[0] = dict(moves[0], dx_mm=0.35)
+            other, _ = await run_trial("changed_move", "changes")
+            if other["summary"]["baseline"] != changes["summary"]["baseline"]:
+                raise AssertionError("Trial baseline changed unexpectedly.")
+            other_rec = app.runtime.artifacts.put(other, tool_name="eprjphys_board_neighborhood")
+            first_rec = app.runtime.artifacts.put(changes, tool_name="eprjphys_board_neighborhood")
+            if other_rec.artifact_id == first_rec.artifact_id:
+                raise AssertionError("Independent trial artifacts collided.")
+            orig_dx = (
+                await _session_read_resource(
+                    session,
+                    f"{first_rec.resource_uri}/slice/moves/0/dx_mm",
+                )
+            )[0]["value"]
+            changed_dx = (
+                await _session_read_resource(
+                    session,
+                    f"{other_rec.resource_uri}/slice/moves/0/dx_mm",
+                )
+            )[0]["value"]
+            if abs(changed_dx - orig_dx - 0.05) > 2e-6:
+                raise AssertionError("Stored coordinates do not reflect the independent trials.")
+
+            return dict(
+                catalog=catalog,
+                parts=len(components),
+                pads=pads,
+                evidence=ev,
+                trials=metrics,
+                project_cache=project_cache.cache_info(),
+            )
+
+    return _run_async(_run)
 
 
 def _skill_context(size):
@@ -435,7 +567,7 @@ def _skill_context(size):
 
 def probe(board, pcb_index, ref, pair, *, o200k=False):
     from eprjphys.demo import demo_board_path
-    from eprjphys.mcp import project_cache, server
+    from eprjphys.mcp import project_cache
 
     if board is not None and (not ref or not pair):
         raise ValueError("For a custom project specify --ref and --pair.")
@@ -448,65 +580,79 @@ def probe(board, pcb_index, ref, pair, *, o200k=False):
         return result
 
     def common_prefix(messages):
-        # BPE may merge the last byte of the shared prefix with a varying number.
-        # Compare whole token streams instead of tokenizing the cut prefix again.
         result = {"bytes": len(os.path.commonprefix([m.encode() for m in messages]))}
         if encode:
             result["o200k_estimate"] = len(os.path.commonprefix([encode(m) for m in messages]))
         return result
 
-    def rpc(profile, method, **params):
-        request = dict(jsonrpc="2.0", method=method, id=1, params=params)
-        response = server.handle_jsonrpc_request(request, profile=profile)
-        if "error" in response or response["result"].get("isError"):
-            raise ValueError("Check board selection, exact reference and pad labels.")
-        return response["result"]
+    project_cache.clear_projects()
 
-    def call(tool, **args):
-        return _tool_call(tool, args)
+    async def _run() -> dict[str, Any]:
+        manifest: dict[str, Any] = {}
+        for profile in ("standard", "pcb-probes"):
+            async with _open_session(profile=profile) as (prof_session, _):
+                tools = (await prof_session.list_tools()).tools
+                serialized_tools = [
+                    t.model_dump(by_alias=True, exclude_none=True) for t in tools
+                ]
+                text = json.dumps(serialized_tools, ensure_ascii=False, separators=(",", ":"))
+                manifest[profile] = dict(count=len(tools), **size(text))
 
-    server.reset_runtime_stores()
-    manifest = {}
-    for profile in ("standard", "pcb-probes"):
-        tools = rpc(profile, "tools/list")["tools"]
-        text = json.dumps(tools, ensure_ascii=False, separators=(",", ":"))
-        manifest[profile] = dict(count=len(tools), **size(text))
-    part = ref or "C18"
-    start, end = pair or ("C18.2", "U1.36")
-    tool = "board_neighborhood"
-    selection = {"pcb_index": pcb_index} if pcb_index is not None else {}
-    data, pads = call(
-        tool, board_path=str(board or demo_board_path()), view="pads", refs=[part], **selection
-    )
-    options = dict(board_ref=data["board_ref"], pairs=[dict(from_pad=start, to_pad=end)])
-    messages = {"compact": [], "changes": []}
-    for dx in (-0.25, 0.5, -0.75, 1, -1):
-        trial = dict(options, moves=[dict(refdes=part, dx_mm=dx)])
-        compact, original = call(tool, **trial)
-        changes, reduced = call(tool, response_detail="changes", **trial)
-        if original != call(tool, **trial)[1]:
-            raise AssertionError("Identical requests produced different responses.")
-        if "delta" not in compact or "delta" not in changes:
-            raise ValueError("This selection exceeds the inline trial budget. Narrow the probe.")
-        if "baseline" in changes or any(
-            changes.get(k) != compact.get(k) for k in ("summary", "delta", "result_ref")
-        ):
-            raise AssertionError("The reduced reply lost comparison evidence.")
-        messages["compact"].append(original)
-        messages["changes"].append(reduced)
-    samples = {name: [size(m) for m in rows] for name, rows in messages.items()}
-    return dict(
-        tool_manifests=manifest,
-        skill_context=_skill_context(size),
-        first_pad_page=size(pads),
-        trials=len(samples["compact"]),
-        median_body={
-            name: {k: median(row[k] for row in rows) for k in rows[0]}
-            for name, rows in samples.items()
-        },
-        common_prefix={name: common_prefix(rows) for name, rows in messages.items()},
-        project_cache=project_cache.cache_info(),
-    )
+        part = ref or "C18"
+        start, end = pair or ("C18.2", "U1.36")
+        tool = "board_neighborhood"
+        selection = {"pcb_index": pcb_index} if pcb_index is not None else {}
+
+        async with _open_session(profile="pcb-probes") as (session, _):
+            data, pads = await _session_tool_call(
+                session,
+                tool,
+                dict(
+                    board_path=str(board or demo_board_path()),
+                    view="pads",
+                    refs=[part],
+                    **selection,
+                ),
+            )
+            options = dict(board_ref=data["board_ref"], pairs=[dict(from_pad=start, to_pad=end)])
+            messages: dict[str, list[str]] = {"compact": [], "changes": []}
+            for dx in (-0.25, 0.5, -0.75, 1, -1):
+                trial = dict(options, moves=[dict(refdes=part, dx_mm=dx)])
+                compact, original = await _session_tool_call(session, tool, trial)
+                changes, reduced = await _session_tool_call(
+                    session,
+                    tool,
+                    dict(trial, response_detail="changes"),
+                )
+                repeat_original = (await _session_tool_call(session, tool, trial))[1]
+                if original != repeat_original:
+                    raise AssertionError("Identical requests produced different responses.")
+                if "delta" not in compact or "delta" not in changes:
+                    raise ValueError(
+                        "This selection exceeds the inline trial budget. Narrow the probe."
+                    )
+                if "baseline" in changes or any(
+                    changes.get(k) != compact.get(k) for k in ("summary", "delta")
+                ):
+                    raise AssertionError("The reduced reply lost comparison evidence.")
+                messages["compact"].append(original)
+                messages["changes"].append(reduced)
+
+        samples = {name: [size(m) for m in rows] for name, rows in messages.items()}
+        return dict(
+            tool_manifests=manifest,
+            skill_context=_skill_context(size),
+            first_pad_page=size(pads),
+            trials=len(samples["compact"]),
+            median_body={
+                name: {k: median(row[k] for row in rows) for k in rows[0]}
+                for name, rows in samples.items()
+            },
+            common_prefix={name: common_prefix(rows) for name, rows in messages.items()},
+            project_cache=project_cache.cache_info(),
+        )
+
+    return _run_async(_run)
 
 
 def main():

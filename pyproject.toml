@@ -27,6 +27,7 @@ dependencies = [
     "pyyaml>=6.0.1",
     "psutil>=6",
     "pyamg>=5.1.0",
+    "mcp>=2.3.0,<3.0.0",
 ]
 
 [project.optional-dependencies]
@@ -38,6 +39,8 @@ fem = [
 ]
 dev = [
     "pytest>=8.2.0",
+    "pytest-asyncio>=0.24.0",
+    "anyio>=4.9.0",
     "ruff>=0.6.0",
 ]
 
@@ -66,10 +69,12 @@ packages = ["src/eprjphys"]
 "jlc-extension/iframe/src/js/components.js" = "eprjphys/report/integrity_assets/js/components.js"
 "jlc-extension/iframe/src/js/gnd_charts.js" = "eprjphys/report/integrity_assets/js/gnd_charts.js"
 "jlc-extension/iframe/src/js/integrity.js" = "eprjphys/report/integrity_assets/js/integrity.js"
+"server.json" = "eprjphys/server.json"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
 line-length = 100

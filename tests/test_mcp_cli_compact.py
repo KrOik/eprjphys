@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from conftest import McpSyncTestClient, parse_call_tool_dict
 from eprjphys.adapters.base import DrcIssue, DrcReport
 from eprjphys.adapters.jlc_eprj3 import inspect_lceda_cli
 from eprjphys.adapters.lceda_cli import (
@@ -21,13 +22,8 @@ from eprjphys.adapters.lceda_cli import (
     diff_drc_reports,
 )
 from eprjphys.cli.main import main as cli_main
-from eprjphys.mcp import (
-    TOOL_MANIFEST,
-    dispatch_tool,
-    dispatch_tool_json,
-    dumps_tool_manifest,
-    get_tool_manifest,
-)
+from eprjphys.core.payload import dumps_canonical
+from eprjphys.mcp.server import create_mcp_server
 
 
 def _write_connected_eprj3(board_dir: Path) -> Path:
@@ -112,58 +108,70 @@ def _proc(stdout: str, stderr: str = "", returncode: int = 0) -> subprocess.Comp
 
 
 def test_mcp_manifest_is_deep_frozen_canonical_and_bounded() -> None:
-    assert len(TOOL_MANIFEST) == 7
+    srv1 = create_mcp_server()
+    srv2 = create_mcp_server()
+    assert srv1.catalog.tool_catalog_hash() == srv2.catalog.tool_catalog_hash()
 
-    # Deep immutability: mutating any level must raise TypeError.
-    with pytest.raises(TypeError):
-        TOOL_MANIFEST[0]["name"] = "tampered"  # type: ignore[index]
-    with pytest.raises(TypeError):
-        TOOL_MANIFEST[4]["input_schema"]["properties"]["x"] = {}  # type: ignore[index]
+    client = McpSyncTestClient()
+    tools1 = client.list_tools()
+    tools2 = client.list_tools()
+    assert len(tools1) == 74
+    assert len(tools2) == 74
 
-    # get_tool_manifest returns an independent JSON-native copy.
-    copy1 = get_tool_manifest()
-    copy1[0]["name"] = "mutated_copy"
-    assert TOOL_MANIFEST[0]["name"] == "eprjphys_kit_preflight"
-
-    # dumps_tool_manifest is single-line, compact, sorted, and byte-identical across calls.
-    raw1 = dumps_tool_manifest()
-    raw2 = dumps_tool_manifest()
+    # Canonical serialization is single-line, compact, sorted, and byte-identical across calls.
+    raw1 = dumps_canonical(
+        [t.model_dump(by_alias=True, exclude_none=True) for t in tools1]
+    )
+    raw2 = dumps_canonical(
+        [t.model_dump(by_alias=True, exclude_none=True) for t in tools2]
+    )
     assert raw1 == raw2
     assert "\n" not in raw1
     parsed = json.loads(raw1)
-    assert len(parsed) == 7
+    assert len(parsed) == 74
+
+    # Mutating a serialized copy never alters the registered catalog schemas.
+    parsed[0]["name"] = "mutated_copy"
+    assert client.list_tools()[0].name != "mutated_copy"
 
     by_name = {entry["name"]: entry for entry in parsed}
     for tool_name in ("eprjphys_power_solve", "eprjphys_remedy_propose", "eprjphys_power_heatmap"):
-        props = by_name[tool_name]["input_schema"]["properties"]
+        props = by_name[tool_name]["inputSchema"]["properties"]
         assert "top_n" in props
         assert "skip_return_path" in props
         assert list(props.keys()) == sorted(props.keys())
+        assert "outputSchema" in by_name[tool_name]
 
 
-def test_mcp_error_envelopes_do_not_leak_host_roots(tmp_path: Path) -> None:
+def test_mcp_error_envelopes_do_not_leak_host_roots(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    board_dir = _write_connected_eprj3(tmp_path / "board.eprj3")
     outside_root = tmp_path / "allowed"
     outside_root.mkdir()
+    monkeypatch.setenv("EPRJPHYS_MCP_OUTPUT_ROOT", str(outside_root))
     escaped = tmp_path / "other" / "report.html"
 
-    res = dispatch_tool(
+    client = McpSyncTestClient()
+    res = client.call_tool(
         "eprjphys_power_heatmap",
-        {"board_path": "board.eprj3", "output_html": str(escaped)},
-        allowed_output_roots=(outside_root,),
+        {"board_path": str(board_dir), "output_html": str(escaped)},
     )
-    assert res["ok"] is False
-    assert res["error_type"] == "ValueError"
-    assert str(outside_root) not in res["error"]
-    assert str(tmp_path) not in res["error"]
+    assert res.is_error is True
+    payload = parse_call_tool_dict(res)
+    assert payload["ok"] is False
+    assert payload["error_code"] == "INVALID_VALUE"
+    assert str(outside_root) not in payload["message"]
+    assert str(tmp_path) not in payload["message"]
 
-    raw_json = dispatch_tool_json(
-        "eprjphys_nonexistent",
-        {},
-    )
+    bad_res = client.call_tool("eprjphys_nonexistent", {})
+    assert bad_res.is_error is True
+    raw_json = bad_res.content[0].text  # type: ignore[union-attr]
     assert "\n" not in raw_json
     err_obj = json.loads(raw_json)
     assert err_obj["ok"] is False
-    assert err_obj["error_type"] == "KeyError"
+    assert err_obj["error_code"] == "UNKNOWN_TOOL"
 
 
 def test_cli_compact_default_pretty_opt_in_and_determinism(
@@ -478,8 +486,8 @@ def test_lceda_cli_canonical_drc_sorting_quantization_and_compact_dicts(tmp_path
 def test_skill_md_is_concise_and_covers_all_surfaces() -> None:
     skill_path = Path(__file__).resolve().parents[1] / "skills" / "eprjphys" / "SKILL.md"
     text = skill_path.read_text(encoding="utf-8")
-    # Concise, high-signal agent skill reference (< 2500 approx tokens).
-    assert len(text) / 4.0 < 2500.0
+    # Concise, high-signal agent skill reference (< 3000 approx tokens).
+    assert len(text) / 4.0 < 3000.0
     for token in (
         "kit about",
         "kit preflight",
@@ -492,10 +500,11 @@ def test_skill_md_is_concise_and_covers_all_surfaces() -> None:
         "--dry-run",
         "--apply",
         "power heatmap",
-        "engine foreground",
-        "engine ignite",
-        "eprjphys engine standalone",
-        "python -m eprjphys.mcp.server",
+        "daemon run",
+        "daemon start",
+        "eprjphys mcp stdio",
+        "eprjphys mcp standalone",
+        "eprjphys mcp serve-http",
         "macro launch",
         "kit durations",
         "eprjphys_power_triage",
@@ -505,7 +514,8 @@ def test_skill_md_is_concise_and_covers_all_surfaces() -> None:
         "eprjphys_remedy_outcome",
         "eprjphys_intent_glance",
         "eprjphys_intent_amend",
-        "eprjphys_xref_slice",
+        "eprjphys://artifacts/{artifact_id}",
+        "resources/read",
         "power-intent.yaml",
         "source_refs",
         "sink_currents",

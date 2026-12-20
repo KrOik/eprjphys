@@ -154,7 +154,12 @@ class Project:
                 value = hashlib.file_digest(stream, "sha256").hexdigest()
             self._confirm()
             return value
-        return compute_board_revision_fingerprint(self.board)
+        try:
+            board = self.board
+        except (ValueError, FileNotFoundError):
+            self._confirm()
+            return self.stamp.hex()
+        return compute_board_revision_fingerprint(board)
 
     @_snapshot_property
     def pads(self):

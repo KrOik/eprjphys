@@ -63,7 +63,10 @@ def _node(test: str, *names: str) -> None:
         [NODE, "--input-type=commonjs", "-"],
         cwd=ROOT,
         input=(
-            _PRELUDE + source + "\n(async () => {\n" + test
+            _PRELUDE
+            + source
+            + "\n(async () => {\n"
+            + test
             + "\n})().then(() => console.log('done'))"
             + ".catch(e => { console.error(e); process.exit(1); });"
         ),
@@ -190,7 +193,8 @@ def test_abort_stops_inflight_poll_and_discards_late_frames() -> None:
 
 
 def test_single_job_board_recovery_non_destructive_merge_and_final_cache() -> None:
-    _node(r"""
+    _node(
+        r"""
     mount('railSelect','inputVoltage','inputCurrent','dxSelect','chkCoupled',
           'phyProgressiveBar','btnPhysicsPrimary','rightBody');
     $('railSelect').value='VCC'; $('inputVoltage').value='3.3'; $('dxSelect').value='0.5';
@@ -253,11 +257,14 @@ def test_single_job_board_recovery_non_destructive_merge_and_final_cache() -> No
     assert.equal($('phyProgressiveBar').style.display,'none');
     await handleAnalyze();
     assert.equal(calls.length,4);  // no second analysis on client cache hit
-    """, "physics_analysis")
+    """,
+        "physics_analysis",
+    )
 
 
 def test_pending_tabs_and_thermal_metrics_cannot_report_pass_or_false_absence() -> None:
-    _node(r"""
+    _node(
+        r"""
     mount('rightBody','inputVoltage','kpiCardDrop','kpiCardJ','kpiCardTmax','kpiCardDeltaT');
     Object.assign(globalThis,{
       updateOverviewTabBadge(){},updateRailsTabBadge(){},updateImpedanceTabBadge(){},
@@ -283,11 +290,16 @@ def test_pending_tabs_and_thermal_metrics_cannot_report_pass_or_false_absence() 
     renderRightPane(); renderKpis();
     assert.match($('rightBody').innerHTML,/未完成/);
     assert.match($('kpiCardDeltaT').outerHTML,/未完成/);
-    """, "physics_analysis", "physics_heatmap", "physics_tabs")
+    """,
+        "physics_analysis",
+        "physics_heatmap",
+        "physics_tabs",
+    )
 
 
 def test_same_board_camera_and_explicit_mode_selection_survive_new_heatmaps() -> None:
-    _node(r"""
+    _node(
+        r"""
     mount('rightBody');
     const cam={scale:3,x:14,y:26};
     const engine={setScene(s,opts){ if(opts.fit) cam.scale=1; }};
@@ -309,11 +321,15 @@ def test_same_board_camera_and_explicit_mode_selection_survive_new_heatmaps() ->
     selectAnalysisMode('drop_mv');
     applyAnalysisDelta(frame(2,'thermal_coupled',{heatmaps:[{temp_c:[33]}]}), {});
     assert.equal(state.activeMode,'drop_mv');
-    """, "physics_analysis", "pcb_viewport")
+    """,
+        "physics_analysis",
+        "pcb_viewport",
+    )
 
 
 def test_rail_batches_render_immediately_rank_and_do_not_steal_tab() -> None:
-    _node(r"""
+    _node(
+        r"""
     mount('railSelect','dxSelect','chkCoupled','rightBody','railProgressiveBar');
     Object.assign(state,{rails:[{net:'A'},{net:'B'},{net:'C'}],railScanSort:{key:'rank',dir:'asc'}});
     const body=$('rightBody');
@@ -352,11 +368,16 @@ def test_rail_batches_render_immediately_rank_and_do_not_steal_tab() -> None:
     assert.deepEqual(state.railScanReport,final);
     assert.equal(state.activeRightTab,'overview');
     assert.equal(state.railScanRunning,false);
-    """, "physics_analysis", "physics_widen", "physics_inspector")
+    """,
+        "physics_analysis",
+        "physics_widen",
+        "physics_inspector",
+    )
 
 
 def test_gnd_unordered_frequency_batches_pinned_cursor_and_terminal_waveform() -> None:
-    _node(r"""
+    _node(
+        r"""
     mount('gndScaleError','btnGndPlaceVia','btnGndExportCsv','gndChartsHost','gndMeshInfo','gndProgressiveBar',
           'gndKpiTransferZ','gndKpiVictimNoise','railBadgeGndReturn','gndCursorBadge');
     const charts = {};
@@ -404,8 +425,9 @@ def test_gnd_unordered_frequency_batches_pinned_cursor_and_terminal_waveform() -
     assert.equal(charts.gnd_transfer_z.cursorIndex,3);
     assert.equal($('btnGndExportCsv').disabled,false);
     assert.equal($('gndProgressiveBar').style.display,'none');
-    """, "gnd_workbench")
-
+    """,
+        "gnd_workbench",
+    )
 
 
 def test_late_job_acknowledgment_is_cancelled_and_terminal_pages_are_drained() -> None:
@@ -479,7 +501,8 @@ def test_concurrent_hud_returns_to_the_still_active_job() -> None:
 
 
 def test_cancelled_cold_dc_retains_preview_but_never_caches_or_passes_pending_checks() -> None:
-    _node(r"""
+    _node(
+        r"""
     mount('railSelect','inputVoltage','inputCurrent','dxSelect','chkCoupled','rightBody',
           'phyProgressiveBar','kpiCardTmax','kpiCardDeltaT','tabCntImpedance');
     $('railSelect').value='VCC'; $('inputVoltage').value='3.3'; $('dxSelect').value='1';
@@ -518,11 +541,17 @@ def test_cancelled_cold_dc_retains_preview_but_never_caches_or_passes_pending_ch
     assert.match($('rightBody').innerHTML,/未完成/);
     assert.doesNotMatch($('rightBody').innerHTML,/未检测到|通过/);
     assert.match($('kpiCardTmax').outerHTML,/未完成/);
-    """, "physics_analysis", "physics_heatmap", "physics_tabs", "physics_impedance")
+    """,
+        "physics_analysis",
+        "physics_heatmap",
+        "physics_tabs",
+        "physics_impedance",
+    )
 
 
 def test_return_path_can_extend_rail_patches_without_losing_scroll_or_selection() -> None:
-    _node(r"""
+    _node(
+        r"""
     mount('rightBody');
     const run = {received:new Set(),scrollByTab:new Map()};
     Object.assign(state,{
@@ -549,11 +578,14 @@ def test_return_path_can_extend_rail_patches_without_losing_scroll_or_selection(
     applyAnalysisDelta(frame(3,'layout_audit',{findings:[]}),{pending_items:[]});
     assert.deepEqual(views,['return_path',['P']]);
     assert.ok(state.selectedPatchIds.has('P'));
-    """, "physics_analysis")
+    """,
+        "physics_analysis",
+    )
 
 
 def test_live_rail_row_switches_detail_without_cancelling_the_board_scan() -> None:
-    _node(r"""
+    _node(
+        r"""
     mount('rightBody','railSelect');
     const sel=$('railSelect');
     sel.options=[{value:'VCC',set selected(on){if(on)sel.value=this.value;}}];
@@ -576,7 +608,139 @@ def test_live_rail_row_switches_detail_without_cancelling_the_board_scan() -> No
     assert.ok(previous.signal.aborted);
     assert.equal(boardScan.signal.aborted,false);
     assert.deepEqual(events,['overview','VCC']);
-    """, "physics_inspector")
+    """,
+        "physics_inspector",
+    )
+
+
+def test_status_dotfield_animates_determinate_indeterminate_done_and_reduced_motion() -> None:
+    _node(r"""
+    mount('edsComputeHud', 'edsComputeHudText', 'edsStatusDotField', 'edsStatusDotCanvas');
+    const makeClassList = () => {
+      const set = new Set();
+      return {
+        add: (...ks) => ks.forEach(k => set.add(k)),
+        remove: (...ks) => ks.forEach(k => set.delete(k)),
+        toggle: (k, on) => (
+          on === undefined
+            ? (set.has(k) ? (set.delete(k), false) : (set.add(k), true))
+            : (on ? set.add(k) : set.delete(k), Boolean(on))
+        ),
+        contains: k => set.has(k),
+      };
+    };
+    const field = $('edsStatusDotField');
+    field.classList = makeClassList();
+    const cv = $('edsStatusDotCanvas');
+    let rect = { width: 180, height: 22 };
+    let arcs = 0, clears = 0, gradients = 0, accentDraws = 0;
+    const ctx = {
+      globalAlpha: 1,
+      fillStyle: '',
+      setTransform() {},
+      clearRect() { clears++; },
+      createRadialGradient() { gradients++; return { addColorStop() {} }; },
+      fillRect() {},
+      beginPath() {},
+      arc() { arcs++; },
+      fill() { if (this.fillStyle === '#1890FF') accentDraws++; },
+    };
+    cv.getBoundingClientRect = () => rect;
+    cv.getContext = () => ctx;
+
+    let reduced = false;
+    window.devicePixelRatio = 2;
+    window.matchMedia = () => ({ matches: reduced });
+    window.getComputedStyle = () => ({
+      getPropertyValue: name => (
+        name === '--accent' ? '#1890FF' : name === '--text-primary' ? '#262626' : ''
+      ),
+    });
+
+    const rafQueue = new Map();
+    let rafSeq = 0, cancelled = 0;
+    global.requestAnimationFrame = fn => { const id = ++rafSeq; rafQueue.set(id, fn); return id; };
+    global.cancelAnimationFrame = id => { if (rafQueue.delete(id)) cancelled++; };
+    const timers = [];
+    global.setTimeout = (fn, ms) => {
+      if (ms === 280) { queueMicrotask(fn); return 0; }
+      const id = timers.length + 1;
+      timers.push({ id, fn, ms, cleared: false });
+      return id;
+    };
+    global.clearTimeout = id => {
+      const t = timers.find(x => x.id === id);
+      if (t) t.cleared = true;
+    };
+    global.setInterval = () => 1;
+    global.clearInterval = () => {};
+
+    // 1. Indeterminate request activates dot field and renders scanning dots
+    const doneReq = EngineController.trackRequest('读取板件', false);
+    assert.equal(field.classList.contains('is-active'), true);
+    assert.equal(rafQueue.size, 1);
+    const [rafId, rafFn] = [...rafQueue.entries()][0];
+    rafQueue.delete(rafId);
+    rafFn(1200);
+    assert.ok(gradients >= 1 && arcs >= 60);
+    assert.equal(cv.width, 360);
+    assert.equal(cv.height, 44);
+    doneReq();
+    assert.equal(field.classList.contains('is-active'), false);
+    assert.equal(field.classList.contains('is-done'), false);
+    assert.ok(clears >= 2);
+    const arcsAfterStop = arcs;
+    for (const fn of [...rafQueue.values()]) fn(1400);
+    assert.equal(arcs, arcsAfterStop);
+
+    // 2. Determinate progressive job paints accent progress and fades out via is-done
+    arcs = 0; accentDraws = 0; rafQueue.clear();
+    let finishJob;
+    const job = ProgressiveRunner.run({
+      endpoint: '/api/v1/analyze',
+      requestFn: async (_path, method) => {
+        if (method === 'POST') {
+          return { progressive_job: true, job_id: 'j1', progress: { percent: 65 } };
+        }
+        return new Promise(resolve => {
+          finishJob = () => resolve({ status: 'done', deltas: [] });
+        });
+      },
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(ProgressiveRunner.getActiveHudSummary().known, true);
+    assert.equal(field.classList.contains('is-active'), true);
+    for (let step = 0; step < 30; step++) {
+      const entry = [...rafQueue.entries()][0];
+      assert.ok(entry);
+      rafQueue.delete(entry[0]);
+      entry[1](step * 16);
+    }
+    assert.ok(accentDraws > 0);
+    finishJob();
+    await job;
+    assert.equal($('edsComputeHud').style.display, 'none');
+    assert.equal(field.classList.contains('is-done'), true);
+    const fadeTimer = timers.find(t => t.ms === 380 && !t.cleared);
+    assert.ok(fadeTimer);
+    fadeTimer.fn();
+    assert.equal(field.classList.contains('is-done'), false);
+
+    // 3. Reduced motion paints synchronously without scheduling rAF
+    reduced = true;
+    rafQueue.clear(); arcs = 0;
+    const doneReduced = EngineController.trackRequest('索引', false);
+    assert.equal(rafQueue.size, 0);
+    assert.ok(arcs >= 60);
+    doneReduced();
+
+    // 4. Narrow side slot (< 36px) skips drawing cleanly
+    rect = { width: 24, height: 22 };
+    arcs = 0;
+    const doneNarrow = EngineController.trackRequest('窄屏', false);
+    assert.equal(arcs, 0);
+    doneNarrow();
+    """)
 
 
 def test_assembled_iframe_is_valid_and_ui_spec_clean() -> None:

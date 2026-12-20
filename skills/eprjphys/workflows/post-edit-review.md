@@ -10,12 +10,12 @@
 
 ## 调用方式与结构化字段
 
-每次实际保存后，优先按[工作区同步与签核](workbench.md)完成铺铜重灌、快照同步与版本归档（保留改前基线文件、工况配置与虚拟试算 `result_ref`，严禁未归档直接覆盖唯一基线；仓库内版本间语义与物理差异亦可查 `eprjphys_chronicle_divergence` 开启 `include_physics=true`）。若向工程师或原生编辑工具交接改板参数，须明确目标文档、器件位号、原锚点、角度与位移（注意原生走线长度若以 mil 计量须乘 0.0254 换算为毫米，焊盘、过孔与大铜皮未计入的走线段保持未知，保存后重新回读确认）。局部落点与单对焊盘铜阻复测分别按[焊盘测量](pad-measurements.md)与[固定端点直流](fixed-port-dc.md)执行；涉及去耦换料时，还须用相同频带、端口与电容模型复跑 PDN 频响（参见[去耦电容选型与安装电感](decoupling-mlcc.md)）。
+每次实际保存后，优先按[工作区同步与签核](workbench.md)完成铺铜重灌、快照同步与版本归档（保留改前基线文件、工况配置与虚拟试算制品引用 `whatif_artifact_id` / `resource_uri`，严禁未归档直接覆盖唯一基线；仓库内版本间语义与物理差异亦可查 `eprjphys_chronicle_divergence` 开启 `include_physics=true`）。若向工程师或原生编辑工具交接改板参数，须明确目标文档、器件位号、原锚点、角度与位移（注意原生走线长度若以 mil 计量须乘 0.0254 换算为毫米，焊盘、过孔与大铜皮未计入的走线段保持未知，保存后重新回读确认）。局部落点与单对焊盘铜阻复测分别按[焊盘测量](pad-measurements.md)与[固定端点直流](fixed-port-dc.md)执行；涉及去耦换料时，还须用相同频带、端口与电容模型复跑 PDN 频响（参见[去耦电容选型与安装电感](decoupling-mlcc.md)）。
 
 ### 1. 单轨预测与实板复测对账域（`eprjphys_remedy_outcome`，MCP 专用）
 
 - **双版本单板快照定位域**：传入改前基线 `before_board_path`（或绑定改前单板快照的 `board_ref`）与改后实板路径 `after_board_path`；改板保存后必须从磁盘新路径或新导出单板重新加载新快照，切勿复用旧句柄充当新板；多板工程须先分别导出目标单板文件（该工具不支持保留多板 `pcb_index` 作用域）。
-- **预测基准关联域**：优先传入同一会话内虚拟试算返回的 `expected_whatif_ref`；若跨会话导致内存句柄过期，则改传当时记录的 `expected_delta`（显式给出对应电源轨预计的最大压降变化量 `max_drop_mv`，按改后减改前约定，负值代表预计压降下降；严禁跨测点或从未知单位臆测换算），可选附带 `applied_patches`。
+- **预测基准关联域**：优先传入同一会话内 `eprjphys_remedy_whatif` 返回的 `expected_whatif_ref`（即 `whatif_artifact_id` `a_*` 或 `eprjphys://artifacts/{artifact_id}`）；若跨会话导致内存制品过期，则改传当时记录的 `expected_delta`（显式给出对应电源轨预计的最大压降变化量 `max_drop_mv`，按改后减改前约定，负值代表预计压降下降；严禁跨测点或从未知单位臆测换算），可选附带 `applied_patches`。
 - **同工况电热与离散网格域**：`net`、`current_a`、`voltage_v`、`source_refs`、`sink_refs`、`sink_currents`、`sink_weights`、`intent_path`、`gnd_net`、`include_loop_gnd`、`skip_return_path`、`coupled`、`ambient_temp_c`、`device_powers_w`、`stackup_preset`、`dx_mm`、`port_radius_mm`、`calibrate_vias`、`roi_zoom`、`roi_dx_mm`、`roi_bc_mode`、`top_n`、`response_detail`，各项工况必须与改前预测严格对齐。
 
 ### 2. 全板跨轨多物理场回归筛查域（`eprjphys_board_contrast` / CLI `eprjphys board contrast`）
@@ -23,13 +23,13 @@
 - **双板与预测关联域**：同样接收 `before_board_path`（或单板 `board_ref`）、`after_board_path`，以及可选 `expected_whatif_ref` 或 `expected_delta`。
 - **多轨电热、回流与阻抗扫描域**：`dx_mm`、`intent_path`、`coupled`、`ambient_temp_c`、`include_loop_gnd`、`include_return_path`（扫描信号地回流绕行变化）、`include_impedance`（扫描特征阻抗与差分对偏斜变化）、`max_rails`、`drop_regression_tol_mv`（压降退步判定容差）、`temp_regression_tol_c`（温升退步判定容差）、`top_n`、`out_markdown`。
 
-### 3. 焊盘几何、制造门禁与审计切片域（`eprjphys_gate_padcheck`、`eprjphys_gate_dfm`、`eprjphys_xref_slice`）
+### 3. 焊盘几何、制造门禁与审计资源切片域（`eprjphys_gate_padcheck`、`eprjphys_gate_dfm`、`resources/read`）
 
-- **焊盘与制造性门禁调用域**：在 `standard` 档位下直接调用 `eprjphys_gate_padcheck`（真实多边形焊盘、阻焊坝、内部挖空与器件本体净距检查）与 `eprjphys_gate_dfm`（局部铜面 DRC、板厂制造预检规则集及铺铜覆盖核验），传入 `board_ref` 或 `board_path` 加 `pcb_index`，可选配置 `rules`、`design` / `design_path`、`strict`、`min_score`。若当前连接仅挂载轻量 `pcb-probes` 四工具，可通过 CLI 运行 `eprjphys gate padcheck` 与 `eprjphys gate dfm`（配合 `--pcb-index` 与 `--summary`），执行前先核对板名。
-- **违例与回路明细切片域**：收到 `result_ref` 后，先审阅默认摘要中的 `summary`、`by_code` 与 `examples`，再按需调用 `eprjphys_xref_slice`：
-  - 传入 `path="findings"` 与 `columns`（如 `code`、`severity`、`refdes`、`at_mm`、`fix`）分页读取具体违例坐标与修复建议，或按零基索引直取单条明细；
-  - 当存在未解析焊盘时，传入 `path="unresolved_pads"` 提取缺失几何的焊盘与所属网络；
-  - 若同一会话已有整板布局审查引用，可按 `path="layout_audit.decoupling_loops"` 切片提取芯片电源脚、地脚及对应去耦电容双端引脚配对，再用 `eprjphys_board_neighborhood` 开启 `include_routes=true` 复核 `power_mm` 与 `return_mm`（两者之和仅表征板级铜路，不含封装内部闭合段）。
+- **焊盘与制造性门禁调用域**：在 `standard` 档位下直接调用 `eprjphys_gate_padcheck`（真实多边形焊盘、阻焊坝、内部挖空与器件本体净距检查）与 `eprjphys_gate_dfm`（局部铜面 DRC、板厂制造预检规则集及铺铜覆盖核验），传入 `board_ref` 或 `board_path` 加 `pcb_index`，可选配置 `rules`、`design` / `design_path`、`strict`、`min_score`。若当前连接仅挂载轻量 `pcb-probes` 三项探针工具，可通过 CLI 运行 `eprjphys gate padcheck` 与 `eprjphys gate dfm`（配合 `--pcb-index` 与 `--summary`），执行前先核对板名。
+- **违例与回路明细切片域**：先审阅默认摘要中的 `summary`、`by_code` 与 `examples`；当大报告超出 24 KB 内联预算自动转存并返回 `resource_uri`（`eprjphys://artifacts/{artifact_id}`）时，按需调用标准 MCP `resources/read`：
+  - 访问 `eprjphys://artifacts/{artifact_id}/slice/findings`（或单条 `.../slice/findings/0`）读取具体违例坐标与修复建议；
+  - 当存在未解析焊盘时，访问 `eprjphys://artifacts/{artifact_id}/slice/unresolved_pads` 提取缺失几何的焊盘与所属网络；
+  - 若同一会话已有整板布局审查制品，可访问 `eprjphys://artifacts/{artifact_id}/slice/layout_audit/decoupling_loops` 提取芯片电源脚、地脚及对应去耦电容双端引脚配对，再用 `eprjphys_board_neighborhood` 开启 `include_routes=true` 复核 `power_mm` 与 `return_mm`（两者之和仅表征板级铜路，不含封装内部闭合段）。
 
 ## 指标参数与可信边界解读
 

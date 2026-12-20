@@ -214,9 +214,7 @@ def test_remote_bridge_remember_opt_in_flow(tmp_path: Path) -> None:
     core_state_js = (EXT_DIR / "iframe" / "src" / "js" / "core_state.js").read_text(
         encoding="utf-8"
     )
-    bridge_js = (EXT_DIR / "iframe" / "src" / "js" / "bridge_client.js").read_text(
-        encoding="utf-8"
-    )
+    bridge_js = (EXT_DIR / "iframe" / "src" / "js" / "bridge_client.js").read_text(encoding="utf-8")
     bridge_endpoint_js = bridge_js.split("  function isSingleLineFilesystemPath(")[0]
     dist_js = (EXT_DIR / "dist" / "index.js").read_text(encoding="utf-8")
 
@@ -304,7 +302,8 @@ global.openSettingsConfirmModal = async (opts) => {{
     proc = subprocess.run([node, str(script_path)], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr or proc.stdout
 
-    # 5. dist/index.js preserves an explicitly remembered remote endpoint while keeping host heartbeat loopback-only.
+    # 5. dist/index.js preserves an explicitly remembered remote endpoint while keeping
+    #    host heartbeat loopback-only.
     dist_preserve_test = f"""
 const assert = require('assert');
 const store = new Map([
@@ -494,7 +493,8 @@ def test_ui_ux_bugfix_regressions() -> None:
 
     html_text = (EXT_DIR / "iframe" / "index.html").read_text(encoding="utf-8")
 
-    # BUG-04: Global opaque <dialog> + #pinoutPreviewDialog surface & ::backdrop; no undefined surface tokens
+    # BUG-04: Global opaque <dialog> + #pinoutPreviewDialog surface & ::backdrop;
+    # no undefined surface tokens
     assert "#pinoutPreviewDialog::backdrop" in html_text
     assert "dialog::backdrop" in html_text
     assert "--bg-elevated" not in html_text
@@ -520,7 +520,8 @@ def test_ui_ux_bugfix_regressions() -> None:
     assert "2.5D R(f)+jωL+jωC · DC~' + fmaxMhz + ' MHz'" in html_text
     assert "孔径(mm)" in html_text
 
-    # BUG-03 & BUG-15: SI study preserves activeStudy on net change, shows technical_detail, translates generic
+    # BUG-03 & BUG-15: SI study preserves activeStudy on net change, shows technical_detail,
+    # translates generic
     assert "let activeStudy = null;" in html_text
     assert "generic: '通用规范'" in html_text
 
@@ -531,9 +532,24 @@ def test_ui_ux_bugfix_regressions() -> None:
     if not node:
         pytest.skip("node not installed")
 
-    # Behavioral JS check for BUG-09 (formatLinePatchSpec ignores via patches) and BUG-08 (resolvePinoutMeta)
-    patching_js = (EXT_DIR / "iframe" / "src" / "js" / "physics_patching.js").read_text(encoding="utf-8")
-    pinout_js = (EXT_DIR / "iframe" / "src" / "js" / "physics_pinout.js").read_text(encoding="utf-8")
+    # Behavioral JS check for BUG-09 (formatLinePatchSpec ignores via patches)
+    # and BUG-08 (resolvePinoutMeta)
+    patching_js = (EXT_DIR / "iframe" / "src" / "js" / "physics_patching.js").read_text(
+        encoding="utf-8"
+    )
+    pinout_js = (EXT_DIR / "iframe" / "src" / "js" / "physics_pinout.js").read_text(
+        encoding="utf-8"
+    )
+    fmt_line_fn = (
+        patching_js.split("function formatLinePatchSpec(p)")[1]
+        .split("function buildNativeApplyPatchPayload")[0]
+        .replace("{", "function formatLinePatchSpec(p) {", 1)
+    )
+    resolve_pinout_fn = (
+        pinout_js.split("function resolvePinoutMeta(data, pins)")[1]
+        .split("async function exportProjectPinout")[0]
+        .replace("{", "function resolvePinoutMeta(data, pins) {", 1)
+    )
     script = f"""
 const assert = require('assert');
 global.state = {{ filename: 'DAPLINK.epro2', projectName: 'DAPLINK' }};
@@ -541,13 +557,15 @@ global.MIL_PER_MM = 39.37007874;
 global.fmtNum = (v, d) => Number(v).toFixed(d);
 global.hasTraceApi = () => false;
 global.hasTraceCreateApi = () => false;
-{patching_js.split('function formatLinePatchSpec(p)')[1].split('function buildNativeApplyPatchPayload')[0].replace('{', 'function formatLinePatchSpec(p) {', 1)}
+{fmt_line_fn}
 assert.strictEqual(formatLinePatchSpec({{ kind: 'add_thermal_via', x_mm: 10, y_mm: 20 }}), '');
 assert.strictEqual(formatLinePatchSpec({{ kind: 'add_current_via', x_mm: 10, y_mm: 20 }}), '');
 assert.strictEqual(formatLinePatchSpec({{ kind: 'add_stitching_via', x_mm: 10, y_mm: 20 }}), '');
-assert.ok(formatLinePatchSpec({{ kind: 'widen_trace', target_width_mm: 0.6 }}).includes('加宽走线'));
+assert.ok(
+  formatLinePatchSpec({{ kind: 'widen_trace', target_width_mm: 0.6 }}).includes('加宽走线')
+);
 
-{pinout_js.split('function resolvePinoutMeta(data, pins)')[1].split('async function exportProjectPinout')[0].replace('{', 'function resolvePinoutMeta(data, pins) {', 1)}
+{resolve_pinout_fn}
 const m1 = resolvePinoutMeta({{
   project_digest: {{ project_name: 'DAPLINK', counts: {{ components: 42, pins: 186, nets: 28 }} }},
 }}, []);
@@ -565,7 +583,3 @@ assert.strictEqual(m2.totalNets, 2);
 """
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr or proc.stdout
-
-
-
-

@@ -26,7 +26,9 @@ from eprjphys.solvers.thermal_25d import (
 )
 from eprjphys.vcs.store import HardwareRepo, LockConflictError
 
-DEMO_BOARD = Path(__file__).resolve().parents[1] / "src" / "eprjphys" / "demo" / "eprjphys_demo.epro2"
+DEMO_BOARD = (
+    Path(__file__).resolve().parents[1] / "src" / "eprjphys" / "demo" / "eprjphys_demo.epro2"
+)
 
 
 def test_thermal_coupled_uses_full_board_bounds_across_nets() -> None:
@@ -62,7 +64,7 @@ def test_thermal_coupled_uses_full_board_bounds_across_nets() -> None:
 
 
 def test_extract_device_heat_source_respects_pad_copper_polygons() -> None:
-    """Custom asymmetric pads (e.g. SOT-89 keyhole tab) must use polygon extents, not offset bbox."""
+    """Custom asymmetric pads (e.g. SOT-89 keyhole tab) must use polygon extents, not bbox."""
     asym_poly = CopperPolygon(
         net="+3V3",
         layer="Top Layer",
@@ -73,7 +75,9 @@ def test_extract_device_heat_source_respects_pad_copper_polygons() -> None:
         stackup=[
             StackupLayer(name="Top Layer", index=1, kind="copper", thickness_m=35e-6),
         ],
-        components=[Component(component_id="c_u4", refdes="U4", layer="Top Layer", x_mm=14.0, y_mm=3.2)],
+        components=[
+            Component(component_id="c_u4", refdes="U4", layer="Top Layer", x_mm=14.0, y_mm=3.2)
+        ],
         pads=[
             Pad(
                 refdes="U4",
@@ -118,7 +122,7 @@ def test_bug01_layout_returns_best_loop_typed_without_starred_tuple() -> None:
 
 
 def test_bug02_integrity_overrides_step_and_deduplicates_preview_warning() -> None:
-    """Explicit step_a/slew_a_per_us overrides suppress preview fallback warnings; fallback warns once."""
+    """Explicit step_a/slew_a_per_us overrides suppress preview warnings; fallback warns once."""
     board = load_jlc_board(DEMO_BOARD)
     intent = draft_power_intent_from_board(board)
 
@@ -142,7 +146,7 @@ def test_bug02_integrity_overrides_step_and_deduplicates_preview_warning() -> No
 
 
 def test_bug06_and_bug07_locked_managed_repair_and_sequential_commit(tmp_path: Path) -> None:
-    """Repair auto-snapshot must not self-block on local lock, and commit advances lock base_sha256."""
+    """Repair auto-snapshot must not self-block on local lock; commit advances lock base_sha256."""
     repo_root = tmp_path / "managed_ws"
     repo_root.mkdir()
     board_file = repo_root / "PCB.epro2"
@@ -226,7 +230,7 @@ def test_cache_schema_version_invalidates_stale_v8_thermal_entries() -> None:
 
 
 def test_pdn_contact_multipin_selects_dominant_island_instead_of_failing() -> None:
-    """A multi-pin port with one auxiliary pin on a tiny sub-island binds to the main copper island."""
+    """A multi-pin port with one auxiliary pin on a sub-island binds to the main copper island."""
     from eprjphys.solvers.dc_ir_25d import TerminalSpec
     from eprjphys.solvers.mesh_25d import BoardDiscretization
     from eprjphys.solvers.pdn_network import _contact
@@ -259,4 +263,3 @@ def test_pdn_contact_multipin_selects_dominant_island_instead_of_failing() -> No
     assert abs(float(port.weights.sum()) - 1.0) < 1e-9
     # Must bind to the large 10x10 island, not the tiny 1x1 sub-island
     assert len(port.entries) == 2
-

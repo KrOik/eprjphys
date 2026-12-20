@@ -41,7 +41,7 @@
 | **板卡与工况输入域** | `board_ref`, `board_path`, `intent_path`, `net`, `voltage_v`, `current_a`, `source_refs`, `sink_refs`, `sink_currents`, `sink_weights`, `device_powers_w`, `ambient_temp_c`, `stackup_preset` | 绑定目标板卡快照与待分析电源轨；显式传入的电流、源荷角色与器件功耗会覆盖工况文件对应项，跨步骤提案与 `whatif` 试算必须保持同一组工况输入。 |
 | **回路与电热耦合域** | `include_loop_gnd`, `gnd_net`, `coupled`, `skip_return_path` | `include_loop_gnd=true` 联合求解电源铜与 `gnd_net` 返回地铜的完整闭合直流回路；`coupled=true` 启用焦耳自热与器件热耗散双向耦合的 2.5D 稳态电热场；`skip_return_path=true` 仅用于纯电源铜快速初筛时跳过跨分割几何扫描（启用跳过时，零跨分割计数绝不能作为回流连续合格的证据）。 |
 | **网格离散与局部加密域** | `dx_mm`, `roi_zoom`, `roi_dx_mm`, `roi_bc_mode`, `calibrate_vias`, `port_radius_mm` | `dx_mm` 控制全局 2.5D 网格步长；开启 `roi_zoom=true`（配合 `roi_dx_mm` 与边界模式 `roi_bc_mode`）可在高梯度压降咽喉区执行局部子网格自适应加密，或使用 `schur` 模式激活负载伴随联合细化。 |
-| **分诊门限与响应控制域** | `max_ir_drop_mv`, `drop_pct`, `max_trace_rise_c`, `max_via_rise_c`, `max_density_a_mm2`, `max_rails`, `top_n`, `response_detail` | 用于 `eprjphys_power_triage` 判定健康等级与扫描轨数上限，或控制单轨返回的热点与可编辑目标条数 `top_n`；大体积完整报告通过 `result_ref` 交由 `eprjphys_xref_slice` 按路径切片读取。 |
+| **分诊门限与响应控制域** | `max_ir_drop_mv`, `drop_pct`, `max_trace_rise_c`, `max_via_rise_c`, `max_density_a_mm2`, `max_rails`, `top_n`, `response_detail` | 用于 `eprjphys_power_triage` 判定健康等级与扫描轨数上限，或控制单轨返回的热点与可编辑目标条数 `top_n`；超出内联预算的大体积完整报告自动转存制品库，通过标准 MCP `resources/read` 读取返回的 `eprjphys://artifacts/{artifact_id}` 或 `.../slice/{json_pointer}`。 |
 
 ## 指标参数与可信边界解读
 

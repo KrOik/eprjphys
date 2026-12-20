@@ -222,7 +222,9 @@ def _validate_ref_name(name: str, *, kind: str = "ref") -> str:
         if kind == "tag":
             raise VcsError("发布版本号不能为空（例如 v1.0.0）。", error_code="VCS_INVALID_REF")
         if kind == "branch":
-            raise VcsError("分支名称不能为空（例如 feat/usb-routing）。", error_code="VCS_INVALID_REF")
+            raise VcsError(
+                "分支名称不能为空（例如 feat/usb-routing）。", error_code="VCS_INVALID_REF"
+            )
         raise VcsError(f"{kind} name must be non-empty.", error_code="VCS_INVALID_REF")
     if any(ch.isspace() for ch in cleaned):
         if kind == "tag":
@@ -247,7 +249,8 @@ def _validate_ref_name(name: str, *, kind: str = "ref") -> str:
     ):
         if kind == "tag":
             raise VcsError(
-                f"发布版本号格式无效（{name!r}）：不能包含空格或 ~ ^ : ? * [ \\ 等特殊字符，例如可填 v1.0.0。",
+                f"发布版本号格式无效（{name!r}）："
+                "不能包含空格或 ~ ^ : ? * [ \\ 等特殊字符，例如可填 v1.0.0。",
                 error_code="VCS_INVALID_REF",
             )
         if kind == "branch":
@@ -1109,9 +1112,7 @@ class HardwareRepo:
                 return pattern
         return None
 
-    def is_protected_branch(
-        self, branch: str, *, manifest_path: str | Path | None = None
-    ) -> bool:
+    def is_protected_branch(self, branch: str, *, manifest_path: str | Path | None = None) -> bool:
         return self.matching_protected_pattern(branch, manifest_path=manifest_path) is not None
 
     def create_branch(
@@ -1226,9 +1227,7 @@ class HardwareRepo:
                 "name": name,
                 "commit_id": branches[name],
                 "is_current": name == current,
-                "is_protected": any(
-                    fnmatch.fnmatchcase(name, pat) for pat in protected_patterns
-                ),
+                "is_protected": any(fnmatch.fnmatchcase(name, pat) for pat in protected_patterns),
             }
             for name in sorted(branches)
         ]

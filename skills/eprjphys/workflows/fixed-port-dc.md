@@ -13,7 +13,7 @@
 
 1. **端点核验**：通过 `eprjphys_board_neighborhood`（CLI `eprjphys board neighborhood`，设 `view="pads"`）确认目标器件引脚的物理焊盘标识、所在图层与网络连通性。
 2. **固定端口直流求解与双版对比**：调用 `eprjphys_power_resistance`（CLI `eprjphys power resistance`），按实际电气工况选择独立焊盘对或等势源多负载并发模式，并指定 `check_dx_mm` 执行网格收敛自检；对比两份保存版图时在同一请求内同时传入基线板与对比板定位参数。
-3. **超大结果按需切片**：当端口数较多触发响应字节预算折叠时，将返回的 `result_ref` 传入 `eprjphys_xref_slice`（CLI `eprjphys xref slice`），按字段路径精确提取 `baseline.results`、`after.results` 或 `delta` 下的指定结果项与逐脚压降映射。
+3. **超大结果按需资源切片**：当端口数较多触发 >24 KB 内联响应预算转存并返回 `resource_uri`（`eprjphys://artifacts/{artifact_id}`）时，调用标准 MCP `resources/read` 访问 `eprjphys://artifacts/{artifact_id}/slice/baseline/results`、`.../slice/after/results` 或 `.../slice/delta` 按 JSON Pointer 精确提取指定结果项与逐脚压降映射。
 
 ### 输入结构化字段域
 

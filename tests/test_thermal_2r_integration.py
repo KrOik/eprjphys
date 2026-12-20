@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import McpSyncTestClient
 from eprjphys.cli.main import main as cli_main
 from eprjphys.core.intent import (
     DevicePowerIntent,
@@ -27,7 +28,6 @@ from eprjphys.core.ir import (
     TraceSegment,
 )
 from eprjphys.core.units import oz_to_m
-from eprjphys.mcp.server import dispatch_tool
 from eprjphys.pipeline import (
     intent_from_dict,
     intent_to_dict,
@@ -404,7 +404,7 @@ def test_demo_board_2r_pipeline_html_cli_and_mcp(
     assert cli_payload["electro_thermal"]["device_junctions"][0]["refdes"] == "U1"
 
     # MCP eprjphys_power_solve surfaces device_junctions
-    mcp_res = dispatch_tool(
+    mcp_res = McpSyncTestClient().call_dict(
         "eprjphys_power_solve",
         {
             "board_path": str(DEMO_BOARD),

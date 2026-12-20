@@ -59,11 +59,17 @@ def _make_4layer_board(
     )
     stackup = [
         StackupLayer(index=0, name="TopLayer", kind="copper", thickness_m=0.035e-3),
-        StackupLayer(index=1, name="Dielectric1", kind="dielectric", thickness_m=0.20e-3, permittivity=4.2),
+        StackupLayer(
+            index=1, name="Dielectric1", kind="dielectric", thickness_m=0.20e-3, permittivity=4.2
+        ),
         StackupLayer(index=2, name="InnerLayer1", kind="copper", thickness_m=0.035e-3),
-        StackupLayer(index=3, name="Core", kind="dielectric", thickness_m=1.06e-3, permittivity=4.4),
+        StackupLayer(
+            index=3, name="Core", kind="dielectric", thickness_m=1.06e-3, permittivity=4.4
+        ),
         StackupLayer(index=4, name="InnerLayer2", kind="copper", thickness_m=0.035e-3),
-        StackupLayer(index=5, name="Dielectric2", kind="dielectric", thickness_m=0.20e-3, permittivity=4.2),
+        StackupLayer(
+            index=5, name="Dielectric2", kind="dielectric", thickness_m=0.20e-3, permittivity=4.2
+        ),
         StackupLayer(index=6, name="BottomLayer", kind="copper", thickness_m=0.035e-3),
     ]
     return BoardGeometry(
@@ -82,7 +88,7 @@ def _make_4layer_board(
 
 
 def test_route_anchor_span_model_lossless_and_virtual_apply() -> None:
-    """ROUTE_ANCHOR_SPAN serializes losslessly, locks traces, replaces span segments, and clears GND pour."""
+    """ROUTE_ANCHOR_SPAN serializes losslessly, locks traces, replaces spans, clears GND pour."""
     gnd_pour = CopperPolygon(
         net="GND",
         layer="TopLayer",
@@ -166,24 +172,138 @@ def test_route_anchor_span_model_lossless_and_virtual_apply() -> None:
 def test_usb2_flow_through_esd_split_and_symmetric_fanout() -> None:
     """USB 2.0 across flow-through ESD splits upstream/downstream pads without internal bridging."""
     comps = [
-        Component(component_id="c_j1", refdes="J1", value="USB-C", footprint="TYPE-C", layer="TopLayer", x_mm=6.0, y_mm=20.0),
-        Component(component_id="c_d1", refdes="D1", value="USBLC6-2SC6", footprint="SOT-23-6", layer="TopLayer", x_mm=18.0, y_mm=20.0),
-        Component(component_id="c_u1", refdes="U1", value="MCU", footprint="QFN-48", layer="TopLayer", x_mm=48.0, y_mm=20.0),
+        Component(
+            component_id="c_j1",
+            refdes="J1",
+            value="USB-C",
+            footprint="TYPE-C",
+            layer="TopLayer",
+            x_mm=6.0,
+            y_mm=20.0,
+        ),
+        Component(
+            component_id="c_d1",
+            refdes="D1",
+            value="USBLC6-2SC6",
+            footprint="SOT-23-6",
+            layer="TopLayer",
+            x_mm=18.0,
+            y_mm=20.0,
+        ),
+        Component(
+            component_id="c_u1",
+            refdes="U1",
+            value="MCU",
+            footprint="QFN-48",
+            layer="TopLayer",
+            x_mm=48.0,
+            y_mm=20.0,
+        ),
     ]
     pads = [
         # J1 USB connector pads (vertical pair, 1.0 mm pitch)
-        Pad(refdes="J1", pin="A6", net="USB_DP", x_mm=6.0, y_mm=20.5, width_mm=0.4, height_mm=0.8, layer="TopLayer"),
-        Pad(refdes="J1", pin="A7", net="USB_DM", x_mm=6.0, y_mm=19.5, width_mm=0.4, height_mm=0.8, layer="TopLayer"),
+        Pad(
+            refdes="J1",
+            pin="A6",
+            net="USB_DP",
+            x_mm=6.0,
+            y_mm=20.5,
+            width_mm=0.4,
+            height_mm=0.8,
+            layer="TopLayer",
+        ),
+        Pad(
+            refdes="J1",
+            pin="A7",
+            net="USB_DM",
+            x_mm=6.0,
+            y_mm=19.5,
+            width_mm=0.4,
+            height_mm=0.8,
+            layer="TopLayer",
+        ),
         # D1 flow-through ESD (upstream pins 1/3 on left, downstream pins 6/4 on right)
-        Pad(refdes="D1", pin="1", net="USB_DP", x_mm=16.8, y_mm=20.6, width_mm=0.4, height_mm=0.5, layer="TopLayer"),
-        Pad(refdes="D1", pin="3", net="USB_DM", x_mm=16.8, y_mm=19.4, width_mm=0.4, height_mm=0.5, layer="TopLayer"),
-        Pad(refdes="D1", pin="2", net="GND", x_mm=16.8, y_mm=20.0, width_mm=0.4, height_mm=0.5, layer="TopLayer"),
-        Pad(refdes="D1", pin="6", net="USB_DP", x_mm=19.2, y_mm=20.6, width_mm=0.4, height_mm=0.5, layer="TopLayer"),
-        Pad(refdes="D1", pin="4", net="USB_DM", x_mm=19.2, y_mm=19.4, width_mm=0.4, height_mm=0.5, layer="TopLayer"),
-        Pad(refdes="D1", pin="5", net="VBUS", x_mm=19.2, y_mm=20.0, width_mm=0.4, height_mm=0.5, layer="TopLayer"),
+        Pad(
+            refdes="D1",
+            pin="1",
+            net="USB_DP",
+            x_mm=16.8,
+            y_mm=20.6,
+            width_mm=0.4,
+            height_mm=0.5,
+            layer="TopLayer",
+        ),
+        Pad(
+            refdes="D1",
+            pin="3",
+            net="USB_DM",
+            x_mm=16.8,
+            y_mm=19.4,
+            width_mm=0.4,
+            height_mm=0.5,
+            layer="TopLayer",
+        ),
+        Pad(
+            refdes="D1",
+            pin="2",
+            net="GND",
+            x_mm=16.8,
+            y_mm=20.0,
+            width_mm=0.4,
+            height_mm=0.5,
+            layer="TopLayer",
+        ),
+        Pad(
+            refdes="D1",
+            pin="6",
+            net="USB_DP",
+            x_mm=19.2,
+            y_mm=20.6,
+            width_mm=0.4,
+            height_mm=0.5,
+            layer="TopLayer",
+        ),
+        Pad(
+            refdes="D1",
+            pin="4",
+            net="USB_DM",
+            x_mm=19.2,
+            y_mm=19.4,
+            width_mm=0.4,
+            height_mm=0.5,
+            layer="TopLayer",
+        ),
+        Pad(
+            refdes="D1",
+            pin="5",
+            net="VBUS",
+            x_mm=19.2,
+            y_mm=20.0,
+            width_mm=0.4,
+            height_mm=0.5,
+            layer="TopLayer",
+        ),
         # U1 MCU pads (vertical pair, 0.8 mm pitch)
-        Pad(refdes="U1", pin="10", net="USB_DP", x_mm=48.0, y_mm=20.4, width_mm=0.35, height_mm=0.7, layer="TopLayer"),
-        Pad(refdes="U1", pin="11", net="USB_DM", x_mm=48.0, y_mm=19.6, width_mm=0.35, height_mm=0.7, layer="TopLayer"),
+        Pad(
+            refdes="U1",
+            pin="10",
+            net="USB_DP",
+            x_mm=48.0,
+            y_mm=20.4,
+            width_mm=0.35,
+            height_mm=0.7,
+            layer="TopLayer",
+        ),
+        Pad(
+            refdes="U1",
+            pin="11",
+            net="USB_DM",
+            x_mm=48.0,
+            y_mm=19.6,
+            width_mm=0.35,
+            height_mm=0.7,
+            layer="TopLayer",
+        ),
     ]
     board = _make_4layer_board(components=comps, pads=pads)
 
@@ -192,9 +312,7 @@ def test_usb2_flow_through_esd_split_and_symmetric_fanout() -> None:
         nets=("USB_DP", "USB_DM"),
         match_scope="path_cumulative",
         style="arc",
-        anchors=(
-            AnchorNode("A_TRUNK", x_mm=34.0, y_mm=22.0, layer="TopLayer", kind="portal"),
-        ),
+        anchors=(AnchorNode("A_TRUNK", x_mm=34.0, y_mm=22.0, layer="TopLayer", kind="portal"),),
         spans=(
             SpanSpec(
                 span_id="esd_in",
@@ -253,22 +371,110 @@ def test_usb2_flow_through_esd_split_and_symmetric_fanout() -> None:
 
 
 def test_usb3_and_pcie_multi_pair_with_via_pair_and_crossover_detection() -> None:
-    """Multi-pair USB 3.0 (90 Ohm) + PCIe (85 Ohm) with via_pair layer swap and polarity crossover detection."""
+    """Multi-pair USB 3.0 (90 Ohm) + PCIe (85 Ohm) with via_pair swap and crossover detection."""
     comps = [
-        Component(component_id="c_u1", refdes="U1", value="SOC", footprint="BGA", layer="TopLayer", x_mm=8.0, y_mm=20.0),
-        Component(component_id="c_j1", refdes="J1", value="CONN", footprint="CONN", layer="TopLayer", x_mm=50.0, y_mm=20.0),
+        Component(
+            component_id="c_u1",
+            refdes="U1",
+            value="SOC",
+            footprint="BGA",
+            layer="TopLayer",
+            x_mm=8.0,
+            y_mm=20.0,
+        ),
+        Component(
+            component_id="c_j1",
+            refdes="J1",
+            value="CONN",
+            footprint="CONN",
+            layer="TopLayer",
+            x_mm=50.0,
+            y_mm=20.0,
+        ),
     ]
     pads = [
         # USB 3.0 TX pair (same polarity order)
-        Pad(refdes="U1", pin="A1", net="USB3_TXP", x_mm=8.0, y_mm=28.5, width_mm=0.4, height_mm=0.4, layer="TopLayer"),
-        Pad(refdes="U1", pin="A2", net="USB3_TXN", x_mm=8.0, y_mm=27.5, width_mm=0.4, height_mm=0.4, layer="TopLayer"),
-        Pad(refdes="J1", pin="1", net="USB3_TXP", x_mm=50.0, y_mm=28.5, width_mm=0.4, height_mm=0.4, layer="BottomLayer"),
-        Pad(refdes="J1", pin="2", net="USB3_TXN", x_mm=50.0, y_mm=27.5, width_mm=0.4, height_mm=0.4, layer="BottomLayer"),
+        Pad(
+            refdes="U1",
+            pin="A1",
+            net="USB3_TXP",
+            x_mm=8.0,
+            y_mm=28.5,
+            width_mm=0.4,
+            height_mm=0.4,
+            layer="TopLayer",
+        ),
+        Pad(
+            refdes="U1",
+            pin="A2",
+            net="USB3_TXN",
+            x_mm=8.0,
+            y_mm=27.5,
+            width_mm=0.4,
+            height_mm=0.4,
+            layer="TopLayer",
+        ),
+        Pad(
+            refdes="J1",
+            pin="1",
+            net="USB3_TXP",
+            x_mm=50.0,
+            y_mm=28.5,
+            width_mm=0.4,
+            height_mm=0.4,
+            layer="BottomLayer",
+        ),
+        Pad(
+            refdes="J1",
+            pin="2",
+            net="USB3_TXN",
+            x_mm=50.0,
+            y_mm=27.5,
+            width_mm=0.4,
+            height_mm=0.4,
+            layer="BottomLayer",
+        ),
         # PCIe RX pair (swapped polarity at J1 -> should flag polarity_crossover=True)
-        Pad(refdes="U1", pin="B1", net="PCIE_RXP", x_mm=8.0, y_mm=12.5, width_mm=0.4, height_mm=0.4, layer="TopLayer"),
-        Pad(refdes="U1", pin="B2", net="PCIE_RXN", x_mm=8.0, y_mm=11.5, width_mm=0.4, height_mm=0.4, layer="TopLayer"),
-        Pad(refdes="J1", pin="3", net="PCIE_RXN", x_mm=50.0, y_mm=12.5, width_mm=0.4, height_mm=0.4, layer="TopLayer"),
-        Pad(refdes="J1", pin="4", net="PCIE_RXP", x_mm=50.0, y_mm=11.5, width_mm=0.4, height_mm=0.4, layer="TopLayer"),
+        Pad(
+            refdes="U1",
+            pin="B1",
+            net="PCIE_RXP",
+            x_mm=8.0,
+            y_mm=12.5,
+            width_mm=0.4,
+            height_mm=0.4,
+            layer="TopLayer",
+        ),
+        Pad(
+            refdes="U1",
+            pin="B2",
+            net="PCIE_RXN",
+            x_mm=8.0,
+            y_mm=11.5,
+            width_mm=0.4,
+            height_mm=0.4,
+            layer="TopLayer",
+        ),
+        Pad(
+            refdes="J1",
+            pin="3",
+            net="PCIE_RXN",
+            x_mm=50.0,
+            y_mm=12.5,
+            width_mm=0.4,
+            height_mm=0.4,
+            layer="TopLayer",
+        ),
+        Pad(
+            refdes="J1",
+            pin="4",
+            net="PCIE_RXP",
+            x_mm=50.0,
+            y_mm=11.5,
+            width_mm=0.4,
+            height_mm=0.4,
+            layer="TopLayer",
+        ),
     ]
     board = _make_4layer_board(components=comps, pads=pads)
 
@@ -318,17 +524,95 @@ def test_usb3_and_pcie_multi_pair_with_via_pair_and_crossover_detection() -> Non
 def test_single_ended_swd_ddr_trunk_and_multi_branch_topology() -> None:
     """Single-ended multi-bit bus (SWD/DDR) supports trunk + multi-branch junction topology."""
     comps = [
-        Component(component_id="c_u1", refdes="U1", value="MCU", footprint="LQFP", layer="TopLayer", x_mm=8.0, y_mm=20.0),
-        Component(component_id="c_u2", refdes="U2", value="DEV1", footprint="QFN", layer="TopLayer", x_mm=48.0, y_mm=30.0),
-        Component(component_id="c_u3", refdes="U3", value="DEV2", footprint="QFN", layer="TopLayer", x_mm=48.0, y_mm=10.0),
+        Component(
+            component_id="c_u1",
+            refdes="U1",
+            value="MCU",
+            footprint="LQFP",
+            layer="TopLayer",
+            x_mm=8.0,
+            y_mm=20.0,
+        ),
+        Component(
+            component_id="c_u2",
+            refdes="U2",
+            value="DEV1",
+            footprint="QFN",
+            layer="TopLayer",
+            x_mm=48.0,
+            y_mm=30.0,
+        ),
+        Component(
+            component_id="c_u3",
+            refdes="U3",
+            value="DEV2",
+            footprint="QFN",
+            layer="TopLayer",
+            x_mm=48.0,
+            y_mm=10.0,
+        ),
     ]
     pads = [
-        Pad(refdes="U1", pin="1", net="DDR_DQ0", x_mm=8.0, y_mm=20.8, width_mm=0.4, height_mm=0.4, layer="TopLayer"),
-        Pad(refdes="U1", pin="2", net="DDR_DQ1", x_mm=8.0, y_mm=19.2, width_mm=0.4, height_mm=0.4, layer="TopLayer"),
-        Pad(refdes="U2", pin="1", net="DDR_DQ0", x_mm=48.0, y_mm=30.8, width_mm=0.4, height_mm=0.4, layer="TopLayer"),
-        Pad(refdes="U2", pin="2", net="DDR_DQ1", x_mm=48.0, y_mm=29.2, width_mm=0.4, height_mm=0.4, layer="TopLayer"),
-        Pad(refdes="U3", pin="1", net="DDR_DQ0", x_mm=48.0, y_mm=10.8, width_mm=0.4, height_mm=0.4, layer="TopLayer"),
-        Pad(refdes="U3", pin="2", net="DDR_DQ1", x_mm=48.0, y_mm=9.2, width_mm=0.4, height_mm=0.4, layer="TopLayer"),
+        Pad(
+            refdes="U1",
+            pin="1",
+            net="DDR_DQ0",
+            x_mm=8.0,
+            y_mm=20.8,
+            width_mm=0.4,
+            height_mm=0.4,
+            layer="TopLayer",
+        ),
+        Pad(
+            refdes="U1",
+            pin="2",
+            net="DDR_DQ1",
+            x_mm=8.0,
+            y_mm=19.2,
+            width_mm=0.4,
+            height_mm=0.4,
+            layer="TopLayer",
+        ),
+        Pad(
+            refdes="U2",
+            pin="1",
+            net="DDR_DQ0",
+            x_mm=48.0,
+            y_mm=30.8,
+            width_mm=0.4,
+            height_mm=0.4,
+            layer="TopLayer",
+        ),
+        Pad(
+            refdes="U2",
+            pin="2",
+            net="DDR_DQ1",
+            x_mm=48.0,
+            y_mm=29.2,
+            width_mm=0.4,
+            height_mm=0.4,
+            layer="TopLayer",
+        ),
+        Pad(
+            refdes="U3",
+            pin="1",
+            net="DDR_DQ0",
+            x_mm=48.0,
+            y_mm=10.8,
+            width_mm=0.4,
+            height_mm=0.4,
+            layer="TopLayer",
+        ),
+        Pad(
+            refdes="U3",
+            pin="2",
+            net="DDR_DQ1",
+            x_mm=48.0,
+            y_mm=9.2,
+            width_mm=0.4,
+            height_mm=0.4,
+            layer="TopLayer",
+        ),
     ]
     board = _make_4layer_board(components=comps, pads=pads)
 
@@ -337,7 +621,13 @@ def test_single_ended_swd_ddr_trunk_and_multi_branch_topology() -> None:
         "match_scope": "per_span",
         "style": "45deg",
         "anchors": [
-            {"node_id": "JUNC_1", "x_mm": 28.0, "y_mm": 20.0, "layer": "TopLayer", "kind": "junction"},
+            {
+                "node_id": "JUNC_1",
+                "x_mm": 28.0,
+                "y_mm": 20.0,
+                "layer": "TopLayer",
+                "kind": "junction",
+            },
         ],
         "spans": [
             {
@@ -345,21 +635,33 @@ def test_single_ended_swd_ddr_trunk_and_multi_branch_topology() -> None:
                 "role": "trunk",
                 "start_endpoint": "U1",
                 "end_endpoint": "JUNC_1",
-                "constraints": {"target_impedance_ohm": 50.0, "corner_style": "45deg", "tune_allowed": True},
+                "constraints": {
+                    "target_impedance_ohm": 50.0,
+                    "corner_style": "45deg",
+                    "tune_allowed": True,
+                },
             },
             {
                 "span_id": "ddr_br_a",
                 "role": "branch",
                 "start_endpoint": "JUNC_1",
                 "end_endpoint": "U2",
-                "constraints": {"target_impedance_ohm": 50.0, "corner_style": "45deg", "tune_allowed": True},
+                "constraints": {
+                    "target_impedance_ohm": 50.0,
+                    "corner_style": "45deg",
+                    "tune_allowed": True,
+                },
             },
             {
                 "span_id": "ddr_br_b",
                 "role": "branch",
                 "start_endpoint": "JUNC_1",
                 "end_endpoint": "U3",
-                "constraints": {"target_impedance_ohm": 50.0, "corner_style": "45deg", "tune_allowed": True},
+                "constraints": {
+                    "target_impedance_ohm": 50.0,
+                    "corner_style": "45deg",
+                    "tune_allowed": True,
+                },
             },
         ],
     }
@@ -375,7 +677,7 @@ def test_single_ended_swd_ddr_trunk_and_multi_branch_topology() -> None:
 
 
 def test_obstacle_avoidance_and_gnd_via_relocation() -> None:
-    """Router detours around fixed keepouts via octilinear A* and relocates blocking GND stitching vias."""
+    """Router detours around keepouts via octilinear A* and relocates blocking GND vias."""
     blocking_keepout = KeepoutRegion(
         layer="TopLayer",
         exterior_mm=((22.0, 18.0), (26.0, 18.0), (26.0, 22.0), (22.0, 22.0), (22.0, 18.0)),
@@ -427,19 +729,17 @@ def test_obstacle_avoidance_and_gnd_via_relocation() -> None:
 
     # Verify leg 2 detoured around the keepout (y != 20.0 on some segment)
     leg2_patch = next(
-        p for p in plan.patches if p.kind == PatchKind.ROUTE_ANCHOR_SPAN and p.params.get("span_id") == "swd_leg2"
+        p
+        for p in plan.patches
+        if p.kind == PatchKind.ROUTE_ANCHOR_SPAN and p.params.get("span_id") == "swd_leg2"
     )
-    ys = [
-        pt
-        for seg in leg2_patch.params["tracks_mm"][0]["lines_mm"]
-        for pt in (seg[1], seg[3])
-    ]
+    ys = [pt for seg in leg2_patch.params["tracks_mm"][0]["lines_mm"] for pt in (seg[1], seg[3])]
     assert any(abs(y - 20.0) > 1.5 for y in ys)
 
 
 def test_pinched_corridor_emits_bottleneck_gradient() -> None:
-    """When a corridor is pinched below required envelope, router emits structured BottleneckGradient."""
-    # Wall spanning full board height with only a 0.35 mm slit at y=20.0 (too narrow for a diff pair!)
+    """When a corridor is pinched below required envelope, router emits BottleneckGradient."""
+    # Wall spanning full board height with only a 0.35 mm slit at y=20.0 (too narrow for diff pair!)
     top_wall = KeepoutRegion(
         layer="TopLayer",
         exterior_mm=((24.0, 20.175), (28.0, 20.175), (28.0, 40.0), (24.0, 40.0), (24.0, 20.175)),

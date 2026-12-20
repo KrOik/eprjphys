@@ -114,11 +114,17 @@ def _make_4layer_board() -> BoardGeometry:
                 exterior_mm=((22.0, 0.0), (50.0, 0.0), (50.0, 30.0), (22.0, 30.0)),
                 holes_mm=(((30.0, 8.0), (34.0, 8.0), (34.0, 12.0), (30.0, 12.0)),),
             ),
-            # Solid power pour on Inner2_PWR
+            # Solid power pour on Inner2_PWR (with local GND return zone around x=5..15, y=1..9)
             CopperPolygon(
                 net="VCC_3V3",
                 layer="Inner2_PWR",
                 exterior_mm=((0.0, 0.0), (50.0, 0.0), (50.0, 30.0), (0.0, 30.0)),
+                holes_mm=(((4.5, 0.5), (15.5, 0.5), (15.5, 9.5), (4.5, 9.5)),),
+            ),
+            CopperPolygon(
+                net="GND",
+                layer="Inner2_PWR",
+                exterior_mm=((5.0, 1.0), (15.0, 1.0), (15.0, 9.0), (5.0, 9.0)),
             ),
         ],
         traces=[

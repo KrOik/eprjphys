@@ -94,10 +94,15 @@ def _assert_cors_and_pna(headers: dict[str, str]) -> None:
 
 def test_cli_parser_supports_serve_subcommand() -> None:
     parser = build_parser()
-    args = parser.parse_args(["engine", "foreground", "--host", "127.0.0.1", "--port", "49621"])
-    assert (args.domain, args.cli_action) == ("engine", "foreground")
+    args = parser.parse_args(["daemon", "run", "--host", "127.0.0.1", "--port", "49621"])
+    assert (args.domain, args.cli_action) == ("daemon", "run")
     assert args.host == "127.0.0.1"
     assert args.port == 49621
+
+    http_args = parser.parse_args(["mcp", "serve-http", "--host", "127.0.0.1", "--port", "49622"])
+    assert (http_args.domain, http_args.cli_action) == ("mcp", "serve-http")
+    assert http_args.host == "127.0.0.1"
+    assert http_args.port == 49622
 
 
 def test_board_cache_lru_eviction() -> None:

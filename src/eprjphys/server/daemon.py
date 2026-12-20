@@ -24,11 +24,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from eprjphys.server.build_info import get_abi_fingerprint
+
 DAEMON_SERVICE_NAME: str = "eprjphys-daemon"
 DEFAULT_DAEMON_HOST: str = "127.0.0.1"
 DEFAULT_DAEMON_PORT: int = 49620
 CONTROL_STOP_HEADER: str = "X-EprjPhys-Control"
 CONTROL_STOP_VALUE: str = "stop"
+CONTROL_DRAIN_VALUE: str = "drain"
+DEFAULT_DRAIN_TIMEOUT_S: float = 10.0
 
 _ALLOWED_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -70,8 +74,8 @@ class DaemonConfig:
 
     host: str = DEFAULT_DAEMON_HOST
     port: int = DEFAULT_DAEMON_PORT
-    status_timeout_s: float = 1.5
-    start_timeout_s: float = 10.0
+    status_timeout_s: float = 6.0
+    start_timeout_s: float = 45.0
     poll_interval_s: float = 0.25
     stop_timeout_s: float = 5.0
     log_path: Path | None = None
@@ -169,6 +173,7 @@ def build_status_payload(
         "pid": os.getpid() if pid is None else int(pid),
         "host": host,
         "port": int(port),
+        "abi_fingerprint": get_abi_fingerprint(),
     }
     if extra:
         payload.update(extra)
@@ -241,6 +246,45 @@ def validate_stop_request(
         {
             "ok": True,
             "stopping": True,
+            "service": DAEMON_SERVICE_NAME,
+        },
+    )
+
+
+def validate_drain_request(headers: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Validate CSRF headers for ``POST /control/drain``.
+
+    Returns ``(status_code, json_payload)``:
+    - ``403`` if an ``Origin`` header is present or ``X-EprjPhys-Control != "drain"``.
+    - ``200`` when authorized to enter draining mode.
+    """
+    hdrs = _extract_header_map(headers)
+    if "origin" in hdrs:
+        return (
+            403,
+            {
+                "ok": False,
+                "error_code": "CSRF_FORBIDDEN",
+                "error": "Refusing /control/drain request carrying an Origin header.",
+            },
+        )
+
+    control_val = hdrs.get(CONTROL_STOP_HEADER.lower())
+    if control_val != CONTROL_DRAIN_VALUE:
+        return (
+            403,
+            {
+                "ok": False,
+                "error_code": "CSRF_FORBIDDEN",
+                "error": f"Missing or invalid {CONTROL_STOP_HEADER}: {CONTROL_DRAIN_VALUE} header.",
+            },
+        )
+
+    return (
+        200,
+        {
+            "ok": True,
+            "draining": True,
             "service": DAEMON_SERVICE_NAME,
         },
     )
@@ -392,7 +436,7 @@ def status(
 
 
 def build_daemon_command(config: DaemonConfig) -> list[str]:
-    """Build the default ``python -m eprjphys engine foreground ...`` command line."""
+    """Build the canonical ``python -m eprjphys daemon run ...`` command line."""
     return [
         config.python_executable,
         *(
@@ -400,8 +444,8 @@ def build_daemon_command(config: DaemonConfig) -> list[str]:
             if getattr(sys, "frozen", False) or "__compiled__" in globals()
             else ["-m", "eprjphys"]
         ),
-        "engine",
-        "foreground",
+        "daemon",
+        "run",
         "--host",
         config.host,
         "--port",
@@ -448,13 +492,28 @@ def start(
     command: Sequence[str] | None = None,
     env: Mapping[str, str] | None = None,
     spawner: Callable[[Sequence[str], Path, Mapping[str, str] | None], Any] | None = None,
+    expected_abi: str | None = None,
 ) -> DaemonStatus:
     from .lifecycle import startup_lock
 
     with startup_lock(config.port if config else port):
         return _start_locked(
-            config, host=host, port=port, command=command, env=env, spawner=spawner
+            config,
+            host=host,
+            port=port,
+            command=command,
+            env=env,
+            spawner=spawner,
+            expected_abi=expected_abi,
         )
+
+
+def _abi_matches(st: DaemonStatus, expected_abi: str | None) -> bool:
+    if expected_abi is None:
+        return True
+    payload = st.payload or {}
+    found = payload.get("abi_fingerprint")
+    return isinstance(found, str) and found == expected_abi
 
 
 def _start_locked(
@@ -465,12 +524,13 @@ def _start_locked(
     command: Sequence[str] | None = None,
     env: Mapping[str, str] | None = None,
     spawner: Callable[[Sequence[str], Path, Mapping[str, str] | None], Any] | None = None,
+    expected_abi: str | None = None,
 ) -> DaemonStatus:
     """Start the detached daemon (idempotent via OS TCP bind arbitration) and wait until ready."""
     cfg = config if config is not None else DaemonConfig(host=host, port=port)
 
     initial = status(cfg)
-    if initial.state == "running":
+    if initial.state == "running" and _abi_matches(initial, expected_abi):
         return initial
     if initial.state == "foreign_port":
         raise DaemonPortOccupiedError(
@@ -491,7 +551,7 @@ def _start_locked(
     last_status = initial
     while True:
         last_status = status(cfg)
-        if last_status.state == "running":
+        if last_status.state == "running" and _abi_matches(last_status, expected_abi):
             return last_status
         if last_status.state == "foreign_port" and (
             last_status.http_status is not None or last_status.service is not None
@@ -504,14 +564,24 @@ def _start_locked(
             )
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            found_abi = (last_status.payload or {}).get("abi_fingerprint")
+            mismatch_hint = (
+                f" (expected ABI {expected_abi!r}, got {found_abi!r})"
+                if expected_abi is not None and last_status.state == "running"
+                else ""
+            )
             raise DaemonStartTimeoutError(
                 (
                     f"Timed out after {cfg.start_timeout_s:.1f}s waiting for "
-                    f"{DAEMON_SERVICE_NAME} on {cfg.host}:{cfg.port} "
+                    f"{DAEMON_SERVICE_NAME} on {cfg.host}:{cfg.port}{mismatch_hint} "
                     f"(log: {log_path})."
                 ),
                 code="DAEMON_START_TIMEOUT",
-                details={"last_status": last_status.to_dict(), "log_path": str(log_path)},
+                details={
+                    "last_status": last_status.to_dict(),
+                    "expected_abi": expected_abi,
+                    "log_path": str(log_path),
+                },
             )
         time.sleep(min(cfg.poll_interval_s, remaining))
 
@@ -625,6 +695,139 @@ _INFLIGHT_LOCK = threading.Lock()
 _INFLIGHT_ENSURE: dict[tuple[str, int], threading.Lock] = {}
 
 
+def drain(
+    config: DaemonConfig | None = None,
+    *,
+    host: str = DEFAULT_DAEMON_HOST,
+    port: int = DEFAULT_DAEMON_PORT,
+) -> dict[str, Any]:
+    """Send CSRF-protected ``POST /control/drain`` to prepare a running daemon for rollover."""
+    cfg = config if config is not None else DaemonConfig(host=host, port=port)
+    url = f"{cfg.base_url}/control/drain"
+    req = urllib.request.Request(
+        url,
+        data=b"{}",
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            CONTROL_STOP_HEADER: CONTROL_DRAIN_VALUE,
+        },
+    )
+    opener = _loopback_opener()
+
+    try:
+        with opener.open(req, timeout=cfg.status_timeout_s) as resp:
+            code = int(getattr(resp, "status", 200))
+            body = resp.read()
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            # Older pre-v2 daemon without /control/drain; caller can proceed to poll & stop.
+            return {"ok": True, "draining": False, "unsupported": True, "http_status": 404}
+        err_body = exc.read()
+        try:
+            err_json = json.loads(err_body.decode("utf-8")) if err_body else {}
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            err_json = {}
+        default_code = "CSRF_FORBIDDEN" if exc.code == 403 else "DRAIN_FAILED"
+        err_code = str(err_json.get("error_code") or default_code)
+        err_msg = str(err_json.get("error") or f"/control/drain rejected with HTTP {exc.code}.")
+        raise DaemonStopRefusedError(
+            err_msg,
+            code=err_code,
+            http_status=int(exc.code),
+            details=err_json if isinstance(err_json, dict) else {},
+        ) from exc
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        if _is_connection_refused(exc):
+            return {"ok": True, "draining": False, "already_offline": True}
+        raise DaemonError(
+            f"Failed to send /control/drain to {url}: {exc}",
+            code="DRAIN_TRANSPORT_ERROR",
+        ) from exc
+
+    try:
+        ack = json.loads(body.decode("utf-8")) if body else {"ok": True, "draining": True}
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        ack = {"ok": True, "draining": True}
+    return {"ok": True, "draining": True, "http_status": code, "response": ack}
+
+
+def _is_daemon_quiescent(probe: DaemonStatus) -> bool:
+    if probe.state == "offline":
+        return True
+    payload = probe.payload or {}
+    active_req = int(payload.get("active_requests", 0) or 0)
+    pending_req = int(payload.get("pending_requests", 0) or 0)
+    active_plans = int(payload.get("active_plans", 0) or 0)
+    has_uncertain = bool(payload.get("has_uncertain", False))
+    return active_req == 0 and pending_req == 0 and active_plans == 0 and not has_uncertain
+
+
+def _drain_and_rollover_locked(
+    cfg: DaemonConfig,
+    *,
+    expected_abi: str,
+    drain_timeout_s: float,
+    command: Sequence[str] | None = None,
+    env: Mapping[str, str] | None = None,
+    spawner: Callable[[Sequence[str], Path, Mapping[str, str] | None], Any] | None = None,
+) -> DaemonStatus:
+    """Gracefully drain an older-ABI daemon, wait for port release, and spawn updated ABI."""
+    current = status(cfg)
+    if current.state == "running" and _abi_matches(current, expected_abi):
+        return current
+    if current.state == "foreign_port":
+        raise DaemonPortOccupiedError(
+            current.error or f"Port {cfg.host}:{cfg.port} is occupied by another service.",
+            code="PORT_OCCUPIED",
+            http_status=current.http_status,
+            details=current.to_dict(),
+        )
+
+    if current.state == "running":
+        drain(cfg)
+        drain_deadline = time.monotonic() + max(0.1, float(drain_timeout_s))
+        while True:
+            probe = status(cfg)
+            if _is_daemon_quiescent(probe):
+                break
+            remaining = drain_deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(cfg.poll_interval_s, max(0.01, remaining)))
+
+        # Retry stop briefly if a finalizing request is releasing its active counter right now.
+        stop_retry_deadline = max(drain_deadline, time.monotonic() + 1.0)
+        while True:
+            try:
+                stop(cfg, wait_offline=True)
+                break
+            except DaemonStopRefusedError as exc:
+                if exc.http_status == 409 and time.monotonic() < stop_retry_deadline:
+                    time.sleep(min(cfg.poll_interval_s, 0.1))
+                    continue
+                raise
+
+        port_deadline = time.monotonic() + cfg.stop_timeout_s
+        while not can_bind_loopback(cfg.host, cfg.port):
+            remaining = port_deadline - time.monotonic()
+            if remaining <= 0:
+                raise DaemonStopRefusedError(
+                    f"Old daemon on {cfg.host}:{cfg.port} did not release TCP port within "
+                    f"{cfg.stop_timeout_s:.1f}s during ABI rollover.",
+                    code="ROLLOVER_PORT_STUCK",
+                )
+            time.sleep(min(cfg.poll_interval_s, max(0.01, remaining)))
+
+    return _start_locked(
+        cfg,
+        command=command,
+        env=env,
+        spawner=spawner,
+        expected_abi=expected_abi,
+    )
+
+
 def ensure_daemon(
     config: DaemonConfig | None = None,
     *,
@@ -633,9 +836,19 @@ def ensure_daemon(
     command: Sequence[str] | None = None,
     env: Mapping[str, str] | None = None,
     spawner: Callable[[Sequence[str], Path, Mapping[str, str] | None], Any] | None = None,
+    expected_abi: str | None = None,
+    check_abi: bool = True,
+    drain_timeout_s: float = DEFAULT_DRAIN_TIMEOUT_S,
 ) -> DaemonStatus:
-    """Ensure the single-instance daemon is running, coalescing concurrent callers."""
+    """Ensure the single-instance daemon is running and matches `expected_abi`."""
+    from .lifecycle import startup_lock
+
     cfg = config if config is not None else DaemonConfig(host=host, port=port)
+    target_abi = (
+        expected_abi
+        if expected_abi is not None
+        else (get_abi_fingerprint() if check_abi else None)
+    )
     key = (cfg.host, cfg.port)
 
     with _INFLIGHT_LOCK:
@@ -644,16 +857,35 @@ def ensure_daemon(
     with endpoint_lock:
         current = status(cfg)
         if current.state == "running":
-            return current
-        return start(cfg, command=command, env=env, spawner=spawner)
+            if _abi_matches(current, target_abi):
+                return current
+            assert target_abi is not None
+            with startup_lock(cfg.port):
+                return _drain_and_rollover_locked(
+                    cfg,
+                    expected_abi=target_abi,
+                    drain_timeout_s=drain_timeout_s,
+                    command=command,
+                    env=env,
+                    spawner=spawner,
+                )
+        return start(
+            cfg,
+            command=command,
+            env=env,
+            spawner=spawner,
+            expected_abi=target_abi,
+        )
 
 
 __all__ = [
+    "CONTROL_DRAIN_VALUE",
     "CONTROL_STOP_HEADER",
     "CONTROL_STOP_VALUE",
     "DAEMON_SERVICE_NAME",
     "DEFAULT_DAEMON_HOST",
     "DEFAULT_DAEMON_PORT",
+    "DEFAULT_DRAIN_TIMEOUT_S",
     "DaemonConfig",
     "DaemonError",
     "DaemonPortOccupiedError",
@@ -664,10 +896,12 @@ __all__ = [
     "build_daemon_command",
     "build_status_payload",
     "can_bind_loopback",
+    "drain",
     "ensure_daemon",
     "start",
     "status",
     "stop",
+    "validate_drain_request",
     "validate_loopback_endpoint",
     "validate_stop_request",
 ]
