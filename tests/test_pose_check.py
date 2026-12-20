@@ -6,17 +6,20 @@ import json
 from dataclasses import replace
 
 import pytest
+from mcp.types import TextContent
 
+from conftest import McpSyncTestClient, parse_call_tool_dict
 from eprjphys.cli.main import main
 from eprjphys.core.telemetry import reset_default_tracker
-from eprjphys.mcp import project_cache, server
+from eprjphys.mcp import project_cache
 from eprjphys.mcp.compact_views import compact_probe
+from eprjphys.mcp.context import McpRuntimeContext
 from eprjphys.solvers.board_neighborhood import board_neighborhood, compare_geometry
 from eprjphys.solvers.placement_geometry import motions
 from eprjphys.solvers.placement_scene import NeighborhoodIndex
 from eprjphys.solvers.pose_check import check_poses
 from test_pad_probes import BOTTOM, pair, scene
-from test_project_queries import _multiboard, call
+from test_pcb_gates import _multiboard
 
 
 @pytest.fixture(autouse=True)
@@ -24,10 +27,32 @@ def local(tmp_path, monkeypatch):
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
     monkeypatch.setenv("DO_NOT_TRACK", "1")
     reset_default_tracker()
-    server.reset_runtime_stores()
+    project_cache.clear_projects()
     yield
-    server.reset_runtime_stores()
+    project_cache.clear_projects()
     reset_default_tracker()
+
+
+def _call(
+    client: McpSyncTestClient,
+    tool: str,
+    *,
+    resolve_spill: bool = True,
+    **args,
+):
+    res = client.call_tool("eprjphys_" + tool, args)
+    assert not res.is_error, parse_call_tool_dict(res)
+    block = next(b for b in res.content if isinstance(b, TextContent))
+    text = block.text
+    data = parse_call_tool_dict(res)
+    assert json.loads(text) == data
+    if (
+        resolve_spill
+        and data.get("truncated") is True
+        and isinstance(data.get("artifact_uri"), str)
+    ):
+        return client.read_resource_json(data["artifact_uri"]), text
+    return data, text
 
 
 def _check(a, b, moves, pairs=None):
@@ -42,7 +67,6 @@ def _check(a, b, moves, pairs=None):
 def test_absolute_angle_is_measured_in_board_frame_on_both_faces(part):
     board = scene()
     ref = board.components[part].refdes
-    # Component already at 90 degrees with an off-centre land 0.5 mm above its anchor.
     board.components[part] = replace(board.components[part], angle_deg=90)
     board.pads[part] = replace(board.pads[part], y_mm=2.5)
     targets = [
@@ -78,6 +102,9 @@ def test_absolute_pose_rejects_conflicting_units_mixed_offsets_and_incomplete_re
 
 
 def test_absolute_pose_cli_mcp_and_projected_mil_evidence_preserve_order(tmp_path, capsys):
+    client = McpSyncTestClient(
+        runtime=McpRuntimeContext(profile="pcb-probes", max_inline_chars=512)
+    )
     board = _multiboard(tmp_path, "directory")
     args = dict(
         board_path=str(board),
@@ -87,19 +114,23 @@ def test_absolute_pose_cli_mcp_and_projected_mil_evidence_preserve_order(tmp_pat
             dict(refdes="J1", dx_mm=0, dy_mm=1, rotate_deg=45),
         ],
     )
-    raw, _ = call("board_neighborhood", **args, response_detail="full")
-    result, _ = call("board_neighborhood", **args)
-    page, _ = call(
-        "xref_slice",
-        result_ref=result["result_ref"],
-        path="preview.components",
-        columns=["refdes", "component_id", "pose_mil"],
+    raw, _ = _call(client, "board_neighborhood", **args, response_detail="full")
+    spilled, _ = _call(
+        client,
+        "board_neighborhood",
+        resolve_spill=False,
+        **args,
+        response_detail="full",
     )
-    assert page["rows"] == [
-        [row[k] for k in page["columns"]] for row in raw["preview"]["components"]
+    assert spilled["truncated"] is True
+    components = client.read_resource_json(spilled["artifact_uri"] + "/slice/preview/components")[
+        "value"
     ]
-    assert [r[0] for r in page["rows"]] == ["U1", "J1"]
-    assert page["rows"][0][-1] == [900, 300, 270]
+    columns = ["refdes", "component_id", "pose_mil"]
+    rows = [[row[k] for k in columns] for row in components]
+    assert rows == [[row[k] for k in columns] for row in raw["preview"]["components"]]
+    assert [r[0] for r in rows] == ["U1", "J1"]
+    assert rows[0][-1] == [900, 300, 270]
     cli = ["board", "neighborhood", str(board), "--pcb-index", "1"]
     assert (
         main(
@@ -125,7 +156,7 @@ def test_absolute_pose_cli_mcp_and_projected_mil_evidence_preserve_order(tmp_pat
     assert doc["preview"] == raw["preview"]
     assert main([*cli, "--pose-mm", "U1", "22.86", "7.62", "270", "--full"]) == 0
     row = json.loads(capsys.readouterr().out)["preview"]["components"][0]
-    assert row["pose_mil"] == page["rows"][0][-1]
+    assert row["pose_mil"] == rows[0][-1]
 
 
 def test_exact_anchor_can_still_leave_a_pad_or_an_unplanned_endpoint_out_of_place():
@@ -133,7 +164,6 @@ def test_exact_anchor_can_still_leave_a_pad_or_an_unplanned_endpoint_out_of_plac
     a.pads[0] = replace(a.pads[0], x_mm=2.4)
     about = dict(about="C1", rotate_deg=90, dx_mm=0.5, dy_mm=-1)
     moves = [dict(refdes=ref, **about) for ref in ("A1", "C1")]
-    # After rotation around (2, 6) and translation, the first land should be at (6.5, 5.4).
     b.components[0] = replace(b.components[0], x_mm=6.5, y_mm=5, angle_deg=90)
     b.pads[0] = replace(b.pads[0], x_mm=6.5, y_mm=5.4)
     b.components[2] = replace(b.components[2], x_mm=2.5, y_mm=5, angle_deg=-270)
@@ -186,14 +216,15 @@ def test_readback_identifies_side_footprint_and_network_changes_and_incomplete_c
 
 @pytest.mark.parametrize("detail", ["compact", "changes", "full"])
 def test_checked_moves_use_saved_routes_and_do_not_pollute_snapshot_cache(tmp_path, capsys, detail):
+    client = McpSyncTestClient(profile="pcb-probes")
     board = _multiboard(tmp_path, "directory")
     path = board / "PCB" / "next.epcb2"
     snapshot = path.read_bytes().replace(
         b'"x":1000,"y":300,"angle":0', b'"x":900,"y":300,"angle":270'
     )
     path.write_bytes(snapshot)
-    first = call("board_neighborhood", board_path=str(board), pcb_index=1)[0]
-    second = call("board_neighborhood", board_path=str(board), pcb_index=2)[0]
+    first = _call(client, "board_neighborhood", board_path=str(board), pcb_index=1)[0]
+    second = _call(client, "board_neighborhood", board_path=str(board), pcb_index=2)[0]
     common = dict(
         board_ref=first["board_ref"],
         after_board_ref=second["board_ref"],
@@ -202,7 +233,7 @@ def test_checked_moves_use_saved_routes_and_do_not_pollute_snapshot_cache(tmp_pa
     )
     planned = dict(refdes="U1", dx_mm=-2.54, rotate_deg=-90)
     args = dict(**common, moves=[planned])
-    result, text = call("board_neighborhood", **args, response_detail=detail)
+    result, text = _call(client, "board_neighborhood", **args, response_detail=detail)
     assert result["board_name"] == "First" and result["after_board_name"] == "Second"
     assert result["board_changed"] and not result["board_modified_on_disk"]
     assert "preview" not in result and result["pose_check"]["basis"] == "after_minus_requested"
@@ -211,7 +242,8 @@ def test_checked_moves_use_saved_routes_and_do_not_pollute_snapshot_cache(tmp_pa
     assert summary["max_pad_error_mm"] == summary["max_abs_pair_error_mm"] == 0
     assert result["delta"]["distance_mm"] == [-2.54]
     for mode, pose in [("pose_mil", [900, 300, 270]), ("pose_mm", [22.86, 7.62, -90])]:
-        check, _ = call(
+        check, _ = _call(
+            client,
             "board_neighborhood",
             **common,
             moves=[{"refdes": "U1", mode: pose}],
@@ -220,18 +252,17 @@ def test_checked_moves_use_saved_routes_and_do_not_pollute_snapshot_cache(tmp_pa
         assert check == result
     if detail != "full":
         assert len(text.encode()) <= 4096
-        assert result["pose_check"]["rows"][0][0] == "U1"
-        page, _ = call(
-            "xref_slice",
-            result_ref=result["result_ref"],
-            path="pose_check.parts",
-            columns=["refdes", "expected_xy_mm", "after_xy_mm", "dxy_mm"],
-        )
-        assert page["rows"] == [["U1", [22.86, 7.62], [22.86, 7.62], [0, 0]]]
+        assert result["pose_check"]["rows"][0] == ["U1", [0, 0], 0, 0]
+    else:
+        part_row = result["pose_check"]["parts"][0]
+        assert [
+            part_row[k] for k in ("refdes", "expected_xy_mm", "after_xy_mm", "dxy_mm")
+        ] == ["U1", [22.86, 7.62], [22.86, 7.62], [0, 0]]
 
-    expected = call("board_neighborhood", **common, refs=["U1"], response_detail="full")[0]
+    expected = _call(client, "board_neighborhood", **common, refs=["U1"], response_detail="full")[0]
     assert "pose_check" not in expected and "pose_check" not in expected["summary"]
-    changed, _ = call(
+    changed, _ = _call(
+        client,
         "board_neighborhood",
         **common,
         moves=[dict(planned, dx_mm=-2.29, rotate_deg=180)],
@@ -279,8 +310,10 @@ def test_checked_moves_use_saved_routes_and_do_not_pollute_snapshot_cache(tmp_pa
 
 
 def test_edited_trace_only_is_not_evidence_of_requested_motion(tmp_path):
+    client = McpSyncTestClient(profile="pcb-probes")
     project = _multiboard(tmp_path, "directory")
-    report, _ = call(
+    report, _ = _call(
+        client,
         "board_neighborhood",
         board_path=str(project),
         pcb_index=1,
@@ -291,7 +324,8 @@ def test_edited_trace_only_is_not_evidence_of_requested_motion(tmp_path):
     assert report["board_changed"]
     assert report["summary"]["pose_check"]["max_abs_angle_error_deg"] == 180
     assert report["pose_check"]["rows"] == [["J1", [1.0, -0.1], 180.0, 1.004988]]
-    dc, _ = call(
+    dc, _ = _call(
+        client,
         "power_resistance",
         board_path=str(project),
         pcb_index=1,

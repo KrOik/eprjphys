@@ -7,13 +7,17 @@ the HTTP bridge server and standalone packaging scripts.
 
 from __future__ import annotations
 
+import hashlib
+import importlib
 import importlib.metadata
 import os
 import re
 import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+ABI_FINGERPRINT_ENV: str = "EPRJPHYS_ABI_FINGERPRINT"
 BUILD_STAMP_ENV: str = "EPRJPHYS_BUILD_STAMP"
 DIST_SEAL_ENV: str = "EPRJPHYS_DIST_SEAL"
 GIT_COMMIT_ENV: str = "EPRJPHYS_GIT_COMMIT"
@@ -228,7 +232,107 @@ def get_build_info(
     return info
 
 
+def _compute_source_tree_digest(repo_root: Path) -> str:
+    """Compute a fast deterministic mtime+size digest over `src/eprjphys` sources."""
+    pkg_dir = repo_root / "src" / "eprjphys"
+    if not pkg_dir.is_dir():
+        candidate = Path(__file__).resolve().parent.parent
+        pkg_dir = candidate if candidate.is_dir() else pkg_dir
+
+    hasher = hashlib.sha256()
+    if not pkg_dir.is_dir():
+        hasher.update(b"missing-pkg-dir")
+        return hasher.hexdigest()
+
+    entries: list[tuple[str, int, int]] = []
+    for ext in ("*.py", "*.pyd", "*.so"):
+        for file_path in pkg_dir.rglob(ext):
+            if "__pycache__" in file_path.parts:
+                continue
+            try:
+                st = file_path.stat()
+                rel = file_path.relative_to(pkg_dir).as_posix()
+                entries.append((rel, st.st_size, st.st_mtime_ns))
+            except OSError:
+                continue
+
+    entries.sort(key=lambda item: item[0])
+    for rel, size, mtime_ns in entries:
+        hasher.update(f"{rel}:{size}:{mtime_ns}\n".encode())
+    return hasher.hexdigest()
+
+
+def _load_compiled_build_constants() -> dict[str, str] | None:
+    """Load optional `eprjphys.server._compiled_build_info` constants baked into compiled wheels."""
+    try:
+        mod = importlib.import_module("eprjphys.server._compiled_build_info")
+    except ImportError:
+        return None
+
+    wheel_sha = str(getattr(mod, "WHEEL_TREE_SHA256", "") or "").strip()
+    git_commit = str(getattr(mod, "GIT_COMMIT", "") or "").strip()
+    build_ts = str(getattr(mod, "BUILD_TIMESTAMP_UTC", "") or "").strip()
+    if not (wheel_sha or git_commit or build_ts):
+        return None
+    return {
+        "wheel_tree_sha256": wheel_sha,
+        "git_commit": git_commit,
+        "build_timestamp_utc": build_ts,
+    }
+
+
+def get_abi_fingerprint(
+    tool_catalog_hash: str = "",
+    *,
+    repo_root: Path | str | None = None,
+) -> str:
+    """Return deterministic build/ABI fingerprint for zero-skew daemon handshake.
+
+    Precedence:
+    1. Environment override `EPRJPHYS_ABI_FINGERPRINT` (when non-empty), mixed with
+       `tool_catalog_hash` if supplied.
+    2. Baked `eprjphys.server._compiled_build_info` constants in protected `.pyd` wheels.
+    3. Fast deterministic SHA-256 of `version + git_commit + python_abi + source_mtime_digest`
+       (plus `tool_catalog_hash`) in editable/source mode.
+    """
+    env_fp = os.environ.get(ABI_FINGERPRINT_ENV, "").strip()
+    if env_fp:
+        if not tool_catalog_hash:
+            return env_fp
+        digest = hashlib.sha256(f"{env_fp}|catalog:{tool_catalog_hash}".encode()).hexdigest()
+        return f"abi1-{digest[:24]}"
+
+    resolved_root = Path(repo_root).resolve() if repo_root is not None else _default_repo_root()
+    version = _resolve_package_version(resolved_root)
+    python_abi = (
+        f"{sys.implementation.name}-{sys.version_info.major}.{sys.version_info.minor}-"
+        f"{sys.platform}"
+    )
+
+    compiled = _load_compiled_build_constants()
+    hasher = hashlib.sha256()
+    if compiled is not None:
+        hasher.update(b"mode:compiled\n")
+        hasher.update(f"version:{version}\n".encode())
+        hasher.update(f"python_abi:{python_abi}\n".encode())
+        hasher.update(f"wheel_sha:{compiled['wheel_tree_sha256']}\n".encode())
+        hasher.update(f"git_commit:{compiled['git_commit']}\n".encode())
+        hasher.update(f"build_ts:{compiled['build_timestamp_utc']}\n".encode())
+    else:
+        git_commit = get_git_short_hash(resolved_root)
+        tree_digest = _compute_source_tree_digest(resolved_root)
+        hasher.update(b"mode:source\n")
+        hasher.update(f"version:{version}\n".encode())
+        hasher.update(f"git_commit:{git_commit}\n".encode())
+        hasher.update(f"python_abi:{python_abi}\n".encode())
+        hasher.update(f"tree_digest:{tree_digest}\n".encode())
+
+    hasher.update(f"catalog:{tool_catalog_hash.strip()}\n".encode())
+    return f"abi1-{hasher.hexdigest()[:24]}"
+
+
 __all__ = [
+    "ABI_FINGERPRINT_ENV",
     "BUILD_STAMP_ENV",
     "BUILD_STAMP_FALLBACK",
     "DEFAULT_BUILD_STAMP",
@@ -239,6 +343,7 @@ __all__ = [
     "NOGIT_LABEL",
     "compute_build_stamp",
     "detect_git_revision",
+    "get_abi_fingerprint",
     "get_build_info",
     "get_distribution_seal",
     "get_git_short_hash",

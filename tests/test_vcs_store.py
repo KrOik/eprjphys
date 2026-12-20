@@ -578,7 +578,7 @@ def test_svn_lock_conflict_expiry_force_and_stale_base(tmp_path: Path) -> None:
     assert verified_lock is not None
     assert verified_lock["base_sha256"] == c2["source_sha256"]
 
-    # Supplying an outdated base_sha256 (c1) against the updated lock (c2) still raises StaleBaseError.
+    # Supplying an outdated base_sha256 (c1) against updated lock (c2) raises StaleBaseError.
     with pytest.raises(StaleBaseError) as stale_exc:
         repo.verify_lock_for_write(
             "main_board.epro2",

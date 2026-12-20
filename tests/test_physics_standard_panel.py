@@ -12,7 +12,9 @@ const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PW_MODULE);
 const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','utf8');
 (async () => {
-  const browser = await chromium.launch({channel:process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome'});
+  const browser = await chromium.launch({
+    channel: process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome',
+  });
   try {
     const page = await browser.newPage({viewport:{width:1080,height:720}});
     const errors = [];
@@ -24,12 +26,18 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
       const patch = {net,layer,patch_id:'p1',kind:'widen_trace',x_mm:5,y_mm:3,
         current_width_mm:0.2,target_width_mm:0.4,layer_display:'顶层',
         routes_mm:[{original:[2,3,8,3,0.2],points:[[2,3],[8,3]],widths:[0.4]}]};
-      const power = {id:'f',category:'ir_drop',rule_code:'PHY_CURRENT_DENSITY',severity_level:'warn',
-        net,layer,headline:'走线偏窄',x_mm:5,y_mm:3,fix_patch_ids:['p1']};
+      const power = {
+        id:'f',category:'ir_drop',rule_code:'PHY_CURRENT_DENSITY',severity_level:'warn',
+        net,layer,headline:'走线偏窄',x_mm:5,y_mm:3,fix_patch_ids:['p1'],
+      };
       const layout = {id:'l',category:'layout',rule_code:'LAY_POUR_NECK',severity_level:'warn',
         net,layer,headline:'铺铜颈缩',x_mm:8,y_mm:3};
-      const data = {board_token:'test',summary:{net,health_level:'warn',max_drop_mv:8,peak_j_a_per_mm2:68,
-          split_crossings_count:80,layout_findings_count:1,primary_layer:layer},
+      const data = {
+        board_token:'test',
+        summary:{
+          net,health_level:'warn',max_drop_mv:8,peak_j_a_per_mm2:68,
+          split_crossings_count:80,layout_findings_count:1,primary_layer:layer,
+        },
         layers:[layer],heatmaps:[],findings:[power],patches:[patch],layout_audit:{findings:[layout]},
         return_path_violations:[{id:'return1',severity_level:'warn',kind:'antipad_void'}],
         impedance:{violations_count:1,diff_pair_checks:[{passed:false}]}};
@@ -93,9 +101,14 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     assert.match(await page.innerText('#stdComparison'),/需复核/);
     assert.deepEqual(await page.evaluate(()=>probe()),{
       mode:'standard',same:true,width:0.2,unsupported:null,ambiguous:null});
-    assert.deepEqual(await page.evaluate(()=>calls.filter(p=>p.includes('what-if')||p.includes('apply'))),
-      ['/api/v1/what-if']);
-    const [download] = await Promise.all([page.waitForEvent('download'),page.click('#stdExportTrial')]);
+    assert.deepEqual(
+      await page.evaluate(()=>calls.filter(p=>p.includes('what-if')||p.includes('apply'))),
+      ['/api/v1/what-if'],
+    );
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.click('#stdExportTrial'),
+    ]);
     const report = require('node:fs').readFileSync(await download.path(),'utf8');
     assert.match(report,/未修改 PCB/);
     assert.match(report,/6\.000/);

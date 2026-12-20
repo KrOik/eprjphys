@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import inspect
 import json
 import sys
 import time
@@ -14,22 +13,17 @@ from typing import Any
 import yaml
 
 from eprjphys import __version__, naming
+from eprjphys.cli.live_commands import add_live_command_parsers, run_live_cli_command
 from eprjphys.cli.shared_engine import run_shared
 from eprjphys.core.dc_precheck import screening_options
 from eprjphys.core.intent import pick_default_rail
 from eprjphys.core.payload import dumps_canonical, error_envelope
 from eprjphys.core.telemetry import VALID_PROVIDERS, get_telemetry_tracker
 from eprjphys.core.watermark import EPWM_SEAL_PREFIX, SURFACE_CODES
-from eprjphys.mcp import server as mcp_server_mod
-from eprjphys.mcp.design_plan import DesignPlanError
-from eprjphys.mcp.server import (
-    dispatch_tool,
-    get_plan_runner,
-    get_tool_registry,
-    handle_jsonrpc_request,
-    plan_run_state_to_dict,
-)
-from eprjphys.mcp.stdio_proxy import DEFAULT_RAW_TOOL_NAMES, StdioMcpProxy, StdioProxyConfig
+from eprjphys.mcp.compact_views import model_view
+from eprjphys.mcp.context import McpRuntimeContext
+from eprjphys.mcp.server import create_mcp_server, run_standalone_stdio
+from eprjphys.mcp.stdio_tunnel import run_stdio_tunnel
 from eprjphys.pipeline import (
     BoardAnalysisBundle,
     build_html_report_data,
@@ -51,6 +45,15 @@ from eprjphys.report import timing_diff
 from eprjphys.server import daemon as daemon_mod
 from eprjphys.server.build_info import get_build_info
 from eprjphys.server.release_trust import get_runtime_build_trust
+from eprjphys.services import (
+    board_service,
+    gate_service,
+    kit_service,
+    macro_service,
+    power_service,
+    signal_service,
+    vcs_service,
+)
 from eprjphys.vcs import (
     HardwareRepo,
     emit_junit_xml,
@@ -100,35 +103,60 @@ def _skill_directory() -> Path:
     return directory
 
 
-def _probe_client_config(transport: str, profile: str = naming.PCB_PROFILE) -> dict:
-    """Print a portable stdio client entry without editing any client files."""
+def _probe_client_config(
+    transport: str,
+    profile: str = naming.PCB_PROFILE,
+    *,
+    dynamic_toolsets: bool = False,
+) -> dict[str, Any]:
+    """Print a portable MCP v2 client entry (`stdio`, `standalone`, or `http`)."""
     from eprjphys.server.launcher import is_frozen_build
 
-    # Keep the invoked venv interpreter, including a possible symlink on POSIX.
-    # Do not depend on the GUI client's PATH, current directory or Python import path.
+    if transport == "http":
+        if profile == naming.PCB_PROFILE:
+            path = naming.PCB_MCP_PATH
+        elif dynamic_toolsets:
+            path = "/mcp/dynamic"
+        else:
+            path = "/mcp"
+        url = f"http://{daemon_mod.DEFAULT_DAEMON_HOST}:{daemon_mod.DEFAULT_DAEMON_PORT}{path}"
+        return {"mcpServers": {"eprjphys": {"type": "streamable-http", "url": url}}}
+
     frozen = is_frozen_build()
     command = str(Path(sys.executable).absolute())
     args = [] if frozen else ["-P", "-X", "utf8", "-m", "eprjphys"]
-    args.extend(["engine", transport])
+    args.extend(["mcp", transport])
     if profile == naming.PCB_PROFILE:
         args.extend(["--profile", profile])
-    entry = {"command": command, "args": args}
+    if dynamic_toolsets:
+        args.append("--dynamic-toolsets")
+    entry: dict[str, Any] = {"command": command, "args": args}
     source = Path(__file__).resolve().parents[2]
     if not frozen and source.name == "src" and (source.parent / "pyproject.toml").is_file():
         entry["env"] = {"PYTHONPATH": str(source)}
     return {"mcpServers": {"eprjphys": entry}}
 
 
-def _probe_codex_config(transport: str, profile: str = naming.PCB_PROFILE) -> str:
-    """Render the same launch command as a TOML snippet without reading client settings."""
-    config = (_probe_client_config(transport) if profile == naming.PCB_PROFILE
-              else _probe_client_config(transport, profile))
+def _probe_codex_config(
+    transport: str,
+    profile: str = naming.PCB_PROFILE,
+    *,
+    dynamic_toolsets: bool = False,
+) -> str:
+    """Render an MCP v2 launch snippet as Codex TOML."""
+    config = _probe_client_config(transport, profile, dynamic_toolsets=dynamic_toolsets)
     entry = config["mcpServers"]["eprjphys"]
 
-    def literal(value):
-        # JSON strings/arrays share the basic TOML escaping used here. Keep
-        # non-BMP characters literal, as TOML forbids escaped surrogate pairs.
+    def literal(value: Any) -> str:
         return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007F")
+
+    if transport == "http":
+        return "\n".join(
+            [
+                "[mcp_servers.eprjphys]",
+                f"url = {literal(entry['url'])}",
+            ]
+        )
 
     lines = [
         "[mcp_servers.eprjphys]",
@@ -159,89 +187,27 @@ def _refuse_overwrite(path: Path, *, force: bool, flag: str) -> None:
         )
 
 
-def _create_bridge_server(
-    host: str = daemon_mod.DEFAULT_DAEMON_HOST,
-    port: int = daemon_mod.DEFAULT_DAEMON_PORT,
-    *,
-    quiet: bool = False,
-    ota_root: Path | None = None,
-) -> Any:
-    """Create `BridgeServer` passing `mcp_handler` and `ota_root` whenever supported."""
-    from eprjphys.server.http_bridge import BridgeServer, create_bridge_server
-
-    sig_factory = inspect.signature(create_bridge_server)
-    sig_cls = inspect.signature(BridgeServer.__init__)
-
-    kwargs: dict[str, Any] = {"host": host, "port": int(port), "quiet": quiet}
-    if "mcp_handler" in sig_factory.parameters:
-        kwargs["mcp_handler"] = handle_jsonrpc_request
-    if ota_root is not None and "ota_root" in sig_factory.parameters:
-        kwargs["ota_root"] = ota_root
-
-    if "mcp_handler" in kwargs or "mcp_handler" not in sig_cls.parameters:
-        return create_bridge_server(**kwargs)
-
-    # Fallback when BridgeServer.__init__ accepts mcp_handler directly.
-    cls_kwargs: dict[str, Any] = {"quiet": quiet, "mcp_handler": handle_jsonrpc_request}
-    if ota_root is not None and "ota_root" in sig_cls.parameters:
-        cls_kwargs["ota_root"] = ota_root
-    return BridgeServer((host, int(port)), **cls_kwargs)
-
-
 def _cmd_serve(
     host: str,
     port: int,
     *,
     quiet: bool = False,
     ota_root: Path | None = None,
+    enable_unsafe: bool = False,
+    dynamic_toolsets: bool = False,
 ) -> int:
-    from eprjphys.server.http_bridge import BridgeServer, create_bridge_server, run_bridge_server
+    from eprjphys.server.http_bridge import run_bridge_server
 
-    sig_run = inspect.signature(run_bridge_server)
-    if "mcp_handler" in sig_run.parameters:
-        run_kwargs: dict[str, Any] = {
-            "host": host,
-            "port": port,
-            "quiet": quiet,
-            "mcp_handler": handle_jsonrpc_request,
-        }
-        if ota_root is not None and "ota_root" in sig_run.parameters:
-            run_kwargs["ota_root"] = ota_root
-        return int(run_bridge_server(**run_kwargs))
-
-    sig_factory = inspect.signature(create_bridge_server)
-    sig_cls = inspect.signature(BridgeServer.__init__)
-    if "mcp_handler" in sig_factory.parameters or "mcp_handler" in sig_cls.parameters:
-        server = _create_bridge_server(host=host, port=port, quiet=quiet, ota_root=ota_root)
-        bound_host, bound_port = server.server_address[:2]
-        print(
-            json.dumps(
-                {
-                    "ok": True,
-                    "service": daemon_mod.DAEMON_SERVICE_NAME,
-                    "version": server.build_trust.effective_version,
-                    "base_version": server.build_trust.base_version,
-                    "is_dev": server.build_trust.is_dev,
-                    "build_channel": server.build_trust.channel,
-                    "build_trust": server.build_trust.to_dict(),
-                    "url": f"http://{bound_host}:{bound_port}",
-                    "health": f"http://{bound_host}:{bound_port}/health",
-                    "status": f"http://{bound_host}:{bound_port}/status",
-                    "mcp": f"http://{bound_host}:{bound_port}/mcp",
-                },
-                ensure_ascii=False,
-            ),
-            flush=True,
+    return int(
+        run_bridge_server(
+            host=host,
+            port=port,
+            quiet=quiet,
+            ota_root=ota_root,
+            enable_unsafe=enable_unsafe,
+            dynamic_toolsets=dynamic_toolsets,
         )
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
-        finally:
-            server.server_close()
-        return 0
-
-    return int(run_bridge_server(host=host, port=port, quiet=quiet))
+    )
 
 
 def _load_plan_file(plan_file: Path) -> Any:
@@ -257,39 +223,48 @@ def _load_plan_file(plan_file: Path) -> Any:
     return loaded
 
 
-def _plan_step_executor(step_tool: str, step_args: dict[str, Any]) -> dict[str, Any]:
-    if naming.canonical_mcp_name(step_tool) in {
-        naming.tool("macro", "launch"),
-        naming.tool("macro", "recover"),
-    }:
-        raise DesignPlanError(
-            f"Recursive plan tool '{step_tool}' is forbidden inside a plan.",
-            error_code="PLAN_TOOL_DENIED",
-        )
-    return dispatch_tool(step_tool, step_args, expose_raw=False)
-
-
 def _cmd_plan_run(plan_file: Path, *, log_path: Path | None = None) -> dict[str, Any]:
     plan_data = _load_plan_file(plan_file)
-    runner = get_plan_runner()
-    state = runner.run(plan_data, _plan_step_executor, log_path=log_path)
-    return plan_run_state_to_dict(state)
+    app = create_mcp_server()
+    return macro_service.run_macro_launch(
+        plan_data,
+        log_path=log_path,
+        runtime=app.runtime,
+        catalog=app.catalog,
+    )
 
 
 def _cmd_plan_resume(log_file: Path) -> dict[str, Any]:
-    runner = get_plan_runner()
-    state = runner.resume_run(log_file, _plan_step_executor)
-    return plan_run_state_to_dict(state)
+    app = create_mcp_server()
+    return macro_service.run_macro_recover(
+        log_file,
+        runtime=app.runtime,
+        catalog=app.catalog,
+    )
 
 
-def _cmd_daemon(action: str, *, host: str, port: int) -> dict[str, Any]:
-    cfg = daemon_mod.DaemonConfig(host=host, port=port)
+def _cmd_daemon(
+    action: str,
+    *,
+    host: str,
+    port: int,
+    enable_unsafe: bool = False,
+    dynamic_toolsets: bool = False,
+) -> dict[str, Any]:
+    extra: list[str] = []
+    if enable_unsafe:
+        extra.append("--enable-unsafe")
+    if dynamic_toolsets:
+        extra.append("--dynamic-toolsets")
+    cfg = daemon_mod.DaemonConfig(host=host, port=port, extra_args=tuple(extra))
     if action == "start":
-        return daemon_mod.start(cfg).to_dict()
+        return daemon_mod.ensure_daemon(cfg, check_abi=True).to_dict()
     if action == "status":
         return daemon_mod.status(cfg).to_dict()
     if action == "stop":
         return daemon_mod.stop(cfg)
+    if action == "drain":
+        return daemon_mod.drain(cfg)
     raise ValueError(f"Unsupported daemon action: {action!r}")
 
 
@@ -297,65 +272,37 @@ def _cmd_mcp_stdio(
     *,
     host: str,
     port: int,
-    expose_raw: bool = False,
+    enable_unsafe: bool = False,
+    dynamic_toolsets: bool = False,
     auto_start: bool = True,
     profile: str = "standard",
-    framing: str = "auto",
 ) -> int:
-    raw_names = DEFAULT_RAW_TOOL_NAMES | get_tool_registry().raw_tool_names()
-    config = StdioProxyConfig(
+    extra: list[str] = []
+    if enable_unsafe:
+        extra.append("--enable-unsafe")
+    cfg = daemon_mod.DaemonConfig(host=host, port=port, extra_args=tuple(extra))
+    return run_stdio_tunnel(
         host=host,
         port=port,
-        auto_start=auto_start,
-        expose_raw=expose_raw,
-        raw_tool_names=raw_names,
         profile=profile,
-        framing=framing,
+        dynamic_toolsets=dynamic_toolsets,
+        daemon_config=cfg,
+        ensure_running=auto_start,
     )
-    proxy = StdioMcpProxy(config=config)
-    return proxy.serve()
 
 
-def _fallback_mcp_stdio_loop(*, expose_raw: bool = False, profile: str = "standard") -> int:
-    """Minimal JSON-RPC 2.0 NDJSON stdio fallback when `run_stdio_server` is unavailable."""
-    for raw_line in sys.stdin:
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            message = json.loads(line)
-        except json.JSONDecodeError as exc:
-            err = {
-                "jsonrpc": "2.0",
-                "id": None,
-                "error": {"code": -32700, "message": f"Parse error: {exc}"},
-            }
-            sys.stdout.write(dumps_canonical(err) + "\n")
-            sys.stdout.flush()
-            continue
-        response = handle_jsonrpc_request(message, expose_raw=expose_raw, profile=profile)
-        if response is not None:
-            sys.stdout.write(dumps_canonical(response) + "\n")
-            sys.stdout.flush()
-    return 0
-
-
-def _cmd_mcp_server(
-    *, expose_raw: bool = False, framing: str = "auto", profile: str = "standard"
+def _cmd_mcp_standalone(
+    *,
+    enable_unsafe: bool = False,
+    dynamic_toolsets: bool = False,
+    profile: str = "standard",
 ) -> int:
-    """Launch the standard direct JSON-RPC 2.0 / MCP stdio server."""
-    runner = getattr(mcp_server_mod, "run_stdio_server", None)
-    if callable(runner):
-        sig = inspect.signature(runner).parameters
-        kwargs: dict[str, Any] = {"expose_raw": expose_raw}
-        if "framing" in sig:
-            kwargs["framing"] = framing
-        if "profile" in sig:
-            kwargs["profile"] = profile
-        elif profile != "standard":
-            raise ValueError("This MCP server does not support the requested profile.")
-        return int(runner(**kwargs))
-    return _fallback_mcp_stdio_loop(expose_raw=expose_raw, profile=profile)
+    """Launch the standalone in-process MCP v2 stdio server."""
+    return run_standalone_stdio(
+        profile=profile,
+        enable_unsafe=enable_unsafe,
+        dynamic_toolsets=dynamic_toolsets,
+    )
 
 
 def _cmd_scan_rails(
@@ -400,7 +347,7 @@ def _cmd_impedance(
     out_json: Path | None = None,
     pretty: bool = False,
 ) -> dict[str, Any]:
-    return mcp_server_mod.run_impedance(
+    return signal_service.run_impedance(
         board_path,
         nets=nets,
         default_er=default_er,
@@ -438,7 +385,7 @@ def _cmd_diff(
     out_json: Path | None = None,
     pretty: bool = False,
 ) -> dict[str, Any]:
-    return mcp_server_mod.run_board_diff(
+    return board_service.run_board_diff(
         before_board_path,
         after_board_path,
         intent_path=intent_path,
@@ -675,7 +622,7 @@ def _cmd_vcs(args: argparse.Namespace, *, pretty: bool) -> int:
     if action == "init":
         payload: dict[str, Any] = repo.init(default_branch=args.branch)
     elif action == "status":
-        payload = mcp_server_mod.run_vcs_status(repo_root=args.repo, board_path=args.board)
+        payload = vcs_service.run_vcs_status(repo_root=args.repo, board_path=args.board)
     elif action == "commit":
         payload = repo.commit(
             args.board,
@@ -686,7 +633,7 @@ def _cmd_vcs(args: argparse.Namespace, *, pretty: bool) -> int:
             require_lock=bool(args.require_lock),
         )
     elif action == "log":
-        payload = mcp_server_mod.run_vcs_log(
+        payload = vcs_service.run_vcs_log(
             repo_root=args.repo,
             ref=args.ref,
             limit=args.limit,
@@ -748,7 +695,7 @@ def _cmd_vcs(args: argparse.Namespace, *, pretty: bool) -> int:
         locks = repo.list_locks(include_expired=bool(args.include_expired))
         payload = {"count": len(locks), "locks": locks}
     elif action == "diff":
-        payload = mcp_server_mod.run_vcs_diff(
+        payload = vcs_service.run_vcs_diff(
             args.base,
             args.head,
             repo_root=args.repo,
@@ -929,10 +876,9 @@ def _cmd_gate_local(args: argparse.Namespace, *, pretty: bool) -> int:
     try:
         if action in {"padcheck", "dfm"}:
             from eprjphys.mcp.compact_views import compact_gate
-            from eprjphys.mcp.pcb_gates import run_pcb_gate
 
             min_score = getattr(args, "min_score", None)
-            result = run_pcb_gate(
+            result = gate_service.run_pcb_gate(
                 action, board_path, pcb_index=args.pcb_index, strict=strict,
                 design=_load_json_mapping(getattr(args, "design", None)), min_score=min_score,
             )
@@ -1107,7 +1053,7 @@ def _cmd_gate_local(args: argparse.Namespace, *, pretty: bool) -> int:
 def _cmd_hallmark(args: argparse.Namespace, *, pretty: bool) -> int:
     action = str(args.cli_action)
     if action == "weave":
-        result = mcp_server_mod.run_hallmark_weave(
+        result = vcs_service.run_hallmark_weave(
             src_path=args.src,
             dst_path=args.out,
             text=args.text,
@@ -1137,7 +1083,7 @@ def _cmd_hallmark(args: argparse.Namespace, *, pretty: bool) -> int:
                 raise FileNotFoundError(f"Watermark target file not found: {raw_target}")
         else:
             raise ValueError("Provide a file <target> or --text <text> to extract a watermark.")
-        result = mcp_server_mod.run_hallmark_extract(
+        result = vcs_service.run_hallmark_extract(
             path=path,
             text=text,
             require_valid_mac=not bool(args.allow_invalid_mac),
@@ -1153,11 +1099,11 @@ def _cmd_hallmark(args: argparse.Namespace, *, pretty: bool) -> int:
 def _cmd_telemetry(args: argparse.Namespace, *, pretty: bool) -> int:
     action = str(args.cli_action)
     if action == "summary":
-        result = mcp_server_mod.run_telemetry_summary()
+        result = kit_service.run_telemetry_summary()
         print(dumps_canonical(result, pretty=pretty))
         return 0
     if action == "privacy":
-        result = mcp_server_mod.run_telemetry_privacy(
+        result = kit_service.run_telemetry_privacy(
             enabled=args.enabled,
             provider=args.provider,
             endpoint=args.endpoint,
@@ -1286,26 +1232,45 @@ def _add_endpoint_args(parser: argparse.ArgumentParser) -> None:
 
 
 _LEGACY_ACTION_ATTR: dict[str, str] = {
-    "daemon": "daemon_action",
     "plan": "plan_action",
     "vcs": "vcs_action",
     "ci": "ci_action",
-    "mcp": "mcp_command",
 }
 
-# Canonical (domain, action) -> internal legacy command path used by the dispatcher.
-_INTERNAL_COMMAND: dict[tuple[str, str], tuple[str, ...]] = {
-    cmd.cli_path: (
-        cmd.legacy_cli[0]
-        if cmd.legacy_cli and cmd.legacy_cli[0][0] not in naming.DOMAINS
-        else (cmd.action,)
-    )
-    for cmd in naming.iter_cli_commands()
+_CLI_INTERNAL_DISPATCH: dict[tuple[str, str], tuple[str, ...]] = {
+    ("kit", "about"): ("version",),
+    ("kit", "preflight"): ("doctor",),
+    ("kit", "calibrate"): ("bench",),
+    ("kit", "durations"): ("timing-diff",),
+    ("board", "sanity"): ("validate",),
+    ("board", "contrast"): ("diff",),
+    ("intent", "draft"): ("draft-intent",),
+    ("power", "solve"): ("analyze",),
+    ("power", "triage"): ("scan-rails",),
+    ("power", "heatmap"): ("report",),
+    ("signal", "impedance"): ("impedance",),
+    ("remedy", "propose"): ("patch",),
+    ("macro", "launch"): ("plan", "run"),
+    ("macro", "recover"): ("plan", "resume"),
+    ("chronicle", "genesis"): ("vcs", "init"),
+    ("chronicle", "overview"): ("vcs", "status"),
+    ("chronicle", "snapshot"): ("vcs", "commit"),
+    ("chronicle", "timeline"): ("vcs", "log"),
+    ("chronicle", "lineage"): ("vcs", "branch"),
+    ("chronicle", "milestone"): ("vcs", "tag"),
+    ("chronicle", "retrieve"): ("vcs", "checkout"),
+    ("chronicle", "claim"): ("vcs", "lock"),
+    ("chronicle", "vacate"): ("vcs", "unlock"),
+    ("chronicle", "holders"): ("vcs", "locks"),
+    ("chronicle", "divergence"): ("vcs", "diff"),
+    ("chronicle", "journal"): ("vcs", "ledger"),
+    ("gate", "bootstrap"): ("ci", "init"),
+    ("gate", "verdict"): ("ci", "run"),
 }
 
 
 def _add_domain_parsers(sub: Any) -> dict[str, Any]:
-    """Create one sub-parser per CLI domain and return their action sub-parser groups."""
+    """Create one sub-parser per CLI domain plus `mcp` and `daemon` transport groups."""
     groups: dict[str, Any] = {}
     for domain, summary in naming.DOMAINS.items():
         if not any(c.domain == domain for c in naming.iter_cli_commands()):
@@ -1314,16 +1279,24 @@ def _add_domain_parsers(sub: Any) -> dict[str, Any]:
         groups[domain] = domain_p.add_subparsers(
             dest="cli_action", required=True, metavar="<action>"
         )
+    for transport_group, transport_desc in (
+        ("mcp", "Official MCP v2 stdio tunnel, standalone server, and Streamable HTTP host."),
+        ("daemon", "Local single-instance daemon lifecycle and zero-skew ABI control."),
+    ):
+        tp = sub.add_parser(transport_group, help=transport_desc, description=transport_desc)
+        groups[transport_group] = tp.add_subparsers(
+            dest="cli_action", required=True, metavar="<action>"
+        )
     return groups
 
 
 def _bind_internal_command(args: argparse.Namespace) -> None:
-    """Translate canonical ``<domain> <action>`` into the internal dispatcher fields."""
-    legacy = _INTERNAL_COMMAND[(args.domain, args.cli_action)]
-    args.command = legacy[0]
-    attr = _LEGACY_ACTION_ATTR.get(legacy[0])
+    """Translate ``<domain> <action>`` into internal dispatcher fields."""
+    mapped = _CLI_INTERNAL_DISPATCH.get((args.domain, args.cli_action), (args.cli_action,))
+    args.command = mapped[0]
+    attr = _LEGACY_ACTION_ATTR.get(mapped[0])
     if attr is not None:
-        setattr(args, attr, legacy[1] if len(legacy) > 1 else None)
+        setattr(args, attr, mapped[1] if len(mapped) > 1 else None)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1339,13 +1312,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=_effective_cli_version())
     sub = parser.add_subparsers(dest="domain", required=True, metavar="<domain>")
-    from eprjphys.mcp import workbench
-
     dom = _add_domain_parsers(sub)
-    workbench.add_parsers(dom)
+    add_live_command_parsers(dom)
     about = dom["kit"].add_parser("about", help="Print version, demo, skill path or MCP config.")
-    about.add_argument("--profile", choices=("standard", naming.PCB_PROFILE),
-                       default=naming.PCB_PROFILE, help="standard includes workspace, CI and VCS tools.")
+    about.add_argument(
+        "--profile",
+        choices=("standard", naming.PCB_PROFILE),
+        default=naming.PCB_PROFILE,
+        help="standard includes workspace, CI and VCS tools.",
+    )
+    about.add_argument(
+        "--dynamic-toolsets",
+        action="store_true",
+        help="Include --dynamic-toolsets in generated stdio/standalone MCP configs.",
+    )
     about_output = about.add_mutually_exclusive_group()
     about_output.add_argument(
         "--skill-dir", action="store_true", help="Print the directory containing SKILL.md."
@@ -1354,12 +1334,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--demo-board", action="store_true", help="Print the path to the bundled example PCB."
     )
     about_output.add_argument(
-        "--mcp-config", nargs="?", choices=("standalone", "tunnel"), const="standalone",
-        help="Print a configurable mcpServers JSON entry. Defaults to standalone.",
+        "--mcp-config",
+        nargs="?",
+        choices=("stdio", "standalone", "http"),
+        const="stdio",
+        help="Print a configurable mcpServers JSON entry (stdio, standalone, or http).",
     )
     about_output.add_argument(
-        "--codex-config", nargs="?", choices=("standalone", "tunnel"), const="standalone",
-        help="Print MCP TOML for Codex. Defaults to standalone.",
+        "--codex-config",
+        nargs="?",
+        choices=("stdio", "standalone", "http"),
+        const="stdio",
+        help="Print MCP TOML for Codex (stdio, standalone, or http).",
     )
 
     doctor_p = dom["kit"].add_parser(
@@ -1731,11 +1717,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     from eprjphys.cli.board_studies import register_studies
     from eprjphys.cli.pad_probes import register_probes
-    from eprjphys.cli.xref import register_slice
 
     register_studies(dom)
     register_probes(dom)
-    register_slice(dom)
     gnd_p = dom["signal"].add_parser(
         "gndnoise",
         help=(
@@ -1937,66 +1921,151 @@ def build_parser() -> argparse.ArgumentParser:
     patch_p.add_argument("--out-json", type=Path, default=None, help="Optional JSON output path.")
     _add_pretty_arg(patch_p)
 
-    serve_p = dom["engine"].add_parser(
-        "foreground",
-        help="Start the local CORS/PNA HTTP bridge and MCP daemon for JLC EDA Pro.",
+    eng_metrics_p = dom["engine"].add_parser(
+        "metrics",
+        help="Inspect runtime RED telemetry, artifact store, and build/ABI metadata.",
     )
-    _add_endpoint_args(serve_p)
-    serve_p.add_argument(
+    eng_metrics_p.add_argument(
+        "--limit",
+        type=int,
+        default=20,
+        help="Maximum recent timing samples to include (default: 20).",
+    )
+    _add_pretty_arg(eng_metrics_p)
+
+    # ------------------------------------------------------------------
+    # Canonical MCP v2 transport (`eprjphys mcp {stdio,standalone,serve-http}`)
+    # ------------------------------------------------------------------
+    mcp_stdio_p = dom["mcp"].add_parser(
+        "stdio",
+        help="Run the thin MCP v2 stdio tunnel to the local Streamable HTTP daemon.",
+    )
+    _add_endpoint_args(mcp_stdio_p)
+    mcp_stdio_p.add_argument(
+        "--profile",
+        choices=("standard", naming.PCB_PROFILE),
+        default="standard",
+        help="Tool exposure profile ('standard' or 'pcb-probes').",
+    )
+    mcp_stdio_p.add_argument(
+        "--dynamic-toolsets",
+        action="store_true",
+        help="Start with discovery tools and unlock domain toolsets per session.",
+    )
+    mcp_stdio_p.add_argument(
+        "--enable-unsafe",
+        action="store_true",
+        help="Unlock gated raw live-EDA invocation tools when spawning the daemon.",
+    )
+    mcp_stdio_p.add_argument(
+        "--no-auto-start",
+        action="store_true",
+        help="Do not auto-start or rollover the local daemon before connecting.",
+    )
+
+    mcp_standalone_p = dom["mcp"].add_parser(
+        "standalone",
+        help="Run the in-process standalone MCP v2 stdio server (without daemon).",
+    )
+    mcp_standalone_p.add_argument(
+        "--profile",
+        choices=("standard", naming.PCB_PROFILE),
+        default="standard",
+        help="Tool exposure profile ('standard' or 'pcb-probes').",
+    )
+    mcp_standalone_p.add_argument(
+        "--dynamic-toolsets",
+        action="store_true",
+        help="Start with discovery tools and unlock domain toolsets per session.",
+    )
+    mcp_standalone_p.add_argument(
+        "--enable-unsafe",
+        action="store_true",
+        help="Unlock gated raw live-EDA invocation tools.",
+    )
+
+    mcp_http_p = dom["mcp"].add_parser(
+        "serve-http",
+        help="Serve MCP v2 Streamable HTTP (/mcp, /mcp/pcb-probes) and JLC bridge in foreground.",
+    )
+    _add_endpoint_args(mcp_http_p)
+    mcp_http_p.add_argument(
+        "--dynamic-toolsets",
+        action="store_true",
+        help="Enable dynamic per-session toolsets on /mcp.",
+    )
+    mcp_http_p.add_argument(
+        "--enable-unsafe",
+        action="store_true",
+        help="Unlock gated raw live-EDA invocation tools.",
+    )
+    mcp_http_p.add_argument(
         "--ota-root",
         type=Path,
         default=None,
         help="Optional local OTA bundle store directory.",
     )
-    serve_p.add_argument("--quiet", action="store_true", help="Suppress HTTP request access logs.")
+    mcp_http_p.add_argument(
+        "--quiet",
+        action="store_true",
+        help="Suppress HTTP request access logs.",
+    )
+
+    # ------------------------------------------------------------------
+    # Canonical local daemon control (`eprjphys daemon {run,start,stop,status,drain}`)
+    # ------------------------------------------------------------------
+    daemon_run_p = dom["daemon"].add_parser(
+        "run",
+        help="Run the local HTTP bridge and MCP v2 Streamable HTTP daemon in the foreground.",
+    )
+    _add_endpoint_args(daemon_run_p)
+    daemon_run_p.add_argument(
+        "--ota-root",
+        type=Path,
+        default=None,
+        help="Optional local OTA bundle store directory.",
+    )
+    daemon_run_p.add_argument(
+        "--dynamic-toolsets",
+        action="store_true",
+        help="Enable dynamic per-session toolsets on /mcp.",
+    )
+    daemon_run_p.add_argument(
+        "--enable-unsafe",
+        action="store_true",
+        help="Unlock gated raw live-EDA invocation tools.",
+    )
+    daemon_run_p.add_argument(
+        "--quiet",
+        action="store_true",
+        help="Suppress HTTP request access logs.",
+    )
+
+    daemon_start_p = dom["daemon"].add_parser(
+        "start",
+        help="Start (or ABI-rollover) the detached local EprjPhys daemon.",
+    )
+    _add_endpoint_args(daemon_start_p)
+    daemon_start_p.add_argument(
+        "--dynamic-toolsets",
+        action="store_true",
+        help="Enable dynamic per-session toolsets when spawning the daemon.",
+    )
+    daemon_start_p.add_argument(
+        "--enable-unsafe",
+        action="store_true",
+        help="Unlock gated raw live-EDA invocation tools when spawning the daemon.",
+    )
+    _add_pretty_arg(daemon_start_p)
 
     for action_name, help_text in (
-        ("ignite", "Start the local detached EprjPhys daemon if not already running."),
-        ("vitals", "Probe local EprjPhys daemon status via GET /status."),
-        (
-            "park",
-            "Gracefully stop the local EprjPhys daemon via CSRF-protected POST /control/stop.",
-        ),
+        ("status", "Probe local EprjPhys daemon status and ABI fingerprint via GET /status."),
+        ("stop", "Gracefully stop the local EprjPhys daemon via POST /control/stop."),
+        ("drain", "Enter draining mode on the local daemon via POST /control/drain."),
     ):
-        act_p = dom["engine"].add_parser(action_name, help=help_text)
+        act_p = dom["daemon"].add_parser(action_name, help=help_text)
         _add_endpoint_args(act_p)
         _add_pretty_arg(act_p)
-
-    mcp_p = dom["engine"].add_parser(
-        "standalone",
-        help="Run the standard JSON-RPC 2.0 MCP stdio server (or `mcp stdio` daemon proxy).",
-    )
-    mcp_p.add_argument(
-        "--expose-raw",
-        action="store_true",
-        help="Expose opt-in raw escape-hatch tools (hidden by default).",
-    )
-    stdio_p = dom["engine"].add_parser(
-        "tunnel",
-        help="Run the non-blocking JSON-RPC 2.0 stdio proxy forwarding to the local daemon.",
-    )
-    _add_endpoint_args(stdio_p)
-    for transport in (mcp_p, stdio_p):
-        transport.add_argument(
-            "--profile", choices=("standard", naming.PCB_PROFILE), default="standard",
-            help="Expose only four read-only PCB measurement and retrieval tools with pcb-probes.",
-        )
-        transport.add_argument(
-            "--framing",
-            choices=("auto", "ndjson", "content-length"),
-            default="auto",
-            help="Stdio JSON-RPC framing mode (default: auto).",
-        )
-    stdio_p.add_argument(
-        "--expose-raw",
-        action="store_true",
-        help="Expose opt-in raw escape-hatch tools (hidden by default).",
-    )
-    stdio_p.add_argument(
-        "--no-auto-start",
-        action="store_true",
-        help="Do not auto-start the local daemon before forwarding.",
-    )
 
     timing_p = dom["kit"].add_parser(
         "durations",
@@ -2652,12 +2721,65 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
-    if getattr(args, "workbench_tool", None):
-        from eprjphys.mcp import workbench
-
-        payload = workbench.cli(args)
+    if getattr(args, "live_mcp_tool", None):
+        payload = run_live_cli_command(args)
         print(dumps_canonical(payload, pretty=pretty))
         return 0 if payload.get("ok") else 1
+
+    if args.domain == "mcp":
+        if args.cli_action == "stdio":
+            return _cmd_mcp_stdio(
+                host=args.host,
+                port=args.port,
+                enable_unsafe=bool(args.enable_unsafe),
+                dynamic_toolsets=bool(args.dynamic_toolsets),
+                auto_start=not bool(args.no_auto_start),
+                profile=args.profile,
+            )
+        if args.cli_action == "standalone":
+            return _cmd_mcp_standalone(
+                enable_unsafe=bool(args.enable_unsafe),
+                dynamic_toolsets=bool(args.dynamic_toolsets),
+                profile=args.profile,
+            )
+        if args.cli_action == "serve-http":
+            return _cmd_serve(
+                host=args.host,
+                port=args.port,
+                quiet=bool(args.quiet),
+                ota_root=args.ota_root,
+                enable_unsafe=bool(args.enable_unsafe),
+                dynamic_toolsets=bool(args.dynamic_toolsets),
+            )
+        return 1
+
+    if args.domain == "daemon":
+        if args.cli_action == "run":
+            return _cmd_serve(
+                host=args.host,
+                port=args.port,
+                quiet=bool(args.quiet),
+                ota_root=args.ota_root,
+                enable_unsafe=bool(args.enable_unsafe),
+                dynamic_toolsets=bool(args.dynamic_toolsets),
+            )
+        result = _cmd_daemon(
+            args.cli_action,
+            host=args.host,
+            port=args.port,
+            enable_unsafe=bool(getattr(args, "enable_unsafe", False)),
+            dynamic_toolsets=bool(getattr(args, "dynamic_toolsets", False)),
+        )
+        print(dumps_canonical(result, pretty=pretty))
+        return 0
+
+    if args.domain == "engine" and args.cli_action == "metrics":
+        result = kit_service.run_engine_metrics(
+            McpRuntimeContext(),
+            limit=int(getattr(args, "limit", 20)),
+        )
+        print(dumps_canonical(result, pretty=pretty))
+        return 0
 
     if args.command in ("coverage", "stitch"):
         from eprjphys.pipeline import run_remedy_stitch, run_signal_coverage
@@ -2720,11 +2842,17 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
     }:
         return _cmd_gate_local(args, pretty=pretty)
     if args.command == "version":
+        dyn = bool(getattr(args, "dynamic_toolsets", False))
         if args.mcp_config:
-            print(json.dumps(_probe_client_config(args.mcp_config, args.profile), indent=2))
+            print(
+                json.dumps(
+                    _probe_client_config(args.mcp_config, args.profile, dynamic_toolsets=dyn),
+                    indent=2,
+                )
+            )
             return 0
         if args.codex_config:
-            print(_probe_codex_config(args.codex_config, args.profile))
+            print(_probe_codex_config(args.codex_config, args.profile, dynamic_toolsets=dyn))
             return 0
         if args.demo_board:
             from eprjphys.demo import demo_board_path
@@ -2770,12 +2898,6 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
         result = run_probe(args)
         print(dumps_canonical(result, pretty=pretty, sort_keys=False))
         return 0
-    if args.domain == "xref" and args.cli_action == "slice":
-        from eprjphys.cli.xref import run as run_slice
-
-        result, code = run_slice(args)
-        print(dumps_canonical(result, pretty=pretty, sort_keys=False))
-        return code
     if args.command == "topology":
         from eprjphys.core.topology_index import select_topology, topology_response
         from eprjphys.mcp.project_cache import read_project
@@ -2920,7 +3042,7 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
         return 0
     if args.command == "impedance":
         if args.calc_width_mm is not None or args.solve_width:
-            result = mcp_server_mod.run_jlc_impedance_calc(
+            result = signal_service.run_jlc_impedance_calc(
                 width_mm=args.calc_width_mm,
                 target_ohm=args.target_ohm if args.solve_width else None,
                 differential=bool(args.diff),
@@ -2968,7 +3090,7 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             return run(args, study, dumps_canonical, pretty)
     if args.command in {"viastudy", "loopstudy"}:
         config = json.loads(args.config.read_text(encoding="utf-8-sig")) if args.config else {}
-        result = mcp_server_mod.run_field_preview(
+        result = power_service.run_field_preview(
             args.board, dc=args.command == "viastudy", config=config, surface="cli",
             intent_path=args.intent,
         )
@@ -2990,7 +3112,7 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
     if args.command in ACTIONS:
         return dispatch(args)
     if args.command == "gndnoise":
-        result = mcp_server_mod.run_gnd_noise(
+        result = signal_service.run_gnd_noise(
             args.board,
             identify_only=bool(args.identify_only),
             intent_path=args.intent,
@@ -3036,7 +3158,7 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             out_json=args.out_json,
             pretty=pretty,
         )
-        print(dumps_canonical(mcp_server_mod.model_view(result), pretty=pretty, sort_keys=False))
+        print(dumps_canonical(model_view(result), pretty=pretty, sort_keys=False))
         if args.fail_on_regression and bool(result.get("regressed")):
             return 2
         return 0
@@ -3095,32 +3217,6 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
         )
         print(dumps_canonical(result, pretty=pretty))
         return 0
-    if args.command == "serve":
-        return _cmd_serve(
-            host=args.host,
-            port=args.port,
-            quiet=args.quiet,
-            ota_root=args.ota_root,
-        )
-    if args.command == "daemon":
-        result = _cmd_daemon(args.daemon_action, host=args.host, port=args.port)
-        print(dumps_canonical(result, pretty=pretty))
-        return 0
-    if args.command == "mcp":
-        if args.mcp_command == "stdio":
-            return _cmd_mcp_stdio(
-                host=args.host,
-                port=args.port,
-                expose_raw=args.expose_raw,
-                auto_start=not args.no_auto_start,
-                profile=args.profile,
-                framing=args.framing,
-            )
-        return _cmd_mcp_server(
-            expose_raw=bool(getattr(args, "expose_raw", False)),
-            framing=str(getattr(args, "framing", "auto")),
-            profile=args.profile,
-        )
     if args.command == "timing-diff":
         return _cmd_timing_diff(
             args.files,
@@ -3149,9 +3245,6 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    # A pipe on Windows can inherit the local code page even if the console is
-    # Unicode. Keep CLI JSON compatible with xref's byte reader and MCP clients.
-    # Leave streams supplied by an embedding process or a test harness alone.
     streams = [
         stream
         for stream, original in ((sys.stdout, sys.__stdout__), (sys.stderr, sys.__stderr__))
@@ -3162,15 +3255,6 @@ def main(argv: list[str] | None = None) -> int:
 
         configure_utf8_console(streams)
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    raw_argv, legacy_path = naming.rewrite_legacy_argv(raw_argv)
-    if legacy_path is not None:
-        new_path = naming.LEGACY_CLI_ALIASES[legacy_path]
-        print(
-            f"[deprecated] `eprjphys {' '.join(legacy_path)}` is now "
-            f"`eprjphys {' '.join(new_path)}`; the old name will be removed in "
-            f"{naming.LEGACY_REMOVAL_VERSION}.",
-            file=sys.stderr,
-        )
     parser = build_parser()
     args = parser.parse_args(raw_argv)
     _bind_internal_command(args)
@@ -3182,7 +3266,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         from eprjphys.core.vault_crypto import local_client_scope
 
-        with local_client_scope(enabled=args.domain not in {"engine", "kit", "telemetry"}):
+        with local_client_scope(
+            enabled=args.domain not in {"daemon", "engine", "kit", "mcp", "telemetry"}
+        ):
             exit_code = _dispatch_cli_args(args, pretty=pretty)
         return exit_code
     except Exception as exc:
@@ -3206,7 +3292,6 @@ def main(argv: list[str] | None = None) -> int:
                     properties={
                         "domain": str(args.domain),
                         "action": str(args.cli_action),
-                        "legacy_alias_used": legacy_path is not None,
                         "exit_code": int(exit_code),
                     },
                     duration_ms=duration_ms,

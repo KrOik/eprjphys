@@ -57,22 +57,29 @@ def test_series_resistance_parsing_and_missing_value_fallback():
 
     # Robust parsing from value & attributes (including IEC notation, omega, descriptions)
     def mk(ref, value="", attrs=None):
-        return Component(ref, ref, "TopLayer", 0.0, 0.0, footprint="R0402", value=value, attributes=attrs or {})
+        return Component(
+            ref, ref, "TopLayer", 0.0, 0.0, footprint="R0402", value=value, attributes=attrs or {}
+        )
 
     assert parse_series_resistance_ohm(mk("R19", "22R")) == (22.0, False)
     assert parse_series_resistance_ohm(mk("R19", "22Ω")) == (22.0, False)
     assert parse_series_resistance_ohm(mk("R19", "RES 33R 1% 0402")) == (33.0, False)
     assert parse_series_resistance_ohm(mk("R19", "4K7")) == (4700.0, False)
     assert parse_series_resistance_ohm(mk("R19", "0R")) == (0.0, False)
-    assert parse_series_resistance_ohm(mk("R19", "0402")) == (22.0, True)  # package code not mistaken for 402 ohm
-    assert parse_series_resistance_ohm(mk("R19", "", {"Description": "Thick Film 27Ω 1% 0402"})) == (27.0, False)
+    assert parse_series_resistance_ohm(mk("R19", "0402")) == (
+        22.0,
+        True,
+    )  # package code not mistaken for 402 ohm
+    assert parse_series_resistance_ohm(
+        mk("R19", "", {"Description": "Thick Film 27Ω 1% 0402"})
+    ) == (27.0, False)
     assert parse_series_resistance_ohm(mk("R19", "", {"Resistance": "51"})) == (51.0, False)
     # Missing value falls back cleanly with assumed=True and respects overrides
     assert parse_series_resistance_ohm(mk("R19", ""), default_ohm=33.0) == (33.0, True)
     assert parse_series_resistance_ohm(mk("R19", ""), overrides={"R19": 15.0}) == (15.0, False)
 
     # End-to-end: insert a blank-value series resistor R19 inline at the H5 endpoint of USB_D+_PA12
-    # (matching DAPLINK's USB_P -> R19 -> USB_P_INT topology) and verify channel + netlist succeed with warning.
+    # (matching DAPLINK's USB_P -> R19 -> USB_P_INT topology) and verify channel + netlist succeed.
     from eprjphys.core.ir import NetInfo, Pad, TraceSegment
 
     board = load_board(DEMO)
@@ -89,10 +96,12 @@ def test_series_resistance_parsing_and_missing_value_fallback():
             new_pads.append(replace(p, net=series_net, x_mm=far_pt[0], y_mm=far_pt[1]))
         else:
             new_pads.append(p)
-    new_pads.extend([
-        Pad("R19", "1", "USB_D+_PA12", end_layer, end_pt[0], end_pt[1], 0.6, 0.6),
-        Pad("R19", "2", series_net, end_layer, end_pt[0], end_pt[1], 0.6, 0.6),
-    ])
+    new_pads.extend(
+        [
+            Pad("R19", "1", "USB_D+_PA12", end_layer, end_pt[0], end_pt[1], 0.6, 0.6),
+            Pad("R19", "2", series_net, end_layer, end_pt[0], end_pt[1], 0.6, 0.6),
+        ]
+    )
     new_traces = [
         *board.traces,
         TraceSegment(

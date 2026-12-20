@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 
 import pytest
 
+from conftest import McpSyncTestClient
 from eprjphys.adapters import load_board
 from eprjphys.cli.main import main
 from eprjphys.core.intent import load_power_intent
@@ -21,7 +22,7 @@ from eprjphys.core.telemetry import (
     reset_default_tracker,
 )
 from eprjphys.core.watermark import verify_structured_dict
-from eprjphys.mcp.server import dispatch_tool
+from eprjphys.mcp.context import McpRuntimeContext
 from eprjphys.pipeline import run_layout_audit
 from eprjphys.server.http_bridge import CachedBoardEntry, _layout_input_hash, create_bridge_server
 from eprjphys.vcs import ci_runner
@@ -31,6 +32,9 @@ DEMO = Path(__file__).resolve().parents[1] / "src/eprjphys/demo/eprjphys_demo.ep
 EXPECTED = {
     "LAY_DECOUPLING_LENGTH": 4,
     "LAY_POUR_NECK": 5,
+    "LAY_CRYSTAL_NEXT_LAYER_VOID": 2,
+    "LAY_CRYSTAL_THIN_POUR": 2,
+    "LAY_CRYSTAL_VIA": 1,
     "EXTERNAL_HEADER_UNPROTECTED_POWER": 5,
     "EXTERNAL_PORT_MISSING_ESD_PROTECTION": 3,
 }
@@ -39,6 +43,7 @@ EXPECTED = {
 @pytest.fixture(autouse=True)
 def _local_only(monkeypatch, tmp_path):
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
+    monkeypatch.setenv("EPRJPHYS_LOCAL_VAULT_KEY_PATH", str(tmp_path / "client.key"))
     monkeypatch.setenv("DO_NOT_TRACK", "1")
     for key in ("PROVIDER", "ENDPOINT", "KEY"):
         monkeypatch.delenv("EPRJPHYS_TELEMETRY_" + key, raising=False)
@@ -85,20 +90,27 @@ def test_demo_readiness_cli_and_mcp_power_share_the_same_answer(tmp_path):
     assert u1["36"]["capacitor_power_pin"] == "2"
     assert u1["36"]["capacitor_ground_pin"] == "1"
     assert u1["36"]["return_mm"] > 34 and u1["36"]["layer_changes"] >= 2
+    client = McpSyncTestClient()
     for tool in ("eprjphys_board_readiness", "eprjphys_power_solve"):
-        result = dispatch_tool(tool, {"board_path": str(DEMO), "response_detail": "full"})
+        result = client.call_dict(tool, {"board_path": str(DEMO), "response_detail": "full"})
         assert result["ok"], result
         _sealed(result)
         assert result["layout_audit"]["counts"] == EXPECTED
         assert result["layout_audit"]["decoupling_loops"] == audit["decoupling_loops"]
-    preview = dispatch_tool(
-        "eprjphys_board_readiness", {"board_path": str(DEMO)}, compact_threshold_bytes=100
+    small_client = McpSyncTestClient(runtime=McpRuntimeContext(max_inline_chars=512))
+    preview = small_client.call_dict(
+        "eprjphys_board_readiness",
+        {"board_path": str(DEMO)},
+        resolve_spill=False,
     )
-    assert preview["truncated"] and preview["layout_audit"]["counts"] == EXPECTED
-    assert preview["ready"] == cli["ready"]
-    loops = dispatch_tool(
-        "eprjphys_xref_slice",
-        dict(result_ref=preview["result_ref"], path="layout_audit.decoupling_loops"),
+    assert preview["truncated"] is True and preview["artifact_uri"].startswith(
+        "eprjphys://artifacts/"
+    )
+    full_preview = small_client.read_resource_json(preview["artifact_uri"])
+    assert full_preview["layout_audit"]["counts"] == EXPECTED
+    assert full_preview["ready"] == cli["ready"]
+    loops = small_client.read_resource_json(
+        preview["artifact_uri"] + "/slice/layout_audit/decoupling_loops"
     )
     assert loops["value"] == audit["decoupling_loops"]
     assert hashlib.sha256(DEMO.read_bytes()).digest() == before
@@ -147,8 +159,10 @@ def test_audit_and_probes_share_exact_physical_endpoints_in_both_directions():
             lengths.append(loop[length])
     assert len(pairs) == 10
 
+    client = McpSyncTestClient()
+
     def routes(ports):
-        reading = dispatch_tool(
+        reading = client.call_dict(
             "eprjphys_board_neighborhood",
             dict(board_path=str(DEMO), pairs=ports, include_routes=True, response_detail="full"),
         )
@@ -260,15 +274,18 @@ def test_layout_gate_respects_waivers_and_incomplete_inputs(monkeypatch, tmp_pat
     assert rows[0]["properties"]["limit"] == 1
     manifest = tmp_path / "eprjphys.yaml"
     manifest.write_text(json.dumps(cfg.to_dict()), encoding="utf-8")
-    compact = dispatch_tool(
+    small_client = McpSyncTestClient(runtime=McpRuntimeContext(max_inline_chars=512))
+    compact = small_client.call_dict(
         "eprjphys_gate_verdict",
         {"board_path": str(DEMO), "manifest_path": str(manifest)},
-        compact_threshold_bytes=100,
+        resolve_spill=False,
     )
-    assert compact["truncated"] and not compact["passed"]
-    assert compact["metrics"]["layout_gate_failed"]
-    assert compact["metrics"]["layout_unwaived_count"] == 1
-    assert compact["metrics"]["layout_limit"] == 0
+    assert compact["truncated"] is True
+    resolved_verdict = small_client.read_resource_json(compact["artifact_uri"])
+    assert not resolved_verdict["passed"]
+    assert resolved_verdict["metrics"]["layout_gate_failed"]
+    assert resolved_verdict["metrics"]["layout_unwaived_count"] == 1
+    assert resolved_verdict["metrics"]["layout_limit"] == 0
     cfg.waivers.append(WaiverEntry("LAY_DECOUPLING_MISSING", "refdes:U1", "Reviewed", "test"))
     waived = ci_runner.run_ci_pipeline(DEMO, manifest=cfg)
     assert waived["exit_code"] == 0 and waived["metrics"]["layout_unwaived_count"] == 0

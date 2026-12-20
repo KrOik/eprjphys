@@ -49,9 +49,7 @@ from eprjphys.vcs.store import HardwareRepo
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MINI_EPRO2 = REPO_ROOT / "tests" / "fixtures" / "public" / "mini_2layer.epro2"
 IFRAME_HTML = REPO_ROOT / "jlc-extension" / "iframe" / "index.html"
-PHYSICS_ANALYSIS_JS = (
-    REPO_ROOT / "jlc-extension" / "iframe" / "src" / "js" / "physics_analysis.js"
-)
+PHYSICS_ANALYSIS_JS = REPO_ROOT / "jlc-extension" / "iframe" / "src" / "js" / "physics_analysis.js"
 
 
 @contextmanager
@@ -355,9 +353,7 @@ def test_analysis_cache_key_isolates_performance_mode() -> None:
     )
     key_normal = _build_analysis_cache_key(**common, performance_mode=False)
     key_perf = _build_analysis_cache_key(**common, performance_mode=True)
-    key_fast_p1 = _build_analysis_cache_key(
-        **common, performance_mode=True, skip_board_audits=True
-    )
+    key_fast_p1 = _build_analysis_cache_key(**common, performance_mode=True, skip_board_audits=True)
     assert key_normal != key_perf
     assert key_fast_p1 != key_perf
     assert key_fast_p1 != key_normal
@@ -433,9 +429,7 @@ def test_http_bridge_skip_board_audits_and_layout_audit_cache(
     )
 
     with _running_bridge(cache_dir=tmp_path / "cache") as base_url:
-        status, inspected = _post_bytes(
-            f"{base_url}/api/v1/inspect", raw_bytes, "demo_board.epro2"
-        )
+        status, inspected = _post_bytes(f"{base_url}/api/v1/inspect", raw_bytes, "demo_board.epro2")
         assert status == 200
         token = inspected["board_token"]
         analyzable_rails = [r["net"] for r in inspected["rails"] if r.get("analyzable")]
@@ -547,9 +541,7 @@ def test_http_bridge_inspect_and_performance_mode_flow(tmp_path: Path) -> None:
 
     with _running_bridge(cache_dir=tmp_path / "cache") as base_url:
         # 1. /api/v1/inspect exposes large_project and host_perf_profile
-        status, inspected = _post_bytes(
-            f"{base_url}/api/v1/inspect", raw_bytes, "demo_board.epro2"
-        )
+        status, inspected = _post_bytes(f"{base_url}/api/v1/inspect", raw_bytes, "demo_board.epro2")
         assert status == 200
         assert inspected["ok"] is True
         token = inspected["board_token"]
@@ -655,9 +647,7 @@ def test_http_bridge_defers_vcs_baseline_for_large_project_and_commits_lazily(
     monkeypatch.setattr(http_bridge_mod, "assess_large_project", _force_large_assess)
 
     with _running_bridge(cache_dir=tmp_path / "cache") as base_url:
-        status, inspected = _post_bytes(
-            f"{base_url}/api/v1/inspect", raw_bytes, "large_sim.epro2"
-        )
+        status, inspected = _post_bytes(f"{base_url}/api/v1/inspect", raw_bytes, "large_sim.epro2")
         assert status == 200
         assert inspected["ok"] is True
         assert inspected["board_summary"]["large_project"]["is_large"] is True
@@ -709,7 +699,7 @@ def test_assembled_iframe_contains_large_project_perf_modal_and_hooks() -> None:
         f"found {len(confirm_calls)}"
     )
 
-    # Settings toggle (default off) + concise description + high-resource warning confirmation + no 95% badge
+    # Settings toggle (default off) + concise description + high-resource warning + no 95% badge
     assert 'id="cfgPerfModeEnabled"' in html
     assert 'id="cfgPerfModeEnabled" type="checkbox" checked' not in html
     assert "<span>开启性能模式</span>" in html

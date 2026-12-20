@@ -91,7 +91,9 @@ def _make_board(traces: list[TraceSegment], nets: list[str]) -> BoardGeometry:
     )
 
 
-def _net_len(board: BoardGeometry, net: str, bbox: tuple[float, float, float, float] | None = None) -> float:
+def _net_len(
+    board: BoardGeometry, net: str, bbox: tuple[float, float, float, float] | None = None
+) -> float:
     total = 0.0
     for tr in board.traces:
         if tr.net != net:
@@ -99,7 +101,9 @@ def _net_len(board: BoardGeometry, net: str, bbox: tuple[float, float, float, fl
         if bbox is not None:
             mx = 0.5 * (tr.start_mm[0] + tr.end_mm[0])
             my = 0.5 * (tr.start_mm[1] + tr.end_mm[1])
-            if not (bbox[0] - 1e-3 <= mx <= bbox[2] + 1e-3 and bbox[1] - 1e-3 <= my <= bbox[3] + 1e-3):
+            if not (
+                bbox[0] - 1e-3 <= mx <= bbox[2] + 1e-3 and bbox[1] - 1e-3 <= my <= bbox[3] + 1e-3
+            ):
                 continue
         total += math.hypot(tr.end_mm[0] - tr.start_mm[0], tr.end_mm[1] - tr.start_mm[1])
     return total
@@ -133,12 +137,16 @@ def test_compile_controlled_dsn_locks_copper_excludes_esd_and_gnd_and_splits_anc
                 "lines_mm": [[10.0, 10.0, 20.0, 10.0], [20.0, 10.0, 25.0, 12.0]],
             }
         ],
-        locked_vias=[
-            {"net": "USB_DP", "x_mm": 20.0, "y_mm": 10.0, "drill_mm": 0.3, "pad_mm": 0.6}
-        ],
+        locked_vias=[{"net": "USB_DP", "x_mm": 20.0, "y_mm": 10.0, "drill_mm": 0.3, "pad_mm": 0.6}],
         exclude_nets=("USB_DP", "USB_DM"),
         virtual_anchors=[
-            {"node_id": "junc_swd", "x_mm": 20.0, "y_mm": 15.0, "layer": "TopLayer", "kind": "junction"}
+            {
+                "node_id": "junc_swd",
+                "x_mm": 20.0,
+                "y_mm": 15.0,
+                "layer": "TopLayer",
+                "kind": "junction",
+            }
         ],
         split_spans=[
             {
@@ -183,7 +191,8 @@ def test_compile_controlled_dsn_locks_copper_excludes_esd_and_gnd_and_splits_anc
     pcb = parsed[0]
     assert pcb[0] == "pcb"
 
-    # 1. Verify (network ...) stripped USB_DP, USB_DM, GND, and parent SWDIO, kept UART_TX, and added sub-nets + classes.
+    # 1. Verify (network ...) stripped USB_DP, USB_DM, GND, and parent SWDIO,
+    #    kept UART_TX, and added sub-nets + classes.
     network = next(n for n in pcb[1:] if isinstance(n, list) and n[0] == "network")
     net_names = [n[1] for n in network[1:] if isinstance(n, list) and n[0] == "net"]
     assert "USB_DP" not in net_names
@@ -195,14 +204,16 @@ def test_compile_controlled_dsn_locks_copper_excludes_esd_and_gnd_and_splits_anc
     assert "SWDIO__branch_1" in net_names
     assert "SWDIO__branch_2" in net_names
 
-    # Verify per-span netclass rules were emitted in DSN units (um * 10: 0.18 mm = 1800, 0.2 mm = 2000).
+    # Verify per-span netclass rules were emitted in DSN units (0.18 mm = 1800, 0.2 mm = 2000).
     classes = [n for n in network[1:] if isinstance(n, list) and n[0] == "class"]
     trunk_cls = next(c for c in classes if c[1] == "__eprj_cls_SWDIO__trunk")
     assert "SWDIO__trunk" in trunk_cls
     assert ["rule", ["width", "1800"], ["clearance", "2000"]] in trunk_cls
 
     # Verify virtual anchor pin ref normalized to __eprj_anchor_junc_swd-1.
-    trunk_net = next(n for n in network[1:] if isinstance(n, list) and n[0] == "net" and n[1] == "SWDIO__trunk")
+    trunk_net = next(
+        n for n in network[1:] if isinstance(n, list) and n[0] == "net" and n[1] == "SWDIO__trunk"
+    )
     assert ["pins", "U1-5", "__eprj_anchor_junc_swd-1"] in trunk_net
 
     # 2. Verify (placement ...) and (library ...) contain the zero-drill virtual anchor pad.
@@ -210,7 +221,10 @@ def test_compile_controlled_dsn_locks_copper_excludes_esd_and_gnd_and_splits_anc
     assert any(
         isinstance(comp, list)
         and comp[0] == "component"
-        and any(isinstance(p, list) and p[0] == "place" and p[1] == "__eprj_anchor_junc_swd" for p in comp[2:])
+        and any(
+            isinstance(p, list) and p[0] == "place" and p[1] == "__eprj_anchor_junc_swd"
+            for p in comp[2:]
+        )
         for comp in placement[1:]
     )
 
@@ -313,7 +327,9 @@ def test_parse_ses_to_patches_merges_split_nets_strips_virtual_pads_and_converts
 
     # Verify mm conversion of trunk polyline (10,10 -> 15,15 -> 20,15)
     top_18 = next(
-        t for t in swd_patch.params["tracks_mm"] if t["layer"] == "TopLayer" and t["width_mm"] == pytest.approx(0.18, abs=1e-4)
+        t
+        for t in swd_patch.params["tracks_mm"]
+        if t["layer"] == "TopLayer" and t["width_mm"] == pytest.approx(0.18, abs=1e-4)
     )
     assert top_18["lines_mm"] == [[10.0, 10.0, 15.0, 15.0], [15.0, 15.0, 20.0, 15.0]]
 
@@ -341,7 +357,7 @@ def test_parse_ses_mil_units_conversion() -> None:
     p = imported.patches[0]
     assert p.params["lock"] is True
     tr = p.params["tracks_mm"][0]
-    # 1000 / 100 = 10 mil = 0.254 mm; 10000 / 100 = 100 mil = 2.54 mm; 110000 / 100 = 1100 mil = 27.94 mm
+    # 1000/100=10 mil=0.254 mm; 10000/100=100 mil=2.54 mm; 110000/100=1100 mil=27.94 mm
     assert tr["width_mm"] == pytest.approx(0.254, abs=1e-4)
     assert tr["lines_mm"][0] == [
         pytest.approx(2.54, abs=1e-4),
@@ -363,7 +379,9 @@ def test_discover_and_run_freerouting_cli(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.delenv("FREEROUTING_BIN", raising=False)
     monkeypatch.delenv("FREEROUTING_JAR", raising=False)
     monkeypatch.setattr("eprjphys.patching.dsn_orchestrator.shutil.which", lambda _: None)
-    missing = run_freerouting_cli(tmp_path / "in.dsn", tmp_path / "out.ses", freerouting_bin=tmp_path / "nope.exe")
+    missing = run_freerouting_cli(
+        tmp_path / "in.dsn", tmp_path / "out.ses", freerouting_bin=tmp_path / "nope.exe"
+    )
     assert missing.ok is False
     assert missing.returncode == -1
     assert missing.error is not None
@@ -374,7 +392,9 @@ def test_discover_and_run_freerouting_cli(tmp_path: Path, monkeypatch: pytest.Mo
     dsn_file.write_text("(pcb test)", encoding="utf-8")
 
     def _fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        ses_file.write_text("(session test (routes (resolution um 10) (network_out)))", encoding="utf-8")
+        ses_file.write_text(
+            "(session test (routes (resolution um 10) (network_out)))", encoding="utf-8"
+        )
         return subprocess.CompletedProcess(cmd, 0, stdout="routed ok", stderr="")
 
     monkeypatch.setattr("eprjphys.patching.dsn_orchestrator.subprocess.run", _fake_run)
@@ -397,11 +417,11 @@ def test_discover_and_run_freerouting_cli(tmp_path: Path, monkeypatch: pytest.Mo
 # Span-Scoped & Multi-Protocol Length Matching Tests (`meander_planner.py`)
 # ---------------------------------------------------------------------------
 def test_path_cumulative_measures_full_path_but_tunes_only_allowed_trunk_span() -> None:
-    """ESD entry branch (`tune_allowed=False`) has 1.8 mm skew, trunk (`tune_allowed=True`) is equal:
+    """ESD entry branch (`tune_allowed=False`) has 1.8 mm skew, trunk (`tune_allowed=True`) equal:
     `path_cumulative` must measure full 1.8 mm end-to-end skew and place the bump ONLY in the trunk!
     """
     traces = [
-        # Span 1: Connector -> ESD entry branch (x=4..14, tune_allowed=False): USB_DP=8.2mm, USB_DM=10.0mm (1.8mm skew!)
+        # Span 1: Connector -> ESD entry branch (x=4..14, tune_allowed=False): 1.8mm skew!
         TraceSegment("USB_DP", "TopLayer", (4.0, 10.0), (12.2, 10.0), 0.2),
         TraceSegment("USB_DM", "TopLayer", (4.0, 10.4), (14.0, 10.4), 0.2),
         # Span 2: ESD -> MCU main trunk (x=16..36, tune_allowed=True): both 20.0mm
@@ -448,7 +468,7 @@ def test_path_cumulative_measures_full_path_but_tunes_only_allowed_trunk_span() 
 
 
 def test_per_span_independent_trunk_and_sibling_branch_ddr_matching() -> None:
-    """`per_span` independently equalizes (1) a PCIe/USB3 diff trunk span and (2) DDR sibling branch spans."""
+    """`per_span` independently equalizes PCIe/USB3 diff trunk and DDR sibling branch spans."""
     traces = [
         # Trunk span (x=4..26, y=8..10): PCIe TX0 diff pair with 1.6 mm mismatch
         TraceSegment("PCIE_TX0_P", "TopLayer", (4.0, 8.0), (24.4, 8.0), 0.18),
@@ -531,7 +551,7 @@ def test_per_span_independent_trunk_and_sibling_branch_ddr_matching() -> None:
 def test_bus_group_path_cumulative_qspi_matching() -> None:
     """Multi-net QSPI bus group equalizes all 4 nets end-to-end inside `allowed_span_bboxes_mm`."""
     traces = [
-        TraceSegment("QSPI_CLK", "TopLayer", (5.0, 8.0), (30.0, 8.0), 0.15),   # 25.0 mm (longest)
+        TraceSegment("QSPI_CLK", "TopLayer", (5.0, 8.0), (30.0, 8.0), 0.15),  # 25.0 mm (longest)
         TraceSegment("QSPI_D0", "TopLayer", (5.0, 14.0), (28.5, 14.0), 0.15),  # 23.5 mm (+1.5 mm)
         TraceSegment("QSPI_D1", "TopLayer", (5.0, 20.0), (28.0, 20.0), 0.15),  # 23.0 mm (+2.0 mm)
         TraceSegment("QSPI_D2", "TopLayer", (5.0, 26.0), (29.0, 26.0), 0.15),  # 24.0 mm (+1.0 mm)

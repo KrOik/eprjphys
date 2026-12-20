@@ -3,20 +3,15 @@
 from __future__ import annotations
 
 import json
-import types
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from conftest import McpSyncTestClient, parse_call_tool_dict
+from eprjphys import pipeline
 from eprjphys.cli.main import main as cli_main
-from eprjphys.mcp import server as mcp_server
-from eprjphys.mcp.server import (
-    TOOL_MANIFEST,
-    dispatch_tool,
-    handle_jsonrpc_request,
-    reset_runtime_stores,
-)
+from eprjphys.services import board_service, signal_service
 
 
 def _write_jlc_board(
@@ -342,27 +337,26 @@ def test_cli_diff_on_kicad_revisions(tmp_path: Path, capsys: Any) -> None:
 
 
 def test_mcp_manifest_preserved_and_new_semantic_tools_exposed() -> None:
-    assert len(TOOL_MANIFEST) == 7
-
-    listed = handle_jsonrpc_request({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-    assert listed is not None
-    names = {t["name"] for t in listed["result"]["tools"]}
+    client = McpSyncTestClient()
+    tools = client.list_tools()
+    assert len(tools) == 74
+    names = {t.name for t in tools}
     assert "eprjphys_signal_impedance" in names
     assert "eprjphys_board_contrast" in names
     assert "eprjphys_unsafe_edaapi" not in names
 
 
 def test_mcp_impedance_with_board_ref_reuse_and_compaction(tmp_path: Path) -> None:
-    reset_runtime_stores()
+    client = McpSyncTestClient()
     jlc_board = _write_jlc_board(tmp_path / "mcp_imp.eprj3")
 
     # Mint board_ref via eprjphys_board_sanity and reuse it in eprjphys_signal_impedance.
-    val = dispatch_tool("eprjphys_board_sanity", {"board_path": str(jlc_board)})
+    val = client.call_dict("eprjphys_board_sanity", {"board_path": str(jlc_board)})
     assert val["ok"] is True
     board_ref = val["board_ref"]
     assert board_ref.startswith("c_")
 
-    imp = dispatch_tool(
+    imp = client.call_dict(
         "eprjphys_signal_impedance",
         {"board_ref": board_ref, "se_target_ohm": 50.0, "tolerance_pct": 10.0, "top_n": 10},
     )
@@ -371,21 +365,30 @@ def test_mcp_impedance_with_board_ref_reuse_and_compaction(tmp_path: Path) -> No
     assert imp["scanned_nets_count"] >= 3
     assert len(imp["diff_pairs"]) == 1
 
-    # Low threshold triggers ResponseStore compaction with preserved scalar previews.
-    compact = dispatch_tool(
+    # Low inline character budget triggers ArtifactResourceStore spill + JSON Pointer slicing.
+    client.runtime.max_inline_chars = 512
+    compact = client.call_dict(
         "eprjphys_signal_impedance",
         {"board_ref": board_ref},
-        compact_threshold_bytes=120,
+        resolve_spill=False,
     )
     assert compact["ok"] is True
     assert compact["truncated"] is True
-    assert compact["result_ref"].startswith("res_")
-    assert "passed" in compact
-    assert "violations_count" in compact
+    assert compact["artifact_id"].startswith("a_")
+    assert compact["resource_uri"].startswith("eprjphys://artifacts/a_")
+
+    full_doc = client.read_resource_json(compact["resource_uri"])
+    assert "passed" in full_doc
+    assert "violations_count" in full_doc
+    pair_slice = client.read_resource_json(f"{compact['resource_uri']}/slice/diff_pairs/0")
+    assert pair_slice["pair_name"] == "USB"
 
 
-def test_mcp_board_diff_success_board_ref_and_path_traversal_rejection(tmp_path: Path) -> None:
-    reset_runtime_stores()
+def test_mcp_board_diff_success_board_ref_and_path_traversal_rejection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = McpSyncTestClient()
     before_b = _write_jlc_board(
         tmp_path / "before.eprj3", title="before", power_trace_width_mil=20.0
     )
@@ -394,13 +397,14 @@ def test_mcp_board_diff_success_board_ref_and_path_traversal_rejection(tmp_path:
     )
     allowed_root = tmp_path / "allowed"
     allowed_root.mkdir()
+    monkeypatch.setenv("EPRJPHYS_MCP_OUTPUT_ROOT", str(allowed_root))
     out_md = allowed_root / "diff_report.md"
 
-    # Reuse board_ref as before_board_path.
-    val = dispatch_tool("eprjphys_board_sanity", {"board_path": str(before_b)})
+    # Reuse board_ref as baseline board selector.
+    val = client.call_dict("eprjphys_board_sanity", {"board_path": str(before_b)})
     assert val["ok"] is True
 
-    res = dispatch_tool(
+    res = client.call_dict(
         "eprjphys_board_contrast",
         {
             "board_ref": val["board_ref"],
@@ -409,7 +413,6 @@ def test_mcp_board_diff_success_board_ref_and_path_traversal_rejection(tmp_path:
             "drop_regression_tol_mv": 0.5,
             "out_markdown": str(out_md),
         },
-        allowed_output_roots=(allowed_root,),
     )
     assert res["ok"] is True
     assert res["regressed"] is False
@@ -418,60 +421,61 @@ def test_mcp_board_diff_success_board_ref_and_path_traversal_rejection(tmp_path:
     assert "## Board Revision Diff:" in out_md.read_text(encoding="utf-8")
 
     # 1. Reject path traversal ('..') on out_markdown.
-    trav_res = dispatch_tool(
+    trav_raw = client.call_tool(
         "eprjphys_board_contrast",
         {
             "before_board_path": str(before_b),
             "after_board_path": str(after_b),
             "out_markdown": str(allowed_root / ".." / "escape.md"),
         },
-        allowed_output_roots=(allowed_root,),
     )
+    assert trav_raw.is_error is True
+    trav_res = parse_call_tool_dict(trav_raw)
     assert trav_res["ok"] is False
-    assert trav_res["error_type"] == "ValueError"
-    assert "traversal" in trav_res["error"].lower()
+    assert trav_res["error_code"] == "INVALID_VALUE"
+    assert "traversal" in trav_res["message"].lower()
 
     # 2. Reject writing into .git directory.
-    git_res = dispatch_tool(
+    git_raw = client.call_tool(
         "eprjphys_board_contrast",
         {
             "before_board_path": str(before_b),
             "after_board_path": str(after_b),
             "out_markdown": str(allowed_root / ".git" / "diff.md"),
         },
-        allowed_output_roots=(allowed_root,),
     )
+    assert git_raw.is_error is True
+    git_res = parse_call_tool_dict(git_raw)
     assert git_res["ok"] is False
-    assert git_res["error_type"] == "ValueError"
-    assert ".git" in git_res["error"]
+    assert ".git" in git_res["message"]
 
     # 3. Reject disallowed file extension (.txt).
-    ext_res = dispatch_tool(
+    ext_raw = client.call_tool(
         "eprjphys_board_contrast",
         {
             "before_board_path": str(before_b),
             "after_board_path": str(after_b),
             "out_markdown": str(allowed_root / "diff.txt"),
         },
-        allowed_output_roots=(allowed_root,),
     )
+    assert ext_raw.is_error is True
+    ext_res = parse_call_tool_dict(ext_raw)
     assert ext_res["ok"] is False
-    assert ext_res["error_type"] == "ValueError"
 
     # 4. Reject output path outside allowed roots without leaking host paths.
     outside_md = tmp_path / "outside.md"
-    outside_res = dispatch_tool(
+    outside_raw = client.call_tool(
         "eprjphys_board_contrast",
         {
             "before_board_path": str(before_b),
             "after_board_path": str(after_b),
             "out_markdown": str(outside_md),
         },
-        allowed_output_roots=(allowed_root,),
     )
+    assert outside_raw.is_error is True
+    outside_res = parse_call_tool_dict(outside_raw)
     assert outside_res["ok"] is False
-    assert outside_res["error_type"] == "ValueError"
-    assert str(allowed_root) not in outside_res["error"]
+    assert str(allowed_root) not in outside_res["message"]
     assert not outside_md.exists()
 
 
@@ -518,18 +522,15 @@ def test_mcp_delegates_to_pipeline_hooks_when_available(
             },
         }
 
-    fake_pipe = types.SimpleNamespace(
-        run_impedance_scan=fake_imp,
-        run_board_diff=fake_diff,
-    )
-    monkeypatch.setattr(mcp_server, "_get_pipeline", lambda: fake_pipe)
+    monkeypatch.setattr(pipeline, "run_impedance_scan", fake_imp, raising=False)
+    monkeypatch.setattr(pipeline, "run_board_diff", fake_diff, raising=False)
 
     b1 = tmp_path / "b1.eprj3"
     b2 = tmp_path / "b2.eprj3"
-    imp_res = mcp_server.run_impedance(b1, nets=["USB_DP"], default_er=4.5, top_n=5)
+    imp_res = signal_service.run_impedance(b1, nets=["USB_DP"], default_er=4.5, top_n=5)
     assert imp_res["board"] == "stub_board"
 
-    diff_res = mcp_server.run_board_diff(b1, b2, include_impedance=False, top_n=8)
+    diff_res = board_service.run_board_diff(b1, b2, include_impedance=False, top_n=8)
     assert diff_res["verdict"] == "unchanged"
     assert [c[0] for c in calls] == ["impedance", "diff"]
     assert calls[0][1]["nets"] == ["USB_DP"]
@@ -537,44 +538,31 @@ def test_mcp_delegates_to_pipeline_hooks_when_available(
 
 
 def test_mcp_jsonrpc_tools_call_impedance_kicad_and_schema_error(tmp_path: Path) -> None:
-    reset_runtime_stores()
+    client = McpSyncTestClient()
     kicad_board = _write_kicad_board(tmp_path / "rpc_demo.kicad_pcb")
 
-    ok_resp = handle_jsonrpc_request(
-        {
-            "jsonrpc": "2.0",
-            "id": 42,
-            "method": "tools/call",
-            "params": {
-                "name": "eprjphys_signal_impedance",
-                "arguments": {"board_path": str(kicad_board), "top_n": 5},
-            },
-        }
+    ok_resp = client.call_tool(
+        "eprjphys_signal_impedance",
+        {"board_path": str(kicad_board), "top_n": 5},
     )
-    assert ok_resp is not None
-    assert ok_resp["result"]["isError"] is False
-    sc = ok_resp["result"]["structuredContent"]
+    assert ok_resp.is_error is False
+    sc = parse_call_tool_dict(ok_resp)
     assert sc["ok"] is True
     assert sc["board"] == "rpc_demo"
     assert sc["board_ref"].startswith("c_")
 
-    # Invalid unknown argument is rejected pre-dispatch with JSON-RPC -32602.
-    bad_resp = handle_jsonrpc_request(
+    # Invalid unknown argument is rejected by strict Pydantic schema validation (extra='forbid').
+    bad_resp = client.call_tool(
+        "eprjphys_board_contrast",
         {
-            "jsonrpc": "2.0",
-            "id": 43,
-            "method": "tools/call",
-            "params": {
-                "name": "eprjphys_board_contrast",
-                "arguments": {
-                    "before_board_path": str(kicad_board),
-                    "after_board_path": str(kicad_board),
-                    "unexpected_flag": True,
-                },
-            },
-        }
+            "before_board_path": str(kicad_board),
+            "after_board_path": str(kicad_board),
+            "unexpected_flag": True,
+        },
     )
-    assert bad_resp is not None
-    assert bad_resp["error"]["code"] == -32602
-    assert bad_resp["error"]["data"]["executed"] is False
+    assert bad_resp.is_error is True
+    err_payload = parse_call_tool_dict(bad_resp)
+    assert err_payload["ok"] is False
+    assert err_payload["error_code"] == "INVALID_ARGUMENT"
+    assert "unexpected_flag" in err_payload["message"]
 

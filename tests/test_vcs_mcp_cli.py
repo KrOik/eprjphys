@@ -12,13 +12,8 @@ import pytest
 import yaml
 
 import eprjphys.vcs as vcs_pkg
+from conftest import McpSyncTestClient, parse_call_tool_dict
 from eprjphys.cli.main import main as cli_main
-from eprjphys.mcp.server import (
-    TOOL_MANIFEST,
-    dispatch_tool,
-    handle_jsonrpc_request,
-    reset_runtime_stores,
-)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MINI_2LAYER = REPO_ROOT / "tests" / "fixtures" / "public" / "mini_2layer.epro2"
@@ -174,11 +169,10 @@ def test_github_template_propagates_gate_failure() -> None:
 
 
 def test_mcp_tools_registered_and_legacy_manifest_preserved() -> None:
-    assert len(TOOL_MANIFEST) == 7
-
-    listed = handle_jsonrpc_request({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-    assert listed is not None
-    names = [t["name"] for t in listed["result"]["tools"]]
+    client = McpSyncTestClient()
+    tools = client.list_tools()
+    assert len(tools) == 74
+    names = [t.name for t in tools]
     for required_tool in (
         "eprjphys_chronicle_overview",
         "eprjphys_chronicle_snapshot",
@@ -193,20 +187,24 @@ def test_mcp_tools_registered_and_legacy_manifest_preserved() -> None:
     assert "eprjphys_unsafe_edaapi" not in names
 
 
-def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
-    reset_runtime_stores()
+def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("EPRJPHYS_MCP_OUTPUT_ROOT", str(tmp_path))
+    client = McpSyncTestClient()
     repo_dir = tmp_path / "hw_repo"
     repo_dir.mkdir()
     board = _write_board(repo_dir / "board.kicad_pcb", _KICAD_BASE)
 
     # 1. Status before init
-    st0 = dispatch_tool("eprjphys_chronicle_overview", {"repo_root": str(repo_dir)})
+    st0 = client.call_dict("eprjphys_chronicle_overview", {"repo_root": str(repo_dir)})
     assert st0["ok"] is True
     assert st0["initialized"] is False
     assert st0["state"] == "uninitialized"
 
     # 2. First commit with auto_init=True
-    c1 = dispatch_tool(
+    c1 = client.call_dict(
         "eprjphys_chronicle_snapshot",
         {
             "repo_root": str(repo_dir),
@@ -222,7 +220,7 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
     assert "raw_blob" not in c1
 
     # 3. Acquire SVN-style lock as agent-a
-    lk = dispatch_tool(
+    lk = client.call_dict(
         "eprjphys_chronicle_claim",
         {
             "repo_root": str(repo_dir),
@@ -236,7 +234,7 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
     lock_id = lk["lock"]["lock_id"]
 
     # Another owner is blocked on acquire & commit
-    lk_conflict = dispatch_tool(
+    lk_conflict_raw = client.call_tool(
         "eprjphys_chronicle_claim",
         {
             "repo_root": str(repo_dir),
@@ -244,12 +242,14 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
             "owner": "agent-b",
         },
     )
+    assert lk_conflict_raw.is_error is True
+    lk_conflict = parse_call_tool_dict(lk_conflict_raw)
     assert lk_conflict["ok"] is False
     assert lk_conflict["error_code"] == "VCS_LOCK_CONFLICT"
 
     # Modify board and commit with lock_token
     _write_board(board, _KICAD_HEAD)
-    st_mod = dispatch_tool(
+    st_mod = client.call_dict(
         "eprjphys_chronicle_overview",
         {"repo_root": str(repo_dir), "board_path": str(board)},
     )
@@ -257,7 +257,7 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
     assert st_mod["state"] == "modified"
     assert len(st_mod["active_locks"]) == 1
 
-    c2_blocked = dispatch_tool(
+    c2_blocked_raw = client.call_tool(
         "eprjphys_chronicle_snapshot",
         {
             "repo_root": str(repo_dir),
@@ -266,10 +266,12 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
             "owner": "agent-b",
         },
     )
+    assert c2_blocked_raw.is_error is True
+    c2_blocked = parse_call_tool_dict(c2_blocked_raw)
     assert c2_blocked["ok"] is False
     assert c2_blocked["error_code"] == "VCS_LOCK_CONFLICT"
 
-    c2 = dispatch_tool(
+    c2 = client.call_dict(
         "eprjphys_chronicle_snapshot",
         {
             "repo_root": str(repo_dir),
@@ -285,7 +287,7 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
     assert c2["parent_ids"] == [c1["commit_id"]]
 
     # Release lock
-    rel = dispatch_tool(
+    rel = client.call_dict(
         "eprjphys_chronicle_vacate",
         {
             "repo_root": str(repo_dir),
@@ -301,7 +303,7 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
     out_html = tmp_path / "vdiff.html"
     out_md = tmp_path / "ecn.md"
     out_csv = tmp_path / "ecn.csv"
-    diff_res = dispatch_tool(
+    diff_res = client.call_dict(
         "eprjphys_chronicle_divergence",
         {
             "base": "HEAD~1",
@@ -313,7 +315,6 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
             "out_csv": str(out_csv),
             "top_k": 10,
         },
-        allowed_output_roots=(tmp_path,),
     )
     assert diff_res["ok"] is True
     assert diff_res["summary"]["total_changes"] > 0
@@ -325,7 +326,7 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
     assert out_md.is_file()
     assert out_csv.is_file()
 
-    # 5. Declarative CI signoff via MCP + JSON-RPC tools/call
+    # 5. Declarative CI signoff via MCP v2 tools/call
     ci_out = tmp_path / "ci_artifacts"
     strict_manifest = repo_dir / "eprjphys.yaml"
     strict_manifest.write_text(
@@ -341,29 +342,20 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    rpc_ci = handle_jsonrpc_request(
+    rpc_ci = client.call_tool(
+        "eprjphys_gate_verdict",
         {
-            "jsonrpc": "2.0",
-            "id": 9,
-            "method": "tools/call",
-            "params": {
-                "name": "eprjphys_gate_verdict",
-                "arguments": {
-                    "manifest_path": str(strict_manifest),
-                    "target": "pr-fast",
-                    "repo_root": str(repo_dir),
-                    "base_ref": "HEAD~1",
-                    "commit_id": c2["commit_id"],
-                    "out_dir": str(ci_out),
-                    "write_visual_diff": True,
-                },
-            },
+            "manifest_path": str(strict_manifest),
+            "target": "pr-fast",
+            "repo_root": str(repo_dir),
+            "base_ref": "HEAD~1",
+            "commit_id": c2["commit_id"],
+            "out_dir": str(ci_out),
+            "write_visual_diff": True,
         },
-        allowed_output_roots=(tmp_path,),
     )
-    assert rpc_ci is not None
-    assert rpc_ci["result"]["isError"] is False
-    ci_payload = rpc_ci["result"]["structuredContent"]
+    assert rpc_ci.is_error is False
+    ci_payload = parse_call_tool_dict(rpc_ci)
     assert ci_payload["ok"] is True
     assert ci_payload["exit_code"] == 1  # VDD_3V3 trace width 0.2 mm < 0.5 mm constraint
     assert ci_payload["passed"] is False
@@ -378,7 +370,7 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(tmp_path: Path) -> None:
     assert (ci_out / "visual-diff.html").is_file()
 
     # 6. Log with CI badges and ledger tail
-    log_res = dispatch_tool(
+    log_res = client.call_dict(
         "eprjphys_chronicle_timeline",
         {"repo_root": str(repo_dir), "include_ledger": True, "limit": 10},
     )

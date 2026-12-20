@@ -1,4 +1,4 @@
-"""Keep enough evidence to choose or reject a trial when the full result is in ResponseStore."""
+"""Keep enough evidence to choose or reject a trial when full results spill to artifacts."""
 
 from __future__ import annotations
 

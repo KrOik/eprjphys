@@ -10,7 +10,6 @@ import numpy as np
 import pytest
 
 from eprjphys.core.progressive import StageSpec
-from eprjphys.core.vault_crypto import vault_key_fingerprint
 from eprjphys.server.jobs import JobRejectedError, Scheduler
 from eprjphys.server.progressive_jobs import ProgressiveJobRegistry
 from eprjphys.solvers.parallel_pool import ParallelSweepExecutor
@@ -57,11 +56,13 @@ def test_invariant_active_job_deadline_unblocks_write_barrier():
     snap = scheduler.snapshot("tab-1")
     assert snap["running"] == 0
     assert snap["queued"] == 0
-    assert any(item["label"] == "slow_read" and item["state"] == "TIMED_OUT" for item in snap["recent"])
+    assert any(
+        item["label"] == "slow_read" and item["state"] == "TIMED_OUT" for item in snap["recent"]
+    )
 
 
 def test_invariant_streaming_subprocess_hard_kill_on_cancel_and_deadline():
-    """Property 2: A hung streaming worker is hard-killed quickly on cancel or deadline, and pool recovers."""
+    """Property 2: A hung streaming worker is hard-killed on cancel/deadline, and pool recovers."""
     state = {"arr": np.array([10, 20, 30], dtype=np.int64)}
 
     # (a) Cancel kills hung worker promptly
@@ -107,7 +108,9 @@ def test_invariant_streaming_subprocess_hard_kill_on_cancel_and_deadline():
     tok2 = current_cancel.set(ok_cancel)
     try:
         executor = ParallelSweepExecutor(max_workers=1)
-        assert executor.run_streaming(_streaming_busy_worker, state, {"mode": "ok", "delta": 5}) == 65
+        assert (
+            executor.run_streaming(_streaming_busy_worker, state, {"mode": "ok", "delta": 5}) == 65
+        )
     finally:
         current_cancel.reset(tok2)
 
@@ -115,7 +118,9 @@ def test_invariant_streaming_subprocess_hard_kill_on_cancel_and_deadline():
 def _run_with_cancel(cancel_ev, executor, state, payload, on_progress):
     tok = current_cancel.set(cancel_ev)
     try:
-        return executor.run_streaming(_streaming_busy_worker, state, payload, on_progress=on_progress)
+        return executor.run_streaming(
+            _streaming_busy_worker, state, payload, on_progress=on_progress
+        )
     finally:
         current_cancel.reset(tok)
 
@@ -168,7 +173,7 @@ def test_invariant_cross_session_force_cancel_preserves_vault_isolation():
 
 
 def test_invariant_check_solver_cancelled_honors_deadline():
-    """Property 5: check_solver_cancelled raises SOLVER_WORKER_TIMEOUT when current_deadline expires."""
+    """Property 5: check_solver_cancelled raises SOLVER_WORKER_TIMEOUT when deadline expires."""
     tok = current_deadline.set(time.monotonic() - 0.01)
     try:
         with pytest.raises(SolverWorkerError) as exc_info:

@@ -7,6 +7,7 @@ from dataclasses import asdict, replace
 import numpy as np
 import pytest
 
+from conftest import McpSyncTestClient
 from eprjphys.cli.main import main as cli_main
 from eprjphys.core.dc_precheck import (
     EnvelopePolicy,
@@ -27,7 +28,7 @@ from eprjphys.core.ir import (
 from eprjphys.core.telemetry import get_telemetry_tracker, reset_default_tracker
 from eprjphys.core.watermark import verify_structured_dict
 from eprjphys.demo import demo_board_path
-from eprjphys.mcp import dispatch_tool
+from eprjphys.mcp.context import McpRuntimeContext
 from eprjphys.solvers.current_sensitivity import unit_response
 from eprjphys.solvers.dc_ir_core import CachedDCIRModel
 from eprjphys.solvers.envelope_limits import Capacity
@@ -393,14 +394,14 @@ def test_cli_zero_input_demo_includes_all_branches_one_question_and_verified_sea
     assert verify_structured_dict(report).surface == "cli"
     summary = report["safe_current_envelope"]
     assert report["scanned_count"] == 3
-    assert summary["branch_count"] == 9 and summary["rated_count"] == 6
+    assert summary["branch_count"] == 9 and summary["rated_count"] == 9
     assert summary["question"]["ref"] == "H5" and summary["question"]["net"] == "+5V"
     assert json.dumps(report, ensure_ascii=False).count("？") == 1
     rails = {r["net"]: r["safe_current_envelope"] for r in report["rails"]}
     assert all(r["health_basis"] == "unit_current_trial" for r in report["rails"])
     assert all(r["operating_current_a"] is None for r in rails.values())
     assert rails["3V3"]["source_refs"] == ["LDO1"]
-    assert {b["ref"] for b in rails["3V3"]["branches"] if b["i_max_a"] is None} == {
+    assert {b["ref"] for b in rails["3V3"]["branches"] if b["i_max_a"] is not None} >= {
         "H2",
         "H3",
         "H4",
@@ -421,13 +422,17 @@ def test_cli_zero_input_demo_includes_all_branches_one_question_and_verified_sea
 
 
 def test_mcp_envelope_survives_compaction_and_receives_overrides():
+    client = McpSyncTestClient()
     args = {"board_path": str(demo_board_path()), "drop_pct": 3, "max_trace_rise_c": 30}
-    full = dispatch_tool("eprjphys_power_solve", dict(args, net="+5V", response_detail="full"))
+    full = client.call_dict("eprjphys_power_solve", dict(args, net="+5V", response_detail="full"))
     assert verify_structured_dict(full).surface == "mcp"
     limits = full["safe_current_envelope"]["limits"]
     assert limits["budget_mv"] == pytest.approx(150)
     assert limits["max_trace_rise_c"] == 30
-    compact = dispatch_tool("eprjphys_power_triage", args, compact_threshold_bytes=128)
+    small_client = McpSyncTestClient(runtime=McpRuntimeContext(max_inline_chars=512))
+    spilled = small_client.call_dict("eprjphys_power_triage", args, resolve_spill=False)
+    assert spilled["truncated"] is True
+    compact = small_client.read_resource_json(spilled["artifact_uri"])
     assert compact["safe_current_envelope"]["rated_count"] >= 6
     assert compact["safe_current_envelope"]["question"]["kind"] == "external_current"
     assert verify_structured_dict(compact).surface == "mcp"

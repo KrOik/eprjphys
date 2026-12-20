@@ -1,9 +1,8 @@
-"""Unit and loopback integration tests for daemon lifecycle, lease routing, and MCP protocol."""
+"""Unit and loopback integration tests for daemon lifecycle, lease routing, and MCP v2 protocol."""
 
 from __future__ import annotations
 
 import ast
-import io
 import json
 import re
 import socket
@@ -13,25 +12,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 
+from conftest import McpSyncTestClient
+from eprjphys.mcp.artifacts import (
+    ArtifactNotFoundError,
+    ArtifactResourceStore,
+    ArtifactSliceError,
+)
 from eprjphys.mcp.handle_store import HandleStore, HandleStoreError
-from eprjphys.mcp.registry import (
-    ApiInvokePolicy,
-    PolicyViolationError,
-    ToolArgumentError,
-    ToolDefinition,
-    ToolDefinitionRegistry,
-)
-from eprjphys.mcp.response_store import ResponseStore
-from eprjphys.mcp.stdio_proxy import (
-    DEFAULT_RAW_TOOL_NAMES,
-    JSONRPC_INVALID_PARAMS,
-    JSONRPC_PARSE_ERROR,
-    JSONRPC_SERVER_ERROR,
-    StdioMcpProxy,
-    StdioProxyConfig,
-)
+from eprjphys.mcp.server import create_mcp_server
 from eprjphys.server.broker_lease import (
     BrokerLeaseManager,
     LeaseRoutingError,
@@ -54,6 +47,7 @@ from eprjphys.server.daemon import (
     validate_loopback_endpoint,
     validate_stop_request,
 )
+from eprjphys.services.unsafe_service import ApiInvokePolicy, PolicyViolationError
 
 
 class _FakeClock:
@@ -153,7 +147,7 @@ def test_lease_multipage_strict_routing_and_promotion() -> None:
         mgr.begin_request("req-5", target_client_id="page-2", target_document_uuid="doc-wrong")
     assert exc_mismatch.value.code == "TARGET_DOCUMENT_MISMATCH"
 
-    # Exact explicit target on standby peer -> promotes standby to active and increments lease_term.
+    # Explicit target on standby peer promotes standby to active and increments lease_term.
     with routing_context(target_client_id="page-2", target_document_uuid="doc-bbb"):
         d2 = mgr.begin_request("req-6")
     assert d2.client_id == "page-2"
@@ -225,9 +219,12 @@ def test_lease_ttl_eviction_skips_pending_and_uncertain_peers() -> None:
     )
     assert late.accepted is True
     assert late.cleared_uncertain is True
-    assert mgr.complete_request(
-        "req-busy", client_id=d_busy.client_id, lease_term=d_busy.lease_term
-    ).accepted is True
+    assert (
+        mgr.complete_request(
+            "req-busy", client_id=d_busy.client_id, lease_term=d_busy.lease_term
+        ).accepted
+        is True
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -259,9 +256,7 @@ def test_daemon_validate_loopback_and_stop_request_guard() -> None:
     assert code == 403
 
     # Active plans / pending requests / uncertain -> 409
-    code, body = validate_stop_request(
-        {CONTROL_STOP_HEADER: CONTROL_STOP_VALUE}, active_plans=1
-    )
+    code, body = validate_stop_request({CONTROL_STOP_HEADER: CONTROL_STOP_VALUE}, active_plans=1)
     assert code == 409 and body["error_code"] == "DAEMON_BUSY"
 
     code, body = validate_stop_request(
@@ -314,7 +309,7 @@ def test_daemon_status_stop_and_foreign_port_loopback() -> None:
         foreign_srv.server_close()
 
     # 3. Real mock eprjphys-daemon server testing status, busy 409 stop, and clean 200 stop
-    state = {"busy": True, "stop_headers": {}}
+    state: dict[str, Any] = {"busy": True, "stop_headers": {}}
 
     class _MockDaemonHandler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
@@ -323,7 +318,7 @@ def test_daemon_status_stop_and_foreign_port_loopback() -> None:
         def do_GET(self) -> None:
             if self.path == "/status":
                 payload = build_status_payload(
-                    host="127.0.0.1", port=self.server.server_address[1], version="0.1.0"
+                    host="127.0.0.1", port=self.server.server_address[1], version="0.4.0"
                 )
                 raw = json.dumps(payload).encode("utf-8")
                 self.send_response(200)
@@ -417,7 +412,7 @@ def test_ensure_daemon_coalesces_concurrent_spawns() -> None:
 
     def _worker() -> None:
         try:
-            results.append(ensure_daemon(cfg, spawner=_fake_spawner))
+            results.append(ensure_daemon(cfg, spawner=_fake_spawner, check_abi=False))
         except Exception as exc:
             errors.append(exc)
 
@@ -521,12 +516,12 @@ def test_daemon_fast_unbound_status_and_transient_timeout_tolerance(
     assert exc_foreign.value.http_status == 404
 
 
-def test_daemon_real_start_stop_and_stdio_autostart_lifecycle(tmp_path: Path) -> None:
+def test_daemon_real_start_stop_and_streamable_http_session_lifecycle(tmp_path: Path) -> None:
     port = _pick_free_loopback_port()
     cfg = DaemonConfig(
         host="127.0.0.1",
         port=port,
-        start_timeout_s=15.0,
+        start_timeout_s=20.0,
         stop_timeout_s=8.0,
         poll_interval_s=0.1,
         log_path=tmp_path / f"daemon-{port}.log",
@@ -537,21 +532,25 @@ def test_daemon_real_start_stop_and_stdio_autostart_lifecycle(tmp_path: Path) ->
         assert started.ok is True
         assert started.service == DAEMON_SERVICE_NAME
         assert started.pid is not None
+        assert isinstance(started.payload, dict)
+        assert isinstance(started.payload.get("abi_fingerprint"), str)
 
-        # Stdio proxy with auto_start=True reuses the running daemon and succeeds on ping.
-        proxy = StdioMcpProxy(
-            config=StdioProxyConfig(
-                host="127.0.0.1",
-                port=port,
-                auto_start=True,
-                expose_raw=False,
-                daemon_config=cfg,
-            )
-        )
-        assert "eprjphys_unsafe_edaapi" in DEFAULT_RAW_TOOL_NAMES
-        assert "eprjphys_unsafe_kernel" in DEFAULT_RAW_TOOL_NAMES
-        pong = proxy.handle_message({"jsonrpc": "2.0", "id": 1, "method": "ping"})
-        assert pong == {"jsonrpc": "2.0", "id": 1, "result": {}}
+        async def _verify_mcp_over_daemon() -> set[str]:
+            async with (
+                streamable_http_client(f"http://127.0.0.1:{port}/mcp") as (read_s, write_s),
+                ClientSession(read_s, write_s) as session,
+            ):
+                await session.initialize()
+                await session.send_ping()
+                return {t.name for t in (await session.list_tools()).tools}
+
+        tool_names = anyio.run(_verify_mcp_over_daemon)
+        assert "eprjphys_power_solve" in tool_names
+        assert "eprjphys_unsafe_edaapi" not in tool_names
+        assert "eprjphys_unsafe_kernel" not in tool_names
+
+        # Closing the MCP client session MUST NOT stop the shared background daemon!
+        assert status(cfg).state == "running"
     finally:
         stop_res = stop(cfg, wait_offline=True)
         assert stop_res["ok"] is True
@@ -561,13 +560,13 @@ def test_daemon_real_start_stop_and_stdio_autostart_lifecycle(tmp_path: Path) ->
 
 
 # ---------------------------------------------------------------------------
-# 3. ResponseStore: res_<10hex>, slicing, pagination, proto/dunder block, search, TTL
+# 3. ArtifactResourceStore: art_<hex>, RFC 6901 JSON pointer slicing, LRU, TTL
 # ---------------------------------------------------------------------------
 
 
-def test_response_store_slicing_pagination_search_proto_block_and_ttl() -> None:
+def test_artifact_resource_store_json_pointer_slice_lru_and_ttl() -> None:
     clock = _FakeClock(1000.0)
-    store = ResponseStore(max_entries=2, ttl_seconds=60.0, clock=clock)
+    store = ArtifactResourceStore(max_entries=2, ttl_seconds=60.0, clock=clock)
 
     payload = {
         "layers": {"top": {"name": "TopLayer", "oz": 1.0}, "bottom": {"name": "BottomLayer"}},
@@ -575,73 +574,39 @@ def test_response_store_slicing_pagination_search_proto_block_and_ttl() -> None:
             {"rank": 1, "net": "VCC_3V3", "segments": ["seg-a", "seg-b", "seg-c"]},
             {"rank": 2, "net": "GND", "segments": ["seg-d"]},
         ],
-        "notes": "Thermal hotspot near U1 regulator on TopLayer.",
+        "a/b": {"tilde~key": 42},
     }
-    ref = store.save(payload, tool_name="eprjphys_power_solve")
-    assert ref is not None
-    assert re.match(r"^res_[0-9a-f]{10}$", ref)
+    rec = store.put(payload, tool_name="eprjphys_power_solve")
+    assert rec.artifact_id.startswith("a_")
+    assert rec.resource_uri == f"eprjphys://artifacts/{rec.artifact_id}"
 
-    # Identical payload deduplicates to same ref.
-    assert store.save(payload) == ref
+    # RFC 6901 JSON Pointer slice extraction (including ~1 and ~0 escapes)
+    assert store.get_slice(rec.artifact_id, "/hotspots/0/segments/1") == "seg-b"
+    assert store.get_slice(rec.artifact_id, "/layers/top") == {"name": "TopLayer", "oz": 1.0}
+    assert store.get_slice(rec.artifact_id, "/a~1b/tilde~0key") == 42
 
-    # Dot-path & bracket slicing with pagination
-    res_seg = store.read(ref, path="hotspots[0].segments", offset=1, limit=1)
-    assert res_seg["ok"] is True
-    assert res_seg["value"] == ["seg-b"]
-    assert res_seg["total_items"] == 3
-    assert res_seg["done"] is False
-    assert res_seg["next_offset"] == 2
-
-    res_layer = store.read(ref, path="layers.top")
-    assert res_layer["ok"] is True
-    assert res_layer["value"] == {"name": "TopLayer", "oz": 1.0}
-
-    # Dict pagination at top level
-    res_dict = store.read(ref, offset=0, limit=2)
-    assert res_dict["ok"] is True
-    assert len(res_dict["value"]) == 2
-    assert res_dict["done"] is False
-    assert res_dict["next_offset"] == 2
-
-    # String pagination
-    str_ref = store.save("abcdefghij")
-    assert str_ref is not None
-    s1 = store.read(str_ref, offset=2, limit=4)
-    assert s1["ok"] is True
-    assert s1["value"] == "cdef"
-    assert s1["next_offset"] == 6
-
-    # Prototype-pollution and dunder segments MUST be blocked
+    # Forbidden prototype-pollution segments blocked
     for forbidden in (
-        "__proto__",
-        "layers.prototype",
-        "layers.constructor",
-        "hotspots[0].__class__",
-        'layers["__proto__"]',
-        'layers["__dict__"]',
+        "/__proto__",
+        "/layers/prototype",
+        "/layers/constructor",
+        "/layers/__class__",
     ):
-        blocked = store.read(ref, path=forbidden)
-        assert blocked["ok"] is False
-        assert blocked["error_code"] == "FORBIDDEN_PATH_SEGMENT"
+        with pytest.raises(ArtifactSliceError) as exc_forb:
+            store.get_slice(rec.artifact_id, forbidden)
+        assert exc_forb.value.error_code == "FORBIDDEN_JSON_POINTER"
 
-    # Case-insensitive nested search returns paths + bounded snippets
-    found = store.read(ref, search="toplayer")
-    assert found["ok"] is True
-    assert found["total_matches"] == 2
-    paths = {m["path"] for m in found["matches"]}
-    assert "layers.top.name" in paths
-    assert "notes" in paths
+    # Capacity LRU eviction (max_entries=2: adding 2 more evicts rec)
+    rec2 = store.put({"second": True}, tool_name="eprjphys_board_sanity")
+    rec3 = store.put({"third": True}, tool_name="eprjphys_board_sanity")
+    assert store.get(rec.artifact_id) is None
+    assert store.get_payload(rec2.artifact_id) == {"second": True}
+    assert store.get_payload(rec3.artifact_id) == {"third": True}
 
-    # Capacity FIFO eviction (max_entries=2: adding 3rd evicts oldest)
-    ref3 = store.save({"third": True})
-    assert ref3 is not None
-    assert len(store) == 2
-
-    # TTL eviction
+    # TTL eviction -> ArtifactNotFoundError
     clock.advance(61.0)
-    expired = store.read(ref3)
-    assert expired["ok"] is False
-    assert expired["error_code"] == "RESULT_EXPIRED"
+    with pytest.raises(ArtifactNotFoundError):
+        store.get_payload(rec3.artifact_id)
 
 
 # ---------------------------------------------------------------------------
@@ -709,101 +674,56 @@ def test_handle_store_lifecycle_expiry_and_conflict() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 5. ToolDefinitionRegistry & ApiInvokePolicy
+# 5. ToolsetCatalog & ApiInvokePolicy
 # ---------------------------------------------------------------------------
 
 
-def test_tool_registry_progressive_exposure_and_validation() -> None:
-    reg = ToolDefinitionRegistry(
-        [
-            ToolDefinition(
-                name="eprjphys_power_solve",
-                description="Run electro-thermal analysis",
-                input_schema={
-                    "type": "object",
-                    "properties": {
-                        "board_path": {"type": "string", "minLength": 1},
-                        "top_n": {"type": "integer", "default": 10, "minimum": 1},
-                    },
-                    "required": ["board_path"],
-                    "additionalProperties": False,
-                },
-                read_only=True,
-            ),
-            ToolDefinition(
-                name="eprjphys_xref_slice",
-                description="Read stored result reference",
-                input_schema={
-                    "type": "object",
-                    "properties": {"result_ref": {"type": "string"}},
-                    "required": ["result_ref"],
-                    "additionalProperties": False,
-                },
-                read_only=True,
-            ),
-            ToolDefinition(
-                name="eprjphys_api_invoke",
-                description="Raw escape hatch",
-                input_schema={
-                    "type": "object",
-                    "properties": {"api_path": {"type": "string"}},
-                    "required": ["api_path"],
-                    "additionalProperties": False,
-                },
-                raw=True,
-            ),
-        ]
+def test_toolset_catalog_unsafe_gating_and_pydantic_validation() -> None:
+    std_client = McpSyncTestClient(enable_unsafe=False)
+    std_tools = {t.name: t for t in std_client.list_tools()}
+    assert "eprjphys_power_solve" in std_tools
+    assert "eprjphys_unsafe_edaapi" not in std_tools
+    assert "eprjphys_unsafe_kernel" not in std_tools
+
+    # Common routing/detail properties come from TargetRoutingMixin
+    solve_props = std_tools["eprjphys_power_solve"].input_schema["properties"]
+    assert "response_detail" in solve_props
+    assert "target_client_id" in solve_props
+    assert "target_document_uuid" in solve_props
+
+    # Disabled unsafe tool is rejected with isError=True
+    denied_res = std_client.call_tool("eprjphys_unsafe_edaapi", {"api_path": "eda.ping"})
+    assert denied_res.is_error is True
+    denied_payload = std_client.call_dict("eprjphys_unsafe_edaapi", {"api_path": "eda.ping"})
+    assert denied_payload["error_code"] == "UNSAFE_TOOLSET_DISABLED"
+
+    # Invalid enum or whitespace target_client_id rejected by Pydantic validation
+    bad_detail_res = std_client.call_tool(
+        "eprjphys_power_solve", {"board_path": "a.epro2", "response_detail": "verbose"}
     )
+    assert bad_detail_res.is_error is True
+    bad_detail = std_client.call_dict(
+        "eprjphys_power_solve", {"board_path": "a.epro2", "response_detail": "verbose"}
+    )
+    assert bad_detail["ok"] is False
+    assert bad_detail["error_code"] in {"INVALID_ARGUMENT", "VALIDATION_ERROR"}
 
-    # Default exposure hides raw tools
-    default_tools = reg.list_tools(expose_raw=False)
-    assert [t["name"] for t in default_tools] == ["eprjphys_power_solve", "eprjphys_xref_slice"]
-    assert reg.raw_tool_names() == frozenset({"eprjphys_api_invoke"})
+    bad_extra_res = std_client.call_tool(
+        "eprjphys_power_solve", {"board_path": "a.epro2", "unknown_extra_field": 1}
+    )
+    assert bad_extra_res.is_error is True
+    bad_extra = std_client.call_dict(
+        "eprjphys_power_solve", {"board_path": "a.epro2", "unknown_extra_field": 1}
+    )
+    assert bad_extra["ok"] is False
+    assert bad_extra["error_code"] in {"INVALID_ARGUMENT", "VALIDATION_ERROR"}
 
-    # Common parameters injected automatically (response_detail skipped on result_read)
-    analyze_props = default_tools[0]["inputSchema"]["properties"]
-    assert "response_detail" in analyze_props
-    assert "target_client_id" in analyze_props
-    assert "target_document_uuid" in analyze_props
-
-    read_props = default_tools[1]["inputSchema"]["properties"]
-    assert "response_detail" not in read_props
-    assert "target_client_id" in read_props
-
-    # Validation succeeds & applies defaults
-    valid = reg.validate_arguments("eprjphys_power_solve", {"board_path": "board.epro2"})
-    assert valid["response_detail"] == "compact"
-    assert valid["top_n"] == 10
-
-    # Validation rejects hidden raw tool, bool-as-int, bad enum, whitespace target_client_id
-    with pytest.raises(ToolArgumentError) as exc_raw:
-        reg.validate_arguments("eprjphys_api_invoke", {"api_path": "eda.ping"}, expose_raw=False)
-    assert exc_raw.value.code == "RAW_TOOL_DISABLED"
-    assert exc_raw.value.executed is False
-
-    # With expose_raw=True, raw tool is listed and validates
-    all_tools = reg.list_tools(expose_raw=True)
-    assert [t["name"] for t in all_tools] == [
-        "eprjphys_power_solve",
-        "eprjphys_xref_slice",
-        "eprjphys_api_invoke",
-    ]
-    assert reg.validate_arguments(
-        "eprjphys_api_invoke", {"api_path": "eda.ping"}, expose_raw=True
-    )["api_path"] == "eda.ping"
-
-    with pytest.raises(ToolArgumentError):
-        reg.validate_arguments("eprjphys_power_solve", {"board_path": "a.epro2", "top_n": True})
-
-    with pytest.raises(ToolArgumentError):
-        reg.validate_arguments(
-            "eprjphys_power_solve", {"board_path": "a.epro2", "response_detail": "verbose"}
-        )
-
-    with pytest.raises(ToolArgumentError):
-        reg.validate_arguments(
-            "eprjphys_power_solve", {"board_path": "a.epro2", "target_client_id": "   "}
-        )
+    # With enable_unsafe=True, unsafe toolset is unlocked
+    unsafe_app = create_mcp_server(enable_unsafe=True)
+    unsafe_names = {
+        t.name for t in unsafe_app.catalog.all_tools if t.meta.toolset == "unsafe"
+    }
+    assert {"eprjphys_unsafe_edaapi", "eprjphys_unsafe_kernel"} <= unsafe_names
 
 
 def test_api_invoke_policy_blocks_geometry_allows_metadata() -> None:
@@ -845,168 +765,7 @@ def test_api_invoke_policy_blocks_geometry_allows_metadata() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 6. StdioMcpProxy: concurrent forwarding, raw filter, forwarding_started, EOF non-kill
-# ---------------------------------------------------------------------------
-
-
-def test_stdio_proxy_concurrent_dispatch_policy_filter_and_eof_non_kill() -> None:
-    received_methods: list[str] = []
-    received_lock = threading.Lock()
-    stop_called = threading.Event()
-    slow_started = threading.Event()
-    release_slow = threading.Event()
-
-    class _MockMcpDaemon(BaseHTTPRequestHandler):
-        def log_message(self, fmt: str, *args: Any) -> None:
-            return
-
-        def do_GET(self) -> None:
-            if self.path == "/status":
-                raw = json.dumps(
-                    build_status_payload(host="127.0.0.1", port=self.server.server_address[1])
-                ).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                self.wfile.write(raw)
-                return
-            self.send_response(404)
-            self.end_headers()
-
-        def do_POST(self) -> None:
-            if self.path == "/control/stop":
-                stop_called.set()
-                self.send_response(200)
-                self.end_headers()
-                return
-            length = int(self.headers.get("Content-Length", "0"))
-            body = json.loads(self.rfile.read(length).decode("utf-8"))
-            method = body.get("method")
-            req_id = body.get("id")
-            with received_lock:
-                received_methods.append(f"{method}:{body.get('params', {}).get('name', '')}")
-
-            if method == "tools/call" and body.get("params", {}).get("name") == "slow_tool":
-                slow_started.set()
-                release_slow.wait(timeout=3.0)
-                reply = {"jsonrpc": "2.0", "id": req_id, "result": {"ok": True, "slow": True}}
-            elif method == "ping":
-                release_slow.set()
-                reply = {"jsonrpc": "2.0", "id": req_id, "result": {"pong": True}}
-            elif method == "tools/list":
-                reply = {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {
-                        "tools": [
-                            {"name": "eprjphys_power_solve", "description": "semantic"},
-                            {"name": "eprjphys_api_invoke", "description": "raw"},
-                        ]
-                    },
-                }
-            elif method == "drop_after_receive":
-                # Simulate abrupt connection reset AFTER forwarding has started.
-                self.connection.close()
-                return
-            else:
-                reply = {"jsonrpc": "2.0", "id": req_id, "result": {"echo": method}}
-
-            raw = json.dumps(reply).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
-
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockMcpDaemon)
-    port = int(srv.server_address[1])
-    t_srv = threading.Thread(target=srv.serve_forever, daemon=True)
-    t_srv.start()
-
-    try:
-        ensure_calls: list[DaemonConfig] = []
-        proxy = StdioMcpProxy(
-            host="127.0.0.1",
-            port=port,
-            auto_start=True,
-            expose_raw=False,
-            ensure_daemon_fn=lambda cfg: ensure_calls.append(cfg),
-        )
-
-        # Feed slow_tool FIRST, then ping, tools/list, blocked raw tool, and invalid JSON.
-        lines = [
-            json.dumps(
-                {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "slow_tool"}}
-            ),
-            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
-            json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
-            json.dumps(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 4,
-                    "method": "tools/call",
-                    "params": {"name": "eprjphys_api_invoke", "arguments": {"api_path": "eda.x"}},
-                }
-            ),
-            "{not-valid-json",
-            json.dumps({"jsonrpc": "2.0", "id": 5, "method": "drop_after_receive"}),
-        ]
-        stdin = io.StringIO("\n".join(lines) + "\n")
-        stdout = io.StringIO()
-
-        rc = proxy.serve(stdin=stdin, stdout=stdout)
-        assert rc == 0
-
-        # EOF MUST NEVER kill the daemon!
-        assert not stop_called.is_set()
-        assert status(host="127.0.0.1", port=port).state == "running"
-
-        responses = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
-        by_id = {r.get("id"): r for r in responses}
-
-        # Non-blocking proof: ping unblocked slow_tool (sequential would time out after 3s).
-        assert by_id[1]["result"] == {"ok": True, "slow": True}
-        assert by_id[2]["result"] == {"pong": True}
-
-        # tools/list filtered out raw tool locally
-        assert [t["name"] for t in by_id[3]["result"]["tools"]] == ["eprjphys_power_solve"]
-
-        # Raw tools/call blocked locally without forwarding (-32602, executed=False).
-        raw_err = by_id[4]["error"]
-        assert raw_err["code"] == JSONRPC_INVALID_PARAMS
-        assert raw_err["data"]["executed"] is False
-        assert raw_err["data"]["forwarded"] is False
-        assert "tools/call:eprjphys_api_invoke" not in received_methods
-
-        # Parse error handled cleanly
-        parse_err = by_id[None]["error"]
-        assert parse_err["code"] == JSONRPC_PARSE_ERROR
-        assert parse_err["data"]["executed"] is False
-
-        # Post-forward transport drop warns of uncertain execution and does NOT claim executed=False
-        drop_err = by_id[5]["error"]
-        assert drop_err["code"] == JSONRPC_SERVER_ERROR
-        assert drop_err["data"]["forwarded"] is True
-        assert drop_err["data"]["execution_uncertain"] is True
-        assert drop_err["data"]["retry_safe"] is False
-        assert drop_err["data"].get("executed") is not False
-
-        # Pre-forward connect failure on closed port marks executed=False, forwarded=False
-        dead_port = _pick_free_loopback_port()
-        dead_proxy = StdioMcpProxy(host="127.0.0.1", port=dead_port, auto_start=False)
-        pre_err = dead_proxy.handle_message({"jsonrpc": "2.0", "id": 9, "method": "ping"})
-        assert pre_err is not None
-        assert pre_err["error"]["code"] == JSONRPC_SERVER_ERROR
-        assert pre_err["error"]["data"]["executed"] is False
-        assert pre_err["error"]["data"]["forwarded"] is False
-    finally:
-        srv.shutdown()
-        srv.server_close()
-
-
-# ---------------------------------------------------------------------------
-# 7. Layer boundary sanity check for new server/ and mcp/ modules
+# 6. Layer boundary sanity check for server/ and mcp/ modules
 # ---------------------------------------------------------------------------
 
 
@@ -1017,10 +776,16 @@ def test_new_modules_respect_stdlib_and_layer_boundaries() -> None:
         repo_root / "src/eprjphys/server/daemon.py",
     ]
     mcp_files = [
-        repo_root / "src/eprjphys/mcp/response_store.py",
+        repo_root / "src/eprjphys/mcp/artifacts.py",
+        repo_root / "src/eprjphys/mcp/asgi_host.py",
+        repo_root / "src/eprjphys/mcp/context.py",
         repo_root / "src/eprjphys/mcp/handle_store.py",
-        repo_root / "src/eprjphys/mcp/registry.py",
-        repo_root / "src/eprjphys/mcp/stdio_proxy.py",
+        repo_root / "src/eprjphys/mcp/middleware.py",
+        repo_root / "src/eprjphys/mcp/resources.py",
+        repo_root / "src/eprjphys/mcp/router_base.py",
+        repo_root / "src/eprjphys/mcp/server.py",
+        repo_root / "src/eprjphys/mcp/stdio_tunnel.py",
+        repo_root / "src/eprjphys/mcp/toolsets.py",
     ]
 
     def _imported_roots(path: Path) -> set[str]:

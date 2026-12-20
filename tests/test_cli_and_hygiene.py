@@ -6,9 +6,9 @@ import importlib.util
 import json
 from pathlib import Path
 
+from conftest import McpSyncTestClient, parse_call_tool_dict
 from eprjphys.adapters.jlc_eprj3 import parse_version_tuple
 from eprjphys.cli.main import main as cli_main
-from eprjphys.mcp.server import TOOL_MANIFEST, dispatch_tool
 from eprjphys.report.summary import HotspotSummary, render_offline_html_summary
 
 
@@ -46,8 +46,11 @@ def test_cli_bench_and_draft_intent(tmp_path: Path, capsys: object) -> None:
 
 
 def test_mcp_dispatcher_and_html_report(tmp_path: Path) -> None:
-    assert len(TOOL_MANIFEST) >= 2
-    res = dispatch_tool("eprjphys_kit_calibrate")
+    client = McpSyncTestClient()
+    tools = client.list_tools()
+    assert len(tools) == 74
+    res = client.call_dict("eprjphys_kit_calibrate")
+    assert res["ok"] is True
     assert res["electro_thermal_converged"] is True
     assert parse_version_tuple("lceda-pro 4.1.126") == (4, 1, 126)
 
@@ -273,12 +276,13 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     assert "https://" not in html_text
     assert "No patch comparison run attached to this report." in html_text
 
-    # 6. MCP coarse tool dispatch + security/error envelopes
-    assert len(TOOL_MANIFEST) == 7
-    mcp_val = dispatch_tool("eprjphys_board_sanity", {"board_path": str(pub_fixture)})
+    # 6. MCP v2 tool dispatch + security/error envelopes
+    client = McpSyncTestClient()
+    assert len(client.list_tools()) == 74
+    mcp_val = client.call_dict("eprjphys_board_sanity", {"board_path": str(pub_fixture)})
     assert mcp_val["ok"] is True
     assert mcp_val["copper_layers"] == 4
-    mcp_ana = dispatch_tool(
+    mcp_ana = client.call_dict(
         "eprjphys_power_solve",
         {
             "board_path": str(fixture),
@@ -291,7 +295,7 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     )
     assert mcp_ana["ok"] is True
     assert mcp_ana["active_cell_count"] > 0
-    mcp_patch = dispatch_tool(
+    mcp_patch = client.call_dict(
         "eprjphys_remedy_propose",
         {
             "board_path": str(fixture),
@@ -306,7 +310,7 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     assert mcp_patch["dry_run"] is True
     assert mcp_patch["applied"] is False
     mcp_rep_path = tmp_path / "mcp_report.html"
-    mcp_rep = dispatch_tool(
+    mcp_rep = client.call_dict(
         "eprjphys_power_heatmap",
         {
             "board_path": str(fixture),
@@ -322,25 +326,31 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     assert Path(mcp_rep["output_html"]).is_file()
 
     # MCP security & structured error envelopes
-    bad_trav = dispatch_tool(
+    bad_trav_res = client.call_tool(
         "eprjphys_power_heatmap",
         {"board_path": str(fixture), "output_html": str(tmp_path / ".." / "escape.html")},
     )
+    assert bad_trav_res.is_error is True
+    bad_trav = parse_call_tool_dict(bad_trav_res)
     assert bad_trav["ok"] is False
-    assert bad_trav["error_type"] == "ValueError"
+    assert "traversal" in bad_trav["message"].lower()
 
-    bad_ext = dispatch_tool(
+    bad_ext_res = client.call_tool(
         "eprjphys_intent_draft",
         {"input_path": str(fixture), "output_yaml": str(tmp_path / "evil.py")},
     )
+    assert bad_ext_res.is_error is True
+    bad_ext = parse_call_tool_dict(bad_ext_res)
     assert bad_ext["ok"] is False
-    assert bad_ext["error_type"] == "ValueError"
 
-    bad_tool = dispatch_tool("eprjphys_nonexistent")
+    bad_tool_res = client.call_tool("eprjphys_nonexistent", {})
+    assert bad_tool_res.is_error is True
+    bad_tool = parse_call_tool_dict(bad_tool_res)
     assert bad_tool["ok"] is False
-    assert bad_tool["error_type"] == "KeyError"
+    assert bad_tool["error_code"] == "UNKNOWN_TOOL"
 
     # CLI clean error envelope (non-zero exit, structured stderr JSON, no raw traceback)
+    capsys.readouterr()  # type: ignore[attr-defined]
     rc = cli_main(["board", "sanity", str(tmp_path / "does_not_exist.eprj3")])
     assert rc == 1
     err_json = json.loads(capsys.readouterr().err)  # type: ignore[attr-defined]
@@ -350,9 +360,11 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
 def test_cli_mcp_scan_rails_and_patch_apply_boundaries(
     tmp_path: Path, capsys: object, monkeypatch: object
 ) -> None:
-    import io
-    import sys
+    import importlib
 
+    import anyio
+
+    cli_mod = importlib.import_module("eprjphys.cli.main")
     from eprjphys.mcp import server as mcp_server_mod
 
     fixture = _write_connected_eprj3(tmp_path / "cli_phase1.eprj3")
@@ -410,31 +422,89 @@ def test_cli_mcp_scan_rails_and_patch_apply_boundaries(
     assert apply_out["dry_run"] is False
     assert apply_out["apply_status"] != "not_applied_preview_only"
 
-    # 4. Bare `eprjphys mcp` dispatches to run_stdio_server when present.
+    # 4. `eprjphys mcp standalone` dispatches to run_standalone_stdio with canonical v2 flags.
     called: list[dict[str, object]] = []
 
-    def _fake_stdio_server(*, expose_raw: bool = False, framing: str = "auto") -> int:
-        called.append({"expose_raw": expose_raw, "framing": framing})
+    def _fake_standalone_stdio(
+        *,
+        profile: str = "standard",
+        enable_unsafe: bool = False,
+        dynamic_toolsets: bool = False,
+    ) -> int:
+        called.append(
+            {
+                "profile": profile,
+                "enable_unsafe": enable_unsafe,
+                "dynamic_toolsets": dynamic_toolsets,
+            }
+        )
         return 0
 
-    monkeypatch.setattr(mcp_server_mod, "run_stdio_server", _fake_stdio_server, raising=False)  # type: ignore[attr-defined]
-    assert cli_main(["engine", "standalone", "--expose-raw", "--framing", "ndjson"]) == 0
-    assert called == [{"expose_raw": True, "framing": "ndjson"}]
-
-    # 5. Bare `eprjphys mcp` fallback JSON-RPC stdio round-trip when run_stdio_server absent.
-    monkeypatch.delattr(mcp_server_mod, "run_stdio_server", raising=False)  # type: ignore[attr-defined]
-    req_lines = "\n".join(
-        [
-            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
-            json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
-        ]
+    monkeypatch.setattr(  # type: ignore[attr-defined]
+        cli_mod, "run_standalone_stdio", _fake_standalone_stdio
     )
-    monkeypatch.setattr(sys, "stdin", io.StringIO(req_lines + "\n"))  # type: ignore[attr-defined]
-    assert cli_main(["engine", "standalone"]) == 0
-    lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]  # type: ignore[attr-defined]
+    assert cli_main(["mcp", "standalone", "--enable-unsafe", "--dynamic-toolsets"]) == 0
+    assert called == [
+        {"profile": "standard", "enable_unsafe": True, "dynamic_toolsets": True}
+    ]
+
+    # 5. Standalone MCP v2 NDJSON stdio round-trip over `run_standalone_stdio_async`.
+    req_lines = [
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "cli-smoke", "version": "1.0"},
+                },
+            }
+        )
+        + "\n",
+        json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n",
+        json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}) + "\n",
+        json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}) + "\n",
+    ]
+    out_chunks: list[str] = []
+
+    async def _drive_stdio() -> int:
+        got_all = anyio.Event()
+
+        class _AsyncStdin:
+            def __aiter__(self) -> _AsyncStdin:
+                self._idx = 0
+                return self
+
+            async def __anext__(self) -> str:
+                if self._idx < len(req_lines):
+                    line = req_lines[self._idx]
+                    self._idx += 1
+                    return line
+                await got_all.wait()
+                raise StopAsyncIteration
+
+        class _AsyncStdout:
+            async def write(self, data: str) -> int:
+                out_chunks.append(data)
+                joined = "".join(out_chunks)
+                if sum(1 for ln in joined.splitlines() if ln.strip()) >= 3:
+                    got_all.set()
+                return len(data)
+
+            async def flush(self) -> None:
+                return None
+
+        return await mcp_server_mod.run_standalone_stdio_async(
+            stdin=_AsyncStdin(),  # type: ignore[arg-type]
+            stdout=_AsyncStdout(),  # type: ignore[arg-type]
+        )
+
+    assert anyio.run(_drive_stdio) == 0
+    lines = [ln for ln in "".join(out_chunks).splitlines() if ln.strip()]
     assert len(lines) == 3
-    init_resp, ping_resp, list_resp = [json.loads(ln) for ln in lines]
-    assert init_resp["id"] == 1 and "serverInfo" in init_resp["result"]
-    assert ping_resp["id"] == 2 and ping_resp["result"] == {}
-    assert list_resp["id"] == 3 and len(list_resp["result"]["tools"]) >= 7
+    by_id = {obj["id"]: obj for obj in (json.loads(ln) for ln in lines)}
+    assert "serverInfo" in by_id[1]["result"]
+    assert by_id[2]["result"] == {}
+    assert len(by_id[3]["result"]["tools"]) == 74

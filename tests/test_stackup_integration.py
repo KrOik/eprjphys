@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 
+from conftest import McpSyncTestClient
 from eprjphys.adapters.jlc_eprj3 import load_jlc_board
 from eprjphys.cli.main import main as cli_main
 from eprjphys.core.intent import PowerIntent, dump_power_intent, load_power_intent
 from eprjphys.core.ir import StackupLayer
 from eprjphys.core.stackup_presets import apply_stackup_preset, detect_stackup_preset
-from eprjphys.mcp.server import dispatch_tool
 from eprjphys.pipeline import (
     compute_geometry_hash,
     intent_from_dict,
@@ -369,10 +369,11 @@ def test_cli_stackup_and_jlc_calculator(capsys: pytest.CaptureFixture[str]) -> N
 
 
 def test_mcp_stackup_and_jlc_calculator(tmp_path: Path) -> None:
+    client = McpSyncTestClient()
     mcp_board = tmp_path / "demo_mcp.epro2"
     mcp_board.write_bytes(DEMO_BOARD.read_bytes())
 
-    res_list = dispatch_tool(
+    res_list = client.call_dict(
         "eprjphys_board_sanity",
         {"list_stackup_presets": True, "layer_count": 6},
     )
@@ -380,7 +381,7 @@ def test_mcp_stackup_and_jlc_calculator(tmp_path: Path) -> None:
     assert res_list["count"] >= 2
     assert all(p["layer_count"] == 6 for p in res_list["presets"])
 
-    res_val = dispatch_tool(
+    res_val = client.call_dict(
         "eprjphys_board_sanity",
         {"board_path": str(mcp_board), "stackup_preset": "JLC021210"},
     )
@@ -388,7 +389,7 @@ def test_mcp_stackup_and_jlc_calculator(tmp_path: Path) -> None:
     assert res_val["stackup_preset"] == "JLC021210"
     assert "stackup_detection" in res_val
 
-    res_calc = dispatch_tool(
+    res_calc = client.call_dict(
         "eprjphys_signal_impedance",
         {
             "stackup_preset": "JLC04161H-7628",
@@ -402,7 +403,7 @@ def test_mcp_stackup_and_jlc_calculator(tmp_path: Path) -> None:
 
     mcp_board_2oz = tmp_path / "demo_mcp_2oz.epro2"
     mcp_board_2oz.write_bytes(DEMO_BOARD.read_bytes())
-    res_pwr = dispatch_tool(
+    res_pwr = client.call_dict(
         "eprjphys_power_solve",
         {
             "board_path": str(mcp_board_2oz),

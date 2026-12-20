@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from conftest import McpSyncTestClient
 from eprjphys.cli.main import main as cli_main
-from eprjphys.mcp.server import dispatch_tool
 from eprjphys.pipeline import run_bench
 
 
@@ -110,7 +110,8 @@ def test_cli_kit_calibrate_builtin_and_reference_json(
 
 
 def test_mcp_kit_calibrate_builtin_and_reference_json(tmp_path: Path) -> None:
-    res = dispatch_tool("eprjphys_kit_calibrate", {})
+    client = McpSyncTestClient()
+    res = client.call_dict("eprjphys_kit_calibrate", {})
     assert res["ok"] is True
     assert res["passed"] is True
     assert res["jlc_impedance_calibration"]["passed"] is True
@@ -121,7 +122,7 @@ def test_mcp_kit_calibrate_builtin_and_reference_json(tmp_path: Path) -> None:
         actual_ir_mv=50.5,
         actual_z0_ohm=50.2,
     )
-    res_pass = dispatch_tool("eprjphys_kit_calibrate", {"reference_json": str(pass_json)})
+    res_pass = client.call_dict("eprjphys_kit_calibrate", {"reference_json": str(pass_json)})
     assert res_pass["ok"] is True
     assert res_pass["passed"] is True
     assert res_pass["reference_calibration"]["passed"] is True
@@ -131,7 +132,7 @@ def test_mcp_kit_calibrate_builtin_and_reference_json(tmp_path: Path) -> None:
         actual_ir_mv=50.5,
         actual_z0_ohm=62.0,
     )
-    res_fail = dispatch_tool("eprjphys_kit_calibrate", {"reference_json": str(fail_json)})
+    res_fail = client.call_dict("eprjphys_kit_calibrate", {"reference_json": str(fail_json)})
     assert res_fail["ok"] is True
     assert res_fail["passed"] is False
     assert res_fail["reference_calibration"]["passed"] is False

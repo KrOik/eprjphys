@@ -41,7 +41,9 @@ OFFICIAL_RELEASE_KEY_ID: str = "0de81f3d7120800d"
 
 ATTESTATION_FILENAME: str = "release-attestation.json"
 RELEASE_PRIVATE_KEY_ENV: str = "EPRJPHYS_RELEASE_PRIVATE_KEY"
-DEFAULT_PRIVATE_KEY_RELPATH: Path = Path(".local/release_shield/keys/official_release_ed25519.pem")
+DEFAULT_PRIVATE_KEY_RELPATH: Path = Path(
+    ".local/release_shield/keys/official_release_ed25519.pem"  # layout: allow-local-path
+)
 
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 _ED25519_PKCS8_PREFIX: bytes = bytes.fromhex("302e020100300506032b657004220420")

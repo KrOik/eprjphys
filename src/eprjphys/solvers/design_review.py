@@ -252,8 +252,8 @@ def study(board, intent, action, cfg):
 
 def incremental_review(board, intent, cfg, repo, parent, target, settings):
     """Reuse only verified parent evidence if all physical inputs are identical."""
+    from eprjphys.core.ir import layout_cache_inputs, solver_cache_inputs
     from eprjphys.core.payload import canonical_digest
-    from eprjphys.pipeline import layout_cache_inputs, solver_cache_inputs
     from eprjphys.vcs.report_queries import read_gate
 
     key = canonical_digest(

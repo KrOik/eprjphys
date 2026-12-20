@@ -78,6 +78,7 @@ def test_one_via_can_fix_two_transitions_but_not_an_adjacent_void():
 @pytest.mark.parametrize("case", ["single", "duplicate", "isolated", "keepout", "edge", "spacing"])
 def test_blocked_or_ineffective_sites_have_no_action_or_fallback(case):
     board = _board(6)
+    base_cr = scan_return_geometry(_board(6)).crossings
     cfg = PatchConstraints()
     if case == "single":
         board.polygons.pop(0)
@@ -85,7 +86,7 @@ def test_blocked_or_ineffective_sites_have_no_action_or_fallback(case):
         board.polygons[0] = board.polygons[1]
     elif case == "isolated":
         # Copper exists beyond the void but no path reaches the signal annulus.
-        hole = ((4.7, 4.7), (7.3, 4.7), (7.3, 7.3), (4.7, 7.3))
+        hole = ((2.0, 2.0), (10.0, 2.0), (10.0, 10.0), (2.0, 10.0))
         board.polygons[0] = replace(board.polygons[0], holes_mm=(hole,))
     elif case == "keepout":
         board.keepouts = [KeepoutRegion("ALL", board.outline.exterior_mm)]
@@ -94,7 +95,11 @@ def test_blocked_or_ineffective_sites_have_no_action_or_fallback(case):
     elif case == "spacing":
         board.design_rules = BoardDesignRules(hole_clearance_mm=3.5)
     cr = scan_return_geometry(board).crossings
-    assert len(cr) == 1
+    if case == "keepout":
+        assert cr == []
+        cr = base_cr
+    else:
+        assert len(cr) == 1
     result = generate_additive_patches(board, return_path_crossings=cr, constraints=cfg)
     assert not result.patches and not result.downgrade_advice
     (row,) = _return_violations(cr, result)

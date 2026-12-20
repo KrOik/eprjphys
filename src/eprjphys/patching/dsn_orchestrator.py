@@ -11,6 +11,7 @@ objects (`PatchKind.ROUTE_ANCHOR_SPAN`, incremental `replace_existing_span=False
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 import shutil
@@ -213,7 +214,12 @@ def format_sexpr(expr: Any, *, indent: int = 0) -> str:
         return _quote_atom(expr)
     if not expr:
         return "()"
-    if len(expr) == 2 and isinstance(expr[0], str) and expr[0].lower() == "string_quote" and expr[1] == '"':
+    if (
+        len(expr) == 2
+        and isinstance(expr[0], str)
+        and expr[0].lower() == "string_quote"
+        and expr[1] == '"'
+    ):
         return '(string_quote ")'
     has_child_list = any(isinstance(item, list) for item in expr)
     if not has_child_list:
@@ -241,7 +247,12 @@ def format_sexpr(expr: Any, *, indent: int = 0) -> str:
 # Internal S-Expression & Unit Helpers
 # ---------------------------------------------------------------------------
 def _is_scope(node: Any, name: str) -> bool:
-    return isinstance(node, list) and bool(node) and isinstance(node[0], str) and node[0].lower() == name.lower()
+    return (
+        isinstance(node, list)
+        and bool(node)
+        and isinstance(node[0], str)
+        and node[0].lower() == name.lower()
+    )
 
 
 def _find_child(parent: list[Any], name: str) -> list[Any] | None:
@@ -309,7 +320,9 @@ def _normalize_pin_ref(pin_ref: str, known_anchor_ids: set[str]) -> str:
     if "-" in raw:
         comp, pin = raw.rsplit("-", 1)
         if comp in known_anchor_ids or f"{VIRTUAL_ANCHOR_PREFIX}{comp}" in known_anchor_ids:
-            norm = comp if comp.startswith(VIRTUAL_ANCHOR_PREFIX) else f"{VIRTUAL_ANCHOR_PREFIX}{comp}"
+            norm = (
+                comp if comp.startswith(VIRTUAL_ANCHOR_PREFIX) else f"{VIRTUAL_ANCHOR_PREFIX}{comp}"
+            )
             return f"{norm}-{pin}"
         return raw
     if raw in known_anchor_ids:
@@ -373,7 +386,14 @@ def _extract_track_polylines(track: Any) -> list[tuple[str, str, float, list[tup
         for seg in lines_mm:
             if isinstance(seg, (list, tuple)) and len(seg) >= 4:
                 seg_w = float(seg[4]) if len(seg) >= 5 else width_mm
-                out.append((net, layer, seg_w, [(float(seg[0]), float(seg[1])), (float(seg[2]), float(seg[3]))]))
+                out.append(
+                    (
+                        net,
+                        layer,
+                        seg_w,
+                        [(float(seg[0]), float(seg[1])), (float(seg[2]), float(seg[3]))],
+                    )
+                )
         return out
 
     points_mm = _get_field(track, "points_mm")
@@ -409,12 +429,12 @@ def compile_controlled_dsn(
     split_spans: Sequence[dict[str, Any]] = (),
     exclude_gnd: bool = True,
 ) -> DsnCompileResult:
-    """Compile a controlled Specctra `.dsn` with locked copper, net exclusions, and virtual anchor splits.
+    """Compile a controlled Specctra `.dsn` with locked copper, exclusions, and virtual anchors.
 
-    1. Injects `locked_tracks` and `locked_vias` into `(wiring ... (protect fixed))` as hard obstacles.
+    1. Injects `locked_tracks` and `locked_vias` into `(wiring ... (protect fixed))` as obstacles.
     2. Strips `exclude_nets` (and ground nets when `exclude_gnd=True`) from `(network ...)` so
        FreeRouting never sees open airwires for completed or flow-through-ESD nets.
-    3. Materializes intermediate `virtual_anchors` as zero-drill SMD virtual pads (`__eprj_anchor_<id>`)
+    3. Materializes intermediate `virtual_anchors` as zero-drill SMD pads (`__eprj_anchor_<id>`)
        in `(library ...)` + `(placement ...)`, and splits parent nets declared in `split_spans`
        into per-span sub-nets (`<Net>__trunk`, `<Net>__branch_k`) with dedicated netclasses.
     """
@@ -505,9 +525,7 @@ def compile_controlled_dsn(
             cls_name = item[1]
             filtered_cls: list[Any] = ["class", cls_name]
             for child in item[2:]:
-                if isinstance(child, list):
-                    filtered_cls.append(child)
-                elif str(child) not in nets_to_strip:
+                if isinstance(child, list) or str(child) not in nets_to_strip:
                     filtered_cls.append(child)
             new_network_children.append(filtered_cls)
         else:
@@ -537,7 +555,9 @@ def compile_controlled_dsn(
             sub_net = f"{parent_net}__{role}_{branch_counters[f'{parent_net}__{role}']}"
 
         raw_pins = _get_field(sp, "pins") or ()
-        norm_pins = [_normalize_pin_ref(str(p), known_anchor_ids) for p in raw_pins if str(p).strip()]
+        norm_pins = [
+            _normalize_pin_ref(str(p), known_anchor_ids) for p in raw_pins if str(p).strip()
+        ]
         if len(norm_pins) < 2:
             warnings.append(f"split_span {sub_net!r} has fewer than 2 pins ({norm_pins!r}).")
 
@@ -643,10 +663,8 @@ def _parse_ses_padstacks(
                 geom = sub[1]
                 if _is_scope(geom, "circle") and len(geom) >= 4:
                     layers.append(str(geom[1]))
-                    try:
+                    with contextlib.suppress(TypeError, ValueError):
                         diams_mm.append(_dsn_to_mm(float(geom[2]), unit, mult))
-                    except (TypeError, ValueError):
-                        pass
                 elif _is_scope(geom, "rect") and len(geom) >= 6:
                     layers.append(str(geom[1]))
                     try:
@@ -702,9 +720,10 @@ def parse_ses_to_patches(
             for pl in comp[2:]:
                 if _is_scope(pl, "place") and len(pl) >= 2:
                     pid = str(pl[1])
-                    if pid in target_virtual_ids or pid.startswith(VIRTUAL_ANCHOR_PREFIX):
-                        if pid not in stripped_virtual_pads:
-                            stripped_virtual_pads.append(pid)
+                    if (
+                        pid in target_virtual_ids or pid.startswith(VIRTUAL_ANCHOR_PREFIX)
+                    ) and pid not in stripped_virtual_pads:
+                        stripped_virtual_pads.append(pid)
 
     padstacks = _parse_ses_padstacks(_find_child(routes_scope, "library_out"), unit, mult)
     network_out = _find_child(routes_scope, "network_out")
@@ -838,7 +857,8 @@ def parse_ses_to_patches(
                 },
                 rationale=(
                     f"Imported incremental FreeRouting SES route for {net} "
-                    f"({sum(len(t['lines_mm']) for t in net_tracks)} segments, {len(net_vias)} vias)."
+                    f"({sum(len(t['lines_mm']) for t in net_tracks)} segments, "
+                    f"{len(net_vias)} vias)."
                 ),
             )
         )
@@ -890,7 +910,11 @@ def discover_freerouting_bin(explicit_path: str | Path | None = None) -> list[st
     home = Path.home()
     candidates = [
         *sorted(home.glob("freerouting*.jar")),
-        *(sorted((home / "Downloads").glob("freerouting*.jar")) if (home / "Downloads").is_dir() else ()),
+        *(
+            sorted((home / "Downloads").glob("freerouting*.jar"))
+            if (home / "Downloads").is_dir()
+            else ()
+        ),
         Path("C:/Program Files/FreeRouting/freerouting.exe"),
         Path("/usr/local/bin/freerouting"),
     ]
@@ -926,7 +950,10 @@ def run_freerouting_cli(
             returncode=-1,
             dsn_path=dsn_str,
             ses_path=ses_str,
-            error="FreeRouting binary not found. Set FREEROUTING_BIN/FREEROUTING_JAR or pass explicit_path.",
+            error=(
+                "FreeRouting binary not found. Set FREEROUTING_BIN/FREEROUTING_JAR "
+                "or pass explicit_path."
+            ),
         )
 
     cmd = [*cmd_prefix, "-de", dsn_str, "-do", ses_str, "-mp", str(max(1, int(max_passes)))]

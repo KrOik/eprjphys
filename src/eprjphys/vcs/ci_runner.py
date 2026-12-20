@@ -121,9 +121,7 @@ class _CiProgressClock:
         self.smoothed_rate = 1.0
         self.last_eta: float | None = None
 
-    def measure(
-        self, elapsed: float, completed: int, fraction: float
-    ) -> tuple[int, float | None]:
+    def measure(self, elapsed: float, completed: int, fraction: float) -> tuple[int, float | None]:
         if completed >= len(self.weights):
             return 100, None
         work = sum(self.weights[:completed]) + self.weights[completed] * fraction
@@ -156,6 +154,7 @@ def format_target_label_zh(target: str) -> str:
     key = str(target or "").strip().lower()
     return TARGET_LABELS_ZH.get(key, str(target or ""))
 
+
 #: Stages whose skipping fails sign-off unless `gates.required_stages` overrides it.
 #: S5 native DRC is optional because the lceda-pro CLI is often absent in headless CI.
 DEFAULT_REQUIRED_STAGES: tuple[str, ...] = (
@@ -185,19 +184,53 @@ _RULE_DESCRIPTIONS: dict[str, str] = {
     "GATE_IR_DROP_REGRESSION_PCT": "Power rail IR-drop regressed beyond percentage tolerance.",
     "GATE_RETURN_SPLIT_INCREASE": "High-speed return-path split crossings increased vs base.",
     "GATE_MAX_IMPEDANCE_VIOLATIONS": "Impedance scan violations exceeded configured budget.",
-    "SI_DIFF_WIDTH_UNIFORMITY": "Differential pair trace width deviates from same-layer trunk nominal width.",
-    "SI_DIFF_GAP_UNIFORMITY": "Differential pair coupling gap widens excessively over a sustained span.",
-    "SI_DIFF_ASYMMETRIC_FANOUT": "Differential pair pad exit/entry is off-center or uses asymmetric one-sided diagonal gathering.",
-    "SI_MEANDER_GEOMETRY": "Meander or high-speed routing violates width, self-coupling spacing, or corner geometry.",
-    "SI_XTAL_PROXIMITY": "Sensitive, high-speed, or analog copper/pin violates crystal 1.5 mm keepout zone.",
-    "SI_XTAL_BODY_KEEPOUT": "Crystal body projection contains internal vias, copper intrusion, or lacks top/underneath pour keepouts.",
-    "SI_ESD_BYPASS_TRACE": "Flow-through ESD/TVS same-net input/output pins are illegally bridged by PCB copper.",
-    "SI_PWR_THIN_FEED": "Power/supply trace is narrower than 0.30 mm over >1.2 mm instead of using a wide strap or via transition.",
-    "SI_TRACE_RIGHT_OR_ACUTE_ANGLE": "Same-layer trace corner forms a 90-degree right angle or acute angle.",
-    "SI_SAME_NET_REDUNDANT_LOOP": "Net has redundant overlapping/parallel trace paths, local closed self-loops, or dangling T-stubs.",
-    "SI_PAD_BLOAT_WITHOUT_TAPER": "Widened trace overhangs or lands off-center on a smaller SMD pad without teardrop/pour taper.",
-    "SI_RETURN_GROUND_CROWDING": "High-speed or meander trace hugs neighboring foreign pads so closely that coplanar return ground is pinched.",
-    "SI_HS_PATH_XTALK": "High-speed data paths or distinct differential pairs violate 3W/3S separation or crosstalk threshold.",
+    "SI_DIFF_WIDTH_UNIFORMITY": (
+        "Differential pair trace width deviates from same-layer trunk nominal width."
+    ),
+    "SI_DIFF_GAP_UNIFORMITY": (
+        "Differential pair coupling gap widens excessively over a sustained span."
+    ),
+    "SI_DIFF_ASYMMETRIC_FANOUT": (
+        "Differential pair pad exit/entry is off-center or uses asymmetric "
+        "one-sided diagonal gathering."
+    ),
+    "SI_MEANDER_GEOMETRY": (
+        "Meander or high-speed routing violates width, self-coupling spacing, "
+        "or corner geometry."
+    ),
+    "SI_XTAL_PROXIMITY": (
+        "Sensitive, high-speed, or analog copper/pin violates crystal 1.5 mm keepout zone."
+    ),
+    "SI_XTAL_BODY_KEEPOUT": (
+        "Crystal body projection contains internal vias, copper intrusion, "
+        "or lacks top/underneath pour keepouts."
+    ),
+    "SI_ESD_BYPASS_TRACE": (
+        "Flow-through ESD/TVS same-net input/output pins are illegally bridged by PCB copper."
+    ),
+    "SI_PWR_THIN_FEED": (
+        "Power/supply trace is narrower than 0.30 mm over >1.2 mm instead of "
+        "using a wide strap or via transition."
+    ),
+    "SI_TRACE_RIGHT_OR_ACUTE_ANGLE": (
+        "Same-layer trace corner forms a 90-degree right angle or acute angle."
+    ),
+    "SI_SAME_NET_REDUNDANT_LOOP": (
+        "Net has redundant overlapping/parallel trace paths, local closed self-loops, "
+        "or dangling T-stubs."
+    ),
+    "SI_PAD_BLOAT_WITHOUT_TAPER": (
+        "Widened trace overhangs or lands off-center on a smaller SMD pad "
+        "without teardrop/pour taper."
+    ),
+    "SI_RETURN_GROUND_CROWDING": (
+        "High-speed or meander trace hugs neighboring foreign pads so closely "
+        "that coplanar return ground is pinched."
+    ),
+    "SI_HS_PATH_XTALK": (
+        "High-speed data paths or distinct differential pairs violate 3W/3S separation "
+        "or crosstalk threshold."
+    ),
     "GATE_MAX_TEMP_RISE_C": "Power rail peak temperature rise exceeded thermal budget.",
     "CONSTRAINT_BOARD_SIZE_WIDTH": "Board width exceeds maximum allowed outline envelope.",
     "CONSTRAINT_BOARD_SIZE_HEIGHT": "Board height exceeds maximum allowed outline envelope.",
@@ -253,6 +286,7 @@ def _compute_path_sha256(target: Path) -> str:
 
 def _gate_location_fields(finding: dict[str, Any]) -> dict[str, Any]:
     """Keep gate coordinates and identifiers in CI, including older single-net records."""
+
     def labels(values):
         if isinstance(values, (list, tuple)):
             return ",".join(str(v) for v in values) or None
@@ -305,9 +339,7 @@ def _make_finding(
         "y_mm": _q(y_mm, 4),
         "measured": q_measured,
         "limit": (
-            _q(limit, 4)
-            if isinstance(limit, float) and not isinstance(limit, bool)
-            else limit
+            _q(limit, 4) if isinstance(limit, float) and not isinstance(limit, bool) else limit
         ),
     }
     if stage is not None:
@@ -402,9 +434,7 @@ def _plain_language_fields(
             if m_val <= 0.0:
                 measured_text = "边界擦边接触（重叠面积 < 0.01 mm²，要求 0 mm² 无重叠）"
             elif m_val < 0.01:
-                measured_text = (
-                    f"重叠面积 < 0.01 mm²（实测 {m_val:.4f} mm²，要求 0 mm² 无重叠）"
-                )
+                measured_text = f"重叠面积 < 0.01 mm²（实测 {m_val:.4f} mm²，要求 0 mm² 无重叠）"
             else:
                 measured_text = f"重叠面积 {m_val:.2f} mm²，要求 0 mm²（禁止重叠）"
         else:
@@ -615,9 +645,7 @@ def _format_via_subject_zh(net: str) -> str:
 
 def _format_pad_subject_zh(pad: Pad) -> str:
     pad_id = (
-        f"{pad.refdes}.{pad.pin}"
-        if (pad.refdes and pad.pin)
-        else (pad.refdes or pad.pin or "未知")
+        f"{pad.refdes}.{pad.pin}" if (pad.refdes and pad.pin) else (pad.refdes or pad.pin or "未知")
     )
     if pad.net:
         return f"焊盘 {pad_id}（{pad.net}）"
@@ -741,10 +769,7 @@ def evaluate_constraints(
                 _make_finding(
                     rule_id="CONSTRAINT_BOARD_SIZE_WIDTH",
                     severity="error",
-                    message=(
-                        f"Board width {width_mm:.3f} mm exceeds maximum "
-                        f"{max_w:.3f} mm."
-                    ),
+                    message=(f"Board width {width_mm:.3f} mm exceeds maximum {max_w:.3f} mm."),
                     x_mm=max_x,
                     y_mm=max_y,
                     measured=width_mm,
@@ -767,10 +792,7 @@ def evaluate_constraints(
                 _make_finding(
                     rule_id="CONSTRAINT_BOARD_SIZE_HEIGHT",
                     severity="error",
-                    message=(
-                        f"Board height {height_mm:.3f} mm exceeds maximum "
-                        f"{max_h:.3f} mm."
-                    ),
+                    message=(f"Board height {height_mm:.3f} mm exceeds maximum {max_h:.3f} mm."),
                     x_mm=max_x,
                     y_mm=max_y,
                     measured=height_mm,
@@ -1746,8 +1768,7 @@ def _layout_checks(
             rule_id=row["rule_code"],
             severity="warning",
             message=(
-                f"{row['headline']} {row['measured_text']}。"
-                f"{row['why']} {row['fix_suggestion']}"
+                f"{row['headline']} {row['measured_text']}。{row['why']} {row['fix_suggestion']}"
             ),
             stage=stage_id,
             net=row["net"],
@@ -1970,8 +1991,10 @@ def run_ci_pipeline(
 
     if repo_root is not None and manifest_path is None and manifest is None:
         root = Path(repo_root)
-        manifest_path = next((root / name for name in ("eprjphys.yaml", "eprjphys.yml")
-                              if (root / name).is_file()), None)
+        manifest_path = next(
+            (root / name for name in ("eprjphys.yaml", "eprjphys.yml") if (root / name).is_file()),
+            None,
+        )
     with contextlib.ExitStack() as stack:
         board = stack.enter_context(materialized_board_path(board_path))
         base = stack.enter_context(materialized_board_path(base_board)) if base_board else None
@@ -1993,7 +2016,9 @@ def run_ci_pipeline(
             intent_override=intent_override,
             rule_overrides=rule_overrides,
             layout_limit_overrides=layout_limit_overrides,
-            review=review, settings_blob=settings_blob, _inspected_board=_inspected_board,
+            review=review,
+            settings_blob=settings_blob,
+            _inspected_board=_inspected_board,
         )
 
 
@@ -2146,8 +2171,10 @@ def _run_ci_pipeline(
             if vcs_repo is None or not commit_id:
                 raise ValueError("A savepoint requires a hardware revision")
             bound = vcs_repo.get_commit(commit_id)
-            if (bound.get("source_sha256") != source_sha256_before
-                    or bound.get("settings_blob") != settings_blob):
+            if (
+                bound.get("source_sha256") != source_sha256_before
+                or bound.get("settings_blob") != settings_blob
+            ):
                 raise ValueError("PCB or settings changed between snapshot and CI")
         if resolved_base_path is None and base_ref is not None and vcs_repo is not None:
             tmp_ctx = tempfile.TemporaryDirectory(prefix="eprjphys_ci_base_")
@@ -2555,12 +2582,8 @@ def _run_ci_pipeline(
                             if sch_snap is not None and sch_snap.pins:
                                 erc_res = run_schematic_erc(sch_snap, design=design_obj)
                                 nc_res = run_netcheck(sch_snap, loaded)
-                                erc_errs = sum(
-                                    1 for f in erc_res.findings if f.severity == "error"
-                                )
-                                nc_errs = sum(
-                                    1 for f in nc_res.findings if f.severity == "error"
-                                )
+                                erc_errs = sum(1 for f in erc_res.findings if f.severity == "error")
+                                nc_errs = sum(1 for f in nc_res.findings if f.severity == "error")
                                 stage_metrics["electrical_erc_errors"] = erc_errs
                                 stage_metrics["electrical_netcheck_errors"] = nc_errs
                                 metrics["electrical_errors"] = erc_errs + nc_errs
@@ -2740,9 +2763,7 @@ def _run_ci_pipeline(
 
                         dg_report = evaluate_diff_geometry_rules(
                             loaded,
-                            xtal_clearance_mm=float(
-                                eff_rules.get("xtal_clearance_mm") or 1.5
-                            ),
+                            xtal_clearance_mm=float(eff_rules.get("xtal_clearance_mm") or 1.5),
                         )
                         stage_metrics["diff_geometry_errors"] = dg_report.error_count
                         stage_metrics["diff_geometry_warnings"] = dg_report.warning_count
@@ -2754,7 +2775,9 @@ def _run_ci_pipeline(
                             stage_findings.append(
                                 _make_finding(
                                     rule_id=dgf.rule_id,
-                                    severity="error" if dgf.blocking or dgf.severity == "error" else "warning",
+                                    severity="error"
+                                    if dgf.blocking or dgf.severity == "error"
+                                    else "warning",
                                     stage=stage_id,
                                     net=dgf.net,
                                     refdes=dgf.refdes,
@@ -2994,11 +3017,7 @@ def _run_ci_pipeline(
                                         message=str(pf.get("message") or p_code),
                                         subject_zh=(
                                             f"焊盘 {ref_str}"
-                                            + (
-                                                f"（{location['net']}）"
-                                                if location["net"]
-                                                else ""
-                                            )
+                                            + (f"（{location['net']}）" if location["net"] else "")
                                             if ref_str
                                             else None
                                         ),
@@ -3149,9 +3168,7 @@ def _run_ci_pipeline(
                             continue
                         sev_raw = str(item.get("severity") or "error").lower()
                         sev = (
-                            "warning"
-                            if sev_raw in ("warn", "warning", "note", "info")
-                            else "error"
+                            "warning" if sev_raw in ("warn", "warning", "note", "info") else "error"
                         )
                         if sev == "error":
                             err_cnt += 1
@@ -3192,7 +3209,9 @@ def _run_ci_pipeline(
                         x_val = w_item.get("x_mm")
                         y_val = w_item.get("y_mm")
                         esd_ref = str(w_item.get("waived_esd_refdes") or "") or None
-                        esd_net = str(w_item.get("waived_esd_net") or w_item.get("net") or "") or None
+                        esd_net = (
+                            str(w_item.get("waived_esd_net") or w_item.get("net") or "") or None
+                        )
                         w_finding = _make_finding(
                             rule_id="NATIVE_DRC_VIOLATION",
                             severity="error",
@@ -3246,9 +3265,8 @@ def _run_ci_pipeline(
                                 message=f"EasyEDA Pro 实时原生 DRC 检测到 {err_cnt} 项违例。",
                             )
                         )
-                    elif (
-                        (incomplete or not host_ok)
-                        and not any(f.get("waived_by") is None for f in stage_findings)
+                    elif (incomplete or not host_ok) and not any(
+                        f.get("waived_by") is None for f in stage_findings
                     ):
                         stage_findings.append(
                             _make_finding(
@@ -3256,8 +3274,7 @@ def _run_ci_pipeline(
                                 severity="warning",
                                 stage=stage_id,
                                 message=(
-                                    "EasyEDA Pro 实时原生 DRC 未能完整返回结果，"
-                                    "请在画布中复核。"
+                                    "EasyEDA Pro 实时原生 DRC 未能完整返回结果，请在画布中复核。"
                                 ),
                             )
                         )
@@ -3356,9 +3373,7 @@ def _run_ci_pipeline(
                         elif board_p.suffix.lower() != ".epro2":
                             cli_st = inspect_lceda_cli()
                             if cli_st.available and cli_st.meets_minimum:
-                                with tempfile.TemporaryDirectory(
-                                    prefix="eprjphys_ci_3d_"
-                                ) as td3d:
+                                with tempfile.TemporaryDirectory(prefix="eprjphys_ci_3d_") as td3d:
                                     from eprjphys.adapters.lceda_cli import LcedaCliClient
 
                                     out_obj = Path(td3d) / "board.obj"
@@ -3380,9 +3395,7 @@ def _run_ci_pipeline(
                                 col_res.coverage_ratio, 4
                             )
                             stage_metrics["collision_3d_verdict"] = col_res.verdict_status
-                            metrics["collision_3d_coverage_ratio"] = _q(
-                                col_res.coverage_ratio, 4
-                            )
+                            metrics["collision_3d_coverage_ratio"] = _q(col_res.coverage_ratio, 4)
                             for cf in col_res.findings:
                                 c_sev = str(cf.severity or "warning").lower()
                                 if c_sev not in ("error", "warn", "warning"):
@@ -3438,14 +3451,19 @@ def _run_ci_pipeline(
             from eprjphys.solvers.design_review import incremental_review
 
             loaded = _ensure_board_loaded()
-            review_intent = override_intent_obj or load_or_draft_intent(
-                loaded, intent_path=_resolve_intent_path(
-                    active_manifest, manifest_path=m_path, board_path=board_p
-                )
-            )[0]
+            review_intent = (
+                override_intent_obj
+                or load_or_draft_intent(
+                    loaded,
+                    intent_path=_resolve_intent_path(
+                        active_manifest, manifest_path=m_path, board_path=board_p
+                    ),
+                )[0]
+            )
             with use_layout_limits(resolve_layout_limits(eff_layout_limits or None)):
-                design_review = incremental_review(loaded, review_intent, review, vcs_repo,
-                                                   base_ref, target, settings_blob)
+                design_review = incremental_review(
+                    loaded, review_intent, review, vcs_repo, base_ref, target, settings_blob
+                )
             metrics["review"] = design_review["metrics"]
 
         # Strictly read-only post-run SHA-256 verification
@@ -3505,12 +3523,17 @@ def _run_ci_pipeline(
             ci_conditions["host_drc_supplied"] = host_drc is not None
         # The same solver settings do not imply the same operating conditions.
         # Only include digests in ledger metadata, never the private intent itself.
-        ci_conditions["limits_hash"] = _conditions_hash({
-            "rules": eff_rules, "layout_limits": eff_layout_limits,
-            "gates": active_manifest.to_dict()["gates"],
-        })
+        ci_conditions["limits_hash"] = _conditions_hash(
+            {
+                "rules": eff_rules,
+                "layout_limits": eff_layout_limits,
+                "gates": active_manifest.to_dict()["gates"],
+            }
+        )
         applied_intent = override_intent_path or _resolve_intent_path(
-            active_manifest, manifest_path=m_path, board_path=board_p,
+            active_manifest,
+            manifest_path=m_path,
+            board_path=board_p,
         )
         if applied_intent is not None:
             from eprjphys.vcs.archive import read_board_bytes
@@ -3541,8 +3564,11 @@ def _run_ci_pipeline(
             "signoff": signoff,
             "conditions": ci_conditions,
             "conditions_hash": _conditions_hash(ci_conditions),
-            **({"design_review": design_review, "settings_blob": settings_blob}
-               if review is not None else {}),
+            **(
+                {"design_review": design_review, "settings_blob": settings_blob}
+                if review is not None
+                else {}
+            ),
             "artifacts": artifacts,
             "duration_ms": _q((time.perf_counter() - started_at) * 1000.0, 2) or 0.0,
         }
@@ -3633,7 +3659,8 @@ def _run_ci_pipeline(
                                 "settings_blob": settings_blob,
                                 "host_drc_supplied": host_drc is not None,
                             }
-                            if settings_blob else {}
+                            if settings_blob
+                            else {}
                         ),
                         "conditions_hash": _conditions_hash(ci_conditions),
                         "signoff_level": signoff["level"],
@@ -3716,7 +3743,9 @@ def emit_sarif_210(result: Mapping[str, Any]) -> str:
                 "id": rule_id,
                 "name": rule_id,
                 "shortDescription": {
-                    "text": layout_rule.name if layout_rule else _RULE_DESCRIPTIONS.get(
+                    "text": layout_rule.name
+                    if layout_rule
+                    else _RULE_DESCRIPTIONS.get(
                         rule_id, f"EprjPhys hardware signoff rule {rule_id}."
                     )
                 },

@@ -178,11 +178,13 @@
     <span id="serverCacheInfo">缓存: --</span>
     <span id="edsComputeHudSep" class="v-sep v-sep-sm" aria-hidden="true" style="display:none"></span>
     <span id="edsComputeHud" class="eds-status-compute" role="status" aria-live="polite" style="display:none">
-      <span class="eds-loader-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span class="eds-status-spin" aria-hidden="true"></span>
       <span id="edsComputeHudText">正在计算…</span>
     </span>
     <button id="perfModeStatusPill" class="pill eds-perf-status-pill" type="button" style="display:none" title="大型工程性能模式与暂缓求解状态"></button>
-    <span class="spacer"></span>
+    <div id="edsStatusDotField" class="eds-status-dotfield spacer" aria-hidden="true">
+      <canvas id="edsStatusDotCanvas" class="eds-status-dotcanvas"></canvas>
+    </div>
     <span class="eds-ui-zoom" role="group" aria-label="界面缩放" style="display:inline-flex;align-items:center;gap:2px;margin-right:var(--sp-1);">
       <button id="btnUiZoomOut" class="eds-status-btn" type="button" title="缩小界面（Ctrl+-）" aria-label="缩小界面">−</button>
       <button id="btnUiZoomReset" class="eds-status-btn mono" type="button" title="重置界面缩放至 100%（Ctrl+0）" aria-label="重置界面缩放">100%</button>

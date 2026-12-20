@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 
+from conftest import McpSyncTestClient
 from eprjphys import naming
 from eprjphys.cli.main import main as cli_main
 from eprjphys.core.telemetry import get_telemetry_tracker, reset_default_tracker
@@ -34,7 +35,6 @@ from eprjphys.core.watermark import (
     strip_text_watermark,
     verify_structured_dict,
 )
-from eprjphys.mcp.server import build_tool_registry, dispatch_tool
 from eprjphys.report.board_diff import BoardDiffReport, MetricDelta, render_board_diff_markdown
 from eprjphys.report.html_report import (
     HtmlReportData,
@@ -234,26 +234,28 @@ def test_cli_and_mcp_telemetry_hooks_emit_events_and_honor_opt_out(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     cli_src = (REPO_ROOT / "src" / "eprjphys" / "cli" / "main.py").read_text(encoding="utf-8")
-    mcp_src = (REPO_ROOT / "src" / "eprjphys" / "mcp" / "server.py").read_text(encoding="utf-8")
+    mcp_mw_src = (REPO_ROOT / "src" / "eprjphys" / "mcp" / "middleware.py").read_text(
+        encoding="utf-8"
+    )
 
     assert '"cli.command"' in cli_src and "get_telemetry_tracker" in cli_src
-    assert '"mcp.tool_call"' in mcp_src and "get_telemetry_tracker" in mcp_src
-    registry = build_tool_registry()
+    assert '"mcp.tool_call"' in mcp_mw_src and "telemetry_tracker" in mcp_mw_src
+    client = McpSyncTestClient(telemetry_tracker=get_telemetry_tracker())
+    visible_tools = {t.name for t in client.list_tools()}
     for tool_name in (
         "eprjphys_hallmark_weave",
         "eprjphys_hallmark_extract",
         "eprjphys_telemetry_summary",
         "eprjphys_telemetry_privacy",
     ):
-        assert registry.get(tool_name) is not None, f"Missing MCP tool registration: {tool_name}"
-        assert registry.is_tool_allowed(tool_name), f"MCP tool not exposed by default: {tool_name}"
+        assert tool_name in visible_tools, f"Missing MCP tool registration: {tool_name}"
 
     # Enabled smoke run: CLI and MCP emit cli.command / mcp.tool_call into isolated home.
     rc = cli_main(["kit", "about"])
     capsys.readouterr()
     assert rc == 0
 
-    mcp_res = dispatch_tool("eprjphys_telemetry_summary", {})
+    mcp_res = client.call_dict("eprjphys_telemetry_summary", {})
     assert mcp_res.get("ok") is True
 
     dossier = get_telemetry_tracker().export_dossier()
@@ -267,7 +269,8 @@ def test_cli_and_mcp_telemetry_hooks_emit_events_and_honor_opt_out(
     reset_default_tracker()
     assert cli_main(["kit", "about"]) == 0
     capsys.readouterr()
-    assert dispatch_tool("eprjphys_telemetry_summary", {}).get("ok") is True
+    dnt_client = McpSyncTestClient(telemetry_tracker=get_telemetry_tracker())
+    assert dnt_client.call_dict("eprjphys_telemetry_summary", {}).get("ok") is True
     assert len(get_telemetry_tracker().export_dossier().get("recent_events", [])) == before_count
 
     # Verify EPRJPHYS_TELEMETRY=0 suppresses both CLI and MCP telemetry immediately.
@@ -276,7 +279,8 @@ def test_cli_and_mcp_telemetry_hooks_emit_events_and_honor_opt_out(
     reset_default_tracker()
     assert cli_main(["kit", "about"]) == 0
     capsys.readouterr()
-    assert dispatch_tool("eprjphys_telemetry_summary", {}).get("ok") is True
+    off_client = McpSyncTestClient(telemetry_tracker=get_telemetry_tracker())
+    assert off_client.call_dict("eprjphys_telemetry_summary", {}).get("ok") is True
     assert len(get_telemetry_tracker().export_dossier().get("recent_events", [])) == before_count
 
 

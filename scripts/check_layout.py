@@ -30,6 +30,7 @@ ROOT_FILES: frozenset[str] = frozenset(
     {
         ".gitattributes",
         ".gitignore",
+        "AGENTS.md",
         "CHANGELOG.md",
         "CONTRIBUTING.md",
         "LICENSE",
@@ -37,6 +38,7 @@ ROOT_FILES: frozenset[str] = frozenset(
         "THIRD_PARTY_NOTICES.md",
         "netlify.toml",
         "pyproject.toml",
+        "server.json",
         "uv.lock",
     }
 )

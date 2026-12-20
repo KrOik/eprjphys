@@ -1,0 +1,110 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.eprjphys/eprjphys",
+  "title": "EprjPhys",
+  "description": "Deterministic PCB electro-thermal, PDN, return-path, impedance, topology, and layout signoff MCP server for JLC EDA Pro and KiCad.",
+  "version": "0.4.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "eprjphys",
+      "version": "0.4.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        },
+        {
+          "type": "positional",
+          "value": "stdio"
+        },
+        {
+          "type": "named",
+          "name": "--host",
+          "description": "Loopback host of the shared local EprjPhys daemon.",
+          "default": "127.0.0.1"
+        },
+        {
+          "type": "named",
+          "name": "--port",
+          "description": "Loopback TCP port of the shared local EprjPhys daemon.",
+          "default": "49620"
+        },
+        {
+          "type": "named",
+          "name": "--profile",
+          "description": "Tool exposure profile (standard or pcb-probes).",
+          "default": "standard",
+          "choices": [
+            "standard",
+            "pcb-probes"
+          ]
+        },
+        {
+          "type": "named",
+          "name": "--dynamic-toolsets",
+          "description": "Start with core discovery tools and unlock domain toolsets per session.",
+          "format": "boolean",
+          "default": "false"
+        },
+        {
+          "type": "named",
+          "name": "--enable-unsafe",
+          "description": "Unlock policy-guarded raw solver and live-EDA invocation tools.",
+          "format": "boolean",
+          "default": "false"
+        }
+      ]
+    },
+    {
+      "registryType": "pypi",
+      "identifier": "eprjphys",
+      "version": "0.4.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "streamable-http",
+        "url": "http://127.0.0.1:49620/mcp"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        },
+        {
+          "type": "positional",
+          "value": "serve-http"
+        },
+        {
+          "type": "named",
+          "name": "--host",
+          "description": "Loopback interface to bind the Streamable HTTP and JLC bridge server.",
+          "default": "127.0.0.1"
+        },
+        {
+          "type": "named",
+          "name": "--port",
+          "description": "Loopback TCP port serving /mcp and /mcp/pcb-probes.",
+          "default": "49620"
+        },
+        {
+          "type": "named",
+          "name": "--dynamic-toolsets",
+          "description": "Start with core discovery tools and unlock domain toolsets per session.",
+          "format": "boolean",
+          "default": "false"
+        },
+        {
+          "type": "named",
+          "name": "--enable-unsafe",
+          "description": "Unlock policy-guarded raw solver and live-EDA invocation tools.",
+          "format": "boolean",
+          "default": "false"
+        }
+      ]
+    }
+  ]
+}

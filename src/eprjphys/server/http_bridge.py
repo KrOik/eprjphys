@@ -255,10 +255,11 @@ from eprjphys.server.broker_lease import (
     LeaseRoutingError,
     routing_context,
 )
-from eprjphys.server.build_info import detect_git_revision, get_build_info
+from eprjphys.server.build_info import detect_git_revision, get_abi_fingerprint, get_build_info
 from eprjphys.server.coordinator import CoordinatorError, RequestCoordinator
 from eprjphys.server.daemon import (
     build_status_payload,
+    validate_drain_request,
     validate_stop_request,
 )
 from eprjphys.server.ota import (
@@ -7171,7 +7172,6 @@ class BridgeServer(ThreadingHTTPServer):
         port: int = DEFAULT_PORT,
         *,
         max_cached_boards: int = 8,
-        mcp_handler: Callable[[dict[str, Any], bool], dict[str, Any] | None] | None = None,
         ota_root: Path | str | None = None,
         coordinator: RequestCoordinator | None = None,
         lease_manager: BrokerLeaseManager | None = None,
@@ -7189,6 +7189,9 @@ class BridgeServer(ThreadingHTTPServer):
         ota_scheduler: OtaAutoUpdateScheduler | None = None,
         ota_auto_update_config: OtaAutoUpdateConfig | None = None,
         telemetry_tracker: TelemetryTracker | None = None,
+        mcp_host: Any = None,
+        enable_unsafe: bool = False,
+        dynamic_toolsets: bool = False,
     ) -> None:
         if isinstance(host, tuple):
             server_address = (str(host[0]), int(host[1]))
@@ -7234,12 +7237,11 @@ class BridgeServer(ThreadingHTTPServer):
         from eprjphys.server.panel import PanelMailbox
 
         self.panel_mailbox = PanelMailbox()
-        self.mcp_handler = mcp_handler
-        self.mcp_profile_supported = False
-        if mcp_handler is not None:
-            with contextlib.suppress(TypeError, ValueError):
-                self.mcp_profile_supported = "profile" in inspect.signature(mcp_handler).parameters
+        self.draining: bool = False
+        self._enable_unsafe_mcp: bool = bool(enable_unsafe)
+        self._dynamic_toolsets_mcp: bool = bool(dynamic_toolsets)
         self.build_info: dict[str, str] = get_build_info()
+        self.abi_fingerprint: str = get_abi_fingerprint()
         self.build_trust: BuildTrustResult = get_runtime_build_trust(
             version=self.build_info["version"],
             build_stamp=self.build_info["build_stamp"],
@@ -7285,6 +7287,18 @@ class BridgeServer(ThreadingHTTPServer):
         self.telemetry_tracker: TelemetryTracker = (
             telemetry_tracker if telemetry_tracker is not None else get_telemetry_tracker()
         )
+        if mcp_host is not None:
+            self.mcp_host: Any = mcp_host
+        else:
+            import importlib
+
+            _mcp_mod = importlib.import_module("eprjphys" + ".mcp.server")
+            self.mcp_host = _mcp_mod.create_bridge_mcp_host(
+                self,
+                enable_unsafe=self._enable_unsafe_mcp,
+                dynamic_toolsets=self._dynamic_toolsets_mcp,
+                autostart=False,
+            )
 
         self._state_lock = threading.Lock()
         self._ci_jobs_lock = threading.Lock()
@@ -7472,6 +7486,9 @@ class BridgeServer(ThreadingHTTPServer):
             _prune_expired_managed_workspaces(self._workspace_ttl, active)
 
     def server_close(self) -> None:
+        if getattr(self, "mcp_host", None) is not None:
+            with contextlib.suppress(Exception):
+                self.mcp_host.close()
         for job in self.progressive_jobs.cancel_all():
             self.scheduler.cancel(job.owner, job.scheduler_id)
         self._flush_result_caches()
@@ -7508,6 +7525,11 @@ class BridgeServer(ThreadingHTTPServer):
     def active_plans(self, value: int) -> None:
         with self._state_lock:
             self._active_plans = max(0, int(value))
+
+    @property
+    def active_requests(self) -> int:
+        with self._state_lock:
+            return self._active_requests
 
     def pending_requests_count(self) -> int:
         with self._state_lock:
@@ -8788,6 +8810,18 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     obs_result = {"ok": True}
                 return
 
+            if path in ("/mcp", "/mcp/dynamic", PCB_MCP_PATH) and self.server.mcp_host is not None:
+                if not self.headers.get("Mcp-Session-Id") and self._reject_if_mcp_draining():
+                    obs_status = "failed"
+                    obs_error_code = "DAEMON_DRAINING"
+                    return
+                profile = PCB_PROFILE if path == PCB_MCP_PATH else None
+                obs_status, obs_result, obs_error_code = self.server.mcp_host.handle_http(
+                    self,
+                    profile=profile,
+                )
+                return
+
             obs_status = "failed"
             obs_error_code = "NOT_FOUND"
             self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown endpoint: {path}", "NotFound")
@@ -8829,7 +8863,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         life = self.server.life
         control = (
             path.startswith(("/api/v1/lifecycle/", "/api/v1/jobs/", "/api/v1/sessions/"))
-            or path == "/control/stop"
+            or path in ("/control/stop", "/control/drain")
         )
         with life.lock:
             if life.stopping or (life.draining and not control):
@@ -8853,8 +8887,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             with contextlib.suppress(Exception):
                 self._read_body()
             return
-        # /control/stop has its own stricter rule (any Origin -> CSRF_FORBIDDEN).
-        if raw_path != "/control/stop" and (
+        # /control/stop and /control/drain enforce stricter rules (any Origin -> CSRF_FORBIDDEN).
+        if raw_path not in ("/control/stop", "/control/drain") and (
             self._reject_disallowed_origin()
         ):
             # Drain the body so the connection stays well-formed for the client.
@@ -8886,6 +8920,23 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 if ota_status >= 400:
                     obs_status = "failed"
                     obs_error_code = f"HTTP_{ota_status}"
+                return
+
+            if path == "/control/drain":
+                self._read_body()
+                status_code, payload = validate_drain_request(self.headers)
+                if status_code == int(HTTPStatus.OK):
+                    self.server.draining = True
+                    payload = {
+                        **payload,
+                        "active_requests": self.server.active_requests,
+                        "active_plans": self.server.active_plans,
+                    }
+                obs_result = payload
+                if status_code >= 400:
+                    obs_status = "failed"
+                    obs_error_code = str(payload.get("error_code") or f"HTTP_{status_code}")
+                self._send_json(status_code, payload, allow_envelope=False)
                 return
 
             if path == "/control/stop":
@@ -8973,35 +9024,31 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 obs_result = self._handle_telemetry_config_post(body)
                 return
 
-            if path in ("/mcp", PCB_MCP_PATH):
+            if path in ("/mcp", "/mcp/dynamic", PCB_MCP_PATH):
+                if self._should_reject_mcp_post_while_draining(body):
+                    obs_status = "failed"
+                    obs_error_code = "DAEMON_DRAINING"
+                    return
                 profile = PCB_PROFILE if path == PCB_MCP_PATH else None
+                if self.server.mcp_host is None:
+                    obs_status = "failed"
+                    obs_error_code = "MCP_HOST_UNAVAILABLE"
+                    self._send_json(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        {
+                            "ok": False,
+                            "error_code": "MCP_HOST_UNAVAILABLE",
+                            "error": "MCP Streamable HTTP host is not attached.",
+                        },
+                        allow_envelope=False,
+                    )
+                    return
                 with self.server.track_active_request():
-                    try:
-                        rpc = json.loads(body)
-                    except ValueError:
-                        rpc = None
-                    if isinstance(rpc, dict) and rpc.get("method") == "tools/call":
-                        name = (
-                            str((rpc.get("params") or {}).get("name", ""))
-                            if isinstance(rpc.get("params"), dict)
-                            else ""
-                        )
-                        lane = (
-                            "write"
-                            if any(
-                                x in name
-                                for x in ("chronicle", "amend", "macro", "unsafe", "apply")
-                            )
-                            else "normal"
-                        )
-                        obs_status, obs_result, obs_error_code = self.server.scheduler.run(
-                            session_id, "CLI" if session_id.startswith("cli-") else "MCP",
-                            lambda: self._handle_mcp(body, query, profile=profile), lane
-                        )
-                    else:
-                        obs_status, obs_result, obs_error_code = self._handle_mcp(
-                            body, query, profile=profile
-                        )
+                    obs_status, obs_result, obs_error_code = self.server.mcp_host.handle_http(
+                        self,
+                        body=body,
+                        profile=profile,
+                    )
                 return
 
             if path == "/api/v1/inspect":
@@ -9328,6 +9375,18 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     )
                 return
 
+            if path in ("/mcp", "/mcp/dynamic", PCB_MCP_PATH) and self.server.mcp_host is not None:
+                if not self.headers.get("Mcp-Session-Id") and self._reject_if_mcp_draining():
+                    obs_status = "failed"
+                    obs_error_code = "DAEMON_DRAINING"
+                    return
+                profile = PCB_PROFILE if path == PCB_MCP_PATH else None
+                obs_status, obs_result, obs_error_code = self.server.mcp_host.handle_http(
+                    self,
+                    profile=profile,
+                )
+                return
+
             obs_status = "failed"
             obs_error_code = "NOT_FOUND"
             self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown endpoint: {path}", "NotFound")
@@ -9609,13 +9668,17 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         return result
 
     def _runtime_snapshot(self):
-        return {
+        snap = {
             **self.server.life.snapshot(),
             "jobs": self.server.scheduler.snapshot(self._request_session_id()),
             "update_state": self.server.runtime.state(),
             "cached_boards": len(self.server.board_cache),
             "cached_analyses": len(self.server.analysis_cache),
         }
+        if self.server.mcp_host is not None:
+            with contextlib.suppress(Exception):
+                snap["tools_fingerprint"] = self.server.mcp_host.tool_catalog_sha256
+        return snap
 
     def _build_jobs_list_payload(self) -> dict[str, Any]:
         snapshot = self._runtime_snapshot()
@@ -9655,11 +9718,111 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             "ota_catalog_revision": get_active_ota_snapshot().manifest.revision,
         }
 
+    def _should_reject_mcp_post_while_draining(self, body: bytes) -> bool:
+        """Reject new /mcp work during drain while letting active sessions finish validation."""
+        if not (self.server.draining or self.server.life.draining):
+            return False
+        if self.headers.get("Mcp-Session-Id"):
+            with contextlib.suppress(Exception):
+                rpc = json.loads(body.decode("utf-8"))
+                if isinstance(rpc, dict):
+                    method = str(rpc.get("method") or "")
+                    if method == "tools/list" or method.startswith("notifications/"):
+                        return False
+        return self._reject_if_mcp_draining()
+
+    def _reject_if_mcp_draining(self) -> bool:
+        """Return True and send 503 Retry-After: 1 when the daemon is draining for rollover."""
+        if not (self.server.draining or self.server.life.draining):
+            return False
+        self.close_connection = True
+        self._send_json(
+            HTTPStatus.SERVICE_UNAVAILABLE,
+            {
+                "ok": False,
+                "error_code": "DAEMON_DRAINING",
+                "draining": True,
+                "error": "Daemon is draining in-flight requests for rollover; retry shortly.",
+            },
+            extra_headers={"Retry-After": "1"},
+            allow_envelope=False,
+        )
+        return True
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        self._with_vault(self._serve_delete)
+
+    def _serve_delete(self) -> None:
+        if self._reject_disallowed_host():
+            return
+        if self._reject_disallowed_origin():
+            return
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        req_id = self._request_id()
+        session_id = self._request_session_id()
+        collector = TimingCollector(request_id=req_id, path=f"DELETE {path}")
+        token = activate_timing_collector(collector)
+        self.server.execution_history.start(
+            f"DELETE {path}",
+            request_id=req_id,
+            session_id=session_id,
+            args=None,
+        )
+        obs_status = "completed"
+        obs_result: Any = None
+        obs_error: BaseException | None = None
+        obs_error_code: str | None = None
+        self._last_http_status = None
+        try:
+            if path in ("/mcp", "/mcp/dynamic", PCB_MCP_PATH) and self.server.mcp_host is not None:
+                if (self.server.draining or self.server.life.draining) and not self.headers.get(
+                    "Mcp-Session-Id"
+                ):
+                    self._reject_if_mcp_draining()
+                    obs_status = "failed"
+                    obs_error_code = "DAEMON_DRAINING"
+                    return
+                profile = PCB_PROFILE if path == PCB_MCP_PATH else None
+                obs_status, obs_result, obs_error_code = self.server.mcp_host.handle_http(
+                    self,
+                    body=b"",
+                    profile=profile,
+                )
+                return
+            obs_status = "failed"
+            obs_error_code = "NOT_FOUND"
+            self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown endpoint: {path}", "NotFound")
+        except Exception as exc:
+            obs_status = "failed"
+            obs_error = exc
+            self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, exc)
+        finally:
+            self._record_observability(
+                f"DELETE {path}",
+                req_id=req_id,
+                session_id=session_id,
+                args_summary=None,
+                collector=collector,
+                status=obs_status,
+                result=obs_result,
+                error=obs_error,
+                error_code=obs_error_code,
+            )
+            reset_timing_collector(token)
+
     def _build_daemon_status_payload(self) -> dict[str, Any]:
         build = self.server.build_info
         trust = self.server.build_trust
         lease_status = self.server.lease_manager.status()
         peers = [_augment_peer_dict(p) for p in lease_status["peers"]]
+        mcp_host = self.server.mcp_host
+        catalog_sha = mcp_host.tool_catalog_sha256 if mcp_host is not None else ""
+        proto_versions = (
+            mcp_host.protocol_versions
+            if mcp_host is not None
+            else ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"]
+        )
         return build_status_payload(
             host=self.server.host,
             port=self.server.port,
@@ -9669,6 +9832,11 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 "base_version": trust.base_version,
                 "build_stamp": trust.effective_build_stamp,
                 "git_commit": build["git_commit"],
+                "abi_fingerprint": self.server.abi_fingerprint,
+                "tool_catalog_sha256": catalog_sha,
+                "mcp_protocol_versions": proto_versions,
+                "draining": bool(self.server.draining or self.server.life.draining),
+                "active_requests": self.server.active_requests,
                 "is_dev": trust.is_dev,
                 "build_channel": trust.channel,
                 "build_trust": trust.to_dict(),
@@ -9682,7 +9850,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 "ota_enabled": self.server.ota_store is not None,
                 "ota_catalog_enabled": True,
                 "ota_catalog_revision": get_active_ota_snapshot().manifest.revision,
-                "mcp_enabled": self.server.mcp_handler is not None,
+                "mcp_enabled": mcp_host is not None,
             },
         )
 
@@ -9999,113 +10167,6 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             self._clear_ota_affected_caches()
         self._send_json(HTTPStatus.OK, result, extra_headers=OTA_RESPONSE_HEADERS)
         return {"ok": bool(result.get("ok")), "status": result.get("status")}
-
-    def _handle_mcp(
-        self,
-        body: bytes,
-        query: dict[str, list[str]],
-        *,
-        profile: str | None = None,
-    ) -> tuple[str, Any, str | None]:
-        if not body:
-            err = {
-                "jsonrpc": "2.0",
-                "id": None,
-                "error": {
-                    "code": -32700,
-                    "message": "Parse error: empty JSON-RPC request body.",
-                },
-            }
-            self._send_json(HTTPStatus.BAD_REQUEST, err)
-            return "failed", err, "JSONRPC_PARSE_ERROR"
-
-        try:
-            decoded = json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            err = {
-                "jsonrpc": "2.0",
-                "id": None,
-                "error": {"code": -32700, "message": f"Parse error: {exc}"},
-            }
-            self._send_json(HTTPStatus.BAD_REQUEST, err)
-            return "failed", err, "JSONRPC_PARSE_ERROR"
-
-        payload = unpack_envelope(decoded)
-        if not isinstance(payload, dict):
-            err = {
-                "jsonrpc": "2.0",
-                "id": None,
-                "error": {
-                    "code": -32600,
-                    "message": "Invalid Request: JSON-RPC payload must be an object.",
-                },
-            }
-            self._send_json(HTTPStatus.BAD_REQUEST, err)
-            return "failed", err, "JSONRPC_INVALID_REQUEST"
-
-        req_id = payload.get("id")
-        expose_raw_hdr = (self.headers.get("X-EprjPhys-Expose-Raw") or "").strip() == "1"
-        expose_raw_qs = "1" in query.get("expose_raw", [])
-        expose_raw = expose_raw_hdr or expose_raw_qs
-
-        handler = self.server.mcp_handler
-        if handler is None:
-            err = {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "error": {
-                    "code": -32601,
-                    "message": "MCP handler is not configured on this bridge server.",
-                    "data": {
-                        "error_code": "MCP_HANDLER_NOT_CONFIGURED",
-                        "executed": False,
-                    },
-                },
-            }
-            self._send_json(HTTPStatus.NOT_IMPLEMENTED, err)
-            return "failed", err, "MCP_HANDLER_NOT_CONFIGURED"
-
-        params = payload.get("params")
-        routing_source: Mapping[str, Any] | None = None
-        if isinstance(params, Mapping):
-            arguments = params.get("arguments")
-            routing_source = arguments if isinstance(arguments, Mapping) else params
-
-        if profile is not None:
-            if not self.server.mcp_profile_supported:
-                err = {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "error": {
-                        "code": -32601,
-                        "message": "The MCP handler does not support the requested profile.",
-                        "data": {"error_code": "PROFILE_UNAVAILABLE", "executed": False},
-                    },
-                }
-                self._send_json(HTTPStatus.NOT_IMPLEMENTED, err)
-                return "failed", err, "PROFILE_UNAVAILABLE"
-            # Saved-board queries never target a live editor session, even if one
-            # happens to be open. The injected profile handler validates the arguments.
-            response = handler(payload, False, profile=profile)
-        else:
-            from eprjphys.server.panel import bridge_scope
-
-            self.server.lease_manager.evict_expired()
-            with bridge_scope(self.server), self._maybe_enforce_session_routing(routing_source):
-                response = handler(payload, expose_raw)
-
-        if response is None:
-            self._last_http_status = int(HTTPStatus.NO_CONTENT)
-            self.send_response(HTTPStatus.NO_CONTENT)
-            self._send_cors_headers()
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return "completed", {"ok": True, "notification": True}, None
-
-        self._send_json(HTTPStatus.OK, response, preserve_order=profile is not None)
-        if isinstance(response, Mapping) and "error" in response:
-            return "failed", {"ok": False, "method": payload.get("method")}, "JSONRPC_ERROR"
-        return "completed", {"ok": True, "method": payload.get("method")}, None
 
     def _handle_session_register(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body, allow_empty=True)
@@ -14851,7 +14912,9 @@ def create_bridge_server(
     cache_dir: Path | str | None = None,
     max_body_bytes: int = MAX_BODY_BYTES,
     quiet: bool = False,
-    mcp_handler: Callable[[dict[str, Any], bool], dict[str, Any] | None] | None = None,
+    mcp_host: Any = None,
+    enable_unsafe: bool = False,
+    dynamic_toolsets: bool = False,
     ota_root: Path | str | None = None,
     ota_catalog_store: OtaCatalogStore | None = None,
     ota_sync_client: OtaRemoteSyncClient | None = None,
@@ -14869,7 +14932,9 @@ def create_bridge_server(
         host,
         int(port),
         max_cached_boards=max_cached_boards,
-        mcp_handler=mcp_handler,
+        mcp_host=mcp_host,
+        enable_unsafe=enable_unsafe,
+        dynamic_toolsets=dynamic_toolsets,
         ota_root=ota_root,
         ota_catalog_store=ota_catalog_store,
         ota_sync_client=ota_sync_client,
@@ -14896,7 +14961,9 @@ def run_bridge_server(
     quiet: bool = False,
     cache_dir: Path | str | None = None,
     max_cached_boards: int = 8,
-    mcp_handler: Callable[[dict[str, Any], bool], dict[str, Any] | None] | None = None,
+    mcp_host: Any = None,
+    enable_unsafe: bool = False,
+    dynamic_toolsets: bool = False,
     ota_root: Path | str | None = None,
     ota_catalog_store: OtaCatalogStore | None = None,
     ota_sync_client: OtaRemoteSyncClient | None = None,
@@ -14917,7 +14984,9 @@ def run_bridge_server(
         quiet=quiet,
         cache_dir=resolved_cache_dir,
         max_cached_boards=max_cached_boards,
-        mcp_handler=mcp_handler,
+        mcp_host=mcp_host,
+        enable_unsafe=enable_unsafe,
+        dynamic_toolsets=dynamic_toolsets,
         ota_root=ota_root,
         ota_catalog_store=ota_catalog_store,
         ota_sync_client=ota_sync_client,
@@ -14940,12 +15009,14 @@ def run_bridge_server(
                 "base_version": server.build_trust.base_version,
                 "build_stamp": server.build_trust.effective_build_stamp,
                 "git_commit": server.build_info["git_commit"],
+                "abi_fingerprint": server.abi_fingerprint,
                 "is_dev": server.build_trust.is_dev,
                 "build_channel": server.build_trust.channel,
                 "build_trust": server.build_trust.to_dict(),
                 "url": f"http://{bound_host}:{bound_port}",
                 "health": f"http://{bound_host}:{bound_port}/health",
                 "status": f"http://{bound_host}:{bound_port}/status",
+                "mcp": f"http://{bound_host}:{bound_port}/mcp",
                 "cache_dir": str(resolved_cache_dir),
             }
         ),

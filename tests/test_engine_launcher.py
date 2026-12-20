@@ -99,7 +99,7 @@ def test_maybe_launcher_only_for_frozen_no_arg(tmp_path: Path) -> None:
 
     # Non-frozen or with arguments: falls through to the normal CLI.
     assert maybe_run_double_click_launcher([], frozen=False) is None
-    assert maybe_run_double_click_launcher(["engine", "vitals"], frozen=True) is None
+    assert maybe_run_double_click_launcher(["daemon", "status"], frozen=True) is None
     assert called == []
 
     rc = maybe_run_double_click_launcher(
@@ -143,7 +143,7 @@ def test_release_extras_written_with_crlf_utf8_and_demo(tmp_path: Path) -> None:
         assert not raw.startswith(b"\xef\xbb\xbf"), "cmd files must not carry a BOM"
         assert raw.startswith(b"@echo off\r\nchcp 65001")
         assert b"\n" not in raw.replace(b"\r\n", b"")
-    assert b"engine park" in stop
+    assert b"daemon stop" in stop
     assert (dist / adapter.DEMO_BOARD_DIR_NAME / adapter.DEMO_BOARD_FILE_NAME).is_file()
     guide = (dist / adapter.QUICK_START_TXT_NAME).read_bytes().decode("utf-8-sig")
     assert "双击" in guide and "外部交互权限" in guide and adapter.DEMO_BOARD_FILE_NAME in guide

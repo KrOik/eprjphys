@@ -705,6 +705,16 @@
     }
   }
   window.addEventListener('focus', () => {
+    if (
+      window.EprjPhysShell &&
+      typeof window.EprjPhysShell.isPanelCollapsed === 'function' &&
+      window.EprjPhysShell.isPanelCollapsed()
+    ) {
+      if (typeof window.EprjPhysShell.releaseFocusToHostCanvas === 'function') {
+        window.EprjPhysShell.releaseFocusToHostCanvas({ forceBlurHost: true });
+      }
+      return;
+    }
     if (!state.connected) EngineController.retryNow();
     else if (hasEda() && isLoopbackEndpointUrl(getValidatedBridgeBase())) autoLoadOpenPcbIfReady({
       auto:true,onlyOnChange:Boolean(state.boardToken),silent:true,

@@ -476,7 +476,8 @@ def _apply_meander_trace(board: BoardGeometry, patch: AdditivePatch) -> tuple[st
     board.traces = [tr for idx, tr in enumerate(board.traces) if idx not in remove_set]
     board.traces.extend(new_segments)
 
-    # Simulate EDA `rebuildAllCopperRegions()` by clearing repourable ground polygons around new meander copper.
+    # Simulate EDA `rebuildAllCopperRegions()` by clearing repourable ground polygons
+    # around new meander copper.
     if new_segments and board.polygons:
         pour_clear = (
             float(board.design_rules.min_clearance_mm)
@@ -589,7 +590,7 @@ def _subtract_polygon_from_copper(poly: CopperPolygon, cutout: Polygon) -> list[
 
     out: list[CopperPolygon] = []
     for part in shp.get_parts(diff):
-        for sub in (shp.get_parts(part) if not isinstance(part, Polygon) else (part,)):
+        for sub in shp.get_parts(part) if not isinstance(part, Polygon) else (part,):
             if not isinstance(sub, Polygon) or sub.is_empty or sub.area <= 1.0e-9:
                 continue
             ext = tuple((float(x), float(y)) for x, y in sub.exterior.coords)
@@ -743,7 +744,7 @@ def _apply_split_esd_bypass(board: BoardGeometry, patch: AdditivePatch) -> tuple
 
 
 def _apply_add_teardrop_pour(board: BoardGeometry, patch: AdditivePatch) -> tuple[str | None, int]:
-    """Add tapered teardrop `CopperPolygon` and/or fan `TraceSegment`s connecting a via/feed to a pad."""
+    """Add tapered teardrop `CopperPolygon` and/or fan `TraceSegment`s connecting a via/pad."""
     if not patch.net:
         return "missing_net", 0
     params = patch.params
@@ -818,7 +819,7 @@ def _apply_add_teardrop_pour(board: BoardGeometry, patch: AdditivePatch) -> tupl
 def _apply_route_anchor_span(
     board: BoardGeometry, patch: AdditivePatch
 ) -> tuple[str | None, int, int]:
-    """Apply a locked anchor-to-anchor routed span (tracks, arcs, vias, optional span replacement)."""
+    """Apply a locked anchor-to-anchor routed span (tracks, arcs, vias, optional replacement)."""
     params = patch.params
     locked = bool(params.get("lock", True))
     replace_existing = bool(params.get("replace_existing_span", False))
@@ -987,7 +988,8 @@ def _apply_route_anchor_span(
     board.traces.extend(new_segments)
     board.vias.extend(new_vias)
 
-    # Simulate EDA `rebuildAllCopperRegions()` by clearing repourable ground polygons around new copper.
+    # Simulate EDA `rebuildAllCopperRegions()` by clearing repourable ground polygons
+    # around new copper.
     if new_segments and board.polygons:
         pour_clear = (
             float(board.design_rules.min_clearance_mm)

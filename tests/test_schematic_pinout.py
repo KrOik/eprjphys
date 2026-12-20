@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from conftest import McpSyncTestClient
 from eprjphys.adapters.jlc_schematic import (
     extract_pinout_from_eda_netlist,
     extract_project_pinout,
@@ -31,7 +32,6 @@ from eprjphys.core.pinout import (
     slice_pinout,
 )
 from eprjphys.demo import demo_board_bytes
-from eprjphys.mcp.server import dispatch_tool
 from eprjphys.server.http_bridge import create_bridge_server
 
 if TYPE_CHECKING:
@@ -618,19 +618,20 @@ def test_cli_board_pinout_json_csv_and_export(
     assert "I2C1_SDA" in csv_out.read_text(encoding="utf-8")
 
 
-def test_mcp_eprjphys_board_pinout(tmp_path: Path) -> None:
+def test_mcp_eprjphys_board_pinout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EPRJPHYS_MCP_OUTPUT_ROOT", str(tmp_path))
     archive_path = tmp_path / "mcp_board.epro2"
     archive_path.write_bytes(_build_synthetic_epro2_bytes())
     out_json = tmp_path / "mcp_pinout.json"
 
-    res = dispatch_tool(
+    client = McpSyncTestClient()
+    res = client.call_dict(
         "eprjphys_board_pinout",
         {
             "board_path": str(archive_path),
             "net_class": "bus_signal",
             "out_path": str(out_json),
         },
-        allowed_output_roots=(tmp_path,),
     )
     assert res["ok"] is True
     assert res["project_digest"]["source_kind"] == "jlc_epro2_schematic"

@@ -112,7 +112,8 @@ DIFF_GEOMETRY_RULE_IDS: tuple[str, ...] = (
 # Crystal / oscillator component & net patterns
 _XTAL_REF_RE = re.compile(r"^(?:X|Y|XTAL|OSC)\d+[A-Z]?$", re.I)
 _XTAL_DESC_RE = re.compile(
-    r"CRYSTAL|XTAL|OSCILLATOR|RESONATOR|TCXO|VCXO|XO\b|HC-?49|SMD[-_ ]?(?:3225|2520|2016|1612|5032|7050)",
+    r"CRYSTAL|XTAL|OSCILLATOR|RESONATOR|TCXO|VCXO|XO\b|HC-?49|"
+    r"SMD[-_ ]?(?:3225|2520|2016|1612|5032|7050)",
     re.I,
 )
 _XTAL_NET_RE = re.compile(
@@ -383,7 +384,12 @@ def _is_xtal_component(comp: Component) -> bool:
 
 
 def _is_xtal_net(net: str) -> bool:
-    if not net or is_unassigned_net_name(net) or is_ground_like_net(net) or is_power_or_supply_net(net):
+    if (
+        not net
+        or is_unassigned_net_name(net)
+        or is_ground_like_net(net)
+        or is_power_or_supply_net(net)
+    ):
         return False
     return bool(_XTAL_NET_RE.search(net))
 
@@ -393,7 +399,12 @@ def _is_sensitive_or_hs_net(
     board: BoardGeometry,
     diff_nets: set[str],
 ) -> bool:
-    if not net or is_unassigned_net_name(net) or is_ground_like_net(net) or is_power_or_supply_net(net):
+    if (
+        not net
+        or is_unassigned_net_name(net)
+        or is_ground_like_net(net)
+        or is_power_or_supply_net(net)
+    ):
         return False
     if net in diff_nets:
         return True
@@ -410,7 +421,12 @@ def _is_hs_data_net(
     board: BoardGeometry,
     diff_nets: set[str],
 ) -> bool:
-    if not net or is_unassigned_net_name(net) or is_ground_like_net(net) or is_power_or_supply_net(net):
+    if (
+        not net
+        or is_unassigned_net_name(net)
+        or is_ground_like_net(net)
+        or is_power_or_supply_net(net)
+    ):
         return False
     if net in diff_nets:
         return True
@@ -582,7 +598,17 @@ def _norm_layer_token(layer: str | None) -> str:
 
 def _is_wildcard_layer(layer: str | None) -> bool:
     low = (layer or "").strip().lower()
-    return low in {"", "all", "*", "multilayer", "multi-layer", "multi layer", "*.cu", "f&b.cu", "top&bottom"}
+    return low in {
+        "",
+        "all",
+        "*",
+        "multilayer",
+        "multi-layer",
+        "multi layer",
+        "*.cu",
+        "f&b.cu",
+        "top&bottom",
+    }
 
 
 def _layers_match(layer_a: str | None, layer_b: str | None, *, wildcard_all: bool = False) -> bool:
@@ -721,11 +747,7 @@ def _check_diff_width_uniformity(
     for pair_name, pos_net, neg_net in pairs:
         if net_filter is not None and pos_net not in net_filter and neg_net not in net_filter:
             continue
-        layers = {
-            layer
-            for (n, layer) in traces_by_net_layer
-            if n in (pos_net, neg_net)
-        }
+        layers = {layer for (n, layer) in traces_by_net_layer if n in (pos_net, neg_net)}
         for layer in sorted(layers):
             pos_segs = traces_by_net_layer.get((pos_net, layer), [])
             neg_segs = traces_by_net_layer.get((neg_net, layer), [])
@@ -787,9 +809,10 @@ def _check_diff_width_uniformity(
                             limit=w_nom,
                             unit="mm",
                             message=(
-                                f"差分线 {net_name} ({pair_name}) 在 {layer} 层存在非必要{direction}："
-                                f"段宽 {seg.width_mm:.3f} mm vs 干线标称 {w_nom:.3f} mm "
-                                f"(偏差 {rel_dev * 100:.1f}%)，局部 ΔZ_diff={delta_z:+.2f} Ω，|Γ|={gamma:.3f}。"
+                                f"差分线 {net_name} ({pair_name}) 在 {layer} 层"
+                                f"存在非必要{direction}：段宽 {seg.width_mm:.3f} mm "
+                                f"vs 干线标称 {w_nom:.3f} mm (偏差 {rel_dev * 100:.1f}%)，"
+                                f"局部 ΔZ_diff={delta_z:+.2f} Ω，|Γ|={gamma:.3f}。"
                             ),
                             details={
                                 "nominal_width_mm": _r4(w_nom),
@@ -875,7 +898,7 @@ def _is_clean_single_sided_phase_bump(
     uy = (q_end[1] - q_start[1]) / span_neg if span_neg > 1e-6 else 0.0
     search_lat = max(max_phase_bump_span_mm, 3.0)
     dev_neg = 0.0
-    for nseg, nline in zip(neg_segs, neg_lines):
+    for nseg, nline in zip(neg_segs, neg_lines, strict=True):
         if float(nline.distance(chord_neg)) > search_lat:
             continue
         nlen = _seg_len(nseg)
@@ -897,7 +920,11 @@ def _is_clean_single_sided_phase_bump(
     # If neg_net bowed outward, expand bump_box to include neg_net's detoured segments
     if dev_neg > 0.06:
         # Collect full neg detour window
-        neg_near = [nl for nl in neg_lines if nl.distance(chord_neg) <= dev_neg + 1.0 and nl.distance(bump_box) <= 2.5]
+        neg_near = [
+            nl
+            for nl in neg_lines
+            if nl.distance(chord_neg) <= dev_neg + 1.0 and nl.distance(bump_box) <= 2.5
+        ]
         if neg_near:
             u_geom = shapely.unary_union([bump_box, *neg_near])
             minx, miny, maxx, maxy = u_geom.bounds
@@ -917,9 +944,8 @@ def _is_clean_single_sided_phase_bump(
     max_w_tol = max(width_abs_tol_mm, width_rel_tol * w_nom) + 1e-6
     for seg in (*pos_segs, *neg_segs):
         sline = LineString([seg.start_mm, seg.end_mm])
-        if sline.intersects(bump_box):
-            if abs(seg.width_mm - w_nom) > max_w_tol:
-                return False
+        if sline.intersects(bump_box) and abs(seg.width_mm - w_nom) > max_w_tol:
+            return False
 
     return True
 
@@ -962,9 +988,7 @@ def _check_diff_gap_uniformity(
     for pair_name, pos_net, neg_net in pairs:
         if net_filter is not None and pos_net not in net_filter and neg_net not in net_filter:
             continue
-        layers = {
-            layer for (n, layer) in traces_by_net_layer if n == pos_net
-        } & {
+        layers = {layer for (n, layer) in traces_by_net_layer if n == pos_net} & {
             layer for (n, layer) in traces_by_net_layer if n == neg_net
         }
         fanout_pts: list[tuple[float, float, float]] = [
@@ -977,9 +1001,7 @@ def _check_diff_gap_uniformity(
         for layer in sorted(layers):
             pos_segs = _dedup_stroke_facets(traces_by_net_layer[(pos_net, layer)])
             neg_segs = _dedup_stroke_facets(traces_by_net_layer[(neg_net, layer)])
-            w_nom = _weighted_median(
-                [(s.width_mm, _seg_len(s)) for s in (*pos_segs, *neg_segs)]
-            )
+            w_nom = _weighted_median([(s.width_mm, _seg_len(s)) for s in (*pos_segs, *neg_segs)])
             if w_nom <= 0.0:
                 continue
             s_nom = _pair_nominal_gap_mm(pos_segs, neg_segs, w_nom, fanout_pts, pad_exempt_mm)
@@ -994,10 +1016,9 @@ def _check_diff_gap_uniformity(
             geom = layer_geom[layer]
             _, _, z_diff_nom, _ = geom.coupled(w_nom, s_nom)
 
-            meander_bad_pts = (
-                meander_pts_by_net_layer.get((pos_net, layer), [])
-                + meander_pts_by_net_layer.get((neg_net, layer), [])
-            )
+            meander_bad_pts = meander_pts_by_net_layer.get(
+                (pos_net, layer), []
+            ) + meander_pts_by_net_layer.get((neg_net, layer), [])
 
             # Walk continuous head-to-tail polylines on pos_net to measure true widened spans.
             polylines = _chain_segments_into_polylines(pos_segs)
@@ -1008,62 +1029,84 @@ def _check_diff_gap_uniformity(
                 prev_pt: tuple[float, float] | None = None
                 had_coupled_before = False
 
-                def _flush_run(coupled_after: bool) -> None:
+                def _flush_run(
+                    *,
+                    coupled_before: bool,
+                    coupled_after: bool,
+                    _pos_segs: list[TraceSegment] = pos_segs,
+                    _neg_segs: list[TraceSegment] = neg_segs,
+                    _neg_lines: list[LineString] = neg_lines,
+                    _neg_tree: STRtree = neg_tree,
+                    _w_nom: float = w_nom,
+                    _meander_bad_pts: list[tuple[float, float]] = meander_bad_pts,
+                    _geom: LayerTransmissionGeometry = geom,
+                    _z_diff_nom: float = z_diff_nom,
+                    _layer: str = layer,
+                    _pos_net: str = pos_net,
+                    _neg_net: str = neg_net,
+                    _pair_name: str = pair_name,
+                    _gap_limit: float = gap_limit,
+                    _s_nom: float = s_nom,
+                ) -> None:
                     nonlocal run_pts, run_gaps, run_len, prev_pt
-                    if run_len > min_gap_span_mm and run_pts:
-                        if not _is_clean_single_sided_phase_bump(
+                    if (
+                        run_len > min_gap_span_mm
+                        and run_pts
+                        and not _is_clean_single_sided_phase_bump(
                             run_pts=run_pts,
-                            coupled_before=had_coupled_before,
+                            coupled_before=coupled_before,
                             coupled_after=coupled_after,
-                            pos_segs=pos_segs,
-                            neg_segs=neg_segs,
-                            neg_lines=neg_lines,
-                            neg_tree=neg_tree,
-                            w_nom=w_nom,
+                            pos_segs=_pos_segs,
+                            neg_segs=_neg_segs,
+                            neg_lines=_neg_lines,
+                            neg_tree=_neg_tree,
+                            w_nom=_w_nom,
                             width_rel_tol=width_rel_tol,
                             width_abs_tol_mm=width_abs_tol_mm,
                             max_phase_bump_span_mm=max_phase_bump_span_mm,
-                            meander_bad_pts=meander_bad_pts,
-                        ):
-                            max_gap = max(run_gaps)
-                            avg_gap = sum(run_gaps) / len(run_gaps)
-                            start_pt = run_pts[0]
-                            end_pt = run_pts[-1]
-                            mid_pt = run_pts[len(run_pts) // 2]
-                            _, _, z_diff_wide, _ = geom.coupled(w_nom, max_gap)
-                            delta_z = z_diff_wide - z_diff_nom
-                            findings.append(
-                                DiffGeometryFinding(
-                                    rule_id=SI_DIFF_GAP_UNIFORMITY,
-                                    severity="warning",
-                                    blocking=False,
-                                    layer=layer,
-                                    net=pos_net,
-                                    nets=(pos_net, neg_net),
-                                    pair=pair_name,
-                                    at_mm=mid_pt,
-                                    start_mm=start_pt,
-                                    end_mm=end_pt,
-                                    measured=max_gap,
-                                    limit=gap_limit,
-                                    unit="mm",
-                                    message=(
-                                        f"差分对 {pair_name} 在 {layer} 层存在非必要间距外扩（鼓包/分叉）："
-                                        f"持续长度 {run_len:.2f} mm，最大间距 {max_gap:.3f} mm "
-                                        f"(标称 {s_nom:.3f} mm，上限 {gap_limit:.3f} mm)，"
-                                        f"ΔZ_diff={delta_z:+.2f} Ω。"
-                                    ),
-                                    details={
-                                        "nominal_gap_mm": _r4(s_nom),
-                                        "max_gap_mm": _r4(max_gap),
-                                        "avg_gap_mm": _r4(avg_gap),
-                                        "span_mm": _r4(run_len),
-                                        "z_diff_nom_ohm": _r4(z_diff_nom),
-                                        "z_diff_wide_ohm": _r4(z_diff_wide),
-                                        "delta_z_diff_ohm": _r4(delta_z),
-                                    },
-                                )
+                            meander_bad_pts=_meander_bad_pts,
+                        )
+                    ):
+                        max_gap = max(run_gaps)
+                        avg_gap = sum(run_gaps) / len(run_gaps)
+                        start_pt = run_pts[0]
+                        end_pt = run_pts[-1]
+                        mid_pt = run_pts[len(run_pts) // 2]
+                        _, _, z_diff_wide, _ = _geom.coupled(_w_nom, max_gap)
+                        delta_z = z_diff_wide - _z_diff_nom
+                        findings.append(
+                            DiffGeometryFinding(
+                                rule_id=SI_DIFF_GAP_UNIFORMITY,
+                                severity="warning",
+                                blocking=False,
+                                layer=_layer,
+                                net=_pos_net,
+                                nets=(_pos_net, _neg_net),
+                                pair=_pair_name,
+                                at_mm=mid_pt,
+                                start_mm=start_pt,
+                                end_mm=end_pt,
+                                measured=max_gap,
+                                limit=_gap_limit,
+                                unit="mm",
+                                message=(
+                                    f"差分对 {_pair_name} 在 {_layer} 层存在非必要间距外扩"
+                                    f"（鼓包/分叉）：持续长度 {run_len:.2f} mm，"
+                                    f"最大间距 {max_gap:.3f} mm "
+                                    f"(标称 {_s_nom:.3f} mm，上限 {_gap_limit:.3f} mm)，"
+                                    f"ΔZ_diff={delta_z:+.2f} Ω。"
+                                ),
+                                details={
+                                    "nominal_gap_mm": _r4(_s_nom),
+                                    "max_gap_mm": _r4(max_gap),
+                                    "avg_gap_mm": _r4(avg_gap),
+                                    "span_mm": _r4(run_len),
+                                    "z_diff_nom_ohm": _r4(_z_diff_nom),
+                                    "z_diff_wide_ohm": _r4(z_diff_wide),
+                                    "delta_z_diff_ohm": _r4(delta_z),
+                                },
                             )
+                        )
                     run_pts = []
                     run_gaps = []
                     run_len = 0.0
@@ -1073,9 +1116,11 @@ def _check_diff_gap_uniformity(
                     length = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
                     steps = max(1, int(math.ceil(length / step_mm)))
                     for k in range(steps + 1):
-                        if k == 0 and prev_pt is not None and math.hypot(
-                            p0[0] - prev_pt[0], p0[1] - prev_pt[1]
-                        ) <= 1e-4:
+                        if (
+                            k == 0
+                            and prev_pt is not None
+                            and math.hypot(p0[0] - prev_pt[0], p0[1] - prev_pt[1]) <= 1e-4
+                        ):
                             continue  # Avoid double-sampling shared chain vertex
                         t = k / steps
                         px = p0[0] + t * (p1[0] - p0[0])
@@ -1085,7 +1130,10 @@ def _check_diff_gap_uniformity(
                             for fx, fy, fr in fanout_pts
                         )
                         if in_fanout:
-                            _flush_run(coupled_after=False)
+                            _flush_run(
+                                coupled_before=had_coupled_before,
+                                coupled_after=False,
+                            )
                             had_coupled_before = False
                             continue
                         pt = Point(px, py)
@@ -1099,9 +1147,12 @@ def _check_diff_gap_uniformity(
                             run_gaps.append(gap)
                             prev_pt = (px, py)
                         else:
-                            _flush_run(coupled_after=True)
+                            _flush_run(
+                                coupled_before=had_coupled_before,
+                                coupled_after=True,
+                            )
                             had_coupled_before = True
-                _flush_run(coupled_after=False)
+                _flush_run(coupled_before=had_coupled_before, coupled_after=False)
 
     return findings
 
@@ -1114,7 +1165,7 @@ def _angle_deflection_deg(
     vertex: tuple[float, float],
     b_other: tuple[float, float],
 ) -> float:
-    """Turn deflection angle in degrees: 0 = straight, 45 = 45-deg miter, 90 = right angle, >90 = acute."""
+    """Turn deflection angle in degrees: 0 = straight, 45 = miter, 90 = right, >90 = acute."""
     # Incoming vector: a_other -> vertex; Outgoing vector: vertex -> b_other
     v1x, v1y = vertex[0] - a_other[0], vertex[1] - a_other[1]
     v2x, v2y = b_other[0] - vertex[0], b_other[1] - vertex[1]
@@ -1169,7 +1220,9 @@ def _check_meander_geometry(
 
         # Build vertex incidence graph for this (net, layer)
         # Map vertex -> list of (seg_index, other_endpoint, seg)
-        adj: dict[tuple[float, float], list[tuple[int, tuple[float, float], TraceSegment]]] = defaultdict(list)
+        adj: dict[tuple[float, float], list[tuple[int, tuple[float, float], TraceSegment]]] = (
+            defaultdict(list)
+        )
         for idx, seg in enumerate(segs):
             adj[_pt_key(seg.start_mm)].append((idx, seg.end_mm, seg))
             adj[_pt_key(seg.end_mm)].append((idx, seg.start_mm, seg))
@@ -1208,13 +1261,20 @@ def _check_meander_geometry(
             # Classify bad corner
             if defl > 95.0:
                 issue = "锐角折弯"
-                reason = f"转角偏转 {defl:.1f}°（内角 {180.0 - defl:.1f}° < 85°），会引起严重阻抗不连续与酸蚀陷阱"
+                reason = (
+                    f"转角偏转 {defl:.1f}°（内角 {180.0 - defl:.1f}° < 85°），"
+                    "会引起严重阻抗不连续与酸蚀陷阱"
+                )
             elif 85.0 <= defl <= 95.0:
                 issue = "未倒角 90° 直角"
-                reason = f"转角偏转 {defl:.1f}°，直角拐角等效局部寄生电容增大，应改为 45° 倒角或相切圆弧"
+                reason = (
+                    f"转角偏转 {defl:.1f}°，直角拐角等效局部寄生电容增大，应改为 45° 倒角或相切圆弧"
+                )
             else:
                 issue = "非规范斜角折弯"
-                reason = f"转角偏转 {defl:.1f}°，既非 45° 倒角也非相切圆弧，建议统一为 45° 或圆弧绕线"
+                reason = (
+                    f"转角偏转 {defl:.1f}°，既非 45° 倒角也非相切圆弧，建议统一为 45° 或圆弧绕线"
+                )
 
             findings.append(
                 DiffGeometryFinding(
@@ -1269,8 +1329,12 @@ def _check_meander_geometry(
                 if abs(ua_x * ub_x + ua_y * ub_y) < 0.96:
                     continue
                 # Check projection overlap along seg_a
-                proj0 = (seg_b.start_mm[0] - seg_a.start_mm[0]) * ua_x + (seg_b.start_mm[1] - seg_a.start_mm[1]) * ua_y
-                proj1 = (seg_b.end_mm[0] - seg_a.start_mm[0]) * ua_x + (seg_b.end_mm[1] - seg_a.start_mm[1]) * ua_y
+                proj0 = (seg_b.start_mm[0] - seg_a.start_mm[0]) * ua_x + (
+                    seg_b.start_mm[1] - seg_a.start_mm[1]
+                ) * ua_y
+                proj1 = (seg_b.end_mm[0] - seg_a.start_mm[0]) * ua_x + (
+                    seg_b.end_mm[1] - seg_a.start_mm[1]
+                ) * ua_y
                 ov_lo = max(0.0, min(proj0, proj1))
                 ov_hi = min(len_a, max(proj0, proj1))
                 overlap = ov_hi - ov_lo
@@ -1284,9 +1348,9 @@ def _check_meander_geometry(
                 if gap + 1e-4 >= min_self_gap:
                     continue
                 # Skip if both segments are tiny pad fanout stubs
-                if _segment_in_pad_fanout(seg_a, net_pads, pad_exempt_mm) and _segment_in_pad_fanout(
-                    seg_b, net_pads, pad_exempt_mm
-                ):
+                if _segment_in_pad_fanout(
+                    seg_a, net_pads, pad_exempt_mm
+                ) and _segment_in_pad_fanout(seg_b, net_pads, pad_exempt_mm):
                     continue
                 reported_pairs.add((i, j))
                 mid_ov = 0.5 * (ov_lo + ov_hi)
@@ -1307,7 +1371,8 @@ def _check_meander_geometry(
                         message=(
                             f"蛇形绕线自耦合间距不足：{net_name} ({layer}) 相邻平行臂净距 "
                             f"{gap:.3f} mm < 要求 {min_self_gap:.3f} mm "
-                            f"(max({meander_spacing_ratio:g}*W, {meander_spacing_ratio:g}*h_diel))，"
+                            f"(max({meander_spacing_ratio:g}*W, "
+                            f"{meander_spacing_ratio:g}*h_diel))，"
                             f"平行重叠 {overlap:.2f} mm，会缩短有效延时并引入阶梯反射。"
                         ),
                         details={
@@ -1347,7 +1412,8 @@ def _check_meander_geometry(
                     unit="mm",
                     message=(
                         f"绕线区线宽不统一：{net_name} ({layer}) 绕线段宽 {seg.width_mm:.3f} mm "
-                        f"偏离干线标称宽度 {w_nom:.3f} mm ({rel_dev * 100:.1f}%)，等长绕线必须严格锁定干线线宽。"
+                        f"偏离干线标称宽度 {w_nom:.3f} mm ({rel_dev * 100:.1f}%)，"
+                        "等长绕线必须严格锁定干线线宽。"
                     ),
                     details={
                         "subrule": "meander_width_uniformity",
@@ -1367,7 +1433,7 @@ def _check_meander_geometry(
 def _collect_xtal_sources(
     board: BoardGeometry,
 ) -> tuple[list[tuple[str, Polygon, set[str]]], set[str]]:
-    """Return crystal component footprints ``(refdes, body_poly, own_nets)`` and all crystal nets."""
+    """Return crystal footprints ``(refdes, body_poly, own_nets)`` and all crystal nets."""
     pads_by_ref: dict[str, list[Pad]] = defaultdict(list)
     for p in board.pads:
         if p.refdes:
@@ -1412,14 +1478,17 @@ def _check_xtal_proximity(
     if not xtal_comps and not xtal_nets:
         return [], xtal_ref_names, xtal_net_names
 
-    # Build source geometries: (source_label, refdes_or_none, source_net_or_none, layer_or_none, geom)
+    # Build source geometries:
+    # (source_label, refdes_or_none, source_net_or_none, layer_or_none, geom)
     sources: list[tuple[str, str | None, str | None, str | None, Any]] = []
     for ref, body, _ in xtal_comps:
         sources.append((ref, ref, None, None, body))
 
     for t in board.traces:
         if t.net in xtal_nets and _seg_len(t) > 1e-6:
-            line = LineString([t.start_mm, t.end_mm]).buffer(0.5 * max(t.width_mm, 0.05), cap_style="round")
+            line = LineString([t.start_mm, t.end_mm]).buffer(
+                0.5 * max(t.width_mm, 0.05), cap_style="round"
+            )
             sources.append((t.net, None, t.net, t.layer, line))
     for p in board.pads:
         if p.net in xtal_nets and not p.is_placeholder:
@@ -1459,6 +1528,7 @@ def _check_xtal_proximity(
             else (float(victim_geom.centroid.x), float(victim_geom.centroid.y))
         )
         ref_out = src_ref or victim_ref
+        src_desc = f"器件 {src_ref}" if src_ref else f"网络 {src_label}"
         best[key] = DiffGeometryFinding(
             rule_id=SI_XTAL_PROXIMITY,
             severity="error",
@@ -1472,8 +1542,9 @@ def _check_xtal_proximity(
             limit=xtal_clearance_mm,
             unit="mm",
             message=(
-                f"晶振隔离违规：{victim_net} ({victim_kind}) 距晶振{'器件 ' + src_ref if src_ref else '网络 ' + src_label} "
-                f"仅 {dist:.3f} mm < 禁布区要求 {xtal_clearance_mm:.2f} mm，存在时钟辐射耦合与振荡停振风险。"
+                f"晶振隔离违规：{victim_net} ({victim_kind}) 距晶振{src_desc} "
+                f"仅 {dist:.3f} mm < 禁布区要求 {xtal_clearance_mm:.2f} mm，"
+                "存在时钟辐射耦合与振荡停振风险。"
             ),
             details={
                 "source_kind": "component" if src_ref else "xtal_net",
@@ -1499,7 +1570,9 @@ def _check_xtal_proximity(
             continue
         if not _is_sensitive_or_hs_net(t.net, board, diff_nets):
             continue
-        v_geom = LineString([t.start_mm, t.end_mm]).buffer(0.5 * max(t.width_mm, 0.05), cap_style="round")
+        v_geom = LineString([t.start_mm, t.end_mm]).buffer(
+            0.5 * max(t.width_mm, 0.05), cap_style="round"
+        )
         for s_idx in src_tree.query(v_geom, predicate="dwithin", distance=xtal_clearance_mm):
             src_label, src_ref, src_net, _, src_geom = sources[int(s_idx)]
             _record_victim(src_label, src_ref, src_net, src_geom, t.net, t.layer, v_geom, "走线")
@@ -1516,17 +1589,29 @@ def _check_xtal_proximity(
         v_geom = Point(p.x_mm, p.y_mm).buffer(_pad_radius(p))
         for s_idx in src_tree.query(v_geom, predicate="dwithin", distance=xtal_clearance_mm):
             src_label, src_ref, src_net, _, src_geom = sources[int(s_idx)]
-            # Skip pin-to-pin on the same IC package when source is a crystal net pad on that same IC
+            # Skip pin-to-pin on the same IC package when source is a crystal net pad on that IC
             if src_ref is None and p.refdes and src_net is not None:
-                # Only skip if the source geometry is a pad on the same IC; trace routing close to pin still flags
+                # Only skip if source is a pad on the same IC; trace routing close to pin flags
                 pass
             _record_victim(
-                src_label, src_ref, src_net, src_geom, p.net, p.layer, v_geom, "引脚", victim_ref=p.refdes or None
+                src_label,
+                src_ref,
+                src_net,
+                src_geom,
+                p.net,
+                p.layer,
+                v_geom,
+                "引脚",
+                victim_ref=p.refdes or None,
             )
 
     findings = sorted(
         best.values(),
-        key=lambda f: (f.measured if f.measured is not None else 999.0, f.net or "", f.refdes or ""),
+        key=lambda f: (
+            f.measured if f.measured is not None else 999.0,
+            f.net or "",
+            f.refdes or "",
+        ),
     )
     return findings, xtal_ref_names, xtal_net_names
 
@@ -1563,14 +1648,14 @@ def _check_hs_path_xtalk(
 
     pair_s_diff: dict[tuple[str, str], float] = {}
     for pair_name, pos_net, neg_net in pairs:
-        layers = {
-            layer for (n, layer) in traces_by_net_layer if n in (pos_net, neg_net)
-        }
+        layers = {layer for (n, layer) in traces_by_net_layer if n in (pos_net, neg_net)}
         for layer in layers:
             pos_segs = traces_by_net_layer.get((pos_net, layer), [])
             neg_segs = traces_by_net_layer.get((neg_net, layer), [])
             if pos_segs and neg_segs:
-                w_nom = _weighted_median([(s.width_mm, _seg_len(s)) for s in (*pos_segs, *neg_segs)])
+                w_nom = _weighted_median(
+                    [(s.width_mm, _seg_len(s)) for s in (*pos_segs, *neg_segs)]
+                )
                 s_nom = _pair_nominal_gap_mm(pos_segs, neg_segs, w_nom, [], 0.0)
                 pair_s_diff[(pair_name, layer)] = s_nom
 
@@ -1588,10 +1673,7 @@ def _check_hs_path_xtalk(
 
     # (A) Fast formula-based si_crosstalk scan integrated with interface_profiles
     xtalk_nets = sorted(hs_nets)
-    if net_filter is not None:
-        query_nets = sorted(hs_nets & net_filter)
-    else:
-        query_nets = xtalk_nets
+    query_nets = sorted(hs_nets & net_filter) if net_filter is not None else xtalk_nets
     if query_nets:
         xtalk = scan_crosstalk(
             board,
@@ -1689,15 +1771,22 @@ def _check_hs_path_xtalk(
                 ub_y = (seg_b.end_mm[1] - seg_b.start_mm[1]) / len_b
                 if abs(ua_x * ub_x + ua_y * ub_y) < 0.96:
                     continue
-                proj0 = (seg_b.start_mm[0] - seg_a.start_mm[0]) * ua_x + (seg_b.start_mm[1] - seg_a.start_mm[1]) * ua_y
-                proj1 = (seg_b.end_mm[0] - seg_a.start_mm[0]) * ua_x + (seg_b.end_mm[1] - seg_a.start_mm[1]) * ua_y
+                proj0 = (seg_b.start_mm[0] - seg_a.start_mm[0]) * ua_x + (
+                    seg_b.start_mm[1] - seg_a.start_mm[1]
+                ) * ua_y
+                proj1 = (seg_b.end_mm[0] - seg_a.start_mm[0]) * ua_x + (
+                    seg_b.end_mm[1] - seg_a.start_mm[1]
+                ) * ua_y
                 ov_lo = max(0.0, min(proj0, proj1))
                 ov_hi = min(len_a, max(proj0, proj1))
                 overlap = ov_hi - ov_lo
                 if overlap <= min_hs_overlap_mm:
                     continue
                 req_gap = _required_gap(seg_a.net, seg_b.net, layer, seg_a.width_mm, seg_b.width_mm)
-                gap = max(0.0, float(lines[i].distance(lines[j])) - 0.5 * (seg_a.width_mm + seg_b.width_mm))
+                gap = max(
+                    0.0,
+                    float(lines[i].distance(lines[j])) - 0.5 * (seg_a.width_mm + seg_b.width_mm),
+                )
                 if gap + 1e-4 >= req_gap:
                     continue
                 key = _pair_key(seg_a.net, seg_b.net, layer)
@@ -1707,7 +1796,9 @@ def _check_hs_path_xtalk(
                 end_pt = (seg_a.start_mm[0] + ov_hi * ua_x, seg_a.start_mm[1] + ov_hi * ua_y)
                 mid_pt = (0.5 * (start_pt[0] + end_pt[0]), 0.5 * (start_pt[1] + end_pt[1]))
                 cls_a = board.net_class(seg_a.net)
-                prof_a = match_interface_profile(seg_a.net, getattr(cls_a, "name", "") if cls_a else "")
+                prof_a = match_interface_profile(
+                    seg_a.net, getattr(cls_a, "name", "") if cls_a else ""
+                )
                 best[key] = DiffGeometryFinding(
                     rule_id=SI_HS_PATH_XTALK,
                     severity="error",
@@ -1757,13 +1848,17 @@ def _check_hs_path_xtalk(
                     continue
                 seg_line = LineString([seg.start_mm, seg.end_mm])
                 req_base = _required_gap(seg.net, seg.net, layer, seg.width_mm, seg.width_mm)
-                # Pin fanout threshold: tighter than long parallel run, flag if < min(req_base, 2*W) or < 0.5*req_base
+                # Pin fanout threshold: tighter than long parallel run, flag if < 0.5 * req_base
                 fanout_limit = max(0.25, 0.5 * req_base)
-                for p_idx in pad_tree.query(seg_line, predicate="dwithin", distance=fanout_limit + 0.5 * seg.width_mm):
+                for p_idx in pad_tree.query(
+                    seg_line, predicate="dwithin", distance=fanout_limit + 0.5 * seg.width_mm
+                ):
                     pad = lpads[int(p_idx)]
                     if pad.net == seg.net or mates.get(seg.net) == pad.net:
                         continue
-                    gap = max(0.0, float(seg_line.distance(pad_geoms[int(p_idx)])) - 0.5 * seg.width_mm)
+                    gap = max(
+                        0.0, float(seg_line.distance(pad_geoms[int(p_idx)])) - 0.5 * seg.width_mm
+                    )
                     if gap + 1e-4 >= fanout_limit:
                         continue
                     key = _pair_key(seg.net, pad.net, layer)
@@ -1881,15 +1976,17 @@ def extract_si_keepout_zones(
 
     pair_s_diff: dict[tuple[str, str], float] = {}
     for pair_name, pos_net, neg_net in pairs:
-        layers = {
-            layer for (n, layer) in traces_by_net_layer if n in (pos_net, neg_net)
-        }
+        layers = {layer for (n, layer) in traces_by_net_layer if n in (pos_net, neg_net)}
         for layer in layers:
             pos_segs = traces_by_net_layer.get((pos_net, layer), [])
             neg_segs = traces_by_net_layer.get((neg_net, layer), [])
             if pos_segs and neg_segs:
-                w_nom = _weighted_median([(s.width_mm, _seg_len(s)) for s in (*pos_segs, *neg_segs)])
-                pair_s_diff[(pair_name, layer)] = _pair_nominal_gap_mm(pos_segs, neg_segs, w_nom, [], 0.0)
+                w_nom = _weighted_median(
+                    [(s.width_mm, _seg_len(s)) for s in (*pos_segs, *neg_segs)]
+                )
+                pair_s_diff[(pair_name, layer)] = _pair_nominal_gap_mm(
+                    pos_segs, neg_segs, w_nom, [], 0.0
+                )
 
     for (net_name, layer), segs in sorted(traces_by_net_layer.items()):
         if net_name in excluded or net_name in xtal_nets:
@@ -1946,10 +2043,14 @@ def _check_diff_asymmetric_fanout(
 
     def _find_pad_exit_chain(
         pad: Pad,
-        polylines: Sequence[Sequence[tuple[TraceSegment, tuple[float, float], tuple[float, float]]]],
+        polylines: Sequence[
+            Sequence[tuple[TraceSegment, tuple[float, float], tuple[float, float]]]
+        ],
     ) -> list[tuple[TraceSegment, tuple[float, float], tuple[float, float]]] | None:
         rad = _pad_radius(pad) + 0.12
-        best_chain: list[tuple[TraceSegment, tuple[float, float], tuple[float, float]]] | None = None
+        best_chain: list[tuple[TraceSegment, tuple[float, float], tuple[float, float]]] | None = (
+            None
+        )
         best_dist = 999.0
         for ch in polylines:
             if not ch:
@@ -2024,7 +2125,9 @@ def _check_diff_asymmetric_fanout(
                     off_tol_p = max(0.08, 0.22 * p_min_dim)
                     off_tol_n = max(0.08, 0.22 * n_min_dim)
                     off_violation = off_p > off_tol_p or off_n > off_tol_n
-                    severe_off = off_p > max(0.18, 0.38 * p_min_dim) or off_n > max(0.18, 0.38 * n_min_dim)
+                    severe_off = off_p > max(0.18, 0.38 * p_min_dim) or off_n > max(
+                        0.18, 0.38 * n_min_dim
+                    )
 
                     # 2) Exit axis & symmetric two-sided gathering check
                     e_lat_x = (pad_n.x_mm - pad_p.x_mm) / p_pitch
@@ -2041,12 +2144,18 @@ def _check_diff_asymmetric_fanout(
                     fwd_n = un_x * fwd_ax + un_y * fwd_ay
                     inward_p_dir = up_x * e_lat_x + up_y * e_lat_y
                     inward_n_dir = un_x * (-e_lat_x) + un_y * (-e_lat_y)
-                    ang_p_deg = math.degrees(math.atan2(abs(inward_p_dir), max(-1.0, min(1.0, fwd_p))))
-                    ang_n_deg = math.degrees(math.atan2(abs(inward_n_dir), max(-1.0, min(1.0, fwd_n))))
+                    ang_p_deg = math.degrees(
+                        math.atan2(abs(inward_p_dir), max(-1.0, min(1.0, fwd_p)))
+                    )
+                    ang_n_deg = math.degrees(
+                        math.atan2(abs(inward_n_dir), max(-1.0, min(1.0, fwd_n)))
+                    )
                     angle_asym_deg = abs(ang_p_deg - ang_n_deg)
 
                     # Estimate coupled pitch & lateral gathering share over fanout window
-                    w_nom = _weighted_median([(s.width_mm, _seg_len(s)) for s in (*pos_segs, *neg_segs)])
+                    w_nom = _weighted_median(
+                        [(s.width_mm, _seg_len(s)) for s in (*pos_segs, *neg_segs)]
+                    )
                     s_nom = _pair_nominal_gap_mm(pos_segs, neg_segs, w_nom, [], 0.0)
                     p_diff = w_nom + s_nom
                     gather_needed = p_pitch - p_diff
@@ -2072,7 +2181,9 @@ def _check_diff_asymmetric_fanout(
                     pt_p = _sample_chain_at_arclen(ch_p, probe_d)
                     pt_n = _sample_chain_at_arclen(ch_n, probe_d)
                     shift_p = (pt_p[0] - pad_p.x_mm) * e_lat_x + (pt_p[1] - pad_p.y_mm) * e_lat_y
-                    shift_n = (pt_n[0] - pad_n.x_mm) * (-e_lat_x) + (pt_n[1] - pad_n.y_mm) * (-e_lat_y)
+                    shift_n = (pt_n[0] - pad_n.x_mm) * (-e_lat_x) + (pt_n[1] - pad_n.y_mm) * (
+                        -e_lat_y
+                    )
                     actual_gather = shift_p + shift_n
 
                     one_sided_gather = False
@@ -2081,9 +2192,14 @@ def _check_diff_asymmetric_fanout(
                         min_share = min(shift_p, shift_n) / max(actual_gather, 1e-6)
                         if min_share < 0.18:
                             one_sided_gather = True
-                        if ang_p_deg <= 8.0 and ang_n_deg <= 8.0 and len(ch_p) >= 2 and len(ch_n) >= 2:
-                            if abs(len_p0 - len_n0) > max(0.35, 0.45 * max(len_p0, len_n0)):
-                                stub_len_asym = True
+                        if (
+                            ang_p_deg <= 8.0
+                            and ang_n_deg <= 8.0
+                            and len(ch_p) >= 2
+                            and len(ch_n) >= 2
+                            and abs(len_p0 - len_n0) > max(0.35, 0.45 * max(len_p0, len_n0))
+                        ):
+                            stub_len_asym = True
 
                     axis_mismatch = angle_asym_deg > 22.0 or fwd_p < 0.15 or fwd_n < 0.15
                     if not (off_violation or one_sided_gather or axis_mismatch or stub_len_asym):
@@ -2101,7 +2217,8 @@ def _check_diff_asymmetric_fanout(
                         reasons.append(f"偏离焊盘中心出线(最大偏移 {max(off_p, off_n):.3f} mm)")
                     if one_sided_gather:
                         reasons.append(
-                            f"单边斜拉非对称汇合({pos_net} 内聚 {shift_p:.2f} mm vs {neg_net} 内聚 {shift_n:.2f} mm)"
+                            f"单边斜拉非对称汇合({pos_net} 内聚 {shift_p:.2f} mm "
+                            f"vs {neg_net} 内聚 {shift_n:.2f} mm)"
                         )
                     elif axis_mismatch:
                         reasons.append(f"出焊盘方向角不对称({ang_p_deg:.1f}° vs {ang_n_deg:.1f}°)")
@@ -2165,10 +2282,16 @@ def _resolve_xtal_target_layers(
     mounted = (comp.layer or "").strip()
     if not mounted or _is_wildcard_layer(mounted):
         pad_layer = next(
-            (p.layer for p in cpads if not p.is_placeholder and p.layer and not _is_wildcard_layer(p.layer)),
+            (
+                p.layer
+                for p in cpads
+                if not p.is_placeholder and p.layer and not _is_wildcard_layer(p.layer)
+            ),
             "",
         )
-        mounted = pad_layer or (board.copper_layers()[0].name if board.copper_layers() else "TopLayer")
+        mounted = pad_layer or (
+            board.copper_layers()[0].name if board.copper_layers() else "TopLayer"
+        )
 
     cu_layers = board.copper_layers()
     if len(cu_layers) >= 2:
@@ -2193,7 +2316,9 @@ def _resolve_xtal_target_layers(
     if _norm_layer_token(mounted) == "bottom":
         under = "Top Layer" if " " in mounted else ("F.Cu" if ".Cu" in mounted else "TopLayer")
     else:
-        under = "Bottom Layer" if " " in mounted else ("B.Cu" if ".Cu" in mounted else "BottomLayer")
+        under = (
+            "Bottom Layer" if " " in mounted else ("B.Cu" if ".Cu" in mounted else "BottomLayer")
+        )
     return mounted, under
 
 
@@ -2231,9 +2356,7 @@ def _check_xtal_body_keepout(
         if not _is_xtal_component(comp):
             continue
         cpads = pads_by_ref.get(comp.refdes, [])
-        own_pad_nets = {
-            p.net for p in cpads if p.net and not is_unassigned_net_name(p.net)
-        }
+        own_pad_nets = {p.net for p in cpads if p.net and not is_unassigned_net_name(p.net)}
         mounted_layer, under_layer = _resolve_xtal_target_layers(board, comp, cpads)
         target_layers: list[str] = [mounted_layer]
         if not _layers_match(mounted_layer, under_layer):
@@ -2275,8 +2398,8 @@ def _check_xtal_body_keepout(
             on_under = not on_mounted and _layers_match(t.layer, under_layer)
             if not (on_mounted or on_under):
                 continue
-            # On mounted layer, crystal's own pad nets connect to its pads; foreign nets are forbidden.
-            # On underneath layer, NO trace of any net is permitted directly under the crystal body!
+            # On mounted layer, crystal's own pad nets connect to its pads; foreign nets forbidden.
+            # On underneath layer, NO trace of any net is permitted directly under crystal body!
             if on_mounted and t.net in own_pad_nets:
                 continue
             tgeom = LineString([t.start_mm, t.end_mm]).buffer(
@@ -2287,7 +2410,7 @@ def _check_xtal_body_keepout(
                 if t.net:
                     intruding_nets.add(t.net)
 
-        # (c) KeepoutRegion covering crystal body on BOTH mounted_layer and under_layer prohibiting pour
+        # (c) KeepoutRegion covering crystal body on mounted_layer & under_layer prohibiting pour
         missing_keepout_layers: list[str] = []
         body_area = max(float(body_poly.area), 1e-6)
         for tl in target_layers:
@@ -2334,9 +2457,7 @@ def _check_xtal_body_keepout(
             )
         if missing_keepout_layers:
             reasons.append("missing_keepout_region")
-            reason_labels_zh.append(
-                f"缺少双面禁止铺铜区({', '.join(missing_keepout_layers)})"
-            )
+            reason_labels_zh.append(f"缺少双面禁止铺铜区({', '.join(missing_keepout_layers)})")
 
         if not reasons:
             continue
@@ -2350,7 +2471,9 @@ def _check_xtal_body_keepout(
                 refdes=comp.refdes,
                 nets=tuple(sorted(own_pad_nets)),
                 at_mm=(float(comp.x_mm), float(comp.y_mm)),
-                measured=float(len(internal_vias) + len(intruding_layers) + len(missing_keepout_layers)),
+                measured=float(
+                    len(internal_vias) + len(intruding_layers) + len(missing_keepout_layers)
+                ),
                 limit=0.0,
                 unit="count",
                 message=(
@@ -2390,7 +2513,9 @@ def _pin_sort_key(pin: str) -> tuple[int, int, str]:
     return (2, 0, s)
 
 
-def _is_candidate_flow_through_esd(comp: Component | None, refdes: str, cpads: Sequence[Pad]) -> bool:
+def _is_candidate_flow_through_esd(
+    comp: Component | None, refdes: str, cpads: Sequence[Pad]
+) -> bool:
     if comp is not None and comp.dnp:
         return False
     ref = (refdes or "").strip()
@@ -2408,7 +2533,7 @@ def _is_candidate_flow_through_esd(comp: Component | None, refdes: str, cpads: S
             ),
         )
     )
-    # Explicit ESD/TVS part number or description always qualifies unless explicitly a connector/choke
+    # Explicit ESD/TVS part number or description qualifies unless explicitly a connector/choke
     has_esd_meta = bool(meta and _ESD_META_RE.search(meta))
     if meta and _NON_ESD_META_RE.search(meta) and not has_esd_meta:
         return False
@@ -2422,7 +2547,12 @@ def _is_candidate_flow_through_esd(comp: Component | None, refdes: str, cpads: S
     # must have >=1 GND/power reference pin plus >=1 signal net assigned to 2 distinct pins.
     if 4 <= len(cpads) <= 10:
         has_ref_rail = any(
-            p.net and (is_ground_like_net(p.net) or is_power_or_supply_net(p.net) or _PWR_FEED_NET_RE.match(p.net))
+            p.net
+            and (
+                is_ground_like_net(p.net)
+                or is_power_or_supply_net(p.net)
+                or _PWR_FEED_NET_RE.match(p.net)
+            )
             for p in cpads
         )
         return has_ref_rail
@@ -2740,9 +2870,13 @@ def _extract_drc_item_points_mm(item: Mapping[str, Any]) -> list[tuple[float, fl
         pts.append((float(x_mm), float(y_mm)))
     for key in ("at_mm", "location_mm", "start_mm", "end_mm", "pt_mm", "xy_mm"):
         val = item.get(key)
-        if isinstance(val, (list, tuple)) and len(val) >= 2:
-            if isinstance(val[0], (int, float)) and isinstance(val[1], (int, float)):
-                pts.append((float(val[0]), float(val[1])))
+        if (
+            isinstance(val, (list, tuple))
+            and len(val) >= 2
+            and isinstance(val[0], (int, float))
+            and isinstance(val[1], (int, float))
+        ):
+            pts.append((float(val[0]), float(val[1])))
     for kx, ky in (("x1_mm", "y1_mm"), ("x2_mm", "y2_mm")):
         vx, vy = item.get(kx), item.get(ky)
         if isinstance(vx, (int, float)) and isinstance(vy, (int, float)):
@@ -2835,10 +2969,12 @@ def filter_waived_esd_drc_violations(
 
         matched_pair: EsdPinPair | None = None
         for pair in eligible_pairs:
-            if item_nets and pair.net not in item_nets:
-                # Also check case-insensitive match
-                if not any(n.lower() == pair.net.lower() for n in item_nets):
-                    continue
+            if (
+                item_nets
+                and pair.net not in item_nets
+                and not any(n.lower() == pair.net.lower() for n in item_nets)
+            ):
+                continue
 
             pbox = box(*pair.bbox_mm).buffer(1.5)
             ratline_seg = LineString([pair.pad_a_mm, pair.pad_b_mm])
@@ -2858,7 +2994,9 @@ def filter_waived_esd_drc_violations(
                 and (
                     pair.net in item_nets
                     or any(n.lower() == pair.net.lower() for n in item_nets)
-                    or re.search(rf"(?<![A-Za-z0-9_]){re.escape(pair.net)}(?![A-Za-z0-9_])", combined_txt)
+                    or re.search(
+                        rf"(?<![A-Za-z0-9_]){re.escape(pair.net)}(?![A-Za-z0-9_])", combined_txt
+                    )
                 )
             )
             if coord_match or ref_match or net_only_match:
@@ -2973,22 +3111,23 @@ def _check_pwr_thin_feed(
             s
             for s in _dedup_stroke_facets(segs)
             if float(s.width_mm) < min_pwr_trace_width_mm - 1e-6
-            and (
-                pour_cover is None
-                or not pour_cover.covers(LineString([s.start_mm, s.end_mm]))
-            )
+            and (pour_cover is None or not pour_cover.covers(LineString([s.start_mm, s.end_mm])))
         ]
         if not thin_segs:
             continue
 
-        same_net_pads = [p for p in non_placeholder_pads if p.net == net_name and _pad_on_layer(p, layer)]
+        same_net_pads = [
+            p for p in non_placeholder_pads if p.net == net_name and _pad_on_layer(p, layer)
+        ]
         small_smd_pads = [
             p
             for p in same_net_pads
             if p.drill_mm <= 0.0
             and min(float(p.width_mm), float(p.height_mm)) < small_smd_pad_max_width_mm - 1e-6
         ]
-        foreign_pads = [p for p in non_placeholder_pads if p.net != net_name and _pad_on_layer(p, layer)]
+        foreign_pads = [
+            p for p in non_placeholder_pads if p.net != net_name and _pad_on_layer(p, layer)
+        ]
         fpad_geoms = [_pad_geom(p) for p in foreign_pads]
         fpad_tree = STRtree(fpad_geoms) if fpad_geoms else None
 
@@ -3053,7 +3192,11 @@ def _check_pwr_thin_feed(
                     fp = foreign_pads[int(pidx)]
                     gap = max(0.0, float(chain_geom.distance(fpad_geoms[int(pidx)])) - 0.5 * min_w)
                     if gap <= 0.85:
-                        lbl = f"{fp.refdes}.{fp.pin}" if (fp.refdes and fp.pin) else (fp.refdes or fp.net or "pad")
+                        lbl = (
+                            f"{fp.refdes}.{fp.pin}"
+                            if (fp.refdes and fp.pin)
+                            else (fp.refdes or fp.net or "pad")
+                        )
                         if lbl not in nearby_pad_labels:
                             nearby_pad_labels.append(lbl)
                         if fp.drill_mm > 0.0:
@@ -3063,7 +3206,8 @@ def _check_pwr_thin_feed(
             squeezing_tht = tht_nearby >= 2 or (squeezing and tht_nearby >= 1)
             anchor_seg = max(chain_segs, key=_seg_len)
             squeeze_note = (
-                f"，且从{'通孔/' if squeezing_tht else ''}信号焊盘夹缝 ({', '.join(nearby_pad_labels[:4])}) 间穿行"
+                f"，且从{'通孔/' if squeezing_tht else ''}信号焊盘夹缝 "
+                f"({', '.join(nearby_pad_labels[:4])}) 间穿行"
                 if squeezing
                 else ""
             )
@@ -3149,18 +3293,22 @@ def _check_trace_right_or_acute_angle(
             for pg in pgs
         ]
 
-        def _in_bulk_copper(vx: float, vy: float) -> bool:
+        def _in_bulk_copper(
+            vx: float,
+            vy: float,
+            _pad_geoms: list[Any] = pad_geoms,
+            _net_vias: list[Via] = net_vias,
+            _same_pours: list[Any] = same_pours,
+        ) -> bool:
             pt = Point(vx, vy)
-            if any(pg.covers(pt) for pg in pad_geoms):
+            if any(pg.covers(pt) for pg in _pad_geoms):
                 return True
             if any(
                 math.hypot(vx - v.x_mm, vy - v.y_mm) <= 0.5 * max(v.pad_mm, v.drill_mm, 0.3) + 0.08
-                for v in net_vias
+                for v in _net_vias
             ):
                 return True
-            if any(pg.covers(pt) for pg in same_pours):
-                return True
-            return False
+            return bool(any(pg.covers(pt) for pg in _same_pours))
 
         # Collect outgoing ray unit vectors at every shared endpoint AND mid-segment T-junction
         vertex_rays: dict[tuple[float, float], list[tuple[float, float]]] = defaultdict(list)
@@ -3207,7 +3355,10 @@ def _check_trace_right_or_acute_angle(
                     ouy = (other.end_mm[1] - other.start_mm[1]) / olen
                     proj = (ep[0] - other.start_mm[0]) * oux + (ep[1] - other.start_mm[1]) * ouy
                     margin = max(0.05, 0.5 * other.width_mm)
-                    if margin < proj < olen - margin and float(seg_lines[j].distance(pt)) <= 0.5 * other.width_mm + 0.03:
+                    if (
+                        margin < proj < olen - margin
+                        and float(seg_lines[j].distance(pt)) <= 0.5 * other.width_mm + 0.03
+                    ):
                         vertex_rays[ep_key].append((oux, ouy))
                         vertex_rays[ep_key].append((-oux, -ouy))
                         if other.editable:
@@ -3227,7 +3378,14 @@ def _check_trace_right_or_acute_angle(
             min_interior = 180.0
             for i in range(len(unique_rays)):
                 for j in range(i + 1, len(unique_rays)):
-                    dot = max(-1.0, min(1.0, unique_rays[i][0] * unique_rays[j][0] + unique_rays[i][1] * unique_rays[j][1]))
+                    dot = max(
+                        -1.0,
+                        min(
+                            1.0,
+                            unique_rays[i][0] * unique_rays[j][0]
+                            + unique_rays[i][1] * unique_rays[j][1],
+                        ),
+                    )
                     ang = math.degrees(math.acos(dot))
                     if ang < min_interior:
                         min_interior = ang
@@ -3237,7 +3395,11 @@ def _check_trace_right_or_acute_angle(
             if not vertex_has_editable[(vx, vy)] and min_interior > error_max_interior_deg:
                 continue
             is_blocking = min_interior <= error_max_interior_deg + 1e-6
-            kind_zh = "锐角折弯" if min_interior < 85.0 else ("90° 直角拐角" if is_blocking else "小钝角急转拐角")
+            kind_zh = (
+                "锐角折弯"
+                if min_interior < 85.0
+                else ("90° 直角拐角" if is_blocking else "小钝角急转拐角")
+            )
             findings.append(
                 DiffGeometryFinding(
                     rule_id=SI_TRACE_RIGHT_OR_ACUTE_ANGLE,
@@ -3252,7 +3414,8 @@ def _check_trace_right_or_acute_angle(
                     unit="deg",
                     message=(
                         f"走线 {net_name} 在 {layer} 层 ({vx:.2f}, {vy:.2f}) mm 存在{kind_zh}："
-                        f"内角 {min_interior:.1f}°（要求 ≥ {warn_max_interior_deg:.0f}°，推荐 135° 倒角或相切圆弧）。"
+                        f"内角 {min_interior:.1f}°（要求 ≥ {warn_max_interior_deg:.0f}°，"
+                        "推荐 135° 倒角或相切圆弧）。"
                     ),
                     details={
                         "interior_angle_deg": _r4(min_interior),
@@ -3312,7 +3475,9 @@ def _check_same_net_redundant_loop(
         segs = [
             s
             for s in _dedup_stroke_facets(raw_segs)
-            if not any(pg.buffer(0.03).covers(LineString([s.start_mm, s.end_mm])) for pg in same_pours)
+            if not any(
+                pg.buffer(0.03).covers(LineString([s.start_mm, s.end_mm])) for pg in same_pours
+            )
         ]
         if len(segs) < 2:
             continue
@@ -3349,8 +3514,12 @@ def _check_same_net_redundant_loop(
                 uby = (seg_b.end_mm[1] - seg_b.start_mm[1]) / lb
                 if abs(uax * ubx + uay * uby) < 0.98:
                     continue
-                p0 = (seg_b.start_mm[0] - seg_a.start_mm[0]) * uax + (seg_b.start_mm[1] - seg_a.start_mm[1]) * uay
-                p1 = (seg_b.end_mm[0] - seg_a.start_mm[0]) * uax + (seg_b.end_mm[1] - seg_a.start_mm[1]) * uay
+                p0 = (seg_b.start_mm[0] - seg_a.start_mm[0]) * uax + (
+                    seg_b.start_mm[1] - seg_a.start_mm[1]
+                ) * uay
+                p1 = (seg_b.end_mm[0] - seg_a.start_mm[0]) * uax + (
+                    seg_b.end_mm[1] - seg_a.start_mm[1]
+                ) * uay
                 ov = min(la, max(p0, p1)) - max(0.0, min(p0, p1))
                 cdist = float(lines[i].distance(lines[j]))
                 if ov >= 0.25 and cdist <= 0.45 * (seg_a.width_mm + seg_b.width_mm):
@@ -3383,20 +3552,34 @@ def _check_same_net_redundant_loop(
 
         # Build planar topological graph (splitting segments at mid-segment T-junctions
         # and merging points that fall inside the same pad or via).
-        def _canonical_node(pt: tuple[float, float]) -> tuple[str, float, float]:
+        def _canonical_node(
+            pt: tuple[float, float],
+            _pad_geoms: list[Any] = pad_geoms,
+            _net_pads: list[Pad] = net_pads,
+            _net_vias: list[Via] = net_vias,
+        ) -> tuple[str, float, float]:
             p_obj = Point(pt)
-            for idx_p, pg in enumerate(pad_geoms):
+            for idx_p, pg in enumerate(_pad_geoms):
                 if pg.covers(p_obj):
-                    return (f"pad_{idx_p}", round(net_pads[idx_p].x_mm, 3), round(net_pads[idx_p].y_mm, 3))
-            for idx_v, v in enumerate(net_vias):
-                if math.hypot(pt[0] - v.x_mm, pt[1] - v.y_mm) <= 0.5 * max(v.pad_mm, v.drill_mm, 0.3) + 0.08:
+                    return (
+                        f"pad_{idx_p}",
+                        round(_net_pads[idx_p].x_mm, 3),
+                        round(_net_pads[idx_p].y_mm, 3),
+                    )
+            for idx_v, v in enumerate(_net_vias):
+                if (
+                    math.hypot(pt[0] - v.x_mm, pt[1] - v.y_mm)
+                    <= 0.5 * max(v.pad_mm, v.drill_mm, 0.3) + 0.08
+                ):
                     return (f"via_{idx_v}", round(v.x_mm, 3), round(v.y_mm, 3))
             rk = _pt_key(pt)
             return ("pt", rk[0], rk[1])
 
         # Collect all split parameters along each segment where other endpoints touch it
         all_endpoints = [pt for s in segs for pt in (s.start_mm, s.end_mm)]
-        edges: list[tuple[tuple[str, float, float], tuple[str, float, float], float, tuple[float, float]]] = []
+        edges: list[
+            tuple[tuple[str, float, float], tuple[str, float, float], float, tuple[float, float]]
+        ] = []
         for idx, seg in enumerate(segs):
             slen = _seg_len(seg)
             ux = (seg.end_mm[0] - seg.start_mm[0]) / slen
@@ -3426,7 +3609,9 @@ def _check_same_net_redundant_loop(
             continue
 
         # (B) Cycle detection via shortest alternative path (finds minimal local loop perimeter!)
-        adj_g: dict[tuple[str, float, float], list[tuple[tuple[str, float, float], float, int]]] = defaultdict(list)
+        adj_g: dict[tuple[str, float, float], list[tuple[tuple[str, float, float], float, int]]] = (
+            defaultdict(list)
+        )
         for e_idx, (na, nb, elen, _) in enumerate(edges):
             adj_g[na].append((nb, elen, e_idx))
             adj_g[nb].append((na, elen, e_idx))
@@ -3489,7 +3674,8 @@ def _check_same_net_redundant_loop(
                             unit="mm",
                             message=(
                                 f"同网走线闭合冗余环路：{net_name} 在 {layer} 层存在并联闭合自环"
-                                f"（环路周长 {best_loop_len:.2f} mm），会引起多径谐振与涡流干扰，请删减为单一路径。"
+                                f"（环路周长 {best_loop_len:.2f} mm），"
+                                "会引起多径谐振与涡流干扰，请删减为单一路径。"
                             ),
                             details={
                                 "subrule": "same_net_cycle",
@@ -3539,8 +3725,9 @@ def _check_same_net_redundant_loop(
                             limit=0.0,
                             unit="mm",
                             message=(
-                                f"同网走线悬空分叉残桩：{net_name} 在 {layer} 层 ({lx:.2f}, {ly:.2f}) mm "
-                                f"存在长 {stub_len:.2f} mm 的未连接 T 型悬空残桩，请清理多余分支。"
+                                f"同网走线悬空分叉残桩：{net_name} 在 {layer} 层 "
+                                f"({lx:.2f}, {ly:.2f}) mm 存在长 {stub_len:.2f} mm "
+                                "的未连接 T 型悬空残桩，请清理多余分支。"
                             ),
                             details={
                                 "subrule": "dangling_t_stub",
@@ -3585,9 +3772,13 @@ def _check_pad_bloat_without_taper(
 
     traces_by_net: dict[str, list[TraceSegment]] = defaultdict(list)
     for t in board.traces:
-        if t.net and float(t.width_mm) >= min_bloated_width_mm - 1e-6 and _seg_len(t) > 0.05:
-            if net_filter is None or t.net in net_filter:
-                traces_by_net[t.net].append(t)
+        if (
+            t.net
+            and float(t.width_mm) >= min_bloated_width_mm - 1e-6
+            and _seg_len(t) > 0.05
+            and (net_filter is None or t.net in net_filter)
+        ):
+            traces_by_net[t.net].append(t)
 
     seen_pad_keys: set[tuple[str, str, str]] = set()
     for pad in smd_pads:
@@ -3632,8 +3823,12 @@ def _check_pad_bloat_without_taper(
             nx, ny = -uy, ux
 
             lateral_offset = abs((ep[0] - pad.x_mm) * nx + (ep[1] - pad.y_mm) * ny)
-            pad_half_perp = 0.5 * float(pad.width_mm) * abs(nx) + 0.5 * float(pad.height_mm) * abs(ny)
-            pad_half_para = 0.5 * float(pad.width_mm) * abs(ux) + 0.5 * float(pad.height_mm) * abs(uy)
+            pad_half_perp = 0.5 * float(pad.width_mm) * abs(nx) + 0.5 * float(pad.height_mm) * abs(
+                ny
+            )
+            pad_half_para = 0.5 * float(pad.width_mm) * abs(ux) + 0.5 * float(pad.height_mm) * abs(
+                uy
+            )
             para_pos = (ep[0] - pad.x_mm) * ux + (ep[1] - pad.y_mm) * uy
 
             half_w = 0.5 * float(seg.width_mm)
@@ -3650,7 +3845,9 @@ def _check_pad_bloat_without_taper(
                 continue
             seen_pad_keys.add(pkey)
 
-            pad_lbl = f"{pad.refdes}.{pad.pin}" if (pad.refdes and pad.pin) else (pad.refdes or pad.net)
+            pad_lbl = (
+                f"{pad.refdes}.{pad.pin}" if (pad.refdes and pad.pin) else (pad.refdes or pad.net)
+            )
             findings.append(
                 DiffGeometryFinding(
                     rule_id=SI_PAD_BLOAT_WITHOUT_TAPER,
@@ -3667,8 +3864,9 @@ def _check_pad_bloat_without_taper(
                     limit=w_limit,
                     unit="mm",
                     message=(
-                        f"粗走线直接压小焊盘未做渐变：{pad.net} ({seg.layer}) 线宽 {seg.width_mm:.3f} mm "
-                        f"接入小贴片焊盘 {pad_lbl} ({pad.width_mm:.2f}×{pad.height_mm:.2f} mm)，"
+                        f"粗走线直接压小焊盘未做渐变：{pad.net} ({seg.layer}) "
+                        f"线宽 {seg.width_mm:.3f} mm 接入小贴片焊盘 {pad_lbl} "
+                        f"({pad.width_mm:.2f}×{pad.height_mm:.2f} mm)，"
                         f"铜皮外溢 {max(0.0, overhang_mm):.3f} mm（偏心 {lateral_offset:.3f} mm）；"
                         f"应改用几何渐变铜皮或锥形泪滴过渡。"
                     ),
@@ -3778,7 +3976,8 @@ def _check_return_ground_crowding(
                 unit="mm",
                 message=(
                     f"共面回流地空间被挤断：高速走线 {seg.net} 在 {seg.layer} 层紧贴邻近器件 "
-                    f"{pad.refdes}.{pad.pin} 焊盘（净距 {clearance:.3f} mm < 要求 {req_clear:.3f} mm），"
+                    f"{pad.refdes}.{pad.pin} 焊盘"
+                    f"（净距 {clearance:.3f} mm < 要求 {req_clear:.3f} mm），"
                     f"请外移走线/绕线以保留完整回流地通道。"
                 ),
                 details={

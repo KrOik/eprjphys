@@ -1,73 +1,69 @@
-"""MCP tool manifest, progressive protocol registry, and JSON-RPC 2.0 dispatcher."""
+"""Clean-slate EprjPhys MCP v2 package."""
 
-from __future__ import annotations
-
+from eprjphys.mcp.artifacts import (
+    ArtifactNotFoundError,
+    ArtifactRecord,
+    ArtifactResourceStore,
+    ArtifactSliceError,
+    ArtifactStoreError,
+)
+from eprjphys.mcp.asgi_host import McpAsgiHost, create_mcp_asgi_app, is_mcp_origin_allowed
+from eprjphys.mcp.context import (
+    PCB_PROBES_PROFILE,
+    STANDARD_PROFILE,
+    McpMetricsRegistry,
+    McpRuntimeContext,
+    McpSessionState,
+    ToolExecutionMeta,
+)
 from eprjphys.mcp.design_plan import DesignPlanError, DesignPlanRunner, compile_plan
-from eprjphys.mcp.handle_store import HandleStore, HandleStoreError
-from eprjphys.mcp.registry import (
-    ApiInvokePolicy,
-    PolicyViolationError,
-    ToolArgumentError,
-    ToolDefinition,
-    ToolDefinitionRegistry,
-)
-from eprjphys.mcp.response_store import ResponseStore
+from eprjphys.mcp.handle_store import HandleRecord, HandleStore, HandleStoreError
+from eprjphys.mcp.middleware import McpToolError, ToolCallContext, execute_tool_pipeline
+from eprjphys.mcp.router_base import DomainRouter, RegisteredTool
+from eprjphys.mcp.routers import ALL_DOMAIN_ROUTERS
 from eprjphys.mcp.server import (
-    TOOL_MANIFEST,
-    build_tool_registry,
-    dispatch_tool,
-    dispatch_tool_json,
-    dumps_tool_manifest,
-    get_api_invoke_policy,
-    get_execution_history,
-    get_handle_store,
-    get_plan_runner,
-    get_response_store,
-    get_tool_manifest,
-    get_tool_registry,
-    handle_jsonrpc_request,
-    reset_runtime_stores,
-    run_stdio_server,
+    create_bridge_mcp_host,
+    create_mcp_server,
+    run_standalone_stdio,
+    run_standalone_stdio_async,
 )
-from eprjphys.mcp.stdio_framing import (
-    FramedMessage,
-    encode_content_length_frame,
-    read_stdio_frame,
-    write_stdio_frame,
-)
-from eprjphys.mcp.stdio_proxy import StdioMcpProxy, StdioProxyConfig
+from eprjphys.mcp.stdio_tunnel import run_stdio_tunnel, run_stdio_tunnel_async
+from eprjphys.mcp.toolsets import EprjPhysMcpServer, McpAppBuilder, ToolsetCatalog
 
 __all__ = [
-    "TOOL_MANIFEST",
-    "ApiInvokePolicy",
+    "ALL_DOMAIN_ROUTERS",
+    "ArtifactNotFoundError",
+    "ArtifactRecord",
+    "ArtifactResourceStore",
+    "ArtifactSliceError",
+    "ArtifactStoreError",
     "DesignPlanError",
     "DesignPlanRunner",
-    "FramedMessage",
+    "DomainRouter",
+    "EprjPhysMcpServer",
+    "HandleRecord",
     "HandleStore",
     "HandleStoreError",
-    "PolicyViolationError",
-    "ResponseStore",
-    "StdioMcpProxy",
-    "StdioProxyConfig",
-    "ToolArgumentError",
-    "ToolDefinition",
-    "ToolDefinitionRegistry",
-    "build_tool_registry",
+    "McpAppBuilder",
+    "McpAsgiHost",
+    "McpMetricsRegistry",
+    "McpRuntimeContext",
+    "McpSessionState",
+    "McpToolError",
+    "PCB_PROBES_PROFILE",
+    "RegisteredTool",
+    "STANDARD_PROFILE",
+    "ToolCallContext",
+    "ToolExecutionMeta",
+    "ToolsetCatalog",
     "compile_plan",
-    "dispatch_tool",
-    "dispatch_tool_json",
-    "dumps_tool_manifest",
-    "encode_content_length_frame",
-    "get_api_invoke_policy",
-    "get_execution_history",
-    "get_handle_store",
-    "get_plan_runner",
-    "get_response_store",
-    "get_tool_manifest",
-    "get_tool_registry",
-    "handle_jsonrpc_request",
-    "read_stdio_frame",
-    "reset_runtime_stores",
-    "run_stdio_server",
-    "write_stdio_frame",
+    "create_bridge_mcp_host",
+    "create_mcp_asgi_app",
+    "create_mcp_server",
+    "execute_tool_pipeline",
+    "is_mcp_origin_allowed",
+    "run_standalone_stdio",
+    "run_standalone_stdio_async",
+    "run_stdio_tunnel",
+    "run_stdio_tunnel_async",
 ]

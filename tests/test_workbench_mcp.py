@@ -12,16 +12,22 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import anyio
 import pytest
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 
+from conftest import McpSyncTestClient, parse_call_tool_dict
 from eprjphys.adapters.jlc_format_audit import audit_jlc_project_format
 from eprjphys.cli.main import main
 from eprjphys.core.envelope import unpack_envelope
 from eprjphys.core.vault_crypto import vault_key_scope
-from eprjphys.mcp import server as mcp
 from eprjphys.mcp.project_cache import read_project
+from eprjphys.mcp.server import create_mcp_server
 from eprjphys.pipeline import load_board_cached
 from eprjphys.server.http_bridge import create_bridge_server
+from eprjphys.services import gate_service, vcs_service
+from eprjphys.services.workbench_service import _anchor_span_patch_to_native_mil
 from eprjphys.vcs.store import HardwareRepo
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,7 +39,7 @@ IDENTITY = {"project_uuid": "project1", "document_uuid": "pcb_mini2"}
 def bridge(tmp_path, monkeypatch):
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "private"))
     monkeypatch.setenv("EPRJPHYS_LOCAL_VAULT_KEY_PATH", str(tmp_path / "vault.key"))
-    server = create_bridge_server(port=0, quiet=True, mcp_handler=mcp.handle_jsonrpc_request)
+    server = create_bridge_server(port=0, quiet=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -55,18 +61,32 @@ def post(server, path, payload):
 
 
 def rpc(server, tool, **args):
-    reply = post(
-        server,
-        "/mcp",
-        {
-            "jsonrpc": "2.0",
-            "method": "tools/call",
-            "id": 1,
-            "params": {"name": "eprjphys_" + tool, "arguments": args},
-        },
-    )
-    assert "result" in reply, reply
-    return reply["result"]["structuredContent"]
+    url = f"http://127.0.0.1:{server.server_port}/mcp"
+
+    async def _call():
+        async with (
+            streamable_http_client(url) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream, validate_tool_results=True) as session,
+        ):
+            await session.initialize()
+            res = await session.call_tool("eprjphys_" + tool, args)
+            payload = parse_call_tool_dict(res)
+            spill_uri = payload.get("artifact_uri") or payload.get("resource_uri")
+            if (
+                not res.is_error
+                and payload.get("truncated") is True
+                and isinstance(spill_uri, str)
+            ):
+                art = await session.read_resource(spill_uri)
+                if art.contents:
+                    raw = getattr(art.contents[0], "text", "")
+                    if raw:
+                        doc = json.loads(raw)
+                        if isinstance(doc, dict):
+                            return doc
+            return payload
+
+    return anyio.run(_call)
 
 
 def saved(server):
@@ -110,7 +130,9 @@ def test_managed_revision_and_evidence(bridge, capsys):
     peers = json.loads(capsys.readouterr().out)
     assert peers["peers"] == []
     assert peers["cached_boards"][0]["board_token"] == data["board_token"]
-    mismatch = rpc(bridge, "workspace_status", project_uuid="bad", board_token=data["board_token"])
+    mismatch = rpc(
+        bridge, "workbench_directory", project_uuid="bad", board_token=data["board_token"]
+    )
     assert not mismatch["ok"]
     assert rpc(bridge, "workbench_directory", **IDENTITY)["ok"]
     with vault_key_scope(b"z" * 32), pytest.raises(ValueError):
@@ -131,11 +153,11 @@ def test_managed_revision_and_evidence(bridge, capsys):
         .read_bytes()
         .startswith(b"EPV1")
     )
-    report = rpc(bridge, "gate_status", response_detail="full", **selection)
+    report = rpc(bridge, "gate_scorecard", response_detail="full", **selection)
     assert report["report_id"] == digest
     findings = rpc(bridge, "gate_findings", limit=1, **selection)
     assert findings["total"] == check["finding_count"]
-    compared = rpc(bridge, "gate_compare", base_report_id=digest, **selection)
+    compared = rpc(bridge, "gate_regression", base_report_id=digest, **selection)
     assert compared["total"] == 0
     assert main(["gate", "findings", "--repo-root", root, "--report-id", digest]) == 0
     assert json.loads(capsys.readouterr().out)["total"] == findings["total"]
@@ -155,11 +177,11 @@ def test_routed_panel(bridge):
     beat = "/api/v1/sessions/heartbeat"
     post(bridge, beat, session)
     target = {"target_client_id": "panel1", "target_document_uuid": "pcb_mini2"}
-    peers = rpc(bridge, "session_list")
+    peers = rpc(bridge, "workbench_peers")
     assert peers["peers"][0]["project_uuid"] == IDENTITY["project_uuid"]
     assert rpc(bridge, "board_sanity", **target)["valid_parse"]
     with ThreadPoolExecutor(1) as pool:
-        for name, action in [("board_current", "current"), ("board_sync", "mirror")]:
+        for name, action in [("workbench_current", "current"), ("workbench_mirror", "mirror")]:
             future = pool.submit(rpc, bridge, name, **target)
             for _ in range(40):
                 command = post(bridge, beat, session)["workbench_command"]
@@ -187,23 +209,26 @@ def test_preflight_precedes_all_writes(monkeypatch):
     def fail(*a, **kw):
         raise ValueError("cannot load board")
 
-    monkeypatch.setattr(mcp, "_mint_or_reuse_board_handle", fail)
-    monkeypatch.setattr(mcp, "run_vcs_commit", lambda *a, **k: calls.append("commit"))
-    monkeypatch.setattr(mcp, "run_ci_pipeline", lambda *a, **k: calls.append("ci"))
+    monkeypatch.setattr(vcs_service, "mint_runtime_board_ref", fail)
+    monkeypatch.setattr(gate_service, "mint_runtime_board_ref", fail)
+    monkeypatch.setattr(vcs_service, "run_vcs_commit", lambda *a, **k: calls.append("commit"))
+    monkeypatch.setattr(gate_service, "run_ci_pipeline", lambda *a, **k: calls.append("ci"))
+    client = McpSyncTestClient()
     for tool, extra in [("chronicle_snapshot", {"message": "x"}), ("gate_verdict", {})]:
-        result = mcp.dispatch_tool("eprjphys_" + tool, {"board_path": str(BOARD), **extra})
+        result = client.call_dict("eprjphys_" + tool, {"board_path": str(BOARD), **extra})
         assert not result["ok"]
     assert calls == []
 
 
 def test_new_profile_and_legacy_ledger(tmp_path, capsys):
-    assert main(["kit", "about", "--mcp-config", "tunnel", "--profile", "standard"]) == 0
+    assert main(["kit", "about", "--mcp-config", "stdio", "--profile", "standard"]) == 0
     args = json.loads(capsys.readouterr().out)["mcpServers"]["eprjphys"]["args"]
-    assert args[-2:] == ["engine", "tunnel"]
+    assert args[-2:] == ["mcp", "stdio"]
     repo = HardwareRepo(tmp_path)
     repo.init()
     repo.append_ledger({"target": "physics-full", "exit_code": 0, "status": "pass"})
-    reply = mcp.dispatch_tool("eprjphys_gate_findings", {"repo_root": str(tmp_path)})
+    client = McpSyncTestClient()
+    reply = client.call_dict("eprjphys_gate_findings", {"repo_root": str(tmp_path)})
     assert reply["error_code"] == "REPORT_NOT_ARCHIVED"
 
 
@@ -235,6 +260,7 @@ def test_native_panel_contract():
     source = (ROOT / "jlc-extension/iframe/src/js/workbench_bridge.js").read_text(encoding="utf8")
     harness = """
     const assert = require('node:assert/strict');
+    const window = {};
     const state = {
       loadedDocumentUuid:'doc',loadedBoardIdentity:{projectUuid:'project'},boardToken:'token'};
     const MIL_PER_MM = 1/0.0254;
@@ -289,7 +315,8 @@ def test_compare_separate_repositories_and_filters(tmp_path):
     blocked = {**finding, "severity": "error", "blocks_signoff": True}
     left, a = archive("left", [finding, finding], 3)
     right, b = archive("right", [blocked, finding], 4)
-    compare = mcp.dispatch_tool(
+    client = McpSyncTestClient()
+    compare = client.call_dict(
         "eprjphys_gate_regression",
         {
             "base_repo_root": left,
@@ -303,7 +330,7 @@ def test_compare_separate_repositories_and_filters(tmp_path):
     assert compare["metric_changes"]["loss"]["delta"] == 1
     assert compare["next_offset"] == 1
     for condition, item in [(True, blocked), (False, finding)]:
-        page = mcp.dispatch_tool(
+        page = client.call_dict(
             "eprjphys_gate_findings",
             {"repo_root": right, "blocking": condition, "stage": "S3:physics"},
         )
@@ -381,11 +408,11 @@ def test_library_symbol_defaults_resolve_only_to_embedded_footprints():
 
 
 def test_anchor_span_patch_to_native_mil_conversion_and_lock_defaults():
-    from eprjphys.mcp.workbench import _anchor_span_patch_to_native_mil, definitions
-
-    tool_defs = {t.name: t for t in definitions()}
-    assert tool_defs["eprjphys_remedy_anchors"].read_only is True
-    assert tool_defs["eprjphys_workbench_orchestrate"].read_only is False
+    catalog = create_mcp_server().catalog
+    anchors_tool = catalog.get("eprjphys_remedy_anchors")
+    orch_tool = catalog.get("eprjphys_workbench_orchestrate")
+    assert anchors_tool is not None and anchors_tool.meta.annotations.read_only_hint is True
+    assert orch_tool is not None and orch_tool.meta.annotations.read_only_hint is False
 
     patch = {
         "patch_id": "p_span_1",
@@ -524,7 +551,9 @@ def test_remedy_anchors_and_workbench_orchestrate_drc_retry(bridge, monkeypatch)
         "remedy_anchors",
         board_ref=data["board_ref"],
         pair="USB",
-        anchors=[{"node_id": "a1", "x_mm": 2.54, "y_mm": 0.0, "layer": "TopLayer", "kind": "portal"}],
+        anchors=[
+            {"node_id": "a1", "x_mm": 2.54, "y_mm": 0.0, "layer": "TopLayer", "kind": "portal"}
+        ],
         spans=[
             {
                 "span_id": "usb_trunk",

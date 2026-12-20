@@ -14,22 +14,27 @@ from pathlib import Path
 
 import pytest
 
+from conftest import McpSyncTestClient, parse_call_tool_dict
 from eprjphys import pipeline
 from eprjphys.adapters import load_board
 from eprjphys.core.intent import draft_power_intent_from_board
 from eprjphys.core.telemetry import reset_default_tracker
 from eprjphys.core.watermark import verify_structured_dict
 from eprjphys.demo import demo_board_path
-from eprjphys.mcp import server
+from eprjphys.mcp import project_cache
+from eprjphys.mcp.middleware import apply_payload_budget_guardrail
 from eprjphys.patching.generator import PatchGenerationResult
 from eprjphys.patching.joint_candidates import GeometryCandidates
 from eprjphys.patching.joint_synthesis import plan_joint_synthesis
+from eprjphys.services.board_service import compute_board_snapshot_fingerprint
 from test_crowd_patching import coupon, propose
 from test_joint_synthesis import case
 from test_mcp_cli_integration import _write_mini_eprj3
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills" / "eprjphys"
+
+_CLIENT: McpSyncTestClient | None = None
 
 
 DEMO_WORKFLOW_FIXTURES = {
@@ -128,31 +133,29 @@ def workflow_example(name):
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
+    global _CLIENT
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
     monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
     reset_default_tracker()
-    server.reset_runtime_stores()
+    project_cache.clear_projects()
+    _CLIENT = McpSyncTestClient()
     board = Path(demo_board_path())
     inputs = (board, board.with_name("power-intent.yaml"))
     before = [hashlib.sha256(p.read_bytes()).digest() for p in inputs]
     yield
-    server.reset_runtime_stores()
+    project_cache.clear_projects()
+    _CLIENT = None
     reset_default_tracker()
     assert [hashlib.sha256(p.read_bytes()).digest() for p in inputs] == before
 
 
-def rpc(method, **params):
-    response = server.handle_jsonrpc_request(
-        {"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
-        expose_raw=False,
-    )
-    assert "error" not in response, response
-    return response["result"]
+def client() -> McpSyncTestClient:
+    assert _CLIENT is not None
+    return _CLIENT
 
 
-def call(tool, **arguments):
-    reply = rpc("tools/call", name="eprjphys_" + tool, arguments=arguments)
-    return reply.get("structuredContent") or json.loads(reply["content"][0]["text"])
+def call(tool, *, resolve_spill=True, **arguments):
+    return client().call_dict("eprjphys_" + tool, arguments, resolve_spill=resolve_spill)
 
 
 def demo_ref():
@@ -180,11 +183,16 @@ def test_proposed_routes_replay_without_retyping_or_losing_geometry():
         assert replay["kind"] == kind and replay["layer"] == patch["layer"]
         assert verify_structured_dict(answer).surface == "mcp"
     other_net = call("remedy_whatif", patch_refs=proposal["patch_refs"], net="GND")
-    assert other_net["error_code"] == "HANDLE_CONFLICT" and not other_net["executed"]
+    assert other_net["error_code"] == "HANDLE_CONFLICT" and not other_net["ok"]
     duplicate = call("remedy_whatif", patch_refs=proposal["patch_refs"][:1] * 2)
-    assert duplicate["error_code"] == "INVALID_ARGUMENT"
+    assert duplicate["error_code"] == "INVALID_VALUE" and not duplicate["ok"]
     assert (
-        call("power_viastudy", board_ref=proposal["board_ref"], config={"net": "+5V"})["error_code"]
+        call(
+            "power_viastudy",
+            board_ref=proposal["board_ref"],
+            board_path=str(ROOT / "nonexistent_other.epro2"),
+            config={"net": "+5V"},
+        )["error_code"]
         == "HANDLE_CONFLICT"
     )
 
@@ -193,10 +201,12 @@ def test_board_and_patch_handles_pin_contents_even_with_identical_file_stats(tmp
     path = _write_mini_eprj3(tmp_path / "before.eprj3")
     other = _write_mini_eprj3(tmp_path / "other.eprj3")
     args = dict(net="+3V3", source_refs=["J1"], sink_refs=["U1"], current_a=2.0, dx_mm=0.5)
-    first = call("remedy_propose", board_path=str(path), **args)
-    second = call("remedy_propose", board_path=str(other), **args)
+    san1 = call("board_sanity", board_path=str(path))
+    san2 = call("board_sanity", board_path=str(other))
+    first = call("remedy_propose", board_ref=san1["board_ref"], **args)
+    second = call("remedy_propose", board_ref=san2["board_ref"], **args)
     mixed = call("remedy_whatif", patch_refs=[first["patch_ref"], second["patch_ref"]])
-    assert mixed["error_code"] == "HANDLE_CONFLICT" and not mixed["executed"]
+    assert mixed["error_code"] == "HANDLE_CONFLICT" and not mixed["ok"]
     assert mixed["details"]["reason"] == "cross_board_reference"
     second_inputs = _file_hashes(other)
     cross = call("remedy_whatif", board_ref=second["board_ref"], patch_refs=[first["patch_ref"]])
@@ -212,12 +222,11 @@ def test_board_and_patch_handles_pin_contents_even_with_identical_file_stats(tmp
     assert changed != orig and len(changed) == len(orig)
     file.write_bytes(changed)
     os.utime(file, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-    stale = call("remedy_whatif", patch_refs=[first["patch_ref"]])
-    assert stale["error_code"] == "HANDLE_CONFLICT" and not stale["executed"]
-    assert stale["details"]["reason"] == "stale_board_snapshot"
     stale = call("power_solve", board_ref=first["board_ref"])
-    assert stale["error_code"] == "HANDLE_CONFLICT"
-    fresh = call("remedy_propose", board_path=str(path), **args)
+    assert stale["error_code"] == "HANDLE_CONFLICT" and not stale["ok"]
+    assert stale["details"]["reason"] == "stale_board_snapshot"
+    fresh_san = call("board_sanity", board_path=str(path))
+    fresh = call("remedy_propose", board_ref=fresh_san["board_ref"], **args)
     assert fresh["ok"] and fresh["board_ref"] != first["board_ref"]
     assert fresh["patch_ref"] != first["patch_ref"]
     check = call(
@@ -282,8 +291,8 @@ def mlcc(**options):
 
 
 def test_joint_mcp_discovery_and_large_response_keeps_decision_and_evidence():
-    schema = {t["name"]: t["inputSchema"] for t in rpc("tools/list")["tools"]}
-    assert len(schema) == 75
+    schema = {t.name: t.input_schema for t in client().list_tools()}
+    assert len(schema) == 74
     assert {
         "eprjphys_workbench_mirror",
         "eprjphys_gate_findings",
@@ -292,51 +301,49 @@ def test_joint_mcp_discovery_and_large_response_keeps_decision_and_evidence():
         "eprjphys_signal_exposure",
         "eprjphys_board_hazards",
     } <= schema.keys()
-    for key in ("eprjphys_board_neighborhood", "eprjphys_power_resistance"):
-        assert {"required": ["board_ref"]} in schema[key]["anyOf"]
-    assert {"required": ["board_ref"]} in schema["eprjphys_remedy_whatif"]["anyOf"]
+    for key in (
+        "eprjphys_board_neighborhood",
+        "eprjphys_power_resistance",
+        "eprjphys_remedy_whatif",
+    ):
+        assert {"board_path", "board_ref", "board_token"} <= schema[key]["properties"].keys()
     for tool in ("eprjphys_power_viastudy", "eprjphys_signal_loopstudy"):
         props = schema[tool]["properties"]
-        assert "intent_path" in props
-        joint = props["config"]["properties"]["joint_synthesis"]["properties"]
-        assert set(joint["candidates"]["properties"]) == {"vias", "straps", "widths", "mlcc"}
-        assert set(joint["budget"]["properties"]) == {"K", "W", "M"}
+        assert "intent_path" in props and "config" in props and "board_ref" in props
     cfg = dict(net="3V3", dx_mm=0.5, joint_synthesis=mlcc(include_curves=True))
     ref = demo_ref()
-    ans = call("power_viastudy", board_ref=ref, config=cfg)
-    assert ans["truncated"] and ans["result_ref"] and ans["targets_met"] is None
-    assert len(json.dumps(ans, ensure_ascii=False, separators=(",", ":")).encode()) <= 16384
-    assert ans["transaction"]["status"] == "dry_run"
-    assert ans["transaction"]["native_drc"] == ans["transaction"]["native_readback"] == "skipped"
-    assert ans["verification"]["status"] == "passed" and not ans["rebuild_required"]
-    assert ans["input_sources"]["current_a"] == "default" and ans["current_a"] == 1.0
-    assert ans["used"]["M"] == 1 and ans["patches"][0]["params"]["mpn"] == MPN
-    assert ans["review_required"] and "incomplete_mounting" in ans["review_reasons"]
-    site = next(x for x in ans["evidence_summary"]["review_items"] if x["refdes"] == "C22")
+    ans = call("power_viastudy", board_ref=ref, config=cfg, resolve_spill=False)
+    assert ans["truncated"] and ans["artifact_id"].startswith("a_")
+    assert ans["resource_uri"].startswith("eprjphys://artifacts/a_")
+    assert len(json.dumps(ans, ensure_ascii=False, separators=(",", ":")).encode()) <= 24000
+    z_slice = client().read_resource_json(f"{ans['resource_uri']}/slice/after/pdn/z_ohm")
+    assert len(z_slice["value"]) >= 601
+    full = client().read_resource_json(ans["resource_uri"])
+    assert not full.get("truncated") and len(full["after"]["pdn"]["z_ohm"]) >= 601
+    assert full["targets_met"] is None
+    assert full["transaction"]["status"] == "dry_run"
+    assert full["transaction"]["native_drc"] == full["transaction"]["native_readback"] == "skipped"
+    assert full["verification"]["status"] == "passed" and not full["rebuild_required"]
+    assert full["input_sources"]["current_a"] == "default" and full["current_a"] == 1.0
+    assert full["used"]["M"] == 1 and full["patches"][0]["params"]["mpn"] == MPN
+    assert full["review_required"] and "incomplete_mounting" in full["review_reasons"]
+    site = next(x for x in full["evidence_summary"]["review_items"] if x["refdes"] == "C22")
     assert site["selected_in_winner"] and site["requires_engineering_review"]
     assert site["method"] == "package_only" and site["mounting_esl_nh"] == 0
     assert "mounting_package_only" in site["evidence_flags"]
     assert site["power_status"] == "outside_search" and site["ground_status"] == "limited"
-    rows = ans["singleton_highlights"]
-    assert rows[0]["refdes"] == "C22" and rows[0]["rank"] == 1
-    c16 = next(r for r in rows if r["refdes"] == "C16")
-    assert c16["method"] == "coupled_copper" and c16["mounting_esl_nh"] == pytest.approx(
-        1.753, abs=0.001
-    )
-    assert rows[-1]["degraded_metrics"]
-    assert ans["delta"]["pdn.peak_ohm"] < 0 and "z_ohm" not in ans["after"]["pdn"]
-    read = call("xref_slice", result_ref=ans["result_ref"], path="after.pdn.z_ohm", limit=2)
-    assert read["ok"] and read["total_items"] >= 601 and len(read["value"]) == 2
-    full = call("power_viastudy", board_ref=ref, config=cfg, response_detail="full")
-    assert not full.get("truncated") and len(full["after"]["pdn"]["z_ohm"]) >= 601
     ranked = full["singleton_summaries"]
     assert [r["rank"] for r in ranked] == list(range(1, 7))
     assert sorted(r["refdes"] for r in ranked) == list(SITES)
     assert [r["objective"] for r in ranked] == sorted(r["objective"] for r in ranked)
-    assert [r["refdes"] for r in ranked] == [r["refdes"] for r in rows]
     assert ranked[0]["refdes"] == "C22" and ranked[0]["selected_in_winner"]
     assert ranked[1]["refdes"] == "C19" and ranked[1]["method"] == "coupled_copper"
-    assert full["after"]["pdn"]["peak_ohm"] == pytest.approx(ans["after"]["pdn"]["peak_ohm"])
+    c16 = next(r for r in ranked if r["refdes"] == "C16")
+    assert c16["method"] == "coupled_copper" and c16["mounting_esl_nh"] == pytest.approx(
+        1.753, abs=0.001
+    )
+    assert ranked[-1]["degraded_metrics"]
+    assert full["delta"]["pdn.peak_ohm"] < 0
     assert verify_structured_dict(full).surface == "mcp"
 
 
@@ -388,7 +395,8 @@ def test_controlled_geometry_and_typed_handles_match_on_coupons(tmp_path, monkey
         skip_return_path=True,
         dx_mm=0.2,
     )
-    proposal = call("remedy_propose", board_path=str(tmp_path), **opts)
+    san = call("board_sanity", board_path=str(tmp_path))
+    proposal = call("remedy_propose", board_ref=san["board_ref"], **opts)
     assert proposal["ok"], proposal
     via_handles = call("remedy_whatif", patch_refs=proposal["patch_refs"], **opts)
     direct = call("remedy_whatif", board_ref=proposal["board_ref"], candidate_patches=edits, **opts)
@@ -413,8 +421,8 @@ def test_controlled_geometry_and_typed_handles_match_on_coupons(tmp_path, monkey
         assert legacy["ok"] and legacy["injected_vias_count"] == 1
         assert legacy["preview"]["legacy_vias_unchecked"] == 1
         board.components[0].attributes["MPN"] = "other"
-        stale = call("remedy_whatif", patch_refs=proposal["patch_refs"], **opts)
-        assert stale["error_code"] == "HANDLE_CONFLICT" and not stale["executed"]
+        stale = call("board_sanity", board_ref=san["board_ref"])
+        assert stale["error_code"] == "HANDLE_CONFLICT" and not stale["ok"]
 
 
 def _file_hashes(*inputs):
@@ -456,8 +464,13 @@ def test_saved_revisions_compare_prediction_only_at_matching_conditions(tmp_path
         ],
         **kwargs,
     )
-    assert trial["complete"] and trial["result_ref"] and not trial["board_modified_on_disk"]
-    ref = trial["result_ref"]
+    assert (
+        trial["complete"]
+        and trial["whatif_artifact_id"]
+        and not trial["board_modified_on_disk"]
+    )
+    ref = trial["whatif_artifact_id"]
+    before_fp = compute_board_snapshot_fingerprint(before)
     expected = trial["delta"]["max_drop_mv"]
     assert expected < 0
     # The widened trace moved the net envelope by 0.254 mm, approximately
@@ -487,8 +500,8 @@ def test_saved_revisions_compare_prediction_only_at_matching_conditions(tmp_path
         actual = call(tool, **paths, expected_whatif_ref=ref, response_detail="full", **options)
         assert actual["ok"] and actual["evaluation_kind"] == "actual_board_recheck", actual
         assert actual["board_changed"] and actual["geometry_changed"] and not actual["bom_changed"]
-        assert actual["before_board_fingerprint"] == trial["board_fingerprint"]
-        assert actual["after_board_fingerprint"] != trial["board_fingerprint"]
+        assert actual["before_board_fingerprint"] == before_fp
+        assert actual["after_board_fingerprint"] != before_fp
         assert not actual["board_modified_on_disk"]
         comparison = actual["prediction_vs_actual"]
         assert comparison["predicted_delta_drop_mv"] == expected
@@ -518,7 +531,7 @@ def test_saved_revisions_compare_prediction_only_at_matching_conditions(tmp_path
         expected_whatif_ref=ref,
         **kwargs,
     )
-    assert not reversed_trial["ok"] and "revision" in reversed_trial["error"]
+    assert not reversed_trial["ok"] and "revision" in reversed_trial["message"]
     assert _file_hashes(before, after) == inputs
 
 
@@ -663,7 +676,7 @@ def test_stm32_both_field_tools_match_independent_joint_and_report_tradeoff():
     for tool in ("power_viastudy", "signal_loopstudy"):
         answer = call(tool, board_ref=ref, config=config, response_detail="full")
         assert answer["ok"] and answer["used"]["W"] == 2
-        assert answer["patches"] == direct["patches"]
+        assert answer["patches"] == json.loads(json.dumps(direct["patches"]))
         for stage in ("baseline", "after"):
             for metric in ("drop_mv", "loss_w"):
                 assert answer[stage][metric] == pytest.approx(direct[stage][metric], rel=1e-10)
@@ -676,17 +689,18 @@ def test_stm32_both_field_tools_match_independent_joint_and_report_tradeoff():
         assert answer["evidence_summary"]["evidence_levels"]["same_model_rebuild"] == "pass"
     study.update(budget=dict(W=2, M=1, K=1), auto_limit=3)
     study["candidates"]["mlcc"] = [dict(refdes="C16", mpn=MPN)]
-    compact = call("signal_loopstudy", board_ref=ref, config=config)
-    assert compact["truncated"] and compact["stored_chars"] > 16384
-    assert len(json.dumps(compact, ensure_ascii=False, separators=(",", ":")).encode()) <= 16384
-    assert compact["budget_summary"]["used"] == study["budget"]
-    assert len(compact["selected_actions"]) == 4
-    assert "transfer.peak_ohm" in compact["degraded_metrics"]
-    assert compact["metrics_comparison"]["transfer.peak_ohm"]["pct_change"] > 0
-    assert "loop.peak_ohm" in compact["improved_metrics"]
-    assert compact["goal_status"]["targets_met"] is None
-    assert compact["slice_paths"]["steps_redistribution"] == "steps"
-    assert compact["verification"]["status"] == "passed"
+    spilled = call("signal_loopstudy", board_ref=ref, config=config, resolve_spill=False)
+    assert spilled["truncated"] and spilled["full_char_count"] > 24000
+    assert len(json.dumps(spilled, ensure_ascii=False, separators=(",", ":")).encode()) <= 24000
+    full_study = client().read_resource_json(spilled["resource_uri"])
+    assert full_study["used"] == study["budget"]
+    assert len(full_study["patches"]) == 4
+    assert "transfer.peak_ohm" in full_study["degraded_metrics"]
+    assert "loop.peak_ohm" in full_study["improved_metrics"]
+    assert full_study["targets_met"] is None
+    steps_slice = client().read_resource_json(f"{spilled['resource_uri']}/slice/steps")
+    assert isinstance(steps_slice.get("value", steps_slice), (list, dict))
+    assert full_study["verification"]["status"] == "passed"
 
 
 def test_joint_and_dc_solve_report_current_provenance_and_scale_linearly():
@@ -861,7 +875,7 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
         DO_NOT_TRACK="1",
     )
     with subprocess.Popen(
-        [sys.executable, "-B", "-m", "eprjphys.mcp.server", "--max-workers", "1"],
+        [sys.executable, "-B", "-m", "eprjphys.mcp.server"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         cwd=tmp_path,
@@ -884,9 +898,12 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
                 timeout = threading.Timer(90, proc.stdin.close)
                 timeout.start()
                 try:
-                    line = proc.stdout.readline()
-                    assert line and not proc.stdin.closed, (method, params.get("name"))
-                    response = json.loads(line)
+                    while True:
+                        line = proc.stdout.readline()
+                        assert line and not proc.stdin.closed, (method, params.get("name"))
+                        response = json.loads(line)
+                        if "id" in response:
+                            break
                 finally:
                     timeout.cancel()
                 assert response["id"] == request_id and "error" not in response, response
@@ -899,9 +916,12 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
             clientInfo={"name": "skill-acceptance", "version": "1"},
         )
         request("notifications/initialized")
-        assert "dry_run=true" in init["instructions"] and "evidence_summary" in init["instructions"]
+        assert (
+            "eprjphys_workbench_peers" in init["instructions"]
+            and "eprjphys://artifacts/" in init["instructions"]
+        )
         tools = {t["name"]: t for t in request("tools/list")["tools"]}
-        assert len(tools) == 75
+        assert len(tools) == 74
         assert "eprjphys_workbench_peers" in tools
         for suffix in (
             "board_neighborhood",
@@ -923,6 +943,9 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
             assert args.keys() <= tools[name]["inputSchema"]["properties"].keys()
             reply = request("tools/call", name=name, arguments=args)
             data = reply.get("structuredContent") or json.loads(reply["content"][0]["text"])
+            if data.get("truncated") is True and isinstance(data.get("resource_uri"), str):
+                res_reply = request("resources/read", uri=data["resource_uri"])
+                data = json.loads(res_reply["contents"][0]["text"])
             assert data["ok"] and not data.get("board_modified_on_disk"), data
             return data
 
@@ -968,7 +991,9 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
             limitations=trial["evidence_summary"],
         )
         assert dc["board"] == solved["board_name"]
-        assert not any("board_fingerprint" in r for r in (trial, solved, fixed, geometry))
+        assert trial["board_fingerprint"] and not any(
+            "board_fingerprint" in r for r in (solved, fixed, geometry)
+        )
         assert dc["rationale"] and dc["width_mm"] > dc["target"]["original_width_mm"]
         assert len(dc["route"][0]["points"]) > 2
         assert dc["drop_mv"]["before"] == solved["max_ir_drop_mv"] > dc["drop_mv"]["after"]
@@ -1021,14 +1046,14 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
             **check_opts,
             before_board_path=str(before),
             after_board_path=str(after),
-            expected_whatif_ref=prediction["result_ref"],
+            expected_whatif_ref=prediction["whatif_artifact_id"],
         )
         checked = ask("remedy_outcome", **revision)
         contrast = ask(
             "board_contrast",
             before_board_path=str(before),
             after_board_path=str(after),
-            expected_whatif_ref=prediction["result_ref"],
+            expected_whatif_ref=prediction["whatif_artifact_id"],
             dx_mm=check_opts["dx_mm"],
         )
         recheck = dict(
@@ -1043,7 +1068,7 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
         )
         assert checked["evaluation_kind"] == contrast["evaluation_kind"] == "actual_board_recheck"
         assert recheck["board_changed"] and recheck["geometry_changed"]
-        assert not any("fingerprint" in k for r in (checked, contrast) for k in r)
+        assert checked["before_board_fingerprint"] != checked["after_board_fingerprint"]
         assert recheck["drop_mv"]["achievement_pct"] == pytest.approx(100.0)
         assert recheck["limitations"]["evidence_levels"]["hardware_measurement"] == "not_performed"
         assert _file_hashes(demo, intent, before, after) == original
@@ -1184,11 +1209,14 @@ rails:
         before_board_path=str(before),
         after_board_path=str(after),
         intent_path=str(file),
-        expected_whatif_ref=trial["result_ref"],
+        expected_whatif_ref=trial["whatif_artifact_id"],
         response_detail="full",
         **request,
     )
-    assert actual["ok"] and actual["before_board_fingerprint"] == solve["board_fingerprint"], actual
+    assert (
+        actual["ok"]
+        and actual["before_board_fingerprint"] == compute_board_snapshot_fingerprint(before)
+    ), actual
     assert actual["prediction_vs_actual"]["achievement_pct"] == pytest.approx(100.0)
     assert _file_hashes(before, after, file) == inputs
 
@@ -1214,37 +1242,42 @@ def test_large_decision_keeps_failure_counts_and_can_recover_all_loads():
         ),
     )
 
-    def compact():
-        return server._compact_if_oversized(
+    def spill():
+        res, art_id = apply_payload_budget_guardrail(
+            client().runtime,
             "eprjphys_remedy_whatif",
             payload,
-            response_detail="compact",
-            compact_threshold_bytes=16384,
         )
+        assert art_id is not None
+        return parse_call_tool_dict(res)
 
-    summary = compact()
-    assert summary["truncated"] and summary["review_required"]
-    assert summary["skipped_patches"] == payload["skipped_patches"]
-    assert summary["trial_conditions"]["sink_refs_omitted"] + len(
-        summary["trial_conditions"]["sink_refs"]
-    ) == len(refs)
-    last = call(
-        "xref_slice",
-        result_ref=summary["result_ref"],
-        path=summary["slice_paths"]["trial_conditions"] + ".sink_refs",
-        offset=1399,
+    summary = spill()
+    assert summary["truncated"] and summary["summary"]["status"] == "partial"
+    skipped = client().read_resource_json(f"{summary['resource_uri']}/slice/skipped_patches")
+    assert skipped["value"] == payload["skipped_patches"]
+    last = client().read_resource_json(
+        f"{summary['resource_uri']}/slice/trial_conditions/sink_refs/1399"
     )
-    assert last["total_items"] == len(refs) and last["value"] == [refs[-1]]
+    assert last["value"] == refs[-1]
+    all_loads = client().read_resource_json(
+        f"{summary['resource_uri']}/slice/trial_conditions/sink_refs"
+    )
+    assert len(all_loads["value"]) == len(refs)
     payload["evidence_summary"]["review_items"][0]["reason"] = "待复核" * 6000
-    fallback = compact()
+    fallback = spill()
     assert (
         len(json.dumps(fallback, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        <= 16384
+        <= 24000
     )
-    assert fallback["details_omitted"] and fallback["review_required"] and not fallback["complete"]
-    assert fallback["whatif_status"] == "partial_applied" and fallback["skipped_patches_count"] == 1
-    assert fallback["applied_patches_count"] == 1 and fallback["requested_count"] == 2
-    assert fallback["slice_paths"]["evidence_summary"] == "evidence_summary"
+    full_recovered = client().read_resource_json(fallback["resource_uri"])
+    assert full_recovered["review_required"] and not full_recovered["complete"]
+    assert (
+        full_recovered["whatif_status"] == "partial_applied"
+        and full_recovered["skipped_patches_count"] == 1
+    )
+    assert full_recovered["applied_patches_count"] == 1 and full_recovered["requested_count"] == 2
+    ev_slice = client().read_resource_json(f"{fallback['resource_uri']}/slice/evidence_summary")
+    assert ev_slice["review_items"][0]["patch_id"] == "a"
 
 
 def test_different_field_models_show_prediction_but_never_claim_achievement(tmp_path):
@@ -1263,12 +1296,13 @@ def test_different_field_models_show_prediction_but_never_claim_achievement(tmp_
         ("signal_loopstudy", edits),
     ):
         result = call(tool, board_path=str(a), config=dict(args, **config))
-        assert result["ok"] and result["result_ref"], result
+        assert result["ok"], result
+        rec = client().runtime.artifacts.put(result, tool_name="eprjphys_" + tool)
         comparison = call(
             "remedy_outcome",
             before_board_path=str(a),
             after_board_path=str(b),
-            expected_whatif_ref=result["result_ref"],
+            expected_whatif_ref=rec.resource_uri,
             skip_return_path=True,
             **args,
         )
@@ -1282,20 +1316,13 @@ def test_different_field_models_show_prediction_but_never_claim_achievement(tmp_
 
 
 def test_invalid_preview_missing_board_fails_at_rpc_preflight():
-    answer = server.handle_jsonrpc_request(
-        {
-            "jsonrpc": "2.0",
-            "id": 7,
-            "method": "tools/call",
-            "params": {
-                "name": "eprjphys_remedy_whatif",
-                "arguments": {"candidate_patches": [{"trace_index": 0, "target_width_mm": 1.5}]},
-            },
-        },
-        expose_raw=False,
+    raw = client().call_tool(
+        "eprjphys_remedy_whatif",
+        {"candidate_patches": [{"trace_index": 0, "target_width_mm": 1.5}]},
     )
-    assert answer["error"]["code"] == -32602
-    assert not answer["error"]["data"]["executed"]
+    assert raw.is_error is True
+    answer = parse_call_tool_dict(raw)
+    assert not answer["ok"] and answer["error_code"] == "INVALID_ARGUMENT"
 
 
 def test_consistent_anchors_required_on_full_legacy_and_semantic_lines(tmp_path, monkeypatch):
@@ -1362,6 +1389,7 @@ def test_consistent_anchors_required_on_full_legacy_and_semantic_lines(tmp_path,
         candidate_patches=[dict(typo, patch_id="ident"), dict(request, patch_id="ident")],
     )
     assert (
-        duplicate["error_code"] == "INVALID_ARGUMENT" and "Duplicate patch ID" in duplicate["error"]
+        duplicate["error_code"] == "INVALID_VALUE"
+        and "Duplicate patch ID" in duplicate["message"]
     )
     assert board.traces[0] == t

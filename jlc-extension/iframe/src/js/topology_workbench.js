@@ -187,23 +187,8 @@
         await new Promise((resolve) => setTimeout(resolve, 60));
         let alreadyFolded = false;
         try { alreadyFolded = localStorage.getItem('eprjphys_panel_folded') === '1'; } catch (_e) {}
-        if (!alreadyFolded) {
-          let folded = false;
-          if (typeof eda.sys_IFrame.hideIFrame === 'function') {
-            try { folded = Boolean(await eda.sys_IFrame.hideIFrame('eprjphys_main_panel')); } catch (_e) { folded = false; }
-            if (!folded) {
-              try { folded = Boolean(await eda.sys_IFrame.hideIFrame()); } catch (_e) { folded = false; }
-            }
-            if (folded) {
-              try { localStorage.setItem('eprjphys_panel_folded', '1'); } catch (_e) {}
-            }
-          }
-          if (!folded && typeof eda.sys_IFrame.closeIFrame === 'function') {
-            try { folded = Boolean(await eda.sys_IFrame.closeIFrame('eprjphys_main_panel')); } catch (_e) { folded = false; }
-            if (!folded) {
-              try { await eda.sys_IFrame.closeIFrame(); } catch (_e) {}
-            }
-          }
+        if (!alreadyFolded && typeof foldWorkbenchToPcb === 'function') {
+          await foldWorkbenchToPcb();
         }
       }
     }

@@ -43,13 +43,16 @@ def test_protected_wheel_checks_installed_probe_resources(monkeypatch, tmp_path)
     config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     stage = tmp_path / "stage"
     package, targets = build._prepare_stage(stage, config)
-    assert "solvers/pad_resistance.py" in targets and "mcp/pad_probes.py" in targets
+    assert "solvers/pad_resistance.py" in targets
+    assert "mcp/routers/board.py" in targets
+    assert "services/board_service.py" in targets
     resources = list(config["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"].values())
     board = "eprjphys/demo/eprjphys_demo.epro2"
     intent = "eprjphys/demo/power-intent.yaml"
     guide = "eprjphys/skills/eprjphys/workflows/fixed-port-dc.md"
     resources.extend((board, intent))
     assert guide in resources
+    assert "eprjphys/server.json" in resources
     path = tmp_path / "example.whl"
 
     def audit(*, missing=None, changed=None):
@@ -59,8 +62,8 @@ def test_protected_wheel_checks_installed_probe_resources(monkeypatch, tmp_path)
                     fixture.writestr(name, b"stale")
                 elif name != missing:
                     fixture.write(package.parent / name, arcname=name)
-            fixture.writestr("eprjphys/mcp/pad_probes.cp312-win_amd64.pyd", b"fixture")
-        return build._audit_wheel(path, ["mcp/pad_probes.py"])
+            fixture.writestr("eprjphys/mcp/routers/board.cp312-win_amd64.pyd", b"fixture")
+        return build._audit_wheel(path, ["mcp/routers/board.py"])
 
     assert audit()["verified_resources"] == len(resources)
     for name in (board, intent, guide):

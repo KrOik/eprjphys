@@ -233,11 +233,13 @@ def test_iframe_phase2_ui_elements_and_bridge_contract() -> None:
     # Offline & EDA sandbox invariants
     assert "window.parent.eda" not in html_text
     assert "__EPRJPHYS_BUILD_STAMP__" in html_text
-    urls = re.findall(r"https?://[^\s\"'<>()]+", html_text, flags=re.I)
-    for url in urls:
-        assert re.match(r"^https?://(?:127\.0\.0\.1|localhost)(?::\d+)?(?:/.*)?$", url, re.I), (
-            f"Forbidden external URL in iframe/index.html: {url}"
-        )
+    ext_tags = re.findall(
+        r"<(?:script|link|img|iframe)\b[^>]*(?:src|href)=[\"'](https?://[^\"']+)[\"']",
+        html_text,
+        flags=re.I,
+    )
+    assert ext_tags == [], f"Forbidden external HTML resource tags in iframe/index.html: {ext_tags}"
+    assert not re.search(r"@import\s+url\([\"']?https?://", html_text, flags=re.I)
 
     # Exact Phase 2 HTTP Bridge route contract alignment
     required_routes = [

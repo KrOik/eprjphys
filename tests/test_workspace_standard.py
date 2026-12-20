@@ -12,7 +12,9 @@ const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PW_MODULE);
 const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','utf8');
 (async () => {
-  const browser = await chromium.launch({channel:process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome'});
+  const browser = await chromium.launch({
+    channel: process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome',
+  });
   try {
     const page = await browser.newPage({viewport:{width:1080,height:720}});
     const errors = [];
@@ -21,7 +23,10 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     page.setDefaultTimeout(5000);
     const setup = function setup(){
       const commits = Array.from({length:6},(_,i)=>({
-        commit_id:'abc00'+i+'ee',message:'Rev '+i,branch:'main',parent_ids:i ? ['abc00'+(i-1)+'ee'] : [],
+        commit_id:'abc00'+i+'ee',
+        message:'Rev '+i,
+        branch:'main',
+        parent_ids:i ? ['abc00'+(i-1)+'ee'] : [],
       }));
       const ledger = commits.map(({commit_id},i)=>({commit_id,conditions_hash:'test',
         metrics:{worst_ir_drop_mv:9+i,worst_temp_rise_c:2+i*0.5,return_path_crossings:12-i,format_audit_errors:6-i,
@@ -48,7 +53,11 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await page.goto('http://workbench.test/');
     const click = id=>page.click('#'+id);
     const workspace = name=>page.click('.eds-rail-item[data-ws='+name+']');
-    const visible = async(s,want=true)=>assert.equal(await page.locator(s).first().isVisible(),want,s);
+    const visible = async(s,want=true)=>assert.equal(
+      await page.locator(s).first().isVisible(),
+      want,
+      s,
+    );
     const edition = async mode=>{
       await click('btnOpenSettings');
       await page.selectOption('#cfgPhysicsPanel',mode);

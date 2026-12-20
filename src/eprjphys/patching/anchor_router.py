@@ -27,7 +27,7 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
 from eprjphys.core.interface_profiles import PROFILES, match_interface_profile
-from eprjphys.core.ir import BoardGeometry, Pad, Point2D, TraceSegment, Via
+from eprjphys.core.ir import BoardGeometry, Pad, Point2D, Via
 from eprjphys.core.net_classification import are_same_assigned_net, is_ground_like_net
 from eprjphys.patching.corridor import Feature, Scene, _on_layer, _region
 from eprjphys.patching.meander_planner import (
@@ -245,9 +245,7 @@ class SpanReport:
         if self.computed_impedance_ohm is not None:
             out["computed_impedance_ohm"] = round(float(self.computed_impedance_ohm), 2)
         if self.length_mm_by_net:
-            out["length_mm_by_net"] = {
-                k: _r4(v) for k, v in sorted(self.length_mm_by_net.items())
-            }
+            out["length_mm_by_net"] = {k: _r4(v) for k, v in sorted(self.length_mm_by_net.items())}
         if self.bbox_mm is not None:
             out["bbox_mm"] = [_r4(v) for v in self.bbox_mm]
         if self.polarity_crossover:
@@ -291,9 +289,7 @@ class AnchorRoutePlan:
         if self.patches:
             out["patches"] = [p.to_compact_dict() for p in self.patches]
         if self.bottleneck_gradients:
-            out["bottleneck_gradients"] = [
-                g.to_compact_dict() for g in self.bottleneck_gradients
-            ]
+            out["bottleneck_gradients"] = [g.to_compact_dict() for g in self.bottleneck_gradients]
         if self.meander_plan is not None:
             out["meander_plan"] = dict(self.meander_plan)
         if self.rule_check_findings:
@@ -359,9 +355,7 @@ def anchor_route_config_from_dict(data: Mapping[str, Any]) -> AnchorRouteConfig:
                     kind=kind,
                     heading_deg=float(heading_raw) if heading_raw is not None else None,
                     via_to_layer=(
-                        str(raw_a["via_to_layer"]).strip()
-                        if raw_a.get("via_to_layer")
-                        else None
+                        str(raw_a["via_to_layer"]).strip() if raw_a.get("via_to_layer") else None
                     ),
                 )
             )
@@ -393,9 +387,7 @@ def anchor_route_config_from_dict(data: Mapping[str, Any]) -> AnchorRouteConfig:
                     width_mm=(
                         float(raw_c["width_mm"]) if raw_c.get("width_mm") is not None else None
                     ),
-                    gap_mm=(
-                        float(raw_c["gap_mm"]) if raw_c.get("gap_mm") is not None else None
-                    ),
+                    gap_mm=(float(raw_c["gap_mm"]) if raw_c.get("gap_mm") is not None else None),
                     clearance_mm=(
                         float(raw_c["clearance_mm"])
                         if raw_c.get("clearance_mm") is not None
@@ -529,9 +521,7 @@ def resolve_span_geometry(
             target_z = float(profile.target_zdiff_ohm)
         if target_z is None:
             target_z = float(
-                infer_target_diff_impedance_ohm(
-                    pair_name or pos_net, pos_net, neg_net, board=board
-                )
+                infer_target_diff_impedance_ohm(pair_name or pos_net, pos_net, neg_net, board=board)
             )
         gap_mm = (
             float(constraints.gap_mm)
@@ -551,7 +541,9 @@ def resolve_span_geometry(
                         solved = trial_w
                         gap_mm = trial_gap
                         break
-            width_mm = max(min_w, min(1.5, float(solved))) if solved is not None else max(min_w, 0.20)
+            width_mm = (
+                max(min_w, min(1.5, float(solved))) if solved is not None else max(min_w, 0.20)
+            )
         computed_z = _compute_diff_impedance(geom, width_mm, gap_mm)
         return round(width_mm, 4), round(gap_mm, 4), target_z, computed_z
 
@@ -688,7 +680,11 @@ def _resolve_diff_endpoint(
         pad_p = _select_esd_pad(board, esd_p, toward_pt)
         pad_n = _select_esd_pad(board, esd_n, toward_pt)
         if pad_p is not None and pad_n is not None:
-            layer = pad_p.layer if pad_p.layer and pad_p.layer.lower() not in ("*", "all", "multilayer") else None
+            layer = (
+                pad_p.layer
+                if pad_p.layer and pad_p.layer.lower() not in ("*", "all", "multilayer")
+                else None
+            )
             return _ResolvedDiffEndpoint(
                 center_mm=(0.5 * (pad_p.x_mm + pad_n.x_mm), 0.5 * (pad_p.y_mm + pad_n.y_mm)),
                 layer=layer,
@@ -719,7 +715,11 @@ def _resolve_diff_endpoint(
                     best_pair = (pp, pn)
         assert best_pair is not None
         pad_p, pad_n = best_pair
-        layer = pad_p.layer if pad_p.layer and pad_p.layer.lower() not in ("*", "all", "multilayer") else None
+        layer = (
+            pad_p.layer
+            if pad_p.layer and pad_p.layer.lower() not in ("*", "all", "multilayer")
+            else None
+        )
         return _ResolvedDiffEndpoint(
             center_mm=(0.5 * (pad_p.x_mm + pad_n.x_mm), 0.5 * (pad_p.y_mm + pad_n.y_mm)),
             layer=layer,
@@ -747,9 +747,15 @@ def _resolve_se_endpoint(
         refdes, pin = ep_str.split(".", 1)
         pad = _find_pad_for_pin(board, refdes.strip(), pin.strip())
         if pad is not None:
-            layer = pad.layer if pad.layer and pad.layer.lower() not in ("*", "all", "multilayer") else None
+            layer = (
+                pad.layer
+                if pad.layer and pad.layer.lower() not in ("*", "all", "multilayer")
+                else None
+            )
             pads_map = {pad.net: pad} if pad.net else ({nets[0]: pad} if nets else {})
-            return _ResolvedSeEndpoint(center_mm=(pad.x_mm, pad.y_mm), layer=layer, pads_by_net=pads_map)
+            return _ResolvedSeEndpoint(
+                center_mm=(pad.x_mm, pad.y_mm), layer=layer, pads_by_net=pads_map
+            )
 
     pads_by_net: dict[str, Pad] = {}
     esd_ref: str | None = None
@@ -827,8 +833,14 @@ def _build_symmetric_diff_fanout(
 
     if abs(half_gather) > 0.015:
         adv = abs(half_gather)
-        p2 = (p1[0] + adv * fwd_x + half_gather * e_lat_x, p1[1] + adv * fwd_y + half_gather * e_lat_y)
-        n2 = (n1[0] + adv * fwd_x - half_gather * e_lat_x, n1[1] + adv * fwd_y - half_gather * e_lat_y)
+        p2 = (
+            p1[0] + adv * fwd_x + half_gather * e_lat_x,
+            p1[1] + adv * fwd_y + half_gather * e_lat_y,
+        )
+        n2 = (
+            n1[0] + adv * fwd_x - half_gather * e_lat_x,
+            n1[1] + adv * fwd_y - half_gather * e_lat_y,
+        )
         entry_c = (0.5 * (p2[0] + n2[0]), 0.5 * (p2[1] + n2[1]))
         return [(px, py), p1, p2], [(nx, ny), n1, n2], entry_c, (fwd_x, fwd_y)
 
@@ -931,14 +943,17 @@ def _build_layer_obstacle_index(
             feat_h = Feature(hgeom, p.net if p.plated else "", hrad, kind="hole")
             features.append((feat_h, eff_hole, f"pad_hole:{p.refdes}.{p.pin}"))
             expanded.append(hgeom.buffer(hrad + eff_hole + env_half_mm, quad_segs=6))
-        if (p.plated and p.drill_mm > 0.0) or _on_layer(layer, p.layer):
-            if p.width_mm > 0.0 and p.height_mm > 0.0:
-                from eprjphys.solvers.stitch_coverage import pad_shape
+        if (
+            ((p.plated and p.drill_mm > 0.0) or _on_layer(layer, p.layer))
+            and p.width_mm > 0.0
+            and p.height_mm > 0.0
+        ):
+            from eprjphys.solvers.stitch_coverage import pad_shape
 
-                pshape = pad_shape(p)
-                feat_p = Feature(pshape, p.net, 0.0, kind="pad")
-                features.append((feat_p, eff_clr, f"pad:{p.refdes}.{p.pin}"))
-                expanded.append(pshape.buffer(eff_clr + env_half_mm, quad_segs=6))
+            pshape = pad_shape(p)
+            feat_p = Feature(pshape, p.net, 0.0, kind="pad")
+            features.append((feat_p, eff_clr, f"pad:{p.refdes}.{p.pin}"))
+            expanded.append(pshape.buffer(eff_clr + env_half_mm, quad_segs=6))
 
     # Vias
     layer_names = [ly.name for ly in board.copper_layers()]
@@ -991,7 +1006,9 @@ def _path_is_clear(
         return True
     for idx in obs.tree.query(geom, predicate="intersects"):
         # Touching boundary is allowed, interior penetration is blocked
-        if obs.expanded_geoms[idx].distance(geom) < 1e-6 and obs.expanded_geoms[idx].intersects(geom):
+        if obs.expanded_geoms[idx].distance(geom) < 1e-6 and obs.expanded_geoms[idx].intersects(
+            geom
+        ):
             # Verify exact distance against analytic feature to avoid buffer polygon false positives
             feat, extra_clr, _ = obs.features[idx]
             req = feat.radius + extra_clr + env_half_mm
@@ -1005,16 +1022,20 @@ def _is_standalone_gnd_via(board: BoardGeometry, via: Via) -> bool:
         return False
     # Not overlapping a component pad
     for p in board.pads:
-        if math.hypot(p.x_mm - via.x_mm, p.y_mm - via.y_mm) <= max(0.5 * p.width_mm, 0.5 * p.height_mm, 0.4) + 0.5 * via.pad_mm:
+        if (
+            math.hypot(p.x_mm - via.x_mm, p.y_mm - via.y_mm)
+            <= max(0.5 * p.width_mm, 0.5 * p.height_mm, 0.4) + 0.5 * via.pad_mm
+        ):
             return False
     # Not directly connected to an explicit trace segment
     for tr in board.traces:
-        if tr.net == via.net:
-            if (
-                math.hypot(tr.start_mm[0] - via.x_mm, tr.start_mm[1] - via.y_mm) <= 0.5 * via.pad_mm + 0.05
-                or math.hypot(tr.end_mm[0] - via.x_mm, tr.end_mm[1] - via.y_mm) <= 0.5 * via.pad_mm + 0.05
-            ):
-                return False
+        if tr.net == via.net and (
+            math.hypot(tr.start_mm[0] - via.x_mm, tr.start_mm[1] - via.y_mm)
+            <= 0.5 * via.pad_mm + 0.05
+            or math.hypot(tr.end_mm[0] - via.x_mm, tr.end_mm[1] - via.y_mm)
+            <= 0.5 * via.pad_mm + 0.05
+        ):
+            return False
     return True
 
 
@@ -1061,12 +1082,18 @@ def _try_relocate_blocking_gnd_vias(
                 if scene.outline is not None:
                     if not scene.outline.covers(cand_pt):
                         continue
-                    if cand_pt.distance(scene.outline.boundary) < scene.limits.edge + 0.5 * v.pad_mm + 0.1:
+                    if (
+                        cand_pt.distance(scene.outline.boundary)
+                        < scene.limits.edge + 0.5 * v.pad_mm + 0.1
+                    ):
                         continue
                 # Ensure clear of pads, traces, and other vias
                 conflict = False
                 for p in board.pads:
-                    if math.hypot(p.x_mm - cand[0], p.y_mm - cand[1]) < 0.5 * max(p.width_mm, p.height_mm) + 0.5 * v.pad_mm + clearance_mm + 0.15:
+                    if (
+                        math.hypot(p.x_mm - cand[0], p.y_mm - cand[1])
+                        < 0.5 * max(p.width_mm, p.height_mm) + 0.5 * v.pad_mm + clearance_mm + 0.15
+                    ):
                         conflict = True
                         break
                 if conflict:
@@ -1074,13 +1101,19 @@ def _try_relocate_blocking_gnd_vias(
                 for other_v in board.vias:
                     if other_v is v:
                         continue
-                    if math.hypot(other_v.x_mm - cand[0], other_v.y_mm - cand[1]) < 0.5 * (other_v.pad_mm + v.pad_mm) + clearance_mm + 0.15:
+                    if (
+                        math.hypot(other_v.x_mm - cand[0], other_v.y_mm - cand[1])
+                        < 0.5 * (other_v.pad_mm + v.pad_mm) + clearance_mm + 0.15
+                    ):
                         conflict = True
                         break
                 if conflict:
                     continue
                 for tr in board.traces:
-                    if LineString((tr.start_mm, tr.end_mm)).distance(cand_pt) < 0.5 * tr.width_mm + 0.5 * v.pad_mm + clearance_mm + 0.1:
+                    if (
+                        LineString((tr.start_mm, tr.end_mm)).distance(cand_pt)
+                        < 0.5 * tr.width_mm + 0.5 * v.pad_mm + clearance_mm + 0.1
+                    ):
                         conflict = True
                         break
                 if not conflict:
@@ -1104,7 +1137,10 @@ def _try_relocate_blocking_gnd_vias(
                         "drill_mm": round(v.drill_mm, 4),
                         "pad_mm": round(v.pad_mm, 4),
                     },
-                    rationale=f"Relocated standalone GND stitching via to clear anchor corridor on {layer}.",
+                    rationale=(
+                        "Relocated standalone GND stitching via to clear anchor "
+                        f"corridor on {layer}."
+                    ),
                 )
             )
     return patches
@@ -1126,10 +1162,7 @@ def _direct_octilinear_candidates(a: Point2D, b: Point2D) -> list[list[Point2D]]
     # Candidate 1: 45-deg diagonal first, then straight
     m1 = (a[0] + sx * diag, a[1] + sy * diag)
     # Candidate 2: straight first, then 45-deg diagonal
-    if adx > ady:
-        m2 = (a[0] + sx * (adx - diag), a[1])
-    else:
-        m2 = (a[0], a[1] + sy * (ady - diag))
+    m2 = (a[0] + sx * (adx - diag), a[1]) if adx > ady else (a[0], a[1] + sy * (ady - diag))
     return [[a, m1, b], [a, m2, b]]
 
 
@@ -1153,7 +1186,9 @@ def _angle_diff_steps(d1: int, d2: int) -> int:
     return min(diff, 8 - diff)
 
 
-def _simplify_octilinear(pts: list[Point2D], obs: _LayerObstacleIndex, env_half_mm: float) -> list[Point2D]:
+def _simplify_octilinear(
+    pts: list[Point2D], obs: _LayerObstacleIndex, env_half_mm: float
+) -> list[Point2D]:
     """Merge collinear points and safely shortcut redundant jogs while keeping 45-deg turns."""
     if len(pts) <= 2:
         return pts
@@ -1171,8 +1206,8 @@ def _simplify_octilinear(pts: list[Point2D], obs: _LayerObstacleIndex, env_half_
     if len(merged) <= 2:
         return merged
 
-    # Safe shortcutting: if i -> j can be replaced by a 1- or 2-segment octilinear path that is clear
-    # and preserves <=45 deg turns at junctions, shortcut it.
+    # Safe shortcutting: if i -> j can be replaced by a 1- or 2-segment octilinear path
+    # that is clear and preserves <=45 deg turns at junctions, shortcut it.
     out: list[Point2D] = [merged[0]]
     i = 0
     while i < len(merged) - 1:
@@ -1184,13 +1219,21 @@ def _simplify_octilinear(pts: list[Point2D], obs: _LayerObstacleIndex, env_half_
                 if len(out) >= 2:
                     d_in = _dir_index_between(out[-2], out[-1])
                     d_out = _dir_index_between(cand[0], cand[1])
-                    if d_in is not None and d_out is not None and _angle_diff_steps(d_in, d_out) > 1:
+                    if (
+                        d_in is not None
+                        and d_out is not None
+                        and _angle_diff_steps(d_in, d_out) > 1
+                    ):
                         continue
                 # Check turn angle with next segment
                 if j < len(merged) - 1:
                     d_end = _dir_index_between(cand[-2], cand[-1])
                     d_next = _dir_index_between(merged[j], merged[j + 1])
-                    if d_end is not None and d_next is not None and _angle_diff_steps(d_end, d_next) > 1:
+                    if (
+                        d_end is not None
+                        and d_next is not None
+                        and _angle_diff_steps(d_end, d_next) > 1
+                    ):
                         continue
                 if _path_is_clear(obs, LineString(cand), env_half_mm):
                     best_j = j
@@ -1452,7 +1495,7 @@ def _compute_bottleneck_gradient(
         d1 = max(0.0, top_blockers[1][0])
         throat_width = min(throat_width, d0 + d1)
 
-    # Suggested shift: push away from nearest blocking feature centroid, perpendicular to direct path
+    # Suggested shift: push away from nearest blocking feature centroid, perpendicular to path
     shift_mag = max(0.5, required_envelope - throat_width + 0.35)
     dx_line = (end_pt[0] - start_pt[0]) / seg_len
     dy_line = (end_pt[1] - start_pt[1]) / seg_len
@@ -1615,7 +1658,9 @@ def _fillet_polyline_to_primitives(
     end_pt = clean[-1]
     sl = math.hypot(end_pt[0] - curr[0], end_pt[1] - curr[1])
     if sl > 1e-5:
-        lines.append([round(curr[0], 4), round(curr[1], 4), round(end_pt[0], 4), round(end_pt[1], 4)])
+        lines.append(
+            [round(curr[0], 4), round(curr[1], 4), round(end_pt[0], 4), round(end_pt[1], 4)]
+        )
         total += sl
     return lines, arcs, total
 
@@ -1688,7 +1733,9 @@ def _concentric_diff_primitives(
     p_side: float,
     width_mm: float,
     corner_style: CornerStyle,
-) -> tuple[list[list[float]], list[list[float]], float, list[list[float]], list[list[float]], float]:
+) -> tuple[
+    list[list[float]], list[list[float]], float, list[list[float]], list[list[float]], float
+]:
     """Generate concentric arc or mitered 45-deg primitives for a differential pair centerline."""
     clean_c = _sanitize_diff_centerline(centerline, half_pitch_mm)
     p_poly, n_poly = _offset_diff_centerline(clean_c, half_pitch_mm, p_side)
@@ -1709,8 +1756,14 @@ def _concentric_diff_primitives(
     u0y = clean_c[1][1] - clean_c[0][1]
     l0 = max(math.hypot(u0x, u0y), _EPS)
     n0x, n0y = -u0y / l0, u0x / l0
-    curr_p = (clean_c[0][0] + p_side * half_pitch_mm * n0x, clean_c[0][1] + p_side * half_pitch_mm * n0y)
-    curr_n = (clean_c[0][0] - p_side * half_pitch_mm * n0x, clean_c[0][1] - p_side * half_pitch_mm * n0y)
+    curr_p = (
+        clean_c[0][0] + p_side * half_pitch_mm * n0x,
+        clean_c[0][1] + p_side * half_pitch_mm * n0y,
+    )
+    curr_n = (
+        clean_c[0][0] - p_side * half_pitch_mm * n0x,
+        clean_c[0][1] - p_side * half_pitch_mm * n0y,
+    )
     curr_c = clean_c[0]
 
     target_rc = max(0.35, 1.8 * width_mm) + half_pitch_mm
@@ -1750,10 +1803,14 @@ def _concentric_diff_primitives(
             sl_p = math.hypot(vp[0] - curr_p[0], vp[1] - curr_p[1])
             sl_n = math.hypot(vn[0] - curr_n[0], vn[1] - curr_n[1])
             if sl_p > 1e-5:
-                p_lines.append([round(curr_p[0], 4), round(curr_p[1], 4), round(vp[0], 4), round(vp[1], 4)])
+                p_lines.append(
+                    [round(curr_p[0], 4), round(curr_p[1], 4), round(vp[0], 4), round(vp[1], 4)]
+                )
                 p_len += sl_p
             if sl_n > 1e-5:
-                n_lines.append([round(curr_n[0], 4), round(curr_n[1], 4), round(vn[0], 4), round(vn[1], 4)])
+                n_lines.append(
+                    [round(curr_n[0], 4), round(curr_n[1], 4), round(vn[0], 4), round(vn[1], 4)]
+                )
                 n_len += sl_n
             curr_p, curr_n, curr_c = vp, vn, v
             continue
@@ -1768,15 +1825,23 @@ def _concentric_diff_primitives(
         sl_p = math.hypot(p1[0] - curr_p[0], p1[1] - curr_p[1])
         sl_n = math.hypot(n1[0] - curr_n[0], n1[1] - curr_n[1])
         if sl_p > 1e-5:
-            p_lines.append([round(curr_p[0], 4), round(curr_p[1], 4), round(p1[0], 4), round(p1[1], 4)])
+            p_lines.append(
+                [round(curr_p[0], 4), round(curr_p[1], 4), round(p1[0], 4), round(p1[1], 4)]
+            )
             p_len += sl_p
         if sl_n > 1e-5:
-            n_lines.append([round(curr_n[0], 4), round(curr_n[1], 4), round(n1[0], 4), round(n1[1], 4)])
+            n_lines.append(
+                [round(curr_n[0], 4), round(curr_n[1], 4), round(n1[0], 4), round(n1[1], 4)]
+            )
             n_len += sl_n
 
         ang_deg = math.degrees(turn_rad)
-        p_arcs.append([round(p1[0], 4), round(p1[1], 4), round(p2[0], 4), round(p2[1], 4), round(ang_deg, 3)])
-        n_arcs.append([round(n1[0], 4), round(n1[1], 4), round(n2[0], 4), round(n2[1], 4), round(ang_deg, 3)])
+        p_arcs.append(
+            [round(p1[0], 4), round(p1[1], 4), round(p2[0], 4), round(p2[1], 4), round(ang_deg, 3)]
+        )
+        n_arcs.append(
+            [round(n1[0], 4), round(n1[1], 4), round(n2[0], 4), round(n2[1], 4), round(ang_deg, 3)]
+        )
         # Arc radius for P and N depending on turn sign
         sign_turn = 1.0 if turn_rad > 0 else -1.0
         r_p = eff_rc - sign_turn * p_side * half_pitch_mm
@@ -1790,21 +1855,33 @@ def _concentric_diff_primitives(
     uly = clean_c[-1][1] - clean_c[-2][1]
     ll = max(math.hypot(ulx, uly), _EPS)
     nlx, nly = -uly / ll, ulx / ll
-    end_p = (clean_c[-1][0] + p_side * half_pitch_mm * nlx, clean_c[-1][1] + p_side * half_pitch_mm * nly)
-    end_n = (clean_c[-1][0] - p_side * half_pitch_mm * nlx, clean_c[-1][1] - p_side * half_pitch_mm * nly)
+    end_p = (
+        clean_c[-1][0] + p_side * half_pitch_mm * nlx,
+        clean_c[-1][1] + p_side * half_pitch_mm * nly,
+    )
+    end_n = (
+        clean_c[-1][0] - p_side * half_pitch_mm * nlx,
+        clean_c[-1][1] - p_side * half_pitch_mm * nly,
+    )
     sl_p = math.hypot(end_p[0] - curr_p[0], end_p[1] - curr_p[1])
     sl_n = math.hypot(end_n[0] - curr_n[0], end_n[1] - curr_n[1])
     if sl_p > 1e-5:
-        p_lines.append([round(curr_p[0], 4), round(curr_p[1], 4), round(end_p[0], 4), round(end_p[1], 4)])
+        p_lines.append(
+            [round(curr_p[0], 4), round(curr_p[1], 4), round(end_p[0], 4), round(end_p[1], 4)]
+        )
         p_len += sl_p
     if sl_n > 1e-5:
-        n_lines.append([round(curr_n[0], 4), round(curr_n[1], 4), round(end_n[0], 4), round(end_n[1], 4)])
+        n_lines.append(
+            [round(curr_n[0], 4), round(curr_n[1], 4), round(end_n[0], 4), round(end_n[1], 4)]
+        )
         n_len += sl_n
 
     return p_lines, p_arcs, p_len, n_lines, n_arcs, n_len
 
 
-def _compute_tracks_bbox(tracks_mm: Sequence[Mapping[str, Any]]) -> tuple[float, float, float, float] | None:
+def _compute_tracks_bbox(
+    tracks_mm: Sequence[Mapping[str, Any]],
+) -> tuple[float, float, float, float] | None:
     xs: list[float] = []
     ys: list[float] = []
     for tr in tracks_mm:
@@ -1839,9 +1916,7 @@ def plan_anchor_routes(
     anchor_map: dict[str, AnchorNode] = {a.node_id: a for a in config.anchors}
     all_nets = _all_board_nets(working_board)
     detected_pairs = detect_differential_pairs(all_nets)
-    pair_by_name: dict[str, tuple[str, str, str]] = {
-        p[0].lower(): p for p in detected_pairs
-    }
+    pair_by_name: dict[str, tuple[str, str, str]] = {p[0].lower(): p for p in detected_pairs}
     pair_by_netset: dict[frozenset[str], tuple[str, str, str]] = {
         frozenset((p[1], p[2])): p for p in detected_pairs
     }
@@ -2026,7 +2101,9 @@ def plan_anchor_routes(
                         width_mm=0.2,
                         tune_allowed=span.constraints.tune_allowed,
                         lock=span.constraints.lock,
-                        blocked_reason="Could not resolve start or end endpoint for differential span.",
+                        blocked_reason=(
+                            "Could not resolve start or end endpoint for differential span."
+                        ),
                     )
                 )
                 continue
@@ -2075,7 +2152,9 @@ def plan_anchor_routes(
                 )
                 # Left normal of start_fwd is (-fwd_y, fwd_x)
                 lnx, lny = -start_fwd[1], start_fwd[0]
-                dp_dot = (start_p_fan[-1][0] - start_c[0]) * lnx + (start_p_fan[-1][1] - start_c[1]) * lny
+                dp_dot = (start_p_fan[-1][0] - start_c[0]) * lnx + (
+                    start_p_fan[-1][1] - start_c[1]
+                ) * lny
                 p_side_start = 1.0 if dp_dot >= 0.0 else -1.0
 
             if ep_end.pad_p is not None and ep_end.pad_n is not None:
@@ -2090,17 +2169,19 @@ def plan_anchor_routes(
                 p_side_end = 1.0 if dp_dot >= 0.0 else -1.0
 
             # Build layer-segmented waypoint chain (handling via_pair layer transitions)
-            # Add a short straight lead-in/lead-out along start_fwd / -end_fwd when fanouts are present
+            # Add a short straight lead-in/lead-out along start_fwd / -end_fwd when fanouts exist
             # so the offset centerline connects flush with fanout exits (zero acute hooks/loops).
             lead_mm = max(0.35, 1.5 * coupled_pitch)
             route_start_c = (
                 (start_c[0] + lead_mm * start_fwd[0], start_c[1] + lead_mm * start_fwd[1])
-                if start_fwd is not None and math.hypot(end_c[0] - start_c[0], end_c[1] - start_c[1]) > 2.5 * lead_mm
+                if start_fwd is not None
+                and math.hypot(end_c[0] - start_c[0], end_c[1] - start_c[1]) > 2.5 * lead_mm
                 else start_c
             )
             route_end_c = (
                 (end_c[0] + lead_mm * end_fwd[0], end_c[1] + lead_mm * end_fwd[1])
-                if end_fwd is not None and math.hypot(end_c[0] - start_c[0], end_c[1] - start_c[1]) > 2.5 * lead_mm
+                if end_fwd is not None
+                and math.hypot(end_c[0] - start_c[0], end_c[1] - start_c[1]) > 2.5 * lead_mm
                 else end_c
             )
             layer_chains: list[tuple[str, list[Point2D], AnchorNode | None]] = []
@@ -2129,8 +2210,8 @@ def plan_anchor_routes(
             )
             if polarity_crossover:
                 span_warnings.append(
-                    f"Differential polarity crossover detected on {span.span_id} ({pos_net}/{neg_net}); "
-                    "consider a via_pair layer swap or pin-swap."
+                    f"Differential polarity crossover detected on {span.span_id} "
+                    f"({pos_net}/{neg_net}); consider a via_pair layer swap or pin-swap."
                 )
 
             exempt_pts: list[Point2D] = []
@@ -2158,7 +2239,9 @@ def plan_anchor_routes(
                         exempt_pts,
                     )
                     # Try relocating standalone GND vias if direct path is blocked only by them
-                    if config.relocate_gnd_vias and not _path_is_clear(obs, LineString((pt_a, pt_b)), env_half):
+                    if config.relocate_gnd_vias and not _path_is_clear(
+                        obs, LineString((pt_a, pt_b)), env_half
+                    ):
                         reloc_patches = _try_relocate_blocking_gnd_vias(
                             working_board,
                             c_layer,
@@ -2168,7 +2251,9 @@ def plan_anchor_routes(
                             patch_counter,
                         )
                         if reloc_patches:
-                            working_board, _ = apply_patches_to_geometry(working_board, reloc_patches)
+                            working_board, _ = apply_patches_to_geometry(
+                                working_board, reloc_patches
+                            )
                             all_patches.extend(reloc_patches)
                             obs = _build_layer_obstacle_index(
                                 working_board,
@@ -2195,8 +2280,10 @@ def plan_anchor_routes(
                         )
                         bottlenecks.append(grad)
                         span_blocked = (
-                            f"Corridor pinched on {c_layer} near ({grad.at_mm[0]:.2f}, {grad.at_mm[1]:.2f}): "
-                            f"throat {grad.throat_width_mm:.2f} mm < required {grad.required_envelope_mm:.2f} mm."
+                            f"Corridor pinched on {c_layer} near "
+                            f"({grad.at_mm[0]:.2f}, {grad.at_mm[1]:.2f}): "
+                            f"throat {grad.throat_width_mm:.2f} mm < required "
+                            f"{grad.required_envelope_mm:.2f} mm."
                         )
                         break
                     if not full_centerline:
@@ -2207,7 +2294,7 @@ def plan_anchor_routes(
                 if span_blocked is not None:
                     break
 
-                # Prepend/append exact fanout centerline anchor points so first/last tangents match fanout
+                # Prepend/append exact fanout centerline anchor points so tangents match fanout
                 if chain_idx == 0 and route_start_c != start_c:
                     full_centerline = [start_c, *full_centerline]
                 if chain_idx == len(layer_chains) - 1 and route_end_c != end_c:
@@ -2233,7 +2320,12 @@ def plan_anchor_routes(
                         p_join_end = (p_a[0][0], p_a[0][1])
                     else:
                         p_join_end = start_p_fan[-1]
-                    if math.hypot(p_join_end[0] - start_p_fan[-1][0], p_join_end[1] - start_p_fan[-1][1]) > 1e-4:
+                    if (
+                        math.hypot(
+                            p_join_end[0] - start_p_fan[-1][0], p_join_end[1] - start_p_fan[-1][1]
+                        )
+                        > 1e-4
+                    ):
                         fp_l.append(
                             [
                                 round(start_p_fan[-1][0], 4),
@@ -2242,14 +2334,21 @@ def plan_anchor_routes(
                                 round(p_join_end[1], 4),
                             ]
                         )
-                        fp_len += math.hypot(p_join_end[0] - start_p_fan[-1][0], p_join_end[1] - start_p_fan[-1][1])
+                        fp_len += math.hypot(
+                            p_join_end[0] - start_p_fan[-1][0], p_join_end[1] - start_p_fan[-1][1]
+                        )
                     if n_l:
                         n_join_end = (n_l[0][0], n_l[0][1])
                     elif n_a:
                         n_join_end = (n_a[0][0], n_a[0][1])
                     else:
                         n_join_end = start_n_fan[-1]
-                    if math.hypot(n_join_end[0] - start_n_fan[-1][0], n_join_end[1] - start_n_fan[-1][1]) > 1e-4:
+                    if (
+                        math.hypot(
+                            n_join_end[0] - start_n_fan[-1][0], n_join_end[1] - start_n_fan[-1][1]
+                        )
+                        > 1e-4
+                    ):
                         fn_l.append(
                             [
                                 round(start_n_fan[-1][0], 4),
@@ -2258,7 +2357,9 @@ def plan_anchor_routes(
                                 round(n_join_end[1], 4),
                             ]
                         )
-                        fn_len += math.hypot(n_join_end[0] - start_n_fan[-1][0], n_join_end[1] - start_n_fan[-1][1])
+                        fn_len += math.hypot(
+                            n_join_end[0] - start_n_fan[-1][0], n_join_end[1] - start_n_fan[-1][1]
+                        )
                     p_l = fp_l + p_l
                     p_a = fp_a + p_a
                     n_l = fn_l + n_l
@@ -2496,7 +2597,9 @@ def plan_anchor_routes(
                         width_mm=0.2,
                         tune_allowed=span.constraints.tune_allowed,
                         lock=span.constraints.lock,
-                        blocked_reason="Could not resolve start or end endpoint for single-ended span.",
+                        blocked_reason=(
+                            "Could not resolve start or end endpoint for single-ended span."
+                        ),
                     )
                 )
                 continue
@@ -2589,7 +2692,9 @@ def plan_anchor_routes(
                             config.avoid_nodes_mm,
                             (s_pt, e_pt),
                         )
-                        if config.relocate_gnd_vias and not _path_is_clear(obs, LineString((pt_a, pt_b)), env_half):
+                        if config.relocate_gnd_vias and not _path_is_clear(
+                            obs, LineString((pt_a, pt_b)), env_half
+                        ):
                             reloc_patches = _try_relocate_blocking_gnd_vias(
                                 temp_board,
                                 c_layer,
@@ -2627,7 +2732,8 @@ def plan_anchor_routes(
                             span_blocked_se = (
                                 f"Net '{net_name}' pinched on {c_layer} near "
                                 f"({grad.at_mm[0]:.2f}, {grad.at_mm[1]:.2f}): "
-                                f"throat {grad.throat_width_mm:.2f} mm < required {grad.required_envelope_mm:.2f} mm."
+                                f"throat {grad.throat_width_mm:.2f} mm < required "
+                                f"{grad.required_envelope_mm:.2f} mm."
                             )
                             break
                         if not full_poly:
@@ -2769,7 +2875,7 @@ def plan_anchor_routes(
                     }
                 )
 
-    # Invoke meander_planner with span-scoped parameters (gracefully filtering kwargs via dataclasses.fields)
+    # Invoke meander_planner with span-scoped parameters (filtering kwargs via dataclasses.fields)
     meander_plan_dict: dict[str, Any] | None = None
     equal_groups_meta: list[dict[str, Any]] = []
     routed_spans = [s for s in span_reports if s.status == "routed"]
@@ -2784,7 +2890,9 @@ def plan_anchor_routes(
                 if first_diff_pair and len(diff_pairs_meta) == 1
                 else target_meander_nets
             ),
-            "pair": first_diff_pair["pair"] if first_diff_pair and len(diff_pairs_meta) == 1 else config.pair,
+            "pair": first_diff_pair["pair"]
+            if first_diff_pair and len(diff_pairs_meta) == 1
+            else config.pair,
             "mode": (
                 "intra_pair_bump"
                 if first_diff_pair and len(diff_pairs_meta) == 1
@@ -2835,9 +2943,10 @@ def plan_anchor_routes(
         )
     else:
         overall_status = "blocked"
-        blocked_reason = "; ".join(
-            f"{s.span_id}: {s.blocked_reason}" for s in span_reports if s.blocked_reason
-        ) or "All spans blocked."
+        blocked_reason = (
+            "; ".join(f"{s.span_id}: {s.blocked_reason}" for s in span_reports if s.blocked_reason)
+            or "All spans blocked."
+        )
 
     return AnchorRoutePlan(
         status=overall_status,

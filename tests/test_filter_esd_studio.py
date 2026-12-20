@@ -394,7 +394,8 @@ function createWorkbenchInstance(storageImpl) {
     document: { querySelector: () => null },
   });
   vm.runInContext(
-    calcCode + '\n' + wbCode + '\n;globalThis.__calc = FilterEsdCalc; globalThis.__wb = FilterWorkbench;',
+    calcCode + '\n' + wbCode
+      + '\n;globalThis.__calc = FilterEsdCalc; globalThis.__wb = FilterWorkbench;',
     ctx,
   );
   ctx.__wb.bind();
@@ -484,9 +485,10 @@ assert.equal(added.tag, '模拟采样');
 assert.equal(added.topology, 'rc2');
 assert.ok(Math.abs(added.params.r1 - 2200) < 1e-6);
 assert.ok(Math.abs(added.params.c2 - 33e-9) < 1e-12);
-assert.ok(inst1.elements.get('fltPresetGrid').innerHTML.includes(added.id));
-assert.ok(inst1.elements.get('fltPresetGrid').innerHTML.includes('data-custom-edit="' + added.id + '"'));
-assert.ok(inst1.elements.get('fltPresetGrid').innerHTML.includes('data-custom-del="' + added.id + '"'));
+const gridHtmlAfter = inst1.elements.get('fltPresetGrid').innerHTML;
+assert.ok(gridHtmlAfter.includes(added.id));
+assert.ok(gridHtmlAfter.includes('data-custom-edit="' + added.id + '"'));
+assert.ok(gridHtmlAfter.includes('data-custom-del="' + added.id + '"'));
 assert.ok(inst1.elements.get('fltQuickPreset').innerHTML.includes('optgroup label="自定义预设"'));
 assert.ok(inst1.elements.get('fltQuickPreset').innerHTML.includes(added.id));
 assert.equal(inst1.elements.get('fltCustomCount').textContent, '含 1 项自定义');

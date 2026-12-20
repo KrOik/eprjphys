@@ -2,7 +2,7 @@
 
 When the Nuitka-compiled ``eprjphys.exe`` is started with **no arguments** (a
 double-click in Explorer, the desktop shortcut, or the bundled launcher
-``.cmd``), it behaves like ``eprjphys engine ignite`` on the default loopback
+``.cmd``), it behaves like ``eprjphys daemon start`` on the default loopback
 endpoint: it starts the detached single-instance daemon (idempotent), prints a
 short Chinese status line, keeps the console open for a few seconds and exits
 ``0``. On failure it prints a Chinese reason plus the daemon log path and waits
@@ -131,7 +131,7 @@ def run_double_click_launcher(
     wait_for_enter: Callable[[], object] | None = None,
     close_delay_s: float = DOUBLE_CLICK_CLOSE_DELAY_S,
 ) -> int:
-    """Start (or confirm) the detached daemon like ``engine ignite``; return an exit code.
+    """Start (or confirm) the detached daemon like ``daemon start``; return an exit code.
 
     ``probe`` defaults to :func:`daemon.status`; ``starter`` defaults to
     :func:`daemon.ensure_daemon` (with the optional ``spawner``). Returns ``0``
@@ -187,7 +187,7 @@ def run_double_click_launcher(
     _emit(
         stream,
         f"需要停止引擎时，双击同目录下的「{STOP_SCRIPT_LABEL}」"
-        "（或在命令行运行 eprjphys.exe engine park）。",
+        "（或在命令行运行 eprjphys.exe daemon stop）。",
     )
     with contextlib.suppress(KeyboardInterrupt):
         sleep(close_delay_s)

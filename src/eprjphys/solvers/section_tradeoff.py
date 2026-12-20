@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from dataclasses import replace
 
 from shapely import LineString, Point
 
-from .design_review import _number
 from .impedance import _resolve_layer_transmission_geometry, infer_target_diff_impedance_ohm
 from .progressive_hooks import check_solver_cancelled
 from .si_crosstalk import _overlap
 from .xs_field_2d import extract_cross_section, solve_cross_section
+
+
+def _number(value, name, *, allow_zero=False):
+    if (
+        type(value) not in (int, float)
+        or not math.isfinite(value)
+        or (value < 0 if allow_zero else value <= 0)
+    ):
+        raise ValueError(f"Invalid {name}")
+    return float(value)
 
 
 def _section(board, pair):

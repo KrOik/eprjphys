@@ -304,8 +304,8 @@ def test_ci_metrics_keep_legacy_prbs_and_no_pair_is_not_a_pass():
 
 
 def test_demo_named_pair_legacy_mcp_and_cli_overrides(tmp_path, capsys):
+    from conftest import McpSyncTestClient
     from eprjphys.cli.main import main
-    from eprjphys.mcp.server import dispatch_tool
 
     nets = ["USB_D+_PA12", "USB_D-_PA11"]
     output = tmp_path / "wave.json"
@@ -342,8 +342,9 @@ def test_demo_named_pair_legacy_mcp_and_cli_overrides(tmp_path, capsys):
     assert lane["profile"]["rj_ps"] == 1 and lane["profile"]["dj_ps"] == 2
     assert lane["eye_screen"] == "prbs7"
     assert -32 < data["max_lane_scd21_db"] < -30
-    compact = dispatch_tool(
-        "eprjphys_signal_channel",
+    client = McpSyncTestClient()
+    compact = client.call_dict(
+        "eprjphys_signal_waveform",
         dict(board_path=str(DEMO), nets=nets, config=dict(points=513, profile="usb2hs")),
     )
     assert compact["ok"]
@@ -451,8 +452,8 @@ def test_demo_ci_reports_signed_band_gate_and_pda_violations_in_sarif():
 
 
 def test_short_sbr_records_edge_guard_translated_barrels_and_mcp_export_watermark():
+    from conftest import McpSyncTestClient
     from eprjphys.core.ir import Via
-    from eprjphys.mcp.server import dispatch_tool
 
     # 1. Short SBR record (span = 4 UI) preserves main cursor; span < 2 UI raises.
     short_f = np.linspace(0, 8e9, 33)
@@ -528,7 +529,8 @@ def test_short_sbr_records_edge_guard_translated_barrels_and_mcp_export_watermar
     assert "local_reference_detour_estimate" in build_lane(stripline, ("P", "N")).warnings
 
     # 5. MCP netlist export stamps "mcp" surface watermarks in ZIP and Touchstone files.
-    mcp_export = dispatch_tool(
+    client = McpSyncTestClient()
+    mcp_export = client.call_dict(
         "eprjphys_signal_netlist",
         dict(
             board_path=str(DEMO),

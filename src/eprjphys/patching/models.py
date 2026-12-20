@@ -52,7 +52,7 @@ class AdditivePatch:
             raw_params.pop("start_layer", None)
             raw_params.pop("end_layer", None)
 
-        # Do not round nanohenries, microfarads, or lossless route/meander/via/keepout/esd edit ledgers.
+        # Do not round nH, uF, or lossless route/meander/via/keepout/esd edit ledgers.
         compact_params = (
             raw_params
             if self.kind

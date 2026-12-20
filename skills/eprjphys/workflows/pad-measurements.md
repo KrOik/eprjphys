@@ -10,7 +10,7 @@
 
 ## 调用方式与结构化字段
 
-核心几何预演与测量由 `eprjphys_board_neighborhood`（CLI `eprjphys board neighborhood`）承载，保存后直流铜阻对照衔接 `eprjphys_power_resistance`（详见[固定端点直流](fixed-port-dc.md)），明细抽取使用 `eprjphys_xref_slice`。多板工程首次须按[分区检索](pcb-queries.md)通过 `view="boards"` 与 `pcb_index` 选板并复用 `board_ref`。
+核心几何预演与测量由 `eprjphys_board_neighborhood`（CLI `eprjphys board neighborhood`）承载，保存后直流铜阻对照衔接 `eprjphys_power_resistance`（详见[固定端点直流](fixed-port-dc.md)），超预算明细抽取使用标准 MCP `resources/read`（`eprjphys://artifacts/{artifact_id}/slice/{json_pointer}`）。多板工程首次须按[分区检索](pcb-queries.md)通过 `view="boards"` 与 `pcb_index` 选板并复用 `board_ref`。
 
 ### 1. 实体焊盘核实与测量对绑定域
 
@@ -27,13 +27,13 @@
 
 - **相对旋转与平移字段**：`about`（旋转中心所参考的已保存器件位号，省略时绕该器件自身原保存锚点）、`rotate_deg`（逆时针旋转角度，单位度）、`dx_mm`、`dy_mm`（旋转完成后沿板坐标系的平移毫米数，板坐标 +Y 轴向上）。每次试算均从已保存基线位置起算；多器件成组刚体变换时，对组内每个位号传入相同的 `about`、`rotate_deg`、`dx_mm` 与 `dy_mm`。
 - **绝对目标位姿字段**：`pose_mm` 或 `pose_mil`（三元数值数组，依次表示器件锚点目标横坐标 X、纵坐标 Y 与绝对逆时针角度；CLI 对应 `--pose-mm` 或 `--pose-mil`）。
-- **向原生编辑器交接位姿切片**：需要把确认后的预览位姿交给工程师或原生工具落地时，使用 `eprjphys_xref_slice` 读取 `result_ref`，分别对 `path="baseline.components"` 与 `path="preview.components"` 提取 `refdes`、`component_id`、`pose_mil` 列；先用基线读数与宿主编辑器核对当前板卡、原点、角度正方向与单位制（此处的 mil 值基于板全局坐标换算，不可直接套入局部相对坐标系，且 `component_id` 仅在当前版本有效，保存后一律按位号与引脚复核）。
+- **向原生编辑器交接位姿切片**：需要把确认后的预览位姿交给工程师或原生工具落地时，结合 `response_detail="full"`（或对超预算转存制品通过 `resources/read` 读取 `eprjphys://artifacts/{artifact_id}/slice/baseline/components` 与 `.../slice/preview/components`）提取 `refdes`、`component_id`、`pose_mil` 字段；先用基线读数与宿主编辑器核对当前板卡、原点、角度正方向与单位制（此处的 mil 值基于板全局坐标换算，不可直接套入局部相对坐标系，且 `component_id` 仅在当前版本有效，保存后一律按位号与引脚复核）。
 
 ### 3. 改板保存后双版本单次对照与响应切片域
 
 - **双板单次输入字段**：已持有两版句柄时在同一调用中同传 `board_ref` 与 `after_board_ref`；刚核实完两份文件 `view="boards"` 目录时，直接同传 `board_path`、`pcb_index`、`after_board_path`、`after_pcb_index`（单板工程可省序号）及同一组 `pairs` 与 `include_routes=true`。**几何对照与直流电阻对照均须在各自工具内一次调用完成**，严禁分两次单板运行再人工相减（否则会丢失网络变更校验、网格收敛性检验与增减方向反转告警）。
 - **计划落点回读核验字段**：当存在明确挪件计划时，在双版本对照调用中原样附上最初的 `moves` 数组；此时工具不再做虚拟移动，而是自动对比新保存板实际器件位姿与计划目标位姿，生成 `summary.pose_check`。
-- **响应粒度与按需切片域**：默认省略 `response_detail` 可在紧凑摘要中同时获得 `baseline`、`after` 与 `delta`（增量始终定义为新保存板减旧保存板）；仅关注变化量时传 `response_detail="changes"`（CLI `--changes-only`，按 `pair_order` 或 `ports` 对齐，增量均相对本次基线不可跨次累加）；需同时抽检多个独立明细字段时，向 `eprjphys_xref_slice` 传入 `result_ref` 与至多 8 项 `paths`（若某项落入 `omitted` 表示超出单次 4 KiB 预算，改用单个 `path` 分页续读）。
+- **响应粒度与按需资源切片域**：默认省略 `response_detail` 可在紧凑摘要中同时获得 `baseline`、`after` 与 `delta`（增量始终定义为新保存板减旧保存板）；仅关注变化量时传 `response_detail="changes"`（CLI `--changes-only`，按 `pair_order` 或 `ports` 对齐，增量均相对本次基线不可跨次累加）；当大响应超出内联预算自动转存并返回 `resource_uri` 时，通过 `resources/read` 访问 `eprjphys://artifacts/{artifact_id}/slice/{json_pointer}` 按需读取具体子树。
 
 ## 指标参数与可信边界解读
 

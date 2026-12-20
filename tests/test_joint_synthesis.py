@@ -390,9 +390,9 @@ def test_model_label_cannot_turn_unrouted_pads_into_a_new_capacitor():
 
 
 def test_stm32_joint_cli_mcp_http_and_blind_file_seal(tmp_path: Path, capsys):
+    from conftest import McpSyncTestClient
     from eprjphys.cli.main import main as cli_main
     from eprjphys.demo import demo_board_bytes
-    from eprjphys.mcp import server as mcp_server
     from test_gnd_return_bridge_and_cli import DEMO_BOARD, _http_json, _running_bridge
 
     ac = {
@@ -435,7 +435,7 @@ def test_stm32_joint_cli_mcp_http_and_blind_file_seal(tmp_path: Path, capsys):
         p["params"].get("refdes") == "C16" and p["params"]["mpn"] == "C1005X5R1V155K050BC"
         for p in cli["patches"]
     )
-    mcp = mcp_server.dispatch_tool(
+    mcp = McpSyncTestClient().call_dict(
         "eprjphys_signal_loopstudy",
         {"board_path": str(DEMO_BOARD), "config": config, "response_detail": "full"},
     )

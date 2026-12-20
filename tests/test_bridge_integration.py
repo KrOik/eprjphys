@@ -222,7 +222,9 @@ def test_bridge_server_signature_contract_and_exports() -> None:
         "host",
         "port",
         "max_cached_boards",
-        "mcp_handler",
+        "mcp_host",
+        "enable_unsafe",
+        "dynamic_toolsets",
         "ota_root",
         "coordinator",
         "lease_manager",
@@ -411,9 +413,15 @@ def test_health_status_and_csrf_protected_stop_lifecycle() -> None:
         assert stop_res["offline_confirmed"] is True
 
 
-def test_mcp_endpoint_missing_handler_expose_raw_and_notification() -> None:
-    # 1. Without mcp_handler -> HTTP 501 / JSON-RPC -32601
+def test_mcp_endpoint_streamable_http_and_origin_guard() -> None:
+    import anyio
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    # 1. Explicit disabled mcp_host -> HTTP 503 MCP_HOST_UNAVAILABLE
     srv_no_mcp = BridgeServer("127.0.0.1", 0, quiet=True)
+    srv_no_mcp.mcp_host.close()
+    srv_no_mcp.mcp_host = None
     with _serve(srv_no_mcp) as (_, base_url):
         st, _, body = _http(
             f"{base_url}/mcp",
@@ -421,80 +429,48 @@ def test_mcp_endpoint_missing_handler_expose_raw_and_notification() -> None:
             data=json.dumps({"jsonrpc": "2.0", "id": 7, "method": "ping"}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
-        assert st == 501
+        assert st == 503
         resp = json.loads(body.decode("utf-8"))
-        assert resp["jsonrpc"] == "2.0"
-        assert resp["id"] == 7
-        assert resp["error"]["code"] == -32601
+        assert resp["ok"] is False
+        assert resp["error_code"] == "MCP_HOST_UNAVAILABLE"
 
-    # 2. With mcp_handler -> verifies expose_raw via header & query, plus notification 204
-    seen_calls: list[tuple[dict[str, Any], bool]] = []
-
-    def fake_mcp(message: dict[str, Any], expose_raw: bool = False) -> dict[str, Any] | None:
-        seen_calls.append((message, expose_raw))
-        if message.get("method") == "notifications/initialized":
-            return None
-        return {
-            "jsonrpc": "2.0",
-            "id": message.get("id"),
-            "result": {"method": message.get("method"), "expose_raw": expose_raw},
-        }
-
-    srv_mcp = BridgeServer("127.0.0.1", 0, mcp_handler=fake_mcp, quiet=True)
+    # 2. Default BridgeServer mounts Streamable HTTP /mcp and /mcp/pcb-probes + strict Origin guard
+    srv_mcp = BridgeServer("127.0.0.1", 0, quiet=True)
     with _serve(srv_mcp) as (_, base_url):
-        # Default expose_raw=False
-        st1, _, b1 = _http(
+        # Non-loopback Origin -> 403 Forbidden on /mcp even when allowed on /health
+        st_evil, _, _ = _http(
             f"{base_url}/mcp",
             method="POST",
-            data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Origin": "https://pro.lceda.cn",
+            },
         )
-        assert st1 == 200
-        assert json.loads(b1.decode("utf-8"))["result"]["expose_raw"] is False
+        assert st_evil == 403
 
-        # Header X-EprjPhys-Expose-Raw: 1 -> expose_raw=True
-        st2, _, b2 = _http(
-            f"{base_url}/mcp",
-            method="POST",
-            data=json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).encode("utf-8"),
-            headers={"Content-Type": "application/json", "X-EprjPhys-Expose-Raw": "1"},
-        )
-        assert st2 == 200
-        assert json.loads(b2.decode("utf-8"))["result"]["expose_raw"] is True
+        async def _verify_sessions() -> tuple[int, set[str]]:
+            async with (
+                streamable_http_client(f"{base_url}/mcp") as (r1, w1),
+                ClientSession(r1, w1) as s1,
+            ):
+                await s1.initialize()
+                std_count = len((await s1.list_tools()).tools)
+            async with (
+                streamable_http_client(f"{base_url}/mcp/pcb-probes") as (r2, w2),
+                ClientSession(r2, w2) as s2,
+            ):
+                await s2.initialize()
+                probe_names = {t.name for t in (await s2.list_tools()).tools}
+            return std_count, probe_names
 
-        # Query ?expose_raw=1 -> expose_raw=True
-        st3, _, b3 = _http(
-            f"{base_url}/mcp?expose_raw=1",
-            method="POST",
-            data=json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-        )
-        assert st3 == 200
-        assert json.loads(b3.decode("utf-8"))["result"]["expose_raw"] is True
-
-        # Notification -> 204 No Content
-        st4, _, b4 = _http(
-            f"{base_url}/mcp",
-            method="POST",
-            data=json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode(
-                "utf-8"
-            ),
-            headers={"Content-Type": "application/json"},
-        )
-        assert st4 == 204
-        assert b4 == b""
-
-        # Invalid JSON -> 400 with -32700
-        st5, _, b5 = _http(
-            f"{base_url}/mcp",
-            method="POST",
-            data=b"{bad json",
-            headers={"Content-Type": "application/json"},
-        )
-        assert st5 == 400
-        assert json.loads(b5.decode("utf-8"))["error"]["code"] == -32700
-
-    assert len(seen_calls) == 4
+        std_count, probe_names = anyio.run(_verify_sessions)
+        assert std_count == 74
+        assert probe_names == {
+            "eprjphys_board_neighborhood",
+            "eprjphys_board_pinout",
+            "eprjphys_power_resistance",
+        }
 
 
 def test_multipage_sessions_lease_routing_and_fencing() -> None:

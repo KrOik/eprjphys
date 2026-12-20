@@ -29,7 +29,7 @@ from eprjphys.patching.meander_planner import (
     plan_multi_pair_meanders,
     plan_pad_teardrop_pour,
 )
-from eprjphys.patching.models import AdditivePatch, PatchKind
+from eprjphys.patching.models import PatchKind
 from eprjphys.patching.virtual_apply import apply_patches_to_geometry
 from eprjphys.solvers.stitch_coverage import pad_shape
 
@@ -58,7 +58,9 @@ def _make_diff_board(
     pitch = width_mm + pair_gap_mm
     traces = [
         TraceSegment("USB_DP", "TopLayer", (5.0, 10.0), (5.0 + pos_len_mm, 10.0), width_mm),
-        TraceSegment("USB_DM", "TopLayer", (5.0, 10.0 + pitch), (5.0 + neg_len_mm, 10.0 + pitch), width_mm),
+        TraceSegment(
+            "USB_DM", "TopLayer", (5.0, 10.0 + pitch), (5.0 + neg_len_mm, 10.0 + pitch), width_mm
+        ),
     ]
     if extra_traces:
         traces.extend(extra_traces)
@@ -91,8 +93,6 @@ def _arc_endpoint_tangents(
     dy = ey - sy
     chord = math.hypot(dx, dy)
     theta = math.radians(angle_deg)
-    sin_half = math.sin(abs(theta) * 0.5)
-    radius = chord / (2.0 * sin_half)
     tan_half = math.tan(theta * 0.5)
     h = 0.0 if abs(tan_half) > 1.0e12 else (chord * 0.5) / tan_half
     mx = 0.5 * (sx + ex)
@@ -110,9 +110,15 @@ def _arc_endpoint_tangents(
     return t_start, t_end
 
 
-def _ordered_chain_tangents(edit: dict) -> list[tuple[tuple[float, float], tuple[float, float], tuple[float, float], tuple[float, float]]]:
+def _ordered_chain_tangents(
+    edit: dict,
+) -> list[
+    tuple[tuple[float, float], tuple[float, float], tuple[float, float], tuple[float, float]]
+]:
     """Assemble lines_mm and arcs_mm into an ordered start->end chain with endpoint tangents."""
-    items: list[tuple[tuple[float, float], tuple[float, float], tuple[float, float], tuple[float, float]]] = []
+    items: list[
+        tuple[tuple[float, float], tuple[float, float], tuple[float, float], tuple[float, float]]
+    ] = []
     for ln in edit["lines_mm"]:
         sx, sy, ex, ey, _ = ln
         length = math.hypot(ex - sx, ey - sy)
@@ -129,7 +135,9 @@ def _ordered_chain_tangents(edit: dict) -> list[tuple[tuple[float, float], tuple
     cur = (osx, osy)
     while remaining:
         best_i = min(range(len(remaining)), key=lambda i: math.dist(remaining[i][0], cur))
-        assert math.dist(remaining[best_i][0], cur) < 1e-6, "Discontinuity in meander primitive chain"
+        assert math.dist(remaining[best_i][0], cur) < 1e-6, (
+            "Discontinuity in meander primitive chain"
+        )
         nxt = remaining.pop(best_i)
         ordered.append(nxt)
         cur = nxt[1]
@@ -212,7 +220,7 @@ def test_miter45_meander_accuracy_and_uniform_width() -> None:
     for ln in edit["lines_mm"]:
         assert ln[4] == pytest.approx(0.18, abs=1e-9)
 
-    # Check consecutive segment angles are strictly 45 deg (dot = cos(45deg) or 1.0), never 90 deg or acute!
+    # Check consecutive segment angles are strictly 45 deg (never 90 deg or acute)!
     chain = _ordered_chain_tangents(edit)
     for (_, _, _, t_out), (_, _, t_in, _) in zip(chain, chain[1:], strict=False):
         dot = t_out[0] * t_in[0] + t_out[1] * t_in[1]
@@ -264,7 +272,7 @@ def test_virtual_apply_convergence_and_non_editable_segments() -> None:
 
 
 def test_partner_and_obstacle_avoidance_plus_extra_keepouts() -> None:
-    # USB_DM sits at y = 10.4 (above USB_DP at y = 10.0), so away-from-partner is side = -1 (y < 10.0).
+    # USB_DM sits at y = 10.4 (above USB_DP at y = 10.0), so away-from-partner is side = -1.
     board = _make_diff_board(pos_len_mm=20.0, neg_len_mm=21.5, width_mm=0.2)
     plan_clean = plan_meander(
         board,
@@ -274,7 +282,15 @@ def test_partner_and_obstacle_avoidance_plus_extra_keepouts() -> None:
     assert plan_clean.edits[0].side == -1  # Bumped away from USB_DM!
 
     # Now place a foreign via obstacle directly in the center of the y < 10.0 corridor.
-    blocker_via = Via("OTHER", 15.0, 9.2, drill_mm=0.3, pad_mm=0.8, start_layer="TopLayer", end_layer="BottomLayer")
+    blocker_via = Via(
+        "OTHER",
+        15.0,
+        9.2,
+        drill_mm=0.3,
+        pad_mm=0.8,
+        start_layer="TopLayer",
+        end_layer="BottomLayer",
+    )
     board_obs = _make_diff_board(
         pos_len_mm=20.0, neg_len_mm=21.5, width_mm=0.2, extra_vias=[blocker_via]
     )
@@ -396,7 +412,15 @@ def test_si_keepout_zone_integration(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def _fake_extract(b: BoardGeometry) -> list[dict]:
         # 1.5mm crystal keepout blocking the center of the y < 10.0 side
-        return [{"x_mm": 15.0, "y_mm": 8.8, "radius_mm": 1.5, "layer": "TopLayer", "reason": "SI_XTAL_PROXIMITY"}]
+        return [
+            {
+                "x_mm": 15.0,
+                "y_mm": 8.8,
+                "radius_mm": 1.5,
+                "layer": "TopLayer",
+                "reason": "SI_XTAL_PROXIMITY",
+            }
+        ]
 
     fake_mod.extract_si_keepout_zones = _fake_extract  # type: ignore[attr-defined]
     monkeypatch.setattr(
@@ -437,7 +461,9 @@ def test_si_keepout_zone_integration(monkeypatch: pytest.MonkeyPatch) -> None:
         footprint="SMD-3225",
     )
     xtal_pad = Pad("Y1", "1", "XTAL_IN", "TopLayer", 15.0, 7.8, 1.0, 1.0)
-    board_xtal = _make_diff_board(pos_len_mm=20.0, neg_len_mm=21.5, width_mm=0.2, extra_pads=[xtal_pad])
+    board_xtal = _make_diff_board(
+        pos_len_mm=20.0, neg_len_mm=21.5, width_mm=0.2, extra_pads=[xtal_pad]
+    )
     board_xtal.components.append(xtal_comp)
 
     plan_real = plan_meander(
@@ -467,7 +493,7 @@ def test_calibrated_meander_defaults_preferred_amplitude_and_acceptable_toleranc
     assert cfg.relocate_gnd_vias is True
     assert cfg.allow_via_between_pads is True
 
-    # Preferred amplitude selects bump count closest to preferred_amplitude_mm while hitting 0.00mm residual.
+    # Preferred amplitude selects bump count closest to preferred_amplitude_mm with 0.00mm residual.
     board = _make_diff_board(pos_len_mm=24.0, neg_len_mm=27.0, width_mm=0.25)
     plan_tall = plan_meander(
         board,
@@ -495,13 +521,14 @@ def test_calibrated_meander_defaults_preferred_amplitude_and_acceptable_toleranc
     # Residual within acceptable_tolerance_mm (10 mil = 0.254 mm) is accepted cleanly on 1 segment
     # without emitting a partial-match warning or splitting across multiple choppy segments.
     board_tight = _make_diff_board(pos_len_mm=20.0, neg_len_mm=22.0, width_mm=0.2)
-    # Constrain USB_DP with max_amplitude_mm on a short segment so max achievable delta is ~1.82 mm (residual ~0.18 mm <= 0.254 mm).
+    # Constrain USB_DP with max_amplitude_mm on a short segment so max delta is ~1.82 mm
+    # (residual ~0.18 mm <= 0.254 mm).
     board_tight.traces = [
         TraceSegment("USB_DP", "TopLayer", (5.0, 10.0), (9.2, 10.0), 0.2),
         TraceSegment("USB_DP", "TopLayer", (9.2, 10.0), (25.0, 10.0), 0.2),
         TraceSegment("USB_DM", "TopLayer", (5.0, 10.4), (27.0, 10.4), 0.2),
     ]
-    # Block second segment on both sides with foreign vias so only the 4.2mm segment can meander up to ~1.85mm.
+    # Block second segment on both sides with foreign vias so only the 4.2mm segment can meander.
     board_tight.vias.extend(
         [
             Via("OTHER", x, y, 0.3, 0.7, "TopLayer", "BottomLayer")
@@ -527,13 +554,13 @@ def test_calibrated_meander_defaults_preferred_amplitude_and_acceptable_toleranc
 def test_single_segment_concentration_max_edits_per_net_default_one() -> None:
     """By default (`max_edits_per_net=1`), NEVER split a net's meander across 2 segments."""
     stackup = _make_diff_board().stackup
-    # USB_DP has two segments: a longer 11mm segment tightly boxed by foreign obstacles (max ~0.8mm delta)
+    # USB_DP has two segments: a longer 11mm segment tightly boxed by obstacles (max ~0.8mm delta)
     # and a 10mm open segment that can cleanly absorb the full +2.2mm delta in a single meander!
     traces = [
         TraceSegment("USB_DP", "TopLayer", (4.0, 10.0), (15.0, 10.0), 0.2),
         TraceSegment("USB_DP", "TopLayer", (15.0, 10.0), (25.0, 10.0), 0.2),
         TraceSegment("USB_DM", "TopLayer", (4.0, 10.4), (27.2, 10.4), 0.2),
-        # Foreign trace hugging the first segment (x=4..15) at y=9.60 limiting H_avail (< min_amplitude) there.
+        # Foreign trace hugging first segment (x=4..15) at y=9.60 limiting H_avail there.
         TraceSegment("OTHER", "TopLayer", (4.0, 9.60), (15.0, 9.60), 0.2),
     ]
     board = BoardGeometry(
@@ -546,7 +573,9 @@ def test_single_segment_concentration_max_edits_per_net_default_one() -> None:
         },
         traces=traces,
         outline=BoardOutline(((0.0, 0.0), (35.0, 0.0), (35.0, 20.0), (0.0, 20.0))),
-        design_rules=BoardDesignRules(min_clearance_mm=0.15, hole_clearance_mm=0.2, min_trace_width_mm=0.12),
+        design_rules=BoardDesignRules(
+            min_clearance_mm=0.15, hole_clearance_mm=0.2, min_trace_width_mm=0.12
+        ),
     )
 
     plan = plan_meander(
@@ -554,7 +583,7 @@ def test_single_segment_concentration_max_edits_per_net_default_one() -> None:
         MeanderConfig(nets=("USB_DP", "USB_DM"), target_skew_ps=0.0),
     )
     assert plan.status == "planned"
-    # Strictly 1 segment edited — skipped partial first segment and concentrated full +2.2mm on segment index 1!
+    # Strictly 1 segment edited — skipped partial first segment and put full +2.2mm on index 1!
     assert len(plan.edits) == 1
     assert plan.edits[0].segment_index == 1
     assert len(plan.patches) == 1
@@ -562,8 +591,8 @@ def test_single_segment_concentration_max_edits_per_net_default_one() -> None:
     assert abs(plan.achieved_delta_mm - 2.2) < 0.02
     assert plan.after_delta_mm < 0.02
 
-    # Even if BOTH segments are height-limited so neither can hit +5.0mm alone, max_edits_per_net=1 still emits ONLY 1 edit,
-    # while explicit max_edits_per_net=2 allows using both segments.
+    # Even if BOTH segments are height-limited so neither can hit +5.0mm alone,
+    # max_edits_per_net=1 still emits ONLY 1 edit, while max_edits_per_net=2 uses both.
     board_both_capped = _make_diff_board(pos_len_mm=20.0, neg_len_mm=25.0, width_mm=0.2)
     board_both_capped.traces = [
         TraceSegment("USB_DP", "TopLayer", (4.0, 10.0), (14.0, 10.0), 0.2),
@@ -573,14 +602,24 @@ def test_single_segment_concentration_max_edits_per_net_default_one() -> None:
     ]
     plan_one = plan_meander(
         board_both_capped,
-        MeanderConfig(nets=("USB_DP", "USB_DM"), max_amplitude_mm=0.55, max_edits_per_net=1, target_skew_ps=0.0),
+        MeanderConfig(
+            nets=("USB_DP", "USB_DM"),
+            max_amplitude_mm=0.55,
+            max_edits_per_net=1,
+            target_skew_ps=0.0,
+        ),
     )
     assert plan_one.status == "planned"
     assert len(plan_one.edits) == 1
 
     plan_two = plan_meander(
         board_both_capped,
-        MeanderConfig(nets=("USB_DP", "USB_DM"), max_amplitude_mm=0.55, max_edits_per_net=2, target_skew_ps=0.0),
+        MeanderConfig(
+            nets=("USB_DP", "USB_DM"),
+            max_amplitude_mm=0.55,
+            max_edits_per_net=2,
+            target_skew_ps=0.0,
+        ),
     )
     assert plan_two.status == "planned"
     assert len(plan_two.edits) == 2
@@ -590,14 +629,22 @@ def test_single_segment_concentration_max_edits_per_net_default_one() -> None:
 def test_relocate_gnd_vias_moves_blocking_standalone_via_and_preserves_pad_vias() -> None:
     """Standalone GND stitching vias move out of the meander corridor before MEANDER_TRACE."""
     gnd_pour_poly = ((0.0, 0.0), (35.0, 0.0), (35.0, 25.0), (0.0, 25.0))
-    # Place 3 standalone GND stitching vias right along the y < 10.0 corridor of a 4.6mm USB_DP segment
+    # Place 3 standalone GND stitching vias right along y < 10.0 of a 4.6mm USB_DP segment
     # (leaving 0mm H_avail) so meandering is impossible unless those standalone GND vias are moved.
-    blocking_gnd_1 = Via("GND", 5.8, 9.38, drill_mm=0.3, pad_mm=0.6, start_layer="TopLayer", end_layer="BottomLayer")
-    blocking_gnd_2 = Via("GND", 7.3, 9.38, drill_mm=0.3, pad_mm=0.6, start_layer="TopLayer", end_layer="BottomLayer")
-    blocking_gnd_3 = Via("GND", 8.8, 9.38, drill_mm=0.3, pad_mm=0.6, start_layer="TopLayer", end_layer="BottomLayer")
+    blocking_gnd_1 = Via(
+        "GND", 5.8, 9.38, drill_mm=0.3, pad_mm=0.6, start_layer="TopLayer", end_layer="BottomLayer"
+    )
+    blocking_gnd_2 = Via(
+        "GND", 7.3, 9.38, drill_mm=0.3, pad_mm=0.6, start_layer="TopLayer", end_layer="BottomLayer"
+    )
+    blocking_gnd_3 = Via(
+        "GND", 8.8, 9.38, drill_mm=0.3, pad_mm=0.6, start_layer="TopLayer", end_layer="BottomLayer"
+    )
     # Also place a pad-adjacent GND decoupling via (< 0.85mm from C1 GND pad) — must NOT be moved!
     c1_pad = Pad("C1", "2", "GND", "TopLayer", 20.0, 8.0, 0.6, 0.6)
-    pad_gnd_via = Via("GND", 20.5, 8.0, drill_mm=0.3, pad_mm=0.6, start_layer="TopLayer", end_layer="BottomLayer")
+    pad_gnd_via = Via(
+        "GND", 20.5, 8.0, drill_mm=0.3, pad_mm=0.6, start_layer="TopLayer", end_layer="BottomLayer"
+    )
 
     board = _make_diff_board(
         pos_len_mm=4.6,
@@ -638,9 +685,7 @@ def test_relocate_gnd_vias_moves_blocking_standalone_via_and_preserves_pad_vias(
     first_meander_idx = next(
         i for i, p in enumerate(plan_flex.patches) if p.kind == PatchKind.MEANDER_TRACE
     )
-    assert all(
-        plan_flex.patches.index(vp) < first_meander_idx for vp in via_patches
-    )
+    assert all(plan_flex.patches.index(vp) < first_meander_idx for vp in via_patches)
 
     for vp in via_patches:
         compact_vp = vp.to_compact_dict()
@@ -668,12 +713,18 @@ def test_relocate_gnd_vias_moves_blocking_standalone_via_and_preserves_pad_vias(
 
 
 def test_move_stitching_via_delete_fallback_when_surrounded_within_4mm() -> None:
-    """When a blocking standalone GND via has no legal move spot and is surrounded by GND vias within 4mm, delete it."""
-    # Short 3.6mm USB_DP segment (x=5.0..8.6) with a standalone GND via right in the middle at (6.8, 9.38)
-    # and two backup GND vias within 4mm, with GND pour restricted to the backup pads so no move spot exists.
-    blocking_gnd = Via("GND", 6.8, 9.38, drill_mm=0.3, pad_mm=0.6, start_layer="TopLayer", end_layer="BottomLayer")
-    backup_gnd_1 = Via("GND", 4.5, 7.8, drill_mm=0.3, pad_mm=0.6, start_layer="TopLayer", end_layer="BottomLayer")
-    backup_gnd_2 = Via("GND", 9.1, 7.8, drill_mm=0.3, pad_mm=0.6, start_layer="TopLayer", end_layer="BottomLayer")
+    """When a blocking standalone GND via has no legal move spot and has backup GND vias, delete."""
+    # Short 3.6mm USB_DP segment (x=5.0..8.6) with a standalone GND via at (6.8, 9.38)
+    # and two backup GND vias within 4mm, with GND pour restricted so no move spot exists.
+    blocking_gnd = Via(
+        "GND", 6.8, 9.38, drill_mm=0.3, pad_mm=0.6, start_layer="TopLayer", end_layer="BottomLayer"
+    )
+    backup_gnd_1 = Via(
+        "GND", 4.5, 7.8, drill_mm=0.3, pad_mm=0.6, start_layer="TopLayer", end_layer="BottomLayer"
+    )
+    backup_gnd_2 = Via(
+        "GND", 9.1, 7.8, drill_mm=0.3, pad_mm=0.6, start_layer="TopLayer", end_layer="BottomLayer"
+    )
     board = _make_diff_board(
         pos_len_mm=3.6,
         neg_len_mm=5.0,
@@ -681,7 +732,9 @@ def test_move_stitching_via_delete_fallback_when_surrounded_within_4mm() -> None
         extra_vias=[blocking_gnd, backup_gnd_1, backup_gnd_2],
     )
     # Restrict GND pour tightly around backup vias so no new >=0.8mm via spot exists on GND pour.
-    board.polygons.append(CopperPolygon("GND", "TopLayer", ((4.1, 7.4), (4.9, 7.4), (4.9, 8.2), (4.1, 8.2))))
+    board.polygons.append(
+        CopperPolygon("GND", "TopLayer", ((4.1, 7.4), (4.9, 7.4), (4.9, 8.2), (4.1, 8.2)))
+    )
 
     plan = plan_meander(
         board,
@@ -701,7 +754,7 @@ def test_move_stitching_via_delete_fallback_when_surrounded_within_4mm() -> None
 
 
 def test_multi_pair_meanders_stagger_at_distinct_nodes() -> None:
-    """Different USB differential pairs must place meanders at staggered physical nodes (`>= stagger_distance_mm`)."""
+    """Different USB differential pairs must place meanders at staggered physical nodes."""
     stackup = _make_diff_board().stackup
     traces = [
         # Pair 1: USB1_P (22mm) / USB1_N (24mm)
@@ -722,7 +775,9 @@ def test_multi_pair_meanders_stagger_at_distinct_nodes() -> None:
         },
         traces=traces,
         outline=BoardOutline(((0.0, 0.0), (35.0, 0.0), (35.0, 22.0), (0.0, 22.0))),
-        design_rules=BoardDesignRules(min_clearance_mm=0.15, hole_clearance_mm=0.2, min_trace_width_mm=0.12),
+        design_rules=BoardDesignRules(
+            min_clearance_mm=0.15, hole_clearance_mm=0.2, min_trace_width_mm=0.12
+        ),
     )
 
     configs = [
@@ -745,7 +800,7 @@ def test_multi_pair_meanders_stagger_at_distinct_nodes() -> None:
 
 
 def test_end_to_end_skew_and_meandering_across_unbridged_flow_through_esd() -> None:
-    """Unbridged flow-through ESD (`D2` USBLC6-2: D2.6/D2.1 on USB1_P, D2.4/D2.3 on USB1_N) sums both branches!"""
+    """Unbridged flow-through ESD (`D2` USBLC6-2) sums both branches end-to-end!"""
     stackup = _make_diff_board().stackup
     d2_comp = Component(
         refdes="D2",
@@ -760,7 +815,7 @@ def test_end_to_end_skew_and_meandering_across_unbridged_flow_through_esd() -> N
         # Connector J1
         Pad("J1", "3", "USB1_P", "TopLayer", 4.0, 10.0, 0.4, 0.25),
         Pad("J1", "2", "USB1_N", "TopLayer", 4.0, 10.4, 0.4, 0.25),
-        # Flow-through ESD D2 (Pin 6 -> Pin 1 for USB1_P; Pin 4 -> Pin 3 for USB1_N; NO copper trace bridging 6<->1 or 4<->3!)
+        # Flow-through ESD D2 (Pin 6 -> Pin 1 for USB1_P; Pin 4 -> Pin 3 for USB1_N; unbridged!)
         Pad("D2", "6", "USB1_P", "TopLayer", 12.0, 10.0, 0.4, 0.25),
         Pad("D2", "1", "USB1_P", "TopLayer", 13.5, 10.0, 0.4, 0.25),
         Pad("D2", "4", "USB1_N", "TopLayer", 12.0, 10.4, 0.4, 0.25),
@@ -772,7 +827,7 @@ def test_end_to_end_skew_and_meandering_across_unbridged_flow_through_esd() -> N
         Pad("U1", "11", "USB1_N", "TopLayer", 30.7, 10.4, 0.4, 0.25),
     ]
     # Branch A (J1 -> D2) is IDENTICAL 8.0 mm on both nets!
-    # Branch B (D2 -> U1) is 15.0 mm on USB1_P vs 17.2 mm on USB1_N -> true end-to-end delta is 2.2 mm!
+    # Branch B (D2 -> U1) is 15.0 mm on USB1_P vs 17.2 mm on USB1_N -> end-to-end delta is 2.2 mm!
     traces = [
         TraceSegment("USB1_P", "TopLayer", (4.0, 10.0), (12.0, 10.0), 0.2),
         TraceSegment("USB1_P", "TopLayer", (13.5, 10.0), (28.5, 10.0), 0.2),
@@ -792,7 +847,9 @@ def test_end_to_end_skew_and_meandering_across_unbridged_flow_through_esd() -> N
         pads=pads,
         traces=traces,
         outline=BoardOutline(((0.0, 0.0), (36.0, 0.0), (36.0, 20.0), (0.0, 20.0))),
-        design_rules=BoardDesignRules(min_clearance_mm=0.15, hole_clearance_mm=0.2, min_trace_width_mm=0.12),
+        design_rules=BoardDesignRules(
+            min_clearance_mm=0.15, hole_clearance_mm=0.2, min_trace_width_mm=0.12
+        ),
     )
 
     plan = plan_meander(
@@ -808,16 +865,19 @@ def test_end_to_end_skew_and_meandering_across_unbridged_flow_through_esd() -> N
 
     patched, summary = apply_patches_to_geometry(board, plan.patches)
     assert summary.skipped_patches == ()
-    # End-to-end sum of both branches on USB1_P now matches USB1_N (25.2 mm), while D2.6 <-> D2.1 remains unbridged!
+    # End-to-end sum of both branches on USB1_P now matches USB1_N (25.2 mm), D2 remains unbridged!
     assert abs(_net_total_length(patched, "USB1_P") - _net_total_length(patched, "USB1_N")) < 0.03
     for tr in patched.traces:
         if tr.net == "USB1_P":
             # No trace crosses x = 12.75 inside D2 between pin 6 (12.0) and pin 1 (13.5)!
-            assert max(tr.start_mm[0], tr.end_mm[0]) <= 12.05 or min(tr.start_mm[0], tr.end_mm[0]) >= 13.45
+            assert (
+                max(tr.start_mm[0], tr.end_mm[0]) <= 12.05
+                or min(tr.start_mm[0], tr.end_mm[0]) >= 13.45
+            )
 
 
 def test_return_ground_foreign_pad_buffer_and_zero_90deg_corners() -> None:
-    """Meander excursions keep >= max(2*W, 0.45 mm) from foreign component pads and have zero 90-deg corners."""
+    """Meander excursions keep >= max(2*W, 0.45 mm) from foreign pads and have 0 90-deg corners."""
     # Foreign resistor pad R5.1 sits at (15.0, 9.2), only 0.45mm center-to-center from y=9.65;
     # meander must keep >= 0.45mm edge-to-pad clearance so coplanar return ground isn't pinched.
     r5_pad = Pad("R5", "1", "OTHER", "TopLayer", 15.0, 9.3, 0.5, 0.5)
@@ -852,7 +912,7 @@ def test_return_ground_foreign_pad_buffer_and_zero_90deg_corners() -> None:
 
 
 def test_plan_esd_and_crystal_fixes_virtual_apply_and_idempotency() -> None:
-    """`plan_esd_and_crystal_fixes` adds top/bottom crystal keepouts, removes crystal vias, subtracts pours, and splits ESD bypasses."""
+    """`plan_esd_and_crystal_fixes` adds crystal keepouts, removes vias, and splits ESD bypasses."""
     two_layer_stackup = [
         StackupLayer("TopLayer", 0, "copper", 0.035e-3),
         StackupLayer("Core", 1, "dielectric", 1.5e-3, "FR4", permittivity=4.4),
@@ -922,7 +982,7 @@ def test_plan_esd_and_crystal_fixes_virtual_apply_and_idempotency() -> None:
         shapely_poly = Polygon(poly.exterior_mm, poly.holes_mm)
         assert not shapely_poly.covers(Point(10.0, 10.0))
         assert shapely_poly.covers(Point(3.0, 3.0))
-    # 4. Illegal ESD bypass trace removed, while incoming (14->19.2) and outgoing (20.8->28.0) traces remain intact!
+    # 4. Illegal ESD bypass trace removed; incoming (14->19.2) and outgoing (20.8->28.0) remain!
     assert len(patched.traces) == 2
     assert {(t.start_mm, t.end_mm) for t in patched.traces} == {
         ((14.0, 10.0), (19.2, 10.0)),
@@ -934,11 +994,13 @@ def test_plan_esd_and_crystal_fixes_virtual_apply_and_idempotency() -> None:
 
 
 def test_plan_pad_teardrop_pour_and_virtual_apply() -> None:
-    """`plan_pad_teardrop_pour` creates a tapered `ADD_TEARDROP_POUR` without bloating trace width beyond the SMD pad."""
+    """`plan_pad_teardrop_pour` creates `ADD_TEARDROP_POUR` without bloating beyond SMD pad."""
     board = _make_diff_board()
     board.nets["VBUS"] = NetInfo("VBUS", is_power=True)
     smd_pad = Pad("C5", "1", "VBUS", "TopLayer", 18.0, 5.0, 0.5, 0.6)
-    feed_via = Via("VBUS", 16.8, 5.0, drill_mm=0.3, pad_mm=0.7, start_layer="TopLayer", end_layer="BottomLayer")
+    feed_via = Via(
+        "VBUS", 16.8, 5.0, drill_mm=0.3, pad_mm=0.7, start_layer="TopLayer", end_layer="BottomLayer"
+    )
     board.pads.append(smd_pad)
     board.vias.append(feed_via)
 
@@ -956,7 +1018,7 @@ def test_plan_pad_teardrop_pour_and_virtual_apply() -> None:
     assert compact["params"] == patch.params
     assert "dc_ir" in invalidated_models_for_patch(patch)
 
-    # Every teardrop fan line width stays strictly <= min(pad.width_mm, pad.height_mm) (never overhangs pad!)
+    # Every teardrop fan line width stays strictly <= min(pad.width_mm, pad.height_mm)!
     min_pad_dim = min(smd_pad.width_mm, smd_pad.height_mm)
     for ln in patch.params["lines_mm"]:
         assert ln[4] <= min_pad_dim + 1e-9
@@ -969,4 +1031,3 @@ def test_plan_pad_teardrop_pour_and_virtual_apply() -> None:
     assert len(vbus_polys) == 1
     assert len(vbus_traces) == len(patch.params["lines_mm"])
     assert Polygon(vbus_polys[0].exterior_mm).area > 0.2
-

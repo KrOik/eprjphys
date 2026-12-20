@@ -20,7 +20,9 @@ from eprjphys.solvers.impedance import scan_board_impedance
 from eprjphys.solvers.xs_field_2d import CrossSection2D, solve_cross_section
 from eprjphys.vcs.store import HardwareRepo, LockConflictError, StaleBaseError
 
-DEMO_BOARD = Path(__file__).resolve().parents[1] / "src" / "eprjphys" / "demo" / "eprjphys_demo.epro2"
+DEMO_BOARD = (
+    Path(__file__).resolve().parents[1] / "src" / "eprjphys" / "demo" / "eprjphys_demo.epro2"
+)
 
 
 # ---------------------------------------------------------------------------

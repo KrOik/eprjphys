@@ -30,7 +30,7 @@ from eprjphys.core.net_classification import (
     is_unassigned_net_name,
 )
 from eprjphys.patching.corridor import Scene, _on_layer, _region
-from eprjphys.patching.line_edits import BIND_MM, line_values
+from eprjphys.patching.line_edits import line_values
 from eprjphys.patching.models import AdditivePatch, PatchKind
 from eprjphys.patching.virtual_apply import _discretize_arc_mm, apply_patches_to_geometry
 from eprjphys.solvers.impedance import (
@@ -61,7 +61,8 @@ _ESD_DESC_RE = re.compile(
 )
 _XTAL_REF_RE = re.compile(r"^(?:X|Y|XTAL|OSC)\d+[A-Z]?$", re.I)
 _XTAL_DESC_RE = re.compile(
-    r"CRYSTAL|XTAL|OSCILLATOR|RESONATOR|TCXO|VCXO|XO\b|HC-?49|SMD[-_ ]?(?:3225|2520|2016|1612|5032|7050)",
+    r"CRYSTAL|XTAL|OSCILLATOR|RESONATOR|TCXO|VCXO|XO\b|HC-?49|"
+    r"SMD[-_ ]?(?:3225|2520|2016|1612|5032|7050)",
     re.I,
 )
 
@@ -269,7 +270,8 @@ def _validate_config(config: MeanderConfig) -> None:
         raise ValueError(f"Unsupported meander mode {config.mode!r}.")
     if config.match_scope not in ("path_cumulative", "per_span"):
         raise ValueError(
-            f"Unsupported match_scope {config.match_scope!r}; expected 'path_cumulative' or 'per_span'."
+            f"Unsupported match_scope {config.match_scope!r}; "
+            "expected 'path_cumulative' or 'per_span'."
         )
     if not math.isfinite(config.spacing_ratio) or config.spacing_ratio <= 0.0:
         raise ValueError(f"spacing_ratio must be positive, got {config.spacing_ratio!r}.")
@@ -341,7 +343,9 @@ def _validate_config(config: MeanderConfig) -> None:
             or not all(math.isfinite(float(v)) for v in node)
             or float(node[2]) < 0.0
         ):
-            raise ValueError(f"Invalid avoid_nodes_mm entry {node!r}; expected (x_mm, y_mm, radius_mm >= 0).")
+            raise ValueError(
+                f"Invalid avoid_nodes_mm entry {node!r}; expected (x_mm, y_mm, radius_mm >= 0)."
+            )
     for bb in config.allowed_span_bboxes_mm:
         if (
             not isinstance(bb, (list, tuple))
@@ -349,7 +353,8 @@ def _validate_config(config: MeanderConfig) -> None:
             or not all(math.isfinite(float(v)) for v in bb)
         ):
             raise ValueError(
-                f"Invalid allowed_span_bboxes_mm entry {bb!r}; expected (min_x, min_y, max_x, max_y)."
+                f"Invalid allowed_span_bboxes_mm entry {bb!r}; "
+                "expected (min_x, min_y, max_x, max_y)."
             )
     for ledger in config.span_ledgers:
         if not isinstance(ledger, dict):
@@ -360,9 +365,7 @@ def _validate_config(config: MeanderConfig) -> None:
             or len(bb) != 4
             or not all(math.isfinite(float(v)) for v in bb)
         ):
-            raise ValueError(
-                f"Invalid bbox_mm in span_ledger {ledger.get('span_id')!r}: {bb!r}."
-            )
+            raise ValueError(f"Invalid bbox_mm in span_ledger {ledger.get('span_id')!r}: {bb!r}.")
 
 
 def _detect_board_pairs(board: BoardGeometry) -> list[tuple[str, str, str]]:
@@ -390,9 +393,7 @@ def _resolve_target_nets(
         return (), None, "single_net mode requires exactly one net in config.nets."
 
     # Multi-net bus group mode (DDR DQ/DQS/CA, SPI/QSPI, JTAG/SWD, multi-lane buses)
-    if config.mode == "bus_group" or (
-        len(explicit_nets) > 2 and config.mode == "intra_pair_bump"
-    ):
+    if config.mode == "bus_group" or (len(explicit_nets) > 2 and config.mode == "intra_pair_bump"):
         dedup = tuple(dict.fromkeys(explicit_nets))
         if len(dedup) < 2 and config.span_ledgers:
             ledger_nets: list[str] = []
@@ -423,7 +424,11 @@ def _resolve_target_nets(
                 if ns and ns not in ledger_nets_all:
                     ledger_nets_all.append(ns)
         if len(ledger_nets_all) == 2:
-            return (ledger_nets_all[0], ledger_nets_all[1]), f"{ledger_nets_all[0]}/{ledger_nets_all[1]}", None
+            return (
+                (ledger_nets_all[0], ledger_nets_all[1]),
+                f"{ledger_nets_all[0]}/{ledger_nets_all[1]}",
+                None,
+            )
         if len(ledger_nets_all) > 2:
             return tuple(ledger_nets_all), f"BUS_{ledger_nets_all[0]}", None
         if len(ledger_nets_all) == 1:
@@ -443,7 +448,11 @@ def _resolve_target_nets(
         for pname, pnet, nnet in pairs:
             if needle in {pname.upper(), pnet.upper(), nnet.upper(), f"{pnet}/{nnet}".upper()}:
                 return (pnet, nnet), pname, None
-            if needle_norm and pnet.upper().startswith(needle_norm) and nnet.upper().startswith(needle_norm):
+            if (
+                needle_norm
+                and pnet.upper().startswith(needle_norm)
+                and nnet.upper().startswith(needle_norm)
+            ):
                 return (pnet, nnet), pname, None
         return (), None, f"Could not resolve differential pair {config.pair!r} on board."
 
@@ -456,9 +465,7 @@ def _resolve_target_nets(
     # Deterministic selection of the pair with largest length mismatch when unspecified.
     best_pair = max(
         pairs,
-        key=lambda item: abs(
-            _net_length_mm(board, item[1]) - _net_length_mm(board, item[2])
-        ),
+        key=lambda item: abs(_net_length_mm(board, item[1]) - _net_length_mm(board, item[2])),
     )
     return (best_pair[1], best_pair[2]), best_pair[0], None
 
@@ -513,8 +520,10 @@ def _trunk_nominal_width_mm(board: BoardGeometry, net: str, layer: str) -> float
     return items[-1][0]
 
 
-def _layer_delay_ps_per_mm(board: BoardGeometry, layer: str, width_mm: float) -> tuple[float, float]:
-    """Return ``(delay_ps_per_mm, h_diel_mm)`` from ``impedance._resolve_layer_transmission_geometry``."""
+def _layer_delay_ps_per_mm(
+    board: BoardGeometry, layer: str, width_mm: float
+) -> tuple[float, float]:
+    """Return ``(delay_ps_per_mm, h_diel_mm)`` from layer transmission geometry."""
     geom = _resolve_layer_transmission_geometry(board, layer)
     _, eps_eff = geom.z0(max(width_mm, 0.05))
     return propagation_delay_ps(1.0, eps_eff), float(geom.h_mm)
@@ -580,7 +589,7 @@ def _detect_esd_pin_pairs(board: BoardGeometry) -> list[_EsdPinPairInfo]:
             if parsed:
                 return parsed
 
-    # Local fallback: detect multi-pin D* / ESD* / TVS* / USBLC* components with 2 pins sharing a signal net.
+    # Local fallback: detect multi-pin D*/ESD*/TVS*/USBLC* parts with 2 pins sharing a signal net.
     comp_by_ref = {c.refdes: c for c in board.components}
     pads_by_ref: dict[str, list[Pad]] = defaultdict(list)
     for pad in board.pads:
@@ -749,8 +758,7 @@ def _measure_unbridged_net_delay_ps(
         if ref not in parts or not re.match(r"^[RC]\d", ref) or len(ps) != 2:
             continue
         if any(
-            (ni := board.nets.get(p.net)) is not None and (ni.is_power or ni.is_ground)
-            for p in ps
+            (ni := board.nets.get(p.net)) is not None and (ni.is_power or ni.is_ground) for p in ps
         ):
             continue
         if ps[0].net and ps[1].net and ps[0].net != ps[1].net:
@@ -768,7 +776,8 @@ def _measure_unbridged_net_delay_ps(
 
     total_ps = sum(_net_delay_ps_fallback(board, n_name) for n_name in sorted(chain_nets))
 
-    # Add signal via barrel propagation delay (~7 ps/mm in FR4) on `chain_nets` when layer-changing vias exist.
+    # Add signal via barrel propagation delay (~7 ps/mm in FR4) on `chain_nets`
+    # when layer-changing vias exist.
     cu_layers = board.copper_layers()
     if len(cu_layers) >= 2:
         layer_names = [ly.name for ly in cu_layers]
@@ -778,7 +787,9 @@ def _measure_unbridged_net_delay_ps(
             if s.kind == "dielectric" and s.permittivity is not None
         ]
         er_avg = sum(er_vals) / len(er_vals) if er_vals else 4.3
-        total_board_t_mm = sum(s.thickness_m * 1.0e3 for s in board.stackup if s.thickness_m > 0) or 1.6
+        total_board_t_mm = (
+            sum(s.thickness_m * 1.0e3 for s in board.stackup if s.thickness_m > 0) or 1.6
+        )
         for v in board.vias:
             if v.net not in chain_nets:
                 continue
@@ -942,7 +953,9 @@ def _collect_si_keepout_zones(
                 )
         else:
             layer = getattr(item, "layer", None)
-            reason = str(getattr(item, "reason", None) or getattr(item, "kind", None) or "si_keepout")
+            reason = str(
+                getattr(item, "reason", None) or getattr(item, "kind", None) or "si_keepout"
+            )
             src_net = getattr(item, "source_net", None)
             if src_net:
                 exempt.add(str(src_net))
@@ -1012,8 +1025,7 @@ def _run_rule_self_check(
         )
 
     baseline_sigs = {
-        _finding_sig(_finding_dict(bf))
-        for bf in (getattr(baseline_report, "findings", None) or ())
+        _finding_sig(_finding_dict(bf)) for bf in (getattr(baseline_report, "findings", None) or ())
     }
     target_set = set(target_nets)
 
@@ -1025,7 +1037,8 @@ def _run_rule_self_check(
         f_nets = set(f_dict.get("nets") or ())
         involves_target = (f_net in target_set) or bool(f_nets & target_set)
         is_new = _finding_sig(f_dict) not in baseline_sigs
-        # Ignore pre-existing board-level findings unrelated to `target_nets` (e.g. an unpatched crystal keepout).
+        # Ignore pre-existing board-level findings unrelated to `target_nets`
+        # (e.g. an unpatched crystal keepout).
         if not involves_target and not is_new:
             continue
         severity = str(getattr(f, "severity", None) or f_dict.get("severity", "")).lower()
@@ -1097,7 +1110,7 @@ def _miter45_bump_metrics(
 ) -> tuple[float, float, float, float, float]:
     """Return ``(chamfer, h_s, flat_top, span_mm, delta_length_mm)`` for one 45-deg bump.
 
-    Caps ``c_max = 0.35 * pitch_arm_mm`` so ``flat_top = pitch_arm_mm - 2*c >= 0.30 * pitch_arm_mm > 0``,
+    Caps ``c_max = 0.35 * pitch_arm_mm`` so ``flat_top = pitch_arm_mm - 2*c > 0``,
     guaranteeing every corner is strictly 45 degrees (135 deg interior angle) and never 90 degrees.
     """
     c_max = 0.35 * pitch_arm_mm
@@ -1308,7 +1321,9 @@ def _build_meander_primitives(
         amplitude_mm=amplitude_mm,
         spacing_mm=arm_gap_mm,
         bumps=bumps,
-        arc_angle_deg=180.0 if (style == "arc" and use_180_top and flat_top <= 1.0e-7) else corner_deg,
+        arc_angle_deg=180.0
+        if (style == "arc" and use_180_top and flat_top <= 1.0e-7)
+        else corner_deg,
         side=side,
         center_mm=center_pt,
     )
@@ -1408,9 +1423,12 @@ def _check_meander_clear(
     enforce_avoid_nodes: bool = True,
 ) -> tuple[bool, str]:
     """Check analytic corridor clearance, return-ground pad buffer, self-collision, and keepouts."""
-    if enforce_avoid_nodes and config.avoid_nodes_mm:
-        if _avoid_node_min_margin(built.center_mm, config.avoid_nodes_mm) < -1.0e-6:
-            return False, "avoid_node_stagger"
+    if (
+        enforce_avoid_nodes
+        and config.avoid_nodes_mm
+        and _avoid_node_min_margin(built.center_mm, config.avoid_nodes_mm) < -1.0e-6
+    ):
+        return False, "avoid_node_stagger"
 
     geom = _meander_geometry(built, config.arc_segments)
     bump_geom = _meander_excursion_geometry(seg, built, config.arc_segments)
@@ -1507,7 +1525,7 @@ def _ordered_center_fractions(
         pt = (p0[0] + cf * (p1[0] - p0[0]), p0[1] + cf * (p1[1] - p0[1]))
         margin = _avoid_node_min_margin(pt, avoid_nodes_mm)
         outside = 0 if margin >= 0.0 else 1
-        # Outside avoid zones: prefer centered windows; inside: maximize margin away from avoid nodes.
+        # Outside avoid zones: prefer centered windows; inside: maximize margin away from nodes.
         return (outside, abs(cf - 0.5) if outside == 0 else -margin, abs(cf - 0.5))
 
     return tuple(sorted(base, key=_cf_key))
@@ -1616,9 +1634,11 @@ def _search_segment_meander(
                     return built, "ok"
                 last_reason = why
 
-        # Phase B: Obstacle-constrained binary search for maximum legal partial meander on this side.
-        amp_hi_cap = config.max_amplitude_mm if config.max_amplitude_mm is not None else max(
-            config.min_amplitude_mm * 4.0, remaining_delta_mm
+        # Phase B: Obstacle-constrained binary search for maximum legal partial meander.
+        amp_hi_cap = (
+            config.max_amplitude_mm
+            if config.max_amplitude_mm is not None
+            else max(config.min_amplitude_mm * 4.0, remaining_delta_mm)
         )
         for n_bumps in range(max_bumps, 0, -1):
             delta_per = remaining_delta_mm / n_bumps
@@ -1725,7 +1745,7 @@ def _is_ground_net(board: BoardGeometry, net: str) -> bool:
 
 
 def _meander_corridor_scene(board: BoardGeometry) -> Scene:
-    """Build a `Scene` treating repourable ground flood polygons as dynamic pour (`rebuildAllCopperRegions`)."""
+    """Build a `Scene` treating repourable ground flood polygons as dynamic pour."""
     if any(_is_ground_net(board, p.net) for p in board.polygons):
         static_polys = [p for p in board.polygons if not _is_ground_net(board, p.net)]
         return Scene(replace(board, polygons=static_polys))
@@ -1742,9 +1762,8 @@ def _is_standalone_gnd_via(board: BoardGeometry, via: Via) -> bool:
             continue
         if math.hypot(via.x_mm - pad.x_mm, via.y_mm - pad.y_mm) < _STANDALONE_VIA_PAD_CLEAR_MM:
             return False
-        if pad.width_mm > 0.0 and pad.height_mm > 0.0:
-            if pad_shape(pad).distance(vpt) < 0.35:
-                return False
+        if pad.width_mm > 0.0 and pad.height_mm > 0.0 and pad_shape(pad).distance(vpt) < 0.35:
+            return False
     ep_tol = max(0.5 * via.pad_mm, 0.15)
     for tr in board.traces:
         if (
@@ -1804,9 +1823,7 @@ def _find_gnd_via_relocation_or_delete(
     half_w = 0.5 * nominal_w
     min_drc = max(scene_free.limits.copper, scene_free.limits.hole) + config.clearance_margin_mm
     obs_clear = max(_RELOCATED_VIA_OBSTACLE_CLEAR_MM, via_rad + min_drc)
-    pad_clear = (
-        (via_rad + min_drc) if config.allow_via_between_pads else obs_clear
-    )
+    pad_clear = (via_rad + min_drc) if config.allow_via_between_pads else obs_clear
 
     cu_names = [ly.name for ly in board_free.copper_layers()]
     if cu_names and via.start_layer in cu_names and via.end_layer in cu_names:
@@ -1872,24 +1889,29 @@ def _find_gnd_via_relocation_or_delete(
         # 4. Keepouts (board keepouts + SI crystal keepouts).
         ko_blocked = False
         for ko in board_free.keepouts:
-            if any(_on_layer(ly, ko.layer) for ly in spanned_layers):
-                if _region(ko.exterior_mm).distance(pt) < via_rad + config.clearance_margin_mm:
-                    ko_blocked = True
-                    break
+            if (
+                any(_on_layer(ly, ko.layer) for ly in spanned_layers)
+                and _region(ko.exterior_mm).distance(pt) < via_rad + config.clearance_margin_mm
+            ):
+                ko_blocked = True
+                break
         if ko_blocked:
             continue
         for kz in si_keepouts:
-            if "xtal" in kz.reason.lower() or "晶振" in kz.reason:
-                if kz.geometry.distance(pt) < via_rad:
-                    ko_blocked = True
-                    break
+            if (
+                "xtal" in kz.reason.lower() or "晶振" in kz.reason
+            ) and kz.geometry.distance(pt) < via_rad:
+                ko_blocked = True
+                break
         if ko_blocked:
             continue
 
         # 5. Distance from existing/placed vias.
         via_blocked = False
         for px, py in already_placed:
-            if math.hypot(cx - px, cy - py) < max(_RELOCATED_VIA_OBSTACLE_CLEAR_MM, 2.0 * via_rad + min_drc):
+            if math.hypot(cx - px, cy - py) < max(
+                _RELOCATED_VIA_OBSTACLE_CLEAR_MM, 2.0 * via_rad + min_drc
+            ):
                 via_blocked = True
                 break
         if via_blocked:
@@ -1897,7 +1919,10 @@ def _find_gnd_via_relocation_or_delete(
         for ov in board_free.vias:
             dist_center = math.hypot(cx - ov.x_mm, cy - ov.y_mm)
             if ov.net == via.net:
-                if dist_center < max(_RELOCATED_VIA_OBSTACLE_CLEAR_MM, via_rad + 0.5 * ov.pad_mm + scene_free.limits.hole):
+                if dist_center < max(
+                    _RELOCATED_VIA_OBSTACLE_CLEAR_MM,
+                    via_rad + 0.5 * ov.pad_mm + scene_free.limits.hole,
+                ):
                     via_blocked = True
                     break
             else:
@@ -1907,7 +1932,7 @@ def _find_gnd_via_relocation_or_delete(
         if via_blocked:
             continue
 
-        # 6. Distance from traces across spanned layers (excluding `seg` which is replaced by `meander_geom`).
+        # 6. Distance from traces across spanned layers (excluding `seg`).
         tr_blocked = False
         for tr in board_free.traces:
             if tr.layer not in spanned_layers:
@@ -1944,10 +1969,12 @@ def _find_gnd_via_relocation_or_delete(
         for poly in board_free.polygons:
             if poly.net == via.net:
                 continue
-            if any(_on_layer(ly, poly.layer) for ly in spanned_layers):
-                if _region(poly.exterior_mm, poly.holes_mm).distance(pt) < obs_clear - 1.0e-9:
-                    poly_blocked = True
-                    break
+            if (
+                any(_on_layer(ly, poly.layer) for ly in spanned_layers)
+                and _region(poly.exterior_mm, poly.holes_mm).distance(pt) < obs_clear - 1.0e-9
+            ):
+                poly_blocked = True
+                break
         if poly_blocked:
             continue
 
@@ -2004,7 +2031,7 @@ def _try_segment_with_gnd_via_relocation(
         return [], None, "no_nearby_gnd_vias"
 
     nearby_vias.sort(key=lambda item: (item[0], item[1]))
-    # Test with nearby standalone GND vias removed to identify which 1..3 vias actually block the meander.
+    # Test with nearby standalone GND vias removed to find which 1..3 vias block the meander.
     candidate_sets: list[list[tuple[int, Via]]] = [[(vi, v) for _, vi, v in nearby_vias]]
     if len(nearby_vias) > 3:
         candidate_sets.append([(vi, v) for _, vi, v in nearby_vias[:3]])
@@ -2042,7 +2069,7 @@ def _try_segment_with_gnd_via_relocation(
         if not (1 <= len(colliding) <= 3):
             continue
 
-        # Build exact board without ONLY the 1..3 colliding vias so non-colliding GND vias stay in place.
+        # Build exact board without ONLY the 1..3 colliding vias so other GND vias stay in place.
         colliding_ids = {vi for vi, _ in colliding}
         board_only_colliding_removed = replace(
             board,
@@ -2056,7 +2083,9 @@ def _try_segment_with_gnd_via_relocation(
 
         for k_idx, (_, v) in enumerate(colliding, start=1):
             if v.net not in gnd_pours_cache:
-                gnd_pours_cache[v.net] = _gnd_pour_union_by_layer(board_only_colliding_removed, v.net)
+                gnd_pours_cache[v.net] = _gnd_pour_union_by_layer(
+                    board_only_colliding_removed, v.net
+                )
             decision = _find_gnd_via_relocation_or_delete(
                 board_only_colliding_removed,
                 scene_colliding_free,
@@ -2086,8 +2115,9 @@ def _try_segment_with_gnd_via_relocation(
                 f"Relocate standalone {v.net} stitching via from ({v.x_mm:.3f}, {v.y_mm:.3f}) mm "
                 f"to ({to_pt[0]:.3f}, {to_pt[1]:.3f}) mm to clear single-segment meander corridor."
                 if action == "move" and to_pt is not None
-                else f"Remove redundant standalone {v.net} stitching via at ({v.x_mm:.3f}, {v.y_mm:.3f}) mm "
-                f"(backed up by neighboring GND vias within 4 mm) to clear meander corridor."
+                else f"Remove redundant standalone {v.net} stitching via at "
+                f"({v.x_mm:.3f}, {v.y_mm:.3f}) mm (backed up by neighboring GND vias within 4 mm) "
+                "to clear meander corridor."
             )
             via_patches.append(
                 AdditivePatch(
@@ -2154,10 +2184,7 @@ def _segment_in_bbox(
     min_x, min_y, max_x, max_y = _normalize_bbox(bbox)
     mx = 0.5 * (seg.start_mm[0] + seg.end_mm[0])
     my = 0.5 * (seg.start_mm[1] + seg.end_mm[1])
-    return (
-        min_x - tol_mm <= mx <= max_x + tol_mm
-        and min_y - tol_mm <= my <= max_y + tol_mm
-    )
+    return min_x - tol_mm <= mx <= max_x + tol_mm and min_y - tol_mm <= my <= max_y + tol_mm
 
 
 def _allowed_bboxes_for_net(
@@ -2193,7 +2220,7 @@ def _measure_span_net_metrics(
     *,
     length_override_mm: float | None = None,
 ) -> tuple[float, float, str, float, float]:
-    """Return ``(length_mm, delay_ps, primary_layer, nominal_w, ps_per_mm)`` for ``net`` in ``bbox``."""
+    """Return ``(length_mm, delay_ps, primary_layer, nominal_w, ps_per_mm)`` for ``net``."""
     segs = [
         t
         for t in board.traces
@@ -2257,7 +2284,15 @@ def _plan_net_delta(
     *,
     allowed_bboxes_override: tuple[tuple[float, float, float, float], ...] | None = None,
     span_meta: dict[str, Any] | None = None,
-) -> tuple[list[AdditivePatch], list[MeanderEditSummary], float, float | None, str | None, list[str], str | None]:
+) -> tuple[
+    list[AdditivePatch],
+    list[MeanderEditSummary],
+    float,
+    float | None,
+    str | None,
+    list[str],
+    str | None,
+]:
     """Plan meander patch(es) on `net` adding `target_delta_mm`.
 
     By default (`max_edits_per_net=1`), concentrates 100% of the length tuning onto a SINGLE
@@ -2298,7 +2333,7 @@ def _plan_net_delta(
         and _in_allowed_spans(tr)
     ]
     if not raw_cands and span_restricted:
-        # Explicitly tune_allowed span may contain freshly routed locked segments from virtual_apply.
+        # Tune-allowed span may contain freshly routed locked segments from virtual_apply.
         raw_cands = [
             (idx, tr)
             for idx, tr in enumerate(board.traces)
@@ -2322,7 +2357,7 @@ def _plan_net_delta(
             if nw is not None:
                 nominal_by_layer[tr.layer] = nw
 
-    # Filter strictly to segments matching layer trunk nominal width (never step/widen necked segments).
+    # Filter strictly to segments matching layer trunk nominal width (never step necked segments).
     uniform_cands: list[tuple[int, TraceSegment, float]] = []
     for idx, tr in raw_cands:
         nw = nominal_by_layer.get(tr.layer, tr.width_mm)
@@ -2341,7 +2376,9 @@ def _plan_net_delta(
             _avoid_node_min_margin(tr.end_mm, config.avoid_nodes_mm),
         )
 
-    def cand_sort_key(item: tuple[int, TraceSegment, float]) -> tuple[int, int, float, str, float, float, int]:
+    def cand_sort_key(
+        item: tuple[int, TraceSegment, float],
+    ) -> tuple[int, int, float, str, float, float, int]:
         idx, tr, _ = item
         in_pref = 0 if _segment_in_region(tr, config.preferred_region_mm) else 1
         outside_avoid = 0 if _seg_avoid_best_margin(tr) >= 0.0 else 1
@@ -2364,7 +2401,8 @@ def _plan_net_delta(
         and abs(abs(config.arc_angle_deg) - 180.0) > 1.0e-6
     ):
         warnings.append(
-            f"arc_angle_deg={config.arc_angle_deg:g} clamped to 90deg corners to prevent self-pinching."
+            f"arc_angle_deg={config.arc_angle_deg:g} clamped to 90deg corners "
+            "to prevent self-pinching."
         )
 
     scene_base = _meander_corridor_scene(board)
@@ -2410,11 +2448,14 @@ def _plan_net_delta(
                 continue
             if target_delta_mm - built.delta_length_mm <= config.length_tolerance_mm:
                 return [], (idx, seg, nominal_w, built), "ok"
-            if best_choice is None or built.delta_length_mm > best_choice[3].delta_length_mm + 1.0e-6:
+            if (
+                best_choice is None
+                or built.delta_length_mm > best_choice[3].delta_length_mm + 1.0e-6
+            ):
                 best_choice = (idx, seg, nominal_w, built)
                 best_via_patches = []
 
-        # 2) Flexible standalone GND stitching via relocation pass to unlock full single-segment hit.
+        # 2) Flexible standalone GND stitching via relocation pass for full single-segment hit.
         if standalone_via_indices:
             for idx, seg, nominal_w in ordered_cands:
                 arm_gap = _arm_gap_for(seg.layer, nominal_w)
@@ -2440,7 +2481,8 @@ def _plan_net_delta(
                     return v_patches, (idx, seg, nominal_w, v_built), "ok"
                 if (
                     best_choice is None
-                    or v_built.delta_length_mm > best_choice[3].delta_length_mm + config.length_tolerance_mm
+                    or v_built.delta_length_mm
+                    > best_choice[3].delta_length_mm + config.length_tolerance_mm
                 ):
                     best_choice = (idx, seg, nominal_w, v_built)
                     best_via_patches = v_patches
@@ -2449,10 +2491,13 @@ def _plan_net_delta(
 
     via_patches_single, single_choice, last_reason = _search_single_segment_pass(enforce_avoid=True)
     if single_choice is None and config.avoid_nodes_mm:
-        via_patches_single, single_choice, last_reason = _search_single_segment_pass(enforce_avoid=False)
+        via_patches_single, single_choice, last_reason = _search_single_segment_pass(
+            enforce_avoid=False
+        )
         if single_choice is not None:
             warnings.append(
-                f"avoid_nodes_mm relaxed on {net}: net span could not clear all stagger radii simultaneously."
+                f"avoid_nodes_mm relaxed on {net}: net span could not clear all "
+                "stagger radii simultaneously."
             )
 
     accept_tol = max(config.length_tolerance_mm, config.acceptable_tolerance_mm)
@@ -2514,14 +2559,16 @@ def _plan_net_delta(
                 f"width locked at {nominal_w:.4f} mm, +{built.delta_length_mm:.4f} mm."
             ),
             fallback_advice=(
-                "Corridor blocked automatic meander; widen local clearance or specify preferred_region_mm."
+                "Corridor blocked automatic meander; widen local clearance "
+                "or specify preferred_region_mm."
             ),
         )
         rem = max(0.0, target_delta_mm - built.delta_length_mm)
         if rem > accept_tol:
             warnings.append(
-                f"Partial single-segment length match on {net}: achieved +{built.delta_length_mm:.4f} mm "
-                f"of +{target_delta_mm:.4f} mm (remaining {rem:.4f} mm; max_edits_per_net=1)."
+                f"Partial single-segment length match on {net}: achieved "
+                f"+{built.delta_length_mm:.4f} mm of +{target_delta_mm:.4f} mm "
+                f"(remaining {rem:.4f} mm; max_edits_per_net=1)."
             )
         return (
             [*via_patches_single, meander_patch],
@@ -2570,7 +2617,9 @@ def _plan_net_delta(
         v_patches_here: list[AdditivePatch] = []
         if built is None and config.relocate_gnd_vias:
             cur_standalone = [
-                vi for vi, v in enumerate(working_board.vias) if _is_standalone_gnd_via(working_board, v)
+                vi
+                for vi, v in enumerate(working_board.vias)
+                if _is_standalone_gnd_via(working_board, v)
             ]
             v_patches_here, built, reason = _try_segment_with_gnd_via_relocation(
                 working_board,
@@ -2664,17 +2713,26 @@ def _plan_net_delta(
                     f"width locked at {nw:.4f} mm, +{layer_delta:.4f} mm."
                 ),
                 fallback_advice=(
-                    "Corridor blocked automatic meander; widen local clearance or specify preferred_region_mm."
+                    "Corridor blocked automatic meander; widen local clearance "
+                    "or specify preferred_region_mm."
                 ),
             )
         )
 
     if remaining > accept_tol:
         warnings.append(
-            f"Partial length match on {net}: achieved +{achieved:.4f} mm of +{target_delta_mm:.4f} mm "
-            f"(remaining {remaining:.4f} mm; {last_reason})."
+            f"Partial length match on {net}: achieved +{achieved:.4f} mm "
+            f"of +{target_delta_mm:.4f} mm (remaining {remaining:.4f} mm; {last_reason})."
         )
-    return [*all_via_patches, *meander_patches], summaries, achieved, primary_width, primary_layer, warnings, None
+    return (
+        [*all_via_patches, *meander_patches],
+        summaries,
+        achieved,
+        primary_width,
+        primary_layer,
+        warnings,
+        None,
+    )
 
 
 def _plan_bus_group_path_cumulative(
@@ -2688,7 +2746,9 @@ def _plan_bus_group_path_cumulative(
 ) -> MeanderPlan:
     """Equalize a multi-net bus group (DDR DQ/DQS/CA, SPI/QSPI, JTAG/SWD, multi-lane) end-to-end."""
     working_board = board
-    net_metrics: dict[str, tuple[float, str, float, float]] = {}  # net -> (delay_ps, ly, nw, ps_per_mm)
+    net_metrics: dict[
+        str, tuple[float, str, float, float]
+    ] = {}  # net -> (delay_ps, ly, nw, ps_per_mm)
     for net in nets:
         d_ps = _measure_unbridged_net_delay_ps(board, net, all_esd_pairs)
         by_layer: dict[str, float] = {}
@@ -2774,7 +2834,9 @@ def _plan_bus_group_path_cumulative(
         d_ps, _, _, ps_pm = net_metrics[net]
         deficit_ps = max(0.0, max_delay_ps - d_ps)
         if config.target_delta_mm is not None:
-            needed_mm = float(config.target_delta_mm) + (deficit_ps / ps_pm if ps_pm > _EPS else 0.0)
+            needed_mm = float(config.target_delta_mm) + (
+                deficit_ps / ps_pm if ps_pm > _EPS else 0.0
+            )
         else:
             needed_mm = deficit_ps / ps_pm if ps_pm > _EPS else 0.0
         if needed_mm <= config.length_tolerance_mm:
@@ -2791,7 +2853,10 @@ def _plan_bus_group_path_cumulative(
         )
         all_warnings.extend(w_net)
         if blk_net:
-            if config.target_delta_mm is None and needed_mm <= config.acceptable_tolerance_mm + 1.0e-6:
+            if (
+                config.target_delta_mm is None
+                and needed_mm <= config.acceptable_tolerance_mm + 1.0e-6
+            ):
                 continue
             blocked_reasons.append(f"{net}: {blk_net}")
             continue
@@ -2959,7 +3024,18 @@ def _plan_per_span_meanders(
         if not entries:
             return
 
-        measured: list[tuple[dict[str, Any], str, tuple[float, float, float, float] | None, float, float, str, float, float]] = []
+        measured: list[
+            tuple[
+                dict[str, Any],
+                str,
+                tuple[float, float, float, float] | None,
+                float,
+                float,
+                str,
+                float,
+                float,
+            ]
+        ] = []
         for ld, net, bb in entries:
             if net not in all_touched_nets:
                 all_touched_nets.append(net)
@@ -3067,7 +3143,9 @@ def _plan_per_span_meanders(
                 "nets": list(unit_nets),
                 "tolerance_mm": round(
                     max(
-                        (eff_skew_ps / unit_ps_pm) if eff_skew_ps is not None and unit_ps_pm > _EPS else 0.0,
+                        (eff_skew_ps / unit_ps_pm)
+                        if eff_skew_ps is not None and unit_ps_pm > _EPS
+                        else 0.0,
                         config.acceptable_tolerance_mm,
                     ),
                     4,
@@ -3083,7 +3161,9 @@ def _plan_per_span_meanders(
             eff_skew_ps is not None
             and config.target_delta_mm is None
             and unit_before_skew_ps <= eff_skew_ps + 1.0e-6
-        ) or (config.target_delta_mm is None and unit_before_delta_mm <= config.length_tolerance_mm):
+        ) or (
+            config.target_delta_mm is None and unit_before_delta_mm <= config.length_tolerance_mm
+        ):
             max_after_skew_ps = max(max_after_skew_ps, unit_before_skew_ps)
             max_after_delta_mm = max(max_after_delta_mm, unit_before_delta_mm)
             span_results.append(
@@ -3135,7 +3215,10 @@ def _plan_per_span_meanders(
             )
             all_warnings.extend(w_n)
             if blk_n:
-                if config.target_delta_mm is None and needed_mm <= config.acceptable_tolerance_mm + 1.0e-6:
+                if (
+                    config.target_delta_mm is None
+                    and needed_mm <= config.acceptable_tolerance_mm + 1.0e-6
+                ):
                     continue
                 unit_blocked.append(f"{sid}/{net}: {blk_n}")
                 blocked_reasons.append(f"{sid}/{net}: {blk_n}")
@@ -3154,7 +3237,9 @@ def _plan_per_span_meanders(
         max_after_skew_ps = max(max_after_skew_ps, unit_after_skew_ps)
         max_after_delta_mm = max(max_after_delta_mm, unit_after_delta_mm)
 
-        unit_status = "planned" if unit_planned else ("blocked" if unit_blocked else "already_matched")
+        unit_status = (
+            "planned" if unit_planned else ("blocked" if unit_blocked else "already_matched")
+        )
         span_results.append(
             {
                 "span_id": unit_label,
@@ -3173,16 +3258,26 @@ def _plan_per_span_meanders(
     for ld in independent_spans:
         sid = str(ld.get("span_id") or "trunk")
         bb_raw = ld.get("bbox_mm")
-        bb = _normalize_bbox(bb_raw) if isinstance(bb_raw, (list, tuple)) and len(bb_raw) == 4 else None
+        bb = (
+            _normalize_bbox(bb_raw)
+            if isinstance(bb_raw, (list, tuple)) and len(bb_raw) == 4
+            else None
+        )
         ld_nets = tuple(str(n).strip() for n in (ld.get("nets") or nets) if str(n).strip())
         _equalize_unit(sid, [(ld, n, bb) for n in ld_nets])
 
     # 2. Equalize each sibling branch group sharing a group_id
     for gid, group_ledgers in sibling_groups.items():
-        group_entries: list[tuple[dict[str, Any], str, tuple[float, float, float, float] | None]] = []
+        group_entries: list[
+            tuple[dict[str, Any], str, tuple[float, float, float, float] | None]
+        ] = []
         for ld in group_ledgers:
             bb_raw = ld.get("bbox_mm")
-            bb = _normalize_bbox(bb_raw) if isinstance(bb_raw, (list, tuple)) and len(bb_raw) == 4 else None
+            bb = (
+                _normalize_bbox(bb_raw)
+                if isinstance(bb_raw, (list, tuple)) and len(bb_raw) == 4
+                else None
+            )
             ld_nets = tuple(str(n).strip() for n in (ld.get("nets") or ()) if str(n).strip())
             for n in ld_nets:
                 group_entries.append((ld, n, bb))
@@ -3426,8 +3521,10 @@ def plan_meander(board: BoardGeometry, config: MeanderConfig) -> MeanderPlan:
     before_skew_ps = abs(signed_skew_ps)
     shorter_net, longer_net = (pos_net, neg_net) if d_pos_ps <= d_neg_ps else (neg_net, pos_net)
     ly, nw, ps_per_mm = _primary_layer_and_speed(shorter_net)
-    before_delta_mm = before_skew_ps / ps_per_mm if ps_per_mm > _EPS else abs(
-        _net_length_mm(board, longer_net) - _net_length_mm(board, shorter_net)
+    before_delta_mm = (
+        before_skew_ps / ps_per_mm
+        if ps_per_mm > _EPS
+        else abs(_net_length_mm(board, longer_net) - _net_length_mm(board, shorter_net))
     )
 
     eff_target_skew_ps = config.target_skew_ps
@@ -3512,7 +3609,7 @@ def plan_meander(board: BoardGeometry, config: MeanderConfig) -> MeanderPlan:
             f"meander-{shorter_net}",
         )
         if blocked:
-            # Accept tiny residual within `acceptable_tolerance_mm` rather than forcing choppy bumps.
+            # Accept tiny residual within `acceptable_tolerance_mm` instead of choppy bumps.
             if (
                 config.target_delta_mm is None
                 and needed_delta <= config.acceptable_tolerance_mm + 1.0e-6
@@ -3810,9 +3907,7 @@ def _find_esd_bridging_trace_indices(
         return []
 
     comp_pads = [
-        p
-        for p in board.pads
-        if p.refdes == ep.refdes and p.net == ep.net and not p.is_placeholder
+        p for p in board.pads if p.refdes == ep.refdes and p.net == ep.net and not p.is_placeholder
     ]
     rad_a = max(
         (
@@ -3836,23 +3931,29 @@ def _find_esd_bridging_trace_indices(
     def _qpt(pt: Point2D) -> tuple[float, float]:
         return (round(pt[0], 3), round(pt[1], 3))
 
-    PAD_A_NODE = ("__PAD_A__", 0.0, 0.0)
-    PAD_B_NODE = ("__PAD_B__", 0.0, 0.0)
+    pad_a_node = ("__PAD_A__", 0.0, 0.0)
+    pad_b_node = ("__PAD_B__", 0.0, 0.0)
 
     bridging: list[int] = []
     banned: set[int] = set()
 
     while True:
-        adj: dict[tuple[str, float, float], list[tuple[tuple[str, float, float], float, int | None]]] = defaultdict(list)
+        adj: dict[
+            tuple[str, float, float], list[tuple[tuple[str, float, float], float, int | None]]
+        ] = defaultdict(list)
 
         def _add_edge(
             u: tuple[str, float, float],
             v: tuple[str, float, float],
             w: float,
             t_idx: int | None,
+            _adj: dict[
+                tuple[str, float, float],
+                list[tuple[tuple[str, float, float], float, int | None]],
+            ] = adj,
         ) -> None:
-            adj[u].append((v, w, t_idx))
-            adj[v].append((u, w, t_idx))
+            _adj[u].append((v, w, t_idx))
+            _adj[v].append((u, w, t_idx))
 
         active_nodes: list[tuple[str, float, float]] = []
         for idx, tr in net_segs:
@@ -3864,16 +3965,16 @@ def _find_esd_bridging_trace_indices(
             _add_edge(n0, n1, seg_l, idx)
             active_nodes.extend((n0, n1))
 
-            # Direct single-segment bridge touching both pads (even if endpoints overshoot slightly).
+            # Direct single-segment bridge touching both pads (even if endpoints overshoot).
             ls = LineString((tr.start_mm, tr.end_mm))
             if (
                 ls.distance(Point(ep.pad_a_mm)) <= rad_a + 0.12
                 and ls.distance(Point(ep.pad_b_mm)) <= rad_b + 0.12
                 and seg_l <= max_bridge_len
             ):
-                _add_edge(PAD_A_NODE, PAD_B_NODE, seg_l, idx)
+                _add_edge(pad_a_node, pad_b_node, seg_l, idx)
 
-        if not active_nodes and not adj[PAD_A_NODE]:
+        if not active_nodes and not adj[pad_a_node]:
             break
 
         # Merge coincident endpoints (within 0.06 mm on same layer) and via layer transitions.
@@ -3881,9 +3982,9 @@ def _find_esd_bridging_trace_indices(
         for i, na in enumerate(unique_nodes):
             pa = (na[1], na[2])
             if math.dist(pa, ep.pad_a_mm) <= rad_a + 0.12:
-                _add_edge(PAD_A_NODE, na, 0.0, None)
+                _add_edge(pad_a_node, na, 0.0, None)
             if math.dist(pa, ep.pad_b_mm) <= rad_b + 0.12:
-                _add_edge(PAD_B_NODE, na, 0.0, None)
+                _add_edge(pad_b_node, na, 0.0, None)
             for j in range(i + 1, len(unique_nodes)):
                 nb = unique_nodes[j]
                 pb = (nb[1], nb[2])
@@ -3899,17 +4000,17 @@ def _find_esd_bridging_trace_indices(
             for a_nd, b_nd in zip(touched, touched[1:], strict=False):
                 _add_edge(a_nd, b_nd, 0.05, None)
 
-        # Dijkstra shortest path from PAD_A_NODE to PAD_B_NODE.
-        dist_map: dict[tuple[str, float, float], float] = {PAD_A_NODE: 0.0}
+        # Dijkstra shortest path from pad_a_node to pad_b_node.
+        dist_map: dict[tuple[str, float, float], float] = {pad_a_node: 0.0}
         prev_map: dict[tuple[str, float, float], tuple[tuple[str, float, float], int | None]] = {}
-        pq: list[tuple[float, tuple[str, float, float]]] = [(0.0, PAD_A_NODE)]
+        pq: list[tuple[float, tuple[str, float, float]]] = [(0.0, pad_a_node)]
         found_cost: float | None = None
 
         while pq:
             cost, cur = heapq.heappop(pq)
             if cost > dist_map.get(cur, math.inf) + 1.0e-12:
                 continue
-            if cur == PAD_B_NODE:
+            if cur == pad_b_node:
                 found_cost = cost
                 break
             for nxt, w, t_idx in adj.get(cur, ()):
@@ -3923,8 +4024,8 @@ def _find_esd_bridging_trace_indices(
             break
 
         path_indices: list[int] = []
-        cursor = PAD_B_NODE
-        while cursor != PAD_A_NODE:
+        cursor = pad_b_node
+        while cursor != pad_a_node:
             parent_node, edge_idx = prev_map[cursor]
             if edge_idx is not None and edge_idx not in banned:
                 path_indices.append(edge_idx)
@@ -3939,7 +4040,7 @@ def _find_esd_bridging_trace_indices(
 
 
 def plan_esd_and_crystal_fixes(board: BoardGeometry) -> list[AdditivePatch]:
-    """Generate `ADD_KEEPOUT_REGION` patches for crystals and `SPLIT_ESD_BYPASS` patches for ESDs."""
+    """Generate `ADD_KEEPOUT_REGION` (crystal) and `SPLIT_ESD_BYPASS` (ESD) patches."""
     patches: list[AdditivePatch] = []
 
     # Optional hints from `diff_geometry_rules.evaluate_diff_geometry_rules` if present.
@@ -4044,9 +4145,17 @@ def plan_esd_and_crystal_fixes(board: BoardGeometry) -> list[AdditivePatch]:
         m_idx = cu_names.index(mounted_layer) if mounted_layer in cu_names else 0
         wanted_layers: list[str] = [mounted_layer]
         if len(cu_names) >= 2:
-            adj_idx = m_idx + 1 if m_idx == 0 else (m_idx - 1 if m_idx == len(cu_names) - 1 else m_idx + 1)
+            adj_idx = (
+                m_idx + 1
+                if m_idx == 0
+                else (m_idx - 1 if m_idx == len(cu_names) - 1 else m_idx + 1)
+            )
             opp_idx = len(cu_names) - 1 if m_idx == 0 else 0
-            for candidate_ly in (cu_names[adj_idx], cu_names[opp_idx], *rule_xtal_layers.get(refdes, ())):
+            for candidate_ly in (
+                cu_names[adj_idx],
+                cu_names[opp_idx],
+                *rule_xtal_layers.get(refdes, ()),
+            ):
                 if candidate_ly in cu_names and candidate_ly not in wanted_layers:
                     wanted_layers.append(candidate_ly)
         wanted_layers.sort(key=lambda ly: cu_names.index(ly) if ly in cu_names else 999)
@@ -4055,7 +4164,10 @@ def plan_esd_and_crystal_fixes(board: BoardGeometry) -> list[AdditivePatch]:
         rm_vias: list[list[float]] = []
         seen_via_pts: set[tuple[float, float]] = set()
         for v in board.vias:
-            if ko_box.covers(Point(v.x_mm, v.y_mm)) or body_box.distance(Point(v.x_mm, v.y_mm)) <= 1.0e-6:
+            if (
+                ko_box.covers(Point(v.x_mm, v.y_mm))
+                or body_box.distance(Point(v.x_mm, v.y_mm)) <= 1.0e-6
+            ):
                 key = (round(v.x_mm, 4), round(v.y_mm, 4))
                 if key not in seen_via_pts:
                     seen_via_pts.add(key)
@@ -4260,19 +4372,21 @@ def plan_pad_teardrop_pour(
             continue
 
         fan_lines = [
-            [vx, vy, ax, ay, line_w]
-            for ax, ay in anchors
-            if math.hypot(ax - vx, ay - vy) > 1.0e-6
+            [vx, vy, ax, ay, line_w] for ax, ay in anchors if math.hypot(ax - vx, ay - vy) > 1.0e-6
         ]
         if not fan_lines:
             continue
-        fan_geom = MultiLineString([LineString(((ln[0], ln[1]), (ln[2], ln[3]))) for ln in fan_lines])
+        fan_geom = MultiLineString(
+            [LineString(((ln[0], ln[1]), (ln[2], ln[3]))) for ln in fan_lines]
+        )
 
         win = scene.window(net, layer, teardrop_poly, r_src + line_w + 0.1)
         slack_poly, _ = win.slack(teardrop_poly, 0.0)
         slack_lines, _ = win.slack(fan_geom, line_w)
         if slack_poly >= -1.0e-9 and slack_lines >= -1.0e-9:
-            coords = [[round(float(x), 6), round(float(y), 6)] for x, y in teardrop_poly.exterior.coords]
+            coords = [
+                [round(float(x), 6), round(float(y), 6)] for x, y in teardrop_poly.exterior.coords
+            ]
             lines_out = [[round(float(v), 6) for v in ln] for ln in fan_lines]
             return AdditivePatch(
                 patch_id=f"teardrop-{net}-{pad_ref}-{layer}",
@@ -4287,8 +4401,8 @@ def plan_pad_teardrop_pour(
                     "via_mm": [round(vx, 6), round(vy, 6)],
                 },
                 rationale=(
-                    f"Tapered teardrop copper pour and {len(lines_out)}-line fan on {net} ({layer}) "
-                    f"from ({vx:.3f}, {vy:.3f}) mm into SMD pad {pad_ref}."
+                    f"Tapered teardrop copper pour and {len(lines_out)}-line fan on {net} "
+                    f"({layer}) from ({vx:.3f}, {vy:.3f}) mm into SMD pad {pad_ref}."
                 ),
             )
     return None
