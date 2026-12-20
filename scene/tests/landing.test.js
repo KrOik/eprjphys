@@ -1,0 +1,275 @@
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { existsSync } from 'node:fs'
+import { chromium } from 'playwright'
+import { preview } from 'vite'
+import { wheelDirection } from '../wheel.js'
+
+const features = ['thermal', 'return', 'signal', 'review', 'signoff']
+const offline = pathToFileURL(resolve('Display.html')).href
+const site = resolve('../docs/guide/.vitepress/dist')
+let browser, server, url
+
+before(async () => {
+  browser = await chromium.launch()
+  server = await preview({
+    root: site, appType: 'mpa', build: { outDir: site },
+    logLevel: 'silent', preview: { host: '127.0.0.1', port: 0 },
+  })
+  url = 'http://127.0.0.1:' + server.httpServer.address().port + '/'
+})
+after(async () => {
+  await browser?.close()
+  await server?.close()
+})
+
+async function openPage(t, location = url, options = {}) {
+  const errors = []
+  const page = await browser.newPage({ reducedMotion: 'reduce', ...options })
+  t.after(async () => {
+    await page.close()
+    assert.deepEqual(errors, [])
+  })
+  page.setDefaultTimeout(5000)
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('response', response => { if (response.status() >= 400) errors.push(response.url()) })
+  page.on('request', request => {
+    if (request.url().startsWith('http') && (location === offline || !request.url().startsWith(url))) {
+      errors.push(request.url())
+    }
+  })
+  await page.goto(location)
+  await page.evaluate(() => document.fonts.ready)
+  return page
+}
+
+async function expectFeature(page, id) {
+  await page.locator('#' + id + ':not([hidden])').waitFor({ state: 'attached' })
+  assert.equal(await page.locator('.slide:not([hidden])').count(), 1)
+  assert.equal(await page.locator('nav [aria-pressed="true"]').getAttribute('data-slide'), id)
+  const thumbnail = page.locator('.preview img:visible')
+  assert.equal(await thumbnail.count(), 1)
+  assert.equal(await thumbnail.getAttribute('data-feature'), id)
+  assert.equal(await page.locator('.count b').innerText(), '0' + (features.indexOf(id) + 1))
+  assert.equal(await page.evaluate(() => scrollX + scrollY), 0)
+}
+
+test('trackpad noise, gradual gestures, momentum and reversals', () => {
+  const wheel = wheelDirection()
+  assert.equal(wheel(3, 0), 0)
+  assert.equal(wheel(12, 10), 0)
+  assert.equal(wheel(14, 23), 1)
+  for (let time = 30; time < 590; time += 14) assert.equal(wheel(5, time), 0)
+  assert.equal(wheel(-90, 600), -1)
+  assert.equal(wheel(-120, 800), -1)
+  assert.equal(wheel(-120, 825), 0)
+})
+
+test('one landing page, first paint includes a thumbnail without guide code, screenshots, video or WebGL', async t => {
+  for (const file of ['index.html', 'guide/index.html', 'getting-started/quickstart.html', 'licenses.txt']) {
+    assert.ok(existsSync(resolve(site, file)), file)
+  }
+  const page = await openPage(t)
+  await expectFeature(page, 'thermal')
+  const metrics = await page.evaluate(() => {
+    const nav = performance.getEntriesByType('navigation')[0]
+    const resources = performance.getEntriesByType('resource')
+    const screenshots = [...document.querySelectorAll('.slide template')].map(el => el.content.querySelector('img').src)
+    const thumbnails = [...document.querySelectorAll('.preview img')].map(img => img.src)
+    const first = resources.filter(r => r.startTime < nav.loadEventEnd)
+    return {
+      bytes: nav.encodedBodySize + first.reduce((total, r) => total + r.encodedBodySize, 0),
+      unwanted: resources.filter(r => screenshots.includes(r.name) || /stage-|\.mp4|\/assets\/(?!home\/)/.test(r.name)).map(r => r.name),
+      previewFiles: first.filter(r => thumbnails.includes(r.name)).map(r => thumbnails.indexOf(r.name)),
+      firstArt: document.querySelector('#thermal img').naturalWidth,
+    }
+  })
+  assert.ok(metrics.firstArt > 1000)
+  assert.deepEqual(metrics.previewFiles, [0])
+  assert.deepEqual(metrics.unwanted, [])
+  assert.ok(metrics.bytes < 230 * 1024, 'First load bytes: ' + metrics.bytes)
+})
+
+async function followGuide(page) {
+  await page.getByRole('link', { name: '快速上手' }).click()
+  await page.waitForURL(/\/getting-started\/quickstart\.html$/)
+  assert.match(await page.locator('.vp-doc h1').innerText(), /5 分钟完成首次物理预检/)
+  const images = await page.locator('.vp-doc img').evaluateAll(async images => {
+    await Promise.all(images.map(image => { image.loading = 'eager'; return image.decode() }))
+    return images.length
+  })
+  assert.ok(images > 0)
+}
+
+test('quickstart is one click away and both guide navigation and logo return to the promotion', async t => {
+  const page = await openPage(t)
+  await followGuide(page)
+  await page.locator('header a').filter({ hasText: /^首页$/ }).first().click()
+  await expectFeature(page, 'thermal')
+  assert.equal(page.url(), url)
+  await page.goto(url + 'guide/')
+  await page.locator('.VPHero').waitFor()
+  await page.locator('.VPNavBarTitle a').click()
+  await expectFeature(page, 'thermal')
+  assert.equal(page.url(), url)
+})
+
+test('the local preview opens the real guide and its screenshots without a network', async t => {
+  const page = await openPage(t, offline)
+  await page.context().setOffline(true)
+  await followGuide(page)
+  await page.getByRole('link', { name: '指南目录', exact: true }).click()
+  await page.waitForURL(/\/SUMMARY\.html$/)
+  await page.locator('header a').filter({ hasText: '首页' }).click()
+  await expectFeature(page, 'thermal')
+})
+
+test('the visible software screenshot follows all five slides without opening a dialog', async t => {
+  const page = await openPage(t)
+  for (const [index, id] of features.entries()) {
+    if (index) await page.keyboard.press('ArrowRight')
+    await expectFeature(page, id)
+    const thumbnail = page.locator('.preview img:visible')
+    assert.equal(await thumbnail.evaluate(async img => {
+      await img.decode()
+      return img.naturalWidth
+    }), 396)
+    assert.ok((await thumbnail.getAttribute('alt')).includes(await page.locator('#' + id + '-name').innerText()))
+    assert.equal(await page.locator('dialog[open]').count(), 0)
+  }
+  const fullSizeLoaded = await page.evaluate(() => {
+    const files = performance.getEntriesByType('resource').map(entry => entry.name)
+    return [...document.querySelectorAll('.slide template')].some(t => files.includes(t.content.querySelector('img').src))
+  })
+  assert.equal(fullSizeLoaded, false)
+})
+
+test('wheel, controls and keyboard wrap around the same five slides', async t => {
+  const page = await openPage(t, url, { reducedMotion: 'no-preference' })
+  await page.mouse.wheel(0, 120)
+  await expectFeature(page, 'return')
+  await page.mouse.wheel(0, -120)
+  await expectFeature(page, 'thermal')
+  await page.locator('.back').click()
+  await expectFeature(page, 'signoff')
+  await page.locator('.forward').click()
+  await expectFeature(page, 'thermal')
+  await page.keyboard.press('ArrowLeft')
+  await expectFeature(page, 'signoff')
+  await page.keyboard.press('Home')
+  await page.keyboard.press('PageDown')
+  await expectFeature(page, 'return')
+  await page.keyboard.press('End')
+  await expectFeature(page, 'signoff')
+  assert.equal(page.url(), url)
+  // Interrupt a running transition, then come back to the first feature.
+  await page.keyboard.press('ArrowRight')
+  await expectFeature(page, 'thermal')
+  await page.waitForFunction(() => !document.querySelector('.departing') &&
+    !document.querySelector('.slides').getAnimations({ subtree: true }).length)
+  const visible = await page.locator('.slide :is(.copy,.art)').evaluateAll(parts =>
+    parts.filter(part => part.offsetHeight && getComputedStyle(part).opacity === '1')
+      .map(part => part.closest('.slide').id))
+  assert.deepEqual(visible, ['thermal', 'thermal'])
+})
+
+test('each screenshot has a subsection and icon-only zoom controls, including offline', async t => {
+  const page = await openPage(t, offline)
+  await page.context().setOffline(true)
+  assert.equal(await page.locator('nav button').count(), 5)
+  for (const id of features) {
+    await page.locator('[data-slide="' + id + '"]').click()
+    await expectFeature(page, id)
+    await page.locator('.preview').click()
+    await page.locator('#viewer[open] .photo img').evaluate(img => img.decode())
+    assert.equal(await page.locator('#viewer-title').innerText(), await page.locator('#' + id + '-name').innerText())
+    assert.equal(await page.locator('#viewer header small').count(), 0)
+    const heading = await page.locator('#viewer section.caption > h3').innerText()
+    assert.ok(heading.length > 1)
+    assert.equal(await page.getByRole('region', { name: heading, exact: true }).count(), 1)
+    assert.ok((await page.locator('#viewer section.caption > p').innerText()).length > heading.length)
+    if (id === 'signal') assert.equal(heading, 'USB 差分对')
+    const zoom = page.locator('.zoom')
+    assert.equal((await zoom.textContent()).trim(), '')
+    assert.equal(await zoom.getAttribute('title'), null)
+    assert.equal(await zoom.getAttribute('aria-label'), '放大截图')
+    assert.equal(await zoom.locator('.plus').evaluate(line => getComputedStyle(line).display !== 'none'), true)
+    await page.locator('.zoom').click()
+    assert.equal(await zoom.getAttribute('aria-label'), '缩小截图')
+    assert.equal(await zoom.locator('.plus').evaluate(line => getComputedStyle(line).display), 'none')
+    assert.equal(await page.locator('.photo').getAttribute('aria-pressed'), 'true')
+    await page.keyboard.press('ArrowRight')
+    await page.mouse.wheel(0, 120)
+    await expectFeature(page, id)
+    await zoom.click()
+    assert.equal(await page.locator('.photo').getAttribute('aria-pressed'), 'false')
+    await page.keyboard.press('Escape')
+    assert.equal(await page.locator('dialog[open]').count(), 0)
+    assert.equal(await page.locator('.preview:focus').count(), 1)
+  }
+  assert.equal(await page.locator('dialog#guide').count(), 0)
+  assert.match(await page.locator('a.guide-link').getAttribute('href'), /getting-started\/quickstart\.html$/)
+  assert.equal(page.url(), offline)
+})
+
+test('all layouts stay inside the viewport, including short phones and ultrawide screens', async t => {
+  const page = await openPage(t)
+  for (const [width, height] of [
+    [320,480], [375,667], [390,844], [414,896], [480,770], [575,530], [568,320], [844,390],
+    [768,1024], [1024,768], [1366,768], [1440,900], [1920,1080], [3440,1440],
+  ]) {
+    await page.setViewportSize({ width, height })
+    const outOfBounds = await page.evaluate(() => {
+      const problems = []
+      const rect = element => element.getBoundingClientRect()
+      const root = document.documentElement
+      if (root.scrollHeight > innerHeight || root.scrollWidth > innerWidth) problems.push('document scroll')
+      const screen = rect(document.querySelector('.screen'))
+      for (const button of document.querySelectorAll('nav button')) {
+        button.click()
+        const article = document.querySelector('.slide:not([hidden])')
+        const caption = rect(article.querySelector('figcaption'))
+        const text = rect(article.querySelector('.copy'))
+        if (caption.left < text.right && caption.top < text.bottom) problems.push(article.id + ' overlap')
+        const thumb = rect(document.querySelector('.preview img:not([hidden])'))
+        const controls = rect(document.querySelector('.transport'))
+        if (thumb.left > screen.left + screen.width * .1 || thumb.bottom < screen.bottom - screen.height * .1 ||
+            thumb.width < 76 || thumb.height < 48 || thumb.right > controls.left - 4 || thumb.top < text.bottom + 3) {
+          problems.push(article.id + ' thumbnail misplaced')
+        }
+        for (const node of document.querySelectorAll('.preview,.transport,.slide:not([hidden]) :is(.copy,figcaption)')) {
+          const box = rect(node)
+          if (box.left < screen.left - 1 || box.top < screen.top - 1 ||
+              box.right > screen.right + 1 || box.bottom > screen.bottom + 1) {
+            problems.push(article.id + ' ' + node.className)
+          }
+        }
+      }
+      for (const node of document.querySelectorAll('button, a')) {
+        if (!node.offsetWidth) continue
+        const box = rect(node)
+        if (box.left < 0 || box.top < 0 || box.bottom > innerHeight || box.right > innerWidth) problems.push(node.innerText)
+      }
+      return problems
+    })
+    assert.deepEqual(outOfBounds, [], width + 'x' + height + ' ' + outOfBounds.join(', '))
+  }
+})
+
+test('horizontal and vertical touch swipes switch features without page movement', async t => {
+  const page = await openPage(t, url, { isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } })
+  const cdp = await page.context().newCDPSession(page)
+  async function swipe(x, y, dx, dy) {
+    const start = { x, y }
+    const end = { x: x + dx, y: y + dy }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [start] })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [end] })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  }
+  await swipe(290, 430, -180, 0)
+  await expectFeature(page, 'return')
+  await swipe(195, 320, 0, 180)
+  await expectFeature(page, 'thermal')
+})

@@ -1,0 +1,21 @@
+{
+  "name": "scene",
+  "version": "1.0.0",
+  "description": "EprjPhys 单屏交互产品展示",
+  "scripts": {
+    "dev": "npm --prefix ../docs/guide run docs:dev",
+    "build": "npm --prefix ../docs/guide run docs:build && node offline.js",
+    "preview": "vite preview --outDir ../docs/guide/.vitepress/dist --host 127.0.0.1",
+    "test": "npm run build && node --test tests/*.test.js"
+  },
+  "keywords": [],
+  "type": "module",
+  "dependencies": {
+    "three": "^0.180.0"
+  },
+  "devDependencies": {
+    "cheerio": "1.0.0-rc.10",
+    "playwright": "1.58.2",
+    "vite": "^6.4.6"
+  }
+}

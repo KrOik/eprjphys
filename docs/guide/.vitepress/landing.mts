@@ -9,6 +9,9 @@ import { build, type Plugin } from 'vite'
 const root = fileURLToPath(new URL('../../../scene/', import.meta.url))
 // Documentation-only checkouts can still serve their original homepage.
 export const hasLanding = existsSync(resolve(root, 'index.html'))
+if (!hasLanding && process.env.EPRJPHYS_REQUIRE_LANDING === '1') {
+  throw new Error(`Missing root landing page at ${resolve(root, 'index.html')}`)
+}
 const three = dirname(createRequire(import.meta.url).resolve('three'))
 const assetsDir = 'assets/home'
 
